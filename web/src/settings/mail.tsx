@@ -11,6 +11,7 @@ import { MailPlainTextDefault } from './mail-plain-text';
 import { MailFolderRoles } from './mail-folder-roles';
 import { MailIdentities } from './mail-identities';
 import { MailLocalCopy } from './mail-local-copy';
+import { MailPOP3Retention } from './mail-pop3-retention';
 import { MailReconnect } from './mail-reconnect';
 import { MailRemoteImageSenders } from './mail-remote-images';
 import { UndoSendSetting } from '../mail/outbox/undo-send-setting';
@@ -115,8 +116,7 @@ const defaultProviderPresets: ProviderPreset[] = [
     id: 'pop3',
     name: 'POP3/SMTP',
     protocol: 'pop3',
-    enabled: false,
-    disabled_reason: 'POP3 support is not enabled yet.',
+    enabled: true,
     incoming_host: '',
     incoming_port: 995,
     incoming_security: 'tls',
@@ -125,7 +125,8 @@ const defaultProviderPresets: ProviderPreset[] = [
     smtp_security: 'tls',
     recommended_auth: 'password',
     app_password_required: false,
-    auth_guidance: 'POP3/SMTP accounts will be available once POP3 sync is enabled.',
+    auth_guidance:
+      'Enter the POP3 and optional SMTP server settings from your mail provider. Outpost downloads your mail into its own folders, and leaves it on the server unless you choose otherwise.',
     saves_sent_mail: false,
   },
 ];
@@ -188,14 +189,15 @@ function securityLabel(mode: SecurityMode) {
   }
 }
 
-function defaultIMAPPort(mode: SecurityMode) {
+function defaultIMAPPort(mode: SecurityMode, protocol: ProviderPreset['protocol'] = 'imap') {
+  const pop3 = protocol === 'pop3';
   switch (mode) {
     case 'tls':
-      return '993';
+      return pop3 ? '995' : '993';
     case 'starttls':
-      return '143';
+      return pop3 ? '110' : '143';
     case 'local_bridge':
-      return '1143';
+      return pop3 ? '1110' : '1143';
   }
 }
 
@@ -367,7 +369,7 @@ function MailAccountCard({
           </dd>
         </div>
         <div>
-          <dt>Incoming (IMAP)</dt>
+          <dt>Incoming ({account.protocol === 'pop3' ? 'POP3' : 'IMAP'})</dt>
           <dd>
             <code>{account.imap_host}:{account.imap_port}</code> · {securityLabel(account.imap_security)}
           </dd>
@@ -424,8 +426,9 @@ function MailAccountCard({
         </p>
       )}
 
-      {!editing && <MailFolderRoles userID={userID} account={account} />}
-      {!editing && <MailLocalCopy userID={userID} account={account} />}
+      {!editing && account.protocol !== 'pop3' && <MailFolderRoles userID={userID} account={account} />}
+      {!editing && account.protocol !== 'pop3' && <MailLocalCopy userID={userID} account={account} />}
+      {!editing && account.protocol === 'pop3' && <MailPOP3Retention userID={userID} account={account} />}
       {!editing && <MailAllInboxesSwitch userID={userID} account={account} />}
       {!editing && <MailPlainTextDefault userID={userID} account={account} />}
       {!editing && <MailIdentities userID={userID} account={account} />}
@@ -638,6 +641,7 @@ function AddMailAccountForm({
 
   const genericFallback = defaultProviderPresets.find((p) => p.id === 'generic')!;
   const selectedPreset = presets.find((p) => p.id === provider) ?? presets.find((p) => p.id === 'generic') ?? genericFallback;
+  const incoming = selectedPreset.protocol === 'pop3' ? 'POP3' : 'IMAP';
 
   function selectProvider(nextID: ProviderID) {
     const preset = presets.find((p) => p.id === nextID);
@@ -660,7 +664,7 @@ function AddMailAccountForm({
   function selectIMAPSecurity(next: SecurityMode) {
     setIMAPSecurity(next);
     if (!imapPortTouched) {
-      setIMAPPort(defaultIMAPPort(next));
+      setIMAPPort(defaultIMAPPort(next, selectedPreset.protocol));
     }
     if (next === 'local_bridge') {
       setUsePinnedCert(false);
@@ -728,7 +732,7 @@ function AddMailAccountForm({
           if (testing) {
             if (!trimmedIMAPHost || !Number.isInteger(parsedIMAPPort) || parsedIMAPPort < 1 || parsedIMAPPort > 65535 || !imapUsername || !imapPassword) {
               void action.run(async () => {
-                throw new Error('Enter the IMAP host, port, username, and password before testing.');
+                throw new Error(`Enter the ${incoming} host, port, username, and password before testing.`);
               });
               return;
             }
@@ -744,6 +748,7 @@ function AddMailAccountForm({
                 const res = requireData(
                   await apiClient.POST(mailAccountsTestPath, {
                     body: {
+                      provider,
                       imap_host: trimmedIMAPHost,
                       imap_port: parsedIMAPPort,
                       imap_security: imapSecurity,
@@ -758,7 +763,8 @@ function AddMailAccountForm({
                   }),
                 );
                 setTestResult(
-                  `Connected to ${trimmedIMAPHost}:${parsedIMAPPort}. Found ${plural(res.mailboxes, 'mailbox', 'mailboxes')}.`
+                  `Connected to ${trimmedIMAPHost}:${parsedIMAPPort}.`
+                  + (incoming === 'IMAP' ? ` Found ${plural(res.mailboxes, 'mailbox', 'mailboxes')}.` : '')
                   + (res.smtp?.ok ? ` Signed in to ${smtpHost.trim()} for sending.` : ''),
                 );
               } finally {
@@ -929,14 +935,14 @@ function AddMailAccountForm({
       </fieldset>
 
       <fieldset className="mail-fieldset" disabled={action.pending}>
-        <legend>Incoming mail (IMAP)</legend>
+        <legend>Incoming mail ({incoming})</legend>
         <div className="mail-host-port">
           <Field
-            label="IMAP host"
+            label={`${incoming} host`}
             name="imap_host"
             required
             maxLength={253}
-            placeholder="imap.example.com"
+            placeholder={incoming === 'POP3' ? 'pop.example.com' : 'imap.example.com'}
             value={imapHost}
             onChange={(e) => setIMAPHost(e.currentTarget.value)}
             autoComplete="off"
@@ -945,7 +951,7 @@ function AddMailAccountForm({
             spellCheck={false}
           />
           <Field
-            label="IMAP port"
+            label={`${incoming} port`}
             name="imap_port"
             type="number"
             min={1}
@@ -960,7 +966,7 @@ function AddMailAccountForm({
         </div>
 
         <fieldset className="mail-security-group">
-          <legend>IMAP security</legend>
+          <legend>{incoming} security</legend>
           <label className="check-field">
             <input
               type="radio"
@@ -979,7 +985,7 @@ function AddMailAccountForm({
               checked={imapSecurity === 'starttls'}
               onChange={() => selectIMAPSecurity('starttls')}
             />
-            <span>STARTTLS (upgrade to verified TLS)</span>
+            <span>{incoming === 'POP3' ? 'STLS' : 'STARTTLS'} (upgrade to verified TLS)</span>
           </label>
 
           <details className="mail-advanced-disclosure" data-testid="imap-advanced-disclosure">
@@ -1083,7 +1089,7 @@ function AddMailAccountForm({
         </fieldset>
 
         <Field
-          label="IMAP username"
+          label={`${incoming} username`}
           name="imap_username"
           required
           maxLength={320}
@@ -1096,7 +1102,7 @@ function AddMailAccountForm({
         <div className="password-field">
           <Field
             id={imapPassID}
-            label={selectedPreset.app_password_required ? 'App password' : 'IMAP password or app password'}
+            label={selectedPreset.app_password_required ? 'App password' : `${incoming} password or app password`}
             name="imap_password"
             type={showIMAPPassword ? 'text' : 'password'}
             required
@@ -1193,7 +1199,7 @@ function AddMailAccountForm({
         <Field
           label="SMTP username (optional)"
           name="smtp_username"
-          hint="Uses your IMAP username if left blank."
+          hint={`Uses your ${incoming} username if left blank.`}
           maxLength={320}
           autoComplete="off"
           autoCapitalize="none"
@@ -1206,7 +1212,7 @@ function AddMailAccountForm({
             id={smtpPassID}
             label="SMTP password (optional)"
             name="smtp_password"
-            hint="Uses your IMAP password if left blank."
+            hint={`Uses your ${incoming} password if left blank.`}
             type={showSMTPPassword ? 'text' : 'password'}
             maxLength={1024}
             autoComplete="off"

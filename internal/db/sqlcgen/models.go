@@ -505,36 +505,39 @@ type Job struct {
 }
 
 type MailAccount struct {
-	ID                  string `json:"id"`
-	WorkspaceID         string `json:"workspace_id"`
-	Name                string `json:"name"`
-	Email               string `json:"email"`
-	Color               string `json:"color"`
-	Provider            string `json:"provider"`
-	Protocol            string `json:"protocol"`
-	AuthKind            string `json:"auth_kind"`
-	ImapHost            string `json:"imap_host"`
-	ImapPort            int64  `json:"imap_port"`
-	ImapSecurity        string `json:"imap_security"`
-	ImapUsername        string `json:"imap_username"`
-	SmtpHost            string `json:"smtp_host"`
-	SmtpPort            int64  `json:"smtp_port"`
-	SmtpSecurity        string `json:"smtp_security"`
-	SmtpUsername        string `json:"smtp_username"`
-	CredentialCipher    string `json:"credential_cipher"`
-	State               string `json:"state"`
-	LastError           string `json:"last_error"`
-	LastSyncedAt        string `json:"last_synced_at"`
-	Version             int64  `json:"version"`
-	CreatedAt           string `json:"created_at"`
-	UpdatedAt           string `json:"updated_at"`
-	SavesSentMail       bool   `json:"saves_sent_mail"`
-	TlsPinnedCertPem    string `json:"tls_pinned_cert_pem"`
-	TlsPinnedCertSha256 string `json:"tls_pinned_cert_sha256"`
-	LocalCopyWindow     string `json:"local_copy_window"`
-	IncludeInAllInboxes bool   `json:"include_in_all_inboxes"`
-	PlainTextDefault    bool   `json:"plain_text_default"`
-	SmtpMaxMessageBytes int64  `json:"smtp_max_message_bytes"`
+	ID                     string `json:"id"`
+	WorkspaceID            string `json:"workspace_id"`
+	Name                   string `json:"name"`
+	Email                  string `json:"email"`
+	Color                  string `json:"color"`
+	Provider               string `json:"provider"`
+	Protocol               string `json:"protocol"`
+	AuthKind               string `json:"auth_kind"`
+	ImapHost               string `json:"imap_host"`
+	ImapPort               int64  `json:"imap_port"`
+	ImapSecurity           string `json:"imap_security"`
+	ImapUsername           string `json:"imap_username"`
+	SmtpHost               string `json:"smtp_host"`
+	SmtpPort               int64  `json:"smtp_port"`
+	SmtpSecurity           string `json:"smtp_security"`
+	SmtpUsername           string `json:"smtp_username"`
+	CredentialCipher       string `json:"credential_cipher"`
+	State                  string `json:"state"`
+	LastError              string `json:"last_error"`
+	LastSyncedAt           string `json:"last_synced_at"`
+	Version                int64  `json:"version"`
+	CreatedAt              string `json:"created_at"`
+	UpdatedAt              string `json:"updated_at"`
+	SavesSentMail          bool   `json:"saves_sent_mail"`
+	TlsPinnedCertPem       string `json:"tls_pinned_cert_pem"`
+	TlsPinnedCertSha256    string `json:"tls_pinned_cert_sha256"`
+	LocalCopyWindow        string `json:"local_copy_window"`
+	IncludeInAllInboxes    bool   `json:"include_in_all_inboxes"`
+	PlainTextDefault       bool   `json:"plain_text_default"`
+	SmtpMaxMessageBytes    int64  `json:"smtp_max_message_bytes"`
+	Pop3Retention          string `json:"pop3_retention"`
+	Pop3RetentionDays      int64  `json:"pop3_retention_days"`
+	Pop3DeleteOnEmptyTrash bool   `json:"pop3_delete_on_empty_trash"`
 }
 
 type MailAccountSyncState struct {
@@ -778,6 +781,18 @@ type MailOutbox struct {
 	RemoteDraftUid              int64  `json:"remote_draft_uid"`
 	RemoteDraftMessageID        string `json:"remote_draft_message_id"`
 	RemoteDraftPendingMessageID string `json:"remote_draft_pending_message_id"`
+}
+
+type MailPop3Seen struct {
+	ID              int64  `json:"id"`
+	WorkspaceID     string `json:"workspace_id"`
+	MailAccountID   string `json:"mail_account_id"`
+	Uidl            string `json:"uidl"`
+	Fingerprint     string `json:"fingerprint"`
+	MailMessageID   string `json:"mail_message_id"`
+	DownloadedAt    string `json:"downloaded_at"`
+	DeleteRequested bool   `json:"delete_requested"`
+	ServerDeletedAt string `json:"server_deleted_at"`
 }
 
 type MailRemoteImageSender struct {

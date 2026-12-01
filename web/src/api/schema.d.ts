@@ -1638,6 +1638,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/mail/accounts/{id}/pop3": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /** Choose when Outpost deletes a POP3 account's mail from its server */
+        patch: operations["updateMailAccountPOP3"];
+        trace?: never;
+    };
     "/api/v1/mail/accounts/{id}/reconnect": {
         parameters: {
             query?: never;
@@ -5128,6 +5145,20 @@ export interface components {
             session?: components["schemas"]["SessionResponse"];
             user?: components["schemas"]["UserProfileResponse"];
         };
+        MailAccountPOP3: {
+            /** @description True when deleting a message for good in Outpost (emptying Trash) also deletes it from the server. Off by default. */
+            delete_on_empty_trash: boolean;
+            /**
+             * @description keep leaves mail on the server (the default); days deletes it retention_days after Outpost downloads it; immediate deletes it once it is saved in Outpost.
+             * @enum {string}
+             */
+            retention: "keep" | "days" | "immediate";
+            /**
+             * Format: int64
+             * @description Days mail stays on the server when retention is days.
+             */
+            retention_days: number;
+        };
         MailAccountResource: {
             /** @enum {string} */
             auth_kind: "password" | "oauth";
@@ -5161,6 +5192,8 @@ export interface components {
             name: string;
             /** @description True when new messages from this account start in plain text. */
             plain_text_default: boolean;
+            /** @description Server retention, for a POP3 account only. */
+            pop3?: components["schemas"]["MailAccountPOP3"];
             /** @enum {string} */
             protocol: "imap" | "pop3";
             /**
@@ -7609,6 +7642,11 @@ export interface components {
             imap_security: "tls" | "starttls" | "local_bridge";
             /** @description IMAP login username. */
             imap_username: string;
+            /**
+             * @description Provider preset; pop3 tests the incoming server over POP3 instead of IMAP.
+             * @enum {string}
+             */
+            provider?: "gmail" | "microsoft365" | "fastmail" | "icloud" | "generic" | "pop3";
             /** @description Optional outgoing server. When set, SMTP is tested after IMAP. */
             smtp_host?: string;
             /** @description Defaults to the IMAP password. */
@@ -7733,6 +7771,20 @@ export interface components {
             saves_sent_mail?: boolean;
             /** @description Replacement PEM certificate to pin, or empty string to clear the pin. */
             tls_pinned_cert_pem?: string;
+        };
+        UpdateMailAccountPOP3InputBody: {
+            /** @description Whether deleting a message for good in Outpost also deletes it from the server. */
+            delete_on_empty_trash: boolean;
+            /**
+             * @description keep leaves mail on the server; days deletes it retention_days after Outpost downloads it; immediate deletes it once it is saved in Outpost.
+             * @enum {string}
+             */
+            retention: "keep" | "days" | "immediate";
+            /**
+             * Format: int64
+             * @description Days mail stays on the server when retention is days.
+             */
+            retention_days: number;
         };
         UpdateMailIdentityBody: {
             display_name?: string;
@@ -18156,6 +18208,128 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["MailFolderRolesOutputBody"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Precondition Failed */
+            412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Too Many Requests */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    updateMailAccountPOP3: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Optional optimistic concurrency ETag. */
+                "If-Match"?: string;
+            };
+            path: {
+                /** @description Mail Account identifier (mac_...). */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateMailAccountPOP3InputBody"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    ETag?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MailAccountResource"];
                 };
             };
             /** @description Bad Request */

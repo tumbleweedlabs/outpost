@@ -13,8 +13,8 @@ test('picks provider presets, warns on Advanced TLS pinned cert, connects via Lo
   const picker = form.getByTestId('mail-provider-picker');
   const guide = form.getByTestId('mail-provider-guide');
 
-  // Provider picker lists all six presets with POP3/SMTP disabled until its own ticket.
-  await expect(picker.getByRole('radio', { name: /^POP3\/SMTP/ })).toBeDisabled();
+  // Provider picker lists all six presets, POP3/SMTP included.
+  await expect(picker.getByRole('radio', { name: /^POP3\/SMTP/ })).toBeEnabled();
 
   // Picking Gmail fills servers, ports, TLS, saves-sent-mail, and OAuth/app-password guidance.
   await picker.getByRole('radio', { name: /^Gmail/ }).check();

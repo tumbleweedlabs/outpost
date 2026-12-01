@@ -546,6 +546,13 @@ func (s *Service) ensureSnoozedFolder(ctx context.Context, workspaceID, accountI
 		// The User chose no Snoozed folder, or one that is gone.
 		return &FolderRoleMissingError{Role: RoleSnoozed}
 	}
+	local, err := localAccountTx(ctx, q, workspaceID, accountID)
+	if err != nil {
+		return err
+	}
+	if local {
+		return s.ensureLocalSnoozedFolder(ctx, workspaceID, accountID) // POP3: no server to create it on
+	}
 
 	sess, ctx, closeFn, err := s.openTriageSession(ctx, workspaceID, accountID)
 	if err != nil {
