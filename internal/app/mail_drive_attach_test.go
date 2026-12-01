@@ -281,10 +281,10 @@ func TestMailAttachFromDriveOverLimitOffersShareLink(t *testing.T) {
 	}
 
 	d = f.saveDraft(t, d, map[string]any{
-		"account_id": f.account.ID,
-		"to":         []map[string]string{{"address": "bob@example.test"}},
-		"subject":    "Big presentation",
-		"body_html":  `<p>Too large to attach, download here: <a href="` + link.URL + `">Big deck for Bob</a></p>`,
+		"account_id":  f.account.ID,
+		"to":          []map[string]string{{"address": "bob@example.test"}},
+		"subject":     "Big presentation",
+		"body_html":   `<p>Too large to attach, download here: <a href="` + link.URL + `">Big deck for Bob</a></p>`,
 		"attachments": []map[string]string{},
 	})
 
