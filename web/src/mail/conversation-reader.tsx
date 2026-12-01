@@ -1,5 +1,5 @@
 import { ArrowLeft, ChevronsDownUp, ChevronsUpDown, Code2, MailCheck, MailOpen, Paperclip, Star } from 'lucide-react';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import {
   useMailConversation,
   useMailMessage,
@@ -27,6 +27,8 @@ interface ConversationReaderProps {
   markReadDelay: MarkReadDelay;
   accountsByID: Map<string, MailAccount>;
   showAccount: boolean;
+  /** Archive, trash and the other triage buttons for this conversation. */
+  actions?: ReactNode;
   onBack: () => void;
 }
 
@@ -42,6 +44,7 @@ export function ConversationReader({
   markReadDelay,
   accountsByID,
   showAccount,
+  actions,
   onBack,
 }: ConversationReaderProps) {
   const conversationQuery = useMailConversation(userID, threadID, includeTrash);
@@ -123,6 +126,7 @@ export function ConversationReader({
           <span>Back to list</span>
         </button>
         <div className="mail-reader-actions" aria-label="Conversation actions">
+          {actions}
           <button
             type="button"
             className="secondary-button mail-toolbar-btn"

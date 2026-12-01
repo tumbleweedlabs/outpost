@@ -42,6 +42,11 @@ import { MailAttachments } from './attachments';
 import { MailHTMLBody } from './html-body';
 import { MailSourceDialog } from './source-dialog';
 import { MailLayoutPicker, useMailLayout } from './reading-layout';
+import { configuredShortcuts, type ShortcutActionId } from '../shortcuts/registry';
+import { useShortcuts } from '../shortcuts/use-shortcuts';
+import { useShellState } from '../shell/state';
+import { availableActions, MailBulkBar, MailMessageActions, RowCheckbox, SelectAllCheckbox, useRowSelection } from './triage';
+import { movingActions, useMailAction, type MailMessageAction } from './triage-api';
 import { isStackedViewport, MailReadingSplit } from './reading-split';
 import './mail.css';
 
@@ -289,6 +294,73 @@ export function MailPage({ userID }: { userID: string }) {
     selection.kind === 'folder' ? folders.find((f) => f.id === selection.id)?.role : undefined;
   const includeTrash = selectedFolderRole === 'trash' || selectedFolderRole === 'spam';
 
+  // Triage: checked rows, the actions this folder offers, and the action runner.
+  const actionScopeRole = selection.kind === 'folder' ? selectedFolderRole : selection.id === 'all_inboxes' ? 'inbox' : undefined;
+  const actions = useMemo(() => availableActions(actionScopeRole), [actionScopeRole]);
+  const rowIDs = useMemo(() => visibleRows.map((row) => row.id), [visibleRows]);
+  const checked = useRowSelection(rowIDs, `${selection.kind}:${selection.id}:${grouping}`);
+  const mailAction = useMailAction(userID);
+
+  /** The checked rows, or the open row when nothing is checked. */
+  function actionTargets(): ListRow[] {
+    if (checked.ids.size > 0) return visibleRows.filter((row) => checked.has(row.id));
+    return selectedSummary ? [selectedSummary] : [];
+  }
+
+  function runAction(action: MailMessageAction, rows: ListRow[] = actionTargets()) {
+    if (rows.length === 0 || !actions.has(action)) return;
+    const ids = rows.map((row) => row.id);
+    // Archive, trash and the other moves open the next message in the list.
+    if (movingActions.has(action) && selectedMessageID && ids.includes(selectedMessageID)) {
+      const gone = new Set(ids);
+      const index = visibleRows.findIndex((row) => row.id === selectedMessageID);
+      const next =
+        visibleRows.slice(index + 1).find((row) => !gone.has(row.id)) ??
+        visibleRows.slice(0, Math.max(index, 0)).reverse().find((row) => !gone.has(row.id));
+      setSelectedMessageID(next?.id ?? null);
+      setSelectionSeq((n) => n + 1);
+      setSourceOpen(false);
+    }
+    mailAction.mutate({
+      action,
+      rowIDs: ids,
+      folderID: selection.kind === 'folder' ? selection.id : undefined,
+      view: selection.kind === 'unified' ? selection.id : undefined,
+    });
+  }
+
+  function moveOpenRow(step: 1 | -1) {
+    if (visibleRows.length === 0) return;
+    const index = visibleRows.findIndex((row) => row.id === selectedMessageID);
+    const target = index < 0 ? visibleRows[0] : visibleRows[index + step];
+    if (!target) return;
+    handleSelectMessage(target.id);
+    requestAnimationFrame(() =>
+      document.querySelector(`[data-row-id="${CSS.escape(target.id)}"]`)?.scrollIntoView({ block: 'nearest' }),
+    );
+  }
+
+  const overlay = useShellState((state) => state.overlay);
+  const emailShortcuts = useMemo(
+    () => configuredShortcuts(prefsQuery.data?.shortcuts).filter(({ scope }) => scope === 'Email'),
+    [prefsQuery.data?.shortcuts],
+  );
+  useShortcuts((action: ShortcutActionId) => {
+    const rows = actionTargets();
+    switch (action) {
+      case 'mail.next': moveOpenRow(1); break;
+      case 'mail.previous': moveOpenRow(-1); break;
+      case 'mail.archive': runAction('archive', rows); break;
+      case 'mail.trash': runAction('trash', rows); break;
+      case 'mail.flag': runAction(rows.every((row) => row.isFlagged) ? 'unflag' : 'flag', rows); break;
+      case 'mail.toggleRead':
+        if (!grouping && checked.ids.size === 0 && activeMessage) handleToggleRead();
+        else runAction(rows.some((row) => !row.isRead) ? 'mark_read' : 'mark_unread', rows);
+        break;
+      case 'mail.select': if (selectedSummary) checked.toggle(selectedSummary.id, false); break;
+    }
+  }, overlay !== null, emailShortcuts);
+
   function selectView(next: Selection) {
     setSelection(next);
     setSelectedMessageID(null);
@@ -464,6 +536,12 @@ export function MailPage({ userID }: { userID: string }) {
             list={
               <section className="mail-list-pane" aria-label="Message list" data-testid="mail-list-pane">
                 <header className="mail-list-header">
+                  <SelectAllCheckbox
+                    selected={checked.ids.size}
+                    total={visibleRows.length}
+                    onSelectAll={checked.selectAll}
+                    onClear={checked.clear}
+                  />
                   <div className="mail-list-title">
                     <h2>{headingLabel}</h2>
                     <span className="mail-list-count">{visibleRows.length}</span>
@@ -489,6 +567,23 @@ export function MailPage({ userID }: { userID: string }) {
                     <RefreshCw size={15} className={syncAccount.isPending ? 'mail-spin' : undefined} aria-hidden="true" />
                   </button>
                 </header>
+
+                {checked.ids.size > 0 && (
+                  <MailBulkBar
+                    count={checked.ids.size}
+                    available={actions}
+                    pending={mailAction.isPending}
+                    onAction={(action) => runAction(action)}
+                    onClear={checked.clear}
+                  />
+                )}
+
+                {mailAction.isError && (
+                  <div className="mail-sync-banner" role="alert" data-testid="mail-action-error">
+                    <AlertTriangle size={15} aria-hidden="true" />
+                    <span>{mailAction.error.message}</span>
+                  </div>
+                )}
 
                 {accounts.some((a) => a.state === 'reauthorization_required' || a.state === 'error') && (
                   <div className="mail-sync-banner" role="alert">
@@ -519,7 +614,17 @@ export function MailPage({ userID }: { userID: string }) {
                         const isSelected = selectedSummary?.id === row.id;
                         const msgAccount = accountsByID.get(row.accountID);
                         return (
-                          <li key={row.id}>
+                          <li
+                            key={row.id}
+                            className="mail-row-item"
+                            data-row-id={row.id}
+                            data-selected={checked.has(row.id) ? 'true' : undefined}
+                          >
+                            <RowCheckbox
+                              checked={checked.has(row.id)}
+                              label={`Select ${row.subject || '(No subject)'}`}
+                              onToggle={(range) => checked.toggle(row.id, range)}
+                            />
                             <button
                               type="button"
                               className="mail-message-row"
@@ -588,6 +693,14 @@ export function MailPage({ userID }: { userID: string }) {
                     markReadDelay={markReadDelay}
                     accountsByID={accountsByID}
                     showAccount={showMultipleAccounts}
+                    actions={
+                      <MailMessageActions
+                        available={actions}
+                        flagged={selectedSummary.isFlagged}
+                        pending={mailAction.isPending}
+                        onAction={(action) => runAction(action, [selectedSummary])}
+                      />
+                    }
                     onBack={() => {
                       setSelectedMessageID(null);
                       setSourceOpen(false);
@@ -608,6 +721,12 @@ export function MailPage({ userID }: { userID: string }) {
                         <span>Back to list</span>
                       </button>
                       <div className="mail-reader-actions" aria-label="Message actions">
+                        <MailMessageActions
+                          available={actions}
+                          flagged={selectedSummary.isFlagged}
+                          pending={mailAction.isPending}
+                          onAction={(action) => runAction(action, [selectedSummary])}
+                        />
                         <button
                           type="button"
                           className="secondary-button mail-toolbar-btn"

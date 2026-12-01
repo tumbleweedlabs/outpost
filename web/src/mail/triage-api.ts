@@ -1,0 +1,67 @@
+import { useMutation, useQueryClient, type InfiniteData } from '@tanstack/react-query';
+import { apiClient } from '../api/client';
+import { requireData } from '../api/result';
+import type { components } from '../api/schema';
+import { mailFoldersKey, type MailView } from './api';
+
+export type MailMessageAction = components['schemas']['MailMessageActionRequest']['action'];
+
+/** Actions that take the messages out of the folder the User is looking at. */
+export const movingActions: ReadonlySet<MailMessageAction> = new Set(['archive', 'trash', 'delete', 'spam', 'not_spam', 'move']);
+
+export interface MailActionRequest {
+  action: MailMessageAction;
+  /** Row IDs: thr_ for conversations, msg_ for single messages. */
+  rowIDs: string[];
+  /** The folder or view the rows come from; it scopes conversations. */
+  folderID?: string;
+  view?: MailView;
+  destinationFolderID?: string;
+}
+
+type Page = { items?: { id: string }[] | null };
+
+/**
+ * Runs a message action. Rows that leave the current list disappear from the
+ * cached pages at once; everything refetches when the server answers.
+ */
+export function useMailAction(userID: string) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: async (req: MailActionRequest) => {
+      const conversationIDs = req.rowIDs.filter((id) => id.startsWith('thr_'));
+      const messageIDs = req.rowIDs.filter((id) => !id.startsWith('thr_'));
+      return requireData(
+        await apiClient.POST('/api/v1/mail/messages/actions', {
+          body: {
+            action: req.action,
+            message_ids: messageIDs.length ? messageIDs : undefined,
+            conversation_ids: conversationIDs.length ? conversationIDs : undefined,
+            folder_id: req.folderID || undefined,
+            view: req.folderID ? undefined : req.view,
+            destination_folder_id: req.destinationFolderID || undefined,
+          },
+        }),
+      );
+    },
+    onMutate: async (req) => {
+      if (!movingActions.has(req.action)) return;
+      const gone = new Set(req.rowIDs);
+      for (const kind of ['conversations', 'messages'] as const) {
+        await queryClient.cancelQueries({ queryKey: ['mail', userID, kind] });
+        queryClient.setQueriesData<InfiniteData<Page>>({ queryKey: ['mail', userID, kind] }, (data) =>
+          data
+            ? { ...data, pages: data.pages.map((p) => ({ ...p, items: (p.items ?? []).filter((it) => !gone.has(it.id)) })) }
+            : data,
+        );
+      }
+    },
+    onSettled: () => {
+      void queryClient.invalidateQueries({ queryKey: ['mail', userID, 'conversations'] });
+      void queryClient.invalidateQueries({ queryKey: ['mail', userID, 'conversation'] });
+      void queryClient.invalidateQueries({ queryKey: ['mail', userID, 'messages'] });
+      void queryClient.invalidateQueries({ queryKey: ['mail', userID, 'message'] });
+      void queryClient.invalidateQueries({ queryKey: mailFoldersKey(userID) });
+    },
+  });
+}
