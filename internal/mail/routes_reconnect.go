@@ -12,7 +12,7 @@ type reconnectMailAccountInput struct {
 	IfMatch string `header:"If-Match" required:"false" doc:"Optional optimistic concurrency ETag."`
 	Body    struct {
 		IMAPPassword string  `json:"imap_password" minLength:"1" maxLength:"1024" writeOnly:"true" doc:"New IMAP password or app password. It is checked against the server before it is saved, and it is never returned."`
-		SMTPPassword *string `json:"smtp_password,omitempty" maxLength:"1024" writeOnly:"true" doc:"New SMTP password, when the outgoing server uses a different one. Leave it out to use the IMAP password."`
+		SMTPPassword *string `json:"smtp_password,omitempty" maxLength:"1024" writeOnly:"true" doc:"New SMTP password, when the outgoing server uses a different one. Leave it out to keep the saved SMTP password, or to use the IMAP password when there is none. It is checked against the server before it is saved."`
 	}
 }
 

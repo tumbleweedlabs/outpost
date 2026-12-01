@@ -120,7 +120,7 @@ export function MailReconnect({ userID, account }: { userID: string; account: Ma
                 checked={separateSMTP}
                 onChange={(event) => setSeparateSMTP(event.currentTarget.checked)}
               />
-              <span>Outgoing mail (SMTP) uses a different password</span>
+              <span>Also change the outgoing mail (SMTP) password</span>
             </label>
           )}
           {account.has_smtp && separateSMTP && (

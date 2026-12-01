@@ -13,7 +13,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/emersion/go-imap/v2"
 	"github.com/emersion/go-imap/v2/imapclient"
 
 	"github.com/tumbleweedlabs/outpost/internal/db/sqlcgen"
@@ -59,6 +58,9 @@ type IMAPConnectConfig struct {
 	// Unilateral receives what the server sends without being asked, such
 	// as EXISTS while the connection is in IDLE. Nil ignores it.
 	Unilateral *imapclient.UnilateralDataHandler
+	// sealed is the stored cipher Password came from, empty for credentials
+	// that are not saved yet.
+	sealed string
 }
 
 // IMAPTestResult summarizes a successful live IMAP connection test.
@@ -223,6 +225,7 @@ func (s *Service) IMAPConfigForAccount(ctx context.Context, workspaceID, userID,
 		Username:      row.ImapUsername,
 		Password:      creds.IMAPPassword,
 		PinnedCertPEM: row.TlsPinnedCertPem,
+		sealed:        creds.sealed,
 	}, nil
 }
 
@@ -314,11 +317,7 @@ func (s *Service) testIMAPConnection(ctx context.Context, cfg IMAPConnectConfig,
 	defer stopWatch()
 
 	if err := client.Login(username, cfg.Password).Wait(); err != nil {
-		var imapErr *imap.Error
-		if errors.As(err, &imapErr) && imapErr.Type == imap.StatusResponseTypeNo {
-			return IMAPTestResult{}, ErrMailAuthFailed
-		}
-		return IMAPTestResult{}, classifyDialError(err, cfg.Security == SecurityLocalBridge)
+		return IMAPTestResult{}, classifyLoginError(err, cfg.Security == SecurityLocalBridge)
 	}
 
 	mailboxes, err := client.List("", "*", nil).Collect()

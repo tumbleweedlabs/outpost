@@ -6322,7 +6322,7 @@ export interface components {
         ReconnectMailAccountInputBody: {
             /** @description New IMAP password or app password. It is checked against the server before it is saved, and it is never returned. */
             imap_password: string;
-            /** @description New SMTP password, when the outgoing server uses a different one. Leave it out to use the IMAP password. */
+            /** @description New SMTP password, when the outgoing server uses a different one. Leave it out to keep the saved SMTP password, or to use the IMAP password when there is none. It is checked against the server before it is saved. */
             smtp_password?: string;
         };
         RecoveryCodesResponseBody: {

@@ -73,7 +73,9 @@ SET state = sqlc.arg(state),
     last_error = sqlc.arg(last_error),
     last_synced_at = CASE WHEN sqlc.arg(last_synced_at) <> '' THEN sqlc.arg(last_synced_at) ELSE last_synced_at END,
     updated_at = sqlc.arg(updated_at)
-WHERE workspace_id = sqlc.arg(workspace_id) AND id = sqlc.arg(id);
+WHERE workspace_id = sqlc.arg(workspace_id) AND id = sqlc.arg(id)
+  -- A paused account stays paused until Reconnect resumes it.
+  AND state <> 'reauthorization_required';
 
 -- name: GetMailFolder :one
 SELECT *

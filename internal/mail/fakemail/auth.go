@@ -17,6 +17,7 @@ type authState struct {
 	memPassword string
 	failure     *imap.Error
 	attempts    int
+	smtpTries   int
 }
 
 // SetPassword changes the password the account accepts over IMAP and SMTP, as
@@ -42,6 +43,22 @@ func (a *Account) LoginAttempts() int {
 	a.auth.mu.Lock()
 	defer a.auth.mu.Unlock()
 	return a.auth.attempts
+}
+
+// SMTPAuthAttempts counts SMTP AUTH exchanges for this username, successful or
+// not, so a test can show a paused account stopped sending.
+func (a *Account) SMTPAuthAttempts() int {
+	a.auth.mu.Lock()
+	defer a.auth.mu.Unlock()
+	return a.auth.smtpTries
+}
+
+// checkSMTPAuth counts the attempt and reports whether password is accepted.
+func (a *Account) checkSMTPAuth(password string) bool {
+	a.auth.mu.Lock()
+	defer a.auth.mu.Unlock()
+	a.auth.smtpTries++
+	return password == a.auth.password
 }
 
 // Password returns the password the account accepts now.

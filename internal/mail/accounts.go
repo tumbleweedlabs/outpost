@@ -71,6 +71,9 @@ func (e *VersionConflictError) Unwrap() error { return ErrVersionConflict }
 type AccountCredentials struct {
 	IMAPPassword string `json:"imap_password,omitempty"`
 	SMTPPassword string `json:"smtp_password,omitempty"`
+	// sealed is the stored cipher these were decrypted from. A refused
+	// sign-in pauses the account only while it still holds this cipher.
+	sealed string
 }
 
 // EffectiveSMTPPassword returns SMTPPassword when set, falling back to IMAPPassword.
@@ -176,10 +179,16 @@ func (s *Service) AccountCredentials(ctx context.Context, workspaceID, userID, a
 	if err != nil {
 		return AccountCredentials{}, err
 	}
-	if row.CredentialCipher == "" {
+	// A paused account dials nothing until Reconnect saves new credentials.
+	if row.CredentialCipher == "" || row.State == accountStatePaused {
 		return AccountCredentials{}, ErrMailAuthFailed
 	}
-	raw, err := s.crypto.DecryptForUser(ctx, userID, row.ID, CredentialPurpose, row.CredentialCipher)
+	return s.openCredentials(ctx, userID, row.ID, row.CredentialCipher)
+}
+
+// openCredentials decrypts a stored credential cipher.
+func (s *Service) openCredentials(ctx context.Context, userID, accountID, cipher string) (AccountCredentials, error) {
+	raw, err := s.crypto.DecryptForUser(ctx, userID, accountID, CredentialPurpose, cipher)
 	if err != nil {
 		return AccountCredentials{}, err
 	}
@@ -188,6 +197,7 @@ func (s *Service) AccountCredentials(ctx context.Context, workspaceID, userID, a
 	if err := json.Unmarshal(raw, &creds); err != nil {
 		return AccountCredentials{}, err
 	}
+	creds.sealed = cipher
 	return creds, nil
 }
 

@@ -762,6 +762,8 @@ SET state = ?1,
     last_synced_at = CASE WHEN ?3 <> '' THEN ?3 ELSE last_synced_at END,
     updated_at = ?4
 WHERE workspace_id = ?5 AND id = ?6
+  -- A paused account stays paused until Reconnect resumes it.
+  AND state <> 'reauthorization_required'
 `
 
 type UpdateMailAccountSyncResultParams struct {
