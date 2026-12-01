@@ -2,8 +2,8 @@ import { useQuery } from '@tanstack/react-query';
 import { apiClient } from '../../api/client';
 import { checkResponse, requireData } from '../../api/result';
 import type { components } from '../../api/schema';
-import { fieldsFromDraft, type MailDraft } from '../compose/drafts';
-import { openCompose } from '../compose/store';
+import type { MailDraft } from '../compose/drafts';
+import { reopenDraft, type ReplyOrigin } from '../compose/store';
 
 export type OutboxEntry = components['schemas']['MailOutboxResource'];
 
@@ -43,8 +43,9 @@ export async function discardOutboxEntry(id: string): Promise<void> {
 }
 
 // undoAndReopen pulls a message back out of the Outbox and opens it in the
-// composer as the draft it was sent from.
-export async function undoAndReopen(id: string) {
+// composer as the draft it was sent from, keeping a reply inline if its
+// conversation is still open.
+export async function undoAndReopen(id: string, origin?: ReplyOrigin) {
   const draft = await undoSend(id);
-  await openCompose({ ...fieldsFromDraft(draft), draft: { id: draft.id, etag: draft.etag } });
+  await reopenDraft(draft, origin);
 }

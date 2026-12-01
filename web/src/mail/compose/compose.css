@@ -20,7 +20,7 @@
     box-shadow: var(--shadow-overlay);
   }
 
-  .compose-sheet:not(:popover-open):not([data-view="window"]) { display: none; }
+  .compose-sheet:not(:popover-open):not([data-view="window"], [data-view="inline"]) { display: none; }
 
   .compose-sheet[data-view="minimized"] {
     block-size: auto;
@@ -76,6 +76,12 @@
   .compose-subject {
     @apply min-w-0 flex-1 bg-transparent py-2 text-sm;
     outline: none;
+  }
+
+  .compose-from-note {
+    @apply shrink-0 px-3 py-1.5 text-xs;
+    color: var(--text-secondary);
+    border-block-end: 1px solid var(--border-hairline);
   }
 
   .compose-recipients { align-items: flex-start; }
@@ -288,4 +294,47 @@
   }
 
   .compose-notice .text-button { @apply shrink-0 px-1.5 text-sm font-semibold; }
+
+  /* A reply inline at the top of its conversation: part of the page, so it
+     grows with what is typed and scrolls with the messages below it. */
+  .compose-sheet[data-view="inline"] {
+    position: static;
+    inline-size: auto;
+    block-size: auto;
+    border-radius: 0.5rem;
+    box-shadow: none;
+  }
+
+  /* No fixed height to share out: the editor takes the height of what is in it. */
+  .compose-sheet[data-view="inline"] .compose-editor { flex: none; }
+
+  .compose-sheet[data-view="inline"] .compose-editor-scroll {
+    min-block-size: 8rem;
+    max-block-size: 60dvh;
+  }
+
+  /* The original message below a reply or forward. */
+  .compose-quote {
+    @apply shrink-0 px-3 py-2;
+    border-block-start: 1px solid var(--border-hairline);
+    max-block-size: 40%;
+    overflow-y: auto;
+  }
+
+  .compose-sheet[data-view="inline"] .compose-quote { max-block-size: none; }
+
+  .compose-quote-summary {
+    @apply w-fit cursor-pointer rounded px-1.5 py-0.5 text-xs;
+    color: var(--text-secondary);
+  }
+
+  .compose-quote-summary:hover { background: var(--bg-hover); color: var(--text-primary); }
+
+  .compose-quote-content {
+    min-block-size: 0;
+    color: var(--text-secondary);
+  }
+
+  .compose-quote-actions { @apply flex flex-wrap gap-1.5 px-3 pb-1; }
+  .compose-quote-actions .secondary-button { @apply inline-flex items-center gap-1.5 text-xs; }
 }

@@ -3,8 +3,8 @@ import { useEffect, useState } from 'react';
 import { Standalone } from '../../account/standalone';
 import { APIError } from '../../api/result';
 import { ComposeSheet } from './compose-sheet';
-import { fieldsFromDraft, getDraft } from './drafts';
-import type { ComposeSession } from './store';
+import { getDraft } from './drafts';
+import { seedFromDraft, type ComposeSession } from './store';
 import './compose.css';
 
 // A draft popped out of the docked sheet into its own browser window.
@@ -33,7 +33,7 @@ export function ComposeWindow({ userID, draftID }: { userID: string; draftID: st
   }
   if (!data) return <Standalone title="Opening draft…" />;
 
-  const session: ComposeSession = { key: 0, seed: { ...fieldsFromDraft(data), draft: { id: data.id, etag: data.etag } } };
+  const session: ComposeSession = { key: 0, seed: seedFromDraft(data), placement: 'docked' };
   return (
     <ComposeSheet userID={userID} session={session} mode="window"
       onDone={() => {
