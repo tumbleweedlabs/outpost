@@ -301,6 +301,7 @@ func RegisterRoutes(deps RouteDeps) {
 	registerAccountExtraRoutes(deps)
 	registerMessageRoutes(deps)
 	registerFolderRoutes(deps)
+	registerHTMLRoutes(deps)
 }
 
 func requireMailService(ctx context.Context, deps RouteDeps) (*Service, *authctx.Principal, error) {
