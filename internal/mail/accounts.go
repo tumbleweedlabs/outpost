@@ -826,6 +826,11 @@ func normalizeCreateAccount(in CreateAccountParams) (CreateAccountParams, string
 		}
 	}
 
+	if out.OAuthGrantID != "" && (out.IMAPSecurity == SecurityLocalBridge || out.SMTPSecurity == SecurityLocalBridge) {
+		// An access token opens the whole mailbox, so it only travels over TLS.
+		return out, "", fmt.Errorf("%w: an account that signs in with %s needs TLS or STARTTLS, not Local bridge", ErrInvalidAccount, preset.Name)
+	}
+
 	var pinnedSHA string
 	out.TLSPinnedCertPEM = strings.TrimSpace(in.TLSPinnedCertPEM)
 	if out.TLSPinnedCertPEM != "" {

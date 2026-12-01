@@ -19,6 +19,7 @@ import (
 	"github.com/tumbleweedlabs/outpost/internal/db"
 	"github.com/tumbleweedlabs/outpost/internal/db/sqlcgen"
 	"github.com/tumbleweedlabs/outpost/internal/id"
+	"github.com/tumbleweedlabs/outpost/internal/jobs"
 	"github.com/tumbleweedlabs/outpost/internal/mail/fakemail"
 	"github.com/tumbleweedlabs/outpost/internal/outbound"
 )
@@ -54,7 +55,8 @@ func (e *rotatingTokenEndpoint) ServeHTTP(w http.ResponseWriter, req *http.Reque
 // TestOAuthConcurrentSignInsRefreshOnce shows that connections which all hold
 // the expired token sign in with one refresh between them. Microsoft retires
 // a refresh token once it is used, so a second refresh would be refused and
-// pause the account.
+// pause the account. The refresh is not taken for a Reconnect: a sync that
+// started before it reports its own result, and IDLE keeps its connection.
 func TestOAuthConcurrentSignInsRefreshOnce(t *testing.T) {
 	t.Parallel()
 	const connections = 4
@@ -198,6 +200,11 @@ func TestOAuthConcurrentSignInsRefreshOnce(t *testing.T) {
 		}
 		t.Cleanup(conns[i].close)
 	}
+	syncBefore, err := store.Queries().GetMailAccountForSync(ctx, sqlcgen.GetMailAccountForSyncParams{WorkspaceID: workspaceID, ID: accountID})
+	if err != nil {
+		t.Fatalf("GetMailAccountForSync: %v", err)
+	}
+	idleBefore := idleKeyFor(t, store, accountID)
 	clk.Advance(time.Hour)
 	seenBefore := len(box.OAuthTokensSeen())
 
@@ -244,4 +251,29 @@ func TestOAuthConcurrentSignInsRefreshOnce(t *testing.T) {
 	if errs := fake.SASLFramingErrors(); len(errs) > 0 {
 		t.Fatalf("the mail server saw badly framed sign-ins: %q", errs)
 	}
+	resynced, err := svc.resyncIfReconnected(ctx, jobs.RunContext{}, syncBefore)
+	if err != nil {
+		t.Fatalf("resyncIfReconnected: %v", err)
+	}
+	if resynced {
+		t.Fatal("a sync that began before the token refresh took it for a Reconnect")
+	}
+	if after := idleKeyFor(t, store, accountID); after != idleBefore {
+		t.Fatal("the token refresh would restart the account's IDLE connection")
+	}
+}
+
+func idleKeyFor(t *testing.T, store *db.Store, accountID string) string {
+	t.Helper()
+	rows, err := store.Queries().ListIdleMailAccounts(t.Context())
+	if err != nil {
+		t.Fatalf("ListIdleMailAccounts: %v", err)
+	}
+	for _, row := range rows {
+		if row.ID == accountID {
+			return idleKey(row)
+		}
+	}
+	t.Fatalf("account %s is not listed for IDLE", accountID)
+	return ""
 }

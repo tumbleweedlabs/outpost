@@ -42,6 +42,7 @@ SELECT
     m.imap_security,
     m.imap_username,
     m.credential_cipher,
+    m.credential_generation,
     m.tls_pinned_cert_sha256,
     u.id AS user_id
 FROM mail_accounts m

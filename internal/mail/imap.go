@@ -262,17 +262,19 @@ func (s *Service) DialAccountIMAP(ctx context.Context, workspaceID, userID, acco
 // TestSavedAccountConnection runs a live IMAP connection test using a saved
 // Mail Account's stored settings, credentials, and pinned certificate.
 func (s *Service) TestSavedAccountConnection(ctx context.Context, workspaceID, userID, accountID string) (IMAPTestResult, error) {
-	cfg, err := s.IMAPConfigForAccount(ctx, workspaceID, userID, accountID)
-	if err != nil {
-		return IMAPTestResult{}, err
-	}
 	// Use the account's one command connection slot so testing a saved account
-	// never opens a third IMAP connection beside IDLE and sync.
+	// never opens a third IMAP connection beside IDLE and sync. The
+	// credentials load inside it, so a pause or refresh by the connection
+	// that held the slot is seen.
 	var res IMAPTestResult
-	err = s.withCommandSlot(ctx, accountID, func() error {
-		var testErr error
-		res, testErr = s.testIMAPConnection(ctx, cfg, false)
-		return testErr
+	var cfg IMAPConnectConfig
+	err := s.withCommandSlot(ctx, accountID, func() error {
+		var err error
+		if cfg, err = s.IMAPConfigForAccount(ctx, workspaceID, userID, accountID); err != nil {
+			return err
+		}
+		res, err = s.testIMAPConnection(ctx, cfg, false)
+		return err
 	})
 	if errors.Is(err, ErrMailAuthFailed) {
 		// The saved password was refused: pause the account as a sync would,

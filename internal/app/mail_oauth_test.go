@@ -58,8 +58,14 @@ type mailTokenEndpoint struct {
 	// removes Outpost's access.
 	revoked bool
 	// down answers 503, as during a provider outage.
-	down     bool
-	requests int
+	down bool
+	// throttled answers 429 carrying invalid_grant, which is still a rate
+	// limit and not a revoked grant.
+	throttled bool
+	// mailRefuses issues tokens the mail server does not accept, as when the
+	// mailbox's IMAP access is switched off while the grant stands.
+	mailRefuses bool
+	requests    int
 	// issued lists every access and refresh token handed out.
 	issued []string
 }
@@ -79,6 +85,10 @@ func (e *mailTokenEndpoint) ServeHTTP(w http.ResponseWriter, req *http.Request) 
 	}
 	if e.down {
 		fail(http.StatusServiceUnavailable, "temporarily_unavailable")
+		return
+	}
+	if e.throttled {
+		fail(http.StatusTooManyRequests, "invalid_grant")
 		return
 	}
 	if req.PostForm.Get("client_id") != "outpost-client" || req.PostForm.Get("client_secret") != "client secret" {
@@ -113,7 +123,9 @@ func (e *mailTokenEndpoint) ServeHTTP(w http.ResponseWriter, req *http.Request) 
 		return
 	}
 	access := fmt.Sprintf("mail-access-%d-%d", e.codes, e.refreshes)
-	e.box.SetAccessToken(access)
+	if !e.mailRefuses {
+		e.box.SetAccessToken(access)
+	}
 	e.issued = append(e.issued, access, e.refresh)
 	body := map[string]any{"access_token": access, "token_type": "Bearer", "expires_in": int(tokenLifetime.Seconds())}
 	if grantType == "authorization_code" || e.rotate {
@@ -651,7 +663,9 @@ func TestMailOAuthMicrosoftRefreshHTTP(t *testing.T) {
 // TestMailOAuthTokenEndpointDownKeepsRetryingHTTP shows a provider whose token
 // endpoint is down does not pause the account: the sync fails with an error,
 // nothing signs in with the expired token, and the next poll recovers by
-// itself.
+// itself. A rate limit is not a revoked grant either, and neither is a mail
+// server that refuses a token the provider just renewed: only the User can
+// fix that, but a Reconnect would not.
 func TestMailOAuthTokenEndpointDownKeepsRetryingHTTP(t *testing.T) {
 	t.Parallel()
 	f := newMailOAuthFixture(t, "gmail", []string{fakemail.MechOAuthBearer}, false)
@@ -675,7 +689,27 @@ func TestMailOAuthTokenEndpointDownKeepsRetryingHTTP(t *testing.T) {
 	if got, _ := getMailAccountHTTP(t, f.isolationFixture, acct.ID); got.State != "ready" {
 		t.Fatalf("account after the token endpoint recovered = %+v", got)
 	}
-	f.assertNoTokenLeaked(t, string(raw))
+
+	f.token.set(func(e *mailTokenEndpoint) { e.throttled = true })
+	f.advanceWhenSyncsSettled(t, tokenLifetime)
+	triggerMailSyncAndWaitSSE(t, f.isolationFixture, f.stream, f.aliceCookie, acct.ID, "failed")
+	if got, _ := getMailAccountHTTP(t, f.isolationFixture, acct.ID); got.State != "error" {
+		t.Fatalf("account while the token endpoint rate-limits = %+v, want state error", got)
+	}
+
+	f.token.set(func(e *mailTokenEndpoint) { e.throttled, e.mailRefuses = false, true })
+	f.box.SetAccessToken("refused-by-server")
+	refreshesBefore := 0
+	f.token.set(func(e *mailTokenEndpoint) { refreshesBefore = e.refreshes })
+	triggerMailSyncAndWaitSSE(t, f.isolationFixture, f.stream, f.aliceCookie, acct.ID, "failed")
+	if _, refreshes := f.token.counts(); refreshes <= refreshesBefore {
+		t.Fatal("the sign-in did not renew the token the mail server refused")
+	}
+	got, raw2 := getMailAccountHTTP(t, f.isolationFixture, acct.ID)
+	if got.State != "error" || !strings.Contains(got.LastError, "try again") {
+		t.Fatalf("account whose mail server refuses a renewed token = %+v, want state error, not paused", got)
+	}
+	f.assertNoTokenLeaked(t, string(raw), string(raw2))
 }
 
 // TestMailOAuthRevokedPausesUntilReconnectHTTP revokes Outpost's access at
