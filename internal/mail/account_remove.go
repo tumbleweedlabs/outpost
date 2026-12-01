@@ -7,10 +7,12 @@ import (
 	"errors"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/tumbleweedlabs/outpost/internal/db"
 	"github.com/tumbleweedlabs/outpost/internal/db/sqlcgen"
 	"github.com/tumbleweedlabs/outpost/internal/id"
+	"github.com/tumbleweedlabs/outpost/internal/jobs"
 	wsync "github.com/tumbleweedlabs/outpost/internal/sync"
 )
 
@@ -20,33 +22,111 @@ import (
 type activeOpTracker struct {
 	mu     sync.Mutex
 	nextID uint64
-	byAcct map[string]map[uint64]context.CancelFunc
-	byWS   map[string]map[uint64]context.CancelFunc
+	byAcct map[string]map[uint64]*trackedOp
+	byWS   map[string]map[uint64]*trackedOp
+	// removing holds the removals in progress per account. While one is
+	// there a new operation starts already cancelled.
+	removing map[string]*accountRemoval
 }
+
+type trackedOp struct {
+	cancel context.CancelFunc
+	done   chan struct{}
+	// watch is the job this operation runs in, if any (see endsQuietlyOnRemoval).
+	watch *removalWatch
+}
+
+// accountRemoval is one account's removal in progress. done closes once the
+// removal has committed or failed.
+type accountRemoval struct {
+	count int
+	done  chan struct{}
+}
+
+// removalWatch records that a removal cut one of a job's operations short.
+type removalWatch struct {
+	mu        sync.Mutex
+	accountID string
+	removed   <-chan struct{}
+}
+
+type removalWatchKey struct{}
+
+func (w *removalWatch) cut(accountID string, removed <-chan struct{}) {
+	if w == nil {
+		return
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.accountID == "" {
+		w.accountID, w.removed = accountID, removed
+	}
+}
+
+// endsQuietlyOnRemoval wraps a job handler. A job whose connection was
+// closed because its account is being removed would otherwise fail, since
+// the account's rows are still there until the removal commits. It waits for
+// the removal to finish instead, and ends cleanly if the account is gone.
+func (s *Service) endsQuietlyOnRemoval(h jobs.HandlerFunc) jobs.HandlerFunc {
+	return func(ctx context.Context, rc jobs.RunContext) error {
+		w := &removalWatch{}
+		err := h(context.WithValue(ctx, removalWatchKey{}, w), rc)
+		if err == nil {
+			return nil
+		}
+		w.mu.Lock()
+		accountID, removed := w.accountID, w.removed
+		w.mu.Unlock()
+		if accountID == "" {
+			return err
+		}
+		select {
+		case <-removed:
+		case <-ctx.Done():
+			return err
+		}
+		_, gerr := s.store.Queries().GetMailAccount(ctx, sqlcgen.GetMailAccountParams{WorkspaceID: rc.Job.WorkspaceID, ID: accountID})
+		if errors.Is(gerr, sql.ErrNoRows) {
+			return nil
+		}
+		return err
+	}
+}
+
+// removalWaitLimit bounds how long removal waits for the account's
+// connections to close after cancelling them.
+const removalWaitLimit = 30 * time.Second
 
 // trackAccountOp returns a child context of parent that is cancelled if
 // accountID is removed or workspaceID is revoked. Call stop when finished.
 func (s *Service) trackAccountOp(parent context.Context, workspaceID, accountID string) (context.Context, func()) {
 	ctx, cancel := context.WithCancel(parent)
+	op := &trackedOp{cancel: cancel, done: make(chan struct{})}
+	op.watch, _ = parent.Value(removalWatchKey{}).(*removalWatch)
 	t := &s.ops
 	t.mu.Lock()
 	t.nextID++
 	opID := t.nextID
 	if t.byAcct == nil {
-		t.byAcct = make(map[string]map[uint64]context.CancelFunc)
-		t.byWS = make(map[string]map[uint64]context.CancelFunc)
+		t.byAcct = make(map[string]map[uint64]*trackedOp)
+		t.byWS = make(map[string]map[uint64]*trackedOp)
 	}
 	if accountID != "" {
-		if t.byAcct[accountID] == nil {
-			t.byAcct[accountID] = make(map[uint64]context.CancelFunc)
+		if r := t.removing[accountID]; r != nil {
+			// The account is being removed: nothing new may talk to it.
+			op.watch.cut(accountID, r.done)
+			cancel()
 		}
-		t.byAcct[accountID][opID] = cancel
+		if t.byAcct[accountID] == nil {
+			t.byAcct[accountID] = make(map[uint64]*trackedOp)
+		}
+		t.byAcct[accountID][opID] = op
 	}
 	if workspaceID != "" {
 		if t.byWS[workspaceID] == nil {
-			t.byWS[workspaceID] = make(map[uint64]context.CancelFunc)
+			t.byWS[workspaceID] = make(map[uint64]*trackedOp)
 		}
-		t.byWS[workspaceID][opID] = cancel
+		t.byWS[workspaceID][opID] = op
 	}
 	t.mu.Unlock()
 	var once sync.Once
@@ -67,6 +147,7 @@ func (s *Service) trackAccountOp(parent context.Context, workspaceID, accountID 
 				}
 			}
 			t.mu.Unlock()
+			close(op.done)
 		})
 	}
 }
@@ -75,15 +156,8 @@ func (s *Service) cancelAccountOps(accountID string) {
 	if s == nil || accountID == "" {
 		return
 	}
-	t := &s.ops
-	t.mu.Lock()
-	cancels := make([]context.CancelFunc, 0, len(t.byAcct[accountID]))
-	for _, fn := range t.byAcct[accountID] {
-		cancels = append(cancels, fn)
-	}
-	t.mu.Unlock()
-	for _, fn := range cancels {
-		fn()
+	for _, op := range s.ops.snapshot(s.ops.byAcctLocked, accountID) {
+		op.cancel()
 	}
 }
 
@@ -91,15 +165,70 @@ func (s *Service) cancelWorkspaceOps(workspaceID string) {
 	if s == nil || workspaceID == "" {
 		return
 	}
+	for _, op := range s.ops.snapshot(s.ops.byWSLocked, workspaceID) {
+		op.cancel()
+	}
+}
+
+func (t *activeOpTracker) byAcctLocked(key string) map[uint64]*trackedOp { return t.byAcct[key] }
+func (t *activeOpTracker) byWSLocked(key string) map[uint64]*trackedOp   { return t.byWS[key] }
+
+func (t *activeOpTracker) snapshot(index func(string) map[uint64]*trackedOp, key string) []*trackedOp {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	m := index(key)
+	ops := make([]*trackedOp, 0, len(m))
+	for _, op := range m {
+		ops = append(ops, op)
+	}
+	return ops
+}
+
+// beginAccountRemoval stops every connection of accountID before the
+// account's rows are deleted: new operations start cancelled, running ones
+// are cancelled, and it waits until they have ended (or ctx ends, or
+// removalWaitLimit passes). A POP3 session that already sent DELE therefore
+// never reaches QUIT, so the provider keeps those messages. Call the
+// returned func once the removal has committed or failed.
+func (s *Service) beginAccountRemoval(ctx context.Context, accountID string) func() {
 	t := &s.ops
 	t.mu.Lock()
-	cancels := make([]context.CancelFunc, 0, len(t.byWS[workspaceID]))
-	for _, fn := range t.byWS[workspaceID] {
-		cancels = append(cancels, fn)
+	if t.removing == nil {
+		t.removing = make(map[string]*accountRemoval)
 	}
+	r := t.removing[accountID]
+	if r == nil {
+		r = &accountRemoval{done: make(chan struct{})}
+		t.removing[accountID] = r
+	}
+	r.count++
 	t.mu.Unlock()
-	for _, fn := range cancels {
-		fn()
+
+	ops := t.snapshot(t.byAcctLocked, accountID)
+	for _, op := range ops {
+		op.watch.cut(accountID, r.done)
+		op.cancel()
+	}
+	limit := time.NewTimer(removalWaitLimit)
+	defer limit.Stop()
+wait:
+	for _, op := range ops {
+		select {
+		case <-op.done:
+		case <-ctx.Done():
+			break wait
+		case <-limit.C:
+			s.logger.Warn("mail: removing account before its connections closed", "account_id", accountID)
+			break wait
+		}
+	}
+	return func() {
+		t.mu.Lock()
+		if r.count--; r.count == 0 {
+			delete(t.removing, accountID)
+			close(r.done)
+		}
+		t.mu.Unlock()
 	}
 }
 
@@ -118,6 +247,11 @@ func (s *Service) DeleteAccount(ctx context.Context, workspaceID, userID, accoun
 		orphanedSHAs []string
 		unpinnedAny  bool
 	)
+
+	// Close the account's connections before its rows go, and keep new ones
+	// from opening until the delete has committed.
+	endRemoval := s.beginAccountRemoval(ctx, accountID)
+	defer endRemoval()
 
 	err := s.store.WriteTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
 		orphanedSHAs = orphanedSHAs[:0]

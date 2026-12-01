@@ -69,6 +69,12 @@ export function MailRemoveAccount({ userID, account, onRemoved }: {
               : ' Nothing is deleted or moved there.'}{' '}
             You can add the account again later.
           </p>
+          {pop3 && account.pop3 && account.pop3.retention !== 'keep' && (
+            <p>
+              This account deletes mail from the server after Outpost downloads it, so that mail is only in Outpost now.
+              Removing the account deletes it for good.
+            </p>
+          )}
         </div>
         <form
           method="dialog"

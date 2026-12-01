@@ -296,6 +296,22 @@ func (s *Service) pop3Session(ctx context.Context, c *pop3Conn, acct sqlcgen.Get
 		}
 		deleted = append(deleted, k.id)
 	}
+	if len(deleted) > 0 {
+		// QUIT is what makes the server delete. If the account was removed
+		// or its User suspended or deleted since the check above, Outpost
+		// may no longer hold the copies: drop the connection instead, and
+		// the server keeps every message.
+		still, err := q.GetMailAccountForSync(ctx, sqlcgen.GetMailAccountForSyncParams{
+			WorkspaceID: acct.WorkspaceID, ID: acct.ID,
+		})
+		if err != nil || still.UserStatus != "active" || ctx.Err() != nil {
+			_ = c.conn.Close()
+			if err == nil || errors.Is(err, sql.ErrNoRows) {
+				err = ErrAccountNotFound
+			}
+			return result, err
+		}
+	}
 	if err := c.quit(); err != nil {
 		// No clean QUIT: the server keeps every message, and the next
 		// session sends DELE again.
