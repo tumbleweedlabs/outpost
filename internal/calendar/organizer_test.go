@@ -1,0 +1,268 @@
+package calendar
+
+import (
+	"slices"
+	"strings"
+	"testing"
+	"time"
+)
+
+func organizedEvent(t *testing.T, attendees ...string) string {
+	t.Helper()
+	summary, start, end := "Planning", "2026-12-03T10:00:00", "2026-12-03T11:00:00"
+	zone, location := "Europe/Oslo", "Room 4"
+	created, err := Create("", "planning-1@outpost.test", Fields{
+		Summary: &summary, Start: &start, End: &end, Timezone: &zone, Location: &location, Attendees: attendees,
+	}, time.Date(2026, 11, 1, 9, 0, 0, 0, time.UTC))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return created.Raw
+}
+
+func patchedEvent(t *testing.T, raw string, fields Fields) string {
+	t.Helper()
+	patched, err := Patch(raw, fields, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return patched.Raw
+}
+
+var organizerNow = time.Date(2026, 11, 20, 12, 0, 0, 0, time.UTC)
+
+var ada = Party{Name: "Ada Lovelace", Address: "ada@outpost.test"}
+
+func TestOrganizeNewEventInvitesEveryAttendee(t *testing.T) {
+	after := organizedEvent(t, "bob@example.test", "cy@example.test")
+	got, err := Organize("", after, &ada, organizerNow)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(got.Invite, []string{"bob@example.test", "cy@example.test"}) || len(got.Update) != 0 || len(got.Cancel) != 0 {
+		t.Fatalf("got invite %v update %v cancel %v", got.Invite, got.Update, got.Cancel)
+	}
+	request, err := BuildRequest(got.Raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	inv, err := ParseInvitation(request)
+	if err != nil {
+		t.Fatalf("the REQUEST does not read back: %v\n%s", err, request)
+	}
+	if inv.Method != MethodRequest || inv.UID != "planning-1@outpost.test" || inv.Sequence != 0 {
+		t.Fatalf("got method %q uid %q sequence %d", inv.Method, inv.UID, inv.Sequence)
+	}
+	if inv.Organizer.Address != "ada@outpost.test" || inv.Organizer.Name != "Ada Lovelace" {
+		t.Fatalf("got organizer %+v", inv.Organizer)
+	}
+	bob, ok := inv.Attendee("bob@example.test")
+	if !ok || bob.Status != ParticipationNeedsAction {
+		t.Fatalf("got attendee %+v, %v", bob, ok)
+	}
+	if !strings.Contains(string(request), "RSVP=TRUE") {
+		t.Fatalf("attendees are not asked to reply:\n%s", request)
+	}
+	if inv.Event.Start != "2026-12-03T09:00:00Z" || inv.Event.Summary != "Planning" {
+		t.Fatalf("got event %q at %q", inv.Event.Summary, inv.Event.Start)
+	}
+}
+
+func TestOrganizeChangeThatMattersBumpsSequenceAndUpdatesEveryone(t *testing.T) {
+	first, err := Organize("", organizedEvent(t, "bob@example.test"), &ada, organizerNow)
+	if err != nil {
+		t.Fatal(err)
+	}
+	later, laterEnd := "2026-12-03T14:00:00", "2026-12-03T15:00:00"
+	moved := patchedEvent(t, first.Raw, Fields{Start: &later, End: &laterEnd, Attendees: []string{"bob@example.test", "cy@example.test"}})
+	got, err := Organize(first.Raw, moved, &ada, organizerNow.Add(time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !got.Significant || !slices.Equal(got.Invite, []string{"cy@example.test"}) || !slices.Equal(got.Update, []string{"bob@example.test"}) {
+		t.Fatalf("got significant %v invite %v update %v", got.Significant, got.Invite, got.Update)
+	}
+	request, err := BuildRequest(got.Raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	inv, err := ParseInvitation(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if inv.Sequence != 1 || !inv.Stamp.Equal(organizerNow.Add(time.Hour)) {
+		t.Fatalf("got sequence %d stamp %v", inv.Sequence, inv.Stamp)
+	}
+	if CompareInvitation(first.Raw, inv) != InvitationNewer {
+		t.Fatal("an attendee holding the first version would not take the update")
+	}
+}
+
+func TestOrganizeSmallChangeKeepsSequenceAndSendsNoUpdate(t *testing.T) {
+	first, err := Organize("", organizedEvent(t, "bob@example.test"), &ada, organizerNow)
+	if err != nil {
+		t.Fatal(err)
+	}
+	note := "Bring the slides"
+	described := patchedEvent(t, first.Raw, Fields{Description: &note})
+	got, err := Organize(first.Raw, described, &ada, organizerNow.Add(time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Significant || len(got.Invite)+len(got.Update)+len(got.Cancel) != 0 {
+		t.Fatalf("got significant %v invite %v update %v cancel %v", got.Significant, got.Invite, got.Update, got.Cancel)
+	}
+	if sequence, _ := eventVersion(t, got.Raw); sequence != 0 {
+		t.Fatalf("got sequence %d", sequence)
+	}
+}
+
+func TestOrganizeRemovedAttendeeGetsACancellation(t *testing.T) {
+	first, err := Organize("", organizedEvent(t, "bob@example.test", "cy@example.test"), &ada, organizerNow)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fewer := patchedEvent(t, first.Raw, Fields{Attendees: []string{"bob@example.test"}})
+	got, err := Organize(first.Raw, fewer, &ada, organizerNow.Add(time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(got.Cancel, []string{"cy@example.test"}) || !slices.Equal(got.Update, []string{"bob@example.test"}) || len(got.Invite) != 0 {
+		t.Fatalf("got invite %v update %v cancel %v", got.Invite, got.Update, got.Cancel)
+	}
+	cancel, err := BuildCancel(got.Raw, got.Cancel)
+	if err != nil {
+		t.Fatal(err)
+	}
+	inv, err := ParseInvitation(cancel)
+	if err != nil {
+		t.Fatalf("the CANCEL does not read back: %v\n%s", err, cancel)
+	}
+	if inv.Method != MethodCancel || inv.Sequence != 1 || len(inv.Attendees) != 1 || inv.Attendees[0].Address != "cy@example.test" {
+		t.Fatalf("got method %q sequence %d attendees %+v", inv.Method, inv.Sequence, inv.Attendees)
+	}
+	if !strings.Contains(string(cancel), "STATUS:CANCELLED") {
+		t.Fatalf("the cancellation has no STATUS:CANCELLED:\n%s", cancel)
+	}
+}
+
+func TestOrganizeDeletedEventCancelsForEveryone(t *testing.T) {
+	first, err := Organize("", organizedEvent(t, "bob@example.test", "cy@example.test"), &ada, organizerNow)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := Organize(first.Raw, "", &ada, organizerNow.Add(time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(got.Cancel, []string{"bob@example.test", "cy@example.test"}) || len(got.Invite)+len(got.Update) != 0 {
+		t.Fatalf("got invite %v update %v cancel %v", got.Invite, got.Update, got.Cancel)
+	}
+	cancel, err := BuildCancel(got.Raw, got.Cancel)
+	if err != nil {
+		t.Fatal(err)
+	}
+	inv, err := ParseInvitation(cancel)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if inv.Sequence != 1 || len(inv.Attendees) != 2 {
+		t.Fatalf("got sequence %d attendees %+v", inv.Sequence, inv.Attendees)
+	}
+	if _, deleted, err := ApplyInvitation(first.Raw, inv); err != nil || !deleted {
+		t.Fatalf("an attendee's copy is not removed: deleted %v, %v", deleted, err)
+	}
+}
+
+func TestOrganizeNeverMailsTheOrganizer(t *testing.T) {
+	got, err := Organize("", organizedEvent(t, "ada@outpost.test", "bob@example.test"), &ada, organizerNow)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(got.Invite, []string{"bob@example.test"}) {
+		t.Fatalf("got invite %v", got.Invite)
+	}
+}
+
+func TestOrganizeWithoutSendingStillVersionsTheChange(t *testing.T) {
+	first, err := Organize("", organizedEvent(t, "bob@example.test"), &ada, organizerNow)
+	if err != nil {
+		t.Fatal(err)
+	}
+	place := "Room 9"
+	moved := patchedEvent(t, first.Raw, Fields{Location: &place})
+	got, err := Organize(first.Raw, moved, nil, organizerNow.Add(time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sequence, _ := eventVersion(t, got.Raw); sequence != 1 {
+		t.Fatalf("got sequence %d", sequence)
+	}
+	if !strings.Contains(got.Raw, "ORGANIZER;CN=Ada Lovelace:mailto:ada@outpost.test") {
+		t.Fatalf("the organizer was lost:\n%s", got.Raw)
+	}
+}
+
+func TestBuildRequestLeavesOutRemindersAndLocalMarks(t *testing.T) {
+	minutes := 10
+	created, err := Organize("", organizedEvent(t, "bob@example.test"), &ada, organizerNow)
+	if err != nil {
+		t.Fatal(err)
+	}
+	withAlarm := patchedEvent(t, created.Raw, Fields{AlarmOffsets: []AlarmOffset{{Position: 0, MinutesBefore: minutes}}})
+	request, err := BuildRequest(withAlarm)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(request), "VALARM") {
+		t.Fatalf("the organizer's reminder was sent:\n%s", request)
+	}
+}
+
+func eventVersion(t *testing.T, raw string) (int, time.Time) {
+	t.Helper()
+	cal, err := decodeCalendar(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return componentVersion(cal.Events()[0].Component)
+}
+
+func TestReplyOrderKeepsTheNewestAnswer(t *testing.T) {
+	saved := strings.NewReplacer("METHOD:REPLY\r\n", "", "ATTENDEE;PARTSTAT=TENTATIVE;CN=Bob:mailto:bob@example.org",
+		"ATTENDEE;PARTSTAT=NEEDS-ACTION;CN=Bob:mailto:bob@example.org").Replace(string(readInvitation(t, "reply.ics")))
+	reply := func(stamp, partstat string) Invitation {
+		t.Helper()
+		data := strings.NewReplacer("DTSTAMP:20261121T090000Z", "DTSTAMP:"+stamp, "PARTSTAT=TENTATIVE", "PARTSTAT="+partstat).
+			Replace(string(readInvitation(t, "reply.ics")))
+		inv, err := ParseInvitation([]byte(data))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return inv
+	}
+	newer, older := reply("20261122T090000Z", "ACCEPTED"), reply("20261121T090000Z", "DECLINED")
+	if !ReplyIsNewer(saved, newer) {
+		t.Fatal("the first reply is refused")
+	}
+	applied, _, err := ApplyReply(saved, newer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ReplyIsNewer(applied.Raw, older) {
+		t.Fatal("an older reply at the same SEQUENCE would undo the newer answer")
+	}
+	if ReplyIsNewer(applied.Raw, newer) {
+		t.Fatal("the same reply applies twice")
+	}
+	if !ReplyIsNewer(applied.Raw, reply("20261123T090000Z", "DECLINED")) {
+		t.Fatal("a later reply is refused")
+	}
+	request, err := BuildRequest(applied.Raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(strings.ToUpper(string(request)), "X-OUTPOST") {
+		t.Fatalf("Outpost's reply mark was mailed:\n%s", request)
+	}
+}

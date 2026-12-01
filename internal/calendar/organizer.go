@@ -1,0 +1,360 @@
+package calendar
+
+import (
+	"errors"
+	"fmt"
+	"net/url"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/emersion/go-ical"
+)
+
+// OrganizerUpdate is what an organizer's save means for the event's
+// attendees (RFC 5546 section 3.2): who is newly invited, who is told about
+// a change, and who is told the event is off for them.
+type OrganizerUpdate struct {
+	// Raw is the event as the messages describe it. After a create or an
+	// edit it is the event to store: SEQUENCE and DTSTAMP move on when the
+	// change matters to attendees, and ORGANIZER names the sender. After a
+	// delete it is the deleted event, versioned for its cancellation.
+	Raw string
+	// Significant reports a change attendees are told about: when, where,
+	// what, how it repeats, or who is invited.
+	Significant bool
+	// Invite, Update and Cancel are attendee addresses, never the
+	// organizer's own.
+	Invite []string
+	Update []string
+	Cancel []string
+}
+
+// Organize compares an organizer's event before and after a save. before is
+// empty for a new event and after is empty for a deleted one. organizer is
+// the address the attendees are emailed from, or nil when nobody is emailed;
+// the change is versioned either way, so a later message is still newer.
+// The whole calendar object is compared and versioned: a change to one
+// occurrence goes to attendees as an update of the series.
+func Organize(before, after string, organizer *Party, now time.Time) (OrganizerUpdate, error) {
+	if before == "" && after == "" {
+		return OrganizerUpdate{}, errors.New("nothing to organize")
+	}
+	var old, next *ical.Calendar
+	var err error
+	if before != "" {
+		if old, err = decodeCalendar(before); err != nil {
+			return OrganizerUpdate{}, err
+		}
+	}
+	if after != "" {
+		if next, err = decodeCalendar(after); err != nil {
+			return OrganizerUpdate{}, err
+		}
+	}
+	self := ""
+	if organizer != nil {
+		self = organizer.Address
+	} else if next != nil {
+		self = eventOrganizer(next)
+	} else {
+		self = eventOrganizer(old)
+	}
+	had := eventAttendees(old, self)
+	has := eventAttendees(next, self)
+	update := OrganizerUpdate{
+		Raw:         after,
+		Significant: old == nil || next == nil || significantShape(old) != significantShape(next),
+	}
+	target := next
+	if next == nil {
+		update.Raw, target = before, old
+	}
+	if len(had)+len(has) == 0 {
+		return update, nil
+	}
+	changed := false
+	if update.Significant {
+		stamp(target, now)
+		changed = true
+		if old != nil {
+			sequence := max(highestSequence(old)+1, highestSequence(target))
+			setSequence(target, sequence)
+		}
+	}
+	if organizer != nil {
+		setOrganizer(target, *organizer)
+		changed = true
+	}
+	if changed {
+		if update.Raw, err = encodeCalendar(target); err != nil {
+			return OrganizerUpdate{}, err
+		}
+	}
+	hadKeys, hasKeys := addressKeys(had), addressKeys(has)
+	for _, address := range has {
+		if !hadKeys[AttendeeKey(address)] {
+			update.Invite = append(update.Invite, address)
+		} else if update.Significant {
+			update.Update = append(update.Update, address)
+		}
+	}
+	for _, address := range had {
+		if !hasKeys[AttendeeKey(address)] {
+			update.Cancel = append(update.Cancel, address)
+		}
+	}
+	return update, nil
+}
+
+// BuildRequest writes the METHOD:REQUEST invitation for an organized event:
+// the whole calendar object, without the organizer's own reminders or
+// Outpost's private marks.
+func BuildRequest(raw string) ([]byte, error) {
+	cal, err := decodeCalendar(raw)
+	if err != nil {
+		return nil, err
+	}
+	request := ical.NewCalendar()
+	request.Props.SetText(ical.PropProductID, "-//Outpost//Calendar//EN")
+	request.Props.SetText(ical.PropVersion, "2.0")
+	request.Props.SetText(ical.PropMethod, "REQUEST")
+	for _, child := range cal.Children {
+		if child.Name != ical.CompEvent {
+			request.Children = append(request.Children, child)
+			continue
+		}
+		event := ical.NewComponent(ical.CompEvent)
+		for name, props := range child.Props {
+			event.Props[name] = publicProps(props)
+		}
+		for _, nested := range child.Children {
+			if nested.Name != ical.CompAlarm {
+				event.Children = append(event.Children, nested)
+			}
+		}
+		request.Children = append(request.Children, event)
+	}
+	if eventOrganizer(request) == "" {
+		return nil, errors.New("an invitation needs an organizer")
+	}
+	return encodeMessage(request)
+}
+
+// cancelProperties identify the cancelled event in a CANCEL (RFC 5546
+// section 3.2.5).
+var cancelProperties = []string{
+	ical.PropUID, ical.PropSequence, ical.PropOrganizer, ical.PropDateTimeStart, ical.PropDateTimeEnd,
+	ical.PropDuration, ical.PropSummary, ical.PropLocation, ical.PropDateTimeStamp, ical.PropRecurrenceRule,
+}
+
+// BuildCancel writes the METHOD:CANCEL that tells attendees the event is off
+// for them: the series and every occurrence, at the event's SEQUENCE.
+func BuildCancel(raw string, attendees []string) ([]byte, error) {
+	cal, err := decodeCalendar(raw)
+	if err != nil {
+		return nil, err
+	}
+	var master *ical.Component
+	for _, event := range cal.Events() {
+		if event.Props.Get(ical.PropRecurrenceID) == nil {
+			master = event.Component
+		}
+	}
+	if master == nil || master.Props.Get(ical.PropOrganizer) == nil || len(attendees) == 0 {
+		return nil, errors.New("a cancellation needs the series, its organizer and an attendee")
+	}
+	cancel := ical.NewCalendar()
+	cancel.Props.SetText(ical.PropProductID, "-//Outpost//Calendar//EN")
+	cancel.Props.SetText(ical.PropVersion, "2.0")
+	cancel.Props.SetText(ical.PropMethod, "CANCEL")
+	event := ical.NewComponent(ical.CompEvent)
+	zones := map[string]bool{}
+	for _, name := range cancelProperties {
+		if props := master.Props.Values(name); len(props) > 0 {
+			event.Props[name] = publicProps(props)
+			for _, prop := range props {
+				if zone := prop.Params.Get(ical.ParamTimezoneID); zone != "" {
+					zones[zone] = true
+				}
+			}
+		}
+	}
+	event.Props.SetText(ical.PropStatus, "CANCELLED")
+	names := map[string]string{}
+	for _, prop := range master.Props.Values(ical.PropAttendee) {
+		if address, ok := attendeeEmail(prop.Value); ok {
+			names[AttendeeKey(address)] = prop.Params.Get(ical.ParamCommonName)
+		}
+	}
+	for _, address := range attendees {
+		if !ValidAttendee(address) {
+			return nil, fmt.Errorf("invalid attendee %q", address)
+		}
+		prop := ical.NewProp(ical.PropAttendee)
+		prop.Value = mailtoURI(address)
+		if name := paramText(names[AttendeeKey(address)]); name != "" {
+			prop.Params.Set(ical.ParamCommonName, name)
+		}
+		event.Props.Add(prop)
+	}
+	for _, child := range cal.Children {
+		if child.Name != ical.CompTimezone {
+			continue
+		}
+		if tzid, _ := child.Props.Text(ical.PropTimezoneID); zones[tzid] {
+			cancel.Children = append(cancel.Children, child)
+		}
+	}
+	cancel.Children = append(cancel.Children, event)
+	return encodeMessage(cancel)
+}
+
+func encodeMessage(cal *ical.Calendar) ([]byte, error) {
+	var out strings.Builder
+	if err := ical.NewEncoder(&out).Encode(cal); err != nil {
+		return nil, fmt.Errorf("encode invitation: %w", err)
+	}
+	return []byte(out.String()), nil
+}
+
+// privateParamPrefix marks parameters Outpost keeps for itself, such as when
+// it last took an attendee's reply. They are never mailed.
+const privateParamPrefix = "X-OUTPOST-"
+
+func publicProps(props []ical.Prop) []ical.Prop {
+	out := make([]ical.Prop, len(props))
+	for i, prop := range props {
+		params := ical.Params{}
+		for name, values := range prop.Params {
+			if !strings.HasPrefix(strings.ToUpper(name), privateParamPrefix) {
+				params[name] = values
+			}
+		}
+		prop.Params = params
+		out[i] = prop
+	}
+	return out
+}
+
+func mailtoURI(address string) string {
+	uri := url.URL{Scheme: "mailto", Opaque: strings.ReplaceAll(url.PathEscape(address), "%40", "@")}
+	return uri.String()
+}
+
+func eventOrganizer(cal *ical.Calendar) string {
+	for _, event := range cal.Events() {
+		if prop := event.Props.Get(ical.PropOrganizer); prop != nil {
+			if address, ok := attendeeEmail(prop.Value); ok {
+				return address
+			}
+		}
+	}
+	return ""
+}
+
+// eventAttendees lists every attendee address in the calendar object once,
+// in order, leaving out self.
+func eventAttendees(cal *ical.Calendar, self string) []string {
+	if cal == nil {
+		return nil
+	}
+	seen := map[string]bool{}
+	if self != "" {
+		seen[AttendeeKey(self)] = true
+	}
+	var out []string
+	for _, event := range cal.Events() {
+		for _, prop := range event.Props.Values(ical.PropAttendee) {
+			address, ok := attendeeEmail(prop.Value)
+			if !ok || seen[AttendeeKey(address)] {
+				continue
+			}
+			seen[AttendeeKey(address)] = true
+			out = append(out, address)
+		}
+	}
+	return out
+}
+
+func addressKeys(addresses []string) map[string]bool {
+	keys := make(map[string]bool, len(addresses))
+	for _, address := range addresses {
+		keys[AttendeeKey(address)] = true
+	}
+	return keys
+}
+
+// significantProperties are what attendees are told about when they change.
+var significantProperties = []string{
+	ical.PropSummary, ical.PropDateTimeStart, ical.PropDateTimeEnd, ical.PropDuration, ical.PropLocation,
+	ical.PropURL, ical.PropRecurrenceRule, ical.PropRecurrenceDates, ical.PropExceptionDates, ical.PropStatus,
+	ical.PropRecurrenceID,
+}
+
+// significantShape summarises the parts of every VEVENT attendees care
+// about, so two versions differ exactly when an attendee would notice.
+func significantShape(cal *ical.Calendar) string {
+	var events []string
+	for _, event := range cal.Events() {
+		var parts []string
+		for _, name := range significantProperties {
+			for _, prop := range event.Props.Values(name) {
+				parts = append(parts, name+";"+prop.Params.Get(ical.ParamTimezoneID)+";"+prop.Params.Get(ical.ParamValue)+":"+prop.Value)
+			}
+		}
+		var attendees []string
+		for _, prop := range event.Props.Values(ical.PropAttendee) {
+			if address, ok := attendeeEmail(prop.Value); ok {
+				attendees = append(attendees, AttendeeKey(address))
+			}
+		}
+		slices.Sort(attendees)
+		parts = append(parts, "ATTENDEES:"+strings.Join(attendees, ","))
+		events = append(events, strings.Join(parts, "\n"))
+	}
+	slices.Sort(events)
+	return strings.Join(events, "\n--\n")
+}
+
+func highestSequence(cal *ical.Calendar) int {
+	highest := 0
+	for _, event := range cal.Events() {
+		sequence, _ := componentVersion(event.Component)
+		highest = max(highest, sequence)
+	}
+	return highest
+}
+
+func setSequence(cal *ical.Calendar, sequence int) {
+	for _, event := range cal.Events() {
+		event.Props.SetText(ical.PropSequence, strconv.Itoa(sequence))
+	}
+}
+
+func stamp(cal *ical.Calendar, now time.Time) {
+	for _, event := range cal.Events() {
+		event.Props.SetDateTime(ical.PropDateTimeStamp, now.UTC())
+	}
+}
+
+// setOrganizer names the sender as ORGANIZER and asks every attendee who
+// has not answered yet to reply.
+func setOrganizer(cal *ical.Calendar, organizer Party) {
+	for _, event := range cal.Events() {
+		prop := ical.NewProp(ical.PropOrganizer)
+		prop.Value = mailtoURI(organizer.Address)
+		if name := paramText(organizer.Name); name != "" {
+			prop.Params.Set(ical.ParamCommonName, name)
+		}
+		event.Props.Set(prop)
+		attendees := event.Props.Values(ical.PropAttendee)
+		for i := range attendees {
+			if attendees[i].Params.Get(ical.ParamParticipationStatus) == "" {
+				attendees[i].Params.Set(ical.ParamParticipationStatus, "NEEDS-ACTION")
+				attendees[i].Params.Set(ical.ParamRSVP, "TRUE")
+			}
+		}
+	}
+}
