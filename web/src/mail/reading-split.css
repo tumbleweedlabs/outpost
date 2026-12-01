@@ -1,0 +1,175 @@
+@reference "../styles.css";
+
+@layer components.mail {
+  /* The list and the reader share one split. --mail-split-size is the list's
+     width (Right Split) or height (Top/Bottom Split), set when the User drags. */
+  .mail-split {
+    display: grid;
+    flex: 1;
+    min-block-size: 0;
+    min-inline-size: 0;
+  }
+
+  .mail-split-pane {
+    @apply flex min-h-0 min-w-0 flex-col;
+    outline: none;
+  }
+
+  .mail-split-pane > * {
+    flex: 1;
+  }
+
+  /* The reader is a size container, so what it holds can size itself to the pane. */
+  .mail-split-reader {
+    container: mail-reader / size;
+  }
+
+  .mail-split-reader .mail-html-frame {
+    block-size: max(16rem, calc(100cqb - 11rem));
+  }
+
+  .mail-split[data-layout="right_split"] {
+    grid-template-columns: clamp(16rem, var(--mail-split-size, 23rem), calc(100% - 22rem)) 1px minmax(0, 1fr);
+    grid-template-rows: minmax(0, 1fr);
+  }
+
+  .mail-split[data-layout="bottom_split"] {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: clamp(8rem, var(--mail-split-size, 40%), calc(100% - 10rem)) 1px minmax(0, 1fr);
+  }
+
+  /* Full-width List: one pane at a time, list first, then the message. */
+  .mail-split[data-layout="list"] {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: minmax(0, 1fr);
+  }
+
+  .mail-split[data-layout="list"][data-reading="true"] .mail-split-list,
+  .mail-split[data-layout="list"][data-reading="false"] .mail-split-reader {
+    display: none;
+  }
+
+  .mail-split[data-layout="list"] .mail-back-button {
+    display: inline-flex;
+  }
+
+  /* The separator is a 1px hairline with a wider grab area around it. */
+  .mail-split-separator {
+    position: relative;
+    z-index: 1;
+    background: var(--border-hairline);
+    touch-action: none;
+    -webkit-user-select: none;
+    user-select: none;
+    outline: none;
+  }
+
+  .mail-split-separator::before {
+    content: "";
+    position: absolute;
+  }
+
+  .mail-split-separator::after {
+    content: "";
+    position: absolute;
+    background: var(--accent);
+    opacity: 0;
+    transition: opacity 120ms ease;
+  }
+
+  .mail-split-separator[aria-orientation="vertical"] {
+    cursor: col-resize;
+  }
+
+  .mail-split-separator[aria-orientation="vertical"]::before {
+    inset-block: 0;
+    inset-inline: -0.3rem;
+  }
+
+  .mail-split-separator[aria-orientation="vertical"]::after {
+    inset-block: 0;
+    inset-inline: -1px;
+  }
+
+  .mail-split-separator[aria-orientation="horizontal"] {
+    cursor: row-resize;
+  }
+
+  .mail-split-separator[aria-orientation="horizontal"]::before {
+    inset-inline: 0;
+    inset-block: -0.3rem;
+  }
+
+  .mail-split-separator[aria-orientation="horizontal"]::after {
+    inset-inline: 0;
+    inset-block: -1px;
+  }
+
+  .mail-split-separator:hover::after,
+  .mail-split-separator:focus-visible::after,
+  .mail-split[data-dragging="true"] .mail-split-separator::after {
+    opacity: 1;
+  }
+
+  .mail-split[data-dragging="true"] {
+    -webkit-user-select: none;
+    user-select: none;
+  }
+
+  /* While dragging, keep the pointer events away from the message frame. */
+  .mail-split[data-dragging="true"] iframe {
+    pointer-events: none;
+  }
+
+  /* Layout picker in the list header. */
+  .mail-layout-picker {
+    position: relative;
+    margin-inline-start: auto;
+  }
+
+  .mail-layout-options {
+    @apply flex items-center gap-0 rounded-md p-0.5;
+    border: 1px solid var(--border-hairline);
+  }
+
+  .mail-layout-option {
+    @apply inline-flex size-7 items-center justify-center rounded-sm;
+    color: var(--text-secondary);
+  }
+
+  .mail-layout-option:hover {
+    background: var(--bg-subtle);
+    color: var(--text-primary);
+  }
+
+  .mail-layout-option[aria-pressed="true"] {
+    background: var(--selection-bg);
+    color: var(--accent-text);
+  }
+
+  .mail-layout-error {
+    @apply absolute z-10 rounded-md px-2.5 py-1.5 text-xs;
+    inset-block-start: calc(100% + 0.35rem);
+    inset-inline-end: 0;
+    inline-size: max-content;
+    max-inline-size: 16rem;
+    background: var(--bg-elevated);
+    border: 1px solid var(--border-hairline);
+    color: var(--status-err);
+  }
+
+  /* Below 768px the list and the message stack, whatever the layout. */
+  @media (width < 768px) {
+    .mail-split[data-layout] {
+      grid-template-columns: minmax(0, 1fr);
+      grid-template-rows: minmax(0, 1fr);
+    }
+
+    .mail-split[data-reading="true"] .mail-split-list,
+    .mail-split[data-reading="false"] .mail-split-reader,
+    .mail-split-separator,
+    .mail-layout-picker {
+      display: none;
+    }
+  }
+}
