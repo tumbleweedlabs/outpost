@@ -1,0 +1,217 @@
+// Command outpost-fakemail runs a loopback-only standalone fake mail server
+// backed by internal/mail/fakemail. Playwright browser tests start it next to
+// the compiled outpost binary and connect through the real Local bridge option.
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"os"
+	"os/signal"
+	"strconv"
+	"strings"
+	"syscall"
+	"time"
+
+	"github.com/emersion/go-imap/v2"
+
+	"github.com/tumbleweedlabs/outpost/internal/mail/fakemail"
+)
+
+type listeningEvent struct {
+	Msg        string `json:"msg"`
+	IMAPAddr   string `json:"imap_addr"`
+	IMAPHost   string `json:"imap_host"`
+	IMAPPort   int    `json:"imap_port"`
+	ControlURL string `json:"control_url"`
+}
+
+func main() {
+	if err := run(context.Background(), os.Args[1:], os.Stdout); err != nil {
+		fmt.Fprintf(os.Stderr, "outpost-fakemail: %v\n", err)
+		os.Exit(1)
+	}
+}
+
+func run(parentCtx context.Context, args []string, stdout io.Writer) error {
+	fs := flag.NewFlagSet("outpost-fakemail", flag.ContinueOnError)
+	imapAddr := fs.String("imap-addr", "127.0.0.1:0", "loopback TCP address for plain IMAP (Local bridge)")
+	controlAddr := fs.String("control-addr", "127.0.0.1:0", "loopback HTTP address for test seeding control API")
+	seedUser := fs.String("user", "alice@example.test", "initial seeded IMAP username (empty to skip)")
+	seedPass := fs.String("password", "test-app-password", "initial seeded IMAP password")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+
+	srv, err := fakemail.Start(fakemail.Options{
+		EnablePlain: true,
+		ListenAddr:  *imapAddr,
+	})
+	if err != nil {
+		return err
+	}
+	defer func() { _ = srv.Close() }()
+
+	if strings.TrimSpace(*seedUser) != "" {
+		acct, err := srv.AddAccount(strings.TrimSpace(*seedUser), *seedPass)
+		if err != nil {
+			return err
+		}
+		for _, box := range []struct {
+			name string
+			attr imap.MailboxAttr
+		}{
+			{"Sent", imap.MailboxAttrSent},
+			{"Drafts", imap.MailboxAttrDrafts},
+			{"Archive", imap.MailboxAttrArchive},
+			{"Trash", imap.MailboxAttrTrash},
+		} {
+			if err := acct.CreateMailbox(box.name, box.attr); err != nil {
+				return err
+			}
+		}
+	}
+
+	controlLn, err := net.Listen("tcp", *controlAddr)
+	if err != nil {
+		return fmt.Errorf("listen control: %w", err)
+	}
+	defer func() { _ = controlLn.Close() }()
+
+	controlSrv := &http.Server{
+		Handler:           newControlHandler(srv),
+		ReadHeaderTimeout: 5 * time.Second,
+	}
+	controlSrv.SetKeepAlivesEnabled(false)
+	go func() {
+		_ = controlSrv.Serve(controlLn)
+	}()
+
+	host, portStr, err := net.SplitHostPort(srv.PlainAddr())
+	if err != nil {
+		return err
+	}
+	port, err := strconv.Atoi(portStr)
+	if err != nil {
+		return err
+	}
+
+	ev := listeningEvent{
+		Msg:        "listening",
+		IMAPAddr:   srv.PlainAddr(),
+		IMAPHost:   host,
+		IMAPPort:   port,
+		ControlURL: "http://" + controlLn.Addr().String(),
+	}
+	if err := json.NewEncoder(stdout).Encode(ev); err != nil {
+		return err
+	}
+
+	ctx, stop := signal.NotifyContext(parentCtx, syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+	<-ctx.Done()
+
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	_ = controlSrv.Shutdown(shutdownCtx)
+	return srv.Close()
+}
+
+func newControlHandler(srv *fakemail.Server) http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /readyz", func(w http.ResponseWriter, _ *http.Request) {
+		writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
+	})
+	mux.HandleFunc("POST /accounts", func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Username  string   `json:"username"`
+			Password  string   `json:"password"`
+			Mailboxes []string `json:"mailboxes"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			return
+		}
+		acct, err := srv.AddAccount(strings.TrimSpace(body.Username), body.Password)
+		if err != nil {
+			writeJSON(w, http.StatusConflict, map[string]string{"error": err.Error()})
+			return
+		}
+		for _, m := range body.Mailboxes {
+			if m == "" || strings.EqualFold(m, "INBOX") {
+				continue
+			}
+			_ = acct.CreateMailbox(m)
+		}
+		writeJSON(w, http.StatusCreated, map[string]string{"username": acct.Username()})
+	})
+	mux.HandleFunc("POST /messages", func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Username string            `json:"username"`
+			Mailbox  string            `json:"mailbox"`
+			From     string            `json:"from"`
+			To       []string          `json:"to"`
+			Subject  string            `json:"subject"`
+			Body     string            `json:"body"`
+			Raw      string            `json:"raw"`
+			Flags    []string          `json:"flags"`
+			Headers  map[string]string `json:"headers"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			return
+		}
+		acct := srv.Account(strings.TrimSpace(body.Username))
+		if acct == nil {
+			writeJSON(w, http.StatusNotFound, map[string]string{"error": "account not found"})
+			return
+		}
+		flags := make([]imap.Flag, 0, len(body.Flags))
+		for _, f := range body.Flags {
+			flags = append(flags, imap.Flag(f))
+		}
+		var (
+			uid imap.UID
+			err error
+		)
+		if body.Raw != "" {
+			var opts []fakemail.DeliverOption
+			if len(flags) > 0 {
+				opts = append(opts, fakemail.WithFlags(flags...))
+			}
+			uid, err = acct.Deliver(body.Mailbox, []byte(body.Raw), opts...)
+		} else {
+			uid, err = acct.DeliverMessage(body.Mailbox, fakemail.SeedMessage{
+				From:    body.From,
+				To:      body.To,
+				Subject: body.Subject,
+				Body:    body.Body,
+				Flags:   flags,
+				Headers: body.Headers,
+			})
+		}
+		if err != nil {
+			status := http.StatusInternalServerError
+			var imapErr *imap.Error
+			if errors.As(err, &imapErr) {
+				status = http.StatusUnprocessableEntity
+			}
+			writeJSON(w, status, map[string]string{"error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusCreated, map[string]any{"uid": uint32(uid)})
+	})
+	return mux
+}
+
+func writeJSON(w http.ResponseWriter, status int, payload any) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(payload)
+}
