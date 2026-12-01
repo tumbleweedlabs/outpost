@@ -1,0 +1,533 @@
+package calendar
+
+import (
+	"errors"
+	"fmt"
+	"strconv"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	"github.com/emersion/go-ical"
+)
+
+// iMIP methods (RFC 6047) Outpost reads from mail.
+const (
+	MethodRequest = "request"
+	MethodCancel  = "cancel"
+	MethodReply   = "reply"
+)
+
+const (
+	// MaxInvitationBytes bounds the calendar part Outpost parses.
+	MaxInvitationBytes = 512 << 10
+	// maxInvitationEvents bounds the VEVENTs (a series and its exceptions).
+	maxInvitationEvents = 200
+	// maxInvitationAttendees bounds the attendees read from one event.
+	maxInvitationAttendees = 1000
+)
+
+var (
+	// ErrInvitation means the calendar part is not a usable iMIP message.
+	ErrInvitation = errors.New("the calendar invitation could not be read")
+	// ErrInvitationMethod means the part is iCalendar but not a REQUEST,
+	// CANCEL or REPLY, such as a published event or a plain .ics file.
+	ErrInvitationMethod = errors.New("the calendar part is not an invitation, update, cancellation or reply")
+)
+
+// Party is an organizer or attendee of an invitation.
+type Party struct {
+	Name    string
+	Address string
+	// Status is the attendee's answer: accepted, tentative, declined,
+	// needs_action, or "" for another PARTSTAT such as DELEGATED.
+	Status string
+}
+
+// Invitation is one iMIP message: an invitation or update (REQUEST), a
+// cancellation (CANCEL) or an attendee's answer (REPLY).
+type Invitation struct {
+	Method   string
+	UID      string
+	Sequence int
+	Stamp    time.Time
+	// RecurrenceID is set when the message covers single occurrences of a
+	// series rather than the series itself. It is the first occurrence's
+	// original start, projected like Payload.Start.
+	RecurrenceID string
+	Organizer    Party
+	Attendees    []Party
+	// Event shows the invitation: the series, or the first occurrence when
+	// the message covers occurrences only. Instants are in UTC.
+	Event Payload
+	// Stored is the event as it is saved to a Calendar: the message without
+	// METHOD. It is empty when the message covers occurrences only, which
+	// can only change an event already saved.
+	Stored string
+
+	cal *ical.Calendar
+}
+
+// ParseInvitation reads a text/calendar part sent by mail. It accepts one
+// VCALENDAR whose METHOD is REQUEST, CANCEL or REPLY, holding VEVENTs that
+// share one UID and name an ORGANIZER, plus their VTIMEZONEs.
+func ParseInvitation(data []byte) (Invitation, error) {
+	if len(data) > MaxInvitationBytes || !utf8.Valid(data) {
+		return Invitation{}, ErrInvitation
+	}
+	cal, err := decodeCalendar(string(data))
+	if err != nil {
+		return Invitation{}, ErrInvitation
+	}
+	method, _ := cal.Props.Text(ical.PropMethod)
+	inv := Invitation{cal: cal}
+	switch strings.ToUpper(strings.TrimSpace(method)) {
+	case "REQUEST":
+		inv.Method = MethodRequest
+	case "CANCEL":
+		inv.Method = MethodCancel
+	case "REPLY":
+		inv.Method = MethodReply
+	default:
+		return Invitation{}, ErrInvitationMethod
+	}
+	events := 0
+	var master, first *ical.Component
+	for _, child := range cal.Children {
+		switch child.Name {
+		case ical.CompEvent:
+			events++
+			if first == nil {
+				first = child
+			}
+			if child.Props.Get(ical.PropRecurrenceID) == nil {
+				if master != nil {
+					return Invitation{}, ErrInvitation
+				}
+				master = child
+			}
+		case ical.CompTimezone:
+		default:
+			return Invitation{}, ErrInvitation
+		}
+	}
+	if events == 0 || events > maxInvitationEvents {
+		return Invitation{}, ErrInvitation
+	}
+	head := first
+	if master != nil {
+		head = master
+	}
+	inv.UID, err = head.Props.Text(ical.PropUID)
+	if err != nil || inv.UID == "" {
+		return Invitation{}, ErrInvitation
+	}
+	for _, event := range cal.Events() {
+		if uid, err := event.Props.Text(ical.PropUID); err != nil || uid != inv.UID || len(event.Props.Values(ical.PropUID)) != 1 {
+			return Invitation{}, ErrInvitation
+		}
+	}
+	organizer := head.Props.Get(ical.PropOrganizer)
+	if organizer == nil {
+		return Invitation{}, ErrInvitation
+	}
+	address, ok := attendeeEmail(organizer.Value)
+	if !ok {
+		return Invitation{}, ErrInvitation
+	}
+	inv.Organizer = Party{Name: organizer.Params.Get(ical.ParamCommonName), Address: address}
+	attendees := head.Props.Values(ical.PropAttendee)
+	if len(attendees) > maxInvitationAttendees {
+		return Invitation{}, ErrInvitation
+	}
+	for _, prop := range attendees {
+		address, ok := attendeeEmail(prop.Value)
+		if !ok {
+			continue
+		}
+		inv.Attendees = append(inv.Attendees, Party{
+			Name: prop.Params.Get(ical.ParamCommonName), Address: address,
+			Status: participationName(prop.Params.Get(ical.ParamParticipationStatus)),
+		})
+	}
+	inv.Sequence, inv.Stamp = componentVersion(head)
+
+	stored, err := storedInvitation(cal)
+	if err != nil {
+		return Invitation{}, ErrInvitation
+	}
+	if master != nil {
+		inv.Stored = stored
+		inv.Event, err = Inspect(stored)
+	} else {
+		inv.RecurrenceID, _, err = projectDateTime(first.Props.Get(ical.PropRecurrenceID))
+		if err == nil {
+			inv.Event, err = occurrenceDisplay(cal, first)
+		}
+	}
+	if err != nil {
+		return Invitation{}, ErrInvitation
+	}
+	inv.Event.Start, inv.Event.End = utcInstant(inv.Event.Start), utcInstant(inv.Event.End)
+	inv.RecurrenceID = utcInstant(inv.RecurrenceID)
+	return inv, nil
+}
+
+// Attendee finds the attendee with this address.
+func (inv Invitation) Attendee(address string) (Party, bool) {
+	key := AttendeeKey(address)
+	for _, party := range inv.Attendees {
+		if AttendeeKey(party.Address) == key {
+			return party, true
+		}
+	}
+	return Party{}, false
+}
+
+// IsOrganizer reports whether address is the invitation's organizer.
+func (inv Invitation) IsOrganizer(address string) bool {
+	return address != "" && AttendeeKey(address) == AttendeeKey(inv.Organizer.Address)
+}
+
+func participationName(partstat string) string {
+	if partstat == "" {
+		return ParticipationNeedsAction
+	}
+	for name, value := range participationStatus {
+		if strings.EqualFold(value, partstat) {
+			return name
+		}
+	}
+	return ""
+}
+
+// componentVersion reads SEQUENCE and DTSTAMP, which order the versions of
+// an event (RFC 5546 section 2.1.5). A missing SEQUENCE is 0.
+func componentVersion(event *ical.Component) (int, time.Time) {
+	sequence := 0
+	if prop := event.Props.Get(ical.PropSequence); prop != nil {
+		if n, err := strconv.Atoi(strings.TrimSpace(prop.Value)); err == nil && n >= 0 {
+			sequence = n
+		}
+	}
+	var stamp time.Time
+	if prop := event.Props.Get(ical.PropDateTimeStamp); prop != nil {
+		stamp, _ = time.Parse("20060102T150405Z", prop.Value)
+	}
+	return sequence, stamp
+}
+
+// storedInvitation is the message as a calendar object: METHOD removed, as
+// CalDAV and the Calendar store require.
+func storedInvitation(cal *ical.Calendar) (string, error) {
+	copied := ical.NewCalendar()
+	for name, props := range cal.Props {
+		if name != ical.PropMethod {
+			copied.Props[name] = props
+		}
+	}
+	copied.Children = cal.Children
+	return encodeCalendar(copied)
+}
+
+func encodeCalendar(cal *ical.Calendar) (string, error) {
+	if cal.Props.Get(ical.PropVersion) == nil {
+		cal.Props.SetText(ical.PropVersion, "2.0")
+	}
+	if cal.Props.Get(ical.PropProductID) == nil {
+		cal.Props.SetText(ical.PropProductID, "-//Outpost//Calendar//EN")
+	}
+	var out strings.Builder
+	if err := ical.NewEncoder(&out).Encode(cal); err != nil {
+		return "", fmt.Errorf("encode calendar: %w", err)
+	}
+	return out.String(), nil
+}
+
+// occurrenceDisplay projects one occurrence as if it were a single event.
+func occurrenceDisplay(cal *ical.Calendar, event *ical.Component) (Payload, error) {
+	shown := ical.NewCalendar()
+	for _, child := range cal.Children {
+		if child.Name == ical.CompTimezone {
+			shown.Children = append(shown.Children, child)
+		}
+	}
+	single := ical.NewComponent(ical.CompEvent)
+	for name, props := range event.Props {
+		if name != ical.PropRecurrenceID {
+			single.Props[name] = props
+		}
+	}
+	if single.Props.Get(ical.PropDateTimeStart) == nil {
+		start := *event.Props.Get(ical.PropRecurrenceID)
+		start.Name = ical.PropDateTimeStart
+		single.Props.Set(&start)
+	}
+	shown.Children = append(shown.Children, single)
+	raw, err := encodeCalendar(shown)
+	if err != nil {
+		return Payload{}, err
+	}
+	return Inspect(raw)
+}
+
+// utcInstant writes an RFC 3339 instant in UTC. Dates and wall times are
+// returned as they are.
+func utcInstant(value string) string {
+	if len(value) <= len(time.DateOnly) {
+		return value
+	}
+	at, err := time.Parse(time.RFC3339, value)
+	if err != nil {
+		return value
+	}
+	return at.UTC().Format(time.RFC3339)
+}
+
+// InvitationOrder is how an invitation's version relates to a saved copy.
+type InvitationOrder int
+
+const (
+	InvitationOlder InvitationOrder = -1
+	InvitationSame  InvitationOrder = 0
+	InvitationNewer InvitationOrder = 1
+)
+
+// CompareInvitation orders the invitation against the saved event by
+// SEQUENCE, then DTSTAMP (RFC 5546 section 2.1.5). An invitation for one
+// occurrence is compared with that occurrence's saved exception, or with the
+// series when it has none. An unreadable saved copy counts as older.
+func CompareInvitation(stored string, inv Invitation) InvitationOrder {
+	cal, err := decodeCalendar(stored)
+	if err != nil {
+		return InvitationNewer
+	}
+	saved := savedComponent(cal, inv.RecurrenceID)
+	if saved == nil {
+		return InvitationNewer
+	}
+	sequence, stamp := componentVersion(saved)
+	switch {
+	case inv.Sequence > sequence:
+		return InvitationNewer
+	case inv.Sequence < sequence:
+		return InvitationOlder
+	case inv.Stamp.After(stamp):
+		return InvitationNewer
+	case inv.Stamp.Before(stamp):
+		return InvitationOlder
+	}
+	return InvitationSame
+}
+
+// savedComponent finds the saved exception for recurrenceID, or the series
+// master.
+func savedComponent(cal *ical.Calendar, recurrenceID string) *ical.Component {
+	var master *ical.Component
+	for _, event := range cal.Events() {
+		rid := event.Props.Get(ical.PropRecurrenceID)
+		if rid == nil {
+			master = event.Component
+			continue
+		}
+		if recurrenceID != "" && sameRecurrenceID(rid, recurrenceID) {
+			return event.Component
+		}
+	}
+	return master
+}
+
+func sameRecurrenceID(prop *ical.Prop, recurrenceID string) bool {
+	value, _, err := projectDateTime(prop)
+	return err == nil && utcInstant(value) == recurrenceID
+}
+
+// ApplyInvitation applies an organizer's update (REQUEST) or cancellation
+// (CANCEL) to the saved event with the same UID. A message for the whole
+// series replaces it, or deletes it when cancelled (deleted is true). A
+// message for single occurrences replaces or adds those exceptions, and a
+// cancelled occurrence is kept as a STATUS:CANCELLED exception so the series
+// skips it. The caller checks the order with CompareInvitation first.
+func ApplyInvitation(stored string, inv Invitation) (applied Payload, deleted bool, err error) {
+	if inv.Method != MethodRequest && inv.Method != MethodCancel {
+		return Payload{}, false, ErrInvitation
+	}
+	cal, current, err := decodeSaved(stored, inv.UID)
+	if err != nil {
+		return Payload{}, false, err
+	}
+	if inv.RecurrenceID == "" {
+		if inv.Method == MethodCancel {
+			return Payload{}, true, nil
+		}
+		applied, err = Inspect(inv.Stored)
+		return applied, false, err
+	}
+	if !current.Recurring {
+		return Payload{}, false, ErrInvitation
+	}
+	for _, event := range inv.cal.Events() {
+		rid := event.Props.Get(ical.PropRecurrenceID)
+		if rid == nil {
+			continue
+		}
+		override := ical.NewComponent(ical.CompEvent)
+		for name, props := range event.Props {
+			override.Props[name] = props
+		}
+		if override.Props.Get(ical.PropDateTimeStart) == nil {
+			start := *rid
+			start.Name = ical.PropDateTimeStart
+			override.Props.Set(&start)
+		}
+		if inv.Method == MethodCancel {
+			override.Props.SetText(ical.PropStatus, "CANCELLED")
+		}
+		value, _, err := projectDateTime(rid)
+		if err != nil {
+			return Payload{}, false, ErrInvitation
+		}
+		kept := cal.Children[:0:0]
+		for _, child := range cal.Children {
+			if child.Name == ical.CompEvent {
+				if saved := child.Props.Get(ical.PropRecurrenceID); saved != nil && sameRecurrenceID(saved, utcInstant(value)) {
+					continue
+				}
+			}
+			kept = append(kept, child)
+		}
+		cal.Children = append(kept, override)
+	}
+	addTimezones(cal, inv.cal)
+	raw, err := encodeCalendar(cal)
+	if err != nil {
+		return Payload{}, false, err
+	}
+	applied, err = Inspect(raw)
+	return applied, false, err
+}
+
+// ApplyReply records an attendee's answer from an iMIP REPLY on the saved
+// event with the same UID. It returns the attendee and their answer. A
+// reply from someone the event does not invite returns ErrNotInvited.
+func ApplyReply(stored string, inv Invitation) (Payload, Party, error) {
+	if inv.Method != MethodReply || len(inv.Attendees) != 1 || inv.RecurrenceID != "" {
+		return Payload{}, Party{}, ErrInvitation
+	}
+	attendee := inv.Attendees[0]
+	switch attendee.Status {
+	case ParticipationAccepted, ParticipationTentative, ParticipationDeclined:
+	default:
+		return Payload{}, Party{}, ErrInvitation
+	}
+	if _, _, err := decodeSaved(stored, inv.UID); err != nil {
+		return Payload{}, Party{}, err
+	}
+	applied, err := Respond(stored, attendee.Address, attendee.Status)
+	return applied, attendee, err
+}
+
+func decodeSaved(stored, uid string) (*ical.Calendar, Payload, error) {
+	cal, err := decodeCalendar(stored)
+	if err != nil {
+		return nil, Payload{}, ErrInvitation
+	}
+	_, current, err := projectCalendar(cal, stored)
+	if err != nil || current.UID != uid {
+		return nil, Payload{}, ErrInvitation
+	}
+	return cal, current, nil
+}
+
+// addTimezones copies the VTIMEZONEs of from that cal does not define.
+func addTimezones(cal, from *ical.Calendar) {
+	have := map[string]bool{}
+	for _, child := range cal.Children {
+		if child.Name == ical.CompTimezone {
+			tzid, _ := child.Props.Text(ical.PropTimezoneID)
+			have[tzid] = true
+		}
+	}
+	var zones []*ical.Component
+	for _, child := range from.Children {
+		if child.Name != ical.CompTimezone {
+			continue
+		}
+		if tzid, _ := child.Props.Text(ical.PropTimezoneID); !have[tzid] {
+			have[tzid] = true
+			zones = append(zones, child)
+		}
+	}
+	cal.Children = append(zones, cal.Children...)
+}
+
+// replyProperties are copied from the invitation into each REPLY VEVENT,
+// as RFC 5546 section 3.2.3 asks.
+var replyProperties = []string{
+	ical.PropUID, ical.PropSequence, ical.PropOrganizer, ical.PropRecurrenceID,
+	ical.PropDateTimeStart, ical.PropDateTimeEnd, ical.PropDuration, ical.PropSummary,
+}
+
+// BuildReply writes the METHOD:REPLY calendar that tells the organizer the
+// attendee's answer. It covers the series, or each occurrence the
+// invitation names.
+func BuildReply(inv Invitation, attendee Party, status string, now time.Time) ([]byte, error) {
+	partstat, ok := participationStatus[status]
+	if !ok || status == ParticipationNeedsAction || !ValidAttendee(attendee.Address) {
+		return nil, errors.New("choose accepted, tentative or declined for a valid address")
+	}
+	reply := ical.NewCalendar()
+	reply.Props.SetText(ical.PropProductID, "-//Outpost//Calendar//EN")
+	reply.Props.SetText(ical.PropVersion, "2.0")
+	reply.Props.SetText(ical.PropMethod, "REPLY")
+	zones := map[string]bool{}
+	for _, event := range inv.cal.Events() {
+		if inv.RecurrenceID == "" && event.Props.Get(ical.PropRecurrenceID) != nil {
+			continue
+		}
+		answer := ical.NewComponent(ical.CompEvent)
+		for _, name := range replyProperties {
+			if props := event.Props.Values(name); len(props) > 0 {
+				answer.Props[name] = props
+				for _, prop := range props {
+					if zone := prop.Params.Get(ical.ParamTimezoneID); zone != "" {
+						zones[zone] = true
+					}
+				}
+			}
+		}
+		answer.Props.SetDateTime(ical.PropDateTimeStamp, now.UTC())
+		prop := ical.NewProp(ical.PropAttendee)
+		prop.Value = "mailto:" + attendee.Address
+		prop.Params.Set(ical.ParamParticipationStatus, partstat)
+		if name := paramText(attendee.Name); name != "" {
+			prop.Params.Set(ical.ParamCommonName, name)
+		}
+		answer.Props.Set(prop)
+		reply.Children = append(reply.Children, answer)
+	}
+	for _, child := range inv.cal.Children {
+		if child.Name != ical.CompTimezone {
+			continue
+		}
+		if tzid, _ := child.Props.Text(ical.PropTimezoneID); zones[tzid] {
+			reply.Children = append([]*ical.Component{child}, reply.Children...)
+		}
+	}
+	var out strings.Builder
+	if err := ical.NewEncoder(&out).Encode(reply); err != nil {
+		return nil, fmt.Errorf("encode reply: %w", err)
+	}
+	return []byte(out.String()), nil
+}
+
+// paramText makes a display name safe as a parameter value: no control
+// characters or double quotes, which a parameter cannot hold.
+func paramText(value string) string {
+	return strings.TrimSpace(strings.Map(func(r rune) rune {
+		if r < 0x20 || r == 0x7f || r == '"' {
+			return -1
+		}
+		return r
+	}, value))
+}
