@@ -30,6 +30,9 @@ type listeningEvent struct {
 	IMAPAddr   string `json:"imap_addr"`
 	IMAPHost   string `json:"imap_host"`
 	IMAPPort   int    `json:"imap_port"`
+	SMTPAddr   string `json:"smtp_addr"`
+	SMTPHost   string `json:"smtp_host"`
+	SMTPPort   int    `json:"smtp_port"`
 	ControlURL string `json:"control_url"`
 }
 
@@ -43,6 +46,7 @@ func main() {
 func run(parentCtx context.Context, args []string, stdout io.Writer) error {
 	fs := flag.NewFlagSet("outpost-fakemail", flag.ContinueOnError)
 	imapAddr := fs.String("imap-addr", "127.0.0.1:0", "loopback TCP address for plain IMAP (Local bridge)")
+	smtpAddr := fs.String("smtp-addr", "127.0.0.1:0", "loopback TCP address for plain SMTP (Local bridge)")
 	controlAddr := fs.String("control-addr", "127.0.0.1:0", "loopback HTTP address for test seeding control API")
 	seedUser := fs.String("user", "alice@example.test", "initial seeded IMAP username (empty to skip)")
 	seedPass := fs.String("password", "test-app-password", "initial seeded IMAP password")
@@ -52,13 +56,17 @@ func run(parentCtx context.Context, args []string, stdout io.Writer) error {
 	if err := requireLoopbackListenAddr(*imapAddr); err != nil {
 		return fmt.Errorf("-imap-addr: %w", err)
 	}
+	if err := requireLoopbackListenAddr(*smtpAddr); err != nil {
+		return fmt.Errorf("-smtp-addr: %w", err)
+	}
 	if err := requireLoopbackListenAddr(*controlAddr); err != nil {
 		return fmt.Errorf("-control-addr: %w", err)
 	}
 
 	srv, err := fakemail.Start(fakemail.Options{
-		EnablePlain: true,
-		ListenAddr:  *imapAddr,
+		EnablePlain:    true,
+		ListenAddr:     *imapAddr,
+		SMTPListenAddr: *smtpAddr,
 	})
 	if err != nil {
 		return err
@@ -100,11 +108,11 @@ func run(parentCtx context.Context, args []string, stdout io.Writer) error {
 		_ = controlSrv.Serve(controlLn)
 	}()
 
-	host, portStr, err := net.SplitHostPort(srv.PlainAddr())
+	host, port, err := splitAddr(srv.PlainAddr())
 	if err != nil {
 		return err
 	}
-	port, err := strconv.Atoi(portStr)
+	smtpHost, smtpPort, err := splitAddr(srv.SMTPPlainAddr())
 	if err != nil {
 		return err
 	}
@@ -114,6 +122,9 @@ func run(parentCtx context.Context, args []string, stdout io.Writer) error {
 		IMAPAddr:   srv.PlainAddr(),
 		IMAPHost:   host,
 		IMAPPort:   port,
+		SMTPAddr:   srv.SMTPPlainAddr(),
+		SMTPHost:   smtpHost,
+		SMTPPort:   smtpPort,
 		ControlURL: "http://" + controlLn.Addr().String(),
 	}
 	if err := json.NewEncoder(stdout).Encode(ev); err != nil {
@@ -267,7 +278,32 @@ func newControlHandler(srv *fakemail.Server) http.Handler {
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"uid": uint32(uidNum), "flags": flagStrs})
 	})
+	// GET /smtp/messages lists what the fake SMTP server accepted, oldest
+	// first, so browser tests can check what a send put on the wire.
+	mux.HandleFunc("GET /smtp/messages", func(w http.ResponseWriter, _ *http.Request) {
+		type smtpMessage struct {
+			Username string   `json:"username"`
+			From     string   `json:"from"`
+			To       []string `json:"to"`
+			Data     string   `json:"data"`
+		}
+		msgs := srv.SMTPMessages()
+		out := make([]smtpMessage, 0, len(msgs))
+		for _, m := range msgs {
+			out = append(out, smtpMessage{Username: m.Username, From: m.From, To: m.To, Data: string(m.Data)})
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"messages": out})
+	})
 	return mux
+}
+
+func splitAddr(addr string) (string, int, error) {
+	host, portStr, err := net.SplitHostPort(addr)
+	if err != nil {
+		return "", 0, err
+	}
+	port, err := strconv.Atoi(portStr)
+	return host, port, err
 }
 
 func requireLoopbackListenAddr(addr string) error {

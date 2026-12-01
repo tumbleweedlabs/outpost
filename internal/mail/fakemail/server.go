@@ -62,6 +62,9 @@ type Options struct {
 	// DisableSMTP skips the SMTP listeners that otherwise start beside each
 	// enabled IMAP listener (see smtp.go).
 	DisableSMTP bool
+	// SMTPListenAddr is where the plain SMTP listener binds. It defaults to
+	// ListenAddr's host on a free port.
+	SMTPListenAddr string
 }
 
 func (o Options) specialUse() bool { return !o.DisableSpecialUse }
