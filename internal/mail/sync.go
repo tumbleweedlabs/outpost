@@ -98,15 +98,19 @@ func (s *Service) EnqueueAccountSync(ctx context.Context, workspaceID, userID, a
 		if err := ensureActiveWorkspaceTx(ctx, q, userID, workspaceID); err != nil {
 			return err
 		}
-		if _, err := q.GetMailAccount(ctx, sqlcgen.GetMailAccountParams{
+		acct, err := q.GetMailAccount(ctx, sqlcgen.GetMailAccountParams{
 			WorkspaceID: workspaceID,
 			ID:          accountID,
-		}); errors.Is(err, sql.ErrNoRows) {
+		})
+		if errors.Is(err, sql.ErrNoRows) {
 			return ErrAccountNotFound
 		} else if err != nil {
 			return err
 		}
-		var err error
+		if acct.State == accountStatePaused {
+			// Only Reconnect signs a paused account in again.
+			return ErrMailAuthFailed
+		}
 		job, err = s.enqueueSyncAccountTx(ctx, q, workspaceID, accountID)
 		return err
 	})
@@ -195,15 +199,16 @@ func (s *Service) runSyncAccountJob(ctx context.Context, rc jobs.RunContext) err
 	if err != nil {
 		return err
 	}
-	if acct.UserStatus != "active" || acct.CredentialCipher == "" {
+	if acct.UserStatus != "active" || acct.CredentialCipher == "" || acct.State == accountStatePaused {
+		// A sync queued before the account was paused does nothing.
 		return nil
 	}
 
 	creds, err := s.AccountCredentials(ctx, acct.WorkspaceID, acct.UserID, acct.ID)
 	if err != nil {
 		if errors.Is(err, ErrMailAuthFailed) {
-			s.recordAccountSyncFailure(ctx, acct.WorkspaceID, acct.ID, "reauthorization_required", "auth_error", ErrMailAuthFailed.Error())
-			return jobs.Permanent(ErrMailAuthFailed)
+			// Paused since the row above was read.
+			return nil
 		}
 		s.recordAccountSyncFailure(ctx, acct.WorkspaceID, acct.ID, "error", "error", "Could not decrypt Mail Account credentials.")
 		return err
@@ -214,7 +219,13 @@ func (s *Service) runSyncAccountJob(ctx context.Context, rc jobs.RunContext) err
 	// Release the connection and slot before finishAccountSync so the server
 	// has freed the slot before the job completes or IDLE is poked.
 	syncResult, syncErr := s.runSyncAccountIMAP(ctx, acct, creds)
+	if errors.Is(syncErr, errAccountPaused) {
+		return nil
+	}
 	if syncErr != nil {
+		if resynced, err := s.resyncIfReconnected(ctx, rc, acct); err != nil || resynced {
+			return err
+		}
 		if syncResult.progressMade {
 			// Made forward progress before hitting a transient error or budget;
 			// keep the account healthy and re-enqueue immediately to continue.
@@ -225,8 +236,45 @@ func (s *Service) runSyncAccountJob(ctx context.Context, rc jobs.RunContext) err
 	return s.finishAccountSync(ctx, rc, acct, syncResult.hasMore)
 }
 
+// resyncIfReconnected handles a failed run whose account got new credentials
+// while it ran: Reconnect's enqueue found this run still going, so this run
+// completes and queues the sync that uses them. It reports whether it did.
+func (s *Service) resyncIfReconnected(ctx context.Context, rc jobs.RunContext, acct sqlcgen.GetMailAccountForSyncRow) (bool, error) {
+	resynced := false
+	err := s.store.WriteTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
+		fresh, err := q.GetMailAccountForSync(ctx, sqlcgen.GetMailAccountForSyncParams{WorkspaceID: acct.WorkspaceID, ID: acct.ID})
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if fresh.State == accountStatePaused || fresh.CredentialCipher == acct.CredentialCipher {
+			return nil
+		}
+		resynced = true
+		return s.completeAndResyncTx(ctx, q, rc, acct)
+	})
+	return resynced, err
+}
+
+// completeAndResyncTx completes the running sync job and queues the next one,
+// in that order, so the new job is not folded into the finishing one.
+func (s *Service) completeAndResyncTx(ctx context.Context, q *sqlcgen.Queries, rc jobs.RunContext, acct sqlcgen.GetMailAccountForSyncRow) error {
+	if rc.CompleteTx != nil {
+		if err := rc.CompleteTx(ctx, q, nil); err != nil {
+			return err
+		}
+	}
+	if s.jobs == nil {
+		return nil
+	}
+	_, err := s.enqueueSyncAccountTx(ctx, q, acct.WorkspaceID, acct.ID)
+	return err
+}
+
 func (s *Service) runSyncAccountIMAP(ctx context.Context, acct sqlcgen.GetMailAccountForSyncRow, creds AccountCredentials) (mailboxSyncResult, error) {
-	releaseSlot, err := s.acquireCommandSlot(ctx, acct.ID)
+	releaseSlot, err := s.acquireDialSlot(ctx, acct.WorkspaceID, acct.ID)
 	if err != nil {
 		return mailboxSyncResult{}, err
 	}
@@ -264,12 +312,10 @@ func (s *Service) runSyncAccountIMAP(ctx context.Context, acct sqlcgen.GetMailAc
 
 	_ = conn.SetDeadline(time.Now().Add(defaultIMAPConnectTimeout))
 	if err := client.Login(acct.ImapUsername, creds.IMAPPassword).Wait(); err != nil {
-		var imapErr *imap.Error
-		if errors.As(err, &imapErr) && imapErr.Type == imap.StatusResponseTypeNo {
-			s.recordAccountSyncFailure(ctx, acct.WorkspaceID, acct.ID, "reauthorization_required", "auth_error", ErrMailAuthFailed.Error())
+		classified := s.loginFailed(ctx, acct.WorkspaceID, acct.ID, creds.sealed, err, acct.ImapSecurity == SecurityLocalBridge)
+		if errors.Is(classified, ErrMailAuthFailed) {
 			return mailboxSyncResult{}, jobs.Permanent(ErrMailAuthFailed)
 		}
-		classified := classifyDialError(err, acct.ImapSecurity == SecurityLocalBridge)
 		s.recordAccountSyncFailure(ctx, acct.WorkspaceID, acct.ID, "error", "error", classified.Error())
 		return mailboxSyncResult{}, classified
 	}
@@ -293,6 +339,7 @@ func (s *Service) finishAccountSync(ctx context.Context, rc jobs.RunContext, acc
 	var acctChange wsync.Change
 	var changed bool
 	var published bool
+	var pausedMeanwhile bool
 	if err := s.store.WriteTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
 		fresh, err := q.GetMailAccountForSync(ctx, sqlcgen.GetMailAccountForSyncParams{
 			WorkspaceID: acct.WorkspaceID,
@@ -303,6 +350,20 @@ func (s *Service) finishAccountSync(ctx context.Context, rc jobs.RunContext, acc
 		}
 		if err != nil {
 			return err
+		}
+		if fresh.State == accountStatePaused {
+			// Paused while this run was going (IDLE or a send saw the
+			// refusal): it stays paused and says nothing more.
+			pausedMeanwhile = true
+			return nil
+		}
+		if fresh.CredentialCipher != acct.CredentialCipher {
+			// Reconnected (or the password edited) while this run used the
+			// old credentials. Its Reconnect has already said the account is
+			// syncing, and the enqueue it made found this run still going,
+			// so this run hands over to a fresh one instead of reporting.
+			pausedMeanwhile = true
+			return s.completeAndResyncTx(ctx, q, rc, acct)
 		}
 		if err := q.UpdateMailAccountSyncResult(ctx, sqlcgen.UpdateMailAccountSyncResultParams{
 			State:        "ready",
@@ -363,7 +424,7 @@ func (s *Service) finishAccountSync(ctx context.Context, rc jobs.RunContext, acc
 	}); err != nil {
 		return err
 	}
-	if !published {
+	if !published && !pausedMeanwhile {
 		s.publishAccountSyncFinished(acct, acctChange, changed, reEnqueue)
 	}
 	return nil
@@ -1093,10 +1154,6 @@ func (s *Service) recordAccountSyncFailure(ctx context.Context, workspaceID, acc
 			UpdatedAt:     nowStr,
 		})
 	})
-	if accountState == "reauthorization_required" {
-		// The account's IDLE connection closes until the User signs in again.
-		s.idle.poke()
-	}
 	if s.sse != nil {
 		s.sse.PublishSyncStatus(workspaceID, sse.SyncStatusEvent{
 			Pillar:       "mail",

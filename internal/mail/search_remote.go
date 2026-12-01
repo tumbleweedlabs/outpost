@@ -444,7 +444,7 @@ func (s *Service) searchAccountRemote(ctx context.Context, t remoteSearchTarget,
 		out.account.Status, out.account.Message = status, message
 		return out
 	}
-	if acct.CredentialCipher == "" || acct.State == "reauthorization_required" {
+	if acct.CredentialCipher == "" || acct.State == accountStatePaused {
 		return fail(RemoteSearchAuthFailed, "Sign-in to this account failed. Reconnect it in Settings.")
 	}
 	conn, err := s.openRemoteSearchConnection(ctx, acct)
@@ -591,7 +591,7 @@ func (s *Service) openRemoteSearchConnection(ctx context.Context, acct sqlcgen.G
 	if err != nil {
 		return nil, err
 	}
-	unlock, err := s.acquireCommandSlot(ctx, acct.ID)
+	unlock, err := s.acquireDialSlot(ctx, acct.WorkspaceID, acct.ID)
 	if err != nil {
 		return nil, err
 	}
@@ -630,12 +630,7 @@ func (s *Service) openRemoteSearchConnection(ctx context.Context, acct sqlcgen.G
 	c.deadline(defaultIMAPConnectTimeout)
 	if err := client.Login(acct.ImapUsername, creds.IMAPPassword).Wait(); err != nil {
 		c.abort()
-		var imapErr *imap.Error
-		if errors.As(err, &imapErr) && imapErr.Type == imap.StatusResponseTypeNo {
-			s.recordAccountSyncFailure(ctx, acct.WorkspaceID, acct.ID, "reauthorization_required", "auth_error", ErrMailAuthFailed.Error())
-			return nil, ErrMailAuthFailed
-		}
-		return nil, err
+		return nil, s.loginFailed(ctx, acct.WorkspaceID, acct.ID, creds.sealed, err, acct.ImapSecurity == SecurityLocalBridge)
 	}
 	return c, nil
 }

@@ -162,7 +162,7 @@ func (s *Service) folderManageTarget(ctx context.Context, workspaceID, userID, a
 	if err != nil {
 		return sqlcgen.MailAccount{}, sqlcgen.MailFolder{}, err
 	}
-	if acct.CredentialCipher == "" || acct.State == "reauthorization_required" {
+	if acct.CredentialCipher == "" || acct.State == accountStatePaused {
 		return sqlcgen.MailAccount{}, sqlcgen.MailFolder{}, ErrMailAccountNeedsReconnect
 	}
 	return acct, folder, nil
