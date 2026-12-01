@@ -22,11 +22,18 @@ const (
 	PrefixAuditLog   Prefix = "aud"
 
 	// Reserved ADR-0013 pillar entity prefixes.
-	PrefixItem           Prefix = "itm"
-	PrefixMessage        Prefix = "msg"
-	PrefixThread         Prefix = "thr"
-	PrefixMailAccount    Prefix = "mac"
-	PrefixCalendar       Prefix = "cal"
+	PrefixItem            Prefix = "itm"
+	PrefixMessage         Prefix = "msg"
+	PrefixThread          Prefix = "thr"
+	PrefixMailAccount     Prefix = "mac"
+	PrefixMailFolder      Prefix = "mfl"
+	PrefixSendingIdentity Prefix = "sid"
+	PrefixMailDraft       Prefix = "drf"
+	PrefixMailOutbox      Prefix = "obx"
+	PrefixMailAttachment  Prefix = "att"
+	PrefixMailSnooze      Prefix = "snz"
+	PrefixMailSenderAllow Prefix = "msa"
+	PrefixCalendar        Prefix = "cal"
 	PrefixEvent          Prefix = "evt"
 	PrefixAddressBook    Prefix = "abk"
 	PrefixContact        Prefix = "cnt"
@@ -55,11 +62,18 @@ var canonicalPrefixes = map[Prefix]struct{}{
 	PrefixInvite:         {},
 	PrefixResetToken:     {},
 	PrefixAuditLog:       {},
-	PrefixItem:           {},
-	PrefixMessage:        {},
-	PrefixThread:         {},
-	PrefixMailAccount:    {},
-	PrefixCalendar:       {},
+	PrefixItem:            {},
+	PrefixMessage:         {},
+	PrefixThread:          {},
+	PrefixMailAccount:     {},
+	PrefixMailFolder:      {},
+	PrefixSendingIdentity: {},
+	PrefixMailDraft:       {},
+	PrefixMailOutbox:      {},
+	PrefixMailAttachment:  {},
+	PrefixMailSnooze:      {},
+	PrefixMailSenderAllow: {},
+	PrefixCalendar:        {},
 	PrefixEvent:          {},
 	PrefixAddressBook:    {},
 	PrefixContact:        {},
@@ -87,6 +101,13 @@ func KnownPrefixes() []Prefix {
 		PrefixMessage,
 		PrefixThread,
 		PrefixMailAccount,
+		PrefixMailFolder,
+		PrefixSendingIdentity,
+		PrefixMailDraft,
+		PrefixMailOutbox,
+		PrefixMailAttachment,
+		PrefixMailSnooze,
+		PrefixMailSenderAllow,
 		PrefixCalendar,
 		PrefixEvent,
 		PrefixAddressBook,

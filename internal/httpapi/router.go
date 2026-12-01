@@ -24,6 +24,7 @@ import (
 	"github.com/tumbleweedlabs/outpost/internal/drive"
 	"github.com/tumbleweedlabs/outpost/internal/jobs"
 	"github.com/tumbleweedlabs/outpost/internal/logging"
+	"github.com/tumbleweedlabs/outpost/internal/mail"
 	"github.com/tumbleweedlabs/outpost/internal/outbound"
 	"github.com/tumbleweedlabs/outpost/internal/shares"
 	"github.com/tumbleweedlabs/outpost/internal/sse"
@@ -43,6 +44,7 @@ type Dependencies struct {
 	Authenticator   func() authctx.Authenticator
 	Auth            func() *auth.Service
 	Drive           func() *drive.Service
+	Mail            func() *mail.Service
 	Shares          func() *shares.Service
 	Store           func() *db.Store
 	Crypto          func() *crypto.Service
@@ -313,6 +315,18 @@ func NewRouter(deps Dependencies) (*Router, error) {
 	registerAdminStorageSettings(adminAPI, adminStepUpAPI, deps)
 	registerAdminStorageUsage(adminAPI, adminStepUpAPI, deps)
 	registerOIDCRoutes(root, authedAPI, stepUpAPI, adminAPI, adminStepUpAPI, deps)
+	mail.RegisterRoutes(mail.RouteDeps{
+		Root:           root,
+		API:            api,
+		AuthedAPI:      authedAPI,
+		AdminAPI:       adminAPI,
+		AdminStepUpAPI: adminStepUpAPI,
+		RequireAuth:    RequireAuthMiddleware(deps.Authenticator, deps.Config),
+		Service:        deps.Mail,
+		Config:         deps.Config,
+		Logger:         deps.Logger,
+		Clock:          deps.Clock,
+	})
 
 	huma.Register(authedAPI, huma.Operation{
 		OperationID: "getJob",

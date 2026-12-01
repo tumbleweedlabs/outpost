@@ -18,6 +18,7 @@ import (
 	"github.com/tumbleweedlabs/outpost/internal/crypto"
 	"github.com/tumbleweedlabs/outpost/internal/db"
 	"github.com/tumbleweedlabs/outpost/internal/jobs"
+	"github.com/tumbleweedlabs/outpost/internal/mail"
 	"github.com/tumbleweedlabs/outpost/internal/outbound"
 	"github.com/tumbleweedlabs/outpost/internal/shares"
 	"github.com/tumbleweedlabs/outpost/internal/sse"
@@ -62,6 +63,7 @@ type TestInstance struct {
 	DB       *db.Store
 	Crypto   *crypto.Service
 	Auth     *auth.Service
+	Mail     *mail.Service
 	Sync     *wsync.Service
 	Jobs     *jobs.Manager
 	SSE      *sse.Hub
@@ -267,6 +269,7 @@ func NewTestInstance(t testing.TB, opts ...Option) *TestInstance {
 		DB:       inst.DB(),
 		Crypto:   inst.Crypto(),
 		Auth:     inst.Auth(),
+		Mail:     inst.Mail(),
 		Sync:     inst.Sync(),
 		Jobs:     inst.Jobs(),
 		SSE:      inst.SSE(),
