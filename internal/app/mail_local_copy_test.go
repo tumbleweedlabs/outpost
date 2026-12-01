@@ -194,6 +194,8 @@ func TestMailLocalCopyPrefetchAndOnDemandHTTP(t *testing.T) {
 	uidRecent := deliverRaw(t, fakeAcct, "INBOX", recentRaw, localCopyRecent)
 	uidRecentArchive := deliverRaw(t, fakeAcct, "Archive", recentRaw, localCopyRecent)
 	uidOld := deliverRaw(t, fakeAcct, "INBOX", localCopyRawWithAttachment(t, "Old trail notes", localCopyOld), localCopyOld)
+	olderRaw := localCopyRawWithAttachment(t, "Older trail notes", localCopyOld)
+	uidOlder := deliverRaw(t, fakeAcct, "INBOX", olderRaw, localCopyOld)
 
 	f := newIsolationFixture(t, testutil.WithProviderNetwork(fake.ProviderNetwork(true, "imap.example.test")))
 	stream := openMailSSE(t, f, f.aliceCookie)
@@ -208,7 +210,8 @@ func TestMailLocalCopyPrefetchAndOnDemandHTTP(t *testing.T) {
 	inbox := subjectsInFolder(t, f, f.aliceCookie, folders["INBOX"].ID)
 	archive := subjectsInFolder(t, f, f.aliceCookie, folders["Archive"].ID)
 	recent, recentCopy, old := inbox["Recent trail notes"], archive["Recent trail notes"], inbox["Old trail notes"]
-	if recent.ID == "" || recentCopy.ID == "" || old.ID == "" {
+	older := inbox["Older trail notes"]
+	if recent.ID == "" || recentCopy.ID == "" || old.ID == "" || older.ID == "" {
 		t.Fatalf("inbox = %v archive = %v, want both messages listed", inbox, archive)
 	}
 
@@ -232,9 +235,28 @@ func TestMailLocalCopyPrefetchAndOnDemandHTTP(t *testing.T) {
 	for _, m := range []struct {
 		box string
 		uid imap.UID
-	}{{"INBOX", uidRecent}, {"Archive", uidRecentArchive}, {"INBOX", uidOld}} {
+	}{{"INBOX", uidRecent}, {"Archive", uidRecentArchive}, {"INBOX", uidOld}, {"INBOX", uidOlder}} {
 		assertNotSeen(t, fakeAcct, m.box, m.uid)
 	}
+
+	// Asking for an attachment of old mail first downloads the message.
+	logo := htmlMailLogoPNG(t)
+	olderParsed, err := mail.ParseMIME(olderRaw)
+	if err != nil || len(olderParsed.Attachments) != 1 {
+		t.Fatalf("ParseMIME: %v %+v, want one attachment", err, olderParsed.Attachments)
+	}
+	if row := localCopyMessageRow(t, f, older.ID); row.bodyFetched {
+		t.Fatalf("older message = %+v, want headers only before its part is asked for", row)
+	}
+	resp, body := doJSONReq(t, f.ti, http.MethodGet,
+		mailMessagesPath+"/"+older.ID+"/parts/"+olderParsed.Attachments[0].PartID, nil, f.aliceCookie, nil)
+	if resp.StatusCode != http.StatusOK || !bytes.Equal(body, logo) {
+		t.Fatalf("GET part of headers-only mail: %d, %d bytes, want 200 and the PNG", resp.StatusCode, len(body))
+	}
+	if row := localCopyMessageRow(t, f, older.ID); !row.bodyFetched || row.sha == "" {
+		t.Fatalf("older message after its part = %+v, want its body stored", row)
+	}
+	assertNotSeen(t, fakeAcct, "INBOX", uidOlder)
 
 	// Opening old mail downloads it, still without marking it read.
 	detail := getMailMessageDetailHTTP(t, f, old.ID)
@@ -255,9 +277,8 @@ func TestMailLocalCopyPrefetchAndOnDemandHTTP(t *testing.T) {
 		t.Fatalf("attachments = %+v, want %q", detail.Attachments, localCopyAttachmentName)
 	}
 
-	logo := htmlMailLogoPNG(t)
 	partPath := mailMessagesPath + "/" + old.ID + "/parts/" + partID
-	resp, body := doJSONReq(t, f.ti, http.MethodGet, partPath, nil, f.aliceCookie, nil)
+	resp, body = doJSONReq(t, f.ti, http.MethodGet, partPath, nil, f.aliceCookie, nil)
 	if resp.StatusCode != http.StatusOK || !bytes.Equal(body, logo) {
 		t.Fatalf("GET part: %d, %d bytes, want 200 and the PNG", resp.StatusCode, len(body))
 	}
@@ -309,8 +330,10 @@ func TestMailLocalCopyEvictionHTTP(t *testing.T) {
 	fake, fakeAcct := seedFolderAccount(t, fakemail.Options{})
 	subjects := []string{"Cache one", "Cache two", "Cache three"}
 	uids := map[string]imap.UID{}
+	raws := map[string][]byte{}
 	for _, s := range subjects {
-		uids[s] = deliverRaw(t, fakeAcct, "INBOX", localCopyRawLarge(t, s, localCopyRecent, bodyBytes), localCopyRecent)
+		raws[s] = localCopyRawLarge(t, s, localCopyRecent, bodyBytes)
+		uids[s] = deliverRaw(t, fakeAcct, "INBOX", raws[s], localCopyRecent)
 	}
 
 	// Room for two of the bodies, not three.
@@ -350,11 +373,24 @@ func TestMailLocalCopyEvictionHTTP(t *testing.T) {
 		t.Fatalf("PinBlob: %v", err)
 	}
 
-	// Opening the evicted message downloads it again.
+	bs, err := f.ti.Instance.Mail().BlobStore()
+	if err != nil {
+		t.Fatal(err)
+	}
+	evictedSHA := localCopyMessageRow(t, f, inbox[evicted[0]].ID).sha
+	if evictedSHA == "" || bs.Has(wsID, evictedSHA) {
+		t.Fatalf("evicted message digest %q: file present=%v, want a digest with no file", evictedSHA, bs.Has(wsID, evictedSHA))
+	}
+
+	// Reading the evicted message's source downloads it again.
 	f.ti.Clock.Advance(time.Minute)
-	detail := getMailMessageDetailHTTP(t, f, inbox[evicted[0]].ID)
-	if !detail.BodyFetched || len(detail.TextBody) < bodyBytes/2 {
-		t.Fatalf("evicted message reopened: body_fetched=%v, %d text bytes", detail.BodyFetched, len(detail.TextBody))
+	resp, body := doJSONReq(t, f.ti, http.MethodGet, mailMessagesPath+"/"+inbox[evicted[0]].ID+"/source", nil, f.aliceCookie, nil)
+	assertAccountStatus(t, resp, body, http.StatusOK, "")
+	if src := decodeIsolation[mail.MailMessageSourceResource](t, body); src.Raw != string(raws[evicted[0]]) {
+		t.Fatalf("source of evicted message: %d bytes, want the %d bytes delivered", len(src.Raw), len(raws[evicted[0]]))
+	}
+	if !bs.Has(wsID, evictedSHA) || !mapHasKey(localCopyBlobs(t, f, wsID), evictedSHA) {
+		t.Fatalf("evicted blob %s not stored again after it was read", evictedSHA)
 	}
 	assertNotSeen(t, fakeAcct, "INBOX", uids[evicted[0]])
 
@@ -372,14 +408,10 @@ func TestMailLocalCopyEvictionHTTP(t *testing.T) {
 	if used := unpinnedBlobBytes(t, f, wsID); used > limit {
 		t.Fatalf("unpinned bytes %d, want within %d", used, limit)
 	}
-	bs, err := f.ti.Instance.Mail().BlobStore()
-	if err != nil {
-		t.Fatal(err)
-	}
 	if !bs.Has(wsID, pinnedSHA) {
 		t.Fatalf("pinned blob file %s was removed", pinnedSHA)
 	}
-	detail = getMailMessageDetailHTTP(t, f, inbox[pinnedSubject].ID)
+	detail := getMailMessageDetailHTTP(t, f, inbox[pinnedSubject].ID)
 	if !detail.BodyFetched || len(detail.TextBody) < bodyBytes/2 {
 		t.Fatalf("pinned message: body_fetched=%v, %d text bytes", detail.BodyFetched, len(detail.TextBody))
 	}
@@ -389,7 +421,8 @@ func TestMailLocalCopyEvictionHTTP(t *testing.T) {
 }
 
 // Changing the window in Settings starts a sync; widening it downloads the
-// bodies it now covers.
+// bodies it now covers, and narrowing it frees them a day after they were
+// last opened.
 func TestMailLocalCopyWindowChangeHTTP(t *testing.T) {
 	t.Parallel()
 	fake, fakeAcct := seedFolderAccount(t, fakemail.Options{})
@@ -431,6 +464,27 @@ func TestMailLocalCopyWindowChangeHTTP(t *testing.T) {
 		t.Fatalf("after widening to 90 days the October message = %+v, want its body", row)
 	}
 	assertNotSeen(t, fakeAcct, "INBOX", uid)
+	sha := localCopyMessageRow(t, f, msg.ID).sha
+	wsID, _ := lookupWorkspaceForMailAccount(t, f, acct.ID)
+	bs, err := f.ti.Instance.Mail().BlobStore()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Narrowing again keeps a body downloaded moments ago...
+	setWindow(mail.LocalCopyWindow30Days)
+	if !mapHasKey(localCopyBlobs(t, f, wsID), sha) || !bs.Has(wsID, sha) {
+		t.Fatalf("blob %s removed right after the window narrowed, want it kept for a day", sha)
+	}
+	// ...and a day later the next sync removes it.
+	f.ti.Clock.Advance(25 * time.Hour)
+	triggerMailSyncAndWaitSSE(t, f, stream, f.aliceCookie, acct.ID, "succeeded")
+	if mapHasKey(localCopyBlobs(t, f, wsID), sha) || bs.Has(wsID, sha) {
+		t.Fatalf("blob %s still stored a day after the window narrowed", sha)
+	}
+	if detail := getMailMessageDetailHTTP(t, f, msg.ID); !strings.Contains(detail.TextBody, "Body of October notes") {
+		t.Fatalf("October notes text = %q, want it kept after its body was removed", detail.TextBody)
+	}
 
 	resp, body := doJSONReq(t, f.ti, http.MethodPatch, mailAccountsPath+"/"+acct.ID,
 		map[string]any{"local_copy_window": "2w"}, f.aliceCookie, sameOriginHeaders(f.ti))

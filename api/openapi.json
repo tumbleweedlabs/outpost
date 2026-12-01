@@ -27214,6 +27214,9 @@
             },
             "description": "Not Found"
           },
+          "412": {
+            "description": "An If-Match or If-Unmodified-Since precondition failed."
+          },
           "416": {
             "content": {
               "application/problem+json": {

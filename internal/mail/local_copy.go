@@ -134,33 +134,71 @@ func headersOnlyParts(bs imap.BodyStructure) (attachments []MailAttachmentMeta, 
 // downloading it from the IMAP server (BODY.PEEK[], so \Seen is unchanged)
 // when it was never prefetched or was evicted. It returns the message row as
 // it stands after the download. Later tickets (attachment preview,
-// invitations, Drive) call it, or messageRow, before reading a body.
+// invitations, Drive) call it, or messageRow, before reading a body; a
+// caller that reads the blob afterwards uses ensureMessageBodyHeld, so the
+// blob cannot be evicted in between.
 func (s *Service) EnsureMessageBody(ctx context.Context, workspaceID, messageID string) (sqlcgen.MailMessage, error) {
-	if !id.IsValid(id.PrefixMessage, messageID) {
-		return sqlcgen.MailMessage{}, ErrMessageNotFound
+	row, release, err := s.ensureMessageBodyHeld(ctx, workspaceID, messageID)
+	if err != nil {
+		return sqlcgen.MailMessage{}, err
 	}
-	row, ok, err := s.messageBodyStored(ctx, workspaceID, messageID)
-	if err != nil || ok {
-		return row, err
+	release()
+	return row, nil
+}
+
+// ensureMessageBodyHeld is EnsureMessageBody that also holds the body's blob
+// against eviction until the returned release runs.
+func (s *Service) ensureMessageBodyHeld(ctx context.Context, workspaceID, messageID string) (sqlcgen.MailMessage, func(), error) {
+	if !id.IsValid(id.PrefixMessage, messageID) {
+		return sqlcgen.MailMessage{}, nil, ErrMessageNotFound
+	}
+	row, release, err := s.holdStoredBody(ctx, workspaceID, messageID)
+	if err != nil || release != nil {
+		return row, release, err
 	}
 	unlock := s.lockMessageBody(messageID)
 	defer unlock()
 	// Another request may have downloaded it while this one waited.
-	row, ok, err = s.messageBodyStored(ctx, workspaceID, messageID)
-	if err != nil || ok {
-		return row, err
+	row, release, err = s.holdStoredBody(ctx, workspaceID, messageID)
+	if err != nil || release != nil {
+		return row, release, err
 	}
-	if err := s.downloadMessageBody(ctx, row); err != nil {
-		return sqlcgen.MailMessage{}, err
-	}
-	row, ok, err = s.messageBodyStored(ctx, workspaceID, messageID)
+	done, err := s.downloadMessageBody(ctx, row)
 	if err != nil {
-		return sqlcgen.MailMessage{}, err
+		return sqlcgen.MailMessage{}, nil, err
 	}
-	if !ok {
-		return sqlcgen.MailMessage{}, ErrMessageBodyUnavailable
+	// done still holds the downloaded blob, so the row's blob is on disk.
+	row, release, err = s.holdStoredBody(ctx, workspaceID, messageID)
+	done()
+	if err != nil {
+		return sqlcgen.MailMessage{}, nil, err
 	}
-	return row, nil
+	if release == nil {
+		// Replaced by a new UIDVALIDITY while it downloaded.
+		return sqlcgen.MailMessage{}, nil, ErrMessageBodyUnavailable
+	}
+	return row, release, nil
+}
+
+// holdStoredBody loads a message and, when its body blob is on disk, holds
+// the blob and returns its release. A nil release means the body has to be
+// downloaded.
+func (s *Service) holdStoredBody(ctx context.Context, workspaceID, messageID string) (sqlcgen.MailMessage, func(), error) {
+	row, ok, err := s.messageBodyStored(ctx, workspaceID, messageID)
+	if err != nil || !ok {
+		return row, nil, err
+	}
+	bs, err := s.BlobStore()
+	if err != nil {
+		return sqlcgen.MailMessage{}, nil, err
+	}
+	release := s.holdBlob(workspaceID, row.RawBlobSha256)
+	// Eviction may have removed it between the check and the hold.
+	if !bs.Has(workspaceID, row.RawBlobSha256) {
+		release()
+		return row, nil, nil
+	}
+	return row, release, nil
 }
 
 // messageBodyStored loads a message and reports whether its body blob is on
@@ -187,38 +225,44 @@ func (s *Service) messageBodyStored(ctx context.Context, workspaceID, messageID 
 }
 
 // downloadMessageBody opens its own IMAP connection, EXAMINEs the message's
-// folder read-only and stores the body.
-func (s *Service) downloadMessageBody(ctx context.Context, row sqlcgen.MailMessage) error {
+// folder read-only and stores the body. The returned done keeps the stored
+// blob from eviction until it runs, then trims the cache.
+func (s *Service) downloadMessageBody(ctx context.Context, row sqlcgen.MailMessage) (done func(), err error) {
 	acct, err := s.store.Queries().GetMailAccountForSync(ctx, sqlcgen.GetMailAccountForSyncParams{
 		WorkspaceID: row.WorkspaceID,
 		ID:          row.MailAccountID,
 	})
 	if errors.Is(err, sql.ErrNoRows) {
-		return ErrMessageNotFound
+		return nil, ErrMessageNotFound
 	}
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if acct.UserStatus != "active" || acct.Protocol != protocolIMAP {
-		return ErrMessageBodyUnavailable
+		return nil, ErrMessageBodyUnavailable
 	}
 	if acct.CredentialCipher == "" || acct.State == "reauthorization_required" {
-		return ErrMailAuthFailed
+		return nil, ErrMailAuthFailed
 	}
 	folder, err := s.store.Queries().GetMailFolder(ctx, sqlcgen.GetMailFolderParams{
 		WorkspaceID: row.WorkspaceID,
 		ID:          row.FolderID,
 	})
 	if errors.Is(err, sql.ErrNoRows) {
-		return ErrMessageNotFound
+		return nil, ErrMessageNotFound
 	}
 	if err != nil {
-		return err
+		return nil, err
 	}
 	creds, err := s.AccountCredentials(ctx, acct.WorkspaceID, acct.UserID, acct.ID)
 	if err != nil {
-		return err
+		return nil, err
 	}
+	unlockAccount, err := s.lockAccountDownload(ctx, acct.ID)
+	if err != nil {
+		return nil, err
+	}
+	defer unlockAccount()
 
 	connectCtx, cancelConnect := context.WithTimeout(ctx, defaultIMAPConnectTimeout)
 	client, conn, err := s.DialIMAP(connectCtx, IMAPConnectConfig{
@@ -233,7 +277,7 @@ func (s *Service) downloadMessageBody(ctx context.Context, row sqlcgen.MailMessa
 	cancelConnect()
 	if err != nil {
 		s.logger.Warn("mail body download could not connect", "account_id", acct.ID, "error", err)
-		return ErrMessageBodyUnavailable
+		return nil, ErrMessageBodyUnavailable
 	}
 	defer func() { _ = client.Close() }()
 	stopWatch := cancelConnOnDone(ctx, conn)
@@ -244,37 +288,48 @@ func (s *Service) downloadMessageBody(ctx context.Context, row sqlcgen.MailMessa
 		var imapErr *imap.Error
 		if errors.As(err, &imapErr) && imapErr.Type == imap.StatusResponseTypeNo {
 			s.recordAccountSyncFailure(ctx, acct.WorkspaceID, acct.ID, "reauthorization_required", "auth_error", ErrMailAuthFailed.Error())
-			return ErrMailAuthFailed
+			return nil, ErrMailAuthFailed
 		}
 		s.logger.Warn("mail body download could not sign in", "account_id", acct.ID, "error", err)
-		return ErrMessageBodyUnavailable
+		return nil, ErrMessageBodyUnavailable
 	}
 	_ = conn.SetDeadline(time.Now().Add(defaultIMAPBatchTimeout))
 	sel, err := client.Select(folder.ImapName, &imap.SelectOptions{ReadOnly: true}).Wait()
 	if err != nil {
 		s.logger.Warn("mail body download could not open folder", "folder_id", folder.ID, "error", err)
-		return ErrMessageBodyUnavailable
+		return nil, ErrMessageBodyUnavailable
 	}
 	if int64(sel.UIDValidity) != row.Uidvalidity {
 		// The folder was renumbered; the next sync replaces this row.
-		return ErrMessageBodyUnavailable
+		return nil, ErrMessageBodyUnavailable
+	}
+	var dones []func()
+	finish := func() {
+		for _, d := range dones {
+			d()
+		}
 	}
 	bodies, err := s.fetchBodies(client, []imap.UID{imap.UID(row.Uid)}, func(uid imap.UID, raw []byte) error {
-		return s.storeFetchedBodies(ctx, acct.WorkspaceID, acct.ID, folder.ID, []fetchedBody{{
+		d, err := s.storeFetchedBodies(ctx, acct.WorkspaceID, acct.ID, folder.ID, []fetchedBody{{
 			messageID: row.ID, uidValidity: row.Uidvalidity, uid: row.Uid, raw: raw,
 		}})
+		if d != nil {
+			dones = append(dones, d)
+		}
+		return err
 	})
 	_ = conn.SetDeadline(time.Now().Add(5 * time.Second))
 	_ = client.Logout().Wait()
 	if err != nil {
+		finish()
 		s.logger.Warn("mail body download failed", "message_id", row.ID, "error", err)
-		return ErrMessageBodyUnavailable
+		return nil, ErrMessageBodyUnavailable
 	}
 	if bodies == 0 {
 		// Expunged on the server since the last sync.
-		return ErrMessageBodyUnavailable
+		return nil, ErrMessageBodyUnavailable
 	}
-	return nil
+	return finish, nil
 }
 
 // fetchBodies UID FETCHes BODY.PEEK[] for uids and hands each body to store
@@ -349,14 +404,15 @@ type fetchedBody struct {
 }
 
 // storeFetchedBodies writes bodies to the blob store and onto their
-// messages in one transaction, then trims the cache.
-func (s *Service) storeFetchedBodies(ctx context.Context, workspaceID, accountID, folderID string, bodies []fetchedBody) error {
+// messages in one transaction. The blobs stay held until the returned done
+// runs, which then trims the cache; on error it is nil and nothing is held.
+func (s *Service) storeFetchedBodies(ctx context.Context, workspaceID, accountID, folderID string, bodies []fetchedBody) (done func(), err error) {
 	if len(bodies) == 0 {
-		return nil
+		return func() {}, nil
 	}
 	bs, err := s.BlobStore()
 	if err != nil {
-		return err
+		return nil, err
 	}
 	type prepared struct {
 		body   fetchedBody
@@ -373,7 +429,7 @@ func (s *Service) storeFetchedBodies(ctx context.Context, workspaceID, accountID
 	for _, b := range bodies {
 		meta, release, err := s.putHeldBlob(bs, workspaceID, b.raw)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		releases = append(releases, release)
 		parsed, _ := ParseMIME(b.raw)
@@ -439,17 +495,63 @@ func (s *Service) storeFetchedBodies(ctx context.Context, workspaceID, accountID
 		return err
 	})
 	if err != nil {
-		return err
+		return nil, err
 	}
-	for _, release := range releases {
-		release()
-	}
+	held := releases
 	releases = nil
 	if changed && s.syncSvc != nil {
 		s.syncSvc.NotifyChange(change)
 	}
-	s.enforceCacheLimitLogged(ctx, workspaceID)
-	return nil
+	return func() {
+		for _, release := range held {
+			release()
+		}
+		s.enforceCacheLimitLogged(ctx, workspaceID)
+	}, nil
+}
+
+// outsideWindowGrace is how long a body outside the local-copy window stays
+// after it was last opened or downloaded, so mail someone is reading, or a
+// window narrowed a moment ago by mistake, does not vanish at once.
+const outsideWindowGrace = 24 * time.Hour
+
+// trimOutsideWindow removes the stored bodies of an account's mail from
+// before its local-copy window, once nobody has opened them for a day.
+// Bodies that pinned, newer or another account's mail shares are kept. The
+// messages keep their text, and a body downloads again when opened.
+func (s *Service) trimOutsideWindow(ctx context.Context, workspaceID, accountID string, cutoff time.Time) error {
+	if cutoff.IsZero() {
+		return nil
+	}
+	bs, err := s.BlobStore()
+	if err != nil {
+		return err
+	}
+	for {
+		rows, err := s.store.Queries().ListMailBlobsOutsideWindow(ctx, sqlcgen.ListMailBlobsOutsideWindowParams{
+			WorkspaceID:    workspaceID,
+			MailAccountID:  accountID,
+			ReceivedBefore: db.FormatTime(cutoff),
+			AccessedBefore: db.FormatTime(s.clock.Now().UTC().Add(-outsideWindowGrace)),
+			PageSize:       evictionPageSize,
+		})
+		if err != nil {
+			return err
+		}
+		removed := 0
+		for _, r := range rows {
+			ok, err := s.evictBlob(ctx, bs, workspaceID, r.Sha256, r.LastAccessedAt)
+			if err != nil {
+				return err
+			}
+			if ok {
+				removed++
+			}
+		}
+		if len(rows) < evictionPageSize || removed == 0 {
+			return nil
+		}
+	}
 }
 
 // prefetchWindowBodies downloads the bodies of messages inside the
@@ -465,6 +567,10 @@ func (s *Service) prefetchWindowBodies(ctx context.Context, run *accountSyncRun)
 		return res, nil
 	}
 	cutoff := localCopyCutoff(acct.LocalCopyWindow, s.clock.Now().UTC())
+	// Free what a narrower window no longer keeps before filling the rest.
+	if err := s.trimOutsideWindow(ctx, acct.WorkspaceID, acct.ID, cutoff); err != nil {
+		return res, err
+	}
 	since := ""
 	if !cutoff.IsZero() {
 		since = db.FormatTime(cutoff)
@@ -533,9 +639,14 @@ func (s *Service) prefetchWindowBodies(ctx context.Context, run *accountSyncRun)
 				if !ok {
 					return nil
 				}
-				return s.storeFetchedBodies(ctx, acct.WorkspaceID, acct.ID, folderID, []fetchedBody{{
+				done, err := s.storeFetchedBodies(ctx, acct.WorkspaceID, acct.ID, folderID, []fetchedBody{{
 					messageID: r.ID, uidValidity: r.Uidvalidity, uid: r.Uid, raw: raw,
 				}})
+				if err != nil {
+					return err
+				}
+				done()
+				return nil
 			})
 			if n > 0 {
 				res.progressMade = true

@@ -18102,6 +18102,13 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
+            /** @description An If-Match or If-Unmodified-Since precondition failed. */
+            412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
             /** @description Requested Range Not Satisfiable */
             416: {
                 headers: {

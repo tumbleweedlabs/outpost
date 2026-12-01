@@ -231,6 +231,14 @@ func (s *Service) GetMessage(ctx context.Context, workspaceID, messageID string)
 			return MailMessageDetail{}, err
 		}
 	}
+	if row.RawBlobSha256 != "" {
+		// Opening a message counts as using its body, so eviction keeps it.
+		_ = s.store.WriteQueries().TouchMailBlob(ctx, sqlcgen.TouchMailBlobParams{
+			LastAccessedAt: db.FormatTime(s.clock.Now().UTC()),
+			WorkspaceID:    workspaceID,
+			Sha256:         row.RawBlobSha256,
+		})
+	}
 	return messageDetailFromRow(row), nil
 }
 

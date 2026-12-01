@@ -70,10 +70,21 @@ func (s *Service) OpenMessagePart(ctx context.Context, workspaceID, messageID, p
 	if !validPartID(partID) {
 		return nil, ErrPartNotFound
 	}
-	row, err := s.EnsureMessageBody(ctx, workspaceID, messageID)
+	// Take a slot first, so at most maxConcurrentPartReads requests
+	// download or decode at once.
+	slots := s.partSlots()
+	select {
+	case slots <- struct{}{}:
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+	defer func() { <-slots }()
+
+	row, release, err := s.ensureMessageBodyHeld(ctx, workspaceID, messageID)
 	if err != nil {
 		return nil, err
 	}
+	defer release()
 	var atts []MailAttachmentMeta
 	_ = json.Unmarshal([]byte(row.AttachmentsJson), &atts)
 	var meta *MailAttachmentMeta
@@ -87,28 +98,11 @@ func (s *Service) OpenMessagePart(ctx context.Context, workspaceID, messageID, p
 		return nil, ErrPartNotFound
 	}
 
-	release := s.holdBlob(workspaceID, row.RawBlobSha256)
-	defer release()
-	slots := s.partSlots()
-	select {
-	case slots <- struct{}{}:
-	case <-ctx.Done():
-		return nil, ctx.Err()
-	}
-	defer func() { <-slots }()
-
 	bs, err := s.BlobStore()
 	if err != nil {
 		return nil, err
 	}
 	src, err := bs.Open(workspaceID, row.RawBlobSha256)
-	if errors.Is(err, ErrBlobNotFound) {
-		// Evicted between the check and the hold; fetch it again.
-		if row, err = s.EnsureMessageBody(ctx, workspaceID, messageID); err != nil {
-			return nil, err
-		}
-		src, err = bs.Open(workspaceID, row.RawBlobSha256)
-	}
 	if err != nil {
 		return nil, err
 	}

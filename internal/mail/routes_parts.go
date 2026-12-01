@@ -113,6 +113,7 @@ func documentMessagePartRoute(api huma.API) {
 		"200": {Description: "The part's bytes.", Headers: partHeaders, Content: binary},
 		"206": {Description: "Part of the part's bytes.", Headers: partialHeaders, Content: binary},
 		"304": {Description: "The part is unchanged."},
+		"412": {Description: "An If-Match or If-Unmodified-Since precondition failed."},
 		"416": {Description: http.StatusText(http.StatusRequestedRangeNotSatisfiable), Content: problem,
 			Headers: map[string]*huma.Header{"Content-Range": header("Total size in the form bytes */<size>.")}},
 	}

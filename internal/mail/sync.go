@@ -801,6 +801,19 @@ func (s *Service) commitMessageBatch(
 						RawBlobSha256:   m.blob.SHA256,
 						Uidvalidity:     m.uidValidity,
 					})
+					if errors.Is(findErr, sql.ErrNoRows) {
+						// The old row may have only its headers (outside the
+						// local-copy window), so it has no body to match.
+						foundID, findErr = q.FindMailMessageIDByHeaderMatch(ctx, sqlcgen.FindMailMessageIDByHeaderMatchParams{
+							WorkspaceID:     workspaceID,
+							MailAccountID:   accountID,
+							FolderID:        folderID,
+							MessageIDHeader: msgIDHeader,
+							SizeBytes:       m.sizeBytes,
+							Uidvalidity:     m.uidValidity,
+							OnlyHeadersOnly: 1,
+						})
+					}
 				} else {
 					// Headers only (outside the local-copy window): match on
 					// Message-ID and size instead of the body.
