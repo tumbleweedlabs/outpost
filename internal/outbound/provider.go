@@ -104,6 +104,20 @@ func PrivateOrigin(raw string) (string, error) {
 	return Origin(u), nil
 }
 
+// PrivateHostPort accepts an exact named TCP/TLS host:port approval (for
+// example "mail.lan.example:993") for non-HTTP protocols such as IMAP, SMTP,
+// and POP3. IP literals and reserved local/metadata names are rejected.
+func PrivateHostPort(raw string) (string, error) {
+	host, port, err := parseHostPort(raw)
+	if err != nil {
+		return "", errors.New("Approved private hosts must use a DNS name and explicit port.")
+	}
+	if _, err := netip.ParseAddr(host); err == nil || !isAllowedHostname(host) {
+		return "", errors.New("Approved private hosts must use a DNS name and explicit port.")
+	}
+	return net.JoinHostPort(host, port), nil
+}
+
 // Special-use address blocks that can otherwise pass IsGlobalUnicast.
 // https://www.iana.org/assignments/iana-ipv4-special-registry/
 // https://www.iana.org/assignments/iana-ipv6-special-registry/
@@ -218,9 +232,21 @@ func dialerControl(check func(netip.Addr) bool) func(string, string, syscall.Raw
 	}
 }
 
+const (
+	defaultDialTimeout         = 5 * time.Second
+	defaultTLSHandshakeTimeout = 5 * time.Second
+)
+
 type Policy struct {
+	// PrivateOrigins holds Admin-approved HTTP/HTTPS origins (e.g.
+	// "https://nas.lan.example:5232"). For TCP/TLS dials, only https:// entries
+	// with an explicit port match the same host:port; plain http:// origins and
+	// default-port web origins never grant raw TCP/TLS access.
 	PrivateOrigins []string
-	Network        Network
+	// PrivateHosts holds explicit host:port approvals (e.g. "mail.lan.example:993")
+	// for private TCP/TLS destinations.
+	PrivateHosts []string
+	Network      Network
 }
 
 func (p Policy) allowsPrivateOrigin(u *url.URL) bool {
@@ -234,21 +260,18 @@ func (p Policy) allowsPrivateOrigin(u *url.URL) bool {
 }
 
 func (p Policy) allowsPrivateHostPort(host, port string) bool {
+	target := net.JoinHostPort(host, port)
+	for _, raw := range p.PrivateHosts {
+		if normalized, err := PrivateHostPort(raw); err == nil && normalized == target {
+			return true
+		}
+	}
 	for _, raw := range p.PrivateOrigins {
 		u, err := url.Parse(raw)
-		if err != nil {
+		if err != nil || u.Scheme != "https" || u.Port() == "" {
 			continue
 		}
-		originPort := u.Port()
-		if originPort == "" {
-			switch u.Scheme {
-			case "https":
-				originPort = "443"
-			case "http":
-				originPort = "80"
-			}
-		}
-		if strings.EqualFold(u.Hostname(), host) && originPort == port {
+		if strings.EqualFold(u.Hostname(), host) && u.Port() == port {
 			return true
 		}
 	}
@@ -267,7 +290,7 @@ func (p Policy) dialAddresses(ctx context.Context, network string, ips []netip.A
 	dial := p.Network.Dial
 	if dial == nil {
 		dial = (&net.Dialer{
-			Timeout: 5 * time.Second,
+			Timeout: defaultDialTimeout,
 			Control: dialerControl(check),
 		}).DialContext
 	}
@@ -350,7 +373,9 @@ func (p Policy) DialTLSContext(ctx context.Context, network, address string, tls
 		cfg.ServerName = host
 	}
 	tlsConn := tls.Client(conn, cfg)
-	if err := tlsConn.HandshakeContext(ctx); err != nil {
+	handshakeCtx, cancel := context.WithTimeout(ctx, defaultTLSHandshakeTimeout)
+	defer cancel()
+	if err := tlsConn.HandshakeContext(handshakeCtx); err != nil {
 		_ = conn.Close()
 		return nil, err
 	}

@@ -319,6 +319,7 @@ func NewRouter(deps Dependencies) (*Router, error) {
 		Root:           root,
 		API:            api,
 		AuthedAPI:      authedAPI,
+		StepUpAPI:      stepUpAPI,
 		AdminAPI:       adminAPI,
 		AdminStepUpAPI: adminStepUpAPI,
 		RequireAuth:    RequireAuthMiddleware(deps.Authenticator, deps.Config),

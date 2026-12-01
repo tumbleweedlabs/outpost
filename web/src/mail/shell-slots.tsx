@@ -36,6 +36,24 @@ export const useMailShellSlots = create<MailShellSlotState>((set) => ({
   resetMailShellSlots: () => set({ ...initialBadgeState, composerContent: null }),
 }));
 
+export function useMailRailAriaLabel(baseTitle: string): string {
+  const unreadCount = useMailShellSlots((s) => s.unreadCount);
+  const badgeMode = useMailShellSlots((s) => s.badgeMode);
+  const hasAuthWarning = useMailShellSlots((s) => s.hasAuthWarning);
+  const warningLabel = useMailShellSlots((s) => s.warningLabel);
+
+  const parts = [baseTitle];
+  if (badgeMode === 'count' && unreadCount > 0) {
+    parts.push(`${unreadCount} unread`);
+  } else if (badgeMode === 'dot' && unreadCount > 0) {
+    parts.push('unread mail');
+  }
+  if (hasAuthWarning) {
+    parts.push(warningLabel);
+  }
+  return parts.join(', ');
+}
+
 export function MailRailBadge({ userID: _userID }: { userID: string }) {
   const unreadCount = useMailShellSlots((s) => s.unreadCount);
   const badgeMode = useMailShellSlots((s) => s.badgeMode);
@@ -47,13 +65,11 @@ export function MailRailBadge({ userID: _userID }: { userID: string }) {
   const countLabel = unreadCount > 99 ? '99+' : String(unreadCount);
 
   return (
-    <span className="mail-rail-slot" data-testid="mail-rail-badge-slot" aria-hidden={!showCount && !showDot && !hasAuthWarning ? 'true' : undefined}>
+    <span className="mail-rail-slot" data-testid="mail-rail-badge-slot" aria-hidden="true">
       {hasAuthWarning && (
         <span
           className="mail-rail-warning-dot"
           data-testid="mail-rail-warning-dot"
-          role="img"
-          aria-label={warningLabel}
           title={warningLabel}
         />
       )}
@@ -61,7 +77,6 @@ export function MailRailBadge({ userID: _userID }: { userID: string }) {
         <span
           className="mail-rail-count"
           data-testid="mail-rail-count"
-          aria-label={`${unreadCount} unread`}
         >
           {countLabel}
         </span>
@@ -70,7 +85,6 @@ export function MailRailBadge({ userID: _userID }: { userID: string }) {
         <span
           className="mail-rail-dot"
           data-testid="mail-rail-dot"
-          aria-label="Unread mail"
         />
       )}
     </span>

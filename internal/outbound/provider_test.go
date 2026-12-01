@@ -61,6 +61,14 @@ func TestPrivateOriginsNeedExactNamedOrigins(t *testing.T) {
 			t.Errorf("PrivateOrigin(%q) accepted a non-origin", raw)
 		}
 	}
+	if got, err := PrivateHostPort("MAIL.lan.example.:993"); err != nil || got != "mail.lan.example:993" {
+		t.Fatalf("PrivateHostPort = %q, %v", got, err)
+	}
+	for _, raw := range []string{"192.168.1.2:993", "mail.lan.example", "mail.lan.example:0", "bridge.localhost:1143", "metadata.google.internal:80"} {
+		if _, err := PrivateHostPort(raw); err == nil {
+			t.Errorf("PrivateHostPort(%q) accepted an invalid private host", raw)
+		}
+	}
 }
 
 func TestAddressesVetEveryDNSAnswer(t *testing.T) {
@@ -218,7 +226,8 @@ func TestDialContextTCPAndTLSWithDNSRebinding(t *testing.T) {
 	var lookups atomic.Int32
 	var dials atomic.Int32
 	policy := Policy{
-		PrivateOrigins: []string{"https://lan.example.test:993"},
+		PrivateOrigins: []string{"https://lan.example.test:993", "http://router.example.test", "https://nas.example.test"},
+		PrivateHosts:   []string{"mail.lan.test:587"},
 		Network: Network{
 			LookupIP: func(_ context.Context, _, host string) ([]netip.Addr, error) {
 				switch host {
@@ -230,7 +239,7 @@ func TestDialContextTCPAndTLSWithDNSRebinding(t *testing.T) {
 						return []netip.Addr{netip.MustParseAddr("93.184.216.34")}, nil
 					}
 					return []netip.Addr{netip.MustParseAddr("192.168.1.50")}, nil
-				case "lan.example.test.":
+				case "lan.example.test.", "router.example.test.", "nas.example.test.", "mail.lan.test.":
 					return []netip.Addr{netip.MustParseAddr("192.168.1.20")}, nil
 				case "loop.example.test.":
 					return []netip.Addr{netip.MustParseAddr("127.0.0.1")}, nil
@@ -282,9 +291,26 @@ func TestDialContextTCPAndTLSWithDNSRebinding(t *testing.T) {
 	}
 	_ = lanTLS.Close()
 
+	// Explicit PrivateHosts entry unlocks its exact host:port.
+	privHostConn, err := policy.DialContext(t.Context(), "tcp", "mail.lan.test:587")
+	if err != nil {
+		t.Fatalf("DialContext approved PrivateHosts entry: %v", err)
+	}
+	_ = privHostConn.Close()
+
 	beforeBlocked := dials.Load()
 	if _, err := policy.DialContext(t.Context(), "tcp", "lan.example.test:143"); !errors.Is(err, ErrDestination) {
 		t.Fatalf("unapproved port on private host: err = %v, want ErrDestination", err)
+	}
+	// Plain http:// and default-port https:// web origins never unlock raw TCP/TLS.
+	if _, err := policy.DialContext(t.Context(), "tcp", "router.example.test:80"); !errors.Is(err, ErrDestination) {
+		t.Fatalf("http origin unlocked raw TCP: err = %v, want ErrDestination", err)
+	}
+	if _, err := policy.DialContext(t.Context(), "tcp", "nas.example.test:443"); !errors.Is(err, ErrDestination) {
+		t.Fatalf("default-port https origin unlocked raw TCP: err = %v, want ErrDestination", err)
+	}
+	if _, err := policy.DialContext(t.Context(), "tcp", "mail.lan.test:143"); !errors.Is(err, ErrDestination) {
+		t.Fatalf("unapproved port on PrivateHosts entry: err = %v, want ErrDestination", err)
 	}
 	if _, err := policy.DialContext(t.Context(), "tcp", "loop.example.test:143"); !errors.Is(err, ErrDestination) {
 		t.Fatalf("loopback host: err = %v, want ErrDestination", err)

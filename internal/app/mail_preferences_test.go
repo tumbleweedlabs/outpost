@@ -133,6 +133,18 @@ func TestMailPreferencesHTTP(t *testing.T) {
 		})
 	}
 
+	// Read-only Calendar (such as a subscribed Calendar) is rejected with 422.
+	roCal := createCalendarHTTP(t, f)
+	if _, err := f.ti.DB.Writer().ExecContext(t.Context(), `UPDATE calendars SET read_only = 1 WHERE id = ?`, roCal.ID); err != nil {
+		t.Fatalf("mark calendar read_only: %v", err)
+	}
+	resp, body = doJSONReq(t, f.ti, http.MethodPatch, path, map[string]any{
+		"mail_invite_calendar_id": roCal.ID,
+	}, f.aliceCookie, sameOriginHeaders(f.ti))
+	if resp.StatusCode != http.StatusUnprocessableEntity {
+		t.Fatalf("read-only calendar status = %d, want 422; body=%s", resp.StatusCode, body)
+	}
+
 	// Isolation: Bob and Admin still have defaults, and Bob cannot reference Alice's Calendar.
 	assertDefaults(t, getPrefs(f.bobCookie))
 	assertDefaults(t, getPrefs(f.adminCookie))

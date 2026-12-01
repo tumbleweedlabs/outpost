@@ -284,10 +284,15 @@ func (s *Service) UpdatePreferences(ctx context.Context, p *authctx.Principal, i
 		}
 		if calID := patch.MailInviteCalendarID; calID != nil {
 			if *calID != "" {
-				if _, err := q.GetCalendar(ctx, sqlcgen.GetCalendarParams{WorkspaceID: p.WorkspaceID, ID: *calID}); errors.Is(err, sql.ErrNoRows) {
+				cal, err := q.GetCalendar(ctx, sqlcgen.GetCalendarParams{WorkspaceID: p.WorkspaceID, ID: *calID})
+				if errors.Is(err, sql.ErrNoRows) {
 					return ErrNotFound
-				} else if err != nil {
+				}
+				if err != nil {
 					return err
+				}
+				if cal.ReadOnly {
+					return fmt.Errorf("%w: invitation Calendar must be writable", ErrValidation)
 				}
 			}
 			prefs.MailInviteCalendarID = *calID
