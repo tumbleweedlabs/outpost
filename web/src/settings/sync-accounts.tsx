@@ -54,6 +54,7 @@ const providers: { id: Provider; name: string; guide: string }[] = [
 ];
 
 export function providerName(provider?: string) {
+  if (provider === 'microsoft365') return 'Microsoft 365';
   return providers.find(({ id }) => id === provider)?.name ?? 'CalDAV';
 }
 
@@ -862,8 +863,8 @@ export function OAuthApplications({ userID }: { userID: string }) {
   const [editing, setEditing] = useState<OAuthApp | 'new'>();
   return <section className="settings-group" aria-labelledby="oauth-apps-title">
     <h3 id="oauth-apps-title">Provider sign-in (OAuth)</h3>
-    <p>Register Outpost with Google, or with a CalDAV provider that supports OAuth, then enter its details here.
-      Users can then sign in instead of creating an app password. Google accounts can only connect this way.</p>
+    <p>Register Outpost with Google, Microsoft 365, or a CalDAV provider that supports OAuth, then enter its details here.
+      Users can then sign in instead of creating an app password. Google calendars and Microsoft 365 mail can only connect this way.</p>
     {apps.isError && <p role="alert">Could not load OAuth applications.</p>}
     <ul aria-label="OAuth applications">
       {apps.data?.map((app) => <li key={app.id}>
@@ -884,13 +885,22 @@ const googleDefaults = {
   scopes: 'https://www.googleapis.com/auth/calendar https://www.googleapis.com/auth/contacts',
 };
 
+// Microsoft's "common" endpoints accept work, school and personal accounts.
+// Mail Accounts ask for IMAP and SMTP access when Users sign in.
+const microsoftDefaults = {
+  name: 'Microsoft 365', authorization_url: 'https://login.microsoftonline.com/common/oauth2/v2.0/authorize',
+  token_url: 'https://login.microsoftonline.com/common/oauth2/v2.0/token',
+  scopes: 'https://outlook.office.com/IMAP.AccessAsUser.All https://outlook.office.com/SMTP.Send offline_access',
+};
+
 function OAuthApplicationForm({ app, queryKey, close }: { app?: OAuthApp; queryKey: string[]; close: () => void }) {
   const client = useQueryClient();
   const action = useAction();
   const stepUp = useStepUp();
   const titleID = useId();
   const [provider, setProvider] = useState(app?.provider ?? 'fastmail');
-  const defaults: Partial<typeof googleDefaults> = app ?? (provider === 'google' ? googleDefaults : { name: provider === 'fastmail' ? 'Fastmail' : '' });
+  const defaults: Partial<typeof googleDefaults> = app ?? (provider === 'google' ? googleDefaults :
+    provider === 'microsoft365' ? microsoftDefaults : { name: provider === 'fastmail' ? 'Fastmail' : '' });
   return <form className="account-form" method="post" action={oauthAppsPath} aria-labelledby={titleID}
     onSubmit={submit((data) => void action.run(() => stepUp(async () => {
       const secret = value(data, 'client_secret');
@@ -919,6 +929,8 @@ function OAuthApplicationForm({ app, queryKey, close }: { app?: OAuthApp; queryK
         <legend>Provider</legend>
         <label><input type="radio" name="provider" value="google" checked={provider === 'google'}
           onChange={() => setProvider('google')} /> Google</label>
+        <label><input type="radio" name="provider" value="microsoft365" checked={provider === 'microsoft365'}
+          onChange={() => setProvider('microsoft365')} /> Microsoft 365</label>
         <label><input type="radio" name="provider" value="fastmail" checked={provider === 'fastmail'}
           onChange={() => setProvider('fastmail')} /> Fastmail</label>
         <label><input type="radio" name="provider" value="generic" checked={provider === 'generic'}
@@ -927,7 +939,11 @@ function OAuthApplicationForm({ app, queryKey, close }: { app?: OAuthApp; queryK
       {/* Switching provider on a new application refills its defaults. */}
       <Fragment key={app ? app.id : provider}>
       {provider === 'google' && <p>In Google Cloud, enable the Google Calendar API and the People API, then create an OAuth
-        client of type Web application and add the callback URL below. Paste its client ID and secret here.</p>}
+        client of type Web application and add the callback URL below. Paste its client ID and secret here. Gmail accounts
+        sign in through the same application: add the https://mail.google.com/ scope to its consent screen.</p>}
+      {provider === 'microsoft365' && <p>In Microsoft Entra, register an application for accounts in any organization and
+        personal Microsoft accounts, add the callback URL below as a Web redirect URI, and create a client secret. Under API
+        permissions, add IMAP.AccessAsUser.All, SMTP.Send and offline_access. Paste the application (client) ID and secret here.</p>}
       <Field label="Name shown to Users" name="name" required maxLength={64} defaultValue={defaults.name} />
       <Field label="Authorization URL" name="authorization_url" type="url" required maxLength={2048} defaultValue={defaults.authorization_url}
         autoComplete="off" autoCapitalize="none" spellCheck={false} hint="From the provider's developer documentation. Must use HTTPS." />

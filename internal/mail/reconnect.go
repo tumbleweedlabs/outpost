@@ -211,11 +211,20 @@ func (s *Service) ReconnectAccount(ctx context.Context, workspaceID, userID, acc
 	if err != nil {
 		return MailAccountResource{}, err
 	}
+	return s.saveReconnectedCredentials(ctx, workspaceID, userID, row, cipher, nil)
+}
+
+// saveReconnectedCredentials saves credentials the account's servers just
+// accepted, if the account still holds the ones row was read with, and
+// resumes it: state pending, a sync and held draft uploads queued, and IDLE
+// started again. also, when set, runs in the same transaction.
+func (s *Service) saveReconnectedCredentials(ctx context.Context, workspaceID, userID string, row sqlcgen.MailAccount, cipher string, also func(context.Context, *sqlcgen.Queries) error) (MailAccountResource, error) {
+	accountID := row.ID
 	var (
 		resource MailAccountResource
 		change   wsync.Change
 	)
-	err = s.store.WriteTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
+	err := s.store.WriteTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
 		if err := ensureActiveWorkspaceTx(ctx, q, userID, workspaceID); err != nil {
 			return err
 		}
@@ -241,6 +250,11 @@ func (s *Service) ReconnectAccount(ctx context.Context, workspaceID, userID, acc
 		}
 		if err != nil {
 			return err
+		}
+		if also != nil {
+			if err := also(ctx, q); err != nil {
+				return err
+			}
 		}
 		resource = accountFromRow(updated)
 		change, err = wsync.AppendChangeTx(ctx, q, s.clock, wsync.AppendInput{

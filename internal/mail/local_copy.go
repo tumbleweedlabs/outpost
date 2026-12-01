@@ -287,7 +287,7 @@ func (s *Service) downloadMessageBody(ctx context.Context, row sqlcgen.MailMessa
 	defer stopWatch()
 
 	_ = conn.SetDeadline(time.Now().Add(defaultIMAPConnectTimeout))
-	if err := client.Login(acct.ImapUsername, creds.IMAPPassword).Wait(); err != nil {
+	if err := s.imapLogin(ctx, client, acct.ImapUsername, &creds); err != nil {
 		classified := s.loginFailed(ctx, acct.WorkspaceID, acct.ID, creds.sealed, err, acct.ImapSecurity == SecurityLocalBridge)
 		if errors.Is(classified, ErrMailAuthFailed) {
 			return nil, ErrMailAuthFailed

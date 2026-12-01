@@ -97,8 +97,18 @@ func (s *Service) SendOutboxNow(ctx context.Context, workspaceID, userID, outbox
 		now := db.FormatTime(nowTime)
 		switch row.Status {
 		case OutboxQueued:
+			wasScheduled := row.Scheduled
 			if updated, err := q.SendMailOutboxNow(ctx, sqlcgen.SendMailOutboxNowParams{Now: now, WorkspaceID: workspaceID, ID: row.ID}); err == nil {
 				row = updated
+				if wasScheduled && len(row.RawMessage) > 0 {
+					updatedRaw := replaceMessageDate(row.RawMessage, nowTime)
+					if err := q.UpdateMailOutboxRawMessage(ctx, sqlcgen.UpdateMailOutboxRawMessageParams{
+						RawMessage: updatedRaw, WorkspaceID: workspaceID, ID: row.ID,
+					}); err != nil {
+						return err
+					}
+					row.RawMessage = updatedRaw
+				}
 			} else if !errors.Is(err, sql.ErrNoRows) {
 				return err
 			}
@@ -178,6 +188,28 @@ func (s *Service) UndoSend(ctx context.Context, workspaceID, userID, outboxID st
 			return nil, err
 		}
 		now := db.FormatTime(s.clock.Now().UTC())
+		draftID := row.DraftID
+		if !id.IsValid(id.PrefixMailDraft, draftID) {
+			// An Outbox entry created without a composer draft (such as an iMIP
+			// RSVP reply) still restores under a valid draft ID instead of "".
+			var idErr error
+			if draftID, idErr = id.New(id.PrefixMailDraft); idErr != nil {
+				return nil, idErr
+			}
+			if saved.Subject == "" {
+				saved.Subject = row.Subject
+			}
+			if len(saved.To) == 0 && len(saved.Cc) == 0 && len(saved.Bcc) == 0 {
+				var rcpts []string
+				if json.Unmarshal([]byte(row.RecipientsJson), &rcpts) == nil {
+					for _, addr := range rcpts {
+						if addr != "" {
+							saved.To = append(saved.To, MailAddress{Address: addr})
+						}
+					}
+				}
+			}
+		}
 		bodyText, snippet := draftBodyText(saved.PlainText, saved.BodyHTML, saved.BodyText)
 		restoredVersion := saved.DraftVersion + 1
 		syncedVersion := saved.SyncedVersion
@@ -191,7 +223,7 @@ func (s *Service) UndoSend(ctx context.Context, workspaceID, userID, outboxID st
 			needsSync = false
 		}
 		draft, err := q.RestoreMailDraft(ctx, sqlcgen.RestoreMailDraftParams{
-			ID:                row.DraftID,
+			ID:                draftID,
 			WorkspaceID:       workspaceID,
 			MailAccountID:     row.MailAccountID,
 			ToJson:            encodeAddressList(saved.To),

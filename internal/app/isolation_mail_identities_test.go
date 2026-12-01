@@ -27,6 +27,31 @@ func init() {
 			target:  mailIdentityIsolationTarget,
 			allowed: http.StatusNoContent,
 		},
+		{http.MethodPost, mailIdentitiesPath}: {
+			// The account a new address belongs to: Bob cannot add one to
+			// Alice's account.
+			target: func(t *testing.T, f isolationFixture) isolationTarget {
+				t.Helper()
+				acct := createMailAccountHTTP(t, f, f.aliceCookie, map[string]any{
+					"name": "Alice Shared", "email": "alice@example.test", "color": "#3b82f6",
+					"imap_host": "imap.example.test", "imap_port": 993, "imap_security": "tls",
+					"imap_username": "alice@example.test", "imap_password": "alice-secret-password",
+				})
+				return isolationTarget{
+					id:      acct.ID,
+					payload: map[string]any{"account_id": acct.ID, "email": "added-by-bob@example.test"},
+					assertUnchanged: func(t *testing.T) {
+						t.Helper()
+						for _, i := range listIdentitiesHTTP(t, f, f.aliceCookie) {
+							if i.Email == "added-by-bob@example.test" {
+								t.Fatalf("cross-Workspace call added an address to Alice's account: %+v", i)
+							}
+						}
+					},
+				}
+			},
+			allowed: http.StatusCreated,
+		},
 	})
 }
 

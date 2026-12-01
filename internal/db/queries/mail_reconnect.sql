@@ -20,6 +20,7 @@ WHERE workspace_id = sqlc.arg(workspace_id)
 -- server settings or certificate made during the check is not saved over.
 UPDATE mail_accounts
 SET credential_cipher = sqlc.arg(credential_cipher),
+    credential_generation = credential_generation + 1,
     state = 'pending',
     last_error = '',
     version = version + 1,

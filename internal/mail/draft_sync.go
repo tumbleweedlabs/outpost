@@ -273,7 +273,7 @@ func (s *Service) dialDraftIMAP(ctx context.Context, acct sqlcgen.GetMailAccount
 		_ = conn.SetDeadline(deadline)
 	}
 	stopWatch := cancelConnOnDone(ctx, conn)
-	if err := client.Login(acct.ImapUsername, creds.IMAPPassword).Wait(); err != nil {
+	if err := s.imapLogin(ctx, client, acct.ImapUsername, &creds); err != nil {
 		stopWatch()
 		_ = client.Close()
 		releaseSlot()

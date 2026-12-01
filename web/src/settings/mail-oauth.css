@@ -1,0 +1,21 @@
+@reference "../styles.css";
+
+@layer components.settings {
+  .mail-oauth-note {
+    @apply m-0 flex items-start gap-2 rounded-md px-3 py-2 text-sm leading-relaxed;
+    border: 1px solid var(--border-hairline);
+    background: var(--bg-subtle);
+  }
+  .mail-oauth-note > svg {
+    @apply mt-0.5 shrink-0;
+  }
+  .mail-oauth-method {
+    @apply grid gap-2;
+  }
+  .mail-oauth-hint {
+    @apply m-0 text-xs leading-relaxed;
+  }
+  .mail-oauth-return {
+    @apply grid gap-2;
+  }
+}
