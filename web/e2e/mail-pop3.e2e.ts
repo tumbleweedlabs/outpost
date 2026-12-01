@@ -22,7 +22,7 @@ test('downloads POP3 mail into local folders, keeps it on the server by default,
     body: 'Your November invoice is ready.',
   });
 
-  await post<components['schemas']['MailAccountResource']>(context, origin, '/mail/accounts', {
+  const account = await post<components['schemas']['MailAccountResource']>(context, origin, '/mail/accounts', {
     name: 'Home POP',
     email: fakeMail.username,
     color: '#3b82f6',
@@ -69,9 +69,21 @@ test('downloads POP3 mail into local folders, keeps it on the server by default,
   await expect(reloaded.getByRole('radio', { name: 'Delete it from the server once downloaded' })).toBeChecked();
 
   // The next sync deletes both from the server; Outpost keeps its copies.
+  // A sync that was already running when the User saved still has the old
+  // setting, and a sync request while it runs joins it, so sync until a run
+  // that started after the save has finished.
+  await expect(async () => {
+    const { job_id: jobID } = await post<{ job_id: string }>(context, origin, `/mail/accounts/${account.id}/sync`);
+    await expect
+      .poll(async () => {
+        const response = await context.request.get(`${origin}/api/v1/jobs/${jobID}`);
+        await expect(response).toBeOK();
+        return ((await response.json()) as { status: string }).status;
+      })
+      .toMatch(/^(succeeded|failed|cancelled)$/);
+    expect(await fakeMail.pop3Messages()).toEqual([]);
+  }).toPass();
   await page.goto('/mail');
-  await page.getByRole('button', { name: 'Sync now' }).first().click();
-  await expect.poll(async () => (await fakeMail.pop3Messages()).length).toBe(0);
   await expect(listPane.getByRole('button', { name: /Cabin keys/ })).toBeVisible();
   await expect(listPane.getByRole('button', { name: /Invoice ready/ })).toBeVisible();
 });
