@@ -101,7 +101,14 @@ func (s *Server) FailSMTP(failures ...SMTPFailure) {
 func (s *Server) startSMTP() error {
 	s.smtp.changed = make(chan struct{})
 	listen := func(mode listenerMode, addr *string) error {
-		ln, err := net.Listen("tcp", s.opts.ListenAddr)
+		bind := s.opts.ListenAddr
+		if host, _, err := net.SplitHostPort(bind); err == nil {
+			bind = net.JoinHostPort(host, "0")
+		}
+		if mode == modePlain && s.opts.SMTPListenAddr != "" {
+			bind = s.opts.SMTPListenAddr
+		}
+		ln, err := net.Listen("tcp", bind)
 		if err != nil {
 			return err
 		}
