@@ -7,7 +7,6 @@ import (
 	netmail "net/mail"
 	"strings"
 
-	"github.com/tumbleweedlabs/outpost/internal/db/sqlcgen"
 	"github.com/tumbleweedlabs/outpost/internal/fts"
 )
 
@@ -17,7 +16,8 @@ const (
 
 	defaultRecipientSuggestions = 8
 	maxRecipientSuggestions     = 20
-	maxContactSuggestionPages   = 4
+	minContactSuggestionBatch   = 64
+	maxContactSuggestionPages   = 8
 )
 
 // RecipientSuggestion is one address the composer can offer while the User
@@ -33,10 +33,10 @@ type RecipientSuggestion struct {
 
 // SuggestRecipients lists the Workspace's saved Contacts whose name, alias,
 // organization or email matches query, then recent correspondents whose
-// address, domain or name starts with it. Each address appears once. A
-// correspondent a Contact owns is shown as that Contact, after the Contacts
-// that matched by themselves. People written to come before people only
-// heard from. The Workspace's own Mail Account addresses never appear.
+// address or name matches it. Each address appears once. A correspondent a
+// Contact owns is shown as that Contact, after the Contacts that matched by
+// themselves. People written to come before people only heard from. The
+// Workspace's own Mail Account addresses never appear.
 func (s *Service) SuggestRecipients(ctx context.Context, workspaceID, query string, limit int) ([]RecipientSuggestion, error) {
 	if limit <= 0 {
 		limit = defaultRecipientSuggestions
@@ -44,9 +44,11 @@ func (s *Service) SuggestRecipients(ctx context.Context, workspaceID, query stri
 	limit = min(limit, maxRecipientSuggestions)
 	query = strings.TrimSpace(query)
 	out := []RecipientSuggestion{}
-	if query == "" {
+	terms := suggestionTerms(query)
+	if len(terms) == 0 {
 		return out, nil
 	}
+	wsToken := fts.WorkspaceToken(workspaceID)
 	err := s.store.ReadTxSQL(ctx, func(ctx context.Context, tx *sql.Tx) error {
 		seen, err := ownMailAddresses(ctx, tx, workspaceID)
 		if err != nil {
@@ -60,44 +62,40 @@ func (s *Service) SuggestRecipients(ctx context.Context, workspaceID, query stri
 			}
 		}
 
-		if terms := suggestionTerms(query); len(terms) > 0 {
-			match := fts.Match(fts.WorkspaceToken(workspaceID), "{display_name aliases emails org_title}", terms, nil)
-			// Several Contacts can share an address, so read more pages until
-			// the list is full, up to a few pages.
-			batch := limit * 2
-			for page := range maxContactSuggestionPages {
-				matched, err := contactsMatching(ctx, tx, workspaceID, match, batch, page*batch)
-				if err != nil {
-					return err
+		contactMatch := fts.Match(wsToken, "{display_name aliases emails org_title}", terms, nil)
+		// Several Contacts can share an address, so read full pages until the
+		// list is full, up to a bounded cap.
+		batch := max(limit*4, minContactSuggestionBatch)
+		for page := range maxContactSuggestionPages {
+			matched, err := contactsMatching(ctx, tx, workspaceID, contactMatch, batch, page*batch)
+			if err != nil {
+				return err
+			}
+			for _, contact := range matched {
+				for _, address := range contact.emailsFirstMatching(query) {
+					add(contact.suggestion(address))
 				}
-				for _, contact := range matched {
-					for _, address := range contact.emailsFirstMatching(query) {
-						add(contact.suggestion(address))
-					}
-				}
-				if len(out) >= limit || len(matched) < batch {
-					break
-				}
+			}
+			if len(out) >= limit || len(matched) < batch {
+				break
 			}
 		}
 		if len(out) >= limit {
 			return nil
 		}
 
-		rows, err := sqlcgen.New(tx).SearchMailCorrespondents(ctx, sqlcgen.SearchMailCorrespondentsParams{
-			WorkspaceID: workspaceID,
-			Prefix:      strings.ToLower(query),
-			RowLimit:    int64(limit * 3),
-		})
+		correspondentMatch := fts.Match(wsToken, "{address name}", terms, nil)
+		rows, err := correspondentsMatching(ctx, tx, workspaceID, correspondentMatch, limit*3)
 		if err != nil {
-			return fmt.Errorf("search mail correspondents: %w", err)
+			return err
 		}
-		var candidates []sqlcgen.SearchMailCorrespondentsRow
+		var candidates []correspondentCandidate
 		for _, row := range rows {
-			// SQLite's lower() folds ASCII only; fold the rest here so the
-			// address compares equal to a Contact's.
-			row.Address = strings.ToLower(row.Address)
-			if !seen[row.Address] && validSuggestionAddress(row.Address) {
+			// Fold Unicode case in Go (SQLite's lower() folds ASCII only) while
+			// preserving the original address casing for delivery.
+			key := strings.ToLower(row.address)
+			if !seen[key] && validSuggestionAddress(row.address) {
+				row.key = key
 				candidates = append(candidates, row)
 			}
 		}
@@ -106,12 +104,12 @@ func (s *Service) SuggestRecipients(ctx context.Context, workspaceID, query stri
 			return err
 		}
 		for _, row := range candidates {
-			if owner, ok := owners[row.Address]; ok {
+			if owner, ok := owners[row.key]; ok {
 				add(owner.contact.suggestion(owner.address))
 			}
 		}
 		for _, row := range candidates {
-			add(RecipientSuggestion{Name: row.Name, Address: row.Address, Source: RecipientSourceCorrespondent})
+			add(RecipientSuggestion{Name: row.name, Address: row.address, Source: RecipientSourceCorrespondent})
 		}
 		return nil
 	})
@@ -134,7 +132,7 @@ func suggestionTerms(query string) []fts.Term {
 }
 
 func ownMailAddresses(ctx context.Context, tx *sql.Tx, workspaceID string) (map[string]bool, error) {
-	rows, err := tx.QueryContext(ctx, "SELECT lower(email) FROM mail_accounts WHERE workspace_id = ?", workspaceID)
+	rows, err := tx.QueryContext(ctx, "SELECT email FROM mail_accounts WHERE workspace_id = ?", workspaceID)
 	if err != nil {
 		return nil, fmt.Errorf("list own mail addresses: %w", err)
 	}
@@ -145,9 +143,46 @@ func ownMailAddresses(ctx context.Context, tx *sql.Tx, workspaceID string) (map[
 		if err := rows.Scan(&address); err != nil {
 			return nil, err
 		}
-		own[address] = true
+		own[strings.ToLower(strings.TrimSpace(address))] = true
 	}
 	return own, rows.Err()
+}
+
+type correspondentCandidate struct {
+	key     string
+	address string
+	name    string
+}
+
+// correspondentsMatching looks up recent correspondents through the FTS5 index,
+// putting people written to ahead of people only heard from, newest first.
+func correspondentsMatching(ctx context.Context, tx *sql.Tx, workspaceID, match string, limit int) ([]correspondentCandidate, error) {
+	rows, err := tx.QueryContext(ctx, `SELECT
+    CAST(max(c.address) AS TEXT) AS address,
+    CAST(max(c.name) AS TEXT) AS name,
+    CAST(max(max(c.last_sent_at, c.last_received_at)) AS TEXT) AS last_at
+FROM mail_correspondents_fts
+JOIN mail_correspondents c ON c.id = mail_correspondents_fts.rowid
+WHERE mail_correspondents_fts MATCH ?
+  AND c.workspace_id = ?
+  AND c.address_key NOT IN (SELECT lower(a.email) FROM mail_accounts a WHERE a.workspace_id = ?)
+GROUP BY c.address_key
+ORDER BY max(c.last_sent_at) <> '' DESC, last_at DESC, c.address_key
+LIMIT ?`, match, workspaceID, workspaceID, limit)
+	if err != nil {
+		return nil, fmt.Errorf("search mail correspondents: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	var out []correspondentCandidate
+	for rows.Next() {
+		var row correspondentCandidate
+		var lastAt string
+		if err := rows.Scan(&row.address, &row.name, &lastAt); err != nil {
+			return nil, err
+		}
+		out = append(out, row)
+	}
+	return out, rows.Err()
 }
 
 type suggestedContact struct {
@@ -219,11 +254,11 @@ type ownedAddress struct {
 
 // contactsOwning finds the saved Contacts that hold each correspondent's
 // address, keyed by the lowercased address. The first Contact found wins.
-func contactsOwning(ctx context.Context, tx *sql.Tx, workspaceID string, candidates []sqlcgen.SearchMailCorrespondentsRow) (map[string]ownedAddress, error) {
+func contactsOwning(ctx context.Context, tx *sql.Tx, workspaceID string, candidates []correspondentCandidate) (map[string]ownedAddress, error) {
 	owners := map[string]ownedAddress{}
 	var phrases []string
 	for _, row := range candidates {
-		if tokens := fts.Tokenize(row.Address); len(tokens) > 0 {
+		if tokens := fts.Tokenize(row.address); len(tokens) > 0 {
 			phrases = append(phrases, `{emails} : ("`+strings.Join(tokens, `" + "`)+`")`)
 		}
 	}

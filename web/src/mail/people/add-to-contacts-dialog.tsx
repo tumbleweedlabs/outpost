@@ -45,6 +45,9 @@ export function AddToContactsDialog({ userID, name, address, close }: {
   const firstField = useRef<HTMLInputElement>(null);
   const lastAttempt = useRef<{ signature: string; key: string } | null>(null);
   const initial = splitName(name);
+  const [firstName, setFirstName] = useState(initial.first);
+  const [lastName, setLastName] = useState(initial.last);
+  const hasName = firstName.trim() !== '' || lastName.trim() !== '';
   const { books, query } = useWritableBooks(userID);
   const [bookID, setBookID] = useState('');
   const chosenBook = books.find(({ id }) => id === bookID) ?? books[0];
@@ -70,12 +73,11 @@ export function AddToContactsDialog({ userID, name, address, close }: {
 
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!chosenBook) return;
-    const data = new FormData(event.currentTarget);
+    if (!chosenBook || !hasName) return;
     save.mutate({
       book: chosenBook.id,
-      first: String(data.get('first_name') ?? '').trim(),
-      last: String(data.get('last_name') ?? '').trim(),
+      first: firstName.trim(),
+      last: lastName.trim(),
     });
   }
 
@@ -102,13 +104,14 @@ export function AddToContactsDialog({ userID, name, address, close }: {
           <div className="account-field">
             <label htmlFor={`${formID}-first`}>First name</label>
             <input id={`${formID}-first`} name="first_name" ref={firstField} maxLength={512} autoComplete="off"
-              defaultValue={initial.first} disabled={save.isPending} />
+              value={firstName} onChange={(event) => setFirstName(event.target.value)} disabled={save.isPending} />
           </div>
           <div className="account-field">
             <label htmlFor={`${formID}-last`}>Last name</label>
             <input id={`${formID}-last`} name="last_name" maxLength={512} autoComplete="off"
-              defaultValue={initial.last} disabled={save.isPending} />
+              value={lastName} onChange={(event) => setLastName(event.target.value)} disabled={save.isPending} />
           </div>
+          {!hasName && <p className="account-hint">Enter a first or last name to save this Contact.</p>}
           <div className="account-field">
             <label htmlFor={`${formID}-book`}>Address Book</label>
             <select id={`${formID}-book`} value={chosenBook?.id ?? ''} disabled={save.isPending || books.length < 2}
@@ -121,7 +124,7 @@ export function AddToContactsDialog({ userID, name, address, close }: {
           {save.error && <p role="alert">{save.error.message}</p>}
           <div className="account-actions">
             <button type="button" className="secondary-button" disabled={save.isPending} onClick={close}>Cancel</button>
-            <button type="submit" className="primary-button" disabled={save.isPending || !chosenBook}>
+            <button type="submit" className="primary-button" disabled={save.isPending || !chosenBook || !hasName}>
               {save.isPending ? 'Adding…' : 'Add to Contacts'}
             </button>
           </div>

@@ -671,13 +671,19 @@ export function MailPage({ userID }: { userID: string }) {
                             </span>
                             <div className="mail-sender-details">
                               <div className="mail-sender-line">
-                                <strong>
-                                  <MailPerson userID={userID} person={activeMessage.from ?? {}}>
-                                    {formatAddressDisplay(activeMessage.from)}
-                                  </MailPerson>
-                                </strong>
-                                {activeMessage.from?.address && (
-                                  <span className="mail-sender-address">&lt;{activeMessage.from.address}&gt;</span>
+                                {(activeMessage.from_list?.length ?? 0) > 1 ? (
+                                  <MailPeople userID={userID} label="From" people={activeMessage.from_list} />
+                                ) : (
+                                  <>
+                                    <strong>
+                                      <MailPerson userID={userID} person={activeMessage.from ?? {}}>
+                                        {formatAddressDisplay(activeMessage.from)}
+                                      </MailPerson>
+                                    </strong>
+                                    {activeMessage.from?.address && (
+                                      <span className="mail-sender-address">&lt;{activeMessage.from.address}&gt;</span>
+                                    )}
+                                  </>
                                 )}
                               </div>
                               <div className="mail-recipient-line">

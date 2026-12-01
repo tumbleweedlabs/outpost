@@ -103,12 +103,23 @@ export function RecipientField({
       setDismissed(true);
       return;
     }
-    if (open && ((event.key === 'Enter' && !event.metaKey && !event.ctrlKey) || (event.key === 'Tab' && !event.shiftKey))) {
+    if (open && event.key === 'Tab' && !event.shiftKey) {
       const typed = addressOf(text).toLowerCase();
       const exact = suggestions.find(({ address }) => address.toLowerCase() === typed);
-      // A complete address typed out stays what it is, unless the user chose
-      // a suggestion; the same address as a suggestion picks up its name.
-      const item = exact ?? (navigated || !isValidRecipient(text.trim()) ? suggestions[highlighted] : undefined);
+      // Accept an explicitly chosen or exact-matching suggestion while letting
+      // Tab move focus to the next field.
+      const item = navigated ? suggestions[highlighted] : exact;
+      if (item) flushSync(() => pick(item));
+      return;
+    }
+    if (open && event.key === 'Enter' && !event.metaKey && !event.ctrlKey) {
+      const typed = addressOf(text).toLowerCase();
+      const exact = suggestions.find(({ address }) => address.toLowerCase() === typed);
+      // An explicitly highlighted suggestion wins; otherwise a complete typed
+      // address stays as typed unless it matches a suggestion verbatim.
+      const item = navigated
+        ? suggestions[highlighted]
+        : exact ?? (!isValidRecipient(text.trim()) ? suggestions[highlighted] : undefined);
       if (item) {
         event.preventDefault();
         pick(item);
@@ -183,7 +194,10 @@ export function RecipientField({
             }}
             onKeyDown={onKeyDown}
             onPaste={onPaste}
-            onBlur={() => { if (text.trim()) commit(text); }}
+            onBlur={(event) => {
+              const remaining = event.currentTarget.value;
+              if (remaining.trim()) commit(remaining);
+            }}
           />
         </li>
       </ul>

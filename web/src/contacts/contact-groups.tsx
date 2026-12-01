@@ -129,9 +129,14 @@ export function ContactGroupSidebar({ scope, groupID, disabled, readOnly, synced
   );
 }
 
+// Drafts accept at most 500 recipients per header (routes_compose.go).
+const maxGroupRecipients = 500;
+
 // groupEmails collects one address per member of a Contact Group: each
-// member's first usable email, without repeats.
-export async function groupEmails(groupID: string): Promise<string[]> {
+// member's first usable email, without repeats. Stops early past the draft
+// recipient cap so the caller can tell the user instead of opening an
+// unsendable draft.
+export async function groupEmails(groupID: string): Promise<{ addresses: string[]; tooMany: boolean }> {
   const addresses = new Map<string, string>();
   let cursor: string | undefined;
   do {
@@ -140,21 +145,28 @@ export async function groupEmails(groupID: string): Promise<string[]> {
     }));
     for (const hit of page.items ?? []) {
       const email = hit.emails[0];
-      if (email && !addresses.has(email.toLowerCase())) addresses.set(email.toLowerCase(), email);
+      if (email && !addresses.has(email.toLowerCase())) {
+        if (addresses.size >= maxGroupRecipients) return { addresses: [...addresses.values()], tooMany: true };
+        addresses.set(email.toLowerCase(), email);
+      }
     }
     cursor = page.next_cursor ?? undefined;
   } while (cursor);
-  return [...addresses.values()];
+  return { addresses: [...addresses.values()], tooMany: false };
 }
 
 // EmailGroupButton opens the composer with every member in Bcc, so members
 // do not see each other's addresses.
 function EmailGroupButton({ group, disabled }: { group: Group; disabled: boolean }) {
-  const [state, setState] = useState<'idle' | 'loading' | 'empty' | 'error'>('idle');
+  const [state, setState] = useState<'idle' | 'loading' | 'empty' | 'too-many' | 'error'>('idle');
   async function emailGroup() {
     setState('loading');
     try {
-      const bcc = await groupEmails(group.id);
+      const { addresses: bcc, tooMany } = await groupEmails(group.id);
+      if (tooMany) {
+        setState('too-many');
+        return;
+      }
       if (bcc.length === 0) {
         setState('empty');
         return;
@@ -169,6 +181,9 @@ function EmailGroupButton({ group, disabled }: { group: Group; disabled: boolean
     <>
       <button type="button" disabled={disabled || state === 'loading'} onClick={() => void emailGroup()}>Email group</button>
       {state === 'empty' && <p role="status">No one in {group.name} has an email address.</p>}
+      {state === 'too-many' && (
+        <p role="alert">{group.name} has more than {maxGroupRecipients} email addresses. One message can hold up to {maxGroupRecipients} recipients.</p>
+      )}
       {state === 'error' && <p role="alert">Could not load the members of {group.name}.</p>}
     </>
   );
