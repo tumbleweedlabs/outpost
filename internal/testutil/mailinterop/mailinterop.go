@@ -44,10 +44,10 @@ import (
 )
 
 const (
-	// DovecotImage is the pinned official Dovecot CE image (multi-arch amd64/arm64).
-	DovecotImage = "dovecot/dovecot:2.4.5"
-	// MailpitImage is the pinned official Mailpit image (MIT license, multi-arch amd64/arm64).
-	MailpitImage = "axllent/mailpit:v1.34.1"
+	// DovecotImage is the pinned official Dovecot CE multi-arch (amd64/arm64) image.
+	DovecotImage = "dovecot/dovecot:2.4.5@sha256:6b9904b24238f93539a54e409a0b93afe19fe03775844102a17b45a79e2d4ff5"
+	// MailpitImage is the pinned official Mailpit multi-arch (amd64/arm64) image (MIT license).
+	MailpitImage = "axllent/mailpit:v1.34.1@sha256:1c0beb8db617aa61841cfcbb166529a6c246f606059038e3b0bf08d609fbfb3d"
 
 	// PublicIP is the fake public address resolved for test hostnames so
 	// Outpost's outbound policy treats the test containers as public servers.
@@ -581,27 +581,52 @@ func (d *Dovecot) openIMAP(t testing.TB, user string) *imapclient.Client {
 	if !ok {
 		t.Fatalf("mailinterop: unknown dovecot user %q", user)
 	}
-	c, err := imapclient.DialTLS(d.IMAPSAddr, &imapclient.Options{
-		TLSConfig: &tls.Config{
-			MinVersion: tls.VersionTLS12,
-			ServerName: DefaultIMAPHost,
-			RootCAs:    d.Cert.RootCAs,
-		},
+	rawConn, err := tls.DialWithDialer(&net.Dialer{Timeout: 10 * time.Second}, "tcp", d.IMAPSAddr, &tls.Config{
+		MinVersion: tls.VersionTLS12,
+		ServerName: DefaultIMAPHost,
+		RootCAs:    d.Cert.RootCAs,
 	})
 	if err != nil {
 		t.Fatalf("dovecot DialTLS %s: %v", d.IMAPSAddr, err)
 	}
+	// Strip IMAP4rev2 from dual IMAP4rev1/IMAP4rev2 CAPABILITY lines so
+	// go-imap/v2 stays in mUTF-7 mode and handles both '&' and non-ASCII
+	// mailbox names cleanly on Dovecot 2.4.
+	c := imapclient.New(&imapRev1Conn{Conn: rawConn, br: bufio.NewReader(rawConn)}, nil)
 	if err := c.Login(user, pass).Wait(); err != nil {
 		_ = c.Close()
 		t.Fatalf("dovecot LOGIN %s: %v", user, err)
 	}
-	if caps := c.Caps(); caps.Has(imap.CapIMAP4rev2) && caps.Has(imap.CapUTF8Accept) {
-		if _, err := c.Enable(imap.CapUTF8Accept).Wait(); err != nil {
-			_ = c.Close()
-			t.Fatalf("dovecot ENABLE UTF8=ACCEPT: %v", err)
+	return c
+}
+
+// imapRev1Conn strips IMAP4rev2 from CAPABILITY responses that also advertise
+// IMAP4rev1, matching Outpost's imapWire workaround for go-imap/v2.
+type imapRev1Conn struct {
+	net.Conn
+	br  *bufio.Reader
+	out []byte
+}
+
+func (c *imapRev1Conn) Read(p []byte) (int, error) {
+	for len(c.out) == 0 {
+		line, err := c.br.ReadBytes('\n')
+		if len(line) > 0 {
+			if bytes.Contains(line, []byte("IMAP4rev1")) && bytes.Contains(line, []byte("IMAP4rev2")) && bytes.Contains(bytes.ToUpper(line), []byte("CAPABILITY")) {
+				line = bytes.Replace(line, []byte(" IMAP4rev2"), nil, 1)
+			}
+			c.out = append(c.out, line...)
+		}
+		if err != nil {
+			if len(c.out) > 0 {
+				break
+			}
+			return 0, err
 		}
 	}
-	return c
+	n := copy(p, c.out)
+	c.out = c.out[n:]
+	return n, nil
 }
 
 func (d *Dovecot) withIMAP(t testing.TB, user string, fn func(c *imapclient.Client)) {
@@ -674,6 +699,26 @@ func (d *Dovecot) CreateMailbox(t testing.TB, user, mailbox string) {
 	d.withIMAP(t, user, func(c *imapclient.Client) {
 		if err := c.Create(mailbox, nil).Wait(); err != nil {
 			t.Fatalf("dovecot CREATE %q: %v", mailbox, err)
+		}
+	})
+}
+
+// RenameMailbox renames a mailbox on Dovecot as another mail client would.
+func (d *Dovecot) RenameMailbox(t testing.TB, user, oldName, newName string) {
+	t.Helper()
+	d.withIMAP(t, user, func(c *imapclient.Client) {
+		if err := c.Rename(oldName, newName, nil).Wait(); err != nil {
+			t.Fatalf("dovecot RENAME %q -> %q: %v", oldName, newName, err)
+		}
+	})
+}
+
+// DeleteMailbox deletes a mailbox on Dovecot as another mail client would.
+func (d *Dovecot) DeleteMailbox(t testing.TB, user, mailbox string) {
+	t.Helper()
+	d.withIMAP(t, user, func(c *imapclient.Client) {
+		if err := c.Delete(mailbox).Wait(); err != nil {
+			t.Fatalf("dovecot DELETE %q: %v", mailbox, err)
 		}
 	})
 }
@@ -916,10 +961,10 @@ func (m *Mailpit) RawMessage(t testing.TB, id string) string {
 }
 
 // waitForContainerLog follows docker logs until marker appears or the container
-// exits, matching davinterop's startup wait pattern.
+// exits, matching davinterop's startup wait pattern and bounded by t.Context().
 func waitForContainerLog(t testing.TB, containerID, marker string) {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 
 	cmd := exec.CommandContext(ctx, "docker", "logs", "-f", containerID)
@@ -1042,11 +1087,10 @@ func waitForHTTPReady(t testing.TB, url string) {
 	})
 }
 
-// waitProbe retries a container readiness probe until it succeeds or ctx ends.
+// waitProbe retries a container readiness probe until it succeeds or t.Context() ends.
 func waitProbe(t testing.TB, desc string, probe func(context.Context) error) {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
-	defer cancel()
+	ctx := t.Context()
 	ticker := time.NewTicker(100 * time.Millisecond)
 	defer ticker.Stop()
 	var lastErr error

@@ -298,7 +298,6 @@ func (s *Service) saveSentCopy(ctx context.Context, acct sqlcgen.GetMailAccountF
 	if err := client.Login(acct.ImapUsername, creds.IMAPPassword).Wait(); err != nil {
 		return SentCopyPending, s.loginFailed(ctx, acct.WorkspaceID, acct.ID, creds.sealed, err, acct.ImapSecurity == SecurityLocalBridge)
 	}
-	enableIMAPUTF8(client)
 	// An earlier attempt may have appended before it failed: look first.
 	if _, err := client.Select(sentName, &imap.SelectOptions{ReadOnly: true}).Wait(); err != nil {
 		return SentCopyPending, fmt.Errorf("select %s: %w", sentName, err)

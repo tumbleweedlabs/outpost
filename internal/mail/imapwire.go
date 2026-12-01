@@ -15,7 +15,6 @@ import (
 	"sync/atomic"
 
 	"github.com/emersion/go-imap/v2"
-	"github.com/emersion/go-imap/v2/imapclient"
 )
 
 // imapWire sits between go-imap's client and the (already decrypted) server
@@ -178,7 +177,7 @@ func (w *imapWire) Read(p []byte) (int, error) {
 			// Unsolicited, and the client would choke on it. It carries
 			// UID sets only, so no literal follows.
 		default:
-			err = w.pass(line)
+			err = w.pass(stripDualIMAP4rev2(line))
 		}
 		if err != nil {
 			w.fail(err)
@@ -441,14 +440,81 @@ func canonicalFlag(f imap.Flag) imap.Flag {
 	return f
 }
 
-// enableIMAPUTF8 sends ENABLE UTF8=ACCEPT when a server advertises both
-// IMAP4rev2 and UTF8=ACCEPT. go-imap/v2 switches its mailbox encoder and SEARCH
-// command to raw UTF-8 whenever IMAP4rev2 is advertised, whereas servers that
-// also speak IMAP4rev1 (such as Dovecot 2.4+) stay in mUTF-7 mode until
-// UTF8=ACCEPT is explicitly enabled.
-func enableIMAPUTF8(client *imapclient.Client) {
-	caps := client.Caps()
-	if caps.Has(imap.CapIMAP4rev2) && caps.Has(imap.CapUTF8Accept) {
-		_, _ = client.Enable(imap.CapUTF8Accept).Wait()
+// stripDualIMAP4rev2 hides the IMAP4rev2 token from CAPABILITY lists that also
+// advertise IMAP4rev1. go-imap/v2 v2.0.0-beta.9 switches mailbox encoding to
+// raw UTF-8 (via utf7.Escape) and omits CHARSET UTF-8 on SEARCH whenever
+// IMAP4rev2 is advertised, while always decoding incoming mailbox names as
+// modified UTF-7. Dual IMAP4rev1/IMAP4rev2 servers (such as Dovecot 2.4+) stay
+// in mUTF-7 mode until ENABLE UTF8=ACCEPT, and enabling UTF8=ACCEPT breaks
+// folder names containing '&' because go-imap/v2's mUTF-7 decoder rejects bare
+// '&'. Keeping go-imap/v2 in IMAP4rev1 mode lets mUTF-7 encode and decode both
+// non-ASCII and '&' folder names cleanly and sends CHARSET UTF-8 on SEARCH.
+func stripDualIMAP4rev2(line []byte) []byte {
+	if !bytes.Contains(bytes.ToUpper(line), []byte("IMAP4REV2")) {
+		return line
 	}
+	eol := ""
+	body := string(line)
+	if strings.HasSuffix(body, "\r\n") {
+		eol = "\r\n"
+		body = body[:len(body)-2]
+	} else if strings.HasSuffix(body, "\n") {
+		eol = "\n"
+		body = body[:len(body)-1]
+	}
+
+	// Untagged "* CAPABILITY ..."
+	if len(body) > len("* CAPABILITY ") && strings.EqualFold(body[:len("* CAPABILITY ")], "* CAPABILITY ") {
+		if filtered, ok := dropDualIMAP4rev2(body[len("* CAPABILITY "):]); ok {
+			return []byte(body[:len("* CAPABILITY ")] + filtered + eol)
+		}
+		return line
+	}
+
+	// Tagged or untagged status response with "[CAPABILITY ...]".
+	tag, afterTag, ok := strings.Cut(body, " ")
+	if !ok || tag == "" {
+		return line
+	}
+	status, afterStatus, ok := strings.Cut(afterTag, " ")
+	if !ok || (!strings.EqualFold(status, "OK") && !strings.EqualFold(status, "PREAUTH")) {
+		return line
+	}
+	const codePrefix = "[CAPABILITY "
+	if len(afterStatus) <= len(codePrefix) || !strings.EqualFold(afterStatus[:len(codePrefix)], codePrefix) {
+		return line
+	}
+	closeIdx := strings.IndexByte(afterStatus, ']')
+	if closeIdx <= len(codePrefix) {
+		return line
+	}
+	filtered, changed := dropDualIMAP4rev2(afterStatus[len(codePrefix):closeIdx])
+	if !changed {
+		return line
+	}
+	return []byte(tag + " " + status + " " + afterStatus[:len(codePrefix)] + filtered + afterStatus[closeIdx:] + eol)
+}
+
+func dropDualIMAP4rev2(caps string) (string, bool) {
+	tokens := strings.Fields(caps)
+	var hasRev1, hasRev2 bool
+	for _, tok := range tokens {
+		switch {
+		case strings.EqualFold(tok, "IMAP4rev1"):
+			hasRev1 = true
+		case strings.EqualFold(tok, "IMAP4rev2"):
+			hasRev2 = true
+		}
+	}
+	if !hasRev1 || !hasRev2 {
+		return "", false
+	}
+	out := make([]string, 0, len(tokens)-1)
+	for _, tok := range tokens {
+		if strings.EqualFold(tok, "IMAP4rev2") {
+			continue
+		}
+		out = append(out, tok)
+	}
+	return strings.Join(out, " "), true
 }
