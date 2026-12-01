@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"net/netip"
 	"net/url"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -20,6 +21,7 @@ import (
 
 	"github.com/emersion/go-imap/v2"
 
+	"github.com/tumbleweedlabs/outpost/internal/db"
 	"github.com/tumbleweedlabs/outpost/internal/httpapi"
 	"github.com/tumbleweedlabs/outpost/internal/id"
 	"github.com/tumbleweedlabs/outpost/internal/mail"
@@ -60,24 +62,9 @@ type mailTokenEndpoint struct {
 	requests int
 	// issued lists every access and refresh token handed out.
 	issued []string
-	// gate, when set, holds each refresh until it is closed, so a test can
-	// line up connections that all need a new token.
-	gate chan struct{}
 }
 
 func (e *mailTokenEndpoint) ServeHTTP(w http.ResponseWriter, req *http.Request) {
-	if req.ParseForm() == nil && req.PostForm.Get("grant_type") == "refresh_token" {
-		e.mu.Lock()
-		gate := e.gate
-		e.mu.Unlock()
-		if gate != nil {
-			select {
-			case <-gate:
-			case <-req.Context().Done():
-				return
-			}
-		}
-	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	e.requests++
@@ -183,8 +170,6 @@ type mailOAuthFixture struct {
 	token    *mailTokenEndpoint
 	stream   *mailSSEStream
 	appID    string
-	// imapSessions receives one value per IMAP connection the fake opens.
-	imapSessions chan struct{}
 }
 
 // newMailOAuthFixture starts a fake mail server that offers mechs, a fake
@@ -192,16 +177,9 @@ type mailOAuthFixture struct {
 // for provider (gmail or microsoft365).
 func newMailOAuthFixture(t *testing.T, provider string, mechs []string, rotate bool) *mailOAuthFixture {
 	t.Helper()
-	sessions := make(chan struct{}, 1024)
 	fake, err := fakemail.Start(fakemail.Options{
 		Hostnames:       []string{"imap.example.test", "smtp.example.test"},
 		OAuthMechanisms: mechs,
-		OnIMAPSession: func() {
-			select {
-			case sessions <- struct{}{}:
-			default:
-			}
-		},
 	})
 	if err != nil {
 		t.Fatalf("fakemail.Start: %v", err)
@@ -239,7 +217,7 @@ func newMailOAuthFixture(t *testing.T, provider string, mechs []string, rotate b
 	}
 	return &mailOAuthFixture{
 		isolationFixture: f, provider: provider, fake: fake, box: box, token: token,
-		stream: openMailSSE(t, f, f.aliceCookie), appID: app.ID, imapSessions: sessions,
+		stream: openMailSSE(t, f, f.aliceCookie), appID: app.ID,
 	}
 }
 
@@ -340,6 +318,57 @@ func (f *mailOAuthFixture) addAccount(t *testing.T) mail.MailAccountResource {
 // assertNoTokenLeaked checks no access or refresh token the provider issued
 // appears in the given API responses and event frames, the logs, or any
 // database column in the clear.
+// advanceWhenSyncsSettled moves the clock on once no account sync is queued
+// or running and the next poll is waiting for its time. Moving the clock an
+// hour under a running sync would expire its job lease, and a sync asked for
+// afterwards would join that job and fail with it.
+func (f *mailOAuthFixture) advanceWhenSyncsSettled(t *testing.T, d time.Duration) {
+	t.Helper()
+	for {
+		var syncs, polls int
+		now := db.FormatTime(f.ti.Clock.Now())
+		if err := f.ti.DB.Reader().QueryRowContext(t.Context(), `SELECT
+			(SELECT count(*) FROM jobs WHERE kind = ? AND status IN ('queued', 'running')),
+			(SELECT count(*) FROM jobs WHERE kind = ? AND status = 'queued' AND run_at > ?)`,
+			mail.KindSyncAccount, mail.KindPollAccounts, now,
+		).Scan(&syncs, &polls); err != nil {
+			t.Fatalf("count sync and poll jobs: %v", err)
+		}
+		if syncs == 0 && polls > 0 {
+			break
+		}
+		if err := t.Context().Err(); err != nil {
+			t.Fatalf("timed out waiting for syncs to settle (%d syncs queued or running, %d polls waiting): %v", syncs, polls, err)
+		}
+		runtime.Gosched()
+	}
+	f.ti.Clock.Advance(d)
+}
+
+// waitSyncSucceeded waits for a sync a poll or Reconnect started to succeed.
+// Syncs that failed before the fix the caller made may still be reporting,
+// so their failures are skipped.
+func (f *mailOAuthFixture) waitSyncSucceeded(t *testing.T) {
+	t.Helper()
+	for {
+		select {
+		case <-t.Context().Done():
+			t.Fatalf("test context ended waiting for a %s to succeed", mail.KindSyncAccount)
+		case err := <-f.stream.errCh:
+			t.Fatalf("SSE stream error: %v", err)
+		case frame, ok := <-f.stream.events:
+			if !ok {
+				t.Fatalf("SSE stream closed before a %s succeeded", mail.KindSyncAccount)
+			}
+			var ev sse.JobUpdatedEvent
+			if frame.Event == sse.EventJobUpdated && json.Unmarshal([]byte(frame.Data), &ev) == nil &&
+				ev.Kind == mail.KindSyncAccount && ev.Status == "succeeded" {
+				return
+			}
+		}
+	}
+}
+
 func (f *mailOAuthFixture) assertNoTokenLeaked(t *testing.T, seen ...string) {
 	t.Helper()
 	tokens := f.token.tokens()
@@ -533,8 +562,8 @@ func TestMailOAuthGmailSignInHTTP(t *testing.T) {
 // TestMailOAuthMicrosoftRefreshHTTP signs in to Microsoft 365, which offers
 // XOAUTH2 only and replaces the refresh token on every use. The token is
 // refreshed before it expires, again when the server refuses it early, and
-// once when several connections find it expired together: a second refresh
-// with the retired refresh token would be refused and pause the account.
+// once more after it expires. A second refresh with a retired refresh token
+// would be refused and pause the account.
 func TestMailOAuthMicrosoftRefreshHTTP(t *testing.T) {
 	t.Parallel()
 	f := newMailOAuthFixture(t, "microsoft365", []string{fakemail.MechXOAuth2}, true)
@@ -556,9 +585,8 @@ func TestMailOAuthMicrosoftRefreshHTTP(t *testing.T) {
 	// Close to expiry, the next sign-in refreshes first and never presents
 	// the old token.
 	before := len(f.box.OAuthTokensSeen())
-	advanceAfterPollQueued(t, f.isolationFixture, tokenLifetime-30*time.Second)
-	postSyncNow(t, f.isolationFixture, acct.ID, http.StatusAccepted, "")
-	f.stream.waitJob(t, "", mail.KindSyncAccount, "succeeded")
+	f.advanceWhenSyncsSettled(t, tokenLifetime-30*time.Second)
+	triggerMailSyncAndWaitSSE(t, f.isolationFixture, f.stream, f.aliceCookie, acct.ID, "succeeded")
 	if _, refreshes := f.token.counts(); refreshes != 1 {
 		t.Fatalf("refreshes before expiry = %d, want 1", refreshes)
 	}
@@ -569,61 +597,50 @@ func TestMailOAuthMicrosoftRefreshHTTP(t *testing.T) {
 	}
 
 	// The provider stops accepting the access token early: the sign-in
-	// refreshes once and succeeds on the same connection.
+	// refreshes once and succeeds on the same connection, so the sync
+	// succeeds. Other connections (IDLE, a poll) may sign in meanwhile, so
+	// the tokens presented are checked rather than the number of sign-ins.
 	f.box.SetAccessToken("revoked-early")
-	attempts := f.box.LoginAttempts()
-	postSyncNow(t, f.isolationFixture, acct.ID, http.StatusAccepted, "")
-	f.stream.waitJob(t, "", mail.KindSyncAccount, "succeeded")
+	before = len(f.box.OAuthTokensSeen())
+	triggerMailSyncAndWaitSSE(t, f.isolationFixture, f.stream, f.aliceCookie, acct.ID, "succeeded")
 	if _, refreshes := f.token.counts(); refreshes != 2 {
 		t.Fatalf("refreshes after a refused token = %d, want 2", refreshes)
 	}
-	if got := f.box.LoginAttempts(); got != attempts+2 {
-		t.Fatalf("a refused token took %d sign-ins, want 2", got-attempts)
+	seen := f.box.OAuthTokensSeen()[before:]
+	if !slices.Contains(seen, "mail-access-1-1") || !slices.Contains(seen, "mail-access-1-2") {
+		t.Fatalf("after the early refusal the sign-ins presented %q, want the refused token then the refreshed one", seen)
 	}
-
-	// Several connections find the token expired at once: one refreshes and
-	// the others use the token it saved. The provider holds the refresh until
-	// four more IMAP connections are open; a sync the poll starts may be
-	// one of them.
-	gate := make(chan struct{})
-	release := sync.OnceFunc(func() { close(gate) })
-	defer release()
-	f.token.set(func(e *mailTokenEndpoint) { e.gate = gate })
-	for len(f.imapSessions) > 0 {
-		<-f.imapSessions
-	}
-	advanceAfterPollQueued(t, f.isolationFixture, tokenLifetime)
-	var wg sync.WaitGroup
-	errs := make(chan error, 4)
-	for range 4 {
-		wg.Go(func() {
-			client, conn, _, err := f.ti.Mail.DialAccountIMAP(t.Context(), f.alice.WorkspaceID, f.alice.ID, acct.ID)
-			if err != nil {
-				errs <- err
-				return
-			}
-			_ = client.Close()
-			_ = conn.Close()
-		})
-	}
-	for range 4 {
-		select {
-		case <-f.imapSessions:
-		case <-t.Context().Done():
-			t.Fatal("timed out waiting for the connections to open")
+	for _, token := range seen {
+		if token != "mail-access-1-1" && token != "mail-access-1-2" {
+			t.Fatalf("after the early refusal a sign-in presented %q", token)
 		}
 	}
-	release()
-	wg.Wait()
-	close(errs)
-	for err := range errs {
-		t.Fatalf("a connection could not sign in after the token expired: %v", err)
+
+	// After the token expires, the next sync refreshes it once more. A poll's
+	// sync may sign in at the same time; the refresh lock keeps it to one
+	// refresh, which TestOAuthConcurrentSignInsRefreshOnce in internal/mail
+	// proves with several connections at once.
+	expiredAt := len(f.box.OAuthTokensSeen())
+	f.advanceWhenSyncsSettled(t, tokenLifetime)
+	triggerMailSyncAndWaitSSE(t, f.isolationFixture, f.stream, f.aliceCookie, acct.ID, "succeeded")
+	if requests, refreshes := f.token.counts(); refreshes != 3 {
+		got, _ := getMailAccountHTTP(t, f.isolationFixture, acct.ID)
+		t.Fatalf("refreshes after the expiry = %d, want 3 in all (token requests %d, tokens presented since the expiry %q, account %+v)",
+			refreshes, requests, f.box.OAuthTokensSeen()[expiredAt:], got)
 	}
-	if _, refreshes := f.token.counts(); refreshes != 3 {
-		t.Fatalf("refreshes for one expiry = %d, want 3 in all", refreshes)
+	// A connection that fetched its token just before the clock moved may
+	// still present the previous one.
+	seen = f.box.OAuthTokensSeen()[expiredAt:]
+	if !slices.Contains(seen, "mail-access-1-3") {
+		t.Fatalf("after the expiry the sign-ins presented %q, want the refreshed token", seen)
+	}
+	for _, token := range seen {
+		if token != "mail-access-1-2" && token != "mail-access-1-3" {
+			t.Fatalf("after the expiry a sign-in presented %q", token)
+		}
 	}
 	if got, _ := getMailAccountHTTP(t, f.isolationFixture, acct.ID); got.State == "reauthorization_required" {
-		t.Fatalf("concurrent refreshes paused the account: %+v", got)
+		t.Fatalf("the refresh after the expiry paused the account: %+v", got)
 	}
 	if errs := f.fake.SASLFramingErrors(); len(errs) > 0 {
 		t.Fatalf("the mail server saw badly framed sign-ins: %q", errs)
@@ -642,9 +659,8 @@ func TestMailOAuthTokenEndpointDownKeepsRetryingHTTP(t *testing.T) {
 
 	f.token.set(func(e *mailTokenEndpoint) { e.down = true })
 	attempts := f.box.LoginAttempts()
-	advanceAfterPollQueued(t, f.isolationFixture, tokenLifetime)
-	postSyncNow(t, f.isolationFixture, acct.ID, http.StatusAccepted, "")
-	f.stream.waitJob(t, "", mail.KindSyncAccount, "failed")
+	f.advanceWhenSyncsSettled(t, tokenLifetime)
+	triggerMailSyncAndWaitSSE(t, f.isolationFixture, f.stream, f.aliceCookie, acct.ID, "failed")
 	got, raw := getMailAccountHTTP(t, f.isolationFixture, acct.ID)
 	if got.State != "error" || !strings.Contains(got.LastError, "try again") {
 		t.Fatalf("account while the token endpoint is down = %+v, want state error", got)
@@ -654,8 +670,8 @@ func TestMailOAuthTokenEndpointDownKeepsRetryingHTTP(t *testing.T) {
 	}
 
 	f.token.set(func(e *mailTokenEndpoint) { e.down = false })
-	advanceAfterPollQueued(t, f.isolationFixture, time.Hour)
-	f.stream.waitJob(t, "", mail.KindSyncAccount, "succeeded")
+	f.advanceWhenSyncsSettled(t, time.Hour)
+	f.waitSyncSucceeded(t)
 	if got, _ := getMailAccountHTTP(t, f.isolationFixture, acct.ID); got.State != "ready" {
 		t.Fatalf("account after the token endpoint recovered = %+v", got)
 	}
@@ -693,7 +709,7 @@ func TestMailOAuthRevokedPausesUntilReconnectHTTP(t *testing.T) {
 	requests, _ := f.token.counts()
 	postSyncNow(t, f.isolationFixture, acct.ID, http.StatusUnprocessableEntity, "mail_auth_failed")
 	polls := countSucceededPollJobs(t, f.isolationFixture)
-	advanceAfterPollQueued(t, f.isolationFixture, 3*time.Hour)
+	f.advanceWhenSyncsSettled(t, 3*time.Hour)
 	waitForPollJobCount(t, f.isolationFixture, polls+1)
 	waitForNoPendingJobs(t, f.isolationFixture, mail.KindSyncAccount, mail.KindSyncDraft, mail.KindSendMessage)
 	if f.box.LoginAttempts() != attempts || f.box.SMTPAuthAttempts() != smtpAttempts {
@@ -714,7 +730,7 @@ func TestMailOAuthRevokedPausesUntilReconnectHTTP(t *testing.T) {
 	if location.Query().Get("reconnected") != acct.ID {
 		t.Fatalf("Reconnect sent Alice to %s", location)
 	}
-	f.stream.waitJob(t, "", mail.KindSyncAccount, "succeeded")
+	f.waitSyncSucceeded(t)
 	resumed, raw2 := getMailAccountHTTP(t, f.isolationFixture, acct.ID)
 	if resumed.State == "reauthorization_required" || resumed.LastError != "" || resumed.AuthKind != "oauth" {
 		t.Fatalf("account after Reconnect = %+v", resumed)
