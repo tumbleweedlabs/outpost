@@ -152,4 +152,21 @@ test('picks provider presets, warns on Advanced TLS pinned cert, connects via Lo
   await expect(workCard).toBeVisible();
   await expect(workCard).toContainText('Not configured (receive only)');
   await expect(page.getByRole('list', { name: 'Connected Mail Accounts' }).getByRole('article')).toHaveCount(2);
+
+  // Each account chooses how much mail Outpost keeps a full copy of: 90 days by default.
+  const keptMail = workCard.locator('details.mail-local-copy');
+  await keptMail.getByText('Mail kept on Outpost').click();
+  await expect(keptMail.getByRole('radio', { name: 'Last 90 days' })).toBeChecked();
+  await expect(keptMail.getByRole('button', { name: 'Save' })).toBeDisabled();
+  await keptMail.getByRole('radio', { name: 'Last year' }).check();
+  await keptMail.getByRole('button', { name: 'Save' }).click();
+  await expect(keptMail.getByRole('status')).toHaveText('Saved');
+
+  await page.reload();
+  const reloadedKept = page
+    .getByRole('list', { name: 'Connected Mail Accounts' })
+    .getByRole('article', { name: 'Work' })
+    .locator('details.mail-local-copy');
+  await reloadedKept.getByText('Mail kept on Outpost').click();
+  await expect(reloadedKept.getByRole('radio', { name: 'Last year' })).toBeChecked();
 });

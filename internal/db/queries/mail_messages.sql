@@ -128,6 +128,8 @@ INSERT INTO mail_blobs (
     sqlc.arg(pinned), sqlc.arg(last_accessed_at), sqlc.arg(created_at)
 )
 ON CONFLICT(workspace_id, sha256) DO UPDATE SET
+    -- A pinned blob stays pinned when an IMAP copy of the same bytes arrives.
+    pinned = max(mail_blobs.pinned, excluded.pinned),
     last_accessed_at = excluded.last_accessed_at;
 
 -- name: TouchMailBlob :exec
@@ -208,14 +210,15 @@ ON CONFLICT(folder_id, uidvalidity, uid) DO UPDATE SET
     is_flagged = excluded.is_flagged,
     is_answered = excluded.is_answered,
     is_draft = excluded.is_draft,
-    has_attachments = excluded.has_attachments,
+    -- A copy that carries headers only keeps the body already stored.
+    has_attachments = CASE WHEN excluded.body_fetched = 1 OR mail_messages.body_fetched = 0 THEN excluded.has_attachments ELSE mail_messages.has_attachments END,
     body_structure_json = excluded.body_structure_json,
-    attachments_json = excluded.attachments_json,
-    snippet = excluded.snippet,
-    text_body = excluded.text_body,
-    has_html = excluded.has_html,
-    raw_blob_sha256 = excluded.raw_blob_sha256,
-    body_fetched = excluded.body_fetched,
+    attachments_json = CASE WHEN excluded.body_fetched = 1 OR mail_messages.body_fetched = 0 THEN excluded.attachments_json ELSE mail_messages.attachments_json END,
+    snippet = CASE WHEN excluded.body_fetched = 1 OR mail_messages.body_fetched = 0 THEN excluded.snippet ELSE mail_messages.snippet END,
+    text_body = CASE WHEN excluded.body_fetched = 1 OR mail_messages.body_fetched = 0 THEN excluded.text_body ELSE mail_messages.text_body END,
+    has_html = CASE WHEN excluded.body_fetched = 1 OR mail_messages.body_fetched = 0 THEN excluded.has_html ELSE mail_messages.has_html END,
+    raw_blob_sha256 = CASE WHEN excluded.body_fetched = 1 OR mail_messages.body_fetched = 0 THEN excluded.raw_blob_sha256 ELSE mail_messages.raw_blob_sha256 END,
+    body_fetched = max(excluded.body_fetched, mail_messages.body_fetched),
     version = version + 1,
     updated_at = excluded.updated_at
 RETURNING *;
