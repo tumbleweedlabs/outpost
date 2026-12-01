@@ -74,23 +74,19 @@ func Organize(before, after string, organizer *Party, now time.Time) (OrganizerU
 	if len(had)+len(has) == 0 {
 		return update, nil
 	}
-	changed := false
+	set := map[string]string{}
 	if update.Significant {
-		stamp(target, now)
-		changed = true
+		set[ical.PropDateTimeStamp] = ical.PropDateTimeStamp + ":" + now.UTC().Format("20060102T150405Z")
 		if old != nil {
 			sequence := max(highestSequence(old)+1, highestSequence(target))
-			setSequence(target, sequence)
+			set[ical.PropSequence] = ical.PropSequence + ":" + strconv.Itoa(sequence)
 		}
 	}
 	if organizer != nil {
-		setOrganizer(target, *organizer)
-		changed = true
+		set[ical.PropOrganizer] = organizerLine(*organizer)
 	}
-	if changed {
-		if update.Raw, err = encodeCalendar(target); err != nil {
-			return OrganizerUpdate{}, err
-		}
+	if len(set) > 0 || organizer != nil {
+		update.Raw = versionEventLines(update.Raw, set, organizer != nil)
 	}
 	hadKeys, hasKeys := addressKeys(had), addressKeys(has)
 	for _, address := range has {
@@ -342,38 +338,83 @@ func highestSequence(cal *ical.Calendar) int {
 	return highest
 }
 
-func setSequence(cal *ical.Calendar, sequence int) {
-	for _, event := range cal.Events() {
-		prop := ical.NewProp(ical.PropSequence)
-		prop.Value = strconv.Itoa(sequence)
-		event.Props.Set(prop)
+// versionEventLines replaces the given properties in every VEVENT of raw,
+// adding any that are missing before the event's nested components, and with
+// ask set, asks each attendee who has not answered to reply. Every other
+// line stays exactly as it was.
+func versionEventLines(raw string, set map[string]string, ask bool) string {
+	names := make([]string, 0, len(set))
+	for name := range set {
+		names = append(names, name)
 	}
-}
-
-func stamp(cal *ical.Calendar, now time.Time) {
-	for _, event := range cal.Events() {
-		event.Props.SetDateTime(ical.PropDateTimeStamp, now.UTC())
-	}
-}
-
-// setOrganizer names the sender as ORGANIZER and asks every attendee who
-// has not answered yet to reply.
-func setOrganizer(cal *ical.Calendar, organizer Party) {
-	for _, event := range cal.Events() {
-		prop := ical.NewProp(ical.PropOrganizer)
-		prop.Value = mailtoURI(organizer.Address)
-		if name := paramText(organizer.Name); name != "" {
-			prop.Params.Set(ical.ParamCommonName, name)
+	slices.Sort(names)
+	written := map[string]bool{}
+	return rewriteEventLines(raw, false, func(out *strings.Builder, line, name string, delimiter int) bool {
+		switch {
+		case name == "BEGIN" || name == "END":
+			for _, field := range names {
+				if !written[field] {
+					writeContentLine(out, set[field])
+					written[field] = true
+				}
+			}
+			if name == "END" {
+				clear(written)
+			}
+			return false
+		case set[name] != "":
+			if !written[name] {
+				writeContentLine(out, set[name])
+				written[name] = true
+			}
+			return true
+		case ask && name == ical.PropAttendee && !hasParam(line[:delimiter], ical.ParamParticipationStatus):
+			header := line[:delimiter] + ";" + ical.ParamParticipationStatus + "=NEEDS-ACTION"
+			if !hasParam(line[:delimiter], ical.ParamRSVP) {
+				header += ";" + ical.ParamRSVP + "=TRUE"
+			}
+			writeContentLine(out, header+line[delimiter:])
+			return true
 		}
-		event.Props.Set(prop)
-		attendees := event.Props.Values(ical.PropAttendee)
-		for i := range attendees {
-			if attendees[i].Params.Get(ical.ParamParticipationStatus) == "" {
-				attendees[i].Params.Set(ical.ParamParticipationStatus, "NEEDS-ACTION")
-				attendees[i].Params.Set(ical.ParamRSVP, "TRUE")
+		return false
+	})
+}
+
+// hasParam reports whether a content line's name and parameters include the
+// named parameter.
+func hasParam(header, param string) bool {
+	quoted, start := false, -1
+	for i := 0; i <= len(header); i++ {
+		if i < len(header) {
+			if header[i] == '"' {
+				quoted = !quoted
+			}
+			if quoted || header[i] != ';' {
+				continue
 			}
 		}
+		if start >= 0 {
+			name, _, _ := strings.Cut(header[start+1:i], "=")
+			if strings.EqualFold(name, param) {
+				return true
+			}
+		}
+		start = i
 	}
+	return false
+}
+
+// organizerLine is the ORGANIZER content line naming the sender. paramText
+// has already dropped quotes and control characters from the name.
+func organizerLine(organizer Party) string {
+	line := ical.PropOrganizer
+	if name := paramText(organizer.Name); name != "" {
+		if strings.ContainsAny(name, ":;,") {
+			name = `"` + name + `"`
+		}
+		line += ";" + ical.ParamCommonName + "=" + name
+	}
+	return line + ":" + mailtoURI(organizer.Address)
 }
 
 // OrganizerAddress is the address an event names as its ORGANIZER, or empty

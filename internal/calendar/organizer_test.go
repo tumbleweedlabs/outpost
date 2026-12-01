@@ -269,3 +269,36 @@ func TestReplyOrderKeepsTheNewestAnswer(t *testing.T) {
 		t.Fatalf("Outpost's reply mark was mailed:\n%s", request)
 	}
 }
+
+func TestOrganizeKeepsUntouchedLinesAsTheyWere(t *testing.T) {
+	raw := "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Test//EN\r\nBEGIN:VEVENT\r\nUID:kept@example.test\r\n" +
+		"DTSTAMP:20261101T000000Z\r\nDTSTART:20261203T090000Z\r\nSUMMARY:Planning\r\n" +
+		"X-CUSTOM;X-PARAM=\"a:b\":folded\r\n content\r\nATTENDEE;CN=Bob:mailto:bob@example.test\r\n" +
+		"ATTENDEE;CN=Cy;PARTSTAT=ACCEPTED:mailto:cy@example.test\r\n" +
+		"BEGIN:VALARM\r\nACTION:DISPLAY\r\nTRIGGER:-PT15M\r\nDESCRIPTION:Reminder\r\nEND:VALARM\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+	moved := strings.Replace(raw, "DTSTART:20261203T090000Z", "DTSTART:20261203T100000Z", 1)
+	got, err := Organize(raw, moved, &ada, organizerNow)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, kept := range []string{
+		"X-CUSTOM;X-PARAM=\"a:b\":folded\r\n content\r\n", "ATTENDEE;CN=Cy;PARTSTAT=ACCEPTED:mailto:cy@example.test\r\n",
+		"BEGIN:VALARM\r\nACTION:DISPLAY\r\nTRIGGER:-PT15M\r\nDESCRIPTION:Reminder\r\nEND:VALARM\r\n",
+		"ATTENDEE;CN=Bob;PARTSTAT=NEEDS-ACTION;RSVP=TRUE:mailto:bob@example.test\r\n",
+		"SEQUENCE:1\r\n", "DTSTAMP:20261120T120000Z\r\n", "ORGANIZER;CN=Ada Lovelace:mailto:ada@outpost.test\r\n",
+	} {
+		if !strings.Contains(got.Raw, kept) {
+			t.Fatalf("missing %q:\n%s", kept, got.Raw)
+		}
+	}
+	if strings.Count(got.Raw, "DTSTAMP") != 1 || strings.Index(got.Raw, "SEQUENCE") > strings.Index(got.Raw, "BEGIN:VALARM") {
+		t.Fatalf("versioned lines are duplicated or misplaced:\n%s", got.Raw)
+	}
+	unsent, err := Organize(moved, strings.Replace(moved, "SUMMARY:Planning", "SUMMARY:Plans", 1), nil, organizerNow)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(unsent.Raw, "ATTENDEE;CN=Bob:mailto:bob@example.test\r\n") || strings.Contains(unsent.Raw, "ORGANIZER") {
+		t.Fatalf("a save that emails nobody changed more than its version:\n%s", unsent.Raw)
+	}
+}
