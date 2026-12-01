@@ -205,10 +205,21 @@ func newControlHandler(srv *fakemail.Server) http.Handler {
 			Raw      string            `json:"raw"`
 			Flags    []string          `json:"flags"`
 			Headers  map[string]string `json:"headers"`
+			// Date sets the Date header and the IMAP INTERNALDATE (RFC 3339).
+			Date string `json:"date"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 			return
+		}
+		var date time.Time
+		if body.Date != "" {
+			parsed, err := time.Parse(time.RFC3339, body.Date)
+			if err != nil {
+				writeJSON(w, http.StatusBadRequest, map[string]string{"error": "date: " + err.Error()})
+				return
+			}
+			date = parsed
 		}
 		acct := srv.Account(strings.TrimSpace(body.Username))
 		if acct == nil {
@@ -228,6 +239,9 @@ func newControlHandler(srv *fakemail.Server) http.Handler {
 			if len(flags) > 0 {
 				opts = append(opts, fakemail.WithFlags(flags...))
 			}
+			if !date.IsZero() {
+				opts = append(opts, fakemail.WithInternalDate(date))
+			}
 			uid, err = acct.Deliver(body.Mailbox, []byte(body.Raw), opts...)
 		} else {
 			uid, err = acct.DeliverMessage(body.Mailbox, fakemail.SeedMessage{
@@ -237,6 +251,7 @@ func newControlHandler(srv *fakemail.Server) http.Handler {
 				Body:    body.Body,
 				Flags:   flags,
 				Headers: body.Headers,
+				Date:    date,
 			})
 		}
 		if err != nil {
