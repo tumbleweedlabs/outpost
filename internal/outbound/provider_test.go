@@ -2,6 +2,7 @@ package outbound
 
 import (
 	"context"
+	"crypto/tls"
 	"crypto/x509"
 	"errors"
 	"net"
@@ -119,13 +120,19 @@ func TestFeedURLAcceptsWebcalLinks(t *testing.T) {
 }
 
 // iCloud picks HTTP/2 whenever the client offers it. The policy client clones
-// its transport per request, so it must offer only the HTTP/1.1 it speaks.
+// its transport per request, and a cloned transport offers "h2" without being
+// able to speak it, so the client must offer only HTTP/1.1.
 func TestClientReachesServerThatPrefersHTTP2(t *testing.T) {
 	t.Parallel()
+	offered := make(chan []string, 2)
 	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("X-Proto", r.Proto)
 		w.WriteHeader(http.StatusMultiStatus)
 	}))
+	srv.TLS = &tls.Config{GetConfigForClient: func(hello *tls.ClientHelloInfo) (*tls.Config, error) {
+		offered <- hello.SupportedProtos
+		return nil, nil
+	}}
 	srv.EnableHTTP2 = true
 	srv.StartTLS()
 	t.Cleanup(srv.Close)
@@ -139,16 +146,33 @@ func TestClientReachesServerThatPrefersHTTP2(t *testing.T) {
 		},
 	}}
 	client := policy.Client()
+	propfind := func() (*http.Response, error) {
+		// The httptest certificate names example.com.
+		req, err := http.NewRequestWithContext(t.Context(), "PROPFIND", "https://example.com/", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return client.Do(req)
+	}
+
+	// The test CA isn't trusted yet, so the handshake fails after the server
+	// has seen the protocols the production client offers.
+	if resp, err := propfind(); err == nil {
+		_ = resp.Body.Close()
+		t.Fatal("PROPFIND succeeded without trusting the test certificate")
+	}
+	if protos := <-offered; len(protos) != 1 || protos[0] != "http/1.1" {
+		t.Fatalf("client offered protocols %q, want only http/1.1", protos)
+	}
+
+	transport := client.Transport.(policyTransport).transport
+	if transport.TLSClientConfig == nil {
+		transport.TLSClientConfig = &tls.Config{}
+	}
 	roots := x509.NewCertPool()
 	roots.AddCert(srv.Certificate())
-	client.Transport.(policyTransport).transport.TLSClientConfig.RootCAs = roots
-
-	// The httptest certificate names example.com.
-	req, err := http.NewRequestWithContext(t.Context(), "PROPFIND", "https://example.com/", nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	resp, err := client.Do(req)
+	transport.TLSClientConfig.RootCAs = roots
+	resp, err := propfind()
 	if err != nil {
 		t.Fatalf("PROPFIND to an HTTP/2-capable server: %v", err)
 	}
