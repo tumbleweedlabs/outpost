@@ -29,13 +29,19 @@ END;
 
 -- One projection for the backfill and every writer: sync batches, POP3
 -- downloads and a body stored when a message is opened all index inside the
--- transaction that writes the message. Body text is capped at 256 KiB.
+-- transaction that writes the message. Body text is capped at 256 KiB. The
+-- HTML of a message is not stored here, so mail with no text part is indexed
+-- by its preview, which is taken from the HTML.
+-- The entry insert tests for an existing row instead of using OR IGNORE: an
+-- outer UPSERT's conflict policy overrides OR IGNORE inside a trigger, so a
+-- sync that rewrites a stored message would fail on the unique message_id.
 CREATE VIEW mail_search_updates AS SELECT id FROM mail_messages;
 
 -- +goose StatementBegin
 CREATE TRIGGER refresh_mail_search INSTEAD OF INSERT ON mail_search_updates
 BEGIN
-    INSERT OR IGNORE INTO mail_fts_entries (message_id) VALUES (NEW.id);
+    INSERT INTO mail_fts_entries (message_id)
+    SELECT NEW.id WHERE NOT EXISTS (SELECT 1 FROM mail_fts_entries WHERE message_id = NEW.id);
     DELETE FROM mail_fts WHERE rowid = (SELECT fts_rowid FROM mail_fts_entries WHERE message_id = NEW.id);
     INSERT INTO mail_fts (rowid, ws_token, message_id, subject, sender, recipients, attachments, body)
     SELECT e.fts_rowid, 'ws' || lower(hex(m.workspace_id)), m.id, m.subject,
@@ -53,7 +59,7 @@ BEGIN
             FROM json_each(m.attachments_json) AS a
             WHERE coalesce(a.value->>'filename', '') <> ''
         ), ''),
-        substr(m.text_body, 1, 262144)
+        CASE WHEN m.text_body <> '' THEN substr(m.text_body, 1, 262144) ELSE m.snippet END
     FROM mail_messages m
     JOIN mail_fts_entries e ON e.message_id = m.id
     WHERE m.id = NEW.id;
@@ -72,10 +78,11 @@ END;
 
 -- +goose StatementBegin
 CREATE TRIGGER reindex_mail_message
-AFTER UPDATE OF subject, from_name, from_address, to_json, cc_json, bcc_json, attachments_json, text_body ON mail_messages
+AFTER UPDATE OF subject, from_name, from_address, to_json, cc_json, bcc_json, attachments_json, text_body, snippet ON mail_messages
 WHEN OLD.subject IS NOT NEW.subject OR OLD.from_name IS NOT NEW.from_name OR OLD.from_address IS NOT NEW.from_address
     OR OLD.to_json IS NOT NEW.to_json OR OLD.cc_json IS NOT NEW.cc_json OR OLD.bcc_json IS NOT NEW.bcc_json
     OR OLD.attachments_json IS NOT NEW.attachments_json OR OLD.text_body IS NOT NEW.text_body
+    OR OLD.snippet IS NOT NEW.snippet
 BEGIN
     INSERT INTO mail_search_updates VALUES (NEW.id);
 END;
