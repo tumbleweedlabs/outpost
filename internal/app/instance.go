@@ -82,11 +82,14 @@ type Options struct {
 	MigrationsFS     fs.FS
 	StaticFS         fs.FS
 	ProviderNetwork  outbound.Network
-	RegisterJobs     func(m *jobs.Manager) error
-	JobLeaseDuration time.Duration
-	JobBaseBackoff   time.Duration
-	SSEBufferSize    int
-	SSEMaxReplay     int
+	// MailRemoteImageTimeout bounds one mail image proxy fetch. Zero means
+	// the proxy's default.
+	MailRemoteImageTimeout time.Duration
+	RegisterJobs           func(m *jobs.Manager) error
+	JobLeaseDuration       time.Duration
+	JobBaseBackoff         time.Duration
+	SSEBufferSize          int
+	SSEMaxReplay           int
 }
 
 type authHolder struct {
@@ -468,17 +471,18 @@ func (i *Instance) Start(ctx context.Context) error {
 		return fmt.Errorf("app: schedule upload pruning job: %w", err)
 	}
 	mailSvc, err := mail.NewService(mail.Options{
-		Config:          i.Config,
-		Store:           store,
-		Crypto:          cryptoSvc,
-		Clock:           i.clock,
-		Logger:          i.logger,
-		Sync:            syncSvc,
-		Jobs:            jobsMgr,
-		SSE:             sseHub,
-		Drive:           driveSvc,
-		Shares:          sharesSvc,
-		ProviderNetwork: i.opts.ProviderNetwork,
+		Config:             i.Config,
+		Store:              store,
+		Crypto:             cryptoSvc,
+		Clock:              i.clock,
+		Logger:             i.logger,
+		Sync:               syncSvc,
+		Jobs:               jobsMgr,
+		SSE:                sseHub,
+		Drive:              driveSvc,
+		Shares:             sharesSvc,
+		ProviderNetwork:    i.opts.ProviderNetwork,
+		RemoteImageTimeout: i.opts.MailRemoteImageTimeout,
 	})
 	if err != nil {
 		_ = i.Close()

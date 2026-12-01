@@ -1715,7 +1715,7 @@ export interface paths {
         };
         /**
          * Get a mail message's HTML body, sanitized for a sandboxed frame
-         * @description Returns the message's HTML body as a complete, sanitized document for a sandboxed iframe's srcdoc. Remote images, stylesheets and media are removed and counted in blocked_remote_count; cid: references point at getMailMessageInlineImage. Returns 404 when the message has no HTML part.
+         * @description Returns the message's HTML body as a complete, sanitized document for a sandboxed iframe's srcdoc. Remote images, stylesheets and media are removed and counted in blocked_remote_count; cid: references point at getMailMessageInlineImage. With load_remote=true, or when the sender is on the allowed senders, remote images point at signed getMailRemoteImage URLs instead (or at the sender when the Admin has switched the proxy off). Returns 404 when the message has no HTML part.
          */
         get: operations["getMailMessageHTML"];
         put?: never;
@@ -1775,6 +1775,64 @@ export interface paths {
         put?: never;
         post?: never;
         delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/mail/remote-image": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Load a remote image of an HTML message through the image proxy
+         * @description Fetches the image a signed URL names, on the reader's behalf, so the sender never sees the reader's IP address or browser. URLs come only from getMailMessageHTML and carry an HMAC signature instead of a session, because the sandboxed message frame sends no cookie. The fetch sends no header from the reader's browser, refuses loopback, private, link-local, CGNAT and cloud-metadata addresses at connect time, follows at most 3 redirects, gives up after 15 seconds, and serves only PNG, JPEG, GIF, WebP, AVIF or BMP images up to 8 MiB, typed by their bytes. Returns 404 while the Admin has switched the proxy off.
+         */
+        get: operations["getMailRemoteImage"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/mail/remote-image-senders": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List the senders whose remote images always load */
+        get: operations["listMailRemoteImageSenders"];
+        put?: never;
+        /**
+         * Always load remote images from a sender
+         * @description Adds the address to the Workspace's allowed senders, so their messages load remote images without asking. Adding an address that is already allowed returns the existing entry with 200; a new entry returns 201.
+         */
+        post: operations["allowMailRemoteImageSender"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/mail/remote-image-senders/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Stop always loading remote images from a sender */
+        delete: operations["deleteMailRemoteImageSender"];
         options?: never;
         head?: never;
         patch?: never;
@@ -3313,6 +3371,10 @@ export interface components {
              */
             position?: number;
         };
+        AllowRemoteImageSenderInputBody: {
+            /** @description Sender email address whose remote images always load. */
+            address: string;
+        };
         AppPasswordRepresentation: {
             /** @enum {string} */
             access: "read_only" | "read_write";
@@ -4097,6 +4159,8 @@ export interface components {
         };
         GeneralSettingsPatch: {
             instance_name?: string;
+            /** @description Load the remote images of HTML mail through the Instance's image proxy. When false, images a User chooses to load come straight from the sender's servers, with no referrer. */
+            mail_remote_image_proxy?: boolean;
             /** Format: int64 */
             refresh_idle_days?: number;
             /** Format: int64 */
@@ -4526,6 +4590,17 @@ export interface components {
             inline_images: components["schemas"]["MailInlineImageRef"][] | null;
             /** @description True when remote images, stylesheets or media were removed from the message. */
             remote_content_blocked: boolean;
+            /**
+             * Format: int64
+             * @description Number of remote images the message references that can be loaded. Remote stylesheets, media and blocked addresses are never loaded and are not counted.
+             */
+            remote_image_count: number;
+            /** @description True when the document loads the message's remote images, through the Instance's image proxy or, when the Admin has switched the proxy off, straight from the sender with no referrer. */
+            remote_images_loaded: boolean;
+            /** @description The message's From address, lowercased. Empty when the message has none. */
+            sender_address: string;
+            /** @description True when the sender is on the Workspace's allowed senders, so remote images load without asking. */
+            sender_always_loads: boolean;
         };
         MailMessageSourceResource: {
             headers: components["schemas"]["MailHeader"][] | null;
@@ -4556,6 +4631,14 @@ export interface components {
             to: components["schemas"]["MailAddress"][] | null;
             /** Format: int64 */
             uid: number;
+        };
+        MailRemoteImageSenderResource: {
+            /** @description Sender email address, lowercased. */
+            address: string;
+            /** @description When the sender was allowed (RFC 3339). */
+            created_at: string;
+            /** @description Allowed sender identifier (msa_...). */
+            id: string;
         };
         MasterKeyBackupOutputBody: {
             auto_generated: boolean;
@@ -4950,6 +5033,14 @@ export interface components {
             has_more: boolean;
             /** @description Items in this page. */
             items: components["schemas"]["MailMessageSummary"][] | null;
+            /** @description Opaque cursor for fetching the next page, or null when no more items exist. */
+            next_cursor: string | null;
+        };
+        PageMailRemoteImageSenderResource: {
+            /** @description True when additional items exist beyond this page. */
+            has_more: boolean;
+            /** @description Items in this page. */
+            items: components["schemas"]["MailRemoteImageSenderResource"][] | null;
             /** @description Opaque cursor for fetching the next page, or null when no more items exist. */
             next_cursor: string | null;
         };
@@ -17306,7 +17397,10 @@ export interface operations {
     };
     getMailMessageHTML: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Load the message's remote images this time: through the Instance's image proxy, or straight from the sender with no referrer when the Admin has switched the proxy off. Images from an allowed sender load without it. */
+                load_remote?: boolean;
+            };
             header?: never;
             path: {
                 /** @description Mail Message identifier (msg_...). */
@@ -17699,6 +17793,458 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["ProviderPresetsResponse"];
                 };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Precondition Failed */
+            412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Too Many Requests */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    getMailRemoteImage: {
+        parameters: {
+            query: {
+                /** @description Remote image address. */
+                url: string;
+                /** @description Expiry of the signed URL, in Unix seconds. */
+                exp: string;
+                /** @description HMAC signature of url and exp. */
+                sig: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The remote raster image. */
+            200: {
+                headers: {
+                    /** @description private, max-age=3600. */
+                    "Cache-Control"?: string;
+                    /** @description Inline. */
+                    "Content-Disposition"?: string;
+                    /** @description Size of the image in bytes. */
+                    "Content-Length"?: number;
+                    /** @description default-src 'none'; sandbox. */
+                    "Content-Security-Policy"?: string;
+                    /** @description cross-origin, for the sandboxed message frame. */
+                    "Cross-Origin-Resource-Policy"?: string;
+                    /** @description no-referrer. */
+                    "Referrer-Policy"?: string;
+                    /** @description nosniff. */
+                    "X-Content-Type-Options"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "image/avif": string;
+                    "image/bmp": string;
+                    "image/gif": string;
+                    "image/jpeg": string;
+                    "image/png": string;
+                    "image/webp": string;
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Bad Gateway */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Gateway Timeout */
+            504: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    listMailRemoteImageSenders: {
+        parameters: {
+            query?: {
+                /** @description Opaque pagination cursor from the previous page. */
+                after?: string;
+                /** @description Maximum senders per page (default 50, max 200). */
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PageMailRemoteImageSenderResource"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Precondition Failed */
+            412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Too Many Requests */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    allowMailRemoteImageSender: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AllowRemoteImageSenderInputBody"];
+            };
+        };
+        responses: {
+            /** @description The address was already allowed. */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MailRemoteImageSenderResource"];
+                };
+            };
+            /** @description Created */
+            201: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MailRemoteImageSenderResource"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Precondition Failed */
+            412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Too Many Requests */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    deleteMailRemoteImageSender: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Allowed sender identifier (msa_...). */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description No Content */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description Bad Request */
             400: {

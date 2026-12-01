@@ -6,6 +6,7 @@ import { apiClient } from '../api/client';
 import { APIError, requireData } from '../api/result';
 import type { components } from '../api/schema';
 import { newIdempotencyKey } from '../notes/api';
+import { MailRemoteImageSenders } from './mail-remote-images';
 import './settings.css';
 
 type MailAccount = components['schemas']['MailAccountResource'];
@@ -287,6 +288,7 @@ export function MailSettings({ userID }: { userID: string }) {
           setNotice(`Added ${created.name} (${created.email}).`);
         }}
       />
+      <MailRemoteImageSenders userID={userID} />
     </section>
   );
 }
