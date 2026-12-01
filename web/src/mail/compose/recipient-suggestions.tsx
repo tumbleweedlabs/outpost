@@ -1,16 +1,16 @@
 import { skipToken, useQuery } from '@tanstack/react-query';
 import { BookUser, Clock } from 'lucide-react';
 import { useEffect, useState } from 'react';
-import { searchContactsRequest } from '../../contacts/search';
+import { apiClient } from '../../api/client';
+import { requireData } from '../../api/result';
+import type { components } from '../../api/schema';
 
 const suggestionLimit = 8;
+// Recipients already in the field are dropped after the fetch, so ask for a
+// few more than are shown.
+const fetchLimit = 20;
 
-export type RecipientSuggestion = {
-  name: string;
-  address: string;
-  source: 'contact' | 'correspondent';
-  address_book?: string;
-};
+export type RecipientSuggestion = components['schemas']['RecipientSuggestion'];
 
 // formatRecipient makes the chip text for a picked suggestion. A name with
 // characters that mean something in an address header is quoted, so
@@ -36,10 +36,10 @@ export function useRecipientSuggestions(userID: string, text: string, taken: Set
   const results = useQuery({
     queryKey: ['mail', userID, 'recipient-suggestions', settled],
     queryFn: ready ? async ({ signal }) => {
-      const page = await searchContactsRequest({ q: settled, has_email: true, limit: suggestionLimit }, signal);
-      return (page.items ?? []).flatMap((item): RecipientSuggestion[] => item.emails.map((email) => ({
-        name: item.name_highlight.text, address: email, source: 'contact', address_book: item.address_book,
-      })));
+      const page = requireData(await apiClient.GET('/api/v1/mail/recipient-suggestions', {
+        params: { query: { q: settled, limit: fetchLimit } }, signal,
+      }));
+      return page.items;
     } : skipToken,
     staleTime: 30_000,
   });
