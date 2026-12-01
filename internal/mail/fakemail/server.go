@@ -58,6 +58,9 @@ type Options struct {
 	DisableListStatus bool
 	DisableCondStore  bool
 	DisableQResync    bool
+	// DisableUTF8Search makes the server an IMAP4rev1 one that searches
+	// US-ASCII only: a SEARCH naming CHARSET UTF-8 fails with BADCHARSET.
+	DisableUTF8Search bool
 
 	// DisableSMTP skips the SMTP listeners that otherwise start beside each
 	// enabled IMAP listener (see smtp.go).
