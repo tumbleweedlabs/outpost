@@ -309,9 +309,9 @@ func (s *Service) UpdateMessage(ctx context.Context, workspaceID, userID, messag
 				WorkspaceID: workspaceID,
 				Pool:        jobs.PoolIO,
 				Kind:        KindStoreFlags,
-				DedupeKey:   KindStoreFlags + ":" + updated.ID,
+				DedupeKey:   fmt.Sprintf("%s:%s:%d", KindStoreFlags, updated.ID, updated.Version),
 				Payload:     payload,
-				MaxAttempts: 5,
+				MaxAttempts: 20,
 			}); err != nil {
 				return err
 			}

@@ -10,6 +10,22 @@ import (
 	"database/sql"
 )
 
+const deleteMailMessageByID = `-- name: DeleteMailMessageByID :exec
+DELETE FROM mail_messages
+WHERE workspace_id = ?1
+  AND id = ?2
+`
+
+type DeleteMailMessageByIDParams struct {
+	WorkspaceID string `json:"workspace_id"`
+	ID          string `json:"id"`
+}
+
+func (q *Queries) DeleteMailMessageByID(ctx context.Context, arg DeleteMailMessageByIDParams) error {
+	_, err := q.db.ExecContext(ctx, deleteMailMessageByID, arg.WorkspaceID, arg.ID)
+	return err
+}
+
 const deleteMailMessagesForOldUIDValidity = `-- name: DeleteMailMessagesForOldUIDValidity :exec
 DELETE FROM mail_messages
 WHERE workspace_id = ?1
@@ -563,6 +579,43 @@ func (q *Queries) ListMailMessages(ctx context.Context, arg ListMailMessagesPara
 			return nil, err
 		}
 		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listSyncedUIDsForFolder = `-- name: ListSyncedUIDsForFolder :many
+SELECT uid
+FROM mail_messages
+WHERE workspace_id = ?1
+  AND folder_id = ?2
+  AND uidvalidity = ?3
+`
+
+type ListSyncedUIDsForFolderParams struct {
+	WorkspaceID string `json:"workspace_id"`
+	FolderID    string `json:"folder_id"`
+	Uidvalidity int64  `json:"uidvalidity"`
+}
+
+func (q *Queries) ListSyncedUIDsForFolder(ctx context.Context, arg ListSyncedUIDsForFolderParams) ([]int64, error) {
+	rows, err := q.db.QueryContext(ctx, listSyncedUIDsForFolder, arg.WorkspaceID, arg.FolderID, arg.Uidvalidity)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []int64{}
+	for rows.Next() {
+		var uid int64
+		if err := rows.Scan(&uid); err != nil {
+			return nil, err
+		}
+		items = append(items, uid)
 	}
 	if err := rows.Close(); err != nil {
 		return nil, err

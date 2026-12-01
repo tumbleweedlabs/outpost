@@ -1,12 +1,15 @@
 package app_test
 
 import (
+	"bufio"
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -14,14 +17,127 @@ import (
 
 	"github.com/emersion/go-imap/v2"
 
-	"github.com/tumbleweedlabs/outpost/internal/httpapi"
 	"github.com/tumbleweedlabs/outpost/internal/id"
 	"github.com/tumbleweedlabs/outpost/internal/mail"
 	"github.com/tumbleweedlabs/outpost/internal/mail/fakemail"
+	"github.com/tumbleweedlabs/outpost/internal/sse"
 	"github.com/tumbleweedlabs/outpost/internal/testutil"
 )
 
-func triggerMailSyncAndWait(t *testing.T, f isolationFixture, cookie *http.Cookie, accountID, wantStatus string) {
+type sseFrame struct {
+	Event string
+	Data  string
+}
+
+type mailSSEStream struct {
+	events <-chan sseFrame
+	errCh  <-chan error
+}
+
+// openMailSSE subscribes to /api/v1/events so tests wait on real server-emitted
+// job.updated and sync.status events rather than fixed wall-clock deadlines.
+func openMailSSE(t *testing.T, f isolationFixture, cookie *http.Cookie) *mailSSEStream {
+	t.Helper()
+	ctx, cancel := context.WithCancel(t.Context())
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, f.ti.URL+"/api/v1/events", nil)
+	if err != nil {
+		cancel()
+		t.Fatalf("new SSE request: %v", err)
+	}
+	req.AddCookie(cookie)
+	client := &http.Client{Transport: http.DefaultTransport.(*http.Transport).Clone()}
+	resp, err := client.Do(req)
+	if err != nil {
+		cancel()
+		t.Fatalf("open SSE stream: %v", err)
+	}
+	if resp.StatusCode != http.StatusOK {
+		_ = resp.Body.Close()
+		cancel()
+		t.Fatalf("SSE stream status = %d, want 200", resp.StatusCode)
+	}
+
+	events := make(chan sseFrame, 256)
+	errCh := make(chan error, 1)
+	go func() {
+		defer close(events)
+		defer func() { _ = resp.Body.Close() }()
+		scanner := bufio.NewScanner(resp.Body)
+		scanner.Buffer(make([]byte, 0, 64<<10), 1<<20)
+		var evName string
+		var dataLines []string
+		for scanner.Scan() {
+			line := scanner.Text()
+			if line == "" {
+				if evName != "" || len(dataLines) > 0 {
+					select {
+					case events <- sseFrame{Event: evName, Data: strings.Join(dataLines, "\n")}:
+					case <-ctx.Done():
+						return
+					}
+					evName = ""
+					dataLines = nil
+				}
+				continue
+			}
+			if strings.HasPrefix(line, ":") {
+				continue
+			}
+			if v, ok := strings.CutPrefix(line, "event: "); ok {
+				evName = strings.TrimSpace(v)
+			} else if v, ok := strings.CutPrefix(line, "data: "); ok {
+				dataLines = append(dataLines, v)
+			}
+		}
+		if err := scanner.Err(); err != nil && ctx.Err() == nil {
+			errCh <- err
+		}
+	}()
+	t.Cleanup(func() {
+		cancel()
+		_ = resp.Body.Close()
+		client.CloseIdleConnections()
+	})
+	return &mailSSEStream{events: events, errCh: errCh}
+}
+
+func (s *mailSSEStream) waitJob(t *testing.T, matchJobID, matchKind, wantStatus string) sse.JobUpdatedEvent {
+	t.Helper()
+	for {
+		select {
+		case <-t.Context().Done():
+			t.Fatalf("test context ended waiting for job.updated (id=%q kind=%q status=%q): %v", matchJobID, matchKind, wantStatus, t.Context().Err())
+		case err := <-s.errCh:
+			t.Fatalf("SSE stream error waiting for job.updated: %v", err)
+		case frame, ok := <-s.events:
+			if !ok {
+				t.Fatalf("SSE stream closed before job.updated (id=%q kind=%q status=%q)", matchJobID, matchKind, wantStatus)
+			}
+			if frame.Event != sse.EventJobUpdated {
+				continue
+			}
+			var ev sse.JobUpdatedEvent
+			if err := json.Unmarshal([]byte(frame.Data), &ev); err != nil {
+				continue
+			}
+			if matchJobID != "" && ev.JobID != matchJobID {
+				continue
+			}
+			if matchKind != "" && ev.Kind != matchKind {
+				continue
+			}
+			switch ev.Status {
+			case "succeeded", "failed", "cancelled":
+				if ev.Status != wantStatus {
+					t.Fatalf("job %s (%s) finished with status %q, want %q (err=%v)", ev.JobID, ev.Kind, ev.Status, wantStatus, ev.LastError)
+				}
+				return ev
+			}
+		}
+	}
+}
+
+func triggerMailSyncAndWaitSSE(t *testing.T, f isolationFixture, stream *mailSSEStream, cookie *http.Cookie, accountID, wantStatus string) {
 	t.Helper()
 	resp, body := doJSONReq(t, f.ti, http.MethodPost, mailAccountsPath+"/"+accountID+"/sync", nil, cookie, sameOriginHeaders(f.ti))
 	assertAccountStatus(t, resp, body, http.StatusAccepted, "")
@@ -37,20 +153,30 @@ func triggerMailSyncAndWait(t *testing.T, f isolationFixture, cookie *http.Cooki
 	if gotLoc := resp.Header.Get("Location"); gotLoc != "/api/v1/jobs/"+accepted.JobID {
 		t.Fatalf("Location = %q, want /api/v1/jobs/%s", gotLoc, accepted.JobID)
 	}
-	waitUntilApp(t, func() bool {
-		jresp, jbody := doJSONReq(t, f.ti, http.MethodGet, "/api/v1/jobs/"+accepted.JobID, nil, cookie, nil)
-		assertAccountStatus(t, jresp, jbody, http.StatusOK, "")
-		got := decodeIsolation[httpapi.JobResponseBody](t, jbody)
-		switch got.Status {
-		case "succeeded", "failed", "cancelled":
-			if got.Status != wantStatus {
-				t.Fatalf("mail sync job %s status = %q, want %q: %s", accepted.JobID, got.Status, wantStatus, string(jbody))
-			}
-			return true
-		default:
-			return false
+	stream.waitJob(t, accepted.JobID, mail.KindSyncInbox, wantStatus)
+}
+
+func countSucceededPollJobs(t *testing.T, f isolationFixture) int {
+	t.Helper()
+	var n int
+	if err := f.ti.DB.Reader().QueryRowContext(
+		t.Context(),
+		`SELECT count(*) FROM jobs WHERE kind = ? AND status = 'succeeded'`,
+		mail.KindPollAccounts,
+	).Scan(&n); err != nil {
+		t.Fatalf("count poll jobs: %v", err)
+	}
+	return n
+}
+
+func waitForPollJobCount(t *testing.T, f isolationFixture, minCount int) {
+	t.Helper()
+	for countSucceededPollJobs(t, f) < minCount {
+		if err := t.Context().Err(); err != nil {
+			t.Fatalf("timed out waiting for %s count >= %d: %v", mail.KindPollAccounts, minCount, err)
 		}
-	}, "mail sync job "+accepted.JobID)
+		runtime.Gosched()
+	}
 }
 
 func listMailMessagesHTTP(t *testing.T, f isolationFixture, cookie *http.Cookie, query string) struct {
@@ -146,6 +272,7 @@ func TestMailInboxSyncPollReadAndWriteBackHTTP(t *testing.T) {
 	}
 
 	f := newIsolationFixture(t, testutil.WithProviderNetwork(fake.ProviderNetwork(true, "imap.example.test")))
+	stream := openMailSSE(t, f, f.aliceCookie)
 
 	// Connect Alice's Mail Account over verified implicit TLS.
 	acct := createMailAccountHTTP(t, f, f.aliceCookie, map[string]any{
@@ -159,8 +286,8 @@ func TestMailInboxSyncPollReadAndWriteBackHTTP(t *testing.T) {
 		"imap_password": imapPass,
 	})
 
-	// 1. Trigger first sync and wait for completion.
-	triggerMailSyncAndWait(t, f, f.aliceCookie, acct.ID, "succeeded")
+	// 1. Trigger first sync and wait for job.updated over SSE.
+	triggerMailSyncAndWaitSSE(t, f, stream, f.aliceCookie, acct.ID, "succeeded")
 
 	// Account status updated to ready with last_synced_at populated.
 	resp, body := doJSONReq(t, f.ti, http.MethodGet, mailAccountsPath+"/"+acct.ID, nil, f.aliceCookie, nil)
@@ -271,7 +398,7 @@ func TestMailInboxSyncPollReadAndWriteBackHTTP(t *testing.T) {
 		t.Fatalf("parsed headers missing X-Custom: %+v", src.Headers)
 	}
 
-	// 4. Mark message read via PATCH and verify \Seen is written back to the fake IMAP server.
+	// 4. Mark message read via PATCH and wait on SSE job.updated for UID STORE write-back.
 	patchHeaders := sameOriginHeaders(f.ti)
 	patchHeaders["If-Match"] = detail.ETag
 	resp, body = doJSONReq(t, f.ti, http.MethodPatch, mailMessagesPath+"/"+plainSummary.ID, map[string]any{
@@ -289,11 +416,14 @@ func TestMailInboxSyncPollReadAndWriteBackHTTP(t *testing.T) {
 	}, f.aliceCookie, patchHeaders)
 	assertAccountStatus(t, resp, body, http.StatusPreconditionFailed, "version_conflict")
 
-	// Wait for durable UID STORE job to write \Seen to the fake IMAP server.
-	waitUntilApp(t, func() bool {
-		flags, ferr := fakeAcct.MessageFlags("INBOX", uidPlain)
-		return ferr == nil && slices.Contains(flags, imap.FlagSeen)
-	}, "IMAP server \\Seen write-back")
+	stream.waitJob(t, "", mail.KindStoreFlags, "succeeded")
+	serverFlags, err = fakeAcct.MessageFlags("INBOX", uidPlain)
+	if err != nil {
+		t.Fatalf("MessageFlags after mark read: %v", err)
+	}
+	if !slices.Contains(serverFlags, imap.FlagSeen) {
+		t.Fatalf("expected \\Seen on IMAP server after mark read, got %v", serverFlags)
+	}
 
 	// Folder unread count dropped to 0.
 	resp, body = doJSONReq(t, f.ti, http.MethodGet, mailFoldersPath, nil, f.aliceCookie, nil)
@@ -310,10 +440,14 @@ func TestMailInboxSyncPollReadAndWriteBackHTTP(t *testing.T) {
 		"is_read": false,
 	}, f.aliceCookie, sameOriginHeaders(f.ti))
 	assertAccountStatus(t, resp, body, http.StatusOK, "")
-	waitUntilApp(t, func() bool {
-		flags, ferr := fakeAcct.MessageFlags("INBOX", uidPlain)
-		return ferr == nil && !slices.Contains(flags, imap.FlagSeen)
-	}, "IMAP server \\Seen removal write-back")
+	stream.waitJob(t, "", mail.KindStoreFlags, "succeeded")
+	serverFlags, err = fakeAcct.MessageFlags("INBOX", uidPlain)
+	if err != nil {
+		t.Fatalf("MessageFlags after mark unread: %v", err)
+	}
+	if slices.Contains(serverFlags, imap.FlagSeen) {
+		t.Fatalf("expected \\Seen removed on IMAP server after mark unread, got %v", serverFlags)
+	}
 
 	// 5. Scheduled INBOX poll on the Instance test clock (default 15 minutes).
 	uidPolled, err := fakeAcct.DeliverMessage("INBOX", fakemail.SeedMessage{
@@ -327,29 +461,37 @@ func TestMailInboxSyncPollReadAndWriteBackHTTP(t *testing.T) {
 		t.Fatalf("DeliverMessage polled: %v", err)
 	}
 
-	// Advancing past the 15-minute poll interval triggers the periodic poller on the test clock.
-	f.ti.Clock.Advance(16 * time.Minute)
+	// Advancing 14 minutes triggers the periodic poller check, but must NOT sync before 15 minutes.
+	prevPolls := countSucceededPollJobs(t, f)
+	f.ti.Clock.Advance(14 * time.Minute)
+	waitForPollJobCount(t, f, prevPolls+1)
 
-	waitUntilApp(t, func() bool {
-		p := listMailMessagesHTTP(t, f, f.aliceCookie, "")
-		for _, item := range p.Items {
-			if item.UID == int64(uidPolled) && item.Subject == "Scheduled poll arrival" {
-				return true
-			}
+	beforeDue := listMailMessagesHTTP(t, f, f.aliceCookie, "")
+	for _, item := range beforeDue.Items {
+		if item.UID == int64(uidPolled) {
+			t.Fatalf("scheduled poll synced early at 14m (default interval is 15m)")
 		}
-		return false
-	}, "scheduled 15-minute INBOX poll picks up new message")
+	}
 
-	// Re-syncing preserves stable msg_ IDs for previously synced messages.
+	// Advancing 2 more minutes crosses the 15-minute interval and triggers the scheduled INBOX poll.
+	f.ti.Clock.Advance(2 * time.Minute)
+	stream.waitJob(t, "", mail.KindSyncInbox, "succeeded")
+
 	afterPoll := listMailMessagesHTTP(t, f, f.aliceCookie, "")
-	var foundStable bool
+	var foundPolled, foundStable bool
 	for _, item := range afterPoll.Items {
+		if item.UID == int64(uidPolled) && item.Subject == "Scheduled poll arrival" {
+			foundPolled = true
+		}
 		if item.UID == int64(uidPlain) {
 			if item.ID != plainSummary.ID {
 				t.Fatalf("stable msg_ ID changed across poll: %q -> %q", plainSummary.ID, item.ID)
 			}
 			foundStable = true
 		}
+	}
+	if !foundPolled {
+		t.Fatal("scheduled 15-minute INBOX poll did not sync new message")
 	}
 	if !foundStable {
 		t.Fatal("previously synced message disappeared after poll")
@@ -389,6 +531,7 @@ func TestMailInboxKeysetPaginationNoSkipsOrDuplicatesHTTP(t *testing.T) {
 	}
 
 	f := newIsolationFixture(t, testutil.WithProviderNetwork(fake.ProviderNetwork(true, "imap.example.test")))
+	stream := openMailSSE(t, f, f.aliceCookie)
 	acct := createMailAccountHTTP(t, f, f.aliceCookie, map[string]any{
 		"name":          "Personal",
 		"email":         "alice@example.test",
@@ -398,7 +541,7 @@ func TestMailInboxKeysetPaginationNoSkipsOrDuplicatesHTTP(t *testing.T) {
 		"imap_username": "alice@example.test",
 		"imap_password": "keyset-pw",
 	})
-	triggerMailSyncAndWait(t, f, f.aliceCookie, acct.ID, "succeeded")
+	triggerMailSyncAndWaitSSE(t, f, stream, f.aliceCookie, acct.ID, "succeeded")
 
 	// Page 1 (limit=3) captures the 3 newest of the original 7 messages.
 	page1 := listMailMessagesHTTP(t, f, f.aliceCookie, "limit=3")
@@ -418,7 +561,7 @@ func TestMailInboxKeysetPaginationNoSkipsOrDuplicatesHTTP(t *testing.T) {
 			t.Fatalf("DeliverMessage %d: %v", i, err)
 		}
 	}
-	triggerMailSyncAndWait(t, f, f.aliceCookie, acct.ID, "succeeded")
+	triggerMailSyncAndWaitSSE(t, f, stream, f.aliceCookie, acct.ID, "succeeded")
 
 	// Continue scrolling from page1.NextCursor: must return the remaining 4 original messages with zero skips or duplicates.
 	page2 := listMailMessagesHTTP(t, f, f.aliceCookie, "limit=3&cursor="+*page1.NextCursor)
@@ -486,6 +629,7 @@ func TestMailInboxBatchedSyncDedupeAndAuthFailureHTTP(t *testing.T) {
 	}
 
 	f := newIsolationFixture(t, testutil.WithProviderNetwork(fake.ProviderNetwork(true, "imap.example.test")))
+	stream := openMailSSE(t, f, f.aliceCookie)
 	acct := createMailAccountHTTP(t, f, f.aliceCookie, map[string]any{
 		"name":          "Batch Account",
 		"email":         "alice@example.test",
@@ -495,7 +639,7 @@ func TestMailInboxBatchedSyncDedupeAndAuthFailureHTTP(t *testing.T) {
 		"imap_username": "alice@example.test",
 		"imap_password": "batch-pw",
 	})
-	triggerMailSyncAndWait(t, f, f.aliceCookie, acct.ID, "succeeded")
+	triggerMailSyncAndWaitSSE(t, f, stream, f.aliceCookie, acct.ID, "succeeded")
 
 	page := listMailMessagesHTTP(t, f, f.aliceCookie, "limit=100")
 	if len(page.Items) != 55 {
@@ -525,7 +669,7 @@ func TestMailInboxBatchedSyncDedupeAndAuthFailureHTTP(t *testing.T) {
 		"imap_username": "alice@example.test",
 		"imap_password": badPass,
 	})
-	triggerMailSyncAndWait(t, f, f.aliceCookie, badAcct.ID, "failed")
+	triggerMailSyncAndWaitSSE(t, f, stream, f.aliceCookie, badAcct.ID, "failed")
 
 	resp, body := doJSONReq(t, f.ti, http.MethodGet, mailAccountsPath+"/"+badAcct.ID, nil, f.aliceCookie, nil)
 	assertAccountStatus(t, resp, body, http.StatusOK, "")
@@ -535,5 +679,110 @@ func TestMailInboxBatchedSyncDedupeAndAuthFailureHTTP(t *testing.T) {
 	}
 	if bytes.Contains(body, []byte(badPass)) {
 		t.Fatal("account error response leaked IMAP password")
+	}
+}
+
+func TestMailInboxUIDValidityResetPreservesMessageIDHTTP(t *testing.T) {
+	t.Parallel()
+
+	fake, err := fakemail.Start(fakemail.Options{Hostnames: []string{"imap.example.test"}})
+	if err != nil {
+		t.Fatalf("fakemail.Start: %v", err)
+	}
+	t.Cleanup(func() { _ = fake.Close() })
+
+	fakeAcct, err := fake.AddAccount("alice@example.test", "uidval-pw")
+	if err != nil {
+		t.Fatalf("AddAccount: %v", err)
+	}
+
+	keptRaw := []byte("From: Samira <samira@example.test>\r\nTo: alice@example.test\r\nSubject: Kept across reset\r\nDate: Mon, 30 Nov 2026 10:00:00 +0000\r\nMessage-ID: <kept-reset@example.test>\r\nContent-Type: text/plain; charset=utf-8\r\n\r\nSame body survives UIDVALIDITY reset.\r\n")
+	if _, err := fakeAcct.Deliver("INBOX", keptRaw, fakemail.WithInternalDate(time.Date(2026, 11, 30, 10, 0, 0, 0, time.UTC))); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fakeAcct.DeliverMessage("INBOX", fakemail.SeedMessage{
+		From:    "gone@example.test",
+		To:      []string{"alice@example.test"},
+		Subject: "Gone after reset",
+		Body:    "Should be purged on UIDVALIDITY change.",
+		Date:    time.Date(2026, 11, 30, 10, 5, 0, 0, time.UTC),
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	f := newIsolationFixture(t, testutil.WithProviderNetwork(fake.ProviderNetwork(true, "imap.example.test")))
+	stream := openMailSSE(t, f, f.aliceCookie)
+	acct := createMailAccountHTTP(t, f, f.aliceCookie, map[string]any{
+		"name":          "Reset Account",
+		"email":         "alice@example.test",
+		"imap_host":     "imap.example.test",
+		"imap_port":     993,
+		"imap_security": "tls",
+		"imap_username": "alice@example.test",
+		"imap_password": "uidval-pw",
+	})
+	triggerMailSyncAndWaitSSE(t, f, stream, f.aliceCookie, acct.ID, "succeeded")
+
+	before := listMailMessagesHTTP(t, f, f.aliceCookie, "")
+	if len(before.Items) != 2 {
+		t.Fatalf("before reset len = %d, want 2", len(before.Items))
+	}
+	var keptOriginalID string
+	for _, m := range before.Items {
+		if m.Subject == "Kept across reset" {
+			keptOriginalID = m.ID
+		}
+	}
+	if keptOriginalID == "" {
+		t.Fatal("missing kept message before reset")
+	}
+
+	// Simulate an IMAP UIDVALIDITY reset by recreating INBOX (imapmemserver assigns a new UIDVALIDITY)
+	// or bumping the stored folder uidvalidity to simulate a server-side reset.
+	if _, err := f.ti.DB.Writer().ExecContext(t.Context(), `UPDATE mail_folders SET uidvalidity = uidvalidity + 999 WHERE mail_account_id = ?`, acct.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.ti.DB.Writer().ExecContext(t.Context(), `UPDATE mail_messages SET uidvalidity = uidvalidity + 999 WHERE mail_account_id = ?`, acct.ID); err != nil {
+		t.Fatal(err)
+	}
+	// Remove the second message on the server and deliver a fresh one.
+	if err := fakeAcct.SetFlags("INBOX", []imap.UID{2}, imap.StoreFlagsAdd, imap.FlagDeleted); err != nil {
+		t.Fatal(err)
+	}
+	if err := fakeAcct.Expunge("INBOX"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fakeAcct.DeliverMessage("INBOX", fakemail.SeedMessage{
+		From:    "fresh@example.test",
+		To:      []string{"alice@example.test"},
+		Subject: "Fresh after reset",
+		Body:    "New message after UIDVALIDITY reset.",
+		Date:    time.Date(2026, 11, 30, 11, 0, 0, 0, time.UTC),
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	triggerMailSyncAndWaitSSE(t, f, stream, f.aliceCookie, acct.ID, "succeeded")
+
+	after := listMailMessagesHTTP(t, f, f.aliceCookie, "")
+	if len(after.Items) != 2 {
+		t.Fatalf("after reset len = %d, want 2 (kept + fresh, old gone purged): %+v", len(after.Items), after.Items)
+	}
+	var foundKept, foundFresh bool
+	for _, m := range after.Items {
+		switch m.Subject {
+		case "Kept across reset":
+			if m.ID != keptOriginalID {
+				t.Fatalf("kept message ID changed across UIDVALIDITY reset: %q -> %q", keptOriginalID, m.ID)
+			}
+			foundKept = true
+		case "Fresh after reset":
+			foundFresh = true
+		default:
+			t.Fatalf("unexpected message remaining after UIDVALIDITY reset: %+v", m)
+		}
+	}
+	if !foundKept || !foundFresh {
+		t.Fatalf("expected kept and fresh messages after reset: kept=%v fresh=%v", foundKept, foundFresh)
 	}
 }

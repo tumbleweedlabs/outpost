@@ -248,27 +248,30 @@ export function MailPage({ userID }: { userID: string }) {
   // Track whether the user manually marked the current selection unread so auto-read doesn't override it.
   const manualUnreadKeyRef = useRef<string | null>(null);
   const autoMarkedKeyRef = useRef<string | null>(null);
+  const activeMessageID = activeMessage?.id ?? null;
+  const activeMessageIsRead = activeMessage?.is_read ?? true;
+  const updateReadMutate = updateRead.mutate;
 
   useEffect(() => {
-    if (!activeMessage || activeMessage.is_read) return;
+    if (!activeMessageID || activeMessageIsRead) return;
     if (markReadDelay === 'manual') return;
 
-    const key = `${activeMessage.id}:${selectionSeq}`;
+    const key = `${activeMessageID}:${selectionSeq}`;
     if (manualUnreadKeyRef.current === key || autoMarkedKeyRef.current === key) return;
 
     if (markReadDelay === 'immediate') {
       autoMarkedKeyRef.current = key;
-      updateRead.mutate({ id: activeMessage.id, isRead: true });
+      updateReadMutate({ id: activeMessageID, isRead: true });
       return;
     }
 
     const timer = window.setTimeout(() => {
       if (manualUnreadKeyRef.current === key) return;
       autoMarkedKeyRef.current = key;
-      updateRead.mutate({ id: activeMessage.id, isRead: true });
+      updateReadMutate({ id: activeMessageID, isRead: true });
     }, SHORT_PAUSE_READ_DELAY_MS);
     return () => window.clearTimeout(timer);
-  }, [activeMessage, markReadDelay, selectionSeq, updateRead]);
+  }, [activeMessageID, activeMessageIsRead, markReadDelay, selectionSeq, updateReadMutate]);
 
   const headingLabel = useMemo(() => {
     if (selection.kind === 'unified') {
