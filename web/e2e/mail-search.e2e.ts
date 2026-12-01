@@ -59,6 +59,21 @@ test('searches Email from the / field with filter chips and from the Command Pal
   await expect(results.getByRole('status')).toHaveText('1 matching message');
   await results.getByRole('button', { name: /Quarterly permit renewal/ }).click();
   await expect(readingPane.getByRole('heading', { name: 'Quarterly permit renewal', exact: true })).toBeVisible();
+
+  // An unread result stays open after reading it takes it out of is:unread.
+  await search.fill('is:unread');
+  await results.getByRole('button', { name: /Workshop lunch/ }).click();
+  await expect(readingPane.getByRole('heading', { name: 'Workshop lunch', exact: true })).toBeVisible();
+  await expect(listPane.getByRole('status')).toHaveText('No messages match this search.');
+  await expect(readingPane.getByRole('heading', { name: 'Workshop lunch', exact: true })).toBeVisible();
+
+  // Chips leave quoted phrases alone.
+  await search.fill('"is:flagged permit"');
+  await chips.getByRole('checkbox', { name: 'Flagged' }).check();
+  await expect(search).toHaveValue('"is:flagged permit" is:flagged');
+  await chips.getByRole('checkbox', { name: 'Flagged' }).uncheck();
+  await expect(search).toHaveValue('"is:flagged permit"');
+
   await search.fill('');
   await expect(results).toHaveCount(0);
   await expect(listPane.getByRole('button', { name: /Workshop lunch/ })).toBeVisible();
