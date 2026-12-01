@@ -1,0 +1,317 @@
+import { useEffect, useId, useMemo, useRef, useState, type FormEvent, type KeyboardEvent } from 'react';
+import { Folder } from 'lucide-react';
+import type { MailFolder } from './api';
+import { folderIcon, folderLabel } from './folder-tree';
+import { newFolderRetryKey, useCreateMailFolder, useDeleteMailFolder, useRenameMailFolder } from './folder-manage-api';
+import './folder-manage.css';
+
+/** The drag type message rows carry; the rows themselves stay in page state. */
+export const MAIL_ROWS_DRAG_TYPE = 'application/x-outpost-mail-rows';
+
+/**
+ * Whether Outpost lets the User rename or delete a folder. Inbox, the
+ * folders holding a role, and folders that hold one of those stay put; the
+ * server checks the same and answers 409 folder_protected.
+ */
+export function folderIsProtected(folder: MailFolder, all: MailFolder[]): boolean {
+  if (folder.imap_name.toUpperCase() === 'INBOX' || folder.role || folder.detected_role) return true;
+  if (!folder.delimiter) return false;
+  const prefix = folder.imap_name + folder.delimiter;
+  return all.some(
+    (f) => f.account_id === folder.account_id && f.imap_name.startsWith(prefix) && (f.role || f.detected_role),
+  );
+}
+
+/** Where a path of folders reads as "Parent / Child" in the picker. */
+function folderPath(folder: MailFolder, byID: Map<string, MailFolder>): string {
+  const parts = [folderLabel(folder)];
+  let cur = folder.parent_id ? byID.get(folder.parent_id) : undefined;
+  const seen = new Set<string>();
+  while (cur && !seen.has(cur.id) && !cur.role) {
+    seen.add(cur.id);
+    parts.unshift(folderLabel(cur));
+    cur = cur.parent_id ? byID.get(cur.parent_id) : undefined;
+  }
+  return parts.join(' / ');
+}
+
+function useModal(onClose: () => void) {
+  const ref = useRef<HTMLDialogElement>(null);
+  useEffect(() => {
+    const dialog = ref.current;
+    if (dialog && !dialog.open) dialog.showModal();
+  }, []);
+  return { ref, onClose, closedby: 'any' } as const;
+}
+
+export type FolderDialogState =
+  | { kind: 'create'; accountID: string; parent?: MailFolder }
+  | { kind: 'rename'; folder: MailFolder }
+  | { kind: 'delete'; folder: MailFolder };
+
+/** New folder, Rename and Delete, one dialog at a time. */
+export function FolderDialog({
+  userID,
+  state,
+  onClose,
+}: {
+  userID: string;
+  state: FolderDialogState;
+  onClose: () => void;
+}) {
+  if (state.kind === 'delete') return <DeleteFolderDialog userID={userID} folder={state.folder} onClose={onClose} />;
+  return <NameFolderDialog userID={userID} state={state} onClose={onClose} />;
+}
+
+function NameFolderDialog({
+  userID,
+  state,
+  onClose,
+}: {
+  userID: string;
+  state: Exclude<FolderDialogState, { kind: 'delete' }>;
+  onClose: () => void;
+}) {
+  const modal = useModal(onClose);
+  const titleID = useId();
+  const errorID = useId();
+  const create = useCreateMailFolder(userID);
+  const rename = useRenameMailFolder(userID);
+  const retryKey = useRef(newFolderRetryKey());
+  const [name, setName] = useState(state.kind === 'rename' ? state.folder.display_name : '');
+  const mutation = state.kind === 'create' ? create : rename;
+  const title =
+    state.kind === 'rename'
+      ? `Rename “${folderLabel(state.folder)}”`
+      : state.parent
+        ? `New folder in “${folderLabel(state.parent)}”`
+        : 'New folder';
+
+  function submit(event: FormEvent) {
+    event.preventDefault();
+    const trimmed = name.trim();
+    if (!trimmed || mutation.isPending) return;
+    const done = { onSuccess: () => modal.ref.current?.close() };
+    if (state.kind === 'create') {
+      create.mutate({ accountID: state.accountID, name: trimmed, parentFolderID: state.parent?.id, retryKey: retryKey.current }, done);
+    } else {
+      rename.mutate({ id: state.folder.id, name: trimmed }, done);
+    }
+  }
+
+  return (
+    <dialog {...modal} className="mail-folder-dialog" aria-labelledby={titleID} data-testid="mail-folder-dialog">
+      <form onSubmit={submit}>
+        <h1 id={titleID}>{title}</h1>
+        <label className="mail-folder-dialog-field">
+          <span>Folder name</span>
+          <input
+            type="text"
+            value={name}
+            autoFocus
+            required
+            maxLength={200}
+            readOnly={mutation.isPending}
+            aria-invalid={mutation.isError || undefined}
+            aria-describedby={mutation.isError ? errorID : undefined}
+            onChange={(e) => {
+              // The name being saved stays as sent until the server answers.
+              if (mutation.isPending) return;
+              setName(e.target.value);
+              if (state.kind === 'create') retryKey.current = newFolderRetryKey();
+              mutation.reset();
+            }}
+          />
+        </label>
+        {mutation.isError && (
+          <p id={errorID} className="mail-folder-dialog-error" role="alert">
+            {mutation.error.message}
+          </p>
+        )}
+        <div className="mail-folder-dialog-actions">
+          <button type="button" className="secondary-button" onClick={() => modal.ref.current?.close()}>
+            Cancel
+          </button>
+          <button type="submit" className="primary-button" disabled={!name.trim() || mutation.isPending}>
+            {mutation.isPending ? 'Saving…' : state.kind === 'create' ? 'Create' : 'Rename'}
+          </button>
+        </div>
+      </form>
+    </dialog>
+  );
+}
+
+function DeleteFolderDialog({ userID, folder, onClose }: { userID: string; folder: MailFolder; onClose: () => void }) {
+  const modal = useModal(onClose);
+  const titleID = useId();
+  const del = useDeleteMailFolder(userID);
+  const count = folder.total_count;
+  const hasMail = count > 0;
+  return (
+    <dialog {...modal} className="mail-folder-dialog" aria-labelledby={titleID} data-testid="mail-folder-dialog" role="alertdialog">
+      <h1 id={titleID}>Delete “{folderLabel(folder)}”?</h1>
+      {hasMail ? (
+        <p>
+          This folder has {count === 1 ? '1 message' : `${count} messages`}. Move {count === 1 ? 'it' : 'them'} to
+          another folder or Trash first, so no mail is deleted with the folder.
+        </p>
+      ) : (
+        <p>The empty folder is deleted from the mail server too.</p>
+      )}
+      {del.isError && (
+        <p className="mail-folder-dialog-error" role="alert">
+          {del.error.message}
+        </p>
+      )}
+      <div className="mail-folder-dialog-actions">
+        <button type="button" className="secondary-button" autoFocus onClick={() => modal.ref.current?.close()}>
+          {hasMail ? 'Close' : 'Cancel'}
+        </button>
+        {!hasMail && (
+          <button
+            type="button"
+            className="primary-button mail-folder-danger"
+            disabled={del.isPending}
+            onClick={() => del.mutate(folder.id, { onSuccess: () => modal.ref.current?.close() })}
+          >
+            {del.isPending ? 'Deleting…' : 'Delete folder'}
+          </button>
+        )}
+      </div>
+    </dialog>
+  );
+}
+
+/**
+ * The V picker: type to filter the account's folders, arrow keys to choose,
+ * Enter to move. Messages only move within their own account.
+ */
+export function MoveFolderPicker({
+  folders,
+  accountIDs,
+  count,
+  excludeFolderID,
+  onMove,
+  onClose,
+}: {
+  folders: MailFolder[];
+  /** The accounts the messages being moved belong to. */
+  accountIDs: string[];
+  count: number;
+  /** The folder the messages are in now. */
+  excludeFolderID?: string;
+  onMove: (folder: MailFolder) => void;
+  onClose: () => void;
+}) {
+  const modal = useModal(onClose);
+  const titleID = useId();
+  const listID = useId();
+  const [query, setQuery] = useState('');
+  const [active, setActive] = useState(0);
+  const oneAccount = accountIDs.length === 1 ? accountIDs[0] : undefined;
+
+  const options = useMemo(() => {
+    const byID = new Map(folders.map((f) => [f.id, f]));
+    const q = query.trim().toLocaleLowerCase();
+    return folders
+      .filter((f) => f.account_id === oneAccount && f.selectable && f.id !== excludeFolderID)
+      .map((f) => ({ folder: f, path: folderPath(f, byID) }))
+      .filter((o) => !q || o.path.toLocaleLowerCase().includes(q))
+      .sort((a, b) => a.path.localeCompare(b.path, undefined, { sensitivity: 'base', numeric: true }));
+  }, [folders, oneAccount, excludeFolderID, query]);
+
+  const activeIndex = Math.min(active, Math.max(options.length - 1, 0));
+  const activeOption = options[activeIndex];
+
+  function choose(folder: MailFolder) {
+    modal.ref.current?.close();
+    onMove(folder);
+  }
+
+  function onKeyDown(event: KeyboardEvent<HTMLInputElement>) {
+    if (event.key === 'ArrowDown') {
+      event.preventDefault();
+      setActive((i) => Math.min(i + 1, options.length - 1));
+    } else if (event.key === 'ArrowUp') {
+      event.preventDefault();
+      setActive((i) => Math.max(i - 1, 0));
+    } else if (event.key === 'Home' && event.ctrlKey) {
+      event.preventDefault();
+      setActive(0);
+    } else if (event.key === 'End' && event.ctrlKey) {
+      event.preventDefault();
+      setActive(options.length - 1);
+    } else if (event.key === 'Enter') {
+      event.preventDefault();
+      if (activeOption) choose(activeOption.folder);
+    }
+  }
+
+  useEffect(() => {
+    if (!activeOption) return;
+    document.getElementById(`${listID}-${activeOption.folder.id}`)?.scrollIntoView({ block: 'nearest' });
+  }, [activeOption, listID]);
+
+  return (
+    <dialog {...modal} className="mail-folder-dialog mail-move-picker" aria-labelledby={titleID} data-testid="mail-move-picker">
+      <h1 id={titleID}>{count === 1 ? 'Move to folder' : `Move ${count} selected to folder`}</h1>
+      {!oneAccount ? (
+        <>
+          <p role="alert">
+            These messages are in different Mail Accounts. Messages move only within their own account, so select
+            messages from one account.
+          </p>
+          <div className="mail-folder-dialog-actions">
+            <button type="button" className="secondary-button" autoFocus onClick={() => modal.ref.current?.close()}>
+              Close
+            </button>
+          </div>
+        </>
+      ) : (
+        <>
+          <input
+            type="text"
+            className="mail-move-picker-input"
+            role="combobox"
+            aria-label="Folder"
+            aria-expanded="true"
+            aria-controls={listID}
+            aria-autocomplete="list"
+            aria-activedescendant={activeOption ? `${listID}-${activeOption.folder.id}` : undefined}
+            placeholder="Type a folder name"
+            autoFocus
+            value={query}
+            onChange={(e) => {
+              setQuery(e.target.value);
+              setActive(0);
+            }}
+            onKeyDown={onKeyDown}
+          />
+          <ul id={listID} role="listbox" aria-label="Folders" className="mail-move-picker-list">
+            {options.map((o, i) => {
+              const Icon = o.folder.role ? folderIcon(o.folder.role) : Folder;
+              return (
+                <li
+                  key={o.folder.id}
+                  id={`${listID}-${o.folder.id}`}
+                  role="option"
+                  aria-selected={i === activeIndex}
+                  onMouseMove={() => setActive(i)}
+                  onClick={() => choose(o.folder)}
+                >
+                  <Icon size={15} aria-hidden="true" />
+                  <span>{o.path}</span>
+                </li>
+              );
+            })}
+          </ul>
+          {options.length === 0 && (
+            <p className="mail-move-picker-empty" role="status">
+              No folder matches.
+            </p>
+          )}
+        </>
+      )}
+    </dialog>
+  );
+}

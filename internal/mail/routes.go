@@ -333,6 +333,7 @@ func RegisterRoutes(deps RouteDeps) {
 	registerAccountExtraRoutes(deps)
 	registerMessageRoutes(deps)
 	registerFolderRoutes(deps)
+	registerFolderManageRoutes(deps)
 	registerHTMLRoutes(deps)
 	registerRemoteImageRoutes(deps)
 	registerComposeRoutes(deps)

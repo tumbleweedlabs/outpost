@@ -1,0 +1,136 @@
+package mail
+
+import (
+	"context"
+	"errors"
+	"net/http"
+
+	"github.com/danielgtaylor/huma/v2"
+	"github.com/danielgtaylor/huma/v2/adapters/humachi"
+)
+
+type createMailFolderInput struct {
+	IdempotencyKey string `header:"Idempotency-Key" required:"false" doc:"Optional UUID retry key kept for 24 hours. A retry answers with the folder the first request created."`
+	Body           struct {
+		AccountID      string `json:"account_id" minLength:"1" maxLength:"128" doc:"Mail Account (mac_...) to create the folder in."`
+		Name           string `json:"name" minLength:"1" maxLength:"800" doc:"Folder name. It can't contain the server's folder separator, % or *."`
+		ParentFolderID string `json:"parent_folder_id,omitempty" maxLength:"128" doc:"Folder (mfl_...) to create it inside. Omit for the top of the account."`
+	}
+}
+
+type renameMailFolderInput struct {
+	ID   string `path:"id" doc:"Mail folder identifier (mfl_...)."`
+	Body struct {
+		Name string `json:"name" minLength:"1" maxLength:"800" doc:"New folder name. The folder stays where it is in the tree."`
+	}
+}
+
+type deleteMailFolderInput struct {
+	ID string `path:"id" doc:"Mail folder identifier (mfl_...)."`
+}
+
+type mailFolderCreateOutput struct {
+	Location     string `header:"Location"`
+	CacheControl string `header:"Cache-Control"`
+	Body         MailFolderResource
+}
+
+type mailFolderOutput struct {
+	CacheControl string `header:"Cache-Control"`
+	Body         MailFolderResource
+}
+
+// registerFolderManageRoutes mounts creating, renaming and deleting folders
+// on the mail server.
+func registerFolderManageRoutes(deps RouteDeps) {
+	create := mailOperation("createMailFolder", http.MethodPost, mailFoldersPath,
+		"Create a folder on the mail server")
+	create.Description = "Creates the folder on the server, subscribes to it, and records it. " +
+		"Returns 409 folder_exists when the account already has a folder by that name, " +
+		"and 409 mail_account_reconnect_required when the account must be reconnected first. " +
+		"With an Idempotency-Key, a retry within 24 hours answers with the folder the first request created."
+	create.DefaultStatus = http.StatusCreated
+	create.Middlewares = huma.Middlewares{func(hc huma.Context, next func(huma.Context)) {
+		if r, _ := humachi.Unwrap(hc); r != nil && len(r.Header.Values("Idempotency-Key")) > 1 {
+			p := newProblem(hc.Context(), http.StatusUnprocessableEntity, "invalid_idempotency_key", ErrInvalidIdempotencyKey.Error())
+			_ = huma.WriteErr(deps.AuthedAPI, hc, p.Status, p.Detail, p)
+			return
+		}
+		next(hc)
+	}}
+	huma.Register(deps.AuthedAPI, create, func(ctx context.Context, in *createMailFolderInput) (*mailFolderCreateOutput, error) {
+		svc, principal, err := requireMailService(ctx, deps)
+		if err != nil {
+			return nil, err
+		}
+		f, err := svc.CreateFolder(ctx, principal.WorkspaceID, principal.UserID, CreateFolderParams{
+			AccountID:      in.Body.AccountID,
+			Name:           in.Body.Name,
+			ParentFolderID: in.Body.ParentFolderID,
+			Method:         http.MethodPost,
+			Path:           mailFoldersPath,
+			IdempotencyKey: in.IdempotencyKey,
+		})
+		if err != nil {
+			return nil, mapFolderManageError(ctx, deps, err)
+		}
+		return &mailFolderCreateOutput{Location: mailFoldersPath + "/" + f.ID, CacheControl: privateNoStore, Body: f}, nil
+	})
+
+	rename := mailOperation("renameMailFolder", http.MethodPatch, mailFoldersPath+"/{id}",
+		"Rename a folder on the mail server")
+	rename.Description = "Renames the folder in place on the server; folders inside it move with it. " +
+		"Its messages, and their IDs, stay. Inbox and the folders holding a role " +
+		"(Sent, Drafts, Archive, Trash, Spam, Snoozed) answer 409 folder_protected."
+	huma.Register(deps.AuthedAPI, rename, func(ctx context.Context, in *renameMailFolderInput) (*mailFolderOutput, error) {
+		svc, principal, err := requireMailService(ctx, deps)
+		if err != nil {
+			return nil, err
+		}
+		f, err := svc.RenameFolder(ctx, principal.WorkspaceID, principal.UserID, in.ID, in.Body.Name)
+		if err != nil {
+			return nil, mapFolderManageError(ctx, deps, err)
+		}
+		return &mailFolderOutput{CacheControl: privateNoStore, Body: f}, nil
+	})
+
+	del := mailOperation("deleteMailFolder", http.MethodDelete, mailFoldersPath+"/{id}",
+		"Delete an empty folder from the mail server")
+	del.Description = "Deletes only an empty folder with no folders inside it, so no mail is ever deleted with it. " +
+		"A folder that still holds mail answers 409 folder_not_empty with the message count; " +
+		"one with folders inside answers 409 folder_has_children. " +
+		"Inbox and the folders holding a role answer 409 folder_protected."
+	del.DefaultStatus = http.StatusNoContent
+	huma.Register(deps.AuthedAPI, del, func(ctx context.Context, in *deleteMailFolderInput) (*struct{}, error) {
+		svc, principal, err := requireMailService(ctx, deps)
+		if err != nil {
+			return nil, err
+		}
+		if err := svc.DeleteFolder(ctx, principal.WorkspaceID, principal.UserID, in.ID); err != nil {
+			return nil, mapFolderManageError(ctx, deps, err)
+		}
+		return nil, nil
+	})
+}
+
+func mapFolderManageError(ctx context.Context, deps RouteDeps, err error) error {
+	var notEmpty *FolderNotEmptyError
+	var refused *FolderServerError
+	switch {
+	case errors.Is(err, ErrInvalidFolderName):
+		return newProblem(ctx, http.StatusUnprocessableEntity, "validation_failed", err.Error())
+	case errors.Is(err, ErrFolderProtected):
+		return newProblem(ctx, http.StatusConflict, "folder_protected", err.Error())
+	case errors.Is(err, ErrFolderExists):
+		return newProblem(ctx, http.StatusConflict, "folder_exists", err.Error())
+	case errors.Is(err, ErrFolderHasChildren):
+		return newProblem(ctx, http.StatusConflict, "folder_has_children", err.Error())
+	case errors.As(err, &notEmpty):
+		return newProblem(ctx, http.StatusConflict, "folder_not_empty", err.Error())
+	case errors.Is(err, ErrMailAccountNeedsReconnect):
+		return newProblem(ctx, http.StatusConflict, "mail_account_reconnect_required", err.Error())
+	case errors.As(err, &refused):
+		return newProblem(ctx, http.StatusUnprocessableEntity, "mail_server_refused", err.Error())
+	}
+	return mapMessageError(ctx, deps, err)
+}
