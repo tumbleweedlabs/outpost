@@ -53,6 +53,7 @@ type MailMessageSummary struct {
 	ID             string        `json:"id"`
 	AccountID      string        `json:"account_id"`
 	FolderID       string        `json:"folder_id"`
+	ThreadID       string        `json:"thread_id" doc:"Conversation (thr_...) the message belongs to."`
 	UID            int64         `json:"uid"`
 	Subject        string        `json:"subject"`
 	From           *MailAddress  `json:"from,omitempty"`
@@ -141,60 +142,18 @@ func (s *Service) ListMessages(ctx context.Context, workspaceID string, params L
 		return pagination.Page[MailMessageSummary]{}, fmt.Errorf("%w: %v", ErrInvalidMessage, err)
 	}
 
-	accountID := strings.TrimSpace(params.AccountID)
-	if accountID != "" {
-		if _, err := s.GetAccount(ctx, workspaceID, accountID); err != nil {
-			return pagination.Page[MailMessageSummary]{}, err
-		}
-	}
-
-	folderID := strings.TrimSpace(params.FolderID)
-	if folderID != "" {
-		if !id.IsValid(id.PrefixMailFolder, folderID) {
-			return pagination.Page[MailMessageSummary]{}, ErrFolderNotFound
-		}
-		folder, err := s.store.Queries().GetMailFolder(ctx, sqlcgen.GetMailFolderParams{
-			WorkspaceID: workspaceID,
-			ID:          folderID,
-		})
-		if errors.Is(err, sql.ErrNoRows) {
-			return pagination.Page[MailMessageSummary]{}, ErrFolderNotFound
-		}
-		if err != nil {
-			return pagination.Page[MailMessageSummary]{}, err
-		}
-		if accountID != "" && folder.MailAccountID != accountID {
-			return pagination.Page[MailMessageSummary]{}, ErrFolderNotFound
-		}
-	}
-
-	view := strings.TrimSpace(params.View)
-	if folderID == "" && view == "" {
-		view = "all_inboxes"
-	}
-	switch view {
-	case "", "all_inboxes", "flagged", "all_mail":
-	default:
-		return pagination.Page[MailMessageSummary]{}, fmt.Errorf("%w: unsupported mail view %q", ErrInvalidMessage, view)
-	}
-
-	var cursorReceivedAt, cursorID string
-	if strings.TrimSpace(params.Cursor) != "" {
-		c, err := pagination.DecodeCursor(params.Cursor)
-		if err != nil || !id.IsValid(id.PrefixMessage, c.ID) {
-			return pagination.Page[MailMessageSummary]{}, fmt.Errorf("%w: invalid pagination cursor", ErrInvalidMessage)
-		}
-		cursorReceivedAt = c.Timestamp
-		cursorID = c.ID
+	f, err := s.resolveMessageFilter(ctx, workspaceID, params.AccountID, params.FolderID, params.View, params.Cursor)
+	if err != nil {
+		return pagination.Page[MailMessageSummary]{}, err
 	}
 
 	rows, err := s.store.Queries().ListMailMessages(ctx, sqlcgen.ListMailMessagesParams{
 		WorkspaceID:      workspaceID,
-		AccountID:        accountID,
-		FolderID:         folderID,
-		ViewFilter:       view,
-		CursorReceivedAt: cursorReceivedAt,
-		CursorID:         cursorID,
+		AccountID:        f.accountID,
+		FolderID:         f.folderID,
+		ViewFilter:       f.view,
+		CursorReceivedAt: f.cursorReceivedAt,
+		CursorID:         f.cursorID,
 		PageSize:         int64(normLimit + 1),
 	})
 	if err != nil {
@@ -208,6 +167,66 @@ func (s *Service) ListMessages(ctx context.Context, workspaceID string, params L
 	return pagination.BuildPage(items, normLimit, func(m MailMessageSummary) pagination.Cursor {
 		return pagination.Cursor{Timestamp: m.ReceivedAt, ID: m.ID}
 	})
+}
+
+// messageFilter is a checked folder or view for a message or conversation list.
+type messageFilter struct {
+	accountID, folderID, view string
+	// folderRole is the role of folderID, empty for a view.
+	folderRole                 string
+	cursorReceivedAt, cursorID string
+}
+
+// resolveMessageFilter checks the account, folder, view and cursor of a list
+// request against workspaceID. With neither a folder nor a view it lists All
+// Inboxes.
+func (s *Service) resolveMessageFilter(ctx context.Context, workspaceID, accountID, folderID, view, cursor string) (messageFilter, error) {
+	f := messageFilter{
+		accountID: strings.TrimSpace(accountID),
+		folderID:  strings.TrimSpace(folderID),
+		view:      strings.TrimSpace(view),
+	}
+	if f.accountID != "" {
+		if _, err := s.GetAccount(ctx, workspaceID, f.accountID); err != nil {
+			return messageFilter{}, err
+		}
+	}
+	if f.folderID != "" {
+		if !id.IsValid(id.PrefixMailFolder, f.folderID) {
+			return messageFilter{}, ErrFolderNotFound
+		}
+		folder, err := s.store.Queries().GetMailFolder(ctx, sqlcgen.GetMailFolderParams{
+			WorkspaceID: workspaceID,
+			ID:          f.folderID,
+		})
+		if errors.Is(err, sql.ErrNoRows) {
+			return messageFilter{}, ErrFolderNotFound
+		}
+		if err != nil {
+			return messageFilter{}, err
+		}
+		if f.accountID != "" && folder.MailAccountID != f.accountID {
+			return messageFilter{}, ErrFolderNotFound
+		}
+		f.folderRole = folder.Role
+	}
+	if f.folderID == "" && f.view == "" {
+		f.view = "all_inboxes"
+	}
+	switch f.view {
+	case "", "all_inboxes", "flagged", "all_mail":
+	default:
+		return messageFilter{}, fmt.Errorf("%w: unsupported mail view %q", ErrInvalidMessage, f.view)
+	}
+	if strings.TrimSpace(cursor) != "" {
+		c, err := pagination.DecodeCursor(cursor)
+		if err != nil || !id.IsValid(id.PrefixMessage, c.ID) {
+			return messageFilter{}, fmt.Errorf("%w: invalid pagination cursor", ErrInvalidMessage)
+		}
+		f.cursorReceivedAt = c.Timestamp
+		f.cursorID = c.ID
+	}
+	return f, nil
 }
 
 // GetMessage loads the full cached details of a single message in workspaceID.
@@ -415,6 +434,7 @@ func messageSummaryFromRow(r sqlcgen.MailMessage) MailMessageSummary {
 		ID:             r.ID,
 		AccountID:      r.MailAccountID,
 		FolderID:       r.FolderID,
+		ThreadID:       r.ThreadID,
 		UID:            r.Uid,
 		Subject:        r.Subject,
 		From:           from,

@@ -106,6 +106,7 @@ WHERE m.workspace_id = ?1
       FROM mail_messages n
       JOIN mail_folders nf ON nf.id = n.folder_id AND nf.workspace_id = n.workspace_id
       WHERE n.workspace_id = m.workspace_id
+        AND m.thread_id <> ''
         AND n.thread_id = m.thread_id
         AND (n.received_at > m.received_at OR (n.received_at = m.received_at AND n.id > m.id))
         AND (?2 = '' OR n.mail_account_id = ?2)
@@ -219,44 +220,8 @@ type ListMailConversationMessagesParams struct {
 }
 
 type ListMailConversationMessagesRow struct {
-	ID                string `json:"id"`
-	WorkspaceID       string `json:"workspace_id"`
-	MailAccountID     string `json:"mail_account_id"`
-	FolderID          string `json:"folder_id"`
-	Uidvalidity       int64  `json:"uidvalidity"`
-	Uid               int64  `json:"uid"`
-	ThreadID          string `json:"thread_id"`
-	MessageIDHeader   string `json:"message_id_header"`
-	InReplyTo         string `json:"in_reply_to"`
-	ReferencesJson    string `json:"references_json"`
-	Subject           string `json:"subject"`
-	FromName          string `json:"from_name"`
-	FromAddress       string `json:"from_address"`
-	FromJson          string `json:"from_json"`
-	ToJson            string `json:"to_json"`
-	CcJson            string `json:"cc_json"`
-	BccJson           string `json:"bcc_json"`
-	ReplyToJson       string `json:"reply_to_json"`
-	SentAt            string `json:"sent_at"`
-	ReceivedAt        string `json:"received_at"`
-	SizeBytes         int64  `json:"size_bytes"`
-	FlagsJson         string `json:"flags_json"`
-	IsRead            int64  `json:"is_read"`
-	IsFlagged         int64  `json:"is_flagged"`
-	IsAnswered        int64  `json:"is_answered"`
-	IsDraft           int64  `json:"is_draft"`
-	HasAttachments    int64  `json:"has_attachments"`
-	BodyStructureJson string `json:"body_structure_json"`
-	AttachmentsJson   string `json:"attachments_json"`
-	Snippet           string `json:"snippet"`
-	TextBody          string `json:"text_body"`
-	HasHtml           int64  `json:"has_html"`
-	RawBlobSha256     string `json:"raw_blob_sha256"`
-	BodyFetched       int64  `json:"body_fetched"`
-	Version           int64  `json:"version"`
-	CreatedAt         string `json:"created_at"`
-	UpdatedAt         string `json:"updated_at"`
-	FolderRole        string `json:"folder_role"`
+	MailMessage MailMessage `json:"mail_message"`
+	FolderRole  string      `json:"folder_role"`
 }
 
 // Every stored copy of every message in the given conversations, newest first.
@@ -284,43 +249,43 @@ func (q *Queries) ListMailConversationMessages(ctx context.Context, arg ListMail
 	for rows.Next() {
 		var i ListMailConversationMessagesRow
 		if err := rows.Scan(
-			&i.ID,
-			&i.WorkspaceID,
-			&i.MailAccountID,
-			&i.FolderID,
-			&i.Uidvalidity,
-			&i.Uid,
-			&i.ThreadID,
-			&i.MessageIDHeader,
-			&i.InReplyTo,
-			&i.ReferencesJson,
-			&i.Subject,
-			&i.FromName,
-			&i.FromAddress,
-			&i.FromJson,
-			&i.ToJson,
-			&i.CcJson,
-			&i.BccJson,
-			&i.ReplyToJson,
-			&i.SentAt,
-			&i.ReceivedAt,
-			&i.SizeBytes,
-			&i.FlagsJson,
-			&i.IsRead,
-			&i.IsFlagged,
-			&i.IsAnswered,
-			&i.IsDraft,
-			&i.HasAttachments,
-			&i.BodyStructureJson,
-			&i.AttachmentsJson,
-			&i.Snippet,
-			&i.TextBody,
-			&i.HasHtml,
-			&i.RawBlobSha256,
-			&i.BodyFetched,
-			&i.Version,
-			&i.CreatedAt,
-			&i.UpdatedAt,
+			&i.MailMessage.ID,
+			&i.MailMessage.WorkspaceID,
+			&i.MailMessage.MailAccountID,
+			&i.MailMessage.FolderID,
+			&i.MailMessage.Uidvalidity,
+			&i.MailMessage.Uid,
+			&i.MailMessage.ThreadID,
+			&i.MailMessage.MessageIDHeader,
+			&i.MailMessage.InReplyTo,
+			&i.MailMessage.ReferencesJson,
+			&i.MailMessage.Subject,
+			&i.MailMessage.FromName,
+			&i.MailMessage.FromAddress,
+			&i.MailMessage.FromJson,
+			&i.MailMessage.ToJson,
+			&i.MailMessage.CcJson,
+			&i.MailMessage.BccJson,
+			&i.MailMessage.ReplyToJson,
+			&i.MailMessage.SentAt,
+			&i.MailMessage.ReceivedAt,
+			&i.MailMessage.SizeBytes,
+			&i.MailMessage.FlagsJson,
+			&i.MailMessage.IsRead,
+			&i.MailMessage.IsFlagged,
+			&i.MailMessage.IsAnswered,
+			&i.MailMessage.IsDraft,
+			&i.MailMessage.HasAttachments,
+			&i.MailMessage.BodyStructureJson,
+			&i.MailMessage.AttachmentsJson,
+			&i.MailMessage.Snippet,
+			&i.MailMessage.TextBody,
+			&i.MailMessage.HasHtml,
+			&i.MailMessage.RawBlobSha256,
+			&i.MailMessage.BodyFetched,
+			&i.MailMessage.Version,
+			&i.MailMessage.CreatedAt,
+			&i.MailMessage.UpdatedAt,
 			&i.FolderRole,
 		); err != nil {
 			return nil, err
@@ -337,7 +302,7 @@ func (q *Queries) ListMailConversationMessages(ctx context.Context, arg ListMail
 }
 
 const listMailConversationStats = `-- name: ListMailConversationStats :many
-SELECT m.id, m.thread_id, m.message_id_header, m.from_name, m.from_address,
+SELECT m.id, m.thread_id, m.message_id_header, m.subject, m.from_name, m.from_address,
        m.is_read, m.is_flagged, m.has_attachments, m.received_at
 FROM mail_messages m
 JOIN mail_folders f ON f.id = m.folder_id AND f.workspace_id = m.workspace_id
@@ -357,6 +322,7 @@ type ListMailConversationStatsRow struct {
 	ID              string `json:"id"`
 	ThreadID        string `json:"thread_id"`
 	MessageIDHeader string `json:"message_id_header"`
+	Subject         string `json:"subject"`
 	FromName        string `json:"from_name"`
 	FromAddress     string `json:"from_address"`
 	IsRead          int64  `json:"is_read"`
@@ -392,6 +358,7 @@ func (q *Queries) ListMailConversationStats(ctx context.Context, arg ListMailCon
 			&i.ID,
 			&i.ThreadID,
 			&i.MessageIDHeader,
+			&i.Subject,
 			&i.FromName,
 			&i.FromAddress,
 			&i.IsRead,
