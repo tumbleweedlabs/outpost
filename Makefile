@@ -31,6 +31,7 @@ build:
 build-binary:
 	npm --prefix web run build
 	CGO_ENABLED=0 go build -tags webui -o outpost ./cmd/outpost
+	CGO_ENABLED=0 go build -o outpost-fakemail ./cmd/outpost-fakemail
 
 test-smoke: build-binary
 	npm --prefix web run test:e2e

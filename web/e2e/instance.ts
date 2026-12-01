@@ -13,8 +13,30 @@ import { expect, test as base, type BrowserContext, type Page } from '@playwrigh
 import type { components } from '../src/api/schema';
 
 const binary = fileURLToPath(new URL('../../outpost', import.meta.url));
+const fakeMailBinary = fileURLToPath(new URL('../../outpost-fakemail', import.meta.url));
 
 type DriveSeed = { email: string; password: string };
+
+export type FakeMailServer = {
+  imapAddr: string;
+  imapHost: string;
+  imapPort: number;
+  controlURL: string;
+  username: string;
+  password: string;
+  addAccount: (username: string, password: string, mailboxes?: string[]) => Promise<void>;
+  deliverMessage: (input: {
+    username?: string;
+    mailbox?: string;
+    from?: string;
+    to?: string[];
+    subject: string;
+    body: string;
+    raw?: string;
+    flags?: string[];
+    headers?: Record<string, string>;
+  }) => Promise<{ uid: number }>;
+};
 
 export const admin = { email: 'admin@example.test', password: 'outpost smoke admin password' };
 export const regularUser = { email: 'user@example.test', password: 'outpost smoke user password' };
@@ -23,6 +45,7 @@ export const test = base.extend<{
   origin: string; httpsProxy: boolean; dataDir: string; driveSeed: DriveSeed | null;
   driveArchiveMaxEntries: number | null; managedStorageSlug: string | null;
   driveMaxSimpleUploadBytes: number | null; driveTUSChunkBytes: number | null;
+  fakeMail: FakeMailServer;
 }>({
   httpsProxy: [false, { option: true }],
   driveSeed: [null, { option: true }],
@@ -149,6 +172,103 @@ export const test = base.extend<{
     await use(context);
     expect(externalRequests, 'Browser requests must stay on the Outpost origin').toEqual([]);
   },
+
+  fakeMail: async ({}, use, testInfo) => {
+    const defaultUsername = 'alice@example.test';
+    const defaultPassword = 'test-app-password';
+    const child = spawn(fakeMailBinary, ['-user', defaultUsername, '-password', defaultPassword], {
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    let logs = '';
+    let ready: { imap_addr: string; imap_host: string; imap_port: number; control_url: string } | undefined;
+    const closed = new Promise<void>((resolve) => child.once('close', () => resolve()));
+    child.on('error', (error) => { logs += error.message + '\n'; });
+    child.stderr.on('data', (data) => { logs += String(data); });
+    const stdout = createInterface({ input: child.stdout });
+    stdout.on('line', (line) => {
+      logs += line + '\n';
+      if (!line.startsWith('{')) return;
+      const entry = JSON.parse(line);
+      if (entry.msg === 'listening') ready = entry;
+    });
+
+    try {
+      await expect.poll(async () => {
+        if (ready) {
+          try {
+            const response = await fetch(ready.control_url + '/readyz', { signal: AbortSignal.timeout(1_000) });
+            if (response.ok) return 'ready';
+          } catch {
+            // Socket can bind briefly before serving requests.
+          }
+        }
+        return child.exitCode === null && child.signalCode === null ? 'starting' : 'exited';
+      }, { message: 'outpost-fakemail becomes ready (build it with make build-binary)', timeout: 10_000 })
+        .toBe('ready');
+
+      const info = ready!;
+      const server: FakeMailServer = {
+        imapAddr: info.imap_addr,
+        imapHost: info.imap_host,
+        imapPort: info.imap_port,
+        controlURL: info.control_url,
+        username: defaultUsername,
+        password: defaultPassword,
+        async addAccount(username, password, mailboxes = []) {
+          const response = await fetch(info.control_url + '/accounts', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ username, password, mailboxes }),
+          });
+          if (!response.ok) {
+            throw new Error(`fakemail addAccount failed (${response.status}): ${await response.text()}`);
+          }
+        },
+        async deliverMessage(input) {
+          const response = await fetch(info.control_url + '/messages', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              username: input.username ?? defaultUsername,
+              mailbox: input.mailbox ?? 'INBOX',
+              from: input.from,
+              to: input.to,
+              subject: input.subject,
+              body: input.body,
+              raw: input.raw,
+              flags: input.flags,
+              headers: input.headers,
+            }),
+          });
+          if (!response.ok) {
+            throw new Error(`fakemail deliverMessage failed (${response.status}): ${await response.text()}`);
+          }
+          return response.json() as Promise<{ uid: number }>;
+        },
+      };
+      await use(server);
+    } finally {
+      try {
+        child.kill('SIGTERM');
+        const timeout = new AbortController();
+        try {
+          const stopped = await Promise.race([
+            closed.then(() => true),
+            setTimeout(5_000, false, { signal: timeout.signal }),
+          ]);
+          if (!stopped) {
+            child.kill('SIGKILL');
+            await closed;
+          }
+        } finally {
+          timeout.abort();
+        }
+      } finally {
+        stdout.close();
+        await testInfo.attach('fakemail.log', { body: logs, contentType: 'text/plain' });
+      }
+    }
+  },
 });
 
 async function withHTTPSProxy(upstream: string, dataDir: string, use: (origin: string) => Promise<void>) {
@@ -208,6 +328,42 @@ export async function post<Result = unknown>(context: BrowserContext, origin: st
   });
   await expect(response).toBeOK();
   return response.json();
+}
+
+/** Connects an IMAP Mail Account against fakeMail through the real Local bridge option via REST. */
+export async function connectLocalBridgeMailAccount(
+  context: BrowserContext,
+  origin: string,
+  fakeMail: FakeMailServer,
+  overrides: Partial<{
+    name: string;
+    email: string;
+    color: string;
+    username: string;
+    password: string;
+    smtp_host: string;
+    smtp_port: number;
+    smtp_security: 'tls' | 'starttls' | 'local_bridge';
+  }> = {},
+) {
+  return post<components['schemas']['MailAccountResource']>(context, origin, '/mail/accounts', {
+    name: overrides.name ?? 'Personal',
+    email: overrides.email ?? fakeMail.username,
+    color: overrides.color ?? '#3b82f6',
+    provider: 'generic',
+    imap_host: fakeMail.imapHost,
+    imap_port: fakeMail.imapPort,
+    imap_security: 'local_bridge',
+    imap_username: overrides.username ?? fakeMail.username,
+    imap_password: overrides.password ?? fakeMail.password,
+    ...(overrides.smtp_host
+      ? {
+          smtp_host: overrides.smtp_host,
+          smtp_port: overrides.smtp_port ?? 1025,
+          smtp_security: overrides.smtp_security ?? 'local_bridge',
+        }
+      : {}),
+  });
 }
 
 export async function profile(page: Page) {

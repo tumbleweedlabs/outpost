@@ -73,4 +73,87 @@
   /* The Admin storage and Shortcut Settings fieldsets. */
   .storage-fieldset, .shortcut-fieldset { @apply grid min-w-0 gap-3 rounded-md p-3; border: 1px solid var(--border-hairline); }
   .storage-fieldset > legend, .shortcut-fieldset > legend { @apply px-1 text-sm font-medium; color: var(--text-secondary); }
+
+  /* Settings -> Mail account management and Generic IMAP/SMTP onboarding. */
+  .mail-settings-section { @apply grid gap-5; }
+  .mail-settings-header { @apply grid gap-1; }
+  .mail-settings-status:empty { display: none; }
+  .mail-accounts-block { @apply grid gap-2; }
+  .mail-accounts-block h3,
+  .mail-add-heading { @apply flex items-center gap-1.5 text-base font-semibold tracking-tight; }
+  .mail-account-article { @apply grid gap-2.5; }
+  .mail-account-identity { @apply flex min-w-0 items-center gap-2.5; }
+  .mail-account-swatch {
+    @apply size-3 shrink-0 rounded-full;
+    background: var(--mail-account-color, var(--accent));
+    border: 1px solid var(--border-hairline);
+  }
+  .mail-account-meta { @apply grid min-w-0; }
+  .mail-account-meta > * { @apply truncate; }
+  .mail-account-details { @apply grid gap-1 text-sm; }
+  .mail-account-details > div {
+    @apply grid gap-0.5 sm:grid-cols-[9rem_minmax(0,1fr)];
+  }
+  .mail-account-details dt { color: var(--text-secondary); }
+  .mail-account-details dd { overflow-wrap: anywhere; }
+  .mail-account-error {
+    @apply flex items-start gap-2 rounded-md px-3 py-2 text-sm;
+    background: color-mix(in oklab, var(--status-err) 12%, var(--bg-canvas));
+    border: 1px solid color-mix(in oklab, var(--status-err) 35%, var(--border-hairline));
+    color: var(--status-err);
+  }
+  .mail-account-error svg { @apply mt-0.5 shrink-0; }
+  .mail-account-edit-form {
+    @apply rounded-lg p-3;
+    background: var(--bg-subtle);
+    border: 1px solid var(--border-hairline);
+  }
+  .mail-add-form { @apply max-w-[36rem] gap-4; }
+  .mail-fieldset {
+    @apply grid min-w-0 gap-3 rounded-lg p-3.5;
+    border: 1px solid var(--border-hairline);
+  }
+  .mail-fieldset > legend { @apply px-1 text-sm font-semibold; color: var(--text-primary); }
+  .mail-host-port { @apply grid gap-3 sm:grid-cols-[minmax(0,1fr)_7.5rem]; }
+  .mail-security-group { @apply grid min-w-0 gap-2; }
+  .mail-security-group > legend { @apply mb-1 text-sm font-medium; color: var(--text-secondary); }
+  .mail-advanced-disclosure {
+    @apply rounded-md px-3 py-2;
+    background: var(--bg-subtle);
+    border: 1px solid var(--border-hairline);
+  }
+  .mail-advanced-disclosure > summary { @apply cursor-pointer text-sm font-medium; color: var(--text-secondary); }
+  .mail-advanced-body { @apply mt-2.5 grid gap-2.5; }
+  .mail-security-warning {
+    @apply flex items-start gap-2 rounded-md p-2.5 text-xs leading-relaxed;
+    background: color-mix(in oklab, var(--status-warn) 14%, var(--bg-canvas));
+    border: 1px solid color-mix(in oklab, var(--status-warn) 45%, var(--border-hairline));
+    color: var(--text-primary);
+  }
+  .mail-security-warning svg { @apply mt-0.5 shrink-0; color: var(--status-warn); }
+  .mail-color-controls { @apply flex flex-wrap items-center gap-2.5; }
+  .mail-color-input {
+    @apply h-9 w-12 cursor-pointer rounded-md p-0.5;
+    background: var(--bg-elevated);
+    border: 1px solid var(--text-muted);
+  }
+  .mail-color-presets { @apply flex flex-wrap items-center gap-1.5; }
+  .mail-color-preset {
+    @apply size-6 rounded-full;
+    background: var(--mail-account-color);
+    border: 2px solid transparent;
+  }
+  .mail-color-preset[aria-pressed="true"] {
+    outline: 2px solid var(--accent-text);
+    outline-offset: 2px;
+  }
+  .mail-test-success {
+    @apply flex items-center gap-2 rounded-md px-3 py-2 text-sm;
+    background: color-mix(in oklab, var(--status-ok, var(--accent)) 12%, var(--bg-canvas));
+    border: 1px solid var(--border-hairline);
+    color: var(--text-primary);
+  }
+  .mail-add-form .secondary-button {
+    @apply inline-flex items-center gap-1.5;
+  }
 }
