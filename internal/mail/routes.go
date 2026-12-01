@@ -123,6 +123,8 @@ type updateMailAccountInput struct {
 		SavesSentMail    *bool   `json:"saves_sent_mail,omitempty" doc:"Updated provider auto-saves-sent-mail setting."`
 		TLSPinnedCertPEM *string `json:"tls_pinned_cert_pem,omitempty" maxLength:"16384" doc:"Replacement PEM certificate to pin, or empty string to clear the pin."`
 		LocalCopyWindow  *string `json:"local_copy_window,omitempty" enum:"30d,90d,1y,all" doc:"How far back to keep full messages: 30d, 90d, 1y or all. Widening it downloads the newly covered messages."`
+		// IncludeInAllInboxes is the "include in All Inboxes" setting.
+		IncludeInAllInboxes *bool `json:"include_in_all_inboxes,omitempty" doc:"Whether this account's Inbox shows in the All Inboxes view."`
 	}
 }
 
@@ -315,6 +317,7 @@ func RegisterRoutes(deps RouteDeps) {
 			SavesSentMail:    in.Body.SavesSentMail,
 			TLSPinnedCertPEM: in.Body.TLSPinnedCertPEM,
 			LocalCopyWindow:  in.Body.LocalCopyWindow,
+			IncludeInAll:     in.Body.IncludeInAllInboxes,
 			IfMatch:          in.IfMatch,
 		})
 		if err != nil {
@@ -335,7 +338,9 @@ func RegisterRoutes(deps RouteDeps) {
 	registerComposeRoutes(deps)
 	registerMessagePartRoutes(deps)
 	registerAttachmentRoutes(deps)
+	registerDriveSaveRoutes(deps)
 	registerConversationRoutes(deps)
+	registerSearchRoutes(deps)
 }
 
 func requireMailService(ctx context.Context, deps RouteDeps) (*Service, *authctx.Principal, error) {

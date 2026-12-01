@@ -71,6 +71,7 @@ type AttachmentsArchive struct {
 
 type archiveEntry struct {
 	name        string
+	partID      string
 	contentType string
 	path        string
 }
@@ -241,7 +242,7 @@ func (s *Service) OpenAttachmentsArchive(ctx context.Context, workspaceID, messa
 			return err
 		}
 		archive.entries = append(archive.entries, archiveEntry{
-			name: names[i], contentType: strings.ToLower(atts[i].ContentType), path: f.Name(),
+			name: names[i], partID: atts[i].PartID, contentType: strings.ToLower(atts[i].ContentType), path: f.Name(),
 		})
 		copyErr := copyPartBody(f, body)
 		if closeErr := f.Close(); copyErr == nil {

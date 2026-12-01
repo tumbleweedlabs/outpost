@@ -6,13 +6,11 @@ import {
   ChevronDown,
   ChevronRight,
   Code2,
-  Inbox,
   Mail,
   MailCheck,
   MailOpen,
   Paperclip,
   RefreshCw,
-  Search,
   Settings,
   Star,
 } from 'lucide-react';
@@ -33,7 +31,6 @@ import {
   type MailConversationSummary,
   type MailFolder,
   type MailMessageSummary,
-  type MailView,
 } from './api';
 import { ConversationReader } from './conversation-reader';
 import { formatAddressDisplay, formatAddressList, formatFullDate, formatShortDate, senderInitial } from './format';
@@ -42,9 +39,17 @@ import { MailFolderTree, folderLabel } from './folder-tree';
 import { MailAttachments } from './attachments';
 import { MailHTMLBody } from './html-body';
 import { MailSourceDialog } from './source-dialog';
+import { MailSearchBox, MailSearchResults, useMailSearch, type MailSearchLink } from './search';
 import { MailLayoutPicker, useMailLayout } from './reading-layout';
 import { isStackedViewport, MailReadingSplit } from './reading-split';
 import { InlineReply, ReplyActions } from './compose/reply';
+import {
+  allInboxesUnread as countAllInboxesUnread,
+  defaultMailSelection,
+  MailUnifiedNav,
+  unifiedViewLabel,
+  type MailSelection,
+} from './unified-nav';
 import './mail.css';
 
 const mailPillar = pillars.find(({ path }) => path === '/mail')!;
@@ -104,24 +109,13 @@ function messageRow(m: MailMessageSummary): ListRow {
   };
 }
 
-type Selection =
-  | { kind: 'unified'; id: MailView }
-  | { kind: 'folder'; id: string };
-
-const unifiedViews: readonly {
-  id: MailView;
-  label: string;
-  icon: typeof Inbox;
-}[] = [
-  { id: 'all_inboxes', label: 'All Inboxes', icon: Inbox },
-  { id: 'flagged', label: 'Flagged', icon: Star },
-  { id: 'all_mail', label: 'All Mail', icon: Mail },
-];
-
-export function MailPage({ userID }: { userID: string }) {
-  const [filter, setFilter] = useState('');
-  const [selection, setSelection] = useState<Selection>({ kind: 'unified', id: 'all_inboxes' });
+export function MailPage({ userID, query: filter, onQueryChange: setFilter, openMessageID, onMessageOpened }: { userID: string } & MailSearchLink) {
+  // null until the User picks a view, so Mail opens on the default one.
+  const [pickedSelection, setSelection] = useState<MailSelection | null>(null);
   const [selectedMessageID, setSelectedMessageID] = useState<string | null>(null);
+  // A message opened from search or a link stays open when it leaves the
+  // results, as when reading it takes it out of is:unread.
+  const [pinnedMessageID, setPinnedMessageID] = useState<string | null>(null);
   const [selectionSeq, setSelectionSeq] = useState(0);
   const [collapsedAccounts, setCollapsedAccounts] = useState<Record<string, boolean>>({});
   const [sourceOpen, setSourceOpen] = useState(false);
@@ -140,6 +134,8 @@ export function MailPage({ userID }: { userID: string }) {
   // Conversations are on unless the User turned grouping off. Wait for the
   // preference so the list doesn't load twice.
   const prefsSettled = prefsQuery.isSuccess || prefsQuery.isError;
+  const foldersSettled = foldersQuery.isSuccess || foldersQuery.isError;
+  const selection = pickedSelection ?? defaultMailSelection(accounts, folders);
   const grouping = prefsQuery.data?.mail_conversation_grouping ?? true;
 
   // Auto-trigger initial sync once for newly connected pending accounts when opening Mail.
@@ -169,10 +165,7 @@ export function MailPage({ userID }: { userID: string }) {
     return map;
   }, [folders]);
 
-  const allInboxesUnread = useMemo(
-    () => folders.filter((f) => f.role === 'inbox').reduce((sum, f) => sum + f.unread_count, 0),
-    [folders],
-  );
+  const allInboxesUnread = useMemo(() => countAllInboxesUnread(accounts, folders), [accounts, folders]);
 
   const hasAuthWarning = useMemo(
     () => accounts.some((a) => a.state === 'reauthorization_required'),
@@ -187,14 +180,13 @@ export function MailPage({ userID }: { userID: string }) {
     });
   }, [allInboxesUnread, badgeMode, hasAuthWarning]);
 
-  const messageFilter = useMemo(() => {
-    if (selection.kind === 'folder') {
-      return { folderID: selection.id };
-    }
-    return { view: selection.id };
-  }, [selection]);
+  const messageFilter = useMemo(
+    () => (selection.kind === 'folder' ? { folderID: selection.id } : { view: selection.id }),
+    [selection.kind, selection.id],
+  );
 
-  const listEnabled = accounts.length > 0 && prefsSettled;
+  // Wait for the folders too, so a single account opens on its Inbox without first loading All Inboxes.
+  const listEnabled = accounts.length > 0 && prefsSettled && foldersSettled;
   const messagesQuery = useMailMessages(userID, messageFilter, listEnabled && !grouping);
   const conversationsQuery = useMailConversations(userID, messageFilter, listEnabled && grouping);
   const listQuery = grouping ? conversationsQuery : messagesQuery;
@@ -215,17 +207,20 @@ export function MailPage({ userID }: { userID: string }) {
     return rows;
   }, [grouping, messagesQuery.data, conversationsQuery.data]);
 
-  const query = filter.trim().toLowerCase();
-  const visibleRows = useMemo(() => {
-    if (!query) return allRows;
-    return allRows.filter(
-      (row) =>
-        row.subject.toLowerCase().includes(query) ||
-        row.senders.toLowerCase().includes(query) ||
-        row.senderAddresses.toLowerCase().includes(query) ||
-        row.snippet.toLowerCase().includes(query),
-    );
-  }, [allRows, query]);
+  // Search results are single messages, whether or not grouping is on.
+  const search = useMailSearch(userID, filter);
+  const searchRows = useMemo(() => search.hits.map(messageRow), [search.hits]);
+  const visibleRows = search.active ? searchRows : allRows;
+
+  // A Command Palette result opens its message through ?message=.
+  useEffect(() => {
+    if (!openMessageID) return;
+    setSelectedMessageID(openMessageID);
+    setPinnedMessageID(openMessageID);
+    setSelectionSeq((n) => n + 1);
+    setSourceOpen(false);
+    onMessageOpened();
+  }, [openMessageID, onMessageOpened]);
 
   // In the split layouts on desktop, select the first message once messages load if nothing is selected.
   // Full-width List and narrow screens open on the list instead.
@@ -241,13 +236,16 @@ export function MailPage({ userID }: { userID: string }) {
   }, [selectedMessageID, splitShowsReader, visibleRows]);
 
   // If the selected message disappears from the current view (e.g., switched folders), clear or reselect.
-  const selectedSummary: ListRow | null = useMemo(
-    () => visibleRows.find((row) => row.id === selectedMessageID) ?? null,
-    [visibleRows, selectedMessageID],
+  const selectedSummary: Pick<ListRow, 'id'> | null = useMemo(
+    () => visibleRows.find((row) => row.id === selectedMessageID)
+      ?? (selectedMessageID !== null && selectedMessageID === pinnedMessageID ? { id: selectedMessageID } : null),
+    [visibleRows, selectedMessageID, pinnedMessageID],
   );
+  // A conversation row opens the conversation reader, which loads its own
+  // messages; a message row or search result opens the message reader.
+  const readingConversation = selectedSummary?.id.startsWith('thr_') ?? false;
 
-  // With grouping on, the conversation reader loads its own messages.
-  const activeMessageQuery = useMailMessage(userID, grouping ? null : (selectedSummary?.id ?? null));
+  const activeMessageQuery = useMailMessage(userID, readingConversation ? null : (selectedSummary?.id ?? null));
   const activeMessage = activeMessageQuery.data ?? null;
 
   // Track whether the user manually marked the current selection unread so auto-read doesn't override it.
@@ -279,9 +277,7 @@ export function MailPage({ userID }: { userID: string }) {
   }, [activeMessageID, activeMessageIsRead, markReadDelay, selectionSeq, updateReadMutate]);
 
   const headingLabel = useMemo(() => {
-    if (selection.kind === 'unified') {
-      return unifiedViews.find((v) => v.id === selection.id)?.label ?? 'Mail';
-    }
+    if (selection.kind === 'unified') return unifiedViewLabel(selection.id);
     const folder = folders.find((f) => f.id === selection.id);
     return folder ? folderLabel(folder) : 'Folder';
   }, [selection, folders]);
@@ -291,7 +287,7 @@ export function MailPage({ userID }: { userID: string }) {
     selection.kind === 'folder' ? folders.find((f) => f.id === selection.id)?.role : undefined;
   const includeTrash = selectedFolderRole === 'trash' || selectedFolderRole === 'spam';
 
-  function selectView(next: Selection) {
+  function selectView(next: MailSelection) {
     setSelection(next);
     setSelectedMessageID(null);
     setSelectionSeq((n) => n + 1);
@@ -342,42 +338,13 @@ export function MailPage({ userID }: { userID: string }) {
       sidebar={
         <div className="mail-sidebar" data-testid="mail-sidebar">
           <ComposeButton />
-          <label className="filter-field">
-            <Search aria-hidden="true" size={16} />
-            <input
-              id="pillar-filter"
-              data-testid="pillar-filter"
-              type="search"
-              placeholder="Filter messages"
-              aria-label="Filter Mail messages"
-              value={filter}
-              onChange={(event) => setFilter(event.currentTarget.value)}
-            />
-          </label>
+          <MailSearchBox value={filter} onChange={setFilter} />
 
-          <nav className="mail-nav-section" aria-label="Unified views">
-            <h2 className="mail-nav-heading">Unified</h2>
-            <ul className="mail-nav-list">
-              {unifiedViews.map(({ id, label, icon: Icon }) => {
-                const active = selection.kind === 'unified' && selection.id === id;
-                const count = id === 'all_inboxes' ? allInboxesUnread : 0;
-                return (
-                  <li key={id}>
-                    <button
-                      type="button"
-                      className="mail-nav-item"
-                      aria-current={active ? 'page' : undefined}
-                      onClick={() => selectView({ kind: 'unified', id })}
-                    >
-                      <Icon size={16} aria-hidden="true" />
-                      <span className="mail-nav-label">{label}</span>
-                      {count > 0 ? <span className="mail-nav-count">{count}</span> : null}
-                    </button>
-                  </li>
-                );
-              })}
-            </ul>
-          </nav>
+          <MailUnifiedNav
+            selected={selection.kind === 'unified' ? selection.id : null}
+            unreadCount={allInboxesUnread}
+            onSelect={(id) => selectView({ kind: 'unified', id })}
+          />
 
           {accounts.length > 0 && (
             <nav className="mail-nav-section" aria-label="Mail Accounts">
@@ -468,8 +435,8 @@ export function MailPage({ userID }: { userID: string }) {
               <section className="mail-list-pane" aria-label="Message list" data-testid="mail-list-pane">
                 <header className="mail-list-header">
                   <div className="mail-list-title">
-                    <h2>{headingLabel}</h2>
-                    <span className="mail-list-count">{visibleRows.length}</span>
+                    <h2>{search.active ? 'Search results' : headingLabel}</h2>
+                    <span className="mail-list-count">{search.active ? search.total ?? '' : visibleRows.length}</span>
                   </div>
                   <MailLayoutPicker
                     prefs={readingLayout}
@@ -503,7 +470,16 @@ export function MailPage({ userID }: { userID: string }) {
                   </div>
                 )}
 
-                {listQuery.isPending ? (
+                {search.active ? (
+                  <MailSearchResults
+                    search={search}
+                    selectedID={selectedSummary?.id ?? null}
+                    onSelect={(id) => {
+                      handleSelectMessage(id);
+                      setPinnedMessageID(id);
+                    }}
+                  />
+                ) : listQuery.isPending ? (
                   <div className="mail-list-empty" role="status">
                     <p>Loading messages…</p>
                   </div>
@@ -513,7 +489,7 @@ export function MailPage({ userID }: { userID: string }) {
                   </div>
                 ) : visibleRows.length === 0 ? (
                   <div className="mail-list-empty" role="status">
-                    <p>{query ? 'No messages match this filter.' : 'No messages in this folder yet.'}</p>
+                    <p>No messages in this folder yet.</p>
                   </div>
                 ) : (
                   <div className="mail-message-list-scroll">
@@ -581,7 +557,7 @@ export function MailPage({ userID }: { userID: string }) {
             }
             reader={
               <section className="mail-reading-pane" aria-label="Reading pane" data-testid="mail-reading-pane">
-                {selectedSummary && grouping ? (
+                {selectedSummary && readingConversation ? (
                   <ConversationReader
                     key={selectedSummary.id}
                     userID={userID}
