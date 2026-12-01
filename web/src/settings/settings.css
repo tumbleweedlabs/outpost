@@ -70,7 +70,7 @@
   .account-page .settings-group h2 { @apply mb-0; }
   .account-page .settings-group :is(p, dd, strong, code) { overflow-wrap: anywhere; }
 
-  /* The Admin storage forms. */
-  .storage-fieldset { @apply grid min-w-0 gap-3 rounded-md p-3; border: 1px solid var(--border-hairline); }
-  .storage-fieldset > legend { @apply px-1 text-sm font-medium; color: var(--text-secondary); }
+  /* The Admin storage and Shortcut Settings fieldsets. */
+  .storage-fieldset, .shortcut-fieldset { @apply grid min-w-0 gap-3 rounded-md p-3; border: 1px solid var(--border-hairline); }
+  .storage-fieldset > legend, .shortcut-fieldset > legend { @apply px-1 text-sm font-medium; color: var(--text-secondary); }
 }
