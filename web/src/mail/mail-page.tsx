@@ -45,6 +45,7 @@ import { MailLayoutPicker, useMailLayout } from './reading-layout';
 import { OutboxNavItem } from './outbox/outbox-nav';
 import { OutboxView } from './outbox/outbox-view';
 import { isStackedViewport, MailReadingSplit } from './reading-split';
+import { InlineReply, ReplyActions } from './compose/reply';
 import {
   allInboxesUnread as countAllInboxesUnread,
   defaultMailSelection,
@@ -139,6 +140,17 @@ export function MailPage({ userID, query: filter, onQueryChange: setFilter, open
   const prefsSettled = prefsQuery.isSuccess || prefsQuery.isError;
   const foldersSettled = foldersQuery.isSuccess || foldersQuery.isError;
   const selection = pickedSelection ?? defaultMailSelection(accounts, folders);
+  // The default view can change by itself, as when a single account's Inbox
+  // appears after its first sync. Keep what the User is reading open across
+  // that switch, so the reader and a reply being written there stay put.
+  const defaultViewKey = pickedSelection ? null : `${selection.kind}:${selection.id}`;
+  const [shownDefaultView, setShownDefaultView] = useState(defaultViewKey);
+  if (defaultViewKey !== shownDefaultView) {
+    setShownDefaultView(defaultViewKey);
+    if (shownDefaultView !== null && defaultViewKey !== null && selectedMessageID !== null) {
+      setPinnedMessageID(selectedMessageID);
+    }
+  }
   const grouping = prefsQuery.data?.mail_conversation_grouping ?? true;
 
   // Auto-trigger initial sync once for newly connected pending accounts when opening Mail.
@@ -595,6 +607,11 @@ export function MailPage({ userID, query: filter, onQueryChange: setFilter, open
                         <span>Back to list</span>
                       </button>
                       <div className="mail-reader-actions" aria-label="Message actions">
+                        <ReplyActions
+                          userID={userID}
+                          threadID={selectedSummary.id}
+                          messages={activeMessage ? [activeMessage] : []}
+                        />
                         <button
                           type="button"
                           className="secondary-button mail-toolbar-btn"
@@ -624,6 +641,8 @@ export function MailPage({ userID, query: filter, onQueryChange: setFilter, open
                         </button>
                       </div>
                     </header>
+
+                    <InlineReply userID={userID} threadID={selectedSummary.id} />
 
                     {activeMessageQuery.isPending ? (
                       <div className="mail-reader-empty" role="status">

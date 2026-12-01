@@ -572,19 +572,22 @@ type MailCorrespondentsFt struct {
 }
 
 type MailDraft struct {
-	ID             string `json:"id"`
-	WorkspaceID    string `json:"workspace_id"`
-	MailAccountID  string `json:"mail_account_id"`
-	ToJson         string `json:"to_json"`
-	CcJson         string `json:"cc_json"`
-	BccJson        string `json:"bcc_json"`
-	Subject        string `json:"subject"`
-	BodyHtml       string `json:"body_html"`
-	InReplyTo      string `json:"in_reply_to"`
-	ReferencesJson string `json:"references_json"`
-	Version        int64  `json:"version"`
-	CreatedAt      string `json:"created_at"`
-	UpdatedAt      string `json:"updated_at"`
+	ID              string `json:"id"`
+	WorkspaceID     string `json:"workspace_id"`
+	MailAccountID   string `json:"mail_account_id"`
+	ToJson          string `json:"to_json"`
+	CcJson          string `json:"cc_json"`
+	BccJson         string `json:"bcc_json"`
+	Subject         string `json:"subject"`
+	BodyHtml        string `json:"body_html"`
+	InReplyTo       string `json:"in_reply_to"`
+	ReferencesJson  string `json:"references_json"`
+	Version         int64  `json:"version"`
+	CreatedAt       string `json:"created_at"`
+	UpdatedAt       string `json:"updated_at"`
+	SourceMessageID string `json:"source_message_id"`
+	SourceKind      string `json:"source_kind"`
+	QuoteHtml       string `json:"quote_html"`
 }
 
 type MailFolder struct {

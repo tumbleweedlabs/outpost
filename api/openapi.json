@@ -4244,6 +4244,24 @@
               "null"
             ]
           },
+          "quote_html": {
+            "description": "The quoted original of a reply or forward, sent below body_html. Send it on every save: an empty value removes it.",
+            "type": "string"
+          },
+          "source_kind": {
+            "description": "Creating a reply or forward: which one. Ignored on update.",
+            "enum": [
+              "reply",
+              "reply_all",
+              "forward"
+            ],
+            "type": "string"
+          },
+          "source_message_id": {
+            "description": "Creating a reply or forward: the message it answers (msg_...), from the reply seed. The server sets In-Reply-To and References from it. Ignored on update.",
+            "maxLength": 64,
+            "type": "string"
+          },
           "subject": {
             "maxLength": 998,
             "type": "string"
@@ -4321,6 +4339,24 @@
             "description": "Draft identifier (drf_...).",
             "type": "string"
           },
+          "quote_html": {
+            "description": "The quoted original of a reply or forward, sent below body_html. Empty when there is none.",
+            "type": "string"
+          },
+          "source_kind": {
+            "description": "reply, reply_all or forward, or empty for a new message.",
+            "enum": [
+              "",
+              "reply",
+              "reply_all",
+              "forward"
+            ],
+            "type": "string"
+          },
+          "source_message_id": {
+            "description": "The message this draft replies to or forwards (msg_...), or empty.",
+            "type": "string"
+          },
           "subject": {
             "type": "string"
           },
@@ -4345,6 +4381,9 @@
           "bcc",
           "subject",
           "body_html",
+          "quote_html",
+          "source_message_id",
+          "source_kind",
           "etag",
           "created_at",
           "updated_at"
@@ -5303,6 +5342,62 @@
           "already_local",
           "limit",
           "limited"
+        ],
+        "type": "object"
+      },
+      "MailReplySeed": {
+        "additionalProperties": false,
+        "properties": {
+          "account_id": {
+            "description": "The Mail Account that received the message (mac_...). The reply starts from it.",
+            "type": "string"
+          },
+          "cc": {
+            "items": {
+              "$ref": "#/components/schemas/MailAddress"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "quote_html": {
+            "description": "The original message, cleaned down to plain formatting, to quote below the reply. It has no images, styles or scripts.",
+            "type": "string"
+          },
+          "source_kind": {
+            "enum": [
+              "reply",
+              "reply_all",
+              "forward"
+            ],
+            "type": "string"
+          },
+          "source_message_id": {
+            "description": "The message being answered (msg_...). Pass it with source_kind when creating the draft.",
+            "type": "string"
+          },
+          "subject": {
+            "type": "string"
+          },
+          "to": {
+            "items": {
+              "$ref": "#/components/schemas/MailAddress"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "account_id",
+          "to",
+          "cc",
+          "subject",
+          "quote_html",
+          "source_message_id",
+          "source_kind"
         ],
         "type": "object"
       },
@@ -30823,6 +30918,170 @@
           }
         ],
         "summary": "Save one attachment of a mail message to Drive",
+        "tags": [
+          "Mail"
+        ]
+      }
+    },
+    "/api/v1/mail/messages/{id}/reply-seed": {
+      "get": {
+        "operationId": "getMailReplySeed",
+        "parameters": [
+          {
+            "description": "Message identifier (msg_...).",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "description": "Message identifier (msg_...).",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Reply to the sender, reply to everyone, or forward.",
+            "explode": false,
+            "in": "query",
+            "name": "kind",
+            "required": true,
+            "schema": {
+              "description": "Reply to the sender, reply to everyone, or forward.",
+              "enum": [
+                "reply",
+                "reply_all",
+                "forward"
+              ],
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MailReplySeed"
+                }
+              }
+            },
+            "description": "OK",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "412": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Precondition Failed"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "429": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Too Many Requests"
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "oauthBearer": []
+          }
+        ],
+        "summary": "What a reply, reply all or forward of a message starts with: its account, recipients, subject and quoted original",
         "tags": [
           "Mail"
         ]

@@ -178,19 +178,22 @@ func (s *Service) UndoSend(ctx context.Context, workspaceID, userID, outboxID st
 		}
 		now := db.FormatTime(s.clock.Now().UTC())
 		draft, err := q.RestoreMailDraft(ctx, sqlcgen.RestoreMailDraftParams{
-			ID:             row.DraftID,
-			WorkspaceID:    workspaceID,
-			MailAccountID:  row.MailAccountID,
-			ToJson:         encodeAddressList(saved.To),
-			CcJson:         encodeAddressList(saved.Cc),
-			BccJson:        encodeAddressList(saved.Bcc),
-			Subject:        saved.Subject,
-			BodyHtml:       saved.BodyHTML,
-			InReplyTo:      saved.InReplyTo,
-			ReferencesJson: string(refsJSON),
-			Version:        saved.DraftVersion + 1,
-			CreatedAt:      orNow(saved.CreatedAt, now),
-			UpdatedAt:      now,
+			ID:              row.DraftID,
+			WorkspaceID:     workspaceID,
+			MailAccountID:   row.MailAccountID,
+			ToJson:          encodeAddressList(saved.To),
+			CcJson:          encodeAddressList(saved.Cc),
+			BccJson:         encodeAddressList(saved.Bcc),
+			Subject:         saved.Subject,
+			BodyHtml:        saved.BodyHTML,
+			InReplyTo:       saved.InReplyTo,
+			ReferencesJson:  string(refsJSON),
+			SourceMessageID: saved.SourceMessageID,
+			SourceKind:      saved.SourceKind,
+			QuoteHtml:       cleanQuoteHTML(saved.QuoteHTML),
+			Version:         saved.DraftVersion + 1,
+			CreatedAt:       orNow(saved.CreatedAt, now),
+			UpdatedAt:       now,
 		})
 		if err != nil {
 			return nil, err
