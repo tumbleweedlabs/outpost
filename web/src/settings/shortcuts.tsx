@@ -3,7 +3,7 @@ import { useState } from 'react';
 import { apiClient } from '../api/client';
 import { preferencesQuery } from '../api/queries';
 import { ActionError, Field, submit, SubmitButton, useAction } from '../account/controls';
-import { configuredShortcuts, parseBinding, shortcuts, validateBindings } from '../shortcuts/registry';
+import { configuredShortcuts, parseBinding, shortcuts, shortcutScopes, validateBindings } from '../shortcuts/registry';
 import type { ShortcutActionId } from '../shortcuts/registry';
 import { savePreferences } from './save-preferences';
 
@@ -16,6 +16,10 @@ export function ShortcutSettings({ userID }: { userID: string }) {
   const [draft, setDraft] = useState<Draft>();
   const [notice, setNotice] = useState('');
   const action = useAction();
+  const configured = configuredShortcuts(prefs.shortcuts);
+  const groups = shortcutScopes
+    .map((scope) => ({ scope, entries: configured.filter((entry) => entry.scope === scope) }))
+    .filter(({ entries }) => entries.length > 0);
   const problems = validateBindings(draft?.overrides ?? {});
   const stale = draft && draft.etag !== prefs.etag;
 
@@ -36,7 +40,7 @@ export function ShortcutSettings({ userID }: { userID: string }) {
   return (
     <section className="settings-group" aria-labelledby="keyboard-title" data-testid="shortcut-settings">
       <h2 id="keyboard-title">Keyboard shortcuts</h2>
-      <p>Use a key such as <kbd>/</kbd>, a combination such as <kbd>mod+k</kbd>, or two keys in sequence such as <kbd>g e</kbd>. <kbd>mod</kbd> means Ctrl or Command.</p>
+      <p>Use a key such as <kbd>/</kbd>, a combination such as <kbd>mod+k</kbd>, or two keys in sequence such as <kbd>g e</kbd>. <kbd>mod</kbd> means Ctrl or Command. Shortcuts in different pillars can share a key, and only work while that pillar is open.</p>
       <form className="account-form shortcut-form" method="post" aria-labelledby="keyboard-title" onSubmit={submit(() => {
         if (!draft || stale || Object.keys(problems).length) return;
         const bindings = { ...prefs.shortcuts };
@@ -47,15 +51,20 @@ export function ShortcutSettings({ userID }: { userID: string }) {
         }
         save(bindings, draft.etag);
       })}>
-        {configuredShortcuts(prefs.shortcuts).map(({ id, label, binding }) => (
-          <Field key={id} name={id} label={label} value={draft?.overrides[id] ?? binding} disabled={action.pending}
-            aria-invalid={Boolean(draft && problems[id])} hint={draft ? problems[id] : undefined}
-            autoComplete="off" autoCapitalize="none" autoCorrect="off" spellCheck={false} maxLength={128}
-            onChange={(event) => {
-              setNotice('');
-              const startingBindings = draft?.overrides ?? Object.fromEntries(configuredShortcuts(prefs.shortcuts).map(({ id, binding }) => [id, binding]));
-              setDraft({ etag: draft?.etag ?? prefs.etag, overrides: { ...startingBindings, [id]: event.currentTarget.value } });
-            }} />
+        {groups.map(({ scope, entries }) => (
+          <fieldset key={scope} className="shortcut-fieldset">
+            <legend>{scope}</legend>
+            {entries.map(({ id, label, binding }) => (
+              <Field key={id} name={id} label={label} value={draft?.overrides[id] ?? binding} disabled={action.pending}
+                aria-invalid={Boolean(draft && problems[id])} hint={draft ? problems[id] : undefined}
+                autoComplete="off" autoCapitalize="none" autoCorrect="off" spellCheck={false} maxLength={128}
+                onChange={(event) => {
+                  setNotice('');
+                  const startingBindings = draft?.overrides ?? Object.fromEntries(configured.map(({ id, binding }) => [id, binding]));
+                  setDraft({ etag: draft?.etag ?? prefs.etag, overrides: { ...startingBindings, [id]: event.currentTarget.value } });
+                }} />
+            ))}
+          </fieldset>
         ))}
         {stale && <p role="alert">Preferences changed while you were editing. Reload saved shortcuts to continue.</p>}
         <div className="account-actions">
