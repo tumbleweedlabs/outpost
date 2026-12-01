@@ -2348,7 +2348,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Take back an Outbox entry the mail server does not have yet and turn it back into the draft it was sent from (Undo Send, Edit as draft). 409 once it is on its way */
+        /** Take back an Outbox entry the mail server does not have yet and turn it back into the draft it was sent from (Undo Send, Edit as draft). 409 once it is on its way, or for a message sent from Calendar */
         post: operations["undoMailOutbox"];
         delete?: never;
         options?: never;
@@ -5800,6 +5800,8 @@ export interface components {
             account_id: string;
             /** Format: int64 */
             attempts: number;
+            /** @description True for a Calendar invitation, update, cancellation or reply. It has no draft, so it can't go back to one. */
+            calendar?: boolean;
             created_at: string;
             deliver_at: string;
             /** @description The draft this message was sent from. The draft itself is gone. */
@@ -11321,7 +11323,12 @@ export interface operations {
     };
     createCalendarEvent: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Email the attendees from this Sending Identity (sid_...): an invitation to new attendees, an update to the others when the title, time, place, repeat or guest list changes, and a cancellation to removed attendees, or to everyone when the event is deleted. Omit to save without emailing anyone. Only for events you organize on a local Calendar; a synced Calendar's provider emails its own attendees. An event that already names its organizer is emailed from that address. */
+                send_invitations_from?: string;
+                /** @description With send_invitations_from, email only these attendees: the ones the User was shown. Omit to email every attendee the change concerns. */
+                send_invitations_to?: string[] | null;
+            };
             header?: {
                 /** @description Optional UUID retry key, retained for 24 hours. */
                 "Idempotency-Key"?: string;
@@ -11577,6 +11584,10 @@ export interface operations {
                 scope?: "series" | "occurrence" | "following";
                 /** @description Original occurrence identity from the occurrence list. Required for occurrence and following scopes. */
                 recurrence_id?: string;
+                /** @description Email the attendees from this Sending Identity (sid_...): an invitation to new attendees, an update to the others when the title, time, place, repeat or guest list changes, and a cancellation to removed attendees, or to everyone when the event is deleted. Omit to save without emailing anyone. Only for events you organize on a local Calendar; a synced Calendar's provider emails its own attendees. An event that already names its organizer is emailed from that address. */
+                send_invitations_from?: string;
+                /** @description With send_invitations_from, email only these attendees: the ones the User was shown. Omit to email every attendee the change concerns. */
+                send_invitations_to?: string[] | null;
             };
             header?: {
                 "If-Match"?: string;
@@ -11703,6 +11714,10 @@ export interface operations {
                 scope?: "series" | "occurrence" | "following";
                 /** @description Original occurrence identity from the occurrence list. Required for occurrence and following scopes. */
                 recurrence_id?: string;
+                /** @description Email the attendees from this Sending Identity (sid_...): an invitation to new attendees, an update to the others when the title, time, place, repeat or guest list changes, and a cancellation to removed attendees, or to everyone when the event is deleted. Omit to save without emailing anyone. Only for events you organize on a local Calendar; a synced Calendar's provider emails its own attendees. An event that already names its organizer is emailed from that address. */
+                send_invitations_from?: string;
+                /** @description With send_invitations_from, email only these attendees: the ones the User was shown. Omit to email every attendee the change concerns. */
+                send_invitations_to?: string[] | null;
             };
             header?: {
                 "If-Match"?: string;

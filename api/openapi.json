@@ -5722,6 +5722,10 @@
             "format": "int64",
             "type": "integer"
           },
+          "calendar": {
+            "description": "True for a Calendar invitation, update, cancellation or reply. It has no draft, so it can't go back to one.",
+            "type": "boolean"
+          },
           "created_at": {
             "type": "string"
           },
@@ -17187,6 +17191,34 @@
               "description": "Optional UUID retry key, retained for 24 hours.",
               "type": "string"
             }
+          },
+          {
+            "description": "Email the attendees from this Sending Identity (sid_...): an invitation to new attendees, an update to the others when the title, time, place, repeat or guest list changes, and a cancellation to removed attendees, or to everyone when the event is deleted. Omit to save without emailing anyone. Only for events you organize on a local Calendar; a synced Calendar's provider emails its own attendees. An event that already names its organizer is emailed from that address.",
+            "explode": false,
+            "in": "query",
+            "name": "send_invitations_from",
+            "schema": {
+              "description": "Email the attendees from this Sending Identity (sid_...): an invitation to new attendees, an update to the others when the title, time, place, repeat or guest list changes, and a cancellation to removed attendees, or to everyone when the event is deleted. Omit to save without emailing anyone. Only for events you organize on a local Calendar; a synced Calendar's provider emails its own attendees. An event that already names its organizer is emailed from that address.",
+              "maxLength": 64,
+              "type": "string"
+            }
+          },
+          {
+            "description": "With send_invitations_from, email only these attendees: the ones the User was shown. Omit to email every attendee the change concerns.",
+            "explode": true,
+            "in": "query",
+            "name": "send_invitations_to",
+            "schema": {
+              "description": "With send_invitations_from, email only these attendees: the ones the User was shown. Omit to email every attendee the change concerns.",
+              "items": {
+                "type": "string"
+              },
+              "maxItems": 500,
+              "type": [
+                "array",
+                "null"
+              ]
+            }
           }
         ],
         "requestBody": {
@@ -17390,6 +17422,34 @@
               "description": "Original occurrence identity from the occurrence list. Required for occurrence and following scopes.",
               "maxLength": 64,
               "type": "string"
+            }
+          },
+          {
+            "description": "Email the attendees from this Sending Identity (sid_...): an invitation to new attendees, an update to the others when the title, time, place, repeat or guest list changes, and a cancellation to removed attendees, or to everyone when the event is deleted. Omit to save without emailing anyone. Only for events you organize on a local Calendar; a synced Calendar's provider emails its own attendees. An event that already names its organizer is emailed from that address.",
+            "explode": false,
+            "in": "query",
+            "name": "send_invitations_from",
+            "schema": {
+              "description": "Email the attendees from this Sending Identity (sid_...): an invitation to new attendees, an update to the others when the title, time, place, repeat or guest list changes, and a cancellation to removed attendees, or to everyone when the event is deleted. Omit to save without emailing anyone. Only for events you organize on a local Calendar; a synced Calendar's provider emails its own attendees. An event that already names its organizer is emailed from that address.",
+              "maxLength": 64,
+              "type": "string"
+            }
+          },
+          {
+            "description": "With send_invitations_from, email only these attendees: the ones the User was shown. Omit to email every attendee the change concerns.",
+            "explode": true,
+            "in": "query",
+            "name": "send_invitations_to",
+            "schema": {
+              "description": "With send_invitations_from, email only these attendees: the ones the User was shown. Omit to email every attendee the change concerns.",
+              "items": {
+                "type": "string"
+              },
+              "maxItems": 500,
+              "type": [
+                "array",
+                "null"
+              ]
             }
           }
         ],
@@ -17722,6 +17782,34 @@
               "description": "Original occurrence identity from the occurrence list. Required for occurrence and following scopes.",
               "maxLength": 64,
               "type": "string"
+            }
+          },
+          {
+            "description": "Email the attendees from this Sending Identity (sid_...): an invitation to new attendees, an update to the others when the title, time, place, repeat or guest list changes, and a cancellation to removed attendees, or to everyone when the event is deleted. Omit to save without emailing anyone. Only for events you organize on a local Calendar; a synced Calendar's provider emails its own attendees. An event that already names its organizer is emailed from that address.",
+            "explode": false,
+            "in": "query",
+            "name": "send_invitations_from",
+            "schema": {
+              "description": "Email the attendees from this Sending Identity (sid_...): an invitation to new attendees, an update to the others when the title, time, place, repeat or guest list changes, and a cancellation to removed attendees, or to everyone when the event is deleted. Omit to save without emailing anyone. Only for events you organize on a local Calendar; a synced Calendar's provider emails its own attendees. An event that already names its organizer is emailed from that address.",
+              "maxLength": 64,
+              "type": "string"
+            }
+          },
+          {
+            "description": "With send_invitations_from, email only these attendees: the ones the User was shown. Omit to email every attendee the change concerns.",
+            "explode": true,
+            "in": "query",
+            "name": "send_invitations_to",
+            "schema": {
+              "description": "With send_invitations_from, email only these attendees: the ones the User was shown. Omit to email every attendee the change concerns.",
+              "items": {
+                "type": "string"
+              },
+              "maxItems": 500,
+              "type": [
+                "array",
+                "null"
+              ]
             }
           }
         ],
@@ -35872,7 +35960,7 @@
             "oauthBearer": []
           }
         ],
-        "summary": "Take back an Outbox entry the mail server does not have yet and turn it back into the draft it was sent from (Undo Send, Edit as draft). 409 once it is on its way",
+        "summary": "Take back an Outbox entry the mail server does not have yet and turn it back into the draft it was sent from (Undo Send, Edit as draft). 409 once it is on its way, or for a message sent from Calendar",
         "tags": [
           "Mail"
         ]

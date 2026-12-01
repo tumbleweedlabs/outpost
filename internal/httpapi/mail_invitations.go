@@ -73,6 +73,9 @@ type MailInvitation struct {
 	// cancelled is set when a cancellation applied from email deleted the
 	// event after this invitation was sent.
 	cancelled bool
+	// organizes is set when the event's organizer address is one the
+	// receiving Mail Account sends as, so a reply to it may be applied.
+	organizes bool
 }
 
 type mailInvitationOutput struct {
@@ -326,6 +329,11 @@ func invitationView(ctx context.Context, q *sqlcgen.Queries, workspaceID string,
 			return view, err
 		}
 	}
+	if inv.Method == calendar.MethodReply && local != nil {
+		if view.organizes, err = accountSendsAs(ctx, q, workspaceID, msg, inv.Organizer.Address); err != nil {
+			return view, err
+		}
+	}
 	view.CanReply, view.ReplyBlocked = canReply(view, inv, msg, synced, local)
 	view.CanApply = canApply(view, inv, msg, local)
 	return view, nil
@@ -376,14 +384,37 @@ func canApply(view MailInvitation, inv calendar.Invitation, msg mail.MessageInvi
 	}
 	switch inv.Method {
 	case calendar.MethodReply:
-		if view.Replier == nil || inv.RecurrenceID != "" || !sameAddress(msg.AccountEmail, saved.Organizer.Address) {
+		if view.Replier == nil || inv.RecurrenceID != "" || !view.organizes {
 			return false
 		}
-		current, ok := saved.Attendee(view.Replier.Address)
-		return ok && current.Status != view.Replier.Status && inv.Sequence >= saved.Sequence
+		// A newer reply with the answer already shown is still taken, so an
+		// older answer that arrives after it can't win.
+		_, ok := saved.Attendee(view.Replier.Address)
+		return ok && calendar.ReplyIsNewer(local.row.Ical, inv)
 	default:
 		return view.State == "newer"
 	}
+}
+
+// accountSendsAs reports whether address is the receiving Mail Account's own
+// address or one of its Sending Identities: an invitation sent from an
+// identity gets its replies at that identity's address.
+func accountSendsAs(ctx context.Context, q *sqlcgen.Queries, workspaceID string, msg mail.MessageInvitation, address string) (bool, error) {
+	if sameAddress(msg.AccountEmail, address) {
+		return true, nil
+	}
+	identities, err := q.ListMailIdentitiesForAccount(ctx, sqlcgen.ListMailIdentitiesForAccountParams{
+		WorkspaceID: workspaceID, MailAccountID: msg.AccountID,
+	})
+	if err != nil {
+		return false, err
+	}
+	for _, identity := range identities {
+		if sameAddress(identity.Email, address) {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 // invitationClashes lists busy timed events that overlap the invitation's

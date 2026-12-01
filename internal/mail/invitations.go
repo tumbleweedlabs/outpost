@@ -14,11 +14,8 @@ import (
 	gomail "github.com/emersion/go-message/mail"
 
 	"github.com/tumbleweedlabs/outpost/internal/calendar"
-	"github.com/tumbleweedlabs/outpost/internal/db"
 	"github.com/tumbleweedlabs/outpost/internal/db/sqlcgen"
 	"github.com/tumbleweedlabs/outpost/internal/id"
-	"github.com/tumbleweedlabs/outpost/internal/jobs"
-	wsync "github.com/tumbleweedlabs/outpost/internal/sync"
 )
 
 // ErrNoInvitation means the message carries no calendar part.
@@ -218,23 +215,12 @@ var replyVerbs = map[string]string{
 // call with the same IdempotencyKey returns the first entry and queues
 // nothing. The Outbox change is published after the transaction commits.
 func (s *Service) QueueInvitationReplyTx(ctx context.Context, q *sqlcgen.Queries, in InvitationReply) (sqlcgen.MailOutbox, error) {
-	if s.jobs == nil {
-		return sqlcgen.MailOutbox{}, errors.New("mail: job manager unavailable")
-	}
 	verb, ok := replyVerbs[in.Status]
 	if !ok || len(in.Calendar) == 0 {
 		return sqlcgen.MailOutbox{}, ErrInvalidCompose
 	}
-	if in.IdempotencyKey != "" {
-		existing, err := q.GetMailOutboxByIdempotencyKey(ctx, sqlcgen.GetMailOutboxByIdempotencyKeyParams{
-			WorkspaceID: in.WorkspaceID, IdempotencyKey: in.IdempotencyKey,
-		})
-		if err == nil {
-			return existing, nil
-		}
-		if !errors.Is(err, sql.ErrNoRows) {
-			return sqlcgen.MailOutbox{}, err
-		}
+	if existing, found, err := outboxByKeyTx(ctx, q, in.WorkspaceID, in.IdempotencyKey); err != nil || found {
+		return existing, err
 	}
 	user, err := q.GetUserWithWorkspaceByID(ctx, in.UserID)
 	if errors.Is(err, sql.ErrNoRows) || (err == nil && (user.Status != "active" || user.WorkspaceID != in.WorkspaceID)) {
@@ -274,40 +260,5 @@ func (s *Service) QueueInvitationReplyTx(ctx context.Context, q *sqlcgen.Queries
 	if err != nil {
 		return sqlcgen.MailOutbox{}, err
 	}
-	outboxID, err := id.New(id.PrefixMailOutbox)
-	if err != nil {
-		return sqlcgen.MailOutbox{}, err
-	}
-	rcptJSON, err := json.Marshal(built.Recipients)
-	if err != nil {
-		return sqlcgen.MailOutbox{}, err
-	}
-	nowStr := db.FormatTime(now)
-	row, err := q.CreateMailOutbox(ctx, sqlcgen.CreateMailOutboxParams{
-		ID: outboxID, WorkspaceID: in.WorkspaceID, MailAccountID: acct.ID,
-		IdempotencyKey: in.IdempotencyKey, MessageIDHeader: built.MessageID,
-		Subject: cleanHeaderText(subject), EnvelopeFrom: acct.Email,
-		RecipientsJson: string(rcptJSON), RawMessage: built.Raw, DraftJson: "{}",
-		DeliverAt: nowStr, CreatedAt: nowStr, UpdatedAt: nowStr,
-	})
-	if err != nil {
-		return sqlcgen.MailOutbox{}, err
-	}
-	payload, err := json.Marshal(sendMessagePayload{OutboxID: row.ID})
-	if err != nil {
-		return sqlcgen.MailOutbox{}, err
-	}
-	if _, err := s.jobs.EnqueueTx(ctx, q, jobs.EnqueueInput{
-		WorkspaceID: in.WorkspaceID, Pool: jobs.PoolIO, Kind: KindSendMessage,
-		DedupeKey: KindSendMessage + ":" + row.ID, Payload: payload,
-		MaxAttempts: sendJobMaxAttempts, RunAt: now,
-	}); err != nil {
-		return sqlcgen.MailOutbox{}, err
-	}
-	change, err := s.appendOutboxChangeTx(ctx, q, row)
-	if err != nil {
-		return sqlcgen.MailOutbox{}, err
-	}
-	db.AfterCommit(ctx, func() { s.notifyChanges([]wsync.Change{change}) })
-	return row, nil
+	return s.queueAtOnceTx(ctx, q, in.WorkspaceID, acct.ID, acct.Email, in.IdempotencyKey, subject, built)
 }
