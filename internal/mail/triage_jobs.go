@@ -372,16 +372,24 @@ func (s *Service) runMoveMessagesJob(ctx context.Context, rc jobs.RunContext) er
 func (s *Service) moveMessages(ctx context.Context, rc jobs.RunContext, p moveJobPayload) error {
 	ws := rc.Job.WorkspaceID
 	q := s.store.Queries()
-	src, err := q.GetMailFolder(ctx, sqlcgen.GetMailFolderParams{WorkspaceID: ws, ID: p.SourceFolderID})
-	srcErr := err
-	if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return err
+	// The folders are read again once the connection is held: a folder can
+	// be renamed or deleted while the job waits for it.
+	folders := func(ctx context.Context) (src, dest sqlcgen.MailFolder, gone bool, err error) {
+		src, err = q.GetMailFolder(ctx, sqlcgen.GetMailFolderParams{WorkspaceID: ws, ID: p.SourceFolderID})
+		srcErr := err
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return src, dest, false, err
+		}
+		dest, err = q.GetMailFolder(ctx, sqlcgen.GetMailFolderParams{WorkspaceID: ws, ID: p.DestFolderID})
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return src, dest, false, err
+		}
+		return src, dest, srcErr != nil || err != nil, nil
 	}
-	dest, err := q.GetMailFolder(ctx, sqlcgen.GetMailFolderParams{WorkspaceID: ws, ID: p.DestFolderID})
-	if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return err
-	}
-	if srcErr != nil || err != nil {
+	if _, _, gone, err := folders(ctx); err != nil || gone {
+		if err != nil {
+			return err
+		}
 		// A folder was removed: drop the placeholders and let sync find the mail.
 		return s.settleMove(ctx, ws, p, nil, false, rc.CompleteTx)
 	}
@@ -392,6 +400,13 @@ func (s *Service) moveMessages(ctx context.Context, rc jobs.RunContext, p moveJo
 	}
 	defer closeFn()
 	c := sess.client
+	src, dest, removed, err := folders(ctx)
+	if err != nil {
+		return err
+	}
+	if removed {
+		return s.settleMove(ctx, ws, p, nil, false, rc.CompleteTx)
+	}
 
 	sel, err := c.Select(src.ImapName, nil).Wait()
 	if err != nil {

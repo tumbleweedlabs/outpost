@@ -7,6 +7,8 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/emersion/go-imap/v2"
+
 	"github.com/tumbleweedlabs/outpost/internal/mail"
 	"github.com/tumbleweedlabs/outpost/internal/mail/fakemail"
 )
@@ -217,6 +219,66 @@ func TestMailFoldersManageHTTP(t *testing.T) {
 			t.Fatalf("Projects still listed: %v", folderIDs(folders))
 		}
 		a.folderReq(t, http.MethodDelete, mailFoldersManagePath+"/"+ids["Projects"], nil, http.StatusNotFound, "not_found")
+	})
+
+	t.Run("rename over rows the server no longer has replaces them", func(t *testing.T) {
+		t.Parallel()
+		a := newTriageAccount(t, fakemail.Options{}, func(s *fakemail.Account) {
+			for _, name := range []string{"Gone", "Gone/Inner"} {
+				if err := s.CreateMailbox(name); err != nil {
+					t.Fatal(err)
+				}
+			}
+		})
+		ids := folderIDs(a.folders)
+		// Another mail app removed them since the last sync.
+		for _, name := range []string{"Gone/Inner", "Gone"} {
+			if err := a.server.DeleteMailbox(name); err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		a.folderReq(t, http.MethodPatch, mailFoldersManagePath+"/"+ids["Projects"], map[string]any{"name": "Gone"}, http.StatusOK, "")
+		folders := listMailFoldersHTTP(t, a.f, a.f.aliceCookie, a.acct.ID)
+		if folders["Gone"].ID != ids["Projects"] || folders["Gone/Outpost"].ID != ids["Projects/Outpost"] {
+			t.Fatalf("folders = %v, want Projects and its folder under the new name", folderIDs(folders))
+		}
+		if _, ok := folders["Gone/Inner"]; ok {
+			t.Fatalf("the old Gone/Inner row is still listed: %v", folderIDs(folders))
+		}
+	})
+
+	t.Run("a folder made special-use elsewhere since the last sync stays put", func(t *testing.T) {
+		t.Parallel()
+		a := newTriageAccount(t, fakemail.Options{}, func(s *fakemail.Account) {
+			for _, name := range []string{"Plain", "Box"} {
+				if err := s.CreateMailbox(name); err != nil {
+					t.Fatal(err)
+				}
+			}
+		})
+		ids := folderIDs(a.folders)
+		if err := a.server.DeleteMailbox("Plain"); err != nil {
+			t.Fatal(err)
+		}
+		if err := a.server.CreateMailbox("Plain", imap.MailboxAttrArchive); err != nil {
+			t.Fatal(err)
+		}
+		if err := a.server.CreateMailbox("Box/Outbox", imap.MailboxAttrSent); err != nil {
+			t.Fatal(err)
+		}
+
+		a.folderReq(t, http.MethodPatch, mailFoldersManagePath+"/"+ids["Plain"], map[string]any{"name": "Renamed"},
+			http.StatusConflict, "folder_protected")
+		a.folderReq(t, http.MethodDelete, mailFoldersManagePath+"/"+ids["Plain"], nil, http.StatusConflict, "folder_protected")
+		a.folderReq(t, http.MethodPatch, mailFoldersManagePath+"/"+ids["Box"], map[string]any{"name": "Renamed"},
+			http.StatusConflict, "folder_protected")
+		got := serverMailboxes(t, a.server)
+		for _, name := range []string{"Plain", "Box", "Box/Outbox"} {
+			if !slices.Contains(got, name) {
+				t.Fatalf("server lost %s: %v", name, got)
+			}
+		}
 	})
 
 	t.Run("special-use folders stay put", func(t *testing.T) {

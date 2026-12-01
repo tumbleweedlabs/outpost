@@ -157,7 +157,7 @@ test('creates, renames and deletes folders from the sidebar', async ({ page, con
   }
 });
 
-test('moves messages by dragging them onto a folder and with the V picker', async ({
+test('moves messages by dragging them onto a folder, with the V picker and from a folder menu', async ({
   page,
   context,
   origin,
@@ -229,4 +229,24 @@ test('moves messages by dragging them onto a folder and with the V picker', asyn
   await expect(rows).toHaveCount(0);
   await side.folder('Projects').click();
   await expect(rows).toHaveCount(4);
+
+  // Without a pointer, a folder's own menu takes the checked rows.
+  await listPane.getByRole('checkbox', { name: 'Select Alder report' }).check();
+  await listPane.getByRole('checkbox', { name: 'Select Beech notes' }).check();
+  // The folder they are in does not offer to take them back.
+  await expect((await side.actions('Projects')).getByRole('button', { name: /selected here/ })).toHaveCount(0);
+  await page.keyboard.press('Escape');
+  await side.nav.getByRole('button', { name: 'Folder actions for Receipts', exact: true }).focus();
+  await page.keyboard.press('Enter');
+  const menu = side.nav.getByRole('group', { name: 'Folder actions for Receipts', exact: true });
+  const moveHere = menu.getByRole('button', { name: 'Move 2 selected here' });
+  await expect(moveHere).toBeVisible();
+  await moveHere.focus();
+  await page.keyboard.press('Enter');
+  await expect(menu).toBeHidden();
+  await expect(rows).toHaveCount(2);
+  await expect(row('Alder report')).toHaveCount(0);
+  await side.folder('Receipts').click();
+  await expect(row('Alder report')).toBeVisible();
+  await expect(row('Beech notes')).toBeVisible();
 });

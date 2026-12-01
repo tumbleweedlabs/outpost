@@ -4,12 +4,15 @@ import (
 	"context"
 	"crypto/sha256"
 	"database/sql"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 	"unicode"
+	"unicode/utf16"
 	"unicode/utf8"
 
 	"github.com/emersion/go-imap/v2"
@@ -251,6 +254,11 @@ func (s *Service) CreateFolder(ctx context.Context, workspaceID, userID string, 
 	}
 
 	var out MailFolderResource
+	// A retry of a create that already finished gets its answer without a
+	// connection to the server.
+	if found, err := s.replayDriveSave(ctx, userID, retry, &out); err != nil || found {
+		return out, err
+	}
 	err = s.withFolderSession(ctx, workspaceID, acct.ID, func(ctx context.Context, sess *triageSession) error {
 		// A retry answered while this waited for the connection gets the
 		// first answer, so the folder is created once.
@@ -281,6 +289,13 @@ func (s *Service) CreateFolder(ctx context.Context, workspaceID, userID string, 
 			if sess.client.Caps().Has(imap.CapNamespace) {
 				if ns, err := sess.client.Namespace().Wait(); err == nil && len(ns.Personal) > 0 {
 					personal = &ns.Personal[0]
+					// NAMESPACE sends the prefix as the server spells it;
+					// CREATE encodes the name again.
+					if prefix, ok := decodeModifiedUTF7(personal.Prefix); ok {
+						personal.Prefix = prefix
+					} else {
+						personal = nil
+					}
 				}
 			}
 			delimiter = accountDelimiter(folders, personal)
@@ -301,6 +316,10 @@ func (s *Service) CreateFolder(ctx context.Context, workspaceID, userID string, 
 		if err := sess.client.Create(full, nil).Wait(); err != nil {
 			return folderServerError(err)
 		}
+		// The server made the folder, so record it even if the request
+		// went away meanwhile.
+		ctx, cancel := afterServerChange(ctx)
+		defer cancel()
 		// Other mail apps often show only subscribed folders.
 		_ = sess.client.Subscribe(full).Wait()
 
@@ -374,6 +393,16 @@ func (s *Service) RenameFolder(ctx context.Context, workspaceID, userID, folderI
 		if folderProtected(folder, folders) {
 			return ErrFolderProtected
 		}
+		onServer, err := listServerFolder(sess, folder)
+		if err != nil {
+			return err
+		}
+		if onServer.protected {
+			return ErrFolderProtected
+		}
+		if !onServer.found {
+			return ErrFolderNotFound
+		}
 		name, err := cleanFolderName(newName, folder.Delimiter)
 		if err != nil {
 			return err
@@ -389,28 +418,30 @@ func (s *Service) RenameFolder(ctx context.Context, workspaceID, userID, folderI
 			out, err = s.folderResourceTx(ctx, q, workspaceID, acct.ID, folder.ID)
 			return err
 		}
+		// Rows already under the new name, or under it, are left from
+		// folders the server no longer has: it took the name. Only an exact
+		// match counts; a row differing by case is another folder on most
+		// servers.
 		var stale []sqlcgen.MailFolder
 		for _, f := range folders {
 			if f.ID == folder.ID {
 				continue
 			}
-			if f.ImapName == newFull {
-				// Only an exact match on the server is a clash; a row
-				// differing by case is another folder on most servers.
+			if f.ImapName == newFull || folder.Delimiter != "" && strings.HasPrefix(f.ImapName, newFull+folder.Delimiter) {
 				stale = append(stale, f)
 			}
 		}
 		if err := sess.client.Rename(oldName, newFull, nil).Wait(); err != nil {
 			return folderServerError(err)
 		}
+		ctx, cancel := afterServerChange(ctx)
+		defer cancel()
 		_ = sess.client.Unsubscribe(oldName).Wait()
 		_ = sess.client.Subscribe(newFull).Wait()
 
 		var changes []wsync.Change
 		err = s.store.WriteTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
 			nowStr := db.FormatTime(s.clock.Now().UTC())
-			// The server took the new name, so a local row still holding it
-			// is left from a folder that no longer exists there.
 			for _, f := range stale {
 				if err := q.DeleteMailFolder(ctx, sqlcgen.DeleteMailFolderParams{WorkspaceID: workspaceID, ID: f.ID}); err != nil {
 					return err
@@ -492,23 +523,19 @@ func (s *Service) DeleteFolder(ctx context.Context, workspaceID, userID, folderI
 					return ErrFolderHasChildren
 				}
 			}
-			// A folder made by another mail app since the last sync.
-			children, err := sess.client.List("", prefix+"%", nil).Collect()
-			if err != nil {
-				return folderServerError(err)
-			}
-			if len(children) > 0 {
-				return ErrFolderHasChildren
-			}
 		}
-		moving, err := q.CountMailFolderPlaceholders(ctx, sqlcgen.CountMailFolderPlaceholdersParams{WorkspaceID: workspaceID, FolderID: folder.ID})
+		// The server's own view, which may have changed since the last sync.
+		onServer, err := listServerFolder(sess, folder)
 		if err != nil {
 			return err
 		}
-		if moving > 0 {
-			return &FolderNotEmptyError{Count: moving, Moving: true}
+		if onServer.protected {
+			return ErrFolderProtected
 		}
-		if folder.Selectable {
+		if onServer.children {
+			return ErrFolderHasChildren
+		}
+		if onServer.found && onServer.selectable {
 			status, err := sess.client.Status(folder.ImapName, &imap.StatusOptions{NumMessages: true}).Wait()
 			if err != nil {
 				return folderServerError(err)
@@ -517,16 +544,19 @@ func (s *Service) DeleteFolder(ctx context.Context, workspaceID, userID, folderI
 				return &FolderNotEmptyError{Count: int64(*status.NumMessages)}
 			}
 		}
-		if err := sess.client.Delete(folder.ImapName).Wait(); err != nil {
-			if !errors.Is(folderServerError(err), ErrFolderNotFound) {
-				return folderServerError(err)
-			}
-			// Already gone on the server: remove it here too.
-		}
-		_ = sess.client.Unsubscribe(folder.ImapName).Wait()
 
+		// The row goes first, in the transaction that checks no move is
+		// carrying mail into the folder. A move admitted after it finds no
+		// folder to move into, so no mail is left pointing at a deleted one.
 		var changes []wsync.Change
 		err = s.store.WriteTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
+			moving, err := q.CountMailFolderPlaceholders(ctx, sqlcgen.CountMailFolderPlaceholdersParams{WorkspaceID: workspaceID, FolderID: folder.ID})
+			if err != nil {
+				return err
+			}
+			if moving > 0 {
+				return &FolderNotEmptyError{Count: moving, Moving: true}
+			}
 			if err := q.DeleteMailFolder(ctx, sqlcgen.DeleteMailFolderParams{WorkspaceID: workspaceID, ID: folder.ID}); err != nil {
 				return err
 			}
@@ -541,8 +571,163 @@ func (s *Service) DeleteFolder(ctx context.Context, workspaceID, userID, folderI
 			return err
 		}
 		s.notifyChanges(changes)
+		if !onServer.found {
+			return nil // Already gone on the server.
+		}
+
+		delErr := sess.client.Delete(folder.ImapName).Wait()
+		if delErr == nil || errors.Is(folderServerError(delErr), ErrFolderNotFound) {
+			_ = sess.client.Unsubscribe(folder.ImapName).Wait()
+			return nil
+		}
+		// The server kept the folder: show it again.
+		ctx, cancel := afterServerChange(ctx)
+		defer cancel()
+		if err := s.restoreFolderRow(ctx, folder); err != nil {
+			return errors.Join(folderServerError(delErr), err)
+		}
+		return folderServerError(delErr)
+	})
+}
+
+// restoreFolderRow puts back a folder row whose server delete failed. Its
+// sync state went with the row, so the next sync reads the folder afresh.
+func (s *Service) restoreFolderRow(ctx context.Context, folder sqlcgen.MailFolder) error {
+	var changes []wsync.Change
+	err := s.store.WriteTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
+		row, err := q.UpsertMailFolderFromList(ctx, sqlcgen.UpsertMailFolderFromListParams{
+			ID:            folder.ID,
+			WorkspaceID:   folder.WorkspaceID,
+			MailAccountID: folder.MailAccountID,
+			ImapName:      folder.ImapName,
+			DisplayName:   folder.DisplayName,
+			Delimiter:     folder.Delimiter,
+			DetectedRole:  folder.DetectedRole,
+			Selectable:    folder.Selectable,
+			CreatedAt:     folder.CreatedAt,
+			UpdatedAt:     db.FormatTime(s.clock.Now().UTC()),
+		})
+		if err != nil {
+			return err
+		}
+		ch, err := appendFolderChangeTx(ctx, s, q, folder.WorkspaceID, folder.MailAccountID, row.ID, wsync.OpUpsert)
+		if err != nil {
+			return err
+		}
+		changes = append(changes, ch)
 		return nil
 	})
+	if err != nil {
+		return err
+	}
+	s.notifyChanges(changes)
+	return nil
+}
+
+// afterServerChangeBudget bounds the local work that follows a change the
+// server already made.
+const afterServerChangeBudget = 30 * time.Second
+
+// afterServerChange returns a context for recording a change the server
+// already made: the request going away must not leave Outpost disagreeing
+// with the server.
+func afterServerChange(ctx context.Context) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.WithoutCancel(ctx), afterServerChangeBudget)
+}
+
+// serverFolder is what the server says about a folder and the folders under
+// it.
+type serverFolder struct {
+	found      bool // the server lists the folder itself
+	selectable bool // the folder can hold mail
+	children   bool // the server lists folders under it
+	protected  bool // the folder, or one under it, is special-use
+}
+
+// listServerFolder asks the server about folder and everything under it,
+// with SPECIAL-USE attributes where the server has them, so a folder another
+// mail app made special-use, or put folders in, since the last sync is
+// still caught.
+func listServerFolder(sess *triageSession, folder sqlcgen.MailFolder) (serverFolder, error) {
+	opts := &imap.ListOptions{ReturnSpecialUse: sess.client.Caps().Has(imap.CapSpecialUse)}
+	rows, err := sess.client.List("", folder.ImapName, opts).Collect()
+	if err != nil {
+		return serverFolder{}, folderServerError(err)
+	}
+	var out serverFolder
+	for _, r := range rows {
+		if r.Mailbox != folder.ImapName {
+			continue // a wildcard in another app's folder name
+		}
+		out.found = true
+		out.selectable = folderSelectable(r.Attrs)
+		out.protected = out.protected || specialUseAttrs(r.Attrs)
+	}
+	if folder.Delimiter == "" {
+		return out, nil
+	}
+	prefix := folder.ImapName + folder.Delimiter
+	under, err := sess.client.List("", prefix+"*", opts).Collect()
+	if err != nil {
+		return serverFolder{}, folderServerError(err)
+	}
+	for _, r := range under {
+		if !strings.HasPrefix(r.Mailbox, prefix) {
+			continue
+		}
+		out.children = true
+		out.protected = out.protected || specialUseAttrs(r.Attrs)
+	}
+	return out, nil
+}
+
+// specialUseAttrs reports whether a folder's LIST attributes give it a role.
+func specialUseAttrs(attrs []imap.MailboxAttr) bool {
+	for _, su := range specialUseRoles {
+		if hasMailboxAttr(attrs, su.attr) {
+			return true
+		}
+	}
+	return hasMailboxAttr(attrs, imap.MailboxAttrAll)
+}
+
+// decodeModifiedUTF7 decodes an IMAP mailbox name from modified UTF-7
+// (RFC 3501 section 5.1.3).
+func decodeModifiedUTF7(s string) (string, bool) {
+	if !strings.Contains(s, "&") {
+		return s, true
+	}
+	var b strings.Builder
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c < 0x20 || c > 0x7e {
+			return "", false
+		}
+		if c != '&' {
+			b.WriteByte(c)
+			continue
+		}
+		end := strings.IndexByte(s[i+1:], '-')
+		if end < 0 {
+			return "", false
+		}
+		chunk := s[i+1 : i+1+end]
+		i += end + 1
+		if chunk == "" {
+			b.WriteByte('&')
+			continue
+		}
+		raw, err := base64.RawStdEncoding.DecodeString(strings.ReplaceAll(chunk, ",", "/"))
+		if err != nil || len(raw)%2 != 0 {
+			return "", false
+		}
+		units := make([]uint16, len(raw)/2)
+		for j := range units {
+			units[j] = uint16(raw[2*j])<<8 | uint16(raw[2*j+1])
+		}
+		b.WriteString(string(utf16.Decode(units)))
+	}
+	return b.String(), true
 }
 
 // refuseProtected refuses a special-use folder before any connection is

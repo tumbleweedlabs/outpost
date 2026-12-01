@@ -95,9 +95,14 @@ export interface FolderTreeManage {
   onDelete: (folder: MailFolder) => void;
   /** The account of the messages being dragged, or null when nothing is. */
   dragAccountID: string | null;
-  /** The folder the dragged messages are in, which does not take them back. */
+  /** The folder the listed messages are in, which does not take them back. */
   dragFromFolderID?: string;
   onDropRows: (folder: MailFolder) => void;
+  /** How many rows are checked, when they all belong to checkedAccountID. */
+  checkedCount: number;
+  checkedAccountID: string | null;
+  /** Moves the checked rows into the folder: the keyboard way to drop them. */
+  onMoveChecked: (folder: MailFolder) => void;
 }
 
 export function MailFolderTree({
@@ -133,6 +138,12 @@ export function MailFolderTree({
       const takesDrop =
         !!manage &&
         manage.dragAccountID === folder.account_id &&
+        folder.selectable &&
+        folder.id !== manage.dragFromFolderID;
+      const takesChecked =
+        !!manage &&
+        manage.checkedCount > 0 &&
+        manage.checkedAccountID === folder.account_id &&
         folder.selectable &&
         folder.id !== manage.dragFromFolderID;
       const menuID = `mail-folder-menu-${folder.id}`;
@@ -213,6 +224,11 @@ export function MailFolderTree({
                   <MoreHorizontal size={14} aria-hidden="true" />
                 </button>
                 <div id={menuID} popover="auto" className="mail-folder-menu" aria-label={`Folder actions for ${label}`} role="group">
+                  {takesChecked && (
+                    <button type="button" onClick={runMenu(() => manage.onMoveChecked(folder))}>
+                      Move {manage.checkedCount} selected here
+                    </button>
+                  )}
                   <button type="button" onClick={runMenu(() => manage.onNewFolder(folder))}>
                     New folder inside
                   </button>
