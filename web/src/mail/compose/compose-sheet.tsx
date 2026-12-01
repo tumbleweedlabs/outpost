@@ -365,14 +365,15 @@ export function ComposeSheet({
 }
 
 // ComposeHost lives in the workspace shell. It owns the C shortcut (Email
-// scope) and renders the one open message, if any.
+// scope) and renders the one open message, if any. It registers only that
+// shortcut, so the Email page's own shortcuts keep their handlers.
 export function ComposeHost({ userID }: { userID: string }) {
   const session = useCompose((s) => s.session);
   const sending = useCompose((s) => s.sending);
   const overlay = useShellState((s) => s.overlay);
   const { data: prefs } = useQuery(preferencesQuery(userID));
   const definitions = useMemo(() => configuredShortcuts(prefs?.shortcuts)
-    .filter(({ scope }) => scope === 'Email'), [prefs?.shortcuts]);
+    .filter(({ id }) => id === 'email.compose'), [prefs?.shortcuts]);
   const onAction = useCallback((action: ShortcutActionId) => {
     if (action === 'email.compose') void openCompose();
   }, []);
