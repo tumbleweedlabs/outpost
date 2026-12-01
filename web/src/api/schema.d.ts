@@ -1764,6 +1764,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/mail/messages/{id}/parts/{part_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Download an attachment or inline part of a mail message
+         * @description Streams the decoded bytes of one part the message's attachments list names by part_id. When the message body is not stored on the Instance (older than the account's local-copy window, or evicted from the cache), it is downloaded from the mail server first without marking the message read. The part is served as an attachment unless disposition=inline is asked for and its bytes are a PNG, JPEG, GIF or WebP image or plain text. Types a browser could run, such as HTML and SVG, are served as application/octet-stream. Supports Range, If-Range and If-None-Match.
+         */
+        get: operations["getMailMessagePart"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/mail/messages/{id}/source": {
         parameters: {
             query?: never;
@@ -4505,6 +4525,11 @@ export interface components {
             last_error?: string;
             /** @description Last successful sync timestamp (UTC RFC 3339), if synced. */
             last_synced_at?: string;
+            /**
+             * @description How far back Outpost keeps full messages from this account: mail received in the last 30 days, 90 days, year, or all mail. Older messages download when opened.
+             * @enum {string}
+             */
+            local_copy_window: "30d" | "90d" | "1y" | "all";
             name: string;
             /** @enum {string} */
             protocol: "imap" | "pop3";
@@ -6492,6 +6517,11 @@ export interface components {
         UpdateMailAccountInputBody: {
             /** @description Updated display color as #rrggbb. */
             color?: string;
+            /**
+             * @description How far back to keep full messages: 30d, 90d, 1y or all. Widening it downloads the newly covered messages.
+             * @enum {string}
+             */
+            local_copy_window?: "30d" | "90d" | "1y" | "all";
             /** @description Updated display name. */
             name?: string;
             /** @description Updated provider auto-saves-sent-mail setting. */
@@ -17930,6 +17960,154 @@ export interface operations {
                 content: {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
+            };
+            /** @description Requested Range Not Satisfiable */
+            416: {
+                headers: {
+                    /** @description Total size in the form bytes *\/<size>. */
+                    "Content-Range"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    getMailMessagePart: {
+        parameters: {
+            query?: {
+                /** @description inline to show the part in the browser when its type allows it. Defaults to attachment. */
+                disposition?: "inline" | "attachment";
+            };
+            header?: {
+                /** @description A byte range of the part. */
+                Range?: string;
+                /** @description Send the range only if this strong ETag still matches. Otherwise send the whole part. */
+                "If-Range"?: string;
+                /** @description Return 304 if the part's ETag matches. */
+                "If-None-Match"?: string;
+            };
+            path: {
+                /** @description Mail Message identifier (msg_...). */
+                id: string;
+                /** @description The part_id from the message's attachments list. */
+                part_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The part's bytes. */
+            200: {
+                headers: {
+                    /** @description bytes. */
+                    "Accept-Ranges"?: string;
+                    /** @description Private, no-store. */
+                    "Cache-Control"?: string;
+                    /** @description attachment with the part's filename, or inline when disposition=inline was asked for and allowed. */
+                    "Content-Disposition"?: string;
+                    /** @description Size of the response in bytes. */
+                    "Content-Length"?: number;
+                    /** @description default-src 'none'; sandbox. */
+                    "Content-Security-Policy"?: string;
+                    /** @description same-origin. */
+                    "Cross-Origin-Resource-Policy"?: string;
+                    /** @description Strong validator for the part's bytes. */
+                    ETag?: string;
+                    /** @description nosniff. */
+                    "X-Content-Type-Options"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/octet-stream": string;
+                };
+            };
+            /** @description Part of the part's bytes. */
+            206: {
+                headers: {
+                    /** @description bytes. */
+                    "Accept-Ranges"?: string;
+                    /** @description Private, no-store. */
+                    "Cache-Control"?: string;
+                    /** @description attachment with the part's filename, or inline when disposition=inline was asked for and allowed. */
+                    "Content-Disposition"?: string;
+                    /** @description Size of the response in bytes. */
+                    "Content-Length"?: number;
+                    /** @description Returned byte interval for a single range. */
+                    "Content-Range"?: string;
+                    /** @description default-src 'none'; sandbox. */
+                    "Content-Security-Policy"?: string;
+                    /** @description same-origin. */
+                    "Cross-Origin-Resource-Policy"?: string;
+                    /** @description Strong validator for the part's bytes. */
+                    ETag?: string;
+                    /** @description nosniff. */
+                    "X-Content-Type-Options"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/octet-stream": string;
+                };
+            };
+            /** @description The part is unchanged. */
+            304: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description An If-Match or If-Unmodified-Since precondition failed. */
+            412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description Requested Range Not Satisfiable */
             416: {

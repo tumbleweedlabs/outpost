@@ -46,7 +46,7 @@ INSERT INTO mail_accounts (
     ?20, ?21, ?22, ?23,
     1, ?24, ?25
 )
-RETURNING id, workspace_id, name, email, color, provider, protocol, auth_kind, imap_host, imap_port, imap_security, imap_username, smtp_host, smtp_port, smtp_security, smtp_username, credential_cipher, state, last_error, last_synced_at, version, created_at, updated_at, saves_sent_mail, tls_pinned_cert_pem, tls_pinned_cert_sha256
+RETURNING id, workspace_id, name, email, color, provider, protocol, auth_kind, imap_host, imap_port, imap_security, imap_username, smtp_host, smtp_port, smtp_security, smtp_username, credential_cipher, state, last_error, last_synced_at, version, created_at, updated_at, saves_sent_mail, tls_pinned_cert_pem, tls_pinned_cert_sha256, local_copy_window
 `
 
 type CreateMailAccountParams struct {
@@ -133,12 +133,13 @@ func (q *Queries) CreateMailAccount(ctx context.Context, arg CreateMailAccountPa
 		&i.SavesSentMail,
 		&i.TlsPinnedCertPem,
 		&i.TlsPinnedCertSha256,
+		&i.LocalCopyWindow,
 	)
 	return i, err
 }
 
 const getMailAccount = `-- name: GetMailAccount :one
-SELECT id, workspace_id, name, email, color, provider, protocol, auth_kind, imap_host, imap_port, imap_security, imap_username, smtp_host, smtp_port, smtp_security, smtp_username, credential_cipher, state, last_error, last_synced_at, version, created_at, updated_at, saves_sent_mail, tls_pinned_cert_pem, tls_pinned_cert_sha256
+SELECT id, workspace_id, name, email, color, provider, protocol, auth_kind, imap_host, imap_port, imap_security, imap_username, smtp_host, smtp_port, smtp_security, smtp_username, credential_cipher, state, last_error, last_synced_at, version, created_at, updated_at, saves_sent_mail, tls_pinned_cert_pem, tls_pinned_cert_sha256, local_copy_window
 FROM mail_accounts
 WHERE workspace_id = ?1 AND id = ?2
 `
@@ -178,12 +179,13 @@ func (q *Queries) GetMailAccount(ctx context.Context, arg GetMailAccountParams) 
 		&i.SavesSentMail,
 		&i.TlsPinnedCertPem,
 		&i.TlsPinnedCertSha256,
+		&i.LocalCopyWindow,
 	)
 	return i, err
 }
 
 const listMailAccounts = `-- name: ListMailAccounts :many
-SELECT id, workspace_id, name, email, color, provider, protocol, auth_kind, imap_host, imap_port, imap_security, imap_username, smtp_host, smtp_port, smtp_security, smtp_username, credential_cipher, state, last_error, last_synced_at, version, created_at, updated_at, saves_sent_mail, tls_pinned_cert_pem, tls_pinned_cert_sha256
+SELECT id, workspace_id, name, email, color, provider, protocol, auth_kind, imap_host, imap_port, imap_security, imap_username, smtp_host, smtp_port, smtp_security, smtp_username, credential_cipher, state, last_error, last_synced_at, version, created_at, updated_at, saves_sent_mail, tls_pinned_cert_pem, tls_pinned_cert_sha256, local_copy_window
 FROM mail_accounts
 WHERE workspace_id = ?1
   AND (?2 = '' OR id > ?2)
@@ -233,6 +235,7 @@ func (q *Queries) ListMailAccounts(ctx context.Context, arg ListMailAccountsPara
 			&i.SavesSentMail,
 			&i.TlsPinnedCertPem,
 			&i.TlsPinnedCertSha256,
+			&i.LocalCopyWindow,
 		); err != nil {
 			return nil, err
 		}
@@ -254,10 +257,11 @@ SET name = ?1,
     saves_sent_mail = ?3,
     tls_pinned_cert_pem = ?4,
     tls_pinned_cert_sha256 = ?5,
+    local_copy_window = ?6,
     version = version + 1,
-    updated_at = ?6
-WHERE workspace_id = ?7 AND id = ?8
-RETURNING id, workspace_id, name, email, color, provider, protocol, auth_kind, imap_host, imap_port, imap_security, imap_username, smtp_host, smtp_port, smtp_security, smtp_username, credential_cipher, state, last_error, last_synced_at, version, created_at, updated_at, saves_sent_mail, tls_pinned_cert_pem, tls_pinned_cert_sha256
+    updated_at = ?7
+WHERE workspace_id = ?8 AND id = ?9
+RETURNING id, workspace_id, name, email, color, provider, protocol, auth_kind, imap_host, imap_port, imap_security, imap_username, smtp_host, smtp_port, smtp_security, smtp_username, credential_cipher, state, last_error, last_synced_at, version, created_at, updated_at, saves_sent_mail, tls_pinned_cert_pem, tls_pinned_cert_sha256, local_copy_window
 `
 
 type UpdateMailAccountParams struct {
@@ -266,6 +270,7 @@ type UpdateMailAccountParams struct {
 	SavesSentMail       bool   `json:"saves_sent_mail"`
 	TlsPinnedCertPem    string `json:"tls_pinned_cert_pem"`
 	TlsPinnedCertSha256 string `json:"tls_pinned_cert_sha256"`
+	LocalCopyWindow     string `json:"local_copy_window"`
 	UpdatedAt           string `json:"updated_at"`
 	WorkspaceID         string `json:"workspace_id"`
 	ID                  string `json:"id"`
@@ -278,6 +283,7 @@ func (q *Queries) UpdateMailAccount(ctx context.Context, arg UpdateMailAccountPa
 		arg.SavesSentMail,
 		arg.TlsPinnedCertPem,
 		arg.TlsPinnedCertSha256,
+		arg.LocalCopyWindow,
 		arg.UpdatedAt,
 		arg.WorkspaceID,
 		arg.ID,
@@ -310,6 +316,7 @@ func (q *Queries) UpdateMailAccount(ctx context.Context, arg UpdateMailAccountPa
 		&i.SavesSentMail,
 		&i.TlsPinnedCertPem,
 		&i.TlsPinnedCertSha256,
+		&i.LocalCopyWindow,
 	)
 	return i, err
 }
