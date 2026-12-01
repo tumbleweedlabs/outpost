@@ -1,3 +1,5 @@
+@reference "../styles.css";
+
 @layer components.mail {
   .mail-html-body {
     @apply grid min-w-0 gap-3;
