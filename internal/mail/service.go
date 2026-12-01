@@ -54,10 +54,11 @@ type Service struct {
 	shares          *shares.Service
 	providerNetwork outbound.Network
 
-	mu           sync.Mutex
-	closed       bool
-	blobs        *BlobStore
-	testInFlight sync.Map
+	mu            sync.Mutex
+	closed        bool
+	blobs         *BlobStore
+	testInFlight  sync.Map
+	flagSyncLocks sync.Map
 }
 
 // NewService constructs a Mail service bound to an Instance's collaborators.

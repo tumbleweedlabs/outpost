@@ -152,6 +152,18 @@ WHERE workspace_id = sqlc.arg(workspace_id)
   AND folder_id = sqlc.arg(folder_id)
   AND uidvalidity <> sqlc.arg(uidvalidity);
 
+-- name: DeleteMailMessageByID :exec
+DELETE FROM mail_messages
+WHERE workspace_id = sqlc.arg(workspace_id)
+  AND id = sqlc.arg(id);
+
+-- name: ListSyncedUIDsForFolder :many
+SELECT uid
+FROM mail_messages
+WHERE workspace_id = sqlc.arg(workspace_id)
+  AND folder_id = sqlc.arg(folder_id)
+  AND uidvalidity = sqlc.arg(uidvalidity);
+
 -- name: UpsertMailMessage :one
 INSERT INTO mail_messages (
     id, workspace_id, mail_account_id, folder_id, uidvalidity, uid, thread_id,

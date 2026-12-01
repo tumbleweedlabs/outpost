@@ -7,8 +7,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/emersion/go-imap/v2"
@@ -34,7 +36,9 @@ const (
 	DefaultPollInterval = 15 * time.Minute
 
 	syncBatchSize             = 50
-	defaultIMAPSyncTimeout    = 2 * time.Minute
+	defaultIMAPConnectTimeout = 30 * time.Second
+	defaultIMAPBatchTimeout   = 60 * time.Second
+	defaultSyncRunBudget      = 2 * time.Minute
 	defaultIMAPCommandTimeout = 30 * time.Second
 	maxFlagSyncIterations     = 5
 )
@@ -194,28 +198,25 @@ func (s *Service) runSyncInboxJob(ctx context.Context, rc jobs.RunContext) error
 		})
 	}
 
-	syncCtx, cancel := context.WithTimeout(ctx, defaultIMAPSyncTimeout)
-	defer cancel()
-
-	client, conn, err := s.DialIMAP(syncCtx, IMAPConnectConfig{
+	connectCtx, cancelConnect := context.WithTimeout(ctx, defaultIMAPConnectTimeout)
+	client, conn, err := s.DialIMAP(connectCtx, IMAPConnectConfig{
 		Host:     acct.ImapHost,
 		Port:     int(acct.ImapPort),
 		Security: acct.ImapSecurity,
 		Username: acct.ImapUsername,
 		Password: creds.IMAPPassword,
 	})
+	cancelConnect()
 	if err != nil {
 		s.recordAccountSyncFailure(ctx, acct.WorkspaceID, acct.ID, "error", "error", err.Error())
 		return err
 	}
 	defer func() { _ = client.Close() }()
 
-	if deadline, ok := syncCtx.Deadline(); ok {
-		_ = conn.SetDeadline(deadline)
-	}
-	stopWatch := cancelConnOnDone(syncCtx, conn)
+	stopWatch := cancelConnOnDone(ctx, conn)
 	defer stopWatch()
 
+	_ = conn.SetDeadline(time.Now().Add(defaultIMAPConnectTimeout))
 	if err := client.Login(acct.ImapUsername, creds.IMAPPassword).Wait(); err != nil {
 		var imapErr *imap.Error
 		if errors.As(err, &imapErr) && imapErr.Type == imap.StatusResponseTypeNo {
@@ -227,19 +228,31 @@ func (s *Service) runSyncInboxJob(ctx context.Context, rc jobs.RunContext) error
 		return classified
 	}
 
-	if err := s.syncAccountMailbox(syncCtx, client, acct, mailboxSyncSpec{
+	syncResult, err := s.syncAccountMailbox(ctx, client, conn, acct, mailboxSyncSpec{
 		IMAPName:    "INBOX",
 		DisplayName: "Inbox",
 		Delimiter:   "/",
 		Role:        "inbox",
-	}); err != nil {
+	})
+	if err != nil {
+		if syncResult.progressMade {
+			// Made forward progress before hitting a transient error or budget;
+			// keep the account healthy and re-enqueue immediately to continue.
+			_ = conn.SetDeadline(time.Now().Add(5 * time.Second))
+			_ = client.Logout().Wait()
+			return s.finishAccountSync(ctx, rc, acct, true)
+		}
 		s.recordAccountSyncFailure(ctx, acct.WorkspaceID, acct.ID, "error", "error", err.Error())
 		return err
 	}
 
+	_ = conn.SetDeadline(time.Now().Add(10 * time.Second))
 	_ = client.Logout().Wait()
 
-	// Finalize account sync timestamp and emit a coalesced change + ready status.
+	return s.finishAccountSync(ctx, rc, acct, syncResult.hasMore)
+}
+
+func (s *Service) finishAccountSync(ctx context.Context, rc jobs.RunContext, acct sqlcgen.GetMailAccountForSyncRow, reEnqueue bool) error {
 	nowStr := db.FormatTime(s.clock.Now().UTC())
 	var acctChange wsync.Change
 	var changed bool
@@ -285,6 +298,17 @@ func (s *Service) runSyncInboxJob(ctx context.Context, rc jobs.RunContext) error
 		}
 		acctChange = ch
 		changed = true
+
+		if reEnqueue && s.jobs != nil {
+			if rc.CompleteTx != nil {
+				if err := rc.CompleteTx(ctx, q, nil); err != nil {
+					return err
+				}
+			}
+			if _, err := s.enqueueSyncInboxTx(ctx, q, acct.WorkspaceID, acct.ID); err != nil {
+				return err
+			}
+		}
 		return nil
 	}); err != nil {
 		return err
@@ -294,10 +318,14 @@ func (s *Service) runSyncInboxJob(ctx context.Context, rc jobs.RunContext) error
 		s.syncSvc.NotifyChange(acctChange)
 	}
 	if s.sse != nil {
+		state := "ready"
+		if reEnqueue {
+			state = "syncing"
+		}
 		s.sse.PublishSyncStatus(acct.WorkspaceID, sse.SyncStatusEvent{
 			Pillar:       "mail",
 			ConnectionID: acct.ID,
-			State:        "ready",
+			State:        state,
 		})
 	}
 	return nil
@@ -312,10 +340,16 @@ type mailboxSyncSpec struct {
 	Role        string
 }
 
+type mailboxSyncResult struct {
+	progressMade bool
+	hasMore      bool
+}
+
 type stagedMessage struct {
 	uid             int64
 	uidValidity     int64
 	blob            BlobMeta
+	bodyFetched     bool
 	parsed          ParsedMIME
 	flags           []string
 	isRead          bool
@@ -336,16 +370,25 @@ type stagedMessage struct {
 	envelopeInReply string
 }
 
-func (s *Service) syncAccountMailbox(ctx context.Context, client *imapclient.Client, acct sqlcgen.GetMailAccountForSyncRow, spec mailboxSyncSpec) error {
+func (s *Service) syncAccountMailbox(
+	ctx context.Context,
+	client *imapclient.Client,
+	conn net.Conn,
+	acct sqlcgen.GetMailAccountForSyncRow,
+	spec mailboxSyncSpec,
+) (mailboxSyncResult, error) {
+	var res mailboxSyncResult
+
+	_ = conn.SetDeadline(time.Now().Add(defaultIMAPBatchTimeout))
 	selectData, err := client.Select(spec.IMAPName, nil).Wait()
 	if err != nil {
-		return fmt.Errorf("select %s: %w", spec.IMAPName, err)
+		return res, fmt.Errorf("select %s: %w", spec.IMAPName, err)
 	}
 	uidValidity := int64(selectData.UIDValidity)
 
 	folder, err := s.ensureMailFolder(ctx, acct.WorkspaceID, acct.ID, spec)
 	if err != nil {
-		return err
+		return res, err
 	}
 
 	uidValidityChanged := folder.Uidvalidity != 0 && folder.Uidvalidity != uidValidity
@@ -354,46 +397,84 @@ func (s *Service) syncAccountMailbox(ctx context.Context, client *imapclient.Cli
 		lastSyncedUID = 0
 	}
 
-	var uidsToFetch []imap.UID
+	// Track already-stored UIDs for this generation so an interrupted newest-first
+	// initial sync or UIDVALIDITY reset resumes without re-downloading committed batches.
+	existingUIDRows, err := s.store.Queries().ListSyncedUIDsForFolder(ctx, sqlcgen.ListSyncedUIDsForFolderParams{
+		WorkspaceID: acct.WorkspaceID,
+		FolderID:    folder.ID,
+		Uidvalidity: uidValidity,
+	})
+	if err != nil {
+		return res, err
+	}
+	existingUIDs := make(map[imap.UID]struct{}, len(existingUIDRows))
+	for _, u := range existingUIDRows {
+		existingUIDs[imap.UID(u)] = struct{}{}
+	}
+
+	var (
+		uidsToFetch  []imap.UID
+		maxServerUID int64
+	)
 	if selectData.NumMessages > 0 {
+		_ = conn.SetDeadline(time.Now().Add(defaultIMAPBatchTimeout))
 		searchData, err := client.UIDSearch(&imap.SearchCriteria{}, nil).Wait()
 		if err != nil {
-			return fmt.Errorf("uid search %s: %w", spec.IMAPName, err)
+			return res, fmt.Errorf("uid search %s: %w", spec.IMAPName, err)
 		}
 		allUIDs := searchData.AllUIDs()
 		slices.Sort(allUIDs)
+		if len(allUIDs) > 0 {
+			maxServerUID = int64(allUIDs[len(allUIDs)-1])
+		}
 		for _, u := range allUIDs {
-			if uidValidityChanged || int64(u) > lastSyncedUID {
+			if _, already := existingUIDs[u]; already {
+				continue
+			}
+			if uidValidityChanged || lastSyncedUID == 0 || int64(u) > lastSyncedUID {
 				uidsToFetch = append(uidsToFetch, u)
 			}
 		}
+		// Fetch newest messages first so recent mail shows in the Inbox immediately.
+		slices.Reverse(uidsToFetch)
 	}
 
 	bs, err := s.BlobStore()
 	if err != nil {
-		return err
+		return res, err
 	}
 
-	highestUID := lastSyncedUID
+	runStart := time.Now()
 	for start := 0; start < len(uidsToFetch); start += syncBatchSize {
+		if start > 0 && time.Since(runStart) >= defaultSyncRunBudget {
+			res.hasMore = true
+			return res, nil
+		}
+		if err := ctx.Err(); err != nil {
+			return res, err
+		}
+
 		end := min(start+syncBatchSize, len(uidsToFetch))
 		batchUIDs := uidsToFetch[start:end]
 
+		_ = conn.SetDeadline(time.Now().Add(defaultIMAPBatchTimeout))
 		staged, err := s.fetchMessageBatch(client, bs, acct.WorkspaceID, uidValidity, batchUIDs)
 		if err != nil {
-			return err
-		}
-		for _, m := range staged {
-			if m.uid > highestUID {
-				highestUID = m.uid
-			}
+			return res, err
 		}
 
-		if err := s.commitMessageBatch(ctx, acct.WorkspaceID, acct.ID, folder.ID, uidValidity, highestUID, uidValidityChanged, staged); err != nil {
-			return err
+		if err := s.commitMessageBatch(ctx, acct.WorkspaceID, acct.ID, folder.ID, uidValidityChanged, staged); err != nil {
+			return res, err
 		}
+		res.progressMade = true
 	}
 
+	// All batches succeeded: atomically purge old-generation rows (if UIDVALIDITY changed)
+	// and advance uidvalidity + last_synced_uid on the folder.
+	highestUID := lastSyncedUID
+	if maxServerUID > highestUID {
+		highestUID = maxServerUID
+	}
 	nowStr := db.FormatTime(s.clock.Now().UTC())
 	var folderChange wsync.Change
 	var changed bool
@@ -443,12 +524,12 @@ func (s *Service) syncAccountMailbox(ctx context.Context, client *imapclient.Cli
 		return nil
 	})
 	if err != nil {
-		return err
+		return res, err
 	}
 	if changed && s.syncSvc != nil {
 		s.syncSvc.NotifyChange(folderChange)
 	}
-	return nil
+	return res, nil
 }
 
 func (s *Service) ensureMailFolder(ctx context.Context, workspaceID, accountID string, spec mailboxSyncSpec) (sqlcgen.MailFolder, error) {
@@ -528,6 +609,7 @@ func (s *Service) fetchMessageBatch(
 			rfc822Size   int64
 			bodyStruct   imap.BodyStructure
 			rawBytes     []byte
+			oversized    bool
 		)
 		for {
 			item := msg.Next()
@@ -549,12 +631,18 @@ func (s *Service) fetchMessageBatch(
 				bodyStruct = data.BodyStructure
 			case imapclient.FetchItemDataBodySection:
 				if data.Literal != nil {
-					b, err := io.ReadAll(io.LimitReader(data.Literal, maxBlobDecompressedBytes))
+					b, err := io.ReadAll(io.LimitReader(data.Literal, maxBlobDecompressedBytes+1))
 					if err != nil {
 						_ = fetchCmd.Close()
 						return nil, fmt.Errorf("read fetched message body uid %d: %w", uid, err)
 					}
-					rawBytes = b
+					if len(b) > maxBlobDecompressedBytes {
+						oversized = true
+						// Drain the rest of the literal so the IMAP stream stays framed.
+						_, _ = io.Copy(io.Discard, data.Literal)
+					} else {
+						rawBytes = b
+					}
 				}
 			}
 		}
@@ -562,13 +650,21 @@ func (s *Service) fetchMessageBatch(
 			continue
 		}
 
-		blobMeta, err := bs.Put(workspaceID, rawBytes)
-		if err != nil {
-			_ = fetchCmd.Close()
-			return nil, err
+		var (
+			blobMeta    BlobMeta
+			parsed      ParsedMIME
+			bodyFetched bool
+		)
+		if !oversized {
+			var err error
+			blobMeta, err = bs.Put(workspaceID, rawBytes)
+			if err != nil {
+				_ = fetchCmd.Close()
+				return nil, err
+			}
+			parsed, _ = ParseMIME(rawBytes)
+			bodyFetched = true
 		}
-
-		parsed, _ := ParseMIME(rawBytes)
 
 		flagStrs := make([]string, 0, len(flags))
 		var isRead, isFlagged, isAnswered, isDraft bool
@@ -616,6 +712,7 @@ func (s *Service) fetchMessageBatch(
 			uid:            int64(uid),
 			uidValidity:    uidValidity,
 			blob:           blobMeta,
+			bodyFetched:    bodyFetched,
 			parsed:         parsed,
 			flags:          flagStrs,
 			isRead:         isRead,
@@ -650,7 +747,6 @@ func (s *Service) fetchMessageBatch(
 func (s *Service) commitMessageBatch(
 	ctx context.Context,
 	workspaceID, accountID, folderID string,
-	uidValidity, highestUID int64,
 	uidValidityChanged bool,
 	batch []stagedMessage,
 ) error {
@@ -658,7 +754,9 @@ func (s *Service) commitMessageBatch(
 		return nil
 	}
 	nowStr := db.FormatTime(s.clock.Now().UTC())
-	return s.store.WriteTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
+	var batchChange wsync.Change
+	var changed bool
+	err := s.store.WriteTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
 		acct, err := q.GetMailAccountForSync(ctx, sqlcgen.GetMailAccountForSyncParams{
 			WorkspaceID: workspaceID,
 			ID:          accountID,
@@ -671,23 +769,25 @@ func (s *Service) commitMessageBatch(
 		}
 
 		for _, m := range batch {
-			if err := q.UpsertMailBlob(ctx, sqlcgen.UpsertMailBlobParams{
-				WorkspaceID:     workspaceID,
-				Sha256:          m.blob.SHA256,
-				RawBytes:        m.blob.RawBytes,
-				CompressedBytes: m.blob.CompressedBytes,
-				Pinned:          0,
-				LastAccessedAt:  nowStr,
-				CreatedAt:       nowStr,
-			}); err != nil {
-				return err
+			if m.bodyFetched && m.blob.SHA256 != "" {
+				if err := q.UpsertMailBlob(ctx, sqlcgen.UpsertMailBlobParams{
+					WorkspaceID:     workspaceID,
+					Sha256:          m.blob.SHA256,
+					RawBytes:        m.blob.RawBytes,
+					CompressedBytes: m.blob.CompressedBytes,
+					Pinned:          0,
+					LastAccessedAt:  nowStr,
+					CreatedAt:       nowStr,
+				}); err != nil {
+					return err
+				}
 			}
 
 			msgIDHeader := firstNonEmpty(m.parsed.MessageID, m.envelopeMsgID)
 			inReplyTo := firstNonEmpty(m.parsed.InReplyTo, m.envelopeInReply)
 
 			var stableID string
-			if uidValidityChanged && msgIDHeader != "" {
+			if uidValidityChanged && msgIDHeader != "" && m.blob.SHA256 != "" {
 				foundID, findErr := q.FindMailMessageIDByMatch(ctx, sqlcgen.FindMailMessageIDByMatchParams{
 					WorkspaceID:     workspaceID,
 					MailAccountID:   accountID,
@@ -696,6 +796,15 @@ func (s *Service) commitMessageBatch(
 					RawBlobSha256:   m.blob.SHA256,
 				})
 				if findErr == nil && foundID != "" {
+					// Remove the old-UIDVALIDITY row in this transaction so the
+					// new (folder_id, uidvalidity, uid) row reuses the stable msg_ ID
+					// without colliding on PRIMARY KEY(id).
+					if err := q.DeleteMailMessageByID(ctx, sqlcgen.DeleteMailMessageByIDParams{
+						WorkspaceID: workspaceID,
+						ID:          foundID,
+					}); err != nil {
+						return err
+					}
 					stableID = foundID
 				}
 			}
@@ -767,7 +876,7 @@ func (s *Service) commitMessageBatch(
 				TextBody:          m.parsed.TextBody,
 				HasHtml:           boolToInt64(m.parsed.HasHTML),
 				RawBlobSha256:     m.blob.SHA256,
-				BodyFetched:       1,
+				BodyFetched:       boolToInt64(m.bodyFetched),
 				CreatedAt:         nowStr,
 				UpdatedAt:         nowStr,
 			}); err != nil {
@@ -775,23 +884,42 @@ func (s *Service) commitMessageBatch(
 			}
 		}
 
-		if err := q.UpdateMailFolderSyncState(ctx, sqlcgen.UpdateMailFolderSyncStateParams{
-			Uidvalidity:   uidValidity,
-			HighestModseq: 0,
-			LastSyncedUid: highestUID,
-			LastSyncedAt:  nowStr,
-			UpdatedAt:     nowStr,
-			WorkspaceID:   workspaceID,
-			ID:            folderID,
-		}); err != nil {
-			return err
-		}
-		return q.RefreshMailFolderCounts(ctx, sqlcgen.RefreshMailFolderCountsParams{
+		if err := q.RefreshMailFolderCounts(ctx, sqlcgen.RefreshMailFolderCountsParams{
 			UpdatedAt:   nowStr,
 			WorkspaceID: workspaceID,
 			ID:          folderID,
+		}); err != nil {
+			return err
+		}
+		ch, err := wsync.AppendChangeTx(ctx, q, s.clock, wsync.AppendInput{
+			WorkspaceID:  workspaceID,
+			Pillar:       "mail",
+			ResourceType: "mail_folder",
+			ResourceID:   folderID,
+			ParentID:     accountID,
+			Op:           wsync.OpUpsert,
 		})
+		if err != nil {
+			return err
+		}
+		batchChange = ch
+		changed = true
+		return nil
 	})
+	if err != nil {
+		return err
+	}
+	if changed && s.syncSvc != nil {
+		s.syncSvc.NotifyChange(batchChange)
+	}
+	return nil
+}
+
+func (s *Service) lockMessageFlagSync(messageID string) func() {
+	val, _ := s.flagSyncLocks.LoadOrStore(messageID, &sync.Mutex{})
+	mu := val.(*sync.Mutex)
+	mu.Lock()
+	return mu.Unlock
 }
 
 func (s *Service) runStoreFlagsJob(ctx context.Context, rc jobs.RunContext) error {
@@ -799,6 +927,9 @@ func (s *Service) runStoreFlagsJob(ctx context.Context, rc jobs.RunContext) erro
 	if err := json.Unmarshal(rc.Job.Payload, &payload); err != nil || payload.MessageID == "" {
 		return jobs.Permanent(errors.New("invalid store_flags job payload"))
 	}
+
+	unlock := s.lockMessageFlagSync(payload.MessageID)
+	defer unlock()
 
 	row, err := s.store.Queries().GetMailMessageForFlagSync(ctx, sqlcgen.GetMailMessageForFlagSyncParams{
 		WorkspaceID: rc.Job.WorkspaceID,
@@ -810,15 +941,19 @@ func (s *Service) runStoreFlagsJob(ctx context.Context, rc jobs.RunContext) erro
 	if err != nil {
 		return err
 	}
-	if row.UserStatus != "active" || row.CredentialCipher == "" || row.AccountState == "reauthorization_required" {
+	if row.UserStatus != "active" {
 		return nil
+	}
+	if row.CredentialCipher == "" || row.AccountState == "reauthorization_required" {
+		// Keep the write-back queued for retry instead of dropping it silently
+		// while the User reconnects the Mail Account.
+		return errors.New("mail account requires reconnection before writing read state")
 	}
 
 	creds, err := s.AccountCredentials(ctx, row.WorkspaceID, row.UserID, row.MailAccountID)
 	if err != nil {
 		if errors.Is(err, ErrMailAuthFailed) {
 			s.recordAccountSyncFailure(ctx, row.WorkspaceID, row.MailAccountID, "reauthorization_required", "auth_error", ErrMailAuthFailed.Error())
-			return jobs.Permanent(ErrMailAuthFailed)
 		}
 		return err
 	}
@@ -848,7 +983,7 @@ func (s *Service) runStoreFlagsJob(ctx context.Context, rc jobs.RunContext) erro
 		var imapErr *imap.Error
 		if errors.As(err, &imapErr) && imapErr.Type == imap.StatusResponseTypeNo {
 			s.recordAccountSyncFailure(ctx, row.WorkspaceID, row.MailAccountID, "reauthorization_required", "auth_error", ErrMailAuthFailed.Error())
-			return jobs.Permanent(ErrMailAuthFailed)
+			return ErrMailAuthFailed
 		}
 		return classifyDialError(err, row.ImapSecurity == SecurityLocalBridge)
 	}
