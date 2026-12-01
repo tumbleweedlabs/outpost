@@ -27,6 +27,7 @@ import (
 	"time"
 
 	"github.com/emersion/go-imap/v2"
+	"github.com/emersion/go-imap/v2/imapclient"
 	"github.com/emersion/go-imap/v2/imapserver"
 	"github.com/emersion/go-imap/v2/imapserver/imapmemserver"
 
@@ -72,6 +73,7 @@ type Server struct {
 // Account is one mailbox user on a Server, with helpers for seeding mailboxes
 // and simulating changes made from another mail client.
 type Account struct {
+	server   *Server
 	username string
 	password string
 	user     *imapmemserver.User
@@ -343,6 +345,7 @@ func (s *Server) AddAccount(username, password string) (*Account, error) {
 	}
 	s.mem.AddUser(user)
 	acct := &Account{
+		server:     s,
 		username:   username,
 		password:   password,
 		user:       user,
@@ -526,6 +529,61 @@ func (a *Account) SpecialUse(name string) []imap.MailboxAttr {
 	out := make([]imap.MailboxAttr, len(attrs))
 	copy(out, attrs)
 	return out
+}
+
+// MessageFlags returns the current IMAP flags stored on the server for uid in
+// mailbox without modifying \Seen.
+func (a *Account) MessageFlags(mailbox string, uid imap.UID) ([]imap.Flag, error) {
+	if mailbox == "" {
+		mailbox = "INBOX"
+	}
+	var (
+		client *imapclient.Client
+		err    error
+	)
+	switch {
+	case a.server.plainAddr != "":
+		conn, derr := net.Dial("tcp", a.server.plainAddr)
+		if derr != nil {
+			return nil, derr
+		}
+		client = imapclient.New(conn, nil)
+	case a.server.tlsAddr != "":
+		conn, derr := tls.Dial("tcp", a.server.tlsAddr, &tls.Config{
+			RootCAs:    a.server.rootCAs,
+			ServerName: "localhost",
+			MinVersion: tls.VersionTLS12,
+		})
+		if derr != nil {
+			return nil, derr
+		}
+		client = imapclient.New(conn, nil)
+	default:
+		return nil, errors.New("fakemail: no plain or TLS listener enabled for flag inspection")
+	}
+	defer func() { _ = client.Close() }()
+
+	if err = client.Login(a.username, a.password).Wait(); err != nil {
+		return nil, err
+	}
+	if _, err = client.Select(mailbox, &imap.SelectOptions{ReadOnly: true}).Wait(); err != nil {
+		return nil, err
+	}
+	var uidSet imap.UIDSet
+	uidSet.AddNum(uid)
+	msgs, err := client.Fetch(uidSet, &imap.FetchOptions{UID: true, Flags: true}).Collect()
+	if err != nil {
+		return nil, err
+	}
+	_ = client.Logout().Wait()
+	for _, m := range msgs {
+		if m.UID == uid {
+			out := make([]imap.Flag, len(m.Flags))
+			copy(out, m.Flags)
+			return out, nil
+		}
+	}
+	return nil, fmt.Errorf("fakemail: uid %d not found in %q", uid, mailbox)
 }
 
 type literalBytesReader struct {
