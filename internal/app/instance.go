@@ -369,7 +369,7 @@ func (i *Instance) Start(ctx context.Context) error {
 			SaltLength:  i.argon2.SaltLength,
 			KeyLength:   i.argon2.KeyLength,
 		},
-		RateLimit:          i.opts.LoginRateLimit,
+		RateLimit:        i.opts.LoginRateLimit,
 		OnSessionRevoked: sseHub.DisconnectToken,
 		OnWorkspaceRevoked: func(workspaceID string) {
 			sseHub.DisconnectWorkspace(workspaceID)
