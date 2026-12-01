@@ -210,8 +210,11 @@ export function MailHTMLBody({ userID, messageID, subject, textBody }: MailHTMLB
           onLoad={() => setLoadRemoteFor(messageID)}
         />
       )}
+      {/* The browser fixes a frame's embedded policy when it starts loading,
+          so a new policy (images loaded, or the Admin's proxy switch) needs a
+          new frame rather than a changed attribute. */}
       <iframe
-        key={messageID}
+        key={messageID + '\n' + doc.content_security_policy}
         className="mail-html-frame"
         title={subject ? `Message: ${subject}` : 'Message content'}
         data-testid="mail-html-frame"
