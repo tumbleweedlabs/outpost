@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/tumbleweedlabs/outpost/internal/auth"
+	"github.com/tumbleweedlabs/outpost/internal/db"
 	"github.com/tumbleweedlabs/outpost/internal/mail"
 	"github.com/tumbleweedlabs/outpost/internal/mail/fakemail"
 )
@@ -233,5 +234,68 @@ func TestMailComposeOutboxFailedActionsHTTP(t *testing.T) {
 	}
 	if n := len(f.fake.SMTPMessages()); n != 1 {
 		t.Fatalf("SMTP received %d messages, want still 1", n)
+	}
+}
+
+// TestMailOutboxSentThenFailedActionsHTTP covers a failed entry for an email
+// the mail server already took: Retry finishes saving it without sending it
+// again, Discard removes it, and Edit as draft refuses it.
+func TestMailOutboxSentThenFailedActionsHTTP(t *testing.T) {
+	t.Parallel()
+	f := newComposeFixture(t, nil)
+
+	// The state the send job leaves when the User is suspended after the
+	// mail server took the message and before the copy in Sent was saved.
+	// A refused send gives a failed entry that still holds its message; the
+	// database write then marks it as taken by the server.
+	sentThenFailed := func(subject string) mail.MailOutboxResource {
+		t.Helper()
+		f.fake.FailSMTP(fakemail.SMTPFailure{Stage: "rcpt", Code: 550, Message: "no such user"})
+		d := f.createDraft(t, map[string]any{"to": []map[string]string{{"address": "bob@example.test"}}, "subject": subject})
+		o := f.send(t, d.ID, "", http.StatusAccepted, "")
+		f.stream.waitJob(t, "", mail.KindSendMessage, "failed")
+		if _, err := f.ti.DB.Writer().ExecContext(t.Context(),
+			`UPDATE mail_outbox SET smtp_accepted_at = ?, last_error = ? WHERE id = ? AND status = 'failed'`,
+			db.FormatTime(f.ti.Clock.Now().UTC()), mail.OutboxOwnerSuspendedAfterSendError, o.ID); err != nil {
+			t.Fatalf("mark the entry as taken by the mail server: %v", err)
+		}
+		got := f.outbox(t, o.ID)
+		if got.Status != mail.OutboxFailed || got.SMTPAcceptedAt == "" || got.LastError != mail.OutboxOwnerSuspendedAfterSendError {
+			t.Fatalf("entry = %+v, want failed after the mail server took it", got)
+		}
+		return got
+	}
+
+	// Edit as draft refuses: the email was sent.
+	o := sentThenFailed("Sent, then stuck")
+	f.undo(t, o.ID, http.StatusConflict, "already_sent")
+
+	// Retry saves the copy to Sent and never sends the email again.
+	if got := f.sendNow(t, o.ID, http.StatusOK, ""); got.Status != mail.OutboxSending || got.LastError != "" {
+		t.Fatalf("entry after Retry = %+v, want sending with no error", got)
+	}
+	f.stream.waitJob(t, "", mail.KindSendMessage, "succeeded")
+	done := f.outbox(t, o.ID)
+	if done.Status != mail.OutboxSent || done.SentCopy != mail.SentCopyAppended {
+		t.Fatalf("entry after the retried job = %+v, want sent with its copy saved", done)
+	}
+	sent, err := f.box.Messages("Sent")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(sent) != 1 || !strings.Contains(string(sent[0].Raw), "Sent, then stuck") {
+		t.Fatalf("Sent holds %d messages, want the retried one", len(sent))
+	}
+	if ids := outboxIDs(f.outboxList(t)); slices.Contains(ids, o.ID) {
+		t.Fatalf("Outbox %v still lists the finished message %s", ids, o.ID)
+	}
+
+	// Discard removes an entry like it.
+	o = sentThenFailed("Sent, then discarded")
+	f.discardOutbox(t, o.ID, http.StatusNoContent, "")
+	f.assertOutboxGone(t, o.ID)
+
+	if n := len(f.fake.SMTPMessages()); n != 0 {
+		t.Fatalf("the mail server received %d messages, want none: nothing here may send", n)
 	}
 }

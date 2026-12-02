@@ -254,19 +254,29 @@ WHERE workspace_id = sqlc.arg(workspace_id)
 RETURNING *;
 
 -- name: RequeueFailedMailOutbox :one
+-- An entry the mail server already took goes back as sending: its job skips
+-- the send and only finishes the work after it, so it is never offered Undo.
 UPDATE mail_outbox
-SET status = 'queued',
+SET status = CASE WHEN smtp_accepted_at = '' THEN 'queued' ELSE 'sending' END,
     last_error = '',
     deliver_at = sqlc.arg(now),
     version = version + 1,
     updated_at = sqlc.arg(now)
-WHERE workspace_id = sqlc.arg(workspace_id) AND id = sqlc.arg(id) AND status = 'failed' AND smtp_accepted_at = ''
+WHERE workspace_id = sqlc.arg(workspace_id) AND id = sqlc.arg(id) AND status = 'failed'
 RETURNING *;
 
 -- name: DeleteUnsentMailOutbox :one
 DELETE FROM mail_outbox
 WHERE workspace_id = sqlc.arg(workspace_id) AND id = sqlc.arg(id)
   AND status IN ('queued', 'failed') AND smtp_accepted_at = ''
+RETURNING *;
+
+-- name: DeleteDiscardableMailOutbox :one
+-- What Discard may remove: an unsent entry, or a failed one the mail server
+-- already took, which has nothing left to take back.
+DELETE FROM mail_outbox
+WHERE workspace_id = sqlc.arg(workspace_id) AND id = sqlc.arg(id)
+  AND ((status IN ('queued', 'failed') AND smtp_accepted_at = '') OR (status = 'failed' AND smtp_accepted_at <> ''))
 RETURNING *;
 
 -- name: AttachRemoteDraftToUnsentOutbox :one

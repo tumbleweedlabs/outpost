@@ -63,10 +63,11 @@ const (
 	// Calendar wrote the message, so it cannot go back to a draft.
 	outboxOwnerSuspendedCalendarError = outboxOwnerSuspendedNotSent + "Use Retry to send it now."
 	// The mail server had already taken the message; only the work after
-	// the send (such as the copy in Sent) was left. Retry refuses such an
-	// entry, so the text offers no action.
-	outboxOwnerSuspendedAfterSendError = "The mail server accepted this email, so it was sent. " +
-		"Your account was suspended before Outpost finished saving it, so it may be missing from Sent."
+	// the send (such as the copy in Sent) was left. Retry finishes that
+	// work without sending again.
+	OutboxOwnerSuspendedAfterSendError = "The mail server accepted this email, so it was sent. " +
+		"Your account was suspended before Outpost finished saving it, so it may be missing from Sent. " +
+		"Use Retry to finish saving it, or Discard to remove this entry."
 )
 
 // ownerSuspendedError picks what a failed entry says when its User was not
@@ -74,7 +75,7 @@ const (
 func ownerSuspendedError(row sqlcgen.MailOutbox) string {
 	switch {
 	case row.SmtpAcceptedAt != "":
-		return outboxOwnerSuspendedAfterSendError
+		return OutboxOwnerSuspendedAfterSendError
 	case IsCalendarOutboxKey(row.IdempotencyKey):
 		return outboxOwnerSuspendedCalendarError
 	default:
