@@ -130,6 +130,9 @@ test('keyset-paginates Inbox with Load more without skipping or repeating rows w
     headers: { Origin: origin },
   });
   await expect(syncResp).toBeOK();
+  // Wait for the list to show it: a refresh that lands while Load more is
+  // fetching drops that page and leaves the button to be clicked again.
+  await expect(listPane.getByRole('button', { name: /Arrived mid-scroll/ })).toBeVisible();
 
   await loadMore.click();
   await expect(loadMore).toBeHidden();
