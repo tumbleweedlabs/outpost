@@ -52,6 +52,16 @@ func (s *mailSSEStream) collectUntilJob(t *testing.T, kind, wantStatus string) [
 }
 
 // findFrame returns the data of the first frame named name that passes match.
+// hasFrame reports whether frames holds a name event that match accepts.
+func hasFrame(frames []sseFrame, name string, match func([]byte) bool) bool {
+	for _, f := range frames {
+		if f.Event == name && match([]byte(f.Data)) {
+			return true
+		}
+	}
+	return false
+}
+
 func findFrame(t *testing.T, frames []sseFrame, name string, match func([]byte) bool) []byte {
 	t.Helper()
 	for _, f := range frames {
@@ -257,6 +267,12 @@ func TestMailFolderSyncAnotherDeviceHTTP(t *testing.T) {
 			// minutes. The counts and status go out as small SSE events.
 			f.ti.Clock.Advance(3 * time.Minute)
 			frames := stream.collectUntilJob(t, mail.KindSyncAccount, "succeeded")
+			// The account's open connection can report the other device's
+			// changes while this sync runs. The sync then ends "syncing" and
+			// a second one ends "ready", so read on until that status.
+			for !hasFrame(frames, sse.EventSyncStatus, syncStatus(acct.ID, "ready")) {
+				frames = append(frames, stream.collectUntilJob(t, mail.KindSyncAccount, "succeeded")...)
+			}
 			data := findFrame(t, frames, sse.EventMailCountsUpdated, countsFor(acct.ID, inbox.ID, 0, 1))
 			for _, leak := range []string{"Read elsewhere", "Body of", "samira@"} {
 				if strings.Contains(string(data), leak) {
@@ -274,7 +290,6 @@ func TestMailFolderSyncAnotherDeviceHTTP(t *testing.T) {
 			if gotCounts[archive.ID] != [2]int64{1, 2} || gotCounts[project.ID] != [2]int64{2, 2} {
 				t.Fatalf("counts event = %+v, want archive 1/2 and project 2/2", counts)
 			}
-			findFrame(t, frames, sse.EventSyncStatus, syncStatus(acct.ID, "ready"))
 
 			after := subjectsInFolder(t, f, f.aliceCookie, inbox.ID)
 			if len(after) != 1 {
