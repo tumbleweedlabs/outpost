@@ -75,11 +75,7 @@ func (s *Service) runSendMessageJob(ctx context.Context, rc jobs.RunContext) err
 		return err
 	}
 	if acct.UserStatus != "active" {
-		detail := OutboxOwnerSuspendedError
-		if row.SmtpAcceptedAt != "" {
-			detail = outboxOwnerSuspendedAfterSendError
-		}
-		s.failOutbox(ctx, row, detail)
+		s.failOutbox(ctx, row, ownerSuspendedError(row))
 		return jobs.Permanent(errors.New("mail send: owner not active"))
 	}
 	if row.SmtpAcceptedAt == "" && acct.State == accountStatePaused {
@@ -160,7 +156,7 @@ func (s *Service) runSendMessageJob(ctx context.Context, rc jobs.RunContext) err
 		})
 		if ownerSuspended {
 			// row is empty here: the transaction returned nothing.
-			s.failOutbox(ctx, queuedRow, OutboxOwnerSuspendedError)
+			s.failOutbox(ctx, queuedRow, ownerSuspendedError(queuedRow))
 			return jobs.Permanent(errors.New("mail send: owner not active"))
 		}
 		if errors.Is(err, sql.ErrNoRows) {
