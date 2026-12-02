@@ -460,8 +460,15 @@ func TestMailLocalCopyWindowChangeHTTP(t *testing.T) {
 	}
 
 	setWindow(mail.LocalCopyWindow90Days)
-	if row := localCopyMessageRow(t, f, msg.ID); !row.bodyFetched || row.sha == "" {
-		t.Fatalf("after widening to 90 days the October message = %+v, want its body", row)
+	// The sync that just reported may be one that started before the window
+	// changed, so wait for the sync that downloads the body. The test's
+	// deadline ends the wait when none does.
+	for {
+		row := localCopyMessageRow(t, f, msg.ID)
+		if row.bodyFetched && row.sha != "" {
+			break
+		}
+		stream.collectUntilJob(t, mail.KindSyncAccount, "succeeded")
 	}
 	assertNotSeen(t, fakeAcct, "INBOX", uid)
 	sha := localCopyMessageRow(t, f, msg.ID).sha
