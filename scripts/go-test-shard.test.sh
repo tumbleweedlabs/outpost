@@ -1,0 +1,111 @@
+#!/usr/bin/env bash
+# Checks scripts/go-test-shard against a throwaway Go module: its slices
+# cover every test exactly once, a slice runs only its own tests, and bad
+# input is refused. Run with `make test-go-test-shard`.
+set -euo pipefail
+
+root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
+script="$root/scripts/go-test-shard"
+
+lint() {
+    if ! shellcheck --version >/dev/null 2>&1; then
+        if [[ -n ${CI:-} ]]; then
+            echo "shellcheck is required in CI" >&2
+            exit 1
+        fi
+        echo "shellcheck not found; skipping lint (CI runs it)" >&2
+        return
+    fi
+    shellcheck "$script" "${BASH_SOURCE[0]}"
+}
+
+scratch=$(mktemp -d "${TMPDIR:-/tmp}/go-test-shard-test.XXXXXX")
+trap 'rm -rf -- "$scratch"' EXIT
+failures=0
+
+fail() {
+    printf 'FAIL: %s\n' "$*" >&2
+    failures=$((failures + 1))
+}
+
+lint
+
+mkdir -p "$scratch/mod/pkg"
+cd "$scratch/mod"
+cat >go.mod <<'MOD'
+module example.test/shard
+
+go 1.24
+MOD
+cat >pkg/pkg_test.go <<'GO'
+package pkg
+
+import (
+	"fmt"
+	"testing"
+)
+
+func TestAlpha(t *testing.T)   {}
+func TestBravo(t *testing.T)   {}
+func TestCharlie(t *testing.T) {}
+func TestDelta(t *testing.T)   {}
+func TestEcho(t *testing.T)    {}
+func TestAlphabet(t *testing.T) {
+	t.Run("sub", func(t *testing.T) {})
+}
+func FuzzFoxtrot(f *testing.F) { f.Fuzz(func(t *testing.T, s string) {}) }
+func Example_golf() {
+	fmt.Println("golf")
+	// Output: golf
+}
+GO
+
+want=$(printf '%s\n' Example_golf FuzzFoxtrot TestAlpha TestAlphabet TestBravo TestCharlie TestDelta TestEcho)
+
+# The slices together hold every test once, for several slice counts.
+for total in 1 2 3 8; do
+    got=""
+    for ((i = 1; i <= total; i++)); do
+        got+=$("$script" --list ./pkg/ "$i/$total")$'\n'
+    done
+    got=$(printf '%s' "$got" | LC_ALL=C sort)
+    [[ $got == "$want" ]] || fail "$total slices listed: $(echo "$got" | tr '\n' ' ')"
+done
+
+# A slice runs its own tests and no others, and a name that starts another
+# name (TestAlpha, TestAlphabet) does not pull the longer one in.
+mine=$("$script" --list ./pkg/ 1/4 | LC_ALL=C sort)
+ran=$("$script" ./pkg/ 1/4 -v 2>/dev/null | sed -n -E 's/^=== RUN +([A-Za-z0-9_]+)$/\1/p' | LC_ALL=C sort -u)
+[[ $ran == "$mine" ]] || fail "slice 1/4 ran '$(echo "$ran" | tr '\n' ' ')', listed '$(echo "$mine" | tr '\n' ' ')'"
+
+# A failing test fails its slice.
+cat >pkg/fail_test.go <<'GO'
+package pkg
+
+import "testing"
+
+func TestZulu(t *testing.T) { t.Fatal("boom") }
+GO
+if "$script" ./pkg/ 1/1 >/dev/null 2>&1; then
+    fail "a slice with a failing test passed"
+fi
+printf 'package pkg\n' >pkg/fail_test.go
+
+# Bad input is refused.
+for bad in "0/4" "5/4" "2" "a/b" "1/0"; do
+    if "$script" --list ./pkg/ "$bad" >/dev/null 2>&1; then
+        fail "accepted slice '$bad'"
+    fi
+done
+if "$script" --list ./pkg/ 9/9 >/dev/null 2>&1; then
+    fail "accepted an empty slice (9 of 9 with 8 tests)"
+fi
+if "$script" --list ./missing/ 1/2 >/dev/null 2>&1; then
+    fail "accepted a package that does not exist"
+fi
+
+if ((failures)); then
+    printf '%d check(s) failed\n' "$failures" >&2
+    exit 1
+fi
+echo "go-test-shard: all checks passed"
