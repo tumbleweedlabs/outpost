@@ -1,23 +1,8 @@
 import type { BrowserContext } from '@playwright/test';
 import type { components } from '../src/api/schema';
-import { admin, connectLocalBridgeMailAccount, expect, post, test, type FakeMailServer } from './instance';
+import { connectLocalBridgeMailAccount, connectSendingAccount, expect, post, test } from './instance';
 
 type Identity = components['schemas']['MailIdentityResource'];
-
-// connect sets Alice up with an account that sends through the fake SMTP
-// server. Sends leave at once.
-async function connect(context: BrowserContext, origin: string, fakeMail: FakeMailServer) {
-  await post(context, origin, '/auth/setup', admin);
-  const account = await connectLocalBridgeMailAccount(context, origin, fakeMail, {
-    name: 'Personal', smtp_host: fakeMail.smtpHost, smtp_port: fakeMail.smtpPort, smtp_security: 'local_bridge',
-  });
-  const prefs = await context.request.get(origin + '/api/v1/me/preferences');
-  await expect(await context.request.patch(origin + '/api/v1/me/preferences', {
-    headers: { Origin: origin, 'If-Match': prefs.headers().etag! },
-    data: { mail_undo_send_seconds: 0 },
-  })).toBeOK();
-  return account;
-}
 
 async function identities(context: BrowserContext, origin: string): Promise<Identity[]> {
   const response = await context.request.get(origin + '/api/v1/mail/identities');
@@ -33,7 +18,7 @@ async function setSignature(context: BrowserContext, origin: string, identity: I
 }
 
 test('adds an address in Settings and swaps the signature when From changes, unless it was edited', async ({ page, context, origin, fakeMail }) => {
-  await connect(context, origin, fakeMail);
+  await connectSendingAccount(context, origin, fakeMail);
   const [primary] = await identities(context, origin);
   await setSignature(context, origin, primary!, '<p>Alice from Personal</p>');
 
@@ -118,7 +103,7 @@ test('adds an address in Settings and swaps the signature when From changes, unl
 });
 
 test('a reply to an alias on another account starts from that alias, its signature above the quote', async ({ page, context, origin, fakeMail }) => {
-  await connect(context, origin, fakeMail);
+  await connectSendingAccount(context, origin, fakeMail);
   await fakeMail.addAccount('work@example.test', 'work-password', ['INBOX', 'Sent', 'Drafts']);
   const work = await connectLocalBridgeMailAccount(context, origin, fakeMail, {
     name: 'Work', email: 'work@example.test', username: 'work@example.test', password: 'work-password',
@@ -179,7 +164,7 @@ test('a reply to an alias on another account starts from that alias, its signatu
 });
 
 test('a plain-text message keeps its signature under a "-- " line and swaps it when From changes', async ({ page, context, origin, fakeMail }) => {
-  await connect(context, origin, fakeMail);
+  await connectSendingAccount(context, origin, fakeMail);
   const [primary] = await identities(context, origin);
   // Two paragraphs: the editor spaces them with one line break, the server with two.
   await setSignature(context, origin, primary!, '<p>Alice</p><p>from Personal</p>');
@@ -233,7 +218,7 @@ test('a plain-text message keeps its signature under a "-- " line and swaps it w
 });
 
 test('a new message holding only its signature is not kept, but one typed into the signature is', async ({ page, context, origin, fakeMail }) => {
-  await connect(context, origin, fakeMail);
+  await connectSendingAccount(context, origin, fakeMail);
   const [primary] = await identities(context, origin);
   await setSignature(context, origin, primary!, '<p>Alice from Personal</p>');
   const drafts = async () => {

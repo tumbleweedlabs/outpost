@@ -1,22 +1,4 @@
-import type { BrowserContext, Page } from '@playwright/test';
-import { admin, connectLocalBridgeMailAccount, expect, post, test, type FakeMailServer } from './instance';
-
-async function connectSendingAccount(context: BrowserContext, origin: string, fakeMail: FakeMailServer) {
-  await post(context, origin, '/auth/setup', admin);
-  await connectLocalBridgeMailAccount(context, origin, fakeMail, {
-    name: 'Personal',
-    smtp_host: fakeMail.smtpHost,
-    smtp_port: fakeMail.smtpPort,
-    smtp_security: 'local_bridge',
-  });
-}
-
-async function addRecipient(page: Page, address: string) {
-  const input = page.getByTestId('compose-sheet').getByLabel('To', { exact: true });
-  await input.fill(address);
-  await input.press('Enter');
-  await expect(page.getByTestId('compose-sheet').getByRole('list', { name: 'To recipients' })).toContainText(address);
-}
+import { addRecipient, connectSendingAccount, expect, test } from './instance';
 
 /** A datetime-local value N days from now at 10:30 local time. */
 function daysFromNow(days: number): string {
@@ -31,7 +13,7 @@ test('schedules a send, lists it in Scheduled with a count, reschedules, turns b
   origin,
   fakeMail,
 }) => {
-  await connectSendingAccount(context, origin, fakeMail);
+  await connectSendingAccount(context, origin, fakeMail, { undoSendSeconds: null });
   await page.goto('/mail');
 
   const unified = page.getByTestId('mail-sidebar').getByRole('navigation', { name: 'Unified views' });
@@ -41,7 +23,7 @@ test('schedules a send, lists it in Scheduled with a count, reschedules, turns b
   // 1) Compose a message and schedule it for Tomorrow.
   await page.getByRole('button', { name: 'Compose', exact: true }).click();
   await expect(sheet).toBeVisible();
-  await addRecipient(page, 'samira@studio.example');
+  await addRecipient(sheet, 'samira@studio.example');
   await sheet.getByLabel('Subject', { exact: true }).fill('Tomorrow brief');
   await sheet.getByTestId('compose-body').click();
   await page.keyboard.type('Sending this in the morning.');
@@ -82,7 +64,7 @@ test('schedules a send, lists it in Scheduled with a count, reschedules, turns b
 
   // 4) Schedule a second message using the custom picker from the composer.
   await page.getByRole('button', { name: 'Compose', exact: true }).click();
-  await addRecipient(page, 'rowan@grove.example');
+  await addRecipient(sheet, 'rowan@grove.example');
   await sheet.getByLabel('Subject', { exact: true }).fill('Next week note');
   await sheet.getByTestId('compose-body').click();
   await page.keyboard.type('Custom scheduled body.');

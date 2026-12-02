@@ -113,6 +113,19 @@ export function ComposeSheet({
   const editorRef = useRef<Editor | null>(null);
   const [uploads, setUploads] = useState<PendingUpload[]>([]);
   const uploading = useRef(0);
+  // The cancel function of each upload still on its way, by upload key.
+  // Closing the composer cancels them: nothing is left to show the file.
+  const cancelUploads = useRef(new Map<string, () => void>());
+  const live = useRef(false);
+  useEffect(() => {
+    live.current = true;
+    const cancels = cancelUploads.current;
+    return () => {
+      live.current = false;
+      for (const cancel of cancels.values()) cancel();
+      cancels.clear();
+    };
+  }, []);
   const capabilities = useQuery({
     queryKey: ['capabilities', userID],
     queryFn: async ({ signal }) => requireData(await apiClient.GET('/api/v1/me/capabilities', { signal })),
@@ -423,9 +436,12 @@ export function ComposeSheet({
       insert?.(null, []);
       return;
     }
+    // The composer closed while the draft was saving.
+    if (!live.current) return;
     const draftID = ref.id;
     sending.forEach(({ file, key }, index) => {
-      uploadAttachment(draftID, file, inline, (loaded) => setUpload(key, { loaded }), (outcome) => {
+      const cancel = uploadAttachment(draftID, file, inline, (loaded) => setUpload(key, { loaded }), (outcome) => {
+        cancelUploads.current.delete(key);
         uploading.current -= 1;
         if (outcome.kind === 'error') {
           setUpload(key, { error: outcome.detail });
@@ -444,6 +460,7 @@ export function ComposeSheet({
           setFields((value) => ({ ...value, attachments: [...value.attachments, attachmentFromDraft(stored)] }));
         }
       });
+      cancelUploads.current.set(key, cancel);
     });
   }, [draft, maxFileBytes]);
   const addFiles = useCallback((files: File[]) => void upload(files, false), [upload]);

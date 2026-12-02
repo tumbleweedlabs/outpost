@@ -1,18 +1,4 @@
-import { admin, connectLocalBridgeMailAccount, expect, post, test, type FakeMailServer } from './instance';
-
-type Context = Parameters<typeof post>[0];
-
-async function setPreferences(context: Context, origin: string, prefs: Record<string, unknown>) {
-  const response = await context.request.patch(origin + '/api/v1/me/preferences', {
-    data: prefs,
-    headers: { Origin: origin },
-  });
-  await expect(response).toBeOK();
-}
-
-function hoursAgo(hours: number): string {
-  return new Date(Date.now() - hours * 3_600_000).toISOString().replace(/\.\d+Z$/, 'Z');
-}
+import { admin, connectLocalBridgeMailAccount, expect, hoursAgo, post, setPreferences, test, type FakeMailServer } from './instance';
 
 // A trip-planning conversation: Samira writes, the User replies from Sent,
 // Samira answers. Gmail-style, Samira's first message is also in Archive.
