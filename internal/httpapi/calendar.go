@@ -273,6 +273,7 @@ func registerCalendar(api huma.API, deps Dependencies) {
 	registerCalendarEventDuplicate(api, deps)
 	registerCalendarEventResponse(api, deps)
 	registerMailInvitations(api, deps)
+	registerMailAccountRemovalPreview(api, deps)
 	registerBirthdayOccurrences(api, deps)
 	registerCalendarImport(api, deps)
 	registerCalendarExport(api, deps)

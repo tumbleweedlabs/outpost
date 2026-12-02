@@ -47,3 +47,20 @@ SELECT * FROM calendar_events WHERE workspace_id = ? AND calendar_id = ? AND uid
 
 -- name: ListCalendarExportPayloads :many
 SELECT ical FROM calendar_events WHERE workspace_id = ? AND calendar_id = ? ORDER BY id;
+
+-- name: ListUpcomingLocalCalendarEventPayloads :many
+-- Candidate events the Workspace's User may organize that could still have an
+-- upcoming occurrence: on local, writable Calendars, not saved from someone
+-- else's invitation, and either recurring or ending on/after earliest_end.
+SELECT e.ical
+FROM calendar_events e
+JOIN calendars c ON c.workspace_id = e.workspace_id AND c.id = e.calendar_id
+WHERE e.workspace_id = sqlc.arg(workspace_id)
+  AND c.sync_connection_id IS NULL
+  AND c.read_only = 0
+  AND NOT EXISTS (
+      SELECT 1 FROM calendar_event_invitations i
+      WHERE i.workspace_id = e.workspace_id AND i.event_id = e.id
+  )
+  AND (e.recurring = 1 OR e.ends_at >= sqlc.arg(earliest_end) OR e.ends_at = '')
+ORDER BY e.id;
