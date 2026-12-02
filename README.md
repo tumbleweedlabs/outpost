@@ -578,8 +578,11 @@ repository and lints it with `shellcheck` when installed; CI requires it.
 `make check-interop-scripts` lints the interop scripts the same way.
 `make check-new-tests BASE=origin/master` reruns the Go tests a branch adds or
 changes with `-race -count=5 -shuffle=on`, and its changed Chromium files with
-`--repeat-each=3`, to catch flaky tests before handoff; it prints a summary
-and does nothing when no test changed. `make test-check-new-tests` tests that
+`--repeat-each=3`, to catch flaky tests before handoff. What passes runs once
+more on a busy processor (`scripts/under-load`). It prints a summary
+and does nothing when no test changed. `make test-loaded` runs the whole Go
+suite and every Chromium scenario once on a busy processor; a spec or fixes
+branch gets one such run before its PR opens. `make test-check-new-tests` tests that
 script against throwaway repositories; `make preflight` runs it, and the
 required checks do not. Use
 `make oasdiff BASE=origin/master` for the advisory API compatibility report.

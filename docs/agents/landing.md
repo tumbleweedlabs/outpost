@@ -82,7 +82,8 @@ the live checkout instead, so the user sees each save ([Live
 checkout](#live-checkout)). While iterating, run the tests that cover your
 change by name (`AGENTS.md`, "Checks match the size of the change"). Before review, verify each layer the ticket
 touches. Then run `make check-new-tests BASE=origin/<spec branch>`, which
-reruns the tests you added or changed until a flaky one shows itself. Nothing
+reruns the tests you added or changed until a flaky one shows itself, then
+once more on a busy processor, which is what GitHub's small runners are like. Nothing
 runs in CI until the spec PR, so a flake caught here costs minutes and one
 caught there costs the whole spec another 25-minute pass.
 
@@ -243,8 +244,12 @@ user reviews the work in the live Instance first and may add tickets.
    Then run the whole-spec `/code-review` against `origin/master`, unless it
    already ran and no ticket has gone onto the branch since. Fix its findings
    before the next step.
-2. Run the full [local preflight](../../README.md#local-verification) and
-   `make check-new-tests BASE=origin/master`. A failure found here costs
+2. Run the full [local preflight](../../README.md#local-verification),
+   `make check-new-tests BASE=origin/master`, and one `make test-loaded`.
+   `make test-loaded` runs the whole Go suite and every Chromium scenario
+   while every processor core is kept busy, so a test that only passes on
+   an idle machine fails here. Run it by itself, with no other build or
+   test going. A failure found here costs
    nothing; one found in CI costs a 25-minute pass on metered runners. And
    remember CI builds only what you commit and push. If the spec touches
    sync or DAV server code (`internal/providersync`, `internal/sync`,
