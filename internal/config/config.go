@@ -30,6 +30,7 @@ const (
 	MaxStorageThresholdBytes   = 1<<53 - 1 // Exact in the browser JSON client.
 
 	SharesMaxLifetimeHoursKey = "shares.max_lifetime_hours"
+	MailRemoteImageProxyKey   = "mail.remote_image_proxy"
 	MaxShareLifetimeHours     = int((1<<63 - 1) / time.Hour)
 )
 
@@ -192,6 +193,15 @@ func Schema() []FieldSpec {
 			Description:     "Maximum disk usage in bytes for cached Drive previews.",
 		},
 		{
+			Key:             "mail.cache_limit_bytes",
+			EnvVar:          "OUTPOST_MAIL_CACHE_LIMIT_BYTES",
+			Type:            TypeInt,
+			Default:         1024 * 1024 * 1024,
+			Scope:           ScopeInfra,
+			RestartRequired: true,
+			Description:     "Maximum disk usage in bytes for each Workspace's downloaded IMAP mail. The least recently opened messages are removed first and downloaded again when opened.",
+		},
+		{
 			Key:             "drive.preview_workers",
 			EnvVar:          "OUTPOST_DRIVE_PREVIEW_WORKERS",
 			Type:            TypeInt,
@@ -328,6 +338,15 @@ func Schema() []FieldSpec {
 			Description:     "Allow creating and serving Share Links Instance-wide. Pausing blocks new links and serves unavailable responses on existing routes.",
 		},
 		{
+			Key:             MailRemoteImageProxyKey,
+			EnvVar:          "OUTPOST_MAIL_REMOTE_IMAGE_PROXY",
+			Type:            TypeBool,
+			Default:         true,
+			Scope:           ScopeRuntime,
+			RestartRequired: false,
+			Description:     "Load the remote images of HTML mail through the Instance's image proxy, so senders never see a reader's IP address or browser. When off, images a User chooses to load come straight from the sender's servers, with no referrer.",
+		},
+		{
 			Key:         SharesMaxLifetimeHoursKey,
 			EnvVar:      "OUTPOST_SHARES_MAX_LIFETIME_HOURS",
 			Type:        TypeInt,
@@ -450,6 +469,7 @@ type Config struct {
 	DriveTUSChunkBytes         int64
 	DrivePreviewCacheBytes     int64
 	DrivePreviewWorkers        int
+	MailCacheLimitBytes        int64
 	PublicURL                  string
 	TrustedProxies             []string
 	TLSCertFile                string
@@ -464,6 +484,7 @@ type Config struct {
 	AuditRetentionDays         int
 	InstanceName               string
 	SharesEnabled              bool
+	MailRemoteImageProxy       bool
 	StorageThresholdBytes      int64
 	workspaceThresholds        map[string]WorkspaceThreshold
 	SharesMaxLifetimeHours     int
@@ -863,6 +884,8 @@ func assignField(cfg *Config, key string, val any) {
 		cfg.DrivePreviewCacheBytes = int64(val.(int))
 	case "drive.preview_workers":
 		cfg.DrivePreviewWorkers = val.(int)
+	case "mail.cache_limit_bytes":
+		cfg.MailCacheLimitBytes = int64(val.(int))
 	case "server.public_url":
 		cfg.PublicURL = strings.TrimRight(val.(string), "/")
 	case "server.trusted_proxies":
@@ -891,6 +914,8 @@ func assignField(cfg *Config, key string, val any) {
 		cfg.InstanceName = val.(string)
 	case "shares.enabled":
 		cfg.SharesEnabled = val.(bool)
+	case MailRemoteImageProxyKey:
+		cfg.MailRemoteImageProxy = val.(bool)
 	case StorageDefaultThresholdKey:
 		cfg.StorageThresholdBytes = val.(int64)
 	case SharesMaxLifetimeHoursKey:
@@ -954,6 +979,9 @@ func (c *Config) validate() error {
 	}
 	if c.DrivePreviewCacheBytes < 1 {
 		return errors.New("drive.preview_cache_bytes must be positive")
+	}
+	if c.MailCacheLimitBytes < 1 {
+		return errors.New("mail.cache_limit_bytes must be positive")
 	}
 	if c.DrivePreviewWorkers < 0 || c.DrivePreviewWorkers > 8 {
 		return errors.New("drive.preview_workers must be between 0 and 8")

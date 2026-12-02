@@ -1,0 +1,394 @@
+@reference "../../styles.css";
+
+@layer components.mail {
+  /* The docked Compose sheet. A manual popover sits in the top layer, so it
+     floats above every pillar without a modal backdrop. */
+  .compose-sheet {
+    position: fixed;
+    inset: auto 1rem 1rem auto;
+    margin: 0;
+    padding: 0;
+    display: flex;
+    flex-direction: column;
+    inline-size: min(36rem, calc(100vw - 2rem));
+    block-size: min(34rem, calc(100dvh - 2rem));
+    overflow: hidden;
+    border: 1px solid var(--border-hairline);
+    border-radius: 0.75rem;
+    background: var(--bg-elevated);
+    color: var(--text-primary);
+    box-shadow: var(--shadow-overlay);
+  }
+
+  .compose-sheet:not(:popover-open):not([data-view="window"], [data-view="inline"]) { display: none; }
+
+  .compose-sheet[data-view="minimized"] {
+    block-size: auto;
+    inline-size: min(20rem, calc(100vw - 2rem));
+  }
+
+  .compose-sheet[data-view="expanded"] {
+    inset: 2rem;
+    margin: auto;
+    inline-size: min(60rem, calc(100vw - 4rem));
+    block-size: min(48rem, calc(100dvh - 4rem));
+  }
+
+  .compose-header {
+    @apply flex shrink-0 items-center gap-2 py-1 ps-3 pe-1;
+    background: var(--bg-chrome);
+    border-block-end: 1px solid var(--border-hairline);
+  }
+
+  .compose-sheet[data-view="minimized"] .compose-header { border-block-end: 0; }
+
+  .compose-title { @apply min-w-0 flex-1 text-sm font-semibold; }
+
+  .compose-title-button {
+    @apply block w-full truncate py-1.5 text-start;
+  }
+
+  .compose-header-actions { @apply flex shrink-0 items-center; }
+  .compose-header-actions .icon-button:hover,
+  .compose-tool:hover,
+  .compose-footer .icon-button:hover { background: var(--bg-hover); color: var(--text-primary); }
+
+  .compose-form {
+    display: flex;
+    flex: 1;
+    min-block-size: 0;
+    flex-direction: column;
+  }
+
+  .compose-form[hidden] { display: none; }
+
+  .compose-field {
+    @apply flex min-h-10 shrink-0 items-center gap-2 px-3;
+    border-block-end: 1px solid var(--border-hairline);
+  }
+
+  .compose-field-label {
+    @apply w-14 shrink-0 text-sm;
+    color: var(--text-muted);
+  }
+
+  .compose-from,
+  .compose-subject {
+    @apply min-w-0 flex-1 bg-transparent py-2 text-sm;
+    outline: none;
+  }
+
+  .compose-from-note {
+    @apply shrink-0 px-3 py-1.5 text-xs;
+    color: var(--text-secondary);
+    border-block-end: 1px solid var(--border-hairline);
+  }
+
+  .compose-recipients { align-items: flex-start; }
+  .compose-recipients .compose-field-label { @apply py-2.5; }
+
+  .compose-chips {
+    @apply flex min-w-0 flex-1 flex-wrap items-center gap-1 py-1.5;
+  }
+
+  .compose-chip {
+    @apply inline-flex max-w-full items-center gap-0.5 rounded-full py-0.5 ps-2 pe-0.5 text-sm;
+    background: var(--bg-subtle);
+    border: 1px solid var(--border-hairline);
+  }
+
+  .compose-chip[data-invalid] {
+    border-color: var(--status-err);
+    color: var(--status-err);
+  }
+
+  .compose-chip-text { @apply truncate; }
+
+  .compose-chip-remove {
+    @apply inline-grid size-5 shrink-0 place-items-center rounded-full;
+    color: var(--text-muted);
+  }
+
+  .compose-chip-remove:hover { background: var(--bg-hover); color: var(--text-primary); }
+
+  .compose-chip-input { @apply min-w-32 flex-1; }
+
+  .compose-chip-input input {
+    @apply w-full bg-transparent py-1 text-sm;
+    outline: none;
+  }
+
+  .compose-copy-toggles { @apply flex shrink-0 gap-1 py-2; }
+
+  .compose-copy-toggle {
+    @apply rounded px-1.5 text-sm;
+    color: var(--text-secondary);
+  }
+
+  .compose-copy-toggle:hover { background: var(--bg-hover); color: var(--text-primary); }
+
+  .compose-editor {
+    display: flex;
+    flex: 1;
+    min-block-size: 0;
+    flex-direction: column;
+  }
+
+  .compose-editor-scroll {
+    flex: 1;
+    min-block-size: 0;
+    overflow-y: auto;
+  }
+
+  .compose-editor-content {
+    @apply min-h-full px-3 py-3 text-sm;
+    line-height: 1.55;
+    outline: none;
+  }
+
+  .compose-editor-content > * + * { margin-block-start: 0.6em; }
+  .compose-editor-content h1 { @apply text-xl font-semibold; }
+  .compose-editor-content h2 { @apply text-lg font-semibold; }
+  .compose-editor-content h3 { @apply text-base font-semibold; }
+  .compose-editor-content ul { @apply list-disc ps-6; }
+  .compose-editor-content ol { @apply list-decimal ps-6; }
+  .compose-editor-content blockquote {
+    @apply ps-3;
+    border-inline-start: 3px solid var(--border-strong);
+    color: var(--text-secondary);
+  }
+  .compose-editor-content code {
+    @apply rounded px-1 text-[0.85em];
+    background: var(--bg-code);
+    font-family: var(--font-mono);
+  }
+  .compose-editor-content pre {
+    @apply overflow-x-auto rounded-md p-3 text-[0.85em];
+    background: var(--bg-code);
+    font-family: var(--font-mono);
+  }
+  .compose-editor-content pre code { background: none; padding: 0; }
+  .compose-editor-content a { color: var(--accent-text); text-decoration: underline; }
+  .compose-editor-content hr { border-color: var(--border-hairline); }
+
+  .compose-editor-content p.is-editor-empty:first-child::before {
+    content: attr(data-placeholder);
+    float: inline-start;
+    block-size: 0;
+    pointer-events: none;
+    color: var(--text-muted);
+  }
+
+  .compose-toolbar {
+    @apply flex shrink-0 flex-wrap items-center gap-0.5 px-2 py-1;
+    border-block-start: 1px solid var(--border-hairline);
+  }
+
+  .compose-tool[aria-pressed="true"] {
+    background: var(--bg-active);
+    color: var(--text-primary);
+  }
+
+  .compose-link-form { @apply flex flex-1 items-center gap-1 ps-1; }
+
+  .compose-link-form input {
+    @apply min-w-0 flex-1 rounded-md px-2 py-1 text-sm;
+    background: var(--bg-canvas);
+    border: 1px solid var(--border-hairline);
+  }
+
+  .compose-link-form .secondary-button { @apply min-h-8 py-1; }
+
+  .compose-footer {
+    @apply flex shrink-0 items-center gap-3 px-3 py-2;
+    border-block-start: 1px solid var(--border-hairline);
+  }
+
+  .compose-footer .primary-button { @apply gap-2; }
+
+  .compose-kbd {
+    @apply text-xs font-normal;
+    opacity: 0.75;
+    font-family: inherit;
+  }
+
+  .compose-status {
+    @apply min-w-0 flex-1 truncate text-xs;
+    color: var(--text-muted);
+  }
+
+  .compose-status[data-error] { color: var(--status-err); }
+
+  /* A save that lost to a newer copy: the sheet stops autosaving and asks. */
+  .compose-conflict {
+    @apply flex shrink-0 flex-wrap items-center gap-2 px-3 py-2 text-sm;
+    border-block: 1px solid var(--border-hairline);
+    border-inline-start: 3px solid var(--status-warn);
+  }
+
+  .compose-conflict p { @apply m-0 min-w-0 flex-1; }
+
+  .compose-conflict-actions { @apply flex gap-2; }
+
+  .compose-conflict .secondary-button { @apply min-h-8 py-1; }
+
+  /* Narrow screens: the sheet spans the width above the bottom bar. */
+  @media (max-width: 40rem) {
+    .compose-sheet,
+    .compose-sheet[data-view="minimized"],
+    .compose-sheet[data-view="expanded"] {
+      inset: auto 0.5rem 4.25rem 0.5rem;
+      inline-size: auto;
+    }
+
+    .compose-sheet:not([data-view="minimized"]) { block-size: calc(100dvh - 6rem); }
+  }
+}
+
+@layer components.mail {
+  /* Popped out: the same form fills its own browser window. */
+  .compose-sheet[data-view="window"] {
+    display: flex;
+    position: static;
+    inline-size: 100%;
+    block-size: 100dvh;
+    border: 0;
+    border-radius: 0;
+    box-shadow: none;
+  }
+
+  .compose-title-text { @apply block truncate py-1.5; }
+
+  /* What happened to the last message sent. It sits at the bottom centre,
+     clear of the sheet in the bottom-right corner. */
+  .compose-notice {
+    position: fixed;
+    inset: auto auto 1rem 50%;
+    translate: -50% 0;
+    z-index: 50;
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    max-inline-size: min(32rem, calc(100vw - 2rem));
+    padding: 0.375rem 0.375rem 0.375rem 0.75rem;
+    border: 1px solid var(--border-hairline);
+    border-radius: 0.5rem;
+    background: var(--bg-elevated);
+    color: var(--text-primary);
+    box-shadow: var(--shadow-overlay);
+    @apply text-sm;
+  }
+
+  .compose-notice[data-state="failed"] { color: var(--status-err); }
+  .compose-notice-text { @apply min-w-0 flex-1; }
+
+  @media (prefers-reduced-motion: no-preference) {
+    .compose-notice-spin { animation: compose-spin 1s linear infinite; }
+  }
+
+  @keyframes compose-spin { to { rotate: 360deg; } }
+
+  @media (max-width: 40rem) {
+    .compose-notice { inset-block-end: 4.75rem; }
+  }
+}
+
+@layer components.mail {
+  .compose-button {
+    @apply w-full gap-2;
+  }
+}
+
+@layer components.mail {
+  /* Recipient suggestions: Contacts first, then recent correspondents. The
+     list floats over the fields below the recipient row. */
+  .compose-recipients { position: relative; }
+
+  .compose-suggestions {
+    position: absolute;
+    inset-block-start: calc(100% - 0.25rem);
+    inset-inline: 4.25rem 0.75rem;
+    z-index: 10;
+    max-block-size: 16rem;
+    overflow-y: auto;
+    padding: 0.25rem;
+    border: 1px solid var(--border-hairline);
+    border-radius: 0.5rem;
+    background: var(--bg-elevated);
+    box-shadow: var(--shadow-overlay);
+  }
+
+  .compose-suggestions[hidden] { display: none; }
+
+  .compose-suggestion {
+    @apply flex cursor-default items-center gap-2 rounded-md px-2 py-1.5 text-sm;
+  }
+
+  .compose-suggestion[aria-selected="true"] { background: var(--bg-hover); }
+
+  .compose-suggestion-icon { flex-shrink: 0; color: var(--text-secondary); }
+
+  .compose-suggestion-text { @apply flex min-w-0 flex-1 flex-col; }
+  .compose-suggestion-name { @apply truncate; }
+
+  .compose-suggestion-address {
+    @apply truncate text-xs;
+    color: var(--text-secondary);
+  }
+
+  .compose-suggestion-source {
+    @apply max-w-32 shrink-0 truncate text-xs;
+    color: var(--text-muted);
+  }
+
+  /* The send toast sits in the top layer, so it clears the composer and dialogs. */
+  .compose-notice[popover] {
+    margin: 0;
+    overflow: visible;
+  }
+
+  .compose-notice .text-button { @apply shrink-0 px-1.5 text-sm font-semibold; }
+
+  /* A reply inline at the top of its conversation: part of the page, so it
+     grows with what is typed and scrolls with the messages below it. */
+  .compose-sheet[data-view="inline"] {
+    position: static;
+    inline-size: auto;
+    block-size: auto;
+    border-radius: 0.5rem;
+    box-shadow: none;
+  }
+
+  /* No fixed height to share out: the editor takes the height of what is in it. */
+  .compose-sheet[data-view="inline"] .compose-editor { flex: none; }
+
+  .compose-sheet[data-view="inline"] .compose-editor-scroll {
+    min-block-size: 8rem;
+    max-block-size: 60dvh;
+  }
+
+  /* The original message below a reply or forward. */
+  .compose-quote {
+    @apply shrink-0 px-3 py-2;
+    border-block-start: 1px solid var(--border-hairline);
+    max-block-size: 40%;
+    overflow-y: auto;
+  }
+
+  .compose-sheet[data-view="inline"] .compose-quote { max-block-size: none; }
+
+  .compose-quote-summary {
+    @apply w-fit cursor-pointer rounded px-1.5 py-0.5 text-xs;
+    color: var(--text-secondary);
+  }
+
+  .compose-quote-summary:hover { background: var(--bg-hover); color: var(--text-primary); }
+
+  .compose-quote-content {
+    min-block-size: 0;
+    color: var(--text-secondary);
+  }
+
+  .compose-quote-actions { @apply flex flex-wrap gap-1.5 px-3 pb-1; }
+  .compose-quote-actions .secondary-button { @apply inline-flex items-center gap-1.5 text-xs; }
+}

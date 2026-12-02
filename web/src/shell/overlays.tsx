@@ -2,11 +2,12 @@ import { skipToken, useQuery } from '@tanstack/react-query';
 import { useNavigate } from '@tanstack/react-router';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Combobox } from '@base-ui/react/combobox';
-import { ArrowUpRight, BookOpen, CalendarDays, Command, ContactRound, File, Folder, Search } from 'lucide-react';
+import { ArrowUpRight, BookOpen, CalendarDays, Command, ContactRound, File, Folder, Mail, Search } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
 import { formatDate, preferredCalendarClock, validateCalendarSearch } from '../calendar/dates';
 import { calendarResultLocation, searchCalendarRequest } from '../calendar/search';
 import { searchContactsRequest } from '../contacts/search';
+import { searchMailRequest } from '../mail/search';
 import { Dialog } from '../components/ui/dialog';
 import { isIndexing } from '../drive/listing';
 import { HighlightedTextView, searchDriveRequest, type HighlightedText } from '../drive/search';
@@ -28,8 +29,9 @@ export interface PaletteEntry {
 
 const paletteLimit = 5;
 
-export function CommandPalette({ entries, userID, canSearchDrive, canSearchContacts, canSearchCalendar, calendarTimezone, close }: {
-  entries: PaletteEntry[]; userID: string; canSearchDrive: boolean; canSearchContacts: boolean; canSearchCalendar: boolean; calendarTimezone?: string; close: () => void;
+export function CommandPalette({ entries, userID, canSearchDrive, canSearchContacts, canSearchCalendar, canSearchMail, calendarTimezone, close }: {
+  entries: PaletteEntry[]; userID: string; canSearchDrive: boolean; canSearchContacts: boolean; canSearchCalendar: boolean; canSearchMail: boolean;
+  calendarTimezone?: string; close: () => void;
 }) {
   const [search, setSearch] = useState('');
   const [settledQuery, setSettledQuery] = useState('');
@@ -37,13 +39,14 @@ export function CommandPalette({ entries, userID, canSearchDrive, canSearchConta
   const navigate = useNavigate();
   const term = search.trimStart();
   const commandsOnly = term.startsWith('>');
-  const canSearch = canSearchDrive || canSearchContacts || canSearchCalendar;
+  const canSearch = canSearchDrive || canSearchContacts || canSearchCalendar || canSearchMail;
   const searchablePillars = [
+    ...(canSearchMail ? ['mail'] : []),
     ...(canSearchDrive ? ['drive', 'notes'] : []),
     ...(canSearchContacts ? ['contacts'] : []),
     ...(canSearchCalendar ? ['calendar'] : []),
   ];
-  const candidate = term.match(/^(drive|notes|contacts|calendar):/i)?.[1]?.toLowerCase();
+  const candidate = term.match(/^(mail|drive|notes|contacts|calendar):/i)?.[1]?.toLowerCase();
   const pillar = candidate && searchablePillars.includes(candidate) ? candidate : undefined;
   const q = term.slice(commandsOnly ? 1 : pillar ? pillar.length + 1 : 0).trim();
   const local = pillar ? [] : entries.filter(({ label, kind }) =>
@@ -54,6 +57,7 @@ export function CommandPalette({ entries, userID, canSearchDrive, canSearchConta
   const notesQ = ready && canSearchDrive && (!pillar || pillar === 'notes') ? q : '';
   const contactsQ = ready && canSearchContacts && (!pillar || pillar === 'contacts') ? q : '';
   const calendarQ = ready && canSearchCalendar && (!pillar || pillar === 'calendar') ? q : '';
+  const mailQ = ready && canSearchMail && (!pillar || pillar === 'mail') ? q : '';
   // Leave room for Drive hits that also appear in the Notes group.
   const driveLimit = notesQ ? paletteLimit * 2 : paletteLimit;
 
@@ -85,12 +89,19 @@ export function CommandPalette({ entries, userID, canSearchDrive, canSearchConta
     queryFn: calendarQ ? ({ signal }) => searchCalendarRequest({ q: calendarQ, limit: paletteLimit }, signal) : skipToken,
     retry: false,
   });
+  const mail = useQuery({
+    queryKey: ['mail', userID, 'search', 'palette', mailQ],
+    queryFn: mailQ ? ({ signal }) => searchMailRequest({
+      q: mailQ, limit: paletteLimit, timezone: Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC',
+    }, signal) : skipToken,
+    retry: false,
+  });
   const driveHits = drive.data?.items ?? [];
   const needsNoteFolders = driveHits.some((hit) => hit.kind === 'file' && !hit.hidden && !hit.in_trash && isMarkdownFile(hit.name));
   const noteFolders = useNoteFolders(userID, needsNoteFolders);
   const driveNotesPending = (!!driveQ && drive.isPending) || (!!notesQ && notes.isPending)
     || (needsNoteFolders && noteFolders.isPending);
-  const pending = searching && (!ready || driveNotesPending || (!!contactsQ && contacts.isPending) || (!!calendarQ && calendar.isPending));
+  const pending = searching && (!ready || driveNotesPending || (!!contactsQ && contacts.isPending) || (!!calendarQ && calendar.isPending) || (!!mailQ && mail.isPending));
   const noteHits = driveNotesPending ? [] : notes.data?.items ?? [];
   const noteIDs = new Set(noteHits.map((hit) => hit.id));
   const noteEntries: PaletteEntry[] = noteHits.map((hit) => ({
@@ -155,7 +166,18 @@ export function CommandPalette({ entries, userID, canSearchDrive, canSearchConta
       },
     }),
   });
+  const mailEntries: PaletteEntry[] = (mail.data?.items ?? []).map((hit) => ({
+    id: hit.id, label: hit.subject_highlight.text || '(No subject)', kind: 'result', icon: Mail,
+    path: [hit.from?.name || hit.from?.address, hit.folder_name].filter(Boolean).join(' · '),
+    highlight: hit.subject_highlight.text ? hit.subject_highlight : undefined, snippet: hit.excerpt,
+    run: () => void navigate({ to: '/mail', search: { q, message: hit.id } }),
+  }));
+  if (mailEntries.length) mailEntries.push({
+    id: 'all-mail', label: 'See all in Email', kind: 'navigation', icon: Search,
+    run: () => void navigate({ to: '/mail', search: { q } }),
+  });
   const groups = [
+    { title: 'Email', entries: mailEntries },
     { title: 'Notes', entries: noteEntries },
     { title: 'Drive', entries: driveEntries },
     { title: 'Contacts', entries: contactEntries },
@@ -167,6 +189,7 @@ export function CommandPalette({ entries, userID, canSearchDrive, canSearchConta
     notesQ && notes.isError ? (isIndexing(notes.error) ? 'Indexing Notes…' : 'Could not search Notes.') : '',
     contactsQ && contacts.isError ? 'Could not search Contacts.' : '',
     calendarQ && calendar.isError ? 'Could not search Calendar.' : '',
+    mailQ && mail.isError ? 'Could not search Email.' : '',
   ].filter(Boolean).join(' ');
   const emptyText = pillar && !q ? 'Enter a search term' : 'No matches';
 

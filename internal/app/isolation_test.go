@@ -38,6 +38,7 @@ type isolationOperation struct {
 
 type isolationTarget struct {
 	id              string
+	pathParams      map[string]string // path parameters besides {id}
 	payload         any
 	query           url.Values
 	headers         map[string]string
@@ -117,6 +118,9 @@ func TestOpenAPIWorkspaceIDIsolation(t *testing.T) {
 				t.Fatal("expected an existing resource ID")
 			}
 			path := strings.ReplaceAll(operation.path, "{id}", target.id)
+			for name, value := range target.pathParams {
+				path = strings.ReplaceAll(path, "{"+name+"}", value)
+			}
 			query := target.query
 			if query == nil {
 				query = make(url.Values)
@@ -246,7 +250,7 @@ func authenticatedIDOperations(t *testing.T) map[isolationOperation]bool {
 			}
 			bodyRef := strings.TrimPrefix(op.RequestBody.Content["application/json"].Schema.Ref, "#/components/schemas/")
 			bodyProps := spec.Components.Schemas[bodyRef].Properties
-			for _, key := range []string{"item_ids", "calendar_id", "item_id", "address_book_id", "contact_ids", "connection_id"} {
+			for _, key := range []string{"item_ids", "calendar_id", "item_id", "address_book_id", "contact_ids", "connection_id", "message_ids", "account_id"} {
 				if _, ok := bodyProps[key]; ok {
 					hasResourceID = true
 				}

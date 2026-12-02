@@ -18,6 +18,7 @@ import (
 	"github.com/tumbleweedlabs/outpost/internal/crypto"
 	"github.com/tumbleweedlabs/outpost/internal/db"
 	"github.com/tumbleweedlabs/outpost/internal/jobs"
+	"github.com/tumbleweedlabs/outpost/internal/mail"
 	"github.com/tumbleweedlabs/outpost/internal/outbound"
 	"github.com/tumbleweedlabs/outpost/internal/shares"
 	"github.com/tumbleweedlabs/outpost/internal/sse"
@@ -62,6 +63,7 @@ type TestInstance struct {
 	DB       *db.Store
 	Crypto   *crypto.Service
 	Auth     *auth.Service
+	Mail     *mail.Service
 	Sync     *wsync.Service
 	Jobs     *jobs.Manager
 	SSE      *sse.Hub
@@ -72,10 +74,12 @@ type configOptions struct {
 	tomlPath         string
 	tomlBytes        []byte
 	dataDir          string
+	freshDB          bool
 	startTime        time.Time
 	oidcClient       *http.Client
 	s3Client         *http.Client
 	providerNetwork  outbound.Network
+	mailImageTimeout time.Duration
 	authenticator    authctx.Authenticator
 	migrationsFS     fs.FS
 	staticFS         fs.FS
@@ -135,6 +139,11 @@ func WithProviderNetwork(network outbound.Network) Option {
 	return func(o *configOptions) { o.providerNetwork = network }
 }
 
+// WithMailRemoteImageTimeout shortens the mail image proxy's fetch timeout.
+func WithMailRemoteImageTimeout(d time.Duration) Option {
+	return func(o *configOptions) { o.mailImageTimeout = d }
+}
+
 // WithAuthenticator injects an HTTP request Authenticator seam.
 func WithAuthenticator(a authctx.Authenticator) Option {
 	return func(o *configOptions) { o.authenticator = a }
@@ -154,6 +163,10 @@ func WithStaticFS(fsys fs.FS) Option {
 func WithJobRegistrar(fn func(*jobs.Manager) error) Option {
 	return func(o *configOptions) { o.registerJobs = fn }
 }
+
+// testJobLeaseDuration is the job lease a test Instance gets by default:
+// longer than any jump a test makes on the fake clock.
+const testJobLeaseDuration = 100 * 365 * 24 * time.Hour
 
 // WithJobLeaseDuration overrides the job lease duration.
 func WithJobLeaseDuration(d time.Duration) Option {
@@ -187,6 +200,12 @@ func WithDeferStart() Option {
 }
 
 // NewTestInstance spins up a fully wired, parallel-safe Outpost Instance backed
+// WithFreshDatabase makes the Instance create and migrate its own database,
+// as a first start does, instead of starting on the ready-made one.
+func WithFreshDatabase() Option {
+	return func(o *configOptions) { o.freshDB = true }
+}
+
 // by a temp SQLite database, FakeClock, and captured JSON log sink.
 func NewTestInstance(t testing.TB, opts ...Option) *TestInstance {
 	t.Helper()
@@ -207,8 +226,23 @@ func NewTestInstance(t testing.TB, opts ...Option) *TestInstance {
 	if dataDir == "" {
 		dataDir = t.TempDir()
 	}
-	if _, ok := cfg.env["OUTPOST_DATA_DIR"]; !ok {
+	_, envDataDir := cfg.env["OUTPOST_DATA_DIR"]
+	if !envDataDir {
 		cfg.env["OUTPOST_DATA_DIR"] = dataDir
+	}
+	// A test that brings its own data folder or migrations, or starts the
+	// Instance itself, is looking at first start or an upgrade and migrates
+	// for real. Every other test starts on a ready-made database.
+	if cfg.dataDir == "" && !envDataDir && cfg.migrationsFS == nil && !cfg.deferStart && !cfg.freshDB {
+		seedMigratedDB(t, dataDir)
+	}
+
+	// A test moves the fake clock in jumps, and a jump past the lease while
+	// a job is running fails that job as abandoned, however healthy it is.
+	// Tests get a lease no jump reaches. One that checks lease expiry sets
+	// its own with WithJobLeaseDuration.
+	if cfg.jobLeaseDuration <= 0 {
+		cfg.jobLeaseDuration = testJobLeaseDuration
 	}
 
 	fc := clock.NewFake(cfg.startTime)
@@ -216,24 +250,25 @@ func NewTestInstance(t testing.TB, opts ...Option) *TestInstance {
 	argon2 := app.TestArgon2Params()
 
 	inst, err := app.New(app.Options{
-		Env:              cfg.env,
-		TOMLPath:         cfg.tomlPath,
-		TOMLBytes:        cfg.tomlBytes,
-		Clock:            fc,
-		LogSink:          logs,
-		OIDCHTTPClient:   cfg.oidcClient,
-		S3HTTPClient:     cfg.s3Client,
-		ProviderNetwork:  cfg.providerNetwork,
-		Argon2Params:     &argon2,
-		Authenticator:    cfg.authenticator,
-		MigrationsFS:     cfg.migrationsFS,
-		StaticFS:         cfg.staticFS,
-		RegisterJobs:     cfg.registerJobs,
-		JobLeaseDuration: cfg.jobLeaseDuration,
-		JobBaseBackoff:   cfg.jobBaseBackoff,
-		SSEBufferSize:    cfg.sseBufferSize,
-		SSEMaxReplay:     cfg.sseMaxReplay,
-		ShareRateLimit:   cfg.shareRateLimit,
+		Env:                    cfg.env,
+		TOMLPath:               cfg.tomlPath,
+		TOMLBytes:              cfg.tomlBytes,
+		Clock:                  fc,
+		LogSink:                logs,
+		OIDCHTTPClient:         cfg.oidcClient,
+		S3HTTPClient:           cfg.s3Client,
+		ProviderNetwork:        cfg.providerNetwork,
+		MailRemoteImageTimeout: cfg.mailImageTimeout,
+		Argon2Params:           &argon2,
+		Authenticator:          cfg.authenticator,
+		MigrationsFS:           cfg.migrationsFS,
+		StaticFS:               cfg.staticFS,
+		RegisterJobs:           cfg.registerJobs,
+		JobLeaseDuration:       cfg.jobLeaseDuration,
+		JobBaseBackoff:         cfg.jobBaseBackoff,
+		SSEBufferSize:          cfg.sseBufferSize,
+		SSEMaxReplay:           cfg.sseMaxReplay,
+		ShareRateLimit:         cfg.shareRateLimit,
 	})
 	if err != nil {
 		t.Fatalf("testutil.NewTestInstance: app.New error = %v", err)
@@ -267,6 +302,7 @@ func NewTestInstance(t testing.TB, opts ...Option) *TestInstance {
 		DB:       inst.DB(),
 		Crypto:   inst.Crypto(),
 		Auth:     inst.Auth(),
+		Mail:     inst.Mail(),
 		Sync:     inst.Sync(),
 		Jobs:     inst.Jobs(),
 		SSE:      inst.SSE(),

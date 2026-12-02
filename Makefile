@@ -31,6 +31,7 @@ build:
 build-binary:
 	npm --prefix web run build
 	CGO_ENABLED=0 go build -tags webui -o outpost ./cmd/outpost
+	CGO_ENABLED=0 go build -o outpost-fakemail ./cmd/outpost-fakemail
 
 test-smoke: build-binary
 	npm --prefix web run test:e2e
@@ -81,15 +82,15 @@ preflight-setup:
 
 # Vet first so malformed struct tags and similar mistakes fail CI.
 # Stream test events and give Go time to print timeout stacks before CI cancels the job.
-# internal/app takes about 11 minutes, over 15 under heavy load; 30m leaves room.
+# internal/app takes about 11 minutes here and over 30 on GitHub's runner; 60m leaves room.
 # The interop vet only type-checks the real-server tests, so a renamed helper
 # breaks this pass instead of the interop run.
 ci-go:
 	go vet ./...
 	go vet -tags=interop $(INTEROP_PACKAGES)
-	go test -race -json -timeout=30m ./...
+	go test -race -json -timeout=60m ./...
 
-INTEROP_PACKAGES = ./internal/providersync/ ./internal/app/
+INTEROP_PACKAGES = ./internal/providersync/ ./internal/mail/ ./internal/app/
 
 # Builds the pinned Radicale and vdirsyncer environment from
 # scripts/interop/requirements.txt (cached per lock file) and prints its bin
@@ -97,9 +98,9 @@ INTEROP_PACKAGES = ./internal/providersync/ ./internal/app/
 interop-setup:
 	@scripts/interop/setup
 
-# Runs the DAV interop checks against real Radicale and vdirsyncer
-# (README, "DAV interop"). Kept out of ci-go: the PR suite downloads nothing
-# and runs no outside programs.
+# Runs the protocol interop checks against real servers and clients: Radicale
+# and vdirsyncer for DAV, and Dovecot and Mailpit in Docker for mail. Kept out
+# of ci-go: the PR suite downloads nothing and runs no outside programs.
 test-interop:
 	bin=$$(scripts/interop/setup) && \
 		OUTPOST_INTEROP_BIN=$$bin go test -race -tags=interop -run '^TestInterop' -count=1 -timeout=20m $(INTEROP_PACKAGES)

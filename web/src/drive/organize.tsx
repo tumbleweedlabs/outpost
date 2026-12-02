@@ -1,10 +1,10 @@
-import { ArrowLeft, ChevronRight, Folder } from 'lucide-react';
 import { useId, useRef, useState, type FormEvent } from 'react';
 import { apiClient } from '../api/client';
 import { APIError, checkResponse, requireData } from '../api/result';
 import { Dialog } from '../components/ui/dialog';
 import { formatLinkUpdates } from '../notes/link-updates';
-import { useListing, type Breadcrumb, type Item } from './listing';
+import { DriveFolderPicker } from './folder-picker';
+import type { Item } from './listing';
 import { canTransferTo } from './transfer';
 import './drive.css';
 
@@ -130,61 +130,5 @@ export function DriveOrganizeDialog({ userID, action, close, submit, refresh }: 
         </div>
       </form>
     </Dialog>
-  );
-}
-
-export function DriveFolderPicker({ userID, pending, error, confirmLabel, invalidMessage,
-  canBrowse, canSelect, firstControl, close, submit }: {
-  userID: string; pending: boolean; error: string; confirmLabel: string; invalidMessage: string;
-  canBrowse?: (folder: Item) => boolean;
-  canSelect: (folder: string | undefined, crumbs: Breadcrumb[]) => boolean;
-  firstControl: React.RefObject<HTMLButtonElement | null>;
-  close: () => void; submit: (folder?: string) => Promise<void>;
-}) {
-  const [folder, setFolder] = useState<string>();
-  const query = useListing(userID, folder, true);
-  const crumbs = query.data?.pages[0]?.breadcrumbs ?? [];
-  const folders = query.data?.pages.flatMap((page) => page.items ?? []) ?? [];
-  const allowed = query.isSuccess && canSelect(folder, crumbs);
-  const heading = useRef<HTMLHeadingElement>(null);
-
-  function navigate(next?: string) {
-    setFolder(next);
-    heading.current?.focus();
-  }
-
-  return (
-    <>
-      <h3 ref={heading} tabIndex={-1} className="drive-picker-path">
-        {crumbs.length ? ['Drive', ...crumbs.map((crumb) => crumb.name)].join(' / ') : folder ? 'Destination folder' : 'Drive'}
-      </h3>
-      {folder && (
-        <button type="button" className="secondary-button drive-picker-up" disabled={pending}
-          onClick={() => navigate(crumbs.at(-2)?.id)}><ArrowLeft size={16} aria-hidden="true" />Up one folder</button>
-      )}
-      {query.isPending && <p>Loading folders…</p>}
-      {query.isError && <button type="button" className="secondary-button" onClick={() => void query.refetch()}>Reload folders</button>}
-      {query.isSuccess && folders.length === 0 && <p className="muted">No subfolders</p>}
-      {folders.length > 0 && (
-        <ul className="drive-picker-folders" aria-label="Subfolders">
-          {folders.map((item) => (
-            <li key={item.id}>
-              <button type="button" className="drive-picker-folder" disabled={pending || canBrowse?.(item) === false}
-                onClick={() => navigate(item.id)}>
-                <Folder size={16} aria-hidden="true" /><bdi>{item.name}</bdi><ChevronRight size={14} aria-hidden="true" />
-              </button>
-            </li>
-          ))}
-        </ul>
-      )}
-      {query.hasNextPage && <button type="button" className="secondary-button" disabled={pending || query.isFetchingNextPage}
-        onClick={() => void query.fetchNextPage()}>Load more folders</button>}
-      {query.isSuccess && !allowed && <p className="muted">{invalidMessage}</p>}
-      {error && <p className="drive-error" role="alert">{error}</p>}
-      <div className="account-actions">
-        <button ref={firstControl} type="button" className="secondary-button" disabled={pending} onClick={close}>Cancel</button>
-        <button type="button" className="primary-button" disabled={pending || !allowed} onClick={() => void submit(folder)}>{confirmLabel}</button>
-      </div>
-    </>
   );
 }

@@ -1,5 +1,6 @@
 # Binaries & build artifacts
 /outpost
+/outpost-fakemail
 /bin/
 *.exe
 *.test
@@ -21,3 +22,5 @@ web/test-results/
 
 # TypeScript incremental build cache
 *.tsbuildinfo
+__pycache__/
+*.pyc

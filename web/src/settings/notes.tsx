@@ -4,7 +4,7 @@ import { apiClient } from '../api/client';
 import { requireData } from '../api/result';
 import { Dialog } from '../components/ui/dialog';
 import { useListing } from '../drive/listing';
-import { DriveFolderPicker } from '../drive/organize';
+import { DriveFolderPicker } from '../drive/folder-picker';
 import type { AttachmentDestination, AttachmentSyntax } from '../notes/attachment-api';
 import { useNoteFolders } from '../notes/api';
 import { NotesViewControls, useNotesPreferences } from '../notes/preferences';

@@ -2,13 +2,14 @@ import {
   createRootRouteWithContext, createRoute, createRouter, lazyRouteComponent, Link, Outlet, redirect, useLocation, useRouter,
 } from '@tanstack/react-router';
 import { QueryClient, useQuery } from '@tanstack/react-query';
-import { Suspense } from 'react';
+import { lazy, Suspense, useCallback } from 'react';
 import { Login, Register, Reset, Setup } from '../account/auth';
 import { accountLinkToken } from '../account/auth-links';
 import { Standalone } from '../account/standalone';
 import { instanceQuery, profileQuery } from '../api/queries';
 import { useAppearance } from '../appearance/use-appearance';
-import { PillarFrame } from '../shell/pillar-frame';
+import { MailPage } from '../mail/mail-page';
+import { validateMailSearch } from '../mail/search';
 import { DriveBrowser, type DriveRouteView } from '../drive/browser';
 import type { DriveSearchParams, DriveSearchSort } from '../drive/search';
 import { NotesPage } from '../notes/notes-page';
@@ -27,6 +28,7 @@ import { AdminStorageUsage } from '../admin/storage-usage';
 import { StorageSettings } from '../admin/storage';
 import { Users } from '../admin/users';
 import { ProfileAndAppearance, SettingsLayout } from '../settings/layout';
+import { MailSettings } from '../settings/mail';
 import { Security } from '../settings/security';
 import { NotificationSettings } from '../settings/notifications';
 import { NotesSettings } from '../settings/notes';
@@ -59,16 +61,18 @@ function RouteError({ reset }: { reset: () => void }) {
   );
 }
 
+async function requireUser({ context, location }: { context: { queryClient: QueryClient }; location: { href: string } }) {
+  const user = await context.queryClient.ensureQueryData(profileQuery);
+  if (user) return { user };
+  const instance = await context.queryClient.ensureQueryData(instanceQuery);
+  const next = validateNext(location.href);
+  throw redirect({ to: instance.initialized ? '/login' : '/setup', search: { next }, replace: true });
+}
+
 const workspace = createRoute({
   getParentRoute: () => root,
   id: 'workspace',
-  beforeLoad: async ({ context, location }) => {
-    const user = await context.queryClient.ensureQueryData(profileQuery);
-    if (user) return { user };
-    const instance = await context.queryClient.ensureQueryData(instanceQuery);
-    const next = validateNext(location.href);
-    throw redirect({ to: instance.initialized ? '/login' : '/setup', search: { next }, replace: true });
-  },
+  beforeLoad: requireUser,
   component: lazyRouteComponent(() => import("../shell/workspace"), "Workspace"),
 });
 
@@ -78,11 +82,23 @@ const home = createRoute({
   beforeLoad: () => { throw redirect({ to: '/mail', replace: true }); },
 });
 
-const pillarRoutes = pillars.filter((pillar) => pillar.path !== '/drive' && pillar.path !== '/notes' && pillar.path !== '/calendar' && pillar.path !== '/contacts').map((pillar) => createRoute({
+const mail = createRoute({
   getParentRoute: () => workspace,
-  path: pillar.path,
-  component: () => <PillarFrame pillar={pillar} key={pillar.path} />,
-}));
+  path: '/mail',
+  validateSearch: validateMailSearch,
+  component: function MailRoute() {
+    const navigate = mail.useNavigate();
+    const { q, message } = mail.useSearch();
+    const onMessageOpened = useCallback(() => {
+      void navigate({ search: (current) => ({ ...current, message: undefined }), replace: true, resetScroll: false });
+    }, [navigate]);
+    return <MailPage userID={mail.useRouteContext().user.id} query={q ?? ''} openMessageID={message}
+      onQueryChange={(query) => {
+        void navigate({ search: (current) => ({ ...current, q: query || undefined }), replace: true, resetScroll: false });
+      }}
+      onMessageOpened={onMessageOpened} />;
+  },
+});
 
 const calendar = createRoute({
   getParentRoute: () => workspace,
@@ -204,6 +220,12 @@ const storageSettings = createRoute({
   component: () => <UserStorageSettings userID={storageSettings.useRouteContext().user.id} />,
 });
 
+const mailSettings = createRoute({
+  getParentRoute: () => settings,
+  path: '/mail',
+  component: () => <MailSettings userID={mailSettings.useRouteContext().user.id} />,
+});
+
 const notificationSettings = createRoute({
   getParentRoute: () => settings,
   path: '/notifications',
@@ -321,6 +343,20 @@ const setup = createRoute({
   component: () => <Setup next={setup.useSearch().next} />,
 });
 
+const ComposeWindow = lazy(() => import('../mail/compose/compose-window').then((module) => ({ default: module.ComposeWindow })));
+
+// A draft popped out of the docked composer: just the form, in its own window.
+const composeWindow = createRoute({
+  getParentRoute: () => root,
+  path: '/compose/$draftId',
+  beforeLoad: requireUser,
+  component: () => (
+    <Suspense fallback={<Standalone title="Opening draft…" />}>
+      <ComposeWindow userID={composeWindow.useRouteContext().user.id} draftID={composeWindow.useParams().draftId} />
+    </Suspense>
+  ),
+});
+
 const registration = createRoute({
   getParentRoute: () => root,
   path: '/register',
@@ -369,11 +405,11 @@ const publicShareCatchAll = createRoute({
 
 const routeTree = root.addChildren([
   workspace.addChildren([
-    home, drive, calendar, contacts, notes.addChildren([notesIndex, noteDetail]), ...pillarRoutes,
-    settings.addChildren([appearance, storageSettings, notesSettings, notificationSettings, syncDAV, security, securityActivity, shortcutSettings]),
+    home, mail, drive, calendar, contacts, notes.addChildren([notesIndex, noteDetail]),
+    settings.addChildren([appearance, storageSettings, mailSettings, notesSettings, notificationSettings, syncDAV, security, securityActivity, shortcutSettings]),
     admin.addChildren([adminUsers, adminInvites, adminGeneral, adminStorage, adminOIDC]),
   ]),
-  login, setup, registration, invite, ...resetRoutes, publicShareIndex, publicShare, publicShareCatchAll,
+  composeWindow, login, setup, registration, invite, ...resetRoutes, publicShareIndex, publicShare, publicShareCatchAll,
 ]);
 
 export const router = createRouter({ routeTree, context: { queryClient }, defaultPendingMs: 150 });

@@ -174,13 +174,34 @@
   .drive-details dt, .drive-details p { color: var(--text-secondary); }
   .drive-details dd { overflow-wrap: anywhere; }
   .drive-picker-path { @apply text-sm font-semibold; overflow-wrap: anywhere; }
-  .drive-picker-up { justify-self: start; }
+  .drive-picker-tools { @apply flex flex-wrap gap-2; }
+  .drive-picker-new { @apply grid gap-2; }
   .drive-picker-folders { @apply grid; }
   .drive-picker-folder { @apply flex min-h-9 w-full min-w-0 items-center gap-2 rounded px-2 text-start text-sm; }
   .drive-picker-folder:not(:disabled):hover { background: var(--bg-hover); }
   .drive-picker-folder:disabled { color: var(--text-muted); }
   .drive-picker-folder bdi { @apply flex-1; overflow-wrap: anywhere; }
   .drive-picker-folder svg { flex: none; }
+  .drive-picker-row { @apply flex min-w-0 items-center gap-1; }
+  .drive-picker-item { @apply flex min-h-9 flex-1 min-w-0 items-center gap-2 rounded px-2 text-start text-sm; }
+  .drive-picker-item:not(:disabled):hover { background: var(--bg-hover); }
+  .drive-picker-item[aria-pressed="true"] {
+    background: var(--selection-bg);
+    color: var(--accent-text);
+    font-weight: 500;
+  }
+  .drive-picker-item:disabled { color: var(--text-muted); }
+  .drive-picker-item bdi { @apply flex-1; overflow-wrap: anywhere; }
+  .drive-picker-item svg { flex: none; color: var(--text-muted); }
+  .drive-picker-item[aria-pressed="true"] svg { color: currentColor; }
+  .drive-picker-meta { @apply shrink-0 text-xs tabular-nums; color: var(--text-muted); }
+  .drive-picker-badge {
+    @apply shrink-0 rounded px-1.5 py-0.5 text-xs;
+    background: var(--bg-subtle);
+    border: 1px solid var(--border-hairline);
+    color: var(--text-secondary);
+  }
+  .drive-picker-open { @apply shrink-0; }
   .drive-item-name { @apply flex min-h-7 min-w-24 items-center gap-2; }
   .drive-item-name svg { color: var(--text-muted); }
   a.drive-item-name { color: var(--accent-text); }

@@ -1,0 +1,458 @@
+package mail
+
+import (
+	"bytes"
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"time"
+
+	"github.com/emersion/go-imap/v2"
+
+	"github.com/tumbleweedlabs/outpost/internal/db"
+	"github.com/tumbleweedlabs/outpost/internal/db/sqlcgen"
+	"github.com/tumbleweedlabs/outpost/internal/jobs"
+	wsync "github.com/tumbleweedlabs/outpost/internal/sync"
+)
+
+// errNoSentFolder means the account has no folder with the Sent role, so the
+// copy could not be saved. The message itself was sent.
+var errNoSentFolder = errors.New("No Sent folder was found, so no copy of the message was saved.")
+
+var errNoRecipients = errors.New("The message has no recipients.")
+
+// errFoldersNotSynced means the account's folders are not known yet, so the
+// Sent folder cannot be found until the first sync lists them.
+var errFoldersNotSynced = errors.New("The account's folders have not been synced yet, so the Sent copy is waiting.")
+
+// sendAttemptTimeout bounds one SMTP hand-off plus the Sent append.
+const sendAttemptTimeout = 5 * time.Minute
+
+func (s *Service) registerComposeJobs(mgr *jobs.Manager) error {
+	if mgr == nil {
+		return nil
+	}
+	if err := mgr.Register(KindSendMessage, jobs.PoolIO, s.endsQuietlyOnRemoval(s.runSendMessageJob)); err != nil {
+		return err
+	}
+	if err := mgr.Register(KindSyncDraft, jobs.PoolIO, s.endsQuietlyOnRemoval(s.runSyncDraftJob)); err != nil {
+		return err
+	}
+	return mgr.Register(KindCleanupDraft, jobs.PoolIO, s.endsQuietlyOnRemoval(s.runCleanupDraftJob))
+}
+
+// runSendMessageJob hands one Outbox entry to SMTP, then saves the exact
+// bytes to Sent with \Seen unless the provider saves sent mail itself.
+//
+// smtp_accepted_at is written as soon as SMTP accepts, so a retry after that
+// point (a failed append, a crash) never submits the message again.
+func (s *Service) runSendMessageJob(ctx context.Context, rc jobs.RunContext) error {
+	var payload sendMessagePayload
+	if err := json.Unmarshal(rc.Job.Payload, &payload); err != nil || payload.OutboxID == "" {
+		return jobs.Permanent(errors.New("invalid mail send job payload"))
+	}
+	workspaceID := rc.Job.WorkspaceID
+	finalAttempt := rc.Job.Attempts >= rc.Job.MaxAttempts
+
+	row, err := s.store.Queries().GetMailOutbox(ctx, sqlcgen.GetMailOutboxParams{WorkspaceID: workspaceID, ID: payload.OutboxID})
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil // taken back before it left
+	}
+	if err != nil {
+		return err
+	}
+	if row.Status == OutboxSent || row.Status == OutboxFailed {
+		return nil
+	}
+
+	acct, err := s.store.Queries().GetMailAccountForSync(ctx, sqlcgen.GetMailAccountForSyncParams{WorkspaceID: workspaceID, ID: row.MailAccountID})
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil // the account was removed, and the entry with it
+	}
+	if err != nil {
+		return err
+	}
+	if acct.UserStatus != "active" {
+		s.failOutbox(ctx, row, "The account owner is not active.")
+		return jobs.Permanent(errors.New("mail send: owner not active"))
+	}
+	if row.SmtpAcceptedAt == "" && acct.State == accountStatePaused {
+		s.failOutbox(ctx, row, ErrMailAuthFailed.Error())
+		return jobs.Permanent(ErrMailAuthFailed)
+	}
+	now := s.clock.Now().UTC()
+	nowStr := db.FormatTime(now)
+	if row.Status == OutboxQueued && row.SmtpAcceptedAt == "" && row.DeliverAt > nowStr {
+		// Never send early (for example after a backward clock jump): park the
+		// job back at deliver_at and complete this attempt cleanly.
+		deliverTime, parseErr := time.Parse(db.TimestampFormat, row.DeliverAt)
+		if parseErr != nil {
+			return fmt.Errorf("mail send: parse deliver_at %q: %w", row.DeliverAt, parseErr)
+		}
+		if err := s.store.WriteTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
+			if err := rc.CompleteTx(ctx, q, nil); err != nil {
+				return err
+			}
+			_, err := s.jobs.EnqueueTx(ctx, q, jobs.EnqueueInput{
+				WorkspaceID: workspaceID,
+				Pool:        jobs.PoolIO,
+				Kind:        KindSendMessage,
+				DedupeKey:   sendJobDedupeKey(row.ID),
+				Payload:     rc.Job.Payload,
+				MaxAttempts: sendJobMaxAttempts,
+				RunAt:       deliverTime,
+			})
+			return err
+		}); err != nil {
+			return err
+		}
+		return nil
+	}
+
+	// The SMTP submission is not cut short when the account is removed or
+	// its User suspended mid-send: a session dropped during DATA may still
+	// deliver, and a retry would then send the message twice.
+	attemptCtx, cancel := context.WithTimeout(ctx, sendAttemptTimeout)
+	defer cancel()
+
+	cleanupAccts := map[string]bool{}
+	if row.SmtpAcceptedAt == "" {
+		wasScheduled := row.Scheduled
+		sendAt := s.clock.Now().UTC()
+		var ownerSuspended bool
+		queuedRow := row
+		row, err = s.updateOutbox(ctx, func(ctx context.Context, q *sqlcgen.Queries) (sqlcgen.MailOutbox, error) {
+			freshAcct, aerr := q.GetMailAccountForSync(ctx, sqlcgen.GetMailAccountForSyncParams{
+				WorkspaceID: workspaceID, ID: row.MailAccountID,
+			})
+			if errors.Is(aerr, sql.ErrNoRows) {
+				return sqlcgen.MailOutbox{}, sql.ErrNoRows
+			}
+			if aerr != nil {
+				return sqlcgen.MailOutbox{}, aerr
+			}
+			if freshAcct.UserStatus != "active" {
+				ownerSuspended = true
+				return sqlcgen.MailOutbox{}, errors.New("mail send: owner not active")
+			}
+			marked, err := q.MarkMailOutboxSending(ctx, sqlcgen.MarkMailOutboxSendingParams{
+				UpdatedAt: db.FormatTime(sendAt), WorkspaceID: workspaceID, ID: row.ID,
+			})
+			if err != nil {
+				return sqlcgen.MailOutbox{}, err
+			}
+			if wasScheduled && len(marked.RawMessage) > 0 {
+				updatedRaw := replaceMessageDate(marked.RawMessage, sendAt)
+				if err := q.UpdateMailOutboxRawMessage(ctx, sqlcgen.UpdateMailOutboxRawMessageParams{
+					RawMessage: updatedRaw, WorkspaceID: workspaceID, ID: marked.ID,
+				}); err != nil {
+					return sqlcgen.MailOutbox{}, err
+				}
+				marked.RawMessage = updatedRaw
+			}
+			return marked, nil
+		})
+		if ownerSuspended {
+			// row is empty here: the transaction returned nothing.
+			s.failOutbox(ctx, queuedRow, "The account owner is not active.")
+			return jobs.Permanent(errors.New("mail send: owner not active"))
+		}
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil // finished, removed, or failed meanwhile
+		}
+		if err != nil {
+			return err
+		}
+		if err := s.submitOutbox(attemptCtx, acct, row); err != nil {
+			if errors.Is(err, ErrAccountNotFound) {
+				return nil
+			}
+			if finalAttempt || !sendErrorIsTemporary(err) {
+				s.failOutbox(ctx, row, err.Error())
+				return jobs.Permanent(err)
+			}
+			s.retryOutbox(ctx, row, err.Error())
+			return err
+		}
+		nowStr := db.FormatTime(s.clock.Now().UTC())
+		row, err = s.updateOutbox(ctx, func(ctx context.Context, q *sqlcgen.Queries) (sqlcgen.MailOutbox, error) {
+			if err := q.MarkMailOutboxAccepted(ctx, sqlcgen.MarkMailOutboxAcceptedParams{
+				SmtpAcceptedAt: nowStr, UpdatedAt: nowStr, WorkspaceID: workspaceID, ID: row.ID,
+			}); err != nil {
+				return sqlcgen.MailOutbox{}, err
+			}
+			latest, err := q.GetMailOutbox(ctx, sqlcgen.GetMailOutboxParams{WorkspaceID: workspaceID, ID: row.ID})
+			if err != nil {
+				return sqlcgen.MailOutbox{}, err
+			}
+			// Now that SMTP has accepted the message, queue removal of its
+			// remote draft copy (kept intact until this moment for Undo Send).
+			if latest.RemoteDraftAccountID != "" && (latest.RemoteDraftUid > 0 || latest.RemoteDraftMessageID != "") {
+				if err := s.enqueueRemoteDeleteTx(ctx, q, workspaceID, latest.RemoteDraftAccountID, latest.RemoteDraftFolder, latest.RemoteDraftUidvalidity, latest.RemoteDraftUid, latest.RemoteDraftMessageID); err != nil {
+					return sqlcgen.MailOutbox{}, err
+				}
+				cleanupAccts[latest.RemoteDraftAccountID] = true
+			}
+			if latest.RemoteDraftPendingMessageID != "" {
+				if df, ok, err := findDraftsFolderForAccount(ctx, q, workspaceID, latest.MailAccountID); err != nil {
+					return sqlcgen.MailOutbox{}, err
+				} else if ok {
+					if err := s.enqueueRemoteDeleteTx(ctx, q, workspaceID, latest.MailAccountID, df.ImapName, 0, 0, latest.RemoteDraftPendingMessageID); err != nil {
+						return sqlcgen.MailOutbox{}, err
+					}
+					cleanupAccts[latest.MailAccountID] = true
+				}
+			}
+			if latest.RemoteDraftAccountID != "" || latest.RemoteDraftPendingMessageID != "" {
+				if err := q.ClearOutboxRemoteDraft(ctx, sqlcgen.ClearOutboxRemoteDraftParams{WorkspaceID: workspaceID, ID: latest.ID}); err != nil {
+					return sqlcgen.MailOutbox{}, err
+				}
+			}
+			for acctID := range cleanupAccts {
+				if acctID != latest.MailAccountID {
+					if err := s.enqueueDraftCleanupTx(ctx, q, workspaceID, acctID); err != nil {
+						return sqlcgen.MailOutbox{}, err
+					}
+				}
+			}
+			return latest, nil
+		})
+		if err != nil {
+			return err
+		}
+	} else {
+		// Retry after SMTP already accepted: still try cleaning up any pending
+		// remote draft delete for this account.
+		cleanupAccts[row.MailAccountID] = true
+	}
+
+	copyState, copyErr := s.saveSentCopy(attemptCtx, acct, row)
+	if copyErr != nil && copyState == SentCopyPending {
+		if !finalAttempt {
+			return copyErr // retry the append only; SMTP is done
+		}
+		copyState = SentCopyFailed
+	}
+
+	var failedCleanups []string
+	for acctID := range cleanupAccts {
+		if err := s.cleanupRemoteDraftsForAccount(attemptCtx, workspaceID, acctID, nil); err != nil {
+			failedCleanups = append(failedCleanups, acctID)
+		}
+	}
+
+	lastError := ""
+	if copyErr != nil {
+		lastError = copyErr.Error()
+	}
+	_, err = s.updateOutbox(ctx, func(ctx context.Context, q *sqlcgen.Queries) (sqlcgen.MailOutbox, error) {
+		if _, err := q.GetMailOutbox(ctx, sqlcgen.GetMailOutboxParams{WorkspaceID: workspaceID, ID: row.ID}); err != nil {
+			return sqlcgen.MailOutbox{}, err
+		}
+		if err := q.MarkMailOutboxSent(ctx, sqlcgen.MarkMailOutboxSentParams{
+			SentCopyState: copyState, LastError: lastError,
+			UpdatedAt: db.FormatTime(s.clock.Now().UTC()), WorkspaceID: workspaceID, ID: row.ID,
+		}); err != nil {
+			return sqlcgen.MailOutbox{}, err
+		}
+		for _, acctID := range failedCleanups {
+			if _, gerr := q.GetMailAccount(ctx, sqlcgen.GetMailAccountParams{WorkspaceID: workspaceID, ID: acctID}); gerr == nil {
+				if err := s.enqueueDraftCleanupTx(ctx, q, workspaceID, acctID); err != nil {
+					return sqlcgen.MailOutbox{}, err
+				}
+			}
+		}
+		if copyState == SentCopyAppended {
+			// Pull the Sent copy in now instead of at the next poll.
+			if _, err := s.enqueueSyncAccountTx(ctx, q, workspaceID, row.MailAccountID); err != nil {
+				return sqlcgen.MailOutbox{}, err
+			}
+		}
+		return q.GetMailOutbox(ctx, sqlcgen.GetMailOutboxParams{WorkspaceID: workspaceID, ID: row.ID})
+	})
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	return err
+}
+
+func (s *Service) submitOutbox(ctx context.Context, acct sqlcgen.GetMailAccountForSyncRow, row sqlcgen.MailOutbox) error {
+	cfg, err := s.SMTPConfigForAccount(ctx, acct.WorkspaceID, acct.UserID, acct.ID)
+	if err != nil {
+		return err
+	}
+	var rcpts []string
+	if err := json.Unmarshal([]byte(row.RecipientsJson), &rcpts); err != nil || len(rcpts) == 0 {
+		return errNoRecipients
+	}
+	maxSize, err := s.submitSMTPSized(ctx, cfg, row.EnvelopeFrom, rcpts, row.RawMessage)
+	s.recordSMTPMaxMessageBytes(ctx, acct.WorkspaceID, acct.ID, maxSize)
+	if isPermanentSignInRejection(err) {
+		// One Reconnect fixes both passwords, so a refused outgoing sign-in
+		// pauses the whole account rather than failing every send.
+		s.pauseAccountForSignIn(ctx, acct.WorkspaceID, acct.ID, cfg.sealedCipher(), ErrSMTPAuthFailed.Error())
+	}
+	return err
+}
+
+// sendErrorIsTemporary reports whether another attempt could succeed: a 4xx
+// reply or a connection problem, but not a 5xx refusal, a refused sign-in or
+// missing settings.
+func sendErrorIsTemporary(err error) bool {
+	var rejected *SMTPRejectedError
+	switch {
+	case errors.As(err, &rejected):
+		return rejected.Temporary()
+	case errors.Is(err, ErrSMTPAuthFailed), errors.Is(err, ErrSMTPNotConfigured),
+		errors.Is(err, ErrMailDestinationBlocked), errors.Is(err, ErrAccountNotFound),
+		errors.Is(err, ErrMailAuthFailed), errors.Is(err, ErrInvalidAccount), errors.Is(err, errNoRecipients),
+		errors.Is(err, ErrSMTPOutcomeUnknown), errors.Is(err, ErrMessageTooLarge):
+		return false
+	}
+	return true
+}
+
+// saveSentCopy appends the message to the Sent folder with \Seen. It returns
+// SentCopyPending with an error when another attempt could still succeed.
+func (s *Service) saveSentCopy(ctx context.Context, acct sqlcgen.GetMailAccountForSyncRow, row sqlcgen.MailOutbox) (string, error) {
+	if isLocalAccount(acct.Protocol) {
+		return s.saveLocalSentCopy(ctx, acct, row)
+	}
+	if acct.SavesSentMail {
+		return SentCopySkipped, nil
+	}
+	folders, err := s.store.Queries().ListMailFoldersForAccount(ctx, sqlcgen.ListMailFoldersForAccountParams{
+		WorkspaceID: acct.WorkspaceID, MailAccountID: acct.ID,
+	})
+	if err != nil {
+		return SentCopyPending, err
+	}
+	sentName := ""
+	for _, f := range folders {
+		if f.Role == "sent" && f.Selectable {
+			sentName = f.ImapName
+			break
+		}
+	}
+	if sentName == "" {
+		if len(folders) == 0 {
+			// A new account whose first sync has not listed its folders yet:
+			// try the copy again once it has.
+			return SentCopyPending, errFoldersNotSynced
+		}
+		return SentCopyFailed, errNoSentFolder
+	}
+	if len(row.RawMessage) == 0 {
+		return SentCopyFailed, errors.New("mail send: the message bytes are gone")
+	}
+	creds, err := s.AccountCredentials(ctx, acct.WorkspaceID, acct.UserID, acct.ID)
+	if err != nil {
+		return SentCopyPending, err
+	}
+	// The Sent copy uses the account's one command connection.
+	ctx, releaseSlot, err := s.acquireDialSlot(ctx, acct.WorkspaceID, acct.ID)
+	if err != nil {
+		return SentCopyPending, err
+	}
+	defer releaseSlot()
+	client, conn, err := s.DialIMAP(ctx, IMAPConnectConfig{
+		WorkspaceID: acct.WorkspaceID,
+		AccountID:   acct.ID,
+		Host:        acct.ImapHost,
+		Port:        int(acct.ImapPort),
+		Security:    acct.ImapSecurity,
+		Username:    acct.ImapUsername,
+		Password:    creds.IMAPPassword,
+	})
+	if err != nil {
+		return SentCopyPending, err
+	}
+	defer func() { _ = client.Close() }()
+	if deadline, ok := ctx.Deadline(); ok {
+		_ = conn.SetDeadline(deadline)
+	}
+	stopWatch := cancelConnOnDone(ctx, conn)
+	defer stopWatch()
+
+	if err := s.imapLogin(ctx, client, acct.ImapUsername, &creds); err != nil {
+		return SentCopyPending, s.loginFailed(ctx, acct.WorkspaceID, acct.ID, creds.sealed, err, acct.ImapSecurity == SecurityLocalBridge)
+	}
+	// An earlier attempt may have appended before it failed: look first.
+	if _, err := client.Select(sentName, &imap.SelectOptions{ReadOnly: true}).Wait(); err != nil {
+		return SentCopyPending, fmt.Errorf("select %s: %w", sentName, err)
+	}
+	found, err := client.UIDSearch(&imap.SearchCriteria{
+		Header: []imap.SearchCriteriaHeaderField{{Key: "Message-ID", Value: "<" + row.MessageIDHeader + ">"}},
+	}, nil).Wait()
+	if err != nil {
+		return SentCopyPending, fmt.Errorf("search %s: %w", sentName, err)
+	}
+	if len(found.AllUIDs()) > 0 {
+		logoutAndCloseIMAP(client, conn, 5*time.Second)
+		return SentCopyAppended, nil
+	}
+	when, _ := time.Parse(db.TimestampFormat, row.SmtpAcceptedAt)
+	cmd := client.Append(sentName, int64(len(row.RawMessage)), &imap.AppendOptions{
+		Flags: []imap.Flag{imap.FlagSeen},
+		Time:  when,
+	})
+	if _, err := bytes.NewReader(row.RawMessage).WriteTo(cmd); err != nil {
+		_ = cmd.Close()
+		return SentCopyPending, err
+	}
+	if err := cmd.Close(); err != nil {
+		return SentCopyPending, err
+	}
+	if _, err := cmd.Wait(); err != nil {
+		return SentCopyPending, fmt.Errorf("append to %s: %w", sentName, err)
+	}
+	logoutAndCloseIMAP(client, conn, 5*time.Second)
+	return SentCopyAppended, nil
+}
+
+// updateOutbox runs fn in a write transaction, records the entry's change
+// for other tabs and devices, and returns the row fn returned.
+func (s *Service) updateOutbox(ctx context.Context, fn func(context.Context, *sqlcgen.Queries) (sqlcgen.MailOutbox, error)) (sqlcgen.MailOutbox, error) {
+	var (
+		row    sqlcgen.MailOutbox
+		change wsync.Change
+	)
+	err := s.store.WriteTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
+		var err error
+		row, err = fn(ctx, q)
+		if err != nil {
+			return err
+		}
+		change, err = s.appendOutboxChangeTx(ctx, q, row)
+		return err
+	})
+	if err != nil {
+		return row, err
+	}
+	s.notifyChanges([]wsync.Change{change})
+	return row, nil
+}
+
+func (s *Service) failOutbox(ctx context.Context, row sqlcgen.MailOutbox, detail string) {
+	_, _ = s.updateOutbox(ctx, func(ctx context.Context, q *sqlcgen.Queries) (sqlcgen.MailOutbox, error) {
+		if err := q.MarkMailOutboxFailed(ctx, sqlcgen.MarkMailOutboxFailedParams{
+			LastError: detail, UpdatedAt: db.FormatTime(s.clock.Now().UTC()), WorkspaceID: row.WorkspaceID, ID: row.ID,
+		}); err != nil {
+			return sqlcgen.MailOutbox{}, err
+		}
+		return q.GetMailOutbox(ctx, sqlcgen.GetMailOutboxParams{WorkspaceID: row.WorkspaceID, ID: row.ID})
+	})
+}
+
+func (s *Service) retryOutbox(ctx context.Context, row sqlcgen.MailOutbox, detail string) {
+	_, _ = s.updateOutbox(ctx, func(ctx context.Context, q *sqlcgen.Queries) (sqlcgen.MailOutbox, error) {
+		if err := q.MarkMailOutboxRetry(ctx, sqlcgen.MarkMailOutboxRetryParams{
+			LastError: detail, UpdatedAt: db.FormatTime(s.clock.Now().UTC()), WorkspaceID: row.WorkspaceID, ID: row.ID,
+		}); err != nil {
+			return sqlcgen.MailOutbox{}, err
+		}
+		return q.GetMailOutbox(ctx, sqlcgen.GetMailOutboxParams{WorkspaceID: row.WorkspaceID, ID: row.ID})
+	})
+}

@@ -25,6 +25,7 @@ import (
 	"github.com/tumbleweedlabs/outpost/internal/httpapi"
 	"github.com/tumbleweedlabs/outpost/internal/jobs"
 	"github.com/tumbleweedlabs/outpost/internal/logging"
+	"github.com/tumbleweedlabs/outpost/internal/mail"
 	"github.com/tumbleweedlabs/outpost/internal/outbound"
 	"github.com/tumbleweedlabs/outpost/internal/shares"
 	"github.com/tumbleweedlabs/outpost/internal/sse"
@@ -81,11 +82,14 @@ type Options struct {
 	MigrationsFS     fs.FS
 	StaticFS         fs.FS
 	ProviderNetwork  outbound.Network
-	RegisterJobs     func(m *jobs.Manager) error
-	JobLeaseDuration time.Duration
-	JobBaseBackoff   time.Duration
-	SSEBufferSize    int
-	SSEMaxReplay     int
+	// MailRemoteImageTimeout bounds one mail image proxy fetch. Zero means
+	// the proxy's default.
+	MailRemoteImageTimeout time.Duration
+	RegisterJobs           func(m *jobs.Manager) error
+	JobLeaseDuration       time.Duration
+	JobBaseBackoff         time.Duration
+	SSEBufferSize          int
+	SSEMaxReplay           int
 }
 
 type authHolder struct {
@@ -110,6 +114,7 @@ type Instance struct {
 	cryptoSvc              *crypto.Service
 	authSvc                *auth.Service
 	driveSvc               *drive.Service
+	mailSvc                *mail.Service
 	sharesSvc              *shares.Service
 	syncSvc                *wsync.Service
 	jobsMgr                *jobs.Manager
@@ -184,6 +189,7 @@ func New(opts Options) (*Instance, error) {
 		Authenticator:   inst.Authenticator,
 		Auth:            inst.Auth,
 		Drive:           inst.Drive,
+		Mail:            inst.Mail,
 		Shares:          inst.Shares,
 		Store:           inst.DB,
 		Crypto:          inst.Crypto,
@@ -363,10 +369,15 @@ func (i *Instance) Start(ctx context.Context) error {
 			SaltLength:  i.argon2.SaltLength,
 			KeyLength:   i.argon2.KeyLength,
 		},
-		RateLimit:          i.opts.LoginRateLimit,
-		OnSessionRevoked:   sseHub.DisconnectToken,
-		OnWorkspaceRevoked: sseHub.DisconnectWorkspace,
-		OnWorkspaceChange:  syncSvc.NotifyChange,
+		RateLimit:        i.opts.LoginRateLimit,
+		OnSessionRevoked: sseHub.DisconnectToken,
+		OnWorkspaceRevoked: func(workspaceID string) {
+			sseHub.DisconnectWorkspace(workspaceID)
+			if svc := i.Mail(); svc != nil {
+				svc.RevokeWorkspace(workspaceID)
+			}
+		},
+		OnWorkspaceChange: syncSvc.NotifyChange,
 	})
 	if err != nil {
 		_ = i.Close()
@@ -464,6 +475,31 @@ func (i *Instance) Start(ctx context.Context) error {
 		_ = i.Close()
 		return fmt.Errorf("app: schedule upload pruning job: %w", err)
 	}
+	mailSvc, err := mail.NewService(mail.Options{
+		Config:             i.Config,
+		Store:              store,
+		Crypto:             cryptoSvc,
+		Clock:              i.clock,
+		Logger:             i.logger,
+		Sync:               syncSvc,
+		Jobs:               jobsMgr,
+		SSE:                sseHub,
+		Drive:              driveSvc,
+		Shares:             sharesSvc,
+		ProviderNetwork:    i.opts.ProviderNetwork,
+		RemoteImageTimeout: i.opts.MailRemoteImageTimeout,
+	})
+	if err != nil {
+		_ = i.Close()
+		return fmt.Errorf("app: init mail service: %w", err)
+	}
+	i.mu.Lock()
+	i.mailSvc = mailSvc
+	i.mu.Unlock()
+	if err := mailSvc.RegisterJobs(jobsMgr); err != nil {
+		_ = i.Close()
+		return fmt.Errorf("app: register mail jobs: %w", err)
+	}
 	if i.opts.RegisterJobs != nil {
 		if err := i.opts.RegisterJobs(jobsMgr); err != nil {
 			_ = i.Close()
@@ -515,6 +551,10 @@ func (i *Instance) Start(ctx context.Context) error {
 	if err := jobsMgr.Start(context.Background()); err != nil {
 		_ = i.Close()
 		return fmt.Errorf("app: start jobs manager: %w", err)
+	}
+	if err := mailSvc.Start(ctx); err != nil {
+		_ = i.Close()
+		return fmt.Errorf("app: start mail service: %w", err)
 	}
 
 	if err := driveSvc.StartInitialScan(ctx); err != nil {
@@ -657,6 +697,13 @@ func (i *Instance) Drive() *drive.Service {
 	i.mu.Lock()
 	defer i.mu.Unlock()
 	return i.driveSvc
+}
+
+// Mail returns the Email domain Service (nil before Start).
+func (i *Instance) Mail() *mail.Service {
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	return i.mailSvc
 }
 
 // Shares returns the Share Links Service (nil before Start).
@@ -810,7 +857,13 @@ func (i *Instance) drain(srv *http.Server) error {
 	if jobErr != nil {
 		jobErr = fmt.Errorf("app: drain jobs: %w", jobErr)
 	}
-	return errors.Join(httpErr, jobErr)
+	var mailErr error
+	if svc := i.Mail(); svc != nil {
+		if err := svc.Close(); err != nil {
+			mailErr = fmt.Errorf("app: drain mail service: %w", err)
+		}
+	}
+	return errors.Join(httpErr, jobErr, mailErr)
 }
 
 // Close marks the Instance not ready, shuts down SSE streams and background
@@ -823,6 +876,7 @@ func (i *Instance) Close() error {
 	mgr := i.jobsMgr
 	cryptoSvc := i.cryptoSvc
 	driveSvc := i.driveSvc
+	mailSvc := i.mailSvc
 	sharesSvc := i.sharesSvc
 	store := i.store
 	i.sseHub = nil
@@ -830,6 +884,7 @@ func (i *Instance) Close() error {
 	i.cryptoSvc = nil
 	i.authSvc = nil
 	i.driveSvc = nil
+	i.mailSvc = nil
 	i.sharesSvc = nil
 	i.syncSvc = nil
 	i.store = nil
@@ -844,8 +899,11 @@ func (i *Instance) Close() error {
 		cancel()
 	}
 	var err error
+	if mailSvc != nil {
+		err = mailSvc.Close()
+	}
 	if sharesSvc != nil {
-		err = sharesSvc.Close()
+		err = errors.Join(err, sharesSvc.Close())
 	}
 	if driveSvc != nil {
 		err = errors.Join(err, driveSvc.Close())

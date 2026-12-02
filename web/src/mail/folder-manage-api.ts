@@ -1,0 +1,49 @@
+import { useMutation, useQueryClient } from '@tanstack/react-query';
+import { apiClient } from '../api/client';
+import { checkResponse, requireData } from '../api/result';
+import { newIdempotencyKey } from '../notes/api';
+import { mailFoldersKey, type MailFolder } from './api';
+
+export interface CreateFolderRequest {
+  accountID: string;
+  name: string;
+  parentFolderID?: string;
+  /** One key per dialog, so a retried Create makes the folder once. */
+  retryKey: string;
+}
+
+/** A fresh retry key for one New folder dialog. */
+export const newFolderRetryKey = newIdempotencyKey;
+
+export function useCreateMailFolder(userID: string) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: async (req: CreateFolderRequest): Promise<MailFolder> =>
+      requireData(
+        await apiClient.POST('/api/v1/mail/folders', {
+          params: { header: { 'Idempotency-Key': req.retryKey } },
+          body: { account_id: req.accountID, name: req.name, parent_folder_id: req.parentFolderID || undefined },
+        }),
+      ),
+    onSettled: () => void queryClient.invalidateQueries({ queryKey: mailFoldersKey(userID) }),
+  });
+}
+
+export function useRenameMailFolder(userID: string) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: async ({ id, name }: { id: string; name: string }): Promise<MailFolder> =>
+      requireData(await apiClient.PATCH('/api/v1/mail/folders/{id}', { params: { path: { id } }, body: { name } })),
+    onSettled: () => void queryClient.invalidateQueries({ queryKey: mailFoldersKey(userID) }),
+  });
+}
+
+export function useDeleteMailFolder(userID: string) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: async (id: string) => {
+      checkResponse(await apiClient.DELETE('/api/v1/mail/folders/{id}', { params: { path: { id } } }));
+    },
+    onSettled: () => void queryClient.invalidateQueries({ queryKey: mailFoldersKey(userID) }),
+  });
+}

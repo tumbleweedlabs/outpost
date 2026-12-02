@@ -1,0 +1,577 @@
+package mail
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+
+	"github.com/emersion/go-imap/v2"
+
+	"github.com/tumbleweedlabs/outpost/internal/db"
+	"github.com/tumbleweedlabs/outpost/internal/db/sqlcgen"
+	"github.com/tumbleweedlabs/outpost/internal/id"
+	"github.com/tumbleweedlabs/outpost/internal/jobs"
+	"github.com/tumbleweedlabs/outpost/internal/pagination"
+	"github.com/tumbleweedlabs/outpost/internal/sse"
+	wsync "github.com/tumbleweedlabs/outpost/internal/sync"
+)
+
+const (
+	maxSourceDisplayBytes = 2 << 20 // 2 MiB JSON cap for the original-source viewer
+)
+
+var (
+	// ErrFolderNotFound indicates no synced folder with the given ID exists in the Workspace.
+	ErrFolderNotFound = errors.New("Mail folder not found.")
+	// ErrMessageNotFound indicates no synced message with the given ID exists in the Workspace.
+	ErrMessageNotFound = errors.New("Mail message not found.")
+	// ErrInvalidMessage indicates invalid query parameters or update fields on a mail message request.
+	ErrInvalidMessage = errors.New("Invalid mail message request.")
+)
+
+// MailFolderResource is the public JSON representation of a synced Mail folder.
+type MailFolderResource struct {
+	ID           string `json:"id"`
+	AccountID    string `json:"account_id"`
+	IMAPName     string `json:"imap_name"`
+	DisplayName  string `json:"display_name"`
+	Delimiter    string `json:"delimiter"`
+	Role         string `json:"role,omitempty"`
+	DetectedRole string `json:"detected_role,omitempty" doc:"Role found from SPECIAL-USE or the folder name, before User overrides."`
+	ParentID     string `json:"parent_id,omitempty" doc:"Parent folder (mfl_...) in the account's folder tree, if any."`
+	Selectable   bool   `json:"selectable" doc:"False for folders that only hold other folders (\\Noselect)."`
+	UnreadCount  int64  `json:"unread_count"`
+	TotalCount   int64  `json:"total_count"`
+	LastSyncedAt string `json:"last_synced_at,omitempty"`
+}
+
+// MailMessageSummary is the compact list-row representation returned by GET /api/v1/mail/messages.
+type MailMessageSummary struct {
+	ID             string        `json:"id"`
+	AccountID      string        `json:"account_id"`
+	FolderID       string        `json:"folder_id"`
+	ThreadID       string        `json:"thread_id" doc:"Conversation (thr_...) the message belongs to."`
+	UID            int64         `json:"uid"`
+	Subject        string        `json:"subject"`
+	From           *MailAddress  `json:"from,omitempty"`
+	To             []MailAddress `json:"to"`
+	Snippet        string        `json:"snippet"`
+	SentAt         string        `json:"sent_at,omitempty"`
+	ReceivedAt     string        `json:"received_at"`
+	SortAt         string        `json:"sort_at" doc:"Where the message sorts in lists, newest first: received_at, or resurfaced_at when that is later."`
+	ResurfacedAt   string        `json:"resurfaced_at,omitempty" doc:"When the message last came back from Snooze."`
+	SnoozedUntil   string        `json:"snoozed_until,omitempty" doc:"When its snoozed conversation comes back to the Inbox. Set on messages in a Snoozed folder."`
+	IsRead         bool          `json:"is_read"`
+	IsFlagged      bool          `json:"is_flagged"`
+	IsAnswered     bool          `json:"is_answered"`
+	IsDraft        bool          `json:"is_draft"`
+	HasAttachments bool          `json:"has_attachments"`
+	HasHTML        bool          `json:"has_html"`
+	SizeBytes      int64         `json:"size_bytes"`
+	ETag           string        `json:"etag"`
+}
+
+// MailMessageDetail is the full reading-pane representation returned by GET /api/v1/mail/messages/{id}.
+type MailMessageDetail struct {
+	MailMessageSummary
+	FromList    []MailAddress        `json:"from_list"`
+	Cc          []MailAddress        `json:"cc"`
+	Bcc         []MailAddress        `json:"bcc"`
+	ReplyTo     []MailAddress        `json:"reply_to"`
+	MessageID   string               `json:"message_id,omitempty"`
+	InReplyTo   string               `json:"in_reply_to,omitempty"`
+	References  []string             `json:"references"`
+	Flags       []string             `json:"flags"`
+	TextBody    string               `json:"text_body"`
+	Attachments []MailAttachmentMeta `json:"attachments"`
+	BodyFetched bool                 `json:"body_fetched"`
+}
+
+// MailMessageSourceResource returns the parsed RFC 5322 headers and raw source for a message.
+type MailMessageSourceResource struct {
+	ID        string       `json:"id"`
+	Headers   []MailHeader `json:"headers"`
+	Raw       string       `json:"raw"`
+	Truncated bool         `json:"truncated"`
+	SizeBytes int64        `json:"size_bytes"`
+}
+
+// ListMessagesParams filters and paginates GET /api/v1/mail/messages.
+type ListMessagesParams struct {
+	AccountID string
+	FolderID  string
+	View      string
+	Cursor    string
+	Limit     int
+}
+
+// UpdateMessageParams updates mutable message flags via PATCH /api/v1/mail/messages/{id}.
+type UpdateMessageParams struct {
+	IsRead  *bool
+	IfMatch string
+}
+
+// ListFolders returns all synced folders in workspaceID, optionally filtered to accountID.
+func (s *Service) ListFolders(ctx context.Context, workspaceID, accountID string) ([]MailFolderResource, error) {
+	accountID = strings.TrimSpace(accountID)
+	if accountID != "" {
+		if _, err := s.GetAccount(ctx, workspaceID, accountID); err != nil {
+			return nil, err
+		}
+	}
+	rows, err := s.store.Queries().ListMailFolders(ctx, sqlcgen.ListMailFoldersParams{
+		WorkspaceID: workspaceID,
+		AccountID:   accountID,
+	})
+	if err != nil {
+		return nil, err
+	}
+	items := make([]MailFolderResource, 0, len(rows))
+	for _, r := range rows {
+		items = append(items, folderFromRow(r))
+	}
+	assignFolderParents(items)
+	return items, nil
+}
+
+// ListMessages returns a keyset-paginated slice of message summaries ordered newest-first
+// by (sort_at DESC, id DESC) so new mail arriving mid-scroll never skips or repeats rows.
+func (s *Service) ListMessages(ctx context.Context, workspaceID string, params ListMessagesParams) (pagination.Page[MailMessageSummary], error) {
+	normLimit, err := pagination.NormalizeLimit(params.Limit)
+	if err != nil {
+		return pagination.Page[MailMessageSummary]{}, fmt.Errorf("%w: %v", ErrInvalidMessage, err)
+	}
+
+	f, err := s.resolveMessageFilter(ctx, workspaceID, params.AccountID, params.FolderID, params.View, params.Cursor)
+	if err != nil {
+		return pagination.Page[MailMessageSummary]{}, err
+	}
+
+	rows, err := s.listMessageRows(ctx, workspaceID, f, int64(normLimit+1))
+	if err != nil {
+		return pagination.Page[MailMessageSummary]{}, err
+	}
+
+	items := make([]MailMessageSummary, 0, len(rows))
+	for _, r := range rows {
+		items = append(items, messageSummaryFromRow(r))
+	}
+	if f.listsSnoozed() {
+		threadIDs := make([]string, 0, len(items))
+		for _, m := range items {
+			threadIDs = append(threadIDs, m.ThreadID)
+		}
+		until, err := s.snoozedUntil(ctx, workspaceID, threadIDs)
+		if err != nil {
+			return pagination.Page[MailMessageSummary]{}, err
+		}
+		for i := range items {
+			items[i].SnoozedUntil = until[items[i].ThreadID]
+		}
+	}
+	return pagination.BuildPage(items, normLimit, func(m MailMessageSummary) pagination.Cursor {
+		return pagination.Cursor{Timestamp: m.SortAt, ID: m.ID}
+	})
+}
+
+// messageFilter is a checked folder or view for a message or conversation list.
+type messageFilter struct {
+	accountID, folderID, view string
+	// folderRole is the role of folderID, empty for a view.
+	folderRole             string
+	cursorSortAt, cursorID string
+}
+
+// resolveMessageFilter checks the account, folder, view and cursor of a list
+// request against workspaceID. With neither a folder nor a view it lists All
+// Inboxes; with a folder, the view is ignored.
+func (s *Service) resolveMessageFilter(ctx context.Context, workspaceID, accountID, folderID, view, cursor string) (messageFilter, error) {
+	f := messageFilter{
+		accountID: strings.TrimSpace(accountID),
+		folderID:  strings.TrimSpace(folderID),
+		view:      strings.TrimSpace(view),
+	}
+	if f.accountID != "" {
+		if _, err := s.GetAccount(ctx, workspaceID, f.accountID); err != nil {
+			return messageFilter{}, err
+		}
+	}
+	if f.folderID != "" {
+		if !id.IsValid(id.PrefixMailFolder, f.folderID) {
+			return messageFilter{}, ErrFolderNotFound
+		}
+		folder, err := s.store.Queries().GetMailFolder(ctx, sqlcgen.GetMailFolderParams{
+			WorkspaceID: workspaceID,
+			ID:          f.folderID,
+		})
+		if errors.Is(err, sql.ErrNoRows) {
+			return messageFilter{}, ErrFolderNotFound
+		}
+		if err != nil {
+			return messageFilter{}, err
+		}
+		if f.accountID != "" && folder.MailAccountID != f.accountID {
+			return messageFilter{}, ErrFolderNotFound
+		}
+		f.folderRole = folder.Role
+	}
+	switch {
+	case f.folderID != "":
+		f.view = ""
+	case f.view == "":
+		f.view = ViewAllInboxes
+	case !validMailView(f.view):
+		return messageFilter{}, fmt.Errorf("%w: unsupported mail view %q", ErrInvalidMessage, f.view)
+	}
+	if strings.TrimSpace(cursor) != "" {
+		c, err := pagination.DecodeCursor(cursor)
+		if err != nil || !id.IsValid(id.PrefixMessage, c.ID) {
+			return messageFilter{}, fmt.Errorf("%w: invalid pagination cursor", ErrInvalidMessage)
+		}
+		f.cursorSortAt = c.Timestamp
+		f.cursorID = c.ID
+	}
+	return f, nil
+}
+
+// GetMessage loads the full cached details of a single message in workspaceID.
+func (s *Service) GetMessage(ctx context.Context, workspaceID, messageID string) (MailMessageDetail, error) {
+	if !id.IsValid(id.PrefixMessage, messageID) {
+		return MailMessageDetail{}, ErrMessageNotFound
+	}
+	row, err := s.store.Queries().GetMailMessage(ctx, sqlcgen.GetMailMessageParams{
+		WorkspaceID: workspaceID,
+		ID:          messageID,
+	})
+	if errors.Is(err, sql.ErrNoRows) {
+		return MailMessageDetail{}, ErrMessageNotFound
+	}
+	if err != nil {
+		return MailMessageDetail{}, err
+	}
+	if row.BodyFetched == 0 {
+		// Older than the local-copy window: download the body now.
+		if row, err = s.EnsureMessageBody(ctx, workspaceID, messageID); err != nil {
+			return MailMessageDetail{}, err
+		}
+	}
+	if row.RawBlobSha256 != "" {
+		// Opening a message counts as using its body, so eviction keeps it.
+		_ = s.store.WriteQueries().TouchMailBlob(ctx, sqlcgen.TouchMailBlobParams{
+			LastAccessedAt: db.FormatTime(s.clock.Now().UTC()),
+			WorkspaceID:    workspaceID,
+			Sha256:         row.RawBlobSha256,
+		})
+	}
+	return messageDetailFromRow(row), nil
+}
+
+// UpdateMessage commits local flag updates (currently read/unread) and enqueues
+// a durable IMAP UID STORE write-back job in the same SQLite transaction.
+func (s *Service) UpdateMessage(ctx context.Context, workspaceID, userID, messageID string, params UpdateMessageParams) (MailMessageDetail, error) {
+	if !id.IsValid(id.PrefixMessage, messageID) {
+		return MailMessageDetail{}, ErrMessageNotFound
+	}
+	if params.IsRead == nil {
+		return MailMessageDetail{}, fmt.Errorf("%w: provide at least one field to update", ErrInvalidMessage)
+	}
+
+	var (
+		detail  MailMessageDetail
+		change  wsync.Change
+		acctID  string
+		folder  sqlcgen.MailFolder
+		hasFold bool
+	)
+	err := s.store.WriteTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
+		if err := ensureActiveWorkspaceTx(ctx, q, userID, workspaceID); err != nil {
+			return err
+		}
+		existing, err := q.GetMailMessage(ctx, sqlcgen.GetMailMessageParams{
+			WorkspaceID: workspaceID,
+			ID:          messageID,
+		})
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrMessageNotFound
+		}
+		if err != nil {
+			return err
+		}
+
+		currentETag := mailMessageETag(existing.ID, existing.Version)
+		if params.IfMatch != "" && !etagMatches(params.IfMatch, currentETag) {
+			return &VersionConflictError{CurrentETag: currentETag}
+		}
+
+		wantRead := *params.IsRead
+		flags := decodeStringSlice(existing.FlagsJson)
+		flags = setIMAPFlag(flags, string(imap.FlagSeen), wantRead)
+		flagsJSON, err := json.Marshal(flags)
+		if err != nil {
+			return err
+		}
+
+		nowStr := db.FormatTime(s.clock.Now().UTC())
+		updated, err := q.UpdateMailMessageReadState(ctx, sqlcgen.UpdateMailMessageReadStateParams{
+			IsRead:      boolToInt64(wantRead),
+			FlagsJson:   string(flagsJSON),
+			UpdatedAt:   nowStr,
+			WorkspaceID: workspaceID,
+			ID:          messageID,
+		})
+		if err != nil {
+			return err
+		}
+		if err := q.RefreshMailFolderCounts(ctx, sqlcgen.RefreshMailFolderCountsParams{
+			UpdatedAt:   nowStr,
+			WorkspaceID: workspaceID,
+			ID:          updated.FolderID,
+		}); err != nil {
+			return err
+		}
+		if f, err := q.GetMailFolder(ctx, sqlcgen.GetMailFolderParams{
+			WorkspaceID: workspaceID,
+			ID:          updated.FolderID,
+		}); err == nil {
+			acctID = updated.MailAccountID
+			folder = f
+			hasFold = true
+		}
+
+		detail = messageDetailFromRow(updated)
+		ch, err := wsync.AppendChangeTx(ctx, q, s.clock, wsync.AppendInput{
+			WorkspaceID:  workspaceID,
+			Pillar:       "mail",
+			ResourceType: "mail_message",
+			ResourceID:   updated.ID,
+			ParentID:     updated.FolderID,
+			Op:           wsync.OpUpsert,
+			ETag:         detail.ETag,
+		})
+		if err != nil {
+			return err
+		}
+		change = ch
+
+		// A local (POP3) account's read state lives only in Outpost.
+		local, err := localAccountTx(ctx, q, workspaceID, existing.MailAccountID)
+		if err != nil {
+			return err
+		}
+		if s.jobs != nil && !local {
+			// The write-back stores only if the message is unchanged on the
+			// server since the mod-sequence this change was based on.
+			var base int64
+			if existing.Uidvalidity != 0 {
+				f, err := q.GetMailFolder(ctx, sqlcgen.GetMailFolderParams{WorkspaceID: workspaceID, ID: existing.FolderID})
+				if err != nil && !errors.Is(err, sql.ErrNoRows) {
+					return err
+				}
+				base = max(existing.Modseq, f.HighestModseq)
+			}
+			payload, err := json.Marshal(storeFlagsPayload{
+				MessageID: updated.ID,
+				Items: []storeFlagsItem{{
+					MessageID:       updated.ID,
+					FolderID:        existing.FolderID,
+					BaseUIDValidity: existing.Uidvalidity,
+					BaseModSeq:      base,
+					PriorFlags:      storedFlags(existing.FlagsJson),
+				}},
+			})
+			if err != nil {
+				return err
+			}
+			if _, err := s.jobs.EnqueueTx(ctx, q, jobs.EnqueueInput{
+				WorkspaceID: workspaceID,
+				Pool:        jobs.PoolIO,
+				Kind:        KindStoreFlags,
+				DedupeKey:   fmt.Sprintf("%s:%s:%d", KindStoreFlags, updated.ID, updated.Version),
+				Payload:     payload,
+				MaxAttempts: flagJobMaxAttempts + triageSpareAttempts,
+			}); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return MailMessageDetail{}, err
+	}
+	if s.syncSvc != nil {
+		s.syncSvc.NotifyChange(change)
+	}
+	if hasFold && s.sse != nil {
+		s.sse.PublishMailCountsUpdated(workspaceID, sse.MailCountsUpdatedEvent{
+			AccountID: acctID,
+			Folders: []sse.MailFolderCounts{{
+				FolderID:    folder.ID,
+				UnreadCount: folder.UnreadCount,
+				TotalCount:  folder.TotalCount,
+			}},
+		})
+	}
+	return detail, nil
+}
+
+// GetMessageSource reads the raw RFC 5322 message from the zstd content-addressed
+// blob store and returns both parsed headers and the original raw source text.
+func (s *Service) GetMessageSource(ctx context.Context, workspaceID, messageID string) (MailMessageSourceResource, error) {
+	// messageRow downloads the body when it is not stored.
+	row, raw, err := s.messageRow(ctx, workspaceID, messageID)
+	if err != nil {
+		return MailMessageSourceResource{}, err
+	}
+
+	parsed, _ := ParseMIME(raw)
+	headers := parsed.Headers
+	if headers == nil {
+		headers = []MailHeader{}
+	}
+
+	truncated := false
+	displayBytes := raw
+	if len(displayBytes) > maxSourceDisplayBytes {
+		displayBytes = displayBytes[:maxSourceDisplayBytes]
+		truncated = true
+	}
+
+	return MailMessageSourceResource{
+		ID:        row.ID,
+		Headers:   headers,
+		Raw:       string(displayBytes),
+		Truncated: truncated,
+		SizeBytes: int64(len(raw)),
+	}, nil
+}
+
+func folderFromRow(r sqlcgen.MailFolder) MailFolderResource {
+	return MailFolderResource{
+		ID:           r.ID,
+		AccountID:    r.MailAccountID,
+		IMAPName:     r.ImapName,
+		DisplayName:  r.DisplayName,
+		Delimiter:    r.Delimiter,
+		Role:         r.Role,
+		DetectedRole: r.DetectedRole,
+		Selectable:   r.Selectable,
+		UnreadCount:  r.UnreadCount,
+		TotalCount:   r.TotalCount,
+		LastSyncedAt: r.LastSyncedAt,
+	}
+}
+
+func messageSummaryFromRow(r sqlcgen.MailMessage) MailMessageSummary {
+	var from *MailAddress
+	if r.FromAddress != "" || r.FromName != "" {
+		from = &MailAddress{Name: r.FromName, Address: r.FromAddress}
+	}
+	return MailMessageSummary{
+		ID:             r.ID,
+		AccountID:      r.MailAccountID,
+		FolderID:       r.FolderID,
+		ThreadID:       r.ThreadID,
+		UID:            r.Uid,
+		Subject:        r.Subject,
+		From:           from,
+		To:             decodeAddressSlice(r.ToJson),
+		Snippet:        r.Snippet,
+		SentAt:         r.SentAt,
+		ReceivedAt:     r.ReceivedAt,
+		SortAt:         firstNonEmpty(r.SortAt, r.ReceivedAt),
+		ResurfacedAt:   r.ResurfacedAt,
+		IsRead:         r.IsRead != 0,
+		IsFlagged:      r.IsFlagged != 0,
+		IsAnswered:     r.IsAnswered != 0,
+		IsDraft:        r.IsDraft != 0,
+		HasAttachments: r.HasAttachments != 0,
+		HasHTML:        r.HasHtml != 0,
+		SizeBytes:      r.SizeBytes,
+		ETag:           mailMessageETag(r.ID, r.Version),
+	}
+}
+
+func messageDetailFromRow(r sqlcgen.MailMessage) MailMessageDetail {
+	return MailMessageDetail{
+		MailMessageSummary: messageSummaryFromRow(r),
+		FromList:           decodeAddressSlice(r.FromJson),
+		Cc:                 decodeAddressSlice(r.CcJson),
+		Bcc:                decodeAddressSlice(r.BccJson),
+		ReplyTo:            decodeAddressSlice(r.ReplyToJson),
+		MessageID:          r.MessageIDHeader,
+		InReplyTo:          r.InReplyTo,
+		References:         decodeStringSlice(r.ReferencesJson),
+		Flags:              decodeStringSlice(r.FlagsJson),
+		TextBody:           r.TextBody,
+		Attachments:        decodeAttachmentSlice(r.AttachmentsJson),
+		BodyFetched:        r.BodyFetched != 0,
+	}
+}
+
+func mailMessageETag(messageID string, version int64) string {
+	return fmt.Sprintf(`"%s-%d"`, messageID, version)
+}
+
+func decodeAddressSlice(raw string) []MailAddress {
+	if raw == "" || raw == "[]" {
+		return []MailAddress{}
+	}
+	var out []MailAddress
+	if err := json.Unmarshal([]byte(raw), &out); err != nil || out == nil {
+		return []MailAddress{}
+	}
+	return out
+}
+
+func decodeStringSlice(raw string) []string {
+	if raw == "" || raw == "[]" {
+		return []string{}
+	}
+	var out []string
+	if err := json.Unmarshal([]byte(raw), &out); err != nil || out == nil {
+		return []string{}
+	}
+	return out
+}
+
+func decodeAttachmentSlice(raw string) []MailAttachmentMeta {
+	if raw == "" || raw == "[]" {
+		return []MailAttachmentMeta{}
+	}
+	var out []MailAttachmentMeta
+	if err := json.Unmarshal([]byte(raw), &out); err != nil || out == nil {
+		return []MailAttachmentMeta{}
+	}
+	return out
+}
+
+func setIMAPFlag(flags []string, flag string, present bool) []string {
+	out := make([]string, 0, len(flags)+1)
+	found := false
+	for _, f := range flags {
+		if strings.EqualFold(f, flag) {
+			if present && !found {
+				out = append(out, flag)
+				found = true
+			}
+			continue
+		}
+		out = append(out, f)
+	}
+	if present && !found {
+		out = append(out, flag)
+	}
+	slices.Sort(out)
+	return out
+}
+
+func boolToInt64(v bool) int64 {
+	if v {
+		return 1
+	}
+	return 0
+}
