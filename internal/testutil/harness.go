@@ -164,6 +164,10 @@ func WithJobRegistrar(fn func(*jobs.Manager) error) Option {
 	return func(o *configOptions) { o.registerJobs = fn }
 }
 
+// testJobLeaseDuration is the job lease a test Instance gets by default:
+// longer than any jump a test makes on the fake clock.
+const testJobLeaseDuration = 100 * 365 * 24 * time.Hour
+
 // WithJobLeaseDuration overrides the job lease duration.
 func WithJobLeaseDuration(d time.Duration) Option {
 	return func(o *configOptions) { o.jobLeaseDuration = d }
@@ -231,6 +235,14 @@ func NewTestInstance(t testing.TB, opts ...Option) *TestInstance {
 	// for real. Every other test starts on a ready-made database.
 	if cfg.dataDir == "" && !envDataDir && cfg.migrationsFS == nil && !cfg.deferStart && !cfg.freshDB {
 		seedMigratedDB(t, dataDir)
+	}
+
+	// A test moves the fake clock in jumps, and a jump past the lease while
+	// a job is running fails that job as abandoned, however healthy it is.
+	// Tests get a lease no jump reaches. One that checks lease expiry sets
+	// its own with WithJobLeaseDuration.
+	if cfg.jobLeaseDuration <= 0 {
+		cfg.jobLeaseDuration = testJobLeaseDuration
 	}
 
 	fc := clock.NewFake(cfg.startTime)

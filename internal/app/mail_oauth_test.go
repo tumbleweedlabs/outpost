@@ -12,7 +12,6 @@ import (
 	"net/http/httptest"
 	"net/netip"
 	"net/url"
-	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -21,7 +20,6 @@ import (
 
 	"github.com/emersion/go-imap/v2"
 
-	"github.com/tumbleweedlabs/outpost/internal/db"
 	"github.com/tumbleweedlabs/outpost/internal/httpapi"
 	"github.com/tumbleweedlabs/outpost/internal/id"
 	"github.com/tumbleweedlabs/outpost/internal/mail"
@@ -330,33 +328,6 @@ func (f *mailOAuthFixture) addAccount(t *testing.T) mail.MailAccountResource {
 // assertNoTokenLeaked checks no access or refresh token the provider issued
 // appears in the given API responses and event frames, the logs, or any
 // database column in the clear.
-// advanceWhenSyncsSettled moves the clock on once no account sync is queued
-// or running and the next poll is waiting for its time. Moving the clock an
-// hour under a running sync would expire its job lease, and a sync asked for
-// afterwards would join that job and fail with it.
-func (f *mailOAuthFixture) advanceWhenSyncsSettled(t *testing.T, d time.Duration) {
-	t.Helper()
-	for {
-		var syncs, polls int
-		now := db.FormatTime(f.ti.Clock.Now())
-		if err := f.ti.DB.Reader().QueryRowContext(t.Context(), `SELECT
-			(SELECT count(*) FROM jobs WHERE kind = ? AND status IN ('queued', 'running')),
-			(SELECT count(*) FROM jobs WHERE kind = ? AND status = 'queued' AND run_at > ?)`,
-			mail.KindSyncAccount, mail.KindPollAccounts, now,
-		).Scan(&syncs, &polls); err != nil {
-			t.Fatalf("count sync and poll jobs: %v", err)
-		}
-		if syncs == 0 && polls > 0 {
-			break
-		}
-		if err := t.Context().Err(); err != nil {
-			t.Fatalf("timed out waiting for syncs to settle (%d syncs queued or running, %d polls waiting): %v", syncs, polls, err)
-		}
-		runtime.Gosched()
-	}
-	f.ti.Clock.Advance(d)
-}
-
 // waitSyncSucceeded waits for a sync a poll or Reconnect started to succeed.
 // Syncs that failed before the fix the caller made may still be reporting,
 // so their failures are skipped.
@@ -537,8 +508,7 @@ func TestMailOAuthGmailSignInHTTP(t *testing.T) {
 	assertRefused(t, resp, body, "the sign-in expired")
 
 	postSyncNow(t, f.isolationFixture, acct.ID, http.StatusAccepted, "")
-	frames := f.stream.collectUntilJob(t, mail.KindSyncAccount, "succeeded")
-	findFrame(t, frames, sse.EventSyncStatus, syncStatus(acct.ID, "ready"))
+	frames := f.stream.collectUntilSyncReady(t, acct.ID)
 	seen = append(seen, framesText(frames))
 
 	// Sending signs in to SMTP with the token.
@@ -681,8 +651,15 @@ func TestMailOAuthTokenEndpointDownKeepsRetryingHTTP(t *testing.T) {
 	acct := f.addAccount(t)
 
 	f.token.set(func(e *mailTokenEndpoint) { e.down = true })
+	// The connection that watches for new mail, and any sync still going,
+	// sign in with a token that is still good. Count sign-ins from after
+	// they are done.
+	if _, err := f.box.WaitConnections(t.Context(), func(c fakemail.ConnStats) bool { return c.Idling == 1 }); err != nil {
+		t.Fatalf("wait for the watching connection: %v", err)
+	}
+	f.waitSyncsSettled(t)
 	attempts := f.box.LoginAttempts()
-	f.advanceWhenSyncsSettled(t, tokenLifetime)
+	f.ti.Clock.Advance(tokenLifetime)
 	triggerMailSyncAndWaitSSE(t, f.isolationFixture, f.stream, f.aliceCookie, acct.ID, "failed")
 	got, raw := getMailAccountHTTP(t, f.isolationFixture, acct.ID)
 	if got.State != "error" || !strings.Contains(got.LastError, "try again") {

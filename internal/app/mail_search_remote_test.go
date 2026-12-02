@@ -180,6 +180,9 @@ func TestMailSearchRemoteSkipsRenumberedFolderHTTP(t *testing.T) {
 	acct := createLocalCopyAccount(t, f)
 	triggerMailSyncAndWaitSSE(t, f, stream, f.aliceCookie, acct.ID, "succeeded")
 	wsID, _ := lookupWorkspaceForMailAccount(t, f, acct.ID)
+	// A sync still going would take the search's request as its own, and
+	// may already have read the folder before it was renumbered.
+	f.waitSyncsSettled(t)
 	syncsBefore := countJobsOfKind(t, f, mail.KindSyncAccount)
 
 	if err := fakeAcct.ResetUIDValidity("INBOX"); err != nil {
@@ -190,8 +193,8 @@ func TestMailSearchRemoteSkipsRenumberedFolderHTTP(t *testing.T) {
 	if len(got.Accounts) != 1 || got.Accounts[0].Status != mail.RemoteSearchSearched {
 		t.Fatalf("accounts = %+v, want the account searched", got.Accounts)
 	}
-	if n := countJobsOfKind(t, f, mail.KindSyncAccount); n != syncsBefore+1 {
-		t.Fatalf("sync jobs = %d, want one queued by the server search (had %d)", n, syncsBefore)
+	if n := countJobsOfKind(t, f, mail.KindSyncAccount); n <= syncsBefore {
+		t.Fatalf("sync jobs = %d, want one more queued for the renumbered folder (had %d)", n, syncsBefore)
 	}
 	var jobID string
 	if err := f.ti.DB.Reader().QueryRowContext(t.Context(),

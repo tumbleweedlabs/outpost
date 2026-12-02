@@ -318,6 +318,7 @@ func TestCalendarImportResumesAfterCommittedBatchHTTP(t *testing.T) {
 	probeStarted := make(chan struct{})
 	aborted := make(chan struct{})
 	f := newIsolationFixture(t, testutil.WithDataDir(dataDir), testutil.WithStartTime(start),
+		testutil.WithJobLeaseDuration(jobs.DefaultLeaseDuration),
 		testutil.WithJobRegistrar(func(manager *jobs.Manager) error {
 			return manager.Register("test.import_abort_probe", jobs.PoolIO, func(ctx context.Context, _ jobs.RunContext) error {
 				close(probeStarted)
@@ -376,6 +377,7 @@ func TestCalendarImportResumesAfterCommittedBatchHTTP(t *testing.T) {
 	}
 
 	f.ti = testutil.NewTestInstance(t, testutil.WithDataDir(dataDir),
+		testutil.WithJobLeaseDuration(jobs.DefaultLeaseDuration),
 		testutil.WithStartTime(start.Add(jobs.DefaultLeaseDuration+time.Second)))
 	f.aliceCookie = loginAccount(t, f.ti, "alice", isolationPassword)
 	got := awaitCalendarImport(t, f, location)

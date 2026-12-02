@@ -43,7 +43,7 @@ func (s *mailSSEStream) collectUntilJob(t *testing.T, kind, wantStatus string) [
 			switch ev.Status {
 			case "succeeded", "failed", "cancelled":
 				if ev.Status != wantStatus {
-					t.Fatalf("job %s (%s) finished %q, want %q (err=%v)", ev.JobID, ev.Kind, ev.Status, wantStatus, ev.LastError)
+					t.Fatalf("job %s (%s) finished %q, want %q (err=%s)", ev.JobID, ev.Kind, ev.Status, wantStatus, jobError(ev.LastError))
 				}
 				return frames
 			}
@@ -60,6 +60,19 @@ func hasFrame(frames []sseFrame, name string, match func([]byte) bool) bool {
 		}
 	}
 	return false
+}
+
+// collectUntilSyncReady returns the frames up to the account sync that ends
+// "ready". A sync that was overtaken while it ran (new mail reported by the
+// account's open connection, a Reconnect) ends without that status and
+// queues the next sync, so one finished sync is not always the last.
+func (s *mailSSEStream) collectUntilSyncReady(t *testing.T, accountID string) []sseFrame {
+	t.Helper()
+	frames := s.collectUntilJob(t, mail.KindSyncAccount, "succeeded")
+	for !hasFrame(frames, sse.EventSyncStatus, syncStatus(accountID, "ready")) {
+		frames = append(frames, s.collectUntilJob(t, mail.KindSyncAccount, "succeeded")...)
+	}
+	return frames
 }
 
 func findFrame(t *testing.T, frames []sseFrame, name string, match func([]byte) bool) []byte {
@@ -265,30 +278,45 @@ func TestMailFolderSyncAnotherDeviceHTTP(t *testing.T) {
 
 			// Alice has Outpost open, so the account is checked within 3
 			// minutes. The counts and status go out as small SSE events.
-			f.ti.Clock.Advance(3 * time.Minute)
-			frames := stream.collectUntilJob(t, mail.KindSyncAccount, "succeeded")
-			// The account's open connection can report the other device's
-			// changes while this sync runs. The sync then ends "syncing" and
-			// a second one ends "ready", so read on until that status.
-			for !hasFrame(frames, sse.EventSyncStatus, syncStatus(acct.ID, "ready")) {
-				frames = append(frames, stream.collectUntilJob(t, mail.KindSyncAccount, "succeeded")...)
-			}
-			data := findFrame(t, frames, sse.EventMailCountsUpdated, countsFor(acct.ID, inbox.ID, 0, 1))
-			for _, leak := range []string{"Read elsewhere", "Body of", "samira@"} {
-				if strings.Contains(string(data), leak) {
-					t.Fatalf("mail.counts_updated carried message content %q: %s", leak, data)
+			f.advanceWhenSyncsSettled(t, 3*time.Minute)
+			// The open connection may have synced part of this already, so
+			// the counts can arrive over several events. Read on until the
+			// newest count for each folder is the final one and the deleted
+			// folder is gone.
+			want := map[string][2]int64{inbox.ID: {0, 1}, archive.ID: {1, 2}, project.ID: {2, 2}}
+			caughtUp := func(frames []sseFrame) bool {
+				got := map[string][2]int64{}
+				for _, frame := range frames {
+					if frame.Event != sse.EventMailCountsUpdated {
+						continue
+					}
+					for _, leak := range []string{"Read elsewhere", "Body of", "samira@"} {
+						if strings.Contains(frame.Data, leak) {
+							t.Fatalf("mail.counts_updated carried message content %q: %s", leak, frame.Data)
+						}
+					}
+					var counts sse.MailCountsUpdatedEvent
+					if err := json.Unmarshal([]byte(frame.Data), &counts); err != nil {
+						t.Fatal(err)
+					}
+					if counts.AccountID != acct.ID {
+						continue
+					}
+					for _, c := range counts.Folders {
+						got[c.FolderID] = [2]int64{c.UnreadCount, c.TotalCount}
+					}
 				}
+				for id, w := range want {
+					if got[id] != w {
+						return false
+					}
+				}
+				_, listed := listMailFoldersHTTP(t, f, f.aliceCookie, acct.ID)["Old"]
+				return !listed
 			}
-			var counts sse.MailCountsUpdatedEvent
-			if err := json.Unmarshal(data, &counts); err != nil {
-				t.Fatal(err)
-			}
-			gotCounts := map[string][2]int64{}
-			for _, c := range counts.Folders {
-				gotCounts[c.FolderID] = [2]int64{c.UnreadCount, c.TotalCount}
-			}
-			if gotCounts[archive.ID] != [2]int64{1, 2} || gotCounts[project.ID] != [2]int64{2, 2} {
-				t.Fatalf("counts event = %+v, want archive 1/2 and project 2/2", counts)
+			frames := stream.collectUntilSyncReady(t, acct.ID)
+			for !caughtUp(frames) {
+				frames = append(frames, stream.collectUntilJob(t, mail.KindSyncAccount, "succeeded")...)
 			}
 
 			after := subjectsInFolder(t, f, f.aliceCookie, inbox.ID)

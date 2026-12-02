@@ -173,7 +173,7 @@ func TestMailUserSuspendStopsSyncUntilReactivatedHTTP(t *testing.T) {
 	// A poll while suspended signs in to nothing.
 	logins := s.box.LoginAttempts()
 	polls := countSucceededPollJobs(t, f)
-	f.ti.Clock.Advance(16 * time.Minute)
+	advanceAfterPollQueued(t, f, 16*time.Minute)
 	waitForPollJobCount(t, f, polls+1)
 	waitForNoPendingJobs(t, f, mail.KindSyncAccount)
 	if got := s.box.LoginAttempts(); got != logins {
@@ -185,7 +185,7 @@ func TestMailUserSuspendStopsSyncUntilReactivatedHTTP(t *testing.T) {
 
 	setUserStatusHTTP(t, f, f.alice.ID, "active")
 	polls = countSucceededPollJobs(t, f)
-	f.ti.Clock.Advance(16 * time.Minute)
+	advanceAfterPollQueued(t, f, 16*time.Minute)
 	waitForPollJobCount(t, f, polls+1)
 	waitForNoPendingJobs(t, f, mail.KindSyncAccount)
 	if cachedSubjectCount(t, f, "Arrives after reactivation") != 1 {

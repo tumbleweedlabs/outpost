@@ -109,6 +109,63 @@ func jobError(lastError *string) string {
 	return *lastError
 }
 
+// waitJobs waits until a job of each kind has succeeded, in whichever order
+// they finish. Two jobs started by one action can finish either way round,
+// and waiting for them one after the other loses the event of the one that
+// finished first.
+func (s *mailSSEStream) waitJobs(t *testing.T, kinds ...string) {
+	t.Helper()
+	pending := make(map[string]bool, len(kinds))
+	for _, k := range kinds {
+		pending[k] = true
+	}
+	for len(pending) > 0 {
+		select {
+		case <-t.Context().Done():
+			t.Fatalf("test context ended waiting for jobs %v: %v", pending, t.Context().Err())
+		case err := <-s.errCh:
+			t.Fatalf("SSE stream error waiting for jobs %v: %v", pending, err)
+		case frame, ok := <-s.events:
+			if !ok {
+				t.Fatalf("SSE stream closed waiting for jobs %v", pending)
+			}
+			if frame.Event != sse.EventJobUpdated {
+				continue
+			}
+			var ev sse.JobUpdatedEvent
+			if err := json.Unmarshal([]byte(frame.Data), &ev); err != nil || !pending[ev.Kind] {
+				continue
+			}
+			switch ev.Status {
+			case "succeeded":
+				delete(pending, ev.Kind)
+			case "failed", "cancelled":
+				t.Fatalf("job %s (%s) finished with status %q, want succeeded (err=%s)", ev.JobID, ev.Kind, ev.Status, jobError(ev.LastError))
+			}
+		}
+	}
+}
+
+// waitSyncStatus waits for the account's sync.status event with this state.
+func (s *mailSSEStream) waitSyncStatus(t *testing.T, accountID, state string) {
+	t.Helper()
+	for {
+		select {
+		case <-t.Context().Done():
+			t.Fatalf("test context ended waiting for sync.status %q: %v", state, t.Context().Err())
+		case err := <-s.errCh:
+			t.Fatalf("SSE stream error waiting for sync.status %q: %v", state, err)
+		case frame, ok := <-s.events:
+			if !ok {
+				t.Fatalf("SSE stream closed before sync.status %q", state)
+			}
+			if frame.Event == sse.EventSyncStatus && syncStatus(accountID, state)([]byte(frame.Data)) {
+				return
+			}
+		}
+	}
+}
+
 func (s *mailSSEStream) waitJob(t *testing.T, matchJobID, matchKind, wantStatus string) sse.JobUpdatedEvent {
 	t.Helper()
 	for {
@@ -147,6 +204,10 @@ func (s *mailSSEStream) waitJob(t *testing.T, matchJobID, matchKind, wantStatus 
 
 func triggerMailSyncAndWaitSSE(t *testing.T, f isolationFixture, stream *mailSSEStream, cookie *http.Cookie, accountID, wantStatus string) {
 	t.Helper()
+	// A sync asked for while one is going joins it, and that one may have
+	// read the mailbox before the change the caller just made. Wait for it
+	// to finish so this request gets a sync of its own.
+	waitForNoPendingJobs(t, f, mail.KindSyncAccount)
 	resp, body := doJSONReq(t, f.ti, http.MethodPost, mailAccountsPath+"/"+accountID+"/sync", nil, cookie, sameOriginHeaders(f.ti))
 	assertAccountStatus(t, resp, body, http.StatusAccepted, "")
 	var accepted struct {
@@ -488,6 +549,7 @@ func TestMailInboxSyncPollReadAndWriteBackHTTP(t *testing.T) {
 	// Two minutes in, the poller runs but enqueues no sync: the poll job's
 	// transaction is where a sync would be enqueued, so its success is the
 	// point to look.
+	f.waitSyncsSettled(t)
 	prevPolls := countSucceededPollJobs(t, f)
 	prevSyncs := countJobsOfKind(t, f, mail.KindSyncAccount)
 	f.ti.Clock.Advance(2 * time.Minute)
@@ -497,7 +559,7 @@ func TestMailInboxSyncPollReadAndWriteBackHTTP(t *testing.T) {
 	}
 
 	// Two more minutes crosses the 3-minute active interval.
-	f.ti.Clock.Advance(2 * time.Minute)
+	advanceAfterPollQueued(t, f, 2*time.Minute)
 	stream.waitJob(t, "", mail.KindSyncAccount, "succeeded")
 
 	afterPoll := listMailMessagesHTTP(t, f, f.aliceCookie, "")
@@ -692,9 +754,15 @@ func TestMailInboxBatchedSyncDedupeAndAuthFailureHTTP(t *testing.T) {
 		"imap_username": "alice@example.test",
 		"imap_password": badPass,
 	})
-	triggerMailSyncAndWaitSSE(t, f, stream, f.aliceCookie, badAcct.ID, "failed")
+	// The sign-in is refused for this sync or for the account's open
+	// connection, whichever gets there first. Either one pauses the account
+	// and says so, and a sync that starts after the pause does nothing and
+	// succeeds. So the pause is what to wait on, not a failed job.
+	resp, body := doJSONReq(t, f.ti, http.MethodPost, mailAccountsPath+"/"+badAcct.ID+"/sync", nil, f.aliceCookie, sameOriginHeaders(f.ti))
+	assertAccountStatus(t, resp, body, http.StatusAccepted, "")
+	stream.waitSyncStatus(t, badAcct.ID, "auth_error")
 
-	resp, body := doJSONReq(t, f.ti, http.MethodGet, mailAccountsPath+"/"+badAcct.ID, nil, f.aliceCookie, nil)
+	resp, body = doJSONReq(t, f.ti, http.MethodGet, mailAccountsPath+"/"+badAcct.ID, nil, f.aliceCookie, nil)
 	assertAccountStatus(t, resp, body, http.StatusOK, "")
 	gotBad := decodeIsolation[mail.MailAccountResource](t, body)
 	if gotBad.State != "reauthorization_required" || gotBad.LastError == "" {

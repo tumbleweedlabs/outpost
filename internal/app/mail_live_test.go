@@ -13,6 +13,7 @@ import (
 
 	"github.com/emersion/go-imap/v2"
 
+	"github.com/tumbleweedlabs/outpost/internal/db"
 	"github.com/tumbleweedlabs/outpost/internal/mail"
 	"github.com/tumbleweedlabs/outpost/internal/mail/fakemail"
 	"github.com/tumbleweedlabs/outpost/internal/sse"
@@ -769,6 +770,40 @@ func waitForNoPendingMailJobs(t *testing.T, f isolationFixture, accountID string
 		}
 		if err := t.Context().Err(); err != nil {
 			t.Fatalf("timed out waiting for mail jobs to settle (remaining=%d): %v", n, err)
+		}
+		runtime.Gosched()
+	}
+}
+
+// advanceWhenSyncsSettled moves the clock on once no account sync is queued
+// or running and the next poll is waiting for its time. Moving the clock
+// under a running sync leaves the poll that follows to join that sync, which
+// may have read the mailbox before the change the test is waiting on.
+func (f isolationFixture) advanceWhenSyncsSettled(t *testing.T, d time.Duration) {
+	t.Helper()
+	f.waitSyncsSettled(t)
+	f.ti.Clock.Advance(d)
+}
+
+// waitSyncsSettled waits until no account sync is queued or running and the
+// next poll is waiting for its time.
+func (f isolationFixture) waitSyncsSettled(t *testing.T) {
+	t.Helper()
+	for {
+		var syncs, polls int
+		now := db.FormatTime(f.ti.Clock.Now())
+		if err := f.ti.DB.Reader().QueryRowContext(t.Context(), `SELECT
+			(SELECT count(*) FROM jobs WHERE kind = ? AND status IN ('queued', 'running')),
+			(SELECT count(*) FROM jobs WHERE kind = ? AND status = 'queued' AND run_at > ?)`,
+			mail.KindSyncAccount, mail.KindPollAccounts, now,
+		).Scan(&syncs, &polls); err != nil {
+			t.Fatalf("count sync and poll jobs: %v", err)
+		}
+		if syncs == 0 && polls > 0 {
+			return
+		}
+		if err := t.Context().Err(); err != nil {
+			t.Fatalf("timed out waiting for syncs to settle (%d syncs queued or running, %d polls waiting): %v", syncs, polls, err)
 		}
 		runtime.Gosched()
 	}

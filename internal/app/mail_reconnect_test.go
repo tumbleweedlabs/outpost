@@ -154,8 +154,7 @@ func TestMailReconnectPauseAndResumeHTTP(t *testing.T) {
 	if bytes.Contains(body, []byte(rotated)) {
 		t.Fatal("Reconnect response leaked the password")
 	}
-	frames = f.stream.collectUntilJob(t, mail.KindSyncAccount, "succeeded")
-	findFrame(t, frames, sse.EventSyncStatus, syncStatus(f.account.ID, "ready"))
+	frames = f.stream.collectUntilSyncReady(t, f.account.ID)
 	if _, err := f.box.WaitConnections(t.Context(), func(s fakemail.ConnStats) bool { return s.Idling == 1 }); err != nil {
 		t.Fatalf("wait for IDLE after Reconnect: %v", err)
 	}
@@ -273,7 +272,9 @@ func TestMailReconnectUploadsDraftsSavedWhilePausedHTTP(t *testing.T) {
 	}
 
 	// A draft saved while paused stays local: its upload ends without
-	// signing in.
+	// signing in. A sync that began before the pause may still sign in, so
+	// the count starts once none is going.
+	f.waitSyncsSettled(t)
 	attempts := f.box.LoginAttempts()
 	f.createDraft(t, map[string]any{"subject": "Written while paused", "body_html": "<p>Keep me</p>"})
 	f.ti.Clock.Advance(mail.DraftSyncDebounce)

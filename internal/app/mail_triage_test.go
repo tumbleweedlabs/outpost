@@ -389,10 +389,13 @@ func TestMailTriageMoveFallbackHTTP(t *testing.T) {
 // its own earlier copy and expunge the only one.
 func TestMailTriageMoveRetryKeepsOriginal(t *testing.T) {
 	t.Parallel()
-	a := newTriageAccount(t, fakemail.Options{DisableMove: true}, func(s *fakemail.Account) {
+	// No IDLE: with it the server reports the deleted folder at once, and a
+	// sync could drop the folder locally before the move is tried.
+	a := newTriageAccount(t, fakemail.Options{DisableMove: true, DisableIdle: true}, func(s *fakemail.Account) {
 		deliverSubject(t, s, "INBOX", "Keep safe")
 	}, testutil.WithJobBaseBackoff(time.Hour))
 	msg := a.local(t, "INBOX")["Keep safe"]
+	waitForNoPendingJobs(t, a.f, mail.KindSyncAccount)
 
 	// The destination is gone on the server, so the first attempt fails.
 	if err := a.server.DeleteMailbox("Archive"); err != nil {

@@ -351,9 +351,10 @@ func TestMailIdentityMovesDraftAcrossAccountsHTTP(t *testing.T) {
 		len(moved.To) != 1 || len(moved.Attachments) != 1 || moved.Attachments[0].ID != file.ID {
 		t.Fatalf("moved draft = %+v", moved)
 	}
-	f.syncDrafts(t)
-	// The old account's copy is removed by a cleanup job on that account.
-	f.stream.waitJob(t, "", mail.KindCleanupDraft, "succeeded")
+	// The new copy is saved by the drafts sync and the old account's copy is
+	// removed by a cleanup job on that account. They finish in either order.
+	f.ti.Clock.Advance(mail.DraftSyncDebounce)
+	f.stream.waitJobs(t, mail.KindSyncDraft, mail.KindCleanupDraft)
 	if left := f.remoteDrafts(t); len(left) != 0 {
 		t.Fatalf("the first account's Drafts still holds %d messages", len(left))
 	}
