@@ -101,6 +101,14 @@ func openMailSSE(t *testing.T, f isolationFixture, cookie *http.Cookie) *mailSSE
 	return &mailSSEStream{events: events, errCh: errCh}
 }
 
+// jobError is the text of a job's last error, or "none".
+func jobError(lastError *string) string {
+	if lastError == nil {
+		return "none"
+	}
+	return *lastError
+}
+
 func (s *mailSSEStream) waitJob(t *testing.T, matchJobID, matchKind, wantStatus string) sse.JobUpdatedEvent {
 	t.Helper()
 	for {
@@ -129,7 +137,7 @@ func (s *mailSSEStream) waitJob(t *testing.T, matchJobID, matchKind, wantStatus 
 			switch ev.Status {
 			case "succeeded", "failed", "cancelled":
 				if ev.Status != wantStatus {
-					t.Fatalf("job %s (%s) finished with status %q, want %q (err=%v)", ev.JobID, ev.Kind, ev.Status, wantStatus, ev.LastError)
+					t.Fatalf("job %s (%s) finished with status %q, want %q (err=%s)", ev.JobID, ev.Kind, ev.Status, wantStatus, jobError(ev.LastError))
 				}
 				return ev
 			}

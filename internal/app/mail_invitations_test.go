@@ -171,7 +171,7 @@ func waitSendAndFollowupSync(t *testing.T, stream *mailSSEStream) {
 					continue
 				}
 				if ev.Status != "succeeded" {
-					t.Fatalf("job %s (%s) finished with status %q, want succeeded (err=%v)", ev.JobID, ev.Kind, ev.Status, ev.LastError)
+					t.Fatalf("job %s (%s) finished with status %q, want succeeded (err=%s)", ev.JobID, ev.Kind, ev.Status, jobError(ev.LastError))
 				}
 				if ev.Kind == mail.KindSendMessage {
 					sent = true

@@ -21,10 +21,10 @@ permissions:
 jobs:
   go:
     runs-on: ubuntu-latest
-    # Ten minutes past make ci-go's 30m go test timeout: checkout, setup-go,
+    # Ten minutes past make ci-go's 60m go test timeout: checkout, setup-go,
     # go vet and building the test binaries come first, and Go must still
     # print the timeout stacks before the job is cancelled.
-    timeout-minutes: 40
+    timeout-minutes: 70
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-go@v6

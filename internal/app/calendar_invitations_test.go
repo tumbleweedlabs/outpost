@@ -39,7 +39,7 @@ func waitSends(t *testing.T, stream *mailSSEStream, n int) {
 			case "succeeded":
 				n--
 			case "failed", "cancelled":
-				t.Fatalf("send job %s finished with status %q (err=%v)", ev.JobID, ev.Status, ev.LastError)
+				t.Fatalf("send job %s finished with status %q (err=%s)", ev.JobID, ev.Status, jobError(ev.LastError))
 			}
 		}
 	}
