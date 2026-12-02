@@ -73,7 +73,7 @@ dev-logs:
 dev-address:
 	@go run ./cmd/outpost-dev address
 
-.PHONY: preflight-setup ci-go ci-go-vet ci-go-rest ci-go-app ci-contract ci-contract-checks ci-e2e test-go-test-shardtest-interop interop-setup check-land-group check-renumber-migrations check-interop-scripts check-new-tests test-check-new-tests test-clean-worktrees preflight
+.PHONY: preflight-setup ci-go ci-go-vet ci-go-rest ci-go-app ci-contract ci-contract-checks ci-e2e test-go-test-shard test-interop interop-setup check-land-group check-renumber-migrations check-interop-scripts check-new-tests test-check-new-tests test-clean-worktrees preflight
 
 # Set PLAYWRIGHT_INSTALL_FLAGS=--with-deps on Linux hosts that need Chromium system libraries.
 preflight-setup:
@@ -98,9 +98,16 @@ ci-go-vet:
 # The package slow enough to need slicing.
 GO_SLICED_PACKAGE = ./internal/app/
 
-# Every package except the sliced one.
+# Every package except the sliced one. The list is made first and checked, so
+# a failed go list stops the job instead of leaving nothing to test.
 ci-go-rest:
-	go list ./... | grep -v '/internal/app$$' | xargs go test -race -json -timeout=30m
+	@all=$$(go list -race ./...) || exit 1; \
+	rest=$$(printf '%s\n' "$$all" | grep -v '/internal/app$$'); \
+	[ -n "$$rest" ] || { echo "ci-go-rest: no packages to test" >&2; exit 1; }; \
+	[ "$$(printf '%s\n' "$$all" | wc -l)" -eq "$$(( $$(printf '%s\n' "$$rest" | wc -l) + 1 ))" ] || \
+		{ echo "ci-go-rest: expected to leave out exactly one package, internal/app" >&2; exit 1; }; \
+	echo "go test -race -json -timeout=30m <every package but internal/app>"; \
+	go test -race -json -timeout=30m $$rest
 
 # One slice of internal/app: make ci-go-app SHARD=2/4.
 ci-go-app:

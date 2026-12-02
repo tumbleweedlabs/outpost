@@ -50,6 +50,7 @@ func TestBravo(t *testing.T)   {}
 func TestCharlie(t *testing.T) {}
 func TestDelta(t *testing.T)   {}
 func TestEcho(t *testing.T)    {}
+func TestÉclair(t *testing.T)  {}
 func TestAlphabet(t *testing.T) {
 	t.Run("sub", func(t *testing.T) {})
 }
@@ -60,10 +61,10 @@ func Example_golf() {
 }
 GO
 
-want=$(printf '%s\n' Example_golf FuzzFoxtrot TestAlpha TestAlphabet TestBravo TestCharlie TestDelta TestEcho)
+want=$(printf '%s\n' Example_golf FuzzFoxtrot TestAlpha TestAlphabet TestBravo TestCharlie TestDelta TestEcho TestÉclair)
 
 # The slices together hold every test once, for several slice counts.
-for total in 1 2 3 8; do
+for total in 1 2 3 9; do
     got=""
     for ((i = 1; i <= total; i++)); do
         got+=$("$script" --list ./pkg/ "$i/$total")$'\n'
@@ -75,7 +76,7 @@ done
 # A slice runs its own tests and no others, and a name that starts another
 # name (TestAlpha, TestAlphabet) does not pull the longer one in.
 mine=$("$script" --list ./pkg/ 1/4 | LC_ALL=C sort)
-ran=$("$script" ./pkg/ 1/4 -v 2>/dev/null | sed -n -E 's/^=== RUN +([A-Za-z0-9_]+)$/\1/p' | LC_ALL=C sort -u)
+ran=$("$script" ./pkg/ 1/4 -v 2>/dev/null | sed -n -E 's/^=== RUN +([^[:space:]/]+)$/\1/p' | LC_ALL=C sort -u)
 [[ $ran == "$mine" ]] || fail "slice 1/4 ran '$(echo "$ran" | tr '\n' ' ')', listed '$(echo "$mine" | tr '\n' ' ')'"
 
 # A failing test fails its slice.
@@ -97,8 +98,8 @@ for bad in "0/4" "5/4" "2" "a/b" "1/0"; do
         fail "accepted slice '$bad'"
     fi
 done
-if "$script" --list ./pkg/ 9/9 >/dev/null 2>&1; then
-    fail "accepted an empty slice (9 of 9 with 8 tests)"
+if "$script" --list ./pkg/ 10/10 >/dev/null 2>&1; then
+    fail "accepted an empty slice (10 of 10 with 9 tests)"
 fi
 if "$script" --list ./missing/ 1/2 >/dev/null 2>&1; then
     fail "accepted a package that does not exist"
