@@ -1,5 +1,156 @@
 # Changelog
 
+## v0.3.0-beta
+
+This release adds Email. A User connects the mailboxes they already have
+(Gmail, Microsoft 365, Fastmail, iCloud, any IMAP/SMTP server, or POP3) and
+reads, triages, searches and sends mail in Outpost. Outpost is a mail client,
+not a mail server: the mail stays with the provider, so phones and other mail
+apps keep working beside it. See the
+[v0.3.0-beta release verification](docs/releases/v0.3.0-beta.md) for the
+upgrade steps and checks.
+
+- Connect a Mail Account in **Settings → Mail → Add a Mail Account**. Pick a
+  preset (Gmail, Microsoft 365, Fastmail, iCloud, Generic IMAP/SMTP or
+  POP3/SMTP), sign in with a password, an app password or OAuth, and run
+  **Test connection** before saving. Gmail and Microsoft 365 OAuth use the
+  provider sign-in apps an Admin adds under **Settings → Sync & DAV →
+  Provider sign-in (OAuth)**. **Advanced TLS & local bridge** trusts a pinned
+  certificate, or allows a plain connection to a loopback address only, for
+  bridges such as Proton Mail Bridge. Passwords and tokens are encrypted
+  under the User's key and never appear in logs, API responses or change
+  events.
+- Outpost keeps a local copy of recent mail (30 days, 90 days, a year or all
+  mail; 90 days by default) and downloads older messages when they are
+  opened. It syncs every folder, hears new INBOX mail at once over IMAP
+  `IDLE` while someone is using Outpost, and polls otherwise. Reading ahead
+  never marks mail read. Cached IMAP mail is capped at 1 GB per Workspace,
+  oldest-used first. POP3 mail is never evicted, because Outpost may hold
+  the only copy.
+- HTML mail is cleaned on the server and shown in a locked-down frame.
+  Remote images stay blocked until the User loads them for one message or
+  always for a sender. They load through a proxy that refuses private,
+  loopback and cloud-metadata addresses. An Admin can switch the proxy off
+  under **Admin → General → Remote images in mail**.
+- Email has three desktop layouts (reading pane on the right, reading pane
+  below, or list only), stacks the list and the message on narrow screens,
+  and groups replies into conversations (this can be turned off). With two
+  or more accounts it opens on All Inboxes, beside Flagged, Drafts, Sent and
+  All Mail across accounts.
+- Triage works on one conversation or a selection: mark read or unread,
+  flag, archive, delete, move to a folder, and create, rename or delete
+  folders. Changes show at once and reach the provider in the background.
+  When the provider has changed the same message, the provider wins.
+  Keyboard shortcuts (`J`, `K`, `E`, `#`, `R`, `A`, `F`, `C`, `S`, `U`, `V`,
+  `X`, `B`, `/`) can be changed in **Settings → Keyboard Shortcuts**. Shortcuts in
+  different pillars can now share a key, and each works only while its
+  pillar is open.
+- The composer writes rich text or plain text, with To, Cc and Bcc chips,
+  signatures and several Sending Identities per account. Drafts save as you
+  type and sync to the provider's Drafts folder. Send waits for Undo (5
+  seconds by default; 0, 10 or 30 in Settings), then goes through an Outbox
+  that retries temporary errors and keeps failed messages with Retry, Edit
+  and Discard. Reply, Reply All and Forward keep the conversation together.
+- Scheduled Send delivers later, and Snooze hides a conversation until a
+  chosen time (Later today, Tomorrow, Next week or a custom time), then
+  brings it back unread at the top. A new reply wakes it early.
+- Email links to the other pillars. Attachments open in the Drive preview
+  and **Save to Drive**. The composer attaches Drive files or inserts a
+  Share Link, and offers the Share Link for files over the size limit.
+  Recipient suggestions put saved Contacts first, then people you have
+  written to. **Add to Contacts** saves a sender. Email links in Contacts and
+  Calendar open the Outpost composer.
+- Invitations show as a card with **Accept**, **Maybe** and **Decline**. On a
+  synced Calendar the provider sends the reply; otherwise Outpost saves the
+  event and sends the reply itself. Events on local Outpost Calendars can now
+  invite people and send updates and cancellations through a Mail Account.
+  Nothing is emailed unless the User asks for it.
+- Email search covers subject, people, attachment names and body text, with
+  operators such as `from:`, `to:`, `has:`, `is:`, `in:`, `before:` and
+  `after:`. Email appears in
+  unified search and the Command Palette (`mail:` limits results to Email).
+  **Search older mail on server** asks the provider for mail outside the
+  local copy.
+- The Email rail badge shows a count, a dot or nothing. The tab title can
+  show the unread count. Desktop notifications are opt-in under
+  **Settings → Notifications**.
+- POP3 accounts choose what happens to mail left on the server: leave it
+  there (the default), delete it after a number of days, or delete it once
+  downloaded. Deleting on the server when Trash is emptied is a separate,
+  off-by-default choice. Outpost deletes a message on the server only after
+  it is safely saved locally.
+- A rejected password pauses that account and shows **Reconnect**. **Remove
+  account** deletes the account's cached mail, search entries, drafts,
+  Outbox and credentials from Outpost and leaves the provider mailbox as it
+  is. For POP3 it warns when some mail exists only in Outpost.
+
+### Upgrading from v0.2.0-alpha
+
+- Stop v0.2.0-alpha and back up the data directory, Master Key and storage
+  root. Start v0.3.0-beta on the same data. On first start it saves the old
+  database as `backups/pre-migration/outpost-pre-migration-v47-*.db`, then
+  migrates to schema 68. Accounts, credentials, App Passwords, Drive, Notes,
+  Share Links, Calendars, Contacts and Sync Connections carry over. Email
+  needs no setup to upgrade and opens empty until a User connects a Mail
+  Account.
+- To go back, restore all three v0.2.0-alpha backups. The automatic snapshot
+  holds only the database: to use it, keep the Master Key and storage in
+  place, delete `outpost.db`, `outpost.db-wal` and `outpost.db-shm`, and copy
+  the snapshot to `<data.dir>/outpost.db`. Mail Accounts and everything made
+  after the upgrade are lost. The provider mailboxes are not affected.
+- See [Upgrading from v0.2.0-alpha](docs/releases/v0.3.0-beta.md#upgrading-from-v020-alpha)
+  for the details and how the upgrade was checked.
+
+### API changes since v0.2.0-alpha
+
+Outpost is still before 1.0, so a release may change existing responses.
+Compared with the v0.2 contract:
+
+- `GET`, `POST` and `PUT /api/v1/admin/sync/oauth-applications` can return
+  provider `microsoft365`. Clients with a closed list of providers must
+  accept it.
+- `GET /api/v1/events` sends a new event, `mail.counts_updated`, with unread
+  counts. Clients that reject unknown event types must accept or ignore it.
+- `sync.status` events also report Mail Accounts, with `pillar: "mail"` and a
+  `mac_` connection ID. `GET /api/v1/sync/changes` and change events include
+  `pillar: "mail"` with the resource types `mail_account`, `mail_folder`,
+  `mail_message`, `mail_draft` and `mail_outbox`. The contract describes
+  these fields as open strings, so a contract diff does not show this.
+- Existing responses gain required fields: `features.mail` in
+  `GET /api/v1/me/capabilities`; `mail` in `GET /api/v1/search`; and
+  `mail_badge_mode`, `mail_conversation_grouping`,
+  `mail_desktop_notifications`, `mail_layout`, `mail_mark_read_delay`,
+  `mail_tab_title_count` and `mail_undo_send_seconds` in
+  `/api/v1/me/preferences` and `PUT /api/v1/me/preferences/shortcuts`.
+  Regenerate clients that decode strictly.
+- Calendar event responses gain an optional `organizer`.
+  `POST`, `PATCH` and `DELETE` on Calendar events accept optional
+  `send_invitations_from` and `send_invitations_to` query parameters.
+  Leaving them out sends no email, as before.
+- Everything else is new: 69 operations under `/api/v1/mail/...`, the
+  optional `mail_invite_calendar_id` preference and the Admin setting
+  `mail_remote_image_proxy`. The [OpenAPI contract](api/openapi.json) and
+  [generated TypeScript types](web/src/api/schema.d.ts) describe this
+  release. The additive-only API policy starts at Outpost 1.0.
+
+### Development
+
+- `cmd/outpost-fakemail` is a small IMAP, POP3 and SMTP server for tests.
+  `make build-binary` builds it next to `outpost`, and the Chromium suite
+  connects to it through the real Local bridge option.
+- `make test-interop` also runs the Mail tests against real Dovecot and
+  Mailpit servers in containers. Specs that touch `internal/mail` run it before their PR opens.
+- `scripts/test-release-upgrade.py` works for any release: it populates data
+  with the old binary, including a Calendar and a Contact when the old
+  release has them, upgrades with the candidate, checks Email with no Mail
+  Accounts, then rolls back with the automatic snapshot and upgrades again.
+  `OUTPOST_UPGRADE_PORT` picks its port.
+- `scripts/test-docker.sh` also checks that Email answers with no Mail
+  Accounts in the packaged image.
+- A Chromium test checks that every Email control has a name screen readers
+  can announce, and that a message can be opened and a new message started
+  from the keyboard alone.
+
 ## v0.2.0-alpha
 
 This release adds Calendar and Contacts. Native apps sync them over CalDAV

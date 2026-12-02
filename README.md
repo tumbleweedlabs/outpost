@@ -118,7 +118,8 @@ Run the **Docker smoke** GitHub Actions workflow manually, or run
 the image, tests actual HEIC, TIFF, PDF, and video previews, and checks setup
 and sign-in across a restart and container replacement using a disposable
 Compose project. It also creates a Calendar event and a Contact, finds them
-through search, and reads them over CalDAV and CardDAV with an App Password.
+through search, and reads them over CalDAV and CardDAV with an App Password,
+and checks that Mail answers with no Mail Accounts connected.
 Set `OUTPOST_IMAGE` to an image tag to test that image instead of building
 one. The regular PR workflow runs independently.
 
@@ -139,7 +140,11 @@ leave the Master Key and storage in place, delete `outpost.db`,
 snapshot to `<data.dir>/outpost.db`. Either way, anything created after the
 upgrade is lost. Each release's notes in `docs/releases/` list
 what changes. See
+[upgrading from v0.2.0-alpha](docs/releases/v0.3.0-beta.md#upgrading-from-v020-alpha)
+and
 [upgrading from v0.1.0-alpha](docs/releases/v0.2.0-alpha.md#upgrading-from-v010-alpha).
+An upgrade needs no Mail setup: Email opens empty until a User connects an
+account.
 
 ## Calendar, Contacts and sync
 
@@ -171,6 +176,44 @@ on both sides, Outpost keeps both as a Sync Conflict for the User to settle.
 Followed provider collections stay hidden from native apps until the User
 turns them on. Feeds and providers on private networks are refused unless an
 Admin allows their exact origin in Instance sync settings.
+
+## Mail
+
+Outpost is a mail client, not a mail server. Each User connects their own
+mailboxes in **Settings → Mail → Add a Mail Account**, which is also linked
+from the Email sidebar. The presets are Gmail, Microsoft 365, Fastmail,
+iCloud, Generic IMAP/SMTP and POP3/SMTP. Mail stays on the provider, so
+phones and other mail apps keep working beside Outpost.
+
+- **Fastmail, iCloud and most IMAP servers** sign in with an app password
+  from the provider. **Test connection** checks the settings before the
+  account is saved.
+- **Gmail** signs in with Google once an Admin has added a Google OAuth
+  application, or with a Google app password. The same Google application
+  serves Calendar, Contacts and Mail: in Google Cloud, add the
+  `https://mail.google.com/` scope to its consent screen, and keep
+  `<OUTPOST_PUBLIC_URL>/api/v1/sync/oauth/callback` as a redirect URI.
+- **Microsoft 365 and Outlook.com** only sign in with Microsoft. An Admin
+  registers an application in the Microsoft Entra admin center with the
+  redirect URI `<OUTPOST_PUBLIC_URL>/api/v1/sync/oauth/callback`, the
+  delegated permissions `IMAP.AccessAsUser.All`, `SMTP.Send` and
+  `offline_access`, and a client secret, then adds it as a Microsoft 365
+  application.
+
+Admins add both kinds under **Settings → Sync & DAV → Provider sign-in
+(OAuth)**. A mail server on the same machine that only speaks plain IMAP,
+such as a local bridge, can be used through **Advanced TLS & local bridge**;
+Outpost allows a plain connection to a loopback address only. How much mail
+Outpost keeps on disk is described in [Mail storage](#mail-storage).
+
+Remote images in mail are blocked until the User loads them. They then load
+through Outpost's image proxy, which refuses private network addresses. An
+Admin can turn the proxy off in **Admin → General → Remote images in mail**,
+and images then load straight from the sender's server with no referrer.
+
+`make test-interop` tests the mail client against real Dovecot and Mailpit
+servers in Docker (see "Protocol interop" below). Checks against real
+providers are in [the release checklist](docs/release-checklist.md#mail-accounts).
 
 ## Drive search
 
