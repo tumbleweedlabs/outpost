@@ -7,12 +7,30 @@ Automated CI cannot drive these apps. Record each run in the results table at
 the end of its section, and link the table from the release notes in
 `docs/releases/`.
 
-## Docker image
+## Docker image and upgrade, on x86-64
 
-Day-to-day work and review run from source with `make dev`, so nothing before
-the release builds the image. Build and smoke-test it once, on the commit
-being tagged: run the **Docker smoke** GitHub Actions workflow, or
-`bash scripts/test-docker.sh` locally (README, "Docker").
+Releases are built on an arm64 Mac, and most Instances run on x86-64. Once
+per release, on the commit being tagged, run the **Release checks** GitHub
+Actions workflow. It runs on GitHub's x86-64 Linux machine and never on a PR
+or a push:
+
+```sh
+gh workflow run release-checks.yml --ref <commit's branch or tag> \
+  -f previous=<last release's tag or commit> -f version=<version, no v>
+```
+
+- **Docker image** builds the image and runs `bash scripts/test-docker.sh`
+  on it (README, "Docker").
+- **Upgrade from the last release** builds the last release from `previous`,
+  builds the candidate the way the published binary is built, and runs
+  `scripts/test-release-upgrade.py` with `--expect-mail`: upgrade, roll back
+  to the pre-migration snapshot, upgrade again.
+  A release with no new migrations takes no snapshot, so the last release
+  then runs on the same data instead.
+
+Day-to-day work and review run from source with `make dev`, so nothing
+before the release builds the image. Both scripts also run locally, but a
+run on this Mac does not exercise the x86-64 build.
 
 ## Calendar and contacts apps (CalDAV and CardDAV)
 
