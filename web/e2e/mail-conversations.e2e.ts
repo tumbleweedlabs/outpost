@@ -77,6 +77,8 @@ test('shows mail from the first sync without a reload', async ({ page, context, 
   );
   const inbox = page.getByTestId('mail-sidebar').getByRole('navigation', { name: 'Mail Accounts' }).getByRole('button', { name: /^Inbox\b/ });
   let heldFirstList = false;
+  let firstListAnswered!: () => void;
+  const firstListHasAnswered = new Promise<void>((resolve) => (firstListAnswered = resolve));
   await page.route(
     (url) => url.pathname === '/api/v1/mail/conversations' || url.pathname === '/api/v1/mail/messages',
     async (route) => {
@@ -86,10 +88,14 @@ test('shows mail from the first sync without a reload', async ({ page, context, 
       listRead();
       await expect(inbox.locator('.mail-nav-count')).toHaveText('1');
       await route.fulfill({ response });
+      firstListAnswered();
     },
   );
 
   await page.goto('/mail');
+  // The message can show from a later list before the held answer lands. Wait for the held
+  // answer, so the check below proves the out-of-date answer did not replace the list.
+  await firstListHasAnswered;
   await expect(page.getByTestId('mail-list-pane').getByRole('button', { name: /First sync arrives/ })).toBeVisible();
 });
 
