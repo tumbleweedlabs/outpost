@@ -101,7 +101,7 @@ func countUpcomingOrganizedEventsForAccount(ctx context.Context, deps Dependenci
 	count := 0
 	for _, raw := range payloads {
 		key := organizerAddressKey(raw)
-		if key == "" || !lost[key] {
+		if key == "" || !lost[key] || !calendar.HasGuests(raw) {
 			continue
 		}
 		upcoming, err := calendar.HasUpcomingOccurrence(ctx, raw, now)

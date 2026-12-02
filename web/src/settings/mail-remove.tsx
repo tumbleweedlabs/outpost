@@ -115,6 +115,8 @@ export function MailRemoveAccount({ userID, account, onRemoved }: {
               checkResponse(
                 await apiClient.DELETE('/api/v1/mail/accounts/{id}', { params: { path: { id: account.id } } }),
               );
+              setOpen(false);
+              client.removeQueries({ queryKey: previewKey, exact: true });
               dialog.current?.close();
               onRemoved(account);
               await client.invalidateQueries({ queryKey: ['mail', userID] });

@@ -557,6 +557,15 @@ func TestMailAccountRemovalPreviewHTTP(t *testing.T) {
 	}, "")
 	createCalendarEventHTTP(t, f.isolationFixture, map[string]any{
 		"calendar_id": cal.ID,
+		"icalendar": icalEvent("org-no-guests@example.test", "Organizer with no guests",
+			"DTSTART:"+utc(now.Add(24*time.Hour)),
+			"DTEND:"+utc(now.Add(25*time.Hour)),
+			"ORGANIZER:mailto:"+f.account.Email,
+			"ATTENDEE:mailto:"+f.account.Email,
+		),
+	}, "")
+	createCalendarEventHTTP(t, f.isolationFixture, map[string]any{
+		"calendar_id": cal.ID,
 		"icalendar": icalEvent("someone-else@example.test", "Other organizer",
 			"DTSTART:"+utc(now.Add(24*time.Hour)),
 			"DTEND:"+utc(now.Add(25*time.Hour)),

@@ -457,3 +457,13 @@ func OrganizerAddress(raw string) string {
 	}
 	return eventOrganizer(cal)
 }
+
+// HasGuests reports whether raw names at least one attendee other than its
+// organizer. Unreadable payloads return false.
+func HasGuests(raw string) bool {
+	cal, err := decodeCalendar(raw)
+	if err != nil {
+		return false
+	}
+	return len(eventAttendees(cal, eventOrganizer(cal))) > 0
+}

@@ -31,6 +31,7 @@
   .mail-remove-body {
     @apply grid gap-2 py-3 text-sm leading-relaxed;
   }
+  /* Keep the empty live region in the accessibility tree without adding a grid gap. */
   .mail-remove-events:empty {
     position: absolute;
   }

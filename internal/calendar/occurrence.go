@@ -343,7 +343,10 @@ func HasUpcomingOccurrence(ctx context.Context, raw string, now time.Time) (bool
 			return !end.at.Before(from)
 		})
 	if err != nil {
-		return false, err
+		if ctx.Err() != nil {
+			return false, ctx.Err()
+		}
+		return false, nil
 	}
 	return len(expansion.Occurrences) > 0, nil
 }
