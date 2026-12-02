@@ -10,6 +10,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"log"
 	"net"
 	"net/http"
 	"net/netip"
@@ -72,7 +73,10 @@ func run(parentCtx context.Context, args []string, stdout io.Writer) error {
 	}
 
 	srv, err := fakemail.Start(fakemail.Options{
-		EnablePlain:         true,
+		EnablePlain: true,
+		// The IMAP server reports a dropped connection or a handler panic
+		// only here, and the browser tests attach stderr to a failed run.
+		Logger:              log.New(os.Stderr, "imap: ", log.LstdFlags|log.Lmicroseconds),
 		ListenAddr:          *imapAddr,
 		SMTPListenAddr:      *smtpAddr,
 		POP3ListenAddr:      *pop3Addr,

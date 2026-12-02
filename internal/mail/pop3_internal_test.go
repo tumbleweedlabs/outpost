@@ -722,14 +722,15 @@ func TestPOP3FoldersAreLocal(t *testing.T) {
 }
 
 // A connection whose watch has stopped stays open when its context is
-// cancelled straight after: dialPOP3 stops the watch and the caller then
-// cancels the connect timeout while the session goes on.
-func TestPOP3ConnWatchStopKeepsConnectionOpen(t *testing.T) {
+// cancelled straight after: a dial stops the watch and the caller then
+// cancels the connect timeout while the session goes on. IMAP, SMTP and POP3
+// connections share the watch.
+func TestConnWatchStopKeepsConnectionOpen(t *testing.T) {
 	t.Parallel()
 	for range 500 {
 		client, server := net.Pipe()
 		ctx, cancel := context.WithCancel(t.Context())
-		stop := closeConnOnDone(ctx, client)
+		stop := cancelConnOnDone(ctx, client)
 		stop()
 		cancel()
 		go func() { _, _ = server.Write([]byte("+OK\r\n")) }()

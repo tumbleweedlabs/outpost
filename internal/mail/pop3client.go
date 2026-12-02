@@ -114,7 +114,7 @@ func (s *Service) dialPOP3(ctx context.Context, cfg IMAPConnectConfig) (*pop3Con
 		}
 		conn, err = policy.DialContext(ctx, "tcp", addr)
 		if err == nil {
-			done := closeConnOnDone(ctx, conn)
+			done := cancelConnOnDone(ctx, conn)
 			var tlsConn net.Conn
 			tlsConn, err = pop3StartTLS(conn, policy.TLSConfig(host, pinnedTLS))
 			done()
@@ -133,7 +133,7 @@ func (s *Service) dialPOP3(ctx context.Context, cfg IMAPConnectConfig) (*pop3Con
 		return nil, classifyDialError(err, localBridge)
 	}
 	c := &pop3Conn{conn: conn, br: bufio.NewReader(conn)}
-	done := closeConnOnDone(ctx, conn)
+	done := cancelConnOnDone(ctx, conn)
 	_, err = c.status("greeting")
 	done()
 	if err != nil {
@@ -171,16 +171,7 @@ func pop3StartTLS(conn net.Conn, cfg *tls.Config) (net.Conn, error) {
 func (c *pop3Conn) Close() error { return c.conn.Close() }
 
 // watch closes the connection when ctx ends, so a blocked read returns.
-func (c *pop3Conn) watch(ctx context.Context) func() { return closeConnOnDone(ctx, c.conn) }
-
-// closeConnOnDone closes conn when ctx ends, until the returned stop runs.
-// Once stop returns, conn is never closed by it, so the caller may cancel
-// ctx and keep using conn. (cancelConnOnDone's stop does not wait, so a
-// cancel straight after it can still close the connection.)
-func closeConnOnDone(ctx context.Context, conn net.Conn) func() {
-	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
-	return func() { stop() }
-}
+func (c *pop3Conn) watch(ctx context.Context) func() { return cancelConnOnDone(ctx, c.conn) }
 
 func (c *pop3Conn) send(line string) error {
 	_ = c.conn.SetWriteDeadline(time.Now().Add(pop3IdleTimeout))
