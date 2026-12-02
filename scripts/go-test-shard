@@ -17,6 +17,8 @@ Usage: scripts/go-test-shard [--list] <package> <index>/<total> [go test flags..
 Runs slice <index> of <total> of <package>'s tests:
   go test [flags] -run '^(TestA|TestB)$' <package>
 <index> counts from 1. --list prints the slice's test names and exits.
+The tests are listed with -race alone, so a build tag among the flags does
+not add its tests to any slice.
 EOF
     exit 2
 }
@@ -37,7 +39,7 @@ readonly index=${BASH_REMATCH[1]} total=${BASH_REMATCH[2]}
 # The list comes from a race build, the one the run uses, so the package is
 # compiled once.
 listing=$(go test -race -list '.*' "$pkg") || die "could not list the tests in $pkg"
-names=$(printf '%s\n' "$listing" | grep -E '^(Test|Example|Fuzz)[A-Za-z0-9_]*$' | LC_ALL=C sort -u || true)
+names=$(printf '%s\n' "$listing" | grep -E '^(Test|Example|Fuzz)[^[:space:]]*$' | LC_ALL=C sort -u || true)
 [[ -n $names ]] || die "$pkg has no tests to slice"
 
 picked=$(printf '%s\n' "$names" | awk -v i="$index" -v n="$total" '(NR - 1) % n == i - 1')
