@@ -1,26 +1,8 @@
 import type { BrowserContext, Locator, Page } from '@playwright/test';
-import { admin, connectLocalBridgeMailAccount, expect, post, test, type FakeMailServer } from './instance';
+import { addRecipient, connectSendingAccount, expect, post, test, type FakeMailServer } from './instance';
 
 type DriveItem = { id: string; name: string; size_bytes: number };
 type ShareLink = { id: string; url?: string; permission: string; password_protected: boolean; expires_at?: string | null };
-
-// connect sets Alice up with an account that sends through the fake SMTP
-// server at once (no Undo delay).
-async function connect(context: BrowserContext, origin: string, fakeMail: FakeMailServer) {
-  await post(context, origin, '/auth/setup', admin);
-  const account = await connectLocalBridgeMailAccount(context, origin, fakeMail, {
-    name: 'Personal',
-    smtp_host: fakeMail.smtpHost,
-    smtp_port: fakeMail.smtpPort,
-    smtp_security: 'local_bridge',
-  });
-  const prefs = await context.request.get(origin + '/api/v1/me/preferences');
-  await expect(await context.request.patch(origin + '/api/v1/me/preferences', {
-    headers: { Origin: origin, 'If-Match': prefs.headers().etag! },
-    data: { mail_undo_send_seconds: 0 },
-  })).toBeOK();
-  return account;
-}
 
 async function uploadToDrive(context: BrowserContext, origin: string, name: string, data: Buffer) {
   const response = await context.request.post(origin + '/api/v1/drive/items/upload', {
@@ -38,10 +20,7 @@ async function startMessage(page: Page, subject: string) {
   await page.keyboard.press('c');
   const sheet = page.getByTestId('compose-sheet');
   await expect(sheet).toBeVisible();
-  const to = sheet.getByLabel('To', { exact: true });
-  await to.fill('bob@example.test');
-  await to.press('Enter');
-  await expect(sheet.getByRole('list', { name: 'To recipients' })).toContainText('bob@example.test');
+  await addRecipient(sheet, 'bob@example.test');
   await sheet.getByLabel('Subject', { exact: true }).fill(subject);
   const body = sheet.getByTestId('compose-body');
   await body.click();
@@ -67,7 +46,7 @@ async function shareLinks(context: BrowserContext, origin: string) {
 }
 
 test('attaches a Drive file to a message on the server and sends it', async ({ page, context, origin, fakeMail }) => {
-  await connect(context, origin, fakeMail);
+  await connectSendingAccount(context, origin, fakeMail);
   await uploadToDrive(context, origin, 'itinerary.txt', Buffer.from('Day 1: Ridge trail\n'));
   const sheet = await startMessage(page, 'Trip plan');
 
@@ -93,7 +72,7 @@ test('attaches a Drive file to a message on the server and sends it', async ({ p
 });
 
 test('inserts a password-protected, expiring Share Link into the message', async ({ page, context, origin, fakeMail }) => {
-  await connect(context, origin, fakeMail);
+  await connectSendingAccount(context, origin, fakeMail);
   await uploadToDrive(context, origin, 'maps.pdf', Buffer.from('%PDF-1.4\nmaps\n'));
   const sheet = await startMessage(page, 'Maps');
 
@@ -131,7 +110,7 @@ test.describe('with small limits', () => {
   test.use({ driveMaxSimpleUploadBytes: 10_000, fakeMailSMTPMaxMessageBytes: 10_000 });
 
   test('offers a Share Link for a Drive file too large to attach', async ({ page, context, origin, fakeMail }) => {
-    const account = await connect(context, origin, fakeMail);
+    const account = await connectSendingAccount(context, origin, fakeMail);
     // Testing the connection records what the SMTP server accepts.
     await post(context, origin, `/mail/accounts/${account.id}/test`, {});
     // 9,000 bytes fit Drive's upload limit but take 12,324 in a message.

@@ -1,24 +1,7 @@
-import type { BrowserContext, Page } from '@playwright/test';
-import { admin, connectLocalBridgeMailAccount, expect, post, test, type FakeMailServer } from './instance';
+import type { Page } from '@playwright/test';
+import { addRecipient, connectSendingAccount, expect, test, type FakeMailServer } from './instance';
 
 type Draft = { id: string; subject: string; to: { address: string; name?: string }[]; body_html: string };
-
-// connectSendingAccount sets Alice up with an account that sends through the
-// fake SMTP server. Sends leave at once unless a test sets an Undo delay.
-async function connectSendingAccount(context: BrowserContext, origin: string, fakeMail: FakeMailServer) {
-  await post(context, origin, '/auth/setup', admin);
-  await connectLocalBridgeMailAccount(context, origin, fakeMail, {
-    name: 'Personal',
-    smtp_host: fakeMail.smtpHost,
-    smtp_port: fakeMail.smtpPort,
-    smtp_security: 'local_bridge',
-  });
-  const prefs = await context.request.get(origin + '/api/v1/me/preferences');
-  await expect(await context.request.patch(origin + '/api/v1/me/preferences', {
-    headers: { Origin: origin, 'If-Match': prefs.headers().etag! },
-    data: { mail_undo_send_seconds: 0 },
-  })).toBeOK();
-}
 
 async function drafts(page: Page): Promise<Draft[]> {
   const response = await page.request.get('/api/v1/mail/drafts');
@@ -33,13 +16,6 @@ async function onlySent(fakeMail: FakeMailServer) {
   return messages[0]!;
 }
 
-async function addRecipient(page: Page, label: string, address: string) {
-  const input = page.getByTestId('compose-sheet').getByLabel(label, { exact: true });
-  await input.fill(address);
-  await input.press('Enter');
-  await expect(page.getByTestId('compose-sheet').getByRole('list', { name: `${label} recipients` })).toContainText(address);
-}
-
 test('writes a rich-text message with the C shortcut and sends it through SMTP', async ({ page, context, origin, fakeMail }) => {
   await connectSendingAccount(context, origin, fakeMail);
   await page.goto('/mail');
@@ -52,9 +28,9 @@ test('writes a rich-text message with the C shortcut and sends it through SMTP',
 
   // Cc and Bcc stay hidden until asked for.
   await expect(sheet.getByLabel('Cc', { exact: true })).toHaveCount(0);
-  await addRecipient(page, 'To', 'Samira Chen <samira@studio.example>');
+  await addRecipient(sheet, 'Samira Chen <samira@studio.example>');
   await sheet.getByRole('button', { name: 'Bcc', exact: true }).click();
-  await addRecipient(page, 'Bcc', 'hidden@example.test');
+  await addRecipient(sheet, 'hidden@example.test', 'Bcc');
   await sheet.getByLabel('Subject', { exact: true }).fill('Cabin checklist');
 
   // Markdown input rules format as you type; there is no raw mode.
@@ -116,7 +92,7 @@ test('keeps one draft open at a time, discards a draft, and checks recipients be
   await sheet.getByLabel('Subject', { exact: true }).fill('Second idea');
   await sheet.getByRole('button', { name: /^Send/ }).click();
   await expect(sheet.locator('.compose-status')).toHaveText('Add at least one recipient.');
-  await addRecipient(page, 'To', 'not-an-address');
+  await addRecipient(sheet, 'not-an-address');
   await sheet.getByRole('button', { name: /^Send/ }).click();
   await expect(sheet.locator('.compose-status')).toHaveText('not-an-address is not an email address.');
 
@@ -142,7 +118,7 @@ test('pops a draft out into its own window and sends it from there', async ({ pa
   const sheet = page.getByTestId('compose-sheet');
 
   await page.getByRole('button', { name: 'Compose', exact: true }).click();
-  await addRecipient(page, 'To', 'devon@workshop.example');
+  await addRecipient(sheet, 'devon@workshop.example');
   await sheet.getByLabel('Subject', { exact: true }).fill('Popped out');
 
   const opened = context.waitForEvent('page');
@@ -185,7 +161,7 @@ test('holds a sent message for the Undo delay, and Undo brings it back as the dr
   const notice = page.getByTestId('compose-notice');
 
   await page.getByRole('button', { name: 'Compose', exact: true }).click();
-  await addRecipient(page, 'To', 'devon@workshop.example');
+  await addRecipient(sheet, 'devon@workshop.example');
   await sheet.getByLabel('Subject', { exact: true }).fill('Second thoughts');
   await sheet.getByTestId('compose-body').click();
   await page.keyboard.type('Maybe not yet.');
