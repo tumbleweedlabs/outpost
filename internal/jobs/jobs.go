@@ -1020,6 +1020,8 @@ func (m *Manager) executeJob(job Job) {
 func (m *Manager) finishFailed(job Job, runErr error) {
 	now := m.clock.Now().UTC()
 	errMsg := runErr.Error()
+	// A failed job is otherwise only visible in the jobs table.
+	m.logger.Warn("job failed", "job_id", job.ID, "kind", job.Kind, "attempts", job.Attempts, "error", errMsg)
 	affected, err := m.store.WriteQueries().FailJob(m.execCtx, sqlcgen.FailJobParams{
 		LastError:  sql.NullString{String: errMsg, Valid: true},
 		UpdatedAt:  db.FormatTime(now),

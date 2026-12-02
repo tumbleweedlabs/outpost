@@ -387,16 +387,13 @@ func waitGreetingWithContext(ctx context.Context, conn net.Conn, client *imapcli
 	return client.WaitGreeting()
 }
 
+// cancelConnOnDone closes conn when ctx ends, so a blocked read or write
+// returns, until the returned stop runs. Once stop returns, conn is never
+// closed by it: callers stop the watch and then cancel ctx, and go on using
+// conn.
 func cancelConnOnDone(ctx context.Context, conn net.Conn) func() {
-	done := make(chan struct{})
-	go func() {
-		select {
-		case <-ctx.Done():
-			_ = conn.Close()
-		case <-done:
-		}
-	}()
-	return func() { close(done) }
+	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
+	return func() { stop() }
 }
 
 func classifyDialError(err error, localBridge bool) error {
