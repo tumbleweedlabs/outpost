@@ -150,7 +150,7 @@ func (s *Service) syncAccountFolders(
 			res.hasMore = true
 			break
 		}
-		if fingerprint != f.StatusFingerprint {
+		if !r.heldBack && fingerprint != f.StatusFingerprint {
 			if err := s.store.WriteTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
 				return q.SetMailFolderStatusFingerprint(ctx, sqlcgen.SetMailFolderStatusFingerprintParams{
 					StatusFingerprint: fingerprint,
@@ -568,11 +568,12 @@ func (s *Service) syncFolderChanges(ctx context.Context, run *accountSyncRun, f 
 	if !res.hasMore {
 		lastUID = max(lastUID, delta.maxUID)
 	}
-	changed, err := s.applyFolderDelta(ctx, run.acct, f, uidValidity, local, delta, !res.hasMore, sel.HighestModSeq, int64(lastUID))
+	changed, heldBack, err := s.applyFolderDelta(ctx, run.acct, f, uidValidity, local, delta, !res.hasMore, sel.HighestModSeq, int64(lastUID))
 	if err != nil {
 		return res, err
 	}
 	res.progressMade = res.progressMade || changed
+	res.heldBack = heldBack
 	return res, nil
 }
 
@@ -672,7 +673,10 @@ func (d *folderDelta) add(local map[imap.UID]sqlcgen.ListMailMessageFlagStatesRo
 
 // applyFolderDelta removes expunged messages, applies flag changes and, when
 // complete, records the folder's new sync point, all in one transaction with
-// one coalesced mail_folder change.
+// one coalesced mail_folder change. heldBack is true when at least one server
+// flag change was skipped because of a pending write-back or concurrent local
+// edit, so callers keep the folder's checkpoint and status fingerprint where
+// they were.
 func (s *Service) applyFolderDelta(
 	ctx context.Context,
 	acct sqlcgen.GetMailAccountForSyncRow,
@@ -683,21 +687,28 @@ func (s *Service) applyFolderDelta(
 	complete bool,
 	highestModSeq uint64,
 	lastUID int64,
-) (bool, error) {
+) (bool, bool, error) {
 	ws := acct.WorkspaceID
-	pending, err := s.pendingFlagWrites(ctx, ws)
-	if err != nil {
-		return false, err
+	if s.beforeApplyDeltaTx != nil {
+		s.beforeApplyDeltaTx()
 	}
 	nowStr := db.FormatTime(s.clock.Now().UTC())
 	var change wsync.Change
 	var changed bool
-	err = s.store.WriteTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
+	var heldBack bool
+	err := s.store.WriteTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
 		changed = false
 		// heldBack is set when a server flag state was not applied. The
 		// mod-sequence checkpoint then stays where it was, so the next sync
 		// asks for that message again instead of losing the change.
-		heldBack := false
+		heldBack = false
+		// Read pending flag write-backs inside WriteTx so a User flag change
+		// committed just before this transaction cannot slip past even when
+		// the server's flags equal the old local snapshot.
+		pending, err := pendingFlagWritesTx(ctx, q, ws)
+		if err != nil {
+			return err
+		}
 		for _, uid := range delta.vanished {
 			n, err := q.DeleteMailMessageByUID(ctx, sqlcgen.DeleteMailMessageByUIDParams{
 				WorkspaceID: ws,
@@ -781,12 +792,12 @@ func (s *Service) applyFolderDelta(
 		return nil
 	})
 	if err != nil {
-		return false, err
+		return false, false, err
 	}
 	if changed && s.syncSvc != nil {
 		s.syncSvc.NotifyChange(change)
 	}
-	return changed, nil
+	return changed, heldBack, nil
 }
 
 // touchFolderSynced records a sync that found nothing new.
@@ -805,10 +816,10 @@ func (s *Service) touchFolderSynced(ctx context.Context, acct sqlcgen.GetMailAcc
 	})
 }
 
-// pendingFlagWrites returns the IDs of messages whose flag write-back has not
-// reached the server yet.
-func (s *Service) pendingFlagWrites(ctx context.Context, workspaceID string) (map[string]bool, error) {
-	rows, err := s.store.Queries().ListPendingMailFlagWrites(ctx, sql.NullString{String: workspaceID, Valid: true})
+// pendingFlagWritesTx returns the IDs of messages whose flag write-back has
+// not reached the server yet, read inside the caller's transaction.
+func pendingFlagWritesTx(ctx context.Context, q *sqlcgen.Queries, workspaceID string) (map[string]bool, error) {
+	rows, err := q.ListPendingMailFlagWrites(ctx, sql.NullString{String: workspaceID, Valid: true})
 	if err != nil {
 		return nil, err
 	}
@@ -891,7 +902,8 @@ func allUIDSet() imap.UIDSet {
 
 // reconcileStoredMessages applies the server's current flags and expunges to
 // the messages already stored for this UIDVALIDITY. It does not move the
-// folder's checkpoint; the caller does that.
+// folder's checkpoint; the caller does that, keeping it back when heldBack is
+// true.
 func (s *Service) reconcileStoredMessages(
 	ctx context.Context,
 	client *imapclient.Client,
@@ -901,14 +913,14 @@ func (s *Service) reconcileStoredMessages(
 	uidValidity int64,
 	sel *imap.SelectData,
 	maxServerUID int64,
-) error {
+) (bool, error) {
 	rows, err := s.store.Queries().ListMailMessageFlagStates(ctx, sqlcgen.ListMailMessageFlagStatesParams{
 		WorkspaceID: acct.WorkspaceID,
 		FolderID:    f.ID,
 		Uidvalidity: uidValidity,
 	})
 	if err != nil {
-		return err
+		return false, err
 	}
 	local := make(map[imap.UID]sqlcgen.ListMailMessageFlagStatesRow, len(rows))
 	for _, r := range rows {
@@ -918,8 +930,8 @@ func (s *Service) reconcileStoredMessages(
 	// Messages newer than the UID search are left for the next sync.
 	delta, err := run.plainDelta(local, maxServerUID, sel.NumMessages)
 	if err != nil {
-		return err
+		return false, err
 	}
-	_, err = s.applyFolderDelta(ctx, acct, f, uidValidity, local, delta, false, 0, 0)
-	return err
+	_, heldBack, err := s.applyFolderDelta(ctx, acct, f, uidValidity, local, delta, false, 0, 0)
+	return heldBack, err
 }

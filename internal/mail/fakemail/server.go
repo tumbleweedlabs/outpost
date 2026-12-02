@@ -129,6 +129,7 @@ type Server struct {
 	wg              sync.WaitGroup
 	closed          bool
 	dropAfterAppend map[string]int
+	beforeCommand   func(cmd, mailbox, args string)
 
 	plainAddr    string
 	startTLSAddr string
@@ -994,6 +995,24 @@ func (s *Server) consumeDropAfterAppend(mailbox string) bool {
 	}
 	s.dropAfterAppend[mailbox]--
 	return true
+}
+
+// SetBeforeCommand registers a hook called by the IMAP proxy just before each
+// client command is handled, with the uppercase command name (e.g. "FETCH",
+// "STORE"), the selected mailbox, and the raw command arguments. Pass nil to
+// clear it. Internal server-side calls (such as Account.SetFlags) bypass the
+// proxy and never invoke the hook.
+func (s *Server) SetBeforeCommand(fn func(cmd, mailbox, args string)) {
+	s.mu.Lock()
+	s.beforeCommand = fn
+	s.mu.Unlock()
+}
+
+func (s *Server) getBeforeCommand() func(cmd, mailbox, args string) {
+	s.mu.RLock()
+	fn := s.beforeCommand
+	s.mu.RUnlock()
+	return fn
 }
 
 func (s *serverSession) Append(mailbox string, r imap.LiteralReader, options *imap.AppendOptions) (*imap.AppendData, error) {

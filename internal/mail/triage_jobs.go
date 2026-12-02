@@ -989,17 +989,60 @@ func fetchFlags(c *imapclient.Client, uid imap.UID, modseq bool) ([]imap.Flag, u
 	return nil, 0, false, nil
 }
 
-func storeFlag(c *imapclient.Client, uid imap.UID, op imap.StoreFlagsOp, flags []imap.Flag, unchangedSince uint64) error {
+type storeResult struct {
+	modSeq   uint64
+	flags    []imap.Flag
+	hasFlags bool
+}
+
+// storeFlag writes flags on one message. For a conditional store
+// (unchangedSince > 0), it asks for the untagged FETCH response so a CONDSTORE
+// server reports the exact mod-sequence of this write (RFC 7162 §3.1.3) rather
+// than relying on a later FETCH that could observe another device's change.
+func storeFlag(c *imapclient.Client, uid imap.UID, op imap.StoreFlagsOp, flags []imap.Flag, unchangedSince uint64) (storeResult, error) {
 	var set imap.UIDSet
 	set.AddNum(uid)
+	sf := &imap.StoreFlags{Op: op, Silent: unchangedSince == 0, Flags: flags}
 	var opts *imap.StoreOptions
 	if unchangedSince > 0 {
 		opts = &imap.StoreOptions{UnchangedSince: unchangedSince}
 	}
-	if err := c.Store(set, &imap.StoreFlags{Op: op, Silent: true, Flags: flags}, opts).Close(); err != nil {
-		return fmt.Errorf("imap store flags uid %d: %w", uid, err)
+	cmd := c.Store(set, sf, opts)
+	var res storeResult
+	for {
+		msg := cmd.Next()
+		if msg == nil {
+			break
+		}
+		var (
+			gotUID   imap.UID
+			gotMod   uint64
+			gotFlags []imap.Flag
+			hasFlags bool
+		)
+		for {
+			item := msg.Next()
+			if item == nil {
+				break
+			}
+			switch data := item.(type) {
+			case imapclient.FetchItemDataUID:
+				gotUID = data.UID
+			case imapclient.FetchItemDataFlags:
+				gotFlags = data.Flags
+				hasFlags = true
+			case imapclient.FetchItemDataModSeq:
+				gotMod = data.ModSeq
+			}
+		}
+		if gotUID == uid {
+			res = storeResult{modSeq: gotMod, flags: gotFlags, hasFlags: hasFlags}
+		}
 	}
-	return nil
+	if err := cmd.Close(); err != nil {
+		return storeResult{}, fmt.Errorf("imap store flags uid %d: %w", uid, err)
+	}
+	return res, nil
 }
 
 // storeMessageFlags writes one message's read and flag state.
@@ -1012,7 +1055,8 @@ func (s *Service) storeMessageFlags(ctx context.Context, c *imapclient.Client, a
 		if desired.seen {
 			op = imap.StoreFlagsAdd
 		}
-		return storeFlag(c, uid, op, []imap.Flag{imap.FlagSeen}, 0)
+		_, err := storeFlag(c, uid, op, []imap.Flag{imap.FlagSeen}, 0)
+		return err
 	}
 	prior := flagPairOf(t.item.PriorFlags)
 	intendSeen := prior.seen != desired.seen
@@ -1052,10 +1096,16 @@ func (s *Service) storeMessageFlags(ctx context.Context, c *imapclient.Client, a
 	// The change is conditional on the mod-sequence Outpost had seen when the
 	// User made it, or on Outpost's own later write to the message, whichever
 	// is newer. A mod-sequence only means something under the UIDVALIDITY it
-	// was seen with.
+	// was seen with. If the message moved after the change was queued, the
+	// item's base belongs to the old folder, so use the row's mod-sequence if
+	// one has already been recorded for its current folder and UIDVALIDITY.
 	var base uint64
-	if condstore && t.item.FolderID == t.row.FolderID && t.item.BaseUIDValidity == t.row.Uidvalidity {
-		base = uint64(max(t.item.BaseModSeq, t.row.Modseq))
+	if condstore {
+		if t.item.FolderID == t.row.FolderID && t.item.BaseUIDValidity == t.row.Uidvalidity {
+			base = uint64(max(t.item.BaseModSeq, t.row.Modseq))
+		} else if t.row.Uidvalidity > 0 && t.row.Modseq > 0 {
+			base = uint64(t.row.Modseq)
+		}
 	}
 	if base > 0 {
 		// A message changed since the base is the server's to win, even when a
@@ -1071,6 +1121,10 @@ func (s *Service) storeMessageFlags(ctx context.Context, c *imapclient.Client, a
 			}
 			return s.applyServerFlags(ctx, acct, f, t.row, server, modseq)
 		}
+		add, del = needed(flagPairOf(server))
+		if len(add) == 0 && len(del) == 0 {
+			return s.recordMessageModSeq(ctx, t.row, modseq)
+		}
 	}
 	if base == 0 {
 		server, modseq, found, err := fetchFlags(c, uid, condstore)
@@ -1084,22 +1138,24 @@ func (s *Service) storeMessageFlags(ctx context.Context, c *imapclient.Client, a
 		if done {
 			return s.recordMessageModSeq(ctx, t.row, modseq)
 		}
-		if len(add) > 0 {
-			if err := storeFlag(c, uid, imap.StoreFlagsAdd, add, 0); err != nil {
-				return err
+		add, del = needed(flagPairOf(server))
+		if condstore && modseq > 0 {
+			// Guard the STORE against another device changing the message
+			// between this FETCH and the STORE.
+			base = modseq
+		} else {
+			if len(add) > 0 {
+				if _, err := storeFlag(c, uid, imap.StoreFlagsAdd, add, 0); err != nil {
+					return err
+				}
 			}
-		}
-		if len(del) > 0 {
-			if err := storeFlag(c, uid, imap.StoreFlagsDel, del, 0); err != nil {
-				return err
+			if len(del) > 0 {
+				if _, err := storeFlag(c, uid, imap.StoreFlagsDel, del, 0); err != nil {
+					return err
+				}
 			}
+			return nil
 		}
-		if condstore {
-			if _, afterModSeq, found, err := fetchFlags(c, uid, true); err == nil && found {
-				return s.recordMessageModSeq(ctx, t.row, afterModSeq)
-			}
-		}
-		return nil
 	}
 
 	// Store only if the message is unchanged since the User's change was
@@ -1123,12 +1179,29 @@ func (s *Service) storeMessageFlags(ctx context.Context, c *imapclient.Client, a
 		return true
 	}
 	if len(add) > 0 {
-		if err := storeFlag(c, uid, imap.StoreFlagsAdd, add, base); err != nil {
+		res, err := storeFlag(c, uid, imap.StoreFlagsAdd, add, base)
+		if err != nil {
 			return err
 		}
-		server, modseq, found, err := fetchFlags(c, uid, true)
-		if err != nil || !found {
-			return err
+		if !res.hasFlags {
+			// A non-silent STORE with no untagged FETCH was refused
+			// (MODIFIED) or the message was expunged: re-read the server.
+			server, modseq, found, err := fetchFlags(c, uid, true)
+			if err != nil || !found {
+				return err
+			}
+			if done, conflict := settled(server); done && !conflict {
+				return s.recordMessageModSeq(ctx, t.row, modseq)
+			}
+			return s.applyServerFlags(ctx, acct, f, t.row, server, modseq)
+		}
+		server, modseq := res.flags, res.modSeq
+		if modseq == 0 {
+			var found bool
+			server, modseq, found, err = fetchFlags(c, uid, true)
+			if err != nil || !found {
+				return err
+			}
 		}
 		sp := flagPairOf(server)
 		_, conflict := settled(server)
@@ -1141,12 +1214,27 @@ func (s *Service) storeMessageFlags(ctx context.Context, c *imapclient.Client, a
 		base = modseq
 	}
 	if len(del) > 0 {
-		if err := storeFlag(c, uid, imap.StoreFlagsDel, del, base); err != nil {
+		res, err := storeFlag(c, uid, imap.StoreFlagsDel, del, base)
+		if err != nil {
 			return err
 		}
-		server, modseq, found, err := fetchFlags(c, uid, true)
-		if err != nil || !found {
-			return err
+		if !res.hasFlags {
+			server, modseq, found, err := fetchFlags(c, uid, true)
+			if err != nil || !found {
+				return err
+			}
+			if done, conflict := settled(server); done && !conflict {
+				return s.recordMessageModSeq(ctx, t.row, modseq)
+			}
+			return s.applyServerFlags(ctx, acct, f, t.row, server, modseq)
+		}
+		server, modseq := res.flags, res.modSeq
+		if modseq == 0 {
+			var found bool
+			server, modseq, found, err = fetchFlags(c, uid, true)
+			if err != nil || !found {
+				return err
+			}
 		}
 		sp := flagPairOf(server)
 		_, conflict := settled(server)
