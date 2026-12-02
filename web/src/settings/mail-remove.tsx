@@ -1,9 +1,9 @@
-import { useQueryClient } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Trash2 } from 'lucide-react';
-import { useId, useRef } from 'react';
+import { useId, useRef, useState } from 'react';
 import { ActionError, useAction } from '../account/controls';
 import { apiClient } from '../api/client';
-import { checkResponse } from '../api/result';
+import { checkResponse, requireData } from '../api/result';
 import type { MailAccount } from '../mail/api';
 import './mail-remove.css';
 
@@ -23,7 +23,24 @@ export function MailRemoveAccount({ userID, account, onRemoved }: {
   const descriptionID = useId();
   const action = useAction();
   const client = useQueryClient();
+  const [open, setOpen] = useState(false);
   const pop3 = account.protocol === 'pop3';
+  const previewKey = ['mail', userID, 'removal-preview', account.id] as const;
+  const preview = useQuery({
+    queryKey: previewKey,
+    enabled: open,
+    retry: false,
+    staleTime: 0,
+    gcTime: 0,
+    queryFn: async ({ signal }) =>
+      requireData(
+        await apiClient.GET('/api/v1/mail/accounts/{id}/removal-preview', {
+          signal,
+          params: { path: { id: account.id } },
+        }),
+      ),
+  });
+  const upcomingOrganizedEvents = open && !preview.isError ? (preview.data?.upcoming_organized_events ?? 0) : 0;
 
   return (
     <div className="mail-remove">
@@ -32,6 +49,7 @@ export function MailRemoveAccount({ userID, account, onRemoved }: {
         className="secondary-button mail-remove-open"
         onClick={() => {
           action.clearError();
+          setOpen(true);
           dialog.current?.showModal();
           // React's autoFocus runs on mount, not when the dialog opens, so the
           // safe choice gets focus here.
@@ -47,6 +65,10 @@ export function MailRemoveAccount({ userID, account, onRemoved }: {
         aria-labelledby={headingID}
         aria-describedby={descriptionID}
         data-testid={`mail-remove-${account.id}`}
+        onClose={() => {
+          setOpen(false);
+          client.removeQueries({ queryKey: previewKey, exact: true });
+        }}
         onCancel={(event) => {
           if (action.pending) event.preventDefault();
         }}
@@ -75,6 +97,15 @@ export function MailRemoveAccount({ userID, account, onRemoved }: {
               Removing the account deletes it for good.
             </p>
           )}
+          <div className="mail-remove-events" aria-live="polite">
+            {upcomingOrganizedEvents > 0 && (
+              <p>
+                {upcomingOrganizedEvents === 1
+                  ? 'You organize 1 upcoming event from this account. After you remove it, Outpost can no longer send its guests updates or cancellations.'
+                  : `You organize ${upcomingOrganizedEvents} upcoming events from this account. After you remove it, Outpost can no longer send their guests updates or cancellations.`}
+              </p>
+            )}
+          </div>
         </div>
         <form
           method="dialog"
@@ -84,6 +115,8 @@ export function MailRemoveAccount({ userID, account, onRemoved }: {
               checkResponse(
                 await apiClient.DELETE('/api/v1/mail/accounts/{id}', { params: { path: { id: account.id } } }),
               );
+              setOpen(false);
+              client.removeQueries({ queryKey: previewKey, exact: true });
               dialog.current?.close();
               onRemoved(account);
               await client.invalidateQueries({ queryKey: ['mail', userID] });

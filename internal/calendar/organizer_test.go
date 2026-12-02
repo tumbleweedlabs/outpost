@@ -1,6 +1,8 @@
 package calendar
 
 import (
+	"context"
+	"errors"
 	"slices"
 	"strings"
 	"testing"
@@ -346,5 +348,113 @@ func TestOrganizeKeepsUntouchedLinesAsTheyWere(t *testing.T) {
 	}
 	if !strings.Contains(unsent.Raw, "ATTENDEE;CN=Bob:mailto:bob@example.test\r\n") || strings.Contains(unsent.Raw, "ORGANIZER") {
 		t.Fatalf("a save that emails nobody changed more than its version:\n%s", unsent.Raw)
+	}
+}
+
+func TestHasUpcomingOccurrence(t *testing.T) {
+	t.Parallel()
+	now := time.Now().UTC().Truncate(time.Second)
+	utc := func(at time.Time) string { return at.UTC().Format("20060102T150405Z") }
+	day := func(days int) string { return now.AddDate(0, 0, days).Format("20060102") }
+	vevent := func(lines ...string) string {
+		return "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Test//EN\r\nBEGIN:VEVENT\r\nUID:u@example.test\r\nDTSTAMP:" + utc(now) + "\r\nSUMMARY:Test\r\n" +
+			strings.Join(lines, "\r\n") + "\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+	}
+
+	cases := []struct {
+		name string
+		raw  string
+		want bool
+	}{
+		{
+			name: "past event ended before now",
+			raw:  vevent("DTSTART:"+utc(now.Add(-2*time.Hour)), "DTEND:"+utc(now.Add(-time.Second))),
+			want: false,
+		},
+		{
+			name: "event ending at exact now",
+			raw:  vevent("DTSTART:"+utc(now.Add(-time.Hour)), "DTEND:"+utc(now)),
+			want: true,
+		},
+		{
+			name: "in-progress event ending later",
+			raw:  vevent("DTSTART:"+utc(now.Add(-30*time.Minute)), "DTEND:"+utc(now.Add(30*time.Minute))),
+			want: true,
+		},
+		{
+			name: "future event",
+			raw:  vevent("DTSTART:"+utc(now.Add(24*time.Hour)), "DTEND:"+utc(now.Add(25*time.Hour))),
+			want: true,
+		},
+		{
+			name: "cancelled future event",
+			raw:  vevent("DTSTART:"+utc(now.Add(24*time.Hour)), "DTEND:"+utc(now.Add(25*time.Hour)), "STATUS:CANCELLED"),
+			want: false,
+		},
+		{
+			name: "all-day event ended before today",
+			raw:  vevent("DTSTART;VALUE=DATE:"+day(-2), "DTEND;VALUE=DATE:"+day(-1)),
+			want: false,
+		},
+		{
+			name: "all-day event today",
+			raw:  vevent("DTSTART;VALUE=DATE:"+day(0), "DTEND;VALUE=DATE:"+day(1)),
+			want: true,
+		},
+		{
+			name: "running recurring series started in the past",
+			raw:  vevent("DTSTART:"+utc(now.AddDate(0, 0, -21)), "DTEND:"+utc(now.AddDate(0, 0, -21).Add(time.Hour)), "RRULE:FREQ=WEEKLY"),
+			want: true,
+		},
+		{
+			name: "finite recurring series already finished",
+			raw:  vevent("DTSTART:"+utc(now.AddDate(0, 0, -10)), "DTEND:"+utc(now.AddDate(0, 0, -10).Add(time.Hour)), "RRULE:FREQ=DAILY;COUNT=3"),
+			want: false,
+		},
+		{
+			name: "until recurring series already finished",
+			raw:  vevent("DTSTART:"+utc(now.AddDate(0, 0, -10)), "DTEND:"+utc(now.AddDate(0, 0, -10).Add(time.Hour)), "RRULE:FREQ=DAILY;UNTIL="+utc(now.AddDate(0, 0, -5))),
+			want: false,
+		},
+		{
+			name: "recurring series whose only future occurrence is excluded",
+			raw:  vevent("DTSTART:"+utc(now.Add(-12*time.Hour)), "DTEND:"+utc(now.Add(-11*time.Hour)), "RRULE:FREQ=DAILY;INTERVAL=2;COUNT=2", "EXDATE:"+utc(now.Add(36*time.Hour))),
+			want: false,
+		},
+		{
+			name: "past series with a single exception moved into the future",
+			raw: "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Test//EN\r\n" +
+				"BEGIN:VEVENT\r\nUID:moved@example.test\r\nDTSTAMP:" + utc(now) + "\r\nSUMMARY:Moved\r\n" +
+				"DTSTART:" + utc(now.AddDate(0, 0, -10)) + "\r\nDTEND:" + utc(now.AddDate(0, 0, -10).Add(time.Hour)) + "\r\n" +
+				"RRULE:FREQ=DAILY;COUNT=2\r\nEND:VEVENT\r\n" +
+				"BEGIN:VEVENT\r\nUID:moved@example.test\r\nDTSTAMP:" + utc(now) + "\r\nSUMMARY:Moved\r\n" +
+				"RECURRENCE-ID:" + utc(now.AddDate(0, 0, -9)) + "\r\n" +
+				"DTSTART:" + utc(now.Add(24*time.Hour)) + "\r\nDTEND:" + utc(now.Add(25*time.Hour)) + "\r\n" +
+				"END:VEVENT\r\nEND:VCALENDAR\r\n",
+			want: true,
+		},
+		{
+			name: "unparseable payload returns false",
+			raw:  "not-icalendar",
+			want: false,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := HasUpcomingOccurrence(t.Context(), tc.raw, now)
+			if err != nil {
+				t.Fatalf("HasUpcomingOccurrence: %v", err)
+			}
+			if got != tc.want {
+				t.Fatalf("HasUpcomingOccurrence = %v, want %v", got, tc.want)
+			}
+		})
+	}
+
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, err := HasUpcomingOccurrence(ctx, vevent("DTSTART:"+utc(now.AddDate(0, 0, -21)), "DTEND:"+utc(now.AddDate(0, 0, -21).Add(time.Hour)), "RRULE:FREQ=WEEKLY"), now); !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancelled context err = %v, want context.Canceled", err)
 	}
 }
