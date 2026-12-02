@@ -1,28 +1,37 @@
 #!/usr/bin/env python3
-"""Upgrades a v0.1.0-alpha Instance with a release candidate, then rolls back.
+"""Upgrades an Instance of the last release with a release candidate, then rolls back.
 
-Runs the shipped v0.1.0-alpha binary, fills it through its own API, starts
-the candidate on the same data directory and checks what carried over. Then
-it restores the automatic pre-migration snapshot, runs v0.1.0-alpha on it,
+Runs the last release's binary, fills it through its own API, starts the
+candidate on the same data directory and checks what carried over. Then it
+restores the automatic pre-migration snapshot, runs the old release on it,
 and upgrades again. Everything happens in a new temporary directory, kept
-when a step fails.
+when a step fails. Calendar and Contacts data is created before the upgrade
+when the old release has them, and after it otherwise. When the candidate
+has Mail, it checks Mail opens with no Mail Accounts; --expect-mail makes a
+candidate without Mail fail instead.
 
-    git archive v0.1.0-alpha | tar -x -C /tmp/outpost-v010
-    (cd /tmp/outpost-v010 && go build -o /tmp/outpost-v010.bin ./cmd/outpost)
-    go build -o /tmp/outpost-candidate ./cmd/outpost
-    python3 -I scripts/test-release-upgrade.py /tmp/outpost-v010.bin /tmp/outpost-candidate
+    old=$(mktemp -d) && git archive <last release> | tar -x -C "$old"
+    (cd "$old" && go build -o "$old/outpost-old" ./cmd/outpost)
+    go build -o ./outpost-candidate ./cmd/outpost
+    python3 -I scripts/test-release-upgrade.py "$old/outpost-old" ./outpost-candidate [--expect-mail]
+
+OUTPOST_UPGRADE_PORT picks the port (default 18081). Both binaries run with
+no inherited OUTPOST_* settings, so they use only the temporary data
+directory and local storage.
 """
 import base64, glob, hashlib, hmac, http.cookiejar, json, os, shutil, sqlite3
 import struct, subprocess, sys, tempfile, time, urllib.error, urllib.request
 
-OLD, NEW = sys.argv[1:3]
+ARGS = [a for a in sys.argv[1:] if a != "--expect-mail"]
+EXPECT_MAIL = len(ARGS) != len(sys.argv) - 1
+OLD, NEW = (os.path.abspath(a) for a in ARGS[:2])
 WORK = tempfile.mkdtemp(prefix="outpost-upgrade-")
 running = []
-PORT = 18081
+PORT = int(os.environ.get("OUTPOST_UPGRADE_PORT", "18081"))
 BASE = f"http://localhost:{PORT}"
 DATA = os.path.join(WORK, "data")
 PW_ADMIN, PW_BOB = "probe admin password 1", "probe bob password 1"
-FILE_BYTES = b"bytes written by v0.1.0-alpha\n"
+FILE_BYTES = b"bytes written by the old release\n"
 NOTE = "\ufeff# Field notes\r\nlanternmoss line one\r\nline two\r\n"
 SHARE_PW = "share password 1"
 
@@ -47,7 +56,7 @@ class Client:
         h.update(headers or {})
         r = urllib.request.Request(BASE + path, data=data, method=method, headers=h)
         try:
-            with self.op.open(r) as resp:
+            with self.op.open(r, timeout=60) as resp:
                 status, raw = resp.status, resp.read()
         except urllib.error.HTTPError as e:
             status, raw = e.code, e.read()
@@ -78,22 +87,30 @@ def fresh_code(secret):
 
 
 def start(binary, name):
-    logf = open(os.path.join(WORK, f"{name}.log"), "w")
-    env = dict(os.environ, OUTPOST_LISTEN_ADDR=f"127.0.0.1:{PORT}", OUTPOST_PUBLIC_URL=BASE,
-               OUTPOST_DATA_DIR=DATA)
-    p = subprocess.Popen([binary, "serve"], env=env, stdout=logf, stderr=subprocess.STDOUT)
+    """Starts binary on PORT and returns once it answers /readyz. It first
+    waits for the child's own "listening" log line, so a server that was
+    already on the port is never mistaken for it."""
+    logpath = os.path.join(WORK, f"{name}.log")
+    logf = open(logpath, "w")
+    env = {k: v for k, v in os.environ.items() if not k.startswith("OUTPOST_")}
+    env.update(OUTPOST_LISTEN_ADDR=f"127.0.0.1:{PORT}", OUTPOST_PUBLIC_URL=BASE, OUTPOST_DATA_DIR=DATA)
+    p = subprocess.Popen([binary, "serve"], env=env, stdout=logf, stderr=subprocess.STDOUT, cwd=WORK)
     running.append(p)
-    for _ in range(120):
-        try:
-            with urllib.request.urlopen(BASE + "/readyz") as r:
-                if r.status == 200:
-                    return p
-        except Exception:
-            pass
+    listening = f'"addr":"127.0.0.1:{PORT}"'
+    for _ in range(240):
         if p.poll() is not None:
-            raise SystemExit(f"FAIL {name} exited; see {logf.name}")
+            raise SystemExit(f"FAIL {name} exited; see {logpath}")
+        with open(logpath) as f:
+            bound = any('"msg":"listening"' in line and listening in line for line in f)
+        if bound:
+            try:
+                with urllib.request.urlopen(BASE + "/readyz", timeout=10) as r:
+                    if r.status == 200:
+                        return p
+            except Exception:
+                pass
         time.sleep(0.5)
-    raise SystemExit(f"FAIL {name} not ready")
+    raise SystemExit(f"FAIL {name} not ready; see {logpath}")
 
 
 def stop(p):
@@ -103,6 +120,7 @@ def stop(p):
 
 
 def schema(path):
+    """Returns the schema version, quick_check result and account rows."""
     c = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
     v = c.execute("SELECT MAX(version_id) FROM goose_db_version WHERE is_applied").fetchone()[0]
     ok = c.execute("PRAGMA quick_check").fetchone()[0]
@@ -118,10 +136,14 @@ def login(secret=None, recovery=None, ident="admin", pw=PW_ADMIN):
         body["recovery_code"] = recovery
     st, raw = c.req("POST", "/api/v1/auth/login", body)
     resp = json.loads(raw)
-    if st == 200 and resp.get("mfa_token"):
-        c.req("POST", "/api/v1/auth/login/totp", {"mfa_token": resp["mfa_token"], "code": fresh_code(secret)}, want=200)
-    elif st != 200:
+    if st != 200:
         raise SystemExit(f"FAIL login {ident}: {st} {raw!r}")
+    if secret and not recovery:
+        if not resp.get("mfa_token"):
+            raise SystemExit(f"FAIL login {ident}: TOTP was not asked for: {raw!r}")
+        c.req("POST", "/api/v1/auth/login/totp", {"mfa_token": resp["mfa_token"], "code": fresh_code(secret)}, want=200)
+    elif resp.get("mfa_token"):
+        raise SystemExit(f"FAIL login {ident}: unexpected second step: {raw!r}")
     return c
 
 
@@ -148,12 +170,54 @@ def me_id(client):
     return me["user"]["id"] if "user" in me else me["id"]
 
 
+def add_calendar_and_contact(admin, label):
+    """Creates a Calendar with an event and an Address Book with a Contact.
+    Returns None when this build has no Calendar."""
+    st, raw = admin.req("POST", "/api/v1/calendars", {"name": label})
+    if st == 404:
+        return None
+    if st != 201:
+        raise SystemExit(f"FAIL create calendar {st} {raw!r}")
+    cal = json.loads(raw)
+    ev = admin.json("POST", "/api/v1/calendar/events", {"calendar_id": cal["id"], "summary": "Probe fernquill", "start": "2027-03-14"}, want=201)
+    book = admin.json("POST", "/api/v1/address-books", {"name": "Family"}, want=201)
+    ct = admin.json("POST", f"/api/v1/address-books/{book['id']}/contacts", {"first_name": "Wren", "last_name": "Fernquill"}, want=201)
+    return {"cal": cal, "ev": ev, "book": book, "ct": ct}
+
+
+def check_calendar_and_contact(admin, app_password, pim):
+    dav = admin.json("GET", "/api/v1/me/dav", want=200)
+    user = dav["username"]
+    cal, ev, book, ct = pim["cal"], pim["ev"], pim["book"], pim["ct"]
+    _, ics = admin.req("GET", f"/dav/{user}/calendars/{cal['slug']}/{ev['id']}.ics", auth=(user, app_password), want=200)
+    _, vcf = admin.req("GET", f"/dav/{user}/contacts/{book['slug']}/{ct['id']}.vcf", auth=(user, app_password), want=200)
+    assert b"SUMMARY:Probe fernquill" in ics and b"FN:Wren Fernquill" in vcf
+    found = admin.json("GET", "/api/v1/search?q=fernquill", want=200)
+    assert [x["id"] for x in found["calendar"]] == [ev["id"]] and [x["id"] for x in found["contacts"]] == [ct["id"]], found
+
+
+def check_mail_without_accounts(admin):
+    """Returns False when the candidate has no Mail, which --expect-mail
+    turns into a failure."""
+    caps = admin.json("GET", "/api/v1/me/capabilities", want=200)
+    features = caps.get("features", {})
+    if "mail" not in features and not EXPECT_MAIL:
+        return False
+    assert features.get("mail") is True, caps
+    for path in ("/api/v1/mail/accounts", "/api/v1/mail/conversations", "/api/v1/mail/folders"):
+        body = admin.json("GET", path, want=200)
+        assert body.get("items") == [], (path, body)
+    found = admin.json("GET", "/api/v1/search?q=fernquill", want=200)
+    assert found.get("mail") == [], found
+    return True
+
+
 def main():
     os.makedirs(DATA)
     state = {}
 
-    log("Phase 1: v0.1.0-alpha")
-    p = start(OLD, "v010")
+    log("Phase 1: the old release")
+    p = start(OLD, "old")
     admin = Client()
     admin.req("POST", "/api/v1/auth/setup", {"email": "admin@example.test", "username": "admin", "password": PW_ADMIN}, want=201)
     state["admin_id"] = me_id(admin)
@@ -174,21 +238,26 @@ def main():
     s2 = admin.json("POST", "/api/v1/shares", {"item_id": state["file_id"], "label": "protected", "password": SHARE_PW}, want=201)
     state["share_token"] = s1["url"].rstrip("/").rsplit("/", 1)[-1]
     state["pshare_token"] = s2["url"].rstrip("/").rsplit("/", 1)[-1]
+    pim = add_calendar_and_contact(admin, "Before upgrade")
     stop(p)
     v, ok, users_before = schema(os.path.join(DATA, "outpost.db"))
     key_before = open(os.path.join(DATA, "master.key"), "rb").read()
-    log(f"  populated: schema {v}, quick_check {ok}, {len(users_before)} accounts, TOTP, App Password, file, Note, 2 Share Links")
-    shutil.copytree(DATA, os.path.join(WORK, "data-v010-backup"))
+    assert ok == "ok", ok
+    old_schema = v
+    extra = ", Calendar, Contact" if pim else ""
+    log(f"  populated: schema {v}, quick_check {ok}, {len(users_before)} accounts, TOTP, App Password, file, Note, 2 Share Links{extra}")
+    shutil.copytree(DATA, os.path.join(WORK, "data-old-backup"))
 
-    log("Phase 2: upgrade with v0.2.0-alpha")
-    p = start(NEW, "v020")
-    backups = glob.glob(os.path.join(DATA, "backups/pre-migration/outpost-pre-migration-v19-*.db"))
+    log("Phase 2: upgrade with the candidate")
+    p = start(NEW, "candidate")
+    backup_glob = os.path.join(DATA, f"backups/pre-migration/outpost-pre-migration-v{old_schema}-*.db")
+    backups = glob.glob(backup_glob)
     assert len(backups) == 1, backups
     bv, bok, busers = schema(backups[0])
-    assert (bv, bok, busers) == (19, "ok", users_before), (bv, bok)
+    assert (bv, bok, busers) == (old_schema, "ok", users_before), (bv, bok)
     log(f"  backup {os.path.basename(backups[0])}: schema {bv}, quick_check {bok}, account rows match")
     admin = login(secret=secret)
-    login(recovery=recovery[0])
+    assert me_id(login(recovery=recovery[0])) == state["admin_id"]
     check_carryover(state, admin, "upgraded")
     note = admin.json("GET", f"/api/v1/notes/{state['note_id']}", want=200)
     assert note["content"] == NOTE, repr(note["content"])
@@ -197,19 +266,18 @@ def main():
     st, raw = admin.req("PROPFIND", f"/dav/{user}/calendars/", b"", ctype="application/xml",
                         headers={"Depth": "1"}, auth=(user, state["app_password"]))
     assert st == 207, (st, raw[:300])
-    cal = admin.json("POST", "/api/v1/calendars", {"name": "After upgrade"}, want=201)
-    ev = admin.json("POST", "/api/v1/calendar/events", {"calendar_id": cal["id"], "summary": "Probe fernquill", "start": "2027-03-14"}, want=201)
-    book = admin.json("POST", "/api/v1/address-books", {"name": "Family"}, want=201)
-    ct = admin.json("POST", f"/api/v1/address-books/{book['id']}/contacts", {"first_name": "Wren", "last_name": "Fernquill"}, want=201)
-    _, ics = admin.req("GET", f"/dav/{user}/calendars/{cal['slug']}/{ev['id']}.ics", auth=(user, state["app_password"]), want=200)
-    _, vcf = admin.req("GET", f"/dav/{user}/contacts/{book['slug']}/{ct['id']}.vcf", auth=(user, state["app_password"]), want=200)
-    assert b"SUMMARY:Probe fernquill" in ics and b"FN:Wren Fernquill" in vcf
-    found = admin.json("GET", "/api/v1/search?q=fernquill", want=200)
-    assert [x["id"] for x in found["calendar"]] == [ev["id"]] and [x["id"] for x in found["contacts"]] == [ct["id"]], found
+    pim_label = "Calendar and Contact from the old release"
+    if pim is None:
+        pim = add_calendar_and_contact(admin, "After upgrade")
+        pim_label = "Calendar and Contact made after the upgrade"
+    check_calendar_and_contact(admin, state["app_password"], pim)
+    mail = ", Mail with no Mail Accounts" if check_mail_without_accounts(admin) else ""
     stop(p)
     v, ok, users_after = schema(os.path.join(DATA, "outpost.db"))
+    assert ok == "ok" and v > old_schema, (v, ok)
+    new_schema = v
     assert open(os.path.join(DATA, "master.key"), "rb").read() == key_before
-    log(f"  upgraded to schema {v} (quick_check {ok}); Note bytes, TOTP, recovery code, App Password over DAV, Calendar, Contacts, search OK; Master Key unchanged")
+    log(f"  upgraded to schema {v} (quick_check {ok}); Note bytes, TOTP, recovery code, App Password over DAV, {pim_label}, search{mail} OK; Master Key unchanged")
 
     log("Phase 3: roll back with the automatic snapshot, then upgrade again")
     for suffix in ("", "-wal", "-shm"):
@@ -217,18 +285,20 @@ def main():
         if os.path.exists(path):
             os.remove(path)
     shutil.copy(backups[0], os.path.join(DATA, "outpost.db"))
-    p = start(OLD, "v010-rollback")
+    p = start(OLD, "old-rollback")
     admin = login(secret=secret)
     _, raw = admin.req("GET", f"/api/v1/drive/items/{state['file_id']}/download", want=200)
     assert raw == FILE_BYTES
     stop(p)
-    log("  v0.1.0-alpha runs on the restored snapshot: Admin signs in with TOTP, file bytes OK")
-    p = start(NEW, "v020-retry")
+    log("  the old release runs on the restored snapshot: Admin signs in with TOTP, file bytes OK")
+    p = start(NEW, "candidate-retry")
     admin = login(secret=secret)
     check_carryover(state, admin, "re-upgraded")
     stop(p)
-    n = len(glob.glob(os.path.join(DATA, "backups/pre-migration/outpost-pre-migration-v19-*.db")))
-    log(f"  second upgrade OK; {n} pre-migration snapshots")
+    v, ok, _ = schema(os.path.join(DATA, "outpost.db"))
+    assert (v, ok) == (new_schema, "ok"), (v, ok)
+    n = len(glob.glob(backup_glob))
+    log(f"  second upgrade OK: schema {v}, quick_check {ok}; {n} pre-migration snapshots")
     log("PASS")
 
 
@@ -242,3 +312,4 @@ else:
 finally:
     for proc in running:
         proc.kill()
+        proc.wait()

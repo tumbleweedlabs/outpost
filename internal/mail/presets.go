@@ -13,7 +13,7 @@ const (
 	ProviderICloud = "icloud"
 	// ProviderGeneric connects any standard IMAP/SMTP mail server.
 	ProviderGeneric = "generic"
-	// ProviderPOP3 is the POP3/SMTP preset (disabled until POP3 sync lands in #329).
+	// ProviderPOP3 connects a POP3 mailbox, with SMTP for sending.
 	ProviderPOP3 = "pop3"
 
 	// RecommendedAuthOAuth indicates the provider recommends or requires OAuth sign-in.
