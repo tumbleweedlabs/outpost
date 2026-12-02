@@ -22,3 +22,5 @@ web/test-results/
 
 # TypeScript incremental build cache
 *.tsbuildinfo
+__pycache__/
+*.pyc
