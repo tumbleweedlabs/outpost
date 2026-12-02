@@ -478,6 +478,52 @@ func (q *Queries) ListCalendars(ctx context.Context, arg ListCalendarsParams) ([
 	return items, nil
 }
 
+const listUpcomingLocalCalendarEventPayloads = `-- name: ListUpcomingLocalCalendarEventPayloads :many
+SELECT e.ical
+FROM calendar_events e
+JOIN calendars c ON c.workspace_id = e.workspace_id AND c.id = e.calendar_id
+WHERE e.workspace_id = ?1
+  AND c.sync_connection_id IS NULL
+  AND c.read_only = 0
+  AND NOT EXISTS (
+      SELECT 1 FROM calendar_event_invitations i
+      WHERE i.workspace_id = e.workspace_id AND i.event_id = e.id
+  )
+  AND (e.recurring = 1 OR e.ends_at >= ?2 OR e.ends_at = '')
+ORDER BY e.id
+`
+
+type ListUpcomingLocalCalendarEventPayloadsParams struct {
+	WorkspaceID string `json:"workspace_id"`
+	EarliestEnd string `json:"earliest_end"`
+}
+
+// Candidate events the Workspace's User may organize that could still have an
+// upcoming occurrence: on local, writable Calendars, not saved from someone
+// else's invitation, and either recurring or ending on/after earliest_end.
+func (q *Queries) ListUpcomingLocalCalendarEventPayloads(ctx context.Context, arg ListUpcomingLocalCalendarEventPayloadsParams) ([]string, error) {
+	rows, err := q.db.QueryContext(ctx, listUpcomingLocalCalendarEventPayloads, arg.WorkspaceID, arg.EarliestEnd)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []string{}
+	for rows.Next() {
+		var ical string
+		if err := rows.Scan(&ical); err != nil {
+			return nil, err
+		}
+		items = append(items, ical)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const updateCalendar = `-- name: UpdateCalendar :one
 UPDATE calendars SET name = ?1, color = ?2, hidden = ?3, dav_exposed = ?4, version = version + 1,
     dav_color_alpha = CASE WHEN color != ?2 THEN 'FF' ELSE dav_color_alpha END,

@@ -1150,7 +1150,7 @@ func (q *Queries) GetSyncOAuthApplication(ctx context.Context, id string) (SyncO
 }
 
 const getSyncOAuthGrant = `-- name: GetSyncOAuthGrant :one
-SELECT id, workspace_id, application_id, connection_id, state_hash, verifier_cipher, token_cipher, expires_at FROM sync_oauth_grants WHERE workspace_id = ? AND id = ?
+SELECT id, workspace_id, application_id, connection_id, state_hash, verifier_cipher, token_cipher, expires_at, purpose, mail_provider, mail_account_id FROM sync_oauth_grants WHERE workspace_id = ? AND id = ? AND purpose = 'sync'
 `
 
 type GetSyncOAuthGrantParams struct {
@@ -1170,12 +1170,15 @@ func (q *Queries) GetSyncOAuthGrant(ctx context.Context, arg GetSyncOAuthGrantPa
 		&i.VerifierCipher,
 		&i.TokenCipher,
 		&i.ExpiresAt,
+		&i.Purpose,
+		&i.MailProvider,
+		&i.MailAccountID,
 	)
 	return i, err
 }
 
 const getSyncOAuthGrantByState = `-- name: GetSyncOAuthGrantByState :one
-SELECT id, workspace_id, application_id, connection_id, state_hash, verifier_cipher, token_cipher, expires_at FROM sync_oauth_grants WHERE state_hash = ?
+SELECT id, workspace_id, application_id, connection_id, state_hash, verifier_cipher, token_cipher, expires_at, purpose, mail_provider, mail_account_id FROM sync_oauth_grants WHERE state_hash = ?
 `
 
 func (q *Queries) GetSyncOAuthGrantByState(ctx context.Context, stateHash string) (SyncOauthGrant, error) {
@@ -1190,6 +1193,9 @@ func (q *Queries) GetSyncOAuthGrantByState(ctx context.Context, stateHash string
 		&i.VerifierCipher,
 		&i.TokenCipher,
 		&i.ExpiresAt,
+		&i.Purpose,
+		&i.MailProvider,
+		&i.MailAccountID,
 	)
 	return i, err
 }

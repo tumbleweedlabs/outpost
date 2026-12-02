@@ -11,7 +11,7 @@ Outpost powers both **per-pillar search (`/`)** and **unified cross-pillar searc
 - **Engine & five-table FTS5 schema topology**:
   - Runs 100% in-process inside the single `outpost.db` via pure-Go `modernc.org/sqlite` FTS5 ([ADR-0003](0003-core-tech-stack-and-packaging.md)) — zero external search daemon to operate or secure.
   - Uses **five standalone (self-contained) per-pillar FTS5 tables**, each carrying normalized searchable text keyed by `ws_token` (indexed tenant token) and canonical `entity_id UNINDEXED` — decoupled from raw `.eml`/`.md`/`.ics`/`.vcf`/PDF files on disk or S3, avoiding duplicate canonical body storage in SQLite and eliminating FTS5 external-content desync corruption (`SQLITE_CORRUPT_VTAB`):
-    - `mail_fts(ws_token, message_id UNINDEXED, subject, from_addr, to_cc_addr, attachment_names, body_text)`
+    - `mail_fts(ws_token, message_id UNINDEXED, subject, sender, recipients, attachments, body)`
     - `notes_fts(ws_token, item_id UNINDEXED, title, name, headings, tags, aliases, rel_path, body_text, properties)`
     - `drive_fts(ws_token, item_id UNINDEXED, name, rel_path, extension, media_category, body_text)`
     - `calendar_fts(ws_token, event_id UNINDEXED, summary, location, attendees, description)`
@@ -56,7 +56,7 @@ Outpost powers both **per-pillar search (`/`)** and **unified cross-pillar searc
 - **Scanned-image OCR or in-process pure-Go PDF text extraction**: OCR (Tesseract) adds heavy CPU/RAM and package weight for MVP; pure-Go PDF extractors struggle with real-world CID/CMap encodings and risk in-process OOMs on malformed PDFs compared to an isolated `pdftotext` subprocess.
 - **Local-only Email search (no IMAP `SEARCH`) or automatic live IMAP `SEARCH` on every query**: Local-only forces Users to widen local body caches just to find an old receipt; automatic fan-out burns the 2-connection IMAP budget ([ADR-0005](0005-multi-account-email-sync-caching-and-composer.md)) and stalls on slow or offline upstream servers.
 - **English `porter` stemming or `trigram` substring indexes in MVP**: `porter` introduces English-centric stemming quirks on non-English notes, code, and proper nouns; full-body `trigram` expands index and backup size 2–3×. Both can be revisited cleanly post-MVP via an FTS schema version bump and background reindex.
-- **Fully asynchronous indexing or SQLite triggers for all writes**: Fully async creates noticeable post-save lag right after creating a Note or Contact; SQLite triggers force bulk Mail/DAV sync transactions to hold the single write lock during FTS writes and still cannot index disk/S3 file contents.
+- **Fully asynchronous indexing or SQLite triggers for all writes**: Fully async creates noticeable post-save lag right after creating a Note or Contact; triggers cannot index disk/S3 file contents. Calendar and Email do use triggers, because their searchable text already lives in their own rows and every writer (interactive edits, sync batches, POP3 downloads) then indexes inside its own transaction.
 - **Separate per-`Workspace` SQLite search DB files (`search/<workspace_id>.db`)**: Provides physical file isolation and excludes FTS indexes from `outpost.db` backups, but breaks single-transaction atomicity with `outpost.db` (requiring crash-drift reconciliation), adds multi-DB connection-pool management, and forces full post-restore S3/PDF re-extraction (diverging from [ADR-0003](0003-core-tech-stack-and-packaging.md)).
 - **Subtree-scoped FTS5 search on public `Share Link` folders**: Adds anonymous CPU/DoS surface and an extra authorization/subtree boundary inside the search layer for modest MVP value.
 
@@ -97,3 +97,30 @@ With a range, each matching row is expanded to check that one of its occurrences
 Results stay in relevance order inside a range, like every per-pillar search; sort overrides are a later addition. A range search has no SQL limit: each page rescans the remaining matches until it fills, which the 93-day bound keeps affordable.
 The cursor is bound to the authenticated Workspace, query and filters, and tracks live BM25 rank like Contacts.
 Results open `/calendar?event=<ID>&occurrence=<recurrence ID>&occurrenceDate=<day>`; the Agenda reads that occurrence through `GET /api/v1/calendar/events/{id}/occurrence` when it is outside the loaded period.
+
+## Email index integration
+
+Email search backfills every synced message in migration `mail_search`.
+After that, SQL triggers on `mail_messages` own the projection, as for Calendar:
+
+- Inserting a message, or changing its subject, sender, recipients, attachment names or text body, replaces its row. Sync batches and POP3 downloads index inside the batch that writes them, and a body stored when a message is prefetched or opened is indexed in that same transaction.
+- Headers are indexed for all synced mail. The text body is indexed once Outpost holds it, capped at 256 KiB. The HTML part is not stored in the database, so a message with no text part is indexed by its preview, which is taken from the HTML; indexing the whole HTML text needs a stored search text and a re-parse of mail already held.
+- Deleting a message cascades to its index entry and removes its FTS row. Folder, Mail Account and Workspace deletes cascade the same way.
+- Flags, folder, Mail Account and dates are not in the index. They are joined at query time, so marking a message read or moving it rewrites nothing in FTS.
+
+`GET /api/v1/mail/search` takes `q`, a viewer `timezone`, `limit` and `cursor`.
+Operators: `from:`, `to:`, `has:attachment`, `is:unread`, `is:read`, `is:flagged`, `account:` (ID, address or name), `folder:` (ID or name), `in:<folder role>`, `in:anywhere`, and `before:`/`after:` dates in the viewer's timezone; each can be negated with `-`.
+An operator value it does not understand is searched as text. Trash and Spam stay out unless the query names a folder, a role or `in:anywhere`.
+Ranking is BM25 weighted subject 10, sender 5, attachments 4, recipients 3, body 1, times a recency boost of up to 25% that fades over about a month. With no words, only operators, the newest mail comes first.
+The cursor is bound to the authenticated Workspace, query and timezone, and keeps the first page's reference time so the recency boost does not shift between pages. Like Contacts and Calendar, it tracks live BM25 rank, which can shift when the shared index changes.
+Unified search and the `mail:` prefix return up to five hits and read dates in UTC. Results open `/mail?q=<query>&message=<ID>`.
+
+### Searching older mail on the server
+
+Email search results end with a **Search older mail on server** button. It sends the same query to `POST /api/v1/mail/search/remote` (`{"q", "timezone"}`), which runs IMAP `UID SEARCH` on each of the Workspace's IMAP Mail Accounts and stores the matches Outpost lacks, so the next local search finds them.
+
+- **Translation, never splicing.** Words and quoted phrases become `TEXT` keys, `from:` a `FROM` header key, `to:` `TO` or `CC`, `is:` flag keys, and `before:`/`after:` `BEFORE`/`SINCE` widened by a day (IMAP compares dates in the server's timezone). `-is:` becomes a `NOT`. Excluded words, phrases and addresses (`-draft`, `-from:`) stay out of the server query and are applied by local search, because IMAP matches them as substrings and `NOT TEXT "draft"` would also drop mail about "drafting". `account:`, `folder:` and `in:` pick the folders to search, with the same Trash and Spam rule as local search. `has:attachment` has no IMAP key and is left to local search. Every piece of user text goes to the IMAP client as a string value, which it quotes or sends as a literal, so nothing typed becomes part of the command. A query with no searchable term, or more than 24, is a 422.
+- **One connection, held in the account's command slot.** The search connects once per account and holds the slot that opening old mail uses, so a search and an on-demand body download take turns rather than opening a connection each. Folders are opened read-only and bodies fetched with `BODY.PEEK`, so nothing is marked read.
+- **Bounded.** One request stores at most 50 messages and 128 MiB of bodies across all accounts, newest first by UID in each folder, and gives up after two minutes. The response says `limited` when matches stayed on the server; a narrower search finds them, and searching again continues with the next 50.
+- **Stored the way sync stores them.** A match Outpost has no row for is stored headers first through the sync batch path, then its body is downloaded and stored like an opened message, which indexes it. A folder whose UIDVALIDITY changed since the last sync is skipped and a sync is queued, so no body is stored under a stale UID. Sync later skips messages the search stored.
+- **Per-account outcome.** Each account reports `searched`, `failed`, `auth_failed` (sign-in refused; the account is marked for reconnecting) or `charset_unsupported` (an IMAP4rev1 server that answers `BADCHARSET` to a UTF-8 search). One account failing does not fail the request.

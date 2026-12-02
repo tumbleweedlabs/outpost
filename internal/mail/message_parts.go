@@ -1,0 +1,269 @@
+package mail
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"mime"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/emersion/go-message"
+	gomail "github.com/emersion/go-message/mail"
+
+	"github.com/tumbleweedlabs/outpost/internal/db"
+	"github.com/tumbleweedlabs/outpost/internal/db/sqlcgen"
+)
+
+// maxConcurrentPartReads bounds how many message parts the Instance
+// extracts at once. Each extraction streams one blob through a decoder into
+// a temporary file, so memory stays small however large the part is.
+const maxConcurrentPartReads = 4
+
+// ErrPartNotFound is returned for a part ID the message does not list.
+var ErrPartNotFound = errors.New("This message has no such part.")
+
+// MessagePart is one attachment or inline part, decoded into a temporary
+// file. Close removes the file.
+type MessagePart struct {
+	File        *os.File
+	Size        int64
+	ContentType string // declared type, lowercased, without parameters
+	Filename    string
+	ETag        string    // strong: the message blob never changes for a digest
+	Date        time.Time // when the message arrived
+	path        string
+}
+
+// Close closes and removes the part's temporary file.
+func (p *MessagePart) Close() error {
+	if p == nil || p.File == nil {
+		return nil
+	}
+	err := p.File.Close()
+	_ = os.Remove(p.path)
+	return err
+}
+
+// validPartID reports whether partID is a part number as ParseMIME assigns
+// them: 1 to 99999 with no leading zero.
+func validPartID(partID string) bool {
+	if len(partID) == 0 || len(partID) > 5 || partID[0] == '0' {
+		return false
+	}
+	for _, c := range partID {
+		if c < '0' || c > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+// OpenMessagePart decodes one attachment or inline part of a message,
+// downloading the message body first when it is not stored. partID is the
+// part_id the message's attachments list gives.
+func (s *Service) OpenMessagePart(ctx context.Context, workspaceID, messageID, partID string) (*MessagePart, error) {
+	if !validPartID(partID) {
+		return nil, ErrPartNotFound
+	}
+	// Take a slot first, so at most maxConcurrentPartReads requests
+	// download or decode at once.
+	slots := s.partSlots()
+	select {
+	case slots <- struct{}{}:
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+	defer func() { <-slots }()
+
+	row, release, err := s.ensureMessageBodyHeld(ctx, workspaceID, messageID)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
+	var atts []MailAttachmentMeta
+	_ = json.Unmarshal([]byte(row.AttachmentsJson), &atts)
+	var meta *MailAttachmentMeta
+	for i := range atts {
+		if atts[i].PartID == partID {
+			meta = &atts[i]
+			break
+		}
+	}
+	if meta == nil {
+		return nil, ErrPartNotFound
+	}
+
+	bs, err := s.BlobStore()
+	if err != nil {
+		return nil, err
+	}
+	src, err := bs.Open(workspaceID, row.RawBlobSha256)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = src.Close() }()
+
+	f, err := bs.partTempFile()
+	if err != nil {
+		return nil, err
+	}
+	part := &MessagePart{
+		File:        f,
+		ContentType: strings.ToLower(meta.ContentType),
+		Filename:    meta.Filename,
+		ETag:        `"` + row.RawBlobSha256[:32] + "-" + partID + `"`,
+		Date:        messageTime(row),
+		path:        f.Name(),
+	}
+	ok := false
+	defer func() {
+		if !ok {
+			_ = part.Close()
+		}
+	}()
+
+	found, err := copyMIMEPart(src, partID, f)
+	if err != nil {
+		return nil, err
+	}
+	// Read the rest of the blob so its digest is checked before any byte
+	// is served.
+	if _, err := io.Copy(io.Discard, src); err != nil {
+		return nil, err
+	}
+	if !found {
+		return nil, ErrPartNotFound
+	}
+	size, err := f.Seek(0, io.SeekCurrent)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := f.Seek(0, io.SeekStart); err != nil {
+		return nil, err
+	}
+	part.Size = size
+
+	_ = s.store.WriteQueries().TouchMailBlob(ctx, sqlcgen.TouchMailBlobParams{
+		LastAccessedAt: db.FormatTime(s.clock.Now().UTC()),
+		WorkspaceID:    workspaceID,
+		Sha256:         row.RawBlobSha256,
+	})
+	ok = true
+	return part, nil
+}
+
+// copyMIMEPart walks a message's MIME leaves in the order ParseMIME numbers
+// them and copies the decoded body of leaf partID to dst.
+func copyMIMEPart(src io.Reader, partID string, dst io.Writer) (bool, error) {
+	want, _ := strconv.Atoi(partID)
+	mr, err := gomail.CreateReader(src)
+	if err != nil && !message.IsUnknownCharset(err) {
+		return false, nil
+	}
+	defer func() { _ = mr.Close() }()
+	index := 0
+	for {
+		p, nextErr := mr.NextPart()
+		if errors.Is(nextErr, io.EOF) {
+			return false, nil
+		}
+		if nextErr != nil && !(message.IsUnknownCharset(nextErr) && p != nil) {
+			return false, nil
+		}
+		index++
+		if index != want {
+			continue
+		}
+		if err := copyPartBody(dst, p.Body); err != nil {
+			return false, err
+		}
+		return true, nil
+	}
+}
+
+// errPartTooLarge is returned for a part that decodes to more than
+// maxBlobDecompressedBytes, rather than sending it cut short.
+var errPartTooLarge = errors.New("mail: decoded part is too large")
+
+// copyPartBody copies one decoded part, failing rather than truncating
+// when it is larger than maxBlobDecompressedBytes.
+func copyPartBody(dst io.Writer, body io.Reader) error {
+	n, err := io.Copy(dst, io.LimitReader(body, maxBlobDecompressedBytes+1))
+	if err != nil {
+		if errors.Is(err, ErrBlobCorrupt) {
+			return err
+		}
+		return fmt.Errorf("decode mail part: %w", err)
+	}
+	if n > maxBlobDecompressedBytes {
+		return errPartTooLarge
+	}
+	return nil
+}
+
+// partTempFile creates a private temporary file for a decoded part, under
+// the blob store so it stays on the Instance's data volume.
+func (b *BlobStore) partTempFile() (*os.File, error) {
+	dir := filepath.Join(b.root, ".parts")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return nil, fmt.Errorf("mail: create part directory: %w", err)
+	}
+	return os.CreateTemp(dir, "part-*")
+}
+
+// partActiveTypes are declared types a browser could run as a document.
+// They are served as application/octet-stream.
+func partActiveType(ct string) bool {
+	switch {
+	case ct == "text/html", ct == "application/xhtml+xml", ct == "image/svg+xml",
+		ct == "text/xml", ct == "application/xml", ct == "text/javascript",
+		ct == "application/javascript", ct == "application/ecmascript",
+		ct == "text/xsl":
+		return true
+	case strings.HasPrefix(ct, "multipart/"), strings.HasSuffix(ct, "+xml"):
+		return true
+	}
+	return false
+}
+
+// partAttachmentType decides the Content-Type of a part sent as a
+// download. Types a browser could run are sent as application/octet-stream.
+// Previews use the Drive rules instead (MessagePart.PreviewDetails).
+func partAttachmentType(p *MessagePart) (contentType, disposition string) {
+	declared := p.ContentType
+	switch {
+	case declared == "" || partActiveType(declared):
+		contentType = "application/octet-stream"
+	case strings.HasPrefix(declared, "text/"):
+		// go-message decodes text parts to UTF-8.
+		contentType = declared + "; charset=utf-8"
+	default:
+		contentType = declared
+	}
+	return contentType, partAttachmentDisposition(p)
+}
+
+// partAttachmentDisposition names the download, with an RFC 2231 encoded
+// name when it is not plain ASCII.
+func partAttachmentDisposition(p *MessagePart) string {
+	name := strings.Map(func(r rune) rune {
+		if r < 0x20 || r == 0x7f || r == '/' || r == '\\' {
+			return -1
+		}
+		return r
+	}, p.Filename)
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return "attachment"
+	}
+	if d := mime.FormatMediaType("attachment", map[string]string{"filename": name}); d != "" {
+		return d
+	}
+	return "attachment"
+}

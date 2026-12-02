@@ -1,0 +1,272 @@
+import { apiClient } from '../../api/client';
+import { requireData, checkResponse } from '../../api/result';
+import type { components } from '../../api/schema';
+import type { MailIdentity } from '../identities';
+import { addressOf } from './recipient-field';
+import { withoutSignatureHTML, withoutSignatureText } from './signature';
+
+export type MailDraft = components['schemas']['MailDraftResource'];
+export type MailOutboxEntry = components['schemas']['MailOutboxResource'];
+export type MailReplySeed = components['schemas']['MailReplySeed'];
+type MailAddress = components['schemas']['MailAddress'];
+type MailDraftAttachment = components['schemas']['MailDraftAttachment'];
+type Problem = { code?: string; detail?: string };
+
+// A file on the message. A stored one has its id; a file of the forwarded
+// message that is not stored on the draft yet names its part instead, and
+// the server copies it in on the next save.
+export interface ComposeAttachment {
+  id: string;
+  sourcePartID: string;
+  filename: string;
+  contentType: string;
+  sizeBytes: number;
+}
+
+// An image stored on the draft and shown in the body by its address.
+export interface ComposeInlineImage {
+  url: string;
+  sizeBytes: number;
+}
+
+// What the sheet edits. Recipients are the chip strings the user typed:
+// `jane@example.com` or `"Jane Doe" <jane@example.com>`.
+export interface ComposeFields {
+  accountID: string;
+  // The Sending Identity the message goes out as. Empty means the account's
+  // primary identity, its own address.
+  identityID: string;
+  to: string[];
+  cc: string[];
+  bcc: string[];
+  subject: string;
+  bodyHTML: string;
+  // The original message quoted below the reply. Empty once the user quotes
+  // it inline or removes it, and for a new message.
+  quoteHTML: string;
+  // The message this answers. Fixed when the draft is first stored.
+  source: { messageID: string; kind: 'reply' | 'reply_all' | 'forward' } | null;
+  // The files on the message, in order.
+  attachments: ComposeAttachment[];
+  // The images stored on the draft. Those bodyHTML shows are sent with it.
+  inlineImages: ComposeInlineImage[];
+  // Plain-text mode: the body is bodyText and the message goes out as
+  // text/plain only. null until the User picks: the account's default.
+  plainText: boolean | null;
+  bodyText: string;
+}
+
+// The stored draft the sheet is writing to, and the version it last saw.
+export interface DraftRef {
+  id: string;
+  etag: string;
+}
+
+export function toAddress(entry: string): MailAddress {
+  const address = addressOf(entry);
+  const name = entry.endsWith('>') ? entry.slice(0, entry.lastIndexOf('<')).trim().replace(/^"(.*)"$/u, '$1').trim() : '';
+  return name ? { name, address } : { address };
+}
+
+export function fromAddress({ name, address }: MailAddress): string {
+  if (!name) return address;
+  return /[",;<>@]/u.test(name) ? `"${name.replaceAll('"', '')}" <${address}>` : `${name} <${address}>`;
+}
+
+export function fieldsFromDraft(draft: MailDraft): ComposeFields {
+  return {
+    accountID: draft.account_id,
+    identityID: draft.identity_id,
+    to: (draft.to ?? []).map(fromAddress),
+    cc: (draft.cc ?? []).map(fromAddress),
+    bcc: (draft.bcc ?? []).map(fromAddress),
+    subject: draft.subject,
+    bodyHTML: draft.body_html,
+    quoteHTML: draft.quote_html,
+    source: draft.source_kind && draft.source_message_id
+      ? { messageID: draft.source_message_id, kind: draft.source_kind }
+      : null,
+    attachments: (draft.attachments ?? []).filter((file) => !file.inline).map(attachmentFromDraft),
+    inlineImages: (draft.attachments ?? []).filter((file) => file.inline)
+      .map((file) => ({ url: file.content_url, sizeBytes: file.size_bytes })),
+    plainText: draft.plain_text,
+    bodyText: draft.body_text ?? '',
+  };
+}
+
+export function attachmentFromDraft(file: MailDraftAttachment): ComposeAttachment {
+  return {
+    id: file.id, sourcePartID: file.source_part_id ?? '', filename: file.filename,
+    contentType: file.content_type, sizeBytes: file.size_bytes,
+  };
+}
+
+// keptFiles is the sheet's copy trimmed to the files that still exist, for
+// keeping it over a newer stored one. A file removed elsewhere is gone for
+// good. When the draft itself is gone (`stored` is null), its uploads went
+// with it: forwarded files are copied from the original again, and images
+// stored on the old draft leave the body.
+export function keptFiles(fields: ComposeFields, stored: MailDraft | null): ComposeFields {
+  if (stored) {
+    const ids = new Set((stored.attachments ?? []).map((file) => file.id));
+    const urls = new Set((stored.attachments ?? []).map((file) => file.content_url));
+    return {
+      ...fields,
+      attachments: fields.attachments.filter((file) => !file.id || ids.has(file.id)),
+      inlineImages: fields.inlineImages.filter((image) => urls.has(image.url)),
+    };
+  }
+  let bodyHTML = fields.bodyHTML;
+  if (fields.inlineImages.length > 0) {
+    const doc = new DOMParser().parseFromString(bodyHTML, 'text/html');
+    doc.body.querySelectorAll('img').forEach((img) => img.remove());
+    bodyHTML = doc.body.innerHTML;
+  }
+  return {
+    ...fields,
+    bodyHTML,
+    attachments: fields.attachments.filter((file) => file.sourcePartID).map((file) => ({ ...file, id: '' })),
+    inlineImages: [],
+  };
+}
+
+// An editor with nothing typed still holds an empty paragraph, and a new
+// message holds its identity's signature (signature, while untouched).
+export function isBlank(fields: ComposeFields, signature?: MailIdentity): boolean {
+  const text = fields.plainText
+    ? withoutSignatureText(fields.bodyText, signature).trim()
+    : withoutSignatureHTML(fields.bodyHTML, signature).replace(/<[^>]*>/gu, '').trim() ||
+      (fields.plainText === null ? withoutSignatureText(fields.bodyText, signature).trim() : '');
+  return fields.to.length + fields.cc.length + fields.bcc.length === 0 && !fields.subject.trim() && !text &&
+    !fields.quoteHTML && fields.attachments.length === 0 && !/<img\b/u.test(fields.bodyHTML);
+}
+
+function draftBody(fields: ComposeFields) {
+  return {
+    account_id: fields.accountID,
+    identity_id: fields.identityID,
+    to: fields.to.map(toAddress),
+    cc: fields.cc.map(toAddress),
+    bcc: fields.bcc.map(toAddress),
+    subject: fields.subject,
+    body_html: fields.bodyHTML,
+    quote_html: fields.quoteHTML,
+    body_text: fields.bodyText,
+    // Left out until the User picks, so a new draft starts in the account's default.
+    ...(fields.plainText === null ? {} : { plain_text: fields.plainText }),
+    // A forward's original file is copied onto the draft by its part.
+    attachments: fields.attachments.map((file) => (file.id ? { id: file.id } : { source_part_id: file.sourcePartID })),
+    // Read when the draft is created, so the server can thread the reply.
+    ...(fields.source ? { source_message_id: fields.source.messageID, source_kind: fields.source.kind } : {}),
+  };
+}
+
+// getReplySeed asks the server what a reply, reply all or forward starts
+// with: the account that received the message, the recipients, the subject
+// and the cleaned quote.
+export async function getReplySeed(messageID: string, kind: 'reply' | 'reply_all' | 'forward'): Promise<MailReplySeed> {
+  return requireData(await apiClient.GET('/api/v1/mail/messages/{id}/reply-seed', {
+    params: { path: { id: messageID }, query: { kind } },
+  }));
+}
+
+export async function getDraft(id: string): Promise<MailDraft> {
+  return requireData(await apiClient.GET('/api/v1/mail/drafts/{id}', { params: { path: { id } } }));
+}
+
+// saveDraft creates the draft on its first save and overwrites it after that.
+// The overwrite carries the version it last saw, so a stale window never
+// replaces a newer save.
+export async function saveDraft(ref: DraftRef | null, fields: ComposeFields): Promise<MailDraft> {
+  if (!ref) {
+    return requireData(await apiClient.POST('/api/v1/mail/drafts', { body: draftBody(fields) }));
+  }
+  return requireData(await apiClient.PUT('/api/v1/mail/drafts/{id}', {
+    params: { path: { id: ref.id }, header: { 'If-Match': ref.etag } },
+    body: draftBody(fields),
+  }));
+}
+
+// deleteDraft carries the version it last saw, so discarding a stale copy
+// never deletes a newer save from another window.
+export async function deleteDraft(ref: DraftRef): Promise<void> {
+  const result = await apiClient.DELETE('/api/v1/mail/drafts/{id}', {
+    params: { path: { id: ref.id }, header: { 'If-Match': ref.etag } },
+  });
+  if (result.response.status === 404) return;
+  checkResponse(result);
+}
+
+// sendDraft hands the saved draft to the Outbox. Pass deliverAt to schedule it
+// for a future time instead of the Undo Send delay. The same key on a retried
+// request returns the same Outbox entry, so a flaky network never sends twice.
+export async function sendDraft(ref: DraftRef, idempotencyKey: string, deliverAt?: Date): Promise<MailOutboxEntry> {
+  return requireData(await apiClient.POST('/api/v1/mail/drafts/{id}/send', {
+    params: { path: { id: ref.id }, header: { 'If-Match': ref.etag, 'Idempotency-Key': idempotencyKey } },
+    ...(deliverAt ? { body: { deliver_at: deliverAt.toISOString() } } : {}),
+  }));
+}
+
+export async function getOutboxEntry(id: string): Promise<MailOutboxEntry> {
+  return requireData(await apiClient.GET('/api/v1/mail/outbox/{id}', { params: { path: { id } } }));
+}
+
+export type UploadOutcome =
+  | { kind: 'stored'; attachment: MailDraftAttachment }
+  | { kind: 'error'; detail: string };
+
+export type DriveAttachOutcome =
+  | { kind: 'attached'; attachment: MailDraftAttachment }
+  | { kind: 'too_large'; detail: string; shareLinkAvailable: boolean };
+
+// attachFromDrive copies a visible Drive file into the draft on the server.
+// An oversized file returns too_large so the composer can offer a Share Link.
+export async function attachFromDrive(draftID: string, itemID: string): Promise<DriveAttachOutcome> {
+  const result = await apiClient.POST('/api/v1/mail/drafts/{id}/attachments/from-drive', {
+    params: { path: { id: draftID } },
+    body: { item_id: itemID },
+  });
+  if (result.response.ok && result.data) {
+    return { kind: 'attached', attachment: result.data };
+  }
+  const problem = result.error as (Problem & { share_link_available?: boolean }) | undefined;
+  if (problem?.code === 'payload_too_large' || problem?.code === 'message_too_large') {
+    return {
+      kind: 'too_large',
+      detail: problem.detail ?? 'This file is too large to attach.',
+      shareLinkAvailable: problem.share_link_available ?? false,
+    };
+  }
+  return { kind: 'attached', attachment: requireData(result) };
+}
+
+// uploadAttachment stores one file on a draft, reporting how much has gone.
+// It returns a function that cancels the upload.
+export function uploadAttachment(
+  draftID: string, file: File, inline: boolean,
+  onProgress: (loaded: number) => void, onOutcome: (outcome: UploadOutcome) => void,
+): () => void {
+  const params = new URLSearchParams({ name: file.name });
+  if (inline) params.set('inline', 'true');
+  const request = new XMLHttpRequest();
+  request.upload.onprogress = (event) => onProgress(event.loaded);
+  request.onload = () => {
+    const response = request.response as (MailDraftAttachment & Problem) | null;
+    if (request.status === 201 && response?.id) {
+      onOutcome({ kind: 'stored', attachment: response });
+    } else {
+      onOutcome({ kind: 'error', detail: response?.detail ?? 'The file could not be attached. Try again.' });
+    }
+  };
+  request.onerror = () => onOutcome({ kind: 'error', detail: 'Connection lost while attaching. Try again.' });
+  request.open('POST', `/api/v1/mail/drafts/${encodeURIComponent(draftID)}/attachments?${params.toString()}`);
+  request.responseType = 'json';
+  request.setRequestHeader('Content-Type', file.type || 'application/octet-stream');
+  request.send(file);
+  return () => {
+    request.onload = null;
+    request.onerror = null;
+    request.upload.onprogress = null;
+    request.abort();
+  };
+}

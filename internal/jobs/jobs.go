@@ -1020,6 +1020,8 @@ func (m *Manager) executeJob(job Job) {
 func (m *Manager) finishFailed(job Job, runErr error) {
 	now := m.clock.Now().UTC()
 	errMsg := runErr.Error()
+	// A failed job is otherwise only visible in the jobs table.
+	m.logger.Warn("job failed", "job_id", job.ID, "kind", job.Kind, "attempts", job.Attempts, "error", errMsg)
 	affected, err := m.store.WriteQueries().FailJob(m.execCtx, sqlcgen.FailJobParams{
 		LastError:  sql.NullString{String: errMsg, Valid: true},
 		UpdatedAt:  db.FormatTime(now),
@@ -1165,4 +1167,101 @@ func (m *Manager) RequeueDriveS3Job(ctx context.Context, job Job) error {
 	m.wakePool(job.Pool)
 	m.notifyUpdated(job)
 	return nil
+}
+
+// RunNowTx moves a queued job with this dedupe key forward to run at once,
+// for a job that was scheduled for later or is waiting out a retry backoff.
+// A job that is already running, or none at all, is left as it is. Its pool
+// wakes after the transaction commits.
+func (m *Manager) RunNowTx(ctx context.Context, q *sqlcgen.Queries, workspaceID, dedupeKey string) error {
+	now := db.FormatTime(m.clock.Now().UTC())
+	rows, err := q.RunQueuedJobNowByDedupeKey(ctx, sqlcgen.RunQueuedJobNowByDedupeKeyParams{
+		RunAt: now, UpdatedAt: now, WorkspaceID: nullString(workspaceID), DedupeKey: nullString(dedupeKey),
+	})
+	if err != nil {
+		return fmt.Errorf("jobs: run now: %w", err)
+	}
+	m.afterCommitNotify(ctx, rows)
+	return nil
+}
+
+// CancelQueuedTx cancels the queued jobs with this dedupe key. A job already
+// running is left to finish; its handler must notice the work is gone.
+func (m *Manager) CancelQueuedTx(ctx context.Context, q *sqlcgen.Queries, workspaceID, dedupeKey string) error {
+	rows, err := q.CancelQueuedJobsByDedupeKey(ctx, sqlcgen.CancelQueuedJobsByDedupeKeyParams{
+		UpdatedAt: db.FormatTime(m.clock.Now().UTC()), WorkspaceID: nullString(workspaceID), DedupeKey: nullString(dedupeKey),
+	})
+	if err != nil {
+		return fmt.Errorf("jobs: cancel queued: %w", err)
+	}
+	m.afterCommitNotify(ctx, rows)
+	return nil
+}
+
+// DelayQueuedTx pushes a queued job's run_at forward for trailing-edge
+// debouncing. Running jobs and jobs already scheduled at or after runAt are
+// left untouched.
+func (m *Manager) DelayQueuedTx(ctx context.Context, q *sqlcgen.Queries, workspaceID, dedupeKey string, runAt time.Time) error {
+	now := db.FormatTime(m.clock.Now().UTC())
+	rows, err := q.DelayQueuedJobByDedupeKey(ctx, sqlcgen.DelayQueuedJobByDedupeKeyParams{
+		RunAt:       db.FormatTime(runAt.UTC()),
+		UpdatedAt:   now,
+		WorkspaceID: nullString(workspaceID),
+		DedupeKey:   nullString(dedupeKey),
+	})
+	if err != nil {
+		return fmt.Errorf("jobs: delay queued: %w", err)
+	}
+	m.afterCommitNotify(ctx, rows)
+	return nil
+}
+
+// RescheduleQueuedTx moves a queued job with this dedupe key to runAt (earlier
+// or later). If a matching job is currently running, it returns ErrJobBusy so
+// the caller can roll back cleanly without racing the active attempt. Returns
+// found=false when no active job exists for the key.
+func (m *Manager) RescheduleQueuedTx(ctx context.Context, q *sqlcgen.Queries, workspaceID, dedupeKey string, runAt time.Time) (bool, error) {
+	existing, err := q.GetActiveJobByDedupeKey(ctx, sqlcgen.GetActiveJobByDedupeKeyParams{
+		Column1:   workspaceID,
+		DedupeKey: sql.NullString{String: dedupeKey, Valid: true},
+	})
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("jobs: check active dedupe_key: %w", err)
+	}
+	if Status(existing.Status) == StatusRunning {
+		return true, ErrJobBusy
+	}
+	now := db.FormatTime(m.clock.Now().UTC())
+	rows, err := q.RescheduleQueuedJobByDedupeKey(ctx, sqlcgen.RescheduleQueuedJobByDedupeKeyParams{
+		RunAt:       db.FormatTime(runAt.UTC()),
+		UpdatedAt:   now,
+		WorkspaceID: nullString(workspaceID),
+		DedupeKey:   nullString(dedupeKey),
+	})
+	if err != nil {
+		return false, fmt.Errorf("jobs: reschedule queued: %w", err)
+	}
+	m.afterCommitNotify(ctx, rows)
+	return len(rows) > 0, nil
+}
+
+func (m *Manager) afterCommitNotify(ctx context.Context, rows []sqlcgen.Job) {
+	jobs := make([]Job, 0, len(rows))
+	for _, row := range rows {
+		if j, err := jobFromRow(row); err == nil {
+			jobs = append(jobs, j)
+		}
+	}
+	if len(jobs) == 0 {
+		return
+	}
+	db.AfterCommit(ctx, func() {
+		for _, j := range jobs {
+			m.wakePool(j.Pool)
+			m.notifyUpdated(j)
+		}
+	})
 }

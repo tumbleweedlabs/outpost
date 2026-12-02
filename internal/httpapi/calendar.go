@@ -272,6 +272,8 @@ func registerCalendar(api huma.API, deps Dependencies) {
 	registerCalendarOccurrenceLookup(api, deps)
 	registerCalendarEventDuplicate(api, deps)
 	registerCalendarEventResponse(api, deps)
+	registerMailInvitations(api, deps)
+	registerMailAccountRemovalPreview(api, deps)
 	registerBirthdayOccurrences(api, deps)
 	registerCalendarImport(api, deps)
 	registerCalendarExport(api, deps)
@@ -420,7 +422,8 @@ func createCalendar(ctx context.Context, q *sqlcgen.Queries, workspace, entityID
 
 type createCalendarEventInput struct {
 	IdempotencyKey string `header:"Idempotency-Key" required:"false" doc:"Optional UUID retry key, retained for 24 hours."`
-	Body           struct {
+	CalendarInvitationQuery
+	Body struct {
 		CalendarID string `json:"calendar_id"`
 		ICalendar  string `json:"icalendar,omitempty"`
 		agenda.Fields
@@ -475,6 +478,7 @@ func registerCalendarEvents(api huma.API, deps Dependencies) {
 		if err != nil {
 			return nil, calendarFieldsError(err)
 		}
+		ctx = withOrganizing(ctx, deps, p.WorkspaceID, p.UserID, in.CalendarInvitationQuery)
 		row, err := createCalendarEventTx(ctx, deps, q, p.WorkspaceID, in.Body.CalendarID, entityID, "", payload)
 		if err != nil {
 			return nil, calendarError(ctx, deps, err)
@@ -507,12 +511,18 @@ func registerCalendarEvents(api huma.API, deps Dependencies) {
 	})
 	huma.Register(api, calendarOperation("editCalendarEvent", http.MethodPatch, eventsPath+"/{id}", "Edit an event at the selected recurrence scope"), func(ctx context.Context, in *struct {
 		CalendarEventConditional
+		CalendarInvitationQuery
 		Body struct {
 			agenda.Fields
 			CalendarID *string `json:"calendar_id,omitempty" doc:"Move the event to this local Calendar."`
 		}
 	}) (*calendarEventOutput, error) {
+		p, err := requirePrincipal(ctx)
+		if err != nil {
+			return nil, err
+		}
 		return calendarWrite(ctx, deps, func(ctx context.Context, q *sqlcgen.Queries, workspace string) (*calendarEventOutput, error) {
+			ctx = withOrganizing(ctx, deps, workspace, p.UserID, in.CalendarInvitationQuery)
 			row, err := q.GetCalendarEvent(ctx, sqlcgen.GetCalendarEventParams{WorkspaceID: workspace, ID: in.ID})
 			if err != nil {
 				return nil, err
@@ -532,8 +542,16 @@ func registerCalendarEvents(api huma.API, deps Dependencies) {
 	})
 	remove := calendarOperation("deleteCalendarEvent", http.MethodDelete, eventsPath+"/{id}", "Delete an event at the selected recurrence scope")
 	remove.DefaultStatus = http.StatusNoContent
-	huma.Register(api, remove, func(ctx context.Context, in *CalendarEventConditional) (*struct{}, error) {
+	huma.Register(api, remove, func(ctx context.Context, in *struct {
+		CalendarEventConditional
+		CalendarInvitationQuery
+	}) (*struct{}, error) {
+		p, err := requirePrincipal(ctx)
+		if err != nil {
+			return nil, err
+		}
 		return calendarWrite(ctx, deps, func(ctx context.Context, q *sqlcgen.Queries, workspace string) (*struct{}, error) {
+			ctx = withOrganizing(ctx, deps, workspace, p.UserID, in.CalendarInvitationQuery)
 			row, err := q.GetCalendarEvent(ctx, sqlcgen.GetCalendarEventParams{WorkspaceID: workspace, ID: in.ID})
 			if err != nil {
 				return nil, err
@@ -544,7 +562,7 @@ func registerCalendarEvents(api huma.API, deps Dependencies) {
 			if err := calendarMatch(in.IfMatch, calendarETag(row.ID, row.Version)); err != nil {
 				return nil, err
 			}
-			_, err = changeCalendarEventTx(ctx, deps, q, row, *in, nil, nil)
+			_, err = changeCalendarEventTx(ctx, deps, q, row, in.CalendarEventConditional, nil, nil)
 			return nil, err
 		})
 	})

@@ -10,6 +10,7 @@ export function SettingsLayout() {
       <nav className="account-nav" aria-label="User Settings sections">
         <Link to="/settings" activeOptions={{ exact: true }}>Profile &amp; Appearance</Link>
         <Link to="/settings/storage">Storage</Link>
+        <Link to="/settings/mail">Mail</Link>
         <Link to="/settings/notes">Notes</Link>
         <Link to="/settings/notifications">Notifications</Link>
         <Link to="/settings/sync-dav">Sync &amp; DAV</Link>

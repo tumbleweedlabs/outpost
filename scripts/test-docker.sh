@@ -60,6 +60,10 @@ test -n "$asset"
 request "$OUTPOST_PUBLIC_URL$asset" -o "$scratch/app.js"
 test -s "$scratch/app.js"
 request "$OUTPOST_PUBLIC_URL/api/v1/meta" | jq -e '.initialized == false'
+# OUTPOST_EXPECT_VERSION checks the version a release build reports.
+if [[ -n ${OUTPOST_EXPECT_VERSION:-} ]]; then
+    request "$OUTPOST_PUBLIC_URL/api/v1/meta" | jq -e --arg version "$OUTPOST_EXPECT_VERSION" '.server_version == $version'
+fi
 user_id=$(request -H 'Content-Type: application/json' \
     -d '{"email":"docker-smoke@example.test","password":"test-only docker smoke password"}' \
     "$OUTPOST_PUBLIC_URL/api/v1/auth/setup" |
@@ -225,6 +229,15 @@ dav "$OUTPOST_PUBLIC_URL/dav/$dav_user/calendars/$calendar_slug/$event_id.ics" |
 dav -X PROPFIND -H 'Depth: 1' -H 'Content-Type: application/xml' -d "$propfind" \
     "$OUTPOST_PUBLIC_URL/dav/$dav_user/contacts/" | grep -q "/dav/$dav_user/contacts/$book_slug/"
 dav "$OUTPOST_PUBLIC_URL/dav/$dav_user/contacts/$book_slug/$contact_id.vcf" | grep -q 'FN:Wren Tidepoolsignal'
+
+echo "Checking Mail in the packaged image"
+request -b "$scratch/cookies" "$api/me/capabilities" | jq -e '.features.mail == true'
+request -b "$scratch/cookies" "$api/mail/providers" |
+    jq -e '[.items[].id] == ["gmail","microsoft365","fastmail","icloud","generic","pop3"] and all(.items[]; .enabled)'
+for path in mail/accounts mail/conversations mail/folders mail/outbox; do
+    request -b "$scratch/cookies" "$api/$path" | jq -e '.items == []'
+done
+request -b "$scratch/cookies" "$api/search?q=tidepoolsignal" | jq -e '.mail == []'
 
 echo "Checking persistence after container replacement"
 "${compose[@]}" up -d --force-recreate outpost

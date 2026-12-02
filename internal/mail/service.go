@@ -1,0 +1,259 @@
+// Package mail owns Outpost's Email domain service, HTTP route registration,
+// and background job registration.
+package mail
+
+import (
+	"context"
+	"crypto/tls"
+	"encoding/json"
+	"errors"
+	"log/slog"
+	"net"
+	"path/filepath"
+	"sync"
+	"time"
+
+	"github.com/tumbleweedlabs/outpost/internal/clock"
+	"github.com/tumbleweedlabs/outpost/internal/config"
+	"github.com/tumbleweedlabs/outpost/internal/crypto"
+	"github.com/tumbleweedlabs/outpost/internal/db"
+	"github.com/tumbleweedlabs/outpost/internal/drive"
+	"github.com/tumbleweedlabs/outpost/internal/jobs"
+	"github.com/tumbleweedlabs/outpost/internal/outbound"
+	"github.com/tumbleweedlabs/outpost/internal/shares"
+	"github.com/tumbleweedlabs/outpost/internal/sse"
+	wsync "github.com/tumbleweedlabs/outpost/internal/sync"
+)
+
+// Options injects all Instance collaborators required by the Mail service.
+type Options struct {
+	Config          func() *config.Config
+	Store           *db.Store
+	Crypto          *crypto.Service
+	Clock           clock.Clock
+	Logger          *slog.Logger
+	Sync            *wsync.Service
+	Jobs            *jobs.Manager
+	SSE             *sse.Hub
+	Drive           *drive.Service
+	Shares          *shares.Service
+	ProviderNetwork outbound.Network
+	// RemoteImageTimeout bounds one image proxy fetch. Zero means
+	// imageproxy.DefaultTimeout.
+	RemoteImageTimeout time.Duration
+}
+
+// Service is the single runtime entry point for Email sync, sending, caching,
+// outbound connections, and background jobs.
+type Service struct {
+	config          func() *config.Config
+	store           *db.Store
+	crypto          *crypto.Service
+	clock           clock.Clock
+	logger          *slog.Logger
+	syncSvc         *wsync.Service
+	jobs            *jobs.Manager
+	sse             *sse.Hub
+	drive           *drive.Service
+	shares          *shares.Service
+	providerNetwork outbound.Network
+	// remoteImageTimeout bounds one image proxy fetch.
+	remoteImageTimeout time.Duration
+	// imageSlots caps how many proxied images the Instance holds in memory
+	// at once, across every reader.
+	imageSlots chan struct{}
+
+	mu            sync.Mutex
+	closed        bool
+	blobs         *BlobStore
+	testInFlight  sync.Map
+	flagSyncLocks sync.Map
+	// commandSlots holds each Mail Account's one command connection slot
+	// (connslot.go).
+	commandSlots sync.Map
+	// syncDirty marks accounts whose server reported a change while a sync
+	// was queued or running (connslot.go).
+	syncDirty sync.Map
+	// cache keeps blob eviction away from blobs in use.
+	cache blobCache
+	// ops tracks cancel funcs for in-flight background operations per account/Workspace.
+	ops activeOpTracker
+	// idle holds each active account's IDLE connection on INBOX (idle.go).
+	idle *idleCoordinator
+	// beforeApplyDeltaTx is a test hook invoked inside applyFolderDelta just
+	// before opening its WriteTx, to exercise interleaving with a User action.
+	beforeApplyDeltaTx func()
+}
+
+// NewService constructs a Mail service bound to an Instance's collaborators.
+func NewService(opts Options) (*Service, error) {
+	clk := opts.Clock
+	if clk == nil {
+		clk = clock.RealClock{}
+	}
+	logger := opts.Logger
+	if logger == nil {
+		logger = slog.Default()
+	}
+	s := &Service{
+		config:             opts.Config,
+		store:              opts.Store,
+		crypto:             opts.Crypto,
+		clock:              clk,
+		logger:             logger,
+		syncSvc:            opts.Sync,
+		jobs:               opts.Jobs,
+		sse:                opts.SSE,
+		drive:              opts.Drive,
+		shares:             opts.Shares,
+		providerNetwork:    opts.ProviderNetwork,
+		remoteImageTimeout: opts.RemoteImageTimeout,
+		imageSlots:         make(chan struct{}, remoteImageSlots),
+	}
+	s.idle = newIdleCoordinator(s)
+	return s, nil
+}
+
+// RegisterJobs registers all Mail background job handlers and periodic
+// schedules on the Instance job manager. Later Mail tickets add their jobs
+// here without modifying internal/app/instance.go.
+func (s *Service) RegisterJobs(mgr *jobs.Manager) error {
+	if err := s.registerSyncJobs(mgr); err != nil {
+		return err
+	}
+	if err := s.registerComposeJobs(mgr); err != nil {
+		return err
+	}
+	if err := s.registerThreadJobs(mgr); err != nil {
+		return err
+	}
+	if err := s.registerSnoozeJobs(mgr); err != nil {
+		return err
+	}
+	return s.registerTriageJobs(mgr)
+}
+
+// Start launches Mail's long-lived coordinators after the Instance job manager
+// is running.
+func (s *Service) Start(ctx context.Context) error {
+	if err := s.enqueueThreadBackfill(ctx); err != nil {
+		return err
+	}
+	s.idle.start()
+	return nil
+}
+
+// Close stops Mail's active background coordinators cleanly. It is idempotent.
+func (s *Service) Close() error {
+	s.idle.stop()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return nil
+	}
+	s.closed = true
+	if s.blobs != nil {
+		err := s.blobs.Close()
+		s.blobs = nil
+		return err
+	}
+	return nil
+}
+
+// BlobStore returns the Workspace-partitioned zstd content-addressed mail cache
+// under <data_dir>/cache/mail, initializing it on first use.
+func (s *Service) BlobStore() (*BlobStore, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.blobs != nil {
+		return s.blobs, nil
+	}
+	cfg := s.Config()
+	if cfg == nil || cfg.DataDir == "" {
+		return nil, errors.New("mail: data directory not configured for blob store")
+	}
+	bs, err := NewBlobStore(filepath.Join(cfg.DataDir, "cache", "mail"))
+	if err != nil {
+		return nil, err
+	}
+	s.blobs = bs
+	return bs, nil
+}
+
+// OutboundPolicy returns the current Instance outbound policy (including
+// Admin-approved private origins from SQLite) bound to the ProviderNetwork hook.
+func (s *Service) OutboundPolicy(ctx context.Context) (outbound.Policy, error) {
+	policy := outbound.Policy{Network: s.providerNetwork}
+	if s.store == nil {
+		return policy, nil
+	}
+	row, err := s.store.Queries().GetSyncProviderSettings(ctx)
+	if err != nil {
+		return outbound.Policy{}, err
+	}
+	if err := json.Unmarshal([]byte(row.PrivateOriginsJson), &policy.PrivateOrigins); err != nil {
+		return outbound.Policy{}, err
+	}
+	return policy, nil
+}
+
+// DialContext opens a TCP connection through the current Instance outbound policy.
+func (s *Service) DialContext(ctx context.Context, network, address string) (net.Conn, error) {
+	policy, err := s.OutboundPolicy(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return policy.DialContext(ctx, network, address)
+}
+
+// DialTLSContext opens a TLS-over-TCP connection through the current Instance
+// outbound policy, keeping the original hostname for TLS certificate verification.
+func (s *Service) DialTLSContext(ctx context.Context, network, address string, tlsConfig *tls.Config) (net.Conn, error) {
+	policy, err := s.OutboundPolicy(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return policy.DialTLSContext(ctx, network, address, tlsConfig)
+}
+
+// DialLocalBridge opens a loopback-only plain TCP connection for local mail
+// bridges (such as Proton Mail Bridge), refusing any non-loopback address.
+func (s *Service) DialLocalBridge(ctx context.Context, network, address string) (net.Conn, error) {
+	policy := outbound.Policy{Network: s.providerNetwork}
+	return policy.DialLocalBridge(ctx, network, address)
+}
+
+// Store returns the Instance SQLite store.
+func (s *Service) Store() *db.Store { return s.store }
+
+// Crypto returns the Instance envelope encryption service.
+func (s *Service) Crypto() *crypto.Service { return s.crypto }
+
+// Clock returns the Instance clock.
+func (s *Service) Clock() clock.Clock { return s.clock }
+
+// Logger returns the Instance logger.
+func (s *Service) Logger() *slog.Logger { return s.logger }
+
+// Sync returns the workspace_changes delta-sync service.
+func (s *Service) Sync() *wsync.Service { return s.syncSvc }
+
+// Jobs returns the durable background job manager.
+func (s *Service) Jobs() *jobs.Manager { return s.jobs }
+
+// SSE returns the per-User SSE hub.
+func (s *Service) SSE() *sse.Hub { return s.sse }
+
+// Drive returns the Drive service for attachment preview and Save/Attach links.
+func (s *Service) Drive() *drive.Service { return s.drive }
+
+// Shares returns the Share Links service for inline composer links.
+func (s *Service) Shares() *shares.Service { return s.shares }
+
+// Config returns the current resolved Instance configuration, or nil if unset.
+func (s *Service) Config() *config.Config {
+	if s.config == nil {
+		return nil
+	}
+	return s.config()
+}

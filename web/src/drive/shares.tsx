@@ -13,7 +13,7 @@ import '../shares/shares.css';
 export type ShareLink = components['schemas']['ShareLink'];
 export type TrashImpact = components['schemas']['TrashImpact'];
 
-type ExpiryPreset = 'never' | '1h' | '24h' | '7d' | '30d' | 'custom';
+export type ExpiryPreset = 'never' | '1h' | '24h' | '7d' | '30d' | 'custom';
 type EditExpiryChoice = 'keep' | ExpiryPreset;
 
 const dateFormat = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' });
@@ -36,7 +36,7 @@ function formatLocalDateTimeValue(iso?: string) {
   return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`;
 }
 
-function resolveExpiryISO(preset: ExpiryPreset, customValue: string): { iso?: string; error?: string } {
+export function resolveExpiryISO(preset: ExpiryPreset, customValue: string): { iso?: string; error?: string } {
   const now = Date.now();
   switch (preset) {
     case 'never':
@@ -79,7 +79,7 @@ function shareLinkName(link: ShareLink) {
   return link.label || link.item_name || 'Unavailable item';
 }
 
-function useSharePolicy(userID: string) {
+export function useSharePolicy(userID: string) {
   const { data } = useQuery({
     queryKey: ['capabilities', userID],
     queryFn: async ({ signal }) => requireData(await apiClient.GET('/api/v1/me/capabilities', { signal })),
@@ -87,11 +87,11 @@ function useSharePolicy(userID: string) {
   return { enabled: data?.features.share_links ?? true, maxHours: data?.limits.share_max_lifetime_hours ?? 0 };
 }
 
-function maximumLifetimeLabel(hours: number) {
+export function maximumLifetimeLabel(hours: number) {
   return `Instance maximum (${shareLifetime(hours)})`;
 }
 
-function shareLifetime(hours: number) { return `${hours} ${hours === 1 ? 'hour' : 'hours'}`; }
+export function shareLifetime(hours: number) { return `${hours} ${hours === 1 ? 'hour' : 'hours'}`; }
 
 export function ShareLinkCopyButton({ url, label }: { url: string; label: string }) {
   return <CopyButton text={url} kind="link" label={label} />;
@@ -147,7 +147,7 @@ function CopyButton({ text, getText, kind, label, disabled }: CopyButtonProps) {
   );
 }
 
-function SharePasswordInput({ name, label, password, setPassword, required, disabled }: {
+export function SharePasswordInput({ name, label, password, setPassword, required, disabled }: {
   name: string;
   label: string;
   password: string;

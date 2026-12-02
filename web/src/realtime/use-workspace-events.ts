@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
-import { useQueryClient } from '@tanstack/react-query';
+import { useQueryClient, type QueryClient } from '@tanstack/react-query';
 import { endSession } from '../api/queries';
+import { applyMailCounts, mailFoldersKey, type MailFolder } from '../mail/api';
 import { connectEvents, startEventStream, type ConnectionStatus } from './events';
 import { notifyNoteRefresh } from './note-refresh';
 
@@ -9,36 +10,18 @@ export function useWorkspaceEvents(userID: string) {
   const [status, setStatus] = useState<ConnectionStatus>('connecting');
 
   useEffect(() => {
-    const birthdays = { queryKey: ['calendar-birthdays', userID] };
-    let birthdayTimer: ReturnType<typeof setTimeout> | undefined;
-    let birthdayRefreshNeeded = false;
-    let birthdayRefreshing = false;
-    async function refreshBirthdays() {
-      if (birthdayRefreshing || !birthdayRefreshNeeded) return;
-      birthdayRefreshNeeded = false;
-      birthdayRefreshing = true;
-      try {
-        // Invalidation alone can reuse an initial request whose snapshot predates the change.
-        await queryClient.cancelQueries({ ...birthdays, type: 'active' });
-        await queryClient.invalidateQueries(birthdays, { cancelRefetch: false });
-      } finally {
-        birthdayRefreshing = false;
-        if (birthdayTimer === undefined && birthdayRefreshNeeded) void refreshBirthdays();
-      }
-    }
-    function queueBirthdayRefresh() {
-      birthdayRefreshNeeded = true;
-      clearTimeout(birthdayTimer);
-      birthdayTimer = setTimeout(() => {
-        birthdayTimer = undefined;
-        void refreshBirthdays();
-      }, 120);
-    }
+    // A refetch started before a change can answer with data from before it, and TanStack
+    // reuses such an in-flight request instead of starting another one. These refreshers
+    // cancel it, refetch once the burst of events settles, and run again if more arrived.
+    const birthdays = coalescedRefresher(queryClient, ['calendar-birthdays', userID]);
+    const mail = coalescedRefresher(queryClient, ['mail', userID]);
+    const queueBirthdayRefresh = birthdays.queue;
     function refresh() {
       queueBirthdayRefresh();
+      mail.queue();
       void queryClient.invalidateQueries({
         refetchType: 'active',
-        predicate: ({ queryKey }) => queryKey[0] !== birthdays.queryKey[0],
+        predicate: ({ queryKey }) => queryKey[0] !== 'calendar-birthdays' && queryKey[0] !== 'mail',
       });
     }
     let searchRefresh: ReturnType<typeof setTimeout> | undefined;
@@ -55,10 +38,10 @@ export function useWorkspaceEvents(userID: string) {
       status: setStatus,
       opened(reconnected) {
         if (reconnected) refresh();
-        else if (queryClient.getQueryCache().findAll({ ...birthdays, type: 'active' }).some(({ state }) =>
-          state.fetchStatus === 'fetching' || state.dataUpdatedAt > 0)) {
+        else {
           // A query that already started may have missed a change before the stream opened.
-          queueBirthdayRefresh();
+          birthdays.queueIfStarted();
+          mail.queueIfStarted();
         }
         notifyNoteRefresh({ userID, reconnect: reconnected });
       },
@@ -110,6 +93,14 @@ export function useWorkspaceEvents(userID: string) {
             // Retry-After polling also covers a missing or malformed notification.
           }
         }
+        if (event === 'mail.counts_updated') {
+          try {
+            const update = JSON.parse(data);
+            queryClient.setQueryData<MailFolder[]>(mailFoldersKey(userID), (folders) => applyMailCounts(folders, update));
+          } catch {
+            // The next folder refetch carries the counts.
+          }
+        }
         if (event === 'item.changed' || event === 'sync.status') {
           let payload: { pillar?: unknown; resource_type?: unknown; resource_id?: unknown } | null = null;
           try {
@@ -118,7 +109,9 @@ export function useWorkspaceEvents(userID: string) {
             return;
           }
           const pillar = payload?.pillar;
-          if (typeof pillar === 'string') {
+          if (pillar === 'mail') {
+            mail.queue();
+          } else if (typeof pillar === 'string') {
             void queryClient.invalidateQueries({ queryKey: [pillar] });
             if (pillar === 'contacts') queueBirthdayRefresh();
             if (pillar === 'drive') void queryClient.invalidateQueries({ queryKey: ['notes'] });
@@ -146,10 +139,51 @@ export function useWorkspaceEvents(userID: string) {
     return () => {
       clearTimeout(searchRefresh);
       clearTimeout(usageRefresh);
-      clearTimeout(birthdayTimer);
-      birthdayRefreshNeeded = false;
+      birthdays.stop();
+      mail.stop();
       stop();
     };
   }, [queryClient, userID]);
   return status;
+}
+
+function coalescedRefresher(queryClient: QueryClient, queryKey: readonly unknown[]) {
+  const filters = { queryKey };
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let needed = false;
+  let refreshing = false;
+  let stopped = false;
+  async function run() {
+    if (refreshing || !needed || stopped) return;
+    needed = false;
+    refreshing = true;
+    try {
+      await queryClient.cancelQueries({ ...filters, type: 'active' });
+      await queryClient.invalidateQueries(filters, { cancelRefetch: false });
+    } finally {
+      refreshing = false;
+      if (timer === undefined && needed) void run();
+    }
+  }
+  function queue() {
+    needed = true;
+    clearTimeout(timer);
+    timer = setTimeout(() => {
+      timer = undefined;
+      void run();
+    }, 120);
+  }
+  return {
+    queue,
+    queueIfStarted() {
+      const started = queryClient.getQueryCache().findAll({ ...filters, type: 'active' }).some(({ state }) =>
+        state.fetchStatus === 'fetching' || state.dataUpdatedAt > 0);
+      if (started) queue();
+    },
+    stop() {
+      stopped = true;
+      needed = false;
+      clearTimeout(timer);
+    },
+  };
 }

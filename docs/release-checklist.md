@@ -218,3 +218,176 @@ while it is open, so be quick, or turn off instant Google updates first.
 
 Write a failure up as a GitHub issue labeled `needs-triage` and link it in
 **Notes**.
+
+## Mail accounts
+
+`make test-interop` (README, "Protocol interop") already tests Outpost's mail
+client against Dovecot and Mailpit, and the Chromium suite drives a local fake
+mail server. This section runs Mail against real providers and checks that
+other mail apps see what Outpost does. The checks send, move and delete real
+mail, so use test mailboxes or a folder of mail you don't need, and send only
+to addresses you own.
+
+Never paste a mail password, app password or OAuth secret into chat, an issue,
+a test or the repository. Type it into **Settings → Mail** on the Instance
+being tested. If an agent is running the Instance for you, it asks for the
+password through a private secret prompt, not in chat.
+
+### Before you start
+
+1. Use the same HTTPS release candidate as above, with a public host name if
+   you want to test Gmail sign-in from a phone.
+2. **Gmail sign-in.** In Google Cloud, use the OAuth client from "Provider
+   accounts", or create one for a web application with
+   `<OUTPOST_PUBLIC_URL>/api/v1/sync/oauth/callback` as a redirect URI. On the
+   OAuth consent screen, add the `https://mail.google.com/` scope and add the
+   test Gmail account as a test user. As an Admin, add the Google OAuth
+   application in **Settings → Sync & DAV → Provider sign-in (OAuth)** if it
+   isn't there yet. One Google application serves Calendar, Contacts and Mail.
+3. **Microsoft 365 sign-in (optional).** In the Microsoft Entra admin center,
+   register an application for "Accounts in any organizational directory
+   and personal Microsoft accounts" with a web redirect URI of
+   `<OUTPOST_PUBLIC_URL>/api/v1/sync/oauth/callback`, give it the delegated
+   permissions `IMAP.AccessAsUser.All`, `SMTP.Send` and `offline_access`, and
+   create a client secret. SMTP AUTH must be allowed for the test mailbox. Add
+   it as a Microsoft 365 application in **Provider sign-in (OAuth)**.
+4. **App passwords.** Create an app-specific password for the Fastmail
+   account (Settings → Privacy & Security → App passwords, with IMAP and SMTP
+   access) and for the iCloud account (account.apple.com → Sign-In and
+   Security → App-Specific Passwords).
+5. In each mailbox, have at least: one unread message, one conversation with
+   a reply, one message with a PDF attachment, one calendar invitation from
+   another account you own, and one HTML message from another account you
+   own that shows an image from a web address (for example a newsletter you
+   forward to yourself). In one IMAP mailbox, also keep a message older than
+   the local copy window (90 days by default) that holds a word no newer
+   message has, and note that word.
+6. Sign in to the same mailboxes in Thunderbird on a computer and in a phone's
+   mail app (Apple Mail on iOS, or Gmail or another IMAP app on Android).
+   These are the "other apps" below.
+7. Note each provider, sign-in method and app version for the results table.
+
+### Connect each account
+
+In **Settings → Mail → Add a Mail Account**, pick the preset and enter the
+address. For a password or app password, use **Test connection** before
+**Add account**. Gmail and Microsoft 365 with OAuth have no Test connection
+button: **Continue to Google sign-in** or **Continue to Microsoft sign-in**
+checks the account while adding it.
+
+- [ ] **Gmail with OAuth.** Choose Gmail and **Continue to Google sign-in**. Google
+      asks for mail access, returns to Outpost, and the account is added with
+      no password typed into Outpost. Pass: the Inbox lists the same newest
+      messages Gmail's own web app shows.
+- [ ] **Fastmail with an app password.** Choose Fastmail; the server
+      settings fill in. Pass: the connection test passes and the Inbox
+      matches Fastmail's web app.
+- [ ] **iCloud with an app-specific password.** Choose iCloud. Pass: the
+      connection test passes and the Inbox matches iCloud Mail on the web.
+- [ ] **Your own IMAP account (Generic IMAP/SMTP).** Enter the incoming and
+      outgoing servers, ports and security from your provider's help page.
+      Pass: the connection test passes, the folder tree matches your provider
+      (Sent, Drafts, Trash, Spam and Archive show with their roles; if one
+      is wrong, fix it under the account's folder roles), and the Inbox
+      matches.
+- [ ] **POP3.** Choose POP3/SMTP on an account that allows POP3 (Gmail,
+      for example, once POP is on in Gmail's settings). Leave **Mail left on
+      the server** on **Leave it on the server**. Pass: messages download
+      into the local Inbox, and after **Sync now** on the account nothing is
+      duplicated and the messages are still on the server (look in the
+      provider's web app).
+- [ ] **Microsoft 365 with OAuth (optional).** Choose Microsoft 365 and
+      **Continue to Microsoft sign-in**. Pass: the account is added with no password and the Inbox matches
+      Outlook on the web.
+- [ ] A wrong password is refused by **Test connection** with a message that
+      names the sign-in as the problem, and nothing is saved.
+
+### Read, triage and send
+
+Run these on at least one OAuth account and one app-password account.
+
+- [ ] Opening an unread message marks it read after a short pause. Pass:
+      it shows as read in Thunderbird and on the phone within a few minutes.
+- [ ] Open the prepared HTML message. Pass: it shows with its layout, its
+      web image stays blocked, and choosing **Load images** shows it.
+- [ ] Flag a message, archive one, move one to a folder with `V`, and delete
+      one. Pass: each change shows in Thunderbird and on the phone, and in the
+      provider's web app.
+- [ ] Do the same four actions in Thunderbird or on the phone. Pass: Outpost
+      shows each one within a few minutes, or at once while the Inbox is open
+      on an account that supports `IDLE`.
+- [ ] A new message sent to the account from another address appears in
+      Outpost without a reload, and the unread count on the rail goes up.
+- [ ] Write a message to an address you own and send it. Undo it within the
+      Undo delay, then send it again. Pass: the recipient gets exactly one
+      copy, and the sent message is in the provider's Sent folder once (look
+      in Thunderbird or the web app).
+- [ ] Reply and Reply all. Pass: the recipient's mail app threads the reply
+      under the original.
+- [ ] Start a message and leave it without sending. Pass: it appears in the
+      provider's Drafts folder in Thunderbird, and disappears from there once
+      sent from Outpost.
+- [ ] Schedule a send a few minutes ahead, and snooze a conversation until a
+      few minutes ahead. Pass: the message goes out at that time, and the
+      conversation comes back to the Inbox as unread.
+- [ ] Search finds a message by sender, subject and a word in its body, and
+      **Search older mail on server** finds the older prepared message: a
+      search for its noted word finds nothing locally, and the button then
+      lists it.
+- [ ] **Command Palette.** Typing a sender's name in the Command Palette
+      lists the message under Email, and choosing it opens it.
+
+### Drive, Contacts and Calendar
+
+- [ ] **Save to Drive** on the PDF attachment puts it in the Drive folder you
+      pick, where it previews.
+- [ ] Attach a Drive file to a new message and send it. Pass: the recipient
+      gets the file intact.
+- [ ] Adding a sender to Contacts creates the Contact. Typing their name in
+      To suggests them first.
+- [ ] Open the invitation. **Accept** on its card adds the event to the
+      Calendar you chose. Pass: the organizer's account receives an
+      "Accepted" reply.
+- [ ] On a local Outpost Calendar, create an event with your other address
+      as a guest and send the invitation. Pass: it arrives there as an
+      invitation that mail app can answer. Cancelling the event sends a
+      cancellation that removes it from that app's calendar.
+
+### POP3 retention
+
+- [ ] Change the POP3 account to **Delete it from the server after** one
+      day and check the next day, or to **Delete it from the server once
+      downloaded**. Pass:
+      the messages stay in Outpost and are gone from the server (the
+      provider's web app or Thunderbird over POP3 no longer sees new copies).
+- [ ] With either delete setting on, **Remove account** on the POP3
+      account warns that its mail is only in Outpost before it deletes
+      anything.
+
+### Reconnect and remove
+
+- [ ] Revoke Outpost's access in the Google account (or change the app
+      password on another provider). Pass: Outpost pauses the account, shows
+      **Reconnect** in every open tab, and sync resumes after you sign in
+      again, with no duplicate messages.
+- [ ] **Remove account** on an IMAP account. Pass: its mail leaves Outpost, and the mailbox
+      in Thunderbird and on the phone is unchanged.
+
+### Results
+
+| Date | Release | Provider and sign-in | Area | Tester | Result | Notes |
+| ---- | ------- | -------------------- | ---- | ------ | ------ | ----- |
+| | | Gmail, OAuth | Connect | | | |
+| | | Fastmail, app password | Connect | | | |
+| | | iCloud, app-specific password | Connect | | | |
+| | | Own IMAP account | Connect | | | |
+| | | POP3 | Connect and retention | | | |
+| | | Microsoft 365, OAuth (optional) | Connect | | | |
+| | | | Read, triage and send | | | |
+| | | Thunderbird | Sees Outpost's changes | | | |
+| | | Phone mail app | Sees Outpost's changes | | | |
+| | | | Drive, Contacts and Calendar | | | |
+| | | | Reconnect and remove | | | |
+
+Write a failure up as a GitHub issue labeled `needs-triage` and link it in
+**Notes**.

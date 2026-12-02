@@ -11,12 +11,17 @@ import { AlarmEditor, type AlarmDraft } from './alarm-editor';
 import { AttendeeField } from './attendee-field';
 import { addAttendees, splitAddresses } from './attendees';
 import { RecurrenceEditor, type RecurrenceRule } from './recurrence-editor';
+import { ComposeLink, ComposeLinks } from '../mail/people/compose-link';
+import { defaultSender, invitationPlan, InvitationStep, NoSenderNotice, planIsEmpty, planRecipients, useInvitationSenders, type InvitationPlan } from './invitation-step';
 
 type EventDocument = components['schemas']['CalendarEventDocument'];
 const editorTitles = {
   quick: 'New event', create: 'Event options', edit: 'Edit event', duplicate: 'Duplicate event', delete: 'Delete event?',
 };
-type Mode = keyof typeof editorTitles | 'details' | 'editScope';
+type Mode = keyof typeof editorTitles | 'details' | 'editScope' | 'invite';
+type SavingMode = 'quick' | 'create' | 'edit' | 'delete';
+// Changes attendees are told about: when, where, what, and who.
+const noticedChanges = ['summary', 'start', 'end', 'timezone', 'location', 'url', 'recurrence', 'attendees'];
 const scopeOptions: [RecurrenceScope, string][] = [
   ['occurrence', 'This occurrence'],
   ['following', 'This and following occurrences'],
@@ -176,6 +181,9 @@ export function EventDialog({ selection, createTime, timeChange, userID, calenda
   const [snapshot, setSnapshot] = useState<EventDocument>();
   const [original, setOriginal] = useState<Draft>();
   const [scope, setScope] = useState<RecurrenceScope>('occurrence');
+  const [sendStep, setSendStep] = useState<{ from: SavingMode; plan: InvitationPlan }>();
+  const [senderID, setSenderID] = useState('');
+  const sendButton = useRef<HTMLButtonElement>(null);
   const eventID = selection === 'new' ? '' : selection.id;
   const details = useQuery({
     queryKey: ['calendar', userID, 'event', eventID],
@@ -204,7 +212,17 @@ export function EventDialog({ selection, createTime, timeChange, userID, calenda
   // to another day does not leave the rule's fixed weekdays.
   const seriesLocked = !!timeChange && !!event && (!event.recurrence ||
     (timeChange.kind === 'move' && !!timeChange.newDay && !!event.recurrence.weekdays?.length));
-  const title = mode === 'details'
+  // Only the organizer emails attendees, and only from a local Calendar: a
+  // synced Calendar's provider sends its own invitations.
+  // Until the sending addresses load, an event that names its organizer
+  // may be the User's own, so the save still asks.
+  const organizer = mode === 'create' || mode === 'quick' ? undefined : snapshot?.organizer;
+  const { senders, failed: sendersFailed } = useInvitationSenders(userID, organizer);
+  const organizes = !providerSynced && (!organizer || senders?.length !== 0);
+  const draftAttendees = addAttendees(draft.attendees, splitAddresses(draft.attendeeText));
+  const noSender = full && organizes && senders?.length === 0 && draftAttendees.length > 0;
+  const chosenSender = senders?.some(({ id }) => id === senderID) ? senderID : senders && defaultSender(senders)?.id || '';
+  const title = mode === 'invite' ? 'Email the attendees?' : mode === 'details'
     ? (shown ?? (selection === 'new' ? undefined : selection))?.summary || 'Untitled event'
     : mode === 'editScope' ? 'Edit recurring event'
       : mode === 'duplicate' && readOnly ? (snapshot?.recurring ? 'Copy series to Calendar' : 'Copy to Calendar')
@@ -223,6 +241,7 @@ export function EventDialog({ selection, createTime, timeChange, userID, calenda
     const target = mode === 'details' ? (action ?? heading.current)
       : mode === 'editScope' ? heading.current
         : mode === 'delete' ? cancelButton.current
+        : mode === 'invite' ? sendButton.current
         : mode === 'duplicate' ? calendarInput.current : titleInput.current;
     target?.focus();
     cancelledAction.current = null;
@@ -289,6 +308,10 @@ export function EventDialog({ selection, createTime, timeChange, userID, calenda
 
   function dismiss() {
     if (pending) return;
+    if (mode === 'invite' && sendStep) {
+      setMode(sendStep.from);
+      return;
+    }
     if ((mode === 'delete' || mode === 'editScope') && !error && !timeChange) {
       cancelledAction.current = mode === 'delete' ? 'delete' : 'edit';
       setMode('details');
@@ -308,16 +331,52 @@ export function EventDialog({ selection, createTime, timeChange, userID, calenda
       prepareEdit(scope === 'series' ? snapshot : shown, alarmEditSource);
       return;
     }
-    const query = !snapshot?.recurring ? undefined : wholeSeries
-      ? { scope: 'series' as const } : { scope, recurrence_id: recurrenceID };
+    if (mode === 'invite') {
+      if (sendStep && chosenSender) commit(sendStep.from, { from: chosenSender, to: planRecipients(sendStep.plan) });
+      return;
+    }
+    if (mode === 'duplicate') {
+      commit(mode);
+      return;
+    }
+    if (mode === 'details') return;
+    const plan = invitationAsk(mode);
+    // Without a sending address the event saves quietly, as the editor's
+    // notice says. While the addresses load, the question waits for them.
+    if (plan && senders?.length !== 0) {
+      setSendStep({ from: mode, plan });
+      setMode('invite');
+      return;
+    }
+    commit(mode);
+  }
+
+  // Who this save would email, or undefined when it emails nobody.
+  function invitationAsk(action: SavingMode): InvitationPlan | undefined {
+    if (!organizes) return undefined;
+    const before = action === 'edit' || action === 'delete' ? snapshot?.attendees ?? [] : [];
+    const body: Record<string, unknown> = action === 'delete' ? {} : payload(draft, action === 'edit' ? original : undefined);
+    const plan = invitationPlan(before, draftAttendees, {
+      changed: noticedChanges.some((key) => key in body) || (action === 'delete' && !wholeSeries),
+      deleting: action === 'delete' && (!snapshot?.recurring || wholeSeries),
+    });
+    return planIsEmpty(plan) ? undefined : plan;
+  }
+
+  // sending names the Sending Identity that emails the attendees, and the
+  // attendees the User was shown, or is undefined to email nobody.
+  function commit(action: SavingMode | 'duplicate', sending?: { from: string; to: string[] }) {
+    const invitations = sending ? { send_invitations_from: sending.from, send_invitations_to: sending.to } : {};
+    const query = { ...(!snapshot?.recurring ? {} : wholeSeries
+      ? { scope: 'series' as const } : { scope, recurrence_id: recurrenceID }), ...invitations };
     void save(async () => {
-      if (mode === 'delete' && snapshot) {
+      if (action === 'delete' && snapshot) {
         checkResponse(await apiClient.DELETE('/api/v1/calendar/events/{id}', {
           params: { path: { id: snapshot.id }, query, header: { 'If-Match': snapshot.etag } },
         }));
         return;
       }
-      if (mode === 'duplicate' && snapshot) {
+      if (action === 'duplicate' && snapshot) {
         const body = { calendar_id: draft.calendar_id };
         onSaved(requireData(await apiClient.POST('/api/v1/calendar/events/{id}/duplicate', {
           body, params: { path: { id: snapshot.id }, header: {
@@ -327,7 +386,7 @@ export function EventDialog({ selection, createTime, timeChange, userID, calenda
         })));
         return;
       }
-      if (mode === 'edit' && snapshot) {
+      if (action === 'edit' && snapshot) {
         const body = payload(draft, original);
         if (Object.keys(body).length === 0) return;
         const edited = await patchCalendarEvent(snapshot, body, query);
@@ -336,7 +395,7 @@ export function EventDialog({ selection, createTime, timeChange, userID, calenda
       }
       const body = { ...payload(draft), calendar_id: draft.calendar_id };
       onSaved(requireData(await apiClient.POST('/api/v1/calendar/events', {
-        body, params: { header: { 'Idempotency-Key': retryKey(body) } },
+        body, params: { query: invitations, header: { 'Idempotency-Key': retryKey({ ...body, ...invitations }) } },
       })));
     });
   }
@@ -373,7 +432,8 @@ export function EventDialog({ selection, createTime, timeChange, userID, calenda
               {shown.location && <><dt>Location</dt><dd>{shown.location}</dd></>}
               {shown.description && <><dt>Description</dt><dd className="calendar-event-description">{shown.description}</dd></>}
               <dt>Availability</dt><dd>{shown.availability === 'free' ? 'Free' : 'Busy'}</dd>
-              {!!shown.attendees?.length && <><dt>Attendees</dt><dd>{shown.attendees.join(', ')}</dd></>}
+              {shown.organizer && <><dt>Organizer</dt><dd><ComposeLink address={shown.organizer} onOpen={onClose} /></dd></>}
+              {!!shown.attendees?.length && <><dt>Attendees</dt><dd><ComposeLinks addresses={shown.attendees} onOpen={onClose} /></dd></>}
               {!!shown.alarm_offsets?.length && <><dt>Reminders</dt><dd>{shown.alarm_offsets
                 .map(({ minutes_before }) => minutes_before === 0 ? 'At start' : minutes_before + ' min before start').join(', ')}</dd></>}
               {recurring && <><dt>Repeats</dt><dd>{event?.recurrence_summary || 'Recurring series'}</dd></>}
@@ -421,7 +481,9 @@ export function EventDialog({ selection, createTime, timeChange, userID, calenda
             </>}
             {(mode === 'editScope' || (mode === 'delete' && scoped)) &&
               <RecurrenceScopeField scope={scope} onChange={setScope} seriesLocked={seriesLocked} />}
-            {mode === 'duplicate' ? calendarField : mode === 'delete' ? <>
+            {mode === 'invite' && sendStep ? <InvitationStep plan={sendStep.plan} senders={senders} failed={sendersFailed}
+              senderID={chosenSender} onSender={setSenderID} />
+              : mode === 'duplicate' ? calendarField : mode === 'delete' ? <>
               <p>{shown?.summary || 'Untitled event'}</p>
               {wholeSeries && <p>This deletes every occurrence in the series.</p>}
             </> : mode !== 'editScope' && (
@@ -459,18 +521,23 @@ export function EventDialog({ selection, createTime, timeChange, userID, calenda
                   <AttendeeField userID={userID} attendees={draft.attendees} text={draft.attendeeText}
                     setAttendees={(change) => setDraft((current) => ({ ...current, attendees: change(current.attendees) }))}
                     setText={(attendeeText) => update('attendeeText', attendeeText)} />
+                  {noSender && <NoSenderNotice />}
                 </>}
               </>
             )}
             {providerSynced && <small>Saving sends this change to the provider account.</small>}
-            <div className="calendar-event-actions">
+            {mode === 'invite' && sendStep ? <div className="calendar-event-actions">
+              <button className="secondary-button" type="button" onClick={dismiss}>Back</button>
+              <button className="secondary-button" type="button" onClick={() => commit(sendStep.from)}>Don't send</button>
+              <button ref={sendButton} className="primary-button" type="submit" disabled={!chosenSender}>Send</button>
+            </div> : <div className="calendar-event-actions">
               {mode === 'quick' && <button className="secondary-button" type="button" onClick={() => setMode('create')}>More options</button>}
               <button ref={cancelButton} className="secondary-button" type="button" onClick={dismiss}>Cancel</button>
               <button className="primary-button" type="submit"
                 disabled={(readOnly && mode !== 'duplicate') || (!!timeChange && (!event || staleSelection || (seriesLocked && scope === 'series')))}>
                 {timeChange ? 'Save changes' : mode === 'editScope' ? 'Continue' : mode === 'delete' ? wholeSeries ? 'Delete series' : 'Delete event'
                 : mode === 'duplicate' ? title : wholeSeries ? 'Save series' : 'Save event'}</button>
-            </div>
+            </div>}
           </fieldset>
         </form>
       )}

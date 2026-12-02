@@ -1,0 +1,85 @@
+@reference "../styles.css";
+
+@layer components.mail {
+  /* A row is its checkbox plus the button that opens it. */
+  .mail-message-list > li.mail-row-item {
+    @apply grid items-stretch;
+    grid-template-columns: auto minmax(0, 1fr);
+  }
+
+  .mail-message-list > li.mail-row-item[data-selected="true"] {
+    background: var(--selection-bg);
+  }
+
+  .mail-row-check {
+    @apply grid place-items-center;
+    padding-inline-start: 0.625rem;
+    min-inline-size: 1.75rem;
+  }
+
+  .mail-row-check input {
+    @apply size-4 cursor-pointer;
+    accent-color: var(--accent);
+  }
+
+  .mail-row-item .mail-message-row {
+    padding-inline-start: 0.5rem;
+  }
+
+  .mail-select-all {
+    padding-inline-start: 0;
+  }
+
+  .mail-bulk-bar {
+    @apply flex min-h-11 shrink-0 flex-wrap items-center gap-1 px-3.5 py-1.5;
+    background: var(--bg-subtle);
+    border-block-end: 1px solid var(--border-hairline);
+  }
+
+  .mail-bulk-count {
+    @apply text-xs font-medium tabular-nums;
+    margin-inline-end: 0.5rem;
+    color: var(--text-primary);
+  }
+
+  .mail-bulk-actions {
+    @apply flex items-center gap-0.5;
+  }
+
+  .mail-bulk-sep {
+    @apply mx-1 self-stretch;
+    border-inline-start: 1px solid var(--border-hairline);
+  }
+
+  .mail-action-btn {
+    min-inline-size: 2rem;
+    min-block-size: 2rem;
+  }
+
+  .mail-action-btn[aria-disabled="true"],
+  .mail-toolbar-btn[aria-disabled="true"] {
+    opacity: 0.55;
+    cursor: default;
+  }
+
+  .mail-bulk-clear {
+    margin-inline-start: auto;
+  }
+
+  .mail-action-btn[data-danger="true"],
+  .mail-toolbar-btn[data-danger="true"] {
+    color: var(--status-err);
+  }
+
+  .mail-toolbar-btn[aria-pressed="true"] svg {
+    color: var(--status-warn);
+    fill: currentColor;
+  }
+
+  @media (pointer: coarse) {
+    .mail-action-btn {
+      min-inline-size: 2.75rem;
+      min-block-size: 2.75rem;
+    }
+  }
+}

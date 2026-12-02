@@ -9,12 +9,61 @@ import { createInterface } from 'node:readline';
 import { setTimeout } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
-import { expect, test as base, type BrowserContext, type Page } from '@playwright/test';
+import { expect, test as base, type BrowserContext, type Locator, type Page } from '@playwright/test';
 import type { components } from '../src/api/schema';
 
 const binary = fileURLToPath(new URL('../../outpost', import.meta.url));
+const fakeMailBinary = fileURLToPath(new URL('../../outpost-fakemail', import.meta.url));
 
 type DriveSeed = { email: string; password: string };
+
+export type FakeMailServer = {
+  imapAddr: string;
+  imapHost: string;
+  imapPort: number;
+  controlURL: string;
+  /** Plain SMTP on loopback, for an account's Local bridge outgoing server. */
+  smtpHost: string;
+  smtpPort: number;
+  /** Plain POP3 on loopback, for a POP3 account's Local bridge incoming server. */
+  pop3Host: string;
+  pop3Port: number;
+  username: string;
+  password: string;
+  /** What the fake SMTP server accepted, oldest first. `data` is the raw message. */
+  smtpMessages: () => Promise<{ username: string; from: string; to: string[]; data: string }[]>;
+  addAccount: (username: string, password: string, mailboxes?: string[]) => Promise<void>;
+  /** Changes the password the account accepts, as a User changing it at the provider would. */
+  setPassword: (username: string, password: string) => Promise<void>;
+  deliverMessage: (input: {
+    username?: string;
+    mailbox?: string;
+    from?: string;
+    to?: string[];
+    subject: string;
+    body: string;
+    raw?: string;
+    flags?: string[];
+    headers?: Record<string, string>;
+    /** RFC 3339 time for the Date header and the IMAP arrival time. */
+    date?: string;
+  }) => Promise<{ uid: number }>;
+  messageFlags: (uid: number, options?: { username?: string; mailbox?: string }) => Promise<{ uid: number; flags: string[] }>;
+  /** Creates a mailbox, with optional SPECIAL-USE attributes such as '\\Archive'. */
+  createMailbox: (name: string, options?: { username?: string; specialUse?: string[] }) => Promise<void>;
+  /** Delivers a message to the account's POP3 maildrop, which is separate from its IMAP mailboxes. */
+  deliverPOP3: (input: {
+    username?: string;
+    from?: string;
+    to?: string[];
+    subject: string;
+    body: string;
+    headers?: Record<string, string>;
+    date?: string;
+  }) => Promise<{ uidl: string }>;
+  /** What is still on the POP3 server, oldest first. */
+  pop3Messages: (username?: string) => Promise<{ uidl: string; subject: string }[]>;
+};
 
 export const admin = { email: 'admin@example.test', password: 'outpost smoke admin password' };
 export const regularUser = { email: 'user@example.test', password: 'outpost smoke user password' };
@@ -23,6 +72,7 @@ export const test = base.extend<{
   origin: string; httpsProxy: boolean; dataDir: string; driveSeed: DriveSeed | null;
   driveArchiveMaxEntries: number | null; managedStorageSlug: string | null;
   driveMaxSimpleUploadBytes: number | null; driveTUSChunkBytes: number | null;
+  fakeMailSMTPMaxMessageBytes: number | null; fakeMail: FakeMailServer;
 }>({
   httpsProxy: [false, { option: true }],
   driveSeed: [null, { option: true }],
@@ -30,6 +80,7 @@ export const test = base.extend<{
   managedStorageSlug: [null, { option: true }],
   driveMaxSimpleUploadBytes: [null, { option: true }],
   driveTUSChunkBytes: [null, { option: true }],
+  fakeMailSMTPMaxMessageBytes: [null, { option: true }],
   dataDir: async ({}, use) => {
     const dataDir = await mkdtemp(join(tmpdir(), 'outpost-smoke-'));
     try {
@@ -149,6 +200,175 @@ export const test = base.extend<{
     await use(context);
     expect(externalRequests, 'Browser requests must stay on the Outpost origin').toEqual([]);
   },
+
+  fakeMail: async ({ fakeMailSMTPMaxMessageBytes }, use, testInfo) => {
+    const defaultUsername = 'alice@example.test';
+    const defaultPassword = 'test-app-password';
+    const sizeArgs = fakeMailSMTPMaxMessageBytes === null ? [] : ['-smtp-max-message-bytes', String(fakeMailSMTPMaxMessageBytes)];
+    const child = spawn(fakeMailBinary, ['-user', defaultUsername, '-password', defaultPassword, ...sizeArgs], {
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    let logs = '';
+    let ready: {
+      imap_addr: string; imap_host: string; imap_port: number; smtp_host: string; smtp_port: number;
+      pop3_host: string; pop3_port: number; control_url: string;
+    } | undefined;
+    const closed = new Promise<void>((resolve) => child.once('close', () => resolve()));
+    child.on('error', (error) => { logs += error.message + '\n'; });
+    child.stderr.on('data', (data) => { logs += String(data); });
+    const stdout = createInterface({ input: child.stdout });
+    stdout.on('line', (line) => {
+      logs += line + '\n';
+      if (!line.startsWith('{')) return;
+      const entry = JSON.parse(line);
+      if (entry.msg === 'listening') ready = entry;
+    });
+
+    try {
+      await expect.poll(async () => {
+        if (ready) {
+          try {
+            const response = await fetch(ready.control_url + '/readyz', { signal: AbortSignal.timeout(1_000) });
+            if (response.ok) return 'ready';
+          } catch {
+            // Socket can bind briefly before serving requests.
+          }
+        }
+        return child.exitCode === null && child.signalCode === null ? 'starting' : 'exited';
+      }, { message: 'outpost-fakemail becomes ready (build it with make build-binary)', timeout: 10_000 })
+        .toBe('ready');
+
+      const info = ready!;
+      const server: FakeMailServer = {
+        imapAddr: info.imap_addr,
+        imapHost: info.imap_host,
+        imapPort: info.imap_port,
+        controlURL: info.control_url,
+        smtpHost: info.smtp_host,
+        smtpPort: info.smtp_port,
+        pop3Host: info.pop3_host,
+        pop3Port: info.pop3_port,
+        username: defaultUsername,
+        password: defaultPassword,
+        async smtpMessages() {
+          const response = await fetch(info.control_url + '/smtp/messages');
+          if (!response.ok) {
+            throw new Error(`fakemail smtpMessages failed (${response.status}): ${await response.text()}`);
+          }
+          const body = await response.json() as { messages: { username: string; from: string; to: string[]; data: string }[] };
+          return body.messages;
+        },
+        async addAccount(username, password, mailboxes = []) {
+          const response = await fetch(info.control_url + '/accounts', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ username, password, mailboxes }),
+          });
+          if (!response.ok) {
+            throw new Error(`fakemail addAccount failed (${response.status}): ${await response.text()}`);
+          }
+        },
+        async setPassword(username, password) {
+          const response = await fetch(info.control_url + '/accounts/password', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ username, password }),
+          });
+          if (!response.ok) {
+            throw new Error(`fakemail setPassword failed (${response.status}): ${await response.text()}`);
+          }
+        },
+        async deliverMessage(input) {
+          const response = await fetch(info.control_url + '/messages', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              username: input.username ?? defaultUsername,
+              mailbox: input.mailbox ?? 'INBOX',
+              from: input.from,
+              to: input.to,
+              subject: input.subject,
+              body: input.body,
+              raw: input.raw,
+              flags: input.flags,
+              headers: input.headers,
+              date: input.date,
+            }),
+          });
+          if (!response.ok) {
+            throw new Error(`fakemail deliverMessage failed (${response.status}): ${await response.text()}`);
+          }
+          return response.json() as Promise<{ uid: number }>;
+        },
+        async messageFlags(uid, options) {
+          const params = new URLSearchParams({
+            username: options?.username ?? defaultUsername,
+            mailbox: options?.mailbox ?? 'INBOX',
+            uid: String(uid),
+          });
+          const response = await fetch(info.control_url + '/messages?' + params.toString());
+          if (!response.ok) {
+            throw new Error(`fakemail messageFlags failed (${response.status}): ${await response.text()}`);
+          }
+          return response.json() as Promise<{ uid: number; flags: string[] }>;
+        },
+        async createMailbox(name, options) {
+          const response = await fetch(info.control_url + '/mailboxes', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              username: options?.username ?? defaultUsername,
+              name,
+              special_use: options?.specialUse ?? [],
+            }),
+          });
+          if (!response.ok) {
+            throw new Error(`fakemail createMailbox failed (${response.status}): ${await response.text()}`);
+          }
+        },
+        async deliverPOP3(input) {
+          const response = await fetch(info.control_url + '/pop3/messages', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ ...input, username: input.username ?? defaultUsername }),
+          });
+          if (!response.ok) {
+            throw new Error(`fakemail deliverPOP3 failed (${response.status}): ${await response.text()}`);
+          }
+          return response.json() as Promise<{ uidl: string }>;
+        },
+        async pop3Messages(username = defaultUsername) {
+          const response = await fetch(info.control_url + '/pop3/messages?' + new URLSearchParams({ username }).toString());
+          if (!response.ok) {
+            throw new Error(`fakemail pop3Messages failed (${response.status}): ${await response.text()}`);
+          }
+          const body = await response.json() as { messages: { uidl: string; subject: string }[] };
+          return body.messages;
+        },
+      };
+      await use(server);
+    } finally {
+      try {
+        child.kill('SIGTERM');
+        const timeout = new AbortController();
+        try {
+          const stopped = await Promise.race([
+            closed.then(() => true),
+            setTimeout(5_000, false, { signal: timeout.signal }),
+          ]);
+          if (!stopped) {
+            child.kill('SIGKILL');
+            await closed;
+          }
+        } finally {
+          timeout.abort();
+        }
+      } finally {
+        stdout.close();
+        await testInfo.attach('fakemail.log', { body: logs, contentType: 'text/plain' });
+      }
+    }
+  },
 });
 
 async function withHTTPSProxy(upstream: string, dataDir: string, use: (origin: string) => Promise<void>) {
@@ -208,6 +428,125 @@ export async function post<Result = unknown>(context: BrowserContext, origin: st
   });
   await expect(response).toBeOK();
   return response.json();
+}
+
+/** Connects an IMAP Mail Account against fakeMail through the real Local bridge option via REST. */
+export async function connectLocalBridgeMailAccount(
+  context: BrowserContext,
+  origin: string,
+  fakeMail: FakeMailServer,
+  overrides: Partial<{
+    name: string;
+    email: string;
+    color: string;
+    username: string;
+    password: string;
+    smtp_host: string;
+    smtp_port: number;
+    smtp_security: 'tls' | 'starttls' | 'local_bridge';
+  }> = {},
+) {
+  return post<components['schemas']['MailAccountResource']>(context, origin, '/mail/accounts', {
+    name: overrides.name ?? 'Personal',
+    email: overrides.email ?? fakeMail.username,
+    color: overrides.color ?? '#3b82f6',
+    provider: 'generic',
+    imap_host: fakeMail.imapHost,
+    imap_port: fakeMail.imapPort,
+    imap_security: 'local_bridge',
+    imap_username: overrides.username ?? fakeMail.username,
+    imap_password: overrides.password ?? fakeMail.password,
+    ...(overrides.smtp_host
+      ? {
+          smtp_host: overrides.smtp_host,
+          smtp_port: overrides.smtp_port ?? 1025,
+          smtp_security: overrides.smtp_security ?? 'local_bridge',
+        }
+      : {}),
+  });
+}
+
+/** Changes the signed-in User's preferences with a plain PATCH. */
+export async function setPreferences(context: BrowserContext, origin: string, prefs: Record<string, unknown>) {
+  const response = await context.request.patch(origin + '/api/v1/me/preferences', {
+    data: prefs,
+    headers: { Origin: origin },
+  });
+  await expect(response).toBeOK();
+}
+
+/** An RFC 3339 time, to the second, the given number of hours ago. */
+export function hoursAgo(hours: number): string {
+  return new Date(Date.now() - hours * 3_600_000).toISOString().replace(/\.\d+Z$/, 'Z');
+}
+
+/**
+ * Sets the admin up with a Mail Account on fakeMail that sends through the
+ * fake SMTP server, then sets the Undo send delay: 0 by default, so sends
+ * leave at once, or null to keep the server's default.
+ */
+export async function connectSendingAccount(
+  context: BrowserContext,
+  origin: string,
+  fakeMail: FakeMailServer,
+  { undoSendSeconds = 0 }: { undoSendSeconds?: number | null } = {},
+) {
+  await post(context, origin, '/auth/setup', admin);
+  const account = await connectLocalBridgeMailAccount(context, origin, fakeMail, {
+    name: 'Personal',
+    smtp_host: fakeMail.smtpHost,
+    smtp_port: fakeMail.smtpPort,
+    smtp_security: 'local_bridge',
+  });
+  if (undoSendSeconds !== null) {
+    const prefs = await context.request.get(origin + '/api/v1/me/preferences');
+    await expect(await context.request.patch(origin + '/api/v1/me/preferences', {
+      headers: { Origin: origin, 'If-Match': prefs.headers().etag! },
+      data: { mail_undo_send_seconds: undoSendSeconds },
+    })).toBeOK();
+  }
+  return account;
+}
+
+/** The chips of a composer's To, Cc or Bcc field. */
+export function composeRecipients(page: Page, field: 'To' | 'Cc' | 'Bcc') {
+  return page.getByTestId('compose-sheet').getByRole('list', { name: `${field} recipients` });
+}
+
+/** Types an address into a composer's recipient field and waits for its chip. */
+export async function addRecipient(sheet: Locator, address: string, field: 'To' | 'Cc' | 'Bcc' = 'To') {
+  const input = sheet.getByLabel(field, { exact: true });
+  await input.fill(address);
+  await input.press('Enter');
+  await expect(sheet.getByRole('list', { name: `${field} recipients` })).toContainText(address);
+}
+
+/** Samira's raw "Race kit" message, with each attachment as a base64 part. */
+export function raceKitMessage(attachments: { name: string; type: string; data: Buffer }[], messageID: string) {
+  const parts = attachments.map(({ name, type, data }) => [
+    '--mix',
+    `Content-Type: ${type}`,
+    `Content-Disposition: attachment; filename="${name}"`,
+    'Content-Transfer-Encoding: base64',
+    '',
+    data.toString('base64').replace(/.{76}/g, '$&\r\n'),
+  ].join('\r\n'));
+  return [
+    'From: Samira <samira@studio.example>',
+    'To: alice@example.test',
+    'Subject: Race kit',
+    `Message-ID: <${messageID}>`,
+    'MIME-Version: 1.0',
+    'Content-Type: multipart/mixed; boundary="mix"',
+    '',
+    '--mix',
+    'Content-Type: text/plain; charset=utf-8',
+    '',
+    'Everything for Saturday is attached.',
+    ...parts,
+    '--mix--',
+    '',
+  ].join('\r\n');
 }
 
 export async function profile(page: Page) {

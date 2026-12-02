@@ -22,22 +22,29 @@ const (
 	PrefixAuditLog   Prefix = "aud"
 
 	// Reserved ADR-0013 pillar entity prefixes.
-	PrefixItem           Prefix = "itm"
-	PrefixMessage        Prefix = "msg"
-	PrefixThread         Prefix = "thr"
-	PrefixMailAccount    Prefix = "mac"
-	PrefixCalendar       Prefix = "cal"
-	PrefixEvent          Prefix = "evt"
-	PrefixAddressBook    Prefix = "abk"
-	PrefixContact        Prefix = "cnt"
-	PrefixContactGroup   Prefix = "cgr"
-	PrefixShareLink      Prefix = "shr"
-	PrefixSyncConnection Prefix = "syn"
-	PrefixUpload         Prefix = "upl"
-	PrefixSyncCollection Prefix = "scl"
-	PrefixOAuthApp       Prefix = "oap"
-	PrefixOAuthGrant     Prefix = "ogr"
-	PrefixSyncConflict   Prefix = "sco"
+	PrefixItem            Prefix = "itm"
+	PrefixMessage         Prefix = "msg"
+	PrefixThread          Prefix = "thr"
+	PrefixMailAccount     Prefix = "mac"
+	PrefixMailFolder      Prefix = "mfl"
+	PrefixSendingIdentity Prefix = "sid"
+	PrefixMailDraft       Prefix = "drf"
+	PrefixMailOutbox      Prefix = "obx"
+	PrefixMailAttachment  Prefix = "att"
+	PrefixMailSnooze      Prefix = "snz"
+	PrefixMailSenderAllow Prefix = "msa"
+	PrefixCalendar        Prefix = "cal"
+	PrefixEvent           Prefix = "evt"
+	PrefixAddressBook     Prefix = "abk"
+	PrefixContact         Prefix = "cnt"
+	PrefixContactGroup    Prefix = "cgr"
+	PrefixShareLink       Prefix = "shr"
+	PrefixSyncConnection  Prefix = "syn"
+	PrefixUpload          Prefix = "upl"
+	PrefixSyncCollection  Prefix = "scl"
+	PrefixOAuthApp        Prefix = "oap"
+	PrefixOAuthGrant      Prefix = "ogr"
+	PrefixSyncConflict    Prefix = "sco"
 )
 
 var (
@@ -48,29 +55,36 @@ var (
 )
 
 var canonicalPrefixes = map[Prefix]struct{}{
-	PrefixUser:           {},
-	PrefixJob:            {},
-	PrefixSession:        {},
-	PrefixAppPass:        {},
-	PrefixInvite:         {},
-	PrefixResetToken:     {},
-	PrefixAuditLog:       {},
-	PrefixItem:           {},
-	PrefixMessage:        {},
-	PrefixThread:         {},
-	PrefixMailAccount:    {},
-	PrefixCalendar:       {},
-	PrefixEvent:          {},
-	PrefixAddressBook:    {},
-	PrefixContact:        {},
-	PrefixContactGroup:   {},
-	PrefixShareLink:      {},
-	PrefixSyncConnection: {},
-	PrefixUpload:         {},
-	PrefixSyncCollection: {},
-	PrefixOAuthApp:       {},
-	PrefixOAuthGrant:     {},
-	PrefixSyncConflict:   {},
+	PrefixUser:            {},
+	PrefixJob:             {},
+	PrefixSession:         {},
+	PrefixAppPass:         {},
+	PrefixInvite:          {},
+	PrefixResetToken:      {},
+	PrefixAuditLog:        {},
+	PrefixItem:            {},
+	PrefixMessage:         {},
+	PrefixThread:          {},
+	PrefixMailAccount:     {},
+	PrefixMailFolder:      {},
+	PrefixSendingIdentity: {},
+	PrefixMailDraft:       {},
+	PrefixMailOutbox:      {},
+	PrefixMailAttachment:  {},
+	PrefixMailSnooze:      {},
+	PrefixMailSenderAllow: {},
+	PrefixCalendar:        {},
+	PrefixEvent:           {},
+	PrefixAddressBook:     {},
+	PrefixContact:         {},
+	PrefixContactGroup:    {},
+	PrefixShareLink:       {},
+	PrefixSyncConnection:  {},
+	PrefixUpload:          {},
+	PrefixSyncCollection:  {},
+	PrefixOAuthApp:        {},
+	PrefixOAuthGrant:      {},
+	PrefixSyncConflict:    {},
 }
 
 // KnownPrefixes returns all canonical 3-letter ID prefixes.
@@ -87,6 +101,13 @@ func KnownPrefixes() []Prefix {
 		PrefixMessage,
 		PrefixThread,
 		PrefixMailAccount,
+		PrefixMailFolder,
+		PrefixSendingIdentity,
+		PrefixMailDraft,
+		PrefixMailOutbox,
+		PrefixMailAttachment,
+		PrefixMailSnooze,
+		PrefixMailSenderAllow,
 		PrefixCalendar,
 		PrefixEvent,
 		PrefixAddressBook,

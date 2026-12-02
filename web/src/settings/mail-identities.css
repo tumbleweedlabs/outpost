@@ -1,0 +1,34 @@
+@reference "../styles.css";
+
+@layer components.settings {
+  .mail-identities-body { @apply mt-2.5 grid gap-3; }
+  .mail-identities-body > p { @apply m-0 text-xs leading-relaxed; }
+  .mail-identities-note {
+    @apply rounded-md px-2.5 py-2 text-xs;
+    background: color-mix(in oklab, var(--status-warn) 14%, var(--bg-canvas));
+  }
+  .mail-identities-list { @apply m-0 grid list-none gap-2 p-0; }
+  .mail-identity {
+    @apply rounded-md px-3 py-2;
+    background: var(--bg-canvas);
+    border: 1px solid var(--border-hairline);
+  }
+  .mail-identity-row { @apply flex items-center gap-3; }
+  .mail-identity-summary { @apply grid min-w-0 flex-1 gap-0.5 text-sm; }
+  .mail-identity-summary > * { @apply truncate; }
+  .mail-identity-email { color: var(--text-secondary); }
+  .mail-identity-details { @apply text-xs; }
+  .mail-identities-add { @apply inline-flex items-center gap-1.5 justify-self-start; }
+  .mail-identity-form { @apply grid gap-3 py-1; }
+  .mail-identity-form-title { @apply m-0 text-sm font-semibold; }
+  .mail-identity-label { @apply text-sm font-medium; }
+  .signature-editor {
+    @apply overflow-hidden rounded-md;
+    border: 1px solid var(--border-hairline);
+    background: var(--bg-canvas);
+  }
+  .signature-editor .compose-editor-scroll { max-block-size: 12rem; }
+  .signature-editor-content { min-block-size: 4.5rem; }
+  .mail-identity-actions { @apply flex flex-wrap items-center gap-2; }
+  .mail-identity-remove { margin-inline-start: auto; }
+}

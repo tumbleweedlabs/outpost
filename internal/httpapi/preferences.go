@@ -47,6 +47,7 @@ type capabilityOutput struct {
 			ShareLinks            bool `json:"share_links"`
 			SoftQuota             bool `json:"soft_quota"`
 			CalendarSubscriptions bool `json:"calendar_subscriptions"`
+			Mail                  bool `json:"mail" doc:"True when Email, including Email search, is available."`
 		} `json:"features"`
 		Drive struct {
 			Backend      string                         `json:"backend" enum:"local,s3"`
@@ -88,6 +89,7 @@ func registerPreferences(api huma.API, deps Dependencies) {
 		out.Body.Features.Calendar = deps.Store != nil && deps.Store() != nil
 		out.Body.Features.Contacts = out.Body.Features.Calendar
 		out.Body.Features.CalendarSubscriptions = out.Body.Features.Calendar && deps.Jobs != nil && deps.Jobs() != nil
+		out.Body.Features.Mail = deps.Mail != nil && deps.Mail() != nil
 		out.Body.Drive.Backend = drive.StorageBackendLocal
 		if deps.Drive != nil {
 			if svc := deps.Drive(); svc != nil {

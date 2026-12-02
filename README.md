@@ -118,7 +118,8 @@ Run the **Docker smoke** GitHub Actions workflow manually, or run
 the image, tests actual HEIC, TIFF, PDF, and video previews, and checks setup
 and sign-in across a restart and container replacement using a disposable
 Compose project. It also creates a Calendar event and a Contact, finds them
-through search, and reads them over CalDAV and CardDAV with an App Password.
+through search, and reads them over CalDAV and CardDAV with an App Password,
+and checks that Mail answers with no Mail Accounts connected.
 Set `OUTPOST_IMAGE` to an image tag to test that image instead of building
 one. The regular PR workflow runs independently.
 
@@ -139,7 +140,11 @@ leave the Master Key and storage in place, delete `outpost.db`,
 snapshot to `<data.dir>/outpost.db`. Either way, anything created after the
 upgrade is lost. Each release's notes in `docs/releases/` list
 what changes. See
+[upgrading from v0.2.0-alpha](docs/releases/v0.3.0-beta.md#upgrading-from-v020-alpha)
+and
 [upgrading from v0.1.0-alpha](docs/releases/v0.2.0-alpha.md#upgrading-from-v010-alpha).
+An upgrade needs no Mail setup: Email opens empty until a User connects an
+account.
 
 ## Calendar, Contacts and sync
 
@@ -171,6 +176,46 @@ on both sides, Outpost keeps both as a Sync Conflict for the User to settle.
 Followed provider collections stay hidden from native apps until the User
 turns them on. Feeds and providers on private networks are refused unless an
 Admin allows their exact origin in Instance sync settings.
+
+## Mail
+
+Outpost is a mail client, not a mail server. Each User connects their own
+mailboxes in **Settings → Mail → Add a Mail Account**, which is also linked
+from the Email sidebar. The presets are Gmail, Microsoft 365, Fastmail,
+iCloud, Generic IMAP/SMTP and POP3/SMTP. Mail stays on the provider, so
+phones and other mail apps keep working beside Outpost.
+
+- **Fastmail, iCloud and most IMAP servers** sign in with an app password
+  from the provider. **Test connection** checks the settings before the
+  account is saved.
+- **Gmail** signs in with Google once an Admin has added a Google OAuth
+  application, or with a Google app password. The same Google application
+  serves Calendar, Contacts and Mail: in Google Cloud, add the
+  `https://mail.google.com/` scope to its consent screen, and keep
+  `<OUTPOST_PUBLIC_URL>/api/v1/sync/oauth/callback` as a redirect URI.
+- **Microsoft 365 and Outlook.com** only sign in with Microsoft. An Admin
+  registers an application in the Microsoft Entra admin center, with the
+  account type "Accounts in any organizational directory and personal
+  Microsoft accounts" so Outlook.com addresses can sign in too, the
+  redirect URI `<OUTPOST_PUBLIC_URL>/api/v1/sync/oauth/callback`, the
+  delegated permissions `IMAP.AccessAsUser.All`, `SMTP.Send` and
+  `offline_access`, and a client secret, then adds it as a Microsoft 365
+  application.
+
+Admins add both kinds under **Settings → Sync & DAV → Provider sign-in
+(OAuth)**. A mail server on the same machine that only speaks plain IMAP,
+such as a local bridge, can be used through **Advanced TLS & local bridge**;
+Outpost allows a plain connection to a loopback address only. How much mail
+Outpost keeps on disk is described in [Mail storage](#mail-storage).
+
+Remote images in mail are blocked until the User loads them. They then load
+through Outpost's image proxy, which refuses private network addresses. An
+Admin can turn the proxy off in **Admin → General → Remote images in mail**,
+and images then load straight from the sender's server with no referrer.
+
+`make test-interop` tests the mail client against real Dovecot and Mailpit
+servers in Docker (see "Protocol interop" below). Checks against real
+providers are in [the release checklist](docs/release-checklist.md#mail-accounts).
 
 ## Drive search
 
@@ -413,6 +458,21 @@ least-recently-used entries first. Set `OUTPOST_DRIVE_PREVIEW_CACHE_BYTES` or
 workers by default. Set `OUTPOST_DRIVE_PREVIEW_WORKERS` or `preview_workers`
 in `[drive]` to use a specific worker count from 1 to 8.
 
+## Mail storage
+
+Outpost keeps a full copy of recent mail from each IMAP Mail Account so it
+opens at once. Each User picks how far back in Settings → Mail: the last 30
+days, 90 days (the default), a year, or all mail. Older messages keep their
+sender and subject and download the rest from the mail server when opened.
+Neither marks a message read.
+
+Full messages are stored once per Workspace, compressed, under `cache/mail/`
+in the Instance data directory. Each Workspace's copies stay under a cache
+limit of 1 GiB by default, and the least recently opened are removed first;
+they download again when opened. Set `OUTPOST_MAIL_CACHE_LIMIT_BYTES` or
+`cache_limit_bytes` in `[mail]` to change the limit. POP3 mail is never
+removed, because the server may no longer have it.
+
 ## S3-compatible Drive storage
 
 Set the Instance default in **Admin → Storage** and restart Outpost. An S3
@@ -536,10 +596,10 @@ The required `go` and `contract` jobs run these same `make` targets on
 GitHub-hosted runners for every pull request to `master`
 (`.github/workflows/ci.yml`).
 
-## DAV interop
+## Protocol interop (DAV and mail)
 
-The required checks test CalDAV and CardDAV against in-process fixtures only.
-`make test-interop` also tests them against real programs:
+The required checks test CalDAV, CardDAV, IMAP, SMTP and POP3 against in-process
+fixtures only. `make test-interop` also tests them against real programs:
 
 - Outpost's sync client against a [Radicale](https://radicale.org) server:
   discovery, calendar and address book properties, conditional writes,
@@ -551,26 +611,35 @@ The required checks test CalDAV and CardDAV against in-process fixtures only.
   nothing. vdirsyncer does not use incremental sync (`sync-collection`) or
   send stale `If-Match` writes, so the in-process fixtures and the release
   checklist cover those parts of the server.
+- Outpost's mail client against pinned [Dovecot](https://www.dovecot.org)
+  (IMAP and POP3) and [Mailpit](https://mailpit.axllent.org) (sandboxed SMTP)
+  Docker containers: TLS/STARTTLS/STLS and certificate pinning, first and
+  incremental sync (`QRESYNC`/`CONDSTORE`), `IDLE`, flag and `MOVE` write-back,
+  folder create/rename/delete (including non-ASCII and `&` names), drafts sync,
+  SMTP submission with `Sent` append, POP3 retention (`keep`, `days`,
+  `immediate`), and remote `SEARCH` (ASCII and UTF-8).
 
-It needs `python3` with `venv`. The first run installs the versions pinned in
-`scripts/interop/requirements.txt`, checked against their hashes, into
-`~/.cache/outpost/interop` (or `$OUTPOST_INTEROP_CACHE`). Later runs reuse
-them, and the tests run in a few minutes. Radicale listens on a loopback port
-and keeps its data in a temporary folder. The tests use the `interop` build
-tag, so plain `go test ./...` never builds them. `make ci-go` type-checks
-them. To change a pinned version, edit `scripts/interop/requirements.in` and
-run `scripts/interop/lock`. The lock leaves out releases from the last seven
-days.
+It needs `python3` with `venv` (for Radicale and vdirsyncer) and a running
+Docker daemon (for Dovecot and Mailpit). The first run installs the Python
+versions pinned in `scripts/interop/requirements.txt`, checked against their
+hashes, into `~/.cache/outpost/interop` (or `$OUTPOST_INTEROP_CACHE`) and pulls
+the digest-pinned Dovecot and Mailpit images. Later runs reuse them, and the
+suite runs in under a minute. Everything binds loopback ports only, uses
+throwaway test accounts, and never sends mail outside the container. The tests
+use the `interop` build tag, so plain `go test ./...` never builds them.
+`make ci-go` type-checks them. To change a pinned DAV version, edit
+`scripts/interop/requirements.in` and run `scripts/interop/lock`. The lock
+leaves out releases from the last seven days.
 
-The `DAV interop` workflow (`.github/workflows/interop.yml`) runs
+The `Protocol interop` workflow (`.github/workflows/interop.yml`) runs
 `make test-interop` on `v*` tags, and on a pull request from this repository
 when someone adds the `interop` label, and again on each push while the label
-stays. Nothing runs it on a schedule. A spec that touches sync or DAV server
-code runs `make test-interop` locally before its PR opens, or adds the label
-(`AGENTS.md`, "Testing"). It is not a required check. To run it by hand on a
-branch, use `gh workflow run interop.yml -R tumbleweedlabs/outpost --ref <branch>`.
+stays. Nothing runs it on a schedule. A spec that touches sync, DAV server or
+mail code runs `make test-interop` locally before its PR opens, or adds the
+label (`AGENTS.md`, "Testing"). It is not a required check. To run it by hand on
+a branch, use `gh workflow run interop.yml -R tumbleweedlabs/outpost --ref <branch>`.
 
-Real calendar and contacts apps are checked by hand before a release with
+Real calendar, contacts and mail apps are checked by hand before a release with
 [the release checklist](docs/release-checklist.md).
 
 ## Direct TLS

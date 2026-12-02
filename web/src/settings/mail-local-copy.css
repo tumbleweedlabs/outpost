@@ -1,0 +1,15 @@
+@reference "../styles.css";
+
+@layer components.settings {
+  .mail-local-copy-body { @apply mt-2.5 grid gap-3; }
+  .mail-local-copy-choices {
+    @apply grid gap-2 sm:grid-cols-2;
+    border: none;
+    margin: 0;
+    padding: 0;
+    min-inline-size: 0;
+  }
+  .mail-local-copy-choice { @apply flex min-w-0 items-center gap-2 text-sm; }
+  .mail-local-copy-choice > input { accent-color: var(--accent, currentColor); }
+  .mail-local-copy-actions { @apply flex items-center gap-3; }
+}
