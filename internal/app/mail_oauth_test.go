@@ -602,10 +602,19 @@ func TestMailOAuthMicrosoftRefreshHTTP(t *testing.T) {
 	if _, refreshes := f.token.counts(); refreshes != 1 {
 		t.Fatalf("refreshes before expiry = %d, want 1", refreshes)
 	}
+	// A sign-in that began before the clock moved, such as the IDLE
+	// connection opening, may still present the first token here. None may
+	// once the new one has been used.
+	refreshed := false
 	for _, token := range f.box.OAuthTokensSeen()[before:] {
-		if token != "mail-access-1-1" {
+		if token == "mail-access-1-1" {
+			refreshed = true
+		} else if refreshed {
 			t.Fatalf("a sign-in after the refresh presented %q", token)
 		}
+	}
+	if !refreshed {
+		t.Fatalf("no sign-in presented the refreshed token: %q", f.box.OAuthTokensSeen()[before:])
 	}
 
 	// The provider stops accepting the access token early: the sign-in
