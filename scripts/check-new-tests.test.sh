@@ -246,7 +246,56 @@ EOF2
     fi
     assert_contains "$out" "FAIL  ./pkg  TestFineAnywhere TestNeedsIdleMachine  (under load; passed on an idle machine)"
     assert_contains "$out" "      failed: TestNeedsIdleMachine"
-    assert_contains "$out" "reproduce: GOMAXPROCS=2 scripts/under-load go test -race -count=5 -shuffle=on -run '^(TestFineAnywhere|TestNeedsIdleMachine)\$' ./pkg"
+    assert_contains "$out" "reproduce: run this check again; the failure came from 4 copies side by side"
+    if [[ $out =~ one\ copy:\ GOMAXPROCS=2\ scripts/under-load\ go\ test\ -race\ -count=1\ -shuffle=[0-9]+\ -run ]]; then :; else
+        fail "expected a one-copy command with a numeric shuffle seed; got: $out"
+    fi
+    assert_contains "$out" "--- FAIL: TestNeedsIdleMachine"
+    assert_contains "$out" "Result: FAIL (1 of 1 runs failed)"
+}
+
+test_names_changed_test_that_did_not_run() {
+    new_repo
+    printf '//go:build nosuchtag\n\npackage pkg\n\nimport "testing"\n\nfunc TestElsewhere(t *testing.T) {}\n' >pkg/elsewhere_test.go
+    printf 'package pkg\n\nimport "testing"\n\nfunc TestHere(t *testing.T) {}\n' >pkg/here_test.go
+    commit mixed
+    out=$("$script" master 2>&1)
+    assert_contains "$out" "PASS  ./pkg  TestElsewhere TestHere"
+    assert_contains "$out" "      did not run on $(go env GOOS): TestElsewhere  (check build constraints)"
+}
+
+# Puts stand-ins for make and npm first on PATH. The npm one appends CI's
+# value and its arguments to $t/npm.calls, and fails a run made with CI set
+# when $t/fail-loaded exists.
+stub_browser_tools() {
+    mkdir -p "$t/bin"
+    printf '#!/bin/sh\nexit 0\n' >"$t/bin/make"
+    cat >"$t/bin/npm" <<EOF2
+#!/bin/sh
+echo "CI=\${CI:-} \$*" >>"$t/npm.calls"
+if [ -n "\${CI:-}" ] && [ -e "$t/fail-loaded" ]; then exit 1; fi
+exit 0
+EOF2
+    chmod +x "$t/bin/make" "$t/bin/npm"
+}
+
+test_reruns_changed_e2e_under_load() {
+    new_repo
+    echo "test('more', () => {});" >>web/e2e/smoke.e2e.ts
+    commit e2e
+    stub_browser_tools
+    out=$(CI='' PATH="$t/bin:$PATH" "$script" master 2>&1)
+    assert_eq "$(cat "$t/npm.calls")" "CI= --prefix web run test:e2e -- --repeat-each=3 e2e/smoke.e2e.ts
+CI=1 --prefix web run test:e2e -- --repeat-each=3 e2e/smoke.e2e.ts"
+    assert_contains "$out" "PASS  web/e2e/smoke.e2e.ts  (--repeat-each=3, and under load with CI's timeouts)"
+    assert_contains "$out" "Result: PASS (1 of 1 runs passed)"
+
+    : >"$t/fail-loaded"
+    if out=$(CI='' PATH="$t/bin:$PATH" "$script" master 2>&1); then
+        fail "expected a scenario that fails under load to fail the check; got: $out"
+    fi
+    assert_contains "$out" "FAIL  web/e2e/smoke.e2e.ts  (under load; passed on an idle machine)"
+    assert_contains "$out" "reproduce: CI=1 scripts/under-load npm --prefix web run test:e2e -- --repeat-each=3 e2e/smoke.e2e.ts"
     assert_contains "$out" "Result: FAIL (1 of 1 runs failed)"
 }
 
@@ -294,6 +343,8 @@ run test_uses_merge_base
 run test_catches_state_leaking_test
 run test_passes_stable_test
 run test_catches_test_that_fails_under_load
+run test_names_changed_test_that_did_not_run
+run test_reruns_changed_e2e_under_load
 run test_under_load_runs_command_and_stops
 run test_reports_test_that_cannot_run_here
 run test_unknown_ref

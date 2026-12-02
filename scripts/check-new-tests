@@ -161,10 +161,10 @@ trap 'rm -rf -- "$log" "$work"' EXIT
 loaded_note="and under load: $loaded_copies copies, GOMAXPROCS=$loaded_procs, every core busy"
 
 # Runs the tests matching a pattern in one package directory as several
-# copies side by side. Each copy's output goes to $work/copy.<n>.log. Fails
-# when any copy fails.
+# copies side by side. Each copy's output goes to $work/copy.<n>.log, and a
+# copy that fails leaves $work/copy.<n>.failed. Fails when any copy fails.
 loaded_copies_run() {
-    local dir=$1 pattern=$2 pids=() status=0 i pid
+    local dir=$1 pattern=$2 pids=() status=0 i
     for ((i = 1; i <= loaded_copies; i++)); do
         (
             cd "$dir"
@@ -173,21 +173,27 @@ loaded_copies_run() {
         ) >"$work/copy.$i.log" 2>&1 &
         pids+=("$!")
     done
-    for pid in "${pids[@]}"; do
-        wait "$pid" || status=1
+    for ((i = 1; i <= loaded_copies; i++)); do
+        if ! wait "${pids[i - 1]}"; then
+            status=1
+            : >"$work/copy.$i.failed"
+        fi
     done
     return "$status"
 }
 
 # The loaded run for one package. Prints nothing to the summary by itself:
-# returns 0 when every copy passed, and otherwise leaves the names of the
-# failing tests in $loaded_failing.
+# returns 0 when every copy passed and leaves in $loaded_missing the tests
+# that never ran. Otherwise it leaves the names of the failing tests in
+# $loaded_failing and the first failing copy's shuffle seed in $loaded_seed.
 loaded_go_run() {
-    local dir=$1 pattern=$2 i
+    local dir=$1 pattern=$2 names=$3 i name
     loaded_failing=""
+    loaded_seed=""
+    loaded_missing=""
     printf "\n=== under load: %s copies of '%s' in ./%s, GOMAXPROCS=%s each, every core busy\n" \
         "$loaded_copies" "$pattern" "$dir" "$loaded_procs"
-    rm -f -- "$work"/copy.*.log "$work/pkg.test"
+    rm -f -- "$work"/copy.* "$work/pkg.test"
     if ! go test -race -c -o "$work/pkg.test" "./$dir"; then
         return 1
     fi
@@ -196,13 +202,22 @@ loaded_go_run() {
     # shellcheck disable=SC2016 # expanded by the inner shell
     if "$under_load" bash -c 'loaded_copies_run "$1" "$2"' _ "$dir" "$pattern"; then
         printf 'ok: %s copies passed\n' "$loaded_copies"
+        # A build constraint can leave out one changed test while the others
+        # run, which the package's own "no tests to run" line does not show.
+        for name in $names; do
+            grep -Eqs "^--- (PASS|SKIP): $name " "$work/copy.1.log" || loaded_missing+="$name "
+        done
+        loaded_missing=${loaded_missing% }
         return 0
     fi
     for ((i = 1; i <= loaded_copies; i++)); do
-        if grep -Eqs '^(--- FAIL|FAIL|panic:)' "$work/copy.$i.log"; then
+        # Every copy that failed, however it ended: a failed test, a panic, a
+        # runtime fatal error, a timeout or a signal.
+        if [[ -e $work/copy.$i.failed ]]; then
             printf -- '--- copy %s\n' "$i"
             # Without the lines of the tests that passed.
             grep -Ev '^(=== (RUN|PAUSE|CONT|NAME) |--- PASS|PASS$)' "$work/copy.$i.log" || true
+            [[ -n $loaded_seed ]] || loaded_seed=$(sed -nE 's/^-test\.shuffle ([0-9]+)$/\1/p' "$work/copy.$i.log" | head -n 1)
         fi
     done
     loaded_failing=$(cat "$work"/copy.*.log 2>/dev/null | sed -nE 's/^--- FAIL: ([^ /]+) .*/\1/p' | sort -u | tr '\n' ' ' | sed 's/ $//')
@@ -218,13 +233,17 @@ for dir in "${go_dirs[@]}"; do
             # Build constraints, such as a _windows_test.go file, left nothing to run here.
             empty=$((empty + 1))
             summary+=("NONE  ./$dir  $names  (no test ran on $(go env GOOS); check build constraints)")
-        elif loaded_go_run "$dir" "$pattern"; then
+        elif loaded_go_run "$dir" "$pattern" "$names"; then
             summary+=("PASS  ./$dir  $names  ($loaded_note)")
+            if [[ -n $loaded_missing ]]; then
+                summary+=("      did not run on $(go env GOOS): $loaded_missing  (check build constraints)")
+            fi
         else
             failed=$((failed + 1))
             summary+=("FAIL  ./$dir  $names  (under load; passed on an idle machine)")
             summary+=("      failed: ${loaded_failing:-no single test (build error, panic or timeout); see the output above}")
-            summary+=("      reproduce: GOMAXPROCS=$loaded_procs scripts/under-load go test -race -count=$go_count -shuffle=on -run '$pattern' ./$dir")
+            summary+=("      reproduce: run this check again; the failure came from $loaded_copies copies side by side")
+            summary+=("      one copy: GOMAXPROCS=$loaded_procs scripts/under-load go test -race -count=1 -shuffle=${loaded_seed:-on} -run '$pattern' ./$dir")
         fi
     else
         failed=$((failed + 1))

@@ -29,8 +29,12 @@ stop() {
 }
 trap stop EXIT
 
+# Each loop looks for this script between bursts and ends when it is gone,
+# so a kill that skips the trap above (SIGKILL) leaves nothing running.
 for ((i = 0; i < cores; i++)); do
-    while :; do :; done &
+    while kill -0 "$$" 2>/dev/null; do
+        for ((n = 0; n < 200000; n++)); do :; done
+    done &
     burners+=("$!")
 done
 
