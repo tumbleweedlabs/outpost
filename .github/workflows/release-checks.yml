@@ -12,8 +12,8 @@ on:
         required: true
         type: string
       version:
-        description: The version being released, without the v (for example 0.4.0). Optional
-        required: false
+        description: The version being released, without the v (for example 0.4.0)
+        required: true
         type: string
 
 permissions:
@@ -59,6 +59,10 @@ jobs:
               echo "No tag, branch or commit named '$PREVIOUS'" >&2
               exit 1
             }
+          if [[ $commit == "$(git rev-parse HEAD)" ]]; then
+            echo "'$PREVIOUS' is the commit being checked: name the last release instead" >&2
+            exit 1
+          fi
           old="$RUNNER_TEMP/previous"
           mkdir -p "$old"
           git archive "$commit" | tar -x -C "$old"
@@ -68,15 +72,20 @@ jobs:
         env:
           VERSION: ${{ inputs.version }}
         run: |
+          # Go splits -ldflags on spaces, so only a plain version gets in.
+          if [[ ! $VERSION =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]]; then
+            echo "'$VERSION' is not a version like 0.4.0 or 0.4.0-beta" >&2
+            exit 1
+          fi
           npm --prefix web ci
           npm --prefix web run build
-          flags=()
-          if [[ -n $VERSION ]]; then
-            flags=(-ldflags "-X github.com/tumbleweedlabs/outpost/internal/version.ServerVersion=$VERSION")
-          fi
           CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -tags webui \
-            "${flags[@]}" -o "$RUNNER_TEMP/outpost-candidate" ./cmd/outpost
+            -ldflags "-X github.com/tumbleweedlabs/outpost/internal/version.ServerVersion=$VERSION" \
+            -o "$RUNNER_TEMP/outpost-candidate" ./cmd/outpost
       - name: Upgrade, roll back and upgrade again
         run: |
-          python3 -I scripts/test-release-upgrade.py \
+          # The newest migration in the candidate's source, so a candidate
+          # that skips its migrations cannot pass as one that has none.
+          newest=$(find internal/db/migrations -name '*.sql' -exec basename {} \; | sed 's/_.*//' | sort -n | tail -1)
+          OUTPOST_UPGRADE_EXPECT_SCHEMA=$((10#$newest)) python3 -I scripts/test-release-upgrade.py \
             "$RUNNER_TEMP/outpost-previous" "$RUNNER_TEMP/outpost-candidate" --expect-mail
