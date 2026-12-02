@@ -1,5 +1,5 @@
 import type { BrowserContext, Page } from '@playwright/test';
-import { admin, connectLocalBridgeMailAccount, expect, post, test, type FakeMailServer } from './instance';
+import { admin, composeRecipients, connectLocalBridgeMailAccount, connectSendingAccount, expect, post, setPreferences, test, type FakeMailServer } from './instance';
 
 // Samira writes to the User and Carol, copying Dave.
 async function seedPlans(fakeMail: FakeMailServer) {
@@ -17,18 +17,6 @@ async function seedPlans(fakeMail: FakeMailServer) {
   });
 }
 
-async function connect(context: BrowserContext, origin: string, fakeMail: FakeMailServer, canSend = true, undoSeconds = 0) {
-  await post(context, origin, '/auth/setup', admin);
-  await connectLocalBridgeMailAccount(context, origin, fakeMail, canSend
-    ? { name: 'Personal', smtp_host: fakeMail.smtpHost, smtp_port: fakeMail.smtpPort, smtp_security: 'local_bridge' }
-    : { name: 'Personal' });
-  const prefs = await context.request.get(origin + '/api/v1/me/preferences');
-  await expect(await context.request.patch(origin + '/api/v1/me/preferences', {
-    headers: { Origin: origin, 'If-Match': prefs.headers().etag! },
-    data: { mail_undo_send_seconds: undoSeconds },
-  })).toBeOK();
-}
-
 async function openPlans(page: Page) {
   await page.goto('/mail');
   await page.getByTestId('mail-list-pane').getByRole('button', { name: /Ridge trip plan/ }).click();
@@ -38,20 +26,12 @@ async function openPlans(page: Page) {
 }
 
 async function groupConversations(context: BrowserContext, origin: string, on: boolean) {
-  const response = await context.request.patch(origin + '/api/v1/me/preferences', {
-    data: { mail_conversation_grouping: on },
-    headers: { Origin: origin },
-  });
-  await expect(response).toBeOK();
-}
-
-function recipients(page: Page, label: string) {
-  return page.getByTestId('compose-sheet').getByRole('list', { name: `${label} recipients` });
+  await setPreferences(context, origin, { mail_conversation_grouping: on });
 }
 
 test('replies to everyone inline with A, quoting the original collapsed, and threads the reply', async ({ page, context, origin, fakeMail }) => {
   await seedPlans(fakeMail);
-  await connect(context, origin, fakeMail);
+  await connectSendingAccount(context, origin, fakeMail);
   const reading = await openPlans(page);
 
   await page.keyboard.press('a');
@@ -60,10 +40,10 @@ test('replies to everyone inline with A, quoting the original collapsed, and thr
   // Inline at the top of the conversation, from the account that received it.
   await expect(reading.locator('.compose-sheet[data-view="inline"] ~ ol.mail-conversation')).toHaveCount(1);
   await expect(sheet.getByTestId('compose-from')).toHaveText(/<alice@example\.test>$/u);
-  await expect(recipients(page, 'To')).toContainText('samira@studio.example');
-  await expect(recipients(page, 'Cc')).toContainText('carol@example.test');
-  await expect(recipients(page, 'Cc')).toContainText('dave@example.test');
-  await expect(recipients(page, 'Cc')).not.toContainText(fakeMail.username);
+  await expect(composeRecipients(page, 'To')).toContainText('samira@studio.example');
+  await expect(composeRecipients(page, 'Cc')).toContainText('carol@example.test');
+  await expect(composeRecipients(page, 'Cc')).toContainText('dave@example.test');
+  await expect(composeRecipients(page, 'Cc')).not.toContainText(fakeMail.username);
   await expect(sheet.getByLabel('Subject', { exact: true })).toHaveValue('Re: Ridge trip plan');
   // The cursor starts in the body.
   await expect(sheet.getByTestId('compose-body')).toBeFocused();
@@ -103,7 +83,7 @@ test('forwards with F, quotes inline, and keeps the reply when leaving the conve
     body: 'Tracking number inside.',
     headers: { 'Message-ID': '<order-1@gear.example>' },
   });
-  await connect(context, origin, fakeMail);
+  await connectSendingAccount(context, origin, fakeMail);
   const reading = await openPlans(page);
 
   await page.keyboard.press('f');
@@ -111,7 +91,7 @@ test('forwards with F, quotes inline, and keeps the reply when leaving the conve
   await expect(sheet).toHaveAttribute('data-view', 'inline');
   await expect(sheet.getByLabel('Subject', { exact: true })).toHaveValue('Fwd: Ridge trip plan');
   // A forward starts with nobody, the cursor in To.
-  await expect(recipients(page, 'To')).not.toContainText('@');
+  await expect(composeRecipients(page, 'To')).not.toContainText('@');
   await expect(sheet.getByLabel('To', { exact: true })).toBeFocused();
   // A forward shows what it carries.
   await expect(sheet.locator('details.compose-quote')).toHaveJSProperty('open', true);
@@ -130,7 +110,7 @@ test('forwards with F, quotes inline, and keeps the reply when leaving the conve
   await expect(reading.getByRole('heading', { name: 'Your headlamp shipped', exact: true })).toBeVisible();
   await expect(sheet).not.toHaveAttribute('data-view', 'inline');
   await expect(sheet.getByLabel('Subject', { exact: true })).toHaveValue('Fwd: Ridge trip plan');
-  await expect(recipients(page, 'To')).toContainText('frank@example.test');
+  await expect(composeRecipients(page, 'To')).toContainText('frank@example.test');
 
   await sheet.getByRole('button', { name: /^Send/ }).click();
   await expect(page.getByTestId('compose-notice')).toContainText('Message sent');
@@ -145,14 +125,14 @@ test('forwards with F, quotes inline, and keeps the reply when leaving the conve
 
 test('replies inline with R when conversation grouping is off', async ({ page, context, origin, fakeMail }) => {
   await seedPlans(fakeMail);
-  await connect(context, origin, fakeMail);
+  await connectSendingAccount(context, origin, fakeMail);
   await groupConversations(context, origin, false);
   const reading = await openPlans(page);
 
   await page.keyboard.press('r');
   const sheet = reading.getByTestId('compose-sheet');
   await expect(sheet).toHaveAttribute('data-view', 'inline');
-  await expect(recipients(page, 'To')).toContainText('samira@studio.example');
+  await expect(composeRecipients(page, 'To')).toContainText('samira@studio.example');
   await expect(sheet.getByTestId('compose-body')).toBeFocused();
   await page.keyboard.type('See you there.');
   await page.keyboard.press('ControlOrMeta+Enter');
@@ -166,7 +146,7 @@ test('replies inline with R when conversation grouping is off', async ({ page, c
 
 test('keeps an inline reply in place when Mail moves from All Inboxes to the Inbox by itself', async ({ page, context, origin, fakeMail }) => {
   await seedPlans(fakeMail);
-  await connect(context, origin, fakeMail);
+  await connectSendingAccount(context, origin, fakeMail);
   // Until the first sync has listed the folders, Mail opens on All Inboxes.
   let showFolders = false;
   await page.route((url) => url.pathname === '/api/v1/mail/folders', async (route) => {
@@ -197,7 +177,9 @@ test('keeps an inline reply in place when Mail moves from All Inboxes to the Inb
 
 test('turns reply off, saying why, when no account can send', async ({ page, context, origin, fakeMail }) => {
   await seedPlans(fakeMail);
-  await connect(context, origin, fakeMail, false);
+  await // An account with no outgoing server: nothing can send.
+  await post(context, origin, '/auth/setup', admin);
+  await connectLocalBridgeMailAccount(context, origin, fakeMail, { name: 'Personal' });
   const reading = await openPlans(page);
 
   for (const name of ['Reply', 'Reply all', 'Forward']) {
@@ -218,7 +200,7 @@ test('undoes an inline reply back into its conversation, and docks it if the use
     body: 'Tracking number inside.',
     headers: { 'Message-ID': '<order-1@gear.example>' },
   });
-  await connect(context, origin, fakeMail, true, 30);
+  await connectSendingAccount(context, origin, fakeMail, { undoSendSeconds: 30 });
   const reading = await openPlans(page);
   const notice = page.getByTestId('compose-notice');
 

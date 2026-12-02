@@ -9,7 +9,7 @@ import { createInterface } from 'node:readline';
 import { setTimeout } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
-import { expect, test as base, type BrowserContext, type Page } from '@playwright/test';
+import { expect, test as base, type BrowserContext, type Locator, type Page } from '@playwright/test';
 import type { components } from '../src/api/schema';
 
 const binary = fileURLToPath(new URL('../../outpost', import.meta.url));
@@ -464,6 +464,89 @@ export async function connectLocalBridgeMailAccount(
         }
       : {}),
   });
+}
+
+/** Changes the signed-in User's preferences with a plain PATCH. */
+export async function setPreferences(context: BrowserContext, origin: string, prefs: Record<string, unknown>) {
+  const response = await context.request.patch(origin + '/api/v1/me/preferences', {
+    data: prefs,
+    headers: { Origin: origin },
+  });
+  await expect(response).toBeOK();
+}
+
+/** An RFC 3339 time, to the second, the given number of hours ago. */
+export function hoursAgo(hours: number): string {
+  return new Date(Date.now() - hours * 3_600_000).toISOString().replace(/\.\d+Z$/, 'Z');
+}
+
+/**
+ * Sets the admin up with a Mail Account on fakeMail that sends through the
+ * fake SMTP server, then sets the Undo send delay: 0 by default, so sends
+ * leave at once, or null to keep the server's default.
+ */
+export async function connectSendingAccount(
+  context: BrowserContext,
+  origin: string,
+  fakeMail: FakeMailServer,
+  { undoSendSeconds = 0 }: { undoSendSeconds?: number | null } = {},
+) {
+  await post(context, origin, '/auth/setup', admin);
+  const account = await connectLocalBridgeMailAccount(context, origin, fakeMail, {
+    name: 'Personal',
+    smtp_host: fakeMail.smtpHost,
+    smtp_port: fakeMail.smtpPort,
+    smtp_security: 'local_bridge',
+  });
+  if (undoSendSeconds !== null) {
+    const prefs = await context.request.get(origin + '/api/v1/me/preferences');
+    await expect(await context.request.patch(origin + '/api/v1/me/preferences', {
+      headers: { Origin: origin, 'If-Match': prefs.headers().etag! },
+      data: { mail_undo_send_seconds: undoSendSeconds },
+    })).toBeOK();
+  }
+  return account;
+}
+
+/** The chips of a composer's To, Cc or Bcc field. */
+export function composeRecipients(page: Page, field: 'To' | 'Cc' | 'Bcc') {
+  return page.getByTestId('compose-sheet').getByRole('list', { name: `${field} recipients` });
+}
+
+/** Types an address into a composer's recipient field and waits for its chip. */
+export async function addRecipient(sheet: Locator, address: string, field: 'To' | 'Cc' | 'Bcc' = 'To') {
+  const input = sheet.getByLabel(field, { exact: true });
+  await input.fill(address);
+  await input.press('Enter');
+  await expect(sheet.getByRole('list', { name: `${field} recipients` })).toContainText(address);
+}
+
+/** Samira's raw "Race kit" message, with each attachment as a base64 part. */
+export function raceKitMessage(attachments: { name: string; type: string; data: Buffer }[], messageID: string) {
+  const parts = attachments.map(({ name, type, data }) => [
+    '--mix',
+    `Content-Type: ${type}`,
+    `Content-Disposition: attachment; filename="${name}"`,
+    'Content-Transfer-Encoding: base64',
+    '',
+    data.toString('base64').replace(/.{76}/g, '$&\r\n'),
+  ].join('\r\n'));
+  return [
+    'From: Samira <samira@studio.example>',
+    'To: alice@example.test',
+    'Subject: Race kit',
+    `Message-ID: <${messageID}>`,
+    'MIME-Version: 1.0',
+    'Content-Type: multipart/mixed; boundary="mix"',
+    '',
+    '--mix',
+    'Content-Type: text/plain; charset=utf-8',
+    '',
+    'Everything for Saturday is attached.',
+    ...parts,
+    '--mix--',
+    '',
+  ].join('\r\n');
 }
 
 export async function profile(page: Page) {

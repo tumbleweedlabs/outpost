@@ -1,15 +1,11 @@
-import { admin, connectLocalBridgeMailAccount, expect, post, test } from './instance';
+import { admin, connectLocalBridgeMailAccount, expect, post, setPreferences, test } from './instance';
 
 async function setMarkReadDelay(
   context: Parameters<typeof post>[0],
   origin: string,
   delay: 'short_pause' | 'immediate' | 'manual',
 ) {
-  const response = await context.request.patch(origin + '/api/v1/me/preferences', {
-    data: { mail_mark_read_delay: delay },
-    headers: { Origin: origin },
-  });
-  await expect(response).toBeOK();
+  await setPreferences(context, origin, { mail_mark_read_delay: delay });
 }
 
 test('syncs INBOX, reads plain-text body and metadata, writes read state back to IMAP, and shows original source', async ({ page, context, origin, fakeMail }) => {

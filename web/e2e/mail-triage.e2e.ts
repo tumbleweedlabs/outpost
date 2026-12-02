@@ -1,14 +1,6 @@
-import { admin, connectLocalBridgeMailAccount, expect, post, test, type FakeMailServer } from './instance';
+import { admin, connectLocalBridgeMailAccount, expect, hoursAgo, post, setPreferences, test, type FakeMailServer } from './instance';
 
 type Context = Parameters<typeof post>[0];
-
-async function setPreferences(context: Context, origin: string, prefs: Record<string, unknown>) {
-  const response = await context.request.patch(origin + '/api/v1/me/preferences', {
-    data: prefs,
-    headers: { Origin: origin },
-  });
-  await expect(response).toBeOK();
-}
 
 // Rebinds shortcuts the way Settings does: a PUT guarded by the preferences ETag.
 async function setShortcuts(context: Context, origin: string, shortcuts: Record<string, string>) {
@@ -19,10 +11,6 @@ async function setShortcuts(context: Context, origin: string, shortcuts: Record<
     headers: { Origin: origin, 'If-Match': current.headers()['etag']! },
   });
   await expect(response).toBeOK();
-}
-
-function hoursAgo(hours: number): string {
-  return new Date(Date.now() - hours * 3_600_000).toISOString().replace(/\.\d+Z$/, 'Z');
 }
 
 // Five unread Inbox messages, newest first. Every subject has an "e" in it, so

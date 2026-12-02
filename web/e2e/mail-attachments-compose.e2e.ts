@@ -1,5 +1,5 @@
-import type { BrowserContext, Locator, Page } from '@playwright/test';
-import { admin, connectLocalBridgeMailAccount, expect, post, test, type FakeMailServer } from './instance';
+import type { Locator, Page } from '@playwright/test';
+import { addRecipient, connectSendingAccount, expect, post, test, type FakeMailServer } from './instance';
 
 // A 1×1 PNG.
 const pixelPNG = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
@@ -34,24 +34,6 @@ const figuresRaw = [
   '',
 ].join('\r\n');
 
-// connect sets Alice up with an account that sends through the fake SMTP
-// server, at once (no Undo delay).
-async function connect(context: BrowserContext, origin: string, fakeMail: FakeMailServer) {
-  await post(context, origin, '/auth/setup', admin);
-  const account = await connectLocalBridgeMailAccount(context, origin, fakeMail, {
-    name: 'Personal',
-    smtp_host: fakeMail.smtpHost,
-    smtp_port: fakeMail.smtpPort,
-    smtp_security: 'local_bridge',
-  });
-  const prefs = await context.request.get(origin + '/api/v1/me/preferences');
-  await expect(await context.request.patch(origin + '/api/v1/me/preferences', {
-    headers: { Origin: origin, 'If-Match': prefs.headers().etag! },
-    data: { mail_undo_send_seconds: 0 },
-  })).toBeOK();
-  return account;
-}
-
 async function startMessage(page: Page, subject: string) {
   await page.goto('/mail');
   await expect(page.getByRole('button', { name: 'Compose', exact: true })).toBeVisible();
@@ -61,13 +43,6 @@ async function startMessage(page: Page, subject: string) {
   await addRecipient(sheet, 'bob@example.test');
   await sheet.getByLabel('Subject', { exact: true }).fill(subject);
   return sheet;
-}
-
-async function addRecipient(sheet: Locator, address: string) {
-  const to = sheet.getByLabel('To', { exact: true });
-  await to.fill(address);
-  await to.press('Enter');
-  await expect(sheet.getByRole('list', { name: 'To recipients' })).toContainText(address);
 }
 
 // The one message the fake SMTP server received.
@@ -89,7 +64,7 @@ async function pasteImage(body: Locator, name: string) {
 }
 
 test('attaches a file and pastes an image, and sends them as an attachment and an inline image', async ({ page, context, origin, fakeMail }) => {
-  await connect(context, origin, fakeMail);
+  await connectSendingAccount(context, origin, fakeMail);
   const sheet = await startMessage(page, 'Trip photos');
   const body = sheet.getByTestId('compose-body');
   await body.click();
@@ -130,11 +105,31 @@ test('attaches a file and pastes an image, and sends them as an attachment and a
   expect(raw).not.toContain('/api/v1/');
 });
 
+test('discarding a message cancels a file still uploading', async ({ page, context, origin, fakeMail }) => {
+  await connectSendingAccount(context, origin, fakeMail);
+  const sheet = await startMessage(page, 'Never mind');
+
+  // The server never answers, so the upload is still on its way.
+  const uploads = /\/api\/v1\/mail\/drafts\/[^/]+\/attachments\?/u;
+  await page.route(uploads, () => {});
+  const started = page.waitForRequest(uploads);
+  await sheet.getByTestId('compose-attach-input').setInputFiles({
+    name: 'draft-notes.txt', mimeType: 'text/plain', buffer: Buffer.from('Not needed after all.\n'),
+  });
+  const upload = await started;
+  await expect(sheet.getByTestId('compose-upload')).toHaveCount(1);
+
+  const aborted = page.waitForEvent('requestfailed', (request) => request === upload);
+  await sheet.getByRole('button', { name: 'Discard draft' }).click();
+  await expect(sheet).toHaveCount(0);
+  expect((await aborted).failure()?.errorText).toBe('net::ERR_ABORTED');
+});
+
 test.describe('with small limits', () => {
   test.use({ driveMaxSimpleUploadBytes: 10_000, fakeMailSMTPMaxMessageBytes: 10_000 });
 
   test('warns as the message nears the limit and refuses a file that would pass it', async ({ page, context, origin, fakeMail }) => {
-    const account = await connect(context, origin, fakeMail);
+    const account = await connectSendingAccount(context, origin, fakeMail);
     // Testing the connection records what the SMTP server accepts.
     await post(context, origin, `/mail/accounts/${account.id}/test`, {});
     const sheet = await startMessage(page, 'Big files');
@@ -173,7 +168,7 @@ test.describe('with small limits', () => {
 });
 
 test('switches a message to plain text after a warning and sends text only', async ({ page, context, origin, fakeMail }) => {
-  await connect(context, origin, fakeMail);
+  await connectSendingAccount(context, origin, fakeMail);
   const sheet = await startMessage(page, 'Plain note');
   const body = sheet.getByTestId('compose-body');
   await body.click();
@@ -207,7 +202,7 @@ test('switches a message to plain text after a warning and sends text only', asy
 });
 
 test('starts new messages in plain text when the account is set to', async ({ page, context, origin, fakeMail }) => {
-  const account = await connect(context, origin, fakeMail);
+  const account = await connectSendingAccount(context, origin, fakeMail);
   await page.goto('/settings/mail');
   const setting = page.getByTestId(`mail-account-${account.id}`).getByRole('switch', { name: 'Write new messages in plain text' });
   await expect(setting).not.toBeChecked();
@@ -237,7 +232,7 @@ test('starts new messages in plain text when the account is set to', async ({ pa
 
 test('forwards the original files as chips the User can remove', async ({ page, context, origin, fakeMail }) => {
   await fakeMail.deliverMessage({ subject: 'Figures', body: '', raw: figuresRaw });
-  await connect(context, origin, fakeMail);
+  await connectSendingAccount(context, origin, fakeMail);
   await page.goto('/mail');
   await page.getByTestId('mail-list-pane').getByRole('button', { name: /Figures/ }).click();
   const reading = page.getByTestId('mail-reading-pane');
@@ -265,7 +260,7 @@ test('forwards the original files as chips the User can remove', async ({ page, 
 
 test('quotes the original inline as text in a plain-text message', async ({ page, context, origin, fakeMail }) => {
   await fakeMail.deliverMessage({ subject: 'Figures', body: '', raw: figuresRaw });
-  await connect(context, origin, fakeMail);
+  await connectSendingAccount(context, origin, fakeMail);
   await page.goto('/mail');
   await page.getByTestId('mail-list-pane').getByRole('button', { name: /Figures/ }).click();
   await expect(page.getByTestId('mail-reading-pane').getByRole('heading', { name: 'Figures', exact: true })).toBeVisible();
@@ -289,7 +284,7 @@ test('quotes the original inline as text in a plain-text message', async ({ page
 });
 
 test('puts a pasted image where it was pasted, even when typing goes on while it uploads', async ({ page, context, origin, fakeMail }) => {
-  await connect(context, origin, fakeMail);
+  await connectSendingAccount(context, origin, fakeMail);
   const sheet = await startMessage(page, 'Typing on');
   const body = sheet.getByTestId('compose-body');
   await body.click();
