@@ -100,12 +100,12 @@ bob = "` + dir + `"
 	cfg, err := config.Resolve(config.Input{
 		TOMLPath: tomlPath,
 		Env: map[string]string{
-			"OUTPOST_DATA_DIR":                 dir,
-			"OUTPOST_STORAGE_S3_ENDPOINT":      "https://env.example.com",
-			"OUTPOST_STORAGE_S3_BUCKET":        "env-bucket",
-			"OUTPOST_STORAGE_S3_ACCESS_KEY_ID": "env-ak",
+			"OUTPOST_DATA_DIR":                     dir,
+			"OUTPOST_STORAGE_S3_ENDPOINT":          "https://env.example.com",
+			"OUTPOST_STORAGE_S3_BUCKET":            "env-bucket",
+			"OUTPOST_STORAGE_S3_ACCESS_KEY_ID":     "env-ak",
 			"OUTPOST_STORAGE_S3_SECRET_ACCESS_KEY": "env-sk",
-			"OUTPOST_WORKSPACE_S3_OVERRIDES":   `{"bob":{"endpoint":"https://bob.example.com","bucket":"bob-bucket","prefix":"docs","path_style":true,"access_key_id":"bob-ak","secret_access_key":"bob-sk"}}`,
+			"OUTPOST_WORKSPACE_S3_OVERRIDES":       `{"bob":{"endpoint":"https://bob.example.com","bucket":"bob-bucket","prefix":"docs","path_style":true,"access_key_id":"bob-ak","secret_access_key":"bob-sk"}}`,
 		},
 		DBSettings: map[string]string{
 			"storage.backend":     "local",

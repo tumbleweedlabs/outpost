@@ -1,16 +1,20 @@
 #!/usr/bin/env python3
-"""Upgrades a v0.1.0-alpha Instance with a release candidate, then rolls back.
+"""Upgrades an Instance of the last release with a release candidate, then rolls back.
 
-Runs the shipped v0.1.0-alpha binary, fills it through its own API, starts
-the candidate on the same data directory and checks what carried over. Then
-it restores the automatic pre-migration snapshot, runs v0.1.0-alpha on it,
+Runs the last release's binary, fills it through its own API, starts the
+candidate on the same data directory and checks what carried over. Then it
+restores the automatic pre-migration snapshot, runs the old release on it,
 and upgrades again. Everything happens in a new temporary directory, kept
-when a step fails.
+when a step fails. Calendar and Contacts data is created before the upgrade
+when the old release has them, and after it otherwise. When the candidate
+has Mail, it checks Mail opens with no Mail Accounts.
 
-    git archive v0.1.0-alpha | tar -x -C /tmp/outpost-v010
-    (cd /tmp/outpost-v010 && go build -o /tmp/outpost-v010.bin ./cmd/outpost)
+    mkdir /tmp/outpost-old && git archive <last release> | tar -x -C /tmp/outpost-old
+    (cd /tmp/outpost-old && go build -o /tmp/outpost-old.bin ./cmd/outpost)
     go build -o /tmp/outpost-candidate ./cmd/outpost
-    python3 -I scripts/test-release-upgrade.py /tmp/outpost-v010.bin /tmp/outpost-candidate
+    python3 -I scripts/test-release-upgrade.py /tmp/outpost-old.bin /tmp/outpost-candidate
+
+OUTPOST_UPGRADE_PORT picks the port (default 18081).
 """
 import base64, glob, hashlib, hmac, http.cookiejar, json, os, shutil, sqlite3
 import struct, subprocess, sys, tempfile, time, urllib.error, urllib.request
@@ -18,11 +22,11 @@ import struct, subprocess, sys, tempfile, time, urllib.error, urllib.request
 OLD, NEW = sys.argv[1:3]
 WORK = tempfile.mkdtemp(prefix="outpost-upgrade-")
 running = []
-PORT = 18081
+PORT = int(os.environ.get("OUTPOST_UPGRADE_PORT", "18081"))
 BASE = f"http://localhost:{PORT}"
 DATA = os.path.join(WORK, "data")
 PW_ADMIN, PW_BOB = "probe admin password 1", "probe bob password 1"
-FILE_BYTES = b"bytes written by v0.1.0-alpha\n"
+FILE_BYTES = b"bytes written by the old release\n"
 NOTE = "\ufeff# Field notes\r\nlanternmoss line one\r\nline two\r\n"
 SHARE_PW = "share password 1"
 
@@ -148,12 +152,51 @@ def me_id(client):
     return me["user"]["id"] if "user" in me else me["id"]
 
 
+def add_calendar_and_contact(admin, label):
+    """Creates a Calendar with an event and an Address Book with a Contact.
+    Returns None when this build has no Calendar."""
+    st, raw = admin.req("POST", "/api/v1/calendars", {"name": label})
+    if st == 404:
+        return None
+    if st != 201:
+        raise SystemExit(f"FAIL create calendar {st} {raw!r}")
+    cal = json.loads(raw)
+    ev = admin.json("POST", "/api/v1/calendar/events", {"calendar_id": cal["id"], "summary": "Probe fernquill", "start": "2027-03-14"}, want=201)
+    book = admin.json("POST", "/api/v1/address-books", {"name": "Family"}, want=201)
+    ct = admin.json("POST", f"/api/v1/address-books/{book['id']}/contacts", {"first_name": "Wren", "last_name": "Fernquill"}, want=201)
+    return {"cal": cal, "ev": ev, "book": book, "ct": ct}
+
+
+def check_calendar_and_contact(admin, app_password, pim):
+    dav = admin.json("GET", "/api/v1/me/dav", want=200)
+    user = dav["username"]
+    cal, ev, book, ct = pim["cal"], pim["ev"], pim["book"], pim["ct"]
+    _, ics = admin.req("GET", f"/dav/{user}/calendars/{cal['slug']}/{ev['id']}.ics", auth=(user, app_password), want=200)
+    _, vcf = admin.req("GET", f"/dav/{user}/contacts/{book['slug']}/{ct['id']}.vcf", auth=(user, app_password), want=200)
+    assert b"SUMMARY:Probe fernquill" in ics and b"FN:Wren Fernquill" in vcf
+    found = admin.json("GET", "/api/v1/search?q=fernquill", want=200)
+    assert [x["id"] for x in found["calendar"]] == [ev["id"]] and [x["id"] for x in found["contacts"]] == [ct["id"]], found
+
+
+def check_mail_without_accounts(admin):
+    """Returns False when the candidate has no Mail."""
+    caps = admin.json("GET", "/api/v1/me/capabilities", want=200)
+    if not caps.get("features", {}).get("mail"):
+        return False
+    for path in ("/api/v1/mail/accounts", "/api/v1/mail/conversations", "/api/v1/mail/folders"):
+        body = admin.json("GET", path, want=200)
+        assert body.get("items") == [], (path, body)
+    found = admin.json("GET", "/api/v1/search?q=fernquill", want=200)
+    assert found.get("mail") in ([], None), found
+    return True
+
+
 def main():
     os.makedirs(DATA)
     state = {}
 
-    log("Phase 1: v0.1.0-alpha")
-    p = start(OLD, "v010")
+    log("Phase 1: the old release")
+    p = start(OLD, "old")
     admin = Client()
     admin.req("POST", "/api/v1/auth/setup", {"email": "admin@example.test", "username": "admin", "password": PW_ADMIN}, want=201)
     state["admin_id"] = me_id(admin)
@@ -174,18 +217,22 @@ def main():
     s2 = admin.json("POST", "/api/v1/shares", {"item_id": state["file_id"], "label": "protected", "password": SHARE_PW}, want=201)
     state["share_token"] = s1["url"].rstrip("/").rsplit("/", 1)[-1]
     state["pshare_token"] = s2["url"].rstrip("/").rsplit("/", 1)[-1]
+    pim = add_calendar_and_contact(admin, "Before upgrade")
     stop(p)
     v, ok, users_before = schema(os.path.join(DATA, "outpost.db"))
     key_before = open(os.path.join(DATA, "master.key"), "rb").read()
-    log(f"  populated: schema {v}, quick_check {ok}, {len(users_before)} accounts, TOTP, App Password, file, Note, 2 Share Links")
-    shutil.copytree(DATA, os.path.join(WORK, "data-v010-backup"))
+    old_schema = v
+    extra = ", Calendar, Contact" if pim else ""
+    log(f"  populated: schema {v}, quick_check {ok}, {len(users_before)} accounts, TOTP, App Password, file, Note, 2 Share Links{extra}")
+    shutil.copytree(DATA, os.path.join(WORK, "data-old-backup"))
 
-    log("Phase 2: upgrade with v0.2.0-alpha")
-    p = start(NEW, "v020")
-    backups = glob.glob(os.path.join(DATA, "backups/pre-migration/outpost-pre-migration-v19-*.db"))
+    log("Phase 2: upgrade with the candidate")
+    p = start(NEW, "candidate")
+    backup_glob = os.path.join(DATA, f"backups/pre-migration/outpost-pre-migration-v{old_schema}-*.db")
+    backups = glob.glob(backup_glob)
     assert len(backups) == 1, backups
     bv, bok, busers = schema(backups[0])
-    assert (bv, bok, busers) == (19, "ok", users_before), (bv, bok)
+    assert (bv, bok, busers) == (old_schema, "ok", users_before), (bv, bok)
     log(f"  backup {os.path.basename(backups[0])}: schema {bv}, quick_check {bok}, account rows match")
     admin = login(secret=secret)
     login(recovery=recovery[0])
@@ -197,19 +244,16 @@ def main():
     st, raw = admin.req("PROPFIND", f"/dav/{user}/calendars/", b"", ctype="application/xml",
                         headers={"Depth": "1"}, auth=(user, state["app_password"]))
     assert st == 207, (st, raw[:300])
-    cal = admin.json("POST", "/api/v1/calendars", {"name": "After upgrade"}, want=201)
-    ev = admin.json("POST", "/api/v1/calendar/events", {"calendar_id": cal["id"], "summary": "Probe fernquill", "start": "2027-03-14"}, want=201)
-    book = admin.json("POST", "/api/v1/address-books", {"name": "Family"}, want=201)
-    ct = admin.json("POST", f"/api/v1/address-books/{book['id']}/contacts", {"first_name": "Wren", "last_name": "Fernquill"}, want=201)
-    _, ics = admin.req("GET", f"/dav/{user}/calendars/{cal['slug']}/{ev['id']}.ics", auth=(user, state["app_password"]), want=200)
-    _, vcf = admin.req("GET", f"/dav/{user}/contacts/{book['slug']}/{ct['id']}.vcf", auth=(user, state["app_password"]), want=200)
-    assert b"SUMMARY:Probe fernquill" in ics and b"FN:Wren Fernquill" in vcf
-    found = admin.json("GET", "/api/v1/search?q=fernquill", want=200)
-    assert [x["id"] for x in found["calendar"]] == [ev["id"]] and [x["id"] for x in found["contacts"]] == [ct["id"]], found
+    pim_label = "Calendar and Contact from the old release"
+    if pim is None:
+        pim = add_calendar_and_contact(admin, "After upgrade")
+        pim_label = "Calendar and Contact made after the upgrade"
+    check_calendar_and_contact(admin, state["app_password"], pim)
+    mail = ", Mail with no Mail Accounts" if check_mail_without_accounts(admin) else ""
     stop(p)
     v, ok, users_after = schema(os.path.join(DATA, "outpost.db"))
     assert open(os.path.join(DATA, "master.key"), "rb").read() == key_before
-    log(f"  upgraded to schema {v} (quick_check {ok}); Note bytes, TOTP, recovery code, App Password over DAV, Calendar, Contacts, search OK; Master Key unchanged")
+    log(f"  upgraded to schema {v} (quick_check {ok}); Note bytes, TOTP, recovery code, App Password over DAV, {pim_label}, search{mail} OK; Master Key unchanged")
 
     log("Phase 3: roll back with the automatic snapshot, then upgrade again")
     for suffix in ("", "-wal", "-shm"):
@@ -217,17 +261,17 @@ def main():
         if os.path.exists(path):
             os.remove(path)
     shutil.copy(backups[0], os.path.join(DATA, "outpost.db"))
-    p = start(OLD, "v010-rollback")
+    p = start(OLD, "old-rollback")
     admin = login(secret=secret)
     _, raw = admin.req("GET", f"/api/v1/drive/items/{state['file_id']}/download", want=200)
     assert raw == FILE_BYTES
     stop(p)
-    log("  v0.1.0-alpha runs on the restored snapshot: Admin signs in with TOTP, file bytes OK")
-    p = start(NEW, "v020-retry")
+    log("  the old release runs on the restored snapshot: Admin signs in with TOTP, file bytes OK")
+    p = start(NEW, "candidate-retry")
     admin = login(secret=secret)
     check_carryover(state, admin, "re-upgraded")
     stop(p)
-    n = len(glob.glob(os.path.join(DATA, "backups/pre-migration/outpost-pre-migration-v19-*.db")))
+    n = len(glob.glob(backup_glob))
     log(f"  second upgrade OK; {n} pre-migration snapshots")
     log("PASS")
 

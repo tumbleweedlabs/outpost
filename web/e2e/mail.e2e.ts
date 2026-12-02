@@ -1,4 +1,14 @@
+import type { Locator } from '@playwright/test';
 import { admin, connectLocalBridgeMailAccount, expect, post, test } from './instance';
+
+// Lines of the accessibility tree for controls a screen reader would announce
+// with no name, such as an icon button without a label.
+const controlRoles = 'button|link|checkbox|radio|switch|textbox|searchbox|combobox|menuitem|tab|slider|spinbutton|img';
+const unnamedControl = new RegExp(`^\\s*- (?:${controlRoles})(?:$|:|\\s\\[)`, 'u');
+
+async function unnamedControls(region: Locator): Promise<string[]> {
+  return (await region.ariaSnapshot()).split('\n').filter((line) => unnamedControl.test(line));
+}
 
 test('renders Email screen in Right Split with synced Inbox, links to /settings/mail, and keeps shell slots across pillars', async ({ page, context, origin, fakeMail }) => {
   await post(context, origin, '/auth/setup', admin);
@@ -96,4 +106,46 @@ test('stacks Email list and reading pane below 768px', async ({ page, context, o
   await readingPane.getByRole('button', { name: 'Back to list', exact: true }).click();
   await expect(listPane).toBeVisible();
   await expect(readingPane).toBeHidden();
+});
+
+test('names every Email control for screen readers and works from the keyboard alone', async ({ page, context, origin, fakeMail }) => {
+  await post(context, origin, '/auth/setup', admin);
+  await fakeMail.deliverMessage({
+    from: 'Samira Chen <samira@studio.example>',
+    to: [fakeMail.username],
+    subject: 'Weekend cabin checklist & arrival times',
+    body: 'Check-in opens at 4:00 PM on Friday.',
+  });
+  await connectLocalBridgeMailAccount(context, origin, fakeMail, { name: 'Personal' });
+
+  await page.goto('/mail');
+  await expect(page.locator('html')).toHaveAttribute('lang', /\S/u);
+  const sidebar = page.getByTestId('mail-sidebar');
+  const listPane = page.getByTestId('mail-list-pane');
+  const readingPane = page.getByTestId('mail-reading-pane');
+  const row = listPane.getByRole('button', { name: /Weekend cabin checklist/ });
+  await expect(row).toBeVisible();
+
+  // The sidebar is a named landmark, and the search field has a label.
+  await expect(sidebar.getByRole('navigation', { name: 'Mail Accounts' })).toBeVisible();
+  await expect(page.getByRole('searchbox', { name: 'Search Email' })).toBeVisible();
+
+  // A message opens from the keyboard, and the reading pane names it in a heading.
+  await row.focus();
+  await page.keyboard.press('Enter');
+  await expect(readingPane.getByRole('heading', { name: 'Weekend cabin checklist & arrival times', exact: true })).toBeVisible();
+  await expect(readingPane.getByTestId('mail-message-body')).toContainText('Check-in opens at 4:00 PM');
+
+  // Nothing in the sidebar, the list or the open message is announced without a name.
+  expect(await unnamedControls(sidebar)).toEqual([]);
+  expect(await unnamedControls(listPane)).toEqual([]);
+  expect(await unnamedControls(readingPane)).toEqual([]);
+
+  // C opens the composer with focus inside it, and its controls are named too.
+  await page.keyboard.press('c');
+  const sheet = page.getByTestId('compose-sheet');
+  await expect(sheet).toBeVisible();
+  await expect.poll(() => sheet.evaluate((element) => element.contains(document.activeElement))).toBe(true);
+  await expect(sheet.getByLabel('Subject', { exact: true })).toBeVisible();
+  expect(await unnamedControls(sheet)).toEqual([]);
 });
