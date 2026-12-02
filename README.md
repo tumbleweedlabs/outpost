@@ -592,9 +592,21 @@ tests fail if Chromium requests another HTTP origin. Failed runs retain a trace 
 Outpost process logs in `web/test-results/`. The PR workflow runs these checks
 with Chromium and treats the OpenAPI breaking-change report as informational.
 
-The required `go` and `contract` jobs run these same `make` targets on
+The required `go` and `contract` checks cover these same `make` targets on
 GitHub-hosted runners for every pull request to `master`
-(`.github/workflows/ci.yml`).
+(`.github/workflows/ci.yml`). There the work is split into jobs that run side
+by side, and each required check passes only when every job behind it passed:
+
+| Check      | Jobs behind it                                          | Run one locally                                  |
+| ---------- | ------------------------------------------------------- | ------------------------------------------------ |
+| `go`       | `go-vet`, `go-rest`, `go-app (1/4)` to `go-app (4/4)`   | `make ci-go-vet`, `make ci-go-rest`, `make ci-go-app SHARD=2/4` |
+| `contract` | `contract-checks`, `e2e (1/3)` to `e2e (3/3)`           | `make ci-contract-checks`, `make ci-e2e SHARD=2/3` |
+
+`go-app` is `internal/app`, the slowest package, in four slices.
+`scripts/go-test-shard` lists the package's tests, sorts them by name and
+deals them out in turn, so a new test joins a slice with no list to keep.
+`make test-go-test-shard` checks that script. Playwright deals the scenario
+files out between the `e2e` slices the same way.
 
 ## Protocol interop (DAV and mail)
 

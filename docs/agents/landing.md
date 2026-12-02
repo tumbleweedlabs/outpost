@@ -275,8 +275,11 @@ user reviews the work in the live Instance first and may add tickets.
    `master`, which is checked out elsewhere. A merge commit keeps the reviewed
    commits reachable from `master`; leave squash and rebase unused.
 6. Watch the PR until it merges (in T3 Code, `watch_pull_request`). The
-   checks run side by side: `go` takes about 25 minutes and `contract`
-   about 10. Act when:
+   work behind each check runs as several jobs side by side: `go-vet`,
+   `go-rest` and four `go-app` slices of `internal/app` behind `go`, and
+   `contract-checks` and three `e2e` slices of the Chromium scenarios behind
+   `contract`. `go` and `contract` themselves only report whether every job
+   behind them passed, so read the failing job, not the check. Act when:
    - a check fails → see [Failed checks](#failed-checks);
    - GitHub reports a conflict with `master` → see
      [Resolve a conflict](#resolve-a-conflict).

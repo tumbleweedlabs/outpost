@@ -1,7 +1,9 @@
 name: CI
 
 # The two required checks, go and contract, run on every PR to master: when
-# it opens and on each push to it (ADR-0024). GitHub tests the PR merged with
+# it opens and on each push to it (ADR-0024). Each is a short job that passes
+# only when every job behind it passed: the work itself runs side by side on
+# several runners, so a PR waits for the slowest slice instead of the sum. GitHub tests the PR merged with
 # master as master stood when the run started. Pushing to a spec branch runs
 # nothing. workflow_dispatch runs the same jobs on any branch by hand; GitHub
 # leaves those runs out of a PR's required checks.
@@ -19,24 +21,88 @@ permissions:
   contents: read
 
 jobs:
-  go:
+  go-vet:
     runs-on: ubuntu-latest
-    # Ten minutes past make ci-go's 60m go test timeout: checkout, setup-go,
-    # go vet and building the test binaries come first, and Go must still
-    # print the timeout stacks before the job is cancelled.
-    timeout-minutes: 70
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-go@v6
         with:
           go-version-file: go.mod
-      - run: make ci-go
+      - run: make ci-go-vet
 
-  contract:
+  # internal/app run whole takes about 24 minutes on a runner, so it runs in
+  # slices. scripts/go-test-shard deals its tests out by name; changing the
+  # number of slices means changing both lines below.
+  go-app:
+    name: go-app (${{ matrix.slice }}/4)
     runs-on: ubuntu-latest
-    # A green run takes about 10 minutes (9m48s on Nov 29; 8-9 minutes in
-    # #298); twice that leaves room for a slow runner.
-    timeout-minutes: 20
+    # Ten minutes past the slice's 30m go test timeout: setup and building
+    # the test binary come first, and Go must still print the timeout stacks
+    # before the job is cancelled.
+    timeout-minutes: 40
+    strategy:
+      # A failed slice leaves the others running, so one run reports every
+      # failing test.
+      fail-fast: false
+      matrix:
+        slice: [1, 2, 3, 4]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+      - run: make ci-go-app SHARD=${{ matrix.slice }}/4
+
+  # Every Go package except internal/app. internal/mail is the slowest, about
+  # 11 minutes when it shared a runner with internal/app.
+  go-rest:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+      - run: make ci-go-rest
+
+  # Required check. always() matters: without it a failed job above would
+  # skip this one, and GitHub counts a skipped required check as passed.
+  go:
+    if: ${{ always() }}
+    needs: [go-vet, go-app, go-rest]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+    steps:
+      - name: Every Go job passed
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+          PATTERN: '^go-'
+          # go-vet, go-rest and the four go-app slices. Change it when the
+          # go-app matrix gains or loses a slice.
+          EXPECTED: 6
+        # needs gives one result for a whole matrix, and that can read
+        # success when a slice was cancelled before it got a runner. So this
+        # also asks GitHub for each job by name and wants every one green.
+        run: |
+          echo "go-vet, go-app, go-rest: $RESULTS"
+          for result in $RESULTS; do
+            [ "$result" = success ] || exit 1
+          done
+          jobs=$(gh api --paginate \
+            "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs?filter=latest&per_page=100" \
+            --jq '.jobs[] | select(.name | test(env.PATTERN)) | "\(.conclusion) \(.name)"')
+          echo "$jobs"
+          green=$(printf '%s\n' "$jobs" | grep -c '^success ' || true)
+          total=$(printf '%s\n' "$jobs" | grep -c . || true)
+          [ "$green" -eq "$EXPECTED" ] && [ "$total" -eq "$EXPECTED" ]
+
+  contract-checks:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
         with:
@@ -49,17 +115,8 @@ jobs:
           node-version: 26
           cache: npm
           cache-dependency-path: web/package-lock.json
-      # --with-deps installs Chromium's system libraries with apt.
-      - run: make preflight-setup PLAYWRIGHT_INSTALL_FLAGS=--with-deps
-      - run: make ci-contract
-      - name: Upload browser diagnostics
-        if: failure()
-        uses: actions/upload-artifact@v7
-        with:
-          name: chromium-smoke-diagnostics
-          path: web/test-results/
-          if-no-files-found: ignore
-          retention-days: 7
+      - run: npm --prefix web ci
+      - run: make ci-contract-checks
       - name: Report OpenAPI breaking changes
         if: ${{ !cancelled() }}
         continue-on-error: true
@@ -74,3 +131,65 @@ jobs:
             base="$(git merge-base HEAD origin/master)"
           fi
           make oasdiff BASE="$base"
+
+  # The Chromium scenarios, about 7 minutes run whole. Playwright deals the
+  # scenario files out between the slices.
+  e2e:
+    name: e2e (${{ matrix.slice }}/3)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        slice: [1, 2, 3]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 26
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      # --with-deps installs Chromium's system libraries with apt.
+      - run: make preflight-setup PLAYWRIGHT_INSTALL_FLAGS=--with-deps
+      - run: make ci-e2e SHARD=${{ matrix.slice }}/3
+      - name: Upload browser diagnostics
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: chromium-smoke-diagnostics-${{ matrix.slice }}
+          path: web/test-results/
+          if-no-files-found: ignore
+          retention-days: 7
+
+  # Required check; see the note on go.
+  contract:
+    if: ${{ always() }}
+    needs: [contract-checks, e2e]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+    steps:
+      - name: Every contract job passed
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+          PATTERN: '^(contract-checks$|e2e )'
+          # contract-checks and the three e2e slices. Change it when the e2e
+          # matrix gains or loses a slice.
+          EXPECTED: 4
+        run: |
+          echo "contract-checks, e2e: $RESULTS"
+          for result in $RESULTS; do
+            [ "$result" = success ] || exit 1
+          done
+          jobs=$(gh api --paginate \
+            "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs?filter=latest&per_page=100" \
+            --jq '.jobs[] | select(.name | test(env.PATTERN)) | "\(.conclusion) \(.name)"')
+          echo "$jobs"
+          green=$(printf '%s\n' "$jobs" | grep -c '^success ' || true)
+          total=$(printf '%s\n' "$jobs" | grep -c . || true)
+          [ "$green" -eq "$EXPECTED" ] && [ "$total" -eq "$EXPECTED" ]
