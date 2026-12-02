@@ -1,4 +1,4 @@
-import { admin, connectLocalBridgeMailAccount, expect, post, previewPDF, test } from './instance';
+import { admin, connectLocalBridgeMailAccount, expect, post, previewPDF, raceKitMessage, test } from './instance';
 
 const tinyPNG = Buffer.from(
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/a50AAAAASUVORK5CYII=',
@@ -10,39 +10,12 @@ const attachments = [
   { name: 'route.pdf', type: 'application/pdf', data: previewPDF() },
 ];
 
-function raceKit() {
-  const parts = attachments.map(({ name, type, data }) => [
-    '--mix',
-    `Content-Type: ${type}`,
-    `Content-Disposition: attachment; filename="${name}"`,
-    'Content-Transfer-Encoding: base64',
-    '',
-    data.toString('base64').replace(/.{76}/g, '$&\r\n'),
-  ].join('\r\n'));
-  return [
-    'From: Samira <samira@studio.example>',
-    'To: alice@example.test',
-    'Subject: Race kit',
-    'Message-ID: <race-kit-drive@studio.example>',
-    'MIME-Version: 1.0',
-    'Content-Type: multipart/mixed; boundary="mix"',
-    '',
-    '--mix',
-    'Content-Type: text/plain; charset=utf-8',
-    '',
-    'Everything for Saturday is attached.',
-    ...parts,
-    '--mix--',
-    '',
-  ].join('\r\n');
-}
-
 type DriveItem = { id: string; name: string; size_bytes: number };
 
 test('saves one attachment or all of them to a Drive folder chosen in a picker', async ({ page, context, origin, fakeMail }) => {
   await post(context, origin, '/auth/setup', admin);
   const receipts = await post<DriveItem>(context, origin, '/drive/items/folders', { name: 'Receipts' });
-  await fakeMail.deliverMessage({ subject: 'Race kit', body: '', raw: raceKit() });
+  await fakeMail.deliverMessage({ subject: 'Race kit', body: '', raw: raceKitMessage(attachments, 'race-kit-drive@studio.example') });
   const account = await connectLocalBridgeMailAccount(context, origin, fakeMail, { name: 'Personal' });
   await post(context, origin, `/mail/accounts/${account.id}/sync`);
   await expect

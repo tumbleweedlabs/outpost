@@ -1,19 +1,5 @@
-import { admin, connectLocalBridgeMailAccount, expect, post, test, type FakeMailServer } from './instance';
+import { admin, connectLocalBridgeMailAccount, expect, hoursAgo, post, setPreferences, test, type FakeMailServer } from './instance';
 import type { Locator, Page } from '@playwright/test';
-
-type Context = Parameters<typeof post>[0];
-
-async function setPreferences(context: Context, origin: string, prefs: Record<string, unknown>) {
-  const response = await context.request.patch(origin + '/api/v1/me/preferences', {
-    data: prefs,
-    headers: { Origin: origin },
-  });
-  await expect(response).toBeOK();
-}
-
-function hoursAgo(hours: number): string {
-  return new Date(Date.now() - hours * 3_600_000).toISOString().replace(/\.\d+Z$/, 'Z');
-}
 
 async function seedInbox(fakeMail: FakeMailServer, subjects: string[]) {
   for (const [index, subject] of subjects.entries()) {

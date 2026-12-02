@@ -1,5 +1,5 @@
 import type { BrowserContext, Page } from '@playwright/test';
-import { admin, connectLocalBridgeMailAccount, expect, post, test } from './instance';
+import { admin, composeRecipients, connectLocalBridgeMailAccount, expect, post, test } from './instance';
 
 type Item = { id: string; etag: string };
 
@@ -8,10 +8,6 @@ async function addContact(context: BrowserContext, origin: string, bookID: strin
     first_name: first, last_name: last,
     details: [{ line: -1, kind: 'EMAIL', label: '', value: email }],
   });
-}
-
-function recipients(page: Page, label: string) {
-  return page.getByTestId('compose-sheet').getByRole('list', { name: `${label} recipients` });
 }
 
 async function discardCompose(page: Page) {
@@ -61,7 +57,7 @@ test('adds a sender to Contacts and suggests Contacts before recent corresponden
   // A recipient is written to from the reader's menu.
   await reading.getByRole('button', { name: 'Quinn Harper <quinn@harper.example>', exact: true }).click();
   await page.getByRole('menuitem', { name: 'Write email' }).click();
-  await expect(recipients(page, 'To')).toContainText('quinn@harper.example');
+  await expect(composeRecipients(page, 'To')).toContainText('quinn@harper.example');
   await discardCompose(page);
 
   await page.keyboard.press('c');
@@ -83,7 +79,7 @@ test('adds a sender to Contacts and suggests Contacts before recent corresponden
   await to.press('ArrowDown');
   await expect(list.getByRole('option').nth(1)).toHaveAttribute('aria-selected', 'true');
   await to.press('Enter');
-  await expect(recipients(page, 'To')).toContainText('dana@corp.example');
+  await expect(composeRecipients(page, 'To')).toContainText('dana@corp.example');
   await expect(to).toHaveValue('');
 
   // A picked address is not suggested again; Escape closes only the list.
@@ -108,14 +104,14 @@ test('emails a Contact, a Contact Group in Bcc, and Calendar attendees from the 
 
   await page.goto(`/contacts?contact=${ada.id}`);
   await page.getByRole('button', { name: 'ada@example.test', exact: true }).click();
-  await expect(recipients(page, 'To')).toContainText('ada@example.test');
+  await expect(composeRecipients(page, 'To')).toContainText('ada@example.test');
   await discardCompose(page);
 
   await page.getByRole('button', { name: /Neighbors/ }).first().click();
   await page.getByRole('button', { name: 'Email group' }).click();
-  await expect(recipients(page, 'Bcc')).toContainText('ada@example.test');
-  await expect(recipients(page, 'Bcc')).toContainText('grace@example.test');
-  await expect(recipients(page, 'To').getByRole('button', { name: /^Remove / })).toHaveCount(0);
+  await expect(composeRecipients(page, 'Bcc')).toContainText('ada@example.test');
+  await expect(composeRecipients(page, 'Bcc')).toContainText('grace@example.test');
+  await expect(composeRecipients(page, 'To').getByRole('button', { name: /^Remove / })).toHaveCount(0);
   await discardCompose(page);
 
   const calendar = await post<Item>(context, origin, '/calendars', { name: 'Personal' });
@@ -144,6 +140,6 @@ test('emails a Contact, a Contact Group in Bcc, and Calendar attendees from the 
   await expect(details.getByRole('button', { name: 'olive@example.test' })).toBeVisible();
   await details.getByRole('button', { name: 'lee@example.test' }).click();
   await expect(details).toBeHidden();
-  await expect(recipients(page, 'To')).toContainText('lee@example.test');
+  await expect(composeRecipients(page, 'To')).toContainText('lee@example.test');
   await discardCompose(page);
 });
