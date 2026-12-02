@@ -13,6 +13,14 @@ function errorText(error: unknown) {
 // A failed entry's error says when the server may have taken it anyway
 // ("check Sent"), so the line never claims the message did not go out.
 function stateLine(entry: OutboxEntry): { icon: ReactNode; text: string } {
+  if (entry.status === 'failed' && entry.smtp_accepted_at) {
+    // The mail server took it, so it went out. The text is fixed here, so
+    // entries that failed before this wording existed read the same.
+    return {
+      icon: <CircleAlert size={14} aria-hidden="true" />,
+      text: 'Sent, but not saved to Sent. Use Retry to finish saving it, or Discard to remove this entry.',
+    };
+  }
   if (entry.status === 'failed') {
     return { icon: <CircleAlert size={14} aria-hidden="true" />, text: `Couldn't send. ${entry.last_error ?? ''}`.trim() };
   }

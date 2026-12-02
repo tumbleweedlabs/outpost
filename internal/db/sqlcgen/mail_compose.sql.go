@@ -1207,6 +1207,8 @@ SET status = 'sending',
 WHERE workspace_id = ?2
   AND id = ?3
   AND status IN ('queued', 'sending')
+  -- A worker that lost its lease must not send what another already sent.
+  AND smtp_accepted_at = ''
 RETURNING id, workspace_id, mail_account_id, draft_id, idempotency_key, message_id_header, subject, envelope_from, recipients_json, raw_message, draft_json, status, attempts, last_error, deliver_at, smtp_accepted_at, sent_copy_state, version, created_at, updated_at, remote_draft_account_id, remote_draft_folder, remote_draft_uidvalidity, remote_draft_uid, remote_draft_message_id, remote_draft_pending_message_id, scheduled
 `
 
