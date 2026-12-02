@@ -1,0 +1,82 @@
+name: Release checks
+
+# Run once per release, by hand, on the commit being tagged. Releases are
+# built on an arm64 Mac, and most Instances run on x86-64: this runs the
+# Docker image test and the upgrade test on GitHub's x86-64 Linux machine.
+# It never runs on a PR or a push.
+on:
+  workflow_dispatch:
+    inputs:
+      previous:
+        description: The last release to upgrade from, as a tag or commit (for example v0.3.0-beta)
+        required: true
+        type: string
+      version:
+        description: The version being released, without the v (for example 0.4.0). Optional
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  docker:
+    name: Docker image
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - run: bash scripts/test-docker.sh
+
+  upgrade:
+    name: Upgrade from the last release
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      # The whole history and the tags, so the last release can be built.
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 26
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - name: This machine is x86-64
+        run: test "$(uname -m)" = x86_64
+      - name: Build the last release
+        env:
+          PREVIOUS: ${{ inputs.previous }}
+        run: |
+          commit=$(git rev-parse --verify --quiet "${PREVIOUS}^{commit}") ||
+            commit=$(git rev-parse --verify --quiet "origin/${PREVIOUS}^{commit}") || {
+              echo "No tag, branch or commit named '$PREVIOUS'" >&2
+              exit 1
+            }
+          old="$RUNNER_TEMP/previous"
+          mkdir -p "$old"
+          git archive "$commit" | tar -x -C "$old"
+          (cd "$old" && go build -o "$RUNNER_TEMP/outpost-previous" ./cmd/outpost)
+      # Built the way docs/releases describes for the published binary.
+      - name: Build the candidate
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          npm --prefix web ci
+          npm --prefix web run build
+          flags=()
+          if [[ -n $VERSION ]]; then
+            flags=(-ldflags "-X github.com/tumbleweedlabs/outpost/internal/version.ServerVersion=$VERSION")
+          fi
+          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -tags webui \
+            "${flags[@]}" -o "$RUNNER_TEMP/outpost-candidate" ./cmd/outpost
+      - name: Upgrade, roll back and upgrade again
+        run: |
+          python3 -I scripts/test-release-upgrade.py \
+            "$RUNNER_TEMP/outpost-previous" "$RUNNER_TEMP/outpost-candidate" --expect-mail
