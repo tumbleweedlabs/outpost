@@ -82,13 +82,13 @@ preflight-setup:
 
 # Vet first so malformed struct tags and similar mistakes fail CI.
 # Stream test events and give Go time to print timeout stacks before CI cancels the job.
-# internal/app takes about 11 minutes, over 15 under heavy load; 30m leaves room.
+# internal/app takes about 11 minutes here and over 30 on GitHub's runner; 60m leaves room.
 # The interop vet only type-checks the real-server tests, so a renamed helper
 # breaks this pass instead of the interop run.
 ci-go:
 	go vet ./...
 	go vet -tags=interop $(INTEROP_PACKAGES)
-	go test -race -json -timeout=30m ./...
+	go test -race -json -timeout=60m ./...
 
 INTEROP_PACKAGES = ./internal/providersync/ ./internal/mail/ ./internal/app/
 
