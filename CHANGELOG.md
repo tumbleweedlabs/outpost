@@ -85,6 +85,9 @@ upgrade steps and checks.
   account** deletes the account's cached mail, search entries, drafts,
   Outbox and credentials from Outpost and leaves the provider mailbox as it
   is. For POP3 it warns when some mail exists only in Outpost.
+- Known limit: a draft with attachments that was started in another mail
+  app shows in Drafts but cannot be opened for editing in Outpost. Finish it
+  in the app that started it.
 
 ### Upgrading from v0.2.0-alpha
 
