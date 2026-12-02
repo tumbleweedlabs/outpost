@@ -319,6 +319,38 @@ func FindOccurrence(ctx context.Context, raw string, date time.Time, recurrenceI
 	return expansion.Occurrences[0], true, err
 }
 
+// HasUpcomingOccurrence reports whether raw has any uncancelled occurrence
+// ending at or after now. Unreadable payloads return false with no error;
+// only context cancellation returns an error.
+func HasUpcomingOccurrence(ctx context.Context, raw string, now time.Time) (bool, error) {
+	cal, master, payload, err := decode(raw)
+	if err != nil {
+		return false, nil
+	}
+	from := now.UTC()
+	to := time.Date(10000, 1, 1, 0, 0, 0, 0, time.UTC)
+	window := OccurrenceWindow{
+		Start:        from.Add(-time.Nanosecond),
+		End:          to,
+		fromInstant:  from.Add(-time.Nanosecond),
+		toInstant:    to,
+		clockThrough: from.AddDate(1, 0, 0),
+		matchOnly:    true,
+	}
+	clocks := clocksForExpansion(ctx, cal, window)
+	expansion, err := expandCalendar(ctx, cal, master, payload.Recurring, &clocks, window,
+		func(_ ical.Event, _, end occurrenceDate, _ string) bool {
+			return !end.at.Before(from)
+		})
+	if err != nil {
+		if ctx.Err() != nil {
+			return false, ctx.Err()
+		}
+		return false, nil
+	}
+	return len(expansion.Occurrences) > 0, nil
+}
+
 func clocksForExpansion(ctx context.Context, cal *ical.Calendar, window OccurrenceWindow) occurrenceClocks {
 	through := window.End
 	if !window.clockThrough.IsZero() {
