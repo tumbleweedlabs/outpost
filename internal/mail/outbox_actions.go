@@ -80,8 +80,9 @@ func outboxForActionTx(ctx context.Context, q *sqlcgen.Queries, workspaceID, use
 
 // SendOutboxNow sends a held message without waiting out the rest of the
 // Undo delay, skips the wait before the next retry, or, for a message that
-// failed, hands it to the mail server again (Retry). A message already
-// sending or sent is returned as it is.
+// failed, hands it to the mail server again (Retry). A failed message the
+// mail server already took is not sent again: Retry finishes saving it. A
+// message already sending or sent is returned as it is.
 func (s *Service) SendOutboxNow(ctx context.Context, workspaceID, userID, outboxID string) (MailOutboxResource, error) {
 	if !id.IsValid(id.PrefixMailOutbox, outboxID) {
 		return MailOutboxResource{}, ErrOutboxNotFound
@@ -118,9 +119,8 @@ func (s *Service) SendOutboxNow(ctx context.Context, workspaceID, userID, outbox
 				return err
 			}
 		case OutboxFailed:
-			if row.SmtpAcceptedAt != "" {
-				return ErrOutboxAlreadySent
-			}
+			// A failed entry the mail server already took is requeued too:
+			// its job skips the send and finishes what was left.
 			if row, err = q.RequeueFailedMailOutbox(ctx, sqlcgen.RequeueFailedMailOutboxParams{Now: now, WorkspaceID: workspaceID, ID: row.ID}); err != nil {
 				return err
 			}
@@ -179,7 +179,7 @@ func (s *Service) SendOutboxNow(ctx context.Context, workspaceID, userID, outbox
 // back into the draft it was sent from, under the same ID.
 func (s *Service) UndoSend(ctx context.Context, workspaceID, userID, outboxID string) (MailDraftResource, error) {
 	var out MailDraftResource
-	changes, err := s.removeOutbox(ctx, workspaceID, userID, outboxID, func(ctx context.Context, q *sqlcgen.Queries, row sqlcgen.MailOutbox) ([]wsync.Change, error) {
+	changes, err := s.removeOutbox(ctx, workspaceID, userID, outboxID, false, func(ctx context.Context, q *sqlcgen.Queries, row sqlcgen.MailOutbox) ([]wsync.Change, error) {
 		if IsCalendarOutboxKey(row.IdempotencyKey) {
 			return nil, ErrOutboxCalendar
 		}
@@ -285,10 +285,11 @@ func (s *Service) UndoSend(ctx context.Context, workspaceID, userID, outboxID st
 	return out, nil
 }
 
-// DiscardOutbox drops a message the mail server does not have yet. No draft
-// is kept, and any remote copy of the draft is queued for removal.
+// DiscardOutbox drops a message the mail server does not have yet, or a
+// failed entry for one it already took. No draft is kept, and any remote
+// copy of the draft is queued for removal.
 func (s *Service) DiscardOutbox(ctx context.Context, workspaceID, userID, outboxID string) error {
-	changes, err := s.removeOutbox(ctx, workspaceID, userID, outboxID, func(ctx context.Context, q *sqlcgen.Queries, row sqlcgen.MailOutbox) ([]wsync.Change, error) {
+	changes, err := s.removeOutbox(ctx, workspaceID, userID, outboxID, true, func(ctx context.Context, q *sqlcgen.Queries, row sqlcgen.MailOutbox) ([]wsync.Change, error) {
 		if row.RemoteDraftAccountID != "" && (row.RemoteDraftUid > 0 || row.RemoteDraftMessageID != "") {
 			if err := s.enqueueRemoteDeleteTx(ctx, q, workspaceID, row.RemoteDraftAccountID, row.RemoteDraftFolder, row.RemoteDraftUidvalidity, row.RemoteDraftUid, row.RemoteDraftMessageID); err != nil {
 				return nil, err
@@ -324,7 +325,7 @@ func (s *Service) DiscardOutbox(ctx context.Context, workspaceID, userID, outbox
 // entry goes and the job finds nothing to send, or the job marked it sending
 // first and this returns ErrOutboxAlreadySent.
 func (s *Service) removeOutbox(
-	ctx context.Context, workspaceID, userID, outboxID string,
+	ctx context.Context, workspaceID, userID, outboxID string, discard bool,
 	then func(context.Context, *sqlcgen.Queries, sqlcgen.MailOutbox) ([]wsync.Change, error),
 ) ([]wsync.Change, error) {
 	if !id.IsValid(id.PrefixMailOutbox, outboxID) {
@@ -348,7 +349,12 @@ func (s *Service) removeOutbox(
 				return err
 			}
 		}
-		row, err := q.DeleteUnsentMailOutbox(ctx, sqlcgen.DeleteUnsentMailOutboxParams{WorkspaceID: workspaceID, ID: outboxID})
+		var row sqlcgen.MailOutbox
+		if discard {
+			row, err = q.DeleteDiscardableMailOutbox(ctx, sqlcgen.DeleteDiscardableMailOutboxParams{WorkspaceID: workspaceID, ID: outboxID})
+		} else {
+			row, err = q.DeleteUnsentMailOutbox(ctx, sqlcgen.DeleteUnsentMailOutboxParams{WorkspaceID: workspaceID, ID: outboxID})
+		}
 		if errors.Is(err, sql.ErrNoRows) {
 			return ErrOutboxAlreadySent
 		}
