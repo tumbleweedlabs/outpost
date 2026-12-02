@@ -6,6 +6,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -154,8 +155,19 @@ func TestMailAttachFromDrivePermissionsAndIsolation(t *testing.T) {
 	if _, err := f.ti.Instance.Drive().Rescan(t.Context(), f.alice.WorkspaceID); err != nil {
 		t.Fatalf("rescan workspace: %v", err)
 	}
-	hiddenItems := listDrive(t, f.ti, f.aliceCookie, "?show_hidden=true").Items
-	dotfile := driveItemNamed(t, hiddenItems, ".env")
+	// Rescan asks for the check and returns; read on until it has run.
+	var dotfile drive.Item
+	for dotfile.ID == "" {
+		if err := t.Context().Err(); err != nil {
+			t.Fatalf("test ended before the rescan found the dotfile: %v", err)
+		}
+		for _, item := range listDrive(t, f.ti, f.aliceCookie, "?show_hidden=true").Items {
+			if item.Name == ".env" {
+				dotfile = item
+			}
+		}
+		runtime.Gosched()
+	}
 
 	aliceDraft := f.createDraft(t, map[string]any{"subject": "Alice draft"})
 
