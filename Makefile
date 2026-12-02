@@ -73,7 +73,7 @@ dev-logs:
 dev-address:
 	@go run ./cmd/outpost-dev address
 
-.PHONY: preflight-setup ci-go ci-contract test-interop interop-setup check-land-group check-renumber-migrations check-interop-scripts check-new-tests test-check-new-tests test-clean-worktrees preflight
+.PHONY: preflight-setup ci-go ci-go-vet ci-go-rest ci-go-app ci-contract ci-contract-checks ci-e2e test-go-test-shardtest-interop interop-setup check-land-group check-renumber-migrations check-interop-scripts check-new-tests test-check-new-tests test-clean-worktrees preflight
 
 # Set PLAYWRIGHT_INSTALL_FLAGS=--with-deps on Linux hosts that need Chromium system libraries.
 preflight-setup:
@@ -85,10 +85,31 @@ preflight-setup:
 # internal/app takes about 11 minutes here and over 30 on GitHub's runner; 60m leaves room.
 # The interop vet only type-checks the real-server tests, so a renamed helper
 # breaks this pass instead of the interop run.
-ci-go:
+ci-go: ci-go-vet
+	go test -race -json -timeout=60m ./...
+
+# GitHub runs the Go suite as several jobs side by side
+# (.github/workflows/ci.yml): the vets, internal/app in slices, and every
+# other package. Together they cover what ci-go covers.
+ci-go-vet:
 	go vet ./...
 	go vet -tags=interop $(INTEROP_PACKAGES)
-	go test -race -json -timeout=60m ./...
+
+# The package slow enough to need slicing.
+GO_SLICED_PACKAGE = ./internal/app/
+
+# Every package except the sliced one.
+ci-go-rest:
+	go list ./... | grep -v '/internal/app$$' | xargs go test -race -json -timeout=30m
+
+# One slice of internal/app: make ci-go-app SHARD=2/4.
+ci-go-app:
+	scripts/go-test-shard $(GO_SLICED_PACKAGE) $(SHARD) -race -json -timeout=30m
+
+# Lints scripts/go-test-shard and checks that its slices cover a package
+# exactly once.
+test-go-test-shard:
+	scripts/go-test-shard.test.sh
 
 INTEROP_PACKAGES = ./internal/providersync/ ./internal/mail/ ./internal/app/
 
@@ -136,14 +157,24 @@ check-interop-scripts:
 		echo "shellcheck not found; skipping lint (CI runs it)" >&2; \
 	fi
 
-ci-contract:
+ci-contract: ci-contract-checks
+	npm --prefix web run test:e2e
+
+# GitHub runs the contract job's two halves side by side: these checks, and
+# the Chromium scenarios in slices (ci-e2e).
+ci-contract-checks:
 	$(MAKE) check-land-group
 	$(MAKE) check-renumber-migrations
 	$(MAKE) check-interop-scripts
+	$(MAKE) test-go-test-shard
 	$(MAKE) check-openapi
 	npm --prefix web test
 	$(MAKE) build-binary
 	$(MAKE) check-licenses
-	npm --prefix web run test:e2e
+
+# One slice of the Chromium scenarios: make ci-e2e SHARD=2/3. With no SHARD it
+# runs them all.
+ci-e2e: build-binary
+	npm --prefix web run test:e2e -- $(if $(SHARD),--shard=$(SHARD))
 
 preflight: ci-go ci-contract test-check-new-tests test-clean-worktrees

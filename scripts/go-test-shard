@@ -1,0 +1,54 @@
+#!/usr/bin/env bash
+# Run one slice of a Go package's tests, so CI can spread a slow package over
+# several runners. The package's top-level tests, examples and fuzz tests are
+# listed, sorted by name and dealt out in turn, so every one lands in exactly
+# one slice and a new test needs no list kept by hand.
+set -euo pipefail
+
+die() {
+    printf 'go-test-shard: %s\n' "$*" >&2
+    exit 1
+}
+
+usage() {
+    cat >&2 <<'EOF'
+Usage: scripts/go-test-shard [--list] <package> <index>/<total> [go test flags...]
+
+Runs slice <index> of <total> of <package>'s tests:
+  go test [flags] -run '^(TestA|TestB)$' <package>
+<index> counts from 1. --list prints the slice's test names and exits.
+EOF
+    exit 2
+}
+
+list=0
+if [[ ${1:-} == --list ]]; then
+    list=1
+    shift
+fi
+[[ $# -ge 2 ]] || usage
+readonly pkg=$1 shard=$2
+shift 2
+
+[[ $shard =~ ^([1-9][0-9]*)/([1-9][0-9]*)$ ]] || die "slice must look like 2/4, got '$shard'"
+readonly index=${BASH_REMATCH[1]} total=${BASH_REMATCH[2]}
+((index <= total)) || die "slice $index is past the last of $total"
+
+# The list comes from a race build, the one the run uses, so the package is
+# compiled once.
+listing=$(go test -race -list '.*' "$pkg") || die "could not list the tests in $pkg"
+names=$(printf '%s\n' "$listing" | grep -E '^(Test|Example|Fuzz)[A-Za-z0-9_]*$' | LC_ALL=C sort -u || true)
+[[ -n $names ]] || die "$pkg has no tests to slice"
+
+picked=$(printf '%s\n' "$names" | awk -v i="$index" -v n="$total" '(NR - 1) % n == i - 1')
+[[ -n $picked ]] || die "slice $shard of $pkg is empty: $pkg has fewer than $total tests"
+
+if ((list)); then
+    printf '%s\n' "$picked"
+    exit 0
+fi
+
+pattern="^($(printf '%s\n' "$picked" | paste -sd'|' -))\$"
+printf 'go-test-shard: slice %s of %s runs %d of %d tests\n' \
+    "$shard" "$pkg" "$(printf '%s\n' "$picked" | wc -l)" "$(printf '%s\n' "$names" | wc -l)" >&2
+exec go test "$@" -run "$pattern" "$pkg"
