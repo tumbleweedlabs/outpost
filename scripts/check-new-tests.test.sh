@@ -6,6 +6,7 @@ set -euo pipefail
 
 root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 script="$root/scripts/check-new-tests"
+under_load="$root/scripts/under-load"
 
 lint() {
     if ! shellcheck --version >/dev/null 2>&1; then
@@ -16,7 +17,7 @@ lint() {
         echo "shellcheck not found; skipping lint (CI runs it)" >&2
         return
     fi
-    shellcheck "$script" "${BASH_SOURCE[0]}"
+    shellcheck "$script" "$under_load" "${BASH_SOURCE[0]}"
 }
 
 scratch=$(mktemp -d "${TMPDIR:-/tmp}/check-new-tests-test.XXXXXX")
@@ -215,8 +216,53 @@ test_passes_stable_test() {
     edit 's/t.Fatal("two")/t.Fatal("2")/' pkg/a_test.go
     commit stable
     out=$("$script" master 2>&1)
-    assert_contains "$out" "PASS  ./pkg  TestTwo"
+    assert_contains "$out" "PASS  ./pkg  TestTwo  (and under load: 4 copies, GOMAXPROCS=2, every core busy)"
     assert_contains "$out" "Result: PASS (1 of 1 runs passed)"
+}
+
+test_catches_test_that_fails_under_load() {
+    new_repo
+    # Passes in the first run and fails in the loaded one, which is the only
+    # run that holds each copy to two cores.
+    cat >pkg/load_test.go <<'EOF2'
+package pkg
+
+import (
+	"runtime"
+	"testing"
+)
+
+func TestNeedsIdleMachine(t *testing.T) {
+	if runtime.GOMAXPROCS(0) == 2 {
+		t.Fatal("too slow on a busy machine")
+	}
+}
+
+func TestFineAnywhere(t *testing.T) {}
+EOF2
+    commit load
+    if out=$(GOMAXPROCS=3 "$script" master 2>&1); then
+        fail "expected a test that fails under load to fail the check; got: $out"
+    fi
+    assert_contains "$out" "FAIL  ./pkg  TestFineAnywhere TestNeedsIdleMachine  (under load; passed on an idle machine)"
+    assert_contains "$out" "      failed: TestNeedsIdleMachine"
+    assert_contains "$out" "reproduce: GOMAXPROCS=2 scripts/under-load go test -race -count=5 -shuffle=on -run '^(TestFineAnywhere|TestNeedsIdleMachine)\$' ./pkg"
+    assert_contains "$out" "Result: FAIL (1 of 1 runs failed)"
+}
+
+test_under_load_runs_command_and_stops() {
+    new_repo
+    # The busy loops are children of under-load, so its own exit ends them:
+    # a loop left running would keep this command substitution open.
+    out=$(UNDER_LOAD_CORES=2 "$under_load" echo ran)
+    assert_eq "$out" "ran"
+    status=0
+    UNDER_LOAD_CORES=2 "$under_load" sh -c 'exit 7' || status=$?
+    assert_eq "$status" "7"
+    if out=$("$under_load" 2>&1); then
+        fail "expected usage failure with no command; got: $out"
+    fi
+    assert_contains "$out" "Usage: scripts/under-load"
 }
 
 test_reports_test_that_cannot_run_here() {
@@ -247,6 +293,8 @@ run test_lists_changed_e2e
 run test_uses_merge_base
 run test_catches_state_leaking_test
 run test_passes_stable_test
+run test_catches_test_that_fails_under_load
+run test_under_load_runs_command_and_stops
 run test_reports_test_that_cannot_run_here
 run test_unknown_ref
 
