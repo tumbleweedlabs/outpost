@@ -1,7 +1,10 @@
-import { admin, connectLocalBridgeMailAccount, expect, post, test } from './instance';
+import { admin, connectLocalBridgeMailAccount, expect, post, setPreferences, test } from './instance';
 
 test('searches Email from the / field with filter chips and from the Command Palette', async ({ page, context, origin, fakeMail }) => {
   await post(context, origin, '/auth/setup', admin);
+  // Mail is marked read by hand here, so a message that stays open while the
+  // searches run is still unread when is:unread looks for it.
+  await setPreferences(context, origin, { mail_mark_read_delay: 'manual' });
 
   await fakeMail.deliverMessage({
     from: 'Samira Chen <samira@studio.example>',
@@ -64,6 +67,7 @@ test('searches Email from the / field with filter chips and from the Command Pal
   await search.fill('is:unread');
   await results.getByRole('button', { name: /Workshop lunch/ }).click();
   await expect(readingPane.getByRole('heading', { name: 'Workshop lunch', exact: true })).toBeVisible();
+  await readingPane.getByRole('button', { name: 'Mark read', exact: true }).click();
   await expect(listPane.getByRole('status')).toHaveText('No messages match this search.');
   await expect(readingPane.getByRole('heading', { name: 'Workshop lunch', exact: true })).toBeVisible();
 
