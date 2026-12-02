@@ -545,6 +545,8 @@ func TestMailSchedulePausedAccountAndSuspendedUserHTTP(t *testing.T) {
 			t.Fatalf("schedule = %d %s", status, string(raw))
 		}
 
+		// Suspended in the database, so Alice's session and event stream
+		// stay open for the checks after she is reactivated.
 		if _, err := f.ti.DB.Writer().ExecContext(t.Context(),
 			`UPDATE users SET status = 'suspended' WHERE id = ?`, f.alice.ID); err != nil {
 			t.Fatalf("suspend user: %v", err)
@@ -552,7 +554,7 @@ func TestMailSchedulePausedAccountAndSuspendedUserHTTP(t *testing.T) {
 		smtpBefore := f.box.SMTPAuthAttempts()
 
 		f.ti.Clock.Advance(1 * time.Hour)
-		waitForNoPendingJobs(t, f.isolationFixture, mail.KindSendMessage)
+		f.stream.waitJob(t, "", mail.KindSendMessage, "failed")
 		if f.box.SMTPAuthAttempts() != smtpBefore {
 			t.Fatalf("suspended user dialed SMTP %d times", f.box.SMTPAuthAttempts()-smtpBefore)
 		}
@@ -560,14 +562,30 @@ func TestMailSchedulePausedAccountAndSuspendedUserHTTP(t *testing.T) {
 			t.Fatalf("SMTP received %d messages for suspended user", len(f.fake.SMTPMessages()))
 		}
 
-		// Reactivate Alice and confirm the message is preserved in Outbox as failed.
-		if _, err := f.ti.DB.Writer().ExecContext(t.Context(),
-			`UPDATE users SET status = 'active' WHERE id = ?`, f.alice.ID); err != nil {
-			t.Fatalf("reactivate user: %v", err)
+		// Reactivating Alice, through the Admin API so everything that runs
+		// on reactivation runs, sends nothing by itself, then or later. The
+		// entry stays in Outbox as failed and says why in plain words.
+		setUserStatusHTTP(t, f.isolationFixture, f.alice.ID, "active")
+		waitForNoPendingJobs(t, f.isolationFixture, mail.KindSendMessage)
+		f.ti.Clock.Advance(24 * time.Hour)
+		waitForNoPendingJobs(t, f.isolationFixture, mail.KindSendMessage)
+		if f.box.SMTPAuthAttempts() != smtpBefore || len(f.fake.SMTPMessages()) != 0 {
+			t.Fatalf("reactivation auto-sent the overdue message: %d SMTP sign-ins, %d messages",
+				f.box.SMTPAuthAttempts()-smtpBefore, len(f.fake.SMTPMessages()))
 		}
 		got := f.outbox(t, o.ID)
-		if got.Status != mail.OutboxFailed || got.Scheduled {
-			t.Fatalf("outbox entry for suspended user = %+v, want failed and not scheduled", got)
+		if got.Status != mail.OutboxFailed || got.Scheduled || got.LastError != mail.OutboxOwnerSuspendedError {
+			t.Fatalf("outbox entry for suspended user = %+v, want failed, not scheduled, with the suspended message", got)
+		}
+		if page := f.listScheduled(t, ""); page.TotalCount != 0 {
+			t.Fatalf("Scheduled = %+v, want empty once failed into Outbox", page)
+		}
+
+		// Retry, which the message points to, sends it once.
+		f.sendNow(t, o.ID, http.StatusOK, "")
+		f.stream.waitJob(t, "", mail.KindSendMessage, "succeeded")
+		if len(f.fake.SMTPMessages()) != 1 {
+			t.Fatalf("SMTP received %d messages after Retry, want 1", len(f.fake.SMTPMessages()))
 		}
 	})
 }

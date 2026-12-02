@@ -44,19 +44,21 @@ export function MailListEnd({ list, loading, end }: { list: PagedList; loading: 
     if (near && hasNextPage && !isFetching && !isFetchNextPageError) void fetchNextPage();
   }, [near, hasNextPage, isFetching, isFetchNextPageError, fetchNextPage]);
 
+  // The marker itself has no role: an empty status region would sit beside
+  // the list's own status line and say nothing.
   return (
-    <div ref={marker} className="mail-list-end" role="status">
+    <div ref={marker} className="mail-list-end">
       {isFetchNextPageError ? (
         <>
-          <span>Older mail could not be loaded.</span>
+          <span role="status">Older mail could not be loaded.</span>
           <button type="button" className="secondary-button" onClick={() => void fetchNextPage()}>Try again</button>
         </>
       ) : hasNextPage ? (
         // Shown before the fetch starts too, so the line does not flicker in
         // and out between pages.
-        <span>{loading}</span>
+        <span role="status">{loading}</span>
       ) : (
-        end && <span>{end}</span>
+        end && <span role="status">{end}</span>
       )}
     </div>
   );
