@@ -138,7 +138,7 @@ func TestUpgradeFromV020AlphaHTTP(t *testing.T) {
 	if got := getNoteHTTP(t, live, f.aliceCookie, before.note.ID); got.Content != v020NoteContent {
 		t.Fatalf("the upgrade changed a Note's bytes: %q", got.Content)
 	}
-	if got := searchNotesHTTP(t, live, f.aliceCookie, nil, url.Values{"q": {"emberwick"}}); got.TotalCount != 1 || got.Items[0].ID != before.note.ID {
+	if got := searchNotesHTTP(t, live, f.aliceCookie, nil, url.Values{"q": {"emberwick"}}); got.TotalCount != 1 || len(got.Items) != 1 || got.Items[0].ID != before.note.ID {
 		t.Fatalf("the upgraded Note is not searchable: %+v", got)
 	}
 	resp, raw := doJSONReq(t, live, http.MethodGet, itemDownloadPath(before.file.ID), nil, f.aliceCookie, nil)
@@ -409,24 +409,32 @@ func assertMailWithoutAccounts(t *testing.T, f isolationFixture, oauthAppID stri
 	} {
 		resp, body := doJSONReq(t, f.ti, http.MethodGet, path, nil, f.aliceCookie, nil)
 		assertAccountStatus(t, resp, body, http.StatusOK, "")
-		if items := decodeIsolation[struct{ Items []json.RawMessage }](t, body).Items; len(items) != 0 {
-			t.Fatalf("GET %s lists mail before any Mail Account exists: %s", path, body)
-		}
+		assertJSONFields(t, "GET "+path, body, map[string]string{"items": "[]"})
 	}
 	resp, body = doJSONReq(t, f.ti, http.MethodGet, "/api/v1/mail/snoozes/counts", nil, f.aliceCookie, nil)
 	assertAccountStatus(t, resp, body, http.StatusOK, "")
-	if counts := decodeIsolation[map[string]int](t, body); counts["conversation_count"] != 0 || counts["message_count"] != 0 {
-		t.Fatalf("snooze counts without a Mail Account = %s", body)
-	}
+	assertJSONFields(t, "snooze counts", body, map[string]string{"conversation_count": "0", "message_count": "0"})
 	resp, body = doJSONReq(t, f.ti, http.MethodGet, unifiedSearchPath+"?q=cindermoth", nil, f.aliceCookie, nil)
 	assertAccountStatus(t, resp, body, http.StatusOK, "")
-	if got := decodeIsolation[struct{ Mail []json.RawMessage }](t, body).Mail; len(got) != 0 {
-		t.Fatalf("unified search returns mail before any Mail Account exists: %s", body)
-	}
+	assertJSONFields(t, "unified search", body, map[string]string{"mail": "[]"})
 	resp, body = doJSONReq(t, f.ti, http.MethodGet, mailOAuthAppsPath, nil, f.aliceCookie, nil)
 	assertAccountStatus(t, resp, body, http.StatusOK, "")
 	if apps := decodeIsolation[struct{ Items []mail.OAuthApplicationChoice }](t, body).Items; len(apps) != 1 ||
 		apps[0].ID != oauthAppID || apps[0].Provider != "gmail" {
 		t.Fatalf("the v0.2.0-alpha Google application is not offered for Gmail: %s", body)
+	}
+}
+
+// assertJSONFields checks that the JSON object in body has each named field,
+// with exactly the given JSON value, so a missing field fails instead of
+// decoding to an empty value.
+func assertJSONFields(t *testing.T, what string, body []byte, want map[string]string) {
+	t.Helper()
+	fields := decodeIsolation[map[string]json.RawMessage](t, body)
+	for name, value := range want {
+		got, ok := fields[name]
+		if !ok || string(got) != value {
+			t.Fatalf("%s: %q = %s (present %v), want %s; body %s", what, name, got, ok, value, body)
+		}
 	}
 }
