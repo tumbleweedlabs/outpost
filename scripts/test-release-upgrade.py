@@ -16,7 +16,9 @@ candidate without Mail fail instead.
     go build -o ./outpost-candidate ./cmd/outpost
     python3 -I scripts/test-release-upgrade.py "$old/outpost-old" ./outpost-candidate [--expect-mail]
 
-OUTPOST_UPGRADE_PORT picks the port (default 18081). Both binaries run with
+OUTPOST_UPGRADE_EXPECT_SCHEMA is the candidate's newest migration number; the
+probe fails unless the upgrade ends on it. OUTPOST_UPGRADE_PORT picks the port
+(default 18081). Both binaries run with
 no inherited OUTPOST_* settings, so they use only the temporary data
 directory and local storage.
 """
@@ -29,6 +31,7 @@ OLD, NEW = (os.path.abspath(a) for a in ARGS[:2])
 WORK = tempfile.mkdtemp(prefix="outpost-upgrade-")
 running = []
 PORT = int(os.environ.get("OUTPOST_UPGRADE_PORT", "18081"))
+EXPECT_SCHEMA = int(os.environ.get("OUTPOST_UPGRADE_EXPECT_SCHEMA", "0"))
 BASE = f"http://localhost:{PORT}"
 DATA = os.path.join(WORK, "data")
 PW_ADMIN, PW_BOB = "probe admin password 1", "probe bob password 1"
@@ -284,6 +287,8 @@ def main():
     else:
         assert v == old_schema, f"schema went from {old_schema} to {v} with no pre-migration snapshot"
         log(f"  the candidate has no new migrations (schema {v}), so it took no snapshot")
+    if EXPECT_SCHEMA:
+        assert v == EXPECT_SCHEMA, f"upgraded to schema {v}, but the candidate's newest migration is {EXPECT_SCHEMA}"
     new_schema = v
     assert open(os.path.join(DATA, "master.key"), "rb").read() == key_before
     log(f"  upgraded to schema {v} (quick_check {ok}); Note bytes, TOTP, recovery code, App Password over DAV, {pim_label}, search{mail} OK; Master Key unchanged")

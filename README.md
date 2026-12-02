@@ -113,8 +113,9 @@ and Poppler. Outpost runs the media tools as separate processes. See
 dependency attributions, and exact Debian source links for the bundled packages.
 Debian package license files are under `/usr/share/doc/<package>/copyright`.
 
-Run the **Release checks** GitHub Actions workflow manually (its Docker image
-job), or run `bash scripts/test-docker.sh` locally with Docker Compose, curl,
+Once per release, on the commit being tagged, run the **Release checks**
+GitHub Actions workflow by hand (`docs/release-checklist.md`). Its Docker
+image job runs this test. Or run `bash scripts/test-docker.sh` locally with Docker Compose, curl,
 and jq. It builds
 the image, tests actual HEIC, TIFF, PDF, and video previews, and checks setup
 and sign-in across a restart and container replacement using a disposable

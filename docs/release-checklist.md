@@ -15,9 +15,14 @@ Actions workflow. It runs on GitHub's x86-64 Linux machine and never on a PR
 or a push:
 
 ```sh
-gh workflow run release-checks.yml --ref <commit's branch or tag> \
-  -f previous=<last release's tag or commit> -f version=<version, no v>
+gh workflow run release-checks.yml --ref release-branch \
+  -f previous=v0.3.0-beta -f version=0.4.0
 ```
+
+`--ref` is the branch or tag that holds the commit being tagged, `previous`
+is the last release's tag or commit, and `version` is the new version with
+no `v`. GitHub only offers a workflow started by hand once its file is on
+`master`.
 
 - **Docker image** builds the image and runs `bash scripts/test-docker.sh`
   on it (README, "Docker").
