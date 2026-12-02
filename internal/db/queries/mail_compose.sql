@@ -188,6 +188,8 @@ SET status = 'sending',
 WHERE workspace_id = sqlc.arg(workspace_id)
   AND id = sqlc.arg(id)
   AND status IN ('queued', 'sending')
+  -- A worker that lost its lease must not send what another already sent.
+  AND smtp_accepted_at = ''
 RETURNING *;
 
 -- name: MarkMailOutboxAccepted :exec
