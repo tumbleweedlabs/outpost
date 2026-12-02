@@ -245,7 +245,8 @@ password through a private secret prompt, not in chat.
    application in **Settings → Sync & DAV → Provider sign-in (OAuth)** if it
    isn't there yet. One Google application serves Calendar, Contacts and Mail.
 3. **Microsoft 365 sign-in (optional).** In the Microsoft Entra admin center,
-   register an application with a web redirect URI of
+   register an application for "Accounts in any organizational directory
+   and personal Microsoft accounts" with a web redirect URI of
    `<OUTPOST_PUBLIC_URL>/api/v1/sync/oauth/callback`, give it the delegated
    permissions `IMAP.AccessAsUser.All`, `SMTP.Send` and `offline_access`, and
    create a client secret. SMTP AUTH must be allowed for the test mailbox. Add
@@ -255,8 +256,12 @@ password through a private secret prompt, not in chat.
    access) and for the iCloud account (account.apple.com → Sign-In and
    Security → App-Specific Passwords).
 5. In each mailbox, have at least: one unread message, one conversation with
-   a reply, one message with a PDF attachment, and one calendar invitation
-   from another account you own.
+   a reply, one message with a PDF attachment, one calendar invitation from
+   another account you own, and one HTML message from another account you
+   own that shows an image from a web address (for example a newsletter you
+   forward to yourself). In one IMAP mailbox, also keep a message older than
+   the local copy window (90 days by default) that holds a word no newer
+   message has, and note that word.
 6. Sign in to the same mailboxes in Thunderbird on a computer and in a phone's
    mail app (Apple Mail on iOS, or Gmail or another IMAP app on Android).
    These are the "other apps" below.
@@ -264,10 +269,13 @@ password through a private secret prompt, not in chat.
 
 ### Connect each account
 
-In **Settings → Mail → Add a Mail Account**, pick the preset, enter the
-address, and use **Test connection** before **Add account**.
+In **Settings → Mail → Add a Mail Account**, pick the preset and enter the
+address. For a password or app password, use **Test connection** before
+**Add account**. Gmail and Microsoft 365 with OAuth have no Test connection
+button: **Continue to Google sign-in** or **Continue to Microsoft sign-in**
+checks the account while adding it.
 
-- [ ] **Gmail with OAuth.** Choose Gmail and **Sign in with Google**. Google
+- [ ] **Gmail with OAuth.** Choose Gmail and **Continue to Google sign-in**. Google
       asks for mail access, returns to Outpost, and the account is added with
       no password typed into Outpost. Pass: the Inbox lists the same newest
       messages Gmail's own web app shows.
@@ -284,11 +292,12 @@ address, and use **Test connection** before **Add account**.
       matches.
 - [ ] **POP3.** Choose POP3/SMTP on an account that allows POP3 (Gmail,
       for example, once POP is on in Gmail's settings). Leave **Mail left on
-      the server** on **Leave it on the server**. Pass: messages download into the local Inbox, and
-      after a second check nothing is duplicated and the messages are still on
-      the server (look in the provider's web app).
-- [ ] **Microsoft 365 with OAuth (optional).** Choose Microsoft 365 and sign
-      in. Pass: the account is added with no password and the Inbox matches
+      the server** on **Leave it on the server**. Pass: messages download
+      into the local Inbox, and after **Sync now** on the account nothing is
+      duplicated and the messages are still on the server (look in the
+      provider's web app).
+- [ ] **Microsoft 365 with OAuth (optional).** Choose Microsoft 365 and
+      **Continue to Microsoft sign-in**. Pass: the account is added with no password and the Inbox matches
       Outlook on the web.
 - [ ] A wrong password is refused by **Test connection** with a message that
       names the sign-in as the problem, and nothing is saved.
@@ -299,8 +308,8 @@ Run these on at least one OAuth account and one app-password account.
 
 - [ ] Opening an unread message marks it read after a short pause. Pass:
       it shows as read in Thunderbird and on the phone within a few minutes.
-- [ ] HTML mail shows with its layout. Remote images stay blocked until you
-      choose **Load images**.
+- [ ] Open the prepared HTML message. Pass: it shows with its layout, its
+      web image stays blocked, and choosing **Load images** shows it.
 - [ ] Flag a message, archive one, move one to a folder with `V`, and delete
       one. Pass: each change shows in Thunderbird and on the phone, and in the
       provider's web app.
@@ -322,8 +331,9 @@ Run these on at least one OAuth account and one app-password account.
       few minutes ahead. Pass: the message goes out at that time, and the
       conversation comes back to the Inbox as unread.
 - [ ] Search finds a message by sender, subject and a word in its body, and
-      **Search older mail on server** finds an older message outside the
-      local copy window.
+      **Search older mail on server** finds the older prepared message: a
+      search for its noted word finds nothing locally, and the button then
+      lists it.
 - [ ] **Command Palette.** Typing a sender's name in the Command Palette
       lists the message under Email, and choosing it opens it.
 
@@ -360,7 +370,7 @@ Run these on at least one OAuth account and one app-password account.
       password on another provider). Pass: Outpost pauses the account, shows
       **Reconnect** in every open tab, and sync resumes after you sign in
       again, with no duplicate messages.
-- [ ] **Remove** an account. Pass: its mail leaves Outpost, and the mailbox
+- [ ] **Remove account** on an IMAP account. Pass: its mail leaves Outpost, and the mailbox
       in Thunderbird and on the phone is unchanged.
 
 ### Results

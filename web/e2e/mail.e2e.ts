@@ -108,7 +108,7 @@ test('stacks Email list and reading pane below 768px', async ({ page, context, o
   await expect(readingPane).toBeHidden();
 });
 
-test('names every Email control for screen readers and works from the keyboard alone', async ({ page, context, origin, fakeMail }) => {
+test('names the Email controls in the sidebar, list, message and composer, and opens a message from the keyboard alone', async ({ page, context, origin, fakeMail }) => {
   await post(context, origin, '/auth/setup', admin);
   await fakeMail.deliverMessage({
     from: 'Samira Chen <samira@studio.example>',
@@ -128,15 +128,24 @@ test('names every Email control for screen readers and works from the keyboard a
 
   // The sidebar is a named landmark, and the search field has a label.
   await expect(sidebar.getByRole('navigation', { name: 'Mail Accounts' })).toBeVisible();
-  await expect(page.getByRole('searchbox', { name: 'Search Email' })).toBeVisible();
+  const search = page.getByRole('searchbox', { name: 'Search Email' });
+  await expect(search).toBeVisible();
 
-  // A message opens from the keyboard, and the reading pane names it in a heading.
-  await row.focus();
+  // / focuses search, Tab reaches the message, and Enter opens it. The
+  // reading pane names it in a heading.
+  await page.keyboard.press('/');
+  await expect(search).toBeFocused();
+  // The row comes after the sidebar, the folder list and the list toolbar.
+  for (let presses = 0; presses < 60 && !(await row.evaluate((element) => element === document.activeElement)); presses += 1) {
+    await page.keyboard.press('Tab');
+  }
+  await expect(row).toBeFocused();
   await page.keyboard.press('Enter');
   await expect(readingPane.getByRole('heading', { name: 'Weekend cabin checklist & arrival times', exact: true })).toBeVisible();
   await expect(readingPane.getByTestId('mail-message-body')).toContainText('Check-in opens at 4:00 PM');
 
-  // Nothing in the sidebar, the list or the open message is announced without a name.
+  // No button, link, field or other control in the sidebar, the list or the
+  // open message is announced without a name.
   expect(await unnamedControls(sidebar)).toEqual([]);
   expect(await unnamedControls(listPane)).toEqual([]);
   expect(await unnamedControls(readingPane)).toEqual([]);

@@ -7,19 +7,24 @@ restores the automatic pre-migration snapshot, runs the old release on it,
 and upgrades again. Everything happens in a new temporary directory, kept
 when a step fails. Calendar and Contacts data is created before the upgrade
 when the old release has them, and after it otherwise. When the candidate
-has Mail, it checks Mail opens with no Mail Accounts.
+has Mail, it checks Mail opens with no Mail Accounts; --expect-mail makes a
+candidate without Mail fail instead.
 
-    mkdir /tmp/outpost-old && git archive <last release> | tar -x -C /tmp/outpost-old
-    (cd /tmp/outpost-old && go build -o /tmp/outpost-old.bin ./cmd/outpost)
-    go build -o /tmp/outpost-candidate ./cmd/outpost
-    python3 -I scripts/test-release-upgrade.py /tmp/outpost-old.bin /tmp/outpost-candidate
+    old=$(mktemp -d) && git archive <last release> | tar -x -C "$old"
+    (cd "$old" && go build -o "$old/outpost-old" ./cmd/outpost)
+    go build -o ./outpost-candidate ./cmd/outpost
+    python3 -I scripts/test-release-upgrade.py "$old/outpost-old" ./outpost-candidate [--expect-mail]
 
-OUTPOST_UPGRADE_PORT picks the port (default 18081).
+OUTPOST_UPGRADE_PORT picks the port (default 18081). Both binaries run with
+no inherited OUTPOST_* settings, so they use only the temporary data
+directory and local storage.
 """
 import base64, glob, hashlib, hmac, http.cookiejar, json, os, shutil, sqlite3
 import struct, subprocess, sys, tempfile, time, urllib.error, urllib.request
 
-OLD, NEW = sys.argv[1:3]
+ARGS = [a for a in sys.argv[1:] if a != "--expect-mail"]
+EXPECT_MAIL = len(ARGS) != len(sys.argv) - 1
+OLD, NEW = (os.path.abspath(a) for a in ARGS[:2])
 WORK = tempfile.mkdtemp(prefix="outpost-upgrade-")
 running = []
 PORT = int(os.environ.get("OUTPOST_UPGRADE_PORT", "18081"))
@@ -51,7 +56,7 @@ class Client:
         h.update(headers or {})
         r = urllib.request.Request(BASE + path, data=data, method=method, headers=h)
         try:
-            with self.op.open(r) as resp:
+            with self.op.open(r, timeout=60) as resp:
                 status, raw = resp.status, resp.read()
         except urllib.error.HTTPError as e:
             status, raw = e.code, e.read()
@@ -82,22 +87,30 @@ def fresh_code(secret):
 
 
 def start(binary, name):
-    logf = open(os.path.join(WORK, f"{name}.log"), "w")
-    env = dict(os.environ, OUTPOST_LISTEN_ADDR=f"127.0.0.1:{PORT}", OUTPOST_PUBLIC_URL=BASE,
-               OUTPOST_DATA_DIR=DATA)
-    p = subprocess.Popen([binary, "serve"], env=env, stdout=logf, stderr=subprocess.STDOUT)
+    """Starts binary on PORT and returns once it answers /readyz. It first
+    waits for the child's own "listening" log line, so a server that was
+    already on the port is never mistaken for it."""
+    logpath = os.path.join(WORK, f"{name}.log")
+    logf = open(logpath, "w")
+    env = {k: v for k, v in os.environ.items() if not k.startswith("OUTPOST_")}
+    env.update(OUTPOST_LISTEN_ADDR=f"127.0.0.1:{PORT}", OUTPOST_PUBLIC_URL=BASE, OUTPOST_DATA_DIR=DATA)
+    p = subprocess.Popen([binary, "serve"], env=env, stdout=logf, stderr=subprocess.STDOUT, cwd=WORK)
     running.append(p)
-    for _ in range(120):
-        try:
-            with urllib.request.urlopen(BASE + "/readyz") as r:
-                if r.status == 200:
-                    return p
-        except Exception:
-            pass
+    listening = f'"addr":"127.0.0.1:{PORT}"'
+    for _ in range(240):
         if p.poll() is not None:
-            raise SystemExit(f"FAIL {name} exited; see {logf.name}")
+            raise SystemExit(f"FAIL {name} exited; see {logpath}")
+        with open(logpath) as f:
+            bound = any('"msg":"listening"' in line and listening in line for line in f)
+        if bound:
+            try:
+                with urllib.request.urlopen(BASE + "/readyz", timeout=10) as r:
+                    if r.status == 200:
+                        return p
+            except Exception:
+                pass
         time.sleep(0.5)
-    raise SystemExit(f"FAIL {name} not ready")
+    raise SystemExit(f"FAIL {name} not ready; see {logpath}")
 
 
 def stop(p):
@@ -107,6 +120,7 @@ def stop(p):
 
 
 def schema(path):
+    """Returns the schema version, quick_check result and account rows."""
     c = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
     v = c.execute("SELECT MAX(version_id) FROM goose_db_version WHERE is_applied").fetchone()[0]
     ok = c.execute("PRAGMA quick_check").fetchone()[0]
@@ -122,10 +136,14 @@ def login(secret=None, recovery=None, ident="admin", pw=PW_ADMIN):
         body["recovery_code"] = recovery
     st, raw = c.req("POST", "/api/v1/auth/login", body)
     resp = json.loads(raw)
-    if st == 200 and resp.get("mfa_token"):
-        c.req("POST", "/api/v1/auth/login/totp", {"mfa_token": resp["mfa_token"], "code": fresh_code(secret)}, want=200)
-    elif st != 200:
+    if st != 200:
         raise SystemExit(f"FAIL login {ident}: {st} {raw!r}")
+    if secret and not recovery:
+        if not resp.get("mfa_token"):
+            raise SystemExit(f"FAIL login {ident}: TOTP was not asked for: {raw!r}")
+        c.req("POST", "/api/v1/auth/login/totp", {"mfa_token": resp["mfa_token"], "code": fresh_code(secret)}, want=200)
+    elif resp.get("mfa_token"):
+        raise SystemExit(f"FAIL login {ident}: unexpected second step: {raw!r}")
     return c
 
 
@@ -179,15 +197,18 @@ def check_calendar_and_contact(admin, app_password, pim):
 
 
 def check_mail_without_accounts(admin):
-    """Returns False when the candidate has no Mail."""
+    """Returns False when the candidate has no Mail, which --expect-mail
+    turns into a failure."""
     caps = admin.json("GET", "/api/v1/me/capabilities", want=200)
-    if not caps.get("features", {}).get("mail"):
+    features = caps.get("features", {})
+    if "mail" not in features and not EXPECT_MAIL:
         return False
+    assert features.get("mail") is True, caps
     for path in ("/api/v1/mail/accounts", "/api/v1/mail/conversations", "/api/v1/mail/folders"):
         body = admin.json("GET", path, want=200)
         assert body.get("items") == [], (path, body)
     found = admin.json("GET", "/api/v1/search?q=fernquill", want=200)
-    assert found.get("mail") in ([], None), found
+    assert found.get("mail") == [], found
     return True
 
 
@@ -221,6 +242,7 @@ def main():
     stop(p)
     v, ok, users_before = schema(os.path.join(DATA, "outpost.db"))
     key_before = open(os.path.join(DATA, "master.key"), "rb").read()
+    assert ok == "ok", ok
     old_schema = v
     extra = ", Calendar, Contact" if pim else ""
     log(f"  populated: schema {v}, quick_check {ok}, {len(users_before)} accounts, TOTP, App Password, file, Note, 2 Share Links{extra}")
@@ -235,7 +257,7 @@ def main():
     assert (bv, bok, busers) == (old_schema, "ok", users_before), (bv, bok)
     log(f"  backup {os.path.basename(backups[0])}: schema {bv}, quick_check {bok}, account rows match")
     admin = login(secret=secret)
-    login(recovery=recovery[0])
+    assert me_id(login(recovery=recovery[0])) == state["admin_id"]
     check_carryover(state, admin, "upgraded")
     note = admin.json("GET", f"/api/v1/notes/{state['note_id']}", want=200)
     assert note["content"] == NOTE, repr(note["content"])
@@ -252,6 +274,8 @@ def main():
     mail = ", Mail with no Mail Accounts" if check_mail_without_accounts(admin) else ""
     stop(p)
     v, ok, users_after = schema(os.path.join(DATA, "outpost.db"))
+    assert ok == "ok" and v > old_schema, (v, ok)
+    new_schema = v
     assert open(os.path.join(DATA, "master.key"), "rb").read() == key_before
     log(f"  upgraded to schema {v} (quick_check {ok}); Note bytes, TOTP, recovery code, App Password over DAV, {pim_label}, search{mail} OK; Master Key unchanged")
 
@@ -271,8 +295,10 @@ def main():
     admin = login(secret=secret)
     check_carryover(state, admin, "re-upgraded")
     stop(p)
+    v, ok, _ = schema(os.path.join(DATA, "outpost.db"))
+    assert (v, ok) == (new_schema, "ok"), (v, ok)
     n = len(glob.glob(backup_glob))
-    log(f"  second upgrade OK; {n} pre-migration snapshots")
+    log(f"  second upgrade OK: schema {v}, quick_check {ok}; {n} pre-migration snapshots")
     log("PASS")
 
 
@@ -286,3 +312,4 @@ else:
 finally:
     for proc in running:
         proc.kill()
+        proc.wait()

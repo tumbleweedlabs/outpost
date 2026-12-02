@@ -12,9 +12,10 @@ upgrade steps and checks.
 
 - Connect a Mail Account in **Settings → Mail → Add a Mail Account**. Pick a
   preset (Gmail, Microsoft 365, Fastmail, iCloud, Generic IMAP/SMTP or
-  POP3/SMTP), sign in with a password, an app password or OAuth, and run
-  **Test connection** before saving. Gmail and Microsoft 365 OAuth use the
-  provider sign-in apps an Admin adds under **Settings → Sync & DAV →
+  POP3/SMTP) and sign in. With a password or an app password, run **Test
+  connection** before saving. Gmail and Microsoft 365 can instead use
+  **Continue to Google sign-in** or **Continue to Microsoft sign-in**, which
+  needs a provider sign-in app an Admin adds under **Settings → Sync & DAV →
   Provider sign-in (OAuth)**. **Advanced TLS & local bridge** trusts a pinned
   certificate, or allows a plain connection to a loopback address only, for
   bridges such as Proton Mail Bridge. Passwords and tokens are encrypted
@@ -24,8 +25,9 @@ upgrade steps and checks.
   mail; 90 days by default) and downloads older messages when they are
   opened. It syncs every folder, hears new INBOX mail at once over IMAP
   `IDLE` while someone is using Outpost, and polls otherwise. Reading ahead
-  never marks mail read. Cached IMAP mail is capped at 1 GB per Workspace,
-  oldest-used first. POP3 mail is never evicted, because Outpost may hold
+  never marks mail read. Cached IMAP mail is capped at 1 GiB per Workspace
+  by default (`OUTPOST_MAIL_CACHE_LIMIT_BYTES` changes it), oldest-used
+  first. POP3 mail is never evicted, because Outpost may hold
   the only copy.
 - HTML mail is cleaned on the server and shown in a locked-down frame.
   Remote images stay blocked until the User loads them for one message or
@@ -69,8 +71,8 @@ upgrade steps and checks.
   operators such as `from:`, `to:`, `has:`, `is:`, `in:`, `before:` and
   `after:`. Email appears in
   unified search and the Command Palette (`mail:` limits results to Email).
-  **Search older mail on server** asks the provider for mail outside the
-  local copy.
+  **Search older mail on server** asks an IMAP provider for mail outside the
+  local copy. POP3 accounts have no server search.
 - The Email rail badge shows a count, a dot or nothing. The tab title can
   show the unread count. Desktop notifications are opt-in under
   **Settings → Notifications**.
@@ -106,8 +108,9 @@ upgrade steps and checks.
 Outpost is still before 1.0, so a release may change existing responses.
 Compared with the v0.2 contract:
 
-- `GET`, `POST` and `PUT /api/v1/admin/sync/oauth-applications` can return
-  provider `microsoft365`. Clients with a closed list of providers must
+- `GET` and `POST /api/v1/admin/sync/oauth-applications` and
+  `PUT /api/v1/admin/sync/oauth-applications/{id}` can return provider
+  `microsoft365`. Clients with a closed list of providers must
   accept it.
 - `GET /api/v1/events` sends a new event, `mail.counts_updated`, with unread
   counts. Clients that reject unknown event types must accept or ignore it.
@@ -126,7 +129,14 @@ Compared with the v0.2 contract:
 - Calendar event responses gain an optional `organizer`.
   `POST`, `PATCH` and `DELETE` on Calendar events accept optional
   `send_invitations_from` and `send_invitations_to` query parameters.
-  Leaving them out sends no email, as before.
+  Leaving them out sends no email. Creating, deleting, or changing the
+  title, time, place, recurrence, status or attendees of an event that has
+  attendees now updates its `DTSTAMP` and raises its `SEQUENCE`, even when
+  no email is sent, so a later invitation is still seen as newer.
+- `POST /api/v1/calendar/events/{id}/response` used to refuse an event on a
+  local Calendar. For an invitation received by email and saved to a local
+  Calendar, it now emails the answer to the organizer through the Mail
+  Account the invitation arrived in.
 - Everything else is new: 69 operations under `/api/v1/mail/...`, the
   optional `mail_invite_calendar_id` preference and the Admin setting
   `mail_remote_image_proxy`. The [OpenAPI contract](api/openapi.json) and

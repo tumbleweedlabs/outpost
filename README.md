@@ -194,7 +194,9 @@ phones and other mail apps keep working beside Outpost.
   `https://mail.google.com/` scope to its consent screen, and keep
   `<OUTPOST_PUBLIC_URL>/api/v1/sync/oauth/callback` as a redirect URI.
 - **Microsoft 365 and Outlook.com** only sign in with Microsoft. An Admin
-  registers an application in the Microsoft Entra admin center with the
+  registers an application in the Microsoft Entra admin center, with the
+  account type "Accounts in any organizational directory and personal
+  Microsoft accounts" so Outlook.com addresses can sign in too, the
   redirect URI `<OUTPOST_PUBLIC_URL>/api/v1/sync/oauth/callback`, the
   delegated permissions `IMAP.AccessAsUser.All`, `SMTP.Send` and
   `offline_access`, and a client secret, then adds it as a Microsoft 365
