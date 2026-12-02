@@ -157,9 +157,14 @@ test-check-new-tests:
 # Go package and CI's browser timeouts. A spec or fixes branch gets one such
 # run before its PR opens (docs/agents/landing.md): a test that only passes
 # on an idle machine fails here instead of on GitHub's small runners.
+# The Chromium half runs even when the Go half fails, so one run finds both.
 test-loaded: build-binary
-	GOMAXPROCS=4 scripts/under-load go test -race -shuffle=on -timeout=90m ./...
-	CI=1 PLAYWRIGHT_WORKERS=8 scripts/under-load npm --prefix web run test:e2e
+	@status=0; \
+	echo "GOMAXPROCS=4 scripts/under-load go test -race -shuffle=on -timeout=90m ./..."; \
+	GOMAXPROCS=4 scripts/under-load go test -race -shuffle=on -timeout=90m ./... || status=1; \
+	echo "CI=1 PLAYWRIGHT_WORKERS=8 scripts/under-load npm --prefix web run test:e2e"; \
+	CI=1 PLAYWRIGHT_WORKERS=8 scripts/under-load npm --prefix web run test:e2e || status=1; \
+	exit $$status
 
 # Lints scripts/clean-worktrees and runs it against throwaway repositories.
 test-clean-worktrees:
