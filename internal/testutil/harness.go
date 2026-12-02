@@ -74,6 +74,7 @@ type configOptions struct {
 	tomlPath         string
 	tomlBytes        []byte
 	dataDir          string
+	freshDB          bool
 	startTime        time.Time
 	oidcClient       *http.Client
 	s3Client         *http.Client
@@ -195,6 +196,12 @@ func WithDeferStart() Option {
 }
 
 // NewTestInstance spins up a fully wired, parallel-safe Outpost Instance backed
+// WithFreshDatabase makes the Instance create and migrate its own database,
+// as a first start does, instead of starting on the ready-made one.
+func WithFreshDatabase() Option {
+	return func(o *configOptions) { o.freshDB = true }
+}
+
 // by a temp SQLite database, FakeClock, and captured JSON log sink.
 func NewTestInstance(t testing.TB, opts ...Option) *TestInstance {
 	t.Helper()
@@ -215,8 +222,15 @@ func NewTestInstance(t testing.TB, opts ...Option) *TestInstance {
 	if dataDir == "" {
 		dataDir = t.TempDir()
 	}
-	if _, ok := cfg.env["OUTPOST_DATA_DIR"]; !ok {
+	_, envDataDir := cfg.env["OUTPOST_DATA_DIR"]
+	if !envDataDir {
 		cfg.env["OUTPOST_DATA_DIR"] = dataDir
+	}
+	// A test that brings its own data folder or migrations, or starts the
+	// Instance itself, is looking at first start or an upgrade and migrates
+	// for real. Every other test starts on a ready-made database.
+	if cfg.dataDir == "" && !envDataDir && cfg.migrationsFS == nil && !cfg.deferStart && !cfg.freshDB {
+		seedMigratedDB(t, dataDir)
 	}
 
 	fc := clock.NewFake(cfg.startTime)
