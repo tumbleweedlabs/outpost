@@ -31,6 +31,9 @@
   .mail-remove-body {
     @apply grid gap-2 py-3 text-sm leading-relaxed;
   }
+  .mail-remove-events:empty {
+    position: absolute;
+  }
   .mail-remove-body :is(p, ul) {
     @apply m-0;
   }
