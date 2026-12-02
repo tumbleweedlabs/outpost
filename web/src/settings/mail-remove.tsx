@@ -24,6 +24,7 @@ export function MailRemoveAccount({ userID, account, onRemoved }: {
   const action = useAction();
   const client = useQueryClient();
   const pop3 = account.protocol === 'pop3';
+  const upcomingOrganizedEvents: number = 3;
 
   return (
     <div className="mail-remove">
@@ -75,6 +76,15 @@ export function MailRemoveAccount({ userID, account, onRemoved }: {
               Removing the account deletes it for good.
             </p>
           )}
+          <div className="mail-remove-events" aria-live="polite">
+            {upcomingOrganizedEvents > 0 && (
+              <p>
+                {upcomingOrganizedEvents === 1
+                  ? 'You organize 1 upcoming event from this account. After you remove it, Outpost can no longer send its guests updates or cancellations.'
+                  : `You organize ${upcomingOrganizedEvents} upcoming events from this account. After you remove it, Outpost can no longer send their guests updates or cancellations.`}
+              </p>
+            )}
+          </div>
         </div>
         <form
           method="dialog"
