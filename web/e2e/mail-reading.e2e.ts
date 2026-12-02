@@ -97,7 +97,7 @@ test('syncs INBOX, reads plain-text body and metadata, writes read state back to
   await expect.poll(async () => (await fakeMail.messageFlags(first.uid)).flags).toContain('\\Seen');
 });
 
-test('keyset-paginates Inbox with Load more without skipping or repeating rows when new mail arrives', async ({ page, context, origin, fakeMail }) => {
+test('loads older Inbox mail on scroll without skipping or repeating rows when new mail arrives mid-load', async ({ page, context, origin, fakeMail }) => {
   await post(context, origin, '/auth/setup', admin);
   await setMarkReadDelay(context, origin, 'manual');
 
@@ -115,11 +115,32 @@ test('keyset-paginates Inbox with Load more without skipping or repeating rows w
 
   await page.goto('/mail');
   const listPane = page.getByTestId('mail-list-pane');
-  const loadMore = listPane.getByRole('button', { name: 'Load more messages', exact: true });
-  await expect(loadMore).toBeVisible();
+  const listEnd = listPane.locator('.mail-list-end');
+  await expect(listEnd).toHaveText('Loading older mail…');
   await expect(listPane.locator('.mail-message-row')).toHaveCount(50);
+  await expect(listPane.getByRole('button', { name: /Load more/ })).toHaveCount(0);
 
-  // Deliver a new message and sync mid-scroll before clicking Load more.
+  // Hold the first request for the second page, so new mail arrives while
+  // that page is still loading.
+  let sawNextPage!: () => void;
+  const nextPageAsked = new Promise<void>((resolve) => { sawNextPage = resolve; });
+  let releaseNextPage!: () => void;
+  const nextPageReleased = new Promise<void>((resolve) => { releaseNextPage = resolve; });
+  let held = false;
+  await page.route((url) => url.pathname.startsWith('/api/v1/mail/') && url.searchParams.has('cursor'), async (route) => {
+    if (!held) {
+      held = true;
+      sawNextPage();
+      await nextPageReleased;
+    }
+    await route.continue().catch(() => {});
+  });
+
+  // Scrolling to the end of the list asks for the next page.
+  await listEnd.scrollIntoViewIfNeeded();
+  await nextPageAsked;
+
+  // Deliver a new message and sync while the second page is loading.
   await fakeMail.deliverMessage({
     from: 'late@example.test',
     to: [fakeMail.username],
@@ -134,8 +155,10 @@ test('keyset-paginates Inbox with Load more without skipping or repeating rows w
   // fetching drops that page and leaves the button to be clicked again.
   await expect(listPane.getByRole('button', { name: /Arrived mid-scroll/ })).toBeVisible();
 
-  await loadMore.click();
-  await expect(loadMore).toBeHidden();
+  // The list asks again by itself and reaches the end, with no click.
+  await expect(listEnd).toHaveText('No more mail');
+  releaseNextPage();
+  await expect(listPane.locator('.mail-message-row')).toHaveCount(53);
 
   // Every originally paginated message is present with zero duplicates.
   const ids = await listPane.locator('.mail-message-row').evaluateAll((els) =>

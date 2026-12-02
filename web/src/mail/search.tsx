@@ -7,6 +7,7 @@ import type { components, operations } from '../api/schema';
 import { HighlightedTextView } from '../drive/search';
 import { RowCheckbox, type RowSelection } from './triage';
 import { MailRemoteSearch } from './remote-search';
+import { MailListEnd } from './list-end';
 import './search.css';
 
 export type MailSearchHit = components['schemas']['MailSearchHit'];
@@ -230,17 +231,12 @@ export function MailSearchResults({ search, selectedID, checked, onSelect }: {
           ))}
         </ul>
       )}
-      {results.hasNextPage && (
-        <div className="mail-load-more">
-          <button
-            type="button"
-            className="secondary-button"
-            disabled={results.isFetchingNextPage}
-            onClick={() => void results.fetchNextPage()}
-          >
-            {results.isFetchingNextPage ? 'Loading more…' : 'Load more matches'}
-          </button>
-        </div>
+      {hits.length > 0 && (
+        <MailListEnd
+          list={results}
+          loading="Loading more matches…"
+          end={(results.data?.pages.length ?? 0) > 1 ? 'No more matches' : undefined}
+        />
       )}
       {/* Always last and always mounted here, so its summary stays put when
           the search finds messages and the empty state becomes a list. Keyed

@@ -40,6 +40,7 @@ import { formatAddressDisplay, formatFullDate, formatShortDate, senderInitial } 
 import { MailFolderTree, folderLabel } from './folder-tree';
 import { FolderDialog, MAIL_ROWS_DRAG_TYPE, MoveFolderPicker, type FolderDialogState } from './folder-manage';
 import { MailAttachments } from './attachments';
+import { MailListEnd } from './list-end';
 import { MailHTMLBody } from './html-body';
 import { MailPeople, MailPerson } from './people/mail-person';
 import { MailSourceDialog } from './source-dialog';
@@ -879,18 +880,11 @@ export function MailPage({ userID, query: filter, onQueryChange: setFilter, open
                         );
                       })}
                     </ul>
-                    {listQuery.hasNextPage && (
-                      <div className="mail-load-more">
-                        <button
-                          type="button"
-                          className="secondary-button"
-                          disabled={listQuery.isFetchingNextPage}
-                          onClick={() => void listQuery.fetchNextPage()}
-                        >
-                          {listQuery.isFetchingNextPage ? 'Loading more…' : 'Load more messages'}
-                        </button>
-                      </div>
-                    )}
+                    <MailListEnd
+                      list={listQuery}
+                      loading="Loading older mail…"
+                      end={(listQuery.data?.pages.length ?? 0) > 1 ? 'No more mail' : undefined}
+                    />
                   </div>
                 )}
               </section>
