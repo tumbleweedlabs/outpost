@@ -80,6 +80,9 @@ type Service struct {
 	ops activeOpTracker
 	// idle holds each active account's IDLE connection on INBOX (idle.go).
 	idle *idleCoordinator
+	// beforeApplyDeltaTx is a test hook invoked inside applyFolderDelta just
+	// before opening its WriteTx, to exercise interleaving with a User action.
+	beforeApplyDeltaTx func()
 }
 
 // NewService constructs a Mail service bound to an Instance's collaborators.
