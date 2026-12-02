@@ -52,6 +52,19 @@ const (
 	OutboxFailed  = "failed"
 )
 
+// What a failed Outbox entry says when its User was not active at send time.
+// The entry stays failed after the User is reactivated: Outpost never sends
+// it by itself, because mail that goes out late without the User knowing can
+// do more harm than mail that was not sent.
+const (
+	OutboxOwnerSuspendedError = "Your account was suspended when this email was due, so it was not sent. " +
+		"Use Retry to send it now, or Edit as draft to change or reschedule it."
+	// The mail server had already taken the message; only the work after
+	// the send (such as the copy in Sent) was left.
+	outboxOwnerSuspendedAfterSendError = "This email was sent, but your account was suspended before Outpost finished saving it. " +
+		"Use Retry to finish."
+)
+
 // Sent copy states.
 const (
 	SentCopyPending  = "pending"
