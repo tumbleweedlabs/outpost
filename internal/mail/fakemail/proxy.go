@@ -58,13 +58,15 @@ type proxy struct {
 	greeted     chan struct{}
 	greetedOnce sync.Once
 
-	mu        sync.Mutex
-	pending   map[string]*pendingCmd
-	selected  string
-	condstore bool
-	qresync   bool
-	fetch     *fetchFilter
-	status    map[string]boxSnapshot
+	mu                sync.Mutex
+	pending           map[string]*pendingCmd
+	selected          string
+	selectedCondStore bool
+	condstore         bool
+	qresync           bool
+	fetch             *fetchFilter
+	storeBox          string
+	status            map[string]boxSnapshot
 }
 
 type pendingCmd struct {
@@ -74,6 +76,7 @@ type pendingCmd struct {
 	selectSnapshot boxSnapshot
 	enable         []imap.Cap
 	fetch          *fetchFilter
+	storeBox       string
 	statusModSeq   bool
 	// modified is the UID set a conditional STORE left out because those
 	// messages changed after its UNCHANGEDSINCE mod-sequence.
@@ -261,6 +264,12 @@ func (p *proxy) rewriteCommand(line string) (out, reply string, upgrade bool) {
 	if tag == "" {
 		return line, "", false // IDLE's DONE, SASL responses
 	}
+	if fn := p.server.getBeforeCommand(); fn != nil {
+		p.mu.Lock()
+		selected := p.selected
+		p.mu.Unlock()
+		fn(name, selected, args)
+	}
 	condstore, qresync := p.caps()
 	if p.mode == modeStartTLS && !p.isSecure() {
 		switch name {
@@ -284,46 +293,47 @@ func (p *proxy) rewriteCommand(line string) (out, reply string, upgrade bool) {
 	case "STORE":
 		set, rest, _ := strings.Cut(args, " ")
 		m := unchangedSince.FindStringSubmatch(rest)
-		if m == nil {
-			break
-		}
-		if !condstore {
-			return "", tag + " BAD Unknown modifier\r\n", false
-		}
-		since, _ := strconv.ParseUint(m[1], 10, 64)
-		rest = rest[len(m[0]):]
-		prefix := tag + " "
-		if uid {
-			prefix += "UID "
-		}
-		line = prefix + "STORE " + set + " " + rest
-		if !uid {
-			break
-		}
 		p.mu.Lock()
 		selected := p.selected
+		condStoreActive := p.condstore || p.selectedCondStore
 		p.mu.Unlock()
-		box := p.snapshot(selected)
-		inSet := uidSetMatcher(set, box)
-		var keep, modified imap.UIDSet
-		for uid, modseq := range box.modseq {
-			if !inSet(uid) {
-				continue
+		if m != nil {
+			if !condstore {
+				return "", tag + " BAD Unknown modifier\r\n", false
 			}
-			if modseq > since {
-				modified.AddNum(uid)
-			} else {
-				keep.AddNum(uid)
+			since, _ := strconv.ParseUint(m[1], 10, 64)
+			rest = rest[len(m[0]):]
+			prefix := tag + " "
+			if uid {
+				prefix += "UID "
+			}
+			line = prefix + "STORE " + set + " " + rest
+			if uid {
+				box := p.snapshot(selected)
+				inSet := uidSetMatcher(set, box)
+				var keep, modified imap.UIDSet
+				for uid, modseq := range box.modseq {
+					if !inSet(uid) {
+						continue
+					}
+					if modseq > since {
+						modified.AddNum(uid)
+					} else {
+						keep.AddNum(uid)
+					}
+				}
+				if len(modified) > 0 {
+					if len(keep) == 0 {
+						return "", fmt.Sprintf("%s OK [MODIFIED %s] Conditional STORE failed\r\n", tag, modified.String()), false
+					}
+					cmd.modified = modified.String()
+					line = prefix + "STORE " + keep.String() + " " + rest
+				}
 			}
 		}
-		if len(modified) == 0 {
-			break
+		if condstore && selected != "" && (condStoreActive || m != nil) {
+			cmd.storeBox = selected
 		}
-		if len(keep) == 0 {
-			return "", fmt.Sprintf("%s OK [MODIFIED %s] Conditional STORE failed\r\n", tag, modified.String()), false
-		}
-		cmd.modified = modified.String()
-		line = prefix + "STORE " + keep.String() + " " + rest
 	case "ENABLE":
 		for _, c := range strings.Fields(args) {
 			switch strings.ToUpper(c) {
@@ -405,6 +415,9 @@ func (p *proxy) rewriteCommand(line string) (out, reply string, upgrade bool) {
 	p.pending[tag] = cmd
 	if cmd.fetch != nil {
 		p.fetch = cmd.fetch
+	}
+	if cmd.storeBox != "" {
+		p.storeBox = cmd.storeBox
 	}
 	p.mu.Unlock()
 	return line, "", false
@@ -537,8 +550,9 @@ func (p *proxy) rewriteResponse(first string, raw []byte) [][]byte {
 	if strings.HasPrefix(upper, "* ") && strings.Contains(upper, " FETCH (") {
 		p.mu.Lock()
 		filter := p.fetch
+		storeBox := p.storeBox
 		p.mu.Unlock()
-		if filter == nil {
+		if filter == nil && storeBox == "" {
 			return [][]byte{raw}
 		}
 		m := fetchUIDItem.FindStringSubmatch(first)
@@ -546,12 +560,21 @@ func (p *proxy) rewriteResponse(first string, raw []byte) [][]byte {
 			return [][]byte{raw}
 		}
 		uid, _ := strconv.ParseUint(m[1], 10, 32)
-		modseq := filter.box.modseq[imap.UID(uid)]
-		if modseq == 0 {
-			modseq = max(filter.box.highest, 1)
-		}
-		if filter.since > 0 && modseq <= filter.since {
-			return nil
+		var modseq uint64
+		if filter != nil {
+			modseq = filter.box.modseq[imap.UID(uid)]
+			if modseq == 0 {
+				modseq = max(filter.box.highest, 1)
+			}
+			if filter.since > 0 && modseq <= filter.since {
+				return nil
+			}
+		} else {
+			box := p.snapshot(storeBox)
+			modseq = box.modseq[imap.UID(uid)]
+			if modseq == 0 {
+				modseq = max(box.highest, 1)
+			}
 		}
 		trimmed := strings.TrimSuffix(string(raw), "\r\n")
 		if !strings.HasSuffix(trimmed, ")") {
@@ -575,6 +598,9 @@ func (p *proxy) rewriteResponse(first string, raw []byte) [][]byte {
 	if cmd != nil && cmd.fetch != nil && p.fetch == cmd.fetch {
 		p.fetch = nil
 	}
+	if cmd != nil && cmd.storeBox != "" && p.storeBox == cmd.storeBox {
+		p.storeBox = ""
+	}
 	if cmd != nil && cmd.statusModSeq {
 		p.status = nil
 	}
@@ -582,8 +608,10 @@ func (p *proxy) rewriteResponse(first string, raw []byte) [][]byte {
 	if cmd != nil && cmd.selectMailbox != "" {
 		if ok {
 			p.selected = cmd.selectMailbox
+			p.selectedCondStore = cmd.selectModSeq
 		} else {
 			p.selected = ""
+			p.selectedCondStore = false
 		}
 	}
 	p.mu.Unlock()

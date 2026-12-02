@@ -475,6 +475,7 @@ func (s *Service) publishAccountSyncFinished(acct sqlcgen.GetMailAccountForSyncR
 type mailboxSyncResult struct {
 	progressMade bool
 	hasMore      bool
+	heldBack     bool
 }
 
 type stagedMessage struct {
@@ -599,10 +600,14 @@ func (s *Service) syncAccountMailbox(
 	// A resumed sync skipped the messages an earlier run stored, and the
 	// server may have changed or expunged them since. Bring those up to date
 	// before the folder's checkpoint moves past them.
+	var heldBack bool
 	if len(existingUIDs) > 0 {
-		if err := s.reconcileStoredMessages(ctx, client, conn, acct, folder, uidValidity, selectData, maxServerUID); err != nil {
+		var err error
+		heldBack, err = s.reconcileStoredMessages(ctx, client, conn, acct, folder, uidValidity, selectData, maxServerUID)
+		if err != nil {
 			return res, err
 		}
+		res.heldBack = heldBack
 	}
 
 	// All batches succeeded: atomically purge old-generation rows (if UIDVALIDITY changed)
@@ -610,6 +615,12 @@ func (s *Service) syncAccountMailbox(
 	highestUID := lastSyncedUID
 	if maxServerUID > highestUID {
 		highestUID = maxServerUID
+	}
+	highestModSeq := int64(selectData.HighestModSeq)
+	if heldBack {
+		// syncAccountMailbox only runs for a new or unset UIDVALIDITY, so 0
+		// keeps the checkpoint back and forces a flag pass on the next sync.
+		highestModSeq = 0
 	}
 	nowStr := db.FormatTime(s.clock.Now().UTC())
 	var folderChange wsync.Change
@@ -636,7 +647,7 @@ func (s *Service) syncAccountMailbox(
 		}
 		if err := q.UpdateMailFolderSyncState(ctx, sqlcgen.UpdateMailFolderSyncStateParams{
 			Uidvalidity:   uidValidity,
-			HighestModseq: int64(selectData.HighestModSeq),
+			HighestModseq: highestModSeq,
 			LastSyncedUid: highestUID,
 			LastSyncedAt:  nowStr,
 			UpdatedAt:     nowStr,
