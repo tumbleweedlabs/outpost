@@ -424,6 +424,12 @@ func (s *Service) finishAccountSync(ctx context.Context, rc jobs.RunContext, acc
 		if s.takeSyncDirty(acct.ID) {
 			reEnqueue = true
 		}
+		// A window changed while this run was going asked for a sync and
+		// found this one, which had already read the old window. Sync again
+		// so the change takes effect now instead of at the next poll.
+		if fresh.LocalCopyWindow != acct.LocalCopyWindow {
+			reEnqueue = true
+		}
 		// Registered before CompleteTx, so the account change and the
 		// sync status reach clients before the job's "succeeded" event.
 		published = true
