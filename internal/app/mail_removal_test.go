@@ -7,9 +7,11 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/tumbleweedlabs/outpost/internal/httpapi"
 	"github.com/tumbleweedlabs/outpost/internal/mail"
 	"github.com/tumbleweedlabs/outpost/internal/mail/fakemail"
 	"github.com/tumbleweedlabs/outpost/internal/testutil"
@@ -491,5 +493,256 @@ func TestMailAccountRemovalPOP3UnpinsSharedBlobAndUntouchedServerHTTP(t *testing
 	// POP3 server mailbox still has both messages untouched!
 	if got := popBox.POP3Messages(); len(got) != 2 {
 		t.Fatalf("POP3 server has %d messages, want 2 untouched", len(got))
+	}
+}
+
+func getMailAccountRemovalPreviewHTTP(t *testing.T, f isolationFixture, cookie *http.Cookie, accountID string) int {
+	t.Helper()
+	resp, body := doJSONReq(t, f.ti, http.MethodGet, mailAccountsPath+"/"+accountID+"/removal-preview", nil, cookie, nil)
+	assertAccountStatus(t, resp, body, http.StatusOK, "")
+	if got := resp.Header.Get("Cache-Control"); got != "private, no-store" {
+		t.Fatalf("Cache-Control = %q, want private, no-store", got)
+	}
+	return decodeIsolation[httpapi.MailAccountRemovalPreview](t, body).UpcomingOrganizedEvents
+}
+
+// TestMailAccountRemovalPreviewHTTP verifies GET /api/v1/mail/accounts/{id}/removal-preview
+// across zero events, past events, upcoming events (primary and alias addresses),
+// running and ended recurring series, synced/read-only and invited events,
+// an address shared with a second Mail Account, and another User's account.
+func TestMailAccountRemovalPreviewHTTP(t *testing.T) {
+	t.Parallel()
+	f := newComposeFixture(t, nil)
+	cal := createCalendarHTTP(t, f.isolationFixture)
+	now := f.ti.Clock.Now().UTC().Truncate(time.Second)
+	utc := func(at time.Time) string { return at.UTC().Format("20060102T150405Z") }
+	icalEvent := func(uid, summary string, lines ...string) string {
+		return "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Test//EN\r\nBEGIN:VEVENT\r\n" +
+			"UID:" + uid + "\r\nDTSTAMP:" + utc(now) + "\r\nSUMMARY:" + summary + "\r\n" +
+			strings.Join(lines, "\r\n") + "\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+	}
+
+	// 1. No events -> 0.
+	if got := getMailAccountRemovalPreviewHTTP(t, f.isolationFixture, f.aliceCookie, f.account.ID); got != 0 {
+		t.Fatalf("preview with no events = %d, want 0", got)
+	}
+
+	// 2. Past events only (non-recurring ended 2 hours ago, finite recurring
+	// series that ended 7 days ago, and an event with no ORGANIZER) -> still 0.
+	createCalendarEventHTTP(t, f.isolationFixture, map[string]any{
+		"calendar_id": cal.ID,
+		"icalendar": icalEvent("past-1@example.test", "Past meeting",
+			"DTSTART:"+utc(now.Add(-3*time.Hour)),
+			"DTEND:"+utc(now.Add(-2*time.Hour)),
+			"ORGANIZER:mailto:"+f.account.Email,
+			"ATTENDEE:mailto:guest@example.org",
+		),
+	}, "")
+	createCalendarEventHTTP(t, f.isolationFixture, map[string]any{
+		"calendar_id": cal.ID,
+		"icalendar": icalEvent("ended-series@example.test", "Ended series",
+			"DTSTART:"+utc(now.AddDate(0, 0, -10)),
+			"DTEND:"+utc(now.AddDate(0, 0, -10).Add(time.Hour)),
+			"RRULE:FREQ=DAILY;COUNT=3",
+			"ORGANIZER:mailto:"+f.account.Email,
+			"ATTENDEE:mailto:guest@example.org",
+		),
+	}, "")
+	createCalendarEventHTTP(t, f.isolationFixture, map[string]any{
+		"calendar_id": cal.ID,
+		"icalendar": icalEvent("no-org@example.test", "Solo upcoming",
+			"DTSTART:"+utc(now.Add(24*time.Hour)),
+			"DTEND:"+utc(now.Add(25*time.Hour)),
+		),
+	}, "")
+	createCalendarEventHTTP(t, f.isolationFixture, map[string]any{
+		"calendar_id": cal.ID,
+		"icalendar": icalEvent("org-no-guests@example.test", "Organizer with no guests",
+			"DTSTART:"+utc(now.Add(24*time.Hour)),
+			"DTEND:"+utc(now.Add(25*time.Hour)),
+			"ORGANIZER:mailto:"+f.account.Email,
+			"ATTENDEE:mailto:"+f.account.Email,
+		),
+	}, "")
+	createCalendarEventHTTP(t, f.isolationFixture, map[string]any{
+		"calendar_id": cal.ID,
+		"icalendar": icalEvent("someone-else@example.test", "Other organizer",
+			"DTSTART:"+utc(now.Add(24*time.Hour)),
+			"DTEND:"+utc(now.Add(25*time.Hour)),
+			"ORGANIZER:mailto:someone-else@example.org",
+			"ATTENDEE:mailto:"+f.account.Email,
+		),
+	}, "")
+	if got := getMailAccountRemovalPreviewHTTP(t, f.isolationFixture, f.aliceCookie, f.account.ID); got != 0 {
+		t.Fatalf("preview with only past/non-owned events = %d, want 0", got)
+	}
+
+	// 3. Events on synced Calendars, read-only Calendars, and received
+	// invitations in calendar_event_invitations do not count even when
+	// ORGANIZER matches.
+	syncedCal := createCalendarHTTP(t, f.isolationFixture)
+	if _, err := f.ti.DB.Writer().ExecContext(t.Context(), `
+		INSERT INTO sync_connections (id, workspace_id, kind, state)
+		VALUES ('scn_00000000000000000000000001', ?, 'caldav', 'synced')`,
+		f.alice.WorkspaceID,
+	); err != nil {
+		t.Fatalf("insert sync_connection: %v", err)
+	}
+	if _, err := f.ti.DB.Writer().ExecContext(t.Context(), `UPDATE calendars SET sync_connection_id = 'scn_00000000000000000000000001' WHERE workspace_id = ? AND id = ?`, f.alice.WorkspaceID, syncedCal.ID); err != nil {
+		t.Fatalf("mark calendar synced: %v", err)
+	}
+	if _, err := f.ti.DB.Writer().ExecContext(t.Context(), `
+		INSERT INTO calendar_events (id, workspace_id, calendar_id, uid, ical, summary, starts_at, unresolved_start_zone, ends_at, unresolved_end_zone, editable_start, recurring)
+		VALUES ('evt_00000000000000000000000002', ?, ?, 'synced@example.test', ?, 'Synced upcoming', ?, '', ?, '', 0, 0)`,
+		f.alice.WorkspaceID, syncedCal.ID,
+		icalEvent("synced@example.test", "Synced upcoming",
+			"DTSTART:"+utc(now.Add(24*time.Hour)),
+			"DTEND:"+utc(now.Add(25*time.Hour)),
+			"ORGANIZER:mailto:"+f.account.Email,
+			"ATTENDEE:mailto:guest@example.org",
+		),
+		now.Add(24*time.Hour).Format(time.RFC3339),
+		now.Add(25*time.Hour).Format(time.RFC3339),
+	); err != nil {
+		t.Fatalf("insert synced calendar event: %v", err)
+	}
+	readOnlyCal := createCalendarHTTP(t, f.isolationFixture)
+	if _, err := f.ti.DB.Writer().ExecContext(t.Context(), `UPDATE calendars SET read_only = 1 WHERE workspace_id = ? AND id = ?`, f.alice.WorkspaceID, readOnlyCal.ID); err != nil {
+		t.Fatalf("mark calendar read_only: %v", err)
+	}
+	if _, err := f.ti.DB.Writer().ExecContext(t.Context(), `
+		INSERT INTO calendar_events (id, workspace_id, calendar_id, uid, ical, summary, starts_at, unresolved_start_zone, ends_at, unresolved_end_zone, editable_start, recurring)
+		VALUES ('evt_00000000000000000000000001', ?, ?, 'ro@example.test', ?, 'Read-only upcoming', ?, '', ?, '', 0, 0)`,
+		f.alice.WorkspaceID, readOnlyCal.ID,
+		icalEvent("ro@example.test", "Read-only upcoming",
+			"DTSTART:"+utc(now.Add(24*time.Hour)),
+			"DTEND:"+utc(now.Add(25*time.Hour)),
+			"ORGANIZER:mailto:"+f.account.Email,
+			"ATTENDEE:mailto:guest@example.org",
+		),
+		now.Add(24*time.Hour).Format(time.RFC3339),
+		now.Add(25*time.Hour).Format(time.RFC3339),
+	); err != nil {
+		t.Fatalf("insert read-only calendar event: %v", err)
+	}
+	invitedEvent := createCalendarEventHTTP(t, f.isolationFixture, map[string]any{
+		"calendar_id": cal.ID,
+		"icalendar": icalEvent("invited@example.test", "Received invite",
+			"DTSTART:"+utc(now.Add(26*time.Hour)),
+			"DTEND:"+utc(now.Add(27*time.Hour)),
+			"ORGANIZER:mailto:"+f.account.Email,
+			"ATTENDEE:mailto:guest@example.org",
+		),
+	}, "")
+	if _, err := f.ti.DB.Writer().ExecContext(t.Context(), `
+		INSERT INTO calendar_event_invitations (event_id, workspace_id, mail_account_id, attendee_address, created_at, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?)`,
+		invitedEvent.ID, f.alice.WorkspaceID, f.account.ID, f.account.Email, now.Format(time.RFC3339), now.Format(time.RFC3339),
+	); err != nil {
+		t.Fatalf("insert calendar_event_invitations row: %v", err)
+	}
+	if got := getMailAccountRemovalPreviewHTTP(t, f.isolationFixture, f.aliceCookie, f.account.ID); got != 0 {
+		t.Fatalf("preview with read-only and invited events = %d, want 0", got)
+	}
+
+	// 4. One upcoming event organized through the real send_invitations_from
+	// path -> 1.
+	primaryID := "sid_" + strings.TrimPrefix(f.account.ID, "mac_")
+	resp, body := doJSONReq(t, f.ti, http.MethodPost, eventWithInvitations(calendarEventsPath, primaryID), map[string]any{
+		"calendar_id": cal.ID,
+		"summary":     "Upcoming sync",
+		"start":       now.Add(48 * time.Hour).Format("2006-01-02T15:04:05"),
+		"end":         now.Add(49 * time.Hour).Format("2006-01-02T15:04:05"),
+		"timezone":    "UTC",
+		"attendees":   []string{"guest@example.org"},
+	}, f.aliceCookie, sameOriginHeaders(f.ti))
+	assertAccountStatus(t, resp, body, http.StatusCreated, "")
+	waitSends(t, f.stream, 1)
+	if got := getMailAccountRemovalPreviewHTTP(t, f.isolationFixture, f.aliceCookie, f.account.ID); got != 1 {
+		t.Fatalf("preview with 1 upcoming event = %d, want 1", got)
+	}
+
+	// 5. A recurring series started in the past that still has occurrences
+	// (matching organizer domain case-insensitively) -> 2.
+	createCalendarEventHTTP(t, f.isolationFixture, map[string]any{
+		"calendar_id": cal.ID,
+		"icalendar": icalEvent("running-series@example.test", "Weekly standup",
+			"DTSTART:"+utc(now.AddDate(0, 0, -14)),
+			"DTEND:"+utc(now.AddDate(0, 0, -14).Add(time.Hour)),
+			"RRULE:FREQ=WEEKLY",
+			"ORGANIZER:mailto:"+strings.Replace(f.account.Email, "@example.test", "@EXAMPLE.TEST", 1),
+			"ATTENDEE:mailto:guest@example.org",
+		),
+	}, "")
+	if got := getMailAccountRemovalPreviewHTTP(t, f.isolationFixture, f.aliceCookie, f.account.ID); got != 2 {
+		t.Fatalf("preview with upcoming + running recurring series = %d, want 2", got)
+	}
+
+	// 6. An upcoming event organized from a custom Sending Identity on this
+	// account counts until a second Mail Account also provides that address.
+	alias := createIdentityHTTP(t, f.isolationFixture, f.aliceCookie, map[string]any{
+		"account_id": f.account.ID,
+		"email":      "events@example.test",
+	}, http.StatusCreated, "")
+	createCalendarEventHTTP(t, f.isolationFixture, map[string]any{
+		"calendar_id": cal.ID,
+		"icalendar": icalEvent("alias-upcoming@example.test", "Alias event",
+			"DTSTART:"+utc(now.Add(72*time.Hour)),
+			"DTEND:"+utc(now.Add(73*time.Hour)),
+			"ORGANIZER:mailto:"+alias.Email,
+			"ATTENDEE:mailto:guest@example.org",
+		),
+	}, "")
+	if got := getMailAccountRemovalPreviewHTTP(t, f.isolationFixture, f.aliceCookie, f.account.ID); got != 3 {
+		t.Fatalf("preview with alias event = %d, want 3", got)
+	}
+
+	secondAcct := createMailAccountHTTP(t, f.isolationFixture, f.aliceCookie, map[string]any{
+		"name":          "Work",
+		"email":         "work@example.test",
+		"imap_host":     "imap.example.test",
+		"imap_port":     993,
+		"imap_security": "tls",
+		"imap_username": "work@example.test",
+		"imap_password": "secret",
+	})
+	createIdentityHTTP(t, f.isolationFixture, f.aliceCookie, map[string]any{
+		"account_id": secondAcct.ID,
+		"email":      "events@EXAMPLE.TEST",
+	}, http.StatusCreated, "")
+	if got := getMailAccountRemovalPreviewHTTP(t, f.isolationFixture, f.aliceCookie, f.account.ID); got != 2 {
+		t.Fatalf("preview after second account shares alias = %d, want 2", got)
+	}
+	if got := getMailAccountRemovalPreviewHTTP(t, f.isolationFixture, f.aliceCookie, secondAcct.ID); got != 0 {
+		t.Fatalf("second account preview = %d, want 0", got)
+	}
+
+	// 7. Another User's events do not bleed into Alice's count, and asking for
+	// another User's account ID gives the exact same 404 as an unknown ID.
+	resp, body = doJSONReq(t, f.ti, http.MethodPost, calendarsPath, map[string]any{"name": "Bob"}, f.bobCookie, sameOriginHeaders(f.ti))
+	assertAccountStatus(t, resp, body, http.StatusCreated, "")
+	bobCal := decodeIsolation[httpapi.CalendarResource](t, body)
+	resp, body = doJSONReq(t, f.ti, http.MethodPost, calendarEventsPath, map[string]any{
+		"calendar_id": bobCal.ID,
+		"icalendar": icalEvent("bob-upcoming@example.test", "Bob event",
+			"DTSTART:"+utc(now.Add(24*time.Hour)),
+			"DTEND:"+utc(now.Add(25*time.Hour)),
+			"ORGANIZER:mailto:"+f.account.Email,
+			"ATTENDEE:mailto:guest@example.org",
+		),
+	}, f.bobCookie, sameOriginHeaders(f.ti))
+	assertAccountStatus(t, resp, body, http.StatusCreated, "")
+	if got := getMailAccountRemovalPreviewHTTP(t, f.isolationFixture, f.aliceCookie, f.account.ID); got != 2 {
+		t.Fatalf("preview after Bob's event = %d, want 2", got)
+	}
+
+	crossResp, crossBody := doJSONReq(t, f.ti, http.MethodGet, mailAccountsPath+"/"+f.account.ID+"/removal-preview", nil, f.bobCookie, nil)
+	assertAccountStatus(t, crossResp, crossBody, http.StatusNotFound, "not_found")
+	unknownResp, unknownBody := doJSONReq(t, f.ti, http.MethodGet, mailAccountsPath+"/mac_00000000000000000000000000/removal-preview", nil, f.bobCookie, nil)
+	assertAccountStatus(t, unknownResp, unknownBody, http.StatusNotFound, "not_found")
+	crossProblem := decodeIsolation[httpapi.Problem](t, crossBody)
+	unknownProblem := decodeIsolation[httpapi.Problem](t, unknownBody)
+	if crossProblem.Status != unknownProblem.Status || crossProblem.Code != unknownProblem.Code || crossProblem.Detail != unknownProblem.Detail {
+		t.Fatalf("cross-workspace 404 (%+v) differs from unknown-id 404 (%+v)", crossProblem, unknownProblem)
 	}
 }

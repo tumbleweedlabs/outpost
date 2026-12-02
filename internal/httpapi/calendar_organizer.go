@@ -173,13 +173,49 @@ func (o *organizing) ownAddressTx(ctx context.Context, q *sqlcgen.Queries, addre
 		if err != nil {
 			return false, err
 		}
-		o.identityEmails = map[string]bool{}
-		for _, identity := range identities {
-			o.identityEmails[calendar.AttendeeKey(identity.Email)] = true
-		}
+		o.identityEmails = identityAddressKeys(identities)
 		o.identitiesLoaded = true
 	}
 	return o.identityEmails[calendar.AttendeeKey(address)], nil
+}
+
+// identityAddressKeys maps a list of Sending Identities to the AttendeeKey set
+// used to match event organizer addresses.
+func identityAddressKeys(identities []sqlcgen.MailIdentity) map[string]bool {
+	keys := make(map[string]bool, len(identities))
+	for _, identity := range identities {
+		keys[calendar.AttendeeKey(identity.Email)] = true
+	}
+	return keys
+}
+
+// lostIdentityAddressKeys returns the AttendeeKey set of From addresses that
+// belong to accountID and are not also provided by another Mail Account in the
+// same Workspace.
+func lostIdentityAddressKeys(identities []sqlcgen.MailIdentity, accountID string) map[string]bool {
+	var onAccount, onOthers []sqlcgen.MailIdentity
+	for _, identity := range identities {
+		if identity.MailAccountID == accountID {
+			onAccount = append(onAccount, identity)
+		} else {
+			onOthers = append(onOthers, identity)
+		}
+	}
+	lost := identityAddressKeys(onAccount)
+	for key := range identityAddressKeys(onOthers) {
+		delete(lost, key)
+	}
+	return lost
+}
+
+// organizerAddressKey returns the normalized organizer address key for raw, or
+// empty when the event names no valid ORGANIZER.
+func organizerAddressKey(raw string) string {
+	organizer := calendar.OrganizerAddress(raw)
+	if organizer == "" {
+		return ""
+	}
+	return calendar.AttendeeKey(organizer)
 }
 
 func organizerSenderError(err error) error {
