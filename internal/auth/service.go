@@ -15,6 +15,7 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
@@ -27,6 +28,8 @@ import (
 	"github.com/tumbleweedlabs/outpost/internal/db/sqlcgen"
 	"github.com/tumbleweedlabs/outpost/internal/drive"
 	"github.com/tumbleweedlabs/outpost/internal/id"
+	"github.com/tumbleweedlabs/outpost/internal/jobs"
+	"github.com/tumbleweedlabs/outpost/internal/mailer"
 	"github.com/tumbleweedlabs/outpost/internal/pagination"
 	wsync "github.com/tumbleweedlabs/outpost/internal/sync"
 )
@@ -93,6 +96,7 @@ type Options struct {
 	OnWorkspaceRevoked func(workspaceID string)
 	OnAdminRevoked     func(workspaceID string)
 	OnWorkspaceChange  func(wsync.Change)
+	Mailer             *mailer.Sender
 	OIDCHTTPClient     *http.Client
 }
 
@@ -243,6 +247,8 @@ type Service struct {
 	onWorkspaceRevoked   func(workspaceID string)
 	onAdminRevoked       func(workspaceID string)
 	onWorkspaceChange    func(wsync.Change)
+	mailer               *mailer.Sender
+	jobs                 atomic.Pointer[jobs.Manager]
 	oidcHTTPClient       *http.Client
 	settingsMu           sync.Mutex
 	masterKeyDownloadsMu sync.Mutex
@@ -293,6 +299,7 @@ func NewService(opts Options) (*Service, error) {
 		onWorkspaceRevoked: opts.OnWorkspaceRevoked,
 		onAdminRevoked:     opts.OnAdminRevoked,
 		onWorkspaceChange:  opts.OnWorkspaceChange,
+		mailer:             opts.Mailer,
 		oidcHTTPClient:     oidcHTTPClient(opts.OIDCHTTPClient),
 	}, nil
 }
