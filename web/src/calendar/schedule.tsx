@@ -33,7 +33,7 @@ export function calendarColor(value: string): CSSProperties {
   return { '--calendar-color': value } as CSSProperties;
 }
 
-function EventButton({ item, format, busy, onEvent, selected, style, showTime = false, showRepeats = true, nested = false, onDrag }: {
+function EventButton({ item, format, busy, onEvent, selected, style, showTime = false, showRepeats = true, nested = false, short = false, onDrag }: {
   item: ScheduleItem;
   format: TimeFormat;
   busy: boolean;
@@ -43,6 +43,8 @@ function EventButton({ item, format, busy, onEvent, selected, style, showTime = 
   showTime?: boolean;
   showRepeats?: boolean;
   nested?: boolean;
+  /** Under 45 minutes on the time grid: one line, the title only. */
+  short?: boolean;
   onDrag?: (event: PointerEvent<HTMLButtonElement>) => void;
 }) {
   const name = item.event.summary || 'Untitled event';
@@ -57,6 +59,7 @@ function EventButton({ item, format, busy, onEvent, selected, style, showTime = 
   const props = {
     className: 'calendar-event',
     'data-nested': nested || undefined,
+    'data-short': short || undefined,
     'data-selected': !('contactID' in item) && (item.event.id === selected || occurrenceKey(item) === selected) || undefined,
     'data-occurrence': !('contactID' in item) && item.event.recurrence_id || undefined,
     style: { ...calendarColor(item.calendar.color), ...style },
@@ -165,7 +168,7 @@ export function TimeGrid({ days, events, today, format, busy, onEvent, selected,
               }}>
               {blocks.map(({ item, start, end, column, columns, indent }) => <EventButton key={occurrenceKey(item)}
                 {...{ item, format, busy, onEvent, selected }} onDrag={handleFor(item)} showTime={end - start >= 45}
-                showRepeats={end - start >= 75} style={{
+                short={end - start < 45} showRepeats={end - start >= 75} style={{
                   '--indent': indent,
                   insetBlockStart: `${start / 14.4}%`,
                   blockSize: `${(end - start) / 14.4}%`,
