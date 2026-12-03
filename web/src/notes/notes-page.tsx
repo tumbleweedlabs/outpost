@@ -1,8 +1,9 @@
-import { useMutation, useQueryClient } from '@tanstack/react-query';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Outlet, useNavigate, useParams, useRouter } from '@tanstack/react-router';
 import { BookOpen, ChevronDown, LayoutTemplate, SquarePen } from 'lucide-react';
-import { useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { apiClient } from '../api/client';
+import { preferencesQuery } from '../api/queries';
 import { APIError, checkResponse, requireData } from '../api/result';
 import { EmptyState } from '../components/ui/empty-state';
 import { IconButton } from '../components/ui/icon-button';
@@ -13,6 +14,9 @@ import { canTransferTo } from '../drive/transfer';
 import { useDriveUploads } from '../drive/uploads';
 import { PillarLayout } from '../shell/pillar-frame';
 import { pillars } from '../shell/pillars';
+import { useShellState } from '../shell/state';
+import { configuredShortcuts } from '../shortcuts/registry';
+import { useShortcuts } from '../shortcuts/use-shortcuts';
 import {
   createNoteRequest, getNoteRequest, newIdempotencyKey, toMarkdownFilename, useNoteFolderStatus,
   type ListedNote, type NoteDocument, type NoteFolder,
@@ -24,6 +28,7 @@ import { moveNoteWithUndo, NoteMoveDialog } from './move-dialog';
 import { NoteRows, type FolderNavigation, type NotesView } from './navigation';
 import { NoteEditorPane, type NoteEditorHandle } from './note-editor-pane';
 import { NotesViewMenu, useNotesPreferences } from './preferences';
+import { discardIfBlank, noteToResume, rememberLastNote } from './resume';
 import { TagBrowser } from './tag-browser';
 import { isNoteSearchActive, NoteSearchBox, NoteSearchResultList, type NoteSearchParams } from './search';
 import { NoteTemplateDialog } from './templates';
@@ -85,6 +90,11 @@ export function NotesPage({ userID, search }: { userID: string; search: NoteSear
   const linkIn = selectedFolder ? selectedFolder.id : 'all';
   const createParent = deletedView ? undefined : selectedFolder ? (insideNotes ? selectedFolder : undefined) : root;
 
+  const overlay = useShellState((state) => state.overlay);
+  const { data: userPreferences } = useQuery(preferencesQuery(userID));
+  const noteShortcuts = useMemo(() => configuredShortcuts(userPreferences?.shortcuts)
+    .filter(({ scope }) => scope === 'Notes'), [userPreferences?.shortcuts]);
+
   const indexing = isIndexing(foldersQuery.error);
   const searching = isNoteSearchActive(search);
   const today = useToday(userID);
@@ -129,14 +139,21 @@ export function NotesPage({ userID, search }: { userID: string; search: NoteSear
     ]);
   }
 
+  // A note made with New note, until it is left: left empty, it is removed.
+  const fresh = useRef<{ id: string; name: string }>(null);
   const createNote = useMutation({
     mutationFn: (parentID: string) => createNoteRequest({ parentID, idempotencyKey: newIdempotencyKey() }),
     onSuccess: (created) => {
+      fresh.current = { id: created.id, name: created.name };
       setFocusTitleID(created.id);
       void refresh();
       void navigate({ to: '/notes/$noteId', params: { noteId: created.id }, search: { in: search.in } });
     },
   });
+
+  useShortcuts((action) => {
+    if (action === 'notes.new' && canWrite && createParent && !createNote.isPending) createNote.mutate(createParent.id);
+  }, overlay !== null || Boolean(moving) || Boolean(templateParent), noteShortcuts);
 
   const pin = useMutation({
     mutationFn: async (note: Pick<ListedNote, 'id' | 'pinned'>) => {
@@ -151,6 +168,47 @@ export function NotesPage({ userID, search }: { userID: string; search: NoteSear
     mutationFn: ({ note, folder }: { note: ListedNote; folder: NoteFolder }) =>
       moveNoteWithUndo({ note, destination: folder.id, destinationName: folder.name, after: refresh }),
   });
+
+  const dropBlank = useCallback((made: { id: string; name: string }) => {
+    void discardIfBlank(made).then((removed) => {
+      if (removed) void Promise.all([
+        queryClient.invalidateQueries({ queryKey: ['notes', userID] }),
+        queryClient.invalidateQueries({ queryKey: ['drive', userID] }),
+      ]);
+    }).catch(() => { /* It stays as an empty note; nothing is lost. */ });
+  }, [queryClient, userID]);
+  useEffect(() => {
+    const made = fresh.current;
+    if (!made || noteID === made.id) return;
+    fresh.current = null;
+    dropBlank(made);
+  }, [noteID, dropBlank]);
+  // Leaving Notes altogether is leaving the new note too.
+  useEffect(() => () => {
+    const made = fresh.current;
+    fresh.current = null;
+    if (made) dropBlank(made);
+  }, [dropBlank]);
+
+  // Pick up where you left off: on a wide screen, arriving at Notes with
+  // nothing chosen opens the last note and its list, or the most recent note.
+  useEffect(() => {
+    if (noteID) rememberLastNote(userID, { note: noteID, in: search.in === 'deleted' ? undefined : search.in });
+  }, [userID, noteID, search.in]);
+  const resumed = useRef(false);
+  const arrivedBare = !noteID && Object.values(search).every((value) => value === undefined);
+  useEffect(() => {
+    if (resumed.current || !foldersQuery.isSuccess) return;
+    resumed.current = true;
+    if (!arrivedBare || narrow || !root) return;
+    const abort = new AbortController();
+    void noteToResume(userID, abort.signal).then((last) => {
+      // Something chosen meanwhile wins over the guess.
+      if (!last || router.state.location.pathname !== '/notes' || router.state.location.searchStr) return;
+      void navigate({ to: '/notes/$noteId', params: { noteId: last.note }, search: { in: last.in }, replace: true });
+    }).catch(() => { /* Stay on the list. */ });
+    return () => abort.abort();
+  }, [foldersQuery.isSuccess, arrivedBare, narrow, root, userID, router, navigate]);
 
   function openNote(id: string, replace = false) {
     return navigate({ to: '/notes/$noteId', params: { noteId: id }, search: { in: search.in }, replace });
@@ -215,6 +273,50 @@ export function NotesPage({ userID, search }: { userID: string; search: NoteSear
       return;
     }
     showToast({ message: `Moved “${note.title}” to Trash`, action: { label: 'Undo', run: () => void restoreNote(note, open) } });
+  }
+
+  async function removeFolder(folder: NoteFolder) {
+    // The list may be showing the folder, or a folder inside it. Leave it
+    // first, through the usual unsaved-edits check, so nothing is typed into
+    // a note that is going to Trash with it.
+    const showing = selectedID === folder.id || ancestors.has(folder.id);
+    if (showing) {
+      if (editor.current && !(await editor.current.flush())) {
+        showToast({ message: 'Finish saving the note before deleting its folder.', tone: 'error' });
+        return;
+      }
+      await navigate({ to: '/notes', search: { in: root?.id } });
+      if (router.state.location.pathname !== '/notes') return;
+    }
+    let queued = false;
+    try {
+      const response = await apiClient.POST('/api/v1/drive/trash', { body: { item_ids: [folder.id] } });
+      checkResponse(response);
+      queued = response.response.status === 202;
+    } catch (reason) {
+      showToast({ message: `Could not delete “${folder.name}”.`, detail: reason instanceof APIError ? reason.message : undefined, tone: 'error' });
+      return;
+    }
+    void refresh();
+    if (queued) {
+      showToast({ message: 'Delete queued in Activity & Uploads.', detail: 'Restore it from Recently deleted if you need it back.' });
+      return;
+    }
+    showToast({
+      message: `Moved “${folder.name}” to Trash`,
+      action: { label: 'Undo', run: () => void restoreFolder(folder) },
+    });
+  }
+
+  async function restoreFolder(folder: NoteFolder) {
+    try {
+      const result = requireData(await apiClient.POST('/api/v1/drive/trash/{id}/restore', { params: { path: { id: folder.id } } }));
+      if ('job_id' in result) showToast({ message: 'Restore queued in Activity & Uploads.' });
+    } catch (reason) {
+      showToast({ message: `Could not restore “${folder.name}”.`, detail: reason instanceof APIError ? reason.message : undefined, tone: 'error' });
+      return;
+    }
+    await refresh();
   }
 
   async function restoreNote(note: { id: string; title: string }, reopen: boolean) {
@@ -289,6 +391,11 @@ export function NotesPage({ userID, search }: { userID: string; search: NoteSear
       event.preventDefault();
       event.dataTransfer.dropEffect = 'move';
     },
+    rename: canDelete ? async (folder, name) => {
+      requireData(await apiClient.PATCH('/api/v1/drive/items/{id}', { params: { path: { id: folder.id } }, body: { name } }));
+      await refresh();
+    } : undefined,
+    remove: canDelete ? (folder) => void removeFolder(folder) : undefined,
     drop: (event, folder) => {
       const note = draggedNote.current;
       if (!note || !canTransferTo([note], folder.id, [])) return;
@@ -390,6 +497,7 @@ export function NotesPage({ userID, search }: { userID: string; search: NoteSear
   );
 
   const empty = foldersQuery.isSuccess && !root;
+  const noNotes = Boolean(root) && foldersQuery.isSuccess && totalCount === 0;
   return (
     <PillarLayout pillar={notesPillar} sidebar={narrow ? undefined : folderPane}>
       <div className="notes-workspace" data-note-open={noteID ? true : undefined}>
@@ -400,8 +508,14 @@ export function NotesPage({ userID, search }: { userID: string; search: NoteSear
             menu={(doc) => menuFor(doc, listed(doc.id)?.pinned ?? false, false)} />
         ) : (
           <section className="work-surface pillar-surface notes-empty-surface" aria-label="Notes">
-            <EmptyState icon={BookOpen} message={empty ? 'Workspace Notes folder unavailable' : 'Select a note'}
-              detail={empty ? 'Open standalone Markdown in Drive.' : undefined} />
+            {noNotes && !deletedView ? (
+              <EmptyState icon={SquarePen} message="No notes yet" detail="Write the first one."
+                action={canWrite && createParent && <button type="button" className="primary-button"
+                  disabled={createNote.isPending} onClick={() => createNote.mutate(createParent.id)}>New note</button>} />
+            ) : (
+              <EmptyState icon={BookOpen} message={empty ? 'Workspace Notes folder unavailable' : 'Select a note'}
+                detail={empty ? 'Open standalone Markdown in Drive.' : undefined} />
+            )}
           </section>
         )}
       </div>
