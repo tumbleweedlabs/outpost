@@ -1,0 +1,242 @@
+#!/usr/bin/env bash
+# Validates the reference Docker Compose file with `docker compose config` and
+# the systemd units with `systemd-analyze verify`.
+#
+# By default, a check whose validator binary is not installed on this machine
+# is skipped with a clear message. Pass --strict (for CI) to fail instead of
+# skipping when either validator is missing.
+#
+# Usage:
+#   scripts/check-deploy [--strict] [--compose-file <path>] [--systemd-dir <path>]
+set -euo pipefail
+
+root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
+strict=0
+compose_file="$root/deploy/docker-compose.yml"
+systemd_dir="$root/deploy/systemd"
+failures=0
+staging=""
+
+cleanup() {
+    if [[ -n $staging ]]; then
+        rm -rf -- "$staging"
+    fi
+}
+trap cleanup EXIT
+
+usage() {
+    cat <<'EOF'
+usage: check-deploy [--strict] [--compose-file <path>] [--systemd-dir <path>]
+
+Options:
+  --strict                Fail instead of skipping when docker compose or
+                          systemd-analyze is not installed (for CI).
+  --compose-file <path>   Compose file to validate (default: deploy/docker-compose.yml).
+  --systemd-dir <path>    Directory containing systemd unit files (default: deploy/systemd).
+  -h, --help              Show this help message.
+EOF
+}
+
+while (($# > 0)); do
+    case $1 in
+    --strict)
+        strict=1
+        shift
+        ;;
+    --compose-file)
+        if (($# < 2)) || [[ -z $2 ]]; then
+            echo "check-deploy: --compose-file requires a path" >&2
+            usage >&2
+            exit 2
+        fi
+        compose_file=$2
+        shift 2
+        ;;
+    --systemd-dir)
+        if (($# < 2)) || [[ -z $2 ]]; then
+            echo "check-deploy: --systemd-dir requires a path" >&2
+            usage >&2
+            exit 2
+        fi
+        systemd_dir=$2
+        shift 2
+        ;;
+    -h | --help)
+        usage
+        exit 0
+        ;;
+    *)
+        echo "check-deploy: unknown argument: $1" >&2
+        usage >&2
+        exit 2
+        ;;
+    esac
+done
+
+validate_compose() {
+    if [[ ! -f $compose_file ]]; then
+        echo "check-deploy: missing compose file: $compose_file" >&2
+        failures=$((failures + 1))
+        return
+    fi
+
+    if ! command -v docker >/dev/null 2>&1 || ! docker compose version >/dev/null 2>&1; then
+        if ((strict)); then
+            echo "check-deploy: compose: failed (docker compose not installed)" >&2
+            failures=$((failures + 1))
+        else
+            echo "check-deploy: compose: skipped (docker compose not installed)"
+        fi
+        return
+    fi
+
+    local out="" status=0
+    set +e
+    out=$(env \
+        -u OUTPOST_IMAGE \
+        -u OUTPOST_DOMAIN \
+        -u OUTPOST_PUBLIC_URL \
+        -u OUTPOST_TRUSTED_PROXIES \
+        -u OUTPOST_HTTP_PORT \
+        -u OUTPOST_HTTPS_PORT \
+        -u CADDY_IMAGE \
+        docker compose --env-file /dev/null -f "$compose_file" config --quiet 2>&1)
+    status=$?
+    set -e
+
+    if ((status != 0)); then
+        if [[ -n $out ]]; then
+            printf '%s\n' "$out" >&2
+        fi
+        echo "check-deploy: compose: failed ($compose_file)" >&2
+        failures=$((failures + 1))
+        return
+    fi
+
+    echo "check-deploy: compose: ok ($compose_file)"
+}
+
+# Extracts absolute executable paths referenced by Exec*= directives in a unit
+# file so offline `systemd-analyze --root=... verify` can verify units without
+# installing the binary onto the host filesystem.
+stage_exec_stubs() {
+    local unit_file=$1 stage_root=$2 line rhs cmd exe
+    local exec_re='^[[:space:]]*(ExecStart|ExecStartPre|ExecStartPost|ExecReload|ExecStop|ExecStopPost)[[:space:]]*=(.*)$'
+    while IFS= read -r line || [[ -n $line ]]; do
+        if [[ $line =~ $exec_re ]]; then
+            rhs=${BASH_REMATCH[2]}
+            # Strip leading whitespace.
+            rhs=${rhs#"${rhs%%[![:space:]]*}"}
+            [[ -n $rhs ]] || continue
+            # Take the first whitespace-separated token.
+            cmd=${rhs%%[[:space:]]*}
+            # Strip systemd Exec*= prefixes (-, @, +, !, :).
+            while [[ $cmd == [-@+!:]* ]]; do
+                cmd=${cmd#?}
+            done
+            cmd=${cmd#\"}
+            cmd=${cmd%\"}
+            # Ignore empty resets or relative paths; systemd-analyze flags bad paths.
+            if [[ $cmd == /* && $cmd != *"/../"* && $cmd != */.. ]]; then
+                exe="$stage_root$cmd"
+                if [[ ! -e $exe ]]; then
+                    mkdir -p "$(dirname -- "$exe")"
+                    printf '#!/bin/sh\nexit 0\n' >"$exe"
+                    chmod +x "$exe"
+                fi
+            fi
+        fi
+    done <"$unit_file"
+}
+
+validate_systemd() {
+    local units=() file
+    if [[ -d $systemd_dir ]]; then
+        while IFS= read -r file; do
+            [[ -z $file ]] || units+=("$file")
+        done < <(
+            find "$systemd_dir" -maxdepth 1 -type f \( \
+                -name '*.service' -o \
+                -name '*.socket' -o \
+                -name '*.timer' -o \
+                -name '*.target' -o \
+                -name '*.path' -o \
+                -name '*.mount' -o \
+                -name '*.automount' -o \
+                -name '*.swap' -o \
+                -name '*.slice' \
+            \) | LC_ALL=C sort
+        )
+    fi
+
+    if ((${#units[@]} == 0)); then
+        echo "check-deploy: no systemd unit files found in $systemd_dir" >&2
+        failures=$((failures + 1))
+        return
+    fi
+
+    if ! command -v systemd-analyze >/dev/null 2>&1; then
+        if ((strict)); then
+            echo "check-deploy: systemd: failed (systemd-analyze not installed)" >&2
+            failures=$((failures + 1))
+        else
+            echo "check-deploy: systemd: skipped (systemd-analyze not installed)"
+        fi
+        return
+    fi
+
+    staging=$(mktemp -d "${TMPDIR:-/tmp}/check-deploy-systemd.XXXXXX")
+    mkdir -p "$staging/etc/systemd/system" "$staging/usr/lib/systemd/system"
+
+    # Provide minimal stubs for standard systemd special targets so offline
+    # verification under --root checks our units without depending on host paths.
+    local target
+    for target in \
+        basic.target \
+        default.target \
+        local-fs.target \
+        multi-user.target \
+        network.target \
+        network-online.target \
+        remote-fs.target \
+        shutdown.target \
+        sockets.target \
+        sysinit.target \
+        timers.target; do
+        printf '[Unit]\nDescription=Stub %s\n' "$target" >"$staging/usr/lib/systemd/system/$target"
+    done
+
+    local unit_names=() name
+    for file in "${units[@]}"; do
+        name=${file##*/}
+        cp -- "$file" "$staging/etc/systemd/system/$name"
+        stage_exec_stubs "$file" "$staging"
+        unit_names+=("$name")
+    done
+
+    local out="" status=0
+    set +e
+    out=$(systemd-analyze --root="$staging" verify --recursive-errors=no --man=no "${unit_names[@]}" 2>&1)
+    status=$?
+    set -e
+
+    # systemd-analyze verify can exit 0 after printing warnings such as
+    # "Unknown key name ..."; treat any diagnostic output as a failure too.
+    if ((status != 0)) || [[ -n $out ]]; then
+        if [[ -n $out ]]; then
+            printf '%s\n' "$out" >&2
+        fi
+        echo "check-deploy: systemd: failed ($systemd_dir)" >&2
+        failures=$((failures + 1))
+        return
+    fi
+
+    echo "check-deploy: systemd: ok ($systemd_dir)"
+}
+
+validate_compose
+validate_systemd
+
+if ((failures > 0)); then
+    exit 1
+fi
