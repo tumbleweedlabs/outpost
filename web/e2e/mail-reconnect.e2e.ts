@@ -16,7 +16,7 @@ test('pauses an account the server refuses, warns in every tab without a popup, 
   const sidebar = page.getByTestId('mail-sidebar');
   await expect(sidebar.getByText('Personal', { exact: true })).toBeVisible();
   const settings = await context.newPage();
-  await settings.goto('/settings/mail');
+  await settings.goto(`/settings/mail/${account.id}`);
   await expect(settings.getByTestId(`mail-account-${account.id}`)).toBeVisible();
   await expect(page.getByTestId('mail-rail-warning-dot')).toHaveCount(0);
 
@@ -35,7 +35,7 @@ test('pauses an account the server refuses, warns in every tab without a popup, 
 
   // The sidebar link opens the account's Reconnect form in Settings.
   await hint.getByRole('link', { name: 'Reconnect Personal' }).click();
-  await expect(page).toHaveURL(new RegExp(`/settings/mail#reconnect-${account.id}$`));
+  await expect(page).toHaveURL(new RegExp(`/settings/mail/${account.id}#reconnect-${account.id}$`));
   const form = page.getByRole('form', { name: 'Reconnect Personal' });
   await expect(form).toBeVisible();
 

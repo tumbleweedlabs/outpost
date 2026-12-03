@@ -13,7 +13,7 @@ import { preferencesQuery } from '../api/queries';
 import { toMarkdownFilename, type NoteDocument } from './api';
 import { useNoteSession } from './use-note-session';
 import { NoteConflictDiff } from './note-conflict-diff';
-import { leadingHeadingRange } from './frontmatter';
+import { leadingHeading, leadingHeadingRange } from './frontmatter';
 import { NoteMenuButton, type NoteMenuActions } from './note-actions';
 import { moveNoteWithUndo, NoteMoveDialog } from './move-dialog';
 import type { EditorMode } from './editor-buffer';
@@ -98,6 +98,7 @@ export function NoteEditorPane({
 
   const [titleValue, setTitleValue] = useState('');
   const [infoSlot, setInfoSlot] = useState<HTMLSpanElement | null>(null);
+  const [formatSlot, setFormatSlot] = useState<HTMLDivElement | null>(null);
   // When the body opens with `# <note title>`, that heading is the title: the
   // title field hides and editing the heading renames the file.
   // `synced` is the heading text the file name last matched; only an edit away from it renames.
@@ -249,7 +250,10 @@ export function NoteEditorPane({
 
   async function renameFromHeading() {
     if (bodyTitle?.id !== itemID) return;
-    const { heading, synced } = bodyTitle;
+    const { synced } = bodyTitle;
+    // Read the heading from the editor itself: the reported one can lag the last keystroke.
+    const view = editorViewRef.current;
+    const heading = view ? leadingHeading(view.state.doc.toString()) : bodyTitle.heading;
     // Only a heading the user edited renames, so a rename made elsewhere (Drive) is never undone.
     if (!heading?.trim() || heading === synced || !canDelete || !doc || problem || session.offline) return;
     const nextFileName = toMarkdownFilename(heading);
@@ -419,6 +423,8 @@ export function NoteEditorPane({
           <span id={pathID} className="sr-only" data-testid="note-path"><bdi>{doc.path}</bdi></span>
         </div>
 
+        <div ref={setFormatSlot} className="notes-format-slot" />
+
         <div className="notes-editor-controls">
           <span className="notes-save-status" role="status" data-testid="note-save-status">
             {problem ? 'Autosave paused' : session.offline
@@ -567,6 +573,7 @@ export function NoteEditorPane({
             editorViewRef={editorViewRef}
             openTemplate={prefs?.notes_templates_folder_id ? openTemplate : undefined}
             infoSlot={infoSlot}
+            formatSlot={formatSlot}
             onLeadingHeading={onLeadingHeading}
             highlight={highlight}
           />

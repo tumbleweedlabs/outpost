@@ -1,7 +1,7 @@
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { admin, blockExternalRequests, expect, post, previewPDF, regularUser, test } from './instance';
+import { admin, blockExternalRequests, expect, openAdminUser, post, previewPDF, regularUser, test } from './instance';
 import type { components } from '../src/api/schema';
 
 test.describe('Read-only Share Links', () => {
@@ -42,12 +42,12 @@ test.describe('Read-only Share Links', () => {
       expect((await page.request.get(download)).status()).toBe(200);
 
       await page.goto('/admin');
-      const user = page.getByTestId('admin-user-row').filter({ hasText: regularUser.email });
+      const user = await openAdminUser(page, regularUser.email);
       await user.getByRole('button', { name: 'Revoke all Share Links', exact: true }).click();
-      const confirmation = page.getByRole('dialog', { name: 'Revoke all Share Links?' });
+      const confirmation = page.getByRole('alertdialog', { name: /^Revoke all Share Links for / });
       await expect(confirmation.getByRole('button', { name: 'Cancel', exact: true })).toBeFocused();
       await confirmation.getByRole('button', { name: 'Revoke all Share Links', exact: true }).click();
-      await expect(user.getByRole('status')).toHaveText('Share Links revoked.');
+      await expect(page.getByText('Share Links revoked')).toBeVisible();
       expect((await page.request.get(download)).status()).toBe(404);
       await expect(shareRow).toContainText('Revoked');
       await expect(page.locator('main')).not.toContainText(/Private governance|Owner-only link label/);

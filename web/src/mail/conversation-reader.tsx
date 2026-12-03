@@ -1,4 +1,4 @@
-import { ArrowLeft, ChevronsDownUp, ChevronsUpDown, Paperclip, Star } from 'lucide-react';
+import { ChevronsDownUp, ChevronsUpDown, Paperclip, Star } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react';
 import {
   useMailConversation,
@@ -8,6 +8,7 @@ import {
   type MailConversationMessage,
 } from './api';
 import { MailAttachments } from './attachments';
+import { MailBackButton } from './back-button';
 import { MessageRecipients } from './message-header';
 import { InlineReply, MessageReplyButtons, ReplyShortcuts, useInlineHost, useInlineReplyFor, type ReplySource } from './compose/reply';
 import { formatAddressDisplay, formatFullDate, formatShortDate, senderInitial } from './format';
@@ -51,6 +52,8 @@ interface ConversationReaderProps {
   /** Set to this reader's read toggle, so the U shortcut does what its button does. */
   toggleReadRef?: RefObject<(() => void) | null>;
   onBack: () => void;
+  /** The list Back returns to, by name. */
+  backTo: string;
 }
 
 /**
@@ -69,6 +72,7 @@ export function ConversationReader({
   bar,
   toggleReadRef,
   onBack,
+  backTo,
 }: ConversationReaderProps) {
   const conversationQuery = useMailConversation(userID, threadID, includeTrash);
   const updateRead = useUpdateMailMessagesRead(userID);
@@ -159,10 +163,7 @@ export function ConversationReader({
   return (
     <article className="mail-reader">
       <header className="mail-reader-toolbar">
-        <button type="button" className="secondary-button mail-back-button" onClick={onBack}>
-          <ArrowLeft size={15} aria-hidden="true" />
-          <span>Back to list</span>
-        </button>
+        <MailBackButton to={backTo} onClick={onBack} />
         {bar?.({
           messages,
           unread: anyUnread || !newest,
@@ -279,7 +280,7 @@ function ConversationMessage({
             <span className="mail-unread-dot" aria-hidden="true" />
             <strong>{formatAddressDisplay(message.from)}</strong>
             {message.from?.name?.trim() && message.from.address && (
-              <span className="mail-sender-address">{message.from.address}</span>
+              <span className="mail-sender-address" title={message.from.address}>{message.from.address}</span>
             )}
           </span>
           {!open && message.snippet && <span className="mail-conversation-snippet">{message.snippet}</span>}

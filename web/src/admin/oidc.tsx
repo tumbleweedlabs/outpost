@@ -63,7 +63,7 @@ function OIDCForm({ settings, saved, clearSaved, save }: {
 
   return (
     <section className="settings-group" aria-labelledby="oidc-title" data-testid="admin-oidc">
-      <h2 id="oidc-title">OpenID Connect</h2>
+      <h2 id="oidc-title">Single sign-on</h2>
       <p>Use an external identity provider for Outpost sign-in.</p>
       <CopyValue label="Callback URL" value={settings.redirect_uri} />
       <form className="account-form" method="post" aria-labelledby="oidc-title" onSubmit={submit((form) => {

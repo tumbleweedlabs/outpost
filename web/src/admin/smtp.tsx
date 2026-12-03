@@ -92,7 +92,7 @@ function SMTPForm({
     <>
       <section className="settings-group" aria-labelledby="smtp-title" data-testid="admin-smtp">
         <div className="admin-smtp-header">
-          <h2 id="smtp-title">Outbound SMTP</h2>
+          <h2 id="smtp-title">Email delivery</h2>
           <span className={settings.configured ? 'admin-smtp-badge admin-smtp-badge--configured' : 'admin-smtp-badge'}>
             {settings.configured ? 'Configured' : 'Not configured'}
           </span>
