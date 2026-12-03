@@ -77,7 +77,7 @@ type Status = { text: string; error?: boolean } | null;
 // The composer. Docked, it is a non-modal popover dialog in the bottom-right
 // corner of the workspace shell, so the rest of the app stays usable beside
 // it and it stays open when the user switches pillars. Inline, a reply sits
-// at the top of the conversation it answers. Popped out, the same form fills
+// below the message it answers. Popped out, the same form fills
 // its own browser window.
 export function ComposeSheet({
   userID, session, mode = 'docked', onDone,
@@ -93,6 +93,7 @@ export function ComposeSheet({
   const setFlush = useCompose((s) => s.setFlush);
   const setSending = useCompose((s) => s.setSending);
   const dock = useCompose((s) => s.dock);
+  const setCapture = useCompose((s) => s.setCapture);
   const view = mode === 'docked' ? storedView : mode;
   const done = useCallback(() => (onDone ? onDone() : closeSession(session.key)), [onDone, closeSession, session.key]);
   const dialogRef = useRef<HTMLDialogElement>(null);
@@ -208,6 +209,24 @@ export function ComposeSheet({
       });
     };
   }, [dock, mode, session]);
+
+  // Inline, the reply scrolls into view below the message it answers,
+  // keeping as much of that message on screen as fits.
+  const inlineRef = useRef<HTMLElement>(null);
+  useEffect(() => {
+    if (mode === 'inline') inlineRef.current?.scrollIntoView({ block: 'nearest' });
+  }, [mode]);
+
+  // Docked, the sheet hands over what was typed if its reply goes back
+  // inline when the user returns to the conversation.
+  useEffect(() => {
+    if (mode !== 'docked') return undefined;
+    const capture = () => seedFromFields(latest.current, session);
+    setCapture(capture);
+    return () => {
+      if (useCompose.getState().capture === capture) setCapture(null);
+    };
+  }, [mode, session, setCapture]);
 
   useEffect(() => {
     const onHide = () => {
@@ -719,7 +738,7 @@ export function ComposeSheet({
   }
   if (mode === 'inline') {
     return (
-      <section className="compose-sheet" data-view="inline" data-testid="compose-sheet" data-dropping={drop.over ? '' : undefined} aria-labelledby={titleID} onKeyDown={onKeyDown}>
+      <section ref={inlineRef} className="compose-sheet" data-view="inline" data-testid="compose-sheet" data-dropping={drop.over ? '' : undefined} aria-labelledby={titleID} onKeyDown={onKeyDown}>
         {header}
         {form}
       </section>

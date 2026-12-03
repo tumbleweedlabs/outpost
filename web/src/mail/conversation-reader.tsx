@@ -8,11 +8,11 @@ import {
   type MailConversationMessage,
 } from './api';
 import { MailAttachments } from './attachments';
-import { InlineReply, MessageReplyButtons, ReplyShortcuts } from './compose/reply';
+import { MessageRecipients } from './message-header';
+import { InlineReply, MessageReplyButtons, ReplyShortcuts, useInlineHost, useInlineReplyFor } from './compose/reply';
 import { formatAddressDisplay, formatFullDate, formatShortDate, senderInitial } from './format';
 import { MailHTMLBody } from './html-body';
 import { MailInvitation } from './invitation';
-import { MailPeople } from './people/mail-person';
 import { MailSourceDialog } from './source-dialog';
 import { printReader } from './thread-bar';
 import './conversation-reader.css';
@@ -74,6 +74,13 @@ export function ConversationReader({
   const conversation = conversationQuery.data ?? null;
   const messages = useMemo(() => conversation?.messages ?? [], [conversation]);
   const newest = messages[0] ?? null;
+
+  // A reply sits right below the message it answers, so both stay in view.
+  useInlineHost(threadID);
+  const replyFor = useInlineReplyFor(threadID);
+  const replyIndex = replyFor === null
+    ? -1
+    : messages.findIndex((m) => m.id === replyFor || (m.copy_ids ?? []).includes(replyFor));
 
   // Which messages are open. A message seen for the first time opens when it
   // is the newest or unread; after that only the User opens or closes it.
@@ -208,10 +215,10 @@ export function ConversationReader({
             )}
           </header>
 
-          <InlineReply userID={userID} threadID={threadID} />
+          {replyFor !== null && replyIndex < 0 && <InlineReply userID={userID} threadID={threadID} />}
 
           <ol className="mail-conversation" aria-label="Messages, newest first">
-            {messages.map((m) => (
+            {messages.map((m, index) => (
               <li key={m.id}>
                 <ConversationMessage
                   userID={userID}
@@ -220,6 +227,7 @@ export function ConversationReader({
                   open={!!openIDs[m.id]}
                   onToggle={(open) => setOpenIDs((prev) => (prev[m.id] === open ? prev : { ...prev, [m.id]: open }))}
                 />
+                {index === replyIndex && <InlineReply userID={userID} threadID={threadID} />}
               </li>
             ))}
           </ol>
@@ -267,8 +275,8 @@ function ConversationMessage({
           <span className="mail-conversation-from">
             <span className="mail-unread-dot" aria-hidden="true" />
             <strong>{formatAddressDisplay(message.from)}</strong>
-            {open && message.from?.address && (
-              <span className="mail-sender-address">&lt;{message.from.address}&gt;</span>
+            {message.from?.name?.trim() && message.from.address && (
+              <span className="mail-sender-address">{message.from.address}</span>
             )}
           </span>
           {!open && message.snippet && <span className="mail-conversation-snippet">{message.snippet}</span>}
@@ -310,36 +318,11 @@ function ConversationMessageBody({ userID, messageID, replies }: { userID: strin
       </div>
     );
   }
-  const senders = message.from_list?.length ? message.from_list : message.from?.address ? [message.from] : [];
   return (
     <div className="mail-conversation-content">
       <div className="mail-message-card-head">
-      <div className="mail-recipient-line">
-        {senders.length > 0 && <MailPeople userID={userID} label="From" people={senders} />}
-        {(message.to?.length ?? 0) > 0 && (
-          <>
-            {senders.length > 0 && <span aria-hidden="true">·</span>}
-            <MailPeople userID={userID} label="To" people={message.to} />
-          </>
-        )}
-        {(message.cc?.length ?? 0) > 0 && (
-          <>
-            <span aria-hidden="true">·</span>
-            <MailPeople userID={userID} label="Cc" people={message.cc} />
-          </>
-        )}
-        {(message.bcc?.length ?? 0) > 0 && (
-          <>
-            <span aria-hidden="true">·</span>
-            <MailPeople userID={userID} label="Bcc" people={message.bcc} />
-          </>
-        )}
-        <span aria-hidden="true">·</span>
-        <time dateTime={message.sent_at || message.received_at}>
-          {formatFullDate(message.sent_at || message.received_at)}
-        </time>
-      </div>
-      {replies}
+        <MessageRecipients userID={userID} message={message} />
+        {replies}
       </div>
       <MailInvitation userID={userID} messageID={message.id} />
 

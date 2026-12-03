@@ -3,10 +3,15 @@ INSERT INTO contact_groups (id, workspace_id, address_book_id, uid, name, card, 
 VALUES (?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT DO NOTHING RETURNING *;
 
+-- member_count counts members that are Contacts in the same book.
 -- name: ListContactGroups :many
-SELECT id, address_book_id, name, version FROM contact_groups
-WHERE workspace_id = ? AND address_book_id = ? AND id > ?
-ORDER BY id LIMIT ?;
+SELECT g.id, g.address_book_id, g.name, g.version, (
+    SELECT count(*) FROM contact_group_members m
+    JOIN contacts c ON c.workspace_id = g.workspace_id AND c.address_book_id = g.address_book_id AND c.uid = m.member_uid
+    WHERE m.group_id = g.id
+) AS member_count FROM contact_groups g
+WHERE g.workspace_id = ? AND g.address_book_id = ? AND g.id > ?
+ORDER BY g.id LIMIT ?;
 
 -- name: GetContactGroup :one
 SELECT * FROM contact_groups WHERE workspace_id = ? AND id = ?;
