@@ -124,9 +124,11 @@ dependency attributions, and exact Debian source links for the bundled packages.
 Debian package license files are under `/usr/share/doc/<package>/copyright`.
 
 `bash scripts/test-docker.sh` needs Docker Compose, curl and jq. It builds
-the image, tests actual HEIC, TIFF, PDF, and video previews, and checks setup
-and sign-in across a restart and container replacement using a disposable
-Compose project. It also creates a Calendar event and a Contact, finds them
+the image and runs it with the dev `compose.yaml`, or with the reference stack
+in `deploy/` when you add `--compose reference`, in a disposable Compose
+project. It runs `outpost doctor`, tests actual HEIC, TIFF, PDF, and video
+previews, and checks setup and sign-in across a restart and container
+replacement. It also creates a Calendar event and a Contact, finds them
 through search, and reads them over CalDAV and CardDAV with an App Password,
 and checks that Mail answers with no Mail Accounts connected.
 Set `OUTPOST_IMAGE` to an image tag to test that image instead of building
