@@ -37,6 +37,9 @@ func (s *Service) registerComposeJobs(mgr *jobs.Manager) error {
 	if err := mgr.Register(KindSendMessage, jobs.PoolIO, s.endsQuietlyOnRemoval(s.runSendMessageJob)); err != nil {
 		return err
 	}
+	if err := mgr.RegisterOnFailed(KindSendMessage, s.failOutboxOnJobFailureTx); err != nil {
+		return err
+	}
 	if err := mgr.Register(KindSyncDraft, jobs.PoolIO, s.endsQuietlyOnRemoval(s.runSyncDraftJob)); err != nil {
 		return err
 	}
@@ -455,4 +458,84 @@ func (s *Service) retryOutbox(ctx context.Context, row sqlcgen.MailOutbox, detai
 		}
 		return q.GetMailOutbox(ctx, sqlcgen.GetMailOutboxParams{WorkspaceID: row.WorkspaceID, ID: row.ID})
 	})
+}
+
+// failOutboxOnJobFailureTx runs inside the same write transaction that marks a
+// mail.send job failed (either after its final/permanent error or when its last
+// lease expires). If the Outbox entry is still queued or sending, it marks it
+// failed so the User can Retry, Edit as draft, or Discard instead of seeing
+// "Sending…" forever.
+func (s *Service) failOutboxOnJobFailureTx(ctx context.Context, q *sqlcgen.Queries, job jobs.Job, cause error) error {
+	var payload sendMessagePayload
+	if err := json.Unmarshal(job.Payload, &payload); err != nil || payload.OutboxID == "" {
+		return nil
+	}
+	row, err := q.GetMailOutbox(ctx, sqlcgen.GetMailOutboxParams{
+		WorkspaceID: job.WorkspaceID,
+		ID:          payload.OutboxID,
+	})
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if row.Status != OutboxQueued && row.Status != OutboxSending {
+		return nil
+	}
+	detail := outboxFailureDetail(row, cause)
+	if err := q.MarkMailOutboxFailed(ctx, sqlcgen.MarkMailOutboxFailedParams{
+		LastError:   detail,
+		UpdatedAt:   db.FormatTime(s.clock.Now().UTC()),
+		WorkspaceID: row.WorkspaceID,
+		ID:          row.ID,
+	}); err != nil {
+		return err
+	}
+	updated, err := q.GetMailOutbox(ctx, sqlcgen.GetMailOutboxParams{
+		WorkspaceID: row.WorkspaceID,
+		ID:          row.ID,
+	})
+	if err != nil {
+		return err
+	}
+	change, err := s.appendOutboxChangeTx(ctx, q, updated)
+	if err != nil {
+		return err
+	}
+	db.AfterCommit(ctx, func() { s.notifyChanges([]wsync.Change{change}) })
+	return nil
+}
+
+func outboxFailureDetail(row sqlcgen.MailOutbox, cause error) string {
+	if errors.Is(cause, jobs.ErrLeaseExpired) {
+		switch {
+		case row.SmtpAcceptedAt != "":
+			return "The mail server accepted this email, so it was sent, but Outpost stopped before finishing. Use Retry to finish saving it, or Discard to remove this entry."
+		case row.Status == OutboxSending:
+			return "Outpost stopped before sending finished, so this email may have been sent. Check your Sent folder before trying again."
+		default:
+			return "Outpost stopped before sending could start. Use Retry to try again."
+		}
+	}
+	var base string
+	switch {
+	case row.SmtpAcceptedAt != "":
+		base = "The mail server accepted this email, so it was sent, but Outpost could not finish saving it. Use Retry to finish saving it, or Discard to remove this entry."
+	case row.Status == OutboxSending:
+		base = "Sending did not finish cleanly, so this email may have been sent. Check your Sent folder before trying again."
+	default:
+		base = "Outpost could not start sending this email. Use Retry to try again."
+	}
+	detail := ""
+	if cause != nil {
+		detail = cause.Error()
+	}
+	if detail == "" {
+		detail = row.LastError
+	}
+	if detail != "" {
+		return fmt.Sprintf("%s (%s)", base, detail)
+	}
+	return base
 }
