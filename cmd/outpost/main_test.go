@@ -1,9 +1,11 @@
 package main_test
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -28,6 +30,33 @@ func TestPureGoBinaryBuildOpenAPIDumpAndServeShutdown(t *testing.T) {
 	buildCmd.Env = append(os.Environ(), "CGO_ENABLED=0")
 	if out, err := buildCmd.CombinedOutput(); err != nil {
 		t.Fatalf("CGO_ENABLED=0 go build failed: %v\n%s", err, string(out))
+	}
+
+	// 0. Verify real-binary exit codes for help, missing command, and unknown command.
+	runBin := func(args ...string) (int, string, string) {
+		t.Helper()
+		cmd := exec.CommandContext(t.Context(), binPath, args...)
+		var stdout, stderr bytes.Buffer
+		cmd.Stdout = &stdout
+		cmd.Stderr = &stderr
+		err := cmd.Run()
+		if err == nil {
+			return 0, stdout.String(), stderr.String()
+		}
+		var exitErr *exec.ExitError
+		if !errors.As(err, &exitErr) {
+			t.Fatalf("run outpost %v: unexpected error %v", args, err)
+		}
+		return exitErr.ExitCode(), stdout.String(), stderr.String()
+	}
+	if code, stdout, stderr := runBin("--help"); code != 0 || stderr != "" || !strings.Contains(stdout, "Usage:") || !strings.Contains(stdout, "outpost serve") {
+		t.Fatalf("--help: code=%d stdout=%q stderr=%q", code, stdout, stderr)
+	}
+	if code, stdout, stderr := runBin(); code != 1 || stdout != "" || !strings.Contains(stderr, "outpost: missing command") {
+		t.Fatalf("no args: code=%d stdout=%q stderr=%q", code, stdout, stderr)
+	}
+	if code, stdout, stderr := runBin("no-such-command"); code != 1 || stdout != "" || !strings.Contains(stderr, `outpost: unknown command "no-such-command"`) {
+		t.Fatalf("unknown command: code=%d stdout=%q stderr=%q", code, stdout, stderr)
 	}
 
 	// 1. Verify `outpost openapi dump` outputs a valid OpenAPI 3.1 document without needing a DB.

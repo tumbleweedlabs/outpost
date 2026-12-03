@@ -306,6 +306,7 @@ func NewRouter(deps Dependencies) (*Router, error) {
 	adminAPI.UseMiddleware(adminMiddleware)
 	adminStepUpAPI := huma.NewGroup(adminAPI)
 	adminStepUpAPI.UseMiddleware(humaStepUpMiddleware(api, deps.Clock))
+	adminRoot := root.With(requireAdminMiddleware(deps.Authenticator, deps.Config))
 	registerAdminUsers(adminAPI, adminStepUpAPI, deps)
 	registerAdminWorkspaceStorage(adminAPI, adminStepUpAPI, deps)
 	registerAdminInvites(adminAPI, deps)
@@ -314,6 +315,11 @@ func NewRouter(deps Dependencies) (*Router, error) {
 	registerSyncOAuthApplications(adminAPI, adminStepUpAPI, deps)
 	registerAdminStorageSettings(adminAPI, adminStepUpAPI, deps)
 	registerAdminStorageUsage(adminAPI, adminStepUpAPI, deps)
+	registerAdminSystem(adminRoot, api, adminAPI, adminStepUpAPI, deps)
+	registerAdminJobs(adminRoot, api, adminAPI, adminStepUpAPI, deps)
+	registerAdminAuditLog(adminRoot, api, adminAPI, adminStepUpAPI, deps)
+	registerAdminBackups(adminRoot, api, adminAPI, adminStepUpAPI, deps)
+	registerAdminSMTP(adminRoot, api, adminAPI, adminStepUpAPI, deps)
 	registerOIDCRoutes(root, authedAPI, stepUpAPI, adminAPI, adminStepUpAPI, deps)
 	mail.RegisterRoutes(mail.RouteDeps{
 		Root:           root,
@@ -509,6 +515,20 @@ func writeJSON(w http.ResponseWriter, status int, payload any) {
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(payload)
+}
+
+func requireAdminMiddleware(authFn func() authctx.Authenticator, cfgFn func() *config.Config) func(http.Handler) http.Handler {
+	requireAuth := RequireAuthMiddleware(authFn, cfgFn)
+	return func(next http.Handler) http.Handler {
+		return requireAuth(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			p, ok := authctx.FromContext(r.Context())
+			if !ok || !p.IsAdmin {
+				WriteProblem(w, r, NewProblem(http.StatusForbidden, "admin_required", auth.ErrAdminRequired.Error()))
+				return
+			}
+			next.ServeHTTP(w, r)
+		}))
+	}
 }
 
 func recoverMiddleware(logger *slog.Logger) func(http.Handler) http.Handler {
