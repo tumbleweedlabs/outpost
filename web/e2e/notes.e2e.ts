@@ -275,6 +275,21 @@ test.describe('Notes and standalone Drive Markdown', () => {
     await page.keyboard.type('Apple');
     await page.keyboard.press('Enter');
     await expect(page.getByTestId('note-path')).toHaveText('Notes/Trashy/Apple.md');
+
+    // When the title is the body's heading, Rename selects the heading's text.
+    await mkdir(join(folder, '..', 'Titled'), { recursive: true });
+    await writeFile(join(folder, '..', 'Titled', 'Delta.md'), '  # Delta #\n\nBody\n');
+    await post(context, origin, '/drive/rescan');
+    await page.getByRole('navigation', { name: 'Note Folders' }).getByRole('button', { name: 'Titled', exact: true }).click();
+    await list.getByRole('link', { name: /^Delta/ }).click();
+    await expect(titleInput).toBeHidden();
+    await pane.getByRole('button', { name: 'Actions for Delta', exact: true }).click();
+    await page.getByRole('menu', { name: 'Actions for Delta' }).getByRole('menuitem', { name: 'Rename' }).click();
+    await expect(editor).toBeFocused();
+    await expect.poll(() => page.evaluate(() => getSelection()?.toString())).toBe('Delta');
+    await page.keyboard.type('Echo');
+    await list.getByRole('link', { name: /^Delta/ }).focus();
+    await expect(page.getByTestId('note-path')).toHaveText('Notes/Titled/Echo.md');
   });
 
   test('shows one title, writes in a proportional reading column, and keeps a heading title byte-identical', async ({ page, context, origin, dataDir }) => {

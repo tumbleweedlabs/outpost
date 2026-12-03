@@ -18,9 +18,17 @@ export function frontmatterRange(source: string): FrontmatterRange | undefined {
 
 /** The text of a level-1 heading on the first non-blank line after the frontmatter. */
 export function leadingHeading(source: string): string | null {
+  return leadingHeadingRange(source)?.text ?? null;
+}
+
+/** Where that heading's text sits in the source, without its `#` marks. */
+export function leadingHeadingRange(source: string): { from: number; to: number; text: string } | null {
   const range = frontmatterRange(source);
-  const body = source.slice(range ? range.bodyFrom : source.startsWith('\uFEFF') ? 1 : 0);
-  const line = /^(?:[ \t]*\r?\n)*([^\r\n]*)/.exec(body)![1]!;
-  const match = /^ {0,3}#[ \t]+(.*?)(?:[ \t]+#+)?[ \t]*$/.exec(line);
-  return match && match[1] ? match[1] : null;
+  const start = range ? range.bodyFrom : source.startsWith('\uFEFF') ? 1 : 0;
+  const lineStart = start + /^(?:[ \t]*\r?\n)*/.exec(source.slice(start))![0].length;
+  const line = /^[^\r\n]*/.exec(source.slice(lineStart))![0];
+  const match = /^( {0,3}#[ \t]+)(.*?)(?:[ \t]+#+)?[ \t]*$/.exec(line);
+  if (!match || !match[2]) return null;
+  const from = lineStart + match[1]!.length;
+  return { from, to: from + match[2].length, text: match[2] };
 }
