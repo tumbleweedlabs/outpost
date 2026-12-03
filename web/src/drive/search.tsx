@@ -6,6 +6,7 @@ import { apiClient } from '../api/client';
 import { APIError, requireData } from '../api/result';
 import type { components, operations } from '../api/schema';
 import { Menu as BaseMenu } from '@base-ui/react/menu';
+import { IconButton } from '../components/ui/icon-button';
 import { Menu, MenuTrigger } from '../components/ui/menu';
 import { DriveEntryCheckbox, DriveEntryContextMenu, driveEntrySelectionProps, type DriveEntrySelection } from './entries';
 import { isIndexing } from './listing';
@@ -235,10 +236,8 @@ export function DriveSearchBar({
           )}
         </div>
       </form>
-      <Menu side="bottom" trigger={<MenuTrigger className="icon-button" aria-label="Search filters" title="Search filters"
-        data-active={!!(params.type || params.scope || params.hidden) || undefined}>
-        <ListFilter size={17} aria-hidden="true" />
-      </MenuTrigger>}>
+      <Menu side="bottom" trigger={<MenuTrigger render={<IconButton icon={ListFilter} label="Search filters"
+        data-active={!!(params.type || params.scope || params.hidden) || undefined} />} />}>
         {typeChips.map((chip) => (
           <BaseMenu.CheckboxItem key={chip.value} className="menu-item drive-search-filter" checked={params.type === chip.value}
             closeOnClick onCheckedChange={() => toggleType(chip.value)}>{chip.label}</BaseMenu.CheckboxItem>
