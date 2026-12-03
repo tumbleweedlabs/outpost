@@ -465,16 +465,19 @@ test('shows a followed Address Book to native DAV clients only after the User tu
   });
   expect(put.status).toBe(403);
 
-  // The Contacts sidebar holds the same switch.
+  // The book's menu in the Contacts sidebar holds the same switch.
   await page.goto('/contacts');
   await page.getByRole('button', { name: 'People · Read only' }).click();
-  const sidebarSwitch = page.getByRole('switch', { name: 'Show People to DAV clients' });
+  await page.getByRole('button', { name: 'More actions for People' }).click();
+  const sidebarSwitch = page.getByRole('menuitemcheckbox', { name: 'Show People to DAV clients' });
   await expect(sidebarSwitch).toBeChecked();
-  // The switch flips at once; wait for the server to save the change.
+  // Wait for the server to save the change.
   const saved = page.waitForResponse((r) => r.url().endsWith('/dav-exposure') && r.request().method() === 'POST');
-  await sidebarSwitch.uncheck();
+  await sidebarSwitch.click();
   expect((await saved).status()).toBe(200);
+  await expect(page.getByTestId('toast').filter({ hasText: 'People is hidden from DAV clients' })).toBeVisible();
   await expect(sidebarSwitch).not.toBeChecked();
+  await page.keyboard.press('Escape');
   expect(await listed()).not.toContain(people);
   expect((await native(people, { method: 'PROPFIND', headers: { Depth: '0' } })).status).toBe(404);
   await page.goto('/settings/sync-dav');

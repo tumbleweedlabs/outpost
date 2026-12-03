@@ -1,3 +1,6 @@
+@reference "../styles.css";
+
+@layer components.contacts {
 .contacts-surface {
   flex: 1;
   min-width: 0;
@@ -11,7 +14,7 @@
   flex: 1;
   min-height: 0;
 }
-.contacts-list, .contacts-detail, .contacts-books {
+.contacts-list, .contacts-detail {
   padding: 1rem;
   min-width: 0;
   overflow: auto;
@@ -21,25 +24,18 @@
   flex-direction: column;
   border-inline-end: 1px solid var(--border-hairline);
 }
-.contacts-list-actions, .contacts-books form, .contact-edit fieldset, .contact-identity-field {
+.contact-edit fieldset, .contact-identity-field {
   display: grid;
   gap: .5rem;
 }
-.contacts-books nav {
-  margin-block-end: 1rem;
-}
-.contacts-book-dav {
-  display: block;
-  padding-block: .25rem;
-  font-size: .875rem;
-}
-.contacts-books button, .contacts-surface button {
+.contacts-surface button {
   min-height: 2.5rem;
 }
+/* The list fills what is left of its pane and scrolls on its own. */
 .contacts-list-scroll {
-  max-height: clamp(12rem, 60dvh, 48rem);
+  flex: 1 1 12rem;
   overflow: auto;
-  min-height: 0;
+  min-height: 12rem;
 }
 .contacts-list-scroll ul {
   position: relative;
@@ -55,7 +51,7 @@
   width: 100%;
   text-align: start;
 }
-.contacts-books [aria-current], .contacts-list-scroll [aria-current] {
+.contacts-list-scroll [aria-current] {
   font-weight: 700;
   background-color: var(--selection-bg);
 }
@@ -146,7 +142,7 @@
 [data-pillar="contacts"] .pillar-sidebar {
   overflow: auto;
 }
-.contacts-books input, .contacts-surface input, .contacts-surface textarea, .contacts-surface select {
+.contacts-surface input, .contacts-surface textarea, .contacts-surface select {
   min-width: 0;
   width: 100%;
   border: 1px solid var(--border-hairline);
@@ -154,14 +150,14 @@
   background: var(--bg-canvas);
   padding: .5rem;
 }
-.contacts-books button, .contacts-surface button {
+.contacts-surface button {
   border-radius: .375rem;
   padding-inline: .75rem;
 }
-.contacts-books button:hover, .contacts-surface button:hover {
+.contacts-surface button:hover {
   background: var(--bg-hover);
 }
-.contacts-books button[type="submit"], .contacts-surface button[type="submit"] {
+.contacts-surface button[type="submit"] {
   color: var(--accent-text);
   background: var(--selection-bg);
 }
@@ -174,7 +170,7 @@
   }
 }
 @media (pointer: coarse) {
-  .contacts-books button, .contacts-surface button, .contacts-surface select {
+  .contacts-surface button, .contacts-surface select, .contacts-nav-item {
     min-height: 44px;
   }
 }
@@ -326,4 +322,134 @@
 
 .contacts-search li button[aria-current] {
   background-color: var(--selection-bg);
+}
+
+/* Sidebar: Address Books and their Groups, each with a count and a ⋯ menu. */
+.contacts-nav-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: .5rem;
+  padding-inline-start: .5rem;
+}
+.contacts-nav-heading h2 {
+  font-size: .75rem;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: .04em;
+  color: var(--text-muted);
+}
+.contacts-nav-list, .contact-groups-sidebar ul {
+  display: grid;
+  gap: 1px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.contacts-nav-row {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  border-radius: .375rem;
+}
+.contacts-nav-item {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: .5rem;
+  min-width: 0;
+  min-height: 2rem;
+  padding-inline: .5rem;
+  border-radius: .375rem;
+  font-size: .875rem;
+  font-weight: 500;
+  text-align: start;
+  color: var(--text-secondary);
+}
+.contacts-nav-item svg {
+  flex: none;
+  color: var(--text-muted);
+}
+.contacts-nav-item:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+.contacts-nav-item[aria-current="true"] {
+  background: var(--selection-bg);
+  color: var(--accent-text);
+  font-weight: 600;
+}
+.contacts-nav-item[aria-current="true"] svg {
+  color: currentColor;
+}
+.contacts-nav-label {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.contacts-nav-label small {
+  font-weight: 400;
+  color: var(--text-muted);
+}
+.contacts-nav-count {
+  flex: none;
+  font-size: .75rem;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-muted);
+}
+/* The ⋯ button shows on hover or focus; touch screens always show it. */
+.contacts-nav-more {
+  opacity: 0;
+}
+.contacts-nav-row:hover .contacts-nav-more,
+.contacts-nav-row:focus-within .contacts-nav-more,
+.contacts-nav-more[data-popup-open] {
+  opacity: 1;
+}
+@media (hover: none) {
+  .contacts-nav-more {
+    opacity: 1;
+  }
+}
+
+/* List header: New contact and ⋯ on one line, then search, then count and sort. */
+.contacts-list-head {
+  display: flex;
+  align-items: center;
+  justify-content: end;
+  gap: .5rem;
+  margin-block-end: .5rem;
+}
+.contacts-list-head .primary-button {
+  margin-inline-end: auto;
+  padding-inline: .875rem;
+  font-weight: 600;
+}
+.contacts-surface .contacts-list-head .primary-button {
+  background: var(--accent);
+  color: var(--accent-fg);
+}
+.contacts-list-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: .5rem;
+  margin-block-end: .25rem;
+  font-size: .8125rem;
+  color: var(--text-muted);
+}
+.contacts-surface .contacts-list-meta select {
+  width: auto;
+  min-height: 2rem;
+  padding: .125rem .375rem;
+  border-color: transparent;
+  background: none;
+  font-size: .8125rem;
+  color: var(--text-secondary);
+}
+.contacts-surface .contacts-list-meta select:hover {
+  background: var(--bg-hover);
+}
 }

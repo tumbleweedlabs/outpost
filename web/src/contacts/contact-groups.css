@@ -1,21 +1,26 @@
+@reference "../styles.css";
+
+@layer components.contacts {
 .contact-groups-sidebar {
-  padding-inline-start: .625rem;
-  margin-inline-start: .75rem;
-  margin-block: .25rem .75rem;
+  display: grid;
+  gap: 1px;
+  padding-inline-start: .5rem;
+  margin-inline-start: 1rem;
+  margin-block: .125rem .5rem;
   border-inline-start: 1px solid var(--border-hairline);
 }
-.contact-groups-sidebar h3, .contact-imported-categories h3 {
+.contacts-nav-add {
+  color: var(--text-muted);
+}
+.contact-imported-categories h3 {
   margin-block: .5rem .25rem;
   font-size: .875rem;
   font-weight: 600;
 }
-.contact-groups-sidebar ul, .contact-group-chips {
+.contact-group-chips {
   list-style: none;
   margin: 0;
   padding: 0;
-}
-.contact-groups-sidebar .section-link {
-  overflow-wrap: anywhere;
 }
 .contact-groups-actions, .contact-group-chips {
   display: flex;
@@ -64,4 +69,5 @@
 .contacts-list-scroll .contact-checkbox + button {
   flex: 1;
   min-width: 0;
+}
 }
