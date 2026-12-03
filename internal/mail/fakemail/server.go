@@ -26,6 +26,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/emersion/go-imap/v2"
@@ -158,8 +159,9 @@ type Account struct {
 	mu         sync.RWMutex
 	specialUse map[string][]imap.MailboxAttr
 
-	modseq modseqTracker
-	conns  connTracker
+	modseq        modseqTracker
+	conns         connTracker
+	bulkSeedBatch atomic.Uint64
 }
 
 // SeedMessage defines structured fields for Account.DeliverMessage.
