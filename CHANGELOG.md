@@ -1,5 +1,44 @@
 # Changelog
 
+## v1.0.0-rc.1
+
+The first release candidate for v1.0.0. It adds the tools for running an
+Instance: Admin screens for the system, jobs, audit log, backups and outbound
+mail, backups that run by themselves, a restore that can be undone, and
+release files for Docker and bare metal. See the
+[v1.0.0-rc.1 release verification](docs/releases/v1.0.0-rc.1.md) for the
+upgrade steps and checks.
+
+- **Admin → System** shows health, the version, storage, free disk space,
+  media tools, Storage Backends, charts of recent load and a live log tail.
+- **Admin → Jobs** shows the queues and the failed and queued jobs, with
+  Retry and Cancel.
+- **Admin → Audit Log** has filters and JSON and CSV export.
+- **Admin → Outbound SMTP** holds the mail server the Instance sends its own
+  email through, with a test email. With it set up, a Workspace's owner and
+  the Admins get one email at 85% of the Workspace's storage limit and one at
+  100%. Uploads are never blocked.
+- `outpost backup` and `outpost backup verify` write and check a backup. An
+  Instance backs itself up once a day and keeps the newest seven. **Admin →
+  Backups** lists them and starts one.
+- `outpost restore` puts a backup back and checks the index against the
+  files on disk. An interrupted restore stops the Instance from starting
+  until it is finished or undone with `outpost restore --undo`.
+- `outpost doctor` checks an Instance, `outpost keys rotate` changes the
+  Master Key, `outpost search reindex` rebuilds the search index, and
+  `outpost config check` and `outpost config dump --redacted` validate and
+  print the settings. `docs/configuration.md` lists every setting.
+- Prometheus metrics on their own port, off by default.
+- Releases now ship static binaries for Linux x86-64, Linux arm64 and macOS
+  on Apple silicon, a Docker image for both Linux architectures, checksums
+  and license notices. `deploy/` has a reference Compose file with Caddy and
+  systemd units.
+- Fixed: a flag change made just before or during a move now reaches the
+  provider.
+- Fixed: an Outbox entry no longer stays on "Sending" when Outpost stops
+  during every attempt.
+- Built with Go 1.27.4.
+
 ## v0.3.0-beta
 
 This release adds Email. A User connects the mailboxes they already have
