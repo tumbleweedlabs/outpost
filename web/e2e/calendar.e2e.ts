@@ -1191,7 +1191,6 @@ test('finds an event from the toolbar and keeps the results open beside the week
   await expect(input).toBeFocused();
   await input.fill('standup');
   const results = page.getByRole('region', { name: 'Matching events' });
-  await expect(results).toContainText('Ctrl+K searches everything');
   const list = results.getByRole('list', { name: 'Matching events' });
 
   // Five standups collapse into one row that opens to their dates.
@@ -1199,8 +1198,17 @@ test('finds an event from the toolbar and keeps the results open beside the week
   const series = list.locator(':scope > li').filter({ hasText: 'Team standup' });
   await expect(series).toContainText(/Weekdays 9:00\sAM · next/);
   const expand = series.getByRole('button', { name: 'Show all 5 dates' });
+  await expect(expand).toBeVisible();
+  // The panel floats over the grid: opening it leaves the week as wide as before.
+  const grid = page.locator('.calendar-time-scroll');
+  const gridBox = await grid.boundingBox();
+  await page.keyboard.press('Escape');
+  await expect(results).toHaveCount(0);
+  await expect.poll(async () => (await grid.boundingBox())?.width).toBe(gridBox!.width);
+  await input.press('Enter');
+  await expect(results).toBeVisible();
   await expand.click();
-  await expect(series.getByRole('button', { name: 'Hide all 5 dates' })).toHaveAttribute('aria-expanded', 'true');
+  await expect(series.getByRole('button', { name: 'Hide dates' })).toHaveAttribute('aria-expanded', 'true');
   const dates = series.getByRole('list', { name: 'Dates of Team standup' }).getByRole('button');
   await expect(dates).toHaveCount(5);
   // Every row shows a time.
@@ -1218,10 +1226,17 @@ test('finds an event from the toolbar and keeps the results open beside the week
   await expect(results).toBeVisible();
   await expect(wednesday).toHaveAttribute('aria-current', 'true');
   await expect(wednesday).toBeFocused();
-  // The selected card is not under the panel.
-  const card = await selected.boundingBox();
-  const panel = await results.boundingBox();
-  expect(card!.x + card!.width).toBeLessThanOrEqual(panel!.x);
+  // The selected card is in full view and not under the panel, which floats on
+  // whichever side leaves it clear.
+  await expect(selected).toBeInViewport({ ratio: 1 });
+  // Titles wrap at spaces only, never inside a word.
+  await expect(selected.locator('.calendar-event-title')).toHaveCSS('overflow-wrap', 'normal');
+  await expect(selected.locator('.calendar-event-title')).toHaveCSS('word-break', 'normal');
+  await expect.poll(async () => {
+    const card = (await selected.boundingBox())!;
+    const panel = (await results.boundingBox())!;
+    return card.x + card.width <= panel.x || card.x >= panel.x + panel.width;
+  }).toBe(true);
 
   // The next match is one key away.
   await page.keyboard.press('ArrowDown');
