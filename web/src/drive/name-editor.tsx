@@ -57,6 +57,8 @@ export function DriveNameEditor({ name = '', kind, label, save, cancel }: {
   function onKeyDown(event: KeyboardEvent<HTMLInputElement>) {
     // Keys typed here belong to the field, not the list around it.
     event.stopPropagation();
+    // Enter and Escape belong to an input method while it is composing text.
+    if (event.nativeEvent.isComposing) return;
     if (event.key === 'Enter') {
       event.preventDefault();
       void commit();
