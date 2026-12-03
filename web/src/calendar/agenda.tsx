@@ -16,10 +16,10 @@ import { savePreferences } from '../settings/save-preferences';
 import { useShortcuts } from '../shortcuts/use-shortcuts';
 import { configuredShortcuts, type ShortcutActionId } from '../shortcuts/registry';
 import {
-  addDays, birthdaysCalendar, calendarViews, formatDate, preferredCalendarClock, scheduleEvents, stepDate, visibleDays,
+  addDays, birthdaysCalendar, calendarViews, formatDate, preferredCalendarClock, scheduleEvents, stepDate, visibleDays, wallMinutes,
   type BirthdayOccurrence, type CalendarEvent as Event, type CalendarResource as Calendar, type CalendarSearch, type CalendarView, type ScheduledEvent,
 } from './dates';
-import { EventDialog } from './event-dialog';
+import { EventDialog, type CreateDetails } from './event-dialog';
 import { changeEventTiming, getCalendarEvent } from './event-mutation';
 import type { GridCreateTime, GridTimeChange } from './event-timing';
 import { CalendarColorChoice } from './color-choice';
@@ -27,13 +27,16 @@ import { CalendarImportDialog } from './import-dialog';
 import { MiniMonth } from './mini-month';
 import { nextCalendarColor } from './palette';
 import { AgendaList, calendarColor, MonthGrid, TimeGrid } from './schedule';
+import { QuickCreate, type CreateDraft } from './quick-create';
+import { wallTime } from './quick-time';
 import { CalendarSearchPanel } from './search';
 import './calendar.css';
 
 type Page<T> = { items: T[] | null; next_cursor: string | null };
 const viewNames = { day: 'Day', week: 'Week', month: 'Month', agenda: 'Agenda' };
 const narrowQuery = '(width < 768px)';
-type EventForm = { selection: Event | 'new'; createTime?: GridCreateTime; timeChange?: GridTimeChange };
+type EventTiming = { createTime?: GridCreateTime; timeChange?: GridTimeChange; createDetails?: CreateDetails };
+type EventForm = { selection: Event | 'new' } & EventTiming;
 
 function eventFormKey({ selection, timeChange }: EventForm) {
   return selection === 'new' ? 'new' : JSON.stringify([selection.id, selection.recurrence_id, timeChange]);
@@ -149,6 +152,11 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
   });
   const [calendarForm, setCalendarForm] = useState<Calendar | 'new'>();
   const [localEvent, setEventForm] = useState<EventForm>();
+  // A new event placed on the time grid, edited in a popover beside it.
+  const [draft, setDraft] = useState<CreateDraft>();
+  // The event last opened or created, highlighted on the grid.
+  const [selected, setSelected] = useState<string>();
+  const focusSelected = useRef(false);
   // Reminder and Command Palette links usually point into the loaded period.
   // Search results and other links outside it are read directly.
   const listedEvent = search.event && !searching ? events.data?.items.find((item) =>
@@ -225,10 +233,12 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
     onNavigate({ view: search.view, date: search.date, q: search.q });
   }, [onNavigate, search.view, search.date, search.q]);
 
-  const openEvent = useCallback((selection: Event | 'new', timing?: { createTime?: GridCreateTime; timeChange?: GridTimeChange }) => {
+  const openEvent = useCallback((selection: Event | 'new', timing?: EventTiming) => {
     returnFocus.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     retry.current = undefined;
     setEventForm({ selection, ...timing });
+    setDraft(undefined);
+    if (selection !== 'new') setSelected(selection.id);
     setCalendarForm(undefined);
     if (search.event) closeLinkedEvent();
     setError('');
@@ -277,6 +287,49 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
 
   const writableCalendars = useMemo(() => calendars.data?.filter((calendar) => !calendar.read_only) ?? [], [calendars.data]);
   const canCreate = writableCalendars.length > 0;
+  const defaultCalendarID = writableCalendars.find((calendar) => !calendar.hidden)?.id ?? writableCalendars[0]?.id ?? '';
+
+  function startDraft({ start, end }: GridCreateTime) {
+    if (busy.current || eventForm || calendarForm) return;
+    const day = start.slice(0, 10);
+    const from = Math.round(wallMinutes(start));
+    const to = !end ? Math.min(1440, from + 60) : end.slice(0, 10) > day ? 1440 : Math.round(wallMinutes(end));
+    retry.current = undefined;
+    setError('');
+    setSelected(undefined);
+    setDraft((current) => ({
+      day, start: from, end: to, allDay: false, summary: '',
+      calendar_id: writableCalendars.some(({ id }) => id === current?.calendar_id) ? current!.calendar_id : defaultCalendarID,
+    }));
+  }
+
+  function draftTimes(from: CreateDraft) {
+    return from.allDay ? { start: from.day, end: addDays(from.day, 1) }
+      : { start: wallTime(from.day, from.start), end: wallTime(from.day, from.end) };
+  }
+
+  function saveDraft() {
+    if (!draft || !draft.summary.trim()) return;
+    const body = {
+      summary: draft.summary.trim(), calendar_id: draft.calendar_id, ...draftTimes(draft), timezone: draft.allDay ? '' : clock.zone,
+    };
+    void save(async () => {
+      const saved = requireData(await apiClient.POST('/api/v1/calendar/events', {
+        body, params: { header: { 'Idempotency-Key': retryKey(body) } },
+      }));
+      setDraft(undefined);
+      setSelected(saved.id);
+      focusSelected.current = true;
+    }, 'grid');
+  }
+
+  function draftOptions() {
+    if (!draft || pending) return;
+    openEvent('new', {
+      createTime: draftTimes(draft),
+      createDetails: { summary: draft.summary, calendar_id: draft.calendar_id, allDay: draft.allDay },
+    });
+  }
   const goToDate = useCallback((next: string) => onNavigate({ view: search.view, date: next }), [onNavigate, search.view]);
   const goToView = useCallback((next: CalendarView, nextDate = date) => onNavigate({ view: next, date: nextDate }), [onNavigate, date]);
   const onShortcut = useCallback((action: ShortcutActionId) => {
@@ -412,7 +465,15 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
   const timeZones = useMemo(() => [...new Set([
     'UTC', browserZone, clock.zone, ...(prefs?.calendar_timezone ? [prefs.calendar_timezone] : []), ...Intl.supportedValuesOf('timeZone'),
   ])].sort(), [browserZone, clock.zone, prefs?.calendar_timezone]);
-  const schedule = { days, events: scheduled, today, format, busy: pending, onEvent: openEvent };
+  const schedule = { days, events: scheduled, today, format, busy: pending, onEvent: openEvent, selected };
+  // A new event takes focus once it shows, so the grid scrolls to where it landed.
+  useEffect(() => {
+    if (!focusSelected.current || !selected) return;
+    const card = document.querySelector<HTMLElement>('.calendar-event[data-selected]');
+    if (!card) return;
+    focusSelected.current = false;
+    card.focus();
+  }, [selected, scheduled]);
   const onDay = (day: string) => goToView('day', day);
 
   function calendarRow(calendar: Calendar) {
@@ -558,7 +619,7 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
         {search.event && !linkedEvent && fetchedEvent.isError && !linkMissing && <p role="alert">Could not open this event.{' '}
           <button type="button" className="secondary-button" onClick={closeLinkedEvent}>Close event link</button>
         </p>}
-        {error && !eventForm && <p role="alert">{error}</p>}
+        {error && !eventForm && !draft && <p role="alert">{error}</p>}
         {calendarForm && (
           <form className="calendar-editor" key={calendarForm === 'new' ? 'new' : JSON.stringify([calendarForm.id, calendarForm.name, calendarForm.color, calendarForm.dav_exposed])} onSubmit={submitCalendar}>
             <fieldset disabled={pending}>
@@ -585,8 +646,12 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
           view === 'agenda' ? <AgendaList {...schedule} loading={showBirthdays && birthdays.isPending} />
             : view === 'month' ? <MonthGrid {...schedule} {...{ date, onDay }} />
             : <TimeGrid {...schedule} {...{ now, onDay, canCreate }} scroll={gridScroll}
-              onCreate={(createTime) => openEvent('new', { createTime })} onChange={changeGridTime} />
+              draft={draft && { ...draft, color: calendars.data?.find(({ id }) => id === draft.calendar_id)?.color }}
+              onCreate={startDraft} onChange={changeGridTime} />
         )}
+        {draft && !searching && view !== 'agenda' && view !== 'month' && <QuickCreate draft={draft} calendars={writableCalendars}
+          format={format} pending={pending} error={error} onChange={setDraft} onSave={saveDraft}
+          onCancel={() => { setDraft(undefined); setError(''); }} onMore={draftOptions} />}
       </section>
     </PillarLayout>
   );
