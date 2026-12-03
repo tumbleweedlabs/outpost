@@ -54,41 +54,7 @@ func WriteReconcileMarker(dataDir string, marker ReconcileMarker) error {
 	}
 	raw = append(raw, '\n')
 
-	tmp, err := os.CreateTemp(dataDir, ".restore_reconcile-*.tmp")
-	if err != nil {
-		return fmt.Errorf("backup: create temporary reconcile marker: %w", err)
-	}
-	tmpPath := tmp.Name()
-	cleanup := true
-	defer func() {
-		if cleanup {
-			_ = os.Remove(tmpPath)
-		}
-	}()
-
-	if err := tmp.Chmod(0o600); err != nil {
-		_ = tmp.Close()
-		return fmt.Errorf("backup: chmod temporary reconcile marker: %w", err)
-	}
-	if _, err := tmp.Write(raw); err != nil {
-		_ = tmp.Close()
-		return fmt.Errorf("backup: write temporary reconcile marker: %w", err)
-	}
-	if err := tmp.Sync(); err != nil {
-		_ = tmp.Close()
-		return fmt.Errorf("backup: sync temporary reconcile marker: %w", err)
-	}
-	if err := tmp.Close(); err != nil {
-		return fmt.Errorf("backup: close temporary reconcile marker: %w", err)
-	}
-
-	target := ReconcileMarkerPath(dataDir)
-	if err := os.Rename(tmpPath, target); err != nil {
-		return fmt.Errorf("backup: place reconcile marker: %w", err)
-	}
-	cleanup = false
-	syncDirBestEffort(dataDir)
-	return nil
+	return writeFileAtomic(dataDir, ReconcileMarkerPath(dataDir), raw)
 }
 
 // HasReconcileMarker reports whether a post-restore reconciliation marker is

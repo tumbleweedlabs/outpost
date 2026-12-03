@@ -237,6 +237,11 @@ func New(opts Options) (*Instance, error) {
 // DEKs, initializes delta-sync + SSE + durable job pools, and marks the Instance ready.
 func (i *Instance) Start(ctx context.Context) error {
 	cfg := i.Config()
+	// A restore that stopped part-way may have moved outpost.db aside;
+	// opening it now would create an empty database in its place.
+	if err := backup.CheckNoInterruptedRestore(cfg.DataDir); err != nil {
+		return err
+	}
 	store, err := db.Open(ctx, db.OpenOptions{
 		DataDir:      cfg.DataDir,
 		MigrationsFS: i.opts.MigrationsFS,
