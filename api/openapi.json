@@ -3999,6 +3999,38 @@
         ],
         "type": "object"
       },
+      "LocalStorageSpace": {
+        "additionalProperties": false,
+        "properties": {
+          "available": {
+            "description": "True when filesystem space statistics could be read.",
+            "type": "boolean"
+          },
+          "free_bytes": {
+            "description": "Bytes available to the Outpost process on the local filesystem.",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "path": {
+            "description": "Local directory path inspected for filesystem space.",
+            "type": "string"
+          },
+          "total_bytes": {
+            "description": "Total capacity in bytes of the local filesystem.",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "path",
+          "available",
+          "free_bytes",
+          "total_bytes"
+        ],
+        "type": "object"
+      },
       "LogEntry": {
         "additionalProperties": false,
         "properties": {
@@ -6594,6 +6626,39 @@
           "auto_generated",
           "confirmed",
           "show_warning"
+        ],
+        "type": "object"
+      },
+      "MediaToolStatus": {
+        "additionalProperties": false,
+        "properties": {
+          "active": {
+            "description": "True when Outpost can run this tool on the current platform.",
+            "type": "boolean"
+          },
+          "detail": {
+            "description": "Plain-language summary of what is enabled or unavailable.",
+            "type": "string"
+          },
+          "found": {
+            "description": "True when the required CLI binaries were found on PATH.",
+            "type": "boolean"
+          },
+          "name": {
+            "description": "Optional media tool name.",
+            "enum": [
+              "ffmpeg",
+              "libvips",
+              "poppler"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "found",
+          "active",
+          "detail"
         ],
         "type": "object"
       },
@@ -10817,6 +10882,69 @@
         ],
         "type": "object"
       },
+      "StorageBackendStatus": {
+        "additionalProperties": false,
+        "properties": {
+          "detail": {
+            "description": "Plain-language status or redacted failure summary.",
+            "type": "string"
+          },
+          "id": {
+            "description": "Stable backend identifier (e.g. default, local:\u003cslug\u003e, s3:\u003cslug\u003e).",
+            "type": "string"
+          },
+          "kind": {
+            "description": "Storage Backend driver kind.",
+            "enum": [
+              "local",
+              "s3"
+            ],
+            "type": "string"
+          },
+          "latency_ms": {
+            "description": "Elapsed duration of the reachability check in milliseconds.",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "name": {
+            "description": "Human-readable backend label.",
+            "type": "string"
+          },
+          "reachable": {
+            "description": "True when the live reachability check succeeded.",
+            "type": "boolean"
+          },
+          "scope": {
+            "description": "Whether this is the Instance default or a per-Workspace override.",
+            "enum": [
+              "default",
+              "workspace"
+            ],
+            "type": "string"
+          },
+          "target": {
+            "description": "Local directory path or S3 endpoint/bucket location (never credentials).",
+            "type": "string"
+          },
+          "writable": {
+            "description": "True when the backend appears writable.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "kind",
+          "scope",
+          "target",
+          "reachable",
+          "writable",
+          "latency_ms",
+          "detail"
+        ],
+        "type": "object"
+      },
       "StorageCategory": {
         "additionalProperties": false,
         "properties": {
@@ -11946,6 +12074,104 @@
         ],
         "type": "object"
       },
+      "SystemOverview": {
+        "additionalProperties": false,
+        "properties": {
+          "backups_bytes": {
+            "description": "Total on-disk size in bytes of files inside the configured backups directory (0 when absent).",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "database_bytes": {
+            "description": "Total on-disk size in bytes of the SQLite database including WAL and SHM files.",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "database_ok": {
+            "description": "True when SQLite reader and writer pools respond to ping.",
+            "type": "boolean"
+          },
+          "goroutines": {
+            "description": "Current number of live Go goroutines.",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "heap_alloc_bytes": {
+            "description": "Current allocated Go heap memory in bytes.",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "local_storage": {
+            "$ref": "#/components/schemas/LocalStorageSpace",
+            "description": "Free and total space on the local filesystem holding Instance storage."
+          },
+          "media_tools": {
+            "description": "Detection status of optional external media CLI tools (ffmpeg, libvips, poppler).",
+            "items": {
+              "$ref": "#/components/schemas/MediaToolStatus"
+            },
+            "type": "array"
+          },
+          "started_at": {
+            "description": "Timestamp when the Instance started (UTC RFC 3339).",
+            "format": "date-time",
+            "type": "string"
+          },
+          "status": {
+            "description": "Overall Instance health status.",
+            "enum": [
+              "healthy",
+              "degraded",
+              "unhealthy"
+            ],
+            "type": "string"
+          },
+          "storage_backends": {
+            "description": "Live reachability status for every configured Storage Backend.",
+            "items": {
+              "$ref": "#/components/schemas/StorageBackendStatus"
+            },
+            "type": "array"
+          },
+          "uptime_seconds": {
+            "description": "Elapsed uptime in whole seconds since Instance startup.",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "user_storage": {
+            "description": "Per-User indexed storage totals broken down by standard category (totals only, never file or custom folder names).",
+            "items": {
+              "$ref": "#/components/schemas/UserStorageSummary"
+            },
+            "type": "array"
+          },
+          "version": {
+            "description": "Running Outpost server version.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "status",
+          "database_ok",
+          "version",
+          "started_at",
+          "uptime_seconds",
+          "goroutines",
+          "heap_alloc_bytes",
+          "database_bytes",
+          "backups_bytes",
+          "local_storage",
+          "media_tools",
+          "storage_backends",
+          "user_storage"
+        ],
+        "type": "object"
+      },
       "TestMailAccountInputBody": {
         "additionalProperties": false,
         "properties": {
@@ -12515,6 +12741,103 @@
           "totp_enabled",
           "created_at",
           "updated_at"
+        ],
+        "type": "object"
+      },
+      "UserStorageSummary": {
+        "additionalProperties": false,
+        "properties": {
+          "display_name": {
+            "description": "User display name.",
+            "type": "string"
+          },
+          "files_bytes": {
+            "description": "Bytes under Files.",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "music_bytes": {
+            "description": "Bytes under Music.",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "notes_bytes": {
+            "description": "Bytes under Notes.",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "other_bytes": {
+            "description": "Bytes at the Workspace root and in any other folders (aggregated without folder names).",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "photos_bytes": {
+            "description": "Bytes under Photos.",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "status": {
+            "description": "Soft threshold state for this User.",
+            "enum": [
+              "unlimited",
+              "normal",
+              "warning",
+              "exceeded"
+            ],
+            "type": "string"
+          },
+          "threshold_bytes": {
+            "description": "Effective soft storage threshold in bytes (0 means unlimited).",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "total_bytes": {
+            "description": "Total indexed bytes across all categories.",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "trash_bytes": {
+            "description": "Bytes in Trash.",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "user_id": {
+            "description": "Type-prefixed User identifier.",
+            "type": "string"
+          },
+          "username": {
+            "description": "User login handle.",
+            "type": "string"
+          },
+          "videos_bytes": {
+            "description": "Bytes under Videos.",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "user_id",
+          "display_name",
+          "username",
+          "total_bytes",
+          "files_bytes",
+          "photos_bytes",
+          "music_bytes",
+          "videos_bytes",
+          "notes_bytes",
+          "other_bytes",
+          "trash_bytes",
+          "threshold_bytes",
+          "status"
         ],
         "type": "object"
       },
@@ -16329,6 +16652,63 @@
           }
         ],
         "summary": "Read recent redacted Instance log tail",
+        "tags": [
+          "Administration"
+        ]
+      }
+    },
+    "/api/v1/admin/system/overview": {
+      "get": {
+        "description": "Returns Instance health, version, uptime, database and backup-folder sizes, free local disk space, detected optional media tools, live Storage Backend reachability, and per-User storage totals by category without exposing any private Workspace names or content.",
+        "operationId": "getAdminSystemOverview",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SystemOverview"
+                }
+              }
+            },
+            "description": "OK",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "oauthBearer": []
+          }
+        ],
+        "summary": "Read live Instance health, storage, media tools, and Storage Backends",
         "tags": [
           "Administration"
         ]
