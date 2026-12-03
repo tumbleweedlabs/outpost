@@ -5,7 +5,6 @@ package system
 import (
 	"os"
 	"runtime"
-	"time"
 
 	"golang.org/x/sys/unix"
 )
@@ -36,8 +35,4 @@ func defaultProcessReader() (ProcessStats, error) {
 		RSSBytes: rssBytes,
 		NumCPU:   runtime.NumCPU(),
 	}, nil
-}
-
-func timevalToDuration(tv unix.Timeval) time.Duration {
-	return time.Duration(tv.Sec)*time.Second + time.Duration(tv.Usec)*time.Microsecond
 }

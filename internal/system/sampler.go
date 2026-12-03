@@ -256,17 +256,17 @@ type Sampler struct {
 	runtimeReader RuntimeReader
 	diskReader    DiskReader
 
-	buf          []Reading
-	head         int
-	count        int
-	latestSeq    int64
-	hasPrev      bool
-	prevTime     time.Time
-	hasPrevCPU   bool
-	prevCPUTime  time.Time
-	prevCPU      time.Duration
-	prevTotals   Totals
-	lastCPU      time.Duration
+	buf         []Reading
+	head        int
+	count       int
+	latestSeq   int64
+	hasPrev     bool
+	prevTime    time.Time
+	hasPrevCPU  bool
+	prevCPUTime time.Time
+	prevCPU     time.Duration
+	prevTotals  Totals
+	lastCPU     time.Duration
 
 	runMu        sync.Mutex
 	started      bool
@@ -349,26 +349,6 @@ func (s *Sampler) SetProcessReader(fn ProcessReader) {
 		fn = defaultProcessReader
 	}
 	s.processReader = fn
-}
-
-// SetRuntimeReader replaces the Go runtime heap/goroutine reader (primarily for tests).
-func (s *Sampler) SetRuntimeReader(fn RuntimeReader) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if fn == nil {
-		fn = defaultRuntimeReader
-	}
-	s.runtimeReader = fn
-}
-
-// SetDiskReader replaces the database/backups/local-disk reader (primarily for tests).
-func (s *Sampler) SetDiskReader(fn DiskReader) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if fn == nil {
-		fn = func() DiskStats { return DiskStats{} }
-	}
-	s.diskReader = fn
 }
 
 // Start synchronously records the initial start-up reading, arms the periodic

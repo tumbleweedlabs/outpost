@@ -214,13 +214,6 @@ func (s *Service) SetStatFS(fn StatFSFunc) {
 	s.statFS = fn
 }
 
-// SetBackupsDir overrides the backups folder path inspected for backup-folder size.
-func (s *Service) SetBackupsDir(dir string) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.backupsDir = dir
-}
-
 // SetSampler attaches the Instance's in-memory monitoring Sampler to this Service.
 func (s *Service) SetSampler(sampler *Sampler) {
 	s.mu.Lock()

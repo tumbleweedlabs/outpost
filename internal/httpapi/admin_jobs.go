@@ -113,7 +113,7 @@ type AdminSearchReindexRequest struct {
 }
 
 type adminSearchReindexInput struct {
-	IdempotencyKey string                    `header:"Idempotency-Key" required:"false" doc:"Optional retry key in UUID format, retained for 24 hours."`
+	IdempotencyKey string `header:"Idempotency-Key" required:"false" doc:"Optional retry key in UUID format, retained for 24 hours."`
 	Body           AdminSearchReindexRequest
 }
 
@@ -189,7 +189,7 @@ func registerAdminJobs(_ chi.Router, api, adminAPI, _ huma.API, deps Dependencie
 		if err != nil {
 			return nil, err
 		}
-		cursor, limit, err := parseAdminJobCursor(ctx, input.Cursor, input.Limit)
+		cursor, limit, err := parseAdminCursor(ctx, input.Cursor, input.Limit, id.PrefixJob)
 		if err != nil {
 			return nil, err
 		}
@@ -385,34 +385,6 @@ func availableAdminJobs(ctx context.Context, deps Dependencies) (*jobs.Manager, 
 	return mgr, store, nil
 }
 
-func parseAdminJobCursor(ctx context.Context, rawCursor string, limit int) (pagination.Cursor, int, error) {
-	normLimit, err := pagination.NormalizeLimit(limit)
-	if err != nil {
-		p := NewProblem(http.StatusUnprocessableEntity, "validation_failed", err.Error())
-		p.Errors = []FieldError{{Location: "query.limit", Message: err.Error(), Code: "invalid_limit"}}
-		p.RequestID = logging.RequestIDFromContext(ctx)
-		return pagination.Cursor{}, 0, p
-	}
-	rawCursor = strings.TrimSpace(rawCursor)
-	if rawCursor == "" {
-		return pagination.Cursor{Timestamp: "~", ID: "~"}, normLimit, nil
-	}
-	cur, err := pagination.DecodeCursor(rawCursor)
-	if err != nil {
-		p := NewProblem(http.StatusUnprocessableEntity, "invalid_cursor", err.Error())
-		p.Errors = []FieldError{{Location: "query.cursor", Message: err.Error(), Code: "invalid_cursor"}}
-		p.RequestID = logging.RequestIDFromContext(ctx)
-		return pagination.Cursor{}, 0, p
-	}
-	if _, err := time.Parse(time.RFC3339Nano, cur.Timestamp); err != nil || !id.IsValid(id.PrefixJob, cur.ID) {
-		p := NewProblem(http.StatusUnprocessableEntity, "invalid_cursor", pagination.ErrInvalidCursor.Error())
-		p.Errors = []FieldError{{Location: "query.cursor", Message: pagination.ErrInvalidCursor.Error(), Code: "invalid_cursor"}}
-		p.RequestID = logging.RequestIDFromContext(ctx)
-		return pagination.Cursor{}, 0, p
-	}
-	return cur, normLimit, nil
-}
-
 func adminQueueCountsFromJobs(counts []jobs.QueueCounts) []AdminJobQueueCounts {
 	out := make([]AdminJobQueueCounts, 0, len(counts))
 	for _, c := range counts {
@@ -492,7 +464,9 @@ func recordAdminJobAuditTx(
 	})
 }
 
-func mapAdminJobMutationError(ctx context.Context, logger interface{ ErrorContext(context.Context, string, ...any) }, err error) error {
+func mapAdminJobMutationError(ctx context.Context, logger interface {
+	ErrorContext(context.Context, string, ...any)
+}, err error) error {
 	var p *Problem
 	switch {
 	case errors.Is(err, jobs.ErrJobNotFound):
@@ -513,7 +487,9 @@ func mapAdminJobMutationError(ctx context.Context, logger interface{ ErrorContex
 	return p
 }
 
-func internalAdminJobsError(ctx context.Context, logger interface{ ErrorContext(context.Context, string, ...any) }, msg string, err error) error {
+func internalAdminJobsError(ctx context.Context, logger interface {
+	ErrorContext(context.Context, string, ...any)
+}, msg string, err error) error {
 	if logger != nil {
 		logger.ErrorContext(ctx, msg, "error", err)
 	}
