@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest';
-import { createCalendarClock, layoutDayStrips, layoutTimedEvents, scheduleEvents, visibleDays, type CalendarEvent, type CalendarResource } from './dates';
+import { compactTimeRange, createCalendarClock, layoutDayStrips, layoutTimedEvents, scheduleEvents, visibleDays, type CalendarEvent, type CalendarResource } from './dates';
 
 const calendar: CalendarResource = {
   id: 'personal', name: 'Personal', slug: 'personal', color: '#3b82f6', hidden: false, dav_exposed: true, read_only: false, order: 0, etag: '1',
@@ -41,4 +41,25 @@ it('projects absolute times across DST while keeping floating times and dates un
   expect(project('2027-03-14T07:30:00Z')).toBe('2027-03-14T03:30:00');
   expect(project('2027-03-14T02:30:00')).toBe('2027-03-14T02:30:00');
   expect(project('2027-03-14')).toBe('2027-03-14');
+});
+
+it('nests a later overlapping event instead of squeezing it into a column', () => {
+  const scheduled = scheduleEvents([
+    event('Review', '2027-03-14T10:00:00', '2027-03-14T11:30:00'),
+    event('Call', '2027-03-14T10:30:00', '2027-03-14T11:00:00'),
+    event('Sync', '2027-03-14T10:40:00', '2027-03-14T11:00:00'),
+  ], [calendar], (value) => value);
+
+  expect(layoutTimedEvents(scheduled).map(({ column, columns, indent }) => ({ column, columns, indent }))).toEqual([
+    { column: 0, columns: 1, indent: 0 },
+    { column: 0, columns: 2, indent: 1 },
+    { column: 1, columns: 2, indent: 1 },
+  ]);
+});
+
+it('writes compact card times', () => {
+  expect(compactTimeRange(600, 690, '12h')).toBe('10–11:30 AM');
+  expect(compactTimeRange(720, 780, '12h')).toBe('12–1 PM');
+  expect(compactTimeRange(690, 780, '12h')).toBe('11:30 AM–1 PM');
+  expect(compactTimeRange(540, 630, '24h')).toBe('09:00–10:30');
 });
