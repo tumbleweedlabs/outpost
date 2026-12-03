@@ -415,15 +415,17 @@ test.describe('Notes and standalone Drive Markdown', () => {
     await page.keyboard.press('Enter');
     await expect(page.getByTestId('note-path')).toHaveText('Notes/Work/Beta.md');
 
-    // New note goes into the selected folder; left empty, it leaves no file behind.
+    // New note goes into the selected folder; left empty, it goes to Trash.
     await page.getByRole('button', { name: 'New note', exact: true }).click();
     await expect(page.getByTestId('note-path')).toHaveText('Notes/Work/Untitled.md');
     await expect.poll(() => readdir(work)).toContain('Untitled.md');
     await list.getByRole('link', { name: /^Alpha/ }).click();
     await expect(page.getByTestId('note-path')).toHaveText('Notes/Work/Alpha.md');
     await expect.poll(() => readdir(work)).toEqual(['Alpha.md', 'Beta.md']);
-    const trash = await context.request.get(`${origin}/api/v1/drive/trash`);
-    expect((await trash.json() as components['schemas']['TrashListing']).items ?? []).toEqual([]);
+    await expect.poll(async () => {
+      const trash = await context.request.get(`${origin}/api/v1/drive/trash`);
+      return ((await trash.json() as components['schemas']['TrashListing']).items ?? []).map((item) => item.original_path);
+    }).toEqual(['Notes/Work/Untitled.md']);
 
     // N makes a note from the list too, and one with writing in it stays.
     await list.getByRole('link', { name: /^Alpha/ }).focus();
@@ -432,11 +434,11 @@ test.describe('Notes and standalone Drive Markdown', () => {
     const editor = page.getByRole('textbox', { name: 'Note editor' });
     await editor.click();
     await page.keyboard.type('Keep me');
-    await expect.poll(() => readFile(join(work, 'Untitled.md'), 'utf8').catch(() => '')).toContain('Keep me');
+    // Leaving at once still saves the text first, so the note is kept.
     await list.getByRole('link', { name: /^Beta/ }).click();
     await expect(page.getByTestId('note-path')).toHaveText('Notes/Work/Beta.md');
     await expect(list.getByRole('link', { name: /^Untitled/ })).toBeVisible();
-    expect(await readFile(join(work, 'Untitled.md'), 'utf8')).toContain('Keep me');
+    await expect.poll(() => readFile(join(work, 'Untitled.md'), 'utf8').catch(() => '')).toContain('Keep me');
 
     // The shortcut is listed with the others.
     await page.goto('/settings/shortcuts');
@@ -470,13 +472,19 @@ test.describe('Notes and standalone Drive Markdown', () => {
     await expect(folders.getByRole('button', { name: 'New name', exact: true })).toBeVisible();
     await expect.poll(() => readdir(notes)).toContain('New name');
 
+    // A note open from the folder closes with it, even while the list shows All notes.
     await folders.getByRole('button', { name: 'New name', exact: true }).click();
+    await page.getByRole('navigation', { name: 'Notes list' }).getByRole('link', { name: /^Inside/ }).click();
+    await expect(page.getByTestId('note-path')).toHaveText('Notes/New name/Inside.md');
+    await page.getByTestId('notes-folders-pane').getByRole('button', { name: /^All notes/ }).click();
+    await expect(page.getByTestId('note-path')).toHaveText('Notes/New name/Inside.md');
     await folders.getByRole('button', { name: 'Actions for folder New name' }).click();
     await page.getByRole('menuitem', { name: 'Delete' }).click();
     const toast = page.getByTestId('toast').filter({ hasText: 'Moved “New name” to Trash' });
     await expect(toast).toBeVisible();
     await expect(folders.getByRole('button', { name: 'New name', exact: true })).toHaveCount(0);
     await expect.poll(() => readdir(notes)).not.toContain('New name');
+    await expect(page.getByTestId('note-path')).toHaveCount(0);
     await toast.getByRole('button', { name: 'Undo' }).click();
     await expect(folders.getByRole('button', { name: 'New name', exact: true })).toBeVisible();
     expect(await readFile(join(notes, 'New name', 'Inside.md'), 'utf8')).toBe('Inside body\n');
