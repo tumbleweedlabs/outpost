@@ -78,7 +78,8 @@ type calendarEventOutput struct {
 }
 
 type calendarName struct {
-	Name string `json:"name" minLength:"1" maxLength:"128"`
+	Name  string `json:"name" minLength:"1" maxLength:"128"`
+	Color string `json:"color,omitempty" pattern:"^#[0-9a-fA-F]{6}$" doc:"Display colour. Omit it to take the next palette colour no other Calendar uses."`
 }
 
 type calendarPatch struct {
@@ -323,7 +324,7 @@ func registerCalendars(api huma.API, deps Dependencies) {
 			return nil, calendarError(ctx, deps, err)
 		}
 		q := creationQueries(ctx)
-		row, err := createCalendar(ctx, q, p.WorkspaceID, entityID, name)
+		row, err := createCalendar(ctx, q, p.WorkspaceID, entityID, name, strings.ToLower(in.Body.Color))
 		if err != nil {
 			return nil, calendarError(ctx, deps, err)
 		}
@@ -405,14 +406,23 @@ func registerCalendars(api huma.API, deps Dependencies) {
 	})
 }
 
-func createCalendar(ctx context.Context, q *sqlcgen.Queries, workspace, entityID, name string) (sqlcgen.Calendar, error) {
+// createCalendar adds a Calendar with a unique slug. An empty color takes the
+// next unused palette colour.
+func createCalendar(ctx context.Context, q *sqlcgen.Queries, workspace, entityID, name, color string) (sqlcgen.Calendar, error) {
+	if color == "" {
+		next, err := nextCalendarColor(ctx, q, workspace)
+		if err != nil {
+			return sqlcgen.Calendar{}, err
+		}
+		color = next
+	}
 	base := strings.Trim(calendarSlugSeparator.ReplaceAllString(strings.ToLower(name), "-"), "-")
 	if base == "" {
 		base = "calendar"
 	}
 	slug := base
 	for suffix := 2; ; suffix++ {
-		row, err := q.CreateCalendar(ctx, sqlcgen.CreateCalendarParams{ID: entityID, WorkspaceID: workspace, Name: name, Slug: slug})
+		row, err := q.CreateCalendar(ctx, sqlcgen.CreateCalendarParams{ID: entityID, WorkspaceID: workspace, Name: name, Slug: slug, Color: color})
 		if !errors.Is(err, sql.ErrNoRows) {
 			return row, err
 		}

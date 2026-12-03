@@ -17,6 +17,7 @@
   }
   .calendar-search li a:hover { background: var(--selection-bg); }
   .calendar-search li small { color: var(--text-secondary); }
+  .calendar-search li small .calendar-swatch { @apply me-1.5 inline-block align-baseline; }
   .calendar-range h2 { @apply text-sm font-semibold; }
   .calendar-range p { @apply font-semibold; }
   .calendar-range span { @apply text-xs; color: var(--text-secondary); }
@@ -48,16 +49,27 @@
   .calendar-preferences fieldset { @apply mt-2 grid gap-2; }
   .calendar-preferences label { @apply grid gap-0.5; }
   .calendar-search input, .calendar-search select,
-  .calendar-preferences select, .calendar-editor input:not([type="checkbox"]), .calendar-editor select {
+  .calendar-preferences select, .calendar-editor input:not([type="checkbox"], [type="radio"], [type="color"]), .calendar-editor select {
     @apply min-w-0 max-w-full rounded px-2 py-1;
     border: 1px solid var(--border-hairline);
     background: var(--bg-subtle);
   }
-  .calendar-editor fieldset { @apply flex flex-wrap items-end gap-3 rounded-md p-3; border: 1px solid var(--border-hairline); }
+  .calendar-editor fieldset:not(.calendar-color-choice) { @apply flex flex-wrap items-end gap-3 rounded-md p-3; border: 1px solid var(--border-hairline); }
   .calendar-editor legend { @apply px-1 text-sm font-semibold; }
   .calendar-editor label { @apply flex flex-wrap items-center gap-1.5 text-sm; }
   .calendar-editor label:has(input[type="checkbox"]) { @apply min-h-8; }
-  .calendar-editor input[type="color"] { @apply h-8 w-12 p-0.5; }
+  .calendar-color-choice { @apply flex basis-full flex-wrap items-center gap-2.5; }
+  .calendar-editor .calendar-color-choice legend { @apply mb-1.5 px-0 text-sm font-normal; }
+  .calendar-color-swatch, .calendar-color-custom {
+    @apply relative grid size-7 cursor-pointer place-items-center rounded-full;
+    background: var(--calendar-color);
+    box-shadow: 0 0 0 1px var(--border-hairline);
+  }
+  .calendar-color-swatch input { @apply absolute inset-0 m-0 cursor-pointer appearance-none rounded-full; }
+  .calendar-color-swatch:has(:checked), .calendar-color-custom[data-checked] { box-shadow: 0 0 0 2px var(--bg-elevated), 0 0 0 4px var(--text-primary); }
+  .calendar-color-swatch:has(:focus-visible), .calendar-color-custom:has(:focus-visible) { outline: 2px solid var(--accent); outline-offset: 4px; }
+  .calendar-color-custom { background: conic-gradient(#ef4444, #eab308, #22c55e, #06b6d4, #3b82f6, #a855f7, #ef4444); }
+  .calendar-color-custom input { @apply absolute inset-0 size-full cursor-pointer opacity-0; }
 
   .calendar-time-scroll, .calendar-month-grid {
     border: 1px solid var(--border-hairline);

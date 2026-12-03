@@ -1,6 +1,9 @@
 -- name: CreateCalendar :one
-INSERT INTO calendars (id, workspace_id, slug, name) VALUES (?, ?, ?, ?)
+INSERT INTO calendars (id, workspace_id, slug, name, color) VALUES (?, ?, ?, ?, ?)
 ON CONFLICT (workspace_id, slug) DO NOTHING RETURNING *;
+
+-- name: ListCalendarColors :many
+SELECT color FROM calendars WHERE workspace_id = ?;
 
 -- name: GetCalendar :one
 SELECT * FROM calendars WHERE workspace_id = ? AND id = ?;
