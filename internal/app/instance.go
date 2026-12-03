@@ -578,6 +578,10 @@ func (i *Instance) Start(ctx context.Context) error {
 		_ = i.Close()
 		return fmt.Errorf("app: register Calendar import job: %w", err)
 	}
+	if err := i.registerRestoreReconcileJob(ctx, jobsMgr, driveSvc, cfg.DataDir); err != nil {
+		_ = i.Close()
+		return fmt.Errorf("app: register restore reconcile job: %w", err)
+	}
 	if err := jobsMgr.Start(context.Background()); err != nil {
 		_ = i.Close()
 		return fmt.Errorf("app: start jobs manager: %w", err)
