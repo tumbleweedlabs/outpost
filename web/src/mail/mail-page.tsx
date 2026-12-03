@@ -40,12 +40,13 @@ import { MailAttachments } from './attachments';
 import { MailListEnd } from './list-end';
 import { MailHTMLBody } from './html-body';
 import { MailSourceDialog } from './source-dialog';
-import { MailSearchBox, MailSearchResults, useMailSearch, type MailSearchLink } from './search';
+import { IconButton } from '../components/ui/icon-button';
+import { MailActiveFilters, MailFilterButtons, MailSearchBox, MailSearchResults, useMailSearch, type MailSearchLink } from './search';
 import { MailLayoutPicker, useMailLayout } from './reading-layout';
 import { configuredShortcuts, type ShortcutActionId } from '../shortcuts/registry';
 import { useShortcuts } from '../shortcuts/use-shortcuts';
 import { useShellState } from '../shell/state';
-import { availableActions, MailBulkBar, RowCheckbox, SelectAllCheckbox, useRowSelection } from './triage';
+import { availableActions, checkOnClick, keepTextOnShift, MailBulkBar, RowCheckbox, SelectAllCheckbox, useRowSelection } from './triage';
 import { MessageRecipients, MessageSender } from './message-header';
 import { MailThreadBar, printReader, type ShortcutBindings } from './thread-bar';
 import { movingActions, useMailAction, type MailMessageAction } from './triage-api';
@@ -593,6 +594,7 @@ export function MailPage({ userID, query: filter, onQueryChange: setFilter, open
   const showMultipleAccounts = accounts.length > 1;
   const activeAccount = activeMessage ? accountsByID.get(activeMessage.account_id) : undefined;
   const isReading = selectedSummary !== null;
+  const searchBox = <MailSearchBox value={filter} onChange={setFilter} />;
 
   return (
     <PillarLayout
@@ -600,7 +602,6 @@ export function MailPage({ userID, query: filter, onQueryChange: setFilter, open
       sidebar={
         <div className="mail-sidebar" data-testid="mail-sidebar">
           <ComposeButton />
-          <MailSearchBox value={filter} onChange={setFilter} />
 
           <MailUnifiedNav
             selected={
@@ -719,12 +720,12 @@ export function MailPage({ userID, query: filter, onQueryChange: setFilter, open
               </Link>
             </div>
           </div>
-        ) : outboxOpen ? (
-          <OutboxView userID={userID} />
+        ) : outboxOpen && !search.active ? (
+          <OutboxView userID={userID} search={searchBox} />
         ) : scheduledOpen ? (
-          <ScheduledView userID={userID} accounts={accounts} zone={zone} />
+          <ScheduledView userID={userID} accounts={accounts} zone={zone} search={searchBox} />
         ) : draftsOpen ? (
-          <DraftsView userID={userID} accounts={accounts} title={headingLabel}
+          <DraftsView userID={userID} accounts={accounts} title={headingLabel} search={searchBox}
             accountID={selection.kind === 'folder' ? folders.find((f) => f.id === selection.id)?.account_id : undefined} />
         ) : (
           <MailReadingSplit
@@ -732,17 +733,18 @@ export function MailPage({ userID, query: filter, onQueryChange: setFilter, open
             reading={isReading}
             list={
               <section className="mail-list-pane" aria-label="Message list" data-testid="mail-list-pane">
-                <header className="mail-list-header">
+                <header className="mail-list-header" data-selecting={checked.ids.size > 0 ? '' : undefined}>
                   <SelectAllCheckbox
                     selected={checked.ids.size}
                     total={visibleRows.length}
                     onSelectAll={checked.selectAll}
                     onClear={checked.clear}
                   />
-                  <div className="mail-list-title">
-                    <h2>{search.active ? 'Search results' : headingLabel}</h2>
-                    <span className="mail-list-count">{search.active ? search.total ?? '' : visibleRows.length}</span>
-                  </div>
+                  {/* The sidebar marks the open folder, so the list's own
+                      name is for screen readers; its top row is the search. */}
+                  <h2 className="sr-only">{search.active ? 'Search results' : headingLabel}</h2>
+                  {searchBox}
+                  <MailFilterButtons value={filter} onChange={setFilter} />
                   <MailLayoutPicker
                     prefs={readingLayout}
                     onChange={(next) => {
@@ -753,17 +755,16 @@ export function MailPage({ userID, query: filter, onQueryChange: setFilter, open
                       }
                     }}
                   />
-                  <button
-                    type="button"
-                    className="icon-button"
-                    title="Sync now"
-                    aria-label="Sync now"
+                  <IconButton
+                    icon={RefreshCw}
+                    label="Sync now"
+                    size={15}
+                    className={syncAccount.isPending ? 'mail-sync-button mail-spinning' : 'mail-sync-button'}
                     disabled={syncAccount.isPending || accounts.length === 0}
                     onClick={handleSyncAll}
-                  >
-                    <RefreshCw size={15} className={syncAccount.isPending ? 'mail-spin' : undefined} aria-hidden="true" />
-                  </button>
+                  />
                 </header>
+                <MailActiveFilters value={filter} onChange={setFilter} />
 
                 {checked.ids.size > 0 && (
                   <MailBulkBar
@@ -829,7 +830,7 @@ export function MailPage({ userID, query: filter, onQueryChange: setFilter, open
                   </div>
                 ) : (
                   <div className="mail-message-list-scroll">
-                    <ul className="mail-message-list" role="list">
+                    <ul className="mail-message-list" role="list" data-selecting={checked.ids.size > 0 ? '' : undefined}>
                       {visibleRows.map((row) => {
                         const isSelected = selectedSummary?.id === row.id;
                         const msgAccount = accountsByID.get(row.accountID);
@@ -854,6 +855,7 @@ export function MailPage({ userID, query: filter, onQueryChange: setFilter, open
                             <RowCheckbox
                               checked={checked.has(row.id)}
                               label={`Select ${row.subject || '(No subject)'}`}
+                              unread={!row.isRead}
                               onToggle={(range) => checked.toggle(row.id, range)}
                             />
                             <button
@@ -863,7 +865,10 @@ export function MailPage({ userID, query: filter, onQueryChange: setFilter, open
                               data-conversation-id={grouping ? row.id : undefined}
                               data-unread={row.isRead ? 'false' : 'true'}
                               aria-current={isSelected ? 'true' : undefined}
-                              onClick={() => handleSelectMessage(row.id)}
+                              onMouseDown={keepTextOnShift}
+                              onClick={(event) => {
+                                if (!checkOnClick(event, row.id, checked, selectedSummary?.id ?? null)) handleSelectMessage(row.id);
+                              }}
                             >
                               <span className="mail-row-top">
                                 <span className="mail-row-sender">

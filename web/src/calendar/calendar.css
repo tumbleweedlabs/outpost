@@ -137,6 +137,37 @@
   .calendar-time-column > .calendar-event > .calendar-event-title { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
   /* A nested card sits over the one it overlaps; a canvas outline keeps their edges apart. */
   .calendar-time-column > .calendar-event[data-nested] { box-shadow: 0 0 0 1px var(--bg-canvas); }
+  /* The event last opened or created stands out until another is picked. */
+  .calendar-event[data-selected] {
+    background: color-mix(in oklab, var(--calendar-tint) 22%, var(--bg-canvas));
+    outline: 2px solid var(--calendar-color);
+    outline-offset: -1px;
+  }
+  /* A new event being placed, before it is saved. */
+  .calendar-draft {
+    @apply flex min-w-0 flex-col items-start rounded px-1.5 py-0.5 text-xs font-medium;
+    --calendar-tint: oklch(from var(--calendar-color) clamp(0.45, l, 0.75) c h);
+    z-index: 2;
+    overflow: clip;
+    pointer-events: none;
+    background: color-mix(in oklab, var(--calendar-tint) 22%, var(--bg-canvas));
+    border-inline-start: 3px solid var(--calendar-color);
+    box-shadow: var(--shadow-overlay);
+    color: var(--text-primary);
+    line-height: 1.1;
+  }
+  .calendar-time-column > .calendar-draft { position: absolute; inset-inline: 2px; }
+  .calendar-day-strips > .calendar-draft { @apply mx-0.5; }
+  .calendar-draft > span { @apply max-w-full truncate; }
+  .calendar-draft .calendar-event-time { color: var(--text-secondary); font-weight: 400; }
+  .calendar-quick-create { inline-size: min(22rem, calc(100vw - 1rem)); }
+  .calendar-quick-create .calendar-quick-day { @apply text-sm; color: var(--text-secondary); margin-block: -0.25rem 0; }
+  .calendar-quick-times { @apply flex items-end gap-2; }
+  .calendar-quick-times > label { flex: 1; }
+  .calendar-quick-times > span { padding-block-end: 0.5rem; color: var(--text-secondary); }
+  .calendar-quick-row { @apply flex flex-wrap items-center justify-between gap-3; }
+  .calendar-event-fields label.calendar-quick-calendar { @apply flex min-w-0 flex-1 items-center gap-2; }
+  .calendar-quick-calendar select { flex: 1; min-inline-size: 0; }
   .calendar-time-column[data-can-create] { cursor: crosshair; user-select: none; }
   .calendar-time-column > .calendar-event { cursor: pointer; }
   .calendar-time-column > .calendar-event[data-draggable] { cursor: grab; user-select: none; }
