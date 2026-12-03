@@ -1,47 +1,116 @@
 import { Link } from '@tanstack/react-router';
-import { ChevronRight, FileText, Folder, Pin } from 'lucide-react';
+import { ChevronRight, Folder, Pin } from 'lucide-react';
 import { lazy, Suspense, type DragEvent } from 'react';
+import { RelativeTime } from '../components/ui/relative-time';
 import { isIndexing, useListing } from '../drive/listing';
 import { useNotesList, type ListedNote, type NoteFolder, type NotesSort } from './api';
 
 const NotePreviewText = lazy(() => import('./preview-text'));
 
-type PinNote = (note: ListedNote) => void;
-type StartNoteDrag = (event: DragEvent, note: ListedNote) => void;
+/** What the folders pane shows: every note, or one folder's own notes. */
+export type NotesView = { kind: 'all' } | { kind: 'folder'; folder: NoteFolder };
 
-const dateLabel = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium' });
+export interface FolderNavigation {
+  userID: string;
+  /** The selected folder's ID, when a folder (not All notes) is selected. */
+  selectedID?: string;
+  /** Folders that must stay open so the selected folder shows. */
+  ancestors: ReadonlySet<string>;
+  open: Record<string, boolean>;
+  counts: ReadonlyMap<string, number>;
+  select: (folder: NoteFolder) => void;
+  toggle: (folder: NoteFolder, expanded: boolean) => void;
+  dragOver: (event: DragEvent, folder: NoteFolder) => void;
+  drop: (event: DragEvent, folder: NoteFolder) => void;
+}
 
-export function NoteRows({ userID, sort, parentID, comfortable = false, pin, pinPending, startDrag, endDrag, noteID }: {
-  userID: string; sort: NotesSort; parentID?: string; comfortable?: boolean;
-  pin: PinNote; pinPending: boolean; startDrag: StartNoteDrag; endDrag: () => void; noteID?: string;
-}) {
-  const query = useNotesList(userID, sort, parentID, Boolean(parentID), comfortable);
+/** `top` marks the registered Note Folders, which start open. */
+export function NoteFolderTree({ folders, nav, top = false }: { folders: readonly NoteFolder[]; nav: FolderNavigation; top?: boolean }) {
+  return (
+    <ul className="notes-tree">
+      {folders.map((folder) => <NoteFolderBranch key={folder.id} folder={folder} nav={nav} top={top} />)}
+    </ul>
+  );
+}
+
+function NoteFolderBranch({ folder, nav, top }: { folder: NoteFolder; nav: FolderNavigation; top: boolean }) {
+  const current = nav.selectedID === folder.id;
+  const expanded = nav.ancestors.has(folder.id) || (nav.open[folder.id] ?? top);
+  const query = useListing(nav.userID, folder.id, true, undefined, expanded);
+  const children = (query.data?.pages.flatMap((page) => page.items ?? []) ?? [])
+    .map((item) => ({ id: item.id, name: item.name, path: item.path }));
+  const empty = expanded && query.isSuccess && children.length === 0 && !query.hasNextPage;
+  const count = nav.counts.get(folder.id) ?? 0;
+  return (
+    <li>
+      <div className="notes-folder-row" aria-current={current || undefined}
+        onDragOver={(event) => nav.dragOver(event, folder)} onDrop={(event) => nav.drop(event, folder)}>
+        <button type="button" className="notes-folder-disclosure" aria-expanded={expanded}
+          aria-label={(expanded ? 'Collapse ' : 'Expand ') + folder.name} data-empty={empty || undefined}
+          onClick={() => nav.toggle(folder, !expanded)}>
+          <ChevronRight size={14} aria-hidden="true" />
+        </button>
+        <button type="button" className="notes-folder-button" aria-current={current || undefined}
+          aria-description={count === 1 ? '1 note' : `${count} notes`} onClick={() => nav.select(folder)}>
+          <Folder size={15} aria-hidden="true" /><bdi>{folder.name}</bdi>
+          {count > 0 && <span className="notes-count" aria-hidden="true">{count}</span>}
+        </button>
+      </div>
+      {expanded && <div className="notes-branch">
+        {query.isError && !query.data && <button type="button" className="secondary-button" onClick={() => void query.refetch()}>
+          Reload subfolders
+        </button>}
+        {children.length > 0 && <NoteFolderTree folders={children} nav={nav} />}
+        {query.hasNextPage && <button type="button" className="secondary-button" disabled={query.isFetchingNextPage}
+          onClick={() => void query.fetchNextPage()}>Load more folders</button>}
+      </div>}
+    </li>
+  );
+}
+
+export interface NoteListProps {
+  userID: string;
+  sort: NotesSort;
+  view: NotesView;
+  comfortable: boolean;
+  noteID?: string;
+  /** The `in` search value list links carry, so the list stays put when a note opens. */
+  linkIn: string;
+  pin: (note: ListedNote) => void;
+  pinPending: boolean;
+  startDrag: (event: DragEvent, note: ListedNote) => void;
+  endDrag: () => void;
+}
+
+export function NoteRows({ userID, sort, view, comfortable, noteID, linkIn, pin, pinPending, startDrag, endDrag }: NoteListProps) {
+  const parentID = view.kind === 'folder' ? view.folder.id : undefined;
+  const query = useNotesList(userID, sort, parentID, Boolean(parentID), true);
   const notes = query.data?.pages.flatMap((page) => page.items ?? []) ?? [];
-  if (query.isPending) return <p className="drive-tree-status">Loading notes…</p>;
-  if (isIndexing(query.error)) return <p className="drive-tree-status">Indexing notes…</p>;
+  if (query.isPending) return <p className="notes-list-status">Loading notes…</p>;
+  if (isIndexing(query.error)) return <p className="notes-list-status">Indexing notes…</p>;
   if (query.isError && !query.data) return (
     <button type="button" className="secondary-button" onClick={() => void query.refetch()}>Reload notes</button>
   );
   return (
     <>
       {notes.length > 0 && (
-        <ul className="notes-list" data-testid="notes-list">
+        <ul className="notes-list" data-testid="notes-list" data-layout={comfortable ? 'comfortable' : 'compact'}>
           {notes.map((note) => (
-            <li key={note.id} className="notes-list-row">
-              <Link to="/notes/$noteId" params={{ noteId: note.id }} className="notes-list-link"
+            <li key={note.id} className="notes-list-row" data-pinned={note.pinned || undefined}>
+              <Link to="/notes/$noteId" params={{ noteId: note.id }} search={{ in: linkIn }} className="notes-list-link"
+                aria-labelledby={`note-row-${note.id}`} aria-describedby={`note-row-${note.id}-meta`}
                 activeProps={{ 'aria-current': 'page' }} draggable={note.id !== noteID}
                 onDragStart={(event) => startDrag(event, note)} onDragEnd={endDrag}>
-                <FileText size={15} aria-hidden="true" />
-                <span className="notes-list-text">
-                  <bdi>{note.title}</bdi>
-                  {comfortable && <>
-                    {note.preview_markdown && <Suspense fallback={null}>
-                      <NotePreviewText markdown={note.preview_markdown} />
-                    </Suspense>}
-                    <small><bdi>{note.path.slice(0, note.path.lastIndexOf('/'))}</bdi></small>
-                    <time dateTime={note.modified_at}>{dateLabel.format(new Date(note.modified_at))}</time>
-                  </>}
+                <span className="notes-list-title" id={`note-row-${note.id}`}><bdi>{note.title}</bdi></span>
+                <span className="notes-list-meta" id={`note-row-${note.id}-meta`}>
+                  <RelativeTime value={note.modified_at} className="notes-list-time" />
+                  <Suspense fallback={null}>
+                    <NotePreviewText markdown={note.preview_markdown ?? ''} />
+                  </Suspense>
                 </span>
+                {view.kind === 'all' && <span className="notes-list-folder">
+                  <Folder size={12} aria-hidden="true" /><bdi>{folderName(note.path)}</bdi>
+                </span>}
               </Link>
               <button type="button" className="icon-button notes-pin"
                 aria-label={note.pinned ? `Unpin ${note.title}` : `Pin ${note.title}`}
@@ -53,59 +122,14 @@ export function NoteRows({ userID, sort, parentID, comfortable = false, pin, pin
           ))}
         </ul>
       )}
-      {notes.length === 0 && <p className="drive-tree-status">No notes in this folder</p>}
-      {query.hasNextPage && <button type="button" className="secondary-button" disabled={query.isFetchingNextPage}
+      {notes.length === 0 && <p className="notes-list-status">No notes in this folder</p>}
+      {query.hasNextPage && <button type="button" className="secondary-button notes-list-more" disabled={query.isFetchingNextPage}
         onClick={() => void query.fetchNextPage()}>{query.isFetchingNextPage ? 'Loading…' : 'Load more notes'}</button>}
     </>
   );
 }
 
-export interface NoteNavigation {
-  userID: string;
-  sort: NotesSort;
-  noteID?: string;
-  activeFolder: NoteFolder;
-  comfortable: boolean;
-  open: Record<string, boolean>;
-  onFolder: (folder: NoteFolder, expanded: boolean) => void;
-  pin: PinNote;
-  pinPending: boolean;
-  startDrag: StartNoteDrag;
-  endDrag: () => void;
-  dragOver: (event: DragEvent, folder: NoteFolder) => void;
-  drop: (event: DragEvent, folder: NoteFolder) => void;
-}
-
-export function NoteFolderTree({ folders, nav }: { folders: readonly NoteFolder[]; nav: NoteNavigation }) {
-  return (
-    <ul className="notes-tree">
-      {folders.map((folder) => <NoteFolderBranch key={folder.id} folder={folder} nav={nav} />)}
-    </ul>
-  );
-}
-
-function NoteFolderBranch({ folder, nav }: { folder: NoteFolder; nav: NoteNavigation }) {
-  const current = nav.activeFolder.id === folder.id;
-  const expanded = nav.activeFolder.path.startsWith(folder.path + '/') || (nav.open[folder.id] ?? current);
-  const query = useListing(nav.userID, folder.id, true, undefined, expanded);
-  const children = query.data?.pages.flatMap((page) => page.items ?? []) ?? [];
-  return (
-    <li>
-      <button type="button" className="notes-folder-toggle" aria-expanded={expanded} aria-current={current || undefined}
-        onClick={() => nav.onFolder(folder, current ? !expanded : true)}
-        onDragOver={(event) => nav.dragOver(event, folder)} onDrop={(event) => nav.drop(event, folder)}>
-        <ChevronRight className="notes-disclosure" size={14} aria-hidden="true" />
-        <Folder size={15} aria-hidden="true" /><bdi>{folder.name}</bdi>
-      </button>
-      {expanded && <div className="notes-branch">
-        {query.isError && !query.data && <button type="button" className="secondary-button" onClick={() => void query.refetch()}>
-          Reload subfolders
-        </button>}
-        {children.length > 0 && <NoteFolderTree folders={children} nav={nav} />}
-        {query.hasNextPage && <button type="button" className="secondary-button" disabled={query.isFetchingNextPage}
-          onClick={() => void query.fetchNextPage()}>Load more folders</button>}
-        {!nav.comfortable && <NoteRows {...nav} parentID={folder.id} />}
-      </div>}
-    </li>
-  );
+function folderName(path: string) {
+  const parent = path.slice(0, path.lastIndexOf('/'));
+  return parent.slice(parent.lastIndexOf('/') + 1);
 }

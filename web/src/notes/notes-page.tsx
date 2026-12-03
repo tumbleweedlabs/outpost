@@ -1,11 +1,14 @@
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { Link, Outlet, useNavigate, useParams } from '@tanstack/react-router';
-import { BookOpen, CalendarDays, FolderPlus, Plus } from 'lucide-react';
-import { useCallback, useRef, useState } from 'react';
+import { BookOpen, ChevronDown, LayoutTemplate, SquarePen } from 'lucide-react';
+import { useCallback, useMemo, useRef, useState } from 'react';
 import { apiClient } from '../api/client';
 import { APIError, checkResponse } from '../api/result';
-import { isIndexing } from '../drive/listing';
-import { DriveOrganizeDialog, runDriveAction } from '../drive/organize';
+import { EmptyState } from '../components/ui/empty-state';
+import { IconButton } from '../components/ui/icon-button';
+import { Popover } from '../components/ui/popover';
+import { isIndexing, useListing } from '../drive/listing';
+import { runDriveAction } from '../drive/organize';
 import { canTransferTo } from '../drive/transfer';
 import { useDriveUploads } from '../drive/uploads';
 import { PillarLayout } from '../shell/pillar-frame';
@@ -14,27 +17,32 @@ import {
   createNoteRequest, newIdempotencyKey, useNoteFolderStatus,
   type ListedNote, type NoteDocument, type NoteFolder,
 } from './api';
-import { NoteFolderTree, NoteRows, type NoteNavigation } from './navigation';
+import { NotesFolderPane } from './folder-pane';
+import { NoteRows, type FolderNavigation, type NotesView } from './navigation';
 import { NoteEditorPane } from './note-editor-pane';
-import { NotesViewControls, useNotesPreferences } from './preferences';
+import { NotesViewMenu, useNotesPreferences } from './preferences';
 import { TagBrowser } from './tag-browser';
 import { isNoteSearchActive, NoteSearchBox, NoteSearchResultList, type NoteSearchParams } from './search';
 import { NoteTemplateDialog } from './templates';
 import { useToday } from './today';
+import { useMediaQuery } from './use-media-query';
 import '../drive/drive.css';
 import './notes.css';
 
 const notesPillar = pillars.find((pillar) => pillar.path === '/notes')!;
+
+/** Below this width the folders pane folds into a picker at the top of the note list. */
+const narrowQuery = '(width < 1100px)';
 
 export function NotesPage({ userID, search }: { userID: string; search: NoteSearchParams }) {
   const { noteId: noteID } = useParams({ strict: false });
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const { canWrite, canDelete, readOnly } = useDriveUploads();
+  const narrow = useMediaQuery(narrowQuery);
   const [justCreatedID, setJustCreatedID] = useState<string | null>(null);
-  const [selectedFolder, setSelectedFolder] = useState<NoteFolder>();
   const [openFolders, setOpenFolders] = useState<Record<string, boolean>>({});
-  const [newFolderParent, setNewFolderParent] = useState<string>();
+  const [pickerOpen, setPickerOpen] = useState(false);
   const [templateParent, setTemplateParent] = useState<string>();
   const draggedNote = useRef<ListedNote>(null);
 
@@ -42,16 +50,43 @@ export function NotesPage({ userID, search }: { userID: string; search: NoteSear
   const prefs = useNotesPreferences(userID);
   const folders = foldersQuery.data?.items ?? [];
   const formerFolders = foldersQuery.data?.former_folders ?? [];
-  const activeFolder = selectedFolder && folders.some((root) =>
-    selectedFolder.id === root.id || selectedFolder.path.startsWith(root.path + '/'))
-    ? folders.find((root) => root.id === selectedFolder.id) ?? selectedFolder
-    : folders[0];
+  const counts = useMemo(() => new Map((foldersQuery.data?.note_counts ?? []).map((count) => [count.folder_id, count.count])),
+    [foldersQuery.data?.note_counts]);
+  const totalCount = useMemo(() => [...counts.values()].reduce((sum, count) => sum + count, 0), [counts]);
+  const root = folders[0];
+
+  // `in` in the URL says what the list shows, so reload and Back keep it.
+  // A note opened from elsewhere (a link, the palette, Drive) shows its own folder.
+  const [openedNote, setOpenedNote] = useState<{ id: string; parent: string }>();
+  const openedParent = noteID && openedNote?.id === noteID ? openedNote.parent : undefined;
+  const selectedID = search.in === 'all' ? undefined : search.in ?? openedParent ?? root?.id;
+  const selectedRoot = folders.find((folder) => folder.id === selectedID);
+  const selectedListing = useListing(userID, selectedID, true, undefined, Boolean(selectedID) && !selectedRoot);
+  const crumbs = selectedListing.data?.pages[0]?.breadcrumbs ?? [];
+  const selectedFolder: NoteFolder | undefined = selectedID === undefined ? undefined : selectedRoot ?? {
+    id: selectedID,
+    name: crumbs.at(-1)?.name ?? '',
+    path: crumbs.map((crumb) => crumb.name).join('/'),
+  };
+  const ancestors = useMemo(() => new Set(crumbs.slice(0, -1).map((crumb) => crumb.id)), [crumbs]);
+  const view: NotesView = selectedFolder ? { kind: 'folder', folder: selectedFolder } : { kind: 'all' };
+  const linkIn = selectedFolder ? selectedFolder.id : 'all';
+  const createParent = selectedFolder ?? root;
+
   const indexing = isIndexing(foldersQuery.error);
   const searching = isNoteSearchActive(search);
   const today = useToday(userID);
 
   function updateSearch(next: NoteSearchParams, replace = false) {
-    void navigate({ to: '/notes', search: next, replace });
+    void navigate({ to: '/notes', search: { ...next, in: search.in }, replace });
+  }
+
+  function showView(next: string | undefined) {
+    setPickerOpen(false);
+    void navigate({
+      to: noteID ? '/notes/$noteId' : '/notes', params: noteID ? { noteId: noteID } : undefined,
+      search: { ...search, in: next },
+    });
   }
 
   async function refresh() {
@@ -66,7 +101,7 @@ export function NotesPage({ userID, search }: { userID: string; search: NoteSear
     onSuccess: (created) => {
       setJustCreatedID(created.id);
       void refresh();
-      void navigate({ to: '/notes/$noteId', params: { noteId: created.id }, search: {} });
+      void navigate({ to: '/notes/$noteId', params: { noteId: created.id }, search: { in: search.in } });
     },
   });
 
@@ -86,31 +121,16 @@ export function NotesPage({ userID, search }: { userID: string; search: NoteSear
   });
 
   const revealNote = useCallback((note: NoteDocument) => {
-    if (!note.parent_id) return;
-    const path = note.path.slice(0, note.path.lastIndexOf('/'));
-    const folder = { id: note.parent_id, path, name: path.slice(path.lastIndexOf('/') + 1) };
-    setSelectedFolder(folder);
-    setOpenFolders((previous) => ({ ...previous, [folder.id]: true }));
+    if (note.parent_id) setOpenedNote({ id: note.id, parent: note.parent_id });
   }, []);
 
-  const folderNav: NoteNavigation | undefined = activeFolder && {
-    userID, sort: prefs.sort, noteID, activeFolder, comfortable: prefs.layout === 'comfortable', open: openFolders,
-    onFolder: (folder, expanded) => {
-      setSelectedFolder(folder);
-      setOpenFolders((previous) => ({ ...previous, [folder.id]: expanded }));
+  const folderNav: FolderNavigation = {
+    userID, selectedID: selectedFolder?.id, ancestors, open: openFolders, counts,
+    select: (folder) => {
+      setOpenFolders((previous) => ({ ...previous, [folder.id]: true }));
+      showView(folder.id);
     },
-    pin: (note) => pin.mutate(note),
-    pinPending: pin.isPending,
-    startDrag: (event, note) => {
-      if (!canDelete || dropMove.isPending || note.id === noteID) {
-        event.preventDefault();
-        return;
-      }
-      draggedNote.current = note;
-      event.dataTransfer.effectAllowed = 'move';
-      event.dataTransfer.setData('text/plain', note.title);
-    },
-    endDrag: () => { draggedNote.current = null; },
+    toggle: (folder, expanded) => setOpenFolders((previous) => ({ ...previous, [folder.id]: expanded })),
     dragOver: (event, folder) => {
       const note = draggedNote.current;
       if (!note || !canTransferTo([note], folder.id, [])) return;
@@ -126,87 +146,110 @@ export function NotesPage({ userID, search }: { userID: string; search: NoteSear
     },
   };
 
-  const error = today.error ?? createNote.error ?? pin.error ?? dropMove.error;
-  const sidebar = (
-    <div className="notes-sidebar">
-      {canWrite && activeFolder && <div className="notes-capture-actions">
-        <button type="button" className="primary-button notes-new-button" disabled={createNote.isPending || indexing}
-          data-testid="new-note-button" onClick={() => createNote.mutate(activeFolder.id)}>
-          <Plus size={16} aria-hidden="true" />{createNote.isPending ? 'Creating…' : 'New note'}
-        </button>
-        <button type="button" className="icon-button" title="New subfolder" aria-label="New subfolder"
-          onClick={() => setNewFolderParent(activeFolder.id)}>
-          <FolderPlus size={17} aria-hidden="true" />
-        </button>
-      </div>}
-      {(canWrite || readOnly) && activeFolder && <div className="notes-template-actions">
-        <button type="button" className="secondary-button" disabled={today.isPending || indexing} onClick={() => today.mutate()}>
-          <CalendarDays size={16} aria-hidden="true" />Today
-        </button>
-        {canWrite && prefs.templatesFolderID && <button type="button" className="secondary-button" onClick={() => setTemplateParent(activeFolder.id)}>
-          New from Template
-        </button>}
-      </div>}
-      {readOnly && <p role="status">This Workspace is read-only.</p>}
-      {error && <p className="drive-error" role="alert">{error instanceof APIError ? error.message : 'The Notes change could not be saved.'}</p>}
-      {formerFolders.length > 0 && (
-        <section>
-          <p>Move these folders into Notes through Drive to include them here.</p>
-          <ul>{formerFolders.map((path) => <li key={path}><bdi>{path}</bdi></li>)}</ul>
-        </section>
-      )}
-      {foldersQuery.data?.unavailable && <p role="status">{foldersQuery.data.unavailable}</p>}
-      {indexing && <p className="drive-tree-status" role="status">Indexing notes…</p>}
-      {foldersQuery.isPending && <p>Loading Note Folders…</p>}
-      {foldersQuery.isError && !indexing && <button type="button" className="secondary-button" onClick={() => void foldersQuery.refetch()}>
-        Retry loading Note Folders
-      </button>}
-      <NoteSearchBox params={search} folder={activeFolder} onChange={updateSearch} live={!noteID} />
-      {folderNav && <TagBrowser userID={userID} selected={search.tag}
-        onSelect={(tag) => updateSearch({ ...search, tag })} />}
-      {searching && noteID && <Link to="/notes" search={search} className="notes-list-link">Back to search results</Link>}
-      {folderNav && !searching && <>
-        <NotesViewControls prefs={prefs} />
-        <div className="notes-browser" data-layout={prefs.layout}>
-          <nav aria-label="Note Folders">
-            <NoteFolderTree folders={folders} nav={folderNav} />
-          </nav>
-          {folderNav.comfortable && (
-            <nav className="notes-list-nav" aria-label="Notes list">
-              <NoteRows {...folderNav} parentID={folderNav.activeFolder.id} />
-            </nav>
-          )}
-        </div>
-      </>}
-    </div>
+  const status = <>
+    {readOnly && <p role="status" className="notes-pane-note">This Workspace is read-only.</p>}
+    {formerFolders.length > 0 && (
+      <section className="notes-pane-note">
+        <p>Move these folders into Notes through Drive to include them here.</p>
+        <ul>{formerFolders.map((path) => <li key={path}><bdi>{path}</bdi></li>)}</ul>
+      </section>
+    )}
+    {foldersQuery.data?.unavailable && <p role="status" className="notes-pane-note">{foldersQuery.data.unavailable}</p>}
+    {indexing && <p className="drive-tree-status" role="status">Indexing notes…</p>}
+    {foldersQuery.isPending && <p className="drive-tree-status">Loading Note Folders…</p>}
+    {foldersQuery.isError && !indexing && <button type="button" className="secondary-button" onClick={() => void foldersQuery.refetch()}>
+      Retry loading Note Folders
+    </button>}
+  </>;
+
+  const folderPane = (
+    <NotesFolderPane folders={folders} nav={folderNav} allSelected={view.kind === 'all'} totalCount={totalCount}
+      onAll={() => showView('all')}
+      today={(canWrite || readOnly) && root ? () => { setPickerOpen(false); today.mutate(); } : undefined}
+      todayPending={today.isPending || indexing}
+      newFolderParent={canWrite ? createParent : undefined}
+      onFolderCreated={(folder) => {
+        void refresh();
+        if (createParent) setOpenFolders((previous) => ({ ...previous, [createParent.id]: true }));
+        showView(folder.id);
+      }}
+      tags={root && <TagBrowser userID={userID} selected={search.tag} onSelect={(tag) => updateSearch({ ...search, tag })} />}
+      status={status} />
   );
 
-  const empty = foldersQuery.isSuccess && !activeFolder;
-  return (
-    <PillarLayout pillar={notesPillar} sidebar={sidebar}>
-      {noteID ? (
-        <NoteEditorPane key={noteID} userID={userID} itemID={noteID} surface="notes" onOpen={revealNote}
-          autoFocusTitle={justCreatedID === noteID} onTitleFocused={() => setJustCreatedID(null)} />
-      ) : searching ? (
-        <NoteSearchResultList userID={userID} params={search} onSort={(sort) => updateSearch({ ...search, sort }, true)} />
-      ) : (
-        <section className="work-surface pillar-surface" aria-label="Notes">
-          <div className="empty-state">
-            <span className="empty-icon"><BookOpen aria-hidden="true" size={26} strokeWidth={1.5} /></span>
-            <h2>{empty ? 'Workspace Notes folder unavailable' : 'Select a note'}</h2>
-            {empty && <p>Open standalone Markdown in Drive.</p>}
-          </div>
-        </section>
+  const title = view.kind === 'all' ? 'All notes' : view.folder.name;
+  const count = view.kind === 'all' ? totalCount : counts.get(view.folder.id) ?? 0;
+  const error = today.error ?? createNote.error ?? pin.error ?? dropMove.error ?? prefs.error;
+  const listPane = (
+    <section className="notes-list-pane" aria-labelledby="notes-list-heading" data-testid="notes-list-pane">
+      <header className="notes-list-header">
+        {narrow ? (
+          <Popover label="Note folders" side="bottom" align="start" open={pickerOpen} onOpenChange={setPickerOpen}
+            className="notes-folder-picker" testID="notes-folder-picker" trigger={
+              <button type="button" className="notes-list-picker" aria-label={`Folders: ${title || 'Notes'}`}>
+                <span id="notes-list-heading"><bdi>{title}</bdi></span><ChevronDown size={15} aria-hidden="true" />
+              </button>
+            }>
+            {folderPane}
+          </Popover>
+        ) : (
+          <h2 id="notes-list-heading" className="notes-list-heading"><bdi>{title}</bdi></h2>
+        )}
+        <span className="notes-list-count" aria-label={count === 1 ? '1 note' : `${count} notes`}>{count}</span>
+        <div className="notes-list-actions">
+          {canWrite && prefs.templatesFolderID && createParent && <IconButton icon={LayoutTemplate} label="New from template"
+            onClick={() => setTemplateParent(createParent.id)} />}
+          <NotesViewMenu prefs={prefs} />
+          {canWrite && createParent && <IconButton icon={SquarePen} label="New note" data-testid="new-note-button"
+            className="notes-new-button" disabled={createNote.isPending || indexing}
+            onClick={() => createNote.mutate(createParent.id)} />}
+        </div>
+      </header>
+      <NoteSearchBox params={search} folder={selectedFolder} onChange={updateSearch} live={!noteID} />
+      {error && <p className="drive-error" role="alert">{error instanceof APIError ? error.message : error.message || 'The Notes change could not be saved.'}</p>}
+      {searching && noteID && <Link to="/notes" search={search} className="notes-list-back">Back to search results</Link>}
+      {root && (
+        <nav className="notes-list-nav" aria-label="Notes list">
+          <NoteRows userID={userID} sort={prefs.sort} view={view} comfortable={prefs.layout === 'comfortable'} noteID={noteID}
+            linkIn={linkIn} pin={(note) => pin.mutate(note)} pinPending={pin.isPending}
+            startDrag={(event, note) => {
+              if (!canDelete || dropMove.isPending || note.id === noteID) {
+                event.preventDefault();
+                return;
+              }
+              draggedNote.current = note;
+              event.dataTransfer.effectAllowed = 'move';
+              event.dataTransfer.setData('text/plain', note.title);
+            }}
+            endDrag={() => { draggedNote.current = null; }} />
+        </nav>
       )}
-      {newFolderParent && <DriveOrganizeDialog userID={userID} action={{ kind: 'new-folder', parent: newFolderParent }}
-        close={() => setNewFolderParent(undefined)} refresh={refresh}
-        submit={async (action, value) => { await runDriveAction(action, value); await refresh(); }} />}
+    </section>
+  );
+
+  const empty = foldersQuery.isSuccess && !root;
+  return (
+    <PillarLayout pillar={notesPillar} sidebar={narrow ? undefined : folderPane}>
+      <div className="notes-workspace" data-note-open={noteID ? true : undefined}>
+        {listPane}
+        {noteID ? (
+          <NoteEditorPane key={noteID} userID={userID} itemID={noteID} surface="notes" onOpen={revealNote}
+            autoFocusTitle={justCreatedID === noteID} onTitleFocused={() => setJustCreatedID(null)} />
+        ) : searching ? (
+          <NoteSearchResultList userID={userID} params={search} onSort={(sort) => updateSearch({ ...search, sort }, true)} />
+        ) : (
+          <section className="work-surface pillar-surface notes-empty-surface" aria-label="Notes">
+            <EmptyState icon={BookOpen} message={empty ? 'Workspace Notes folder unavailable' : 'Select a note'}
+              detail={empty ? 'Open standalone Markdown in Drive.' : undefined} />
+          </section>
+        )}
+      </div>
       {templateParent && prefs.templatesFolderID && <NoteTemplateDialog userID={userID} folderID={prefs.templatesFolderID}
         close={() => setTemplateParent(undefined)} action={{
           kind: 'create', parentID: templateParent,
           onCreate: (note) => {
             void refresh();
-            void navigate({ to: '/notes/$noteId', params: { noteId: note.id }, search: {} });
+            void navigate({ to: '/notes/$noteId', params: { noteId: note.id }, search: { in: search.in } });
           },
         }} />}
       <Outlet />
