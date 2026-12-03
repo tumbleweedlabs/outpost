@@ -55,18 +55,18 @@ func (b *SyncBuffer) Reset() {
 // TestInstance wraps an isolated, parallel-safe running Outpost Instance for
 // HTTP and SQLite integration tests.
 type TestInstance struct {
-	Server   *httptest.Server
-	URL      string
-	Client   *http.Client
-	Instance *app.Instance
-	Clock    *clock.FakeClock
-	Logs     *SyncBuffer
-	DataDir  string
-	DB       *db.Store
-	Crypto   *crypto.Service
-	Auth     *auth.Service
-	Mail     *mail.Service
-	Sync     *wsync.Service
+	Server      *httptest.Server
+	URL         string
+	Client      *http.Client
+	Instance    *app.Instance
+	Clock       *clock.FakeClock
+	Logs        *SyncBuffer
+	DataDir     string
+	DB          *db.Store
+	Crypto      *crypto.Service
+	Auth        *auth.Service
+	Mail        *mail.Service
+	Sync        *wsync.Service
 	Jobs        *jobs.Manager
 	SSE         *sse.Hub
 	AdminStream *adminstream.Hub
@@ -250,6 +250,9 @@ func NewTestInstance(t testing.TB, opts ...Option) *TestInstance {
 	}
 
 	fc := clock.NewFake(cfg.startTime)
+	// An upgrade test runs today's Instance on an older schema. See
+	// startupColumns.
+	lendStartupColumns(t, cfg.env["OUTPOST_DATA_DIR"], cfg.migrationsFS, fc)
 	logs := &SyncBuffer{}
 	argon2 := app.TestArgon2Params()
 
