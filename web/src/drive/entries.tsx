@@ -5,7 +5,7 @@ import type { DriveOrder, DriveSort, Item } from './listing';
 import type { DropTargetProps } from './transfer';
 import type { Layout } from './view-state';
 import { fileKind, fileKindLabel } from './file-kind';
-import { defaultOrder, formatSize, modifiedTime } from './views';
+import { defaultOrder, formatSize, listTime } from './views';
 
 export type DropTarget = (folder?: string, ancestors?: readonly string[]) => DropTargetProps;
 
@@ -157,8 +157,8 @@ export function DriveEntries({
                 <td className="drive-check-cell"><DriveEntryCheckbox item={item} selected={selected} select={select} /></td>
                 <td>{renderName(item)}</td>
                 <td className="drive-kind-cell">{fileKindLabel(fileKind(item))}</td>
-                <td>{item.kind === 'file' ? formatSize(item.size_bytes) : '—'}</td>
-                <td>{modifiedTime(item.modified_at)}</td>
+                <td>{item.kind === 'file' ? formatSize(item.size_bytes) : null}</td>
+                <td>{listTime(item.modified_at)}</td>
                 <td>{star(item)}</td>
               </tr>
             ))}

@@ -183,6 +183,49 @@ test('fills the window with a 24-hour week grid and keeps every card readable', 
   await expect.poll(() => scroller.evaluate((element) => element.scrollTop)).toBe(400);
 });
 
+test('gives each new Calendar its own colour and shows it everywhere', async ({ page, context, origin }) => {
+  await post(context, origin, '/auth/setup', admin);
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.clock.setFixedTime(new Date('2027-03-16T08:00:00'));
+  await page.goto('/calendar?view=week&date=2027-03-16');
+  for (const [name, swatch] of [['Personal', 'Blue'], ['Work', 'Green'], ['Family', 'Orange']] as const) {
+    await page.getByRole('button', { name: 'New calendar', exact: true }).click();
+    await expect(page.getByRole('radio', { name: swatch })).toBeChecked();
+    await page.getByLabel('Calendar name').fill(name);
+    await page.getByRole('button', { name: 'Save calendar' }).click();
+    await expect(page.getByRole('checkbox', { name: 'Show ' + name })).toBeVisible();
+  }
+  // The suggestion for a fourth would be Pink; picking Teal overrides it.
+  await page.getByRole('button', { name: 'New calendar', exact: true }).click();
+  await expect(page.getByRole('radio', { name: 'Pink' })).toBeChecked();
+  await page.getByLabel('Calendar name').fill('Clubs');
+  await page.getByRole('radio', { name: 'Teal' }).check();
+  await page.getByRole('button', { name: 'Save calendar' }).click();
+  await expect(page.getByRole('checkbox', { name: 'Show Clubs' })).toBeVisible();
+
+  const listed = await (await context.request.get(origin + '/api/v1/calendars')).json() as { items: { id: string; name: string; color: string }[] };
+  const colors = Object.fromEntries(listed.items.map(({ name, color }) => [name, color]));
+  expect(colors).toEqual({ Personal: '#3b82f6', Work: '#16a34a', Family: '#ea580c', Clubs: '#0d9488' });
+  for (const { id, name } of listed.items) {
+    const icalendar = ['BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//Test//EN', 'BEGIN:VEVENT',
+      'UID:' + name + '@example.test', 'DTSTAMP:20260101T000000Z', 'DTSTART:20270316T090000', 'DTEND:20270316T100000',
+      'SUMMARY:' + name + ' plans', 'END:VEVENT', 'END:VCALENDAR', ''].join('\r\n');
+    await post(context, origin, '/calendar/events', { calendar_id: id, icalendar });
+  }
+  const rgb = (hex: string) => `rgb(${[1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16)).join(', ')})`;
+  const timed = page.getByRole('region', { name: 'Timed events' });
+  for (const [name, color] of Object.entries(colors)) {
+    await expect(page.locator('.calendar-collection-row', { has: page.getByRole('checkbox', { name: 'Show ' + name }) })
+      .locator('.calendar-swatch')).toHaveCSS('background-color', rgb(color));
+    await expect(timed.getByRole('button', { name: name + ' plans' })).toHaveCSS('border-inline-start-color', rgb(color));
+  }
+  await page.getByRole('button', { name: 'Agenda', exact: true }).click();
+  await expect(page.getByRole('button', { name: 'Clubs plans' })).toHaveCSS('border-inline-start-color', rgb(colors.Clubs!));
+  await page.keyboard.press('/');
+  await page.getByRole('searchbox', { name: 'Search events' }).fill('clubs');
+  await expect(page.getByRole('link', { name: /Clubs plans/ }).locator('.calendar-swatch')).toHaveCSS('background-color', rgb(colors.Clubs!));
+});
+
 test('creates, renames and uses a local Calendar in Agenda', async ({ page, context, origin }) => {
   await post(context, origin, '/auth/setup', admin);
   await page.goto('/calendar?view=agenda&date=2027-03-14');
@@ -193,7 +236,7 @@ test('creates, renames and uses a local Calendar in Agenda', async ({ page, cont
   await page.getByRole('button', { name: 'Save calendar' }).click();
   await page.getByRole('button', { name: 'Edit Personal' }).click();
   await page.getByLabel('Calendar name').fill('Home');
-  await page.getByLabel('Calendar color').fill('#a21caf');
+  await page.getByLabel('Custom color').fill('#a21caf');
   await page.getByRole('button', { name: 'Save calendar' }).click();
 
   await expect(page.getByRole('button', { name: 'New event', exact: true })).toBeEnabled();
