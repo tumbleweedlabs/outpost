@@ -15,6 +15,7 @@ import (
 	"github.com/danielgtaylor/huma/v2/adapters/humachi"
 	"github.com/go-chi/chi/v5"
 
+	"github.com/tumbleweedlabs/outpost/internal/adminstream"
 	"github.com/tumbleweedlabs/outpost/internal/auth"
 	"github.com/tumbleweedlabs/outpost/internal/authctx"
 	"github.com/tumbleweedlabs/outpost/internal/clock"
@@ -51,6 +52,7 @@ type Dependencies struct {
 	Jobs            func() *jobs.Manager
 	Sync            func() *wsync.Service
 	SSE             func() *sse.Hub
+	AdminStream     func() *adminstream.Hub
 	StaticFS        fs.FS
 	ProviderNetwork outbound.Network
 }

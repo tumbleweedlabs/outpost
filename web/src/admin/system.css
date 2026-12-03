@@ -321,6 +321,17 @@
     overflow-wrap: anywhere;
   }
 
+  .admin-system-log-attrs {
+    color: var(--text-secondary);
+  }
+
+  .admin-system-log-error {
+    @apply rounded-md px-3 py-2 text-xs;
+    color: var(--status-err);
+    background: color-mix(in oklab, var(--status-err) 10%, var(--bg-canvas));
+    border: 1px solid color-mix(in oklab, var(--status-err) 35%, var(--border-hairline));
+  }
+
   @media (width < 768px) {
     .admin-system-log-actions {
       margin-inline-start: 0;
