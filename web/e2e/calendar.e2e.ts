@@ -183,6 +183,43 @@ test('fills the window with a 24-hour week grid and keeps every card readable', 
   await expect.poll(() => scroller.evaluate((element) => element.scrollTop)).toBe(400);
 });
 
+test('gives each new Calendar its own colour and shows it everywhere', async ({ page, context, origin }) => {
+  await post(context, origin, '/auth/setup', admin);
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.clock.setFixedTime(new Date('2027-03-16T08:00:00'));
+  await page.goto('/calendar?view=week&date=2027-03-16');
+  for (const [name, swatch] of [['Personal', 'Blue'], ['Work', 'Green'], ['Family', 'Orange']] as const) {
+    await page.getByRole('button', { name: 'New calendar', exact: true }).click();
+    await expect(page.getByRole('radio', { name: swatch })).toBeChecked();
+    await page.getByLabel('Calendar name').fill(name);
+    await page.getByRole('button', { name: 'Save calendar' }).click();
+    await expect(page.getByRole('checkbox', { name: 'Show ' + name })).toBeVisible();
+  }
+  await page.getByRole('button', { name: 'New calendar', exact: true }).click();
+  await page.getByLabel('Calendar name').fill('Clubs');
+  await page.getByRole('radio', { name: 'Pink' }).check();
+  await page.getByRole('button', { name: 'Save calendar' }).click();
+  await expect(page.getByRole('checkbox', { name: 'Show Clubs' })).toBeVisible();
+
+  const calendars = await (await context.request.get(origin + '/api/v1/calendars')).json() as { items: { id: string; name: string; color: string }[] };
+  const colors = Object.fromEntries(calendars.items.map(({ name, color }) => [name, color]));
+  expect(colors).toEqual({ Personal: '#3b82f6', Work: '#16a34a', Family: '#ea580c', Clubs: '#db2777' });
+  for (const { id, name } of calendars.items) {
+    const icalendar = ['BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//Test//EN', 'BEGIN:VEVENT',
+      'UID:' + name + '@example.test', 'DTSTAMP:20260101T000000Z', 'DTSTART:20270316T090000', 'DTEND:20270316T100000',
+      'SUMMARY:' + name + ' plans', 'END:VEVENT', 'END:VCALENDAR', ''].join('\r\n');
+    await post(context, origin, '/calendar/events', { calendar_id: id, icalendar });
+  }
+  const timed = page.getByRole('region', { name: 'Timed events' });
+  const borders = new Set<string>();
+  for (const name of ['Personal', 'Work', 'Family', 'Clubs']) {
+    const card = timed.getByRole('button', { name: name + ' plans' });
+    await expect(card).toBeVisible();
+    borders.add(await card.evaluate((element) => getComputedStyle(element).borderInlineStartColor));
+  }
+  expect(borders.size).toBe(4);
+});
+
 test('creates, renames and uses a local Calendar in Agenda', async ({ page, context, origin }) => {
   await post(context, origin, '/auth/setup', admin);
   await page.goto('/calendar?view=agenda&date=2027-03-14');
@@ -193,7 +230,7 @@ test('creates, renames and uses a local Calendar in Agenda', async ({ page, cont
   await page.getByRole('button', { name: 'Save calendar' }).click();
   await page.getByRole('button', { name: 'Edit Personal' }).click();
   await page.getByLabel('Calendar name').fill('Home');
-  await page.getByLabel('Calendar color').fill('#a21caf');
+  await page.getByLabel('Custom color').fill('#a21caf');
   await page.getByRole('button', { name: 'Save calendar' }).click();
 
   await expect(page.getByRole('button', { name: 'New event', exact: true })).toBeEnabled();

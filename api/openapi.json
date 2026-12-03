@@ -1575,6 +1575,11 @@
       "CalendarName": {
         "additionalProperties": false,
         "properties": {
+          "color": {
+            "description": "Display colour. Omit it to take the next palette colour no other Calendar uses.",
+            "pattern": "^#[0-9a-fA-F]{6}$",
+            "type": "string"
+          },
           "name": {
             "maxLength": 128,
             "minLength": 1,

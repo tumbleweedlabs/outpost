@@ -4960,6 +4960,8 @@ export interface components {
             new_calendar_name?: string;
         };
         CalendarName: {
+            /** @description Display colour. Omit it to take the next palette colour no other Calendar uses. */
+            color?: string;
             name: string;
         };
         CalendarOccurrencePage: {
