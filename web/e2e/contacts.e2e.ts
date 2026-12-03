@@ -632,3 +632,70 @@ test('keeps Address Book actions in the sidebar menu and scrolls only the panes'
   await expect(page.getByRole('button', { name: 'Old club', exact: true })).toHaveCount(0);
   await expect(page.getByRole('button', { name: 'Close friends', exact: true })).toHaveAttribute('aria-current', 'true');
 });
+
+test('lists Contacts with a second line, letter headers and checkboxes only when wanted', async ({ page, context, origin }) => {
+  await post(context, origin, '/auth/setup', admin);
+  const book = await post<{ id: string }>(context, origin, '/address-books', { name: 'Friends' });
+  const add = (body: object) => post(context, origin, '/address-books/' + book.id + '/contacts', body);
+  await add({ first_name: 'Sam', last_name: 'Lee', organization: 'Acme' });
+  await add({ first_name: 'Sam', last_name: 'Lee', details: [{ line: -1, kind: 'EMAIL', label: '', value: 'sam@example.test' }] });
+  await add({ first_name: 'Yuri', last_name: 'Gold' });
+  await add({ first_name: '[UI test] Zed' });
+  await add({ first_name: 'ada', last_name: 'Byron' });
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto('/contacts');
+  const list = page.locator('.contacts-list-scroll');
+
+  // Two people with the same name show different second lines.
+  const sams = list.getByRole('button', { name: 'Sam Lee', exact: true });
+  await expect(sams).toHaveCount(2);
+  await expect(sams.nth(0)).toHaveAccessibleDescription('Acme');
+  await expect(sams.nth(1)).toHaveAccessibleDescription('sam@example.test');
+  await expect(page.getByRole('checkbox', { name: 'Select Sam Lee' }).nth(0)).toHaveAccessibleDescription('Acme');
+
+  // "[UI test] Zed" sorts under Z, after Yuri, and letter headers follow the sort.
+  const order = async () => list.locator('li').evaluateAll((items) => items
+    .sort((a, b) => parseFloat((a as HTMLElement).style.top) - parseFloat((b as HTMLElement).style.top))
+    .map((item) => item.classList.contains('contacts-letter') ? '#' + item.textContent : item.querySelector('.contact-list-name')!.textContent));
+  await expect.poll(order).toEqual(['#A', 'ada Byron', '#S', 'Sam Lee', 'Sam Lee', '#Y', 'Yuri Gold', '#Z', '[UI test] Zed']);
+  await page.getByRole('combobox', { name: 'Sort contacts' }).selectOption('last');
+  await expect.poll(order).toEqual(['#B', 'ada Byron', '#G', 'Yuri Gold', '#L', 'Sam Lee', 'Sam Lee', '#Z', '[UI test] Zed']);
+  // The letter index is only for phones.
+  await expect(page.getByRole('navigation', { name: 'Jump to letter' })).toBeHidden();
+
+  // No checkboxes at rest on desktop; hovering a row shows its own.
+  const box = (name: string) => list.locator('label.contact-checkbox', { has: page.getByRole('checkbox', { name: 'Select ' + name }) });
+  await page.mouse.move(1400, 880);
+  await expect(box('Yuri Gold')).toHaveCSS('opacity', '0');
+  await list.getByRole('button', { name: 'Yuri Gold' }).hover();
+  await expect(box('Yuri Gold')).toHaveCSS('opacity', '1');
+  await expect(box('ada Byron')).toHaveCSS('opacity', '0');
+
+  // Select mode shows every checkbox, and a click on a row selects it.
+  await page.getByRole('button', { name: 'Select', exact: true }).click();
+  await page.mouse.move(1400, 880);
+  await expect(box('ada Byron')).toHaveCSS('opacity', '1');
+  await list.getByRole('button', { name: 'ada Byron' }).click();
+  await expect(page.getByRole('checkbox', { name: 'Select ada Byron' })).toBeChecked();
+  await expect(page.getByText('1 selected')).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'ada Byron' })).toHaveCount(0);
+  await page.getByRole('button', { name: 'Done', exact: true }).click();
+  await list.getByRole('button', { name: 'Yuri Gold' }).click();
+  await expect(page.getByRole('heading', { name: 'Yuri Gold' })).toBeVisible();
+  await expect(list.getByRole('button', { name: 'Yuri Gold' })).toHaveAttribute('aria-current', 'true');
+
+  // On a phone the letter index jumps to a section.
+  for (let i = 0; i < 15; i++) {
+    await add({ first_name: 'Bea', last_name: String(i).padStart(2, '0') });
+    await add({ first_name: 'Zoe', last_name: String(i).padStart(2, '0') });
+  }
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto('/contacts');
+  const index = page.getByRole('navigation', { name: 'Jump to letter' });
+  await expect(index.getByRole('button')).toHaveText(['A', 'B', 'S', 'Y', 'Z']);
+  await index.getByRole('button', { name: 'S', exact: true }).click();
+  await expect(page.locator('.contacts-letter-pinned')).toHaveText('S');
+  await expect(list.getByRole('button', { name: 'Sam Lee' }).first()).toBeInViewport();
+  await expect(list.getByRole('button', { name: 'Sam Lee' }).first()).toBeFocused();
+  expect(await page.evaluate(() => document.scrollingElement!.scrollWidth <= innerWidth)).toBe(true);
+});

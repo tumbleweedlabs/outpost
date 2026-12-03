@@ -19,6 +19,9 @@ const editorTitles = {
   quick: 'New event', create: 'Event options', edit: 'Edit event', duplicate: 'Duplicate event', delete: 'Delete event?',
 };
 type Mode = keyof typeof editorTitles | 'details' | 'editScope' | 'invite';
+
+/** What the grid's quick create carries into the full editor. */
+export type CreateDetails = { summary: string; calendar_id: string; allDay: boolean };
 type SavingMode = 'quick' | 'create' | 'edit' | 'delete';
 // Changes attendees are told about: when, where, what, and who.
 const noticedChanges = ['summary', 'start', 'end', 'timezone', 'location', 'url', 'recurrence', 'attendees'];
@@ -64,6 +67,11 @@ type Draft = {
 };
 
 type EventEditSource = Pick<CalendarEvent, 'start' | 'summary' | 'calendar_id'> & components['schemas']['Details'];
+
+// Seconds show only for a time that has them, such as one synced from elsewhere.
+function secondsStep(allDay: boolean, value: string) {
+  return allDay || /T\d\d:\d\d(:00)?$/.test(value) ? undefined : 1;
+}
 
 function initialDraft(date: string, calendar: string, timezone: string, event?: EventEditSource, alarmSource = event): Draft {
   const allDay = event?.start.length === 10;
@@ -146,10 +154,11 @@ function InvitationResponse({ event, pending, respond }: { event: EventDocument;
   </div>;
 }
 
-export function EventDialog({ selection, createTime, timeChange, userID, calendars, date, timezone, timeZones, format, pending, error,
+export function EventDialog({ selection, createTime, createDetails, timeChange, userID, calendars, date, timezone, timeZones, format, pending, error,
   onClose, onSaved, save, retryKey }: {
   selection: CalendarEvent | 'new';
   createTime?: GridCreateTime;
+  createDetails?: CreateDetails;
   timeChange?: GridTimeChange;
   userID: string;
   calendars: CalendarResource[];
@@ -176,8 +185,11 @@ export function EventDialog({ selection, createTime, timeChange, userID, calenda
   const errorMessage = useRef<HTMLParagraphElement>(null);
   const writable = calendars.filter((calendar) => !calendar.read_only);
   const defaultCalendar = writable.find((calendar) => !calendar.hidden)?.id ?? writable[0]?.id ?? '';
-  const [mode, setMode] = useState<Mode>(selection === 'new' ? 'quick' : timeChange ? 'editScope' : 'details');
-  const [draft, setDraft] = useState(() => ({ ...initialDraft(date, defaultCalendar, timezone), ...createTime }));
+  const [mode, setMode] = useState<Mode>(selection === 'new' ? (createDetails ? 'create' : 'quick') : timeChange ? 'editScope' : 'details');
+  const [draft, setDraft] = useState(() => ({
+    ...initialDraft(date, defaultCalendar, timezone), ...createTime,
+    ...(createDetails && { summary: createDetails.summary, calendar_id: createDetails.calendar_id || defaultCalendar, allDay: createDetails.allDay }),
+  }));
   const [snapshot, setSnapshot] = useState<EventDocument>();
   const [original, setOriginal] = useState<Draft>();
   const [scope, setScope] = useState<RecurrenceScope>('occurrence');
@@ -493,9 +505,9 @@ export function EventDialog({ selection, createTime, timeChange, userID, calenda
                 <label className="calendar-event-all-day"><input type="checkbox" checked={draft.allDay} disabled={timingLocked}
                   onChange={(change) => toggleAllDay(change.currentTarget.checked)} /> All day</label>
                 <div className="calendar-event-times">
-                  <label>Start<input type={dateType} step={draft.allDay ? undefined : 1} required value={draft.start} disabled={timingLocked}
+                  <label>Start<input type={dateType} step={secondsStep(draft.allDay, draft.start)} required value={draft.start} disabled={timingLocked}
                     onChange={(change) => update('start', normalizeWall(change.currentTarget.value))} /></label>
-                  {(full || createTime?.end) && <label>End<input type={dateType} step={draft.allDay ? undefined : 1} value={draft.end}
+                  {(full || createTime?.end) && <label>End<input type={dateType} step={secondsStep(draft.allDay, draft.end)} value={draft.end}
                     aria-describedby={draft.allDay ? id + '-exclusive' : undefined}
                     onChange={(change) => update('end', normalizeWall(change.currentTarget.value))} /></label>}
                 </div>
