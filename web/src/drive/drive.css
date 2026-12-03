@@ -7,6 +7,8 @@
      strip docked on the tab bar, and the page ends above it. */
   .upload-tray {
     --tray-end: 0px;
+    /* Toasts stack above it; see toast.css. */
+    anchor-name: --activity-tray;
     position: fixed;
     inset-inline-end: calc(0.75rem + var(--tray-end));
     inset-block-end: 0.75rem;
