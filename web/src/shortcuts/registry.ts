@@ -97,7 +97,7 @@ export const shortcuts: readonly ShortcutDefinition[] = [
   { id: 'nav.drive', label: 'Go to Drive', scope: 'Navigation', description: 'Open Drive', binding: 'g d' },
   { id: 'nav.notes', label: 'Go to Notes', scope: 'Navigation', description: 'Open Notes', binding: 'g n' },
   { id: 'nav.calendar', label: 'Go to Calendar', scope: 'Navigation', description: 'Open Calendar', binding: 'g c' },
-  { id: 'calendar.newEvent', label: 'New event', scope: 'Calendar', description: 'Open the Calendar event form', binding: 'c' },
+  { id: 'calendar.newEvent', label: 'New event', scope: 'Calendar', description: 'Open the Calendar event form', binding: 'n' },
   { id: 'calendar.today', label: 'Today', scope: 'Calendar', description: 'Jump to today', binding: 't' },
   { id: 'calendar.previous', label: 'Previous period', scope: 'Calendar', description: 'Go to the previous day, week, or month', binding: 'arrowleft' },
   { id: 'calendar.next', label: 'Next period', scope: 'Calendar', description: 'Go to the next day, week, or month', binding: 'arrowright' },

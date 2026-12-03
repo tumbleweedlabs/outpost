@@ -32,6 +32,7 @@ import { showToast } from '../components/ui/toast';
 import { deletePending, deleteWithUndo, usePendingDeletes, type PendingDelete } from './pending-deletes';
 import { wallTime } from './quick-time';
 import { CalendarSearchPanel } from './search';
+import { zoneLabel } from './time-zones';
 import './calendar.css';
 
 type Page<T> = { items: T[] | null; next_cursor: string | null };
@@ -52,6 +53,28 @@ function subscribeToWidth(notify: () => void) {
 
 function narrowScreen() {
   return window.matchMedia(narrowQuery).matches;
+}
+
+// The period as the toolbar names it: "December 2026", or "Nov 29 – Dec 5"
+// when the days span two months.
+function periodTitle(date: string, view: CalendarView, days: string[]) {
+  if (view === 'day') return formatDate(date, { month: 'long', day: 'numeric', year: 'numeric' });
+  const first = view === 'month' ? date : days[0]!;
+  const last = view === 'month' ? date : days.at(-1)!;
+  if (first.slice(0, 7) === last.slice(0, 7)) return formatDate(first, { month: 'long', year: 'numeric' });
+  const compact = { month: 'short', day: 'numeric' } as const;
+  if (first.slice(0, 4) === last.slice(0, 4)) return formatDate(first, compact) + ' – ' + formatDate(last, compact);
+  return formatDate(first, { ...compact, year: 'numeric' }) + ' – ' + formatDate(last, { ...compact, year: 'numeric' });
+}
+
+// A zone's short name, such as "PST", or its offset where it has none.
+function zoneAbbreviation(zone: string) {
+  try {
+    return new Intl.DateTimeFormat('en-US', { timeZone: zone, timeZoneName: 'short' }).formatToParts(new Date())
+      .find(({ type }) => type === 'timeZoneName')?.value ?? zone;
+  } catch {
+    return zone;
+  }
 }
 
 function rangeLabel(date: string, view: CalendarView, days: string[]) {
@@ -648,6 +671,13 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
             }} />
         ) : <>
           <header className="calendar-toolbar">
+            <div className="calendar-title">
+              <h2 id="calendar-view-heading" aria-label={periodTitle(date, view, days) + ', ' + viewNames[view]}>{periodTitle(date, view, days)}</h2>
+              {/* Times follow the browser's zone unless the User chose another. */}
+              {clock.zone !== browserZone && <span className="calendar-zone-badge" title={zoneLabel(clock.zone)}>
+                <span className="sr-only">Times in {zoneLabel(clock.zone)}: </span><span aria-hidden="true">{zoneAbbreviation(clock.zone)}</span>
+              </span>}
+            </div>
             <div className="calendar-period" role="group" aria-label="Calendar period">
               <button type="button" className="icon-button" aria-label="Previous period" onClick={() => goToDate(stepDate(date, view, -1))}>
                 <ChevronLeft size={18} aria-hidden="true" />
@@ -663,7 +693,7 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
                   onClick={() => goToView(option)}>{viewNames[option]}</button>
               ))}
             </div>}
-            <button type="button" className="secondary-button" ref={searchButton} onClick={() => setSearchOpen(true)}>
+            <button type="button" className="secondary-button calendar-search-button" ref={searchButton} onClick={() => setSearchOpen(true)}>
               <Search size={16} aria-hidden="true" />Search events
             </button>
             <button type="button" className="primary-button calendar-new-event" ref={newEventButton}
@@ -672,11 +702,7 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
               <button type="button" className="secondary-button" disabled={pending} onClick={() => openCalendar('new')}>Create calendar</button>
             )}
           </header>
-          <div className="calendar-range">
-            <h2 id="calendar-view-heading">{viewNames[view]}</h2>
-            <p aria-live="polite">{rangeLabel(date, view, days)}</p>
-            <span>{clock.zone}</span>
-          </div>
+          <p className="sr-only" aria-live="polite">{rangeLabel(date, view, days)}</p>
           {(calendars.isError || events.isError) && <p role="alert">Could not load Calendar.</p>}
           {events.data?.incomplete && <p role="status">Some imported series may be incomplete or show approximate times in this period.</p>}
           {(calendars.isPending || events.isPending) && <p role="status">Loading Calendar…</p>}

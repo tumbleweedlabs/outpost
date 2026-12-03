@@ -2,8 +2,16 @@
 
 @layer components.calendar {
   .calendar-workspace { @apply min-w-0 space-y-4 p-4; }
-  .calendar-toolbar, .calendar-range, .calendar-period, .calendar-views { @apply flex flex-wrap items-center gap-2; }
-  .calendar-toolbar { @apply justify-between; }
+  .calendar-toolbar, .calendar-period, .calendar-views { @apply flex flex-wrap items-center gap-2; }
+  /* One row: the period title on the left, the controls on the right. */
+  .calendar-title { @apply me-auto flex min-w-0 items-baseline gap-2; }
+  .calendar-title h2 { @apply text-2xl font-semibold; letter-spacing: -0.01em; }
+  .calendar-zone-badge {
+    @apply rounded-sm px-1.5 py-0.5 text-xs font-medium;
+    background: var(--bg-subtle);
+    color: var(--text-secondary);
+    cursor: default;
+  }
   .calendar-search { @apply min-w-0 space-y-3; }
   .calendar-search header { @apply flex flex-wrap items-center justify-between gap-2; }
   .calendar-search form { @apply flex flex-wrap items-end gap-3; }
@@ -18,10 +26,7 @@
   .calendar-search li a:hover { background: var(--selection-bg); }
   .calendar-search li small { color: var(--text-secondary); }
   .calendar-search li small .calendar-swatch { @apply me-1.5 inline-block align-baseline; }
-  .calendar-range h2 { @apply text-sm font-semibold; }
-  .calendar-range p { @apply font-semibold; }
-  .calendar-range span { @apply text-xs; color: var(--text-secondary); }
-  .calendar-new-event { @apply inline-flex items-center gap-1.5; }
+  .calendar-new-event, .calendar-search-button { @apply inline-flex items-center gap-1.5; }
   .calendar-views { @apply gap-0 rounded-md p-0.5; border: 1px solid var(--border-hairline); }
   .calendar-views button { @apply min-h-8 rounded-sm px-2.5 text-sm; }
   .calendar-views button[aria-pressed="true"] { background: var(--selection-bg); color: var(--accent-text); font-weight: 600; }
