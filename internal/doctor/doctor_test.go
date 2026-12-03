@@ -430,6 +430,37 @@ func TestDatabaseIntegrityAndJournalModeFailures(t *testing.T) {
 		}
 	})
 
+	t.Run("interrupted restore fails with how to finish or undo it", func(t *testing.T) {
+		t.Parallel()
+		fix := newHealthyFixture(t)
+		dbPath := filepath.Join(fix.dataDir, "outpost.db")
+		safety := filepath.Join(fix.dataDir, "outpost-pre-restore-20261203T090000Z.db")
+		if err := os.Rename(dbPath, safety); err != nil {
+			t.Fatal(err)
+		}
+		archive := filepath.Join(fix.dataDir, "backups", "manual", "outpost-backup-20261202T030000Z.tar.gz")
+		intent, err := json.Marshal(backup.RestoreIntent{ArchivePath: archive, SafetyCopyPath: safety})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(backup.RestoreIntentPath(fix.dataDir), intent, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		report := doctor.Run(t.Context(), fix.baseOpts)
+		c := findCheck(t, report, "database_integrity")
+		if c.Status != doctor.StatusFail || !strings.Contains(c.Message, "interrupted") {
+			t.Fatalf("database_integrity = %+v, want fail naming the interrupted restore", c)
+		}
+		for _, want := range []string{safety, "outpost restore " + archive, "outpost restore --undo"} {
+			if !strings.Contains(c.Fix, want) {
+				t.Errorf("fix %q does not name %q", c.Fix, want)
+			}
+		}
+		if strings.Contains(c.Fix, "Start Outpost") {
+			t.Errorf("fix %q tells the operator to start Outpost, which would create an empty database", c.Fix)
+		}
+	})
+
 	t.Run("corrupt database fails integrity check", func(t *testing.T) {
 		t.Parallel()
 		fix := newHealthyFixture(t)
