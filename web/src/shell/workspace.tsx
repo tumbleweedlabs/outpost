@@ -22,6 +22,7 @@ import { configuredShortcuts, shortcutBinding, type ShortcutActionId } from '../
 import { useShortcuts } from '../shortcuts/use-shortcuts';
 import { ToastHost } from '../components/ui/toast';
 import { CommandPalette, ShortcutGuide, type PaletteEntry } from './overlays';
+import { settingsControls, settingsSearchText, settingsSection, settingsSections } from '../settings/sections';
 import { pillars } from './pillars';
 import { Rail } from './rail';
 import { ShellShortcutActions } from './shortcut-actions';
@@ -138,6 +139,19 @@ function WorkspaceChrome({ user }: { user: User }) {
     id: 'settings', label: 'User Settings', icon: Settings, kind: 'navigation', binding: shortcutBinding('nav.settings', shortcuts),
     run: () => onAction('nav.settings'),
   });
+  for (const section of settingsSections) {
+    entries.push({
+      id: 'settings-' + section.id, label: 'Settings: ' + section.label, icon: section.icon, kind: 'navigation',
+      keywords: settingsSearchText(section), searchOnly: true, run: () => { void navigate({ to: section.to }); },
+    });
+  }
+  for (const control of settingsControls) {
+    const section = settingsSection(control.section)!;
+    entries.push({
+      id: 'settings-control-' + control.id, label: control.label, path: 'Settings · ' + section.label, icon: section.icon, kind: 'navigation',
+      keywords: settingsSearchText(control), searchOnly: true, run: () => { void navigate({ to: section.to, hash: control.hash }); },
+    });
+  }
   if (user.is_admin) {
     entries.push({ id: 'admin', label: 'Admin', icon: Shield, kind: 'navigation', run: () => { void navigate({ to: '/admin' }); } });
   }
