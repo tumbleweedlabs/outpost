@@ -179,6 +179,7 @@ func (s *Service) FinishOIDC(ctx context.Context, input OIDCCallback) (OIDCResul
 	if flow.ConfigHash != s.oidcFlowConfigHash(s.cfgFn(), purpose) {
 		return OIDCResult{}, ErrOIDCFlow
 	}
+	var adminRevokedWorkspace string
 	err = s.store.WriteTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
 		switch purpose {
 		case OIDCLink:
@@ -192,11 +193,18 @@ func (s *Service) FinishOIDC(ctx context.Context, input OIDCCallback) (OIDCResul
 					return err
 				}
 			}
-			return s.finishOIDCStepUp(ctx, q, cfg, p, flow, token, claims, input.ClientIP)
+			revoked, err := s.finishOIDCStepUp(ctx, q, cfg, p, flow, token, claims, input.ClientIP)
+			if err == nil && revoked {
+				adminRevokedWorkspace = p.WorkspaceID
+			}
+			return err
 		case OIDCLogin:
-			user, err := s.resolveOIDCUser(ctx, q, cfg, token, claims, input.ClientIP, now)
+			user, revoked, err := s.resolveOIDCUser(ctx, q, cfg, token, claims, input.ClientIP, now)
 			if err != nil {
 				return err
+			}
+			if revoked {
+				adminRevokedWorkspace = user.WorkspaceID
 			}
 			session, err := createSessionInTx(ctx, q, user.ID, user.WorkspaceID, prepared)
 			if err != nil {
@@ -221,6 +229,9 @@ func (s *Service) FinishOIDC(ctx context.Context, input OIDCCallback) (OIDCResul
 			return ErrOIDCFlow
 		}
 	})
+	if err == nil && adminRevokedWorkspace != "" {
+		s.disconnectAdmin(adminRevokedWorkspace)
+	}
 	if err == nil && purpose == OIDCMasterKeyDownload {
 		verifiedAt := time.Unix(claims.AuthTime, 0)
 		if verifiedAt.After(now) {
@@ -241,69 +252,71 @@ func (s *Service) oidcFlowConfigHash(cfg *config.Config, purpose OIDCPurpose) st
 }
 
 func (s *Service) finishOIDCStepUp(ctx context.Context, q *sqlcgen.Queries, cfg *config.Config, p *authctx.Principal,
-	flow sqlcgen.OidcFlow, token *oidc.IDToken, claims oidcClaims, clientIP string) error {
+	flow sqlcgen.OidcFlow, token *oidc.IDToken, claims oidcClaims, clientIP string) (bool, error) {
 	now := s.clock.Now()
 	expires, err := parseTimestamp(flow.ExpiresAt)
 	if err != nil {
-		return err
+		return false, err
 	}
 	authenticatedAt := time.Unix(claims.AuthTime, 0)
 	if authenticatedAt.Before(expires.Add(-oidcFlowLifetime).Truncate(time.Second)) || authenticatedAt.After(now.Add(10*time.Second)) ||
 		now.Sub(authenticatedAt) >= StepUpWindow {
-		return ErrOIDCIdentity
+		return false, ErrOIDCIdentity
 	}
 	if err := s.AuthorizeMutation(ctx, q, p, false, false); err != nil {
-		return err
+		return false, err
 	}
 	identity, err := q.FindOIDCIdentity(ctx, sqlcgen.FindOIDCIdentityParams{Issuer: token.Issuer, Subject: token.Subject})
 	if errors.Is(err, sql.ErrNoRows) || (err == nil && identity.UserID != p.UserID) {
-		return ErrOIDCUnlinked
+		return false, ErrOIDCUnlinked
 	}
 	if err != nil {
-		return err
+		return false, err
 	}
 	user, err := findAccount(ctx, q, p.UserID)
 	if err != nil {
-		return err
+		return false, err
 	}
-	if err := syncOIDCAdmin(ctx, q, cfg, &user, claims.Groups, clientIP, now); err != nil {
-		return err
+	revoked, err := syncOIDCAdmin(ctx, q, cfg, &user, claims.Groups, clientIP, now)
+	if err != nil {
+		return false, err
 	}
 	if authenticatedAt.After(now) {
 		authenticatedAt = now
 	}
 	nowStr := db.FormatTime(now)
 	if err := q.UpdateSessionStepUp(ctx, sqlcgen.UpdateSessionStepUpParams{ID: p.TokenID, StepUpAt: nullStr(db.FormatTime(authenticatedAt))}); err != nil {
-		return err
+		return false, err
 	}
-	return insertAuditLog(ctx, q, nowStr, auditEntry{
+	err = insertAuditLog(ctx, q, nowStr, auditEntry{
 		WorkspaceID: p.WorkspaceID, ActorType: "user", ActorID: p.UserID, ClientIP: clientIP,
 		Action: "auth.step_up", TargetType: "session", TargetID: p.TokenID, Metadata: map[string]any{"method": "oidc"},
 	})
+	return revoked, err
 }
 
 func (s *Service) resolveOIDCUser(ctx context.Context, q *sqlcgen.Queries, cfg *config.Config,
-	token *oidc.IDToken, claims oidcClaims, clientIP string, now time.Time) (userRecord, error) {
+	token *oidc.IDToken, claims oidcClaims, clientIP string, now time.Time) (userRecord, bool, error) {
 	identity, err := q.FindOIDCIdentity(ctx, sqlcgen.FindOIDCIdentityParams{Issuer: token.Issuer, Subject: token.Subject})
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return userRecord{}, err
+		return userRecord{}, false, err
 	}
 	userID := identity.UserID
 	if userID == "" {
 		userID, err = s.bindUnrecognizedOIDCUser(ctx, q, cfg, token, claims, clientIP, now)
 		if err != nil {
-			return userRecord{}, err
+			return userRecord{}, false, err
 		}
 	}
 	user, err := findAccount(ctx, q, userID)
 	if err != nil {
-		return userRecord{}, err
+		return userRecord{}, false, err
 	}
 	if user.Status != "active" {
-		return userRecord{}, ErrUserSuspended
+		return userRecord{}, false, ErrUserSuspended
 	}
-	err = syncOIDCAdmin(ctx, q, cfg, &user, claims.Groups, clientIP, now)
-	return user, err
+	revoked, err := syncOIDCAdmin(ctx, q, cfg, &user, claims.Groups, clientIP, now)
+	return user, revoked, err
 }
 
 func (s *Service) bindUnrecognizedOIDCUser(ctx context.Context, q *sqlcgen.Queries, cfg *config.Config,
@@ -399,17 +412,17 @@ func oidcGroupsMatch(configured, actual []string) bool {
 	return false
 }
 
-func syncOIDCAdmin(ctx context.Context, q *sqlcgen.Queries, cfg *config.Config, user *userRecord, groups []string, clientIP string, now time.Time) error {
+func syncOIDCAdmin(ctx context.Context, q *sqlcgen.Queries, cfg *config.Config, user *userRecord, groups []string, clientIP string, now time.Time) (bool, error) {
 	if !cfg.OIDC.SyncAdminGroups {
-		return nil
+		return false, nil
 	}
 	admin := oidcGroupsMatch(cfg.OIDC.AdminGroups, groups)
 	if user.IsAdmin == admin {
-		return nil
+		return false, nil
 	}
 	if !admin {
 		if err := protectLastAdmin(ctx, q, *user); err != nil {
-			return err
+			return false, err
 		}
 	}
 	var flag int64
@@ -418,13 +431,15 @@ func syncOIDCAdmin(ctx context.Context, q *sqlcgen.Queries, cfg *config.Config, 
 	}
 	at := db.FormatTime(now)
 	if err := q.UpdateOIDCAdmin(ctx, sqlcgen.UpdateOIDCAdminParams{ID: user.ID, IsAdmin: flag, UpdatedAt: at}); err != nil {
-		return err
+		return false, err
 	}
+	revoked := user.IsAdmin && !admin
 	user.IsAdmin, user.UpdatedAt = admin, at
-	return insertAuditLog(ctx, q, at, auditEntry{
+	err := insertAuditLog(ctx, q, at, auditEntry{
 		WorkspaceID: user.WorkspaceID, ActorType: "user", ActorID: user.ID, ClientIP: clientIP,
 		Action: "auth.oidc_admin_synced", TargetType: "user", TargetID: user.ID, Metadata: map[string]any{"is_admin": admin},
 	})
+	return revoked, err
 }
 
 type OIDCIdentity struct {

@@ -252,7 +252,7 @@ func (s *smtpSession) Auth(mech string) (sasl.Server, error) {
 }
 
 func (s *smtpSession) Mail(from string, _ *smtp.MailOptions) error {
-	if s.username == "" {
+	if s.username == "" && !s.server.opts.SMTPAllowNoAuth {
 		return smtp.ErrAuthRequired
 	}
 	if err := s.server.takeSMTPFailure("mail"); err != nil {
