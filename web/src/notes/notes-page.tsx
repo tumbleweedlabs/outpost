@@ -1,7 +1,7 @@
 import { useMutation, useQueryClient } from '@tanstack/react-query';
-import { Link, Outlet, useNavigate, useParams } from '@tanstack/react-router';
+import { Outlet, useNavigate, useParams } from '@tanstack/react-router';
 import { BookOpen, ChevronDown, LayoutTemplate, SquarePen } from 'lucide-react';
-import { useCallback, useMemo, useRef, useState } from 'react';
+import { useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { apiClient } from '../api/client';
 import { APIError, checkResponse } from '../api/result';
 import { EmptyState } from '../components/ui/empty-state';
@@ -79,9 +79,26 @@ export function NotesPage({ userID, search }: { userID: string; search: NoteSear
   const searching = isNoteSearchActive(search);
   const today = useToday(userID);
 
+  // Searching leaves the open note and the folders where they are.
   function updateSearch(next: NoteSearchParams, replace = false) {
-    void navigate({ to: '/notes', search: { ...next, in: search.in }, replace });
+    void navigate({
+      to: noteID ? '/notes/$noteId' : '/notes', params: noteID ? { noteId: noteID } : undefined,
+      search: { ...next, in: search.in }, replace,
+    });
   }
+
+  function clearSearch() {
+    updateSearch({});
+    document.getElementById('pillar-filter')?.focus();
+  }
+
+  // The list stays mounted under the results, and Escape brings back the same
+  // scroll position it had when the search began.
+  const listNav = useRef<HTMLElement>(null);
+  const listScroll = useRef(0);
+  useLayoutEffect(() => {
+    if (!searching && listNav.current) listNav.current.scrollTop = listScroll.current;
+  }, [searching]);
 
   function showView(next: string | undefined) {
     setPickerOpen(false);
@@ -208,11 +225,13 @@ export function NotesPage({ userID, search }: { userID: string; search: NoteSear
             onClick={() => createNote.mutate(createParent.id)} />}
         </div>
       </header>
-      <NoteSearchBox params={search} folder={selectedFolder} onChange={updateSearch} live={!noteID} />
+      <NoteSearchBox params={search} folder={insideNotes ? selectedFolder : undefined} onChange={updateSearch} onClear={clearSearch} />
       {error && <p className="drive-error" role="alert">{error instanceof APIError ? error.message : error.message || 'The Notes change could not be saved.'}</p>}
-      {searching && noteID && <Link to="/notes" search={search} className="notes-list-back">Back to search results</Link>}
+      {searching && <NoteSearchResultList userID={userID} params={search} noteID={noteID} onClear={clearSearch}
+        onSort={(sort) => updateSearch({ ...search, sort }, true)} />}
       {root && (
-        <nav className="notes-list-nav" aria-label="Notes list">
+        <nav ref={listNav} className="notes-list-nav" aria-label="Notes list" hidden={searching}
+          onScroll={(event) => { if (!searching) listScroll.current = event.currentTarget.scrollTop; }}>
           <NoteRows userID={userID} sort={prefs.sort} view={view} comfortable={prefs.layout === 'comfortable'} noteID={noteID}
             linkIn={linkIn} pin={(note) => pin.mutate(note)} pinPending={pin.isPending}
             startDrag={(event, note) => {
@@ -236,10 +255,8 @@ export function NotesPage({ userID, search }: { userID: string; search: NoteSear
       <div className="notes-workspace" data-note-open={noteID ? true : undefined}>
         {listPane}
         {noteID ? (
-          <NoteEditorPane key={noteID} userID={userID} itemID={noteID} surface="notes" onOpen={revealNote}
+          <NoteEditorPane key={noteID} userID={userID} itemID={noteID} surface="notes" onOpen={revealNote} highlight={search.q}
             autoFocusTitle={justCreatedID === noteID} onTitleFocused={() => setJustCreatedID(null)} />
-        ) : searching ? (
-          <NoteSearchResultList userID={userID} params={search} onSort={(sort) => updateSearch({ ...search, sort }, true)} />
         ) : (
           <section className="work-surface pillar-surface notes-empty-surface" aria-label="Notes">
             <EmptyState icon={BookOpen} message={empty ? 'Workspace Notes folder unavailable' : 'Select a note'}

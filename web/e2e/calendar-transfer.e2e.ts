@@ -47,9 +47,10 @@ test('previews a Calendar import, resolves matching UIDs and downloads raw iCale
   expect(await readFile((await calendar.path())!, 'utf8')).toBe(calendarBytes);
 
   await imported.first().click();
+  await page.getByRole('button', { name: 'More event actions' }).click();
   const [series] = await Promise.all([
     page.waitForEvent('download'),
-    page.getByRole('link', { name: 'Export series' }).click(),
+    page.getByRole('menuitem', { name: 'Export series' }).click(),
   ]);
   expect(series.suggestedFilename()).toBe('event.ics');
   expect(await readFile((await series.path())!, 'utf8')).toBe(calendarBytes);

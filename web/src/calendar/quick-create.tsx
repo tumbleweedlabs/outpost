@@ -1,4 +1,4 @@
-import { useId, useRef, useState, type FormEvent } from 'react';
+import { useId, useRef, useState, type FormEvent, type RefObject } from 'react';
 import { Popover } from '../components/ui/popover';
 import { formatDate, formatMinutes, type CalendarResource, type TimeFormat } from './dates';
 import { endSuggestions, parseClockTime, startSuggestions } from './quick-time';
@@ -48,24 +48,23 @@ function TimeField({ label, minutes, format, options, onChange }: {
 }
 
 /**
- * The popover beside a draft on the time grid. Enter saves, Escape cancels,
- * and clicking away keeps a titled draft as an event and drops an untitled one.
+ * The short event form shared by creating on the grid and editing in the
+ * event popover: title, start and end, calendar and All day.
  */
-export function QuickCreate({ draft, calendars, format, pending, error, onChange, onSave, onCancel, onMore }: {
+export function QuickEventForm({ draft, calendars, format, pending, error, label, titleRef, onChange, onSubmit, onMore, onCancel }: {
   draft: CreateDraft;
   calendars: CalendarResource[];
   format: TimeFormat;
   pending: boolean;
   error: string;
+  label: string;
+  titleRef: RefObject<HTMLInputElement | null>;
   onChange: (draft: CreateDraft) => void;
-  onSave: () => void;
-  onCancel: () => void;
+  onSubmit: () => void;
   onMore: () => void;
+  /** Shown as a Cancel button when given. */
+  onCancel?: () => void;
 }) {
-  const title = useRef<HTMLInputElement>(null);
-  // A saved draft hands focus to its new event; the page focuses it once it shows.
-  const saved = useRef(false);
-  const save = () => { saved.current = true; onSave(); };
   const calendar = calendars.find(({ id }) => id === draft.calendar_id);
   const update = (change: Partial<CreateDraft>) => onChange({ ...draft, ...change });
 
@@ -84,8 +83,64 @@ export function QuickCreate({ draft, calendars, format, pending, error, onChange
 
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!pending) save();
+    if (!pending) onSubmit();
   }
+
+  return (
+    <form onSubmit={submit} aria-busy={pending}>
+      <fieldset disabled={pending} className="calendar-event-fields" aria-label={label}>
+        <label>Event title
+          <input ref={titleRef} required value={draft.summary} maxLength={255} placeholder="New event" enterKeyHint="done"
+            onChange={(event) => update({ summary: event.currentTarget.value })} />
+        </label>
+        <p className="calendar-quick-day">{formatDate(draft.day, { weekday: 'long', month: 'long', day: 'numeric' })}</p>
+        {!draft.allDay && <div className="calendar-quick-times">
+          <TimeField label="Start" minutes={draft.start} format={format} options={startSuggestions(format)} onChange={setStart} />
+          <span aria-hidden="true">–</span>
+          <TimeField label="End" minutes={draft.end} format={format} options={endSuggestions(draft.start, format)} onChange={setEnd} />
+        </div>}
+        <div className="calendar-quick-row">
+          <label className="calendar-quick-calendar">
+            <span className="calendar-swatch" style={calendarColor(calendar?.color ?? 'transparent')} aria-hidden="true" />
+            <span className="sr-only">Calendar</span>
+            <select value={draft.calendar_id} onChange={(event) => update({ calendar_id: event.currentTarget.value })}>
+              {calendars.map(({ id, name }) => <option key={id} value={id}>{name}</option>)}
+            </select>
+          </label>
+          <label className="calendar-event-all-day">
+            <input type="checkbox" checked={draft.allDay} onChange={(event) => update({ allDay: event.currentTarget.checked })} /> All day
+          </label>
+        </div>
+        {error && <p role="alert">{error}</p>}
+        <div className="calendar-event-actions">
+          <button className="secondary-button" type="button" onClick={onMore}>More options</button>
+          {onCancel && <button className="secondary-button" type="button" onClick={onCancel}>Cancel</button>}
+          <button className="primary-button" type="submit">Save</button>
+        </div>
+      </fieldset>
+    </form>
+  );
+}
+
+/**
+ * The popover beside a draft on the time grid. Enter saves, Escape cancels,
+ * and clicking away keeps a titled draft as an event and drops an untitled one.
+ */
+export function QuickCreate({ draft, calendars, format, pending, error, onChange, onSave, onCancel, onMore }: {
+  draft: CreateDraft;
+  calendars: CalendarResource[];
+  format: TimeFormat;
+  pending: boolean;
+  error: string;
+  onChange: (draft: CreateDraft) => void;
+  onSave: () => void;
+  onCancel: () => void;
+  onMore: () => void;
+}) {
+  const title = useRef<HTMLInputElement>(null);
+  // A saved draft hands focus to its new event; the page focuses it once it shows.
+  const saved = useRef(false);
+  const save = () => { saved.current = true; onSave(); };
 
   function closed(open: boolean, reason?: string) {
     if (open || pending) return;
@@ -96,37 +151,8 @@ export function QuickCreate({ draft, calendars, format, pending, error, onChange
   return (
     <Popover label="New event" open anchor={() => document.querySelector('.calendar-draft')} side="right" align="start"
       initialFocus={title} finalFocus={() => !saved.current} onOpenChange={closed} className="calendar-quick-create" testID="calendar-quick-create">
-      <form onSubmit={submit} aria-busy={pending}>
-        <fieldset disabled={pending} className="calendar-event-fields" aria-label="New event">
-          <label>Event title
-            <input ref={title} required value={draft.summary} maxLength={255} placeholder="New event" enterKeyHint="done"
-              onChange={(event) => update({ summary: event.currentTarget.value })} />
-          </label>
-          <p className="calendar-quick-day">{formatDate(draft.day, { weekday: 'long', month: 'long', day: 'numeric' })}</p>
-          {!draft.allDay && <div className="calendar-quick-times">
-            <TimeField label="Start" minutes={draft.start} format={format} options={startSuggestions(format)} onChange={setStart} />
-            <span aria-hidden="true">–</span>
-            <TimeField label="End" minutes={draft.end} format={format} options={endSuggestions(draft.start, format)} onChange={setEnd} />
-          </div>}
-          <div className="calendar-quick-row">
-            <label className="calendar-quick-calendar">
-              <span className="calendar-swatch" style={calendarColor(calendar?.color ?? 'transparent')} aria-hidden="true" />
-              <span className="sr-only">Calendar</span>
-              <select value={draft.calendar_id} onChange={(event) => update({ calendar_id: event.currentTarget.value })}>
-                {calendars.map(({ id, name }) => <option key={id} value={id}>{name}</option>)}
-              </select>
-            </label>
-            <label className="calendar-event-all-day">
-              <input type="checkbox" checked={draft.allDay} onChange={(event) => update({ allDay: event.currentTarget.checked })} /> All day
-            </label>
-          </div>
-          {error && <p role="alert">{error}</p>}
-          <div className="calendar-event-actions">
-            <button className="secondary-button" type="button" onClick={onMore}>More options</button>
-            <button className="primary-button" type="submit">Save</button>
-          </div>
-        </fieldset>
-      </form>
+      <QuickEventForm label="New event" titleRef={title} onSubmit={save}
+        {...{ draft, calendars, format, pending, error, onChange, onMore }} />
     </Popover>
   );
 }
