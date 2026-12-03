@@ -174,9 +174,6 @@
   gap: .5rem;
   margin-block-start: .5rem;
 }
-.contacts-back {
-  display: none;
-}
 @media (width < 768px) {
   .contacts-panes {
     grid-template-columns: minmax(0, 1fr);
@@ -184,9 +181,6 @@
   .contacts-panes[data-detail="true"] .contacts-list,
   .contacts-panes[data-detail="false"] .contacts-detail {
     display: none;
-  }
-  .contacts-back {
-    display: inline-block;
   }
 }
 [data-pillar="contacts"] .pillar-panes {
@@ -971,5 +965,82 @@
     margin: 0;
     font-size: .8125rem;
     color: var(--text-muted);
+  }
+}
+
+/* On a phone Contacts is one full-screen list, and an opened Contact one
+   full-screen card. The page scrolls, not a box inside it, so the list gets
+   the whole screen under one row of controls. */
+@layer components.contacts {
+  .contacts-search-row {
+    display: flex;
+    align-items: center;
+    gap: .25rem;
+  }
+  .contacts-search-row .contacts-search-input {
+    flex: 1;
+    min-inline-size: 0;
+  }
+  .contacts-surface .contacts-lists-button {
+    display: inline-flex;
+    flex: none;
+    align-items: center;
+    gap: .375rem;
+    padding-inline: .5rem;
+    color: var(--accent-text);
+    font-weight: 550;
+  }
+  .contacts-list-title {
+    min-inline-size: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-weight: 600;
+    color: var(--text-primary);
+  }
+  .contacts-list-title + [role="status"] {
+    flex: none;
+    margin-inline-end: auto;
+  }
+  @media (width < 768px) {
+    [data-pillar="contacts"] .work-surface {
+      margin: 0;
+      border-radius: 0;
+      box-shadow: none;
+    }
+    /* Clip, not hide: a hidden overflow would scroll on its own and stop the
+       letter header sticking to the top of the screen. */
+    .contacts-surface, .contacts-panes {
+      overflow: clip visible;
+    }
+    .contacts-list, .contacts-detail {
+      overflow: visible;
+      padding: .5rem .75rem;
+      border: 0;
+    }
+    .contacts-list-frame {
+      flex: none;
+      min-height: 0;
+    }
+    .contacts-list-scroll[data-page-scroll] {
+      overflow: visible;
+    }
+    .contacts-list-scroll[data-page-scroll] li > button {
+      scroll-margin-block: 1.75rem calc(var(--tab-bar-size, 0px) + .5rem);
+    }
+    .contacts-list-scroll[data-page-scroll] ~ .contacts-letter-index {
+      position: sticky;
+      top: 0;
+      align-self: flex-start;
+      block-size: calc(100dvh - var(--tab-bar-size, 0px));
+    }
+    .contacts-back {
+      margin-inline-start: -.5rem;
+      margin-block-end: .25rem;
+    }
+    .contacts-surface .contact-quick-action {
+      min-height: 2.75rem;
+      padding-inline: 1.125rem;
+    }
   }
 }

@@ -1,0 +1,203 @@
+import type { Page } from '@playwright/test';
+import { admin, connectLocalBridgeMailAccount, expect, hoursAgo, post, setPreferences, test, type FakeMailServer } from './instance';
+
+// Mail on a phone: one screen at a time, a bar of actions along the bottom of
+// a message, and touch gestures on the list.
+test.use({ viewport: { width: 390, height: 844 }, hasTouch: true });
+
+async function seed(fakeMail: FakeMailServer, count: number) {
+  for (let index = 0; index < count; index += 1) {
+    const n = String(index + 1).padStart(2, '0');
+    await fakeMail.deliverMessage({
+      from: 'Rowan Park <rowan@grove.example>',
+      to: [fakeMail.username],
+      subject: `Trail note ${n}`,
+      body: `Notes for stretch ${n} of the trail.`,
+      headers: { 'Message-ID': `<phone-${n}@grove.example>` },
+      date: hoursAgo(index + 1),
+    });
+  }
+}
+
+async function openMail(page: Page, context: Parameters<typeof post>[0], origin: string, fakeMail: FakeMailServer, count: number) {
+  await post(context, origin, '/auth/setup', admin);
+  await setPreferences(context, origin, { mail_mark_read_delay: 'manual', mail_conversation_grouping: false });
+  await seed(fakeMail, count);
+  await connectLocalBridgeMailAccount(context, origin, fakeMail, { name: 'Personal' });
+  await page.goto('/mail');
+}
+
+/** A finger on `selector`'s first match: down at its middle, then moved by `dx`. */
+async function touch(page: Page, selector: string) {
+  const cdp = await page.context().newCDPSession(page);
+  const target = page.locator(selector).first();
+  await target.waitFor();
+  const box = (await target.boundingBox())!;
+  const at = { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+  const point = (dx: number) => [{ x: at.x + dx, y: at.y, id: 1 }];
+  return {
+    down: () => cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: point(0) }),
+    move: (dx: number) => cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: point(dx) }),
+    up: () => cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] }),
+  };
+}
+
+test('goes Mailboxes, list, message and back, keeping the list where it was', async ({ page, context, origin, fakeMail }) => {
+  await openMail(page, context, origin, fakeMail, 30);
+  const sidebar = page.getByTestId('pillar-sidebar');
+  const listPane = page.getByTestId('mail-list-pane');
+  const readingPane = page.getByTestId('mail-reading-pane');
+  // On a phone the page scrolls, not the list.
+  const scrollY = () => page.evaluate(() => window.scrollY);
+  const tabBar = page.getByRole('link', { name: 'Drive' });
+
+  // The list first, named by its folder, with no sidebar above it.
+  await expect(listPane.getByRole('heading', { name: 'Inbox' })).toBeVisible();
+  await expect(sidebar).toBeHidden();
+  await expect(tabBar).toBeVisible();
+
+  // Mailboxes is a screen of its own; picking a folder comes back to the list.
+  await listPane.getByRole('button', { name: 'Mailboxes' }).click();
+  await expect(sidebar).toBeVisible();
+  await expect(listPane).toBeHidden();
+  await page.goBack();
+  await expect(sidebar).toBeHidden();
+  await expect(listPane).toBeVisible();
+  await listPane.getByRole('button', { name: 'Mailboxes' }).click();
+  const accountNav = page.getByTestId('mail-sidebar').getByRole('navigation', { name: 'Mail Accounts' });
+  await accountNav.getByRole('button', { name: /^Inbox\b/ }).click();
+  await expect(sidebar).toBeHidden();
+  await expect(listPane.getByRole('heading', { name: 'Inbox' })).toBeVisible();
+
+  // A message far down the list fills the screen, with its actions along
+  // the bottom and no tab bar.
+  const far = listPane.getByRole('button', { name: /Trail note 24/ });
+  await far.scrollIntoViewIfNeeded();
+  const scrolled = await scrollY();
+  expect(scrolled).toBeGreaterThan(0);
+  await far.click();
+  await expect(readingPane.getByRole('heading', { name: 'Trail note 24', exact: true })).toBeVisible();
+  await expect(listPane).toBeHidden();
+  await expect(tabBar).toBeHidden();
+  const bar = readingPane.getByTestId('mail-thread-bar');
+  for (const name of ['Archive', 'Trash', 'Snooze', 'Reply', 'More actions']) {
+    await expect(bar.getByRole('button', { name, exact: true })).toBeVisible();
+  }
+  const barBox = (await bar.boundingBox())!;
+  expect(barBox.y + barBox.height).toBeLessThanOrEqual(844);
+  expect(barBox.y + barBox.height).toBeGreaterThan(844 - 8);
+  const body = (await readingPane.locator('.mail-reader-body').boundingBox())!;
+  expect(body.height).toBeGreaterThanOrEqual(844 * 0.6);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBe(0);
+
+  // The browser's Back returns to the list, scrolled as it was.
+  await page.goBack();
+  await expect(listPane).toBeVisible();
+  await expect(readingPane).toBeHidden();
+  await expect(tabBar).toBeVisible();
+  await expect.poll(scrollY).toBe(scrolled);
+
+  // So does the arrow at the top of the message.
+  await far.click();
+  await expect(readingPane.getByRole('heading', { name: 'Trail note 24', exact: true })).toBeVisible();
+  await readingPane.getByRole('button', { name: 'Back to list' }).click();
+  await expect(listPane).toBeVisible();
+  await expect.poll(scrollY).toBe(scrolled);
+});
+
+test('search opens over the header and stays as it was after reading a result', async ({ page, context, origin, fakeMail }) => {
+  await openMail(page, context, origin, fakeMail, 4);
+  const listPane = page.getByTestId('mail-list-pane');
+  const readingPane = page.getByTestId('mail-reading-pane');
+  const search = listPane.getByRole('searchbox', { name: 'Search mail' });
+
+  await expect(search).toBeHidden();
+  await listPane.getByRole('button', { name: 'Search mail' }).click();
+  await expect(search).toBeFocused();
+  await search.fill('note 03');
+  const hits = page.getByTestId('mail-search-results').locator('.mail-message-row');
+  await expect(hits).toHaveCount(1);
+
+  await hits.first().click();
+  await expect(readingPane.getByRole('heading', { name: 'Trail note 03', exact: true })).toBeVisible();
+  await page.goBack();
+  await expect(search).toHaveValue('note 03');
+  await expect(hits).toHaveCount(1);
+
+  // Cancel clears the search and closes it.
+  await listPane.getByRole('button', { name: 'Cancel' }).click();
+  await expect(search).toBeHidden();
+  await expect(listPane.locator('.mail-message-row')).toHaveCount(4);
+});
+
+test('the bottom bar archives the open message, and More holds the rest', async ({ page, context, origin, fakeMail }) => {
+  await openMail(page, context, origin, fakeMail, 3);
+  const listPane = page.getByTestId('mail-list-pane');
+  const readingPane = page.getByTestId('mail-reading-pane');
+  const rows = listPane.locator('.mail-message-row');
+  await expect(rows).toHaveCount(3);
+
+  await rows.filter({ hasText: 'Trail note 02' }).click();
+  const bar = readingPane.getByTestId('mail-thread-bar');
+  await bar.getByRole('button', { name: 'More actions' }).click();
+  const menu = page.getByRole('menu').filter({ visible: true });
+  for (const name of ['Reply all', 'Forward', 'Move to folder', 'Flag', 'Mark read', 'Spam', 'View source', 'Print']) {
+    await expect(menu.getByRole('menuitem', { name, exact: true })).toBeVisible();
+  }
+  await page.keyboard.press('Escape');
+
+  await bar.getByRole('button', { name: 'Archive', exact: true }).click();
+  await expect(page.getByTestId('toast').filter({ hasText: 'Archived 1 message' })).toBeVisible();
+  await expect(rows).toHaveCount(2);
+  await expect(rows.filter({ hasText: 'Trail note 02' })).toHaveCount(0);
+});
+
+test('swiping a row left archives it; a short swipe springs back', async ({ page, context, origin, fakeMail }) => {
+  await openMail(page, context, origin, fakeMail, 3);
+  const listPane = page.getByTestId('mail-list-pane');
+  const rows = listPane.locator('.mail-message-row');
+  const item = (subject: string) => `li.mail-row-item:has-text("${subject}")`;
+  await expect(rows).toHaveCount(3);
+
+  // Not far enough: the row stays, and nothing opens.
+  const short = await touch(page, item('Trail note 01'));
+  await short.down();
+  await short.move(-30);
+  await short.move(-60);
+  await expect(page.locator(item('Trail note 01'))).toHaveAttribute('data-swipe', 'moving');
+  await short.up();
+  await expect(page.locator(item('Trail note 01'))).not.toHaveAttribute('data-swipe', /.*/);
+  await expect(rows).toHaveCount(3);
+  await expect(page.getByTestId('mail-reading-pane')).toBeHidden();
+
+  // Past a third of the row: it goes to Archive.
+  const long = await touch(page, item('Trail note 01'));
+  await long.down();
+  await long.move(-30);
+  await long.move(-220);
+  await expect(page.locator(item('Trail note 01'))).toHaveAttribute('data-swipe', 'armed');
+  await long.up();
+  await expect(rows).toHaveCount(2);
+  await expect(page.getByTestId('toast').filter({ hasText: 'Archived 1 message' })).toBeVisible();
+  await expect(page.getByTestId('mail-reading-pane')).toBeHidden();
+});
+
+test('pressing and holding a row starts selecting; taps then add rows', async ({ page, context, origin, fakeMail }) => {
+  await openMail(page, context, origin, fakeMail, 3);
+  const listPane = page.getByTestId('mail-list-pane');
+  const bulkBar = page.getByTestId('mail-bulk-bar');
+
+  const hold = await touch(page, 'li.mail-row-item:has-text("Trail note 01")');
+  await hold.down();
+  await expect(bulkBar).toContainText('1 selected');
+  await hold.up();
+  await expect(page.getByTestId('mail-reading-pane')).toBeHidden();
+
+  // While selecting, a tap checks a row instead of opening it.
+  await listPane.locator('.mail-message-row', { hasText: 'Trail note 02' }).tap();
+  await expect(bulkBar).toContainText('2 selected');
+  await expect(page.getByTestId('mail-reading-pane')).toBeHidden();
+
+  await bulkBar.getByRole('button', { name: 'Archive', exact: true }).click();
+  await expect(listPane.locator('.mail-message-row')).toHaveCount(1);
+});
