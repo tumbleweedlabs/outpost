@@ -1,49 +1,381 @@
 @reference "../styles.css";
 
 @layer components.notes {
-  .notes-sidebar {
+  /* Three panes: folders (the pillar sidebar) | note list | editor. From
+     768px up the frame fills the window and each pane scrolls by itself. */
+  @media (width >= 768px) {
+    [data-pillar="notes"].pillar-frame {
+      block-size: calc(100dvh - 3.75rem);
+      min-block-size: 24rem;
+    }
+
+    [data-pillar="notes"] .pillar-panes {
+      grid-template-columns: 14rem minmax(0, 1fr);
+      grid-template-rows: minmax(0, 1fr);
+      min-block-size: 0;
+    }
+
+    [data-pillar="notes"] .pillar-panes[data-sidebar="closed"] {
+      grid-template-columns: minmax(0, 1fr);
+    }
+
+    [data-pillar="notes"] .pillar-sidebar {
+      overflow-y: auto;
+      overscroll-behavior: contain;
+    }
+
+    .notes-workspace {
+      grid-template-columns: minmax(15rem, 20rem) minmax(0, 1fr);
+      grid-template-rows: minmax(0, 1fr);
+    }
+
+    .notes-list-pane {
+      border-inline-end: 1px solid var(--border-hairline);
+    }
+
+    .notes-list-nav {
+      overflow-y: auto;
+      overscroll-behavior: contain;
+    }
+  }
+
+  .notes-workspace {
+    display: grid;
+    min-block-size: 0;
+    min-inline-size: 0;
+  }
+
+  .notes-folders-pane {
     @apply grid content-start gap-3;
   }
 
-  .notes-capture-actions,
-  .notes-row-actions {
-    @apply flex items-center gap-1;
-  }
-
-  .notes-new-button {
-    @apply flex-1 gap-1.5;
-  }
-
-  .notes-template-actions {
-    @apply flex flex-wrap gap-1;
-  }
-
-  .notes-template-actions .secondary-button {
-    @apply inline-flex items-center gap-1.5;
-  }
-
-  .notes-sidebar summary {
-    @apply min-h-7 cursor-pointer text-sm font-medium;
-  }
-
-  .notes-folder-manager {
-    @apply grid justify-items-start gap-2 py-2 text-sm;
-  }
-
-  .notes-registrations {
-    @apply grid w-full gap-1;
-  }
-
-  .notes-registrations li {
-    @apply flex flex-wrap items-center justify-between gap-1 rounded-md px-1.5 py-0.5;
-    background: var(--bg-subtle);
+  .notes-pane-note {
+    @apply grid gap-1 text-sm;
+    color: var(--text-secondary);
     overflow-wrap: anywhere;
   }
 
-  .notes-row-actions .icon-button[aria-disabled="true"] {
+  .notes-pane-heading {
+    @apply mt-3 mb-1 px-1.5 text-xs font-semibold;
     color: var(--text-muted);
-    opacity: 0.5;
-    cursor: default;
+  }
+
+  .notes-folders-nav,
+  .notes-tree,
+  .notes-list {
+    @apply grid min-w-0 content-start;
+  }
+
+  .notes-tree {
+    gap: 1px;
+  }
+
+  .notes-branch {
+    margin-inline-start: 0.75rem;
+  }
+
+  .notes-folder-row {
+    @apply flex min-w-0 items-center rounded-md;
+    color: var(--text-secondary);
+  }
+
+  .notes-folder-row[aria-current="true"] {
+    background: var(--selection-bg);
+    color: var(--accent-text);
+  }
+
+  .notes-folder-disclosure {
+    @apply grid size-6 shrink-0 place-items-center rounded;
+    color: var(--text-muted);
+  }
+
+  .notes-folder-disclosure[aria-expanded="true"] svg {
+    transform: rotate(90deg);
+  }
+
+  .notes-folder-disclosure[data-empty] svg {
+    visibility: hidden;
+  }
+
+  .notes-folder-button,
+  .notes-new-folder {
+    @apply flex min-h-8 min-w-0 flex-1 items-center gap-1.5 rounded-md py-1 pe-1.5 text-start text-sm;
+    color: inherit;
+  }
+
+  .notes-folder-top {
+    padding-inline-start: 0.375rem;
+  }
+
+  .notes-folder-button bdi,
+  .notes-folder-button > span:not(.notes-count) {
+    @apply min-w-0 flex-1 truncate;
+  }
+
+  .notes-folder-button[aria-current="true"] {
+    font-weight: 600;
+  }
+
+  .notes-folder-button svg,
+  .notes-new-folder svg {
+    @apply shrink-0;
+    color: var(--text-muted);
+  }
+
+  .notes-folder-row[aria-current="true"] svg {
+    color: currentColor;
+  }
+
+  .notes-count {
+    @apply text-xs;
+    color: var(--text-muted);
+    font-variant-numeric: tabular-nums;
+  }
+
+  @media (hover: hover) {
+    .notes-folder-row:not([aria-current="true"]):hover,
+    .notes-new-folder:hover {
+      background: var(--bg-hover);
+      color: var(--text-primary);
+    }
+
+    .notes-folder-disclosure:hover {
+      color: var(--text-primary);
+    }
+  }
+
+  .notes-new-folder {
+    @apply w-full px-1.5;
+    color: var(--text-secondary);
+  }
+
+  .notes-new-folder-form {
+    @apply grid items-center gap-x-1.5 gap-y-1 px-1.5 text-sm;
+    grid-template-columns: auto minmax(0, 1fr);
+  }
+
+  .notes-new-folder-form svg {
+    color: var(--text-muted);
+  }
+
+  .notes-new-folder-form input {
+    @apply min-h-8 w-full min-w-0 rounded-md px-2;
+    background: var(--bg-canvas);
+    border: 1px solid var(--accent-text);
+    color: var(--text-primary);
+  }
+
+  .notes-new-folder-form input[aria-invalid="true"] {
+    border-color: var(--status-err);
+  }
+
+  .notes-new-folder-error {
+    @apply text-xs;
+    grid-column: 2;
+    color: var(--status-err);
+  }
+
+  /* The note list. */
+  .notes-list-pane {
+    @apply flex min-h-0 min-w-0 flex-col gap-2 pt-2;
+    background: var(--bg-sidebar);
+  }
+
+  .notes-list-header {
+    @apply flex min-h-10 shrink-0 items-center gap-2 px-3;
+  }
+
+  .notes-list-heading,
+  .notes-list-picker {
+    @apply min-w-0 truncate text-[0.975rem] font-semibold tracking-tight;
+  }
+
+  .notes-list-picker {
+    @apply inline-flex items-center gap-1 rounded-md px-1.5 py-1;
+    margin-inline-start: -0.375rem;
+  }
+
+  .notes-list-picker > span {
+    @apply min-w-0 truncate;
+  }
+
+  @media (hover: hover) {
+    .notes-list-picker:hover {
+      background: var(--bg-hover);
+    }
+  }
+
+  .notes-list-count {
+    @apply text-xs;
+    color: var(--text-muted);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .notes-list-actions {
+    @apply ms-auto flex shrink-0 items-center gap-0.5;
+  }
+
+  .notes-list-pane > .drive-search,
+  .notes-list-pane > .drive-error,
+  .notes-list-back {
+    @apply mx-3;
+    /* Drive's later layer sets a full width; cap it inside the margins. */
+    inline-size: auto;
+    max-inline-size: calc(100% - 1.5rem);
+  }
+
+  .notes-list-pane > .drive-search {
+    grid-template-columns: minmax(0, 1fr);
+    min-inline-size: 0;
+  }
+
+  .notes-list-pane .drive-search-form {
+    flex-wrap: nowrap;
+    min-inline-size: 0;
+  }
+
+  .notes-list-back {
+    @apply text-sm font-medium;
+    color: var(--accent-text);
+  }
+
+  .notes-list-nav {
+    @apply grid min-h-0 flex-1 content-start px-2 pb-3;
+  }
+
+  .notes-folder-picker {
+    inline-size: min(18rem, calc(100vw - 2rem));
+    max-block-size: min(32rem, calc(100dvh - 8rem));
+    overflow-y: auto;
+  }
+
+  .notes-list-status {
+    @apply px-2 py-3 text-sm;
+    color: var(--text-muted);
+  }
+
+  .notes-list-more {
+    @apply mx-1 mt-2 justify-self-start;
+  }
+
+  .notes-list-row {
+    @apply relative flex min-w-0 items-start rounded-lg;
+  }
+
+  .notes-list-row + .notes-list-row::before {
+    content: "";
+    position: absolute;
+    inset-block-start: 0;
+    inset-inline: 0.75rem;
+    border-block-start: 1px solid var(--border-hairline);
+  }
+
+  .notes-list-row:has([aria-current="page"])::before,
+  .notes-list-row:has([aria-current="page"]) + .notes-list-row::before {
+    border-color: transparent;
+  }
+
+  .notes-list-link {
+    @apply grid min-w-0 flex-1 gap-0.5 rounded-lg py-2 ps-3 pe-9 text-sm;
+    color: var(--text-primary);
+  }
+
+  .notes-list[data-layout="comfortable"] .notes-list-link {
+    @apply gap-1 py-3;
+  }
+
+  .notes-list-title {
+    @apply truncate font-semibold;
+  }
+
+  .notes-list-meta {
+    @apply flex min-w-0 items-baseline gap-2 text-xs;
+    color: var(--text-secondary);
+  }
+
+  .notes-list-time {
+    @apply shrink-0;
+    color: var(--text-primary);
+  }
+
+  .notes-preview {
+    @apply min-w-0 truncate;
+    color: var(--text-secondary);
+  }
+
+  .notes-preview[data-empty] {
+    color: var(--text-muted);
+  }
+
+  .notes-list[data-layout="comfortable"] .notes-list-meta {
+    display: grid;
+    gap: 0.125rem;
+  }
+
+  .notes-list[data-layout="comfortable"] .notes-preview {
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    white-space: normal;
+    overflow: hidden;
+  }
+
+  .notes-list-folder {
+    @apply flex min-w-0 items-center gap-1 text-xs;
+    color: var(--text-muted);
+  }
+
+  .notes-list-folder bdi {
+    @apply truncate;
+  }
+
+  .notes-list-folder svg {
+    @apply shrink-0;
+  }
+
+  .notes-list-row .notes-pin {
+    position: absolute;
+    inset-block-start: 0.375rem;
+    inset-inline-end: 0.25rem;
+    @apply size-8;
+    color: var(--text-muted);
+  }
+
+  .notes-pin[aria-pressed="true"] {
+    color: var(--accent-text);
+  }
+
+  /* The shared .icon-button:hover colour no longer reaches a pinned note's
+     button, because this sublayer outranks the shared one. */
+  .notes-pin[aria-pressed="true"]:hover {
+    color: var(--text-primary);
+  }
+
+  @media (hover: hover) {
+    .notes-list-link:hover {
+      background: var(--bg-hover);
+    }
+  }
+
+  .notes-list-link[aria-current="page"] {
+    background: var(--selection-bg);
+  }
+
+  .notes-list-link[aria-current="page"] .notes-list-title {
+    color: var(--accent-text);
+  }
+
+  .notes-search-help {
+    @apply size-7;
+  }
+
+  .notes-search-tip {
+    @apply max-w-[16rem] text-sm;
+    color: var(--text-secondary);
+  }
+
+  .notes-search-tip + .notes-search-tip {
+    @apply mt-1.5;
   }
 
   .notes-view-controls {
@@ -62,124 +394,8 @@
     color: var(--text-primary);
   }
 
-  .notes-browser,
-  .notes-list-nav,
-  .notes-tree,
-  .notes-list {
-    @apply grid min-w-0 content-start gap-1;
-  }
-
-  .notes-branch {
-    @apply ml-2 grid gap-1 border-s pl-1;
-    border-color: var(--border-hairline);
-  }
-
-  .notes-folder-toggle,
-  .notes-list-link {
-    @apply flex min-h-8 min-w-0 items-center gap-1.5 rounded-md px-1.5 py-1 text-start text-sm;
-    color: var(--text-secondary);
-  }
-
-  .notes-folder-toggle {
-    @apply w-full;
-    overflow-wrap: anywhere;
-  }
-
-  .notes-folder-toggle svg,
-  .notes-list-link svg {
-    @apply shrink-0;
-    color: var(--text-muted);
-  }
-
-  .notes-folder-toggle[aria-expanded="true"] .notes-disclosure {
-    transform: rotate(90deg);
-  }
-
-  .notes-list-row {
-    @apply flex min-w-0 items-start gap-0.5 rounded-md;
-  }
-
-  .notes-list-link {
-    @apply flex-1 items-start;
-  }
-
-  .notes-list-link svg {
-    @apply mt-0.5;
-  }
-
-  .notes-list-text {
-    @apply grid min-w-0 flex-1;
-    overflow-wrap: anywhere;
-  }
-
-  .notes-preview {
-    display: -webkit-box;
-    -webkit-box-orient: vertical;
-    -webkit-line-clamp: 2;
-    overflow: hidden;
-    color: var(--text-secondary);
-    font-size: 0.75rem;
-  }
-
-  .notes-list-text :is(small, time) {
-    @apply truncate text-xs;
-    color: var(--text-muted);
-  }
-
-  .notes-list-row .notes-pin {
-    @apply min-h-8 min-w-8;
-  }
-
-  .notes-pin[aria-pressed="true"] {
-    color: var(--accent-text);
-  }
-
-  /* The shared .icon-button:hover colour no longer reaches a pinned note's
-     button, because this sublayer outranks the shared one. */
-  .notes-pin[aria-pressed="true"]:hover {
-    color: var(--text-primary);
-  }
-
-  @media (hover: hover) {
-    .notes-folder-toggle:hover,
-    .notes-list-link:hover {
-      background: var(--bg-hover);
-      color: var(--text-primary);
-    }
-  }
-
-  .notes-list-link[aria-current="page"],
-  .notes-folder-toggle[aria-current="true"] {
-    background: var(--selection-bg);
-    color: var(--accent-text);
-    font-weight: 600;
-  }
-
-  .notes-browser[data-layout="comfortable"] .notes-list-row {
-    background: var(--bg-subtle);
-    border: 1px solid var(--border-hairline);
-  }
-
-  .notes-browser[data-layout="comfortable"] .notes-list-link {
-    @apply px-2 py-2.5;
-  }
-
-  @media (width >= 768px) {
-    .pillar-panes[data-sidebar="open"]:has(.notes-browser[data-layout="comfortable"]) {
-      grid-template-columns: clamp(23rem, 38vw, 29rem) minmax(0, 1fr);
-    }
-  }
-
-  @media (width >= 600px) {
-    .notes-browser[data-layout="comfortable"] {
-      grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
-      gap: 0.5rem;
-    }
-
-    .notes-browser[data-layout="comfortable"] .notes-list-nav {
-      border-inline-start: 1px solid var(--border-hairline);
-      padding-inline-start: 0.5rem;
-    }
+  .notes-empty-surface {
+    @apply min-h-0;
   }
 
   .notes-editor-surface {

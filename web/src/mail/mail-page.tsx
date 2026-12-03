@@ -5,10 +5,7 @@ import {
   ArrowLeft,
   ChevronDown,
   ChevronRight,
-  Code2,
   Mail,
-  MailCheck,
-  MailOpen,
   Paperclip,
   RefreshCw,
   Settings,
@@ -36,27 +33,28 @@ import {
   type MailMessageSummary,
 } from './api';
 import { ConversationReader } from './conversation-reader';
-import { formatAddressDisplay, formatFullDate, formatShortDate, senderInitial } from './format';
+import { formatAddressDisplay, formatShortDate, senderInitial } from './format';
 import { MailFolderTree, folderLabel } from './folder-tree';
 import { FolderDialog, MAIL_ROWS_DRAG_TYPE, MoveFolderPicker, type FolderDialogState } from './folder-manage';
 import { MailAttachments } from './attachments';
 import { MailListEnd } from './list-end';
 import { MailHTMLBody } from './html-body';
-import { MailPeople, MailPerson } from './people/mail-person';
 import { MailSourceDialog } from './source-dialog';
 import { MailSearchBox, MailSearchResults, useMailSearch, type MailSearchLink } from './search';
 import { MailLayoutPicker, useMailLayout } from './reading-layout';
 import { configuredShortcuts, type ShortcutActionId } from '../shortcuts/registry';
 import { useShortcuts } from '../shortcuts/use-shortcuts';
 import { useShellState } from '../shell/state';
-import { availableActions, MailBulkBar, MailMessageActions, RowCheckbox, SelectAllCheckbox, useRowSelection } from './triage';
+import { availableActions, MailBulkBar, RowCheckbox, SelectAllCheckbox, useRowSelection } from './triage';
+import { MessageRecipients, MessageSender } from './message-header';
+import { MailThreadBar, printReader, type ShortcutBindings } from './thread-bar';
 import { movingActions, useMailAction, type MailMessageAction } from './triage-api';
 import { OutboxNavItem } from './outbox/outbox-nav';
 import { OutboxView } from './outbox/outbox-view';
 import { DraftsView } from './drafts/drafts-view';
 import { useDraftsView } from './drafts/drafts';
 import { isStackedViewport, MailReadingSplit } from './reading-split';
-import { InlineReply, ReplyActions } from './compose/reply';
+import { InlineReply, MessageReplyButtons, ReplyShortcuts } from './compose/reply';
 import {
   allInboxesUnread as countAllInboxesUnread,
   defaultMailSelection,
@@ -506,6 +504,10 @@ export function MailPage({ userID, query: filter, onQueryChange: setFilter, open
     () => new Set<ShortcutActionId>(['mail.next', 'mail.previous', 'mail.archive', 'mail.trash', 'mail.flag', 'mail.toggleRead', 'mail.select', 'mail.move', 'mail.snooze']),
     [],
   );
+  const shortcutBindings = useMemo<ShortcutBindings>(
+    () => Object.fromEntries(configuredShortcuts(prefsQuery.data?.shortcuts).map(({ id, binding }) => [id, binding])),
+    [prefsQuery.data?.shortcuts],
+  );
   const emailShortcuts = useMemo(
     () => configuredShortcuts(prefsQuery.data?.shortcuts).filter(({ id }) => triageShortcutIDs.has(id)),
     [prefsQuery.data?.shortcuts, triageShortcutIDs],
@@ -767,13 +769,15 @@ export function MailPage({ userID, query: filter, onQueryChange: setFilter, open
                   <MailBulkBar
                     count={checked.ids.size}
                     available={bulkActions}
+                    flagged={checkedRows.every((row) => row.isFlagged)}
+                    unread={checkedRows.some((row) => !row.isRead)}
                     pending={mailAction.isPending}
+                    shortcuts={shortcutBindings}
                     onAction={(action) => runAction(action, actionTargets(), bulkActions)}
                     onClear={checked.clear}
                     onMove={openMovePicker}
-                  >
-                    {snoozeMenu('icon', actionTargets())}
-                  </MailBulkBar>
+                    snooze={snoozeMenu('icon', actionTargets())}
+                  />
                 )}
 
                 {(mailAction.error ?? mailSnooze.error ?? mailUnsnooze.error) && (
@@ -922,19 +926,22 @@ export function MailPage({ userID, query: filter, onQueryChange: setFilter, open
                     readArmed={readArmed}
                     accountsByID={accountsByID}
                     showAccount={showMultipleAccounts}
-                    actions={
-                      selectedRow ? (
-                        <>
-                          <MailMessageActions
-                            available={readerActions}
-                            flagged={selectedRow.isFlagged}
-                            pending={mailAction.isPending}
-                            onAction={(action) => runAction(action, [selectedRow], readerActions)}
-                          />
-                          {snoozeMenu('toolbar', [selectedRow])}
-                        </>
-                      ) : undefined
-                    }
+                    bar={(reader) => (
+                      <MailThreadBar
+                        label="Conversation actions"
+                        available={selectedRow ? readerActions : new Set()}
+                        flagged={selectedRow?.isFlagged ?? false}
+                        unread={reader.unread}
+                        pending={mailAction.isPending}
+                        shortcuts={shortcutBindings}
+                        onAction={(action) => selectedRow && runAction(action, [selectedRow], readerActions)}
+                        onToggleRead={reader.onToggleRead}
+                        onMove={selectedRow ? () => setMoveRows([selectedRow]) : undefined}
+                        snooze={selectedRow ? snoozeMenu('toolbar', [selectedRow]) : undefined}
+                        onViewSource={reader.onViewSource}
+                        onPrint={reader.onPrint}
+                      />
+                    )}
                     toggleReadRef={conversationToggleReadRef}
                     onBack={() => {
                       setSelectedMessageID(null);
@@ -955,55 +962,32 @@ export function MailPage({ userID, query: filter, onQueryChange: setFilter, open
                         <ArrowLeft size={15} aria-hidden="true" />
                         <span>Back to list</span>
                       </button>
-                      <div className="mail-reader-actions" aria-label="Message actions">
-                        {(selectedRow || activeMessage) && (
-                          <MailMessageActions
-                            available={readerActions}
-                            flagged={activeMessage?.is_flagged ?? selectedRow?.isFlagged ?? false}
-                            pending={mailAction.isPending}
-                            onAction={(action) => {
-                              const target = selectedRow ?? (activeMessage ? messageRow(activeMessage) : null);
-                              if (target) runAction(action, [target], readerActions);
-                            }}
-                          />
-                        )}
-                        {snoozeMenu('toolbar', selectedRow ? [selectedRow] : activeMessage ? [messageRow(activeMessage)] : [])}
-                        <ReplyActions
-                          userID={userID}
-                          threadID={selectedSummary.id}
-                          messages={activeMessage ? [activeMessage] : []}
-                        />
-                        <button
-                          type="button"
-                          className="secondary-button mail-toolbar-btn"
-                          disabled={!activeMessage || updateRead.isPending}
-                          onClick={handleToggleRead}
-                        >
-                          {activeMessage?.is_read ? (
-                            <>
-                              <MailOpen size={15} aria-hidden="true" />
-                              <span>Mark unread</span>
-                            </>
-                          ) : (
-                            <>
-                              <MailCheck size={15} aria-hidden="true" />
-                              <span>Mark read</span>
-                            </>
-                          )}
-                        </button>
-                        <button
-                          type="button"
-                          className="secondary-button mail-toolbar-btn"
-                          disabled={!activeMessage}
-                          onClick={() => setSourceOpen(true)}
-                        >
-                          <Code2 size={15} aria-hidden="true" />
-                          <span>View source</span>
-                        </button>
-                      </div>
+                      <MailThreadBar
+                        label="Message actions"
+                        available={selectedRow || activeMessage ? readerActions : new Set()}
+                        flagged={activeMessage?.is_flagged ?? selectedRow?.isFlagged ?? false}
+                        unread={activeMessage ? !activeMessage.is_read : false}
+                        pending={mailAction.isPending || updateRead.isPending}
+                        shortcuts={shortcutBindings}
+                        onAction={(action) => {
+                          const target = selectedRow ?? (activeMessage ? messageRow(activeMessage) : null);
+                          if (target) runAction(action, [target], readerActions);
+                        }}
+                        onToggleRead={handleToggleRead}
+                        onMove={() => {
+                          const target = selectedRow ?? (activeMessage ? messageRow(activeMessage) : null);
+                          if (target) setMoveRows([target]);
+                        }}
+                        snooze={snoozeMenu('toolbar', selectedRow ? [selectedRow] : activeMessage ? [messageRow(activeMessage)] : [])}
+                        onViewSource={activeMessage ? () => setSourceOpen(true) : undefined}
+                        onPrint={activeMessage ? printReader : undefined}
+                      />
+                      <ReplyShortcuts
+                        userID={userID}
+                        threadID={selectedSummary.id}
+                        messages={activeMessage ? [activeMessage] : []}
+                      />
                     </header>
-
-                    <InlineReply userID={userID} threadID={selectedSummary.id} />
 
                     {activeMessageQuery.isPending ? (
                       <div className="mail-reader-empty" role="status">
@@ -1016,60 +1000,20 @@ export function MailPage({ userID, query: filter, onQueryChange: setFilter, open
                     ) : (
                       <div className="mail-reader-body">
                         <header className="mail-message-header">
-                          <div className="mail-subject-row">
-                            <h2 className="mail-message-subject">{activeMessage.subject || '(No subject)'}</h2>
-                            {showMultipleAccounts && activeAccount && (
-                              <span className="mail-account-pill">
-                                <span
-                                  className="mail-account-dot"
-                                  style={{ background: activeAccount.color }}
-                                  aria-hidden="true"
-                                />
-                                <span>{activeAccount.name}</span>
-                              </span>
-                            )}
-                          </div>
+                          <h2 className="mail-message-subject">{activeMessage.subject || '(No subject)'}</h2>
                           <div className="mail-sender-bar">
                             <span className="mail-sender-avatar" aria-hidden="true">
                               {senderInitial(activeMessage.from)}
                             </span>
                             <div className="mail-sender-details">
-                              <div className="mail-sender-line">
-                                {(activeMessage.from_list?.length ?? 0) > 1 ? (
-                                  <MailPeople userID={userID} label="From" people={activeMessage.from_list} />
-                                ) : (
-                                  <>
-                                    <strong>
-                                      <MailPerson userID={userID} person={activeMessage.from ?? {}}>
-                                        {formatAddressDisplay(activeMessage.from)}
-                                      </MailPerson>
-                                    </strong>
-                                    {activeMessage.from?.address && (
-                                      <span className="mail-sender-address">&lt;{activeMessage.from.address}&gt;</span>
-                                    )}
-                                  </>
-                                )}
-                              </div>
-                              <div className="mail-recipient-line">
-                                <MailPeople userID={userID} label="To" people={activeMessage.to} />
-                                {(activeMessage.cc?.length ?? 0) > 0 && (
-                                  <>
-                                    <span aria-hidden="true">·</span>
-                                    <MailPeople userID={userID} label="Cc" people={activeMessage.cc} />
-                                  </>
-                                )}
-                                {(activeMessage.bcc?.length ?? 0) > 0 && (
-                                  <>
-                                    <span aria-hidden="true">·</span>
-                                    <MailPeople userID={userID} label="Bcc" people={activeMessage.bcc} />
-                                  </>
-                                )}
-                                <span aria-hidden="true">·</span>
-                                <time dateTime={activeMessage.sent_at || activeMessage.received_at}>
-                                  {formatFullDate(activeMessage.sent_at || activeMessage.received_at)}
-                                </time>
-                              </div>
+                              <MessageSender userID={userID} message={activeMessage} />
+                              <MessageRecipients
+                                userID={userID}
+                                message={activeMessage}
+                                account={showMultipleAccounts ? activeAccount : null}
+                              />
                             </div>
+                            <MessageReplyButtons userID={userID} threadID={selectedSummary.id} message={activeMessage} />
                           </div>
                         </header>
 
@@ -1090,6 +1034,7 @@ export function MailPage({ userID, query: filter, onQueryChange: setFilter, open
                           </div>
                         )}
                         <MailAttachments userID={userID} messageID={activeMessage.id} attachments={activeMessage.attachments} />
+                        <InlineReply userID={userID} threadID={selectedSummary.id} />
                       </div>
                     )}
                   </article>

@@ -3,8 +3,8 @@ import { fieldsFromDraft, getDraft, type ComposeAttachment, type ComposeInlineIm
 
 export type ComposeView = 'docked' | 'minimized' | 'expanded';
 
-// Where the open message shows: the docked sheet in the corner, or inline at
-// the top of the conversation it answers.
+// Where the open message shows: the docked sheet in the corner, or inline
+// below the message it answers.
 export type ComposePlacement = 'docked' | 'inline';
 
 export type ReplyKind = 'reply' | 'reply_all' | 'forward';
@@ -121,8 +121,15 @@ interface ComposeState {
   // open draft failed so the old composer stayed open.
   open: (seed?: ComposeSeed, placement?: ComposePlacement) => Promise<boolean>;
   // Moves an inline reply to the docked sheet, carrying what was typed, when
-  // the user leaves its conversation.
+  // the user leaves its conversation. The seed keeps the conversation's ID,
+  // so the reply goes back inline when the user returns.
   dock: (key: number, seed: ComposeSeed) => void;
+  // Puts a reply that was docked on leaving its conversation back inline
+  // when that conversation shows again, with what was typed meanwhile.
+  undock: (threadID: string) => void;
+  // What the docked sheet holds right now. The docked sheet registers this.
+  capture: (() => ComposeSeed) | null;
+  setCapture: (capture: (() => ComposeSeed) | null) => void;
   // Closes the sheet for session `key` only, so a send that finishes after
   // another message opened never closes the newer one.
   close: (key: number) => void;
@@ -137,6 +144,7 @@ export const useCompose = create<ComposeState>((set, get) => ({
   session: null,
   view: 'docked',
   flush: null,
+  capture: null,
   sending: null,
   open: async (seed = {}, placement = 'docked') => {
     const { session, flush } = get();
@@ -168,11 +176,18 @@ export const useCompose = create<ComposeState>((set, get) => ({
     if (session?.key !== key || session.placement === 'docked') return;
     set({ session: { key, seed, placement: 'docked' }, view: 'docked' });
   },
+  undock: (threadID) => {
+    const { session, capture } = get();
+    if (!session || session.placement !== 'docked' || !threadID || session.seed.reply?.threadID !== threadID) return;
+    if (!hasInlineHost(threadID)) return;
+    set({ session: { key: session.key, seed: capture?.() ?? session.seed, placement: 'inline' }, capture: null });
+  },
   close: (key) => {
     if (get().session?.key === key) set({ session: null, view: 'docked', flush: null });
   },
   setView: (view) => set({ view }),
   setFlush: (flush) => set({ flush }),
+  setCapture: (capture) => set({ capture }),
   setSending: (sending) => set({ sending }),
 }));
 

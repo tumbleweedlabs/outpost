@@ -1,0 +1,73 @@
+@reference "../styles.css";
+
+@layer components.mail {
+  /* One row, never wrapping. It is a size container so Archive and Move can
+     show their names when the reader is wide enough. */
+  .mail-thread-bar {
+    container: mail-thread-bar / inline-size;
+    display: flex;
+    flex: 1 1 0;
+    min-inline-size: 0;
+    align-items: center;
+    gap: 0.125rem;
+    overflow: hidden;
+  }
+
+  .mail-thread-bar-group {
+    display: flex;
+    align-items: center;
+    gap: 0.125rem;
+  }
+
+  .mail-thread-bar-sep {
+    @apply mx-1 self-stretch;
+    border-inline-start: 1px solid var(--border-hairline);
+    margin-block: 0.375rem;
+  }
+
+  .mail-thread-bar .ui-icon-button[aria-disabled="true"] {
+    opacity: 0.4;
+    cursor: default;
+  }
+  .mail-thread-bar .ui-icon-button[aria-disabled="true"]:hover {
+    background: transparent;
+    color: var(--text-secondary);
+  }
+
+  .mail-thread-bar .mail-bar-flag[aria-pressed="true"] svg {
+    color: var(--status-warn);
+    fill: currentColor;
+  }
+
+  @container mail-thread-bar (min-width: 24rem) {
+    .mail-bar-labelled { padding-inline: 0.5rem; }
+    .mail-bar-labelled .ui-icon-button-label { display: inline; }
+  }
+
+  @media (pointer: coarse) {
+    .mail-thread-bar .ui-icon-button {
+      min-inline-size: 2.75rem;
+      min-block-size: 2.75rem;
+    }
+  }
+
+  .menu-item[data-danger="true"] {
+    color: var(--status-err);
+  }
+
+  /* Print shows the open message or conversation alone. */
+  @media print {
+    html.mail-printing body * {
+      visibility: hidden;
+    }
+    html.mail-printing .mail-reader-body,
+    html.mail-printing .mail-reader-body * {
+      visibility: visible;
+    }
+    html.mail-printing .mail-reader-body {
+      position: absolute;
+      inset: 0;
+      overflow: visible;
+    }
+  }
+}

@@ -40,9 +40,15 @@ type NoteFolder struct {
 }
 
 type NoteFolderList struct {
-	Items         []NoteFolder `json:"items"`
-	Unavailable   string       `json:"unavailable,omitempty"`
-	FormerFolders []string     `json:"former_folders,omitempty"`
+	Items         []NoteFolder      `json:"items"`
+	Unavailable   string            `json:"unavailable,omitempty"`
+	FormerFolders []string          `json:"former_folders,omitempty"`
+	NoteCounts    []NoteFolderCount `json:"note_counts" doc:"Notes directly inside each folder of the Notes tree. Folders with no notes are left out."`
+}
+
+type NoteFolderCount struct {
+	FolderID string `json:"folder_id" doc:"Drive folder ID."`
+	Count    int64  `json:"count" doc:"Markdown notes directly inside the folder."`
 }
 
 type NoteSummary struct {
@@ -194,6 +200,14 @@ func (s *Service) ListNoteFolders(ctx context.Context, workspaceID string) (Note
 				Name: row.Name,
 				Path: row.RelPath,
 			})
+		}
+		counts, err := q.CountNotesByParent(ctx, workspaceID)
+		if err != nil {
+			return err
+		}
+		out.NoteCounts = make([]NoteFolderCount, 0, len(counts))
+		for _, count := range counts {
+			out.NoteCounts = append(out.NoteCounts, NoteFolderCount{FolderID: count.ParentID, Count: count.NoteCount})
 		}
 		return nil
 	})
