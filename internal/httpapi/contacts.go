@@ -59,6 +59,10 @@ type ContactSummary struct {
 	ETag     string `json:"etag"`
 	PhotoURL string `json:"photo_url,omitempty" doc:"Same-origin URL for a supported embedded Contact photo."`
 	contacts.Fields
+	Email string `json:"email,omitempty" doc:"The Contact's first email address, shown in lists."`
+	Phone string `json:"phone,omitempty" doc:"The Contact's first phone number, shown in lists."`
+	// sortKeys are the list's sort keys, kept for the next page's cursor.
+	sortKeys [2]string
 }
 type contactPageOutput struct {
 	Body pagination.Page[ContactSummary]
@@ -562,7 +566,9 @@ func listContacts(ctx context.Context, deps Dependencies, in *listContactsInput)
 	if err != nil {
 		return nil, err
 	}
-	scope := in.ID + ":" + in.Sort + ":"
+	// "keys" marks cursors that hold sort keys, so a cursor from before the
+	// keys skipped leading punctuation is refused instead of misplaced.
+	scope := in.ID + ":" + in.Sort + ":keys:"
 	if in.GroupID != "" {
 		scope = in.GroupID + ":" + scope
 	}
@@ -600,7 +606,7 @@ func listContacts(ctx context.Context, deps Dependencies, in *listContactsInput)
 				return err
 			}
 			for _, r := range rows {
-				item, err := contactListSummary(ctx, q, p.WorkspaceID, r.ID, r.Version, r.FirstName, r.LastName, r.Organization, r.CardHeader, r.PhotoVersion)
+				item, err := contactListSummary(ctx, q, p.WorkspaceID, r.ID, r.Version, r.FirstName, r.LastName, r.Organization, r.CardHeader, r.PhotoVersion, [2]string{r.FirstKey, r.LastKey})
 				if err != nil {
 					return err
 				}
@@ -614,7 +620,7 @@ func listContacts(ctx context.Context, deps Dependencies, in *listContactsInput)
 				return err
 			}
 			for _, r := range rows {
-				item, err := contactListSummary(ctx, q, p.WorkspaceID, r.ID, r.Version, r.FirstName, r.LastName, r.Organization, r.CardHeader, r.PhotoVersion)
+				item, err := contactListSummary(ctx, q, p.WorkspaceID, r.ID, r.Version, r.FirstName, r.LastName, r.Organization, r.CardHeader, r.PhotoVersion, [2]string{r.FirstKey, r.LastKey})
 				if err != nil {
 					return err
 				}
@@ -627,35 +633,25 @@ func listContacts(ctx context.Context, deps Dependencies, in *listContactsInput)
 		return nil, err
 	}
 	page, err := contactPage(items, in.Limit, func(r ContactSummary) (pagination.Cursor, error) {
-		first, last := r.FirstName, r.LastName
-		if first == "" {
-			first = last
-		}
-		if last == "" {
-			last = first
-		}
-		if first == "" {
-			first, last = r.Organization, r.Organization
-		}
-		raw, err := json.Marshal([2]string{first, last})
+		raw, err := json.Marshal(r.sortKeys)
 		return pagination.Cursor{Timestamp: scope + string(raw), ID: r.ID}, err
 	})
 	return &contactPageOutput{Body: page}, err
 }
 
-func contactListSummary(ctx context.Context, q *sqlcgen.Queries, workspace, contactID string, version int64, firstName, lastName, organization, cardHeader string, photoVersion int64) (ContactSummary, error) {
-	name := contacts.FormattedName(cardHeader)
+func contactListSummary(ctx context.Context, q *sqlcgen.Queries, workspace, contactID string, version int64, firstName, lastName, organization, cardHeader string, photoVersion int64, sortKeys [2]string) (ContactSummary, error) {
+	line := contacts.ReadListLine(cardHeader)
 	// A portable vCard can put an embedded PHOTO before FN. Only load the
-	// rest of a card when its header was truncated before the name.
-	if name == "" && len(cardHeader) == 20480 {
+	// rest of a card when its header was truncated before what the list shows.
+	if (line.Name == "" || line.Email == "" || line.Phone == "") && len(cardHeader) == 20480 {
 		row, err := getContact(ctx, q, workspace, contactID)
 		if err != nil {
 			return ContactSummary{}, err
 		}
-		name = contacts.FormattedName(row.Card)
+		line = contacts.ReadListLine(row.Card)
 	}
 	return ContactSummary{ID: contactID, ETag: contactVersionETag(contactID, version), PhotoURL: contactPhotoURL(contactID, photoVersion), Fields: contacts.Fields{
 		FirstName: firstName, LastName: lastName, Organization: organization,
-		DisplayName: name,
-	}}, nil
+		DisplayName: line.Name,
+	}, Email: line.Email, Phone: line.Phone, sortKeys: sortKeys}, nil
 }

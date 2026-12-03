@@ -36,7 +36,7 @@ func (q *Queries) GetDAVAddressBook(ctx context.Context, arg GetDAVAddressBookPa
 }
 
 const getDAVContact = `-- name: GetDAVContact :one
-SELECT id, workspace_id, address_book_id, first_name, last_name, organization, card, version, uid, dav_name FROM contacts
+SELECT id, workspace_id, address_book_id, first_name, last_name, organization, card, version, uid, dav_name, sort_first, sort_last FROM contacts
 WHERE workspace_id = ?1 AND address_book_id = ?2
   AND coalesce(dav_name, id || '.vcf') = CAST(?3 AS TEXT)
 `
@@ -61,6 +61,8 @@ func (q *Queries) GetDAVContact(ctx context.Context, arg GetDAVContactParams) (C
 		&i.Version,
 		&i.Uid,
 		&i.DavName,
+		&i.SortFirst,
+		&i.SortLast,
 	)
 	return i, err
 }

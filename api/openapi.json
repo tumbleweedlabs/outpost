@@ -2060,6 +2060,10 @@
           "display_name": {
             "type": "string"
           },
+          "email": {
+            "description": "The Contact's first email address, shown in lists.",
+            "type": "string"
+          },
           "etag": {
             "type": "string"
           },
@@ -2092,6 +2096,10 @@
           },
           "organization": {
             "maxLength": 512,
+            "type": "string"
+          },
+          "phone": {
+            "description": "The Contact's first phone number, shown in lists.",
             "type": "string"
           },
           "photo_url": {
@@ -2193,6 +2201,10 @@
           "display_name": {
             "type": "string"
           },
+          "email": {
+            "description": "The Contact's first email address, shown in lists.",
+            "type": "string"
+          },
           "etag": {
             "type": "string"
           },
@@ -2221,6 +2233,10 @@
           },
           "organization": {
             "maxLength": 512,
+            "type": "string"
+          },
+          "phone": {
+            "description": "The Contact's first phone number, shown in lists.",
             "type": "string"
           },
           "photo_url": {

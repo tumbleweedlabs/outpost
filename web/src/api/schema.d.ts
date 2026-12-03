@@ -5119,6 +5119,8 @@ export interface components {
             department?: string;
             details: components["schemas"]["Detail"][] | null;
             display_name?: string;
+            /** @description The Contact's first email address, shown in lists. */
+            email?: string;
             etag: string;
             first_name: string;
             /** @description Whether the canonical vCard has a PHOTO property, including photos unavailable for display. */
@@ -5129,6 +5131,8 @@ export interface components {
             name_prefix?: string;
             name_suffix?: string;
             organization: string;
+            /** @description The Contact's first phone number, shown in lists. */
+            phone?: string;
             /** @description Same-origin URL for a supported embedded Contact photo. */
             photo_url?: string;
         };
@@ -5157,6 +5161,8 @@ export interface components {
         ContactSummary: {
             department?: string;
             display_name?: string;
+            /** @description The Contact's first email address, shown in lists. */
+            email?: string;
             etag: string;
             first_name: string;
             id: string;
@@ -5165,6 +5171,8 @@ export interface components {
             name_prefix?: string;
             name_suffix?: string;
             organization: string;
+            /** @description The Contact's first phone number, shown in lists. */
+            phone?: string;
             /** @description Same-origin URL for a supported embedded Contact photo. */
             photo_url?: string;
         };
