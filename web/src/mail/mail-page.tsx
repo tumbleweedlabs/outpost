@@ -46,7 +46,7 @@ import { MailSourceDialog } from './source-dialog';
 import { IconButton } from '../components/ui/icon-button';
 import {
   MailActiveFilters,
-  MailFilterButtons,
+  MailFilterButton,
   MailSearchBox,
   MailSearchResults,
   useMailSearch,
@@ -187,7 +187,9 @@ export function MailPage({
 } & MailSearchLink) {
   // Below 768px Mail shows one screen at a time: mailboxes, list, message.
   const phone = useStackedViewport();
-  const [phoneSearchOpen, setPhoneSearchOpen] = useState(() => filter.trim() !== '');
+  // The search opens over the list header: on a phone from its button, on a
+  // wider screen when the field takes focus. It stays open while it holds a query.
+  const [searchOpen, setSearchOpen] = useState(() => filter.trim() !== '');
   // null until the User picks a view, so Mail opens on the default one.
   const [pickedSelection, setSelection] = useState<MailSelection | null>(null);
   const [selectedMessageID, setSelectedMessageID] = useState<string | null>(null);
@@ -364,6 +366,10 @@ export function MailPage({
     const folder = folders.find((f) => f.id === selection.id);
     return folder ? folderLabel(folder) : 'Folder';
   }, [selection, folders]);
+  // The unread count beside the list's name, as the sidebar shows it.
+  const headingUnread = selection.kind === 'folder'
+    ? folders.find((f) => f.id === selection.id)?.unread_count ?? 0
+    : selection.kind === 'unified' && selection.id === 'all_inboxes' ? allInboxesUnread : 0;
 
   // Trash and Spam show the messages there; other places leave them out of conversations.
   const selectedFolderRole =
@@ -973,7 +979,18 @@ export function MailPage({
                 <header
                   className="mail-list-header"
                   data-selecting={checked.ids.size > 0 ? '' : undefined}
-                  data-searching={phoneSearchOpen ? '' : undefined}
+                  data-searching={searchOpen || filter.trim() !== '' ? '' : undefined}
+                  onFocus={(event) => {
+                    if (event.target.id === 'pillar-filter') setSearchOpen(true);
+                  }}
+                  onBlur={(event) => {
+                    // On a wider screen an empty search folds away once focus
+                    // leaves the header and its Filter menu.
+                    const next = event.relatedTarget;
+                    if (phone || filter.trim() !== '') return;
+                    if (next instanceof Node && (event.currentTarget.contains(next) || (next instanceof Element && next.closest('.mail-filter-popover')))) return;
+                    setSearchOpen(false);
+                  }}
                 >
                   {mailboxesButton}
                   <SelectAllCheckbox
@@ -982,16 +999,19 @@ export function MailPage({
                     onSelectAll={checked.selectAll}
                     onClear={checked.clear}
                   />
-                  {/* The sidebar marks the open folder, so the list's own
-                      name is for screen readers; its top row is the search. */}
-                  <h2 className="mail-list-heading">{search.active ? 'Search results' : headingLabel}</h2>
+                  <div className="mail-list-title">
+                    <h2 className="mail-list-heading">{search.active ? 'Search results' : headingLabel}</h2>
+                    {!search.active && headingUnread > 0 && (
+                      <span className="mail-list-count">{headingUnread}<span className="sr-only"> unread</span></span>
+                    )}
+                  </div>
                   {searchBox}
                   <button
                     type="button"
                     className="mail-search-cancel"
                     onClick={() => {
                       setFilter('');
-                      setPhoneSearchOpen(false);
+                      setSearchOpen(false);
                     }}
                   >
                     Cancel
@@ -1002,11 +1022,11 @@ export function MailPage({
                     size={18}
                     className="mail-search-open"
                     onClick={() => {
-                      setPhoneSearchOpen(true);
+                      setSearchOpen(true);
                       requestAnimationFrame(() => document.getElementById('pillar-filter')?.focus());
                     }}
                   />
-                  <MailFilterButtons value={filter} onChange={setFilter} />
+                  <MailFilterButton value={filter} onChange={setFilter} />
                   <MailLayoutPicker
                     prefs={readingLayout}
                     onChange={(next) => {

@@ -11,6 +11,7 @@ import { showToast } from '../components/ui/toast';
 import { formatRecipient } from '../mail/compose/recipient-suggestions';
 import { openCompose } from '../mail/compose/store';
 import { ContactGroupChips } from './contact-groups';
+import { RecentMail } from './contact-mail';
 import { avatarLook, displayName } from './contact-list';
 import { ContactAvatar } from './contact-photo';
 
@@ -226,6 +227,8 @@ export function ContactCard({ userID, card, readOnly, busy, edit, remove, move }
           {notes.map((note) => <p key={note.line}>{note.value}</p>)}
         </section>
       )}
+      <RecentMail key={'mail:' + card.id} userID={userID} name={name}
+        emails={details.flatMap(({ kind, value }) => kind === 'EMAIL' ? [value.replace(/^mailto:/i, '')] : [])} />
       {dialog === 'vcard' && <RawVCardDialog userID={userID} contactID={card.id} finalFocus={more} close={() => setDialog(undefined)} />}
     </article>
   );
