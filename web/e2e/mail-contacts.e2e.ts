@@ -107,8 +107,8 @@ test('emails a Contact, a Contact Group in Bcc, and Calendar attendees from the 
   await expect(composeRecipients(page, 'To')).toContainText('ada@example.test');
   await discardCompose(page);
 
-  await page.getByRole('button', { name: /Neighbors/ }).first().click();
-  await page.getByRole('button', { name: 'Email group' }).click();
+  await page.getByRole('button', { name: 'More actions for Neighbors' }).click();
+  await page.getByRole('menuitem', { name: 'Email group' }).click();
   await expect(composeRecipients(page, 'Bcc')).toContainText('ada@example.test');
   await expect(composeRecipients(page, 'Bcc')).toContainText('grace@example.test');
   await expect(composeRecipients(page, 'To').getByRole('button', { name: /^Remove / })).toHaveCount(0);

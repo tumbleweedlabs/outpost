@@ -7,9 +7,10 @@ test('creates, reads, edits and deletes a local Contact', async ({ page }) => {
   await page.getByRole('button', { name: 'Create admin', exact: true }).click();
   await expect(page.getByTestId('workspace-shell')).toBeVisible();
   await page.goto('/contacts');
-  await page.getByLabel('Address Book name').fill('Friends');
-  await page.getByRole('button', { name: 'Create Address Book' }).click();
-  await page.getByRole('button', { name: 'New Contact' }).click();
+  await page.getByRole('button', { name: 'New address book' }).click();
+  await page.getByRole('dialog', { name: 'New address book' }).getByLabel('Name').fill('Friends');
+  await page.getByRole('button', { name: 'Create address book' }).click();
+  await page.getByRole('button', { name: 'New contact' }).click();
   await page.getByLabel('First name').fill('Ada');
   await page.getByLabel('Last name').fill('Lovelace');
   await page.getByRole('button', { name: 'Add detail' }).click();
@@ -250,7 +251,8 @@ test('manages Contact Groups from the sidebar and Contact card', async ({ page, 
   await page.getByRole('button', { name: 'Neighbors', exact: true }).click();
   await expect(page.getByText('No Contacts in this Group')).toBeVisible();
 
-  await page.getByRole('button', { name: 'Add members', exact: true }).click();
+  await page.getByRole('button', { name: 'More actions for Neighbors' }).click();
+  await page.getByRole('menuitem', { name: 'Add members' }).click();
   await expect(page.getByText('Select Contacts to add to the Group.')).toBeVisible();
   await expect(page.getByLabel('Group for selected Contacts').locator('option:checked')).toHaveText('Neighbors');
   await page.getByRole('checkbox', { name: 'Select Ada' }).check();
@@ -261,7 +263,9 @@ test('manages Contact Groups from the sidebar and Contact card', async ({ page, 
   await expect(page.getByRole('button', { name: 'Lin', exact: true })).toBeVisible();
   await expect(page.getByRole('button', { name: 'Grace', exact: true })).toHaveCount(0);
 
-  await page.getByRole('button', { name: 'Rename Group' }).click();
+  await expect(page.getByRole('button', { name: 'Neighbors', exact: true })).toHaveAccessibleDescription('2 members');
+  await page.getByRole('button', { name: 'More actions for Neighbors' }).click();
+  await page.getByRole('menuitem', { name: 'Rename' }).click();
   await page.getByLabel('Group name').fill('Friends');
   await page.getByRole('button', { name: 'Save name' }).click();
   await expect(page.getByRole('button', { name: 'Friends', exact: true })).toBeVisible();
@@ -282,8 +286,9 @@ test('manages Contact Groups from the sidebar and Contact card', async ({ page, 
   await expect(page.getByRole('button', { name: 'Friends', exact: true })).toHaveCount(0);
   await page.getByRole('button', { name: 'Personal', exact: true }).click();
   await page.getByRole('button', { name: 'Friends', exact: true }).click();
-  await page.getByRole('button', { name: 'Delete Group' }).click();
-  await page.getByRole('button', { name: 'Confirm Group deletion' }).click();
+  await page.getByRole('button', { name: 'More actions for Friends' }).click();
+  await page.getByRole('menuitem', { name: 'Delete' }).click();
+  await page.getByRole('button', { name: 'Delete group' }).click();
   await expect(page.getByRole('button', { name: 'Friends', exact: true })).toHaveCount(0);
   await expect(page.getByRole('button', { name: 'Ada', exact: true })).toBeVisible();
   await expect(page.getByRole('button', { name: 'Lin', exact: true })).toBeVisible();
@@ -354,7 +359,8 @@ test('moves and deletes selected Contacts with conditional writes', async ({ pag
 test('previews and imports vCards into a new Address Book and exports Contacts', async ({ page, context, origin }) => {
   await post(context, origin, '/auth/setup', admin);
   await page.goto('/contacts');
-  await page.getByRole('button', { name: 'Import vCard' }).click();
+  await page.getByRole('button', { name: 'More contact actions' }).click();
+  await page.getByRole('menuitem', { name: 'Import vCard' }).click();
   const dialog = page.getByRole('dialog', { name: 'Import vCard' });
   await dialog.getByLabel('New Address Book name').fill('Imported Friends');
   const card = 'BEGIN:VCARD\r\nVERSION:3.0\r\nFN:Ada Lovelace\r\nN:Lovelace;Ada;;;\r\nUID:ada\r\nitem1.EMAIL:ada@example.test\r\nitem1.X-ABLABEL:Personal\r\nEND:VCARD\r\n';
@@ -369,10 +375,11 @@ test('previews and imports vCards into a new Address Book and exports Contacts',
   await expect(dialog.getByText('Expected a single VERSION of 3.0 or 4.0.')).toBeVisible();
   await expect(dialog.getByLabel('Duplicate policy')).toHaveValue('skip');
   await dialog.getByRole('button', { name: 'Import cards' }).click();
-  await expect(dialog.getByText('2 created · 0 updated · 0 skipped · 1 malformed')).toBeVisible();
+  await expect(dialog.getByText('2 imported, 1 skipped · 2 new · 0 updated · 1 unreadable')).toBeVisible();
+  await expect(page.getByTestId('toast').filter({ hasText: '2 imported, 1 skipped' })).toBeVisible();
   await page.keyboard.press('Escape');
   await expect(dialog).not.toBeVisible();
-  await expect(page.getByRole('button', { name: 'Imported Friends' })).toHaveAttribute('aria-current', 'true');
+  await expect(page.getByRole('button', { name: 'Imported Friends', exact: true })).toHaveAttribute('aria-current', 'true');
   await page.getByRole('button', { name: 'Ada Lovelace' }).click();
   await expect(page.getByText('Email · Personal')).toBeVisible();
   await expect(page.getByRole('button', { name: 'Remove from Friends' })).toBeVisible();
@@ -389,7 +396,8 @@ test('previews and imports vCards into a new Address Book and exports Contacts',
   await page.getByRole('checkbox', { name: 'Select Ada Lovelace' }).check();
   await download(() => page.getByRole('button', { name: 'Export selected Contacts' }).click(), 'contacts.vcf');
 
-  await page.getByRole('button', { name: 'Import vCard' }).click();
+  await page.getByRole('button', { name: 'More contact actions' }).click();
+  await page.getByRole('menuitem', { name: 'Import vCard' }).click();
   await expect(dialog.getByLabel('Import into Address Book').locator('option:checked')).toHaveText('Imported Friends');
   await dialog.getByLabel('vCard file').setInputFiles({
     name: 'contacts.vcf', mimeType: 'text/vcard', buffer: Buffer.from(group + card),
@@ -398,7 +406,7 @@ test('previews and imports vCards into a new Address Book and exports Contacts',
   await expect(dialog.getByText('1 Contact · 1 Group · 0 malformed · 2 UID collisions')).toBeVisible();
   await dialog.getByLabel('Duplicate policy').selectOption('duplicate');
   await dialog.getByRole('button', { name: 'Import cards' }).click();
-  await expect(dialog.getByText('2 created · 0 updated · 0 skipped · 0 malformed')).toBeVisible();
+  await expect(dialog.getByText('2 imported, 0 skipped · 2 new · 0 updated · 0 unreadable')).toBeVisible();
   await dialog.getByRole('button', { name: 'Close', exact: true }).click();
   await expect(dialog).not.toBeVisible();
   await expect(page.getByRole('button', { name: 'Ada Lovelace', exact: true })).toHaveCount(2);
@@ -569,4 +577,48 @@ test('merges selected Contacts only after choosing a survivor and confirming', a
   await expect(page.getByRole('search', { name: 'Search Contacts' }).getByRole('button', { name: /Augusta Lovelace/ })).toBeVisible();
   await search.fill('copy');
   await expect(status).toHaveText('No matching Contacts');
+});
+
+test('keeps Address Book actions in the sidebar menu and scrolls only the panes', async ({ page, context, origin }) => {
+  await post(context, origin, '/auth/setup', admin);
+  const book = await post<{ id: string }>(context, origin, '/address-books', { name: 'Friends' });
+  await post(context, origin, '/address-books', { name: 'Old club' });
+  for (let i = 0; i < 40; i++) {
+    await post(context, origin, '/address-books/' + book.id + '/contacts', { first_name: 'Person', last_name: String(i).padStart(2, '0') });
+  }
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto('/contacts');
+  const friends = page.getByRole('button', { name: 'Friends', exact: true });
+  await expect(friends).toHaveAttribute('aria-current', 'true');
+  await expect(friends).toHaveAccessibleDescription('40 contacts');
+  await expect(page.getByRole('button', { name: 'Old club', exact: true })).toHaveAccessibleDescription('0 contacts');
+  await expect(page.getByRole('region', { name: 'Contact list' }).getByText('40 contacts')).toBeVisible();
+  // No form shows until asked for.
+  await expect(page.getByRole('textbox', { name: 'Name' })).toHaveCount(0);
+
+  // Only the list scrolls; the page itself stays put.
+  const list = page.locator('.contacts-list-scroll');
+  await expect(list.getByRole('button', { name: 'Person 00' })).toBeVisible();
+  const page_ = await page.evaluate(() => ({ scroll: document.scrollingElement!.scrollHeight, view: innerHeight }));
+  expect(page_.scroll).toBeLessThanOrEqual(page_.view);
+  expect(await list.evaluate((el) => el.scrollHeight > el.clientHeight)).toBe(true);
+
+  await page.getByRole('button', { name: 'More actions for Friends' }).click();
+  await page.getByRole('menuitem', { name: 'Rename' }).click();
+  await page.getByRole('dialog', { name: 'Rename address book' }).getByLabel('Name').fill('Close friends');
+  await page.getByRole('button', { name: 'Save name' }).click();
+  await expect(page.getByRole('button', { name: 'Close friends', exact: true })).toBeVisible();
+
+  // The menu exports the book as a vCard file.
+  await page.getByRole('button', { name: 'More actions for Close friends' }).click();
+  const [file] = await Promise.all([page.waitForEvent('download'), page.getByRole('menuitem', { name: 'Export as vCard' }).click()]);
+  expect(file.suggestedFilename()).toMatch(/\.vcf$/);
+
+  await page.getByRole('button', { name: 'More actions for Old club' }).click();
+  await page.getByRole('menuitem', { name: 'Delete' }).click();
+  const confirm = page.getByRole('alertdialog', { name: 'Delete Old club?' });
+  await expect(confirm).toContainText('It is empty.');
+  await confirm.getByRole('button', { name: 'Delete address book' }).click();
+  await expect(page.getByRole('button', { name: 'Old club', exact: true })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Close friends', exact: true })).toHaveAttribute('aria-current', 'true');
 });

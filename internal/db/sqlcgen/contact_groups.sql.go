@@ -226,9 +226,13 @@ func (q *Queries) InsertContactGroupMember(ctx context.Context, arg InsertContac
 }
 
 const listContactGroups = `-- name: ListContactGroups :many
-SELECT id, address_book_id, name, version FROM contact_groups
-WHERE workspace_id = ? AND address_book_id = ? AND id > ?
-ORDER BY id LIMIT ?
+SELECT g.id, g.address_book_id, g.name, g.version, (
+    SELECT count(*) FROM contact_group_members m
+    JOIN contacts c ON c.workspace_id = g.workspace_id AND c.address_book_id = g.address_book_id AND c.uid = m.member_uid
+    WHERE m.group_id = g.id
+) AS member_count FROM contact_groups g
+WHERE g.workspace_id = ? AND g.address_book_id = ? AND g.id > ?
+ORDER BY g.id LIMIT ?
 `
 
 type ListContactGroupsParams struct {
@@ -243,8 +247,10 @@ type ListContactGroupsRow struct {
 	AddressBookID string `json:"address_book_id"`
 	Name          string `json:"name"`
 	Version       int64  `json:"version"`
+	MemberCount   int64  `json:"member_count"`
 }
 
+// member_count counts members that are Contacts in the same book.
 func (q *Queries) ListContactGroups(ctx context.Context, arg ListContactGroupsParams) ([]ListContactGroupsRow, error) {
 	rows, err := q.db.QueryContext(ctx, listContactGroups,
 		arg.WorkspaceID,
@@ -264,6 +270,7 @@ func (q *Queries) ListContactGroups(ctx context.Context, arg ListContactGroupsPa
 			&i.AddressBookID,
 			&i.Name,
 			&i.Version,
+			&i.MemberCount,
 		); err != nil {
 			return nil, err
 		}
