@@ -1,20 +1,21 @@
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Ellipsis } from 'lucide-react';
+import { Ellipsis, UserRound } from 'lucide-react';
 import { useLayoutEffect, useRef, useState, type FormEvent } from 'react';
 import { apiClient } from '../api/client';
 import { APIError, checkResponse, requireData } from '../api/result';
 import type { components } from '../api/schema';
-import { ComposeLink } from '../mail/people/compose-link';
+import { ConfirmDialog } from '../components/ui/confirm-dialog';
 import { Menu, MenuItem, MenuLinkItem, MenuTrigger } from '../components/ui/menu';
 import { newIdempotencyKey } from '../notes/api';
 import { PillarLayout } from '../shell/pillar-frame';
 import { pillars } from '../shell/pillars';
 import { AddressBookSidebar, contactCount } from './address-book-sidebar';
-import { ContactGroupChips, GroupAssignment, groupSelectionLimit, refreshContactGroups, useBookGroups } from './contact-groups';
-import { ContactAvatar, ContactPhotoEditor } from './contact-photo';
+import { GroupAssignment, groupSelectionLimit, refreshContactGroups, useBookGroups } from './contact-groups';
+import { ContactPhotoEditor } from './contact-photo';
+import { addressFields, ContactCard, detailName, detailNames } from './contact-card';
 import { BulkContactDialog, selectionLabel, type AddressBook, type BulkAction } from './contact-bulk-dialog';
 import { ContactImport, ExportSelectedContacts, type ContactImportHandle } from './contact-transfer';
-import { avatarLook, ContactList, displayName, type ContactSort } from './contact-list';
+import { ContactList, displayName, type ContactSort } from './contact-list';
 import { ContactSearch } from './search';
 import { ContactMergeDialog, type MergeChoice } from './contact-merge-dialog';
 import './contacts.css';
@@ -37,35 +38,8 @@ const identityFields = [
   ['organization', 'Organization', 'organization'],
   ['department', 'Department', 'off'],
 ] as const;
-const detailNames: Record<DetailChoice, string> = {
-  EMAIL: 'Email', TEL: 'Phone', ADR: 'Address', URL: 'Website', BDAY: 'Birthday',
-  ANNIVERSARY: 'Anniversary', 'X-ABDATE': 'Other important date', IMPP: 'Instant messaging', 'X-SOCIALPROFILE': 'Social profile',
-  NOTE: 'Note', TITLE: 'Job title', NICKNAME: 'Nickname',
-};
-
-function detailName(detail: Detail) {
-  return detailNames[detail.other_date ? 'X-ABDATE' : detail.kind];
-}
-
-const addressFields = [
-  ['street', 'Street address'],
-  ['extended', 'Apartment or suite'],
-  ['po_box', 'PO box'],
-  ['locality', 'City'],
-  ['region', 'State or region'],
-  ['postal_code', 'Postal code'],
-  ['country', 'Country'],
-] as const;
-
 function isStale(error: Error | null) {
   return error instanceof APIError && error.status === 412;
-}
-
-// ContactEmail opens the Outpost composer addressed to the Contact.
-function ContactEmail({ value, name }: { value: string; name: string }) {
-  const address = value.trim();
-  if (!address.includes('@') || /[\u0000-\u001f\u007f]/.test(address)) return value;
-  return <ComposeLink className="compose-link contact-email" address={address} name={name}>{value}</ComposeLink>;
 }
 
 export function ContactsPage({ userID, contactID, onSelectContact, query, onQueryChange }: {
@@ -78,6 +52,7 @@ export function ContactsPage({ userID, contactID, onSelectContact, query, onQuer
   const [groupID, setGroupID] = useState('');
   const [selection, setSelection] = useState<SelectedContact[]>([]);
   const [bulkAction, setBulkAction] = useState<BulkAction>();
+  const [moving, setMoving] = useState<SelectedContact>();
   const [mergeOpen, setMergeOpen] = useState(false);
   const [assignmentGroupID, setAssignmentGroupID] = useState('');
   const [sort, setSort] = useState<ContactSort>('first');
@@ -191,8 +166,15 @@ export function ContactsPage({ userID, contactID, onSelectContact, query, onQuer
     mutationFn: async (etag: string) => checkResponse(await apiClient.DELETE('/api/v1/contacts/{id}', {
       params: { path: { id: contactID } }, headers: { 'If-Match': etag },
     })),
-    onError: refreshAfterConflict,
+    // A stale delete reloads the card, so the dialog names what is deleted now.
+    onError: async (failure) => {
+      if (!isStale(failure)) return;
+      const fresh = await detail.refetch();
+      if (fresh.data) setDeleteETag(fresh.data.etag);
+      void cache.invalidateQueries({ queryKey: [...root, 'list', activeBook] });
+    },
     onSuccess: () => {
+      setMode(undefined);
       select('');
       cache.removeQueries({ queryKey: [...root, 'card', contactID] });
       setSelection((current) => current.filter(({ id }) => id !== contactID));
@@ -201,18 +183,21 @@ export function ContactsPage({ userID, contactID, onSelectContact, query, onQuer
     },
   });
   const bulk = useMutation({
-    mutationFn: async ({ action, destination }: { action: BulkAction; destination?: AddressBook }) =>
+    // contacts names the Contacts when the card's menu moves one; otherwise
+    // the action applies to the selection.
+    mutationFn: async ({ action, destination, contacts = selection }: { action: BulkAction; destination?: AddressBook; contacts?: SelectedContact[] }) =>
       requireData(await apiClient.POST('/api/v1/address-books/{id}/contacts/bulk', {
         params: { path: { id: activeBook } },
-        body: { action, destination_book_id: destination?.id, contacts: selection.map(({ id, if_match }) => ({ id, if_match })) },
+        body: { action, destination_book_id: destination?.id, contacts: contacts.map(({ id, if_match }) => ({ id, if_match })) },
       })),
-    onSuccess: async (_, { action, destination }) => {
-      if (action !== 'copy' && selectedIDs.includes(contactID)) select('');
-      for (const id of action === 'copy' ? [] : selectedIDs) {
+    onSuccess: async (_, { action, destination, contacts = selection }) => {
+      const ids = contacts.map(({ id }) => id);
+      if (action !== 'copy' && ids.includes(contactID)) select('');
+      for (const id of action === 'copy' ? [] : ids) {
         cache.removeQueries({ queryKey: [...root, 'card', id] });
         cache.removeQueries({ queryKey: [...root, 'vcard', id] });
       }
-      setSelection([]);
+      setSelection((current) => current.filter(({ id }) => !ids.includes(id)));
       setAssignmentGroupID('');
       await Promise.all([
         refreshCounts(),
@@ -258,8 +243,8 @@ export function ContactsPage({ userID, contactID, onSelectContact, query, onQuer
   });
   const busy = save.isPending || remove.isPending || bulk.isPending || merge.isPending;
   const rows = list.data?.pages.flatMap(({ items }) => items ?? []) ?? [];
-  const changed = isStale(save.error) || isStale(remove.error);
-  const error = books.error || list.error || detail.error || (changed ? null : save.error || remove.error);
+  const changed = isStale(save.error);
+  const error = books.error || list.error || detail.error || (changed ? null : save.error);
   const bulkError = bulk.error;
   const failedContact = bulkError instanceof APIError
     ? selection.find(({ id }) => id === bulkError.contactID)
@@ -384,7 +369,10 @@ export function ContactsPage({ userID, contactID, onSelectContact, query, onQuer
                     <p>Create another Address Book to {writableSource ? 'move or copy' : 'copy'} Contacts.</p>}
                 </div>
               )}
-              {list.isSuccess && rows.length === 0 && <p>{groupID ? 'No Contacts in this Group' : 'No contacts in this Address Book'}</p>}
+              {list.isSuccess && rows.length === 0 && (groupID
+                ? <p>No Contacts in this Group</p>
+                : <EmptyContacts title="No contacts in this Address Book" create={readOnlySource ? undefined : () => { select(''); setMode('new'); }}
+                  importing={() => importer.current?.open()} disabled={busy} />)}
               <ContactList key={activeBook + sort + groupID} rows={rows} sort={sort} selected={contactID} disabled={busy || list.isRefetching}
                 selection={selectedIDs} selecting={selecting} onToggle={(row) => {
                   bulk.reset();
@@ -415,40 +403,29 @@ export function ContactsPage({ userID, contactID, onSelectContact, query, onQuer
                 photos={photosWritable}
                 cancel={() => { save.reset(); setMode(undefined); }}
                 save={(body, key, ifMatch) => save.mutate({ body, key, ifMatch })} />
-            ) : card && (
-              <>
-                <div className="contact-detail-heading">
-                  <ContactAvatar src={card.photo_url} size={72} label="Contact photo" {...avatarLook(card.id, displayName(card))} />
-                  <h2>{displayName(card)}</h2>
-                </div>
-                {card.organization && card.organization !== displayName(card) && <p>{card.organization}</p>}
-                {card.department && <p>{card.department}</p>}
-                {mode !== 'delete' && <ContactGroupChips key={card.id} scope={{ userID, bookID: card.address_book_id }} contactID={card.id}
-                  readOnly={!cardBook?.writable} />}
-                <dl>{card.details?.map((d) => (
-                  <div key={d.line}><dt>{detailName(d)} {d.label && '· ' + d.label}</dt>
-                    <dd>{d.address
-                      ? addressFields.map(([field]) => d.address?.[field]).filter(Boolean).join('\n')
-                      : d.kind === 'EMAIL' ? <ContactEmail value={d.value} name={displayName(card)} /> : d.value}</dd></div>
-                ))}</dl>
-                {mode === 'delete' ? (
-                  <>
-                    <p>Delete {displayName(card)} from this Address Book?
-                      {syncedCard && ' It will also be deleted from the provider account this Address Book syncs with.'}</p>
-                    <button type="button" disabled={busy || changed} onClick={() => remove.mutate(deleteETag)}>Confirm deletion</button>
-                    <button type="button" disabled={busy} onClick={() => { remove.reset(); setMode(undefined); }}>Cancel</button>
-                  </>
-                ) : <>
-                  {!readOnlyCard && <button type="button" disabled={busy} onClick={() => { save.reset(); setMode('edit'); }}>Edit Contact</button>}
-                  <RawVCard key={card.id} userID={userID} contactID={card.id} />
-                  <a className="contact-transfer-link" href={`/api/v1/contacts/${card.id}/export`}>Export Contact</a>
-                  {!readOnlyCard && <button type="button" disabled={busy}
-                    onClick={() => { remove.reset(); setDeleteETag(detail.data!.etag); setMode('delete'); }}>Delete Contact</button>}
-                </>}
-              </>
-            )}
+            ) : card ? (
+              <ContactCard userID={userID} card={card} readOnly={readOnlyCard} busy={busy}
+                edit={() => { save.reset(); setMode('edit'); }}
+                remove={() => { remove.reset(); setDeleteETag(detail.data!.etag); setMode('delete'); }}
+                move={readOnlyCard || (!destinations.length && !books.hasNextPage) ? undefined : () => {
+                  bulk.reset();
+                  setMoving({ id: card.id, if_match: detail.data!.etag, name: displayName(card) });
+                }} />
+            ) : !contactID && !mode && activeBook && <EmptyContacts title="Select a contact"
+              create={readOnlySource ? undefined : () => { select(''); setMode('new'); }}
+              importing={() => importer.current?.open()} disabled={busy} />}
           </section>
         </div>
+        {mode === 'delete' && card && <ConfirmDialog title={`Delete ${displayName(card)}?`} confirmLabel="Delete contact" destructive
+          message={syncedCard ? 'It is also deleted from the account this address book syncs with.' : 'This cannot be undone.'}
+          pending={busy || detail.isFetching}
+          error={isStale(remove.error) ? 'This contact changed since you opened it. Check it and delete again.' : remove.error?.message}
+          onConfirm={() => remove.mutate(deleteETag)} close={() => { remove.reset(); setMode(undefined); }} testID="delete-contact" />}
+        {moving && <BulkContactDialog action="move" count={1} synced={syncedSource} destinations={destinations}
+          moreBooks={books.hasNextPage ? {
+            pending: books.isFetchingNextPage, load: () => void books.fetchNextPage(),
+          } : undefined}
+          close={() => setMoving(undefined)} confirm={(destination) => bulk.mutate({ action: 'move', destination, contacts: [moving] })} />}
         {bulkAction && <BulkContactDialog action={bulkAction} count={selection.length} synced={syncedSource} destinations={destinations}
           moreBooks={books.hasNextPage ? {
             pending: books.isFetchingNextPage, load: () => void books.fetchNextPage(),
@@ -459,34 +436,20 @@ export function ContactsPage({ userID, contactID, onSelectContact, query, onQuer
   );
 }
 
-function RawVCard({ userID, contactID }: { userID: string; contactID: string }) {
-  const dialog = useRef<HTMLDialogElement>(null);
-  const [open, setOpen] = useState(false);
+// EmptyContacts fills an empty pane with the two ways to get contacts in.
+function EmptyContacts({ title, create, importing, disabled }: {
+  title: string; create?: () => void; importing: () => void; disabled: boolean;
+}) {
   return (
-    <>
-      <button type="button" onClick={() => { dialog.current?.showModal(); setOpen(true); }}>View raw vCard</button>
-      <dialog ref={dialog} className="contact-vcard-dialog" aria-labelledby="contact-vcard-title" onClose={() => setOpen(false)}>
-        <div className="contact-vcard-heading">
-          <h1 id="contact-vcard-title">Raw vCard</h1>
-          <form method="dialog"><button type="submit">Close</button></form>
-        </div>
-        {open && <RawVCardSource userID={userID} contactID={contactID} />}
-      </dialog>
-    </>
+    <div className="contacts-empty">
+      <UserRound size={32} aria-hidden="true" />
+      <p>{title}</p>
+      <div>
+        {create && <button type="button" className="primary-button" disabled={disabled} onClick={create}>New contact</button>}
+        <button type="button" className="secondary-button" disabled={disabled} onClick={importing}>Import vCard…</button>
+      </div>
+    </div>
   );
-}
-
-function RawVCardSource({ userID, contactID }: { userID: string; contactID: string }) {
-  const source = useQuery({
-    queryKey: ['contacts', userID, 'vcard', contactID],
-    queryFn: async ({ signal }) => requireData(await apiClient.GET('/api/v1/contacts/{id}/vcard', {
-      params: { path: { id: contactID } }, signal,
-    })),
-    gcTime: 0,
-  });
-  if (source.isPending) return <p role="status">Loading vCard…</p>;
-  if (source.isError) return <p role="alert">{source.error.message}</p>;
-  return <pre role="region" aria-label="vCard source" tabIndex={0}><code>{source.data.vcard}</code></pre>;
 }
 
 function ContactForm({ card, etag, pending, changed, photos, save, cancel }: {

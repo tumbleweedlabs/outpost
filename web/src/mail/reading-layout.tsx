@@ -1,6 +1,8 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Columns2, List, Rows2 } from 'lucide-react';
+import { Check, Columns2, List, Rows2 } from 'lucide-react';
 import { apiClient } from '../api/client';
+import { IconButton } from '../components/ui/icon-button';
+import { Menu, MenuRadioGroup, MenuRadioIndicator, MenuRadioItem, MenuTrigger } from '../components/ui/menu';
 import { preferencesQuery } from '../api/queries';
 import { savePreferences } from '../settings/save-preferences';
 import type { MailLayout } from './reading-split';
@@ -48,25 +50,39 @@ export function MailLayoutPicker({
   prefs: ReturnType<typeof useMailLayout>;
   onChange?: (layout: MailLayout) => void;
 }) {
+  const current = layoutOptions.find(({ id }) => id === prefs.layout) ?? layoutOptions[0]!;
   return (
     <div className="mail-layout-picker">
+      {/* A narrow list has room for one Layout button; a wide one shows all three. */}
+      <Menu
+        side="bottom"
+        trigger={<MenuTrigger render={<IconButton icon={current.icon} label="Reading layout" size={15} className="mail-layout-menu" disabled={prefs.disabled} />} />}
+      >
+        <MenuRadioGroup value={prefs.layout} onValueChange={(id: MailLayout) => { prefs.setLayout(id); onChange?.(id); }}>
+          {layoutOptions.map(({ id, label, icon: Icon }) => (
+            <MenuRadioItem key={id} value={id} className="menu-item" closeOnClick>
+              <span className="menu-check"><MenuRadioIndicator><Check size={14} aria-hidden="true" /></MenuRadioIndicator></span>
+              <Icon size={15} aria-hidden="true" />
+              {label}
+            </MenuRadioItem>
+          ))}
+        </MenuRadioGroup>
+      </Menu>
       <div className="mail-layout-options" role="group" aria-label="Reading layout">
         {layoutOptions.map(({ id, label, icon: Icon }) => (
-          <button
+          <IconButton
             key={id}
-            type="button"
+            icon={Icon}
+            label={label}
+            size={15}
             className="mail-layout-option"
-            aria-label={label}
-            title={label}
             aria-pressed={prefs.layout === id}
             disabled={prefs.disabled}
             onClick={() => {
               prefs.setLayout(id);
               onChange?.(id);
             }}
-          >
-            <Icon size={15} aria-hidden="true" />
-          </button>
+          />
         ))}
       </div>
       {prefs.error && (
