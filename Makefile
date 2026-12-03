@@ -2,7 +2,7 @@ OPENAPI := api/openapi.json
 BASE ?= origin/master
 GO_LICENSES := Apache-2.0,BSD-2-Clause,BSD-3-Clause,ISC,MIT,MPL-2.0
 
-.PHONY: generate-openapi check-openapi oasdiff
+.PHONY: generate-openapi check-openapi generate-config-docs check-config-docs oasdiff
 
 generate-openapi:
 	@tmp=$$(mktemp "$(OPENAPI).XXXXXX"); trap 'rm -f "$$tmp"' EXIT; \
@@ -14,6 +14,16 @@ check-openapi:
 		go run ./cmd/outpost openapi dump > "$$tmp" && diff -u "$(OPENAPI)" "$$tmp"
 	npm --prefix web run check:api
 	npm --prefix web run typecheck
+
+# docs/configuration.md is generated from the settings schema in internal/config.
+generate-config-docs:
+	@tmp=$$(mktemp docs/configuration.md.XXXXXX); trap 'rm -f "$$tmp"' EXIT; \
+		go run ./cmd/outpost config docs > "$$tmp" && mv "$$tmp" docs/configuration.md
+
+check-config-docs:
+	@tmp=$$(mktemp); trap 'rm -f "$$tmp"' EXIT; \
+		go run ./cmd/outpost config docs > "$$tmp" && diff -u docs/configuration.md "$$tmp" || \
+		{ echo "docs/configuration.md is out of date: run make generate-config-docs" >&2; exit 1; }
 
 oasdiff:
 	scripts/check-api-break --base "$(BASE)" --spec "$(OPENAPI)"
@@ -242,6 +252,7 @@ ci-contract-checks:
 	$(MAKE) test-check-api-break
 	$(MAKE) test-release-upgrade
 	$(MAKE) check-openapi
+	$(MAKE) check-config-docs
 	npm --prefix web test
 	$(MAKE) build-binary
 	$(MAKE) check-licenses
