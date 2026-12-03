@@ -1,7 +1,7 @@
 import { useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore, type FormEvent } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
-import { ChevronLeft, ChevronRight, Download, Pencil, Plus, Search } from 'lucide-react';
+import { Check, ChevronLeft, ChevronRight, Ellipsis, Plus, Search, Settings2 } from 'lucide-react';
 import { preferencesQuery } from '../api/queries';
 import { apiClient } from '../api/client';
 import { APIError, requireData } from '../api/result';
@@ -25,13 +25,15 @@ import type { GridCreateTime, GridTimeChange } from './event-timing';
 import { CalendarColorChoice } from './color-choice';
 import { CalendarImportDialog } from './import-dialog';
 import { MiniMonth } from './mini-month';
-import { nextCalendarColor } from './palette';
 import { AgendaList, calendarColor, MonthGrid, TimeGrid } from './schedule';
 import { QuickCreate, type CreateDraft } from './quick-create';
 import { showToast } from '../components/ui/toast';
 import { deletePending, deleteWithUndo, usePendingDeletes, type PendingDelete } from './pending-deletes';
 import { wallTime } from './quick-time';
 import { CalendarSearchPanel } from './search';
+import { Dialog } from '../components/ui/dialog';
+import { Menu, MenuItem, MenuLinkItem, MenuRadioGroup, MenuRadioIndicator, MenuRadioItem, MenuSeparator, MenuTrigger } from '../components/ui/menu';
+import { calendarPalette, nextCalendarColor } from './palette';
 import { zoneLabel } from './time-zones';
 import './calendar.css';
 
@@ -208,10 +210,12 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
   const linkedForm = useMemo(() => linkedEvent ? { selection: linkedEvent, anchor: linkAnchor } : undefined, [linkedEvent, linkAnchor]);
   const eventForm = search.event ? linkedForm : localEvent;
   const [importOpen, setImportOpen] = useState(false);
+  const [preferencesOpen, setPreferencesOpen] = useState(false);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState('');
   const returnFocus = useRef<HTMLElement | null>(null);
   const newEventButton = useRef<HTMLButtonElement>(null);
+  const manageButton = useRef<HTMLButtonElement>(null);
   const retry = useRef<{ body: string; key: string } | undefined>(undefined);
   const busy = useRef(false);
   const savedDay = useRef<string | undefined>(undefined);
@@ -280,8 +284,9 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
     setError('');
   }, [closeLinkedEvent, search.event]);
 
-  function openCalendar(calendar: Calendar | 'new') {
-    returnFocus.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+  // A form opened from a row's menu returns focus to that menu's button.
+  function openCalendar(calendar: Calendar | 'new', from?: HTMLElement | null) {
+    returnFocus.current = from ?? (document.activeElement instanceof HTMLElement ? document.activeElement : null);
     retry.current = undefined;
     setCalendarForm(calendar);
     setEventForm(undefined);
@@ -455,6 +460,15 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
     }, 'calendar');
   }
 
+  function setCalendarColor(calendar: Calendar, color: string) {
+    if (color === calendar.color.toLowerCase()) return;
+    void save(async () => {
+      requireData(await apiClient.PATCH('/api/v1/calendars/{id}', {
+        body: { color }, params: { path: { id: calendar.id }, header: { 'If-Match': calendar.etag } },
+      }));
+    }, 'calendar');
+  }
+
   function setBirthdaysVisibility(hidden: boolean) {
     if (!prefs) return;
     void save(async () => {
@@ -477,6 +491,7 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
       await savePreferences(client, userID, await apiClient.PATCH('/api/v1/me/preferences', {
         body, params: { header: { 'If-Match': prefs.etag } },
       }), 'Preferences changed in another session. Try again.');
+      setPreferencesOpen(false);
     }, 'preferences');
   }
 
@@ -567,7 +582,26 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
   }, [selected, scheduled, pending]);
   const onDay = (day: string) => goToView('day', day);
 
+  // A menu item that opens a form leaves focus in that form, not on the menu's button.
+  const formFromMenu = useRef(false);
+  const opensForm = (open: () => void) => {
+    formFromMenu.current = true;
+    open();
+  };
+  const menuFocus = () => {
+    const toTrigger = !formFromMenu.current;
+    formFromMenu.current = false;
+    return toTrigger;
+  };
+
+  // Read-only calendars from subscriptions, not from a two-way account.
+  const subscribed = calendars.data?.filter((calendar) => !!calendar.sync_connection_id &&
+    !subscriptions.data?.some(({ id, kind }) => id === calendar.sync_connection_id && accountKinds.includes(kind))) ?? [];
+
+  // A calendar in the sidebar: shown or hidden, with its colour and name.
+  // Everything else about it sits in a menu that shows on hover or focus.
   function calendarRow(calendar: Calendar) {
+    const color = calendar.color.toLowerCase();
     return (
       <div className="calendar-collection-row" key={calendar.id}>
         <label>
@@ -576,12 +610,22 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
           <span className="calendar-swatch" style={calendarColor(calendar.color)} aria-hidden="true" />
           <span>{calendar.name}</span>
         </label>
-        <div className="flex items-center">
-          <a className="icon-button" href={`/api/v1/calendars/${calendar.id}/export`} download
-            aria-label={'Export ' + calendar.name} title={'Export ' + calendar.name}><Download size={14} aria-hidden="true" /></a>
-          <button type="button" className="icon-button" disabled={pending} onClick={() => openCalendar(calendar)}
-            aria-label={'Edit ' + calendar.name} title={'Edit ' + calendar.name}><Pencil size={14} aria-hidden="true" /></button>
-        </div>
+        <Menu side="bottom" align="end" finalFocus={menuFocus} trigger={<MenuTrigger className="icon-button calendar-row-menu" data-calendar={calendar.id} disabled={pending}
+          aria-label={'Options for ' + calendar.name} title={'Options for ' + calendar.name}><Ellipsis size={16} aria-hidden="true" /></MenuTrigger>}>
+          <MenuItem className="menu-item" onClick={() => opensForm(() => openCalendar(calendar,
+            document.querySelector<HTMLElement>(`.calendar-row-menu[data-calendar="${CSS.escape(calendar.id)}"]`)))}>Edit calendar</MenuItem>
+          <MenuLinkItem className="menu-item" href={`/api/v1/calendars/${calendar.id}/export`} download>Export events</MenuLinkItem>
+          <MenuSeparator className="menu-separator" />
+          <div aria-hidden="true" className="calendar-menu-label">Color</div>
+          <MenuRadioGroup className="calendar-menu-colors" value={color} onValueChange={(value) => setCalendarColor(calendar, value as string)} aria-label="Color">
+            {calendarPalette.map((swatch) => (
+              <MenuRadioItem key={swatch.color} value={swatch.color} className="calendar-menu-color" closeOnClick
+                aria-label={swatch.name} title={swatch.name} style={calendarColor(swatch.color)}>
+                <MenuRadioIndicator><Check size={14} strokeWidth={3} aria-hidden="true" /></MenuRadioIndicator>
+              </MenuRadioItem>
+            ))}
+          </MenuRadioGroup>
+        </Menu>
       </div>
     );
   }
@@ -597,7 +641,6 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
               onClick={() => openCalendar('new')}><Plus size={16} aria-hidden="true" /></button>
           </div>
           {calendars.data?.filter((calendar) => !calendar.sync_connection_id).map(calendarRow)}
-          <button type="button" className="secondary-button" disabled={pending} onClick={() => setImportOpen(true)}>Import events</button>
         </div>
         {subscriptions.data?.filter(({ kind }) => accountKinds.includes(kind)).map((account) => {
           const synced = calendars.data?.filter((calendar) => calendar.sync_connection_id === account.id) ?? [];
@@ -615,10 +658,9 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
             <SyncNowButton connection={account} userID={userID} />
           </div>;
         })}
-        <div className="calendar-collection">
+        {subscribed.length > 0 && <div className="calendar-collection">
           <div className="calendar-sidebar-heading"><h2>Subscriptions</h2></div>
-          {calendars.data?.filter((calendar) => !!calendar.sync_connection_id &&
-            !subscriptions.data?.some(({ id, kind }) => id === calendar.sync_connection_id && accountKinds.includes(kind))).map((calendar) => {
+          {subscribed.map((calendar) => {
             const subscription = subscriptions.data?.find(({ id }) => id === calendar.sync_connection_id);
             return <div key={calendar.id}>
               {calendarRow(calendar)}
@@ -626,8 +668,7 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
               {subscription && <SyncNowButton connection={subscription} userID={userID} />}
             </div>;
           })}
-          <Link to="/settings/calendar-contacts">Manage connections</Link>
-        </div>
+        </div>}
         <div className="calendar-collection-row">
           <label>
             <input type="checkbox" aria-label="Show Birthdays" aria-describedby="birthdays-access"
@@ -639,9 +680,15 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
           <span className="text-xs" id="birthdays-access">Read only</span>
         </div>
         {preferencesError && <p role="alert">Could not load Calendar preferences.</p>}
-        <details className="calendar-preferences">
-          <summary>Calendar preferences</summary>
-          {prefs && <form onSubmit={submitPreferences} key={prefs.etag}>
+        {/* Setup that is not about one calendar: import, sync and preferences. */}
+        <Menu side="bottom" align="start" finalFocus={menuFocus} trigger={<MenuTrigger ref={manageButton} className="secondary-button calendar-manage" disabled={pending}>
+          <Settings2 size={16} aria-hidden="true" />Manage calendars</MenuTrigger>}>
+          <MenuItem className="menu-item" onClick={() => opensForm(() => setImportOpen(true))}>Import events</MenuItem>
+          <MenuLinkItem className="menu-item" render={<Link to="/settings/calendar-contacts" />}>Subscriptions and sync</MenuLinkItem>
+          <MenuItem className="menu-item" disabled={!prefs} onClick={() => opensForm(() => setPreferencesOpen(true))}>Calendar preferences</MenuItem>
+        </Menu>
+        {preferencesOpen && prefs && <Dialog title="Calendar preferences" testID="calendar-preferences" close={() => setPreferencesOpen(false)} finalFocus={manageButton}>
+          <form className="calendar-preferences" onSubmit={submitPreferences} key={prefs.etag}>
             <fieldset disabled={pending}>
               <label>Week starts on<select name="week-start" defaultValue={weekStart}>
                 <option value="sunday">Sunday</option><option value="monday">Monday</option>
@@ -653,10 +700,11 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
                 <option value="">Browser ({browserZone})</option>
                 {timeZones.map((timeZone) => <option key={timeZone}>{timeZone}</option>)}
               </select></label>
-              <button className="secondary-button" type="submit">Save preferences</button>
+              {error && <p role="alert">{error}</p>}
+              <button className="primary-button" type="submit">Save preferences</button>
             </fieldset>
-          </form>}
-        </details>
+          </form>
+        </Dialog>}
       </>
     }>
       <section className="work-surface calendar-workspace" aria-labelledby={searching ? undefined : 'calendar-view-heading'}>
@@ -733,7 +781,7 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
           </form>
         )}
         <CalendarImportDialog open={importOpen} userID={userID} calendars={writableCalendars}
-          onClose={() => setImportOpen(false)} retryKey={retryKey} />
+          onClose={() => { setImportOpen(false); manageButton.current?.focus(); }} retryKey={retryKey} />
         {eventForm && <EventDialog key={eventFormKey(eventForm)} {...eventForm} userID={userID} calendars={calendars.data ?? []}
           date={date} timezone={clock.zone} timeZones={timeZones} format={format} pending={pending} error={error}
           onClose={closeForms} onSaved={eventSaved} onDelete={deleteEvent} save={save} retryKey={retryKey} />}

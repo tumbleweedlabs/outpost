@@ -318,7 +318,8 @@
     border-block-end: 1px solid var(--border-hairline);
     background: var(--bg-canvas);
   }
-  .drive-lightbox-title { @apply flex min-w-0 flex-1 flex-wrap items-center gap-2; }
+  /* The title keeps a readable width; the controls wrap under it when the header is narrow. */
+  .drive-lightbox-title { @apply flex min-w-0 flex-wrap items-center gap-2; flex: 1 1 12rem; }
   .drive-lightbox-title h1 { @apply text-sm font-semibold tracking-tight; overflow-wrap: anywhere; }
   .drive-lightbox-position { @apply shrink-0 text-xs; color: var(--text-secondary); font-variant-numeric: tabular-nums; }
   .drive-lightbox-badge {
@@ -424,6 +425,9 @@
     white-space: pre;
   }
   .drive-code-line { display: grid; grid-template-columns: 3.25rem minmax(0, 1fr); gap: 0.75rem; }
+  /* Prose and plain text wrap like a document, with no line numbers. */
+  .drive-preview-code[data-prose] { white-space: pre-wrap; overflow-wrap: anywhere; }
+  .drive-preview-code[data-prose] .drive-code-line { display: block; min-block-size: 1lh; }
   .drive-code-gutter {
     @apply select-none text-end;
     color: var(--text-muted);
