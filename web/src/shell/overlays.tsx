@@ -267,6 +267,15 @@ export function ShortcutGuide({ close, shortcuts }: { close: () => void; shortcu
   const groups = ['Global', 'Shell', 'Navigation', 'Drive', 'Calendar', 'Contacts'] as const;
   // Keys a focused row handles itself, so they are not in the registry.
   const fixed: Partial<Record<(typeof groups)[number], { label: string; key: string }[]>> = {
+    Drive: [
+      { label: 'Move between files', key: '↑ ↓ ← →' },
+      { label: 'Extend the selection', key: 'Shift+↑ ↓' },
+      { label: 'Open the focused item', key: 'Enter' },
+      { label: 'Preview the focused file', key: 'Space' },
+      { label: 'Select all', key: shortcutLabel('mod+a') },
+      { label: 'Rename', key: 'F2' },
+      { label: 'Move to Trash', key: 'Delete' },
+    ],
     Contacts: [{ label: 'Open the focused contact', key: 'Enter' }],
   };
   return (
