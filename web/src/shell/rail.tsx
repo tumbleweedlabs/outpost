@@ -1,8 +1,10 @@
 import { Link } from '@tanstack/react-router';
+import { useRef } from 'react';
 import {
-  ChevronsUpDown, Compass, Keyboard, LogOut, PanelLeftClose, PanelLeftOpen, Search, Settings, Shield,
+  Activity, ChevronsUpDown, Compass, Keyboard, LogOut, PanelLeftClose, PanelLeftOpen, Search, Settings, Shield,
 } from 'lucide-react';
 import { Menu, MenuItem, MenuTrigger } from '../components/ui/menu';
+import { useDriveUploads } from '../drive/uploads';
 import { MailRailBadge, useMailRailAriaLabel } from '../mail/shell-slots';
 import { shortcutLabel } from '../shortcuts/registry';
 import { pillars } from './pillars';
@@ -26,6 +28,8 @@ export function Rail({ userID, paletteBinding, userName, email, isAdmin, signing
   const triggerLabel = expanded ? 'Collapse navigation rail' : 'Expand navigation rail';
   const initials = Array.from(userName.trim())[0]?.toUpperCase() ?? 'U';
   const mailAriaLabel = useMailRailAriaLabel('Mail');
+  const { hasActivity, openActivity } = useDriveUploads();
+  const profileTrigger = useRef<HTMLButtonElement>(null);
 
   return (
     <div className="rail" data-expanded={expanded} data-testid="navigation-rail">
@@ -65,13 +69,16 @@ export function Rail({ userID, paletteBinding, userName, email, isAdmin, signing
           </Link>}
         </nav>
         <Menu trigger={
-          <MenuTrigger className="rail-entry profile-trigger" aria-label="Profile menu" title="Profile menu" data-testid="profile-menu">
+          <MenuTrigger ref={profileTrigger} className="rail-entry profile-trigger" aria-label="Profile menu" title="Profile menu" data-testid="profile-menu">
             <span className="avatar" aria-hidden="true">{initials}</span>
             <span className="rail-label profile-name">{userName}</span>
             <ChevronsUpDown className="rail-key" size={14} aria-hidden="true" />
           </MenuTrigger>
         }>
           <div className="menu-account"><strong>{userName}</strong><span>{email}</span></div>
+          {hasActivity && <MenuItem className="menu-item" onClick={() => openActivity(profileTrigger.current)}>
+            <Activity size={17} aria-hidden="true" /> Activity &amp; uploads
+          </MenuItem>}
           <MenuItem className="menu-item" onClick={() => setOverlay('shortcuts')}>
             <Keyboard size={17} aria-hidden="true" /> Keyboard shortcuts
           </MenuItem>
