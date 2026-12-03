@@ -124,6 +124,7 @@ func passingResults() Results {
 		MailSync:          done,
 		Upload:            done,
 		FanOut:            done,
+		ConcurrentMS:      900,
 	}
 }
 
@@ -161,6 +162,9 @@ func TestEvaluate(t *testing.T) {
 		{"fan-out not done", func(r *Results) { r.FanOut.Done = false }, []string{"event_fan_out"}},
 		{"failed job", func(r *Results) { r.FailedJobs = 2 }, []string{"failed_jobs"}},
 		{"request error", func(r *Results) { r.HTTPErrors = 1 }, []string{"http_errors"}},
+		{"mail sync and upload never overlapped", func(r *Results) { r.ConcurrentMS = 0 }, []string{"concurrent_load"}},
+		{"too few list samples", func(r *Results) { r.List.Samples = 199 }, []string{"latency_samples"}},
+		{"too few search samples", func(r *Results) { r.Search.Samples = 10 }, []string{"latency_samples"}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -211,6 +215,7 @@ func TestIdleStateBusy(t *testing.T) {
 		{"drive startup sweep", IdleState{DriveState: "checking"}},
 		{"drive watcher failed", IdleState{DriveState: "failed"}},
 		{"drive state unknown", IdleState{}},
+		{"retry waiting for its backoff", IdleState{DriveState: "ready", Jobs: []Job{{ID: "job_d", Status: "queued", RunAt: later, ErrorSummary: "database error"}}}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -399,5 +404,45 @@ func TestWaitIdleReportsWhatIsBusy(t *testing.T) {
 	err = <-done
 	if err == nil || !strings.Contains(err.Error(), "drive watcher checking") {
 		t.Fatalf("error = %v, want it to name the Drive startup sweep", err)
+	}
+}
+
+func TestFailedBesidesLatency(t *testing.T) {
+	budgets := &Budgets{Runner: "ci", ListP95MS: 60, SearchP95MS: 80}
+	r := passingResults()
+	r.List.P95MS, r.Search.P95MS = 500, 900
+	Evaluate(&r, DefaultLimits(), budgets, nil)
+	if got := r.FailedBesidesLatency(); len(got) != 0 {
+		t.Fatalf("latency alone should not block recording, got %v", got)
+	}
+	r = passingResults()
+	r.Upload = ActivityResult{Error: "lost"}
+	r.List.Samples = 3
+	Evaluate(&r, DefaultLimits(), budgets, nil)
+	if got := r.FailedBesidesLatency(); !slices.Equal(got, []string{"resumable_upload", "latency_samples"}) {
+		t.Fatalf("FailedBesidesLatency = %v, want the upload and the short sample", got)
+	}
+}
+
+func TestJobRetries(t *testing.T) {
+	var retries JobRetries
+	frames := []Event{
+		{Name: "job.updated", Data: `{"job":{"id":"job_1","kind":"mail.sync","status":"running","attempts":1}}`},
+		{Name: "job.updated", Data: `{"job":{"id":"job_1","kind":"mail.sync","status":"queued","attempts":1,"error_summary":"database error"}}`},
+		{Name: "job.updated", Data: `{"job":{"id":"job_2","kind":"mail.sync","status":"queued","attempts":2,"error_summary":"IMAP error: [UNAVAILABLE]"}}`},
+		{Name: "job.updated", Data: `{"job":{"id":"job_3","kind":"drive.thumbnail","status":"queued","attempts":0}}`},
+		{Name: "job.updated", Data: `{"job":{"id":"job_5","kind":"mail.sync","status":"queued","attempts":1,"error_summary":"IMAP error: database busy ([redacted])"}}`},
+		{Name: "job.updated", Data: `{"job":{"id":"job_4","kind":"mail.sync","status":"succeeded","attempts":2}}`},
+		{Name: "log.entry", Data: `{"msg":"database is locked"}`},
+	}
+	for _, ev := range frames {
+		retries.Observe(ev)
+	}
+	busy, all := retries.Counts()
+	if busy != 2 || all != 3 {
+		t.Fatalf("busy=%d all=%d, want 2 database retries of 3 retries", busy, all)
+	}
+	if lines := retries.Lines(); len(lines) != 3 || !strings.Contains(lines[0], "job_1") {
+		t.Fatalf("lines = %v", lines)
 	}
 }

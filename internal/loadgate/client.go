@@ -222,10 +222,11 @@ func (c *Client) FailedJobs(ctx context.Context) (int64, error) {
 }
 
 // IdleState reads queued and running jobs from the Admin Jobs API and the
-// local Drive watcher state.
+// local Drive watcher state. Queued jobs are read first: a job claimed
+// between the two reads then still shows up as running in the second.
 func (c *Client) IdleState(ctx context.Context) (IdleState, error) {
 	var state IdleState
-	for _, status := range []string{"running", "queued"} {
+	for _, status := range []string{"queued", "running"} {
 		cursor := ""
 		for {
 			q := url.Values{"status": {status}, "limit": {"200"}}
