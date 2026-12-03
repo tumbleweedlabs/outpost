@@ -1,0 +1,216 @@
+#!/usr/bin/env bash
+# Proves a standalone Outpost binary runs on this machine: it starts on a fresh
+# data folder, answers /readyz, reports the expected version, finishes setup,
+# passes `outpost doctor`, and shuts down cleanly on SIGTERM.
+#
+# The release workflow runs it on a runner that matches each binary's target
+# (.github/workflows/release.yml, job `packaging`). Missing media tools are a
+# doctor warning, so a bare runner without FFmpeg or libvips still passes.
+#
+# Usage:
+#   scripts/check-binary [--target <os/arch>] [--version <version>] <binary or release .tar.gz>
+set -euo pipefail
+
+target=""
+expect_version=""
+input=""
+server_pid=""
+scratch=""
+# How long `outpost serve` gets to exit after SIGTERM before it is killed.
+stop_timeout=${CHECK_BINARY_STOP_TIMEOUT:-30}
+
+usage() {
+    cat <<'EOF'
+usage: check-binary [--target <os/arch>] [--version <version>] <binary or release .tar.gz>
+
+Options:
+  --target <os/arch>    Fail unless this machine is that target (linux/amd64,
+                        linux/arm64 or darwin/arm64).
+  --version <version>   Fail unless /api/v1/meta reports this server version.
+  -h, --help            Show this help message.
+EOF
+}
+
+die() {
+    echo "check-binary: $*" >&2
+    exit 1
+}
+
+while (($# > 0)); do
+    case $1 in
+    --target)
+        (($# >= 2)) && [[ -n $2 ]] || { echo "check-binary: --target requires a value" >&2; usage >&2; exit 2; }
+        target=$2
+        shift 2
+        ;;
+    --version)
+        (($# >= 2)) && [[ -n $2 ]] || { echo "check-binary: --version requires a value" >&2; usage >&2; exit 2; }
+        expect_version=$2
+        shift 2
+        ;;
+    -h | --help)
+        usage
+        exit 0
+        ;;
+    -*)
+        echo "check-binary: unknown argument: $1" >&2
+        usage >&2
+        exit 2
+        ;;
+    *)
+        [[ -z $input ]] || { echo "check-binary: only one binary or archive may be given" >&2; usage >&2; exit 2; }
+        input=$1
+        shift
+        ;;
+    esac
+done
+[[ -n $input ]] || { echo "check-binary: missing binary or archive" >&2; usage >&2; exit 2; }
+command -v curl >/dev/null 2>&1 || die "curl is required"
+command -v jq >/dev/null 2>&1 || die "jq is required"
+
+host_os=$(uname -s | tr '[:upper:]' '[:lower:]')
+case $(uname -m) in
+x86_64 | amd64) host_arch=amd64 ;;
+aarch64 | arm64) host_arch=arm64 ;;
+*) host_arch=$(uname -m) ;;
+esac
+host="$host_os/$host_arch"
+if [[ -n $target && $target != "$host" ]]; then
+    die "this machine is $host, not $target: run the check on a matching machine"
+fi
+
+# stop_server sends SIGTERM and waits for Outpost to exit, killing it if it
+# is still running after $stop_timeout seconds, so a shutdown that hangs
+# cannot hang the check. Sets serve_status, and stop_timed_out=1 on a kill.
+stop_server() {
+    local watchdog
+    serve_status=0
+    stop_timed_out=0
+    kill -TERM "$server_pid" 2>/dev/null || true
+    (
+        trap 'kill "$nap" 2>/dev/null; exit 0' TERM
+        sleep "$stop_timeout" &
+        nap=$!
+        wait "$nap"
+        : >"$scratch/stop-timed-out"
+        kill -KILL "$server_pid" 2>/dev/null
+    ) &
+    watchdog=$!
+    wait "$server_pid" || serve_status=$?
+    kill -TERM "$watchdog" 2>/dev/null || true
+    wait "$watchdog" 2>/dev/null || true
+    [[ ! -e $scratch/stop-timed-out ]] || stop_timed_out=1
+    server_pid=""
+}
+
+cleanup() {
+    local status=$?
+    if [[ -n $server_pid ]]; then
+        stop_server
+    fi
+    if ((status != 0)) && [[ -s ${scratch:-}/serve.log ]]; then
+        echo "--- outpost serve log ---" >&2
+        cat -- "$scratch/serve.log" >&2
+    fi
+    if [[ -n $scratch ]]; then
+        rm -rf -- "$scratch"
+    fi
+}
+trap cleanup EXIT
+
+scratch=$(mktemp -d "${TMPDIR:-/tmp}/check-binary.XXXXXX")
+scratch=$(cd -- "$scratch" && pwd -P)
+
+[[ -f $input ]] || die "no such file: $input"
+case $input in
+*.tar.gz | *.tgz)
+    mkdir -- "$scratch/unpacked"
+    tar -xzf "$input" -C "$scratch/unpacked"
+    archive_dir=$(find "$scratch/unpacked" -mindepth 1 -maxdepth 1 -type d)
+    [[ -n $archive_dir && $(printf '%s\n' "$archive_dir" | wc -l) -eq 1 ]] ||
+        die "$input should hold exactly one top-level folder"
+    for file in outpost LICENSE NOTICE notices/dependencies.csv; do
+        [[ -s $archive_dir/$file ]] || die "$input is missing $file"
+    done
+    binary="$archive_dir/outpost"
+    ;;
+*)
+    binary=$(cd -- "$(dirname -- "$input")" && pwd -P)/$(basename -- "$input")
+    ;;
+esac
+[[ -x $binary ]] || die "$binary is not executable"
+
+# A fresh install: an empty private data folder and nothing from the caller's
+# environment, so no OUTPOST_* setting or config file leaks in.
+data="$scratch/data"
+mkdir -m 0700 -- "$data" "$scratch/home" "$scratch/tmp"
+public_url=http://localhost:8080
+fresh_env=(
+    env -i PATH="$PATH" HOME="$scratch/home" TMPDIR="$scratch/tmp"
+    OUTPOST_DATA_DIR="$data" OUTPOST_LISTEN_ADDR=127.0.0.1:0 OUTPOST_PUBLIC_URL="$public_url"
+)
+
+echo "check-binary: starting $binary on $host"
+# A plain command, not a function, so $! is Outpost itself (env execs it)
+# and SIGTERM below reaches the server rather than a wrapping subshell.
+"${fresh_env[@]}" "$binary" serve >"$scratch/serve.log" 2>&1 &
+server_pid=$!
+
+# The server listens on a free port and logs it; read it from the log.
+port=""
+deadline=$((SECONDS + 60))
+until [[ -n $port ]]; do
+    if ! kill -0 "$server_pid" 2>/dev/null; then
+        wait "$server_pid" && status=0 || status=$?
+        server_pid=""
+        die "outpost serve exited with status $status before it was listening"
+    fi
+    ((SECONDS < deadline)) || die "outpost serve did not report a listening address within 60s"
+    addr=$(jq -Rr 'fromjson? | select(.msg == "listening") | .addr' "$scratch/serve.log" | head -n 1)
+    port=${addr##*:}
+    [[ -n $port ]] || sleep 0.2
+done
+
+request() {
+    curl --fail --silent --show-error --max-time 10 --noproxy '*' \
+        --connect-to "localhost:8080:127.0.0.1:$port" \
+        -H "Origin: $public_url" "$@"
+}
+
+until request "$public_url/readyz" >/dev/null 2>&1; do
+    kill -0 "$server_pid" 2>/dev/null || die "outpost serve exited before /readyz answered"
+    ((SECONDS < deadline)) || die "/readyz did not answer within 60s"
+    sleep 0.2
+done
+
+meta=$(request "$public_url/api/v1/meta")
+jq -e '.initialized == false' <<<"$meta" >/dev/null || die "a fresh install reported itself initialized: $meta"
+if [[ -n $expect_version ]]; then
+    jq -e --arg v "$expect_version" '.server_version == $v' <<<"$meta" >/dev/null ||
+        die "expected server version $expect_version, got: $(jq -c '.server_version' <<<"$meta")"
+fi
+echo "check-binary: ready, version $(jq -r '.server_version' <<<"$meta")"
+
+# Setup writes the first User and their Workspace keys, so doctor has real
+# wrapped keys to unwrap and a database with rows in it.
+request -H 'Content-Type: application/json' \
+    -d '{"email":"binary-check@example.test","password":"test-only binary check password"}' \
+    "$public_url/api/v1/auth/setup" | jq -e '.user.is_admin == true' >/dev/null ||
+    die "setup did not create an admin User"
+
+# doctor is read-only and safe to run while the server is serving.
+doctor_status=0
+"${fresh_env[@]}" "$binary" doctor --json >"$scratch/doctor.json" 2>"$scratch/doctor.err" || doctor_status=$?
+jq -r '.checks[] | "  [\(.status)] \(.id): \(.message)"' "$scratch/doctor.json" 2>/dev/null || true
+if ((doctor_status != 0)); then
+    cat -- "$scratch/doctor.err" >&2
+    die "outpost doctor exited with status $doctor_status"
+fi
+jq -e '(.checks | length) > 0 and .counts.fail == 0 and all(.checks[]; .status != "fail")' \
+    "$scratch/doctor.json" >/dev/null || die "outpost doctor reported a failing check"
+
+stop_server
+((stop_timed_out == 0)) || die "outpost serve did not exit within ${stop_timeout}s of SIGTERM"
+((serve_status == 0)) || die "outpost serve exited with status $serve_status after SIGTERM"
+
+echo "check-binary: PASS ($host)"
