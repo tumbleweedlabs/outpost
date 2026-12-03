@@ -35626,7 +35626,7 @@
             "oauthBearer": []
           }
         ],
-        "summary": "Discard an Outbox entry the mail server does not have yet. No draft is kept. 409 once it is on its way",
+        "summary": "Discard an Outbox entry the mail server does not have yet, or a failed entry for an email it already took. No draft is kept. 409 while it is on its way",
         "tags": [
           "Mail"
         ]
@@ -35940,7 +35940,7 @@
             "oauthBearer": []
           }
         ],
-        "summary": "Send an Outbox entry now: skip the rest of its Undo delay or its wait before the next retry, or hand a failed entry to the mail server again. An entry already sending or sent is returned unchanged",
+        "summary": "Send an Outbox entry now: skip the rest of its Undo delay or its wait before the next retry, or try a failed entry again. A failed entry the mail server already took is not sent again: only its copy in Sent is saved. An entry already sending or sent is returned unchanged",
         "tags": [
           "Mail"
         ]

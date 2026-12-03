@@ -4,7 +4,8 @@
 Runs the last release's binary, fills it through its own API, starts the
 candidate on the same data directory and checks what carried over. Then it
 restores the automatic pre-migration snapshot, runs the old release on it,
-and upgrades again. Everything happens in a new temporary directory, kept
+and upgrades again. A candidate with no new migrations takes no snapshot, so
+the old release then runs on the same data instead. Everything happens in a new temporary directory, kept
 when a step fails. Calendar and Contacts data is created before the upgrade
 when the old release has them, and after it otherwise. When the candidate
 has Mail, it checks Mail opens with no Mail Accounts; --expect-mail makes a
@@ -15,7 +16,9 @@ candidate without Mail fail instead.
     go build -o ./outpost-candidate ./cmd/outpost
     python3 -I scripts/test-release-upgrade.py "$old/outpost-old" ./outpost-candidate [--expect-mail]
 
-OUTPOST_UPGRADE_PORT picks the port (default 18081). Both binaries run with
+OUTPOST_UPGRADE_EXPECT_SCHEMA is the candidate's newest migration number; the
+probe fails unless the upgrade ends on it. OUTPOST_UPGRADE_PORT picks the port
+(default 18081). Both binaries run with
 no inherited OUTPOST_* settings, so they use only the temporary data
 directory and local storage.
 """
@@ -28,6 +31,7 @@ OLD, NEW = (os.path.abspath(a) for a in ARGS[:2])
 WORK = tempfile.mkdtemp(prefix="outpost-upgrade-")
 running = []
 PORT = int(os.environ.get("OUTPOST_UPGRADE_PORT", "18081"))
+EXPECT_SCHEMA = int(os.environ.get("OUTPOST_UPGRADE_EXPECT_SCHEMA", "0"))
 BASE = f"http://localhost:{PORT}"
 DATA = os.path.join(WORK, "data")
 PW_ADMIN, PW_BOB = "probe admin password 1", "probe bob password 1"
@@ -251,11 +255,14 @@ def main():
     log("Phase 2: upgrade with the candidate")
     p = start(NEW, "candidate")
     backup_glob = os.path.join(DATA, f"backups/pre-migration/outpost-pre-migration-v{old_schema}-*.db")
+    # A candidate with no new migrations changes nothing in the database, so
+    # it takes no snapshot. That case is confirmed below, once it has stopped.
     backups = glob.glob(backup_glob)
-    assert len(backups) == 1, backups
-    bv, bok, busers = schema(backups[0])
-    assert (bv, bok, busers) == (old_schema, "ok", users_before), (bv, bok)
-    log(f"  backup {os.path.basename(backups[0])}: schema {bv}, quick_check {bok}, account rows match")
+    assert len(backups) <= 1, backups
+    if backups:
+        bv, bok, busers = schema(backups[0])
+        assert (bv, bok, busers) == (old_schema, "ok", users_before), (bv, bok)
+        log(f"  backup {os.path.basename(backups[0])}: schema {bv}, quick_check {bok}, account rows match")
     admin = login(secret=secret)
     assert me_id(login(recovery=recovery[0])) == state["admin_id"]
     check_carryover(state, admin, "upgraded")
@@ -274,23 +281,35 @@ def main():
     mail = ", Mail with no Mail Accounts" if check_mail_without_accounts(admin) else ""
     stop(p)
     v, ok, users_after = schema(os.path.join(DATA, "outpost.db"))
-    assert ok == "ok" and v > old_schema, (v, ok)
+    assert ok == "ok", ok
+    if backups:
+        assert v > old_schema, (v, old_schema)
+    else:
+        assert v == old_schema, f"schema went from {old_schema} to {v} with no pre-migration snapshot"
+        log(f"  the candidate has no new migrations (schema {v}), so it took no snapshot")
+    if EXPECT_SCHEMA:
+        assert v == EXPECT_SCHEMA, f"upgraded to schema {v}, but the candidate's newest migration is {EXPECT_SCHEMA}"
     new_schema = v
     assert open(os.path.join(DATA, "master.key"), "rb").read() == key_before
     log(f"  upgraded to schema {v} (quick_check {ok}); Note bytes, TOTP, recovery code, App Password over DAV, {pim_label}, search{mail} OK; Master Key unchanged")
 
-    log("Phase 3: roll back with the automatic snapshot, then upgrade again")
-    for suffix in ("", "-wal", "-shm"):
-        path = os.path.join(DATA, "outpost.db" + suffix)
-        if os.path.exists(path):
-            os.remove(path)
-    shutil.copy(backups[0], os.path.join(DATA, "outpost.db"))
+    if backups:
+        log("Phase 3: roll back with the automatic snapshot, then upgrade again")
+        for suffix in ("", "-wal", "-shm"):
+            path = os.path.join(DATA, "outpost.db" + suffix)
+            if os.path.exists(path):
+                os.remove(path)
+        shutil.copy(backups[0], os.path.join(DATA, "outpost.db"))
+        restored = "the restored snapshot"
+    else:
+        log("Phase 3: roll back by running the old release on the same data, then upgrade again")
+        restored = "the data the candidate used"
     p = start(OLD, "old-rollback")
     admin = login(secret=secret)
     _, raw = admin.req("GET", f"/api/v1/drive/items/{state['file_id']}/download", want=200)
     assert raw == FILE_BYTES
     stop(p)
-    log("  the old release runs on the restored snapshot: Admin signs in with TOTP, file bytes OK")
+    log(f"  the old release runs on {restored}: Admin signs in with TOTP, file bytes OK")
     p = start(NEW, "candidate-retry")
     admin = login(secret=secret)
     check_carryover(state, admin, "re-upgraded")

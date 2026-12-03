@@ -343,7 +343,7 @@ func registerComposeRoutes(deps RouteDeps) {
 
 	huma.Register(deps.AuthedAPI, mailOperation(
 		"sendMailOutboxNow", http.MethodPost, mailOutboxPath+"/{id}/send-now",
-		"Send an Outbox entry now: skip the rest of its Undo delay or its wait before the next retry, or hand a failed entry to the mail server again. An entry already sending or sent is returned unchanged",
+		"Send an Outbox entry now: skip the rest of its Undo delay or its wait before the next retry, or try a failed entry again. A failed entry the mail server already took is not sent again: only its copy in Sent is saved. An entry already sending or sent is returned unchanged",
 	), func(ctx context.Context, in *mailOutboxIDInput) (*mailOutboxOutput, error) {
 		svc, principal, err := requireMailService(ctx, deps)
 		if err != nil {
@@ -373,7 +373,7 @@ func registerComposeRoutes(deps RouteDeps) {
 
 	discardOp := mailOperation(
 		"discardMailOutbox", http.MethodDelete, mailOutboxPath+"/{id}",
-		"Discard an Outbox entry the mail server does not have yet. No draft is kept. 409 once it is on its way",
+		"Discard an Outbox entry the mail server does not have yet, or a failed entry for an email it already took. No draft is kept. 409 while it is on its way",
 	)
 	discardOp.DefaultStatus = http.StatusNoContent
 	huma.Register(deps.AuthedAPI, discardOp, func(ctx context.Context, in *mailOutboxIDInput) (*struct{}, error) {

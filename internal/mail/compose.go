@@ -52,6 +52,37 @@ const (
 	OutboxFailed  = "failed"
 )
 
+// What a failed Outbox entry says when its User was not active at send time.
+// The entry stays failed after the User is reactivated: Outpost never sends
+// it by itself, because mail that goes out late without the User knowing can
+// do more harm than mail that was not sent.
+const (
+	outboxOwnerSuspendedNotSent = "Your account was suspended when this email was due, so it was not sent. "
+	OutboxOwnerSuspendedError   = outboxOwnerSuspendedNotSent +
+		"Use Retry to send it now, or Edit as draft to change or reschedule it."
+	// Calendar wrote the message, so it cannot go back to a draft.
+	outboxOwnerSuspendedCalendarError = outboxOwnerSuspendedNotSent + "Use Retry to send it now."
+	// The mail server had already taken the message; only the work after
+	// the send (such as the copy in Sent) was left. Retry finishes that
+	// work without sending again.
+	OutboxOwnerSuspendedAfterSendError = "The mail server accepted this email, so it was sent. " +
+		"Your account was suspended before Outpost finished saving it, so it may be missing from Sent. " +
+		"Use Retry to finish saving it, or Discard to remove this entry."
+)
+
+// ownerSuspendedError picks what a failed entry says when its User was not
+// active at send time.
+func ownerSuspendedError(row sqlcgen.MailOutbox) string {
+	switch {
+	case row.SmtpAcceptedAt != "":
+		return OutboxOwnerSuspendedAfterSendError
+	case IsCalendarOutboxKey(row.IdempotencyKey):
+		return outboxOwnerSuspendedCalendarError
+	default:
+		return OutboxOwnerSuspendedError
+	}
+}
+
 // Sent copy states.
 const (
 	SentCopyPending  = "pending"
