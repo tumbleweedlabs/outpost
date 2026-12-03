@@ -1,57 +1,17 @@
 import { autocompletion, pickedCompletion, type Completion, type CompletionSource } from '@codemirror/autocomplete';
 import { isolateHistory } from '@codemirror/commands';
-import { EditorSelection, StateEffect, StateField, Text, type EditorState, type StateCommand } from '@codemirror/state';
+import { StateEffect, StateField, Text, type EditorState } from '@codemirror/state';
 import { EditorView, getTooltip, keymap, showTooltip, type Tooltip } from '@codemirror/view';
 import { completeWikilink } from './wikilink-editor';
+import { formatSelection, setBlockStyle, inlineFormats as formats, type InlineFormat as Format } from './format-commands';
 import { attachmentActions, canCompleteInMarkdown, completeAttachment, openAttachmentPicker } from './attachment-actions';
 
-const formats = {
-  bold: { label: 'Bold', glyph: 'B', open: '**', close: '**' },
-  italic: { label: 'Italic', glyph: 'I', open: '*', close: '*' },
-  strike: { label: 'Strikethrough', glyph: 'S', open: '~~', close: '~~' },
-  highlight: { label: 'Highlight', glyph: 'H', open: '==', close: '==' },
-  code: { label: 'Inline code', glyph: '</>', open: '`', close: '`' },
-  wikilink: { label: 'Link to note', glyph: '[[ ]]', open: '[[', close: ']]' },
-};
-
-type Format = keyof typeof formats;
-
-export function formatSelection(format: Format): StateCommand {
-  return ({ state, dispatch }) => {
-    if (state.readOnly) return false;
-    const changes = state.changeByRange((range) => {
-      let { open, close } = formats[format];
-      const text = state.sliceDoc(range.from, range.to);
-      if (format === 'code' && text) {
-        let longest = 0;
-        for (const [run] of text.matchAll(/`+/g)) longest = Math.max(run.length, longest);
-        const delimiter = '`'.repeat(longest + 1);
-        const needsPadding = text.startsWith('`') || text.endsWith('`')
-          || (text.startsWith(' ') && text.endsWith(' ') && /[^ ]/.test(text));
-        const padding = needsPadding ? ' ' : '';
-        open = delimiter + padding;
-        close = padding + delimiter;
-      }
-      if (range.empty) {
-        const placeholder = format === 'wikilink' ? 'Note' : 'text';
-        const start = range.from + open.length;
-        return {
-          changes: { from: range.from, insert: open + placeholder + close },
-          range: EditorSelection.range(start, start + placeholder.length),
-        };
-      }
-      return {
-        changes: [{ from: range.from, insert: open }, { from: range.to, insert: close }],
-        range: EditorSelection.range(range.anchor + open.length, range.head + open.length),
-      };
-    });
-    dispatch(state.update({ ...changes, userEvent: 'input', annotations: isolateHistory.of('full') }));
-    return true;
-  };
-}
+export { formatSelection };
 
 export const formattingKeys = keymap.of([
   { key: 'Mod-b', run: formatSelection('bold') },
+  { key: 'Mod-i', run: formatSelection('italic') },
+  { key: 'Mod-Shift-l', run: setBlockStyle('checklist') },
 ]);
 
 const dismissFormatting = StateEffect.define<null>();
@@ -92,7 +52,7 @@ function createToolbar(view: EditorView) {
   return { dom, offset: { x: 0, y: 4 } };
 }
 
-function installToolbarNavigation(toolbar: HTMLElement) {
+export function installToolbarNavigation(toolbar: HTMLElement) {
   const buttons = Array.from(toolbar.querySelectorAll('button'));
   buttons.forEach((button, index) => { button.tabIndex = index === 0 ? 0 : -1; });
   toolbar.addEventListener('focusin', (event) => {

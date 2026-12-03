@@ -596,3 +596,47 @@ export async function openAdminUser(page: Page, email: string) {
   await expect(sheet).toContainText(email);
   return sheet;
 }
+
+/**
+ * Opens Settings -> Calendar & contacts and its Add account dialog (from the
+ * empty state or the Add menu).
+ */
+export async function openAddCalendarAccount(page: Page) {
+  await openSyncAdd(page, 'Account…', 'Add account');
+  return page.getByRole('dialog', { name: 'Add account' });
+}
+
+/** Opens Settings -> Calendar & contacts' Subscribe to a calendar dialog. */
+export async function openSubscribeToCalendar(page: Page) {
+  await openSyncAdd(page, 'Calendar subscription…', 'Subscribe to a calendar');
+  return page.getByRole('dialog', { name: 'Subscribe to a calendar' });
+}
+
+async function openSyncAdd(page: Page, menuItem: string, emptyButton: string) {
+  if (!new URL(page.url()).pathname.endsWith('/settings/calendar-contacts')) await page.goto('/settings/calendar-contacts');
+  const menu = page.getByTestId('sync-add');
+  const empty = page.getByTestId('sync-empty').getByRole('button', { name: emptyButton });
+  await expect(menu.or(empty)).toBeVisible();
+  if (await menu.isVisible()) {
+    await menu.click();
+    await page.getByRole('menuitem', { name: menuItem }).click();
+  } else {
+    await empty.click();
+  }
+}
+
+/** Opens one account or subscription's page under Settings -> Calendar & contacts. */
+export async function openCalendarConnection(page: Page, name: string) {
+  if (!new URL(page.url()).pathname.endsWith('/settings/calendar-contacts')) await page.goto('/settings/calendar-contacts');
+  await page.getByRole('link', { name, exact: true }).click();
+  const article = page.getByRole('article', { name, exact: true });
+  await expect(article).toBeVisible();
+  return article;
+}
+
+/** Opens the Admin-only Instance settings on Settings -> Calendar & contacts. */
+export async function openSyncInstanceSettings(page: Page) {
+  const admin = page.getByTestId('sync-admin');
+  if (!(await admin.evaluate((element) => (element as HTMLDetailsElement).open))) await admin.locator('summary').click();
+  return admin;
+}
