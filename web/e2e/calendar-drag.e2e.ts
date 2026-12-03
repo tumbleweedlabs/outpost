@@ -63,6 +63,81 @@ async function openWeek(page: Page, date: string) {
   await expect(page.getByRole('region', { name: 'Timed events' })).toBeVisible();
 }
 
+test('creates an event in place from a click on the grid', async ({ page, context, origin }) => {
+  await post(context, origin, '/auth/setup', admin);
+  await post(context, origin, '/calendars', { name: 'Personal' });
+  await openWeek(page, '2027-03-10');
+  const tuesday = column(page, /Tuesday, March 9, 2027/);
+  const minute = await minutePixels(tuesday);
+  const day = (await tuesday.boundingBox())!;
+  const at = (minutes: number) => ({ x: day.x + day.width / 2, y: day.y + minutes * minute + 2 });
+  const quick = page.getByTestId('calendar-quick-create');
+  const draft = tuesday.locator('.calendar-draft');
+  // The hour labels sit outside every day, so a click there only closes the form.
+  const hours = (await page.locator('.calendar-hours').boundingBox())!;
+  const clickAway = () => page.mouse.click(hours.x + hours.width / 2, at(12 * 60).y);
+
+  // A click at 11:15 drops a one-hour draft and a small form beside it,
+  // with no modal dialog over the grid.
+  await page.mouse.click(at(11 * 60 + 15).x, at(11 * 60 + 15).y);
+  await expect(quick).toBeVisible();
+  await expect(draft).toContainText('11:15 AM – 12:15 PM');
+  await expect(page.locator('dialog[open]')).toHaveCount(0);
+  await expect(quick.getByLabel('Event title')).toBeFocused();
+  await expect(quick.getByLabel('Start', { exact: true })).toHaveValue('11:15 AM');
+  await expect(quick.getByLabel('End', { exact: true })).toHaveValue('12:15 PM');
+  await expect(quick.getByRole('combobox', { name: 'Calendar' })).toHaveValue(/.+/);
+  await expect(quick.getByLabel('All day')).not.toBeChecked();
+
+  // A new end time resizes the draft before it is saved.
+  await quick.getByLabel('End', { exact: true }).fill('1:00 PM');
+  await expect(draft).toContainText('11:15 AM – 1:00 PM');
+  await quick.getByLabel('End', { exact: true }).fill('12:15 pm');
+  await expect(draft).toContainText('11:15 AM – 12:15 PM');
+
+  // Enter saves. The event lands where it was clicked and stays selected.
+  await quick.getByLabel('Event title').fill('Dentist');
+  await quick.getByLabel('Event title').press('Enter');
+  await expect(quick).toHaveCount(0);
+  const dentist = tuesday.getByRole('button', { name: 'Dentist' });
+  await expect(dentist).toHaveAttribute('data-selected', 'true');
+  await expect(dentist).toBeFocused();
+  await expect(dentist).toHaveAccessibleDescription(/11:15 AM.*12:15 PM/);
+  const saved = (await occurrences(context, origin, '2027-03-09', '2027-03-10')).find(({ summary }) => summary === 'Dentist');
+  expect([saved?.start, saved?.end]).toEqual(['2027-03-09T16:15:00Z', '2027-03-09T17:15:00Z']);
+  await expect(page.locator('dialog[open]')).toHaveCount(0);
+
+  // Escape drops an untitled draft, and so does a click away.
+  await page.mouse.click(at(14 * 60).x, at(14 * 60).y);
+  await expect(quick).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(quick).toHaveCount(0);
+  await expect(draft).toHaveCount(0);
+  await page.mouse.click(at(15 * 60).x, at(15 * 60).y);
+  await expect(quick).toBeVisible();
+  await clickAway();
+  await expect(quick).toHaveCount(0);
+  await expect(draft).toHaveCount(0);
+
+  // A click away keeps a draft that has a title.
+  await page.mouse.click(at(16 * 60).x, at(16 * 60).y);
+  await quick.getByLabel('Event title').fill('Call Sam');
+  await clickAway();
+  await expect(tuesday.getByRole('button', { name: 'Call Sam' })).toBeVisible();
+  const titles = (await occurrences(context, origin, '2027-03-09', '2027-03-10')).map(({ summary }) => summary).sort();
+  expect(titles).toEqual(['Call Sam', 'Dentist']);
+
+  // More options carries the draft into the full editor.
+  await page.mouse.click(at(17 * 60).x, at(17 * 60).y);
+  await quick.getByLabel('Event title').fill('Gym');
+  await quick.getByRole('button', { name: 'More options' }).click();
+  const editor = page.getByRole('dialog', { name: 'Event options' });
+  await expect(editor.getByLabel('Event title')).toHaveValue('Gym');
+  await expect(editor.getByLabel('Start', { exact: true })).toHaveValue('2027-03-09T17:00');
+  await expect(editor.getByLabel('End', { exact: true })).toHaveValue('2027-03-09T18:00');
+  await expect(quick).toHaveCount(0);
+});
+
 test('drags to create, move and resize Calendar events in 15-minute steps', async ({ page, context, origin }) => {
   await post(context, origin, '/auth/setup', admin);
   const calendar = await post<{ id: string }>(context, origin, '/calendars', { name: 'Personal' });
@@ -108,11 +183,11 @@ test('drags to create, move and resize Calendar events in 15-minute steps', asyn
   const day = (await wednesday.boundingBox())!;
   const x = day.x + day.width / 2;
   await dragBy(page, { x, y: day.y + (14 * 60 + 7) * minute }, { x, y: day.y + (15 * 60 + 20) * minute });
-  const quick = page.getByRole('dialog', { name: 'New event' });
-  await expect(quick.getByLabel('Start', { exact: true })).toHaveValue('2027-03-10T14:00');
-  await expect(quick.getByLabel('End', { exact: true })).toHaveValue('2027-03-10T15:30');
+  const quick = page.getByTestId('calendar-quick-create');
+  await expect(quick.getByLabel('Start', { exact: true })).toHaveValue('2:00 PM');
+  await expect(quick.getByLabel('End', { exact: true })).toHaveValue('3:30 PM');
   await quick.getByLabel('Event title').fill('Review');
-  await quick.getByRole('button', { name: 'Save event' }).click();
+  await quick.getByRole('button', { name: 'Save' }).click();
   await expect(wednesday.getByRole('button', { name: 'Review' })).toBeVisible();
   const review = (await occurrences(context, origin, '2027-03-10', '2027-03-11')).find(({ summary }) => summary === 'Review');
   expect([review?.start, review?.end]).toEqual(['2027-03-10T19:00:00Z', '2027-03-10T20:30:00Z']);
