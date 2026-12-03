@@ -267,3 +267,38 @@ func TestStripDualIMAP4rev2(t *testing.T) {
 		})
 	}
 }
+
+func TestParseModifiedUIDAndStoreFetch(t *testing.T) {
+	t.Parallel()
+	if !parseModifiedUID("[MODIFIED 7] Conditional STORE failed", 7) {
+		t.Fatal("want match for exact UID")
+	}
+	if !parseModifiedUID("[modified 1:5,7,10:8] Conditional STORE failed", 9) {
+		t.Fatal("want match for reversed range")
+	}
+	if !parseModifiedUID("[MODIFIED 5:*] Conditional STORE failed", 42) {
+		t.Fatal("want match for open range")
+	}
+	if parseModifiedUID("[MODIFIED 1:6,8:10] Conditional STORE failed", 7) {
+		t.Fatal("unexpected match for absent UID")
+	}
+	if parseModifiedUID("STORE completed", 7) || parseModifiedUID("[HIGHESTMODSEQ 7] ok", 7) {
+		t.Fatal("unexpected match without MODIFIED code")
+	}
+
+	res := parseStoreFetch([]string{
+		`* 1 FETCH (UID 99 FLAGS (\Seen) MODSEQ (99))`,
+		`* 2 FETCH (UID 7 FLAGS () MODSEQ (12))`,
+	}, 7)
+	if !res.hasFlags || len(res.flags) != 0 || res.modSeq != 12 {
+		t.Fatalf("parseStoreFetch empty flags = %+v, want hasFlags=true flags=[] modSeq=12", res)
+	}
+
+	split := parseStoreFetch([]string{
+		`* 2 FETCH (UID 7 FLAGS (\seen MODSEQ 999 UID 99))`,
+		`* 2 FETCH (UID 7 MODSEQ (15))`,
+	}, 7)
+	if !split.hasFlags || split.modSeq != 15 || !slices.Contains(split.flags, imap.FlagSeen) {
+		t.Fatalf("parseStoreFetch split = %+v, want hasFlags=true modSeq=15 with \\Seen", split)
+	}
+}
