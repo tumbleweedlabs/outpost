@@ -1,21 +1,22 @@
 package config
 
 import (
+	"errors"
 	"fmt"
 	netmail "net/mail"
-	"net/netip"
-	"regexp"
 	"strings"
 	"unicode"
+
+	"github.com/tumbleweedlabs/outpost/internal/outbound"
 )
 
 const (
 	// SMTPSecurityTLS uses implicit TLS with verified certificates (typically port 465).
-	SMTPSecurityTLS = "tls"
+	SMTPSecurityTLS = outbound.SecurityTLS
 	// SMTPSecurityStartTLS upgrades a TCP connection via STARTTLS with verified certificates (typically port 587).
-	SMTPSecurityStartTLS = "starttls"
+	SMTPSecurityStartTLS = outbound.SecurityStartTLS
 	// SMTPSecurityLocalBridge opens an unencrypted TCP socket strictly to loopback addresses.
-	SMTPSecurityLocalBridge = "local_bridge"
+	SMTPSecurityLocalBridge = outbound.SecurityLocalBridge
 
 	SMTPHostKey        = "smtp.host"
 	SMTPPortKey        = "smtp.port"
@@ -27,8 +28,6 @@ const (
 	// SMTPPasswordRecordID is the Instance DEK encryption record ID for smtp.password.
 	SMTPPasswordRecordID = "instance_smtp"
 )
-
-var smtpHostNamePattern = regexp.MustCompile(`^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`)
 
 // SMTPSettings holds the Instance outbound SMTP relay configuration used for
 // test emails and operational notices such as storage warnings.
@@ -174,54 +173,18 @@ func (s *SMTPSettings) validate(passwordFromDB bool) error {
 // outbound policy at dial time), while local_bridge allows loopback addresses
 // only (127.0.0.0/8, ::1, or localhost).
 func ValidateSMTPEndpoint(rawHost string, port int, security string) (string, int, error) {
-	host := strings.ToLower(strings.TrimSpace(rawHost))
-	if strings.HasPrefix(host, "[") && strings.HasSuffix(host, "]") {
-		host = host[1 : len(host)-1]
-	}
-	host = strings.TrimSuffix(host, ".")
-	if host == "" || len(host) > 253 || strings.ContainsAny(host, " \t\r\n/@") || strings.ContainsFunc(host, unicode.IsControl) {
-		return "", 0, fmt.Errorf("enter a valid SMTP host name or IP address")
-	}
-	if port < 1 || port > 65535 {
-		return "", 0, fmt.Errorf("port must be between 1 and 65535")
-	}
-	ip, ipErr := netip.ParseAddr(host)
-	if ipErr != nil && strings.Contains(host, ":") {
-		return "", 0, fmt.Errorf("enter a valid SMTP host name or IP address")
-	}
-	switch security {
-	case SMTPSecurityTLS, SMTPSecurityStartTLS:
-		if ipErr == nil {
-			ip = ip.Unmap()
-			if ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() || !ip.IsGlobalUnicast() || ip.Zone() != "" {
-				return "", 0, fmt.Errorf("SMTP destination %q is blocked by the Instance outbound policy", host)
-			}
-			return ip.String(), port, nil
-		}
-		if !smtpHostNamePattern.MatchString(host) ||
-			strings.HasSuffix(host, ".localhost") ||
-			strings.HasSuffix(host, ".localdomain") ||
-			host == "metadata.google.internal" ||
-			host == "instance-data.ec2.internal" {
-			return "", 0, fmt.Errorf("SMTP destination %q is blocked by the Instance outbound policy", host)
-		}
+	host, port, err := outbound.MailEndpoint(rawHost, port, security)
+	switch {
+	case err == nil:
 		return host, port, nil
-
-	case SMTPSecurityLocalBridge:
-		if ipErr == nil {
-			ip = ip.Unmap()
-			if !ip.IsValid() || ip.Zone() != "" || !ip.IsLoopback() {
-				return "", 0, fmt.Errorf("local_bridge only allows loopback addresses (127.0.0.1, ::1, or localhost)")
-			}
-			return ip.String(), port, nil
-		}
-		if host == "localhost" || (strings.HasSuffix(host, ".localhost") && smtpHostNamePattern.MatchString(host)) {
-			return host, port, nil
-		}
+	case errors.Is(err, outbound.ErrEndpointHost):
+		return "", 0, fmt.Errorf("enter a valid SMTP host name or IP address")
+	case errors.Is(err, outbound.ErrEndpointBlocked):
+		return "", 0, fmt.Errorf("SMTP destination %q is blocked by the Instance outbound policy", host)
+	case errors.Is(err, outbound.ErrEndpointNotLoopback):
 		return "", 0, fmt.Errorf("local_bridge only allows loopback addresses (127.0.0.1, ::1, or localhost)")
-
 	default:
-		return "", 0, fmt.Errorf("choose tls, starttls, or local_bridge")
+		return "", 0, err
 	}
 }
 
