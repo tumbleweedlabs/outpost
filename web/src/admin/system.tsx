@@ -1,11 +1,16 @@
-import { AlertTriangle, CheckCircle2, Copy, Info, Pause, Play, XCircle } from 'lucide-react';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { AlertTriangle, CheckCircle2, Copy, Info, Pause, Play, RefreshCw, XCircle } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { SelectField } from '../account/controls';
 import { apiClient } from '../api/client';
 import { requireData } from '../api/result';
+import type { components } from '../api/schema';
+import { formatSize } from '../drive/views';
 import type { ConnectionStatus } from '../realtime/events';
 import { startAdminEventStream, type AdminLogEntry } from './events';
 import './system.css';
+
+type SystemOverview = components['schemas']['SystemOverview'];
 
 interface ChartSeries {
   id: string;
@@ -54,23 +59,6 @@ const CHARTS: ChartSeries[] = [
   },
 ];
 
-const MEDIA_TOOLS = [
-  { name: 'ffmpeg', status: 'found' as const, detail: 'Video and audio thumbnails active' },
-  { name: 'libvips', status: 'found' as const, detail: 'Image thumbnails and resizing active' },
-  { name: 'poppler', status: 'missing' as const, detail: 'Not found on PATH — PDF previews unavailable' },
-];
-
-const STORAGE_BACKENDS = [
-  { name: 'Local default', target: '/var/lib/outpost/storage', status: 'reachable' as const, detail: 'Writable · 1.2 ms check' },
-  { name: 'S3 archive', target: 'https://s3.example.internal/outpost', status: 'unreachable' as const, detail: 'Connection timed out (sample error state)' },
-];
-
-const USER_STORAGE = [
-  { user: 'Alex Rivera', total: '18.4 GiB', files: '6.2 GiB', photos: '7.1 GiB', music: '1.4 GiB', videos: '2.9 GiB', notes: '42 MiB', other: '410 MiB', trash: '348 MiB' },
-  { user: 'Samira Patel', total: '9.1 GiB', files: '4.0 GiB', photos: '3.3 GiB', music: '520 MiB', videos: '890 MiB', notes: '18 MiB', other: '215 MiB', trash: '175 MiB' },
-  { user: 'Jordan Lee', total: '3.6 GiB', files: '1.9 GiB', photos: '1.1 GiB', music: '120 MiB', videos: '310 MiB', notes: '12 MiB', other: '95 MiB', trash: '64 MiB' },
-];
-
 function buildSparklinePath(points: number[], width: number, height: number, pad: number) {
   if (points.length === 0) return { line: '', area: '' };
   const max = Math.max(...points, 1);
@@ -87,6 +75,35 @@ function buildSparklinePath(points: number[], width: number, height: number, pad
   const line = coords.map(([x, y], index) => `${index === 0 ? 'M' : 'L'}${x.toFixed(1)},${y.toFixed(1)}`).join(' ');
   const area = `${line} L${last[0].toFixed(1)},${(height - pad).toFixed(1)} L${first[0].toFixed(1)},${(height - pad).toFixed(1)} Z`;
   return { line, area };
+}
+
+function formatVersion(version: string): string {
+  return version.startsWith('v') ? version : `v${version}`;
+}
+
+function formatUptime(totalSeconds: number): string {
+  const safe = Math.max(0, Math.floor(totalSeconds));
+  const days = Math.floor(safe / 86_400);
+  const hours = Math.floor((safe % 86_400) / 3_600);
+  const minutes = Math.floor((safe % 3_600) / 60);
+  const seconds = safe % 60;
+  if (days > 0) return `${days}d ${hours}h ${minutes}m`;
+  if (hours > 0) return `${hours}h ${minutes}m`;
+  if (minutes > 0) return `${minutes}m ${seconds}s`;
+  return `${seconds}s`;
+}
+
+function healthPresentation(status?: SystemOverview['status']) {
+  switch (status) {
+    case 'healthy':
+      return { tone: 'ok' as const, label: 'Healthy' };
+    case 'degraded':
+      return { tone: 'warn' as const, label: 'Degraded' };
+    case 'unhealthy':
+      return { tone: 'err' as const, label: 'Unhealthy' };
+    default:
+      return { tone: undefined, label: 'Checking…' };
+  }
 }
 
 function mergeLogEntries(existing: AdminLogEntry[], incoming: AdminLogEntry[]): AdminLogEntry[] {
@@ -141,7 +158,26 @@ function isAdminLogEntry(value: unknown): value is AdminLogEntry {
     && typeof obj.message === 'string';
 }
 
-export function AdminSystem({ userID: _userID }: { userID: string }) {
+function isSystemOverview(value: unknown): value is SystemOverview {
+  if (!value || typeof value !== 'object') return false;
+  const obj = value as Record<string, unknown>;
+  return typeof obj.status === 'string'
+    && typeof obj.version === 'string'
+    && typeof obj.uptime_seconds === 'number'
+    && Array.isArray(obj.media_tools)
+    && Array.isArray(obj.storage_backends)
+    && Array.isArray(obj.user_storage);
+}
+
+export function AdminSystem({ userID }: { userID: string }) {
+  const queryClient = useQueryClient();
+  const overviewQueryKey = useMemo(() => ['admin', 'system', 'overview', userID] as const, [userID]);
+  const overviewQuery = useQuery({
+    queryKey: overviewQueryKey,
+    queryFn: async ({ signal }) => requireData(await apiClient.GET('/api/v1/admin/system/overview', { signal })),
+  });
+  const overview = overviewQuery.data;
+
   const [logs, setLogs] = useState<AdminLogEntry[]>([]);
   const [knownSubsystems, setKnownSubsystems] = useState<string[]>([]);
   const [logsLoading, setLogsLoading] = useState(true);
@@ -220,8 +256,22 @@ export function AdminSystem({ userID: _userID }: { userID: string }) {
         // and subscription is missed; replace on reconnect so a server restart
         // resetting seq back to 1 never interleaves with pre-restart lines.
         void loadLogSnapshot(controller.signal, reconnected, streamGenerationRef.current);
+        if (reconnected) {
+          void queryClient.invalidateQueries({ queryKey: overviewQueryKey });
+        }
       },
       event(event) {
+        if (event.event === 'system.overview') {
+          try {
+            const parsed: unknown = JSON.parse(event.data);
+            if (isSystemOverview(parsed)) {
+              queryClient.setQueryData(overviewQueryKey, parsed);
+            }
+          } catch {
+            // Ignore malformed overview frames.
+          }
+          return;
+        }
         if (event.event !== 'log.entry') return;
         let parsed: unknown;
         try {
@@ -248,7 +298,7 @@ export function AdminSystem({ userID: _userID }: { userID: string }) {
       controller.abort();
       stopStream();
     };
-  }, [loadLogSnapshot]);
+  }, [loadLogSnapshot, overviewQueryKey, queryClient]);
 
   const subsystemOptions = useMemo(() => {
     const all = new Set<string>(BASE_SUBSYSTEMS);
@@ -327,94 +377,156 @@ export function AdminSystem({ userID: _userID }: { userID: string }) {
     return { tone: 'warn' as const, label: streamStatus === 'reconnecting' ? 'Reconnecting…' : 'Connecting…' };
   }, [paused, queuedCount, streamStatus]);
 
+  const health = healthPresentation(overview?.status);
+
   return (
     <div className="admin-system" data-testid="admin-system">
-      <section className="admin-system-panel" aria-labelledby="system-overview-title">
+      <section className="admin-system-panel" aria-labelledby="system-overview-title" data-testid="admin-system-overview">
         <div className="admin-system-header">
           <div className="admin-system-heading">
             <h2 id="system-overview-title">System overview</h2>
-            <span className="admin-system-badge" data-tone="ok">
-              <CheckCircle2 size={14} aria-hidden="true" /> Healthy
+            <span className="admin-system-badge" data-tone={health.tone} data-testid="system-health-badge">
+              {overview?.status === 'healthy' && <CheckCircle2 size={14} aria-hidden="true" />}
+              {overview?.status === 'degraded' && <AlertTriangle size={14} aria-hidden="true" />}
+              {overview?.status === 'unhealthy' && <XCircle size={14} aria-hidden="true" />}
+              {health.label}
             </span>
-            <span className="admin-system-badge">v1.0.0-dev</span>
+            {overview && (
+              <span className="admin-system-badge" data-testid="system-version-badge">
+                {formatVersion(overview.version)}
+              </span>
+            )}
           </div>
-          <span className="admin-system-badge">Placeholder data</span>
+          <button
+            type="button"
+            className="secondary-button admin-system-refresh"
+            disabled={overviewQuery.isFetching}
+            onClick={() => void overviewQuery.refetch()}
+          >
+            <RefreshCw size={14} aria-hidden="true" />
+            {overviewQuery.isFetching ? 'Refreshing…' : 'Refresh'}
+          </button>
         </div>
 
         <p className="admin-system-notice" role="note">
           <Info size={16} aria-hidden="true" />
           <span>
-            Monitoring keeps 24 hours of totals in memory only and starts empty after a restart. No per-User traffic or
-            file names are stored. Sample readings are shown while live telemetry is being built.
+            Overview readings report Instance health and storage totals only — never file names, email subjects,
+            addresses, or note titles.
           </span>
         </p>
 
+        {overviewQuery.error && (
+          <p className="admin-system-log-error" role="alert">
+            {overviewQuery.error instanceof Error ? overviewQuery.error.message : 'Could not load the system overview.'}
+          </p>
+        )}
+
         <div className="admin-system-cards">
-          <article className="admin-system-card" aria-labelledby="system-runtime-title">
+          <article className="admin-system-card" aria-labelledby="system-runtime-title" data-testid="system-runtime-card">
             <h3 id="system-runtime-title">Instance runtime</h3>
             <dl className="admin-system-metrics">
-              <div><dt>Status</dt><dd>Healthy</dd></div>
-              <div><dt>Uptime</dt><dd>4d 12h 18m</dd></div>
-              <div><dt>Processor</dt><dd>14%</dd></div>
-              <div><dt>Memory (RSS / heap)</dt><dd>48 MiB / 21 MiB</dd></div>
-              <div><dt>Goroutines</dt><dd>64</dd></div>
+              <div><dt>Status</dt><dd>{health.label}</dd></div>
+              <div><dt>Version</dt><dd>{overview ? formatVersion(overview.version) : '—'}</dd></div>
+              <div><dt>Uptime</dt><dd>{overview ? formatUptime(overview.uptime_seconds) : '—'}</dd></div>
+              <div><dt>Go heap</dt><dd>{overview ? formatSize(overview.heap_alloc_bytes) : '—'}</dd></div>
+              <div><dt>Goroutines</dt><dd>{overview ? overview.goroutines.toLocaleString() : '—'}</dd></div>
             </dl>
           </article>
 
-          <article className="admin-system-card" aria-labelledby="system-disk-title">
+          <article className="admin-system-card" aria-labelledby="system-disk-title" data-testid="system-disk-card">
             <h3 id="system-disk-title">Database &amp; local disk</h3>
             <dl className="admin-system-metrics">
-              <div><dt>SQLite database</dt><dd>142 MiB</dd></div>
-              <div><dt>Backups folder</dt><dd>318 MiB</dd></div>
-              <div><dt>Local storage free</dt><dd>64.2 GiB of 120 GiB</dd></div>
-              <div><dt>Latest backup</dt><dd>Succeeded · 3h ago</dd></div>
+              <div>
+                <dt>SQLite database</dt>
+                <dd>{overview ? (overview.database_ok ? formatSize(overview.database_bytes) : 'Unreachable') : '—'}</dd>
+              </div>
+              <div>
+                <dt>Backups folder</dt>
+                <dd>{overview ? formatSize(overview.backups_bytes) : '—'}</dd>
+              </div>
+              <div>
+                <dt>Local storage free</dt>
+                <dd>
+                  {overview
+                    ? (overview.local_storage.available
+                      ? `${formatSize(overview.local_storage.free_bytes)} of ${formatSize(overview.local_storage.total_bytes)}`
+                      : 'Unavailable')
+                    : '—'}
+                </dd>
+              </div>
             </dl>
           </article>
 
-          <article className="admin-system-card" aria-labelledby="system-media-title">
+          <article className="admin-system-card" aria-labelledby="system-media-title" data-testid="system-media-card">
             <h3 id="system-media-title">Media tools</h3>
-            <ul className="admin-system-status-list">
-              {MEDIA_TOOLS.map((tool) => (
-                <li key={tool.name} className="admin-system-status-row">
-                  <div className="admin-system-status-meta">
-                    <strong>{tool.name}</strong>
-                    <small>{tool.detail}</small>
-                  </div>
-                  <span className="admin-system-badge" data-tone={tool.status === 'found' ? 'ok' : 'warn'}>
-                    {tool.status === 'found'
-                      ? <><CheckCircle2 size={13} aria-hidden="true" /> Found</>
-                      : <><AlertTriangle size={13} aria-hidden="true" /> Missing</>}
-                  </span>
-                </li>
-              ))}
-            </ul>
+            {overview ? (
+              <ul className="admin-system-status-list">
+                {overview.media_tools.map((tool) => (
+                  <li key={tool.name} className="admin-system-status-row" data-testid={`media-tool-${tool.name}`}>
+                    <div className="admin-system-status-meta">
+                      <strong>{tool.name}</strong>
+                      <small>{tool.detail}</small>
+                    </div>
+                    <span
+                      className="admin-system-badge"
+                      data-tone={tool.found && tool.active ? 'ok' : 'warn'}
+                    >
+                      {tool.found && tool.active ? (
+                        <><CheckCircle2 size={13} aria-hidden="true" /> Found</>
+                      ) : tool.found ? (
+                        <><AlertTriangle size={13} aria-hidden="true" /> Inactive</>
+                      ) : (
+                        <><AlertTriangle size={13} aria-hidden="true" /> Missing</>
+                      )}
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            ) : (
+              <p className="muted">Checking optional media tools…</p>
+            )}
           </article>
 
-          <article className="admin-system-card" aria-labelledby="system-backends-title">
+          <article className="admin-system-card" aria-labelledby="system-backends-title" data-testid="system-backends-card">
             <h3 id="system-backends-title">Storage Backends</h3>
-            <ul className="admin-system-status-list">
-              {STORAGE_BACKENDS.map((backend) => (
-                <li key={backend.name} className="admin-system-status-row">
-                  <div className="admin-system-status-meta">
-                    <strong>{backend.name}</strong>
-                    <small>{backend.target}</small>
-                    <small>{backend.detail}</small>
-                  </div>
-                  <span className="admin-system-badge" data-tone={backend.status === 'reachable' ? 'ok' : 'err'}>
-                    {backend.status === 'reachable'
-                      ? <><CheckCircle2 size={13} aria-hidden="true" /> Reachable</>
-                      : <><XCircle size={13} aria-hidden="true" /> Unreachable</>}
-                  </span>
-                </li>
-              ))}
-            </ul>
+            {overview ? (
+              overview.storage_backends.length === 0 ? (
+                <p className="muted">No Storage Backends configured.</p>
+              ) : (
+                <ul className="admin-system-status-list">
+                  {overview.storage_backends.map((backend) => (
+                    <li key={backend.id} className="admin-system-status-row" data-testid={`storage-backend-${backend.id}`}>
+                      <div className="admin-system-status-meta">
+                        <strong>{backend.name}</strong>
+                        <small>{backend.target}</small>
+                        <small>
+                          {backend.detail}
+                          {backend.reachable ? ` · ${backend.latency_ms} ms` : ''}
+                        </small>
+                      </div>
+                      <span className="admin-system-badge" data-tone={backend.reachable ? 'ok' : 'err'}>
+                        {backend.reachable
+                          ? <><CheckCircle2 size={13} aria-hidden="true" /> Reachable</>
+                          : <><XCircle size={13} aria-hidden="true" /> Unreachable</>}
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+              )
+            ) : (
+              <p className="muted">Checking Storage Backends…</p>
+            )}
           </article>
         </div>
       </section>
 
       <section className="admin-system-panel" aria-labelledby="system-charts-title" data-testid="admin-system-charts">
         <div className="admin-system-header">
-          <h2 id="system-charts-title">Last 24 hours</h2>
+          <div className="admin-system-heading">
+            <h2 id="system-charts-title">Last 24 hours</h2>
+            <span className="admin-system-badge">Placeholder data</span>
+          </div>
           <span className="muted">1-minute samples · live updates over Admin stream</span>
         </div>
         <div className="admin-system-charts">
@@ -474,19 +586,41 @@ export function AdminSystem({ userID: _userID }: { userID: string }) {
               </tr>
             </thead>
             <tbody>
-              {USER_STORAGE.map((row) => (
-                <tr key={row.user}>
-                  <th scope="row">{row.user}</th>
-                  <td data-label="Total">{row.total}</td>
-                  <td data-label="Files">{row.files}</td>
-                  <td data-label="Photos">{row.photos}</td>
-                  <td data-label="Music">{row.music}</td>
-                  <td data-label="Videos">{row.videos}</td>
-                  <td data-label="Notes">{row.notes}</td>
-                  <td data-label="Other">{row.other}</td>
-                  <td data-label="Trash">{row.trash}</td>
+              {!overview ? (
+                <tr>
+                  <td colSpan={9} className="admin-system-table-empty muted">
+                    {overviewQuery.isLoading ? 'Loading per-User storage totals…' : 'Storage totals unavailable.'}
+                  </td>
                 </tr>
-              ))}
+              ) : overview.user_storage.length === 0 ? (
+                <tr>
+                  <td colSpan={9} className="admin-system-table-empty muted">
+                    No Users found.
+                  </td>
+                </tr>
+              ) : (
+                overview.user_storage.map((row) => (
+                  <tr key={row.user_id}>
+                    <th scope="row"><bdi>{row.display_name || row.username}</bdi></th>
+                    <td data-label="Total">
+                      {formatSize(row.total_bytes)}
+                      {row.status === 'warning' && (
+                        <> <span className="admin-system-badge" data-tone="warn">Approaching limit</span></>
+                      )}
+                      {row.status === 'exceeded' && (
+                        <> <span className="admin-system-badge" data-tone="err">Limit reached</span></>
+                      )}
+                    </td>
+                    <td data-label="Files">{formatSize(row.files_bytes)}</td>
+                    <td data-label="Photos">{formatSize(row.photos_bytes)}</td>
+                    <td data-label="Music">{formatSize(row.music_bytes)}</td>
+                    <td data-label="Videos">{formatSize(row.videos_bytes)}</td>
+                    <td data-label="Notes">{formatSize(row.notes_bytes)}</td>
+                    <td data-label="Other">{formatSize(row.other_bytes)}</td>
+                    <td data-label="Trash">{formatSize(row.trash_bytes)}</td>
+                  </tr>
+                ))
+              )}
             </tbody>
           </table>
         </div>

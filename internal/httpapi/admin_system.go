@@ -10,7 +10,16 @@ import (
 
 	"github.com/tumbleweedlabs/outpost/internal/adminstream"
 	"github.com/tumbleweedlabs/outpost/internal/logging"
+	"github.com/tumbleweedlabs/outpost/internal/system"
 )
+
+// SystemOverview is the OpenAPI-named response body of GET /api/v1/admin/system/overview.
+type SystemOverview system.Overview
+
+type getAdminSystemOverviewOutput struct {
+	CacheControl string `header:"Cache-Control"`
+	Body         SystemOverview
+}
 
 // AdminSystemLogsResponseBody is the payload of GET /api/v1/admin/system/logs.
 type AdminSystemLogsResponseBody struct {
@@ -40,6 +49,32 @@ type getAdminSystemLogsOutput struct {
 // is required). Mount raw streaming routes on adminRoot (already wrapped with
 // Admin auth middleware) and document their OpenAPI schemas on api if needed.
 func registerAdminSystem(adminRoot chi.Router, api, adminAPI, _ huma.API, deps Dependencies) {
+	overviewOp := accountOperation("getAdminSystemOverview", http.MethodGet, "/api/v1/admin/system/overview", "Read live Instance health, storage, media tools, and Storage Backends", adminTag)
+	overviewOp.Description = "Returns Instance health, version, uptime, database and backup-folder sizes, free local disk space, detected optional media tools, live Storage Backend reachability, and per-User storage totals by category without exposing any private Workspace names or content."
+	overviewOp.Errors = []int{http.StatusServiceUnavailable}
+	huma.Register(adminAPI, overviewOp, func(ctx context.Context, _ *struct{}) (*getAdminSystemOverviewOutput, error) {
+		var svc *system.Service
+		if deps.System != nil {
+			svc = deps.System()
+		}
+		if svc == nil {
+			return nil, NewProblem(http.StatusServiceUnavailable, "service_unavailable", "system overview unavailable")
+		}
+		overview, err := svc.Overview(ctx)
+		if err != nil {
+			if deps.Logger != nil {
+				logging.FromContext(ctx, deps.Logger).ErrorContext(ctx, "failed to gather system overview", "error", err)
+			}
+			p := NewProblem(http.StatusInternalServerError, "internal_error", "failed to gather system overview")
+			p.RequestID = logging.RequestIDFromContext(ctx)
+			return nil, p
+		}
+		return &getAdminSystemOverviewOutput{
+			CacheControl: "no-store",
+			Body:         SystemOverview(overview),
+		}, nil
+	})
+
 	logsOp := accountOperation("getAdminSystemLogs", http.MethodGet, "/api/v1/admin/system/logs", "Read recent redacted Instance log tail", adminTag)
 	logsOp.Description = "Returns redacted log entries held in the 1,000-entry in-memory tail buffer, optionally filtered by level, subsystem, and sequence cursor."
 	huma.Register(adminAPI, logsOp, func(_ context.Context, input *getAdminSystemLogsInput) (*getAdminSystemLogsOutput, error) {
