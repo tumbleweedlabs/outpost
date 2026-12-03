@@ -41,6 +41,9 @@ type Options struct {
 	// RemoteImageTimeout bounds one image proxy fetch. Zero means
 	// imageproxy.DefaultTimeout.
 	RemoteImageTimeout time.Duration
+	// OnSyncActivity reports aggregate background mail sync throughput (items
+	// synced and sync error counts) for Instance monitoring.
+	OnSyncActivity func(items, errs int64)
 }
 
 // Service is the single runtime entry point for Email sync, sending, caching,
@@ -61,7 +64,8 @@ type Service struct {
 	remoteImageTimeout time.Duration
 	// imageSlots caps how many proxied images the Instance holds in memory
 	// at once, across every reader.
-	imageSlots chan struct{}
+	imageSlots     chan struct{}
+	onSyncActivity func(items, errs int64)
 
 	mu            sync.Mutex
 	closed        bool
@@ -109,9 +113,16 @@ func NewService(opts Options) (*Service, error) {
 		providerNetwork:    opts.ProviderNetwork,
 		remoteImageTimeout: opts.RemoteImageTimeout,
 		imageSlots:         make(chan struct{}, remoteImageSlots),
+		onSyncActivity:     opts.OnSyncActivity,
 	}
 	s.idle = newIdleCoordinator(s)
 	return s, nil
+}
+
+func (s *Service) recordSyncActivity(items, errs int64) {
+	if s.onSyncActivity != nil && (items > 0 || errs > 0) {
+		s.onSyncActivity(items, errs)
+	}
 }
 
 // RegisterJobs registers all Mail background job handlers and periodic
