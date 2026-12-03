@@ -1,0 +1,161 @@
+@reference "../styles.css";
+
+@layer components.admin-backups {
+  .admin-backups {
+    @apply grid min-w-0 gap-5;
+    inline-size: 100%;
+    max-inline-size: 72rem;
+  }
+
+  .admin-backups-panel {
+    @apply grid min-w-0 content-start gap-4;
+  }
+
+  :root[data-surface="inset"] .admin-backups-panel {
+    @apply rounded-xl p-5;
+    background: var(--bg-subtle);
+    border: 1px solid var(--border-hairline);
+  }
+
+  .admin-backups-header {
+    @apply flex flex-wrap items-center justify-between gap-3;
+  }
+
+  .admin-backups-header .primary-button {
+    @apply gap-1.5;
+  }
+
+  .admin-backups-heading {
+    @apply flex flex-wrap items-center gap-2;
+  }
+
+  .admin-backups-panel h2 {
+    @apply text-[1.15rem] font-semibold tracking-tight;
+  }
+
+  .admin-backups-badge {
+    @apply inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-xs font-medium;
+    background: var(--badge-bg);
+    color: var(--badge-text);
+    border: 1px solid var(--border-hairline);
+  }
+
+  .admin-backups-badge[data-status="succeeded"] {
+    color: var(--status-ok);
+    background: color-mix(in oklab, var(--status-ok) 12%, var(--bg-canvas));
+    border-color: color-mix(in oklab, var(--status-ok) 35%, var(--border-hairline));
+  }
+
+  .admin-backups-badge[data-status="failed"] {
+    color: var(--status-err);
+    background: color-mix(in oklab, var(--status-err) 12%, var(--bg-canvas));
+    border-color: color-mix(in oklab, var(--status-err) 35%, var(--border-hairline));
+  }
+
+  .admin-backups-note {
+    @apply flex items-start gap-2 rounded-md px-3 py-2 text-xs leading-relaxed;
+    background: var(--bg-canvas);
+    border: 1px solid var(--border-hairline);
+    color: var(--text-secondary);
+  }
+
+  .admin-backups-note svg {
+    @apply mt-0.5 shrink-0;
+  }
+
+  .admin-backups-note code {
+    @apply rounded px-1 py-0.5 font-mono;
+    background: var(--bg-code);
+    color: var(--text-primary);
+  }
+
+  .admin-backups-table-wrap {
+    overflow: auto;
+    max-inline-size: 100%;
+    border-radius: 0.5rem;
+    border: 1px solid var(--border-hairline);
+    background: var(--bg-canvas);
+    container-type: inline-size;
+  }
+
+  .admin-backups-table {
+    inline-size: 100%;
+    border-collapse: separate;
+    border-spacing: 0;
+    font-size: 0.875rem;
+  }
+
+  .admin-backups-table caption {
+    @apply sr-only;
+  }
+
+  .admin-backups-table thead th {
+    position: sticky;
+    inset-block-start: 0;
+    z-index: 1;
+    background: var(--bg-elevated);
+    color: var(--text-secondary);
+    @apply px-3 py-2 text-start text-xs font-semibold;
+    border-block-end: 1px solid var(--border-hairline);
+    white-space: nowrap;
+  }
+
+  .admin-backups-table tbody :is(th, td) {
+    @apply px-3 py-2.5 text-start align-top;
+    border-block-end: 1px solid var(--border-hairline);
+  }
+
+  .admin-backups-table tbody tr:last-child :is(th, td) {
+    border-block-end: 0;
+  }
+
+  .admin-backups-table tbody th {
+    @apply font-mono text-xs font-medium;
+    overflow-wrap: anywhere;
+  }
+
+  .admin-backups-detail {
+    @apply mt-1 text-xs;
+    color: var(--status-err);
+  }
+
+  @container (inline-size < 40rem) {
+    .admin-backups-table,
+    .admin-backups-table thead,
+    .admin-backups-table tbody,
+    .admin-backups-table tr,
+    .admin-backups-table th,
+    .admin-backups-table td {
+      display: block;
+    }
+
+    .admin-backups-table thead {
+      display: none;
+    }
+
+    .admin-backups-table tbody tr {
+      @apply grid gap-1.5 p-3;
+      border-block-end: 1px solid var(--border-hairline);
+    }
+
+    .admin-backups-table tbody tr:last-child {
+      border-block-end: 0;
+    }
+
+    .admin-backups-table tbody th {
+      @apply p-0;
+      border-block-end: 0;
+    }
+
+    .admin-backups-table tbody td {
+      @apply flex flex-wrap items-baseline justify-between gap-2 p-0;
+      border-block-end: 0;
+    }
+
+    .admin-backups-table tbody td::before {
+      content: attr(data-label);
+      color: var(--text-secondary);
+      @apply text-xs font-medium;
+    }
+  }
+}
