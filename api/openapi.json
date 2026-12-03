@@ -181,6 +181,31 @@
         ],
         "type": "object"
       },
+      "AdminAuthExpiredEvent": {
+        "additionalProperties": false,
+        "properties": {
+          "reason": {
+            "description": "Reason the Admin stream closed due to credential expiration.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "reason"
+        ],
+        "type": "object"
+      },
+      "AdminEventEnvelope": {
+        "description": "Union of JSON event data payloads emitted on GET /api/v1/admin/events (event: log.entry, auth.expired; extended by later System and Jobs tickets with system.overview, system.reading, and job.updated).",
+        "oneOf": [
+          {
+            "$ref": "#/components/schemas/LogEntry"
+          },
+          {
+            "$ref": "#/components/schemas/AdminAuthExpiredEvent"
+          }
+        ],
+        "title": "AdminEventEnvelope"
+      },
       "AdminSettingsOutputBody": {
         "additionalProperties": false,
         "properties": {
@@ -264,6 +289,48 @@
           "status",
           "total_bytes",
           "categories"
+        ],
+        "type": "object"
+      },
+      "AdminSystemLogsResponseBody": {
+        "additionalProperties": false,
+        "properties": {
+          "capacity": {
+            "description": "Maximum number of entries retained in the in-memory log tail buffer.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "entries": {
+            "description": "Redacted log entries matching the filter in chronological order (oldest to newest).",
+            "items": {
+              "$ref": "#/components/schemas/LogEntry"
+            },
+            "type": "array"
+          },
+          "latest_seq": {
+            "description": "Sequence number of the newest recorded log entry, or 0 when empty.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "subsystems": {
+            "description": "Sorted list of subsystems currently present in the in-memory log tail buffer.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "total_buffered": {
+            "description": "Total number of entries currently held in the in-memory log tail buffer.",
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "entries",
+          "subsystems",
+          "capacity",
+          "total_buffered",
+          "latest_seq"
         ],
         "type": "object"
       },
@@ -3929,6 +3996,54 @@
           "items",
           "next_cursor",
           "has_more"
+        ],
+        "type": "object"
+      },
+      "LogEntry": {
+        "additionalProperties": false,
+        "properties": {
+          "attrs": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "description": "Redacted structured attributes attached to the record.",
+            "type": "object"
+          },
+          "level": {
+            "description": "Normalized log severity level.",
+            "enum": [
+              "debug",
+              "info",
+              "warn",
+              "error"
+            ],
+            "type": "string"
+          },
+          "message": {
+            "description": "Log message.",
+            "type": "string"
+          },
+          "seq": {
+            "description": "Monotonic sequence number assigned to this entry since process start.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "subsystem": {
+            "description": "Outpost subsystem that emitted the record.",
+            "type": "string"
+          },
+          "time": {
+            "description": "Timestamp when the log record was emitted (UTC RFC 3339).",
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "required": [
+          "seq",
+          "time",
+          "level",
+          "subsystem",
+          "message"
         ],
         "type": "object"
       },
@@ -9592,6 +9707,135 @@
         ],
         "type": "object"
       },
+      "SMTPSettingsPatch": {
+        "additionalProperties": false,
+        "properties": {
+          "from_address": {
+            "description": "Bare email address used as the envelope and header From address.",
+            "maxLength": 254,
+            "type": "string"
+          },
+          "host": {
+            "description": "Outbound SMTP hostname or IP address. Send an empty string to disable outbound SMTP.",
+            "maxLength": 253,
+            "type": "string"
+          },
+          "password": {
+            "description": "Optional SMTP authentication password. Send an empty string to clear a stored password.",
+            "maxLength": 4096,
+            "type": "string",
+            "writeOnly": true
+          },
+          "port": {
+            "description": "Outbound SMTP TCP port (1 to 65535).",
+            "format": "int64",
+            "maximum": 65535,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "security": {
+            "description": "Connection security mode: tls, starttls, or local_bridge (loopback-only plain TCP).",
+            "enum": [
+              "tls",
+              "starttls",
+              "local_bridge"
+            ],
+            "type": "string"
+          },
+          "username": {
+            "description": "Optional SMTP authentication username. Leave empty for unauthenticated relays.",
+            "maxLength": 320,
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "SMTPSettingsView": {
+        "additionalProperties": false,
+        "properties": {
+          "configured": {
+            "description": "True when both host and from_address are set.",
+            "type": "boolean"
+          },
+          "from_address": {
+            "description": "Effective envelope and header From email address.",
+            "type": "string"
+          },
+          "host": {
+            "description": "Effective outbound SMTP hostname or IP address.",
+            "type": "string"
+          },
+          "managed_fields": {
+            "description": "Field names overridden by OUTPOST_SMTP_* environment variables or outpost.toml.",
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "password_set": {
+            "description": "True when an SMTP password is configured.",
+            "type": "boolean"
+          },
+          "port": {
+            "description": "Effective outbound SMTP TCP port.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "security": {
+            "description": "Effective connection security mode.",
+            "enum": [
+              "tls",
+              "starttls",
+              "local_bridge"
+            ],
+            "type": "string"
+          },
+          "username": {
+            "description": "Effective SMTP authentication username.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "configured",
+          "host",
+          "port",
+          "security",
+          "username",
+          "password_set",
+          "from_address",
+          "managed_fields"
+        ],
+        "type": "object"
+      },
+      "SMTPTestEmailResult": {
+        "additionalProperties": false,
+        "properties": {
+          "error": {
+            "description": "Plain-English failure summary when ok is false.",
+            "type": "string"
+          },
+          "ok": {
+            "description": "True when the SMTP server accepted the test email.",
+            "type": "boolean"
+          },
+          "recipient": {
+            "description": "Signed-in Admin email address the test email was sent to.",
+            "type": "string"
+          },
+          "server_response": {
+            "description": "Reply reported by the mail server, including any refusal code and text.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "ok",
+          "recipient"
+        ],
+        "type": "object"
+      },
       "SMTPTestResult": {
         "additionalProperties": false,
         "properties": {
@@ -14349,6 +14593,70 @@
         ]
       }
     },
+    "/api/v1/admin/events": {
+      "get": {
+        "description": "Dedicated Admin-only SSE stream separate from the per-User Workspace stream. Emits redacted log.entry records (and Instance telemetry/job events) plus ': ping' keepalives every 25s.",
+        "operationId": "streamAdminEvents",
+        "responses": {
+          "200": {
+            "content": {
+              "text/event-stream": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminEventEnvelope"
+                }
+              }
+            },
+            "description": "Admin Server-Sent Events stream (text/event-stream).",
+            "headers": {
+              "Cache-Control": {
+                "description": "Always no-cache.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "X-Accel-Buffering": {
+                "description": "Always no to disable reverse-proxy buffering.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Authentication required (RFC 9457 Problem Details)."
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Admin role required (RFC 9457 Problem Details)."
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "oauthBearer": []
+          }
+        ],
+        "summary": "Stream live Admin telemetry and log events via Server-Sent Events",
+        "tags": [
+          "Administration"
+        ]
+      }
+    },
     "/api/v1/admin/invites": {
       "get": {
         "operationId": "listAdminInvites",
@@ -14986,6 +15294,202 @@
           }
         ],
         "summary": "Update OIDC provider settings",
+        "tags": [
+          "Administration"
+        ]
+      }
+    },
+    "/api/v1/admin/settings/smtp": {
+      "get": {
+        "operationId": "getSMTPSettings",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SMTPSettingsView"
+                }
+              }
+            },
+            "description": "OK",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "oauthBearer": []
+          }
+        ],
+        "summary": "Get Outbound SMTP settings",
+        "tags": [
+          "Administration"
+        ]
+      },
+      "patch": {
+        "operationId": "patchSMTPSettings",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SMTPSettingsPatch"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SMTPSettingsView"
+                }
+              }
+            },
+            "description": "OK",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "oauthBearer": []
+          }
+        ],
+        "summary": "Update Outbound SMTP settings",
+        "tags": [
+          "Administration"
+        ]
+      }
+    },
+    "/api/v1/admin/settings/smtp/test": {
+      "post": {
+        "operationId": "sendSMTPTestEmail",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SMTPTestEmailResult"
+                }
+              }
+            },
+            "description": "OK",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "429": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Too Many Requests"
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "oauthBearer": []
+          }
+        ],
+        "summary": "Send a test email to the signed-in Admin",
         "tags": [
           "Administration"
         ]
@@ -15724,6 +16228,107 @@
           }
         ],
         "summary": "Replace a provider OAuth application",
+        "tags": [
+          "Administration"
+        ]
+      }
+    },
+    "/api/v1/admin/system/logs": {
+      "get": {
+        "description": "Returns redacted log entries held in the 1,000-entry in-memory tail buffer, optionally filtered by level, subsystem, and sequence cursor.",
+        "operationId": "getAdminSystemLogs",
+        "parameters": [
+          {
+            "description": "Optional exact log level filter.",
+            "explode": false,
+            "in": "query",
+            "name": "level",
+            "schema": {
+              "description": "Optional exact log level filter.",
+              "enum": [
+                "debug",
+                "info",
+                "warn",
+                "error"
+              ],
+              "type": "string"
+            }
+          },
+          {
+            "description": "Optional case-insensitive subsystem filter (e.g. http, auth, drive, mail, sync).",
+            "explode": false,
+            "in": "query",
+            "name": "subsystem",
+            "schema": {
+              "description": "Optional case-insensitive subsystem filter (e.g. http, auth, drive, mail, sync).",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Return only entries strictly after this sequence number.",
+            "explode": false,
+            "in": "query",
+            "name": "since_seq",
+            "schema": {
+              "description": "Return only entries strictly after this sequence number.",
+              "format": "int64",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          {
+            "description": "Maximum number of newest matching entries to return (default 1000, max 1000).",
+            "explode": false,
+            "in": "query",
+            "name": "limit",
+            "schema": {
+              "default": 1000,
+              "description": "Maximum number of newest matching entries to return (default 1000, max 1000).",
+              "format": "int64",
+              "maximum": 1000,
+              "minimum": 1,
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminSystemLogsResponseBody"
+                }
+              }
+            },
+            "description": "OK",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "oauthBearer": []
+          }
+        ],
+        "summary": "Read recent redacted Instance log tail",
         "tags": [
           "Administration"
         ]

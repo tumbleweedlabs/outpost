@@ -68,6 +68,19 @@ func (s *Service) SessionStillActive(ctx context.Context, p *authctx.Principal) 
 	return err == nil
 }
 
+// AdminSessionStillActive rechecks both session validity and current active
+// Admin role for Admin-only SSE streams.
+func (s *Service) AdminSessionStillActive(ctx context.Context, p *authctx.Principal) bool {
+	if p == nil || !p.IsAdmin || !p.HasScope(ScopeAdmin) {
+		return false
+	}
+	row, err := s.store.Queries().GetUserWithWorkspaceByID(ctx, p.UserID)
+	if err != nil || row.Status != "active" || row.WorkspaceID != p.WorkspaceID || row.IsAdmin == 0 {
+		return false
+	}
+	return s.SessionStillActive(ctx, p)
+}
+
 func (s *Service) checkOAuthPrincipal(ctx context.Context, q *sqlcgen.Queries, p *authctx.Principal) error {
 	row, err := q.GetOAuthCredential(ctx, sqlcgen.GetOAuthCredentialParams{TokenHash: p.TokenID, Kind: "access"})
 	if err == nil && row.UserID == p.UserID && row.WorkspaceID == p.WorkspaceID &&
