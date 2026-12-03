@@ -31,7 +31,8 @@ current=""
 # `docker run` writes the file named after -czf into the folder mounted at
 # /backup, and fails without writing it when $DOCKER_RUN_FAILS is set. It
 # also fails when a container is still running on the volume it mounts, as
-# a backup taken from a live Instance would be wrong.
+# a backup taken from a live Instance would be wrong. `docker ps` fails when
+# $DOCKER_PS_FAILS is set.
 mkdir -p "$scratch/bin"
 cat >"$scratch/bin/docker" <<'EOF'
 #!/usr/bin/env bash
@@ -44,6 +45,7 @@ volume)
     [[ $2 == inspect && -e $state/volumes/$3 ]]
     ;;
 ps)
+    [[ -z ${DOCKER_PS_FAILS:-} ]] || exit 1
     all=0 volume=""
     shift
     while (($# > 0)); do
@@ -118,7 +120,7 @@ esac
 EOF
 chmod +x "$scratch/bin/docker"
 export PATH="$scratch/bin:$PATH"
-unset DOCKER_RUN_FAILS OUTPOST_BACKUP_KEEP
+unset DOCKER_RUN_FAILS DOCKER_PS_FAILS OUTPOST_BACKUP_KEEP
 
 fail() {
     printf 'FAIL %s: %s\n' "$current" "$*" >&2
@@ -135,9 +137,11 @@ assert_status() {
     [[ $got == "$2" ]] || fail "container $1 is $got, expected $2"
 }
 
-# The archives in the backup folder, oldest first, one name a line.
+# The archives of the volume `data` (or the one named), oldest first, one
+# name a line.
 archives() {
-    find "$OUTPOST_BACKUP_DIR" -maxdepth 1 -type f -name 'outpost-*.tar.gz' -exec basename {} \; | sort
+    [[ -d $OUTPOST_BACKUP_DIR/${1:-data} ]] || return 0
+    find "$OUTPOST_BACKUP_DIR/${1:-data}" -maxdepth 1 -type f -name 'outpost-*.tar.gz' -exec basename {} \; | sort
 }
 
 new_vps() {
@@ -181,7 +185,7 @@ test_backup_archives_the_stopped_volume() {
     container old running data
     container other running elsewhere
     out=$("$script" backup data before-v0.4.0)
-    assert_contains "$out" "saved $OUTPOST_BACKUP_DIR/outpost-"
+    assert_contains "$out" "saved $OUTPOST_BACKUP_DIR/data/outpost-"
     assert_status old exited
     assert_status other running
     [[ $(archives | wc -l) -eq 1 ]] || fail "expected one archive, got: $(archives)"
@@ -195,12 +199,32 @@ test_backup_archives_the_stopped_volume() {
     assert_contains "$log" "--exclude=./cache/previews"
 }
 
-test_first_install_has_nothing_to_back_up() {
+# A mistyped volume name must stop the release, not let it load unbacked.
+test_refuses_a_volume_that_does_not_exist() {
     new_vps
-    out=$("$script" backup data before-v0.4.0)
-    assert_contains "$out" "nothing to back up"
+    container old running data
+    if out=$("$script" backup data before-v0.4.0 2>&1); then
+        fail "a volume that does not exist was reported as backed up"
+    fi
+    assert_contains "$out" "cannot read the volume data"
+    assert_status old running
     [[ ! -e $OUTPOST_BACKUP_DIR ]] || fail "a backup folder was made"
     [[ ! -s $DOCKER_STATE/log ]] || fail "docker was asked to do something: $(cat "$DOCKER_STATE/log")"
+}
+
+# A failed `docker ps` must not read as "nothing is running".
+test_stops_when_docker_cannot_list_containers() {
+    new_vps
+    volume data
+    container old running data
+    if DOCKER_PS_FAILS=1 "$script" backup data before-v0.4.0 >/dev/null 2>&1; then
+        fail "a backup was reported though docker ps failed"
+    fi
+    [[ -z $(archives) ]] || fail "an archive was made: $(archives)"
+    [[ ! -s $DOCKER_STATE/log ]] || fail "docker was asked to do something: $(cat "$DOCKER_STATE/log")"
+    if DOCKER_PS_FAILS=1 "$script" restart data >/dev/null 2>&1; then
+        fail "restart succeeded though docker ps failed"
+    fi
 }
 
 test_failed_backup_starts_the_instance_again() {
@@ -223,8 +247,10 @@ test_backs_up_a_volume_whose_container_is_already_stopped() {
     "$script" backup data before-v0.4.0 >/dev/null
     assert_status old exited
     [[ $(archives | wc -l) -eq 1 ]] || fail "expected one archive, got: $(archives)"
-    out=$("$script" restart data)
-    assert_contains "$out" "the last backup stopped nothing"
+    if out=$("$script" restart data 2>&1); then
+        fail "restart succeeded with nothing running"
+    fi
+    assert_contains "$out" "nothing is running on data"
     assert_status old exited
 }
 
@@ -241,18 +267,20 @@ test_keeps_the_newest_archives() {
     new_vps
     volume data
     container old running data
-    mkdir -p "$OUTPOST_BACKUP_DIR"
+    mkdir -p "$OUTPOST_BACKUP_DIR/data" "$OUTPOST_BACKUP_DIR/other"
     for day in 01 02 03 04 05 06; do
-        : >"$OUTPOST_BACKUP_DIR/outpost-202601${day}T000000Z-before-v0.1.$day.tar.gz"
+        : >"$OUTPOST_BACKUP_DIR/data/outpost-202601${day}T000000Z-before-v0.1.$day.tar.gz"
+        : >"$OUTPOST_BACKUP_DIR/other/outpost-202601${day}T000000Z-before-v0.1.$day.tar.gz"
     done
-    : >"$OUTPOST_BACKUP_DIR/notes.txt"
-    : >"$OUTPOST_BACKUP_DIR/outpost-20260101T000000Z-stale.tar.gz.partial"
+    : >"$OUTPOST_BACKUP_DIR/data/notes.txt"
+    : >"$OUTPOST_BACKUP_DIR/data/outpost-20260101T000000Z-stale.tar.gz.partial"
     "$script" backup data before-v0.4.0 >/dev/null
     [[ $(archives | wc -l) -eq 5 ]] || fail "expected five archives, got: $(archives)"
     [[ $(archives | head -1) == outpost-20260103T000000Z-before-v0.1.03.tar.gz ]] ||
         fail "the oldest archive left is $(archives | head -1)"
     assert_contains "$(archives | tail -1)" "before-v0.4.0"
-    [[ -e $OUTPOST_BACKUP_DIR/notes.txt ]] || fail "another file in the folder was removed"
+    [[ -e $OUTPOST_BACKUP_DIR/data/notes.txt ]] || fail "another file in the folder was removed"
+    [[ $(archives other | wc -l) -eq 6 ]] || fail "another volume's archives were removed: $(archives other)"
     [[ -z $(find "$OUTPOST_BACKUP_DIR" -name '*.partial') ]] || fail "the stale partial archive is still there"
 }
 
@@ -260,9 +288,9 @@ test_keep_count_can_be_set() {
     new_vps
     volume data
     container old running data
-    mkdir -p "$OUTPOST_BACKUP_DIR"
-    : >"$OUTPOST_BACKUP_DIR/outpost-20260101T000000Z-a.tar.gz"
-    : >"$OUTPOST_BACKUP_DIR/outpost-20260102T000000Z-b.tar.gz"
+    mkdir -p "$OUTPOST_BACKUP_DIR/data"
+    : >"$OUTPOST_BACKUP_DIR/data/outpost-20260101T000000Z-a.tar.gz"
+    : >"$OUTPOST_BACKUP_DIR/data/outpost-20260102T000000Z-b.tar.gz"
     OUTPOST_BACKUP_KEEP=1 "$script" backup data c >/dev/null
     [[ $(archives | wc -l) -eq 1 ]] || fail "expected one archive, got: $(archives)"
     if out=$(OUTPOST_BACKUP_KEEP=0 "$script" backup data c 2>&1); then
@@ -299,8 +327,11 @@ test_restart_skips_a_container_that_is_gone() {
     container old running data
     "$script" backup data before-v0.4.0 >/dev/null
     rm "$DOCKER_STATE/containers/old"
-    out=$("$script" restart data)
+    if out=$("$script" restart data 2>&1); then
+        fail "restart succeeded with nothing running"
+    fi
     assert_contains "$out" "old is gone, so it was not started"
+    assert_contains "$out" "nothing is running on data"
 }
 
 test_rejects_unusable_names_and_commands() {
@@ -319,7 +350,8 @@ test_rejects_unusable_names_and_commands() {
 
 lint
 run test_backup_archives_the_stopped_volume
-run test_first_install_has_nothing_to_back_up
+run test_refuses_a_volume_that_does_not_exist
+run test_stops_when_docker_cannot_list_containers
 run test_failed_backup_starts_the_instance_again
 run test_backs_up_a_volume_whose_container_is_already_stopped
 run test_refuses_a_volume_no_container_uses

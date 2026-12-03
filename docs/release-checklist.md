@@ -51,17 +51,20 @@ Publishing the GitHub Release starts the **Publish release** workflow
 
 1. Pushes that image to `ghcr.io/tumbleweedlabs/outpost` as `<tag>` and as
    `release`. It rebuilds nothing.
-2. Stops the Instance on the VPS and archives its whole data volume to
-   `~/outpost-backups/outpost-<UTC time>-before-<tag>.tar.gz`
+2. Checks every setting below, then stops the Instance on the VPS and
+   archives its data volume to
+   `~/outpost-backups/<volume>/outpost-<UTC time>-before-<tag>.tar.gz`
    (`scripts/vps-backup`). The newest five archives are kept. A failed backup
-   starts the Instance again and ends the run.
+   starts the Instance again and ends the run. A volume name that does not
+   exist ends the run before anything is stopped.
 3. Calls Coolify's deploy webhook, which pulls `release` and starts it on the
    same volume. Outpost saves its own copy of the database before it applies
    a new migration (README, "Upgrading").
 4. Waits until `/api/v1/meta` at the Instance's address reports the released
    version. When it does not within 15 minutes, the run fails and the old
    container is started again, unless a container is already running on the
-   data.
+   data. When Coolify has already removed the old container, that step fails
+   too and says nothing is running: start the Instance in Coolify.
 
 After each release:
 
@@ -102,8 +105,10 @@ In Coolify:
 6. Turn off any option that starts the new container before the old one
    stops. Outpost locks its data folder, so a second container on the same
    volume fails to start.
-7. Create an API token that may deploy, and copy the application's deploy
-   webhook address.
+7. Create an API token with the `deploy` permission only, and copy the
+   application's deploy webhook address.
+8. Deploy the application once by hand. The workflow backs up a volume that
+   exists, so the first install is not its job.
 
 On the VPS, as a user that may run `docker`: add an SSH key made for this
 workflow to `~/.ssh/authorized_keys`, and find the volume's real name with
@@ -121,12 +126,19 @@ Actions**:
 | Variable | `VPS_SSH_USER`        | The user to connect as                                        |
 | Variable | `VPS_SSH_PORT`        | The SSH port, when it is not 22                               |
 | Secret   | `VPS_SSH_KEY`         | The private half of the workflow's SSH key                    |
-| Secret   | `VPS_SSH_KNOWN_HOSTS` | The VPS's host key lines, from `ssh-keyscan <host>`           |
-| Secret   | `COOLIFY_DEPLOY_URL`  | The application's deploy webhook address                      |
+| Secret   | `VPS_SSH_KNOWN_HOSTS` | The VPS's host key lines (see below)                          |
+| Secret   | `COOLIFY_DEPLOY_URL`  | The application's deploy webhook address, `https://` only     |
 | Secret   | `COOLIFY_TOKEN`       | The Coolify API token                                         |
 
-Until `VPS_OUTPOST_URL` is set, the workflow pushes the image and skips the
-VPS.
+For `VPS_SSH_KNOWN_HOSTS`, use the key your own machine already trusts for
+the VPS: `ssh-keygen -F <host>` prints its lines (`ssh-keygen -F
+'[<host>]:<port>'` for a port other than 22). A key fetched fresh with
+`ssh-keyscan` proves nothing until its fingerprint matches the one
+`ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub` prints on the VPS itself.
+
+Set `VPS_OUTPOST_URL` last. Until it is set, the workflow pushes the image
+and skips the VPS. Once it is set, every other setting must be there, and a
+run that finds one missing fails before it touches the VPS.
 
 ### Restore a backup
 
@@ -134,10 +146,13 @@ On the VPS, with the Instance's container stopped in Coolify:
 
 ```sh
 docker run --rm --user 0:0 --entrypoint sh \
-  -v <volume>:/data -v ~/outpost-backups:/backup:ro \
+  -v <volume>:/data -v ~/outpost-backups/<volume>:/backup:ro \
   ghcr.io/tumbleweedlabs/outpost:<tag the backup was taken before> \
-  -c 'find /data -mindepth 1 -delete && tar -xzf /backup/<archive> -C /data'
+  -c 'tar -tzf /backup/<archive> >/dev/null && find /data -mindepth 1 -delete && tar -xzf /backup/<archive> -C /data'
 ```
+
+The command reads the whole archive before it deletes anything, so a wrong
+name or a damaged archive leaves the volume as it was.
 
 Then set the application's image tag in Coolify to the release that wrote
 that data and deploy it. The archive holds everything in the volume except

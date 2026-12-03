@@ -6,15 +6,16 @@
 # the VPS needs only bash and Docker, and nothing is installed there.
 #
 #   backup <volume> <label>
-#       Stops the containers that use the Docker volume, archives the whole
-#       volume to $OUTPOST_BACKUP_DIR/outpost-<UTC time>-<label>.tar.gz and
-#       keeps the newest $OUTPOST_BACKUP_KEEP archives. The containers stay
-#       stopped, so the release starts alone on the data. A failed backup
-#       starts them again. A volume that does not exist yet is a first
-#       install: nothing is backed up and the command succeeds.
+#       Stops the containers that use the Docker volume, archives the volume
+#       to $OUTPOST_BACKUP_DIR/<volume>/outpost-<UTC time>-<label>.tar.gz and
+#       keeps that volume's newest $OUTPOST_BACKUP_KEEP archives. The
+#       containers stay stopped, so the release starts alone on the data. A
+#       failed backup starts them again. A volume that does not exist is an
+#       error: a mistyped name must not let a release load with no backup.
 #   restart <volume>
 #       Starts the containers the last backup stopped, unless something is
-#       already running on the volume.
+#       already running on the volume. Fails when nothing is running
+#       afterwards.
 #
 # The archive leaves out cache/previews, which Outpost rebuilds (README,
 # "Drive"). To restore: stop the container, empty the volume, and unpack
@@ -41,22 +42,30 @@ check_name() {
 }
 
 # Fills the array `found` with the IDs of the containers that mount the
-# volume. With "all", stopped ones too.
+# volume. With "all", stopped ones too. A failed `docker ps` ends the script:
+# it must never read as "nothing is running".
 found=()
 containers() {
-    local id flag=()
+    local id ids flag=()
     if [[ ${2:-} == all ]]; then
         flag=(--all)
     fi
+    ids=$(docker ps ${flag[@]+"${flag[@]}"} --quiet --filter "volume=$1")
     found=()
     while IFS= read -r id; do
         [[ -z $id ]] || found+=("$id")
-    done < <(docker ps ${flag[@]+"${flag[@]}"} --quiet --filter "volume=$1")
+    done <<<"$ids"
+}
+
+# Each volume has its own folder of archives, so one volume's backups never
+# push out another's.
+volume_dir() {
+    printf '%s/%s' "$backup_dir" "$1"
 }
 
 # The file that names the containers the last backup stopped, for restart.
 stopped_file() {
-    printf '%s/.stopped-%s' "$backup_dir" "$1"
+    printf '%s/.stopped' "$(volume_dir "$1")"
 }
 
 start_again() {
@@ -89,10 +98,8 @@ backup() {
     check_name label "$label"
     [[ $keep =~ ^[1-9][0-9]*$ ]] || die "OUTPOST_BACKUP_KEEP must be a number above 0, not '$keep'"
 
-    if ! docker volume inspect "$volume" >/dev/null 2>&1; then
-        echo "vps-backup: no volume named $volume yet, so there is nothing to back up"
-        return 0
-    fi
+    docker volume inspect "$volume" >/dev/null ||
+        die "cannot read the volume $volume, so nothing was stopped or backed up"
 
     local running=() from
     containers "$volume" all
@@ -110,9 +117,11 @@ backup() {
     image=$(docker inspect --format '{{.Image}}' "$from")
     [[ -n $image ]] || die "could not read the image of the container on $volume"
 
-    mkdir -p "$backup_dir"
-    chmod 700 "$backup_dir"
-    rm -f -- "$backup_dir"/outpost-*.tar.gz.partial
+    local dir
+    dir=$(volume_dir "$volume")
+    mkdir -p "$dir"
+    chmod 700 "$backup_dir" "$dir"
+    rm -f -- "$dir"/outpost-*.tar.gz.partial
 
     local name
     name="outpost-$(date -u +%Y%m%dT%H%M%SZ)-$label.tar.gz"
@@ -120,7 +129,7 @@ backup() {
     # From here until the archive is complete, any failure removes the
     # unfinished archive and starts the containers again.
     trap undo_backup EXIT
-    partial="$backup_dir/$name.partial"
+    partial="$dir/$name.partial"
     : >"$(stopped_file "$volume")"
     if ((${#running[@]} > 0)); then
         stopped=("${running[@]}")
@@ -128,23 +137,26 @@ backup() {
         # Outpost takes up to 12 seconds to drain (README, "Direct TLS").
         docker stop --time 30 "${running[@]}" >/dev/null
     fi
+    # Something else may have started on the data since the first look.
+    containers "$volume"
+    ((${#found[@]} == 0)) || die "a container is still running on $volume: ${found[*]}"
 
     # The archive holds the Master Key, so only its owner may read it.
     # shellcheck disable=SC2016 # "$@" is for the shell in the container
     docker run --rm --network none --user 0:0 --entrypoint sh \
-        --volume "$volume:/data:ro" --volume "$backup_dir:/backup" \
+        --volume "$volume:/data:ro" --volume "$dir:/backup" \
         "$image" \
         -c 'umask 077 && exec tar "$@"' tar \
         -czf "/backup/$name.partial" --exclude=./cache/previews -C /data .
-    mv -- "$partial" "$backup_dir/$name"
+    mv -- "$partial" "$dir/$name"
     trap - EXIT
-    echo "vps-backup: saved $backup_dir/$name"
+    echo "vps-backup: saved $dir/$name"
 
     # Names sort by time, so the oldest come first.
     local archives=() archive
     while IFS= read -r archive; do
         archives+=("$archive")
-    done < <(find "$backup_dir" -maxdepth 1 -type f -name 'outpost-*.tar.gz' | sort)
+    done < <(find "$dir" -maxdepth 1 -type f -name 'outpost-*.tar.gz' | sort)
     if ((${#archives[@]} > keep)); then
         for archive in "${archives[@]:0:${#archives[@]}-keep}"; do
             rm -f -- "$archive"
@@ -169,11 +181,11 @@ restart() {
             [[ -z $id ]] || ids+=("$id")
         done <"$file"
     fi
-    if ((${#ids[@]} == 0)); then
-        echo "vps-backup: the last backup stopped nothing on $volume, so nothing was started"
-        return 0
+    if ((${#ids[@]} > 0)); then
+        start_again "${ids[@]}"
     fi
-    start_again "${ids[@]}"
+    containers "$volume"
+    ((${#found[@]} > 0)) || die "nothing is running on $volume: start the Instance in Coolify"
 }
 
 case ${1:-} in
