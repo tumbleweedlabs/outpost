@@ -61,6 +61,7 @@ The user is the designer and reviews the work in a running app. A change they as
 ### Per-feature files
 
 - **Isolation cases go in the feature's file.** A new endpoint that takes an ID registers its workspace isolation case in `internal/app/isolation_<feature>_test.go`, through `registerIsolationCases` in that file's `init()`. `TestOpenAPIWorkspaceIDIsolation` fails for an operation with no case, and a second case for the same operation panics.
+- **Admin content checks go in the feature's file.** A new Admin feature registers its privacy check in `internal/app/<feature>_test.go`, through `registerAdminContentCheck` in that file's `init()`, so `TestAdminContentPrivacy` verifies its surface never leaks another Workspace's marker strings; non-OpenAPI Admin routes also register in `init()` through `registerAdminAccessRoutes`.
 - **Feature CSS lives beside the feature.** A feature's rules go in a CSS file next to its module (`web/src/drive/drive.css`), imported by that module, inside the feature's own `components.<feature>` layer. `web/src/styles.css` keeps the design tokens, the base and shell styles, and the layer order.
 
 ### Critic review (once per ticket)
