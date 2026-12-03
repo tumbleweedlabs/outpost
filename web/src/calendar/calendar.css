@@ -162,6 +162,7 @@
   .calendar-draft .calendar-event-time { color: var(--text-secondary); font-weight: 400; }
   /* One event, read or edited in place beside it. */
   .calendar-event-popover { inline-size: min(24rem, calc(100vw - 1rem)); @apply gap-3; }
+  .calendar-event-read { display: contents; }
   .calendar-event-popover-head { @apply flex items-start gap-2; }
   .calendar-event-popover-head > h2 { @apply min-w-0 flex-1 pt-1 text-base font-semibold; overflow-wrap: anywhere; }
   .calendar-event-popover-actions { @apply flex shrink-0 items-center gap-0.5; }
