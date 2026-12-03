@@ -320,7 +320,12 @@ test('switches reading layouts, resizes the split, and keeps the choice on the n
 
   // Right Split is the default: list beside the reader, first message open.
   await expect(split).toHaveAttribute('data-layout', 'right_split');
-  await expect(layouts.getByRole('button', { name: 'Right split' })).toHaveAttribute('aria-pressed', 'true');
+  // Beside the reader the list is narrow, so the layouts fold into one menu.
+  const layoutMenu = listPane.getByRole('button', { name: 'Reading layout' });
+  await expect(layouts).toBeHidden();
+  await layoutMenu.click();
+  await expect(page.getByRole('menuitemradio', { name: 'Right split' })).toBeChecked();
+  await page.keyboard.press('Escape');
   await expect(readingPane.getByRole('heading', { level: 2 })).toBeVisible();
   expect((await box(listPane)).x + (await box(listPane)).width).toBeLessThanOrEqual((await box(readingPane)).x);
   await expect(separator).toHaveAttribute('aria-orientation', 'vertical');
@@ -339,8 +344,10 @@ test('switches reading layouts, resizes the split, and keeps the choice on the n
   await page.mouse.up();
   await expect.poll(async () => Math.round((await box(listPane)).width)).toBe(Math.round(widthBefore + 64 - 80));
 
-  // Top/Bottom Split puts the list above the reader.
-  await layouts.getByRole('button', { name: 'Top and bottom split' }).click();
+  // Top/Bottom Split puts the list above the reader, wide enough for all three buttons.
+  await layoutMenu.click();
+  await page.getByRole('menuitemradio', { name: 'Top and bottom split' }).click();
+  await expect(layouts.getByRole('button', { name: 'Top and bottom split' })).toHaveAttribute('aria-pressed', 'true');
   await expect(split).toHaveAttribute('data-layout', 'bottom_split');
   await expect(separator).toHaveAttribute('aria-orientation', 'horizontal');
   await expect(readingPane.getByRole('heading', { level: 2 })).toBeVisible();

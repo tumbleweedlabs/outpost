@@ -50,7 +50,7 @@ test.describe('Workspace storage', () => {
       await userPage.goto('/drive');
       const reports = userPage.getByRole('table', { name: 'All files list' }).getByRole('link', { name: 'Reports', exact: true });
       const folderLink = await reports.getAttribute('href');
-      await reports.dblclick();
+      await reports.click();
       await expect(userPage.getByRole('cell', { name: 'Private report.txt', exact: true })).toBeVisible();
       await expect(userPage.getByTestId('admin-nav')).toHaveCount(0);
       await page.goto(folderLink!);
@@ -197,7 +197,7 @@ test.describe('S3-compatible storage', () => {
 
       const rootTable = userPage.getByRole('table', { name: 'All files list' });
       await expect(rootTable.getByRole('link', { name: 'EmptyDir', exact: true })).toBeVisible();
-      await rootTable.getByRole('link', { name: 'Reports', exact: true }).dblclick();
+      await rootTable.getByRole('link', { name: 'Reports', exact: true }).click();
       const reports = userPage.getByRole('table', { name: 'Reports list' });
       await expect(reports.getByRole('cell', { name: 'Quarterly.txt', exact: true })).toBeVisible();
       await expect(reports.getByRole('cell', { name: '.hidden.txt', exact: true })).toHaveCount(0);
@@ -205,7 +205,7 @@ test.describe('S3-compatible storage', () => {
       const search = userPage.getByRole('searchbox', { name: 'Search Drive' });
       await search.fill('Quarterly');
       await expect(userPage.getByRole('table', { name: 'Drive search results' })
-        .getByRole('button', { name: 'Quarterly.txt', exact: true })).toBeVisible();
+        .getByRole('link', { name: 'Quarterly.txt', exact: true })).toBeVisible();
       await search.press('Escape');
 
       await reports.getByRole('checkbox', { name: 'Select Quarterly.txt', exact: true }).check();
@@ -226,7 +226,7 @@ test.describe('S3-compatible storage', () => {
       // External addition in S3 appears after manual Rescan.
       s3.put('ws/Reports/ExternalAdded.txt', 'added in s3');
       await userPage.getByTestId('nav-drive').click();
-      await userPage.getByRole('table', { name: 'All files list' }).getByRole('link', { name: 'Reports', exact: true }).dblclick();
+      await userPage.getByRole('table', { name: 'All files list' }).getByRole('link', { name: 'Reports', exact: true }).click();
       await driveControls.getByRole('button', { name: 'Details', exact: true }).click();
       await storageSync.getByRole('button', { name: 'Rescan', exact: true }).click();
       await expect(reports.getByRole('cell', { name: 'ExternalAdded.txt', exact: true })).toBeVisible();
@@ -253,7 +253,7 @@ test.describe('S3-compatible storage', () => {
       await expect(tray.getByRole('button', { name: 'Activity & Uploads', exact: true })).toHaveAttribute('aria-expanded', 'true');
       await expect(jobs.getByText('Complete', { exact: true })).toBeVisible();
       await expect(rootTable.getByRole('link', { name: 'Reports', exact: true })).toHaveCount(0);
-      await rootTable.getByRole('link', { name: 'EmptyDir', exact: true }).dblclick();
+      await rootTable.getByRole('link', { name: 'EmptyDir', exact: true }).click();
       await expect(userPage.getByRole('table', { name: 'EmptyDir list' }).getByRole('link', { name: 'Reports', exact: true })).toBeVisible();
       expect(s3.get('ws/EmptyDir/Reports/Attachment.bin')).toEqual(Buffer.from([0, 9, 255, 128]));
       expect(s3.get('ws/Reports/Attachment.bin')).toBeUndefined();

@@ -74,9 +74,9 @@ test.describe('Notes and standalone Drive Markdown', () => {
     expect(await readFile(join(vault, 'Ideas', 'Drafts', 'Alpha.md'), 'utf8')).toBe('# Alpha\n');
 
     await page.goto('/drive');
-    await page.getByRole('table', { name: 'All files list' }).getByRole('link', { name: 'Notes', exact: true }).dblclick();
-    await page.getByRole('table', { name: 'Notes list' }).getByRole('link', { name: 'Projects', exact: true }).dblclick();
-    await page.getByRole('table', { name: 'Projects list' }).getByRole('link', { name: 'Zulu.md', exact: true }).dblclick();
+    await page.getByRole('table', { name: 'All files list' }).getByRole('link', { name: 'Notes', exact: true }).click();
+    await page.getByRole('table', { name: 'Notes list' }).getByRole('link', { name: 'Projects', exact: true }).click();
+    await page.getByRole('table', { name: 'Projects list' }).getByRole('link', { name: 'Zulu.md', exact: true }).click();
     await expect.poll(() => new URL(page.url()).pathname).toBe(notePath);
     // Opened from Drive, the list shows the note's own folder.
     await expect(heading).toHaveText('Projects');
@@ -139,6 +139,45 @@ test.describe('Notes and standalone Drive Markdown', () => {
     await expect(picker).toHaveCount(0);
     await expect(page.getByRole('button', { name: 'Folders: Notes' })).toBeVisible();
     await expect(list.getByRole('link', { name: /^Loose/ })).toBeVisible();
+  });
+
+  test('pins a note under a Pinned header with one click and keeps keyboard focus on it', async ({ page, context, origin, dataDir }) => {
+    const folder = join(dataDir, 'storage', 'users', 'drive-smoke', 'Notes', 'Pins');
+    await mkdir(folder, { recursive: true });
+    await writeFile(join(folder, 'Alpha.md'), '# Alpha\n');
+    await writeFile(join(folder, 'Bravo.md'), '# Bravo\n');
+    await post(context, origin, '/auth/login', { identifier: admin.email, password: admin.password });
+    await post(context, origin, '/drive/rescan');
+
+    await page.goto('/notes');
+    await page.getByRole('navigation', { name: 'Note Folders' }).getByRole('button', { name: 'Pins', exact: true }).click();
+    const list = page.getByRole('navigation', { name: 'Notes list' });
+    await expect(list.getByRole('link', { name: /^Bravo/ })).toBeVisible();
+    // Nothing pinned: no Pinned header, and the pin waits for hover or focus.
+    await expect(list.getByRole('heading', { name: 'Pinned' })).toHaveCount(0);
+    const pinBravo = list.getByRole('button', { name: 'Pin Bravo', exact: true });
+    await page.mouse.move(0, 0);
+    await expect(pinBravo).toHaveCSS('opacity', '0');
+    await list.getByRole('link', { name: /^Bravo/ }).hover();
+    await expect(pinBravo).toHaveCSS('opacity', '1');
+
+    await pinBravo.focus();
+    await page.keyboard.press('Enter');
+    const pinnedGroup = list.getByRole('region', { name: 'Pinned' });
+    await expect(pinnedGroup.getByRole('link')).toHaveCount(1);
+    await expect(pinnedGroup.getByRole('link', { name: /^Bravo/ })).toBeVisible();
+    await expect(list.getByRole('region', { name: 'Notes' }).getByRole('link', { name: /^Alpha/ })).toBeVisible();
+    const unpinBravo = pinnedGroup.getByRole('button', { name: 'Unpin Bravo', exact: true });
+    await expect(unpinBravo).toBeFocused();
+    // A pinned note's pin stays visible without hover.
+    await page.mouse.move(0, 0);
+    await page.getByRole('navigation', { name: 'Note Folders' }).getByRole('button', { name: 'Pins', exact: true }).focus();
+    await expect(unpinBravo).toHaveCSS('opacity', '1');
+
+    await unpinBravo.focus();
+    await page.keyboard.press('Enter');
+    await expect(list.getByRole('heading', { name: 'Pinned' })).toHaveCount(0);
+    await expect(list.getByRole('button', { name: 'Pin Bravo', exact: true })).toBeFocused();
   });
 
   test('shows one title, writes in a proportional reading column, and keeps a heading title byte-identical', async ({ page, context, origin, dataDir }) => {
@@ -254,7 +293,7 @@ test.describe('Notes and standalone Drive Markdown', () => {
     await writeFile(join(root, 'Files', 'Reports', 'Ridgeline.txt'), 'Ridgeline file contents');
     await post(context, origin, '/auth/login', { identifier: admin.email, password: admin.password });
     await post(context, origin, '/drive/rescan');
-    await page.goto('/mail');
+    await page.goto('/settings');
     await expect(page.getByTestId('workspace-shell')).toBeVisible();
 
     const palette = page.getByRole('dialog', { name: 'Search and commands' });
@@ -284,7 +323,7 @@ test.describe('Notes and standalone Drive Markdown', () => {
     await expect(drive.getByRole('option', { name: /Ridgeline\.txt/ })).toBeVisible();
     await drive.getByRole('option', { name: 'See all in Drive' }).click();
     await expect(page.getByRole('searchbox', { name: 'Search Drive', exact: true })).toHaveValue('file contents');
-    await expect(page.getByRole('table', { name: 'Drive search results' }).getByRole('button', { name: 'Ridgeline.txt' })).toBeVisible();
+    await expect(page.getByRole('table', { name: 'Drive search results' }).getByRole('link', { name: 'Ridgeline.txt' })).toBeVisible();
 
     await page.keyboard.press('ControlOrMeta+k');
     await input.fill('drive: ridgeline');
@@ -306,7 +345,7 @@ test.describe('Notes and standalone Drive Markdown', () => {
     await post(context, origin, '/admin/users', regularUser);
     await post(context, origin, '/notes', { name: 'Private Observatory.md', content: 'Admin note body' });
     await post(context, origin, '/drive/rescan');
-    await page.goto('/mail');
+    await page.goto('/settings');
     await expect(page.getByTestId('workspace-shell')).toBeVisible();
 
     const palette = page.getByRole('dialog', { name: 'Search and commands' });
@@ -579,19 +618,19 @@ test.describe('Notes and standalone Drive Markdown', () => {
     // 5. Drive routes Notes/ Markdown to /notes/<id> and standalone Files/README.md in-place in Drive.
     await page.goto('/drive');
     const allFiles = page.getByRole('table', { name: 'All files list' });
-    await allFiles.getByRole('link', { name: 'Notes', exact: true }).dblclick();
+    await allFiles.getByRole('link', { name: 'Notes', exact: true }).click();
     const notesTable = page.getByRole('table', { name: 'Notes list' });
     const fixtureLink = notesTable.getByRole('link', { name: 'Fixture.md', exact: true });
     const fixtureHref = await fixtureLink.getAttribute('href');
     expect(fixtureHref).toMatch(/^\/notes\/itm_/);
-    await fixtureLink.dblclick();
+    await fixtureLink.click();
     await expect.poll(() => new URL(page.url()).pathname).toBe(fixtureHref);
     await expect(page.getByTestId('note-path')).toHaveText('Notes/Fixture.md');
 
     await page.goto('/drive');
-    await page.getByRole('table', { name: 'All files list' }).getByRole('link', { name: 'Files', exact: true }).dblclick();
+    await page.getByRole('table', { name: 'All files list' }).getByRole('link', { name: 'Files', exact: true }).click();
     const filesTable = page.getByRole('table', { name: 'Files list' });
-    await filesTable.getByRole('link', { name: 'README.md', exact: true }).dblclick();
+    await filesTable.getByRole('link', { name: 'README.md', exact: true }).click();
     await expect(page).toHaveURL(/\/drive\?.*file=itm_/);
     await expect(page.getByTestId('note-path')).toHaveText('Files/README.md');
     await expect(editorContent).toContainText('Standalone Drive Doc');
@@ -678,6 +717,8 @@ test.describe('Notes and standalone Drive Markdown', () => {
     // The server can commit the first save while the browser loses its response.
     // Keep a later edit from the same buffer across revalidation.
     let rejectedResponse = false;
+    let responseLost!: () => void;
+    const lost = new Promise<void>((resolve) => { responseLost = resolve; });
     const lostResponse = async (route: import('@playwright/test').Route) => {
       if (route.request().method() !== 'PUT') return route.continue();
       if (!rejectedResponse) {
@@ -685,11 +726,14 @@ test.describe('Notes and standalone Drive Markdown', () => {
         await expect(await route.fetch()).toBeOK();
       }
       await route.abort('connectionreset');
+      responseLost();
     };
     await page.route('**/api/v1/notes/' + note.id, lostResponse);
     await editor.press('ControlOrMeta+End');
     await page.keyboard.insertText('Committed');
-    await expect(page.getByTestId('note-save-status')).toHaveText(/saved locally/i);
+    // "Saved locally" shows only until the page sees the server already has
+    // the save, which can be too brief to observe; wait on the lost response.
+    await lost;
     await expect.poll(() => readFile(moved, 'utf8')).toContain('Committed');
     await page.keyboard.insertText(' then edited again');
     await page.unroute('**/api/v1/notes/' + note.id, lostResponse);

@@ -52,8 +52,8 @@ test('triages with the keyboard, row checkboxes and the bulk bar', async ({ page
   await row('Alder report').click();
   await expect(openRow).toContainText('Alder report');
 
-  // Shortcuts stay quiet while typing in Search Email.
-  const searchBox = page.getByRole('searchbox', { name: 'Search Email' });
+  // Shortcuts stay quiet while typing in Search mail.
+  const searchBox = page.getByRole('searchbox', { name: 'Search mail' });
   await searchBox.pressSequentially('ejy');
   await expect(searchBox).toHaveValue('ejy');
   await searchBox.fill('');
@@ -236,7 +236,7 @@ test('triages rows in All Inboxes and in search results', async ({ page, context
   await expect(rows).toHaveCount(4);
 
   // Search for a message and flag it straight from the search results list.
-  const searchBox = page.getByRole('searchbox', { name: 'Search Email' });
+  const searchBox = page.getByRole('searchbox', { name: 'Search mail' });
   await searchBox.fill('invoice');
   await expect(page.getByTestId('mail-search-results')).toBeVisible();
   await expect(row('Cedar invoice')).toBeVisible();

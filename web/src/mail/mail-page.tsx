@@ -40,7 +40,8 @@ import { MailAttachments } from './attachments';
 import { MailListEnd } from './list-end';
 import { MailHTMLBody } from './html-body';
 import { MailSourceDialog } from './source-dialog';
-import { MailSearchBox, MailSearchResults, useMailSearch, type MailSearchLink } from './search';
+import { IconButton } from '../components/ui/icon-button';
+import { MailActiveFilters, MailFilterButtons, MailSearchBox, MailSearchResults, useMailSearch, type MailSearchLink } from './search';
 import { MailLayoutPicker, useMailLayout } from './reading-layout';
 import { configuredShortcuts, type ShortcutActionId } from '../shortcuts/registry';
 import { useShortcuts } from '../shortcuts/use-shortcuts';
@@ -593,6 +594,7 @@ export function MailPage({ userID, query: filter, onQueryChange: setFilter, open
   const showMultipleAccounts = accounts.length > 1;
   const activeAccount = activeMessage ? accountsByID.get(activeMessage.account_id) : undefined;
   const isReading = selectedSummary !== null;
+  const searchBox = <MailSearchBox value={filter} onChange={setFilter} />;
 
   return (
     <PillarLayout
@@ -600,7 +602,6 @@ export function MailPage({ userID, query: filter, onQueryChange: setFilter, open
       sidebar={
         <div className="mail-sidebar" data-testid="mail-sidebar">
           <ComposeButton />
-          <MailSearchBox value={filter} onChange={setFilter} />
 
           <MailUnifiedNav
             selected={
@@ -719,12 +720,12 @@ export function MailPage({ userID, query: filter, onQueryChange: setFilter, open
               </Link>
             </div>
           </div>
-        ) : outboxOpen ? (
-          <OutboxView userID={userID} />
+        ) : outboxOpen && !search.active ? (
+          <OutboxView userID={userID} search={searchBox} />
         ) : scheduledOpen ? (
-          <ScheduledView userID={userID} accounts={accounts} zone={zone} />
+          <ScheduledView userID={userID} accounts={accounts} zone={zone} search={searchBox} />
         ) : draftsOpen ? (
-          <DraftsView userID={userID} accounts={accounts} title={headingLabel}
+          <DraftsView userID={userID} accounts={accounts} title={headingLabel} search={searchBox}
             accountID={selection.kind === 'folder' ? folders.find((f) => f.id === selection.id)?.account_id : undefined} />
         ) : (
           <MailReadingSplit
@@ -739,10 +740,11 @@ export function MailPage({ userID, query: filter, onQueryChange: setFilter, open
                     onSelectAll={checked.selectAll}
                     onClear={checked.clear}
                   />
-                  <div className="mail-list-title">
-                    <h2>{search.active ? 'Search results' : headingLabel}</h2>
-                    <span className="mail-list-count">{search.active ? search.total ?? '' : visibleRows.length}</span>
-                  </div>
+                  {/* The sidebar marks the open folder, so the list's own
+                      name is for screen readers; its top row is the search. */}
+                  <h2 className="sr-only">{search.active ? 'Search results' : headingLabel}</h2>
+                  {searchBox}
+                  <MailFilterButtons value={filter} onChange={setFilter} />
                   <MailLayoutPicker
                     prefs={readingLayout}
                     onChange={(next) => {
@@ -753,17 +755,16 @@ export function MailPage({ userID, query: filter, onQueryChange: setFilter, open
                       }
                     }}
                   />
-                  <button
-                    type="button"
-                    className="icon-button"
-                    title="Sync now"
-                    aria-label="Sync now"
+                  <IconButton
+                    icon={RefreshCw}
+                    label="Sync now"
+                    size={15}
+                    className={syncAccount.isPending ? 'mail-sync-button mail-spinning' : 'mail-sync-button'}
                     disabled={syncAccount.isPending || accounts.length === 0}
                     onClick={handleSyncAll}
-                  >
-                    <RefreshCw size={15} className={syncAccount.isPending ? 'mail-spin' : undefined} aria-hidden="true" />
-                  </button>
+                  />
                 </header>
+                <MailActiveFilters value={filter} onChange={setFilter} />
 
                 {checked.ids.size > 0 && (
                   <MailBulkBar
