@@ -36,10 +36,10 @@ type Page<T> = { items: T[] | null; next_cursor: string | null };
 const viewNames = { day: 'Day', week: 'Week', month: 'Month', agenda: 'Agenda' };
 const narrowQuery = '(width < 768px)';
 type EventTiming = { createTime?: GridCreateTime; timeChange?: GridTimeChange; createDetails?: CreateDetails };
-type EventForm = { selection: Event | 'new' } & EventTiming;
+type EventForm = { selection: Event | 'new'; anchor?: HTMLElement | null; startEditing?: boolean } & EventTiming;
 
-function eventFormKey({ selection, timeChange }: EventForm) {
-  return selection === 'new' ? 'new' : JSON.stringify([selection.id, selection.recurrence_id, timeChange]);
+function eventFormKey({ selection, timeChange, startEditing }: EventForm) {
+  return selection === 'new' ? 'new' : JSON.stringify([selection.id, selection.recurrence_id, timeChange, startEditing]);
 }
 
 function subscribeToWidth(notify: () => void) {
@@ -174,7 +174,9 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
   });
   const linkedEvent = listedEvent ?? (search.event ? fetchedEvent.data : undefined);
   const linkMissing = !!search.event && fetchedEvent.error instanceof APIError && fetchedEvent.error.status === 404;
-  const linkedForm = useMemo(() => linkedEvent ? { selection: linkedEvent } : undefined, [linkedEvent]);
+  // A search result opens its event beside the result it came from.
+  const [linkAnchor, setLinkAnchor] = useState<HTMLElement | null>(null);
+  const linkedForm = useMemo(() => linkedEvent ? { selection: linkedEvent, anchor: linkAnchor } : undefined, [linkedEvent, linkAnchor]);
   const eventForm = search.event ? linkedForm : localEvent;
   const [importOpen, setImportOpen] = useState(false);
   const [pending, setPending] = useState(false);
@@ -233,10 +235,12 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
     onNavigate({ view: search.view, date: search.date, q: search.q });
   }, [onNavigate, search.view, search.date, search.q]);
 
-  const openEvent = useCallback((selection: Event | 'new', timing?: EventTiming) => {
+  const openEvent = useCallback((selection: Event | 'new', timing?: EventTiming & { edit?: boolean }) => {
     returnFocus.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     retry.current = undefined;
-    setEventForm({ selection, ...timing });
+    const { edit, ...rest } = timing ?? {};
+    const anchor = returnFocus.current && returnFocus.current !== document.body ? returnFocus.current : null;
+    setEventForm({ selection, anchor, startEditing: edit, ...rest });
     setDraft(undefined);
     if (selection !== 'new') setSelected(selection.id);
     setCalendarForm(undefined);
@@ -575,6 +579,7 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
             calendars={calendars.data ?? []} initialQuery={search.q ?? ''} location={search}
             project={clock.project} close={closeSearch} onSelect={() => {
               returnFocus.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+              setLinkAnchor(returnFocus.current);
               retry.current = undefined;
               setError('');
             }} />
