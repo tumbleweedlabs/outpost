@@ -36,5 +36,5 @@ function notePreviewText(prefix: string): string {
 
 export default function NotePreviewText({ markdown }: { markdown: string }) {
   const text = notePreviewText(markdown);
-  return text ? <span className="notes-preview">{text}</span> : null;
+  return <span className="notes-preview" data-empty={text ? undefined : true}>{text || 'No additional text'}</span>;
 }
