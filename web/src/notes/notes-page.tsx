@@ -1,25 +1,27 @@
 import { useMutation, useQueryClient } from '@tanstack/react-query';
-import { Outlet, useNavigate, useParams } from '@tanstack/react-router';
+import { Outlet, useNavigate, useParams, useRouter } from '@tanstack/react-router';
 import { BookOpen, ChevronDown, LayoutTemplate, SquarePen } from 'lucide-react';
 import { useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { apiClient } from '../api/client';
-import { APIError, checkResponse } from '../api/result';
+import { APIError, checkResponse, requireData } from '../api/result';
 import { EmptyState } from '../components/ui/empty-state';
 import { IconButton } from '../components/ui/icon-button';
 import { Popover } from '../components/ui/popover';
+import { showToast } from '../components/ui/toast';
 import { isIndexing, useListing } from '../drive/listing';
-import { runDriveAction } from '../drive/organize';
+import { DriveOrganizeDialog, runDriveAction } from '../drive/organize';
 import { canTransferTo } from '../drive/transfer';
 import { useDriveUploads } from '../drive/uploads';
 import { PillarLayout } from '../shell/pillar-frame';
 import { pillars } from '../shell/pillars';
 import {
-  createNoteRequest, newIdempotencyKey, useNoteFolderStatus,
+  createNoteRequest, getNoteRequest, newIdempotencyKey, toMarkdownFilename, useNoteFolderStatus,
   type ListedNote, type NoteDocument, type NoteFolder,
 } from './api';
+import type { NoteMenuActions } from './note-actions';
 import { NotesFolderPane } from './folder-pane';
 import { NoteRows, type FolderNavigation, type NotesView } from './navigation';
-import { NoteEditorPane } from './note-editor-pane';
+import { NoteEditorPane, type NoteEditorHandle } from './note-editor-pane';
 import { NotesViewMenu, useNotesPreferences } from './preferences';
 import { TagBrowser } from './tag-browser';
 import { isNoteSearchActive, NoteSearchBox, NoteSearchResultList, type NoteSearchParams } from './search';
@@ -37,10 +39,16 @@ const narrowQuery = '(width < 1100px)';
 export function NotesPage({ userID, search }: { userID: string; search: NoteSearchParams }) {
   const { noteId: noteID } = useParams({ strict: false });
   const navigate = useNavigate();
+  const router = useRouter();
   const queryClient = useQueryClient();
   const { canWrite, canDelete, readOnly } = useDriveUploads();
   const narrow = useMediaQuery(narrowQuery);
-  const [justCreatedID, setJustCreatedID] = useState<string | null>(null);
+  // A note whose title gets focus once it opens: a new note, or one picked to rename.
+  const [focusTitleID, setFocusTitleID] = useState<string | null>(null);
+  const [rowFocus, setRowFocus] = useState<string>();
+  const [moving, setMoving] = useState<ListedNote>();
+  const editor = useRef<NoteEditorHandle>(null);
+  const deleting = useRef(false);
   const [openFolders, setOpenFolders] = useState<Record<string, boolean>>({});
   const [pickerOpen, setPickerOpen] = useState(false);
   const [templateParent, setTemplateParent] = useState<string>();
@@ -119,14 +127,14 @@ export function NotesPage({ userID, search }: { userID: string; search: NoteSear
   const createNote = useMutation({
     mutationFn: (parentID: string) => createNoteRequest({ parentID, idempotencyKey: newIdempotencyKey() }),
     onSuccess: (created) => {
-      setJustCreatedID(created.id);
+      setFocusTitleID(created.id);
       void refresh();
       void navigate({ to: '/notes/$noteId', params: { noteId: created.id }, search: { in: search.in } });
     },
   });
 
   const pin = useMutation({
-    mutationFn: async (note: ListedNote) => {
+    mutationFn: async (note: Pick<ListedNote, 'id' | 'pinned'>) => {
       checkResponse(await apiClient.PUT('/api/v1/notes/{id}/pin', {
         params: { path: { id: note.id } }, body: { pinned: !note.pinned },
       }));
@@ -139,6 +147,126 @@ export function NotesPage({ userID, search }: { userID: string; search: NoteSear
       runDriveAction({ kind: 'move', items: [note] }, folder.id),
     onSuccess: refresh,
   });
+
+  function openNote(id: string, replace = false) {
+    return navigate({ to: '/notes/$noteId', params: { noteId: id }, search: { in: search.in }, replace });
+  }
+
+  /** The note after this one in the list, or the one before it when it is last. */
+  function neighbour(id: string) {
+    const ids = [...document.querySelectorAll<HTMLElement>('[data-testid="notes-list"] [data-note-id]')]
+      .map((row) => row.dataset.noteId);
+    const index = ids.indexOf(id);
+    return index < 0 ? undefined : ids[index + 1] ?? ids[index - 1];
+  }
+
+  /** The list's copy of a note, which knows whether it is pinned. */
+  function listed(id: string) {
+    for (const [, data] of queryClient.getQueriesData<{ pages: { items?: ListedNote[] }[] }>({ queryKey: ['notes', userID, 'list'] })) {
+      const found = data?.pages.flatMap((page) => page.items ?? []).find((note) => note.id === id);
+      if (found) return found;
+    }
+    return undefined;
+  }
+
+  /** `fromList`: the delete came from a list row, so focus moves on to the next row. */
+  async function removeNote(note: { id: string; title: string }, fromList: boolean) {
+    if (deleting.current) return;
+    deleting.current = true;
+    try {
+      await trashNote(note, fromList);
+    } finally {
+      deleting.current = false;
+    }
+  }
+
+  async function trashNote(note: { id: string; title: string }, fromList: boolean) {
+    const open = note.id === noteID;
+    // Search results are not the folder list, so a deleted result has no neighbour to open.
+    const next = searching ? undefined : neighbour(note.id);
+    if (open) {
+      if (editor.current && !(await editor.current.flush())) {
+        showToast({ message: 'Finish saving the note before deleting it.', tone: 'error' });
+        return;
+      }
+      // Leave the note before it goes, through the usual unsaved-edits check,
+      // so nothing can be typed into it once it is in Trash.
+      await (next ? openNote(next, true) : navigate({ to: '/notes', search, replace: true }));
+      if (router.state.location.pathname.endsWith('/' + note.id)) return;
+    }
+    let queued = false;
+    try {
+      const response = await apiClient.POST('/api/v1/drive/trash', { body: { item_ids: [note.id] } });
+      checkResponse(response);
+      queued = response.response.status === 202;
+    } catch (reason) {
+      showToast({ message: 'Could not delete the note.', detail: reason instanceof Error ? reason.message : undefined, tone: 'error' });
+      return;
+    }
+    void refresh();
+    if (fromList && next) setRowFocus(next);
+    if (queued) {
+      // Storage finishes the delete later, so there is nothing to restore yet.
+      showToast({ message: 'Delete queued in Activity & Uploads.', detail: 'Restore it from Drive Trash if you need it back.' });
+      return;
+    }
+    showToast({ message: `Moved “${note.title}” to Trash`, action: { label: 'Undo', run: () => void restoreNote(note, open) } });
+  }
+
+  async function restoreNote(note: { id: string; title: string }, reopen: boolean) {
+    // Focus goes to the restored row, unless the user has moved on to typing in a note.
+    const typing = document.activeElement?.closest('[data-testid="note-editor-pane"]') != null;
+    try {
+      const result = requireData(await apiClient.POST('/api/v1/drive/trash/{id}/restore', { params: { path: { id: note.id } } }));
+      if ('job_id' in result) {
+        showToast({ message: 'Restore queued in Activity & Uploads.' });
+        return;
+      }
+    } catch (reason) {
+      showToast({ message: `Could not restore “${note.title}”.`, detail: reason instanceof APIError ? reason.message : undefined, tone: 'error' });
+      return;
+    }
+    await refresh();
+    if (reopen) void openNote(note.id);
+    if (!typing) setRowFocus(note.id);
+  }
+
+  const duplicate = useMutation({
+    mutationFn: async (id: string) => {
+      if (id === noteID && editor.current && !(await editor.current.flush())) throw new Error('Finish saving the note before duplicating it.');
+      const source = await getNoteRequest(id);
+      return createNoteRequest({
+        parentID: source.parent_id, name: toMarkdownFilename(`${source.title} copy`), content: source.content,
+        autoNumber: true, idempotencyKey: newIdempotencyKey(),
+      });
+    },
+    onSuccess: (created) => {
+      void refresh();
+      void openNote(created.id);
+    },
+  });
+
+  function menuFor(note: { id: string; title: string; parent_id?: string | null }, pinned: boolean, fromList: boolean): NoteMenuActions {
+    const open = note.id === noteID;
+    return {
+      pinned,
+      pin: () => pin.mutate({ id: note.id, pinned }),
+      rename: canDelete ? () => {
+        if (open && editor.current) editor.current.focusTitle();
+        else {
+          setFocusTitleID(note.id);
+          void openNote(note.id);
+        }
+      } : undefined,
+      duplicate: canWrite ? () => duplicate.mutate(note.id) : undefined,
+      move: canDelete ? () => {
+        if (open && editor.current) editor.current.openMove();
+        else setMoving(listed(note.id));
+      } : undefined,
+      showInDrive: () => void navigate({ to: '/drive', search: { folder: note.parent_id || undefined, preview: note.id } }),
+      remove: canDelete ? () => void removeNote(note, fromList) : undefined,
+    };
+  }
 
   const revealNote = useCallback((note: NoteDocument) => {
     if (note.parent_id) setOpenedNote({ id: note.id, parent: note.parent_id });
@@ -199,7 +327,7 @@ export function NotesPage({ userID, search }: { userID: string; search: NoteSear
 
   const title = view.kind === 'all' ? 'All notes' : view.folder.name;
   const count = view.kind === 'all' ? totalCount : counts.get(view.folder.id) ?? 0;
-  const error = today.error ?? createNote.error ?? pin.error ?? dropMove.error ?? prefs.error;
+  const error = today.error ?? createNote.error ?? pin.error ?? dropMove.error ?? duplicate.error ?? prefs.error;
   const listPane = (
     <section className="notes-list-pane" aria-labelledby="notes-list-heading" data-testid="notes-list-pane">
       <header className="notes-list-header">
@@ -243,7 +371,8 @@ export function NotesPage({ userID, search }: { userID: string; search: NoteSear
               event.dataTransfer.effectAllowed = 'move';
               event.dataTransfer.setData('text/plain', note.title);
             }}
-            endDrag={() => { draggedNote.current = null; }} />
+            endDrag={() => { draggedNote.current = null; }}
+            actions={(note) => menuFor(note, note.pinned, true)} focusID={rowFocus} onFocused={() => setRowFocus(undefined)} />
         </nav>
       )}
     </section>
@@ -256,7 +385,8 @@ export function NotesPage({ userID, search }: { userID: string; search: NoteSear
         {listPane}
         {noteID ? (
           <NoteEditorPane key={noteID} userID={userID} itemID={noteID} surface="notes" onOpen={revealNote} highlight={search.q}
-            autoFocusTitle={justCreatedID === noteID} onTitleFocused={() => setJustCreatedID(null)} />
+            autoFocusTitle={focusTitleID === noteID} onTitleFocused={() => setFocusTitleID(null)} handleRef={editor}
+            menu={(doc) => menuFor(doc, listed(doc.id)?.pinned ?? false, false)} />
         ) : (
           <section className="work-surface pillar-surface notes-empty-surface" aria-label="Notes">
             <EmptyState icon={BookOpen} message={empty ? 'Workspace Notes folder unavailable' : 'Select a note'}
@@ -271,6 +401,12 @@ export function NotesPage({ userID, search }: { userID: string; search: NoteSear
             void refresh();
             void navigate({ to: '/notes/$noteId', params: { noteId: note.id }, search: { in: search.in } });
           },
+        }} />}
+      {moving && <DriveOrganizeDialog userID={userID} action={{ kind: 'move', items: [moving] }}
+        close={() => setMoving(undefined)} refresh={refresh}
+        submit={async (_, destination) => {
+          await runDriveAction({ kind: 'move', items: [moving] }, destination);
+          await refresh();
         }} />}
       <Outlet />
     </PillarLayout>

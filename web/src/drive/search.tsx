@@ -1,6 +1,6 @@
 import { useInfiniteQuery, type InfiniteData, type QueryKey } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
-import { ListFilter, Search, X } from 'lucide-react';
+import { Folder, ListFilter, Search, X } from 'lucide-react';
 import { Fragment, useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { apiClient } from '../api/client';
 import { APIError, requireData } from '../api/result';
@@ -116,11 +116,9 @@ function formatHitType(hit: SearchHit): string {
 }
 
 export function DriveSearchBar({
-  params, folder, folderLabel, inTrash, allowTrash, onChange, onClear,
+  params, inTrash, allowTrash, onChange, onClear,
 }: {
   params: DriveSearchParams;
-  folder?: string;
-  folderLabel?: string;
   inTrash: boolean;
   allowTrash: boolean;
   onChange: (next: DriveSearchParams) => void;
@@ -238,13 +236,11 @@ export function DriveSearchBar({
         </div>
       </form>
       <Menu side="bottom" trigger={<MenuTrigger render={<IconButton icon={ListFilter} label="Search filters"
-        data-active={!!(params.type || params.scope || params.hidden) || undefined} />} />}>
+        data-active={!!(params.type || params.scope === 'trash' || params.hidden) || undefined} />} />}>
         {typeChips.map((chip) => (
           <BaseMenu.CheckboxItem key={chip.value} className="menu-item drive-search-filter" checked={params.type === chip.value}
             closeOnClick onCheckedChange={() => toggleType(chip.value)}>{chip.label}</BaseMenu.CheckboxItem>
         ))}
-        {folder && folderLabel && <BaseMenu.CheckboxItem className="menu-item drive-search-filter"
-          checked={params.scope === 'folder'} closeOnClick onCheckedChange={() => toggleScope('folder')}>In <bdi>{folderLabel}</bdi></BaseMenu.CheckboxItem>}
         {allowTrash && !inTrash && <BaseMenu.CheckboxItem className="menu-item drive-search-filter"
           checked={params.scope === 'trash'} closeOnClick onCheckedChange={() => toggleScope('trash')}>In Trash</BaseMenu.CheckboxItem>}
         <BaseMenu.CheckboxItem className="menu-item drive-search-filter" checked={!!params.hidden}
@@ -285,13 +281,14 @@ export function useDriveSearchResults(userID: string, params: DriveSearchParams,
   };
 }
 
-export function DriveSearchResults({ results, selection, contextActions, renderName, onSortChange, onClear }: {
+export function DriveSearchResults({ results, selection, contextActions, renderName, onSortChange, scope }: {
   results: ReturnType<typeof useDriveSearchResults>;
   selection?: DriveEntrySelection;
   contextActions: ReactNode;
   renderName: (hit: SearchHit, name: ReactNode) => ReactNode;
   onSortChange: (sort: DriveSearchSort) => void;
-  onClear: () => void;
+  /** Where to search, when there is a current folder to narrow to. All of Drive is the default. */
+  scope?: { folderLabel: string; inFolder: boolean; set: (inFolder: boolean) => void };
 }) {
   const { query, sort, hits, totalCount } = results;
   const indexing = isIndexing(query.error);
@@ -338,7 +335,11 @@ export function DriveSearchResults({ results, selection, contextActions, renderN
                     <p className="drive-search-snippet"><bdi><HighlightedTextView value={hit.body_snippet} /></bdi></p>
                   )}
                 </th>
-                <td className="drive-search-path"><bdi><HighlightedTextView value={hit.path_highlight} /></bdi></td>
+                <td className="drive-search-path">{hit.in_trash
+                  ? <bdi><HighlightedTextView value={hit.path_highlight} /></bdi>
+                  : <Link to="/drive" search={{ folder: hit.parent_id || undefined, select: hit.id }} className="drive-row-link" aria-label={'Go to folder ' + (hit.path.split('/').slice(0, -1).join('/') || 'All files')}>
+                    <bdi><HighlightedTextView value={hit.path_highlight} /></bdi>
+                  </Link>}</td>
                 <td>{formatHitType(hit)}</td>
                 <td>{hit.kind === 'file' || hit.in_trash ? formatSize(hit.size_bytes) : null}</td>
                 <td>{listTime(hit.in_trash ? hit.expires_at : hit.modified_at)}</td>
@@ -354,6 +355,14 @@ export function DriveSearchResults({ results, selection, contextActions, renderN
     <div className="drive-search-results">
       <div className="drive-search-toolbar">
         <p className="drive-search-summary" role="status">{summary}</p>
+        {scope && (
+          <div className="drive-search-scope" role="group" aria-label="Search in">
+            <button type="button" className="drive-chip" aria-pressed={!scope.inFolder} onClick={() => scope.set(false)}>All of Drive</button>
+            <button type="button" className="drive-chip" aria-pressed={scope.inFolder} onClick={() => scope.set(true)}>
+              <Folder size={14} aria-hidden="true" /><bdi>{scope.folderLabel}</bdi>
+            </button>
+          </div>
+        )}
         <div className="drive-search-controls">
           <label className="drive-sort">
             Sort results
@@ -365,7 +374,6 @@ export function DriveSearchResults({ results, selection, contextActions, renderN
               <option value="size">Size</option>
             </select>
           </label>
-          <button type="button" className="secondary-button" onClick={onClear}>Clear search</button>
         </div>
       </div>
 

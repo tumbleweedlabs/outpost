@@ -20,7 +20,7 @@ import {
   type BirthdayOccurrence, type CalendarEvent as Event, type CalendarResource as Calendar, type CalendarSearch, type CalendarView, type ScheduledEvent,
 } from './dates';
 import { EventDialog, type CreateDetails } from './event-dialog';
-import { changeEventTiming, getCalendarEvent } from './event-mutation';
+import { changeEventTiming, getCalendarEvent, patchCalendarEvent } from './event-mutation';
 import type { GridCreateTime, GridTimeChange } from './event-timing';
 import { CalendarColorChoice } from './color-choice';
 import { CalendarImportDialog } from './import-dialog';
@@ -28,18 +28,21 @@ import { MiniMonth } from './mini-month';
 import { nextCalendarColor } from './palette';
 import { AgendaList, calendarColor, MonthGrid, TimeGrid } from './schedule';
 import { QuickCreate, type CreateDraft } from './quick-create';
+import { showToast } from '../components/ui/toast';
+import { deletePending, deleteWithUndo, usePendingDeletes, type PendingDelete } from './pending-deletes';
 import { wallTime } from './quick-time';
 import { CalendarSearchPanel } from './search';
+import { zoneLabel } from './time-zones';
 import './calendar.css';
 
 type Page<T> = { items: T[] | null; next_cursor: string | null };
 const viewNames = { day: 'Day', week: 'Week', month: 'Month', agenda: 'Agenda' };
 const narrowQuery = '(width < 768px)';
 type EventTiming = { createTime?: GridCreateTime; timeChange?: GridTimeChange; createDetails?: CreateDetails };
-type EventForm = { selection: Event | 'new'; anchor?: HTMLElement | null; startEditing?: boolean } & EventTiming;
+type EventForm = { selection: Event | 'new'; anchor?: HTMLElement | null; startAction?: 'edit' | 'delete' } & EventTiming;
 
-function eventFormKey({ selection, timeChange, startEditing }: EventForm) {
-  return selection === 'new' ? 'new' : JSON.stringify([selection.id, selection.recurrence_id, timeChange, startEditing]);
+function eventFormKey({ selection, timeChange, startAction }: EventForm) {
+  return selection === 'new' ? 'new' : JSON.stringify([selection.id, selection.recurrence_id, timeChange, startAction]);
 }
 
 function subscribeToWidth(notify: () => void) {
@@ -50,6 +53,28 @@ function subscribeToWidth(notify: () => void) {
 
 function narrowScreen() {
   return window.matchMedia(narrowQuery).matches;
+}
+
+// The period as the toolbar names it: "December 2026", or "Nov 29 – Dec 5"
+// when the days span two months.
+function periodTitle(date: string, view: CalendarView, days: string[]) {
+  if (view === 'day') return formatDate(date, { month: 'long', day: 'numeric', year: 'numeric' });
+  const first = view === 'month' ? date : days[0]!;
+  const last = view === 'month' ? date : days.at(-1)!;
+  if (first.slice(0, 7) === last.slice(0, 7)) return formatDate(first, { month: 'long', year: 'numeric' });
+  const compact = { month: 'short', day: 'numeric' } as const;
+  if (first.slice(0, 4) === last.slice(0, 4)) return formatDate(first, compact) + ' – ' + formatDate(last, compact);
+  return formatDate(first, { ...compact, year: 'numeric' }) + ' – ' + formatDate(last, { ...compact, year: 'numeric' });
+}
+
+// A zone's short name, such as "PST", or its offset where it has none.
+function zoneAbbreviation(zone: string) {
+  try {
+    return new Intl.DateTimeFormat('en-US', { timeZone: zone, timeZoneName: 'short' }).formatToParts(new Date())
+      .find(({ type }) => type === 'timeZoneName')?.value ?? zone;
+  } catch {
+    return zone;
+  }
 }
 
 function rangeLabel(date: string, view: CalendarView, days: string[]) {
@@ -156,6 +181,10 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
   const [draft, setDraft] = useState<CreateDraft>();
   // The event last opened or created, highlighted on the grid.
   const [selected, setSelected] = useState<string>();
+  // The occurrence behind the highlight, for the Delete key.
+  const selectedEvent = useRef<Event>(undefined);
+  // Deleted events stay hidden while their Undo toasts are open.
+  const deletes = usePendingDeletes();
   const focusSelected = useRef(false);
   // Reminder and Command Palette links usually point into the loaded period.
   // Search results and other links outside it are read directly.
@@ -235,14 +264,17 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
     onNavigate({ view: search.view, date: search.date, q: search.q });
   }, [onNavigate, search.view, search.date, search.q]);
 
-  const openEvent = useCallback((selection: Event | 'new', timing?: EventTiming & { edit?: boolean }) => {
+  const openEvent = useCallback((selection: Event | 'new', timing?: EventTiming & { edit?: boolean; remove?: boolean }) => {
     returnFocus.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     retry.current = undefined;
-    const { edit, ...rest } = timing ?? {};
+    const { edit, remove, ...rest } = timing ?? {};
     const anchor = returnFocus.current && returnFocus.current !== document.body ? returnFocus.current : null;
-    setEventForm({ selection, anchor, startEditing: edit, ...rest });
+    setEventForm({ selection, anchor, startAction: remove ? 'delete' : edit ? 'edit' : undefined, ...rest });
     setDraft(undefined);
-    if (selection !== 'new') setSelected(selection.id);
+    if (selection !== 'new') {
+      setSelected(selection.id);
+      selectedEvent.current = selection;
+    }
     setCalendarForm(undefined);
     if (search.event) closeLinkedEvent();
     setError('');
@@ -358,6 +390,7 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
       case 'calendar.week': if (!narrow) goToView('week'); break;
       case 'calendar.month': if (!narrow) goToView('month'); break;
       case 'calendar.agenda': goToView('agenda'); break;
+      case 'calendar.delete': deleteSelectedKey.current(); break;
     }
   }, [shellAction, pending, eventForm, calendarForm, importOpen, searching, canCreate, openEvent, goToDate, goToView, today, date, view, narrow]);
   useShortcuts(onShortcut, overlay !== null, shortcuts);
@@ -447,6 +480,48 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
     }, 'preferences');
   }
 
+  // Takes an event off the Calendar at once and sends the delete when its
+  // Undo toast closes. The selection goes first, so nothing asks for the
+  // deleted event again.
+  function deleteEvent(item: PendingDelete) {
+    setSelected(undefined);
+    selectedEvent.current = undefined;
+    closeForms();
+    deleteWithUndo(item, async () => {
+      client.removeQueries({ queryKey: ['calendar', userID, 'event', item.id] });
+      await client.invalidateQueries({ queryKey: ['calendar', userID] });
+    });
+  }
+
+  // Deletes the selected event, or the occurrence of it that has focus, only
+  // while it shows in the current period.
+  function deleteSelected(occurrence?: string) {
+    const opened = selectedEvent.current;
+    if (!opened || opened.id !== selected || busy.current || eventForm || calendarForm) return;
+    const recurrenceID = occurrence ?? opened.recurrence_id;
+    const event = scheduled.find((item): item is ScheduledEvent => !('contactID' in item) &&
+      item.event.id === opened.id && item.event.recurrence_id === recurrenceID)?.event;
+    if (!event) return;
+    if (!calendars.data?.some((calendar) => calendar.id === event.calendar_id && !calendar.read_only)) return;
+    openEvent(event, { remove: true });
+  }
+
+  const deleteSelectedKey = useRef(deleteSelected);
+  deleteSelectedKey.current = deleteSelected;
+  // Backspace deletes too while the selected event has focus, as on keyboards
+  // with no Delete key.
+  useEffect(() => {
+    const onKey = (key: KeyboardEvent) => {
+      if (key.key !== 'Backspace' || key.defaultPrevented || key.altKey || key.ctrlKey || key.metaKey || key.shiftKey) return;
+      const card = key.target instanceof Element ? key.target.closest<HTMLElement>('.calendar-event[data-selected]') : null;
+      if (!card) return;
+      key.preventDefault();
+      deleteSelectedKey.current(card.dataset.occurrence);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, []);
+
   function eventSaved(saved: components['schemas']['CalendarEventDocument']) {
     const day = clock.project(saved.start).slice(0, 10);
     if (!days.includes(day)) savedDay.current = day;
@@ -458,14 +533,25 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
       openEvent(event, { timeChange });
       return;
     }
+    let undo: (() => void) | undefined;
     void save(async () => {
-      await changeEventTiming(event, await getCalendarEvent(event.id), timeChange, clock.zone);
-    }, 'grid');
+      const before = await getCalendarEvent(event.id);
+      const changed = await changeEventTiming(event, before, timeChange, clock.zone);
+      // Undo puts the old times back on the same event.
+      // An event that had no end of its own gets none back.
+      const body = timeChange.kind === 'resize' ? { end: before.wall_end ?? '' }
+        : { start: before.wall_start, ...(before.wall_end ? { end: before.wall_end } : {}) };
+      undo = () => void save(async () => { await patchCalendarEvent(changed, body); }, 'grid');
+    }, 'grid').then(() => {
+      // Offered once the Calendar has reloaded, so Undo never finds it still saving.
+      if (undo) showToast({ message: timeChange.kind === 'resize' ? 'Event resized' : 'Event moved', action: { label: 'Undo', run: undo } });
+    });
   }
 
   const scheduled = useMemo(() => scheduleEvents(
-    events.data?.items ?? [], calendars.data ?? [], clock.project, showBirthdays ? birthdays.data : undefined,
-  ), [events.data, calendars.data, clock, showBirthdays, birthdays.data]);
+    (events.data?.items ?? []).filter((item) => !deletePending(deletes, item)),
+    calendars.data ?? [], clock.project, showBirthdays ? birthdays.data : undefined,
+  ), [events.data, calendars.data, clock, showBirthdays, birthdays.data, deletes]);
   const timeZones = useMemo(() => [...new Set([
     'UTC', browserZone, clock.zone, ...(prefs?.calendar_timezone ? [prefs.calendar_timezone] : []), ...Intl.supportedValuesOf('timeZone'),
   ])].sort(), [browserZone, clock.zone, prefs?.calendar_timezone]);
@@ -585,6 +671,13 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
             }} />
         ) : <>
           <header className="calendar-toolbar">
+            <div className="calendar-title">
+              <h2 id="calendar-view-heading" aria-label={periodTitle(date, view, days) + ', ' + viewNames[view]}>{periodTitle(date, view, days)}</h2>
+              {/* Times follow the browser's zone unless the User chose another. */}
+              {clock.zone !== browserZone && <span className="calendar-zone-badge" title={zoneLabel(clock.zone)}>
+                <span className="sr-only">Times in {zoneLabel(clock.zone)}: </span><span aria-hidden="true">{zoneAbbreviation(clock.zone)}</span>
+              </span>}
+            </div>
             <div className="calendar-period" role="group" aria-label="Calendar period">
               <button type="button" className="icon-button" aria-label="Previous period" onClick={() => goToDate(stepDate(date, view, -1))}>
                 <ChevronLeft size={18} aria-hidden="true" />
@@ -600,7 +693,7 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
                   onClick={() => goToView(option)}>{viewNames[option]}</button>
               ))}
             </div>}
-            <button type="button" className="secondary-button" ref={searchButton} onClick={() => setSearchOpen(true)}>
+            <button type="button" className="secondary-button calendar-search-button" ref={searchButton} onClick={() => setSearchOpen(true)}>
               <Search size={16} aria-hidden="true" />Search events
             </button>
             <button type="button" className="primary-button calendar-new-event" ref={newEventButton}
@@ -609,11 +702,7 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
               <button type="button" className="secondary-button" disabled={pending} onClick={() => openCalendar('new')}>Create calendar</button>
             )}
           </header>
-          <div className="calendar-range">
-            <h2 id="calendar-view-heading">{viewNames[view]}</h2>
-            <p aria-live="polite">{rangeLabel(date, view, days)}</p>
-            <span>{clock.zone}</span>
-          </div>
+          <p className="sr-only" aria-live="polite">{rangeLabel(date, view, days)}</p>
           {(calendars.isError || events.isError) && <p role="alert">Could not load Calendar.</p>}
           {events.data?.incomplete && <p role="status">Some imported series may be incomplete or show approximate times in this period.</p>}
           {(calendars.isPending || events.isPending) && <p role="status">Loading Calendar…</p>}
@@ -647,7 +736,7 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
           onClose={() => setImportOpen(false)} retryKey={retryKey} />
         {eventForm && <EventDialog key={eventFormKey(eventForm)} {...eventForm} userID={userID} calendars={calendars.data ?? []}
           date={date} timezone={clock.zone} timeZones={timeZones} format={format} pending={pending} error={error}
-          onClose={closeForms} onSaved={eventSaved} save={save} retryKey={retryKey} />}
+          onClose={closeForms} onSaved={eventSaved} onDelete={deleteEvent} save={save} retryKey={retryKey} />}
         {!searching && calendars.isSuccess && events.isSuccess && (
           view === 'agenda' ? <AgendaList {...schedule} loading={showBirthdays && birthdays.isPending} />
             : view === 'month' ? <MonthGrid {...schedule} {...{ date, onDay }} />

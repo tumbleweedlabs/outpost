@@ -4,6 +4,7 @@ import { lazy, Suspense, useLayoutEffect, useRef, type DragEvent, type ReactNode
 import { RelativeTime } from '../components/ui/relative-time';
 import { isIndexing, useListing } from '../drive/listing';
 import { useNotesList, type ListedNote, type NoteFolder, type NotesSort } from './api';
+import { NoteContextMenu, NoteMenuButton, type NoteMenuActions } from './note-actions';
 
 const NotePreviewText = lazy(() => import('./preview-text'));
 
@@ -80,9 +81,16 @@ export interface NoteListProps {
   pinPending: boolean;
   startDrag: (event: DragEvent, note: ListedNote) => void;
   endDrag: () => void;
+  /** The ⋯ and right-click actions for a row. Delete on a focused row runs its `remove`. */
+  actions: (note: ListedNote) => NoteMenuActions;
+  /** A row to move keyboard focus to once it shows, such as the next note after a delete. */
+  focusID?: string;
+  onFocused: () => void;
 }
 
-export function NoteRows({ userID, sort, view, comfortable, noteID, linkIn, pin, pinPending, startDrag, endDrag }: NoteListProps) {
+export function NoteRows({
+  userID, sort, view, comfortable, noteID, linkIn, pin, pinPending, startDrag, endDrag, actions, focusID, onFocused,
+}: NoteListProps) {
   const parentID = view.kind === 'folder' ? view.folder.id : undefined;
   const query = useNotesList(userID, sort, parentID, Boolean(parentID), true);
   const notes = query.data?.pages.flatMap((page) => page.items ?? []) ?? [];
@@ -101,6 +109,13 @@ export function NoteRows({ userID, sort, view, comfortable, noteID, linkIn, pin,
     if (!note) return;
     const button = groups.current?.querySelector<HTMLButtonElement>(`[data-note-id="${CSS.escape(target.id)}"] .notes-pin`);
     if (button && button !== document.activeElement) button.focus();
+  });
+  useLayoutEffect(() => {
+    if (!focusID) return;
+    const link = groups.current?.querySelector<HTMLElement>(`[data-note-id="${CSS.escape(focusID)}"] .notes-list-link`);
+    if (!link) return;
+    link.focus();
+    onFocused();
   });
   if (query.isPending) return <p className="notes-list-status">Loading notes…</p>;
   if (isIndexing(query.error)) return <p className="notes-list-status">Indexing notes…</p>;
@@ -134,17 +149,35 @@ export function NoteRows({ userID, sort, view, comfortable, noteID, linkIn, pin,
         }}>
         <Pin size={15} aria-hidden="true" fill={note.pinned ? 'currentColor' : 'none'} />
       </button>
+      <NoteMenuButton title={note.title} actions={actions(note)} className="notes-row-menu" />
     </li>
   );
   return (
     <>
       {notes.length > 0 && (
-        <div className="notes-list-groups" ref={groups} data-testid="notes-list" data-layout={comfortable ? 'comfortable' : 'compact'}>
-          {pinned.length > 0 ? <>
-            <NoteGroup id="notes-group-pinned" label="Pinned">{pinned.map(row)}</NoteGroup>
-            {others.length > 0 && <NoteGroup id="notes-group-others" label="Notes">{others.map(row)}</NoteGroup>}
-          </> : <ul className="notes-list">{others.map(row)}</ul>}
-        </div>
+        <NoteContextMenu actionsFor={(id) => {
+          const note = notes.find((item) => item.id === id);
+          return note && { title: note.title, actions: actions(note) };
+        }}>
+          <div className="notes-list-groups" ref={groups} data-testid="notes-list" data-layout={comfortable ? 'comfortable' : 'compact'}
+            onKeyDown={(event) => {
+              // Delete removes the focused row's note; on a Mac keyboard, ⌘⌫ does.
+              if (event.key !== 'Delete' && !(event.key === 'Backspace' && event.metaKey)) return;
+              // A held key would go on to delete the row that gets focus next.
+              if (event.altKey || event.ctrlKey || event.shiftKey || event.repeat) return;
+              const row = event.target instanceof Element ? event.target.closest<HTMLElement>('[data-note-id]') : null;
+              const note = notes.find((item) => item.id === row?.dataset.noteId);
+              const remove = note && actions(note).remove;
+              if (!remove) return;
+              event.preventDefault();
+              remove();
+            }}>
+            {pinned.length > 0 ? <>
+              <NoteGroup id="notes-group-pinned" label="Pinned">{pinned.map(row)}</NoteGroup>
+              {others.length > 0 && <NoteGroup id="notes-group-others" label="Notes">{others.map(row)}</NoteGroup>}
+            </> : <ul className="notes-list">{others.map(row)}</ul>}
+          </div>
+        </NoteContextMenu>
       )}
       {notes.length === 0 && <p className="notes-list-status">No notes in this folder</p>}
       {query.hasNextPage && <button type="button" className="secondary-button notes-list-more" disabled={query.isFetchingNextPage}

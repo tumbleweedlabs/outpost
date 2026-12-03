@@ -2,14 +2,20 @@ import { useDriveCapabilities } from '../drive/uploads';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link, useBlocker, useNavigate } from '@tanstack/react-router';
 import type { EditorView } from '@codemirror/view';
-import { AlertTriangle, ArrowLeft, Check, Copy, Folder, RotateCcw } from 'lucide-react';
-import { lazy, Suspense, useCallback, useEffect, useEffectEvent, useId, useRef, useState, type FormEvent, type KeyboardEvent } from 'react';
+import { AlertTriangle, ArrowLeft, Check, Copy, Folder, RotateCcw, Trash2 } from 'lucide-react';
+import {
+  lazy, Suspense, useCallback, useEffect, useEffectEvent, useId, useImperativeHandle, useRef, useState,
+  type FormEvent, type KeyboardEvent, type RefObject,
+} from 'react';
 import { APIError } from '../api/result';
+import { IconButton } from '../components/ui/icon-button';
 import { preferencesQuery } from '../api/queries';
 import { DriveOrganizeDialog, runDriveAction } from '../drive/organize';
 import { toMarkdownFilename, type NoteDocument } from './api';
 import { useNoteSession } from './use-note-session';
 import { NoteConflictDiff } from './note-conflict-diff';
+import { leadingHeadingRange } from './frontmatter';
+import { NoteMenuButton, type NoteMenuActions } from './note-actions';
 import type { EditorMode } from './editor-buffer';
 import { NoteTemplateDialog } from './templates';
 import '../drive/drive.css';
@@ -40,6 +46,15 @@ function legacyCopyText(text: string): boolean {
   }
 }
 
+/** What the Notes page can ask of the open note. */
+export interface NoteEditorHandle {
+  /** Saves pending edits; false when they could not be saved. */
+  flush: () => Promise<boolean>;
+  /** Puts the cursor in the title (or the heading that is the title), selected, to rename it. */
+  focusTitle: () => void;
+  openMove: () => void;
+}
+
 export interface NoteEditorPaneProps {
   userID: string;
   itemID: string;
@@ -50,6 +65,9 @@ export interface NoteEditorPaneProps {
   onOpen?: (note: NoteDocument) => void;
   /** A Notes search to mark in the note's text. */
   highlight?: string;
+  /** The note's ⋯ menu and the toolbar's Delete button, read each time the menu opens. */
+  menu?: (doc: NoteDocument) => NoteMenuActions;
+  handleRef?: RefObject<NoteEditorHandle | null>;
 }
 
 export function NoteEditorPane({
@@ -61,6 +79,8 @@ export function NoteEditorPane({
   onTitleFocused,
   onOpen,
   highlight,
+  menu,
+  handleRef,
 }: NoteEditorPaneProps) {
   const queryClient = useQueryClient();
   const navigate = useNavigate();
@@ -84,7 +104,11 @@ export function NoteEditorPane({
   // `synced` is the heading text the file name last matched; only an edit away from it renames.
   const [bodyTitle, setBodyTitle] = useState<{ id: string; heading: string | null; synced: string }>();
   const titleInBody = bodyTitle?.id === itemID && bodyTitle.heading !== null;
+  // The editor reports its leading heading once it has loaded, so this also says the body is ready.
+  const [editorReady, setEditorReady] = useState(false);
+  const [menuActions, setMenuActions] = useState<NoteMenuActions>();
   const onLeadingHeading = useCallback((heading: string | null) => {
+    setEditorReady(true);
     setBodyTitle((previous) => {
       if (previous?.id === itemID) return previous.heading === heading ? previous : { ...previous, heading };
       return heading !== null && heading === docTitleRef.current ? { id: itemID, heading, synced: heading } : previous;
@@ -144,12 +168,37 @@ export function NoteEditorPane({
     }
   }, [doc, surface, backFolder, problem, working]);
 
-  useEffect(() => {
-    if (!autoFocusTitle || !doc) return;
+  function focusTitle() {
+    const view = editorViewRef.current;
+    // The heading that is the title: select its text, without the `#` marks.
+    const heading = titleInBody && view ? leadingHeadingRange(view.state.doc.toString()) : null;
+    if (view && heading) {
+      view.dispatch({ selection: { anchor: heading.from, head: heading.to }, scrollIntoView: true });
+      view.focus();
+      return;
+    }
     titleInputRef.current?.focus();
     titleInputRef.current?.select();
+  }
+
+  useImperativeHandle(handleRef, () => ({
+    flush: async () => {
+      await session.flushSave();
+      return !session.pending() && !session.dirty();
+    },
+    focusTitle,
+    openMove: () => {
+      setMoveNotice('');
+      setMoveOpen(true);
+    },
+  }));
+
+  useEffect(() => {
+    // Wait for the body, so a title that lives in the body's heading is the one focused.
+    if (!autoFocusTitle || !doc || !editorReady) return;
+    focusTitle();
     onTitleFocused?.();
-  }, [autoFocusTitle, doc, onTitleFocused]);
+  }, [autoFocusTitle, doc, editorReady, onTitleFocused]);
 
   useEffect(() => () => clearTimeout(copyTimerRef.current), []);
 
@@ -399,6 +448,12 @@ export function NoteEditorPane({
                 Raw
               </button>
             </div>
+            {menu && <>
+              {canDelete && menu(doc).remove && <IconButton icon={Trash2} label="Delete note" className="notes-delete-button"
+                disabled={working || session.offline} onClick={() => menu(doc).remove?.()} />}
+              <NoteMenuButton title={doc.title} actions={menuActions ?? menu(doc)} className="notes-editor-menu"
+                onOpenChange={(open) => { if (open) setMenuActions(menu(doc)); }} />
+            </>}
           </div>
         </div>
       </header>

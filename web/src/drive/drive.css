@@ -123,7 +123,8 @@
   }
   .drive-back { @apply inline-flex min-h-6 items-center; text-decoration: underline; }
   a.drive-item-name:hover { text-decoration: underline; }
-  .drive-table-scroll { @apply w-full overflow-x-auto; }
+  /* relative: screen-reader-only labels in the header stay inside the scroller, so they cannot widen the page. */
+  .drive-table-scroll { @apply relative w-full overflow-x-auto; }
   .drive-table { @apply w-full border-collapse text-start text-sm; }
   .drive-table th, .drive-table td { @apply px-3 py-2 text-start align-middle; border-block-end: 1px solid var(--border-hairline); }
   .drive-table th { @apply font-medium; background: var(--bg-subtle); }
@@ -551,6 +552,12 @@
     outline: none;
   }
   .drive-search-clear { @apply size-7 shrink-0; }
+  /* One clear control: the browser's own × in a search field is hidden. */
+  .drive-search-input-wrap input::-webkit-search-cancel-button { appearance: none; display: none; }
+  .drive-search-scope { @apply flex flex-wrap items-center gap-1.5; }
+  .drive-search-scope .drive-chip svg { flex: none; }
+  .drive-search-path .drive-row-link { color: inherit; text-decoration: none; border-radius: 0.25rem; }
+  .drive-search-path .drive-row-link:hover { color: var(--text-primary); text-decoration: underline; }
   .drive-search-chips { @apply flex flex-wrap items-center gap-1.5; }
   .drive-search-filter[data-checked], .drive-search [data-active] { color: var(--accent-text); background: var(--selection-bg); }
   .drive-chip {
@@ -569,7 +576,7 @@
   .drive-search-results { @apply grid w-full min-w-0 justify-items-start gap-3 text-sm; color: var(--text-secondary); }
   .drive-search-toolbar { @apply flex w-full flex-wrap items-center justify-between gap-2; }
   .drive-search-summary { @apply text-sm; color: var(--text-secondary); }
-  .drive-search-controls { @apply flex flex-wrap items-center gap-2; }
+  .drive-search-controls { @apply ms-auto flex flex-wrap items-center gap-2; }
   .drive-search-table:not([data-selectable]) :is(th, td):first-child { width: auto; padding-inline: 0.75rem; }
   .drive-search-table tbody th { background: transparent; font-weight: 500; }
   .drive-search-table td:has(.drive-checkbox) { padding-inline: 0.5rem; }
@@ -598,6 +605,27 @@
       color: MarkText;
     }
   }
+
+  /* Inline name editing: rename in the row, or a draft row for a new folder. */
+  .drive-item-edit { @apply flex min-w-0 items-start gap-2; }
+  .drive-item-edit > svg { @apply mt-1.5 flex-none; color: var(--text-muted); }
+  .drive-card .drive-item-edit { @apply flex-col items-center gap-3 py-3; }
+  .drive-card .drive-item-edit > svg { @apply mt-0 size-9; }
+  .drive-name-editor { @apply grid min-w-0 flex-1 gap-1; }
+  .drive-card .drive-name-editor { @apply w-full; }
+  .drive-name-editor input {
+    @apply min-h-7 w-full min-w-0 rounded-sm border px-1.5 text-sm;
+    border-color: var(--accent);
+    background: var(--bg-elevated);
+    color: var(--text-primary);
+    outline: 2px solid color-mix(in oklch, var(--accent) 35%, transparent);
+    outline-offset: 0;
+  }
+  .drive-name-editor input[aria-invalid="true"] { border-color: var(--status-err); outline-color: color-mix(in oklch, var(--status-err) 35%, transparent); }
+  .drive-name-editor[data-busy] input { opacity: 0.7; }
+  .drive-name-error { @apply m-0 text-xs; color: var(--status-err); }
+  .drive-name-note { @apply m-0 text-xs; color: var(--text-muted); }
+  .drive-draft { background: var(--bg-subtle); }
 
   @media (forced-colors: active) {
     dialog.drive-lightbox { border: 1px solid CanvasText; }
