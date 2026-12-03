@@ -1,7 +1,8 @@
 import { Link } from '@tanstack/react-router';
 import { useLayoutEffect, useRef, type CSSProperties, type PointerEvent, type RefObject } from 'react';
+import { Popover } from '../components/ui/popover';
 import {
-  eventCardTime, eventDayLabel, eventTimeLabel, formatDate, formatMinutes, layoutDayStrips, layoutTimedEvents, wallMinutes,
+  addDays, eventCardTime, eventRange, eventDayLabel, eventTimeLabel, formatDate, formatMinutes, layoutDayStrips, layoutTimedEvents, wallMinutes,
   type CalendarEvent, type ScheduledEvent, type ScheduleItem, type TimeFormat,
 } from './dates';
 import type { GridCreateTime, GridTimeChange } from './event-timing';
@@ -16,7 +17,8 @@ type ScheduleProps = {
   today: string;
   format: TimeFormat;
   busy: boolean;
-  onEvent: (event: CalendarEvent) => void;
+  /** Opens an event; `edit` opens it straight into editing, as a double-click does. */
+  onEvent: (event: CalendarEvent, options?: { edit?: boolean }) => void;
   /** The event last opened or created, shown highlighted. */
   selected?: string;
 };
@@ -60,12 +62,22 @@ function EventButton({ item, format, busy, onEvent, selected, style, showTime = 
     title: [name, description].join(' · '),
   };
   if ('contactID' in item) return (
-    <Link {...props} to="/contacts" search={{ contact: item.contactID }} disabled={busy}
-      aria-label={name} aria-description={description}>{content}</Link>
+    <Popover label={name} title={name} side="right" className="calendar-event-popover" testID="calendar-birthday-popover"
+      trigger={<button {...props} type="button" disabled={busy} aria-label={name} aria-description={description}>{content}</button>}>
+      <p className="calendar-event-when"><span>{eventRange(item.firstDay, addDays(item.lastDay, 1), format).day}</span></p>
+      <p className="calendar-event-line">
+        <span className="calendar-swatch" style={calendarColor(item.calendar.color)} aria-hidden="true" />
+        <span>{item.calendar.name} · Read only</span>
+      </p>
+      <div className="calendar-event-actions">
+        <Link className="primary-button" to="/contacts" search={{ contact: item.contactID }}>View contact</Link>
+      </div>
+    </Popover>
   );
   return <button {...props} type="button" disabled={busy} aria-label={name} aria-description={description}
     data-draggable={!!onDrag || undefined} onPointerDown={onDrag}
-    onClick={() => onEvent(item.event)}>{content}
+    onClick={() => onEvent(item.event)}
+    onDoubleClick={readOnly ? undefined : () => onEvent(item.event, { edit: true })}>{content}
     {onDrag && <span className="calendar-resize-handle" aria-hidden="true" />}
   </button>;
 }
@@ -130,8 +142,8 @@ export function TimeGrid({ days, events, today, format, busy, onEvent, selected,
         </div>
         <section className="calendar-grid-tracks calendar-day-strips" aria-label="All-day and multi-day events">
           <span className="calendar-hour-label" style={{ gridArea: '1 / 1' }}>All day</span>
-          {strips.map(({ item, row, start, end }) => <EventButton key={occurrenceKey(item)} {...{ item, format, busy, onEvent }}
-            selected={selected} style={{ gridColumn: `${start + 2} / ${end + 3}`, gridRow: row + 1 }} />)}
+          {strips.map(({ item, row, start, end }) => <EventButton key={occurrenceKey(item)} {...{ item, format, busy, onEvent, selected }}
+            style={{ gridColumn: `${start + 2} / ${end + 3}`, gridRow: row + 1 }} />)}
           {draft?.allDay && days.includes(draft.day) && <div className="calendar-draft" style={{
             ...calendarColor(draft.color ?? 'var(--accent)'),
             gridColumn: days.indexOf(draft.day) + 2, gridRow: Math.max(0, ...strips.map(({ row }) => row)) + 2,
@@ -186,7 +198,7 @@ export function TimeGrid({ days, events, today, format, busy, onEvent, selected,
   );
 }
 
-export function MonthGrid({ days, events, today, format, busy, onEvent, date, onDay }: ScheduleProps & {
+export function MonthGrid({ days, events, today, format, busy, onEvent, selected, date, onDay }: ScheduleProps & {
   date: string;
   onDay: (date: string) => void;
 }) {
@@ -201,7 +213,7 @@ export function MonthGrid({ days, events, today, format, busy, onEvent, date, on
           <button className="calendar-date-button" type="button" aria-label={formatDate(day, { dateStyle: 'full' })}
             aria-current={day === today ? 'date' : undefined} onClick={() => onDay(day)}>{Number(day.slice(-2))}</button>
           {events.filter((item) => item.firstDay <= day && item.lastDay >= day).map((item) => (
-            <EventButton key={occurrenceKey(item)} {...{ item, format, busy, onEvent }} />
+            <EventButton key={occurrenceKey(item)} {...{ item, format, busy, onEvent, selected }} />
           ))}
         </div>
       ))}
@@ -209,7 +221,7 @@ export function MonthGrid({ days, events, today, format, busy, onEvent, date, on
   );
 }
 
-export function AgendaList({ days, events, format, busy, onEvent, loading }: ScheduleProps & { loading?: boolean }) {
+export function AgendaList({ days, events, format, busy, onEvent, selected, loading }: ScheduleProps & { loading?: boolean }) {
   const from = days[0]!;
   const to = days.at(-1)!;
   const entries = new Map<string, ScheduleItem[]>();
@@ -230,7 +242,7 @@ export function AgendaList({ days, events, format, busy, onEvent, loading }: Sch
             {items.map((item) => (
               <li key={occurrenceKey(item)} style={calendarColor(item.calendar.color)}>
                 {!item.allDay && <time dateTime={item.event.start}>{eventTimeLabel(item, format)}</time>}
-                <EventButton {...{ item, format, busy, onEvent }} />
+                <EventButton {...{ item, format, busy, onEvent, selected }} />
                 <span>{item.allDay ? 'All day · ' : ''}{item.calendar.name}</span>
                 {(item.event.start_zone || item.event.end_zone) && <span>{item.event.start_zone || item.event.end_zone}</span>}
                 {item.allDay && item.firstDay !== item.lastDay && <span>{eventDayLabel(item)}</span>}
