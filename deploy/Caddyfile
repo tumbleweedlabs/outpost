@@ -1,0 +1,17 @@
+# Reference Caddy configuration for Outpost behind HTTPS.
+#
+# Set OUTPOST_DOMAIN in .env (for example, outpost.example.com). Caddy requests
+# and renews TLS certificates automatically on ports 80 and 443 and redirects
+# plain HTTP to HTTPS.
+#
+# Caddy sets X-Forwarded-For, X-Forwarded-Proto, and X-Forwarded-Host, strips
+# untrusted client-supplied forwarding headers by default, proxies WebDAV /
+# CalDAV / CardDAV methods, streams SSE (text/event-stream) without buffering,
+# and imposes no request body size cap on large Drive uploads.
+
+{$OUTPOST_DOMAIN} {
+	# Uncomment on a dedicated public domain once HTTPS is verified:
+	# header Strict-Transport-Security "max-age=31536000"
+
+	reverse_proxy outpost:8080
+}
