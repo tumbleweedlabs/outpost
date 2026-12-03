@@ -1,6 +1,8 @@
 package drive
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"context"
 	"database/sql"
 	"errors"
@@ -68,7 +70,13 @@ func (s *Service) ListTrash(ctx context.Context, workspaceID, under, rawCursor s
 		}
 		params.UnderStart, params.UnderEnd = under+"/", under+"0"
 	}
-	scope := workspaceID + ":trash:" + params.UnderStart + ":"
+	// A filtered cursor is bound to its folder by a fixed-length digest; the
+	// unfiltered format is unchanged, so cursors already handed out still work.
+	scope := workspaceID + ":trash:"
+	if under != "" {
+		digest := sha256.Sum256([]byte(under))
+		scope += "under:" + hex.EncodeToString(digest[:8]) + ":"
+	}
 	if rawCursor != "" {
 		cursor, err := pagination.DecodeCursor(rawCursor)
 		if err != nil {
