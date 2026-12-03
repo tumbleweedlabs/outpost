@@ -337,7 +337,7 @@
           },
           "last_scheduled_run": {
             "$ref": "#/components/schemas/AdminBackupScheduledRun",
-            "description": "Most recently recorded scheduled backup run result, or null if none has run yet."
+            "description": "Most recently recorded scheduled backup run result, omitted if none has run yet."
           },
           "next_run_at": {
             "description": "Next scheduled backup run timestamp (UTC RFC 3339) when scheduled backups are enabled.",

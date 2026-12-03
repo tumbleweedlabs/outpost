@@ -4453,7 +4453,7 @@ export interface components {
              * @enum {string}
              */
             keep_scheduled_source: "env" | "toml" | "default";
-            /** @description Most recently recorded scheduled backup run result, or null if none has run yet. */
+            /** @description Most recently recorded scheduled backup run result, omitted if none has run yet. */
             last_scheduled_run?: components["schemas"]["AdminBackupScheduledRun"];
             /**
              * Format: date-time
