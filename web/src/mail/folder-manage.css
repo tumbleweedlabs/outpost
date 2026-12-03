@@ -65,22 +65,38 @@
     max-block-size: min(20rem, 50dvh);
   }
 
-  .mail-move-picker-list > li {
+  .mail-move-picker-list ul {
+    @apply m-0 flex flex-col p-0;
+    list-style: none;
+  }
+
+  .mail-move-picker-list .mail-move-picker-heading {
+    @apply px-2 pt-2 pb-1 text-xs font-medium;
+    color: var(--text-muted);
+  }
+
+  /* New folder… sits below the folders, set off by a line. */
+  .mail-move-picker-new {
+    @apply mt-1 pt-1;
+    border-top: 1px solid var(--border-hairline);
+  }
+
+  .mail-move-picker-list [role="option"] {
     @apply flex min-h-8 cursor-pointer items-center gap-2 rounded-md px-2 text-sm;
     color: var(--text-secondary);
   }
 
-  .mail-move-picker-list > li svg {
+  .mail-move-picker-list [role="option"] svg {
     @apply shrink-0;
     color: var(--text-muted);
   }
 
-  .mail-move-picker-list > li[aria-selected="true"] {
+  .mail-move-picker-list [role="option"][aria-selected="true"] {
     background: var(--selection-bg);
     color: var(--accent-text);
   }
 
-  .mail-move-picker-list > li > span {
+  .mail-move-picker-list [role="option"] > span {
     @apply min-w-0 truncate;
   }
 

@@ -1,4 +1,4 @@
-import { useEffect, useId, useLayoutEffect, useRef, useState, type FormEvent } from 'react';
+import { useEffect, useId, useLayoutEffect, useRef, useState, type FormEvent, type KeyboardEvent } from 'react';
 import { Ellipsis, MapPin, Pencil, Trash2, Video, X } from 'lucide-react';
 import { useQuery } from '@tanstack/react-query';
 import { apiClient } from '../api/client';
@@ -15,6 +15,7 @@ import { TimeZoneField } from './time-zone-field';
 import { convertWall, viewerWall, zoneLabel } from './time-zones';
 import { changeEventTiming, getCalendarEvent, patchCalendarEvent, type RecurrenceScope } from './event-mutation';
 import type { GridCreateTime, GridTimeChange } from './event-timing';
+import type { PendingDelete } from './pending-deletes';
 
 import { AlarmEditor, type AlarmDraft } from './alarm-editor';
 import { AttendeeField } from './attendee-field';
@@ -163,13 +164,13 @@ function InvitationResponse({ event, pending, respond }: { event: EventDocument;
   </div>;
 }
 
-export function EventDialog({ selection, createTime, createDetails, timeChange, anchor, startEditing, userID, calendars, date, timezone, timeZones,
-  format, pending, error, onClose, onSaved, save, retryKey }: {
+export function EventDialog({ selection, createTime, createDetails, timeChange, anchor, startAction, userID, calendars, date, timezone, timeZones,
+  format, pending, error, onClose, onSaved, onDelete, save, retryKey }: {
   selection: CalendarEvent | 'new';
   /** The event card or row it opened from; its popover sits beside it. */
   anchor?: HTMLElement | null;
-  /** Opens straight into editing, as a double-click on the grid does. */
-  startEditing?: boolean;
+  /** Opens straight into editing (a double-click) or deleting (the Delete key). */
+  startAction?: 'edit' | 'delete';
   createTime?: GridCreateTime;
   createDetails?: CreateDetails;
   timeChange?: GridTimeChange;
@@ -183,6 +184,8 @@ export function EventDialog({ selection, createTime, createDetails, timeChange, 
   error: string;
   onClose: () => void;
   onSaved: (event: EventDocument) => void;
+  /** Takes the event off the Calendar with an Undo toast; the page sends the delete. */
+  onDelete: (item: PendingDelete) => void;
   save: (action: () => Promise<void>, scope?: 'response') => Promise<void>;
   retryKey: (body: object) => string;
 }) {
@@ -325,6 +328,11 @@ export function EventDialog({ selection, createTime, createDetails, timeChange, 
     if (!event || (readOnly && next !== 'duplicate')) return;
     setSnapshot(event);
     setScope(recurrenceID ? 'occurrence' : 'series');
+    // A plain event with nobody to tell goes at once; Undo brings it back.
+    if (next === 'delete' && !event.recurring && !event.attendees?.length) {
+      onDelete({ id: event.id, etag: event.etag });
+      return;
+    }
     if (next === 'edit') {
       if (recurrenceID) setMode('editScope');
       else if (!event.recurring && quickFits()) startQuickEdit(event);
@@ -429,13 +437,29 @@ export function EventDialog({ selection, createTime, createDetails, timeChange, 
     });
   }
 
-  // A double-click on the grid opens editing once the event has loaded.
-  const editingStarted = useRef(false);
+  // A double-click or the Delete key acts once the event has loaded.
+  const actionStarted = useRef(false);
+  // A Delete key pressed while the event loads waits for it.
+  const deleteQueued = useRef(false);
   useEffect(() => {
-    if (!startEditing || editingStarted.current || !event || staleSelection) return;
-    editingStarted.current = true;
-    openAction('edit');
+    const action = startAction ?? (deleteQueued.current ? 'delete' : undefined);
+    if (!action || actionStarted.current || !event || staleSelection || mode !== 'details') return;
+    actionStarted.current = true;
+    deleteQueued.current = false;
+    openAction(action);
   });
+  // The Delete and Backspace keys delete the event being read.
+  function deleteKey(key: KeyboardEvent<HTMLElement>) {
+    if ((key.key !== 'Delete' && key.key !== 'Backspace') || key.defaultPrevented || key.altKey || key.ctrlKey || key.metaKey) return;
+    if (mode !== 'details' || readOnly || staleSelection || pending) return;
+    if (key.target instanceof HTMLElement && key.target.closest('input, textarea, select, [contenteditable="true"]')) return;
+    key.preventDefault();
+    if (event) openAction('delete');
+    else {
+      deleteQueued.current = true;
+      actionStarted.current = false;
+    }
+  }
 
   function dismiss() {
     if (pending) return;
@@ -443,7 +467,9 @@ export function EventDialog({ selection, createTime, createDetails, timeChange, 
       setMode(sendStep.from);
       return;
     }
-    if ((mode === 'delete' || mode === 'editScope') && !error && !timeChange) {
+    // A Delete key press never showed the event, so Cancel closes it.
+    if (mode === 'delete' && startAction === 'delete') onClose();
+    else if ((mode === 'delete' || mode === 'editScope') && !error && !timeChange) {
       cancelledAction.current = mode === 'delete' ? 'delete' : 'edit';
       setMode('details');
     } else onClose();
@@ -500,13 +526,15 @@ export function EventDialog({ selection, createTime, createDetails, timeChange, 
     const invitations = sending ? { send_invitations_from: sending.from, send_invitations_to: sending.to } : {};
     const query = { ...(!snapshot?.recurring ? {} : wholeSeries
       ? { scope: 'series' as const } : { scope, recurrence_id: recurrenceID }), ...invitations };
+    if (action === 'delete' && snapshot) {
+      onDelete({
+        id: snapshot.id, etag: snapshot.etag,
+        ...(!snapshot.recurring ? {} : wholeSeries ? { scope: 'series' as const } : { scope, recurrenceID }),
+        ...(sending ? { sendFrom: sending.from, sendTo: sending.to } : {}),
+      });
+      return;
+    }
     void save(async () => {
-      if (action === 'delete' && snapshot) {
-        checkResponse(await apiClient.DELETE('/api/v1/calendar/events/{id}', {
-          params: { path: { id: snapshot.id }, query, header: { 'If-Match': snapshot.etag } },
-        }));
-        return;
-      }
       if (action === 'duplicate' && snapshot) {
         const body = { calendar_id: draft.calendar_id };
         onSaved(requireData(await apiClient.POST('/api/v1/calendar/events/{id}/duplicate', {
@@ -551,6 +579,9 @@ export function EventDialog({ selection, createTime, createDetails, timeChange, 
   const moveTargets = writable.filter(({ id: value }) => value !== eventCalendarID);
   const duplicateLabel = readOnly ? (recurring ? 'Copy series to Calendar' : 'Copy to Calendar') : (recurring ? 'Duplicate series' : 'Duplicate event');
 
+  // A Delete key press waits unseen for the event, then deletes or asks.
+  if (startAction === 'delete' && mode === 'details' && !details.isError && !staleSelection) return null;
+
   if (inPopover) return (
     <Popover label={title} open side={anchor ? 'right' : 'bottom'} align="start"
       anchor={() => anchor?.isConnected ? anchor
@@ -563,7 +594,7 @@ export function EventDialog({ selection, createTime, createDetails, timeChange, 
           pending={pending} error={error} onChange={(next) => setQuick((current) => current && { ...current, draft: next })}
           onSubmit={saveQuick} onCancel={() => { cancelledAction.current = 'edit'; setMode('details'); }}
           onMore={() => { setDraft(quickDraft()); setMode('edit'); }} />
-      </> : <>
+      </> : <div className="calendar-event-read" onKeyDown={deleteKey}>
         <div className="calendar-event-popover-head">
           <h2 id={id} ref={heading} tabIndex={-1}>{title}</h2>
           <div className="calendar-event-popover-actions">
@@ -624,7 +655,7 @@ export function EventDialog({ selection, createTime, createDetails, timeChange, 
               params: { path: { id: event.id }, header: { 'If-Match': event.etag } }, body: { status },
             }));
           }, 'response')} />}
-      </>}
+      </div>}
     </Popover>
   );
 
@@ -698,7 +729,7 @@ export function EventDialog({ selection, createTime, createDetails, timeChange, 
             </div> : <div className="calendar-event-actions">
               {mode === 'quick' && <button className="secondary-button" type="button" onClick={() => setMode('create')}>More options</button>}
               <button ref={cancelButton} className="secondary-button" type="button" onClick={dismiss}>Cancel</button>
-              <button className="primary-button" type="submit"
+              <button className="primary-button" type="submit" data-tone={mode === 'delete' ? 'danger' : undefined}
                 disabled={(readOnly && mode !== 'duplicate') || (!!timeChange && (!event || staleSelection || (seriesLocked && scope === 'series')))}>
                 {timeChange ? 'Save changes' : mode === 'editScope' ? 'Continue' : mode === 'delete' ? wholeSeries ? 'Delete series' : 'Delete event'
                 : mode === 'duplicate' ? title : wholeSeries ? 'Save series' : 'Save event'}</button>

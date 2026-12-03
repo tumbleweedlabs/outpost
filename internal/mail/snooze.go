@@ -75,8 +75,9 @@ type SnoozeParams struct {
 
 // MailSnoozeResult lists the snoozed messages and when they come back.
 type MailSnoozeResult struct {
-	MessageIDs []string `json:"message_ids" doc:"Every stored message (msg_...) now snoozed, moved or with a changed wake time."`
-	WakeAt     string   `json:"wake_at,omitempty" doc:"When the conversations come back to the Inbox."`
+	MessageIDs []string       `json:"message_ids" doc:"Every stored message (msg_...) now snoozed, moved or with a changed wake time."`
+	WakeAt     string         `json:"wake_at,omitempty" doc:"When the conversations come back to the Inbox."`
+	Moved      []MovedMessage `json:"moved" doc:"Every message the snooze moved into Snoozed, with where it was before, so the snooze can be undone."`
 }
 
 // MailSnoozeCounts totals what the Snoozed view lists.
@@ -219,7 +220,7 @@ func (s *Service) Snooze(ctx context.Context, workspaceID, userID string, p Snoo
 	if ids == nil {
 		ids = []string{}
 	}
-	return MailSnoozeResult{MessageIDs: ids, WakeAt: p.WakeAt.UTC().Format(time.RFC3339)}, nil
+	return MailSnoozeResult{MessageIDs: ids, WakeAt: p.WakeAt.UTC().Format(time.RFC3339), Moved: run.movedList()}, nil
 }
 
 // snoozeAccounts lists the accounts whose mail a snooze would move, so their
@@ -326,10 +327,14 @@ func (s *Service) cancelWakeTx(ctx context.Context, q *sqlcgen.Queries, sn sqlcg
 type UnsnoozeParams struct {
 	MessageIDs      []string
 	ConversationIDs []string
+	// KeepPosition leaves the mail where it sorted before it was snoozed,
+	// for undoing a snooze, instead of at the top of the Inbox.
+	KeepPosition bool
 }
 
 // Unsnooze brings snoozed conversations back to the Inbox now. They keep
-// their read state and sort to the top, as a wake on time does.
+// their read state and sort to the top, as a wake on time does, unless
+// KeepPosition asks for them back in their old place.
 func (s *Service) Unsnooze(ctx context.Context, workspaceID, userID string, p UnsnoozeParams) (MailMessageActionResult, error) {
 	if err := checkTriageIDs(p.MessageIDs, p.ConversationIDs); err != nil {
 		return MailMessageActionResult{}, err
@@ -365,7 +370,7 @@ func (s *Service) Unsnooze(ctx context.Context, workspaceID, userID string, p Un
 			return ErrActionNotAllowed
 		}
 		for _, t := range targets {
-			if err := run.wakeThread(ctx, t.threadID, t.accountID, false); err != nil {
+			if err := run.wakeThread(ctx, t.threadID, t.accountID, false, !p.KeepPosition); err != nil {
 				return err
 			}
 		}
@@ -373,9 +378,11 @@ func (s *Service) Unsnooze(ctx context.Context, workspaceID, userID string, p Un
 			if err := run.move(ctx, MessageActionParams{Action: actionUnsnooze}, loose, triageScope{}); err != nil {
 				return err
 			}
-			for _, row := range loose {
-				if err := run.resurface(ctx, row.m.ID); err != nil {
-					return err
+			if !p.KeepPosition {
+				for _, row := range loose {
+					if err := run.resurface(ctx, row.m.ID); err != nil {
+						return err
+					}
 				}
 			}
 		}
@@ -388,13 +395,13 @@ func (s *Service) Unsnooze(ctx context.Context, workspaceID, userID string, p Un
 	if run.last.Seq != 0 && s.syncSvc != nil {
 		s.syncSvc.NotifyChange(run.last)
 	}
-	return MailMessageActionResult{MessageIDs: uniqueStrings(run.changed)}, nil
+	return MailMessageActionResult{MessageIDs: uniqueStrings(run.changed), Moved: run.movedList()}, nil
 }
 
 // wakeThread moves a conversation's mail in Snoozed back to the Inbox,
 // stamps its newest message so it sorts to the top, and ends its snooze. With unread set the
 // newest message comes back unread, here and on the server.
-func (r *triageRun) wakeThread(ctx context.Context, threadID, accountID string, unread bool) error {
+func (r *triageRun) wakeThread(ctx context.Context, threadID, accountID string, unread, resurface bool) error {
 	sn, err := r.q.GetMailSnoozeByThread(ctx, sqlcgen.GetMailSnoozeByThreadParams{WorkspaceID: r.ws, ThreadID: threadID})
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
@@ -443,8 +450,10 @@ func (r *triageRun) wakeThread(ctx context.Context, threadID, accountID string, 
 	}
 	// Only the newest message is stamped: the conversation sorts by it and
 	// shows it, and older messages keep their place inside it.
-	if err := r.resurface(ctx, newest.ID); err != nil {
-		return err
+	if resurface {
+		if err := r.resurface(ctx, newest.ID); err != nil {
+			return err
+		}
 	}
 	return r.refreshCounts(ctx)
 }
