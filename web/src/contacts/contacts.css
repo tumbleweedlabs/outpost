@@ -24,10 +24,6 @@
   flex-direction: column;
   border-inline-end: 1px solid var(--border-hairline);
 }
-.contact-edit fieldset, .contact-identity-field {
-  display: grid;
-  gap: .5rem;
-}
 .contacts-surface button {
   min-height: 2.5rem;
 }
@@ -207,7 +203,8 @@
   .workspace-main:has([data-pillar="contacts"]) { min-block-size: 0; padding-block-end: 0; }
   [data-pillar="contacts"], [data-pillar="contacts"] .pillar-panes { min-block-size: 0; }
 }
-.contacts-surface input, .contacts-surface textarea, .contacts-surface select {
+/* The phone form opens in a sheet, outside the surface. */
+:is(.contacts-surface, .contact-edit) :is(input, textarea, select) {
   min-width: 0;
   width: 100%;
   border: 1px solid var(--border-hairline);
@@ -219,10 +216,10 @@
   border-radius: .375rem;
   padding-inline: .75rem;
 }
-.contacts-surface button:hover {
+.contacts-surface button:not(.primary-button):hover {
   background: var(--bg-hover);
 }
-.contacts-surface button[type="submit"] {
+.contacts-surface button[type="submit"]:not(.primary-button) {
   color: var(--accent-text);
   background: var(--selection-bg);
 }
@@ -288,9 +285,6 @@
 .contacts-surface .contacts-list-meta .contacts-select-toggle[aria-pressed="true"] {
   color: var(--accent-text);
   font-weight: 600;
-}
-.contact-photo-editor {
-  min-inline-size: 0;
 }
 .contact-photo-dialog:modal {
   inline-size: min(26rem, calc(100% - 2rem));
@@ -705,6 +699,169 @@
   .contact-card-tools {
     grid-column: 1 / -1;
     justify-content: start;
+  }
+}
+.contact-edit {
+  display: grid;
+  gap: 1rem;
+  max-inline-size: 35rem;
+  margin-inline: auto;
+  padding-block-end: 2rem;
+}
+/* Cancel and Save stay in view while the form scrolls. */
+.contact-edit-head {
+  position: sticky;
+  inset-block-start: -1rem;
+  z-index: 2;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: .75rem;
+  margin-block-start: -1rem;
+  padding-block: 1rem .75rem;
+  border-block-end: 1px solid var(--border-hairline);
+  background: var(--bg-elevated);
+}
+.contact-edit-head h2 {
+  margin: 0;
+  font-size: 1rem;
+  font-weight: 600;
+  text-align: center;
+}
+.contact-edit-body {
+  display: grid;
+  gap: 1.25rem;
+  min-inline-size: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+.contact-edit-names {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: start;
+  gap: 1rem;
+}
+.contact-edit-fields, .contact-edit-more[open], .contact-edit-rows {
+  display: grid;
+  gap: .5rem;
+}
+.contact-edit-field {
+  display: grid;
+  gap: .25rem;
+}
+.contact-edit-field label, .contact-edit-row-name {
+  font-size: .8125rem;
+  color: var(--text-muted);
+}
+.contact-edit-more summary {
+  inline-size: fit-content;
+  padding-block: .25rem;
+  font-size: .875rem;
+  color: var(--accent-text);
+  cursor: pointer;
+}
+.contact-edit-row {
+  display: grid;
+  grid-template-columns: 7rem minmax(0, 1fr) 2rem;
+  grid-template-areas: "name name name" "label value remove";
+  align-items: start;
+  gap: .25rem .5rem;
+}
+.contact-edit-row-name {
+  grid-area: name;
+}
+/* Email and Phone rows say what they are in their placeholder. */
+.contact-edit-row:is([data-kind="EMAIL"], [data-kind="TEL"]) .contact-edit-row-name {
+  position: absolute;
+  inline-size: 1px;
+  block-size: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+.contact-edit-label {
+  grid-area: label;
+  min-inline-size: 0;
+}
+.contact-edit-row > :is(input:not(.contact-edit-label), textarea, .contact-edit-address) {
+  grid-area: value;
+  min-inline-size: 0;
+}
+.contact-edit-remove {
+  grid-area: remove;
+}
+.contact-edit-address {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: .375rem;
+}
+.contact-edit-address textarea {
+  min-inline-size: 0;
+  resize: none;
+  field-sizing: content;
+}
+.contact-edit-address :is([data-field="street"], [data-field="extended"], [data-field="po_box"], [data-field="country"]) {
+  grid-column: 1 / -1;
+}
+.contact-edit-add {
+  display: flex;
+  flex-wrap: wrap;
+  gap: .375rem;
+}
+.contact-edit .contact-edit-add-button {
+  display: inline-flex;
+  align-items: center;
+  gap: .25rem;
+  min-height: 2rem;
+  padding-inline: .625rem;
+  border: 1px dashed var(--border-hairline);
+  border-radius: 999px;
+  background: none;
+  color: var(--accent-text);
+  font-size: .8125rem;
+}
+.contact-edit .contact-edit-add-button:hover {
+  background: var(--bg-hover);
+}
+/* Clicking the avatar picks a photo. */
+.contact-photo-editor {
+  display: grid;
+  justify-items: center;
+  gap: .25rem;
+}
+.contact-photo-pick {
+  position: relative;
+  display: grid;
+  justify-items: center;
+  gap: .25rem;
+  font-size: .8125rem;
+  color: var(--accent-text);
+  cursor: pointer;
+}
+.contact-photo-pick input {
+  position: absolute;
+  inset: 0;
+  opacity: 0;
+  inline-size: 1px;
+  block-size: 1px;
+}
+.contact-photo-pick:focus-within .contact-avatar {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+.contact-edit .contact-photo-editor > button {
+  min-height: 1.75rem;
+  padding-inline: .5rem;
+  font-size: .8125rem;
+  color: var(--text-secondary);
+}
+@media (width < 480px) {
+  .contact-edit-names {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .contact-edit-row {
+    grid-template-columns: 5.5rem minmax(0, 1fr) 2rem;
   }
 }
 }
