@@ -25,7 +25,7 @@
  */
 import { Tooltip } from '@base-ui/react/tooltip';
 import type { LucideIcon } from 'lucide-react';
-import type { ComponentPropsWithRef, ReactNode } from 'react';
+import type { ComponentPropsWithRef, ReactElement, ReactNode } from 'react';
 import { KeyChips } from './key-chips';
 import './icon-button.css';
 
@@ -78,3 +78,30 @@ export function IconToolbar({ label, labels = 'auto', className, children }: {
 
 /** Shares one hover delay between neighbouring tooltips; mount once near the root. */
 export const TooltipProvider = Tooltip.Provider;
+
+/**
+ * The same tooltip around any one focusable element, such as a link:
+ *   <Tip label="Mail" shortcut="g m" side="right"><Link ... /></Tip>
+ * `disabled` turns it off, for example while a visible label says the same.
+ */
+export function Tip({ label, shortcut, side = 'top', disabled = false, children }: {
+  label: string;
+  shortcut?: string;
+  side?: 'top' | 'right' | 'bottom' | 'left';
+  disabled?: boolean;
+  children: ReactElement;
+}) {
+  return (
+    <Tooltip.Root disabled={disabled}>
+      <Tooltip.Trigger render={children} />
+      <Tooltip.Portal>
+        <Tooltip.Positioner side={side} sideOffset={side === 'top' || side === 'bottom' ? 6 : 8} className="ui-tooltip-positioner">
+          <Tooltip.Popup className="ui-tooltip">
+            <span>{label}</span>
+            {shortcut && <KeyChips binding={shortcut} />}
+          </Tooltip.Popup>
+        </Tooltip.Positioner>
+      </Tooltip.Portal>
+    </Tooltip.Root>
+  );
+}
