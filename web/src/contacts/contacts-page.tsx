@@ -1,16 +1,19 @@
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { Ellipsis } from 'lucide-react';
 import { useLayoutEffect, useRef, useState, type FormEvent } from 'react';
 import { apiClient } from '../api/client';
 import { APIError, checkResponse, requireData } from '../api/result';
 import type { components } from '../api/schema';
 import { ComposeLink } from '../mail/people/compose-link';
+import { Menu, MenuItem, MenuLinkItem, MenuTrigger } from '../components/ui/menu';
 import { newIdempotencyKey } from '../notes/api';
 import { PillarLayout } from '../shell/pillar-frame';
 import { pillars } from '../shell/pillars';
-import { ContactGroupChips, ContactGroupSidebar, GroupAssignment, groupSelectionLimit, refreshContactGroups } from './contact-groups';
+import { AddressBookSidebar, contactCount } from './address-book-sidebar';
+import { ContactGroupChips, GroupAssignment, groupSelectionLimit, refreshContactGroups, useBookGroups } from './contact-groups';
 import { ContactAvatar, ContactPhotoEditor } from './contact-photo';
 import { BulkContactDialog, selectionLabel, type AddressBook, type BulkAction } from './contact-bulk-dialog';
-import { ContactImport, ExportSelectedContacts } from './contact-transfer';
+import { ContactImport, ExportSelectedContacts, type ContactImportHandle } from './contact-transfer';
 import { ContactSearch } from './search';
 import { ContactMergeDialog, type MergeChoice } from './contact-merge-dialog';
 import './contacts.css';
@@ -86,7 +89,7 @@ export function ContactsPage({ userID, contactID, onSelectContact, query, onQuer
   const [deleteETag, setDeleteETag] = useState('');
   const [formRevision, setFormRevision] = useState(0);
   const [mode, setMode] = useState<'new' | 'edit' | 'delete'>();
-  const bookKey = useRef<string>(undefined);
+  const importer = useRef<ContactImportHandle>(null);
   const books = useInfiniteQuery({
     queryKey: [...root, 'books'],
     initialPageParam: undefined as string | undefined,
@@ -105,7 +108,9 @@ export function ContactsPage({ userID, contactID, onSelectContact, query, onQuer
     },
   });
   const card = detail.isSuccess ? detail.data.card : undefined;
-  const activeBook = card?.address_book_id || bookID ||
+  // A book deleted elsewhere drops out of the list; stop pointing at it.
+  const knownBook = bookID && (!books.isSuccess || books.hasNextPage || addressBooks.some(({ id }) => id === bookID)) ? bookID : '';
+  const activeBook = card?.address_book_id || knownBook ||
     (contactID && detail.isPending ? '' : addressBooks[0]?.id || '');
   const groupScope = { userID, bookID: activeBook };
   const sourceBook = addressBooks.find(({ id }) => id === activeBook);
@@ -161,29 +166,8 @@ export function ContactsPage({ userID, contactID, onSelectContact, query, onQuer
       void cache.invalidateQueries({ queryKey: [...root, 'list', activeBook] });
     }
   }
-  const createBook = useMutation({
-    mutationFn: async (name: string) => requireData(await apiClient.POST('/api/v1/address-books', {
-      body: { name }, headers: { 'Idempotency-Key': bookKey.current ??= newIdempotencyKey() },
-    })),
-    onSuccess: (book) => {
-      bookKey.current = undefined;
-      selectGroup('', book.id);
-      void cache.invalidateQueries({ queryKey: [...root, 'books'] });
-    },
-  });
-  // Connected Address Books start hidden from native CardDAV apps. The
-  // switch shows the requested state until the list refreshes.
-  const [exposing, setExposing] = useState<{ id: string; exposed: boolean }>();
-  const exposure = useMutation({
-    mutationFn: async ({ id, exposed }: { id: string; exposed: boolean }) => requireData(await apiClient.POST('/api/v1/address-books/{id}/dav-exposure', {
-      params: { path: { id } }, body: { dav_exposed: exposed },
-    })),
-    onSuccess: () => Promise.all([
-      cache.invalidateQueries({ queryKey: [...root, 'books'] }),
-      cache.invalidateQueries({ queryKey: ['calendar', userID, 'sync-connections'] }),
-    ]),
-    onSettled: () => setExposing(undefined),
-  });
+  // Contact counts in the sidebar change with every add, move and delete.
+  const refreshCounts = () => cache.invalidateQueries({ queryKey: [...root, 'books'] });
   const save = useMutation({
     mutationFn: async ({ body, key, ifMatch }: { body: Edit; key: string; ifMatch: string }) => {
       const result = mode === 'new'
@@ -202,6 +186,7 @@ export function ContactsPage({ userID, contactID, onSelectContact, query, onQuer
         ? { ...item, if_match: result.etag, name: displayName(result.card) }
         : item));
       select(result.card.id);
+      void refreshCounts();
       void cache.invalidateQueries({ queryKey: [...root, 'list', result.card.address_book_id] });
       void cache.invalidateQueries({ queryKey: [...root, 'search'] });
     },
@@ -215,6 +200,7 @@ export function ContactsPage({ userID, contactID, onSelectContact, query, onQuer
       select('');
       cache.removeQueries({ queryKey: [...root, 'card', contactID] });
       setSelection((current) => current.filter(({ id }) => id !== contactID));
+      void refreshCounts();
       void refreshContactGroups(cache, groupScope);
     },
   });
@@ -233,6 +219,7 @@ export function ContactsPage({ userID, contactID, onSelectContact, query, onQuer
       setSelection([]);
       setAssignmentGroupID('');
       await Promise.all([
+        refreshCounts(),
         refreshContactGroups(cache, groupScope),
         destination && refreshContactGroups(cache, { userID, bookID: destination.id }),
       ]);
@@ -263,7 +250,7 @@ export function ContactsPage({ userID, contactID, onSelectContact, query, onQuer
       select(result.card.id);
       setSelection([]);
       setAssignmentGroupID('');
-      await refreshContactGroups(cache, groupScope);
+      await Promise.all([refreshCounts(), refreshContactGroups(cache, groupScope)]);
     },
     onError: async (failure) => {
       if (isStale(failure) || (failure instanceof APIError && failure.status === 404)) {
@@ -273,10 +260,10 @@ export function ContactsPage({ userID, contactID, onSelectContact, query, onQuer
       if (contactID) await detail.refetch();
     },
   });
-  const busy = save.isPending || remove.isPending || bulk.isPending || merge.isPending || createBook.isPending;
+  const busy = save.isPending || remove.isPending || bulk.isPending || merge.isPending;
   const rows = list.data?.pages.flatMap(({ items }) => items ?? []) ?? [];
   const changed = isStale(save.error) || isStale(remove.error);
-  const error = createBook.error || books.error || list.error || detail.error || (changed ? null : save.error || remove.error);
+  const error = books.error || list.error || detail.error || (changed ? null : save.error || remove.error);
   const bulkError = bulk.error;
   const failedContact = bulkError instanceof APIError
     ? selection.find(({ id }) => id === bulkError.contactID)
@@ -286,6 +273,9 @@ export function ContactsPage({ userID, contactID, onSelectContact, query, onQuer
       isStale(bulkError) || bulkError.status === 404 ? ' Clear the selection and choose the current Contacts before trying again.' : ''
     }`
     : 'Could not confirm the result. Check the Address Book before trying again.';
+
+  const { groups } = useBookGroups(groupScope);
+  const shownCount = groupID ? groups.find(({ id }) => id === groupID)?.member_count : sourceBook?.contact_count;
 
   async function reloadContact() {
     const latest = detail.isSuccess ? detail : await detail.refetch();
@@ -297,44 +287,16 @@ export function ContactsPage({ userID, contactID, onSelectContact, query, onQuer
   }
   return (
     <PillarLayout pillar={pillar} sidebar={
-      <div className="contacts-books">
-        <h2 id="address-books-heading">Address Books</h2>
-        <nav aria-labelledby="address-books-heading">
-          {addressBooks.map((book) => (
-            <div key={book.id}>
-              <button type="button" className="section-link"
-                aria-current={book.id === activeBook ? 'true' : undefined}
-                aria-expanded={book.id === activeBook} disabled={busy}
-                onClick={() => selectGroup('', book.id)}>{book.name}{!book.writable && <small> · Read only</small>}</button>
-              {book.id === activeBook && <label className="contacts-book-dav">
-                <input type="checkbox" role="switch" disabled={busy || exposure.isPending}
-                  checked={exposing?.id === book.id ? exposing.exposed : book.dav_exposed}
-                  onChange={(event) => {
-                    const next = { id: book.id, exposed: event.currentTarget.checked };
-                    setExposing(next);
-                    exposure.mutate(next);
-                  }} />
-                {' '}Show {book.name} to DAV clients
-              </label>}
-              {book.id === activeBook && exposure.error && <p role="alert">{exposure.error.message}</p>}
-              {book.id === activeBook && <ContactGroupSidebar scope={groupScope} groupID={groupID} disabled={busy} readOnly={!book.writable}
-                synced={!!book.sync_connection_id} select={selectGroup} addMembers={(id) => { selectGroup(''); setAssignmentGroupID(id); }} />}
-            </div>
-          ))}
-        </nav>
-        {books.hasNextPage && <button onClick={() => void books.fetchNextPage()} disabled={books.isFetchingNextPage}>More Address Books</button>}
-        <form aria-labelledby="create-book" onSubmit={(event) => {
-          event.preventDefault();
-          const form = event.currentTarget;
-          const name = String(new FormData(form).get('name') ?? '').trim();
-          if (name) createBook.mutate(name, { onSuccess: () => form.reset() });
-        }}>
-          <label htmlFor="address-book-name">Address Book name</label>
-          <input id="address-book-name" name="name" required maxLength={128}
-            onChange={() => { bookKey.current = undefined; }} disabled={createBook.isPending} />
-          <button id="create-book" type="submit" disabled={createBook.isPending || busy}>Create Address Book</button>
-        </form>
-      </div>
+      <AddressBookSidebar userID={userID} books={addressBooks} activeBook={activeBook} groupID={groupID} busy={busy}
+        moreBooks={books.hasNextPage ? { pending: books.isFetchingNextPage, load: () => void books.fetchNextPage() } : undefined}
+        select={selectGroup} addMembers={(id) => { selectGroup(''); setAssignmentGroupID(id); }}
+        created={(id) => selectGroup('', id)}
+        deleted={(id) => {
+          if (id !== activeBook) return;
+          setSelection([]);
+          setGroupID('');
+          select('', '');
+        }} />
     }>
       <div className="work-surface contacts-surface">
         {error && <p role="alert">{error.message}</p>}
@@ -359,9 +321,24 @@ export function ContactsPage({ userID, contactID, onSelectContact, query, onQuer
           confirm={(id) => merge.mutate(id)} />}
         <div className="contacts-panes" data-detail={!!(contactID || mode)}>
           <section className="contacts-list" aria-label="Contact list">
-            <ContactImport userID={userID} books={addressBooks.filter(({ writable }) => writable)} activeBook={activeBook} disabled={busy}
+            <ContactImport handle={importer} userID={userID} books={addressBooks.filter(({ writable }) => writable)} activeBook={activeBook}
               loadBooks={books.hasNextPage ? () => void books.fetchNextPage() : undefined}
               imported={(id) => selectGroup('', id)} />
+            <div className="contacts-list-head">
+              {!readOnlySource && activeBook && <button type="button" className="primary-button" disabled={busy}
+                onClick={() => { select(''); setMode('new'); }}>New contact</button>}
+              <Menu side="bottom" trigger={<MenuTrigger className="ui-icon-button" aria-label="More contact actions">
+                <Ellipsis size={17} aria-hidden="true" />
+              </MenuTrigger>}>
+                <MenuItem className="menu-item" disabled={busy} onClick={() => importer.current?.open()}>
+                  {importer.current?.running ? 'View vCard import…' : 'Import vCard…'}
+                </MenuItem>
+                {activeBook && <MenuLinkItem className="menu-item" download
+                  href={groupID ? `/api/v1/contact-groups/${groupID}/export` : `/api/v1/address-books/${activeBook}/export`}>
+                  {groupID ? 'Export this group' : 'Export address book'}
+                </MenuLinkItem>}
+              </Menu>
+            </div>
             <ContactSearch userID={userID} draft={query} books={addressBooks} setDraft={onQueryChange}
               moreBooks={books.hasNextPage && !books.isFetchingNextPage ? () => void books.fetchNextPage() : undefined}
               selected={contactID} disabled={busy} onSelect={selectSearchHit} />
@@ -369,14 +346,11 @@ export function ContactsPage({ userID, contactID, onSelectContact, query, onQuer
               {readOnlySource && <p>This Address Book is read only. {syncedSource
                 ? 'Its provider does not allow changes, or they are turned off in Settings.'
                 : ''} To change a Contact, select it and copy it to another Address Book.</p>}
-              <div className="contacts-list-actions">
-                {!readOnlySource && <button type="button" disabled={busy} onClick={() => { select(''); setMode('new'); }}>New Contact</button>}
-                {groupID
-                  ? <a className="contact-transfer-link" href={`/api/v1/contact-groups/${groupID}/export`}>Export Group</a>
-                  : <a className="contact-transfer-link" href={`/api/v1/address-books/${activeBook}/export`}>Export Address Book</a>}
-                <label htmlFor="contact-sort">Sort by</label>
-                <select id="contact-sort" value={sort} disabled={busy} onChange={(e) => setSort(e.target.value === 'last' ? 'last' : 'first')}>
-                  <option value="first">First name</option><option value="last">Last name</option>
+              <div className="contacts-list-meta">
+                <span role="status">{shownCount !== undefined && contactCount(shownCount)}</span>
+                <select aria-label="Sort contacts" value={sort} disabled={busy}
+                  onChange={(e) => setSort(e.target.value === 'last' ? 'last' : 'first')}>
+                  <option value="first">By first name</option><option value="last">By last name</option>
                 </select>
               </div>
               {(selection.length > 0 || assignmentGroupID) && (
