@@ -1,6 +1,10 @@
 import { AlertTriangle, CheckCircle2, Copy, Info, Pause, Play, XCircle } from 'lucide-react';
-import { useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { SelectField } from '../account/controls';
+import { apiClient } from '../api/client';
+import { requireData } from '../api/result';
+import type { ConnectionStatus } from '../realtime/events';
+import { startAdminEventStream, type AdminLogEntry } from './events';
 import './system.css';
 
 interface ChartSeries {
@@ -12,13 +16,8 @@ interface ChartSeries {
   points: number[];
 }
 
-interface LogLine {
-  id: string;
-  time: string;
-  level: 'error' | 'warn' | 'info' | 'debug';
-  subsystem: 'auth' | 'backup' | 'drive' | 'http' | 'mail' | 'sync';
-  message: string;
-}
+const MAX_LOG_ENTRIES = 1000;
+const BASE_SUBSYSTEMS = ['auth', 'backup', 'db', 'drive', 'http', 'jobs', 'mail', 'sse', 'sync', 'system'] as const;
 
 const CHARTS: ChartSeries[] = [
   {
@@ -72,16 +71,6 @@ const USER_STORAGE = [
   { user: 'Jordan Lee', total: '3.6 GiB', files: '1.9 GiB', photos: '1.1 GiB', music: '120 MiB', videos: '310 MiB', notes: '12 MiB', other: '95 MiB', trash: '64 MiB' },
 ];
 
-const SAMPLE_LOGS: LogLine[] = [
-  { id: 'log-1', time: '22:14:02', level: 'info', subsystem: 'http', message: 'request completed method=GET route=/api/v1/drive/items status=200 duration_ms=14' },
-  { id: 'log-2', time: '22:14:11', level: 'info', subsystem: 'sync', message: 'imap sync completed account=acct_01j8k2 fetched=4 elapsed_ms=312' },
-  { id: 'log-3', time: '22:14:29', level: 'warn', subsystem: 'mail', message: 'smtp auth rejected account=acct_01j8k2 credential=[REDACTED] retrying_in=60s' },
-  { id: 'log-4', time: '22:15:00', level: 'info', subsystem: 'backup', message: 'scheduled backup verified archive=outpost-backup-2026-12-02T030000Z.tar.gz size_bytes=148912128' },
-  { id: 'log-5', time: '22:15:18', level: 'error', subsystem: 'drive', message: 'storage probe failed backend=s3-archive error="dial tcp: i/o timeout"' },
-  { id: 'log-6', time: '22:15:44', level: 'info', subsystem: 'auth', message: 'step-up verification succeeded actor=usr_01j8k1 method=password' },
-  { id: 'log-7', time: '22:16:05', level: 'debug', subsystem: 'sync', message: 'caldav etag check unchanged calendar=cal_01j8k9' },
-];
-
 function buildSparklinePath(points: number[], width: number, height: number, pad: number) {
   if (points.length === 0) return { line: '', area: '' };
   const max = Math.max(...points, 1);
@@ -100,30 +89,243 @@ function buildSparklinePath(points: number[], width: number, height: number, pad
   return { line, area };
 }
 
-export function AdminSystem({ userID: _userID }: { userID: string }) {
-  const [levelFilter, setLevelFilter] = useState<'all' | LogLine['level']>('all');
-  const [subsystemFilter, setSubsystemFilter] = useState<'all' | LogLine['subsystem']>('all');
-  const [paused, setPaused] = useState(false);
-  const [logStatus, setLogStatus] = useState('');
-
-  const visibleLogs = useMemo(
-    () => SAMPLE_LOGS.filter((entry) =>
-      (levelFilter === 'all' || entry.level === levelFilter)
-      && (subsystemFilter === 'all' || entry.subsystem === subsystemFilter)),
-    [levelFilter, subsystemFilter],
-  );
-
-  async function copyLogs() {
-    const text = visibleLogs.map((entry) => `${entry.time} ${entry.level.toUpperCase()} [${entry.subsystem}] ${entry.message}`).join('\n');
-    try {
-      if (navigator.clipboard?.writeText) {
-        await navigator.clipboard.writeText(text);
-      }
-      setLogStatus(`Copied ${visibleLogs.length} log ${visibleLogs.length === 1 ? 'line' : 'lines'}.`);
-    } catch {
-      setLogStatus('Could not copy to the clipboard.');
+function mergeLogEntries(existing: AdminLogEntry[], incoming: AdminLogEntry[]): AdminLogEntry[] {
+  if (incoming.length === 0) return existing;
+  if (incoming.length === 1) {
+    const entry = incoming[0]!;
+    if (existing.length === 0) return [entry];
+    const last = existing[existing.length - 1]!;
+    if (entry.seq > last.seq) {
+      const next = [...existing, entry];
+      return next.length > MAX_LOG_ENTRIES ? next.slice(next.length - MAX_LOG_ENTRIES) : next;
     }
   }
+  const bySeq = new Map<number, AdminLogEntry>();
+  for (const entry of existing) bySeq.set(entry.seq, entry);
+  for (const entry of incoming) bySeq.set(entry.seq, entry);
+  const merged = Array.from(bySeq.values()).sort((a, b) => a.seq - b.seq);
+  return merged.length > MAX_LOG_ENTRIES ? merged.slice(merged.length - MAX_LOG_ENTRIES) : merged;
+}
+
+function formatLogTime(iso: string): string {
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return iso;
+  return date.toTimeString().slice(0, 8);
+}
+
+function formatLogAttrs(attrs?: Record<string, string>): string {
+  if (!attrs) return '';
+  const keys = Object.keys(attrs).sort();
+  if (keys.length === 0) return '';
+  return keys
+    .map((key) => {
+      const value = attrs[key] ?? '';
+      return /\s/.test(value) ? `${key}=${JSON.stringify(value)}` : `${key}=${value}`;
+    })
+    .join(' ');
+}
+
+function formatLogText(entry: AdminLogEntry): string {
+  const attrText = formatLogAttrs(entry.attrs);
+  const detail = attrText ? `${entry.message} ${attrText}` : entry.message;
+  return `${entry.time} ${entry.level.toUpperCase()} [${entry.subsystem}] ${detail}`;
+}
+
+function isAdminLogEntry(value: unknown): value is AdminLogEntry {
+  if (!value || typeof value !== 'object') return false;
+  const obj = value as Record<string, unknown>;
+  return typeof obj.seq === 'number'
+    && typeof obj.time === 'string'
+    && typeof obj.level === 'string'
+    && typeof obj.subsystem === 'string'
+    && typeof obj.message === 'string';
+}
+
+export function AdminSystem({ userID: _userID }: { userID: string }) {
+  const [logs, setLogs] = useState<AdminLogEntry[]>([]);
+  const [knownSubsystems, setKnownSubsystems] = useState<string[]>([]);
+  const [logsLoading, setLogsLoading] = useState(true);
+  const [logsError, setLogsError] = useState('');
+  const [streamStatus, setStreamStatus] = useState<ConnectionStatus>('connecting');
+  const [levelFilter, setLevelFilter] = useState<'all' | AdminLogEntry['level']>('all');
+  const [subsystemFilter, setSubsystemFilter] = useState<string>('all');
+  const [paused, setPaused] = useState(false);
+  const [queuedCount, setQueuedCount] = useState(0);
+  const [logStatus, setLogStatus] = useState('');
+
+  const pausedRef = useRef(false);
+  const pendingLogsRef = useRef<AdminLogEntry[]>([]);
+  const replaceOnResumeRef = useRef(false);
+  const liveSinceOpenRef = useRef<AdminLogEntry[]>([]);
+  const streamGenerationRef = useRef(0);
+  const lastStatusRef = useRef('');
+  const viewportRef = useRef<HTMLDivElement>(null);
+  const stickToBottomRef = useRef(true);
+
+  const announceStatus = useCallback((message: string) => {
+    let next = message;
+    if (next === lastStatusRef.current) next += '\u00A0';
+    lastStatusRef.current = next;
+    setLogStatus(next);
+  }, []);
+
+  const loadLogSnapshot = useCallback(async (signal: AbortSignal | undefined, replace: boolean, generation: number) => {
+    try {
+      const data = requireData(await apiClient.GET('/api/v1/admin/system/logs', {
+        params: { query: { limit: MAX_LOG_ENTRIES } },
+        signal,
+      }));
+      if (signal?.aborted || generation !== streamGenerationRef.current) return;
+      setLogsError('');
+      setKnownSubsystems((prev) => Array.from(new Set([...prev, ...data.subsystems])).sort());
+      const combined = mergeLogEntries(data.entries, liveSinceOpenRef.current);
+      if (pausedRef.current) {
+        if (replace) {
+          pendingLogsRef.current = combined;
+          replaceOnResumeRef.current = true;
+        } else {
+          pendingLogsRef.current = mergeLogEntries(pendingLogsRef.current, combined);
+        }
+        setQueuedCount(pendingLogsRef.current.length);
+      } else if (replace) {
+        setLogs(combined);
+      } else {
+        setLogs((prev) => mergeLogEntries(prev, combined));
+      }
+    } catch (error) {
+      if (signal?.aborted) return;
+      setLogsError(error instanceof Error ? error.message : 'Could not load the log tail.');
+    } finally {
+      if (!signal?.aborted) setLogsLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    let loadedOnce = false;
+
+    const stopStream = startAdminEventStream({
+      status(next) {
+        setStreamStatus(next);
+        if (!loadedOnce && (next === 'reconnecting' || next === 'closed')) {
+          loadedOnce = true;
+          void loadLogSnapshot(controller.signal, false, streamGenerationRef.current);
+        }
+      },
+      opened(reconnected) {
+        loadedOnce = true;
+        streamGenerationRef.current += 1;
+        liveSinceOpenRef.current = [];
+        // Fetch after the stream is open so nothing emitted between snapshot
+        // and subscription is missed; replace on reconnect so a server restart
+        // resetting seq back to 1 never interleaves with pre-restart lines.
+        void loadLogSnapshot(controller.signal, reconnected, streamGenerationRef.current);
+      },
+      event(event) {
+        if (event.event !== 'log.entry') return;
+        let parsed: unknown;
+        try {
+          parsed = JSON.parse(event.data);
+        } catch {
+          return;
+        }
+        if (!isAdminLogEntry(parsed)) return;
+        liveSinceOpenRef.current = mergeLogEntries(liveSinceOpenRef.current, [parsed]);
+        setKnownSubsystems((prev) => (prev.includes(parsed.subsystem) ? prev : [...prev, parsed.subsystem].sort()));
+        if (pausedRef.current) {
+          pendingLogsRef.current = mergeLogEntries(pendingLogsRef.current, [parsed]);
+          setQueuedCount(pendingLogsRef.current.length);
+          return;
+        }
+        setLogs((prev) => mergeLogEntries(prev, [parsed]));
+      },
+      ended() {
+        setStreamStatus('closed');
+      },
+    });
+
+    return () => {
+      controller.abort();
+      stopStream();
+    };
+  }, [loadLogSnapshot]);
+
+  const subsystemOptions = useMemo(() => {
+    const all = new Set<string>(BASE_SUBSYSTEMS);
+    for (const sub of knownSubsystems) all.add(sub);
+    for (const entry of logs) all.add(entry.subsystem);
+    return Array.from(all).sort();
+  }, [knownSubsystems, logs]);
+
+  const visibleLogs = useMemo(
+    () => logs.filter((entry) =>
+      (levelFilter === 'all' || entry.level === levelFilter)
+      && (subsystemFilter === 'all' || entry.subsystem === subsystemFilter)),
+    [logs, levelFilter, subsystemFilter],
+  );
+
+  useEffect(() => {
+    const el = viewportRef.current;
+    if (!el || paused || !stickToBottomRef.current) return;
+    el.scrollTop = el.scrollHeight;
+  }, [visibleLogs, paused]);
+
+  function handleViewportScroll() {
+    const el = viewportRef.current;
+    if (!el) return;
+    stickToBottomRef.current = el.scrollHeight - el.scrollTop - el.clientHeight <= 24;
+  }
+
+  function togglePause() {
+    if (pausedRef.current) {
+      pausedRef.current = false;
+      setPaused(false);
+      const pending = pendingLogsRef.current;
+      const shouldReplace = replaceOnResumeRef.current;
+      pendingLogsRef.current = [];
+      replaceOnResumeRef.current = false;
+      setQueuedCount(0);
+      if (shouldReplace) {
+        setLogs(pending);
+      } else if (pending.length > 0) {
+        setLogs((prev) => mergeLogEntries(prev, pending));
+      }
+      announceStatus('Log tail resumed.');
+    } else {
+      pausedRef.current = true;
+      setPaused(true);
+      announceStatus('Log tail paused.');
+    }
+  }
+
+  async function copyLogs() {
+    if (visibleLogs.length === 0) {
+      announceStatus('No log lines to copy.');
+      return;
+    }
+    const text = visibleLogs.map(formatLogText).join('\n');
+    try {
+      if (!navigator.clipboard?.writeText) {
+        throw new Error('Clipboard unavailable');
+      }
+      await navigator.clipboard.writeText(text);
+      announceStatus(`Copied ${visibleLogs.length} log ${visibleLogs.length === 1 ? 'line' : 'lines'}.`);
+    } catch {
+      announceStatus('Could not copy to the clipboard.');
+    }
+  }
+
+  const badge = useMemo(() => {
+    if (paused) {
+      return {
+        tone: 'warn' as const,
+        label: queuedCount > 0 ? `Paused · ${queuedCount} new` : 'Paused',
+      };
+    }
+    if (streamStatus === 'connected') return { tone: 'ok' as const, label: 'Streaming' };
+    if (streamStatus === 'closed') return { tone: 'err' as const, label: 'Disconnected' };
+    return { tone: 'warn' as const, label: streamStatus === 'reconnecting' ? 'Reconnecting…' : 'Connecting…' };
+  }, [paused, queuedCount, streamStatus]);
 
   return (
     <div className="admin-system" data-testid="admin-system">
@@ -294,8 +496,8 @@ export function AdminSystem({ userID: _userID }: { userID: string }) {
         <div className="admin-system-header">
           <div className="admin-system-heading">
             <h2 id="system-logs-title">Live log tail</h2>
-            <span className="admin-system-badge" data-tone={paused ? 'warn' : 'ok'}>
-              {paused ? 'Paused' : 'Streaming'}
+            <span className="admin-system-badge" data-tone={badge.tone} data-testid="system-log-stream-badge">
+              {badge.label}
             </span>
           </div>
           <span className="muted">Last 1,000 redacted entries in memory</span>
@@ -306,7 +508,7 @@ export function AdminSystem({ userID: _userID }: { userID: string }) {
             label="Level"
             name="log_level"
             value={levelFilter}
-            onChange={(event) => setLevelFilter(event.currentTarget.value as 'all' | LogLine['level'])}
+            onChange={(event) => setLevelFilter(event.currentTarget.value as 'all' | AdminLogEntry['level'])}
           >
             <option value="all">All levels</option>
             <option value="error">Error</option>
@@ -318,25 +520,19 @@ export function AdminSystem({ userID: _userID }: { userID: string }) {
             label="Subsystem"
             name="log_subsystem"
             value={subsystemFilter}
-            onChange={(event) => setSubsystemFilter(event.currentTarget.value as 'all' | LogLine['subsystem'])}
+            onChange={(event) => setSubsystemFilter(event.currentTarget.value)}
           >
             <option value="all">All subsystems</option>
-            <option value="auth">auth</option>
-            <option value="backup">backup</option>
-            <option value="drive">drive</option>
-            <option value="http">http</option>
-            <option value="mail">mail</option>
-            <option value="sync">sync</option>
+            {subsystemOptions.map((sub) => (
+              <option key={sub} value={sub}>{sub}</option>
+            ))}
           </SelectField>
           <div className="admin-system-log-actions">
             <button
               type="button"
               className="secondary-button"
               aria-pressed={paused}
-              onClick={() => {
-                setPaused((current) => !current);
-                setLogStatus(paused ? 'Log tail resumed.' : 'Log tail paused.');
-              }}
+              onClick={togglePause}
             >
               {paused ? <><Play size={14} aria-hidden="true" /> Resume</> : <><Pause size={14} aria-hidden="true" /> Pause</>}
             </button>
@@ -346,25 +542,43 @@ export function AdminSystem({ userID: _userID }: { userID: string }) {
           </div>
         </div>
 
+        {logsError && (
+          <p className="admin-system-log-error" role="alert">
+            {logsError}
+          </p>
+        )}
+
         <div
+          ref={viewportRef}
           className="admin-system-log-viewport"
           tabIndex={0}
           role="region"
           aria-labelledby="system-logs-title"
           data-testid="system-log-viewport"
+          onScroll={handleViewportScroll}
         >
-          {visibleLogs.length === 0 ? (
+          {logsLoading && visibleLogs.length === 0 ? (
+            <p className="muted">Loading recent log lines…</p>
+          ) : visibleLogs.length === 0 ? (
             <p className="muted">No log lines match the selected filters.</p>
           ) : (
-            <ol className="admin-system-log-list">
-              {visibleLogs.map((entry) => (
-                <li key={entry.id} className="admin-system-log-entry">
-                  <time className="admin-system-log-time">{entry.time}</time>
-                  <span className="admin-system-log-level" data-level={entry.level}>{entry.level}</span>
-                  <span className="admin-system-log-subsystem">[{entry.subsystem}]</span>
-                  <span className="admin-system-log-message">{entry.message}</span>
-                </li>
-              ))}
+            <ol className="admin-system-log-list" role="list">
+              {visibleLogs.map((entry) => {
+                const attrText = formatLogAttrs(entry.attrs);
+                return (
+                  <li key={entry.seq} className="admin-system-log-entry">
+                    <time className="admin-system-log-time" dateTime={entry.time} title={entry.time}>
+                      {formatLogTime(entry.time)}
+                    </time>
+                    <span className="admin-system-log-level" data-level={entry.level}>{entry.level}</span>
+                    <span className="admin-system-log-subsystem">[{entry.subsystem}]</span>
+                    <span className="admin-system-log-message">
+                      {entry.message}
+                      {attrText && <span className="admin-system-log-attrs"> {attrText}</span>}
+                    </span>
+                  </li>
+                );
+              })}
             </ol>
           )}
         </div>
