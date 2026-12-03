@@ -1,0 +1,261 @@
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"sync"
+)
+
+const (
+	goLicensesTool = "github.com/google/go-licenses/v2@v2.0.1"
+	outpostModule  = "github.com/tumbleweedlabs/outpost"
+	reportTemplate = `{{ range . }}{{ printf "%q\t%q\t%q\t%q\n" .Name .Version .LicensePath .LicenseName }}{{ end }}`
+)
+
+type goTarget struct {
+	GOOS   string
+	GOARCH string
+}
+
+// Fixed release targets so generated notices are identical on macOS and Linux
+// and include every dependency shipped in any published Outpost binary.
+var releaseTargets = []goTarget{
+	{GOOS: "linux", GOARCH: "amd64"},
+	{GOOS: "linux", GOARCH: "arm64"},
+	{GOOS: "darwin", GOARCH: "arm64"},
+}
+
+func collectAll(root string) (Input, error) {
+	webBuildDir := filepath.Join(root, "web", "build")
+	if info, err := os.Stat(webBuildDir); err != nil || !info.IsDir() {
+		return Input{}, fmt.Errorf("%s is missing; run `npm --prefix web run build` (or `make generate-notices`) first", webBuildDir)
+	}
+
+	var (
+		goToolchain  *ToolchainNotice
+		goDeps       []GoDep
+		webDeps      []WebDep
+		webResources []WebResourceLicense
+		adapted      []AdaptedNotice
+		toolchainErr error
+		goErr        error
+		webErr       error
+		adaptedErr   error
+		wg           sync.WaitGroup
+	)
+
+	wg.Add(4)
+	go func() {
+		defer wg.Done()
+		goToolchain, toolchainErr = collectGoToolchain(root)
+	}()
+	go func() {
+		defer wg.Done()
+		goDeps, goErr = collectGoDeps(root)
+	}()
+	go func() {
+		defer wg.Done()
+		webDeps, webResources, webErr = collectWebDeps(root)
+	}()
+	go func() {
+		defer wg.Done()
+		adapted, adaptedErr = collectAdapted(root)
+	}()
+	wg.Wait()
+
+	if toolchainErr != nil {
+		return Input{}, fmt.Errorf("collecting Go toolchain notices: %w", toolchainErr)
+	}
+	if goErr != nil {
+		return Input{}, fmt.Errorf("collecting Go dependencies: %w", goErr)
+	}
+	if webErr != nil {
+		return Input{}, fmt.Errorf("collecting web dependencies: %w", webErr)
+	}
+	if adaptedErr != nil {
+		return Input{}, fmt.Errorf("collecting adapted notices: %w", adaptedErr)
+	}
+
+	return Input{
+		GoToolchain:  goToolchain,
+		GoDeps:       goDeps,
+		WebDeps:      webDeps,
+		WebResources: webResources,
+		Adapted:      adapted,
+	}, nil
+}
+
+func collectGoToolchain(root string) (*ToolchainNotice, error) {
+	cmd := exec.Command("go", "env", "GOROOT")
+	cmd.Dir = root
+	out, err := cmd.Output()
+	if err != nil {
+		return nil, fmt.Errorf("running go env GOROOT: %w", err)
+	}
+	goroot := strings.TrimSpace(string(out))
+	if goroot == "" {
+		return nil, fmt.Errorf("go env GOROOT returned empty path")
+	}
+	licenseData, err := os.ReadFile(filepath.Join(goroot, "LICENSE"))
+	if err != nil {
+		return nil, fmt.Errorf("reading Go toolchain LICENSE: %w", err)
+	}
+	patentsData, err := os.ReadFile(filepath.Join(goroot, "PATENTS"))
+	if err != nil {
+		return nil, fmt.Errorf("reading Go toolchain PATENTS: %w", err)
+	}
+	licenseText := NormalizeText(string(licenseData))
+	patentsText := NormalizeText(string(patentsData))
+	if strings.TrimSpace(licenseText) == "" || strings.TrimSpace(patentsText) == "" {
+		return nil, fmt.Errorf("Go toolchain LICENSE or PATENTS is empty")
+	}
+	return &ToolchainNotice{
+		LicenseText: licenseText,
+		PatentsText: patentsText,
+	}, nil
+}
+
+func collectGoDeps(root string) ([]GoDep, error) {
+	tmpDir, err := os.MkdirTemp("", "outpost-notices-go-*")
+	if err != nil {
+		return nil, err
+	}
+	defer os.RemoveAll(tmpDir)
+
+	binDir := filepath.Join(tmpDir, "bin")
+	if err := os.MkdirAll(binDir, 0o755); err != nil {
+		return nil, err
+	}
+
+	// Build go-licenses for the host platform regardless of caller GOOS/GOARCH.
+	installCmd := exec.Command("go", "install", goLicensesTool)
+	installCmd.Dir = root
+	installCmd.Env = append(filterEnv(os.Environ(), "GOOS", "GOARCH", "GOBIN", "GOFLAGS"), "GOBIN="+binDir)
+	if out, err := installCmd.CombinedOutput(); err != nil {
+		return nil, fmt.Errorf("installing %s: %w\n%s", goLicensesTool, err, strings.TrimSpace(string(out)))
+	}
+
+	goLicensesBin := filepath.Join(binDir, "go-licenses")
+	tmplPath := filepath.Join(tmpDir, "report.tmpl")
+	if err := os.WriteFile(tmplPath, []byte(reportTemplate), 0o644); err != nil {
+		return nil, err
+	}
+
+	reports := make([][]RawGoEntry, len(releaseTargets))
+	errs := make([]error, len(releaseTargets))
+	var wg sync.WaitGroup
+	for i, target := range releaseTargets {
+		wg.Add(1)
+		go func(idx int, t goTarget) {
+			defer wg.Done()
+			cmd := exec.Command(goLicensesBin, "report",
+				"--ignore", outpostModule,
+				"--template", tmplPath,
+				"./cmd/outpost",
+			)
+			cmd.Dir = root
+			cmd.Env = append(
+				filterEnv(os.Environ(), "CGO_ENABLED", "GOOS", "GOARCH", "GOFLAGS"),
+				"CGO_ENABLED=0",
+				"GOOS="+t.GOOS,
+				"GOARCH="+t.GOARCH,
+				"GOFLAGS=-tags=webui",
+			)
+			var stdout, stderr bytes.Buffer
+			cmd.Stdout = &stdout
+			cmd.Stderr = &stderr
+			if err := cmd.Run(); err != nil {
+				errs[idx] = fmt.Errorf("go-licenses report (%s/%s): %w\n%s", t.GOOS, t.GOARCH, err, strings.TrimSpace(stderr.String()))
+				return
+			}
+			parsed, err := ParseGoReport(stdout.String())
+			if err != nil {
+				errs[idx] = fmt.Errorf("parsing go-licenses report (%s/%s): %w", t.GOOS, t.GOARCH, err)
+				return
+			}
+			reports[idx] = parsed
+		}(i, target)
+	}
+	wg.Wait()
+
+	for _, err := range errs {
+		if err != nil {
+			return nil, err
+		}
+	}
+	return MergeGoReports(reports)
+}
+
+func collectWebDeps(root string) ([]WebDep, []WebResourceLicense, error) {
+	tmpFile, err := os.CreateTemp("", "outpost-notices-web-*.json")
+	if err != nil {
+		return nil, nil, err
+	}
+	outPath := tmpFile.Name()
+	_ = tmpFile.Close()
+	defer os.Remove(outPath)
+
+	cmd := exec.Command("node", "scripts/export-licenses.mjs", outPath)
+	cmd.Dir = filepath.Join(root, "web")
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	if err := cmd.Run(); err != nil {
+		return nil, nil, fmt.Errorf("running web/scripts/export-licenses.mjs: %w\n%s", err, strings.TrimSpace(stderr.String()))
+	}
+
+	data, err := os.ReadFile(outPath)
+	if err != nil {
+		return nil, nil, fmt.Errorf("reading web license export: %w", err)
+	}
+	var payload WebExportPayload
+	if err := json.Unmarshal(data, &payload); err != nil {
+		return nil, nil, fmt.Errorf("decoding web license export: %w", err)
+	}
+	return NormalizeWebPayload(payload)
+}
+
+func collectAdapted(root string) ([]AdaptedNotice, error) {
+	rel := "internal/dav/LICENSE.go-webdav"
+	data, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(rel)))
+	if err != nil {
+		return nil, fmt.Errorf("reading %s: %w", rel, err)
+	}
+	text := NormalizeText(string(data))
+	if strings.TrimSpace(text) == "" {
+		return nil, fmt.Errorf("%s is empty", rel)
+	}
+	return []AdaptedNotice{
+		{
+			Name:       "emersion/go-webdav",
+			License:    "MIT",
+			SourcePath: rel,
+			Text:       text,
+		},
+	}, nil
+}
+
+func filterEnv(env []string, drop ...string) []string {
+	out := make([]string, 0, len(env))
+	for _, kv := range env {
+		key, _, ok := strings.Cut(kv, "=")
+		if !ok {
+			continue
+		}
+		skip := false
+		for _, d := range drop {
+			if key == d {
+				skip = true
+				break
+			}
+		}
+		if !skip {
+			out = append(out, kv)
+		}
+	}
+	return out
+}

@@ -22,7 +22,7 @@ oasdiff:
 		fi; \
 		go run github.com/oasdiff/oasdiff@v1.41.0 breaking --allow-external-refs=false "$(BASE):$(OPENAPI)" "$(OPENAPI)"
 
-.PHONY: build build-binary test-smoke check-licenses
+.PHONY: build build-binary build-release test-smoke check-licenses
 
 build:
 	npm --prefix web ci
@@ -33,6 +33,12 @@ build-binary:
 	CGO_ENABLED=0 go build -tags webui -o outpost ./cmd/outpost
 	CGO_ENABLED=0 go build -o outpost-fakemail ./cmd/outpost-fakemail
 
+# Builds the three standalone static binaries, the notices bundle and SHA256SUMS.
+# Example: make build-release TAG=v1.0.0-rc.1 [OUT=bin/release/v1.0.0-rc.1] [TARGETS=linux/amd64]
+build-release:
+	@test -n "$(TAG)" || { echo "Usage: make build-release TAG=v1.0.0-rc.1 [OUT=<dir>] [TARGETS=<os/arch,...>]" >&2; exit 2; }
+	scripts/build-release --tag "$(TAG)" $(if $(OUT),--out "$(OUT)") $(if $(TARGETS),--targets "$(TARGETS)")
+
 test-smoke: build-binary
 	npm --prefix web run test:e2e
 
@@ -40,6 +46,16 @@ test-smoke: build-binary
 check-licenses:
 	CGO_ENABLED=0 GOFLAGS=-tags=webui go run github.com/google/go-licenses/v2@v2.0.1 check --allowed_licenses=$(GO_LICENSES) ./cmd/outpost
 	npm --prefix web run check:licenses
+
+.PHONY: generate-notices check-notices
+
+generate-notices:
+	npm --prefix web run build
+	go run ./cmd/outpost-notices generate
+
+check-notices:
+	@test -d web/build || npm --prefix web run build
+	go run ./cmd/outpost-notices check
 
 .PHONY: dev dev-snapshot dev-restore dev-snapshots dev-install dev-uninstall dev-logs dev-address
 
@@ -73,7 +89,7 @@ dev-logs:
 dev-address:
 	@go run ./cmd/outpost-dev address
 
-.PHONY: preflight-setup ci-go ci-go-vet ci-go-rest ci-go-app ci-contract ci-contract-checks ci-e2e test-go-test-shard test-interop interop-setup check-land-group check-renumber-migrations check-interop-scripts check-new-tests test-check-new-tests test-loaded test-clean-worktrees test-vps-backup preflight
+.PHONY: preflight-setup ci-go ci-go-vet ci-go-rest ci-go-app ci-contract ci-contract-checks ci-e2e test-go-test-shard test-interop interop-setup check-land-group check-renumber-migrations check-interop-scripts check-new-tests test-check-new-tests test-loaded test-clean-worktrees test-vps-backup test-build-release test-ghcr-manifest lint-workflows preflight
 
 # Set PLAYWRIGHT_INSTALL_FLAGS=--with-deps on Linux hosts that need Chromium system libraries.
 preflight-setup:
@@ -174,6 +190,19 @@ test-clean-worktrees:
 test-vps-backup:
 	scripts/vps-backup.test.sh
 
+# Lints scripts/build-release and runs it against stand-in go and npm binaries.
+test-build-release:
+	scripts/build-release.test.sh
+
+# Lints scripts/ghcr-manifest and runs it against a local mock OCI registry.
+test-ghcr-manifest:
+	scripts/ghcr-manifest.test.sh
+
+# Lints every GitHub Actions workflow under .github/workflows/.
+lint-workflows:
+	@command -v actionlint >/dev/null 2>&1 || { echo "actionlint is required (install with 'brew install actionlint')" >&2; exit 1; }
+	actionlint
+
 # Lints the interop scripts. CI requires shellcheck.
 check-interop-scripts:
 	@if command -v shellcheck >/dev/null 2>&1; then \
@@ -195,10 +224,13 @@ ci-contract-checks:
 	$(MAKE) check-interop-scripts
 	$(MAKE) test-go-test-shard
 	$(MAKE) test-vps-backup
+	$(MAKE) test-build-release
+	$(MAKE) test-ghcr-manifest
 	$(MAKE) check-openapi
 	npm --prefix web test
 	$(MAKE) build-binary
 	$(MAKE) check-licenses
+	$(MAKE) check-notices
 
 # One slice of the Chromium scenarios: make ci-e2e SHARD=2/3. With no SHARD it
 # runs them all.

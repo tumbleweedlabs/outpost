@@ -1,0 +1,358 @@
+name: Release
+
+# Builds Outpost's release artifacts from a tag or by hand: the multi-arch
+# Docker image (linux/amd64 and linux/arm64) in GHCR, the three standalone
+# static binaries (linux/amd64, linux/arm64 and darwin/arm64), the notices
+# bundle and SHA256SUMS. It never runs on a PR, a branch push or a schedule.
+#
+# The image is built and pushed to a candidate tag first so every release gate
+# can test the exact digest. Only when every build and gate job succeeds does
+# the final `release` job promote that digest to the release tag in GHCR and
+# create (or update) a draft GitHub Release. Publishing that draft triggers
+# .github/workflows/publish-release.yml to move :release and deploy to the VPS.
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Version tag for a dry-run build (for example v1.0.0-rc.1); omit to use v0.0.0-dev.<sha>
+        required: false
+        type: string
+      publish:
+        description: Promote the built image tag in GHCR and create or update the draft GitHub Release (requires running on the tag ref)
+        required: false
+        default: false
+        type: boolean
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  prepare:
+    name: Prepare release metadata
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      tag: ${{ steps.meta.outputs.tag }}
+      version: ${{ steps.meta.outputs.version }}
+      prerelease: ${{ steps.meta.outputs.prerelease }}
+      publish: ${{ steps.meta.outputs.publish }}
+      checkout_ref: ${{ steps.meta.outputs.checkout_ref }}
+      image: ${{ steps.meta.outputs.image }}
+      candidate_tag: ${{ steps.meta.outputs.candidate_tag }}
+    steps:
+      - name: Resolve and check tag
+        id: meta
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT_NAME: ${{ github.event_name }}
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_TAG: ${{ inputs.tag }}
+          INPUT_PUBLISH: ${{ inputs.publish }}
+        run: |
+          if [[ $EVENT_NAME == push ]]; then
+            tag=$REF_NAME
+            publish=true
+            checkout_ref="refs/tags/$tag"
+          else
+            publish=${INPUT_PUBLISH:-false}
+            if [[ $publish == true ]]; then
+              if [[ $REF_TYPE != tag ]]; then
+                echo "Publishing requires running from the tag ref (gh workflow run release.yml --ref <tag> -f publish=true)" >&2
+                exit 1
+              fi
+              if [[ -n $INPUT_TAG && $INPUT_TAG != "$REF_NAME" ]]; then
+                echo "Input tag '$INPUT_TAG' does not match checked-out tag ref '$REF_NAME'" >&2
+                exit 1
+              fi
+              tag=$REF_NAME
+              checkout_ref="refs/tags/$tag"
+            else
+              if [[ -n $INPUT_TAG ]]; then
+                tag=$INPUT_TAG
+              elif [[ $REF_TYPE == tag ]]; then
+                tag=$REF_NAME
+              else
+                tag="v0.0.0-dev.${GITHUB_SHA:0:7}"
+              fi
+              checkout_ref=$GITHUB_SHA
+            fi
+          fi
+
+          if [[ ! $tag =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]]; then
+            echo "'$tag' is not a release tag like v1.0.0 or v1.0.0-rc.1" >&2
+            exit 1
+          fi
+          if [[ $publish == true && $tag == v0.0.0-dev.* ]]; then
+            echo "Refusing to publish development tag '$tag'" >&2
+            exit 1
+          fi
+
+          if [[ $publish == true ]] && gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            is_draft=$(gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft)
+            if [[ $is_draft != true ]]; then
+              echo "Release '$tag' is already published; refusing to rebuild or overwrite it" >&2
+              exit 1
+            fi
+          fi
+
+          version=${tag#v}
+          prerelease=false
+          if [[ $version == *-* ]]; then
+            prerelease=true
+          fi
+          image="ghcr.io/${GITHUB_REPOSITORY,,}"
+          candidate_tag="candidate-$tag"
+
+          {
+            echo "tag=$tag"
+            echo "version=$version"
+            echo "prerelease=$prerelease"
+            echo "publish=$publish"
+            echo "checkout_ref=$checkout_ref"
+            echo "image=$image"
+            echo "candidate_tag=$candidate_tag"
+          } >>"$GITHUB_OUTPUT"
+          echo "Release tag=$tag version=$version prerelease=$prerelease publish=$publish ref=$checkout_ref image=$image:$candidate_tag"
+
+  binaries:
+    name: Build binaries, notices and checksums
+    needs: prepare
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.prepare.outputs.checkout_ref }}
+          persist-credentials: false
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 26
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - name: Install web dependencies
+        run: npm --prefix web ci
+      - name: Build static binaries, notices bundle and SHA256SUMS
+        env:
+          TAG: ${{ needs.prepare.outputs.tag }}
+        run: SOURCE_DATE_EPOCH=$(git log -1 --format=%ct) scripts/build-release --tag "$TAG" --out "$RUNNER_TEMP/release"
+      - name: Check embedded version in linux/amd64 binary
+        env:
+          TAG: ${{ needs.prepare.outputs.tag }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          check_dir=$(mktemp -d)
+          trap 'rm -rf -- "$check_dir"' EXIT
+          tar -xzf "$RUNNER_TEMP/release/outpost-$TAG-linux-amd64.tar.gz" -C "$check_dir"
+          got=$("$check_dir/outpost-$TAG-linux-amd64/outpost" openapi dump | jq -er '.info.version')
+          if [[ $got != "$VERSION" ]]; then
+            echo "Binary reported version '$got', expected '$VERSION'" >&2
+            exit 1
+          fi
+          echo "Verified embedded version: $got"
+      - name: Verify licenses and generated notices
+        run: |
+          make check-licenses
+          make check-notices
+      - name: Upload release artifacts
+        uses: actions/upload-artifact@v7
+        with:
+          name: release-artifacts
+          path: ${{ runner.temp }}/release/
+          if-no-files-found: error
+          retention-days: 7
+
+  image:
+    name: Build multi-arch Docker image
+    needs: prepare
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      digest: ${{ steps.build.outputs.digest }}
+      ref: ${{ needs.prepare.outputs.image }}@${{ steps.build.outputs.digest }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.prepare.outputs.checkout_ref }}
+          persist-credentials: false
+      - uses: docker/setup-qemu-action@v4
+      - uses: docker/setup-buildx-action@v4
+      - uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Build and push multi-arch candidate manifest
+        id: build
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          push: true
+          provenance: false
+          tags: ${{ needs.prepare.outputs.image }}:${{ needs.prepare.outputs.candidate_tag }}
+          build-args: OUTPOST_VERSION=${{ needs.prepare.outputs.version }}
+          labels: |
+            org.opencontainers.image.title=Outpost
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.version=${{ needs.prepare.outputs.version }}
+            org.opencontainers.image.licenses=Apache-2.0
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+      - name: Verify pushed multi-arch manifest in GHCR
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          IMAGE_DIGEST: ${{ steps.build.outputs.digest }}
+        run: |
+          scripts/ghcr-manifest verify \
+            --repo "$GITHUB_REPOSITORY" \
+            --ref "$IMAGE_DIGEST" \
+            --platforms linux/amd64,linux/arm64
+
+  # Release gate jobs go here. Each later ticket adds one job and appends its
+  # job ID to the `release` job's `needs:` list below. Jobs that pull the built
+  # container image should use the pinned digest `needs.image.outputs.ref`
+  # rather than the moving candidate tag.
+  #   - #381 vulnerability scan:             needs: [prepare]
+  #   - #382 packaging checks:               needs: [prepare, binaries, image]
+  #   - #383 backup, restore & upgrade:      needs: [prepare, binaries]
+  #   - #385 seeded-Workspace load gate:     needs: [prepare, binaries]
+
+  release:
+    name: Promote manifest and draft GitHub Release
+    needs: [prepare, binaries, image]
+    if: needs.prepare.outputs.publish == 'true'
+    runs-on: ubuntu-latest
+    concurrency:
+      group: release-publish-${{ needs.prepare.outputs.tag }}
+      cancel-in-progress: false
+    timeout-minutes: 15
+    permissions:
+      contents: write
+      packages: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.prepare.outputs.checkout_ref }}
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          name: release-artifacts
+          path: ${{ runner.temp }}/release
+      - name: Check that the release is not already published
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+        run: |
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            is_draft=$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft)
+            if [[ $is_draft != true ]]; then
+              echo "Release '$TAG' is already published; refusing to promote or overwrite it" >&2
+              exit 1
+            fi
+          fi
+      - name: Verify downloaded release artifacts
+        env:
+          TAG: ${{ needs.prepare.outputs.tag }}
+        run: |
+          cd "$RUNNER_TEMP/release"
+          for file in \
+            "outpost-$TAG-linux-amd64.tar.gz" \
+            "outpost-$TAG-linux-arm64.tar.gz" \
+            "outpost-$TAG-darwin-arm64.tar.gz" \
+            "outpost-$TAG-notices.tar.gz" \
+            SHA256SUMS; do
+            test -s "$file"
+          done
+          sha256sum --check --strict SHA256SUMS
+      - name: Promote verified multi-arch manifest to release tag
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+          IMAGE_DIGEST: ${{ needs.image.outputs.digest }}
+        run: |
+          scripts/ghcr-manifest promote \
+            --repo "$GITHUB_REPOSITORY" \
+            --source "$IMAGE_DIGEST" \
+            --target "$TAG" \
+            --platforms linux/amd64,linux/arm64
+      - name: Create or update draft GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+          PRERELEASE: ${{ needs.prepare.outputs.prerelease }}
+          IMAGE: ${{ needs.prepare.outputs.image }}
+          IMAGE_DIGEST: ${{ needs.image.outputs.digest }}
+        run: |
+          notes="$RUNNER_TEMP/release-notes.md"
+          if [[ -f "docs/releases/$TAG.md" ]]; then
+            cp -- "docs/releases/$TAG.md" "$notes"
+            {
+              echo ""
+              echo "## Container image"
+              echo ""
+              echo "- \`${IMAGE}:${TAG}\` (\`linux/amd64\`, \`linux/arm64\`)"
+              echo "- Digest: \`${IMAGE_DIGEST}\`"
+            } >>"$notes"
+          else
+            cat >"$notes" <<EOF
+          Outpost $TAG
+
+          ## Container image
+
+          - \`${IMAGE}:${TAG}\` (\`linux/amd64\`, \`linux/arm64\`)
+          - Digest: \`${IMAGE_DIGEST}\`
+
+          ## Standalone binaries and notices
+
+          Verify checksums with \`sha256sum -c SHA256SUMS\` before unpacking.
+          EOF
+          fi
+
+          assets=(
+            "$RUNNER_TEMP/release/outpost-$TAG-linux-amd64.tar.gz"
+            "$RUNNER_TEMP/release/outpost-$TAG-linux-arm64.tar.gz"
+            "$RUNNER_TEMP/release/outpost-$TAG-darwin-arm64.tar.gz"
+            "$RUNNER_TEMP/release/outpost-$TAG-notices.tar.gz"
+            "$RUNNER_TEMP/release/SHA256SUMS"
+          )
+
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            is_draft=$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft)
+            if [[ $is_draft != true ]]; then
+              echo "Release '$TAG' is already published; refusing to overwrite its assets" >&2
+              exit 1
+            fi
+            gh release upload "$TAG" --repo "$GITHUB_REPOSITORY" --clobber "${assets[@]}"
+            gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --notes-file "$notes"
+          else
+            extra=()
+            if [[ $PRERELEASE == true ]]; then
+              extra+=(--prerelease)
+            fi
+            gh release create "$TAG" \
+              --repo "$GITHUB_REPOSITORY" \
+              --target "$GITHUB_SHA" \
+              --title "Outpost $TAG" \
+              --draft \
+              ${extra[@]+"${extra[@]}"} \
+              --notes-file "$notes" \
+              "${assets[@]}"
+          fi

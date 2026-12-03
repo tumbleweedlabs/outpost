@@ -656,9 +656,10 @@ func TestCalDAVTwoWayOccurrenceAndDetachHTTP(t *testing.T) {
 	// One change waits after a failure and another becomes a conflict.
 	f.provider.failNext("garden.ics", http.StatusServiceUnavailable)
 	f.edit(t, garden, map[string]string{"summary": "Garden while detaching"})
-	f.provider.put("home", "dentist.ics", providerEvent("dentist@provider", "Dentist moved", "20270322"))
-	f.edit(t, dentist, map[string]string{"summary": "Dentist edited here"})
 	f.awaitIdle(t)
+	if conflict := f.raceEdit(t, dentist, "dentist.ics", "Dentist edited here", "Dentist moved", "20270322"); conflict.Reason != "changed_remotely" {
+		t.Fatalf("expected changed_remotely conflict: %+v", conflict)
+	}
 	if connection := f.connection(t); connection.PendingChanges != 1 || connection.Conflicts != 1 {
 		t.Fatalf("expected one waiting change and one conflict: %+v", connection)
 	}
