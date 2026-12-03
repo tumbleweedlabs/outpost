@@ -1,7 +1,7 @@
 import { Menu as BaseMenu } from '@base-ui/react/menu';
 import { skipToken, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link, useRouter } from '@tanstack/react-router';
-import { Clock, Download, Ellipsis, File, Folder, HardDrive, FolderInput, FolderPlus, FolderUp, Link2, Plus, Star, Trash2, Upload, X } from 'lucide-react';
+import { Clock, Download, Ellipsis, HardDrive, FolderInput, FolderPlus, FolderUp, Link2, Plus, Star, Trash2, Upload, X } from 'lucide-react';
 import { Fragment, useEffect, useId, useRef, useState, type DragEvent, type ReactNode, type Ref } from 'react';
 import { apiClient } from '../api/client';
 import { APIError, checkResponse, requireData } from '../api/result';
@@ -27,6 +27,7 @@ import { DriveThumbnail } from './thumbnails';
 import { DetailsButton, DetailsInspector, DriveSortMenu, DriveViewMenu } from './views';
 import { DriveWatchAlert, DriveWatchDetails } from './watch';
 import { DriveTrash } from './trash';
+import { FileIcon } from './file-icon';
 import { isMarkdownFile, isPathInNoteFolders, useNoteFolders } from '../notes/api';
 import { NoteEditorPane } from '../notes/note-editor-pane';
 import './drive.css';
@@ -186,9 +187,9 @@ export function DriveBrowser({ userID, folder, view, file, preview, showHiddenPr
   });
 
   function entryIcon(item: Item) {
-    const Icon = item.kind === 'folder' ? Folder : File;
-    const icon = <Icon size={18} aria-hidden="true" />;
-    return layout === 'grid' ? <DriveThumbnail userID={userID} item={item} fallback={icon} /> : icon;
+    return layout === 'grid'
+      ? <DriveThumbnail userID={userID} item={item} fallback={<FileIcon item={item} size={36} />} />
+      : <FileIcon item={item} />;
   }
 
   function closeDetails() {
@@ -445,6 +446,10 @@ export function DriveBrowser({ userID, folder, view, file, preview, showHiddenPr
     title.current?.focus();
     setSelection({ location: selectionLocation, ids: new Set() });
   }
+  /*
+   * Every name is a link to the item, so it can open in a new tab. A plain
+   * click on a file opens the preview in place instead of navigating.
+   */
   function renderItemName(item: Item, name: ReactNode, icon: ReactNode) {
     const content = <>{icon}{name}</>;
     if (item.kind === 'folder') {
@@ -455,8 +460,14 @@ export function DriveBrowser({ userID, folder, view, file, preview, showHiddenPr
         ? <Link to="/notes/$noteId" params={{ noteId: item.id }} className="drive-item-name">{content}</Link>
         : <Link to="/drive" search={{ folder: item.parent_id || undefined, file: item.id }} className="drive-item-name">{content}</Link>;
     }
-    return <button type="button" className="drive-item-name drive-file-trigger" draggable={false}
-      onClick={() => openItem(item)}>{content}</button>;
+    return (
+      <Link to="/drive" search={{ folder: item.parent_id || undefined, preview: item.id, hidden: item.hidden || undefined }}
+        className="drive-item-name" draggable={false} onClick={(event) => {
+          if (event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+          event.preventDefault();
+          openItem(item);
+        }}>{content}</Link>
+    );
   }
 
   function shareSelection() {
@@ -476,8 +487,11 @@ export function DriveBrowser({ userID, folder, view, file, preview, showHiddenPr
       onClick={() => open({ kind: 'move', items: selectedItems })}>Move to…</MenuItem>}
     <MenuItem className="menu-item" disabled={!canDownload || download.checking} onClick={downloadSelection}>{downloadLabel}</MenuItem>
     <MenuItem className="menu-item" disabled={busy || !canShare} onClick={shareSelection}>Share</MenuItem>
-    {canDelete && <MenuItem className="menu-item" disabled={busy || !canMutateSelection}
-      onClick={() => void moveSelectionToTrash()}>Move to Trash</MenuItem>}
+    {canDelete && <>
+      <BaseMenu.Separator className="drive-menu-separator" />
+      <MenuItem className="menu-item drive-menu-danger" disabled={busy || !canMutateSelection}
+        onClick={() => void moveSelectionToTrash()}>Move to Trash</MenuItem>
+    </>}
   </>;
 
   return (
@@ -583,10 +597,7 @@ export function DriveBrowser({ userID, folder, view, file, preview, showHiddenPr
         </>}
         {searchActive ? (
           <DriveSearchResults results={searchResults} selection={selectableSearch ? { selected, select, openItem } : undefined}
-            contextActions={itemActions} renderName={(item, name) => {
-              const Icon = item.kind === 'folder' ? Folder : File;
-              return renderItemName(item, name, <Icon size={16} aria-hidden="true" />);
-            }} onSortChange={updateSearchSort} onClear={clearSearch} />
+            contextActions={itemActions} renderName={(item, name) => renderItemName(item, name, <FileIcon item={item} size={16} />)} onSortChange={updateSearchSort} onClear={clearSearch} />
         ) : inShared ? <ShareLinkList userID={userID} /> : inTrash ? <DriveTrash userID={userID} title={title} /> : <>
         <div className="drive-status-row">
           <DriveWatchAlert userID={userID} />
