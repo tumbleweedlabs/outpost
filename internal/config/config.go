@@ -70,17 +70,67 @@ type FieldSpec struct {
 	Description     string
 }
 
+// RedactedValue replaces non-empty sensitive setting values in redacted config dumps.
+const RedactedValue = "[REDACTED]"
+
 // ResolvedSetting records the effective value, origin layer, and whether an
 // operational setting is locked ("Managed by config") against live UI edits.
 type ResolvedSetting struct {
 	Key             string
 	EnvVar          string
+	Type            ValueType
 	Scope           Scope
 	Source          Source
 	Locked          bool
 	RestartRequired bool
 	Sensitive       bool
 	Value           any
+}
+
+// Redacted returns a copy of s with a set Sensitive value replaced by
+// RedactedValue, and reports whether it replaced anything. An empty value
+// stays empty, so a dump still shows that the secret is unset. A password
+// written into a URL in any other setting (https://user:password@host) is
+// replaced the same way.
+func (s ResolvedSetting) Redacted() (ResolvedSetting, bool) {
+	if !s.Sensitive {
+		str, ok := s.Value.(string)
+		if !ok {
+			return s, false
+		}
+		u, err := url.Parse(str)
+		if err != nil || u.User == nil {
+			return s, false
+		}
+		if _, hasPassword := u.User.Password(); !hasPassword {
+			return s, false
+		}
+		u.User = url.UserPassword(u.User.Username(), RedactedValue)
+		s.Value = u.String()
+		return s, true
+	}
+	if isEmptyValue(s.Value) {
+		return s, false
+	}
+	s.Value = RedactedValue
+	return s, true
+}
+
+func isEmptyValue(v any) bool {
+	switch val := v.(type) {
+	case nil:
+		return true
+	case string:
+		return val == ""
+	case []string:
+		return len(val) == 0
+	case map[string]string:
+		return len(val) == 0
+	case map[string]int64:
+		return len(val) == 0
+	default:
+		return false
+	}
 }
 
 // Schema returns the canonical ordered list of all Outpost configuration fields.
@@ -589,6 +639,7 @@ func Resolve(in Input) (*Config, error) {
 		cfg.resolved[spec.Key] = ResolvedSetting{
 			Key:             spec.Key,
 			EnvVar:          spec.EnvVar,
+			Type:            spec.Type,
 			Scope:           spec.Scope,
 			Source:          src,
 			Locked:          locked,
@@ -708,12 +759,18 @@ func resolveField(spec FieldSpec, env map[string]string, tomlVals map[string]any
 }
 
 func cloneDefault(v any) any {
-	if sl, ok := v.([]string); ok {
-		cp := make([]string, len(sl))
-		copy(cp, sl)
+	switch val := v.(type) {
+	case []string:
+		cp := make([]string, len(val))
+		copy(cp, val)
 		return cp
+	case map[string]string:
+		return maps.Clone(val)
+	case map[string]int64:
+		return maps.Clone(val)
+	default:
+		return v
 	}
-	return v
 }
 
 func coerceString(typ ValueType, raw string) (any, error) {
@@ -1194,4 +1251,76 @@ func (c *Config) AllSettings() []ResolvedSetting {
 		out = append(out, c.resolved[k])
 	}
 	return out
+}
+
+// EffectiveSettings returns all settings in schema order with the values the
+// Instance runs with: after trimming and lower-casing, after S3 values are
+// normalized, and after a Workspace's local root or S3 override loses to the
+// other one from a higher layer. AllSettings keeps the values as written,
+// which the Admin screens show; this is for `outpost config dump`.
+//
+// A Workspace map whose entries come from several layers is labelled with
+// the highest of them.
+func (c *Config) EffectiveSettings() []ResolvedSetting {
+	effective := map[string]any{
+		"server.public_url":            c.PublicURL,
+		"storage.backend":              c.StorageBackend,
+		"log.level":                    c.LogLevel,
+		"log.format":                   c.LogFormat,
+		"auth.login_mode":              c.AuthLoginMode,
+		"auth.registration_mode":       c.AuthRegistrationMode,
+		"bootstrap.admin_email":        c.BootstrapAdminEmail,
+		"bootstrap.admin_username":     c.BootstrapAdminUsername,
+		"bootstrap.admin_display_name": c.BootstrapAdminDisplayName,
+		"storage.s3.endpoint":          c.StorageS3.Endpoint,
+		"storage.s3.region":            c.StorageS3.Region,
+		"storage.s3.bucket":            c.StorageS3.Bucket,
+		"storage.s3.prefix":            c.StorageS3.Prefix,
+		SMTPHostKey:                    c.SMTP.Host,
+		SMTPSecurityKey:                c.SMTP.Security,
+		SMTPUsernameKey:                c.SMTP.Username,
+		SMTPFromAddressKey:             c.SMTP.FromAddress,
+		MetricsListenAddrKey:           c.Metrics.ListenAddr,
+	}
+	out := c.AllSettings()
+	for i, s := range out {
+		if v, ok := effective[s.Key]; ok {
+			out[i].Value = v
+			continue
+		}
+		switch s.Key {
+		case "storage.workspace_local_roots":
+			paths := make(map[string]string, len(c.workspaceLocalRoots))
+			sources := make([]Source, 0, len(c.workspaceLocalRoots))
+			for slug, root := range c.workspaceLocalRoots {
+				paths[slug] = root.Path
+				sources = append(sources, root.Source)
+			}
+			out[i].Value, out[i].Source = paths, highestSource(sources)
+		case "storage.workspace_s3_overrides":
+			buckets := make(map[string]string, len(c.workspaceS3Overrides))
+			sources := make([]Source, 0, len(c.workspaceS3Overrides))
+			for slug, rule := range c.workspaceS3Overrides {
+				buckets[slug] = rule.Bucket
+				sources = append(sources, rule.Source)
+			}
+			out[i].Value, out[i].Source = buckets, highestSource(sources)
+		}
+	}
+	return out
+}
+
+func highestSource(sources []Source) Source {
+	best := SourceDefault
+	for _, src := range sources {
+		switch {
+		case src == SourceEnv:
+			return SourceEnv
+		case src == SourceTOML:
+			best = SourceTOML
+		case src == SourceDB && best == SourceDefault:
+			best = SourceDB
+		}
+	}
+	return best
 }

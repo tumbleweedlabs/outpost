@@ -1,0 +1,1269 @@
+package doctor_test
+
+import (
+	"bytes"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/tls"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"database/sql"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"io/fs"
+	"math/big"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync/atomic"
+	"syscall"
+	"testing"
+	"testing/fstest"
+	"time"
+
+	_ "modernc.org/sqlite"
+
+	"github.com/tumbleweedlabs/outpost/internal/backup"
+	"github.com/tumbleweedlabs/outpost/internal/clock"
+	"github.com/tumbleweedlabs/outpost/internal/config"
+	"github.com/tumbleweedlabs/outpost/internal/crypto"
+	"github.com/tumbleweedlabs/outpost/internal/db"
+	"github.com/tumbleweedlabs/outpost/internal/db/sqlcgen"
+
+	"github.com/tumbleweedlabs/outpost/internal/doctor"
+)
+
+type fakeFileInfo struct {
+	name string
+	mode fs.FileMode
+	dir  bool
+}
+
+func (f fakeFileInfo) Name() string       { return f.name }
+func (f fakeFileInfo) Size() int64        { return 64 }
+func (f fakeFileInfo) Mode() fs.FileMode  { return f.mode }
+func (f fakeFileInfo) ModTime() time.Time { return time.Unix(0, 0) }
+func (f fakeFileInfo) IsDir() bool        { return f.dir }
+func (f fakeFileInfo) Sys() any           { return nil }
+
+type healthyFixture struct {
+	dataDir      string
+	keyFile      string
+	storageDir   string
+	now          time.Time
+	baseOpts     doctor.Options
+	masterKeyB64 string
+}
+
+func newHealthyFixture(t *testing.T) healthyFixture {
+	t.Helper()
+	ctx := t.Context()
+	now := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
+
+	dataDir := t.TempDir()
+	if err := os.Chmod(dataDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	storageDir := filepath.Join(dataDir, "storage")
+	if err := os.MkdirAll(filepath.Join(storageDir, "users"), 0o750); err != nil {
+		t.Fatal(err)
+	}
+
+	rawKey := make([]byte, crypto.KeySize)
+	if _, err := rand.Read(rawKey); err != nil {
+		t.Fatal(err)
+	}
+	keyB64 := base64.StdEncoding.EncodeToString(rawKey)
+	keyFile := filepath.Join(t.TempDir(), "external-master.key")
+	if err := os.WriteFile(keyFile, []byte("k1:"+keyB64+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	store, err := db.Open(ctx, db.OpenOptions{DataDir: dataDir, Clock: clock.NewFake(now)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Migrate(ctx); err != nil {
+		_ = store.Close()
+		t.Fatal(err)
+	}
+	ring, err := crypto.LoadKeyRingWithAutoGenerate("", keyFile, dataDir, false)
+	if err != nil {
+		_ = store.Close()
+		t.Fatal(err)
+	}
+	cryptoSvc, err := crypto.NewService(store, ring, clock.NewFake(now))
+	if err != nil {
+		ring.Zeroize()
+		_ = store.Close()
+		t.Fatal(err)
+	}
+	if err := cryptoSvc.EnsureInstanceDEK(ctx); err != nil {
+		cryptoSvc.Close()
+		_ = store.Close()
+		t.Fatal(err)
+	}
+	cryptoSvc.Close()
+	if err := store.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg, err := config.Resolve(config.Input{
+		Env: map[string]string{
+			"OUTPOST_DATA_DIR":        dataDir,
+			"OUTPOST_MASTER_KEY_FILE": keyFile,
+			"OUTPOST_PUBLIC_URL":      "https://outpost.example.test",
+			"OUTPOST_TRUSTED_PROXIES": "127.0.0.1",
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	allToolsLookPath := func(name string) (string, error) {
+		return "/usr/bin/" + name, nil
+	}
+
+	opts := doctor.Options{
+		Config:   cfg,
+		Clock:    clock.NewFake(now),
+		GOOS:     "linux",
+		LookPath: allToolsLookPath,
+		LatestBackup: func(string) (backup.Entry, bool, error) {
+			return backup.Entry{
+				Kind:      backup.KindScheduled,
+				Name:      "outpost-backup-20261201T060000Z.tar.gz",
+				Path:      filepath.Join(dataDir, "backups", "scheduled", "outpost-backup-20261201T060000Z.tar.gz"),
+				CreatedAt: now.Add(-6 * time.Hour),
+			}, true, nil
+		},
+	}
+
+	return healthyFixture{
+		dataDir:      dataDir,
+		keyFile:      keyFile,
+		storageDir:   storageDir,
+		now:          now,
+		baseOpts:     opts,
+		masterKeyB64: keyB64,
+	}
+}
+
+func findCheck(t *testing.T, report doctor.Report, id string) doctor.Check {
+	t.Helper()
+	for _, c := range report.Checks {
+		if c.ID == id {
+			return c
+		}
+	}
+	t.Fatalf("check %q not found in report: %+v", id, report.Checks)
+	return doctor.Check{}
+}
+
+func TestHealthyInstallPassesAllChecks(t *testing.T) {
+	t.Parallel()
+	fix := newHealthyFixture(t)
+
+	report := doctor.Run(t.Context(), fix.baseOpts)
+	if !report.OK || report.HasFailures() || report.Status != doctor.StatusPass {
+		t.Fatalf("expected healthy pass report, got ok=%v status=%s counts=%+v checks=%+v",
+			report.OK, report.Status, report.Counts, report.Checks)
+	}
+	if report.Counts.Fail != 0 || report.Counts.Warning != 0 {
+		t.Fatalf("unexpected counts: %+v", report.Counts)
+	}
+
+	for _, id := range []string{
+		"data_dir_permissions",
+		"key_file_permissions",
+		"database_integrity",
+		"migrations",
+		"master_key",
+		"storage_backend:default",
+		"media_tools",
+		"public_url_proxy",
+		"backups",
+	} {
+		c := findCheck(t, report, id)
+		if c.Status != doctor.StatusPass {
+			t.Errorf("check %s = %s (%s), want pass", id, c.Status, c.Message)
+		}
+	}
+
+	// Text output prints strictly one line per check.
+	var textBuf bytes.Buffer
+	if err := report.WriteText(&textBuf); err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(strings.TrimSuffix(textBuf.String(), "\n"), "\n")
+	if len(lines) != len(report.Checks) {
+		t.Fatalf("text lines = %d, want %d:\n%s", len(lines), len(report.Checks), textBuf.String())
+	}
+	for _, line := range lines {
+		if !strings.HasPrefix(line, "[pass] ") {
+			t.Errorf("unexpected text line: %q", line)
+		}
+	}
+
+	// JSON output round-trips cleanly.
+	var jsonBuf bytes.Buffer
+	if err := report.WriteJSON(&jsonBuf); err != nil {
+		t.Fatal(err)
+	}
+	var decoded doctor.Report
+	if err := json.Unmarshal(jsonBuf.Bytes(), &decoded); err != nil {
+		t.Fatalf("invalid JSON: %v\n%s", err, jsonBuf.String())
+	}
+	if !decoded.OK || len(decoded.Checks) != len(report.Checks) {
+		t.Fatalf("decoded JSON mismatch: %+v", decoded)
+	}
+}
+
+func TestDataDirPermissionsCheck(t *testing.T) {
+	t.Parallel()
+	fix := newHealthyFixture(t)
+
+	cases := []struct {
+		name       string
+		stat       func(string) (fs.FileInfo, error)
+		access     func(string, doctor.AccessMode) error
+		wantStatus doctor.Status
+		wantOK     bool
+	}{
+		{
+			name: "missing data dir fails",
+			stat: func(path string) (fs.FileInfo, error) {
+				if path == fix.dataDir {
+					return nil, os.ErrNotExist
+				}
+				return os.Stat(path)
+			},
+			wantStatus: doctor.StatusFail,
+			wantOK:     false,
+		},
+		{
+			name: "not a directory fails",
+			stat: func(path string) (fs.FileInfo, error) {
+				if path == fix.dataDir {
+					return fakeFileInfo{name: "data", mode: 0o600, dir: false}, nil
+				}
+				return os.Stat(path)
+			},
+			wantStatus: doctor.StatusFail,
+			wantOK:     false,
+		},
+		{
+			name: "unwritable data dir fails",
+			access: func(path string, mode doctor.AccessMode) error {
+				if path == fix.dataDir {
+					return os.ErrPermission
+				}
+				return nil
+			},
+			wantStatus: doctor.StatusFail,
+			wantOK:     false,
+		},
+		{
+			name: "world-writable data dir fails",
+			stat: func(path string) (fs.FileInfo, error) {
+				if path == fix.dataDir {
+					return fakeFileInfo{name: "data", mode: fs.ModeDir | 0o777, dir: true}, nil
+				}
+				return os.Stat(path)
+			},
+			wantStatus: doctor.StatusFail,
+			wantOK:     false,
+		},
+		{
+			name: "world-readable data dir warns",
+			stat: func(path string) (fs.FileInfo, error) {
+				if path == fix.dataDir {
+					return fakeFileInfo{name: "data", mode: fs.ModeDir | 0o755, dir: true}, nil
+				}
+				return os.Stat(path)
+			},
+			wantStatus: doctor.StatusWarning,
+			wantOK:     true,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			opts := fix.baseOpts
+			opts.Stat = tc.stat
+			opts.Access = tc.access
+			report := doctor.Run(t.Context(), opts)
+			c := findCheck(t, report, "data_dir_permissions")
+			if c.Status != tc.wantStatus {
+				t.Fatalf("status = %s, want %s (msg=%q)", c.Status, tc.wantStatus, c.Message)
+			}
+			if c.Fix == "" {
+				t.Errorf("expected actionable fix for %s", tc.name)
+			}
+			if report.OK != tc.wantOK {
+				t.Fatalf("report.OK = %v, want %v", report.OK, tc.wantOK)
+			}
+		})
+	}
+}
+
+func TestKeyFilePermissionsCheck(t *testing.T) {
+	t.Parallel()
+	fix := newHealthyFixture(t)
+
+	cases := []struct {
+		name       string
+		tlsKey     string
+		stat       func(string) (fs.FileInfo, error)
+		access     func(string, doctor.AccessMode) error
+		wantStatus doctor.Status
+	}{
+		{
+			name: "world-readable master key file fails",
+			stat: func(path string) (fs.FileInfo, error) {
+				if path == fix.keyFile {
+					return fakeFileInfo{name: "master.key", mode: 0o644}, nil
+				}
+				return os.Stat(path)
+			},
+			wantStatus: doctor.StatusFail,
+		},
+		{
+			name: "group-readable master key file fails",
+			stat: func(path string) (fs.FileInfo, error) {
+				if path == fix.keyFile {
+					return fakeFileInfo{name: "master.key", mode: 0o640}, nil
+				}
+				return os.Stat(path)
+			},
+			wantStatus: doctor.StatusFail,
+		},
+		{
+			name: "unreadable master key file fails",
+			access: func(path string, mode doctor.AccessMode) error {
+				if path == fix.keyFile {
+					return os.ErrPermission
+				}
+				return nil
+			},
+			wantStatus: doctor.StatusFail,
+		},
+		{
+			name:   "world-readable tls key file fails",
+			tlsKey: "/etc/outpost/tls.key",
+			stat: func(path string) (fs.FileInfo, error) {
+				if path == "/etc/outpost/tls.key" {
+					return fakeFileInfo{name: "tls.key", mode: 0o644}, nil
+				}
+				return os.Stat(path)
+			},
+			access:     func(string, doctor.AccessMode) error { return nil },
+			wantStatus: doctor.StatusFail,
+		},
+		{
+			name:   "group-readable tls key file warns",
+			tlsKey: "/etc/outpost/tls.key",
+			stat: func(path string) (fs.FileInfo, error) {
+				if path == "/etc/outpost/tls.key" {
+					return fakeFileInfo{name: "tls.key", mode: 0o640}, nil
+				}
+				return os.Stat(path)
+			},
+			access:     func(string, doctor.AccessMode) error { return nil },
+			wantStatus: doctor.StatusWarning,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			opts := fix.baseOpts
+			opts.Stat = tc.stat
+			opts.Access = tc.access
+			if tc.tlsKey != "" {
+				cfgCopy := *fix.baseOpts.Config
+				cfgCopy.TLSCertFile = "/etc/outpost/tls.crt"
+				cfgCopy.TLSKeyFile = tc.tlsKey
+				opts.Config = &cfgCopy
+				opts.LoadX509KeyPair = func(string, string) (tls.Certificate, error) { return tls.Certificate{}, nil }
+			}
+			report := doctor.Run(t.Context(), opts)
+			c := findCheck(t, report, "key_file_permissions")
+			if c.Status != tc.wantStatus {
+				t.Fatalf("status = %s, want %s (msg=%q)", c.Status, tc.wantStatus, c.Message)
+			}
+			if c.Fix == "" {
+				t.Errorf("expected actionable fix for %s", tc.name)
+			}
+		})
+	}
+}
+
+func TestDatabaseIntegrityAndJournalModeFailures(t *testing.T) {
+	t.Parallel()
+
+	t.Run("missing database fails without creating file", func(t *testing.T) {
+		t.Parallel()
+		fix := newHealthyFixture(t)
+		dbPath := filepath.Join(fix.dataDir, "outpost.db")
+		if err := os.Remove(dbPath); err != nil {
+			t.Fatal(err)
+		}
+		report := doctor.Run(t.Context(), fix.baseOpts)
+		c := findCheck(t, report, "database_integrity")
+		if c.Status != doctor.StatusFail || c.Fix == "" {
+			t.Fatalf("database_integrity = %+v, want fail with fix", c)
+		}
+		if _, err := os.Stat(dbPath); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("doctor created missing outpost.db: stat err = %v", err)
+		}
+		// Checks that need no database still ran.
+		for _, id := range []string{"data_dir_permissions", "key_file_permissions", "media_tools", "public_url_proxy"} {
+			if c := findCheck(t, report, id); c.Status != doctor.StatusPass {
+				t.Errorf("%s = %+v, want pass without a database", id, c)
+			}
+		}
+	})
+
+	t.Run("corrupt database fails integrity check", func(t *testing.T) {
+		t.Parallel()
+		fix := newHealthyFixture(t)
+		dbPath := filepath.Join(fix.dataDir, "outpost.db")
+		if err := os.WriteFile(dbPath, []byte("this is not a valid sqlite database file"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		report := doctor.Run(t.Context(), fix.baseOpts)
+		c := findCheck(t, report, "database_integrity")
+		if c.Status != doctor.StatusFail || c.Fix == "" {
+			t.Fatalf("database_integrity = %+v, want fail with fix", c)
+		}
+		if !report.HasFailures() {
+			t.Fatal("expected report to have failures")
+		}
+	})
+
+	t.Run("non-WAL journal mode fails without mutating journal mode", func(t *testing.T) {
+		t.Parallel()
+		fix := newHealthyFixture(t)
+		dbPath := filepath.Join(fix.dataDir, "outpost.db")
+		conn, err := sql.Open("sqlite", "file:"+filepath.ToSlash(dbPath))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var mode string
+		if err := conn.QueryRowContext(t.Context(), "PRAGMA journal_mode=DELETE;").Scan(&mode); err != nil {
+			_ = conn.Close()
+			t.Fatal(err)
+		}
+		if err := conn.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if !strings.EqualFold(mode, "delete") {
+			t.Fatalf("failed to set delete mode, got %q", mode)
+		}
+
+		report := doctor.Run(t.Context(), fix.baseOpts)
+		c := findCheck(t, report, "database_integrity")
+		if c.Status != doctor.StatusFail || !strings.Contains(strings.ToLower(c.Message), "delete") || c.Fix == "" {
+			t.Fatalf("database_integrity = %+v, want fail reporting delete journal mode", c)
+		}
+
+		// Confirm doctor did NOT silently switch journal_mode back to WAL.
+		verifyConn, err := sql.Open("sqlite", "file:"+filepath.ToSlash(dbPath)+"?_pragma=query_only(ON)")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer verifyConn.Close()
+		var afterMode string
+		if err := verifyConn.QueryRowContext(t.Context(), "PRAGMA journal_mode;").Scan(&afterMode); err != nil {
+			t.Fatal(err)
+		}
+		if !strings.EqualFold(afterMode, "delete") {
+			t.Fatalf("doctor mutated journal_mode from delete to %q", afterMode)
+		}
+	})
+
+	t.Run("succeeds while live db.Store holds WAL database open", func(t *testing.T) {
+		t.Parallel()
+		fix := newHealthyFixture(t)
+		store, err := db.Open(t.Context(), db.OpenOptions{DataDir: fix.dataDir})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer store.Close()
+
+		report := doctor.Run(t.Context(), fix.baseOpts)
+		c := findCheck(t, report, "database_integrity")
+		if c.Status != doctor.StatusPass {
+			t.Fatalf("database_integrity while live store open = %+v, want pass", c)
+		}
+	})
+}
+
+func TestPendingMigrationsFailure(t *testing.T) {
+	t.Parallel()
+
+	t.Run("pending migration fails", func(t *testing.T) {
+		t.Parallel()
+		fix := newHealthyFixture(t)
+
+		// Build a synthetic MigrationsFS containing all real migrations plus one unapplied future migration.
+		memFS := fstest.MapFS{}
+		realEntries, err := fs.ReadDir(db.MigrationsFS(), ".")
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, e := range realEntries {
+			if e.IsDir() {
+				continue
+			}
+			memFS[e.Name()] = &fstest.MapFile{Data: []byte("-- +goose Up\nSELECT 1;\n")}
+		}
+		memFS["99999_future_migration.sql"] = &fstest.MapFile{Data: []byte("-- +goose Up\nSELECT 1;\n")}
+
+		opts := fix.baseOpts
+		opts.MigrationsFS = memFS
+		report := doctor.Run(t.Context(), opts)
+		c := findCheck(t, report, "migrations")
+		if c.Status != doctor.StatusFail || !strings.Contains(c.Message, "1 pending") || c.Fix == "" {
+			t.Fatalf("migrations = %+v, want fail with 1 pending", c)
+		}
+	})
+
+	t.Run("database newer than binary fails", func(t *testing.T) {
+		t.Parallel()
+		fix := newHealthyFixture(t)
+		// A binary that knows only the first migration.
+		entries, err := fs.ReadDir(db.MigrationsFS(), ".")
+		if err != nil || len(entries) == 0 {
+			t.Fatalf("read migrations: %v", err)
+		}
+		opts := fix.baseOpts
+		opts.MigrationsFS = fstest.MapFS{
+			entries[0].Name(): &fstest.MapFile{Data: []byte("-- +goose Up\nSELECT 1;\n")},
+		}
+		report := doctor.Run(t.Context(), opts)
+		c := findCheck(t, report, "migrations")
+		if c.Status != doctor.StatusFail || !strings.Contains(c.Message, "newer than this Outpost binary") || c.Fix == "" {
+			t.Fatalf("migrations = %+v, want fail reporting newer schema", c)
+		}
+	})
+}
+
+func TestMasterKeyModeAndUnwrap(t *testing.T) {
+	t.Parallel()
+
+	t.Run("key path that is a named pipe fails without blocking", func(t *testing.T) {
+		t.Parallel()
+		fix := newHealthyFixture(t)
+		fifo := filepath.Join(t.TempDir(), "master.key")
+		if err := syscall.Mkfifo(fifo, 0o600); err != nil {
+			t.Skipf("mkfifo: %v", err)
+		}
+		report := doctor.Run(t.Context(), fix.withEnv(t, map[string]string{"OUTPOST_MASTER_KEY_FILE": fifo}))
+		for _, id := range []string{"key_file_permissions", "master_key"} {
+			if c := findCheck(t, report, id); c.Status != doctor.StatusFail || c.Fix == "" {
+				t.Errorf("%s = %+v, want fail with a fix", id, c)
+			}
+		}
+	})
+
+	t.Run("wrong master key fails to unwrap stored DEK without leaking secret", func(t *testing.T) {
+		t.Parallel()
+		fix := newHealthyFixture(t)
+
+		wrongKey := make([]byte, crypto.KeySize)
+		if _, err := rand.Read(wrongKey); err != nil {
+			t.Fatal(err)
+		}
+		wrongB64 := base64.StdEncoding.EncodeToString(wrongKey)
+		wrongFile := filepath.Join(t.TempDir(), "wrong.key")
+		if err := os.WriteFile(wrongFile, []byte("k1:"+wrongB64+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		cfgCopy := *fix.baseOpts.Config
+		cfgCopy.MasterKeyFile = wrongFile
+		opts := fix.baseOpts
+		opts.Config = &cfgCopy
+
+		report := doctor.Run(t.Context(), opts)
+		c := findCheck(t, report, "master_key")
+		if c.Status != doctor.StatusFail || !strings.Contains(c.Message, `failed to unwrap DEK for "instance"`) || c.Fix == "" {
+			t.Fatalf("master_key = %+v, want fail with unwrap message and fix", c)
+		}
+		if strings.Contains(c.Message, wrongB64) || strings.Contains(c.Fix, wrongB64) {
+			t.Fatalf("master_key leaked raw key material in output: %+v", c)
+		}
+	})
+
+	t.Run("missing auto-generated master.key fails without creating file", func(t *testing.T) {
+		t.Parallel()
+		fix := newHealthyFixture(t)
+
+		cfgCopy := *fix.baseOpts.Config
+		cfgCopy.MasterKey = ""
+		cfgCopy.MasterKeyFile = ""
+		opts := fix.baseOpts
+		opts.Config = &cfgCopy
+
+		report := doctor.Run(t.Context(), opts)
+		c := findCheck(t, report, "master_key")
+		if c.Status != doctor.StatusFail || c.Fix == "" {
+			t.Fatalf("master_key = %+v, want fail with fix", c)
+		}
+		autoPath := filepath.Join(fix.dataDir, crypto.AutoGeneratedKeyFileName)
+		if _, err := os.Stat(autoPath); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("doctor auto-generated master.key: stat err = %v", err)
+		}
+	})
+
+	t.Run("auto-generated master.key unconfirmed warns and confirmed passes", func(t *testing.T) {
+		t.Parallel()
+		fix := newHealthyFixture(t)
+
+		autoPath := filepath.Join(fix.dataDir, crypto.AutoGeneratedKeyFileName)
+		if err := os.WriteFile(autoPath, []byte("k1:"+fix.masterKeyB64+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		cfgCopy := *fix.baseOpts.Config
+		cfgCopy.MasterKey = ""
+		cfgCopy.MasterKeyFile = ""
+		opts := fix.baseOpts
+		opts.Config = &cfgCopy
+
+		// Unconfirmed -> warning, overall report still OK.
+		report := doctor.Run(t.Context(), opts)
+		c := findCheck(t, report, "master_key")
+		if c.Status != doctor.StatusWarning || c.Fix == "" {
+			t.Fatalf("unconfirmed auto master_key = %+v, want warning with fix", c)
+		}
+		if !report.OK {
+			t.Fatalf("expected report.OK=true for auto-generated warning, got %+v", report)
+		}
+
+		// Confirm backup in SQLite -> pass.
+		store, err := db.Open(t.Context(), db.OpenOptions{DataDir: fix.dataDir, Clock: clock.NewFake(fix.now)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		ring, err := crypto.LoadKeyRingWithAutoGenerate("", "", fix.dataDir, false)
+		if err != nil {
+			_ = store.Close()
+			t.Fatal(err)
+		}
+		svc, err := crypto.NewService(store, ring, clock.NewFake(fix.now))
+		if err != nil {
+			ring.Zeroize()
+			_ = store.Close()
+			t.Fatal(err)
+		}
+		if _, err := svc.ConfirmMasterKeyBackup(t.Context()); err != nil {
+			svc.Close()
+			_ = store.Close()
+			t.Fatal(err)
+		}
+		svc.Close()
+		_ = store.Close()
+
+		confirmedReport := doctor.Run(t.Context(), opts)
+		cc := findCheck(t, confirmedReport, "master_key")
+		if cc.Status != doctor.StatusPass {
+			t.Fatalf("confirmed auto master_key = %+v, want pass", cc)
+		}
+	})
+}
+
+// withEnv resolves a config from the fixture's env plus extra and returns
+// options that use it.
+func (f healthyFixture) withEnv(t *testing.T, extra map[string]string) doctor.Options {
+	t.Helper()
+	env := map[string]string{
+		"OUTPOST_DATA_DIR":        f.dataDir,
+		"OUTPOST_MASTER_KEY_FILE": f.keyFile,
+		"OUTPOST_PUBLIC_URL":      "https://outpost.example.test",
+		"OUTPOST_TRUSTED_PROXIES": "127.0.0.1",
+	}
+	for k, v := range extra {
+		env[k] = v
+	}
+	cfg, err := config.Resolve(config.Input{Env: env})
+	if err != nil {
+		t.Fatal(err)
+	}
+	opts := f.baseOpts
+	opts.Config = cfg
+	return opts
+}
+
+func TestStorageBackendChecks(t *testing.T) {
+	t.Parallel()
+
+	t.Run("missing local root fails and is not created", func(t *testing.T) {
+		t.Parallel()
+		fix := newHealthyFixture(t)
+		missing := filepath.Join(t.TempDir(), "gone")
+		opts := fix.withEnv(t, map[string]string{"OUTPOST_STORAGE_LOCAL_ROOT": missing})
+
+		report := doctor.Run(t.Context(), opts)
+		c := findCheck(t, report, "storage_backend:default")
+		if c.Status != doctor.StatusFail || !strings.Contains(c.Message, "does not exist") || c.Fix == "" {
+			t.Fatalf("storage_backend:default = %+v, want fail with a fix", c)
+		}
+		if report.OK {
+			t.Fatal("report.OK = true with an unreachable backend")
+		}
+		if _, err := os.Stat(missing); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("doctor created the missing root: stat err = %v", err)
+		}
+	})
+
+	t.Run("read-only local root fails", func(t *testing.T) {
+		t.Parallel()
+		if os.Geteuid() == 0 {
+			t.Skip("root ignores directory permissions")
+		}
+		fix := newHealthyFixture(t)
+		users := filepath.Join(fix.storageDir, "users")
+		if err := os.Chmod(users, 0o500); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(users, 0o750) })
+
+		c := findCheck(t, doctor.Run(t.Context(), fix.baseOpts), "storage_backend:default")
+		if c.Status != doctor.StatusFail || c.Fix == "" {
+			t.Fatalf("storage_backend:default = %+v, want fail with a fix", c)
+		}
+	})
+
+	t.Run("bound local root must still carry its identity and users directory", func(t *testing.T) {
+		t.Parallel()
+		const rootID = "6f1c2a7e-8a52-4c1e-9d4b-0a1b2c3d4e5f"
+		for _, tc := range []struct {
+			name      string
+			marker    string
+			dropUsers bool
+			want      doctor.Status
+			wantText  string
+		}{
+			{name: "marker matches", marker: rootID, want: doctor.StatusPass},
+			{name: "marker missing, as on an unmounted volume", want: doctor.StatusFail, wantText: "identity is missing"},
+			{name: "marker from another Instance", marker: "0e5b4a3c-2d1f-4e6a-8b7c-9d0e1f2a3b4c", want: doctor.StatusFail, wantText: "another Instance"},
+			{name: "users directory missing", marker: rootID, dropUsers: true, want: doctor.StatusFail, wantText: "users"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				fix := newHealthyFixture(t)
+				store, err := db.Open(t.Context(), db.OpenOptions{DataDir: fix.dataDir})
+				if err != nil {
+					t.Fatal(err)
+				}
+				err = store.SetOperationalSetting(t.Context(), "drive.local_root_id", rootID)
+				_ = store.Close()
+				if err != nil {
+					t.Fatal(err)
+				}
+				if tc.marker != "" {
+					if err := os.WriteFile(filepath.Join(fix.storageDir, ".outpost-storage-id"), []byte(tc.marker), 0o600); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if tc.dropUsers {
+					if err := os.Remove(filepath.Join(fix.storageDir, "users")); err != nil {
+						t.Fatal(err)
+					}
+				}
+
+				c := findCheck(t, doctor.Run(t.Context(), fix.baseOpts), "storage_backend:default")
+				if c.Status != tc.want || !strings.Contains(c.Message, tc.wantText) {
+					t.Fatalf("storage_backend:default = %+v, want %s mentioning %q", c, tc.want, tc.wantText)
+				}
+				if tc.want == doctor.StatusFail && c.Fix == "" {
+					t.Fatalf("storage_backend:default has no fix: %+v", c)
+				}
+			})
+		}
+	})
+
+	t.Run("each Workspace local root gets its own line", func(t *testing.T) {
+		t.Parallel()
+		fix := newHealthyFixture(t)
+		roots, err := json.Marshal(map[string]string{
+			"alice": t.TempDir(),
+			"bob":   filepath.Join(t.TempDir(), "missing"),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		opts := fix.withEnv(t, map[string]string{"OUTPOST_WORKSPACE_LOCAL_ROOTS": string(roots)})
+
+		report := doctor.Run(t.Context(), opts)
+		var alice, bob *doctor.Check
+		for i := range report.Checks {
+			c := &report.Checks[i]
+			if !strings.HasPrefix(c.ID, "storage_backend:") || c.ID == "storage_backend:default" {
+				continue
+			}
+			switch {
+			case strings.Contains(c.Message, "alice"):
+				alice = c
+			case strings.Contains(c.Message, "bob"):
+				bob = c
+			}
+		}
+		if alice == nil || bob == nil {
+			t.Fatalf("missing Workspace lines in %+v", report.Checks)
+		}
+		if c := findCheck(t, report, "storage_backend:default"); c.Status != doctor.StatusPass {
+			t.Errorf("default = %+v, want pass", c)
+		}
+		if alice.Status != doctor.StatusPass {
+			t.Errorf("alice = %+v, want pass", *alice)
+		}
+		if bob.Status != doctor.StatusFail {
+			t.Errorf("bob = %+v, want fail", *bob)
+		}
+	})
+
+	t.Run("S3 default is probed with one read request", func(t *testing.T) {
+		t.Parallel()
+		const secret = "doctor-test-secret-key-0123456789"
+		var status atomic.Int32
+		var badMethod atomic.Value
+		srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method != http.MethodGet {
+				badMethod.Store(r.Method)
+			}
+			code := int(status.Load())
+			w.WriteHeader(code)
+			if code == http.StatusOK {
+				_, _ = w.Write([]byte(`<?xml version="1.0" encoding="UTF-8"?><ListBucketResult><Name>bucket</Name><KeyCount>0</KeyCount><IsTruncated>false</IsTruncated></ListBucketResult>`))
+			} else {
+				_, _ = w.Write([]byte(`<?xml version="1.0" encoding="UTF-8"?><Error><Code>AccessDenied</Code><Message>denied</Message></Error>`))
+			}
+		}))
+		t.Cleanup(srv.Close)
+
+		fix := newHealthyFixture(t)
+		opts := fix.withEnv(t, map[string]string{
+			"OUTPOST_STORAGE_BACKEND":              "s3",
+			"OUTPOST_STORAGE_S3_ENDPOINT":          srv.URL,
+			"OUTPOST_STORAGE_S3_BUCKET":            "bucket",
+			"OUTPOST_STORAGE_S3_PATH_STYLE":        "true",
+			"OUTPOST_STORAGE_S3_ACCESS_KEY_ID":     "doctor-test-access",
+			"OUTPOST_STORAGE_S3_SECRET_ACCESS_KEY": secret,
+		})
+		opts.S3HTTPClient = srv.Client()
+
+		for _, tc := range []struct {
+			code int
+			want doctor.Status
+		}{
+			{http.StatusOK, doctor.StatusPass},
+			{http.StatusForbidden, doctor.StatusFail},
+		} {
+			status.Store(int32(tc.code))
+			report := doctor.Run(t.Context(), opts)
+			c := findCheck(t, report, "storage_backend:default")
+			if c.Status != tc.want {
+				t.Errorf("S3 answering %d: default = %+v, want %s", tc.code, c, tc.want)
+			}
+			if tc.want == doctor.StatusPass && !strings.Contains(c.Message, "does not test writes") {
+				t.Errorf("S3 pass must say writes are untested: %q", c.Message)
+			}
+			var out bytes.Buffer
+			if err := report.WriteJSON(&out); err != nil {
+				t.Fatal(err)
+			}
+			if strings.Contains(out.String(), secret) {
+				t.Errorf("S3 answering %d: report leaks the secret key", tc.code)
+			}
+		}
+		if m := badMethod.Load(); m != nil {
+			t.Fatalf("doctor sent a %v request to S3, want only GET", m)
+		}
+	})
+}
+
+func TestMediaToolsWarningNeverFails(t *testing.T) {
+	t.Parallel()
+	fix := newHealthyFixture(t)
+
+	cases := []struct {
+		name       string
+		goos       string
+		lookPath   func(string) (string, error)
+		wantStatus doctor.Status
+	}{
+		{
+			name:       "macOS with no tools warns and passes overall",
+			goos:       "darwin",
+			lookPath:   func(string) (string, error) { return "", errors.New("not found") },
+			wantStatus: doctor.StatusWarning,
+		},
+		{
+			name:       "macOS with ffmpeg still warns because isolated previews require Linux prlimit",
+			goos:       "darwin",
+			lookPath:   func(name string) (string, error) { return "/opt/homebrew/bin/" + name, nil },
+			wantStatus: doctor.StatusWarning,
+		},
+		{
+			name:       "Linux with missing tools warns and never fails",
+			goos:       "linux",
+			lookPath:   func(string) (string, error) { return "", errors.New("not found") },
+			wantStatus: doctor.StatusWarning,
+		},
+		{
+			name:       "Linux with all tools and prlimit passes",
+			goos:       "linux",
+			lookPath:   func(name string) (string, error) { return "/usr/bin/" + name, nil },
+			wantStatus: doctor.StatusPass,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			opts := fix.baseOpts
+			opts.GOOS = tc.goos
+			opts.LookPath = tc.lookPath
+
+			report := doctor.Run(t.Context(), opts)
+			c := findCheck(t, report, "media_tools")
+			if c.Status != tc.wantStatus {
+				t.Fatalf("media_tools = %+v, want %s", c, tc.wantStatus)
+			}
+			if !report.OK {
+				t.Fatalf("media_tools must never fail the overall report: %+v", report)
+			}
+		})
+	}
+}
+
+func TestPublicURLAndProxyConsistency(t *testing.T) {
+	t.Parallel()
+	fix := newHealthyFixture(t)
+	goodCert := selfSignedCert(t, "cloud.example.test", fix.now.Add(90*24*time.Hour))
+	otherHostCert := selfSignedCert(t, "other.example.test", fix.now.Add(90*24*time.Hour))
+	expiredCert := selfSignedCert(t, "cloud.example.test", fix.now.Add(-time.Hour))
+	loadCert := func(c tls.Certificate) func(string, string) (tls.Certificate, error) {
+		return func(string, string) (tls.Certificate, error) { return c, nil }
+	}
+
+	cases := []struct {
+		name       string
+		env        map[string]string
+		loadTLS    func(string, string) (tls.Certificate, error)
+		wantStatus doctor.Status
+	}{
+		{
+			name: "https without direct TLS or trusted_proxies warns",
+			env: map[string]string{
+				"OUTPOST_PUBLIC_URL": "https://cloud.example.test",
+			},
+			wantStatus: doctor.StatusWarning,
+		},
+		{
+			name: "http with direct TLS configured fails",
+			env: map[string]string{
+				"OUTPOST_PUBLIC_URL":    "http://localhost:8080",
+				"OUTPOST_TLS_CERT_FILE": "/etc/outpost/cert.pem",
+				"OUTPOST_TLS_KEY_FILE":  "/etc/outpost/key.pem",
+			},
+			loadTLS:    loadCert(goodCert),
+			wantStatus: doctor.StatusFail,
+		},
+		{
+			name: "https with direct TLS whose cert fails to load fails",
+			env: map[string]string{
+				"OUTPOST_PUBLIC_URL":    "https://cloud.example.test",
+				"OUTPOST_TLS_CERT_FILE": "/etc/outpost/cert.pem",
+				"OUTPOST_TLS_KEY_FILE":  "/etc/outpost/key.pem",
+			},
+			loadTLS:    func(string, string) (tls.Certificate, error) { return tls.Certificate{}, errors.New("bad pem") },
+			wantStatus: doctor.StatusFail,
+		},
+		{
+			name: "wildcard trusted_proxies fails",
+			env: map[string]string{
+				"OUTPOST_PUBLIC_URL":      "https://cloud.example.test",
+				"OUTPOST_TRUSTED_PROXIES": "0.0.0.0/0",
+			},
+			wantStatus: doctor.StatusFail,
+		},
+		{
+			name: "non-loopback http warns",
+			env: map[string]string{
+				"OUTPOST_PUBLIC_URL": "http://192.168.1.50:8080",
+			},
+			wantStatus: doctor.StatusWarning,
+		},
+		{
+			name: "loopback http passes",
+			env: map[string]string{
+				"OUTPOST_PUBLIC_URL": "http://localhost:8080",
+			},
+			wantStatus: doctor.StatusPass,
+		},
+		{
+			name: "https with valid direct TLS passes",
+			env: map[string]string{
+				"OUTPOST_PUBLIC_URL":    "https://cloud.example.test",
+				"OUTPOST_TLS_CERT_FILE": "/etc/outpost/cert.pem",
+				"OUTPOST_TLS_KEY_FILE":  "/etc/outpost/key.pem",
+			},
+			loadTLS:    loadCert(goodCert),
+			wantStatus: doctor.StatusPass,
+		},
+		{
+			name: "direct TLS certificate for another hostname fails",
+			env: map[string]string{
+				"OUTPOST_PUBLIC_URL":    "https://cloud.example.test",
+				"OUTPOST_TLS_CERT_FILE": "/etc/outpost/cert.pem",
+				"OUTPOST_TLS_KEY_FILE":  "/etc/outpost/key.pem",
+			},
+			loadTLS:    loadCert(otherHostCert),
+			wantStatus: doctor.StatusFail,
+		},
+		{
+			name: "expired direct TLS certificate fails",
+			env: map[string]string{
+				"OUTPOST_PUBLIC_URL":    "https://cloud.example.test",
+				"OUTPOST_TLS_CERT_FILE": "/etc/outpost/cert.pem",
+				"OUTPOST_TLS_KEY_FILE":  "/etc/outpost/key.pem",
+			},
+			loadTLS:    loadCert(expiredCert),
+			wantStatus: doctor.StatusFail,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			env := map[string]string{
+				"OUTPOST_DATA_DIR":        fix.dataDir,
+				"OUTPOST_MASTER_KEY_FILE": fix.keyFile,
+			}
+			for k, v := range tc.env {
+				env[k] = v
+			}
+			cfg, err := config.Resolve(config.Input{Env: env})
+			if err != nil {
+				t.Fatal(err)
+			}
+			opts := fix.baseOpts
+			opts.Config = cfg
+			opts.LoadX509KeyPair = tc.loadTLS
+			opts.Stat = func(path string) (fs.FileInfo, error) {
+				if path == "/etc/outpost/key.pem" {
+					return fakeFileInfo{name: "key.pem", mode: 0o600}, nil
+				}
+				return os.Stat(path)
+			}
+			opts.Access = func(string, doctor.AccessMode) error { return nil }
+
+			report := doctor.Run(t.Context(), opts)
+			c := findCheck(t, report, "public_url_proxy")
+			if c.Status != tc.wantStatus {
+				t.Fatalf("public_url_proxy = %+v, want %s", c, tc.wantStatus)
+			}
+			if tc.wantStatus != doctor.StatusPass && c.Fix == "" {
+				t.Errorf("expected actionable fix for %s", tc.name)
+			}
+		})
+	}
+}
+
+func TestBackupFreshnessCheck(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
+
+	cases := []struct {
+		name       string
+		enabled    string
+		interval   string
+		latest     func(string) (backup.Entry, bool, error)
+		lastRun    *backup.RunRecord
+		wantStatus doctor.Status
+	}{
+		{
+			name:     "fresh backup within 24h schedule passes",
+			enabled:  "true",
+			interval: "24",
+			latest: func(string) (backup.Entry, bool, error) {
+				return backup.Entry{Kind: backup.KindScheduled, Name: "a.tar.gz", CreatedAt: now.Add(-12 * time.Hour)}, true, nil
+			},
+			wantStatus: doctor.StatusPass,
+		},
+		{
+			name:     "slightly overdue backup warns",
+			enabled:  "true",
+			interval: "24",
+			latest: func(string) (backup.Entry, bool, error) {
+				return backup.Entry{Kind: backup.KindScheduled, Name: "a.tar.gz", CreatedAt: now.Add(-30 * time.Hour)}, true, nil
+			},
+			wantStatus: doctor.StatusWarning,
+		},
+		{
+			name:     "stale backup exceeding 2x interval fails",
+			enabled:  "true",
+			interval: "24",
+			latest: func(string) (backup.Entry, bool, error) {
+				return backup.Entry{Kind: backup.KindScheduled, Name: "a.tar.gz", CreatedAt: now.Add(-50 * time.Hour)}, true, nil
+			},
+			wantStatus: doctor.StatusFail,
+		},
+		{
+			name:     "failed last scheduled run fails",
+			enabled:  "true",
+			interval: "24",
+			latest: func(string) (backup.Entry, bool, error) {
+				return backup.Entry{Kind: backup.KindScheduled, Name: "a.tar.gz", CreatedAt: now.Add(-20 * time.Hour)}, true, nil
+			},
+			lastRun: &backup.RunRecord{
+				Status:     backup.RunStatusFailed,
+				Error:      "no space left on device",
+				FinishedAt: now.Add(-1 * time.Hour),
+			},
+			wantStatus: doctor.StatusFail,
+		},
+		{
+			name:     "newer backup after failed scheduled run passes",
+			enabled:  "true",
+			interval: "24",
+			latest: func(string) (backup.Entry, bool, error) {
+				return backup.Entry{Kind: backup.KindManual, Name: "manual.tar.gz", CreatedAt: now.Add(-10 * time.Minute)}, true, nil
+			},
+			lastRun: &backup.RunRecord{
+				Status:     backup.RunStatusFailed,
+				Error:      "transient error",
+				FinishedAt: now.Add(-2 * time.Hour),
+			},
+			wantStatus: doctor.StatusPass,
+		},
+		{
+			name:     "no backups yet warns so fresh install passes",
+			enabled:  "true",
+			interval: "24",
+			latest: func(string) (backup.Entry, bool, error) {
+				return backup.Entry{}, false, nil
+			},
+			wantStatus: doctor.StatusWarning,
+		},
+		{
+			name:     "corrupt manifest fails",
+			enabled:  "true",
+			interval: "24",
+			latest: func(string) (backup.Entry, bool, error) {
+				return backup.Entry{Kind: backup.KindScheduled, Name: "bad.tar.gz", Path: "/tmp/bad.tar.gz", ManifestError: "corrupt gzip"}, true, nil
+			},
+			wantStatus: doctor.StatusFail,
+		},
+		{
+			name:     "schedule disabled with no backups warns",
+			enabled:  "false",
+			interval: "24",
+			latest: func(string) (backup.Entry, bool, error) {
+				return backup.Entry{}, false, nil
+			},
+			wantStatus: doctor.StatusWarning,
+		},
+		{
+			name:     "schedule disabled with existing backup passes",
+			enabled:  "false",
+			interval: "24",
+			latest: func(string) (backup.Entry, bool, error) {
+				return backup.Entry{Kind: backup.KindManual, Name: "manual.tar.gz", CreatedAt: now.Add(-72 * time.Hour)}, true, nil
+			},
+			wantStatus: doctor.StatusPass,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			fix := newHealthyFixture(t)
+			if tc.lastRun != nil {
+				recordScheduledRun(t, fix.dataDir, *tc.lastRun)
+			}
+			cfg, err := config.Resolve(config.Input{
+				Env: map[string]string{
+					"OUTPOST_DATA_DIR":                       fix.dataDir,
+					"OUTPOST_MASTER_KEY_FILE":                fix.keyFile,
+					"OUTPOST_PUBLIC_URL":                     "https://outpost.example.test",
+					"OUTPOST_TRUSTED_PROXIES":                "127.0.0.1",
+					"OUTPOST_BACKUP_SCHEDULE_ENABLED":        tc.enabled,
+					"OUTPOST_BACKUP_SCHEDULE_INTERVAL_HOURS": tc.interval,
+				},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			opts := fix.baseOpts
+			opts.Config = cfg
+			opts.Clock = clock.NewFake(fix.now)
+			opts.LatestBackup = tc.latest
+
+			report := doctor.Run(t.Context(), opts)
+			c := findCheck(t, report, "backups")
+			if c.Status != tc.wantStatus {
+				t.Fatalf("backups = %+v, want %s", c, tc.wantStatus)
+			}
+			if tc.wantStatus != doctor.StatusPass && c.Fix == "" {
+				t.Errorf("expected actionable fix for %s", tc.name)
+			}
+		})
+	}
+}
+
+// recordScheduledRun stores run as the newest scheduled backup run, the way
+// the backup job records one.
+func recordScheduledRun(t *testing.T, dataDir string, run backup.RunRecord) {
+	t.Helper()
+	store, err := db.Open(t.Context(), db.OpenOptions{DataDir: dataDir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = store.Close() }()
+	errMsg := sql.NullString{String: run.Error, Valid: run.Error != ""}
+	if err := store.WriteQueries().InsertBackupRun(t.Context(), sqlcgen.InsertBackupRunParams{
+		ID:           "bak_doctortest",
+		Kind:         string(backup.KindScheduled),
+		Status:       string(run.Status),
+		ErrorMessage: errMsg,
+		StartedAt:    run.FinishedAt.Add(-time.Minute).UTC().Format(time.RFC3339Nano),
+		FinishedAt:   run.FinishedAt.UTC().Format(time.RFC3339Nano),
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// selfSignedCert returns a certificate for host that expires at notAfter.
+func selfSignedCert(t *testing.T, host string, notAfter time.Time) tls.Certificate {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tmpl := &x509.Certificate{
+		SerialNumber: big.NewInt(1),
+		Subject:      pkix.Name{CommonName: host},
+		DNSNames:     []string{host},
+		NotBefore:    notAfter.Add(-365 * 24 * time.Hour),
+		NotAfter:     notAfter,
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	leaf, err := x509.ParseCertificate(der)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return tls.Certificate{Certificate: [][]byte{der}, PrivateKey: key, Leaf: leaf}
+}
