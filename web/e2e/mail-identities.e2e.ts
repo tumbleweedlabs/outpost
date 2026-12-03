@@ -131,6 +131,13 @@ test('a reply to an alias on another account starts from that alias, its signatu
   const from = sheet.getByRole('combobox', { name: 'From' });
   const body = sheet.getByTestId('compose-body');
   const signature = body.locator('[data-signature]');
+  // An inline reply keeps From and Subject behind a toggle.
+  await expect(sheet.getByTestId('compose-body')).toBeVisible();
+  await expect(from).toBeHidden();
+  await expect(sheet.getByRole('textbox', { name: 'Subject' })).toBeHidden();
+  await sheet.getByRole('button', { name: 'From / Subject' }).click();
+  await expect(sheet.getByRole('textbox', { name: 'Subject' })).toBeVisible();
+  await expect(sheet.getByRole('button', { name: 'From / Subject' })).toHaveCount(0);
   await expect(from).toHaveValue(team.id);
   await expect(signature).toHaveText(/Thanks,\s*The Team/u);
   await expect(sheet.getByTestId('compose-quote')).not.toContainText('The Team');

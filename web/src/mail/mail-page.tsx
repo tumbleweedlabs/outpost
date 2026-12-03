@@ -2,7 +2,6 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
 import {
   AlertTriangle,
-  ArrowLeft,
   ChevronDown,
   ChevronLeft,
   ChevronRight,
@@ -58,6 +57,7 @@ import { configuredShortcuts, type ShortcutActionId } from '../shortcuts/registr
 import { useShortcuts } from '../shortcuts/use-shortcuts';
 import { useShellState } from '../shell/state';
 import { availableActions, checkOnClick, keepTextOnShift, MailBulkBar, RowCheckbox, SelectAllCheckbox, useRowSelection } from './triage';
+import { MailBackButton } from './back-button';
 import { MessageRecipients, MessageSender } from './message-header';
 import { MailThreadBar, printReader, type ShortcutBindings } from './thread-bar';
 import { movingActions, useMailAction, type MailMessageAction } from './triage-api';
@@ -366,6 +366,8 @@ export function MailPage({
     const folder = folders.find((f) => f.id === selection.id);
     return folder ? folderLabel(folder) : 'Folder';
   }, [selection, folders]);
+  // Where Back from a message goes, by name.
+  const backTo = search.active ? 'Search results' : headingLabel;
   // The unread count beside the list's name, as the sidebar shows it.
   const headingUnread = selection.kind === 'folder'
     ? folders.find((f) => f.id === selection.id)?.unread_count ?? 0
@@ -1224,6 +1226,7 @@ export function MailPage({
                     readArmed={readArmed}
                     accountsByID={accountsByID}
                     showAccount={showMultipleAccounts}
+                    backTo={backTo}
                     bar={(reader) => (
                       <MailThreadBar
                         phone={phoneBar(reader.messages)}
@@ -1250,17 +1253,13 @@ export function MailPage({
                 ) : selectedSummary ? (
                   <article className="mail-reader">
                     <header className="mail-reader-toolbar">
-                      <button
-                        type="button"
-                        className="secondary-button mail-back-button"
+                      <MailBackButton
+                        to={backTo}
                         onClick={() => {
                           setSelectedMessageID(null);
                           setSourceOpen(false);
                         }}
-                      >
-                        <ArrowLeft size={15} aria-hidden="true" />
-                        <span>Back to list</span>
-                      </button>
+                      />
                       <MailThreadBar
                         phone={phoneBar(activeMessage ? [activeMessage] : [])}
                         label="Message actions"
