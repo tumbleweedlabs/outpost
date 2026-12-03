@@ -14,7 +14,7 @@
  * (drive/drive.css, notes/notes.css, ...), are imported by that module, and
  * start with `@reference "../styles.css"` so `@apply` works there.
  */
-@layer components.shared, components.ui, components.mail, components.notes, components.drive, components.calendar, components.calendar-invitations, components.settings, components.shares, components.admin-system, components.admin-jobs, components.admin-audit, components.admin-backups, components.admin-smtp, components.admin-notices;
+@layer components.shared, components.ui, components.mail, components.notes, components.drive, components.calendar, components.calendar-invitations, components.contacts, components.settings, components.shares, components.admin-system, components.admin-jobs, components.admin-audit, components.admin-backups, components.admin-smtp, components.admin-notices;
 
 @theme {
   --font-sans: "Inter Variable", system-ui, sans-serif;
@@ -277,7 +277,7 @@
     background: var(--bg-code);
   }
 
-  .menu-positioner { z-index: 15; }
+  .menu-positioner { z-index: 30; } /* above a Popover, so a menu opens over the panel it came from */
   .menu-popup {
     @apply grid w-56 gap-1 rounded-lg p-1.5;
     background: var(--bg-elevated);
@@ -291,6 +291,10 @@
   .menu-account > * { @apply truncate; }
   .menu-account span { @apply text-xs; color: var(--text-muted); }
   .menu-item { @apply flex min-h-9 cursor-pointer items-center gap-2 rounded-md px-2; }
+  .menu-item[data-disabled] { cursor: default; opacity: .55; }
+  .menu-item[data-tone="danger"] { color: var(--status-err); }
+  .menu-check { display: inline-grid; place-items: center; inline-size: 1rem; flex: none; }
+  .menu-separator { block-size: 1px; margin-block: .25rem; background: var(--border-hairline); }
   .menu-item[data-highlighted] { background: var(--selection-bg); outline: 1px solid var(--accent-text); outline-offset: -1px; }
 
   @media (width < 768px) {

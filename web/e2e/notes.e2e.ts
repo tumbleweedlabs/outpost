@@ -74,7 +74,7 @@ test.describe('Notes and standalone Drive Markdown', () => {
     expect(await readFile(join(vault, 'Ideas', 'Drafts', 'Alpha.md'), 'utf8')).toBe('# Alpha\n');
 
     await page.goto('/drive');
-    await page.getByRole('table', { name: 'Drive list' }).getByRole('link', { name: 'Notes', exact: true }).dblclick();
+    await page.getByRole('table', { name: 'All files list' }).getByRole('link', { name: 'Notes', exact: true }).dblclick();
     await page.getByRole('table', { name: 'Notes list' }).getByRole('link', { name: 'Projects', exact: true }).dblclick();
     await page.getByRole('table', { name: 'Projects list' }).getByRole('link', { name: 'Zulu.md', exact: true }).dblclick();
     await expect.poll(() => new URL(page.url()).pathname).toBe(notePath);
@@ -578,7 +578,7 @@ test.describe('Notes and standalone Drive Markdown', () => {
 
     // 5. Drive routes Notes/ Markdown to /notes/<id> and standalone Files/README.md in-place in Drive.
     await page.goto('/drive');
-    const allFiles = page.getByRole('table', { name: 'Drive list' });
+    const allFiles = page.getByRole('table', { name: 'All files list' });
     await allFiles.getByRole('link', { name: 'Notes', exact: true }).dblclick();
     const notesTable = page.getByRole('table', { name: 'Notes list' });
     const fixtureLink = notesTable.getByRole('link', { name: 'Fixture.md', exact: true });
@@ -589,7 +589,7 @@ test.describe('Notes and standalone Drive Markdown', () => {
     await expect(page.getByTestId('note-path')).toHaveText('Notes/Fixture.md');
 
     await page.goto('/drive');
-    await page.getByRole('table', { name: 'Drive list' }).getByRole('link', { name: 'Files', exact: true }).dblclick();
+    await page.getByRole('table', { name: 'All files list' }).getByRole('link', { name: 'Files', exact: true }).dblclick();
     const filesTable = page.getByRole('table', { name: 'Files list' });
     await filesTable.getByRole('link', { name: 'README.md', exact: true }).dblclick();
     await expect(page).toHaveURL(/\/drive\?.*file=itm_/);

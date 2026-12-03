@@ -109,7 +109,7 @@ func seedCalendar(ctx context.Context, store *db.Store, workspaceID string, coun
 			if err != nil {
 				return err
 			}
-			row, err := createUniqueCalendar(ctx, q, workspaceID, calID, def.name, def.slug)
+			row, err := createUniqueCalendar(ctx, q, workspaceID, calID, def.name, def.slug, def.color)
 			if err != nil {
 				return err
 			}
@@ -280,7 +280,7 @@ func seedCalendar(ctx context.Context, store *db.Store, workspaceID string, coun
 	return flush()
 }
 
-func createUniqueCalendar(ctx context.Context, q *sqlcgen.Queries, workspaceID, entityID, name, baseSlug string) (sqlcgen.Calendar, error) {
+func createUniqueCalendar(ctx context.Context, q *sqlcgen.Queries, workspaceID, entityID, name, baseSlug, color string) (sqlcgen.Calendar, error) {
 	slug := baseSlug
 	for suffix := 2; ; suffix++ {
 		row, err := q.CreateCalendar(ctx, sqlcgen.CreateCalendarParams{
@@ -288,6 +288,7 @@ func createUniqueCalendar(ctx context.Context, q *sqlcgen.Queries, workspaceID, 
 			WorkspaceID: workspaceID,
 			Slug:        slug,
 			Name:        name,
+			Color:       color,
 		})
 		if !errors.Is(err, sql.ErrNoRows) {
 			return row, err

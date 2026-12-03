@@ -22,7 +22,6 @@ import (
 )
 
 const syncCollectionsPath = "/api/v1/sync/collections"
-const defaultSyncedColor = "#4f6bed"
 
 // SyncCollectionResource is one remote collection of a DAV Sync Connection.
 type SyncCollectionResource struct {
@@ -411,13 +410,11 @@ func followDAVCollection(ctx context.Context, deps Dependencies, q *sqlcgen.Quer
 	if err != nil {
 		return err
 	}
-	if _, err := createCalendar(ctx, q, collection.WorkspaceID, calendarID, collection.RemoteName); err != nil {
+	created, err := createCalendar(ctx, q, collection.WorkspaceID, calendarID, collection.RemoteName, collection.RemoteColor)
+	if err != nil {
 		return err
 	}
-	color := collection.RemoteColor
-	if color == "" {
-		color = defaultSyncedColor
-	}
+	color := created.Color
 	cal, err := q.LinkDAVCalendar(ctx, sqlcgen.LinkDAVCalendarParams{
 		WorkspaceID: collection.WorkspaceID, ID: calendarID, Color: color, ReadOnly: davReadOnly(collection, connectionReadOnly),
 		ConnectionID: sql.NullString{String: collection.ConnectionID, Valid: true},

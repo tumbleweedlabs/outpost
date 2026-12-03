@@ -5,7 +5,7 @@ import { apiClient } from '../api/client';
 import { requireData } from '../api/result';
 import type { components, operations } from '../api/schema';
 import { HighlightedTextView } from '../drive/search';
-import { RowCheckbox, type RowSelection } from './triage';
+import { checkOnClick, keepTextOnShift, RowCheckbox, type RowSelection } from './triage';
 import { MailRemoteSearch } from './remote-search';
 import { MailListEnd } from './list-end';
 import './search.css';
@@ -185,7 +185,7 @@ export function MailSearchResults({ search, selectedID, checked, onSelect }: {
           </p>
         )}
       {hits.length > 0 && (
-        <ul className="mail-message-list" role="list">
+        <ul className="mail-message-list" role="list" data-selecting={checked && checked.ids.size > 0 ? '' : undefined}>
           {hits.map((hit) => (
             <li
               key={hit.id}
@@ -197,6 +197,7 @@ export function MailSearchResults({ search, selectedID, checked, onSelect }: {
                 <RowCheckbox
                   checked={checked.has(hit.id)}
                   label={`Select ${hit.subject || '(No subject)'}`}
+                  unread={!hit.is_read}
                   onToggle={(range) => checked.toggle(hit.id, range)}
                 />
               )}
@@ -206,7 +207,10 @@ export function MailSearchResults({ search, selectedID, checked, onSelect }: {
                 data-message-id={hit.id}
                 data-unread={hit.is_read ? 'false' : 'true'}
                 aria-current={selectedID === hit.id ? 'true' : undefined}
-                onClick={() => onSelect(hit.id)}
+                onMouseDown={checked ? keepTextOnShift : undefined}
+                onClick={(event) => {
+                  if (!checked || !checkOnClick(event, hit.id, checked, selectedID)) onSelect(hit.id);
+                }}
               >
                 <span className="mail-row-top">
                   <span className="mail-row-sender">

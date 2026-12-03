@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { keyChipStrokes, keyChipText } from './key-chips';
-import { formatRelativeTime } from './relative-time';
+import { formatDayTime, formatRelativeTime } from './relative-time';
 
 describe('formatRelativeTime', () => {
   const now = new Date(2026, 2, 12, 15, 0, 0); // Thursday 12 March 2026, 15:00
@@ -18,6 +18,19 @@ describe('formatRelativeTime', () => {
   ];
   for (const [name, date, label] of cases) {
     it(name, () => expect(formatRelativeTime(date, now, 'en-US')).toBe(label));
+  }
+});
+
+describe('formatDayTime', () => {
+  const now = new Date(2026, 2, 12, 15, 0, 0);
+  const cases: [string, Date, string][] = [
+    ['earlier today', new Date(2026, 2, 12, 8, 16), 'Today, 8:16 AM'],
+    ['yesterday', new Date(2026, 2, 11, 21, 5), 'Yesterday'],
+    ['this week', new Date(2026, 2, 9, 9, 0), 'Mar 9'],
+    ['an earlier year', new Date(2024, 11, 24, 9, 0), 'Dec 24, 2024'],
+  ];
+  for (const [name, date, label] of cases) {
+    it(name, () => expect(formatDayTime(date, now, 'en-US')).toBe(label));
   }
 });
 

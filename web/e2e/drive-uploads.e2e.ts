@@ -8,7 +8,7 @@ test.describe('Resumable Drive uploads', () => {
   test('picks a nested folder, stages both upload tiers, and applies collision choices within the batch', async ({ page, context, origin, dataDir }) => {
     await post(context, origin, '/auth/login', { identifier: admin.email, password: admin.password });
     await page.goto('/drive');
-    await page.getByRole('table', { name: 'Drive list' }).getByRole('link', { name: 'Files', exact: true }).dblclick();
+    await page.getByRole('table', { name: 'All files list' }).getByRole('link', { name: 'Files', exact: true }).dblclick();
     const source = join(dataDir, 'source', 'Project');
     const destination = join(dataDir, 'storage', 'users', 'drive-smoke', 'Files', 'Project');
     const examples = [
@@ -125,7 +125,7 @@ test.describe('Resumable Drive uploads', () => {
     for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 }]) {
       await page.setViewportSize(viewport);
       await page.goto('/drive');
-      await page.getByRole('table', { name: 'Drive list' }).getByRole('link', { name: 'Files', exact: true }).press('Enter');
+      await page.getByRole('table', { name: 'All files list' }).getByRole('link', { name: 'Files', exact: true }).press('Enter');
       await expect(page.getByRole('table', { name: 'Files list' })).toBeVisible();
       await expect(tray).toHaveCount(0);
 
@@ -182,7 +182,7 @@ test.describe('Resumable Drive uploads', () => {
   test('interrupts, pauses, recovers offset via HEAD, and resumes a large tus upload', async ({ page, context, origin, dataDir }) => {
     await post(context, origin, '/auth/login', { identifier: admin.email, password: admin.password });
     await page.goto('/drive');
-    await page.getByRole('table', { name: 'Drive list' }).getByRole('link', { name: 'Files', exact: true }).dblclick();
+    await page.getByRole('table', { name: 'All files list' }).getByRole('link', { name: 'Files', exact: true }).dblclick();
     await page.getByRole('table', { name: 'Files list' }).getByRole('link', { name: 'Reports', exact: true }).dblclick();
 
     const payload = Buffer.alloc(4096);

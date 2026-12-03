@@ -418,11 +418,10 @@
   .mail-message-reply .mail-reply-labelled .ui-icon-button-label { display: inline; }
 
   .mail-message-card-head {
-    @apply flex flex-wrap items-start gap-2;
+    @apply flex flex-wrap items-center gap-2;
   }
-  .mail-message-card-head > .mail-recipient-line {
-    @apply min-w-0;
-    flex: 1 1 16rem;
+  .mail-message-card-head > .mail-header-recipients {
+    flex: 1 1 12rem;
   }
 
   .mail-toolbar-btn {
@@ -473,13 +472,8 @@
     @apply grid min-w-0 flex-1 gap-0.5;
   }
 
-  .mail-sender-line {
-    @apply flex flex-wrap items-baseline gap-x-1.5 text-sm;
-  }
-
-  .mail-sender-address,
-  .mail-recipient-line {
-    @apply flex flex-wrap items-center gap-x-1.5 text-xs;
+  .mail-sender-address {
+    @apply text-xs;
     color: var(--text-muted);
     overflow-wrap: anywhere;
   }
