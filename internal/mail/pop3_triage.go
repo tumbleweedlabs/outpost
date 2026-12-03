@@ -59,6 +59,7 @@ func (r *triageRun) moveLocal(ctx context.Context, m sqlcgen.MailMessage, dest s
 	if err != nil || n == 0 {
 		return err
 	}
+	r.noteMove(m)
 	r.touch(m.MailAccountID, m.FolderID, dest.ID)
 	return r.record(ctx, m.ID, dest.ID, m.Version+1, wsync.OpUpsert)
 }

@@ -80,7 +80,15 @@ type MessageActionParams struct {
 
 // MailMessageActionResult lists the messages an action changed.
 type MailMessageActionResult struct {
-	MessageIDs []string `json:"message_ids" doc:"Every stored message (msg_...) the action changed, moved or deleted."`
+	MessageIDs []string       `json:"message_ids" doc:"Every stored message (msg_...) the action changed, moved or deleted."`
+	Moved      []MovedMessage `json:"moved" doc:"Every message the action moved to another folder, with where it was before, so the action can be undone."`
+}
+
+// MovedMessage records where a moved message was before the move.
+type MovedMessage struct {
+	MessageID    string `json:"message_id" doc:"The stored message (msg_...) that moved. It keeps this ID in its new folder."`
+	FromFolderID string `json:"from_folder_id" doc:"The folder (mfld_...) the message was in before the move."`
+	WasUnread    bool   `json:"was_unread" doc:"The message was unread before the move."`
 }
 
 // triageScope is the folder or unified view the User is looking at.
@@ -127,6 +135,7 @@ type triageRun struct {
 	ws       string
 	nowStr   string
 	changed  []string
+	moved    []MovedMessage
 	last     wsync.Change
 	touched  map[string]map[string]bool // account -> folder IDs
 	folders  map[string]sqlcgen.MailFolder
@@ -201,7 +210,20 @@ func (s *Service) ActOnMessages(ctx context.Context, workspaceID, userID string,
 	if run.last.Seq != 0 && s.syncSvc != nil {
 		s.syncSvc.NotifyChange(run.last)
 	}
-	return MailMessageActionResult{MessageIDs: run.changed}, nil
+	return MailMessageActionResult{MessageIDs: run.changed, Moved: run.movedList()}, nil
+}
+
+// noteMove remembers where a message was before this run moved it.
+func (r *triageRun) noteMove(m sqlcgen.MailMessage) {
+	r.moved = append(r.moved, MovedMessage{MessageID: m.ID, FromFolderID: m.FolderID, WasUnread: m.IsRead == 0})
+}
+
+// movedList is never nil, so the result always lists moved messages.
+func (r *triageRun) movedList() []MovedMessage {
+	if r.moved == nil {
+		return []MovedMessage{}
+	}
+	return r.moved
 }
 
 func (r *triageRun) scope(ctx context.Context, p MessageActionParams) (triageScope, error) {
@@ -440,6 +462,7 @@ func (r *triageRun) move(ctx context.Context, p MessageActionParams, rows []tria
 		if n == 0 {
 			continue
 		}
+		r.noteMove(m)
 		key := m.MailAccountID + "|" + m.FolderID + "|" + fmt.Sprint(m.Uidvalidity) + "|" + dest.ID
 		g, ok := groups[key]
 		if !ok {
