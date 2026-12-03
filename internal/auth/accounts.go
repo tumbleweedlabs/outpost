@@ -200,6 +200,7 @@ type AdminUserPatch struct {
 func (s *Service) UpdateUser(ctx context.Context, p *authctx.Principal, userID string, patch AdminUserPatch, clientIP string) (User, error) {
 	var user User
 	var suspended bool
+	var adminRevoked bool
 	err := s.store.WriteTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
 		if err := s.AuthorizeMutation(ctx, q, p, true, true); err != nil {
 			return err
@@ -239,6 +240,7 @@ func (s *Service) UpdateUser(ctx context.Context, p *authctx.Principal, userID s
 			return err
 		}
 		suspended = before.Status != user.Status && user.Status == "suspended"
+		adminRevoked = before.IsAdmin && !user.IsAdmin
 		if suspended {
 			if err := q.InvalidateUserShareUnlocks(ctx, user.ID); err != nil {
 				return err
@@ -267,6 +269,9 @@ func (s *Service) UpdateUser(ctx context.Context, p *authctx.Principal, userID s
 	})
 	if err == nil && suspended {
 		s.disconnectWorkspace(user.WorkspaceID)
+	}
+	if err == nil && adminRevoked {
+		s.disconnectAdmin(user.WorkspaceID)
 	}
 	return user, err
 }
@@ -361,6 +366,12 @@ func revokeAccountCredentials(ctx context.Context, q *sqlcgen.Queries, userID, w
 func (s *Service) disconnectWorkspace(workspaceID string) {
 	if s.onWorkspaceRevoked != nil {
 		s.onWorkspaceRevoked(workspaceID)
+	}
+}
+
+func (s *Service) disconnectAdmin(workspaceID string) {
+	if s.onAdminRevoked != nil {
+		s.onAdminRevoked(workspaceID)
 	}
 }
 
