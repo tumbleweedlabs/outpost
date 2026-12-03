@@ -18,6 +18,7 @@ import (
 
 	"golang.org/x/sys/unix"
 
+	"github.com/tumbleweedlabs/outpost/internal/backup"
 	"github.com/tumbleweedlabs/outpost/internal/clock"
 	"github.com/tumbleweedlabs/outpost/internal/config"
 	"github.com/tumbleweedlabs/outpost/internal/db"
@@ -41,8 +42,18 @@ type Overview struct {
 	BackupsBytes    int64                  `json:"backups_bytes" minimum:"0" doc:"Total on-disk size in bytes of files inside the configured backups directory (0 when absent)."`
 	LocalStorage    LocalStorageSpace      `json:"local_storage" doc:"Free and total space on the local filesystem holding Instance storage."`
 	MediaTools      []MediaToolStatus      `json:"media_tools" nullable:"false" doc:"Detection status of optional external media CLI tools (ffmpeg, libvips, poppler)."`
-	StorageBackends []StorageBackendStatus `json:"storage_backends" nullable:"false" doc:"Live reachability status for every configured Storage Backend."`
-	UserStorage     []UserStorageSummary   `json:"user_storage" nullable:"false" doc:"Per-User indexed storage totals broken down by standard category (totals only, never file or custom folder names)."`
+	StorageBackends     []StorageBackendStatus `json:"storage_backends" nullable:"false" doc:"Live reachability status for every configured Storage Backend."`
+	UserStorage         []UserStorageSummary   `json:"user_storage" nullable:"false" doc:"Per-User indexed storage totals broken down by standard category (totals only, never file or custom folder names)."`
+	LastScheduledBackup *ScheduledBackupStatus `json:"last_scheduled_backup,omitempty" doc:"Most recently recorded scheduled backup run when scheduled backups are enabled, omitted when scheduled backups are disabled or none has run yet."`
+}
+
+// ScheduledBackupStatus summarizes the most recent scheduled backup run for
+// the Admin System overview.
+type ScheduledBackupStatus struct {
+	Status     string    `json:"status" enum:"succeeded,failed" doc:"Outcome of the most recent scheduled backup run."`
+	StartedAt  time.Time `json:"started_at" doc:"Timestamp when the run started (UTC RFC 3339)."`
+	FinishedAt time.Time `json:"finished_at" doc:"Timestamp when the run finished (UTC RFC 3339)."`
+	Error      string    `json:"error,omitempty" doc:"Sanitized single-line failure summary when status is failed."`
 }
 
 // LocalStorageSpace reports available and total bytes on the local filesystem.
@@ -318,12 +329,28 @@ func (s *Service) Overview(ctx context.Context) (Overview, error) {
 	}
 
 	userStorage := make([]UserStorageSummary, 0)
+	var lastScheduledBackup *ScheduledBackupStatus
 	if s.store != nil && databaseOK {
 		rows, err := listUserStorage(ctx, s.store, cfg)
 		if err != nil {
 			return Overview{}, err
 		}
 		userStorage = rows
+
+		if cfg == nil || cfg.Backup.ScheduleEnabled {
+			lastRun, found, err := backup.LastScheduledRun(ctx, s.store)
+			if err != nil {
+				return Overview{}, err
+			}
+			if found {
+				lastScheduledBackup = &ScheduledBackupStatus{
+					Status:     string(lastRun.Status),
+					StartedAt:  lastRun.StartedAt,
+					FinishedAt: lastRun.FinishedAt,
+					Error:      lastRun.Error,
+				}
+			}
+		}
 	}
 
 	allBackendsReachable := true
@@ -356,8 +383,9 @@ func (s *Service) Overview(ctx context.Context) (Overview, error) {
 		BackupsBytes:    backupsBytes,
 		LocalStorage:    localSpace,
 		MediaTools:      mediaTools,
-		StorageBackends: backends,
-		UserStorage:     userStorage,
+		StorageBackends:     backends,
+		UserStorage:         userStorage,
+		LastScheduledBackup: lastScheduledBackup,
 	}, nil
 }
 

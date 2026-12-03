@@ -155,6 +155,19 @@
     max-inline-size: 15rem;
   }
 
+  .admin-jobs-reindex-form {
+    @apply flex flex-wrap items-end gap-2.5;
+  }
+
+  .admin-jobs-reindex-form .account-field {
+    flex: 1 1 11rem;
+    max-inline-size: 15rem;
+  }
+
+  .admin-jobs-reindex-button {
+    @apply inline-flex items-center gap-1.5;
+  }
+
   .admin-jobs-table-wrap {
     overflow: auto;
     max-inline-size: 100%;
@@ -255,7 +268,8 @@
   }
 
   @media (width < 768px) {
-    .admin-jobs-filters .account-field {
+    .admin-jobs-filters .account-field,
+    .admin-jobs-reindex-form .account-field {
       max-inline-size: none;
     }
   }

@@ -1,7 +1,9 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { Link } from '@tanstack/react-router';
 import { AlertTriangle, CheckCircle2, Copy, Info, Pause, Play, RefreshCw, XCircle } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { SelectField } from '../account/controls';
+import { DateTime } from '../account/pagination';
 import { apiClient } from '../api/client';
 import { requireData } from '../api/result';
 import type { components } from '../api/schema';
@@ -351,6 +353,15 @@ function isAdminLogEntry(value: unknown): value is AdminLogEntry {
     && typeof obj.message === 'string';
 }
 
+function isScheduledBackupStatus(value: unknown): boolean {
+  if (!value || typeof value !== 'object') return false;
+  const obj = value as Record<string, unknown>;
+  return (obj.status === 'succeeded' || obj.status === 'failed')
+    && typeof obj.started_at === 'string'
+    && typeof obj.finished_at === 'string'
+    && (obj.error === undefined || typeof obj.error === 'string');
+}
+
 function isSystemOverview(value: unknown): value is SystemOverview {
   if (!value || typeof value !== 'object') return false;
   const obj = value as Record<string, unknown>;
@@ -359,7 +370,8 @@ function isSystemOverview(value: unknown): value is SystemOverview {
     && typeof obj.uptime_seconds === 'number'
     && Array.isArray(obj.media_tools)
     && Array.isArray(obj.storage_backends)
-    && Array.isArray(obj.user_storage);
+    && Array.isArray(obj.user_storage)
+    && (obj.last_scheduled_backup === undefined || isScheduledBackupStatus(obj.last_scheduled_backup));
 }
 
 export function AdminSystem({ userID }: { userID: string }) {
@@ -500,6 +512,10 @@ export function AdminSystem({ userID }: { userID: string }) {
           }
           return;
         }
+        if (event.event === 'backup.updated') {
+          void queryClient.invalidateQueries({ queryKey: overviewQueryKey });
+          return;
+        }
         if (event.event === 'system.reading') {
           try {
             const parsed: unknown = JSON.parse(event.data);
@@ -621,6 +637,7 @@ export function AdminSystem({ userID }: { userID: string }) {
   }, [paused, queuedCount, streamStatus]);
 
   const health = healthPresentation(overview?.status);
+  const lastScheduledBackup = overview?.last_scheduled_backup;
   const latestReading = readings.length > 0 ? readings[readings.length - 1] : undefined;
   const charts = useMemo(() => buildCharts(readings), [readings]);
   const windowStartLabel = useMemo(() => {
@@ -680,6 +697,22 @@ export function AdminSystem({ userID }: { userID: string }) {
             {overviewQuery.isFetching ? 'Refreshing…' : 'Refresh'}
           </button>
         </div>
+
+        {lastScheduledBackup?.status === 'failed' && (
+          <div className="admin-system-alert" role="alert" data-testid="system-backup-failure-alert">
+            <div className="admin-system-alert-body">
+              <AlertTriangle size={16} aria-hidden="true" />
+              <div>
+                <strong>Last scheduled backup failed</strong>{' '}
+                (<DateTime value={lastScheduledBackup.finished_at} />).{' '}
+                {lastScheduledBackup.error || 'Check the server logs for details.'}
+              </div>
+            </div>
+            <Link to="/admin/backups" className="admin-system-alert-link">
+              View Backups
+            </Link>
+          </div>
+        )}
 
         <p className="admin-system-notice" role="note">
           <Info size={16} aria-hidden="true" />

@@ -488,7 +488,7 @@
         "type": "object"
       },
       "AdminEventEnvelope": {
-        "description": "Union of JSON event data payloads emitted on GET /api/v1/admin/events (event: log.entry, system.overview, system.reading, job.updated, auth.expired).",
+        "description": "Union of JSON event data payloads emitted on GET /api/v1/admin/events (event: log.entry, system.overview, system.reading, job.updated, backup.updated, auth.expired).",
         "oneOf": [
           {
             "$ref": "#/components/schemas/LogEntry"
@@ -704,6 +704,24 @@
           "next_cursor",
           "has_more"
         ],
+        "type": "object"
+      },
+      "AdminSearchReindexRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "pillar": {
+            "description": "Search pillar to rebuild (all, drive, notes, calendar, contacts, or mail). Omit or pass all to rebuild every pillar.",
+            "enum": [
+              "all",
+              "drive",
+              "notes",
+              "calendar",
+              "contacts",
+              "mail"
+            ],
+            "type": "string"
+          }
+        },
         "type": "object"
       },
       "AdminSettingsOutputBody": {
@@ -10731,6 +10749,39 @@
         ],
         "type": "object"
       },
+      "ScheduledBackupStatus": {
+        "additionalProperties": false,
+        "properties": {
+          "error": {
+            "description": "Sanitized single-line failure summary when status is failed.",
+            "type": "string"
+          },
+          "finished_at": {
+            "description": "Timestamp when the run finished (UTC RFC 3339).",
+            "format": "date-time",
+            "type": "string"
+          },
+          "started_at": {
+            "description": "Timestamp when the run started (UTC RFC 3339).",
+            "format": "date-time",
+            "type": "string"
+          },
+          "status": {
+            "description": "Outcome of the most recent scheduled backup run.",
+            "enum": [
+              "succeeded",
+              "failed"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "status",
+          "started_at",
+          "finished_at"
+        ],
+        "type": "object"
+      },
       "SearchHit": {
         "additionalProperties": false,
         "properties": {
@@ -12652,6 +12703,10 @@
             "format": "int64",
             "minimum": 0,
             "type": "integer"
+          },
+          "last_scheduled_backup": {
+            "$ref": "#/components/schemas/ScheduledBackupStatus",
+            "description": "Most recently recorded scheduled backup run when scheduled backups are enabled, omitted when scheduled backups are disabled or none has run yet."
           },
           "local_storage": {
             "$ref": "#/components/schemas/LocalStorageSpace",
@@ -16105,7 +16160,7 @@
     },
     "/api/v1/admin/events": {
       "get": {
-        "description": "Dedicated Admin-only SSE stream separate from the per-User Workspace stream. Emits redacted log.entry records, 1-minute system.reading and system.overview snapshots, and Instance job events plus ': ping' keepalives every 25s.",
+        "description": "Dedicated Admin-only SSE stream separate from the per-User Workspace stream. Emits redacted log.entry records, 1-minute system.reading and system.overview snapshots, Instance job events, and backup.updated events plus ': ping' keepalives every 25s.",
         "operationId": "streamAdminEvents",
         "responses": {
           "200": {
@@ -16550,6 +16605,94 @@
           }
         ],
         "summary": "Get per-queue background job counts",
+        "tags": [
+          "Administration"
+        ]
+      }
+    },
+    "/api/v1/admin/jobs/search-reindex": {
+      "post": {
+        "description": "Enqueues a maintenance job to rebuild search indexes for one pillar or all pillars from canonical source rows, accepts an Idempotency-Key header, and writes an audit entry.",
+        "operationId": "reindexAdminSearch",
+        "parameters": [
+          {
+            "description": "Optional retry key in UUID format, retained for 24 hours.",
+            "in": "header",
+            "name": "Idempotency-Key",
+            "schema": {
+              "description": "Optional retry key in UUID format, retained for 24 hours.",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AdminSearchReindexRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminJob"
+                }
+              }
+            },
+            "description": "Accepted",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "A search index rebuild job is already queued or running"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Invalid pillar or invalid/conflicting Idempotency-Key"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "oauthBearer": []
+          }
+        ],
+        "summary": "Queue a search index rebuild",
         "tags": [
           "Administration"
         ]
@@ -18254,7 +18397,7 @@
     },
     "/api/v1/admin/system/overview": {
       "get": {
-        "description": "Returns Instance health, version, uptime, database and backup-folder sizes, free local disk space, detected optional media tools, live Storage Backend reachability, and per-User storage totals by category without exposing any private Workspace names or content.",
+        "description": "Returns Instance health, version, uptime, database and backup-folder sizes, free local disk space, detected optional media tools, live Storage Backend reachability, the most recent scheduled backup status when enabled, and per-User storage totals by category without exposing any private Workspace names or content.",
         "operationId": "getAdminSystemOverview",
         "responses": {
           "200": {
