@@ -65,26 +65,29 @@ test('E then Z puts the message back in the Inbox, unread and open; Ctrl+Z and t
   await expect(openRow).toContainText('Alder report');
   await expect(rows).toHaveCount(3);
 
-  // The Undo button undoes a snooze: the mail is back, and nothing is snoozed.
+  // The Undo button undoes a snooze of the middle message: it is back, and
+  // nothing is snoozed.
   const unified = page.getByTestId('mail-sidebar').getByRole('navigation', { name: 'Unified views' });
+  await row('Beech notes').click();
+  await expect(openRow).toContainText('Beech notes');
   await page.keyboard.press('b');
   await page.getByRole('menu').filter({ visible: true }).getByRole('menuitem', { name: /^Tomorrow/ }).click();
-  await expect(row('Alder report')).toHaveCount(0);
+  await expect(row('Beech notes')).toHaveCount(0);
   await expect(toast).toContainText(/Snoozed 1 message until/);
   await expect(unified.getByRole('button', { name: /^Snoozed/ })).toHaveAccessibleName(/^Snoozed\s*1$/);
   await toast.getByRole('button', { name: 'Undo' }).click();
-  await expect(openRow).toContainText('Alder report');
+  await expect(openRow).toContainText('Beech notes');
   await expect(rows).toHaveCount(3);
   await expect(unified.getByRole('button', { name: /^Snoozed/ })).toHaveAccessibleName(/^Snoozed$/);
   // Back where it was in the list, not at the top as a wake would put it.
-  await expect(rows.first()).toContainText('Alder report');
+  await expect(rows.nth(1)).toContainText('Beech notes');
 
   // Nothing is left in Archive or Trash.
   const accountNav = page.getByTestId('mail-sidebar').getByRole('navigation', { name: 'Mail Accounts' });
   await accountNav.getByRole('button', { name: /^Archive\b/ }).click();
-  await expect(listPane.getByText('Alder report')).toHaveCount(0);
+  await expect(rows).toHaveCount(0);
   await accountNav.getByRole('button', { name: /^Trash\b/ }).click();
-  await expect(listPane.getByText('Alder report')).toHaveCount(0);
+  await expect(rows).toHaveCount(0);
 });
 
 test('undoing a bulk archive in All Inboxes puts each message back in its own account', async ({

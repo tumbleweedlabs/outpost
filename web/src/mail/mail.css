@@ -685,7 +685,9 @@
         right: max(calc(anchor(--mail-list right, 0px) + var(--toast-gap)), calc(1rem + var(--toast-end)));
         /* Never below the window, when the column runs past it. */
         bottom: max(var(--toast-bottom), calc(anchor(--mail-list bottom, 0px) + var(--toast-bottom)));
-        inline-size: min(26rem, calc(anchor-size(--mail-list width, 100vw) - 2 * var(--toast-gap)));
+        /* As wide as the room between left and right allows, up to 26rem. */
+        inline-size: auto;
+        max-inline-size: 26rem;
       }
 
       :root:has(.mail-list-pane) .compose-notice {
@@ -698,6 +700,13 @@
       :root:has(.mail-list-pane):has(.compose-notice) .toast-viewport {
         --toast-bottom: 4rem;
       }
+    }
+  }
+
+  /* On a phone the toast stacks above Undo send too. */
+  @media (width < 768px) {
+    :root:has(.compose-notice) .toast-viewport {
+      --toast-bottom: calc(8rem + env(safe-area-inset-bottom));
     }
   }
 }
