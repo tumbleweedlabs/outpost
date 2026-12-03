@@ -1,0 +1,21 @@
+@reference "../styles.css";
+
+@layer components.admin-notices {
+  /* One line: icon, message, the button that opens the details, and Hide. */
+  .key-notice {
+    @apply flex-nowrap items-center py-1.5;
+    min-block-size: 0;
+  }
+  .key-notice > svg { color: var(--status-warn); }
+  .key-notice-text { @apply min-w-0 flex-1 truncate text-sm font-semibold; }
+  .key-notice-open { @apply min-h-8 shrink-0 px-3 text-sm; }
+  .key-notice-steps { @apply grid list-decimal gap-2 ps-5; }
+  .key-notice-steps li { padding-inline-start: 0.25rem; }
+  .key-notice-steps small { @apply mt-1 block; color: var(--text-secondary); }
+  .key-notice-path {
+    @apply mt-1 block rounded-md px-2 py-1 text-sm;
+    font-family: var(--font-mono);
+    background: var(--bg-subtle);
+    overflow-wrap: anywhere;
+  }
+}
