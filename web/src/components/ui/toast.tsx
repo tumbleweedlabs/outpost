@@ -14,6 +14,9 @@
  *   any action with `undo: true`) is also what the global Undo shortcut (Z by
  *   default, `shell.undo` in the registry) runs, for the newest such toast.
  *   Only offer actions that the screen also offers some other way.
+ * - `onClose` runs once when the toast closes, told whether its action ran.
+ *   An action that holds work until the toast closes (a delete with Undo)
+ *   does the work there.
  * - `duration` is in milliseconds: 5 s by default, 8 s when there is an
  *   action, 0 to stay until closed. Hovering or focusing the stack pauses it.
  * - Toasts are announced politely to screen readers (`priority: 'high'` for
@@ -49,6 +52,8 @@ export interface ToastOptions {
   priority?: 'low' | 'high';
   /** Reuse an id to update that toast in place. */
   id?: string;
+  /** Runs once when the toast closes, by timeout, dismissal or its action. */
+  onClose?: (acted: boolean) => void;
 }
 
 interface ToastData {
@@ -61,9 +66,11 @@ interface ToastData {
 const manager = Toast.createToastManager<ToastData>();
 let sequence = 0;
 
-export function showToast({ message, detail, action, duration, tone = 'neutral', priority, id }: ToastOptions): string {
+export function showToast({ message, detail, action, duration, tone = 'neutral', priority, id, onClose }: ToastOptions): string {
   const toastID = id ?? 'toast-' + (sequence + 1);
+  let acted = false;
   const run = action ? () => {
+    acted = true;
     manager.close(toastID);
     action.run();
   } : undefined;
@@ -76,6 +83,7 @@ export function showToast({ message, detail, action, duration, tone = 'neutral',
     priority: priority ?? (tone === 'error' ? 'high' : 'low'),
     actionProps: action && run ? { children: action.label, onClick: run } : undefined,
     data: { tone, undo, sequence: ++sequence },
+    onClose: onClose && (() => onClose(acted)),
   });
 }
 
