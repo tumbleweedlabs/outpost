@@ -16,11 +16,7 @@ check-openapi:
 	npm --prefix web run typecheck
 
 oasdiff:
-	@git cat-file -e "$(BASE)^{commit}" || exit 1; \
-		if ! git cat-file -e "$(BASE):$(OPENAPI)" 2>/dev/null; then \
-			echo "No OpenAPI contract at $(BASE) to compare"; exit 0; \
-		fi; \
-		go run github.com/oasdiff/oasdiff@v1.41.0 breaking --allow-external-refs=false "$(BASE):$(OPENAPI)" "$(OPENAPI)"
+	scripts/check-api-break --base "$(BASE)" --spec "$(OPENAPI)"
 
 .PHONY: build build-binary build-release test-smoke check-licenses
 
@@ -47,7 +43,7 @@ check-licenses:
 	CGO_ENABLED=0 GOFLAGS=-tags=webui go run github.com/google/go-licenses/v2@v2.0.1 check --allowed_licenses=$(GO_LICENSES) ./cmd/outpost
 	npm --prefix web run check:licenses
 
-.PHONY: generate-notices check-notices
+.PHONY: generate-notices check-notices check-vulns
 
 generate-notices:
 	npm --prefix web run build
@@ -56,6 +52,10 @@ generate-notices:
 check-notices:
 	@test -d web/build || npm --prefix web run build
 	go run ./cmd/outpost-notices check
+
+# Scans Go dependencies for reachable vulnerabilities and audits web production dependencies.
+check-vulns:
+	scripts/check-vulns
 
 .PHONY: dev dev-snapshot dev-restore dev-snapshots dev-install dev-uninstall dev-logs dev-address
 
@@ -89,7 +89,7 @@ dev-logs:
 dev-address:
 	@go run ./cmd/outpost-dev address
 
-.PHONY: preflight-setup ci-go ci-go-vet ci-go-rest ci-go-app ci-contract ci-contract-checks ci-e2e test-go-test-shard test-interop interop-setup check-land-group check-renumber-migrations check-interop-scripts check-new-tests test-check-new-tests test-loaded test-clean-worktrees test-vps-backup test-build-release test-ghcr-manifest lint-workflows preflight
+.PHONY: preflight-setup ci-go ci-go-vet ci-go-rest ci-go-app ci-contract ci-contract-checks ci-e2e test-go-test-shard test-interop interop-setup check-land-group check-renumber-migrations check-interop-scripts check-new-tests test-check-new-tests test-loaded test-clean-worktrees test-vps-backup test-build-release test-ghcr-manifest test-check-vulns test-check-api-break lint-workflows preflight
 
 # Set PLAYWRIGHT_INSTALL_FLAGS=--with-deps on Linux hosts that need Chromium system libraries.
 preflight-setup:
@@ -198,6 +198,14 @@ test-build-release:
 test-ghcr-manifest:
 	scripts/ghcr-manifest.test.sh
 
+# Lints scripts/check-vulns and runs it against stand-in go and npm binaries.
+test-check-vulns:
+	scripts/check-vulns.test.sh
+
+# Lints scripts/check-api-break and runs it against throwaway git repositories.
+test-check-api-break:
+	scripts/check-api-break.test.sh
+
 # Lints every GitHub Actions workflow under .github/workflows/.
 lint-workflows:
 	@command -v actionlint >/dev/null 2>&1 || { echo "actionlint is required (install with 'brew install actionlint')" >&2; exit 1; }
@@ -226,6 +234,8 @@ ci-contract-checks:
 	$(MAKE) test-vps-backup
 	$(MAKE) test-build-release
 	$(MAKE) test-ghcr-manifest
+	$(MAKE) test-check-vulns
+	$(MAKE) test-check-api-break
 	$(MAKE) check-openapi
 	npm --prefix web test
 	$(MAKE) build-binary

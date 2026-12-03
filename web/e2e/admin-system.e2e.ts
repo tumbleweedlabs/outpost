@@ -1,8 +1,37 @@
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { admin, blockExternalRequests, expect, post, regularUser, test } from './instance';
 
-test('System screen streams live logs without reload, filters, pauses, copies, and handles keyboard and narrow layout', async ({ page, context, browser, origin }) => {
+test('System screen renders live overview, degraded backends, missing tools, live logs, and narrow layout', async ({ page, context, browser, origin }) => {
   await post(context, origin, '/auth/setup', admin);
-  await post(context, origin, '/admin/users', regularUser);
+  const createdUser = await post<{ id: string; username: string; display_name: string }>(
+    context,
+    origin,
+    '/admin/users',
+    { ...regularUser, display_name: 'Samira Patel' },
+  );
+
+  // Upload a real file for Admin so per-User storage totals are non-zero while
+  // verifying private file names never appear on the System screen.
+  const filesFolder = await post<{ id: string }>(context, origin, '/drive/items/folders', { name: 'Files' });
+  const uploadPayload = Buffer.alloc(2048, 'a');
+  const uploadResp = await context.request.post(
+    origin + `/api/v1/drive/items/upload?parent_id=${encodeURIComponent(filesFolder.id)}&name=${encodeURIComponent('private-budget-e2e.txt')}`,
+    {
+      headers: {
+        Origin: origin,
+        'Content-Type': 'application/octet-stream',
+      },
+      data: uploadPayload,
+    },
+  );
+  await expect(uploadResp).toBeOK();
+
+  const metaResp = await context.request.get(origin + '/api/v1/meta');
+  await expect(metaResp).toBeOK();
+  const meta = await metaResp.json() as { server_version: string };
+  const expectedVersion = meta.server_version.startsWith('v') ? meta.server_version : `v${meta.server_version}`;
 
   await page.goto('/admin');
   const nav = page.getByRole('navigation', { name: 'Admin sections' });
@@ -11,19 +40,92 @@ test('System screen streams live logs without reload, filters, pauses, copies, a
 
   const system = page.getByTestId('admin-system');
   await expect(system.getByRole('heading', { name: 'System overview' })).toBeVisible();
-  await expect(system.getByRole('heading', { name: 'Instance runtime' })).toBeVisible();
-  await expect(system.getByRole('heading', { name: 'Database & local disk' })).toBeVisible();
-  await expect(system.getByRole('heading', { name: 'Media tools' })).toBeVisible();
-  await expect(system.getByRole('heading', { name: 'Storage Backends' })).toBeVisible();
-  await expect(system.getByText('poppler')).toBeVisible();
-  await expect(system.getByText('Unreachable')).toBeVisible();
+  await expect(system.getByTestId('system-health-badge')).toHaveText('Healthy');
+  await expect(system.getByTestId('system-version-badge')).toHaveText(expectedVersion);
+
+  const runtimeCard = system.getByTestId('system-runtime-card');
+  await expect(runtimeCard.getByRole('heading', { name: 'Instance runtime' })).toBeVisible();
+  await expect(runtimeCard).toContainText(expectedVersion);
+  await expect(runtimeCard).toContainText(/\d+[smhd]/);
+
+  const diskCard = system.getByTestId('system-disk-card');
+  await expect(diskCard.getByRole('heading', { name: 'Database & local disk' })).toBeVisible();
+  await expect(diskCard).toContainText('SQLite database');
+  await expect(diskCard).toContainText('Backups folder');
+  await expect(diskCard).toContainText(/\d+(\.\d+)?\s+[KMGT]?B\s+of\s+\d+(\.\d+)?\s+[KMGT]?B/);
+
+  const mediaCard = system.getByTestId('system-media-card');
+  await expect(mediaCard.getByRole('heading', { name: 'Media tools' })).toBeVisible();
+  await expect(mediaCard.getByTestId('media-tool-ffmpeg')).toBeVisible();
+  await expect(mediaCard.getByTestId('media-tool-libvips')).toBeVisible();
+  await expect(mediaCard.getByTestId('media-tool-poppler')).toBeVisible();
+
+  const backendsCard = system.getByTestId('system-backends-card');
+  await expect(backendsCard.getByRole('heading', { name: 'Storage Backends' })).toBeVisible();
+  const defaultBackend = backendsCard.getByTestId('storage-backend-default');
+  await expect(defaultBackend).toContainText('Local default');
+  await expect(defaultBackend).toContainText('Reachable');
 
   const charts = page.getByTestId('admin-system-charts');
   await expect(charts.getByRole('img')).toHaveCount(4);
 
   const storageTable = system.getByRole('table', { name: 'Per-User storage totals by category' });
   await expect(storageTable).toBeVisible();
-  await expect(storageTable.getByRole('rowheader', { name: 'Alex Rivera' })).toBeVisible();
+  await expect(storageTable.getByRole('rowheader', { name: 'Samira Patel' })).toBeVisible();
+  await expect(storageTable).not.toContainText('Alex Rivera');
+  await expect(system).not.toContainText('private-budget-e2e.txt');
+  const adminRow = storageTable.locator('tbody tr').first();
+  await expect(adminRow).toContainText('2 KB');
+
+  // Real unreachable Storage Backend: attach a temporary local directory override for
+  // Samira, then remove it on disk and refresh the overview.
+  await post(context, origin, '/auth/step-up', { password: admin.password });
+  const overrideDir = await mkdtemp(join(tmpdir(), 'outpost-system-override-'));
+  try {
+    const attachResp = await context.request.put(origin + `/api/v1/admin/users/${createdUser.id}/storage`, {
+      headers: { Origin: origin },
+      data: { backend: 'local', local_root: overrideDir },
+    });
+    await expect(attachResp).toBeOK();
+
+    await system.getByRole('button', { name: 'Refresh' }).click();
+    const overrideRow = backendsCard.getByTestId(`storage-backend-local:${createdUser.username}`);
+    await expect(overrideRow).toBeVisible();
+    await expect(overrideRow).toContainText('Reachable');
+
+    await rm(overrideDir, { recursive: true, force: true });
+    await system.getByRole('button', { name: 'Refresh' }).click();
+    await expect(system.getByTestId('system-health-badge')).toHaveText('Degraded');
+    await expect(overrideRow).toContainText('Unreachable');
+
+    // Reset override back to Instance default and confirm health recovers.
+    const resetResp = await context.request.put(origin + `/api/v1/admin/users/${createdUser.id}/storage`, {
+      headers: { Origin: origin },
+      data: { backend: 'default' },
+    });
+    await expect(resetResp).toBeOK();
+    await system.getByRole('button', { name: 'Refresh' }).click();
+    await expect(system.getByTestId('system-health-badge')).toHaveText('Healthy');
+  } finally {
+    await rm(overrideDir, { recursive: true, force: true });
+  }
+
+  // Verify the Missing media tool state renders cleanly even on hosts where all tools are installed.
+  await page.route(origin + '/api/v1/admin/system/overview', async (route) => {
+    const upstream = await route.fetch();
+    const json = await upstream.json() as {
+      media_tools: { name: string; found: boolean; active: boolean; detail: string }[];
+    };
+    json.media_tools = json.media_tools.map((tool) =>
+      tool.name === 'poppler'
+        ? { ...tool, found: false, active: false, detail: 'Not found on PATH — PDF cover thumbnails and PDF text search unavailable' }
+        : tool,
+    );
+    await route.fulfill({ response: upstream, json });
+  });
+  await system.getByRole('button', { name: 'Refresh' }).click();
+  await expect(mediaCard.getByTestId('media-tool-poppler')).toContainText('Missing');
+  await page.unroute(origin + '/api/v1/admin/system/overview');
 
   const logs = page.getByTestId('admin-system-logs');
   const viewport = logs.getByTestId('system-log-viewport');
@@ -79,7 +181,7 @@ test('System screen streams live logs without reload, filters, pauses, copies, a
   const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
   expect(overflow).toBeLessThanOrEqual(1);
 
-  // Non-Admin Users are redirected away from Admin routes and cannot open the Admin stream or log API.
+  // Non-Admin Users are redirected away from Admin routes and cannot open Admin APIs or stream.
   const userContext = await browser.newContext({ baseURL: origin, serviceWorkers: 'block' });
   try {
     await blockExternalRequests(userContext, origin);
@@ -88,6 +190,8 @@ test('System screen streams live logs without reload, filters, pauses, copies, a
     expect(streamDenied.status()).toBe(403);
     const logsDenied = await userContext.request.get(origin + '/api/v1/admin/system/logs');
     expect(logsDenied.status()).toBe(403);
+    const overviewDenied = await userContext.request.get(origin + '/api/v1/admin/system/overview');
+    expect(overviewDenied.status()).toBe(403);
 
     const userPage = await userContext.newPage();
     await userPage.goto('/admin/system');

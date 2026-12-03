@@ -30,6 +30,7 @@ import (
 	"github.com/tumbleweedlabs/outpost/internal/shares"
 	"github.com/tumbleweedlabs/outpost/internal/sse"
 	wsync "github.com/tumbleweedlabs/outpost/internal/sync"
+	"github.com/tumbleweedlabs/outpost/internal/system"
 	"github.com/tumbleweedlabs/outpost/internal/version"
 	"github.com/tumbleweedlabs/outpost/web"
 )
@@ -53,6 +54,7 @@ type Dependencies struct {
 	Sync            func() *wsync.Service
 	SSE             func() *sse.Hub
 	AdminStream     func() *adminstream.Hub
+	System          func() *system.Service
 	StaticFS        fs.FS
 	ProviderNetwork outbound.Network
 }
