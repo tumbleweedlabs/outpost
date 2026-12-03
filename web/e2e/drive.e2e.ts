@@ -18,7 +18,7 @@ test.describe('Drive downloads', () => {
     await selection.getByRole('button', { name: 'Download ZIP' }).click();
     await expect(page.getByRole('status').filter({ hasText: 'The entire Workspace cannot be downloaded as one ZIP. Choose a folder or a smaller selection.' })).toBeVisible();
 
-    await root.getByRole('link', { name: 'Files', exact: true }).dblclick();
+    await root.getByRole('link', { name: 'Files', exact: true }).click();
     const files = page.getByRole('table', { name: 'Files list' });
     const reports = page.getByRole('table', { name: 'Reports list' });
     const download = async (link: ReturnType<Page['getByRole']>, filename: string) => {
@@ -35,7 +35,7 @@ test.describe('Drive downloads', () => {
     const selectedFolder = await download(selection.getByRole('button', { name: 'Download folder', exact: true }), 'Reports.zip');
     expect(selectedFolder.includes('Reports/Budget [draft].txt')).toBe(false);
     expect(selectedFolder.includes('Budget [draft].txt')).toBe(true);
-    await files.getByRole('link', { name: 'Reports', exact: true }).dblclick();
+    await files.getByRole('link', { name: 'Reports', exact: true }).click();
 
     await reports.getByRole('checkbox', { name: 'Select Budget [draft].txt', exact: true }).check();
     const file = await download(selection.getByRole('button', { name: 'Download', exact: true }), 'Budget [draft].txt');
@@ -81,8 +81,8 @@ test.describe('Drive', () => {
       releaseCapabilities();
     }
     const reports = async () => {
-      await page.getByRole('table', { name: 'All files list' }).getByRole('link', { name: 'Files', exact: true }).dblclick();
-      await page.getByRole('table', { name: 'Files list' }).getByRole('link', { name: 'Reports', exact: true }).dblclick();
+      await page.getByRole('table', { name: 'All files list' }).getByRole('link', { name: 'Files', exact: true }).click();
+      await page.getByRole('table', { name: 'Files list' }).getByRole('link', { name: 'Reports', exact: true }).click();
     };
     await reports();
     const tray = page.getByRole('complementary', { name: 'Activity and uploads' });
@@ -131,7 +131,7 @@ test.describe('Drive', () => {
     await mkdir(destination);
     await writeFile(join(destination, 'Blocked'), 'existing file');
     await page.goto('/drive');
-    await page.getByRole('table', { name: 'All files list' }).getByRole('link', { name: 'Files', exact: true }).dblclick();
+    await page.getByRole('table', { name: 'All files list' }).getByRole('link', { name: 'Files', exact: true }).click();
     const reports = page.getByRole('table', { name: 'Files list' }).getByRole('row').filter({
       has: page.getByRole('link', { name: 'Reports', exact: true }),
     });
@@ -209,17 +209,18 @@ test.describe('Drive', () => {
     await expect(sidebar.getByRole('link', { name: /^(Files|Photos|Music|Videos)$/ })).toHaveCount(0);
     const root = page.getByRole('table', { name: 'All files list' });
     const files = root.getByRole('link', { name: 'Files', exact: true });
-    await files.click();
+    // A click beside the name selects the row and keeps Drive at the root.
+    await root.getByRole('row').filter({ has: page.getByRole('link', { name: 'Files', exact: true }) }).getByRole('cell').nth(2).click();
     await expect(files).toBeFocused();
     await expect(root).toBeVisible();
     await files.press('Enter');
     const reports = page.getByRole('table', { name: 'Files list' }).getByRole('link', { name: 'Reports', exact: true });
-    await reports.dblclick();
+    await reports.click();
     const breadcrumbs = page.getByRole('navigation', { name: 'Drive breadcrumbs' });
     await expect(breadcrumbs.getByRole('link', { name: 'Reports' })).toHaveAttribute('aria-current', 'page');
     await breadcrumbs.getByRole('link', { name: 'Files', exact: true }).click();
     await expect(reports).toBeVisible();
-    await reports.dblclick();
+    await reports.click();
     await drive.click();
     await expect(root).toBeVisible();
     await sidebar.getByRole('link', { name: 'Starred' }).click();
@@ -233,12 +234,14 @@ test.describe('Drive', () => {
   test('selects a range and acts on it through the Drive context menu', async ({ page, context, origin }) => {
     await post(context, origin, '/auth/login', { identifier: admin.email, password: admin.password });
     await page.goto('/drive');
-    await page.getByRole('table', { name: 'All files list' }).getByRole('link', { name: 'Files', exact: true }).dblclick();
-    await page.getByRole('table', { name: 'Files list' }).getByRole('link', { name: 'Reports', exact: true }).dblclick();
+    await page.getByRole('table', { name: 'All files list' }).getByRole('link', { name: 'Files', exact: true }).click();
+    await page.getByRole('table', { name: 'Files list' }).getByRole('link', { name: 'Reports', exact: true }).click();
     const reports = page.getByRole('table', { name: 'Reports list' });
-    const budget = reports.getByRole('button', { name: 'Budget [draft].txt', exact: true });
-    const summary = reports.getByRole('button', { name: 'Summary.txt', exact: true });
-    await budget.click();
+    const budget = reports.getByRole('link', { name: 'Budget [draft].txt', exact: true });
+    const summary = reports.getByRole('link', { name: 'Summary.txt', exact: true });
+    const selectRow = (name: string) => reports.getByRole('row').filter({ has: page.getByRole('link', { name, exact: true }) })
+      .getByRole('cell').nth(2).click();
+    await selectRow('Budget [draft].txt');
     await summary.click({ modifiers: ['Shift'] });
     await expect(page.getByText('2 selected', { exact: true })).toBeVisible();
     await summary.click({ modifiers: ['ControlOrMeta'] });
@@ -254,7 +257,7 @@ test.describe('Drive', () => {
     expect(zip.includes('Budget [draft].txt')).toBe(true);
     expect(zip.includes('Summary.txt')).toBe(true);
 
-    await budget.click();
+    await selectRow('Budget [draft].txt');
     await summary.click({ button: 'right' });
     await expect(menu.getByRole('menuitem', { name: 'Rename' })).toBeEnabled();
     await expect(menu.getByRole('menuitem', { name: 'Share' })).toBeEnabled();
@@ -287,7 +290,8 @@ test.describe('Drive', () => {
     const results = page.getByRole('table', { name: 'Drive search results' });
     const first = results.getByRole('rowheader', { name: 'search-selection-first.txt' });
     const second = results.getByRole('rowheader', { name: 'search-selection-second.txt' });
-    await first.click();
+    // The path cell is outside the name, so a click there selects.
+    await results.getByRole('row').filter({ hasText: 'search-selection-first.txt' }).getByRole('cell').nth(1).click();
     await second.click({ modifiers: ['Shift'] });
     const selection = page.getByRole('group', { name: 'Selection actions' });
     await expect(selection.getByText('2 selected')).toBeVisible();
@@ -297,8 +301,8 @@ test.describe('Drive', () => {
     const menu = page.getByRole('menu', { name: 'Drive item actions' });
     await expect(menu.getByRole('menuitem', { name: 'Rename' })).toBeEnabled();
     await page.keyboard.press('Escape');
-    await expect(second.getByRole('button')).toBeFocused();
-    await second.getByRole('button').press('Enter');
+    await expect(second.getByRole('link')).toBeFocused();
+    await second.getByRole('link').press('Enter');
     const preview = page.getByTestId('drive-lightbox');
     await expect(preview.getByRole('heading', { name: 'search-selection-second.txt' })).toBeVisible();
     await preview.getByRole('button', { name: 'Close preview' }).click();
@@ -306,6 +310,94 @@ test.describe('Drive', () => {
     await search.fill('first result');
     await expect(results.getByRole('rowheader', { name: /search-selection-first/ })).toBeVisible();
     await expect(selection.getByText('1 selected')).toHaveCount(0);
+  });
+
+  test('opens names on one click, selects beside them and keeps a row menu', async ({ page, context, origin }) => {
+    await post(context, origin, '/auth/login', { identifier: admin.email, password: admin.password });
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto('/drive');
+    const root = page.getByRole('table', { name: 'All files list' });
+    const filesLink = root.getByRole('link', { name: 'Files', exact: true });
+    // Names are real links, so they can open in a new tab.
+    await expect(filesLink).toHaveAttribute('href', /\/drive\?folder=/);
+    await filesLink.click();
+    const files = page.getByRole('table', { name: 'Files list' });
+    await files.getByRole('link', { name: 'Reports', exact: true }).click();
+    const reports = page.getByRole('table', { name: 'Reports list' });
+    const summary = reports.getByRole('link', { name: 'Summary.txt', exact: true });
+    await expect(summary).toHaveAttribute('href', /preview=/);
+    const summaryRow = reports.getByRole('row').filter({ has: page.getByRole('link', { name: 'Summary.txt', exact: true }) });
+    const lightbox = page.getByTestId('drive-lightbox');
+
+    // Ctrl-click on a name selects instead of opening.
+    await summary.click({ modifiers: ['ControlOrMeta'] });
+    await expect(page.getByText('1 selected', { exact: true })).toBeVisible();
+    await expect(lightbox).toHaveCount(0);
+    await summary.click({ modifiers: ['ControlOrMeta'] });
+    await expect(page.getByText('1 selected', { exact: true })).toHaveCount(0);
+
+    // A click on the row selects; a double-click on the row opens.
+    await summaryRow.getByRole('cell').nth(2).click();
+    await expect(reports.getByRole('checkbox', { name: 'Select Summary.txt' })).toBeChecked();
+    await expect(lightbox).toHaveCount(0);
+    await summaryRow.getByRole('cell').nth(2).dblclick();
+    await expect(lightbox.getByRole('heading', { name: 'Summary.txt', exact: true })).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(lightbox).toHaveCount(0);
+
+    // One click on a file name opens its preview.
+    await summary.click();
+    await expect(lightbox.getByRole('heading', { name: 'Summary.txt', exact: true })).toBeVisible();
+    await page.keyboard.press('Escape');
+
+    // The row's ⋯ holds the same actions, with Move to Trash last behind a divider.
+    const more = reports.getByRole('button', { name: 'Actions for Budget [draft].txt' });
+    await more.click();
+    const menu = page.getByRole('menu', { name: 'Actions for Budget [draft].txt' });
+    const trash = menu.getByRole('menuitem', { name: 'Move to Trash' });
+    await expect(trash).toBeEnabled();
+    await expect(trash).toHaveClass(/drive-menu-danger/);
+    expect(await trash.evaluate((node) => node.previousElementSibling?.getAttribute('role'))).toBe('separator');
+    expect(await trash.evaluate((node) => node.nextElementSibling)).toBeNull();
+    await expect(reports.getByRole('checkbox', { name: 'Select Budget [draft].txt' })).toBeChecked();
+    await page.keyboard.press('Escape');
+    await page.getByRole('button', { name: 'Clear selection' }).click();
+
+    // Grid cards show their checkbox and star over the thumbnail on hover.
+    await page.getByRole('button', { name: 'View', exact: true }).click();
+    await page.getByRole('group', { name: 'This folder', exact: true }).getByRole('menuitemradio', { name: 'Grid', exact: true }).click();
+    const grid = page.getByRole('list', { name: 'Reports grid' });
+    const card = grid.getByRole('listitem').filter({ hasText: 'Summary.txt' });
+    await page.mouse.move(0, 0);
+    const actions = card.locator('.drive-card-actions');
+    await expect(actions).toHaveCSS('opacity', '0');
+    await card.hover();
+    await expect(actions).toHaveCSS('opacity', '1');
+    await expect(card.getByRole('button', { name: 'Actions for Summary.txt' })).toBeVisible();
+  });
+
+  test.describe('on a phone', () => {
+    test.use({ hasTouch: true, isMobile: true, viewport: { width: 390, height: 844 } });
+
+    test('opens a row on tap and keeps its checkbox and menu for selection', async ({ page, context, origin }) => {
+      await post(context, origin, '/auth/login', { identifier: admin.email, password: admin.password });
+      await page.goto('/drive');
+      const root = page.getByRole('table', { name: 'All files list' });
+      // A tap beside the name opens the row too.
+      await root.getByRole('row').filter({ has: page.getByRole('link', { name: 'Files', exact: true }) }).getByRole('cell').nth(2).tap();
+      const files = page.getByRole('table', { name: 'Files list' });
+      await expect(files).toBeVisible();
+      await files.getByRole('link', { name: 'Reports', exact: true }).tap();
+      const reports = page.getByRole('table', { name: 'Reports list' });
+      await reports.getByRole('checkbox', { name: 'Select Summary.txt' }).tap();
+      await expect(page.getByText('1 selected', { exact: true })).toBeVisible();
+      await page.getByRole('button', { name: 'Clear selection' }).tap();
+      await reports.getByRole('button', { name: 'Actions for Summary.txt' }).tap();
+      await expect(page.getByRole('menu', { name: 'Actions for Summary.txt' }).getByRole('menuitem', { name: 'Move to Trash' })).toBeVisible();
+      await page.keyboard.press('Escape');
+      await reports.getByRole('row').filter({ has: page.getByRole('link', { name: 'Summary.txt', exact: true }) }).getByRole('cell').nth(2).tap();
+      await expect(page.getByTestId('drive-lightbox').getByRole('heading', { name: 'Summary.txt', exact: true })).toBeVisible();
+    });
   });
 
   test('keeps the Drive toolbar on one row and swaps it for selection actions', async ({ page, context, origin }) => {
@@ -324,7 +416,7 @@ test.describe('Drive', () => {
     await oneRow();
     await expect(page.getByText('Watching for changes', { exact: true })).toHaveCount(0);
 
-    await root.getByRole('link', { name: 'Files', exact: true }).dblclick();
+    await root.getByRole('link', { name: 'Files', exact: true }).click();
     const files = page.getByRole('table', { name: 'Files list' });
     await expect(files).toBeVisible();
     await oneRow();
@@ -526,8 +618,8 @@ test.describe('Drive', () => {
     }, { message: 'Drive has indexed the rename fixtures', timeout: 20_000 }).toEqual(expect.arrayContaining(fixtures));
 
     await page.goto('/drive');
-    await page.getByRole('table', { name: 'All files list' }).getByRole('link', { name: 'Files', exact: true }).dblclick();
-    await page.getByRole('table', { name: 'Files list' }).getByRole('link', { name: 'Reports', exact: true }).dblclick();
+    await page.getByRole('table', { name: 'All files list' }).getByRole('link', { name: 'Files', exact: true }).click();
+    await page.getByRole('table', { name: 'Files list' }).getByRole('link', { name: 'Reports', exact: true }).click();
     const reports = page.getByRole('table', { name: 'Reports list' });
     const checkbox = (name: string) => reports.getByRole('checkbox', { name: 'Select ' + name, exact: true });
     await page.keyboard.press('ControlOrMeta+.');
@@ -553,6 +645,154 @@ test.describe('Drive', () => {
     }
   });
 
+  test('undoes a trash and a move from the toast and trashes with Delete only from the list', async ({ page, context, origin }) => {
+    await post(context, origin, '/auth/login', { identifier: admin.email, password: admin.password });
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto('/drive');
+    await page.getByRole('table', { name: 'All files list' }).getByRole('link', { name: 'Files', exact: true }).click();
+    await page.getByRole('table', { name: 'Files list' }).getByRole('link', { name: 'Reports', exact: true }).click();
+    const reports = page.getByRole('table', { name: 'Reports list' });
+    const summary = reports.getByRole('link', { name: 'Summary.txt', exact: true });
+    const budget = reports.getByRole('link', { name: 'Budget [draft].txt', exact: true });
+    const toast = page.getByTestId('toast');
+    const selection = page.getByRole('group', { name: 'Selection actions' });
+
+    // Trash one file: the toast names it, the table stays put, and Undo brings it back.
+    await reports.getByRole('checkbox', { name: 'Select Summary.txt', exact: true }).check();
+    const top = (await reports.boundingBox())!.y;
+    await selection.getByRole('button', { name: 'Move to Trash', exact: true }).click();
+    const trashed = toast.filter({ hasText: 'Summary.txt moved to Trash' });
+    await expect(trashed).toBeVisible();
+    await expect(summary).toHaveCount(0);
+    expect((await reports.boundingBox())!.y).toBe(top);
+    await trashed.getByRole('button', { name: 'Undo' }).click();
+    await expect(summary).toBeVisible();
+    await expect(trashed).toHaveCount(0);
+    await page.getByRole('navigation', { name: 'Drive views' }).getByRole('link', { name: 'Trash', exact: true }).click();
+    await expect(page.getByText('Trash is empty.')).toBeVisible();
+    await page.goBack();
+
+    // Move two files: the toast names where they went, and Undo moves them back.
+    await reports.getByRole('checkbox', { name: 'Select Summary.txt', exact: true }).check();
+    await reports.getByRole('checkbox', { name: 'Select Budget [draft].txt', exact: true }).check();
+    await selection.getByRole('button', { name: 'Move to…', exact: true }).click();
+    const picker = page.getByRole('dialog', { name: 'Move to folder' });
+    await expect(picker.getByRole('heading', { name: 'Drive', exact: true })).toBeVisible();
+    await picker.getByRole('button', { name: 'Music', exact: true }).click();
+    await picker.getByRole('button', { name: 'Move here' }).click();
+    const moved = toast.filter({ hasText: '2 items moved to Music' });
+    await expect(moved).toBeVisible();
+    await expect(summary).toHaveCount(0);
+    await moved.getByRole('button', { name: 'Undo' }).click();
+    await expect(summary).toBeVisible();
+    await expect(budget).toBeVisible();
+
+    // Delete in the search box or the rename field never trashes; in the list it does.
+    await reports.getByRole('checkbox', { name: 'Select Budget [draft].txt', exact: true }).check();
+    const search = page.getByRole('searchbox', { name: 'Search Drive' });
+    await search.fill('xyz');
+    await search.press('Home');
+    await search.press('Delete');
+    await expect(search).toHaveValue('yz');
+    await search.fill('');
+    await page.keyboard.press('Escape');
+    await expect(budget).toBeVisible();
+    // A slow machine may have run the search, which starts a new selection.
+    await reports.getByRole('checkbox', { name: 'Select Budget [draft].txt', exact: true }).check();
+    await expect(selection.getByText('1 selected', { exact: true })).toBeVisible();
+    // The listing can still be settling after the search closes and redraw
+    // the toolbar, which closes an open menu; open it again if so.
+    await expect(async () => {
+      const rename = page.getByRole('menuitem', { name: 'Rename', exact: true });
+      if (!await rename.isVisible()) await page.getByRole('button', { name: 'More', exact: true }).click();
+      await rename.click({ timeout: 1_000 });
+    }).toPass();
+    const renameField = page.getByRole('dialog', { name: 'Rename item' }).getByRole('textbox', { name: 'Name' });
+    await renameField.press('Home');
+    await renameField.press('Delete');
+    await expect(renameField).toHaveValue('udget [draft]');
+    await page.keyboard.press('Escape');
+    await expect(budget).toBeVisible();
+    // Delete on a control, such as another row's checkbox, trashes nothing.
+    await reports.getByRole('checkbox', { name: 'Select Summary.txt', exact: true }).focus();
+    await page.keyboard.press('Delete');
+    await expect(reports.getByRole('checkbox', { name: 'Select Summary.txt', exact: true })).not.toBeChecked();
+    await expect(budget).toBeVisible();
+    await expect(toast).toHaveCount(0);
+    await budget.focus();
+    await page.keyboard.press('Delete');
+    await expect(toast.filter({ hasText: 'Budget [draft].txt moved to Trash' })).toBeVisible();
+    await expect(budget).toHaveCount(0);
+    // A newer trash replaces the toast, so Undo only ever reverses the newest change.
+    await reports.getByRole('checkbox', { name: 'Select Summary.txt', exact: true }).check();
+    await selection.getByRole('button', { name: 'Move to Trash', exact: true }).click();
+    await expect(toast.filter({ hasText: 'Summary.txt moved to Trash' })).toBeVisible();
+    await expect(toast).toHaveCount(1);
+    // Z is the Undo shortcut for the newest toast.
+    await page.keyboard.press('z');
+    await expect(summary).toBeVisible();
+    await expect(budget).toHaveCount(0);
+
+    // In search, Delete on the Clear search button trashes nothing.
+    await search.fill('Summary');
+    const results = page.getByRole('table', { name: 'Drive search results' });
+    await results.getByRole('row').filter({ hasText: 'Summary.txt' }).getByRole('cell').nth(1).click();
+    await expect(selection.getByText('1 selected', { exact: true })).toBeVisible();
+    // Both Clear search buttons: in the search box and over the results.
+    for (const clear of await page.getByRole('button', { name: 'Clear search' }).all()) {
+      await clear.focus();
+      await page.keyboard.press('Delete');
+    }
+    await expect(results.getByRole('rowheader', { name: 'Summary.txt' })).toBeVisible();
+    await expect(toast).toHaveCount(0);
+  });
+
+  test.describe('toasts on a phone', () => {
+    test.use({ hasTouch: true, isMobile: true, viewport: { width: 390, height: 844 } });
+
+    test('keeps the trash toast clear of the Activity pill and the tab bar', async ({ page, context, origin }) => {
+      await post(context, origin, '/auth/login', { identifier: admin.email, password: admin.password });
+      await page.goto('/drive');
+      await page.getByRole('table', { name: 'All files list' }).getByRole('link', { name: 'Files', exact: true }).tap();
+      const files = page.getByRole('table', { name: 'Files list' });
+      // An upload held open keeps the Activity pill on screen for the whole test.
+      let releaseUpload!: () => void;
+      const held = new Promise<void>((resolve) => { releaseUpload = resolve; });
+      await page.route((url) => url.pathname === '/api/v1/drive/items/upload', async (route) => {
+        await held;
+        await route.continue();
+      }, { times: 1 });
+      await page.getByLabel('Files to upload').setInputFiles({ name: 'Pill.txt', mimeType: 'text/plain', buffer: Buffer.from('pill') });
+      const pill = page.getByRole('complementary', { name: 'Activity and uploads' });
+      await expect(pill.getByText('Pill.txt')).toBeVisible();
+      const toggle = pill.getByRole('button', { name: 'Activity & Uploads', exact: true });
+      if (await toggle.getAttribute('aria-expanded') === 'true') await toggle.tap();
+      await expect(toggle).toHaveAttribute('aria-expanded', 'false');
+      await files.getByRole('checkbox', { name: 'Select Reports', exact: true }).tap();
+      await page.getByRole('group', { name: 'Selection actions' }).getByRole('button', { name: 'Move to Trash', exact: true }).tap();
+      const toast = page.getByTestId('toast').filter({ hasText: 'Reports moved to Trash' });
+      await expect(toast).toBeVisible();
+      const clear = async () => {
+        const box = (await toast.boundingBox())!;
+        const pillBox = (await pill.boundingBox())!;
+        const tabs = (await page.getByRole('navigation', { name: 'Workspace navigation' }).boundingBox())!;
+        expect(box.y + box.height).toBeLessThanOrEqual(pillBox.y);
+        expect(box.y + box.height).toBeLessThanOrEqual(tabs.y);
+      };
+      await clear();
+      // Opening Activity raises the toast above its panel.
+      await toggle.tap();
+      await expect(toggle).toHaveAttribute('aria-expanded', 'true');
+      await expect.poll(async () => (await toast.boundingBox())!.y + (await toast.boundingBox())!.height)
+        .toBeLessThanOrEqual((await pill.boundingBox())!.y);
+      await clear();
+      await toast.getByRole('button', { name: 'Undo' }).tap();
+      await expect(files.getByRole('link', { name: 'Reports', exact: true })).toBeVisible();
+      releaseUpload();
+      await expect(files.getByRole('link', { name: 'Pill.txt', exact: true })).toBeVisible();
+    });
+  });
+
   test('organizes a selection with the keyboard and a folder drop', async ({ page, context, origin }) => {
     await post(context, origin, '/auth/login', { identifier: admin.email, password: admin.password });
     await page.goto('/drive');
@@ -571,8 +811,8 @@ test.describe('Drive', () => {
     await expect(createDialog).toBeHidden();
 
     const currentTable = (folder: string) => page.getByRole('table', { name: folder + ' list' });
-    await currentTable('All files').getByRole('link', { name: 'Files', exact: true }).dblclick();
-    await currentTable('Files').getByRole('link', { name: 'Reports', exact: true }).dblclick();
+    await currentTable('All files').getByRole('link', { name: 'Files', exact: true }).click();
+    await currentTable('Files').getByRole('link', { name: 'Reports', exact: true }).click();
     const reports = currentTable('Reports');
     await (await driveMenuItem(page, 'New', 'Folder')).click();
     await expect(createDialog).toBeVisible();
@@ -629,7 +869,7 @@ test.describe('Drive', () => {
 
     const breadcrumbs = page.getByRole('navigation', { name: 'Drive breadcrumbs' });
     await breadcrumbs.getByRole('link', { name: 'All files', exact: true }).click();
-    await currentTable('All files').getByRole('link', { name: 'Archive', exact: true }).dblclick();
+    await currentTable('All files').getByRole('link', { name: 'Archive', exact: true }).click();
     const archive = currentTable('Archive');
     await expect(archive.getByRole('cell', { name: 'Budget.txt', exact: true })).toBeVisible();
     await expect(archive.getByRole('cell', { name: 'Summary.txt', exact: true })).toBeVisible();
@@ -648,22 +888,22 @@ test.describe('Drive', () => {
     }
     await expect(page.getByText('Items copied.', { exact: true })).toBeVisible();
     await expect(root.getByRole('cell', { name: 'Budget.txt', exact: true })).toBeVisible();
-    await root.getByRole('link', { name: 'Music', exact: true }).dblclick();
+    await root.getByRole('link', { name: 'Music', exact: true }).click();
     await expect(currentTable('Music').getByRole('cell', { name: 'Budget.txt', exact: true })).toBeVisible();
   });
 
   test('trashes a selection, safely restores a file, and confirms permanent deletion', async ({ page, context, origin, dataDir }) => {
     await post(context, origin, '/auth/login', { identifier: admin.email, password: admin.password });
     await page.goto('/drive');
-    await page.getByRole('table', { name: 'All files list' }).getByRole('link', { name: 'Files', exact: true }).dblclick();
-    await page.getByRole('table', { name: 'Files list' }).getByRole('link', { name: 'Reports', exact: true }).dblclick();
+    await page.getByRole('table', { name: 'All files list' }).getByRole('link', { name: 'Files', exact: true }).click();
+    await page.getByRole('table', { name: 'Files list' }).getByRole('link', { name: 'Reports', exact: true }).click();
     const reports = page.getByRole('table', { name: 'Reports list' });
     const trash = page.getByRole('navigation', { name: 'Drive views' }).getByRole('link', { name: 'Trash', exact: true });
 
     await reports.getByRole('checkbox', { name: 'Select Budget [draft].txt', exact: true }).check();
     await reports.getByRole('checkbox', { name: 'Select Summary.txt', exact: true }).check();
     await page.getByRole('group', { name: 'Selection actions' }).getByRole('button', { name: 'Move to Trash', exact: true }).click();
-    await expect(page.getByText('2 items moved to Trash.')).toBeVisible();
+    await expect(page.getByTestId('toast').filter({ hasText: '2 items moved to Trash' })).toBeVisible();
     await expect(reports.getByText('Budget [draft].txt', { exact: true })).toHaveCount(0);
     await expect(reports.getByText('Summary.txt', { exact: true })).toHaveCount(0);
 
@@ -711,10 +951,10 @@ test.describe('Drive', () => {
     await expect(page.getByText('Trash is empty.')).toBeVisible();
 
     await page.goto('/drive');
-    await page.getByRole('table', { name: 'All files list' }).getByRole('link', { name: 'Files', exact: true }).dblclick();
+    await page.getByRole('table', { name: 'All files list' }).getByRole('link', { name: 'Files', exact: true }).click();
     await page.getByRole('checkbox', { name: 'Select Reports', exact: true }).check();
     await page.getByRole('group', { name: 'Selection actions' }).getByRole('button', { name: 'Move to Trash', exact: true }).click();
-    await expect(page.getByText('Item moved to Trash.')).toBeVisible();
+    await expect(page.getByTestId('toast').filter({ hasText: 'Reports moved to Trash' })).toBeVisible();
     await trash.click();
     await expect(listing.getByRole('rowheader', { name: /Files\/Reports/ })).toHaveCount(1);
     await page.getByRole('button', { name: 'Empty Trash', exact: true }).click();
@@ -732,7 +972,7 @@ test.describe('Drive', () => {
     const driveNav = page.getByTestId('nav-drive');
     const openFolder = async (name: string) => {
       await driveNav.click();
-      if (name !== 'Drive') await page.getByRole('table', { name: 'All files list' }).getByRole('link', { name, exact: true }).dblclick();
+      if (name !== 'Drive') await page.getByRole('table', { name: 'All files list' }).getByRole('link', { name, exact: true }).click();
     };
     const layouts = (scope: string) => page.getByRole('group', { name: scope, exact: true });
     const chooseLayout = async (scope: string, name: string) => {
@@ -741,7 +981,7 @@ test.describe('Drive', () => {
     };
     await openFolder('Photos');
     const photoGrid = page.getByRole('list', { name: 'Photos grid' });
-    await photoGrid.getByRole('link', { name: 'Albums', exact: true }).dblclick();
+    await photoGrid.getByRole('link', { name: 'Albums', exact: true }).click();
     await expect(page.getByRole('list', { name: 'Albums grid' })).toBeVisible();
     await openFolder('Videos');
     await expect(page.getByRole('list', { name: 'Videos grid' })).toBeVisible();
@@ -750,7 +990,7 @@ test.describe('Drive', () => {
     await expect(page.getByRole('table', { name: 'Photos list' })).toBeVisible();
 
     await openFolder('Files');
-    await page.getByRole('table', { name: 'Files list' }).getByRole('link', { name: 'Reports', exact: true }).dblclick();
+    await page.getByRole('table', { name: 'Files list' }).getByRole('link', { name: 'Reports', exact: true }).click();
     const reports = page.getByRole('table', { name: 'Reports list' });
     await expect(reports.getByRole('cell', { name: 'Budget [draft].txt', exact: true })).toBeVisible();
     await expect(reports.getByRole('cell', { name: '.hidden.txt', exact: true })).toHaveCount(0);
@@ -771,7 +1011,7 @@ test.describe('Drive', () => {
     await expect(page.getByText('No upload activity.', { exact: true })).toBeVisible();
     await page.getByRole('button', { name: 'Activity & Uploads', exact: true }).click();
     await expect(page.getByRole('complementary', { name: 'Activity and uploads' })).toHaveCount(0);
-    await hiddenFolder.dblclick();
+    await hiddenFolder.click();
     await expect(page.getByRole('table', { name: '.Project list' }).getByRole('cell', { name: 'draft.txt', exact: true })).toBeVisible();
     await page.keyboard.press('ControlOrMeta+.');
     await expect(page.getByRole('heading', { name: 'Reports', exact: true })).toBeFocused();
@@ -820,7 +1060,7 @@ test.describe('Drive', () => {
     await chooseLayout('Default for other folders', 'Grid');
     await openFolder('Drive');
     await expect(page.getByRole('list', { name: 'All files grid' })).toBeVisible();
-    await page.getByRole('list', { name: 'All files grid' }).getByRole('link', { name: 'Photos', exact: true }).dblclick();
+    await page.getByRole('list', { name: 'All files grid' }).getByRole('link', { name: 'Photos', exact: true }).click();
     await page.reload();
     await expect(page.getByRole('table', { name: 'Photos list' })).toBeVisible();
     await chooseLayout('This folder', 'Default (Grid)');
@@ -837,13 +1077,13 @@ test.describe('Drive', () => {
     await post(context, origin, '/drive/rescan');
 
     await page.goto('/drive');
-    await page.getByRole('table', { name: 'All files list' }).getByRole('link', { name: 'Photos', exact: true }).dblclick();
+    await page.getByRole('table', { name: 'All files list' }).getByRole('link', { name: 'Photos', exact: true }).click();
     const grid = page.getByRole('list', { name: 'Photos grid' });
-    const photo = grid.getByRole('button', { name: 'External Photo.bin', exact: true });
+    const photo = grid.getByRole('link', { name: 'External Photo.bin', exact: true });
     await expect.poll(() => photo.locator('img').evaluateAll(
       (images) => (images[0] as HTMLImageElement | undefined)?.naturalWidth,
     )).toBe(3);
-    await expect(grid.getByRole('button', { name: 'Invalid.png', exact: true }).locator('img')).toHaveCount(0);
+    await expect(grid.getByRole('link', { name: 'Invalid.png', exact: true }).locator('img')).toHaveCount(0);
 
     await grid.getByRole('checkbox', { name: 'Select External Photo.bin', exact: true }).check();
     await page.getByRole('button', { name: 'Details', exact: true }).click();
@@ -879,11 +1119,11 @@ test.describe('Drive', () => {
     await writeFile(join(previewDir, '05-binary.bin'), Buffer.from([0x7f, 0x45, 0x4c, 0x46, 0x02, 0x01, 0x01, 0x00]));
 
     await page.goto('/drive');
-    await page.getByRole('table', { name: 'All files list' }).getByRole('link', { name: 'Files', exact: true }).dblclick();
-    await page.getByRole('table', { name: 'Files list' }).getByRole('link', { name: 'Preview', exact: true }).dblclick();
+    await page.getByRole('table', { name: 'All files list' }).getByRole('link', { name: 'Files', exact: true }).click();
+    await page.getByRole('table', { name: 'Files list' }).getByRole('link', { name: 'Preview', exact: true }).click();
     const table = page.getByRole('table', { name: 'Preview list' });
 
-    const photoTrigger = table.getByRole('button', { name: '01-photo.png', exact: true });
+    const photoTrigger = table.getByRole('link', { name: '01-photo.png', exact: true });
     await photoTrigger.focus();
     await page.keyboard.press('Enter');
 
@@ -962,15 +1202,15 @@ test.describe('Drive', () => {
     }, { message: 'Drive has indexed the preview fixtures' }).toEqual(expect.arrayContaining(['large.png', 'missing.dng']));
 
     await page.goto('/drive');
-    await page.getByRole('table', { name: 'All files list' }).getByRole('link', { name: 'Files', exact: true }).dblclick();
+    await page.getByRole('table', { name: 'All files list' }).getByRole('link', { name: 'Files', exact: true }).click();
     const files = page.getByRole('table', { name: 'Files list' });
     const lightbox = page.getByTestId('drive-lightbox');
 
-    const large = files.getByRole('button', { name: 'large.png', exact: true });
+    const large = files.getByRole('link', { name: 'large.png', exact: true });
     await expect(large).toBeVisible();
     const [preview] = await Promise.all([
       page.waitForResponse((res) => new URL(res.url()).pathname.endsWith('/preview') && res.status() === 200),
-      large.dblclick(),
+      large.click(),
     ]);
     expect(preview.headers()['content-type']).toBe('image/webp');
     expect(new URL(preview.url()).searchParams.get('version')).toBeTruthy();
@@ -979,7 +1219,7 @@ test.describe('Drive', () => {
     await expect.poll(() => photo.evaluate((image: HTMLImageElement) => image.naturalWidth)).toBe(3);
     await lightbox.getByRole('button', { name: 'Close preview' }).click();
 
-    await files.getByRole('button', { name: 'missing.dng', exact: true }).dblclick();
+    await files.getByRole('link', { name: 'missing.dng', exact: true }).click();
     await expect(lightbox.getByRole('heading', { name: 'Preview unavailable for this file' })).toBeVisible();
     const download = page.waitForEvent('download');
     await lightbox.getByRole('button', { name: 'Download original' }).first().click();
@@ -1003,10 +1243,10 @@ test.describe('Drive', () => {
       if (/\/assets\/pdf(?:\.|-|js)/.test(new URL(request.url()).pathname)) pdfAssets.push(request.url());
     });
     await page.goto('/drive');
-    await page.getByRole('table', { name: 'All files list' }).getByRole('link', { name: 'Files', exact: true }).dblclick();
+    await page.getByRole('table', { name: 'All files list' }).getByRole('link', { name: 'Files', exact: true }).click();
     const files = page.getByRole('table', { name: 'Files list' });
     const lightbox = page.getByTestId('drive-lightbox');
-    const openFile = (name: string) => files.getByRole('button', { name, exact: true }).dblclick();
+    const openFile = (name: string) => files.getByRole('link', { name, exact: true }).click();
     const closePreview = () => lightbox.getByRole('button', { name: 'Close preview' }).click();
     expect(pdfAssets).toEqual([]);
 
@@ -1149,7 +1389,7 @@ test.describe('Drive', () => {
     await expect(results.locator('mark').first()).toHaveText('Memo');
 
     await searchBox.fill('citrusatlas');
-    const bodyMatch = results.getByRole('row').filter({ has: page.getByRole('button', { name: '<img src=x> Memo.txt' }) });
+    const bodyMatch = results.getByRole('row').filter({ has: page.getByRole('link', { name: '<img src=x> Memo.txt' }) });
     await expect(bodyMatch).toContainText('Notes on <img src=x> citrusatlas.');
     await expect(bodyMatch.locator('mark')).toHaveText('citrusatlas');
     await expect(bodyMatch.locator('img')).toHaveCount(0);
@@ -1182,7 +1422,7 @@ test.describe('Drive', () => {
     await searchBox.fill('quarterly');
     await page.getByRole('combobox', { name: 'Sort results', exact: true }).selectOption('name');
     await expect(results.getByRole('row').nth(1)).toContainText('Café Quarterly Report.pdf');
-    await results.getByRole('button', { name: 'Café Quarterly Report.pdf' }).dblclick();
+    await results.getByRole('link', { name: 'Café Quarterly Report.pdf' }).click();
     await expect(page.getByTestId('drive-lightbox').getByRole('heading', { name: 'Café Quarterly Report.pdf', exact: true })).toBeVisible();
   });
 });

@@ -294,7 +294,7 @@ test.describe('Read-only Share Links', () => {
   test('unnamed Share Links follow renames and expire into the read-only Archive', async ({ page, context, browser, origin }) => {
     await post(context, origin, '/auth/login', { identifier: admin.email, password: admin.password });
     await page.goto('/drive');
-    await page.getByRole('table', { name: 'All files list' }).getByRole('link', { name: 'Files', exact: true }).dblclick();
+    await page.getByRole('table', { name: 'All files list' }).getByRole('link', { name: 'Files', exact: true }).click();
     await page.getByLabel('Files to upload').setInputFiles({
       name: 'Original.txt',
       mimeType: 'text/plain',
@@ -361,7 +361,7 @@ test.describe('Read-only Share Links', () => {
     await context.grantPermissions(['clipboard-read', 'clipboard-write'], { origin });
     await page.goto('/drive');
     const filesTable = page.getByRole('table', { name: 'All files list' });
-    await filesTable.getByRole('link', { name: 'Files', exact: true }).dblclick();
+    await filesTable.getByRole('link', { name: 'Files', exact: true }).click();
     await page.getByLabel('Files to upload').setInputFiles({
       name: 'Release notes.txt',
       mimeType: 'text/plain',
@@ -515,7 +515,7 @@ test.describe('Read-only Share Links', () => {
 
       // Owner moves file to Trash -> sees Share Link revocation warning -> confirms -> link revoked permanently.
       await page.goto('/drive');
-      await page.getByRole('table', { name: 'All files list' }).getByRole('link', { name: 'Files', exact: true }).dblclick();
+      await page.getByRole('table', { name: 'All files list' }).getByRole('link', { name: 'Files', exact: true }).click();
       await list.getByRole('checkbox', { name: 'Select Release notes.txt', exact: true }).check();
       await page.getByRole('group', { name: 'Selection actions' }).getByRole('button', { name: 'Move to Trash', exact: true }).click();
       const warning = page.getByTestId('drive-trash-share-warning');
