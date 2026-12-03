@@ -66,7 +66,7 @@ test.describe('per-pillar keyboard shortcuts', () => {
     // In Drive, pressing `c` triggers Drive's Toggle Details (not Calendar's New event),
     // existing Drive shortcuts keep working, and Navigation chord `g c` still takes precedence.
     await page.goto('/drive');
-    await page.getByRole('table', { name: 'Drive list' }).getByRole('link', { name: 'Files', exact: true }).dblclick();
+    await page.getByRole('table', { name: 'All files list' }).getByRole('link', { name: 'Files', exact: true }).dblclick();
     await page.getByRole('table', { name: 'Files list' }).getByRole('link', { name: 'Reports', exact: true }).dblclick();
     const reports = page.getByRole('table', { name: 'Reports list' });
     await expect(reports.getByRole('cell', { name: 'Budget [draft].txt', exact: true })).toBeVisible();

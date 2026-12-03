@@ -85,7 +85,7 @@
   }
   .drive-tree-root { @apply min-h-9 font-medium; }
   .drive-tree-link svg, .drive-item-name svg { flex: none; }
-  .drive-tree-link bdi, .drive-item-name bdi, .drive-browser h2, .drive-breadcrumbs li { overflow-wrap: anywhere; }
+  .drive-tree-link bdi, .drive-item-name bdi, .drive-browser h2 { overflow-wrap: anywhere; }
   .drive-tree-link:hover { background: var(--bg-hover); color: var(--text-primary); }
   .drive-tree-link[aria-current="page"] { background: var(--selection-bg); color: var(--accent-text); font-weight: 600; }
   .drive-tree-status { @apply px-2 py-1 text-xs; color: var(--text-muted); }
@@ -100,13 +100,27 @@
   .drive-browser { @apply flex flex-col items-start gap-4 p-4; }
   .drive-browser h2 { @apply max-w-full text-xl font-semibold tracking-tight; }
   .drive-browser > p { @apply text-sm; color: var(--text-secondary); }
-  .drive-footer { @apply mt-auto w-full pt-2; border-block-start: 1px solid var(--border-hairline); }
-  .drive-breadcrumbs { @apply max-w-full text-sm; color: var(--text-secondary); }
-  .drive-breadcrumbs ol { @apply flex flex-wrap items-center gap-x-2 gap-y-1; }
-  .drive-breadcrumbs li + li::before { content: "›" / ""; margin-inline-end: 0.5rem; color: var(--text-muted); }
-  .drive-breadcrumbs a, .drive-back { @apply inline-flex min-h-6 items-center; }
-  .drive-breadcrumbs a:hover, .drive-breadcrumbs a:focus-visible, .drive-back, a.drive-item-name:hover { text-decoration: underline; }
-  .drive-breadcrumbs a[aria-current="page"] { color: var(--text-primary); font-weight: 600; }
+  /* The path is the pane title: muted ancestors, then the current folder as the heading. */
+  .drive-breadcrumbs { @apply w-full min-w-0; color: var(--text-secondary); }
+  .drive-breadcrumbs ol { @apply flex min-w-0 items-center gap-x-1.5; }
+  .drive-breadcrumbs li { @apply flex min-w-0 items-center gap-x-1.5; }
+  .drive-breadcrumbs li + li::before { content: "›" / ""; color: var(--text-muted); @apply text-lg; }
+  .drive-crumb { flex: 0 1 auto; }
+  .drive-crumb a {
+    @apply inline-block min-h-7 truncate rounded-md px-1 text-base leading-7;
+    max-inline-size: 12rem;
+  }
+  .drive-crumb a:hover, .drive-crumb a:focus-visible { color: var(--text-primary); text-decoration: underline; }
+  .drive-crumb a[data-drive-drop] { background: var(--selection-bg); color: var(--accent-text); }
+  .drive-crumb-more .icon-button { @apply size-7; }
+  .drive-crumb-current { flex: 0 1 auto; }
+  .drive-crumb-current h2 a { color: var(--text-primary); }
+  .drive-crumb-current h2 a:hover { text-decoration: none; }
+  @container (max-width: 34rem) {
+    .drive-crumb a { max-inline-size: 7rem; }
+  }
+  .drive-back { @apply inline-flex min-h-6 items-center; text-decoration: underline; }
+  a.drive-item-name:hover { text-decoration: underline; }
   .drive-table-scroll { @apply w-full overflow-x-auto; }
   .drive-table { @apply w-full border-collapse text-start text-sm; }
   .drive-table th, .drive-table td { @apply px-3 py-2 text-start align-middle; border-block-end: 1px solid var(--border-hairline); }
