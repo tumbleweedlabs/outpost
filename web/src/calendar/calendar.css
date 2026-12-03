@@ -416,8 +416,64 @@
     .calendar-workspace > .calendar-time-scroll { flex: 1 1 0; max-block-size: none; }
   }
 
+  /* The phone layout: one header row, the calendars in a sheet, a floating
+     New event button and bottom sheets for events. */
+  .calendar-month-button {
+    @apply me-auto inline-flex min-h-9 min-w-0 items-center gap-1 rounded-md px-1.5 text-lg font-semibold;
+    letter-spacing: -0.01em;
+  }
+  .calendar-month-button:hover, .calendar-view-menu:hover { background: var(--bg-subtle); }
+  .calendar-view-menu { @apply inline-flex items-center gap-1 whitespace-nowrap ps-2.5 pe-1.5; }
+  .calendar-sheet { @apply grid gap-4; }
+  .calendar-sheet .calendar-mini { max-inline-size: 20rem; }
+  .calendar-fab {
+    @apply fixed z-20 grid size-14 place-items-center rounded-full p-0;
+    inset-inline-end: 1rem;
+    inset-block-end: calc(var(--tab-bar-size, 0px) + 1rem);
+    box-shadow: var(--shadow-overlay);
+  }
+
   @media (width < 768px) {
-    [data-pillar="calendar"] .pillar-sidebar { max-block-size: 15rem; overflow: auto; }
-    .calendar-mini { max-inline-size: 18rem; }
+    /* The month button names the period, so the page heading goes. */
+    [data-pillar="calendar"] .workspace-heading { display: none; }
+    /* Edge to edge, as Contacts is; room below the last event for the
+       floating button. */
+    .calendar-workspace.work-surface { margin: 0; border-radius: 0; box-shadow: none; }
+    .calendar-workspace { @apply space-y-3 px-3 pt-2; padding-block-end: 5.5rem; touch-action: pan-y pinch-zoom; }
+    .calendar-phone-toolbar { @apply gap-0.5; flex-wrap: wrap; }
+    .calendar-phone-toolbar > .calendar-month-button { @apply ps-0 text-base; }
+    .calendar-phone-toolbar .calendar-period { @apply flex-nowrap gap-0.5; }
+    .calendar-phone-toolbar .calendar-period .secondary-button { @apply px-2; }
+    .calendar-phone-toolbar .calendar-search-field { flex: 1 1 100%; }
+    /* A held finger creates; it should not select text or open the browser's menu. */
+    .calendar-time-column { -webkit-touch-callout: none; user-select: none; }
+
+    /* Above the Activity strip when it shows; toasts stack above the button. */
+    :root:has(.upload-tray) .calendar-fab { inset-block-end: calc(var(--tab-bar-size, 0px) + var(--tray-strip-size, 0px) + 1rem); }
+    :root:has(.calendar-fab) .toast-viewport { --toast-bottom: calc(var(--tab-bar-size, 0px) + 5.5rem); }
+    @supports (anchor-name: --a) {
+      :root:has(.calendar-fab):has(.upload-tray) .toast-viewport { inset-block-end: calc(anchor(top) + 5rem); }
+    }
+
+    /* The full event form rises from the bottom like a sheet, and its buttons
+       stay in view while the keyboard is open. */
+    .calendar-event-dialog[open], .calendar-event-dialog-full[open] {
+      @apply rounded-none rounded-t-xl pb-0;
+      margin: auto 0 0;
+      inline-size: 100%;
+      max-inline-size: 100%;
+      max-block-size: calc(100dvh - 2.5rem);
+      border-block-end: 0;
+    }
+    :is(.calendar-event-dialog, .sheet) .calendar-event-actions {
+      position: sticky;
+      inset-block-end: 0;
+      z-index: 1;
+      margin-inline: -1rem;
+      padding: 0.75rem 1rem max(0.75rem, env(safe-area-inset-bottom));
+      background: var(--bg-elevated);
+      border-block-start: 1px solid var(--border-hairline);
+    }
+    .sheet .calendar-event-actions { margin-block-end: -1rem; }
   }
 }
