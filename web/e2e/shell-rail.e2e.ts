@@ -24,6 +24,18 @@ test('Mail gets the width: the rail shows icons with tooltips and a badge, and p
   expect((await reading.boundingBox())!.width).toBeGreaterThanOrEqual(800);
   await expect(rail.locator('.mail-rail-slot')).toBeVisible();
 
+  // The unread count is a readable pill that sits clear of the envelope.
+  const count = rail.getByTestId('mail-rail-count');
+  const countBox = (await count.boundingBox())!;
+  const iconBox = (await page.getByTestId('nav-mail').locator('svg').first().boundingBox())!;
+  expect(countBox.height).toBeGreaterThanOrEqual(15);
+  expect(countBox.x).toBeGreaterThanOrEqual(iconBox.x + iconBox.width);
+  expect(countBox.x + countBox.width).toBeLessThanOrEqual((await rail.boundingBox())!.width);
+
+  // Pinning the rail open is a pin, not the app sidebar's panel icon beside it.
+  await expect(page.getByTestId('rail-toggle').locator('svg')).toHaveClass(/lucide-pin\b/);
+  await expect(page.getByRole('button', { name: /^(Hide|Show) sidebar$/ }).locator('svg')).not.toHaveClass(/lucide-pin\b/);
+
   // Every destination is one click away, named by its tooltip.
   await page.getByTestId('nav-drive').hover();
   const tooltip = page.locator('.ui-tooltip');
@@ -74,4 +86,33 @@ test.describe('Notes', () => {
     const surface = page.locator('.notes-editor-surface');
     expect((await surface.boundingBox())!.width).toBeGreaterThanOrEqual(700);
   });
+});
+
+test('on phone, with nothing running, the page runs down to the tab bar', async ({ page, context, origin, fakeMail }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await post(context, origin, '/auth/setup', admin);
+  await fakeMail.deliverMessage({
+    from: 'Samira Chen <samira@studio.example>',
+    to: ['alice@example.test'],
+    subject: 'Friday cabin plan',
+    body: 'We meet at 4:00 PM by the east trailhead.',
+  });
+  await connectLocalBridgeMailAccount(context, origin, fakeMail, { name: 'Personal' });
+  const tabBar = page.getByRole('navigation', { name: 'Workspace navigation' });
+  const surface = page.locator('#workspace-main .work-surface').last();
+  for (const [path, ready] of [
+    ['/mail', page.getByTestId('mail-list-pane')],
+    ['/calendar', page.getByRole('button', { name: 'Today', exact: true })],
+  ] as const) {
+    await page.goto(path);
+    await expect(ready).toBeVisible();
+    await expect(page.getByRole('complementary', { name: 'Activity and uploads' })).toHaveCount(0);
+    await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
+    const bar = (await tabBar.boundingBox())!;
+    const main = (await page.locator('#workspace-main').boundingBox())!;
+    expect(Math.abs(main.y + main.height - bar.y), path).toBeLessThanOrEqual(1);
+    // Only the surface's own 12px margin is left between it and the tab bar.
+    const box = (await surface.boundingBox())!;
+    expect(bar.y - (box.y + box.height), path).toBeLessThanOrEqual(13);
+  }
 });

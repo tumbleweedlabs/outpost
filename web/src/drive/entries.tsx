@@ -1,10 +1,11 @@
 import { ContextMenu } from '@base-ui/react/context-menu';
-import { Star } from 'lucide-react';
+import { ArrowDown, ArrowUp, Star } from 'lucide-react';
 import { useRef, type DragEvent, type MouseEvent, type ReactNode } from 'react';
 import type { DriveOrder, DriveSort, Item } from './listing';
 import type { DropTargetProps } from './transfer';
 import type { Layout } from './view-state';
-import { formatSize, modifiedTime } from './views';
+import { fileKind, fileKindLabel } from './file-kind';
+import { defaultOrder, formatSize, modifiedTime } from './views';
 
 export type DropTarget = (folder?: string, ancestors?: readonly string[]) => DropTargetProps;
 
@@ -22,6 +23,8 @@ type EntryProps = DriveEntrySelection & {
   dropTarget: DropTarget; ancestors: readonly string[];
   readOnly?: boolean;
   renderName: (item: Item) => ReactNode;
+  setSort: (sort: DriveSort, order: DriveOrder) => void;
+  selectAll: (all: boolean) => void;
 };
 
 function isRowControl(event: MouseEvent) {
@@ -60,7 +63,7 @@ export function DriveEntryCheckbox({ item, selected, select }: {
 
 export function DriveEntries({
   items, label, layout, sort, order, selected, select, openItem, contextActions, toggleStar, starsPending,
-  startDrag, endDrag, dropTarget, ancestors, readOnly = false, renderName,
+  startDrag, endDrag, dropTarget, ancestors, readOnly = false, renderName, setSort, selectAll,
 }: EntryProps) {
   function rejectDrop(event: DragEvent) {
     // A drop over an unwritable folder must not fall through to the containing folder.
@@ -111,16 +114,40 @@ export function DriveEntries({
       if (sort === column) return order === 'asc' ? 'ascending' as const : 'descending' as const;
     }
 
+    function header(column: DriveSort, text: string) {
+      return (
+        <th scope="col" aria-sort={sortState(column)} className="drive-sort-header">
+          <button type="button" aria-description="Sortable"
+            onClick={() => setSort(column, sort === column ? (order === 'asc' ? 'desc' : 'asc') : defaultOrder(column))}>
+            {text}
+            <span className="drive-sort-icon" aria-hidden="true">
+              {sort === column && (order === 'asc' ? <ArrowUp size={14} /> : <ArrowDown size={14} />)}
+            </span>
+          </button>
+        </th>
+      );
+    }
+
+    const allSelected = items.length > 0 && items.every((item) => selected.has(item.id));
+    const someSelected = !allSelected && items.some((item) => selected.has(item.id));
+
     return (
       <div className="drive-table-scroll" role="region" aria-label={label + ' contents'} tabIndex={0}>
         <table className="drive-table">
           <caption className="sr-only">{label} list</caption>
           <thead>
             <tr>
-              <th scope="col"><span className="sr-only">Select</span></th>
-              <th scope="col" aria-sort={sortState('name')}>Name</th>
-              <th scope="col" aria-sort={sortState('size')}>Size</th>
-              <th scope="col" aria-sort={sortState('modified')}>Modified</th>
+              <th scope="col">
+                <label className="drive-checkbox">
+                  <input type="checkbox" checked={allSelected} ref={(input) => { if (input) input.indeterminate = someSelected; }}
+                    onChange={() => selectAll(!allSelected)} />
+                  <span className="sr-only">Select all</span>
+                </label>
+              </th>
+              {header('name', 'Name')}
+              {header('type', 'Kind')}
+              {header('size', 'Size')}
+              {header('modified', 'Modified')}
               <th scope="col"><span className="sr-only">Star</span></th>
             </tr>
           </thead>
@@ -129,6 +156,7 @@ export function DriveEntries({
               <tr key={item.id} {...entryProps(item)}>
                 <td className="drive-check-cell"><DriveEntryCheckbox item={item} selected={selected} select={select} /></td>
                 <td>{renderName(item)}</td>
+                <td className="drive-kind-cell">{fileKindLabel(fileKind(item))}</td>
                 <td>{item.kind === 'file' ? formatSize(item.size_bytes) : '—'}</td>
                 <td>{modifiedTime(item.modified_at)}</td>
                 <td>{star(item)}</td>

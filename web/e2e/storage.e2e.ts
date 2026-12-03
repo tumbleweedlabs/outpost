@@ -186,9 +186,14 @@ test.describe('S3-compatible storage', () => {
       const userPage = await userContext.newPage();
       await userPage.goto('/drive');
 
-      await expect(userPage.getByText('Polling for changes', { exact: true })).toBeVisible();
-      await expect(userPage.getByRole('button', { name: 'Upload', exact: true })).toBeVisible();
-      await expect(userPage.getByRole('button', { name: 'New folder' })).toBeVisible();
+      const driveControls = userPage.getByRole('group', { name: 'Drive controls' });
+      await expect(driveControls.getByRole('button', { name: 'Upload', exact: true })).toBeVisible();
+      await expect(driveControls.getByRole('button', { name: 'New', exact: true })).toBeVisible();
+      await driveControls.getByRole('button', { name: 'Details', exact: true }).click();
+      const storageSync = userPage.getByRole('region', { name: 'Storage sync' });
+      await expect(storageSync.getByText('Polling for changes', { exact: true })).toBeVisible();
+      await driveControls.getByRole('button', { name: 'Details', exact: true }).click();
+      await expect(storageSync).toHaveCount(0);
 
       const rootTable = userPage.getByRole('table', { name: 'Drive list' });
       await expect(rootTable.getByRole('link', { name: 'EmptyDir', exact: true })).toBeVisible();
@@ -222,7 +227,8 @@ test.describe('S3-compatible storage', () => {
       s3.put('ws/Reports/ExternalAdded.txt', 'added in s3');
       await userPage.getByTestId('nav-drive').click();
       await userPage.getByRole('table', { name: 'Drive list' }).getByRole('link', { name: 'Reports', exact: true }).dblclick();
-      await userPage.getByRole('button', { name: 'Rescan', exact: true }).click();
+      await driveControls.getByRole('button', { name: 'Details', exact: true }).click();
+      await storageSync.getByRole('button', { name: 'Rescan', exact: true }).click();
       await expect(reports.getByRole('cell', { name: 'ExternalAdded.txt', exact: true })).toBeVisible();
 
       await expect(reports.getByRole('link', { name: 'Readme.md', exact: true })).toBeVisible();
@@ -235,7 +241,7 @@ test.describe('S3-compatible storage', () => {
 
       await userPage.getByTestId('nav-drive').click();
       await rootTable.getByRole('checkbox', { name: 'Select Reports', exact: true }).check();
-      await (await driveMenuItem(userPage, 'More', 'Move to…')).click();
+      await userPage.getByRole('group', { name: 'Selection actions' }).getByRole('button', { name: 'Move to…', exact: true }).click();
       const picker = userPage.getByRole('dialog', { name: 'Move to folder' });
       await picker.getByRole('button', { name: 'EmptyDir', exact: true }).click();
       await picker.getByRole('button', { name: 'Move here', exact: true }).click();

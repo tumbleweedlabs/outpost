@@ -29,7 +29,7 @@ test.describe('Resumable Drive uploads', () => {
     const row = (path: string) => tray.getByRole('listitem').filter({ has: page.getByText(path, { exact: true }) });
     const pickFolder = async () => {
       const chooser = page.waitForEvent('filechooser');
-      await (await driveMenuItem(page, 'Upload', 'Upload folder')).click();
+      await (await driveMenuItem(page, 'New', 'Upload folder')).click();
       await (await chooser).setFiles(source);
     };
     await page.route((url) => url.pathname === '/api/v1/drive/items/upload', async (route) => {
@@ -90,7 +90,7 @@ test.describe('Resumable Drive uploads', () => {
     await expect(trayToggle).toHaveAttribute('aria-expanded', 'true');
     await expect(tray.getByText('Skipped', { exact: true })).toHaveCount(0);
     const otherChooser = page.waitForEvent('filechooser');
-    await (await driveMenuItem(page, 'Upload', 'Upload files')).click();
+    await page.getByRole('group', { name: 'Drive controls' }).getByRole('button', { name: 'Upload', exact: true }).click();
     await (await otherChooser).setFiles({ name: 'Reports', mimeType: 'text/plain', buffer: Buffer.from('separate batch') });
     await conflict.getByRole('checkbox', { name: 'Apply to all remaining conflicts in this batch' }).check();
     await conflict.getByRole('button', { name: 'Keep both', exact: true }).click();
@@ -125,7 +125,7 @@ test.describe('Resumable Drive uploads', () => {
     for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 }]) {
       await page.setViewportSize(viewport);
       await page.goto('/drive');
-      await page.getByRole('table', { name: 'Drive list' }).getByRole('link', { name: 'Files', exact: true }).dblclick();
+      await page.getByRole('table', { name: 'Drive list' }).getByRole('link', { name: 'Files', exact: true }).press('Enter');
       await expect(page.getByRole('table', { name: 'Files list' })).toBeVisible();
       await expect(tray).toHaveCount(0);
 
@@ -150,11 +150,25 @@ test.describe('Resumable Drive uploads', () => {
       expect(pill.x).toBeGreaterThanOrEqual(0);
       expect(pill.x + pill.width).toBeLessThanOrEqual(viewport.width);
       if (viewport.width < 768) {
+        // A full-width strip docked on the tab bar.
         const bar = (await tabBar.boundingBox())!;
-        expect(pill.y + pill.height).toBeLessThanOrEqual(bar.y);
+        expect(pill.width).toBe(viewport.width);
+        expect(Math.abs(pill.y + pill.height - bar.y)).toBeLessThanOrEqual(1);
       } else {
         expect(pill.y + pill.height).toBeLessThanOrEqual(viewport.height);
       }
+      // The page makes room for it: scrolled to the end, no control is under it.
+      await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
+      await expect.poll(() => page.evaluate(() => window.scrollY + window.innerHeight >= document.documentElement.scrollHeight - 1)).toBe(true);
+      const covered = await page.evaluate(() => {
+        const strip = document.querySelector('.upload-tray-toggle')!.getBoundingClientRect();
+        return [...document.querySelectorAll<HTMLElement>('#workspace-main :is(a[href], button, input, select, textarea, [role="button"])')]
+          .filter((control) => control.checkVisibility())
+          .map((control) => ({ control, box: control.getBoundingClientRect() }))
+          .filter(({ box }) => box.width > 0 && box.bottom > strip.top && box.top < strip.bottom && box.right > strip.left && box.left < strip.right)
+          .map(({ control }) => control.getAttribute('aria-label') || control.textContent?.trim() || control.tagName);
+      });
+      expect(covered).toEqual([]);
 
       // Done: it says so, then goes away by itself once collapsed.
       release();
@@ -227,7 +241,7 @@ test.describe('Resumable Drive uploads', () => {
     await expect(smallFailure.getByRole('button', { name: 'Retry Interrupted.txt', exact: true })).toBeVisible();
 
     const chooser = page.waitForEvent('filechooser');
-    await (await driveMenuItem(page, 'Upload', 'Upload files')).click();
+    await page.getByRole('group', { name: 'Drive controls' }).getByRole('button', { name: 'Upload', exact: true }).click();
     await (await chooser).setFiles({ name: 'Resumed.bin', mimeType: 'application/octet-stream', buffer: payload });
 
     try {
