@@ -25,7 +25,7 @@ export function AppearanceSettings({ userID }: { userID: string }) {
   });
 
   return (
-    <section className="settings-group" data-testid="appearance-settings" aria-labelledby="appearance-title">
+    <section id="appearance" className="settings-group" data-testid="appearance-settings" aria-labelledby="appearance-title">
       <h2 id="appearance-title">Appearance</h2>
       <label className="preference">
         <span>Color mode</span>

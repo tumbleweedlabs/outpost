@@ -26,7 +26,7 @@ export function AppPasswords({ userID }: { userID: string }) {
   const stepUp = useStepUp();
 
   return (
-    <section className="settings-group" aria-labelledby="app-passwords-title" data-testid="app-password-settings">
+    <section id="app-passwords" className="settings-group" aria-labelledby="app-passwords-title" data-testid="app-password-settings">
       <h2 id="app-passwords-title">App Passwords</h2>
       <p>Use an App Password as the password in your CalDAV or CardDAV client.</p>
       {setup.isPending && <p role="status">Loading DAV setup…</p>}
