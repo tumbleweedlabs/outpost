@@ -9772,6 +9772,135 @@
         ],
         "type": "object"
       },
+      "SMTPSettingsPatch": {
+        "additionalProperties": false,
+        "properties": {
+          "from_address": {
+            "description": "Bare email address used as the envelope and header From address.",
+            "maxLength": 254,
+            "type": "string"
+          },
+          "host": {
+            "description": "Outbound SMTP hostname or IP address. Send an empty string to disable outbound SMTP.",
+            "maxLength": 253,
+            "type": "string"
+          },
+          "password": {
+            "description": "Optional SMTP authentication password. Send an empty string to clear a stored password.",
+            "maxLength": 4096,
+            "type": "string",
+            "writeOnly": true
+          },
+          "port": {
+            "description": "Outbound SMTP TCP port (1 to 65535).",
+            "format": "int64",
+            "maximum": 65535,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "security": {
+            "description": "Connection security mode: tls, starttls, or local_bridge (loopback-only plain TCP).",
+            "enum": [
+              "tls",
+              "starttls",
+              "local_bridge"
+            ],
+            "type": "string"
+          },
+          "username": {
+            "description": "Optional SMTP authentication username. Leave empty for unauthenticated relays.",
+            "maxLength": 320,
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "SMTPSettingsView": {
+        "additionalProperties": false,
+        "properties": {
+          "configured": {
+            "description": "True when both host and from_address are set.",
+            "type": "boolean"
+          },
+          "from_address": {
+            "description": "Effective envelope and header From email address.",
+            "type": "string"
+          },
+          "host": {
+            "description": "Effective outbound SMTP hostname or IP address.",
+            "type": "string"
+          },
+          "managed_fields": {
+            "description": "Field names overridden by OUTPOST_SMTP_* environment variables or outpost.toml.",
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "password_set": {
+            "description": "True when an SMTP password is configured.",
+            "type": "boolean"
+          },
+          "port": {
+            "description": "Effective outbound SMTP TCP port.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "security": {
+            "description": "Effective connection security mode.",
+            "enum": [
+              "tls",
+              "starttls",
+              "local_bridge"
+            ],
+            "type": "string"
+          },
+          "username": {
+            "description": "Effective SMTP authentication username.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "configured",
+          "host",
+          "port",
+          "security",
+          "username",
+          "password_set",
+          "from_address",
+          "managed_fields"
+        ],
+        "type": "object"
+      },
+      "SMTPTestEmailResult": {
+        "additionalProperties": false,
+        "properties": {
+          "error": {
+            "description": "Plain-English failure summary when ok is false.",
+            "type": "string"
+          },
+          "ok": {
+            "description": "True when the SMTP server accepted the test email.",
+            "type": "boolean"
+          },
+          "recipient": {
+            "description": "Signed-in Admin email address the test email was sent to.",
+            "type": "string"
+          },
+          "server_response": {
+            "description": "Reply reported by the mail server, including any refusal code and text.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "ok",
+          "recipient"
+        ],
+        "type": "object"
+      },
       "SMTPTestResult": {
         "additionalProperties": false,
         "properties": {
@@ -15488,6 +15617,202 @@
           }
         ],
         "summary": "Update OIDC provider settings",
+        "tags": [
+          "Administration"
+        ]
+      }
+    },
+    "/api/v1/admin/settings/smtp": {
+      "get": {
+        "operationId": "getSMTPSettings",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SMTPSettingsView"
+                }
+              }
+            },
+            "description": "OK",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "oauthBearer": []
+          }
+        ],
+        "summary": "Get Outbound SMTP settings",
+        "tags": [
+          "Administration"
+        ]
+      },
+      "patch": {
+        "operationId": "patchSMTPSettings",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SMTPSettingsPatch"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SMTPSettingsView"
+                }
+              }
+            },
+            "description": "OK",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "oauthBearer": []
+          }
+        ],
+        "summary": "Update Outbound SMTP settings",
+        "tags": [
+          "Administration"
+        ]
+      }
+    },
+    "/api/v1/admin/settings/smtp/test": {
+      "post": {
+        "operationId": "sendSMTPTestEmail",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SMTPTestEmailResult"
+                }
+              }
+            },
+            "description": "OK",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "429": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Too Many Requests"
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "oauthBearer": []
+          }
+        ],
+        "summary": "Send a test email to the signed-in Admin",
         "tags": [
           "Administration"
         ]
