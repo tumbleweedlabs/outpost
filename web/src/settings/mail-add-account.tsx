@@ -1,5 +1,5 @@
 import { useQueryClient } from '@tanstack/react-query';
-import { AlertTriangle, CheckCircle2, ChevronLeft, ChevronRight, Info, ShieldAlert, SlidersHorizontal } from 'lucide-react';
+import { AlertTriangle, CheckCircle2, ChevronLeft, ChevronRight, Info, Loader2, Search, ShieldAlert, SlidersHorizontal } from 'lucide-react';
 import { type ChangeEvent, type RefObject, useId, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
 import { ActionError, Field, useAction, value } from '../account/controls';
@@ -13,15 +13,42 @@ import {
   providerSummary, swatchStyle,
 } from './mail';
 import { MailSignInMethod, isOAuthProvider, oauthCompany, startMailOAuth, useMailOAuthApplications } from './mail-oauth';
+import type { components } from '../api/schema';
 
-/** The presets the first step offers as tiles; the rest are behind "Set up manually". */
+type MailServerDiscovery = components['schemas']['MailServerDiscovery'];
+
+const mailDiscoverPath = '/api/v1/mail/accounts/discover' as const;
+
+/** Address domains that belong to a preset, so "Other provider" can hand over to it. */
+const domainPresets: Record<string, ProviderID> = {
+  'gmail.com': 'gmail', 'googlemail.com': 'gmail',
+  'outlook.com': 'microsoft365', 'hotmail.com': 'microsoft365', 'live.com': 'microsoft365', 'msn.com': 'microsoft365',
+  'fastmail.com': 'fastmail', 'fastmail.fm': 'fastmail',
+  'icloud.com': 'icloud', 'me.com': 'icloud', 'mac.com': 'icloud',
+};
+
+function emailDomain(email: string): string | undefined {
+  const match = /^[^\s@]+@([^\s@]+\.[^\s@]+)$/.exec(email.trim());
+  return match?.[1]?.toLowerCase().replace(/\.$/, '');
+}
+
+/** What the server lookup for "Other provider" has found so far. */
+type Lookup =
+  | { state: 'idle' }
+  | { state: 'looking'; domain: string }
+  | { state: 'found'; domain: string; result: MailServerDiscovery }
+  | { state: 'none'; domain: string }
+  | { state: 'failed'; domain: string };
+
+/** The presets the first step offers as tiles; the rest are behind "Other provider" and "Set up manually". */
 const manualProviders: ProviderID[] = ['generic', 'pop3'];
 
 /*
  * Add a Mail Account, as a two-step dialog: pick the provider, then sign in.
  * A provider preset fills in the servers, which stay folded under "Server
- * settings"; "Set up manually" shows them from the start. Add tests the
- * connection before it saves the account.
+ * settings". "Other provider" looks the servers up from the email address and
+ * opens them only when nothing is found; "Set up manually" shows them from the
+ * start. Add tests the connection before it saves the account.
  */
 export function AddMailAccountDialog({ userID, presets, close, onCreated, finalFocus }: {
   userID: string;
@@ -38,6 +65,11 @@ export function AddMailAccountDialog({ userID, presets, close, onCreated, finalF
 
   const [step, setStep] = useState<'provider' | 'details'>('provider');
   const [manual, setManual] = useState(false);
+  // "Other provider": look the servers up once the email address is entered.
+  const [discover, setDiscover] = useState(false);
+  const [lookup, setLookup] = useState<Lookup>({ state: 'idle' });
+  const lookupSeq = useRef(0);
+  const [imapUsername, setIMAPUsername] = useState('');
   const [serversOpen, setServersOpen] = useState(false);
   const [provider, setProvider] = useState<ProviderID>('generic');
   const [imapHost, setIMAPHost] = useState('');
@@ -97,16 +129,77 @@ export function AddMailAccountDialog({ userID, presets, close, onCreated, finalF
     resetFeedback();
   }
 
-  function choose(nextID: ProviderID, setUpManually: boolean) {
+  function choose(nextID: ProviderID, mode: 'preset' | 'discover' | 'manual') {
     // Render the next step now, so focus moves to its first field before the
     // dialog notices the button it was on is gone.
     flushSync(() => {
       selectProvider(nextID);
-      setManual(setUpManually);
-      setServersOpen(setUpManually);
+      setManual(mode !== 'preset');
+      setDiscover(mode === 'discover');
+      setLookup({ state: 'idle' });
+      setIMAPUsername('');
+      setServersOpen(mode === 'manual');
       setStep('details');
     });
     firstField.current?.focus();
+  }
+
+  /** Fills the server fields from a lookup, keeping the account's other settings. */
+  function applyDiscovery(email: string, result: MailServerDiscovery) {
+    const { incoming, outgoing } = result;
+    if (incoming) {
+      setProvider(incoming.protocol === 'pop3' ? 'pop3' : 'generic');
+      setIMAPHost(incoming.host);
+      setIMAPPort(String(incoming.port));
+      setIMAPPortTouched(false);
+      setIMAPSecurity(incoming.security);
+      setIMAPUsername(incoming.username.toLowerCase() === email.trim().toLowerCase() ? '' : incoming.username);
+    }
+    if (outgoing) {
+      setSMTPHost(outgoing.host);
+      setSMTPPort(String(outgoing.port));
+      setSMTPPortTouched(false);
+      setSMTPSecurity(outgoing.security);
+    }
+  }
+
+  /** Runs when the email address is entered under "Other provider". */
+  function lookUpServers(email: string) {
+    if (!discover) return;
+    const domain = emailDomain(email);
+    if (!domain) return;
+    const presetID = domainPresets[domain];
+    if (presetID && presets.find((p) => p.id === presetID)?.enabled) {
+      // A provider Outpost knows: use its preset and its sign-in advice.
+      selectProvider(presetID);
+      setManual(false);
+      setDiscover(false);
+      setLookup({ state: 'idle' });
+      return;
+    }
+    if (lookup.state !== 'idle' && lookup.state !== 'failed' && lookup.domain === domain) return;
+    // The user already typed servers in; don't overwrite them.
+    if (imapHost.trim() || smtpHost.trim()) return;
+    const seq = ++lookupSeq.current;
+    setLookup({ state: 'looking', domain });
+    void apiClient.POST(mailDiscoverPath, { body: { email: email.trim() } }).then(
+      (response) => {
+        if (seq !== lookupSeq.current) return;
+        const result = requireData(response);
+        if (!result.incoming && !result.outgoing) {
+          setLookup({ state: 'none', domain });
+          setServersOpen(true);
+          return;
+        }
+        applyDiscovery(email, result);
+        setLookup({ state: 'found', domain, result });
+        if (!result.incoming) setServersOpen(true);
+      },
+    ).catch(() => {
+      if (seq !== lookupSeq.current) return;
+      setLookup({ state: 'failed', domain });
+      setServersOpen(true);
+    });
   }
 
   function selectIMAPSecurity(next: SecurityMode) {
@@ -150,6 +243,12 @@ export function AddMailAccountDialog({ userID, presets, close, onCreated, finalF
     const data = new FormData(event.currentTarget);
     setTestResult('');
     const email = value(data, 'email').trim();
+    // Enter in the email field under "Other provider" looks the servers up
+    // first; the user adds the account once they show.
+    if (discover && !imapHost.trim() && lookup.state !== 'none' && lookup.state !== 'failed') {
+      lookUpServers(email);
+      return;
+    }
     const name = value(data, 'name').trim() || (manual ? email : selectedPreset.name);
     const trimmedIMAPHost = imapHost.trim();
     const parsedIMAPPort = Number(imapPort);
@@ -172,7 +271,7 @@ export function AddMailAccountDialog({ userID, presets, close, onCreated, finalF
       return;
     }
 
-    const imapUsername = value(data, 'imap_username').trim() || email;
+    const imapLogin = value(data, 'imap_username').trim() || email;
     const imapPassword = value(data, 'imap_password');
     const smtpUsername = value(data, 'smtp_username').trim();
     const smtpPassword = value(data, 'smtp_password');
@@ -184,7 +283,7 @@ export function AddMailAccountDialog({ userID, presets, close, onCreated, finalF
       invalid(`Enter the ${incoming} server and port under Server settings.`);
       return;
     }
-    if (!imapUsername || !imapPassword) {
+    if (!imapLogin || !imapPassword) {
       invalid('Enter your email address and password.');
       return;
     }
@@ -202,7 +301,7 @@ export function AddMailAccountDialog({ userID, presets, close, onCreated, finalF
             body: {
               provider,
               imap_host: trimmedIMAPHost, imap_port: parsedIMAPPort, imap_security: imapSecurity,
-              imap_username: imapUsername, imap_password: imapPassword,
+              imap_username: imapLogin, imap_password: imapPassword,
               ...(pinned ? { tls_pinned_cert_pem: pinned } : {}),
               ...(trimmedSMTPHost ? { ...smtp, smtp_username: smtpUsername || undefined, smtp_password: smtpPassword || undefined } : {}),
             },
@@ -225,7 +324,7 @@ export function AddMailAccountDialog({ userID, presets, close, onCreated, finalF
           body: {
             name, email, color, provider,
             imap_host: trimmedIMAPHost, imap_port: parsedIMAPPort, imap_security: imapSecurity,
-            imap_username: imapUsername, imap_password: imapPassword,
+            imap_username: imapLogin, imap_password: imapPassword,
             saves_sent_mail: savesSentMail,
             ...(pinned ? { tls_pinned_cert_pem: pinned } : {}),
             ...(trimmedSMTPHost ? {
@@ -245,6 +344,7 @@ export function AddMailAccountDialog({ userID, presets, close, onCreated, finalF
   }
 
   const pending = action.pending;
+  const looking = lookup.state === 'looking';
   const footer = step === 'details' ? (
     <>
       <button type="button" className="secondary-button mail-add-back" disabled={pending}
@@ -252,18 +352,35 @@ export function AddMailAccountDialog({ userID, presets, close, onCreated, finalF
         <ChevronLeft size={15} aria-hidden="true" />Back
       </button>
       {!oauthMode && (
-        <button type="submit" form={formID} className="secondary-button" value="test" disabled={pending}>
+        <button type="submit" form={formID} className="secondary-button" value="test" disabled={pending || looking}>
           Test connection
         </button>
       )}
-      <button type="submit" form={formID} className="primary-button" disabled={pending}>
+      <button type="submit" form={formID} className="primary-button" disabled={pending || looking}>
         {oauthMode ? `Continue to ${oauthCompany(provider)} sign-in` : 'Add account'}
       </button>
     </>
   ) : undefined;
 
+  // Under "Other provider" the lookup picks IMAP or POP3, so the choice sits
+  // with the server fields; manual setup asks for it first.
+  const protocolChoice = (
+    <fieldset className="mail-security-group" disabled={pending}>
+      <legend>Incoming server type</legend>
+      <label className="check-field">
+        <input type="radio" name="manual_protocol" checked={provider === 'generic'} onChange={() => selectProvider('generic')} />
+        <span>IMAP (recommended: mail stays in sync with the server)</span>
+      </label>
+      <label className="check-field">
+        <input type="radio" name="manual_protocol" checked={provider === 'pop3'} onChange={() => selectProvider('pop3')} />
+        <span>POP3 (Outpost downloads your mail)</span>
+      </label>
+    </fieldset>
+  );
+
   const serverFields = (
     <>
+      {discover && protocolChoice}
       <fieldset className="mail-fieldset" disabled={pending}>
         <legend>Incoming mail ({incoming})</legend>
         <div className="mail-host-port">
@@ -351,6 +468,7 @@ export function AddMailAccountDialog({ userID, presets, close, onCreated, finalF
         </fieldset>
         {!oauthMode && (
           <Field label={`${incoming} username`} name="imap_username" maxLength={320} placeholder="Same as email address"
+            value={imapUsername} onChange={(e) => setIMAPUsername(e.currentTarget.value)}
             autoComplete="off" autoCapitalize="none" autoCorrect="off" spellCheck={false} />
         )}
       </fieldset>
@@ -422,7 +540,7 @@ export function AddMailAccountDialog({ userID, presets, close, onCreated, finalF
           <ul className="mail-provider-tiles" aria-label="Mail providers">
             {tiles.map((preset) => (
               <li key={preset.id}>
-                <button type="button" className="mail-provider-tile" disabled={!preset.enabled} onClick={() => choose(preset.id, false)}>
+                <button type="button" className="mail-provider-tile" disabled={!preset.enabled} onClick={() => choose(preset.id, 'preset')}>
                   <span className="mail-provider-option-title">{preset.name}</span>
                   <span className="mail-provider-option-meta">{providerSummary(preset)}</span>
                   <ChevronRight size={16} aria-hidden="true" />
@@ -430,11 +548,14 @@ export function AddMailAccountDialog({ userID, presets, close, onCreated, finalF
               </li>
             ))}
           </ul>
-          <button type="button" className="mail-provider-tile mail-provider-manual" onClick={() => choose('generic', true)}>
-            <SlidersHorizontal size={16} aria-hidden="true" />
-            <span className="mail-provider-option-title">Set up manually</span>
-            <span className="mail-provider-option-meta">Any other provider: enter IMAP or POP3 and SMTP servers</span>
+          <button type="button" className="mail-provider-tile mail-provider-manual" onClick={() => choose('generic', 'discover')}>
+            <Search size={16} aria-hidden="true" />
+            <span className="mail-provider-option-title">Other provider</span>
+            <span className="mail-provider-option-meta">Enter your address and Outpost finds the servers</span>
             <ChevronRight size={16} aria-hidden="true" />
+          </button>
+          <button type="button" className="text-button mail-provider-setup-manually" onClick={() => choose('generic', 'manual')}>
+            <SlidersHorizontal size={14} aria-hidden="true" />Set up manually
           </button>
         </div>
       ) : (
@@ -448,19 +569,7 @@ export function AddMailAccountDialog({ userID, presets, close, onCreated, finalF
               </div>
             </div>
           )}
-          {manual && (
-            <fieldset className="mail-security-group" disabled={pending}>
-              <legend>Incoming server type</legend>
-              <label className="check-field">
-                <input type="radio" name="manual_protocol" checked={provider === 'generic'} onChange={() => selectProvider('generic')} />
-                <span>IMAP (recommended: mail stays in sync with the server)</span>
-              </label>
-              <label className="check-field">
-                <input type="radio" name="manual_protocol" checked={provider === 'pop3'} onChange={() => selectProvider('pop3')} />
-                <span>POP3 (Outpost downloads your mail)</span>
-              </label>
-            </fieldset>
-          )}
+          {manual && !discover && protocolChoice}
 
           {isOAuthProvider(provider) && oauthApps.isSuccess && (
             <MailSignInMethod provider={provider} available={oauthApp !== undefined} method={signInMethod} disabled={pending}
@@ -471,7 +580,11 @@ export function AddMailAccountDialog({ userID, presets, close, onCreated, finalF
             <legend className="sr-only">Account</legend>
             <Field ref={firstField} label="Email address" name="email" type="email" inputMode="email" required maxLength={320}
               placeholder="alex@example.com" autoComplete="email" autoCapitalize="none" autoCorrect="off" spellCheck={false}
-              aria-describedby={manual ? undefined : guideID} />
+              aria-describedby={manual ? undefined : guideID}
+              onBlur={(e) => lookUpServers(e.currentTarget.value)} />
+            {discover && lookup.state !== 'idle' && (
+              <MailLookupStatus lookup={lookup} onEdit={() => setServersOpen(true)} />
+            )}
             {!oauthMode && (
               <div className="password-field">
                 <Field label={selectedPreset.app_password_required ? 'App password' : 'Password'} name="imap_password"
@@ -518,5 +631,41 @@ export function AddMailAccountDialog({ userID, presets, close, onCreated, finalF
         </form>
       )}
     </Sheet>
+  );
+}
+
+function MailLookupStatus({ lookup, onEdit }: { lookup: Exclude<Lookup, { state: 'idle' }>; onEdit: () => void }) {
+  if (lookup.state === 'looking') {
+    return (
+      <p role="status" className="mail-lookup" data-testid="mail-lookup">
+        <Loader2 size={16} aria-hidden="true" className="mail-lookup-spinner" />
+        <span>Looking up the servers for {lookup.domain}…</span>
+      </p>
+    );
+  }
+  if (lookup.state === 'found') {
+    const { incoming, outgoing } = lookup.result;
+    const found = [incoming?.host, outgoing?.host].filter((host, i, all): host is string => !!host && all.indexOf(host) === i);
+    return (
+      <div role="status" className="mail-lookup" data-tone={incoming ? 'found' : undefined} data-testid="mail-lookup">
+        {incoming ? <CheckCircle2 size={16} aria-hidden="true" /> : <Info size={16} aria-hidden="true" />}
+        <p>
+          Found {found.join(' and ')}.
+          {incoming && !outgoing && ' No outgoing server, so this account will only receive mail unless you add one.'}
+          {!incoming && ` Enter the incoming server for ${lookup.domain} under Server settings.`}
+        </p>
+        <button type="button" className="text-button" onClick={onEdit}>Edit</button>
+      </div>
+    );
+  }
+  return (
+    <p role="status" className="mail-lookup" data-testid="mail-lookup">
+      <Info size={16} aria-hidden="true" />
+      <span>
+        {lookup.state === 'none'
+          ? `Couldn't find the servers for ${lookup.domain}. Enter them under Server settings.`
+          : "Couldn't look up the servers. Enter them under Server settings."}
+      </span>
+    </p>
   );
 }
