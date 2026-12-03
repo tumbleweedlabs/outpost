@@ -8,7 +8,7 @@ test.describe('Resumable Drive uploads', () => {
   test('picks a nested folder, stages both upload tiers, and applies collision choices within the batch', async ({ page, context, origin, dataDir }) => {
     await post(context, origin, '/auth/login', { identifier: admin.email, password: admin.password });
     await page.goto('/drive');
-    await page.getByRole('table', { name: 'All files list' }).getByRole('link', { name: 'Files', exact: true }).dblclick();
+    await page.getByRole('table', { name: 'All files list' }).getByRole('link', { name: 'Files', exact: true }).click();
     const source = join(dataDir, 'source', 'Project');
     const destination = join(dataDir, 'storage', 'users', 'drive-smoke', 'Files', 'Project');
     const examples = [
@@ -182,8 +182,8 @@ test.describe('Resumable Drive uploads', () => {
   test('interrupts, pauses, recovers offset via HEAD, and resumes a large tus upload', async ({ page, context, origin, dataDir }) => {
     await post(context, origin, '/auth/login', { identifier: admin.email, password: admin.password });
     await page.goto('/drive');
-    await page.getByRole('table', { name: 'All files list' }).getByRole('link', { name: 'Files', exact: true }).dblclick();
-    await page.getByRole('table', { name: 'Files list' }).getByRole('link', { name: 'Reports', exact: true }).dblclick();
+    await page.getByRole('table', { name: 'All files list' }).getByRole('link', { name: 'Files', exact: true }).click();
+    await page.getByRole('table', { name: 'Files list' }).getByRole('link', { name: 'Reports', exact: true }).click();
 
     const payload = Buffer.alloc(4096);
     for (let i = 0; i < payload.length; i++) payload[i] = (i * 31 + 7) & 0xff;

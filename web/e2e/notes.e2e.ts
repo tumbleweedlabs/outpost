@@ -74,9 +74,9 @@ test.describe('Notes and standalone Drive Markdown', () => {
     expect(await readFile(join(vault, 'Ideas', 'Drafts', 'Alpha.md'), 'utf8')).toBe('# Alpha\n');
 
     await page.goto('/drive');
-    await page.getByRole('table', { name: 'All files list' }).getByRole('link', { name: 'Notes', exact: true }).dblclick();
-    await page.getByRole('table', { name: 'Notes list' }).getByRole('link', { name: 'Projects', exact: true }).dblclick();
-    await page.getByRole('table', { name: 'Projects list' }).getByRole('link', { name: 'Zulu.md', exact: true }).dblclick();
+    await page.getByRole('table', { name: 'All files list' }).getByRole('link', { name: 'Notes', exact: true }).click();
+    await page.getByRole('table', { name: 'Notes list' }).getByRole('link', { name: 'Projects', exact: true }).click();
+    await page.getByRole('table', { name: 'Projects list' }).getByRole('link', { name: 'Zulu.md', exact: true }).click();
     await expect.poll(() => new URL(page.url()).pathname).toBe(notePath);
     // Opened from Drive, the list shows the note's own folder.
     await expect(heading).toHaveText('Projects');
@@ -293,7 +293,7 @@ test.describe('Notes and standalone Drive Markdown', () => {
     await writeFile(join(root, 'Files', 'Reports', 'Ridgeline.txt'), 'Ridgeline file contents');
     await post(context, origin, '/auth/login', { identifier: admin.email, password: admin.password });
     await post(context, origin, '/drive/rescan');
-    await page.goto('/mail');
+    await page.goto('/settings');
     await expect(page.getByTestId('workspace-shell')).toBeVisible();
 
     const palette = page.getByRole('dialog', { name: 'Search and commands' });
@@ -323,7 +323,7 @@ test.describe('Notes and standalone Drive Markdown', () => {
     await expect(drive.getByRole('option', { name: /Ridgeline\.txt/ })).toBeVisible();
     await drive.getByRole('option', { name: 'See all in Drive' }).click();
     await expect(page.getByRole('searchbox', { name: 'Search Drive', exact: true })).toHaveValue('file contents');
-    await expect(page.getByRole('table', { name: 'Drive search results' }).getByRole('button', { name: 'Ridgeline.txt' })).toBeVisible();
+    await expect(page.getByRole('table', { name: 'Drive search results' }).getByRole('link', { name: 'Ridgeline.txt' })).toBeVisible();
 
     await page.keyboard.press('ControlOrMeta+k');
     await input.fill('drive: ridgeline');
@@ -345,7 +345,7 @@ test.describe('Notes and standalone Drive Markdown', () => {
     await post(context, origin, '/admin/users', regularUser);
     await post(context, origin, '/notes', { name: 'Private Observatory.md', content: 'Admin note body' });
     await post(context, origin, '/drive/rescan');
-    await page.goto('/mail');
+    await page.goto('/settings');
     await expect(page.getByTestId('workspace-shell')).toBeVisible();
 
     const palette = page.getByRole('dialog', { name: 'Search and commands' });
@@ -618,19 +618,19 @@ test.describe('Notes and standalone Drive Markdown', () => {
     // 5. Drive routes Notes/ Markdown to /notes/<id> and standalone Files/README.md in-place in Drive.
     await page.goto('/drive');
     const allFiles = page.getByRole('table', { name: 'All files list' });
-    await allFiles.getByRole('link', { name: 'Notes', exact: true }).dblclick();
+    await allFiles.getByRole('link', { name: 'Notes', exact: true }).click();
     const notesTable = page.getByRole('table', { name: 'Notes list' });
     const fixtureLink = notesTable.getByRole('link', { name: 'Fixture.md', exact: true });
     const fixtureHref = await fixtureLink.getAttribute('href');
     expect(fixtureHref).toMatch(/^\/notes\/itm_/);
-    await fixtureLink.dblclick();
+    await fixtureLink.click();
     await expect.poll(() => new URL(page.url()).pathname).toBe(fixtureHref);
     await expect(page.getByTestId('note-path')).toHaveText('Notes/Fixture.md');
 
     await page.goto('/drive');
-    await page.getByRole('table', { name: 'All files list' }).getByRole('link', { name: 'Files', exact: true }).dblclick();
+    await page.getByRole('table', { name: 'All files list' }).getByRole('link', { name: 'Files', exact: true }).click();
     const filesTable = page.getByRole('table', { name: 'Files list' });
-    await filesTable.getByRole('link', { name: 'README.md', exact: true }).dblclick();
+    await filesTable.getByRole('link', { name: 'README.md', exact: true }).click();
     await expect(page).toHaveURL(/\/drive\?.*file=itm_/);
     await expect(page.getByTestId('note-path')).toHaveText('Files/README.md');
     await expect(editorContent).toContainText('Standalone Drive Doc');

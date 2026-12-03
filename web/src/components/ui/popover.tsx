@@ -15,6 +15,8 @@
  *     anchor={slot?.rect} side="right">...</Popover>
  *
  * `anchor` takes a DOMRect, an element, or a function returning either.
+ * `onOpenChange` also gets why it changed ('escape-key', 'outside-press',
+ * 'focus-out', ...), so a draft can be kept on a click away but not on Escape.
  * `label` names the panel for screen readers; `title` also shows it as a
  * heading. `close` is passed to a function child, for buttons inside:
  * `{(close) => <button onClick={close}>Done</button>}`. `testID` sets
@@ -34,13 +36,13 @@ interface PopoverProps {
   trigger?: ReactElement;
   anchor?: Anchor | null;
   open?: boolean;
-  onOpenChange?: (open: boolean) => void;
+  onOpenChange?: (open: boolean, reason?: string) => void;
   side?: 'top' | 'bottom' | 'left' | 'right';
   align?: 'start' | 'center' | 'end';
   /** Where focus goes when it opens. Defaults to the first focusable element. */
   initialFocus?: RefObject<HTMLElement | null>;
   /** Where focus returns when it closes. Defaults to the trigger, or what had focus before. */
-  finalFocus?: RefObject<HTMLElement | null>;
+  finalFocus?: RefObject<HTMLElement | null> | ((closeType: string) => void | boolean | HTMLElement | null);
   testID?: string;
   className?: string;
   children: ReactNode | ((close: () => void) => ReactNode);
@@ -70,12 +72,12 @@ export function Popover({
     opener.current = document.activeElement instanceof HTMLElement && document.activeElement !== document.body ? document.activeElement : null;
   }
   wasOpen.current = isOpen;
-  const setOpen = (next: boolean) => {
+  const setOpen = (next: boolean, details?: { reason?: string }) => {
     if (open === undefined) setUncontrolled(next);
-    onOpenChange?.(next);
+    onOpenChange?.(next, details?.reason);
   };
   const positioned = useMemo(() => virtualAnchor(anchor), [anchor]);
-  const close = () => setOpen(false);
+  const close = () => setOpen(false, { reason: 'close-press' });
   return (
     <BasePopover.Root open={isOpen} onOpenChange={setOpen}>
       {trigger && <BasePopover.Trigger render={trigger} />}

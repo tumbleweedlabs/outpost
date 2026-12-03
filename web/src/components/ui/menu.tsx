@@ -1,15 +1,19 @@
 import { Menu as BaseMenu } from '@base-ui/react/menu';
 import type { ComponentProps, ReactNode } from 'react';
 
-export function Menu({ trigger, children, side = 'right', align = 'end' }: {
+export function Menu({ trigger, children, side = 'right', align = 'end', onOpenChange, label }: {
   trigger: ReactNode; children: ReactNode; side?: 'right' | 'bottom'; align?: 'start' | 'center' | 'end';
+  /** Runs as the menu opens or closes, before its items render. */
+  onOpenChange?: (open: boolean) => void;
+  /** The popup's accessible name, when the trigger's own name does not fit it. */
+  label?: string;
 }) {
   return (
-    <BaseMenu.Root>
+    <BaseMenu.Root onOpenChange={onOpenChange ? (open) => onOpenChange(open) : undefined}>
       {trigger}
       <BaseMenu.Portal>
         <BaseMenu.Positioner side={side} sideOffset={8} align={align} className="menu-positioner">
-          <BaseMenu.Popup className="menu-popup">{children}</BaseMenu.Popup>
+          <BaseMenu.Popup className="menu-popup" aria-label={label}>{children}</BaseMenu.Popup>
         </BaseMenu.Positioner>
       </BaseMenu.Portal>
     </BaseMenu.Root>
@@ -26,3 +30,7 @@ export function MenuLinkItem({ closeOnClick = true, ...props }: ComponentProps<t
 export const MenuCheckboxItem = BaseMenu.CheckboxItem;
 export const MenuCheckboxIndicator = BaseMenu.CheckboxItemIndicator;
 export const MenuSeparator = BaseMenu.Separator;
+/** One choice of several, such as a layout; pair each item with MenuRadioIndicator. */
+export const MenuRadioGroup = BaseMenu.RadioGroup;
+export const MenuRadioItem = BaseMenu.RadioItem;
+export const MenuRadioIndicator = BaseMenu.RadioItemIndicator;
