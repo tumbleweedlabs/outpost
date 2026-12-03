@@ -2,7 +2,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
 import { TriangleAlert } from 'lucide-react';
 import { useId, useState } from 'react';
-import { ActionError, Field, submit, SubmitButton, useAction, value } from '../account/controls';
+import { ActionError, submit, SubmitButton, useAction, value } from '../account/controls';
 import { useStepUp } from '../account/step-up';
 import { apiClient } from '../api/client';
 import { requireData } from '../api/result';
@@ -11,6 +11,8 @@ import { Dialog } from '../components/ui/dialog';
 import { formatSize } from '../drive/views';
 import { UsageCategories, UsageMeter } from '../settings/storage';
 import '../settings/settings.css';
+import { EditButton, EditSettingDialog, SettingRow, SettingRows } from './setting-rows';
+import { SizeField, thresholdText } from './size-field';
 
 const instanceURL = '/api/v1/admin/storage/usage' as const;
 const defaultURL = '/api/v1/admin/settings/storage/threshold' as const;
@@ -51,6 +53,8 @@ export function AdminStorageNotice({ userID }: { userID: string }) {
 export function AdminStorageUsage({ userID }: { userID: string }) {
   const queryClient = useQueryClient();
   const instance = useInstanceUsage(userID);
+  const stepUp = useStepUp();
+  const [editing, setEditing] = useState(false);
   const key = ['admin', 'storage-threshold', userID];
   const threshold = useQuery({
     queryKey: key,
@@ -58,40 +62,38 @@ export function AdminStorageUsage({ userID }: { userID: string }) {
   });
 
   return (
-    <>
-      <section className="settings-group" aria-labelledby="default-storage-threshold">
-        <h2 id="default-storage-threshold">Default storage threshold</h2>
-        <ActionError error={threshold.error} />
-        {threshold.data?.locked
-          ? <p>{threshold.data.threshold_bytes ? formatSize(threshold.data.threshold_bytes) : 'Unlimited'} · Managed by config</p>
-          : threshold.data && (
-            <ThresholdForm
-              titleID="default-storage-threshold"
-              endpoint={defaultURL}
-              initialBytes={threshold.data.threshold_bytes}
-              save={async (bytes) => {
-                const data = requireData(await apiClient.PATCH(defaultURL, { body: { threshold_bytes: bytes } }));
-                queryClient.setQueryData(key, data);
-                await Promise.all([
-                  queryClient.invalidateQueries({ queryKey: ['admin', 'storage-usage'] }),
-                  queryClient.invalidateQueries({ queryKey: ['storage-usage'] }),
-                ]);
-              }}
-            />
-          )}
-      </section>
-      <section className="settings-group" aria-labelledby="instance-storage-usage">
-        <h2 id="instance-storage-usage">Instance storage usage</h2>
-        <ActionError error={instance.error} />
-        {instance.data && (
-          <>
-            <p>{formatSize(instance.data.total_bytes)} used</p>
-            <UsageCategories categories={instance.data.categories} />
-            <Link to="/admin" className="text-button">Review storage for each User</Link>
-          </>
-        )}
-      </section>
-    </>
+    <SettingRows title="Usage" testID="admin-storage-usage">
+      <SettingRow label="Used on this server" testID="instance-storage-usage"
+        value={instance.data ? formatSize(instance.data.total_bytes) : instance.isPending ? 'Counting…' : '—'}
+        hint={instance.data && warningCounts(instance.data.warning_workspaces, instance.data.exceeded_workspaces)}
+        action={<Link to="/admin/users" className="secondary-button">By user</Link>} />
+      {instance.data && (instance.data.categories?.length ?? 0) > 0 && (
+        <details className="admin-setting-details">
+          <summary>Usage by category</summary>
+          <UsageCategories categories={instance.data.categories} />
+        </details>
+      )}
+      <SettingRow label="Warn each user at" testID="default-storage-threshold"
+        value={threshold.data ? thresholdText(threshold.data.threshold_bytes) : '—'}
+        hint="The default for everyone. A user’s own limit is set from their details."
+        managed={threshold.data?.locked}
+        action={<EditButton label="Default storage warning" onClick={() => setEditing(true)} />} />
+      <ActionError error={instance.error ?? threshold.error} />
+      {editing && threshold.data && (
+        <EditSettingDialog title="Warn each user at" testID="default-threshold-dialog" close={() => setEditing(false)}
+          save={(form) => stepUp(async () => {
+            const bytes = Number(form.get('threshold_bytes'));
+            const data = requireData(await apiClient.PATCH(defaultURL, { body: { threshold_bytes: bytes } }));
+            queryClient.setQueryData(key, data);
+            await Promise.all([
+              queryClient.invalidateQueries({ queryKey: ['admin', 'storage-usage'] }),
+              queryClient.invalidateQueries({ queryKey: ['storage-usage'] }),
+            ]);
+          })}>
+          <SizeField label="Storage warning" name="threshold_bytes" initialBytes={threshold.data.threshold_bytes} />
+        </EditSettingDialog>
+      )}
+    </SettingRows>
   );
 }
 
@@ -114,11 +116,12 @@ export function UserStorageUsageDialog({ adminID, userID, label, close }: {
       {query.data && (
         <>
           <UserStorageUsageDetails usage={query.data} />
-          <h3 id={heading}>User storage threshold</h3>
+          <h3 id={heading}>Storage warning</h3>
           {query.data.override_locked ? <p>Managed by config</p> : <ThresholdForm
             titleID={heading}
             endpoint={userURL.replace('{id}', userID)}
             initialBytes={query.data.override_bytes}
+            fallbackBytes={query.data.threshold_bytes}
             allowInherit
             save={async (bytes) => {
               const data = requireData(await apiClient.PATCH(userURL, { params: { path }, body: { threshold_bytes: bytes } }));
@@ -147,10 +150,12 @@ function UserStorageUsageDetails({ usage }: { usage: UserUsage }) {
   );
 }
 
-function ThresholdForm({ titleID, endpoint, initialBytes, allowInherit = false, save }: {
+function ThresholdForm({ titleID, endpoint, initialBytes, fallbackBytes = 0, allowInherit = false, save }: {
   titleID: string;
   endpoint: string;
   initialBytes: number | null;
+  /** Where the size starts when the user stops inheriting: the threshold in effect now. */
+  fallbackBytes?: number;
   allowInherit?: boolean;
   save: (bytes: number) => Promise<void>;
 }) {
@@ -170,6 +175,7 @@ function ThresholdForm({ titleID, endpoint, initialBytes, allowInherit = false, 
       onSubmit={submit((form) => {
         setSaved(false);
         const bytes = inherit ? -1 : Number(value(form, 'threshold_bytes'));
+        clearStatus();
         void action.run(() => stepUp(async () => {
           await save(bytes);
           setSaved(true);
@@ -179,22 +185,10 @@ function ThresholdForm({ titleID, endpoint, initialBytes, allowInherit = false, 
         <div className="check-field">
           <input id={inheritID} name="inherit" type="checkbox" checked={inherit} disabled={action.pending}
             onChange={(event) => { setInherit(event.target.checked); clearStatus(); }} />
-          <label htmlFor={inheritID}>Use Instance default</label>
+          <label htmlFor={inheritID}>Use the server default</label>
         </div>
       )}
-      <Field
-        label="Soft storage threshold (bytes)"
-        name="threshold_bytes"
-        type="number"
-        min={0}
-        max={Number.MAX_SAFE_INTEGER}
-        step={1}
-        defaultValue={initialBytes ?? 0}
-        disabled={inherit || action.pending}
-        required={!inherit}
-        hint="Use zero for unlimited. Warnings begin at 85% and uploads remain available."
-        onChange={clearStatus}
-      />
+      {!inherit && <SizeField label="Warn them at" name="threshold_bytes" initialBytes={initialBytes ?? fallbackBytes} disabled={action.pending} />}
       <SubmitButton pending={action.pending}>Save threshold</SubmitButton>
       <ActionError error={action.error} />
       <p role="status" className={saved ? undefined : 'sr-only'}>{saved ? 'Threshold saved.' : ''}</p>

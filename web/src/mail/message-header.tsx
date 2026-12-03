@@ -1,11 +1,11 @@
 import { ChevronDown } from 'lucide-react';
-import { Fragment, useMemo } from 'react';
+import { Fragment, useMemo, useState } from 'react';
 import { Popover } from '../components/ui/popover';
 import { useMailAccounts } from '../settings/mail';
 import type { MailAccount, MailAddress } from './api';
 import { formatAddressDisplay, formatFullDate, formatShortDate } from './format';
 import { useMailIdentities } from './identities';
-import { MailPerson } from './people/mail-person';
+import { MailPerson, MailPersonScope } from './people/mail-person';
 import './message-header.css';
 
 // What the header needs from a message, open on its own or in a conversation.
@@ -123,11 +123,15 @@ export function MessageRecipients({
   const when = message.sent_at || message.received_at;
   const from = senders(message);
   const replyTo = (message.reply_to ?? []).filter((person) => !from.some((sender) => sameAddress(sender.address, person.address)));
+  const [open, setOpen] = useState(false);
 
   return (
+    <MailPersonScope userID={userID} onAdd={() => setOpen(false)}>
     <div className="mail-header-recipients">
       <Popover
         label="Message details"
+        open={open}
+        onOpenChange={setOpen}
         testID="mail-message-details"
         className="mail-details-popover"
         trigger={(
@@ -160,6 +164,7 @@ export function MessageRecipients({
         </span>
       )}
     </div>
+    </MailPersonScope>
   );
 }
 

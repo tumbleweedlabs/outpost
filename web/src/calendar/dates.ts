@@ -1,7 +1,10 @@
 import type { components } from '../api/schema';
 
-export const calendarViews = ['day', 'week', 'month', 'agenda'] as const;
+export const calendarViews = ['day', 'week', 'month', 'agenda', '3day'] as const;
 export type CalendarView = typeof calendarViews[number];
+/** The views each screen size offers: a phone shows three days where a desktop shows a week. */
+export const desktopViews = ['day', 'week', 'month', 'agenda'] as const satisfies readonly CalendarView[];
+export const phoneViews = ['agenda', 'day', '3day', 'month'] as const satisfies readonly CalendarView[];
 export type CalendarSearch = {
   date?: string;
   view?: CalendarView;
@@ -93,13 +96,14 @@ export function monthDays(date: string, weekStart: WeekStart) {
 export function visibleDays(date: string, view: CalendarView, weekStart: WeekStart) {
   if (view === 'day') return [date];
   if (view === 'month') return monthDays(date, weekStart);
+  if (view === '3day') return [date, addDays(date, 1), addDays(date, 2)];
   const first = view === 'week' ? firstOfWeek(date, weekStart) : date;
   return [...new Set(Array.from({ length: 7 }, (_, index) => addDays(first, index)))];
 }
 
 export function stepDate(date: string, view: CalendarView, direction: -1 | 1) {
   if (view === 'month') return addMonths(date, direction);
-  return addDays(date, view === 'day' ? direction : direction * 7);
+  return addDays(date, direction * (view === 'day' ? 1 : view === '3day' ? 3 : 7));
 }
 
 export function preferredCalendarClock(preferred: string | undefined, browserZone: string) {

@@ -1,5 +1,6 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { Link } from '@tanstack/react-router';
+import { Link, useNavigate } from '@tanstack/react-router';
+import { AlertTriangle, CalendarSync, ChevronDown, ChevronLeft, ChevronRight, KeyRound, Plus, Rss, Unplug } from 'lucide-react';
 import { useEffect, useId, useRef, useState } from 'react';
 import { ActionError, Field, submit, useAction, value } from '../account/controls';
 import { CopyValue } from '../account/secret';
@@ -7,10 +8,19 @@ import { useStepUp } from '../account/step-up';
 import { apiClient } from '../api/client';
 import { APIError, checkResponse, requireData } from '../api/result';
 import type { components } from '../api/schema';
+import { EmptyState } from '../components/ui/empty-state';
+import { Menu, MenuItem, MenuTrigger } from '../components/ui/menu';
+import { RelativeTime } from '../components/ui/relative-time';
+import { Sheet } from '../components/ui/sheet';
+import { showToast } from '../components/ui/toast';
 import { newIdempotencyKey } from '../notes/api';
-import { AccountDetails, accountKinds, ConnectCalendarAccount, OAuthApplications, refreshSynced } from './sync-accounts';
+import { CreateAppPasswordDialog } from './app-passwords';
+import {
+  AccountDetails, accountKinds, ConnectAccountForm, OAuthApplications, oauthReturnNotice, refreshSynced, useOAuthReturn,
+} from './sync-accounts';
 import '../calendar/calendar.css';
 import './settings.css';
+import './sync-dav.css';
 
 const connectionsPath = '/api/v1/sync/connections' as const;
 const feedPath = '/api/v1/sync/connections/calendar-feed' as const;
@@ -72,66 +82,198 @@ export function SyncNowButton({ connection, userID }: { connection: Connection; 
   </>;
 }
 
+/** The Fix action a card offers when an account or feed stopped syncing. */
+function needsFix(connection: Connection) {
+  if (isSyncing(connection)) return '';
+  if (connection.state === 'reauthorization_required') return 'Sign in again';
+  if (connection.state === 'error' || connection.state === 'empty_guard' || connection.job_status === 'failed') return 'Fix';
+  return '';
+}
+
+function ConnectionStatus({ connection }: { connection: Connection }) {
+  const fix = needsFix(connection);
+  return <span className="sync-card-status" data-tone={fix ? 'error' : undefined}>
+    {fix && (connection.state === 'reauthorization_required'
+      ? <KeyRound size={14} aria-hidden="true" /> : <AlertTriangle size={14} aria-hidden="true" />)}
+    <span>{syncConnectionStatus(connection)}
+      {!fix && connection.state === 'ready' && connection.last_success_at && <> · <RelativeTime value={connection.last_success_at} /></>}
+    </span>
+  </span>;
+}
+
+function connectionMode(connection: Connection) {
+  if (!accountKinds.includes(connection.kind)) return 'Subscription';
+  return connection.kind === 'caldav' && !connection.read_only ? 'Two-way sync' : connection.kind === 'google' &&
+    !connection.read_only && !connection.needs_write_access ? 'Two-way sync' : 'Read only';
+}
+
+function ConnectionCards({ label, connections }: { label: string; connections: Connection[] }) {
+  return <ul className="sync-cards" aria-label={label}>
+    {connections.map((connection) => {
+      const fix = needsFix(connection);
+      const Icon = accountKinds.includes(connection.kind) ? CalendarSync : Rss;
+      return <li key={connection.id} className="sync-card" data-testid={'sync-card-' + connection.id}>
+        <Link to="/settings/calendar-contacts/$connectionId" params={{ connectionId: connection.id }}
+          className="sync-card-link" aria-label={connection.name}>
+          <span className="sync-card-icon" aria-hidden="true"><Icon size={17} /></span>
+          <span className="sync-card-text">
+            <strong>{connection.name}</strong>
+            <span className="muted">{connection.origin} · {connectionMode(connection)}</span>
+            <ConnectionStatus connection={connection} />
+          </span>
+          <ChevronRight size={16} aria-hidden="true" className="sync-card-chevron" />
+        </Link>
+        {fix && <Link to="/settings/calendar-contacts/$connectionId" params={{ connectionId: connection.id }}
+          className="secondary-button sync-card-fix" aria-label={`${fix}: ${connection.name}`}>{fix}</Link>}
+      </li>;
+    })}
+  </ul>;
+}
+
 export function SyncDAVSettings({ userID, admin }: { userID: string; admin: boolean }) {
   const connections = useSyncConnections(userID);
-  const [disconnect, setDisconnect] = useState<Connection>();
-  const [notice, setNotice] = useState('');
-  const accountsHeading = useRef<HTMLHeadingElement>(null);
-  const feedsHeading = useRef<HTMLHeadingElement>(null);
+  const returned = useOAuthReturn();
+  // Coming back from a provider sign-in reopens Add account at the picker.
+  const [adding, setAdding] = useState<'account' | 'subscription' | undefined>(returned.grant ? 'account' : undefined);
+  const notice = oauthReturnNotice(returned);
+  const addButton = useRef<HTMLButtonElement>(null);
+  const all = connections.data ?? [];
+  const accounts = all.filter(({ kind }) => accountKinds.includes(kind));
+  const feeds = all.filter(({ kind }) => !accountKinds.includes(kind));
+  const addMenu = <Menu side="bottom" align="end" label="Add" trigger={
+    <MenuTrigger ref={addButton} id="calendar-subscription" className="secondary-button" data-testid="sync-add">
+      <Plus size={15} aria-hidden="true" />Add<ChevronDown size={14} aria-hidden="true" />
+    </MenuTrigger>}>
+    <MenuItem className="menu-item" onClick={() => setAdding('account')}>
+      <CalendarSync size={15} aria-hidden="true" />Account…
+    </MenuItem>
+    <MenuItem className="menu-item" onClick={() => setAdding('subscription')}>
+      <Rss size={15} aria-hidden="true" />Calendar subscription…
+    </MenuItem>
+  </Menu>;
+  return <>
+    <section className="settings-group sync-section" aria-labelledby="sync-title">
+      <div className="settings-group-header">
+        <h2 id="sync-title">Accounts &amp; subscriptions</h2>
+        {all.length > 0 && addMenu}
+      </div>
+      {notice && <p role="status">{notice}</p>}
+      {connections.isPending && <p role="status">Loading connections…</p>}
+      {connections.isError && <p role="alert" className="inline-error">Could not load Sync Connections.</p>}
+      {connections.isSuccess && all.length === 0 && <EmptyState icon={CalendarSync} testID="sync-empty"
+        message="No calendar or contacts accounts yet"
+        detail="Follow calendars and address books from iCloud, Google, Fastmail or any CalDAV server, or subscribe to a calendar feed."
+        action={<div className="sync-empty-actions">
+          <button ref={addButton} type="button" className="primary-button" onClick={() => setAdding('account')}>
+            <Plus size={15} aria-hidden="true" />Add account
+          </button>
+          <button id="calendar-subscription" type="button" className="secondary-button" onClick={() => setAdding('subscription')}>
+            <Rss size={15} aria-hidden="true" />Subscribe to a calendar
+          </button>
+        </div>} />}
+      {accounts.length > 0 && <ConnectionCards label="Accounts" connections={accounts} />}
+      {feeds.length > 0 && <>
+        <h3 className="sync-subheading">Subscriptions</h3>
+        <ConnectionCards label="Calendar subscriptions" connections={feeds} />
+      </>}
+    </section>
+    <UseOnOtherDevices userID={userID} />
+    {admin && <details className="settings-group sync-admin" data-testid="sync-admin">
+      <summary>Instance settings <span className="muted">· Admins only</span></summary>
+      <p className="muted">These apply to every User on this Instance.</p>
+      <SyncProviderDefaults userID={userID} />
+      <OAuthApplications userID={userID} />
+    </details>}
+    {adding === 'account' && <Sheet title="Add account" testID="sync-add-account" finalFocus={addButton}
+      close={() => setAdding(undefined)}>
+      <ConnectAccountForm userID={userID} grant={returned.grant} grantProvider={returned.provider} connected={(name) => {
+        setAdding(undefined);
+        showToast({ message: `Connected ${name}`, detail: 'The first sync is on its way.' });
+      }} />
+    </Sheet>}
+    {adding === 'subscription' && <Sheet title="Subscribe to a calendar" testID="sync-add-subscription" finalFocus={addButton}
+      close={() => setAdding(undefined)}>
+      <SubscribeForm userID={userID} added={(name) => {
+        setAdding(undefined);
+        showToast({ message: `Subscribed to ${name}`, detail: 'The first sync is on its way.' });
+      }} />
+    </Sheet>}
+  </>;
+}
+
+/** Server address, username and an app password: what a phone or desktop app needs. */
+function UseOnOtherDevices({ userID }: { userID: string }) {
+  const [creating, setCreating] = useState(false);
+  const createButton = useRef<HTMLButtonElement>(null);
   const dav = useQuery({
     queryKey: ['dav-setup', userID],
     queryFn: async ({ signal }) => requireData(await apiClient.GET('/api/v1/me/dav', { signal })),
   });
-  const card = (connection: Connection) => (
-    <article className="settings-group" key={connection.id} aria-label={connection.name}>
-      <h4>{connection.name}</h4>
-      <p>{connection.origin} · {connection.kind === 'caldav' && !connection.read_only ? 'Two-way sync' : 'Read only'}</p>
-      <p role="status">{syncConnectionStatus(connection)}
-        {!isSyncing(connection) && connection.detail && <>. {connection.detail}</>}
-      </p>
-      {connection.last_success_at && <p>Last successful sync <time dateTime={connection.last_success_at}>
-        {new Date(connection.last_success_at).toLocaleString()}
-      </time></p>}
-      {accountKinds.includes(connection.kind) && <AccountDetails {...{ connection, userID }} />}
-      <div className="calendar-event-actions">
-        <SyncNowButton {...{ connection, userID }} />
-        <button type="button" className="secondary-button" onClick={() => setDisconnect(connection)}>Disconnect</button>
+  return <section id="dav-address" className="settings-group sync-devices" aria-labelledby="dav-setup-title" tabIndex={-1}>
+    <h2 id="dav-setup-title">Use on other devices</h2>
+    <p className="muted">Add Outpost to Apple Calendar, Apple Contacts, DAVx⁵ or Thunderbird as a CalDAV and CardDAV
+      account. Use an app password as the password.</p>
+    {dav.isError && <p role="alert" className="inline-error">Could not load the server details.</p>}
+    {dav.data && <DAVSetupDetails userID={userID} setup={dav.data} />}
+    <div className="sync-devices-actions">
+      <button ref={createButton} type="button" className="secondary-button" onClick={() => setCreating(true)}>
+        <KeyRound size={15} aria-hidden="true" />Create app password
+      </button>
+      <Link to="/settings/security" hash="app-passwords" className="text-button">See your app passwords</Link>
+    </div>
+    {creating && <CreateAppPasswordDialog userID={userID} finalFocus={createButton} close={() => setCreating(false)} />}
+  </section>;
+}
+
+/** One account or subscription on its own page. */
+export function SyncConnectionDetails({ userID, connectionID }: { userID: string; connectionID: string }) {
+  const connections = useSyncConnections(userID);
+  const navigate = useNavigate();
+  const [disconnecting, setDisconnecting] = useState(false);
+  const connection = connections.data?.find(({ id }) => id === connectionID);
+  const disconnected = useRef(false);
+  return <div className="settings-subpage">
+    <Link to="/settings/calendar-contacts" className="settings-back" data-testid="sync-back">
+      <ChevronLeft size={17} aria-hidden="true" />Calendar &amp; contacts
+    </Link>
+    {connections.isPending && <p role="status">Loading…</p>}
+    {connections.isError && <p role="alert" className="inline-error">Could not load this account.</p>}
+    {connections.isSuccess && !connection && !disconnected.current && <p role="alert" className="inline-error">
+      This account was disconnected. <Link to="/settings/calendar-contacts">Back to Calendar &amp; contacts</Link>
+    </p>}
+    {connection && <article aria-label={connection.name} className="sync-connection-page">
+      <section className="settings-group sync-connection-summary" aria-label="Status">
+        <div className="sync-connection-heading">
+          <div className="sync-card-text">
+            <h2>{connection.name}</h2>
+            <span className="muted">{connection.origin} · {connectionMode(connection)}</span>
+          </div>
+          <SyncNowButton {...{ connection, userID }} />
+        </div>
+        <p role="status" className="sync-connection-status">
+          <ConnectionStatus connection={connection} />
+          {!isSyncing(connection) && connection.detail && <span className="sync-connection-detail">{connection.detail}</span>}
+        </p>
+        {connection.last_success_at && <p className="muted">Last successful sync <time dateTime={connection.last_success_at}>
+          {new Date(connection.last_success_at).toLocaleString()}
+        </time></p>}
+      </section>
+      {accountKinds.includes(connection.kind) && <section className="settings-group sync-account-details" aria-label="Calendars and address books">
+        <AccountDetails {...{ connection, userID }} />
+      </section>}
+      <div className="sync-disconnect">
+        <button type="button" className="secondary-button" onClick={() => setDisconnecting(true)}>
+          <Unplug size={15} aria-hidden="true" />Disconnect
+        </button>
       </div>
-    </article>
-  );
-  const status = <>
-    {connections.isPending && <p role="status">Loading connections…</p>}
-    {connections.isError && <p role="alert">Could not load Sync Connections.</p>}
-  </>;
-  return <>
-    <section className="settings-group" aria-labelledby="sync-title">
-      <h2 id="sync-title">Sync &amp; DAV</h2>
-      <p role="status">{notice}</p>
-      <h3 id="accounts-title" ref={accountsHeading} tabIndex={-1}>Calendar and contacts accounts</h3>
-      <ConnectCalendarAccount userID={userID} />
-      {status}
-      {connections.data?.filter(({ kind }) => accountKinds.includes(kind)).map(card)}
-      <h3 id="subscriptions-title" ref={feedsHeading} tabIndex={-1}>Calendar subscriptions</h3>
-      <div id="calendar-subscription"><SubscribeForm userID={userID} /></div>
-      {status}
-      {connections.data?.filter(({ kind }) => !accountKinds.includes(kind)).map(card)}
-    </section>
-    <section id="dav-address" className="settings-group" aria-labelledby="dav-setup-title">
-      <h3 id="dav-setup-title">DAV client setup</h3>
-      {dav.isError && <p role="alert">Could not load DAV setup details.</p>}
-      {dav.data && <DAVSetupDetails userID={userID} setup={dav.data} />}
-      <Link to="/settings/security">Manage App Passwords in Security</Link>
-    </section>
-    {admin && <SyncProviderDefaults userID={userID} />}
-    {admin && <OAuthApplications userID={userID} />}
-    {disconnect && <DisconnectDialog userID={userID} connection={disconnect} close={() => setDisconnect(undefined)}
-      disconnected={(message) => {
-        // The Disconnect button that opened the dialog no longer exists, so
-        // the browser cannot return focus to it.
-        setNotice(message);
-        (accountKinds.includes(disconnect.kind) ? accountsHeading : feedsHeading).current?.focus();
-      }} />}
-  </>;
+      {disconnecting && <DisconnectDialog userID={userID} connection={connection} close={() => setDisconnecting(false)}
+        disconnected={(message) => {
+          disconnected.current = true;
+          showToast({ message });
+          void navigate({ to: '/settings/calendar-contacts', replace: true });
+        }} />}
+    </article>}
+  </div>;
 }
 
 type DAVSetup = components['schemas']['DavSetupOutputBody'];
@@ -152,15 +294,14 @@ function DAVSetupDetails({ userID, setup }: { userID: string; setup: DAVSetup })
     },
   });
   return <>
-    <p>Add a CalDAV account for Calendars and a CardDAV account for Contacts. Both use the same server URL and username.
-      Use an App Password as the password. Apple Calendar, Apple Contacts, DAVx⁵ and Thunderbird find your Calendars and
-      Address Books from the server URL.</p>
-    <CopyValue label="Server URL" value={setup.server_url} />
-    <CopyValue label="Username" value={setup.username} />
-    <details>
+    <div className="sync-copy-rows">
+      <CopyValue label="Server URL" value={setup.server_url} />
+      <CopyValue label="Username" value={setup.username} />
+    </div>
+    <details className="sync-collection-urls">
       <summary>Collection URLs for clients that ask for one</summary>
       <p>These URLs stay the same when you rename a collection or change your profile. Calendars and Address Books from
-        a connected account appear once you show them to DAV clients above.</p>
+        a connected account appear once you show them to DAV clients on that account's page.</p>
       <CopyValue label="Calendars URL" value={setup.calendar_home_url} />
       <CopyValue label="Address Books URL" value={setup.contacts_home_url} />
       {books.isError && <p role="alert">Could not load Address Books.</p>}
@@ -172,11 +313,10 @@ function DAVSetupDetails({ userID, setup }: { userID: string; setup: DAVSetup })
   </>;
 }
 
-function SubscribeForm({ userID }: { userID: string }) {
+function SubscribeForm({ userID, added }: { userID: string; added: (name: string) => void }) {
   const client = useQueryClient();
   const [tested, setTested] = useState<number>();
   const [urlError, setURLError] = useState(false);
-  const [added, setAdded] = useState(false);
   const urlID = useId();
   const action = useAction();
   const formRef = useRef<HTMLFormElement>(null);
@@ -188,13 +328,12 @@ function SubscribeForm({ userID }: { userID: string }) {
   }, [urlError, action.pending]);
 
   return <form ref={formRef} className="account-form" method="post" action={feedPath}
-    aria-labelledby="subscriptions-title" onChange={() => { retryKey.current = undefined; setAdded(false); }}
+    aria-label="Subscribe to a calendar feed" onChange={() => { retryKey.current = undefined; }}
     onSubmit={(event) => {
     const testing = (event.nativeEvent as SubmitEvent).submitter?.getAttribute('value') === 'test';
     submit((data, form) => {
       const field = form.elements.namedItem('url');
       if (testing && field instanceof HTMLInputElement && !field.reportValidity()) return;
-      setAdded(false);
       setTested(undefined);
       setURLError(false);
       void action.run(async () => {
@@ -209,32 +348,33 @@ function SubscribeForm({ userID }: { userID: string }) {
           }
           return;
         }
+        const name = value(data, 'name').trim();
         requireData(await apiClient.POST(feedPath, {
-          body: { url, name: value(data, 'name').trim() },
+          body: { url, name },
           params: { header: { 'Idempotency-Key': retryKey.current ??= newIdempotencyKey() } },
         }));
         retryKey.current = undefined;
-        form.reset();
-        setAdded(true);
         await client.invalidateQueries({ queryKey: ['calendar', userID] });
+        added(name);
       });
     })(event);
   }}>
     <fieldset className="account-form" disabled={action.pending}>
       <legend className="sr-only">Subscribe to a calendar feed</legend>
+      <p className="muted">Paste the address of a calendar someone publishes, such as a team schedule or public
+        holidays. Outpost keeps a read-only copy up to date.</p>
       <Field label="Calendar name" name="name" autoComplete="off" required maxLength={128} />
       <Field label="iCalendar feed URL" name="url" type="url" required maxLength={4096}
         autoComplete="off" autoCapitalize="none" autoCorrect="off" spellCheck={false}
         aria-invalid={urlError || undefined} aria-describedby={urlError ? urlID : undefined}
         onChange={() => { setTested(undefined); setURLError(false); action.clearError(); }} />
       <div className="calendar-event-actions">
-        <button className="primary-button" type="submit">Add subscription</button>
         <button className="secondary-button" type="submit" formNoValidate value="test">Test URL</button>
+        <button className="primary-button" type="submit">Add subscription</button>
       </div>
     </fieldset>
     <div id={urlID}><ActionError error={action.error} /></div>
-    <p role="status">{added ? 'Subscription added. First sync queued.' :
-      tested === undefined ? '' : `Feed is reachable. Found ${tested} ${tested === 1 ? 'event' : 'events'}.`}</p>
+    <p role="status">{tested === undefined ? '' : `Feed is reachable. Found ${tested} ${tested === 1 ? 'event' : 'events'}.`}</p>
   </form>;
 }
 
