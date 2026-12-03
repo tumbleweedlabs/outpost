@@ -1,0 +1,116 @@
+@reference "../styles.css";
+
+@layer components.admin {
+  .admin-users { @apply grid min-w-0 content-start gap-4; }
+  .admin-users-toolbar { @apply flex flex-wrap items-center justify-between gap-3; }
+  .admin-users-search {
+    @apply flex min-h-10 min-w-0 flex-1 items-center gap-2 rounded-md px-3;
+    max-inline-size: 24rem;
+    border: 1px solid var(--text-muted);
+    background: var(--bg-elevated);
+    color: var(--text-muted);
+  }
+  .admin-users-search:focus-within { outline: 2px solid var(--accent-text); outline-offset: 1px; }
+  .admin-users-search input { @apply min-w-0 flex-1 bg-transparent; color: var(--text-primary); outline: none; }
+  .admin-users-add { @apply inline-flex items-center gap-1.5; }
+
+  .admin-users-table-wrap {
+    container-type: inline-size;
+    border: 1px solid var(--border-hairline);
+    border-radius: 0.5rem;
+    background: var(--bg-canvas);
+  }
+  .admin-users-table { inline-size: 100%; border-collapse: separate; border-spacing: 0; font-size: 0.875rem; }
+  .admin-users-table thead th {
+    @apply px-3 py-2 text-start text-xs font-semibold;
+    color: var(--text-secondary);
+    border-block-end: 1px solid var(--border-hairline);
+  }
+  .admin-users-table tbody :is(th, td) {
+    @apply px-3 py-2 text-start align-middle font-normal;
+    border-block-end: 1px solid var(--border-hairline);
+  }
+  .admin-users-table tbody tr:last-child :is(th, td) { border-block-end: 0; }
+  .admin-users-table tbody th { @apply flex items-center gap-2.5; }
+  /* A user row opens its details: the name link covers the whole row. */
+  .admin-users-table tr[data-kind="user"] { position: relative; }
+  .admin-users-table tr[data-kind="user"]:hover { background: var(--bg-hover); }
+  .admin-users-open { @apply font-medium; color: var(--text-primary); }
+  .admin-users-open::after { content: ""; position: absolute; inset: 0; }
+  .admin-users-open:focus-visible { outline: none; }
+  .admin-users-table tr[data-kind="user"]:has(.admin-users-open:focus-visible) {
+    outline: 2px solid var(--accent-text);
+    outline-offset: -2px;
+  }
+  .admin-users-name { @apply grid min-w-0; }
+  .admin-users-name > :first-child { overflow-wrap: anywhere; }
+  .admin-users-phone-email { display: none; }
+  .admin-users-email { overflow-wrap: anywhere; color: var(--text-secondary); }
+  .admin-users-storage { @apply whitespace-nowrap tabular-nums; color: var(--text-secondary); }
+  .admin-users-actions { @apply text-end; }
+  .admin-users-actions > button { @apply ms-2 min-h-8 px-2.5 py-1 text-sm; }
+  .admin-users-actions .inline-error { @apply mt-1 text-start; }
+
+  .admin-users-avatar {
+    @apply inline-grid size-8 shrink-0 place-items-center rounded-full text-xs font-semibold;
+    background: var(--selection-bg);
+    color: var(--accent-text);
+  }
+  .admin-users-avatar[data-kind="invite"] { background: var(--bg-subtle); color: var(--text-muted); border: 1px dashed var(--text-muted); }
+  .admin-users-avatar[data-size="large"] { @apply size-12 text-base; }
+
+  .admin-users-status {
+    @apply inline-flex rounded-full px-2 py-0.5 text-xs font-medium whitespace-nowrap;
+    background: var(--bg-subtle);
+    color: var(--text-secondary);
+  }
+  .admin-users-status[data-status="active"] { color: var(--status-ok); }
+  .admin-users-status[data-status="suspended"] { color: var(--status-err); }
+  .admin-users-status[data-status="pending"] { color: var(--accent-text); }
+  .admin-users-status[data-status="expired"] { color: var(--status-warn); }
+
+  /* Phone: two-line rows with the name or email, then role and status. */
+  @container (width < 40rem) {
+    .admin-users-table thead { display: none; }
+    .admin-users-table tbody tr {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) auto;
+      align-items: center;
+      column-gap: 0.5rem;
+      padding: 0.5rem 0.75rem;
+      border-block-end: 1px solid var(--border-hairline);
+    }
+    .admin-users-table tbody tr:last-child { border-block-end: 0; }
+    .admin-users-table tbody :is(th, td) { padding: 0; border: 0; }
+    .admin-users-email, .admin-users-storage, .admin-users-table tr[data-kind="user"] td:last-child { display: none; }
+    .admin-users-phone-email { display: block; @apply truncate text-xs; color: var(--text-muted); }
+    .admin-users-role { display: none; }
+    .admin-users-table tbody td:nth-child(4) { grid-column: 2; grid-row: 1; justify-self: end; }
+    .admin-users-actions { grid-column: 1 / -1; @apply mt-2 flex gap-2; }
+    .admin-users-actions > button { @apply ms-0 min-h-10 flex-1; }
+  }
+
+  .admin-users-choice { @apply grid gap-2; }
+  .admin-users-choice label {
+    @apply flex cursor-pointer items-start gap-2.5 rounded-lg p-3;
+    border: 1px solid var(--border-hairline);
+  }
+  .admin-users-choice label:has(:checked) { border-color: var(--accent-text); background: var(--selection-bg); }
+  .admin-users-choice label:has(:disabled) { cursor: not-allowed; opacity: 0.55; }
+  .admin-users-choice input { @apply mt-1; }
+  .admin-users-choice span { @apply grid; }
+  .admin-users-choice small { color: var(--text-secondary); }
+
+  .admin-user-sheet { @apply grid gap-5; }
+  .admin-user-summary { @apply flex items-center gap-3; }
+  .admin-user-summary p { overflow-wrap: anywhere; }
+  .admin-user-group { @apply grid gap-2; }
+  .admin-user-group h3 { @apply text-sm font-semibold; color: var(--text-secondary); }
+  .admin-user-actions { @apply flex flex-wrap gap-2; }
+  .admin-user-danger {
+    @apply rounded-lg p-3;
+    border: 1px solid color-mix(in oklab, var(--status-err) 45%, transparent);
+  }
+  .admin-user-danger h3 { color: var(--status-err); }
+  .secondary-button[data-tone="danger"]:not(:disabled) { color: var(--status-err); }
+}

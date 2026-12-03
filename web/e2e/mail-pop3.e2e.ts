@@ -49,8 +49,8 @@ test('downloads POP3 mail into local folders, keeps it on the server by default,
   expect((await fakeMail.pop3Messages()).map((m) => m.subject).sort()).toEqual(['Cabin keys', 'Invoice ready']);
 
   // Settings → Mail: choose to delete mail from the server once Outpost has it.
-  await page.goto('/settings/mail');
-  const card = page.getByRole('list', { name: 'Connected Mail Accounts' }).getByRole('article', { name: 'Home POP' });
+  await page.goto(`/settings/mail/${account.id}`);
+  const card = page.getByRole('article', { name: 'Home POP' });
   await expect(card).toContainText('Incoming (POP3)');
   const retention = card.locator('details.mail-pop3-retention');
   await retention.locator('summary').click();
@@ -62,7 +62,6 @@ test('downloads POP3 mail into local folders, keeps it on the server by default,
 
   await page.reload();
   const reloaded = page
-    .getByRole('list', { name: 'Connected Mail Accounts' })
     .getByRole('article', { name: 'Home POP' })
     .locator('details.mail-pop3-retention');
   await reloaded.locator('summary').click();

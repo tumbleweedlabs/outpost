@@ -26,6 +26,7 @@ import {
   type EditorMode,
 } from './editor-buffer';
 import type { OpenTemplatePicker } from './styled-actions';
+import { emptyFormatState, FormatBar, readFormatState, sameFormatState, type FormatState } from './format-bar';
 
 const NoteProperties = lazy(() => import('./note-properties').then((module) => ({ default: module.NoteProperties })));
 
@@ -50,6 +51,8 @@ export interface MarkdownEditorProps {
   openTemplate?: OpenTemplatePicker;
   /** Where the Note info button (Properties, Outline & links) goes, in the editor toolbar. */
   infoSlot?: HTMLElement | null;
+  /** Where the formatting bar goes, in the editor header. Without one it sits above the text. */
+  formatSlot?: HTMLElement | null;
   /** Reports the note's leading `# Heading`, or null when the body does not start with one. */
   onLeadingHeading?: (heading: string | null) => void;
   /** A Notes search whose words are marked in the text. */
@@ -69,11 +72,13 @@ export function MarkdownEditor({
   editorViewRef,
   openTemplate,
   infoSlot,
+  formatSlot,
   onLeadingHeading,
   highlight,
 }: MarkdownEditorProps) {
   const [source, setSource] = useState(initialContent);
   const [linkNotice, setLinkNotice] = useState('');
+  const [formatState, setFormatState] = useState<FormatState>(emptyFormatState);
   const queryClient = useQueryClient();
   const navigate = useNavigate();
   const { canWrite } = useDriveUploads();
@@ -132,6 +137,11 @@ export function MarkdownEditor({
         attachments.extensions,
         scopeCompartment.current.of(scopeRef.current),
         highlightCompartment.current.of(highlightRef.current),
+        EditorView.updateListener.of((update) => {
+          if (!update.docChanged && !update.selectionSet && !update.focusChanged) return;
+          const next = readFormatState(update.state);
+          setFormatState((current) => sameFormatState(current, next) ? current : next);
+        }),
       ],
       openTemplate: openTemplateRef.current,
       onToggleMode: () => onToggleModeRef.current(),
@@ -283,6 +293,8 @@ export function MarkdownEditor({
       )}
       {linkNotice && <p className="notes-editor-status drive-error" role="status">{linkNotice}</p>}
       {attachments.notice && <p className="notes-editor-status drive-error" role="status">{attachments.notice}</p>}
+      {formatSlot ? createPortal(<FormatBar viewRef={viewRef} active={formatState} />, formatSlot)
+        : <FormatBar viewRef={viewRef} active={formatState} />}
       <div ref={hostRef} className="notes-editor-host" data-testid="markdown-editor" data-mode={mode} />
       {attachments.picker && (
         <AttachmentPicker userID={userID} initialQuery={attachments.picker.query}
