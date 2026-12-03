@@ -235,9 +235,28 @@ jobs:
   #   - #383 backup, restore & upgrade:      needs: [prepare, binaries]
   #   - #385 seeded-Workspace load gate:     needs: [prepare, binaries]
 
+  vuln-scan:
+    name: Vulnerability scan
+    needs: prepare
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.prepare.outputs.checkout_ref }}
+          persist-credentials: false
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 26
+      - name: Scan Go and web production dependencies
+        run: make check-vulns
+
   release:
     name: Promote manifest and draft GitHub Release
-    needs: [prepare, binaries, image]
+    needs: [prepare, binaries, image, vuln-scan]
     if: needs.prepare.outputs.publish == 'true'
     runs-on: ubuntu-latest
     concurrency:

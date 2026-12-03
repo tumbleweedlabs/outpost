@@ -28,7 +28,7 @@ Outpost supports multi-user Instances with a simple two-role model (boolean **Ad
 - **At-rest encryption & key management**:
   - Envelope AEAD encryption (**XChaCha20-Poly1305** preferred for 192-bit random nonces; AES-256-GCM as acceptable equivalent; versioned algorithm + `key_id`): **per-User 256-bit DEK** (for `Mail Account` and external calendar/contact sync credentials) + **Instance 256-bit DEK** (for OIDC `client_secret` and optional Instance SMTP relay secret), with AEAD Associated Data binding `(user_id, record_id, purpose)`.
   - **Instance Master Key** supplied via `OUTPOST_MASTER_KEY` or `OUTPOST_MASTER_KEY_FILE` (multi-key ring during rotation). If unset on first boot, Outpost auto-generates a `0600` key file in the Instance data directory with a prominent startup log and Admin UI backup warning.
-  - Zero-downtime rotation via `outpost keys rotate` CLI re-wrapping DEKs from the old key ID to the new one.
+  - Offline rotation via `outpost keys rotate` CLI with the server stopped, under the data-directory lock, re-wrapping Instance and per-User DEKs from the old key ID to a fresh key ID in one audited transaction without re-encrypting stored data. Because App Passwords store only HMAC digests keyed by the Master Key ID that created them, retiring an old key invalidates App Passwords signed under it (generated-file rotation revokes and audits them in the same transaction; environment and explicit-file operators can keep the old key as a secondary ring entry during transition or remove it right away).
   - Startup fails fast if the configured Master Key is missing or cannot unwrap a stored DEK. Restore the original key to recover its credentials. If it is permanently lost, stop Outpost and run [`outpost keys reset-unreadable --confirm`](../account-api.md#instance-master-key-recovery) with the remaining keys available. The command removes unreadable wrapped DEKs and their dependent ciphertext in one audited transaction. Startup then provisions fresh DEKs for affected owners.
 
 ## Considered Options
@@ -38,6 +38,7 @@ Outpost supports multi-user Instances with a simple two-role model (boolean **Ad
 - **Allowing primary login passwords on CalDAV/CardDAV**: Rejected because it breaks for OIDC-only and TOTP-enabled `User`s and prevents revoking a lost device without rotating the primary login password.
 - **Argon2id hashing for App Passwords**: Rejected because DAV sync clients fire bursts of HTTP Basic requests; ≥128-bit random secrets verified via keyed HMAC-SHA256 resist brute force without taxing low-power self-hosted hardware.
 - **Mandatory SMTP for invites/resets or operator-supplied Master Key on first boot**: Rejected to preserve zero-config `docker compose up` while supporting production secret injection and optional SMTP relay.
+- **Online/zero-downtime `outpost keys rotate` against a running server** *(tried and dropped)*: Originally planned as live rotation, dropped in favor of offline rotation under the data-directory lock so all DEK re-wraps, key-file transitions, and audit writes happen atomically without racing a running server's in-memory DEK cache.
 
 ## Consequences
 
