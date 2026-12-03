@@ -19,7 +19,7 @@ function stripTag(raw: string) {
   let rest = text;
   if (text.startsWith('[') && text.includes(']')) rest = text.slice(text.indexOf(']') + 1);
   else if (text.startsWith('(') && text.includes(')')) rest = text.slice(text.indexOf(')') + 1);
-  return rest.replace(/^[ !-/:-@[-`{-~]+/, '') || text;
+  return rest.replace(/^[ !-/:-@[-`{-~“”‘’«»¡¿]+/, '') || text;
 }
 
 function sortKey(contact: Summary, sort: ContactSort) {
@@ -29,8 +29,9 @@ function sortKey(contact: Summary, sort: ContactSort) {
   return stripTag(raw);
 }
 
+// letterOf files accented letters under their base letter, so É joins E.
 function letterOf(key: string) {
-  const char = Array.from(key)[0] ?? '';
+  const char = (Array.from(key)[0] ?? '').normalize('NFD').replace(/\p{M}/gu, '');
   return /\p{L}/u.test(char) ? char.toUpperCase() : '#';
 }
 
@@ -71,12 +72,12 @@ const overscan = 360;
 function layout(rows: Summary[], sort: ContactSort) {
   const entries: Entry[] = [];
   const rowTops: number[] = [];
-  const letters: { letter: string; top: number }[] = [];
+  const letters: { letter: string; top: number; index: number }[] = [];
   let top = 0;
   rows.forEach((row, index) => {
     const letter = letterOf(sortKey(row, sort));
     if (letters[letters.length - 1]?.letter !== letter) {
-      letters.push({ letter, top });
+      letters.push({ letter, top, index });
       entries.push({ kind: 'letter', letter, top });
       top += letterHeight;
     }
@@ -187,8 +188,13 @@ export function ContactList({ rows, sort, selected, disabled, selection, selecti
       </div>
       {letters.length > 1 && (
         <nav className="contacts-letter-index" aria-label="Jump to letter">
-          {letters.map(({ letter, top }) => (
-            <button key={letter + top} type="button" onClick={() => scrollTo(top)}>{letter}</button>
+          {/* The server sorts accented names after Z, so a letter can head two sections; the index jumps to the first. */}
+          {letters.filter(({ letter }, i) => letters.findIndex((other) => other.letter === letter) === i).map(({ letter, top, index }) => (
+            <button key={letter} type="button" onClick={() => {
+              // Focus follows the jump, so the keyboard carries on from the section.
+              focusNext.current = index;
+              scrollTo(top);
+            }}>{letter}</button>
           ))}
         </nav>
       )}
@@ -210,6 +216,7 @@ function ContactRow({ row, index, top, count, current, checked, selecting, disab
       }}>
       <label className="contact-checkbox">
         <input type="checkbox" aria-label={'Select ' + name} checked={checked}
+          aria-describedby={detail ? 'contact-detail-' + row.id : undefined}
           disabled={disabled || (full && !checked)} onChange={onToggle} />
       </label>
       <button data-contact-index={index} type="button" disabled={disabled} aria-current={current ? 'true' : undefined}

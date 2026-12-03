@@ -651,6 +651,7 @@ test('lists Contacts with a second line, letter headers and checkboxes only when
   await expect(sams).toHaveCount(2);
   await expect(sams.nth(0)).toHaveAccessibleDescription('Acme');
   await expect(sams.nth(1)).toHaveAccessibleDescription('sam@example.test');
+  await expect(page.getByRole('checkbox', { name: 'Select Sam Lee' }).nth(0)).toHaveAccessibleDescription('Acme');
 
   // "[UI test] Zed" sorts under Z, after Yuri, and letter headers follow the sort.
   const order = async () => list.locator('li').evaluateAll((items) => items
@@ -695,5 +696,6 @@ test('lists Contacts with a second line, letter headers and checkboxes only when
   await index.getByRole('button', { name: 'S', exact: true }).click();
   await expect(page.locator('.contacts-letter-pinned')).toHaveText('S');
   await expect(list.getByRole('button', { name: 'Sam Lee' }).first()).toBeInViewport();
+  await expect(list.getByRole('button', { name: 'Sam Lee' }).first()).toBeFocused();
   expect(await page.evaluate(() => document.scrollingElement!.scrollWidth <= innerWidth)).toBe(true);
 });

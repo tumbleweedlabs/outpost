@@ -642,8 +642,9 @@ func listContacts(ctx context.Context, deps Dependencies, in *listContactsInput)
 func contactListSummary(ctx context.Context, q *sqlcgen.Queries, workspace, contactID string, version int64, firstName, lastName, organization, cardHeader string, photoVersion int64, sortKeys [2]string) (ContactSummary, error) {
 	line := contacts.ReadListLine(cardHeader)
 	// A portable vCard can put an embedded PHOTO before FN. Only load the
-	// rest of a card when its header was truncated before what the list shows.
-	if (line.Name == "" || line.Email == "" || line.Phone == "") && len(cardHeader) == 20480 {
+	// rest of a card when its header was truncated before what the list
+	// shows: the name, and an email or phone for the second line.
+	if (line.Name == "" || line.Email == "" && line.Phone == "") && len(cardHeader) == 20480 {
 		row, err := getContact(ctx, q, workspace, contactID)
 		if err != nil {
 			return ContactSummary{}, err
