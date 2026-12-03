@@ -17,6 +17,7 @@ export type ShortcutActionId =
   | 'calendar.week'
   | 'calendar.month'
   | 'calendar.agenda'
+  | 'calendar.delete'
   | 'nav.contacts'
   | 'nav.settings'
   | 'drive.hiddenFiles'
@@ -104,6 +105,7 @@ export const shortcuts: readonly ShortcutDefinition[] = [
   { id: 'calendar.week', label: 'Week view', scope: 'Calendar', description: 'Show one week', binding: 'w' },
   { id: 'calendar.month', label: 'Month view', scope: 'Calendar', description: 'Show one month', binding: 'm' },
   { id: 'calendar.agenda', label: 'Agenda view', scope: 'Calendar', description: 'Show a chronological list', binding: 'a' },
+  { id: 'calendar.delete', label: 'Delete event', scope: 'Calendar', description: 'Delete the selected event, with Undo (Backspace works too)', binding: 'delete' },
   { id: 'nav.contacts', label: 'Go to Contacts', scope: 'Navigation', description: 'Open Contacts', binding: 'g k' },
   { id: 'nav.settings', label: 'Go to User Settings', scope: 'Navigation', description: 'Open User Settings', binding: 'g s' },
   { id: 'drive.hiddenFiles', label: 'Toggle hidden files', scope: 'Drive', description: 'Show or hide dotfiles in Drive', binding: 'mod+.' },

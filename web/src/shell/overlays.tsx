@@ -6,6 +6,7 @@ import { ArrowUpRight, BookOpen, CalendarDays, Command, ContactRound, File, Fold
 import type { LucideIcon } from 'lucide-react';
 import { formatDate, preferredCalendarClock, validateCalendarSearch } from '../calendar/dates';
 import { calendarResultLocation, searchCalendarRequest } from '../calendar/search';
+import { useHeldDeletes } from '../contacts/held-deletes';
 import { searchContactsRequest } from '../contacts/search';
 import { searchMailRequest } from '../mail/search';
 import { Dialog } from '../components/ui/dialog';
@@ -84,6 +85,8 @@ export function CommandPalette({ entries, userID, canSearchDrive, canSearchConta
     retry: false,
     refetchInterval: (query) => isIndexing(query.state.error) ? 1000 : false,
   });
+  // A Contact whose delete waits on its Undo toast is already gone.
+  const heldContacts = useHeldDeletes();
   const contacts = useQuery({
     queryKey: ['contacts', userID, 'search', 'palette', contactsQ],
     queryFn: contactsQ ? ({ signal }) => searchContactsRequest({ q: contactsQ, limit: paletteLimit }, signal) : skipToken,
@@ -142,7 +145,7 @@ export function CommandPalette({ entries, userID, canSearchDrive, canSearchConta
     id: 'all-drive', label: 'See all in Drive', kind: 'navigation', icon: Search,
     run: () => void navigate({ to: '/drive', search: { q } }),
   });
-  const contactEntries: PaletteEntry[] = (contacts.data?.items ?? []).map((hit) => ({
+  const contactEntries: PaletteEntry[] = (contacts.data?.items ?? []).filter(({ id }) => !heldContacts.has(id)).map((hit) => ({
     id: hit.id, label: hit.name_highlight.text, kind: 'result', icon: ContactRound, path: hit.address_book,
     highlight: hit.name_highlight, snippet: hit.snippet,
     run: () => void navigate({ to: '/contacts', search: { contact: hit.id } }),
