@@ -18,6 +18,10 @@ export type ShortcutActionId =
   | 'calendar.month'
   | 'calendar.agenda'
   | 'nav.contacts'
+  | 'contacts.next'
+  | 'contacts.previous'
+  | 'contacts.new'
+  | 'contacts.edit'
   | 'nav.settings'
   | 'drive.hiddenFiles'
   | 'drive.details'
@@ -105,6 +109,10 @@ export const shortcuts: readonly ShortcutDefinition[] = [
   { id: 'calendar.month', label: 'Month view', scope: 'Calendar', description: 'Show one month', binding: 'm' },
   { id: 'calendar.agenda', label: 'Agenda view', scope: 'Calendar', description: 'Show a chronological list', binding: 'a' },
   { id: 'nav.contacts', label: 'Go to Contacts', scope: 'Navigation', description: 'Open Contacts', binding: 'g k' },
+  { id: 'contacts.next', label: 'Next contact', scope: 'Contacts', description: 'Open the next contact in the list', binding: 'arrowdown' },
+  { id: 'contacts.previous', label: 'Previous contact', scope: 'Contacts', description: 'Open the previous contact in the list', binding: 'arrowup' },
+  { id: 'contacts.new', label: 'New contact', scope: 'Contacts', description: 'Open the new contact form', binding: 'n' },
+  { id: 'contacts.edit', label: 'Edit contact', scope: 'Contacts', description: 'Edit the open contact', binding: 'e' },
   { id: 'nav.settings', label: 'Go to User Settings', scope: 'Navigation', description: 'Open User Settings', binding: 'g s' },
   { id: 'drive.hiddenFiles', label: 'Toggle hidden files', scope: 'Drive', description: 'Show or hide dotfiles in Drive', binding: 'mod+.' },
   { id: 'drive.details', label: 'Toggle Details', scope: 'Drive', description: 'Show or hide the Drive item inspector', binding: 'i' },
