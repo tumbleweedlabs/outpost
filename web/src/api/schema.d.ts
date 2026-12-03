@@ -5905,7 +5905,7 @@ export interface components {
             total_bytes: number;
         };
         LogEntry: {
-            /** @description Redacted structured attributes attached to the record. */
+            /** @description Structured attributes attached to the record, built from an allowlist: numbers, matched route patterns, Outpost IDs and a fixed set of Outpost-written values are shown; errors appear as an allowlisted summary; any other value is replaced with [REDACTED]. */
             attrs?: {
                 [key: string]: string;
             };

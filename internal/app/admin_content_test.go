@@ -30,6 +30,9 @@ type adminContentMarkers struct {
 	Address         string
 	AddressDomain   string
 	SearchQuery     string
+	CalendarName    string
+	DAVHandle       string
+	DAVResource     string
 }
 
 func (m adminContentMarkers) all() []string {
@@ -42,6 +45,9 @@ func (m adminContentMarkers) all() []string {
 		m.Address,
 		m.AddressDomain,
 		m.SearchQuery,
+		m.CalendarName,
+		m.DAVHandle,
+		m.DAVResource,
 	}
 }
 
@@ -251,7 +257,11 @@ func seedAdminContentMarkers(t *testing.T, f adminContentFixture) {
 	}, f.aliceCookie, sameOriginHeaders(f.ti))
 	assertAccountStatus(t, resp, body, http.StatusCreated, "")
 
-	// 4. Plant a Workspace search query marker through Alice's search API.
+	// 4. Plant a Calendar whose name (and so its DAV slug) is a marker.
+	resp, body = doJSONReq(t, f.ti, http.MethodPost, "/api/v1/calendars", map[string]any{"name": f.markers.CalendarName}, f.aliceCookie, sameOriginHeaders(f.ti))
+	assertAccountStatus(t, resp, body, http.StatusCreated, "")
+
+	// 5. Plant a Workspace search query marker through Alice's search API.
 	searchWorkspace(t, f.isolationFixture, f.aliceCookie, nil, url.Values{"q": {f.markers.SearchQuery}})
 }
 
@@ -276,6 +286,9 @@ func TestAdminContentPrivacy(t *testing.T) {
 			Address:         "admin-privacy-addr-9f3a6c@private-mailbox-9f3a6c.invalid",
 			AddressDomain:   "private-mailbox-9f3a6c.invalid",
 			SearchQuery:     "admin-privacy-query-5e1c8b",
+			CalendarName:    "admin-privacy-calendar-6d2b7f",
+			DAVHandle:       "admin-privacy-handle-1e5a9c",
+			DAVResource:     "admin-privacy-event-2c7d4b.ics",
 		},
 	}
 	seedAdminContentMarkers(t, f)
