@@ -369,13 +369,20 @@ export function ContactsPage({ userID, contactID, onSelectContact, query, onQuer
   const inSelection = selecting || selection.length > 0;
   const noDestination = !destinations.length && !books.hasNextPage;
   const exportSelected = useExportSelectedContacts(selectedIDs);
-  // Select all takes every loaded row, up to the most one action can change.
-  const selectable = rows.slice(0, groupSelectionLimit);
-  const allSelected = selectable.every(({ id }) => selection.some((chosen) => chosen.id === id));
-  function selectAll() {
+  // Select all loads the rest of the list first, up to the most one action can change.
+  const allSelected = !list.hasNextPage && rows.slice(0, groupSelectionLimit)
+    .every(({ id }) => selection.some((chosen) => chosen.id === id));
+  async function selectAll() {
     bulk.reset();
     merge.reset();
-    setSelection(selectable.map((row) => ({ id: row.id, if_match: row.etag, name: displayName(row) })));
+    let result = list;
+    while (result.hasNextPage && (result.data?.pages.flatMap(({ items }) => items ?? []).length ?? 0) < groupSelectionLimit) {
+      const next = await result.fetchNextPage();
+      if (next.isError) return;
+      result = next;
+    }
+    const all = (result.data?.pages.flatMap(({ items }) => items ?? []) ?? []).filter(({ id }) => !heldDeletes.has(id));
+    setSelection(all.slice(0, groupSelectionLimit).map((row) => ({ id: row.id, if_match: row.etag, name: displayName(row) })));
   }
   function endSelection() {
     bulk.reset();
@@ -499,7 +506,7 @@ export function ContactsPage({ userID, contactID, onSelectContact, query, onQuer
                     onClick={() => { bulk.reset(); setBulkAction('delete'); }} />}
                   <Menu side="bottom" trigger={<MenuTrigger render={<IconButton ref={moreForSelection} icon={Ellipsis}
                     label="More for selected contacts" disabled={busy} />} />}>
-                    <MenuItem className="menu-item" disabled={allSelected} onClick={selectAll}>Select all</MenuItem>
+                    <MenuItem className="menu-item" disabled={allSelected || list.isFetchingNextPage} onClick={() => void selectAll()}>Select all</MenuItem>
                     <MenuItem className="menu-item" disabled={!selection.length || exportSelected.isPending} onClick={() => exportSelected.mutate()}>
                       Export vCard
                     </MenuItem>

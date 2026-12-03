@@ -80,8 +80,11 @@ export const usePhone = () => useSyncExternalStore(subscribePhone, () => matchMe
 
 const blank = (row: Row) => row.line < 0 && !row.value && !row.removed;
 
-function withBlankRows(rows: Row[], nextKey: () => number) {
-  let out = rows;
+// withBlankRows keeps one empty Email and Phone row at the bottom. Its label
+// follows the other rows until someone types one (picked holds those keys).
+function withBlankRows(rows: Row[], nextKey: () => number, picked: Set<number>) {
+  let out = rows.map((row) => (growing as readonly string[]).includes(row.kind) && blank(row) && !picked.has(row.key)
+    ? { ...row, label: nextLabel(row.kind, rows) } : row);
   for (const kind of growing) {
     if (!out.some((row) => row.kind === kind && blank(row))) {
       out = [...out, { kind, line: -1, label: nextLabel(kind, out), value: '', key: nextKey(), removed: false }];
@@ -130,13 +133,15 @@ export function ContactForm({ card, etag, pending, changed, photos, save, cancel
   const [original] = useState(card);
   const nextKey = useRef(0);
   const newKey = () => nextKey.current++;
+  // Rows whose label was typed or chosen, which keep it.
+  const pickedLabels = useRef(new Set<number>());
   const [names, setNames] = useState(() =>
     Object.fromEntries(nameFields.map(([field]) => [field,
       card?.[field] ?? (field === 'first_name' || field === 'last_name' ? initial?.[field] ?? '' : '')])) as Record<NameField, string>);
   const [rows, setRows] = useState(() => withBlankRows([
     ...(card?.details ?? []).map((detail) => ({ ...detail, key: newKey(), removed: false })),
     ...(!card && initial?.email ? [{ kind: 'EMAIL' as const, line: -1, label: defaultLabels.EMAIL ?? '', value: initial.email, key: newKey(), removed: false }] : []),
-  ], newKey));
+  ], newKey, pickedLabels.current));
   const [photo, setPhoto] = useState<string>();
   const [focusKey, setFocusKey] = useState<number>();
   const lastAttempt = useRef<{ signature: string; key: string }>(undefined);
@@ -153,7 +158,8 @@ export function ContactForm({ card, etag, pending, changed, photos, save, cancel
     save(body, lastAttempt.current.key, ifMatch);
   }
   function update(key: number, patch: Partial<Row>) {
-    setRows((all) => withBlankRows(all.map((row) => row.key === key ? { ...row, ...patch } : row), newKey));
+    if (patch.label !== undefined) pickedLabels.current.add(key);
+    setRows((all) => withBlankRows(all.map((row) => row.key === key ? { ...row, ...patch } : row), newKey, pickedLabels.current));
   }
   function add(kind: Detail['kind'], other?: boolean) {
     const key = newKey();
@@ -241,7 +247,7 @@ export function ContactForm({ card, etag, pending, changed, photos, save, cancel
     : form;
 
   function removeRow(row: Row) {
-    if (row.line < 0) setRows((all) => withBlankRows(all.filter((item) => item.key !== row.key), newKey));
+    if (row.line < 0) setRows((all) => withBlankRows(all.filter((item) => item.key !== row.key), newKey, pickedLabels.current));
     else update(row.key, { removed: true });
   }
 }

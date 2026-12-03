@@ -219,10 +219,12 @@ export function ContactSearch({ userID, activeBook, draft, setDraft, books, more
                   <ContactAvatar size={36} {...avatarLook(hit.id, name)} />
                   <span className="contact-list-text">
                     <bdi className="contact-list-name"><HighlightedTextView value={hit.name_highlight} /></bdi>
-                    {line.length > 0 && <bdi className="contact-list-detail">
+                    {line.length > 0 && <bdi className="contact-list-detail contacts-hit-line">
                       {line.map((part, index) => <Fragment key={index}>
                         {index > 0 && <span className="contacts-hit-separator" aria-hidden="true"> · </span>}
-                        <HighlightedTextView value={part} />
+                        <span className="contacts-hit-part" data-match={part.spans?.length ? true : undefined}>
+                          <HighlightedTextView value={part} />
+                        </span>
                       </Fragment>)}
                     </bdi>}
                     {showBook && <bdi className="contact-list-detail contacts-hit-book">{hit.address_book}</bdi>}

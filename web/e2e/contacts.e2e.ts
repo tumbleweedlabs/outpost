@@ -834,6 +834,9 @@ test('adds a Contact with a short form that grows as you type', async ({ page, c
     await expect(form.getByLabel('Email', { exact: true })).toHaveCount(2);
     await expect(form.getByLabel('Email label').first()).toHaveValue('Home');
     await expect(form.getByLabel('Email label').nth(1)).toHaveValue('Work');
+    // The empty row's label follows a relabel above it.
+    await form.getByLabel('Email label').first().fill('Work');
+    await expect(form.getByLabel('Email label').nth(1)).toHaveValue('Home');
     // The remove × sits on its field's middle.
     const middle = async (box: { y: number; height: number } | null) => box!.y + box!.height / 2;
     expect(Math.abs(await middle(await form.getByRole('button', { name: 'Remove email' }).boundingBox())
@@ -1042,6 +1045,17 @@ test('tidies many Contacts from the selection bar and the keyboard', async ({ pa
   await expect(page.getByTestId('toast').filter({ hasText: 'Added 5 contacts to Neighbors' })).toBeVisible();
   await expect(page.getByRole('button', { name: 'Neighbors', exact: true })).toHaveAccessibleDescription('5 members');
   await expect(bar).toHaveCount(0);
+
+  // Select all takes the whole list, not just the page that has loaded.
+  for (let i = 0; i < 50; i++) {
+    await post(context, origin, '/address-books/' + book.id + '/contacts', { first_name: 'Zoe', last_name: String(i).padStart(2, '0') });
+  }
+  await page.reload();
+  await page.getByRole('checkbox', { name: 'Select Ada Lovelace' }).check();
+  await bar.getByRole('button', { name: 'More for selected contacts' }).click();
+  await page.getByRole('menuitem', { name: 'Select all' }).click();
+  await expect(bar.getByRole('status')).toHaveText('56 selected');
+  await bar.getByRole('button', { name: 'Done', exact: true }).click();
 
   // The arrow keys walk the list and the card follows.
   await page.locator('body').click({ position: { x: 5, y: 5 } });
