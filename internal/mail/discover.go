@@ -3,12 +3,14 @@ package mail
 import (
 	"bufio"
 	"context"
+	"crypto/tls"
 	"encoding/xml"
 	"errors"
 	"io"
 	"net"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -32,6 +34,11 @@ const (
 	discoveryFetchTimeout = 4 * time.Second
 	discoveryProbeTimeout = 3 * time.Second
 	autoconfigMaxBytes    = 64 << 10
+	// A domain's files and records can list any number of servers; only the
+	// first few from each source are tried, and only a few at a time.
+	maxCandidatesPerSource = 8
+	maxConcurrentProbes    = 8
+	probeReadLimit         = 8 << 10
 )
 
 // DiscoveredMailServer is one mail server found for an address.
@@ -71,6 +78,7 @@ func DiscoverMailServers(ctx context.Context, policy outbound.Policy, email stri
 	var (
 		wg      sync.WaitGroup
 		results [3][]DiscoveredMailServer
+		slots   = make(chan struct{}, maxConcurrentProbes)
 	)
 	sources := []func() []DiscoveredMailServer{
 		func() []DiscoveredMailServer { return autoconfigCandidates(ctx, policy, email, local, domain) },
@@ -81,7 +89,7 @@ func DiscoverMailServers(ctx context.Context, policy outbound.Policy, email stri
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			results[i] = probeCandidates(ctx, policy, find())
+			results[i] = probeCandidates(ctx, policy, slots, limitCandidates(find()))
 		}()
 	}
 	wg.Wait()
@@ -121,15 +129,47 @@ func discoveryAddress(email string) (local, domain string, err error) {
 	return local, domain, nil
 }
 
+// limitCandidates drops repeated servers and keeps the first few incoming
+// and the first few outgoing ones.
+func limitCandidates(candidates []DiscoveredMailServer) []DiscoveredMailServer {
+	seen := map[string]bool{}
+	var incoming, outgoing int
+	var out []DiscoveredMailServer
+	for _, c := range candidates {
+		key := c.Protocol + "|" + c.Host + "|" + strconv.Itoa(c.Port) + "|" + c.Security
+		if seen[key] {
+			continue
+		}
+		count := &incoming
+		if c.Protocol == "smtp" {
+			count = &outgoing
+		}
+		if *count == maxCandidatesPerSource {
+			continue
+		}
+		seen[key] = true
+		*count++
+		out = append(out, c)
+	}
+	return out
+}
+
 // probeCandidates keeps, in order, the candidates that accept a connection.
-// Candidates are probed at the same time.
-func probeCandidates(ctx context.Context, policy outbound.Policy, candidates []DiscoveredMailServer) []DiscoveredMailServer {
+// Candidates are probed at the same time, at most len(slots) at once across
+// every source.
+func probeCandidates(ctx context.Context, policy outbound.Policy, slots chan struct{}, candidates []DiscoveredMailServer) []DiscoveredMailServer {
 	ok := make([]bool, len(candidates))
 	var wg sync.WaitGroup
 	for i, c := range candidates {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
+			select {
+			case slots <- struct{}{}:
+			case <-ctx.Done():
+				return
+			}
+			defer func() { <-slots }()
 			ok[i] = probeMailServer(ctx, policy, c)
 		}()
 	}
@@ -143,8 +183,9 @@ func probeCandidates(ctx context.Context, policy outbound.Policy, candidates []D
 	return out
 }
 
-// probeMailServer connects to a candidate and reads its greeting. A tls
-// server must also present a certificate valid for its host name.
+// probeMailServer connects to a candidate and reads its greeting. Every
+// candidate must end up on TLS with a certificate valid for its host name: a
+// starttls server is asked to upgrade and the handshake is completed.
 func probeMailServer(ctx context.Context, policy outbound.Policy, c DiscoveredMailServer) bool {
 	host, port, err := outbound.MailEndpoint(c.Host, c.Port, c.Security)
 	if err != nil {
@@ -153,30 +194,119 @@ func probeMailServer(ctx context.Context, policy outbound.Policy, c DiscoveredMa
 	ctx, cancel := context.WithTimeout(ctx, discoveryProbeTimeout)
 	defer cancel()
 	address := net.JoinHostPort(host, strconv.Itoa(port))
-	var conn net.Conn
 	if c.Security == outbound.SecurityTLS {
-		conn, err = policy.DialTLSContext(ctx, "tcp", address, nil)
-	} else {
-		conn, err = policy.DialContext(ctx, "tcp", address)
+		conn, err := policy.DialTLSContext(ctx, "tcp", address, nil)
+		if err != nil {
+			return false
+		}
+		defer conn.Close()
+		setProbeDeadline(ctx, conn)
+		reader := bufio.NewReader(io.LimitReader(conn, probeReadLimit))
+		_, ok := readGreeting(reader, c.Protocol)
+		return ok
 	}
+	conn, err := policy.DialContext(ctx, "tcp", address)
 	if err != nil {
 		return false
 	}
 	defer conn.Close()
-	if deadline, ok := ctx.Deadline(); ok {
-		_ = conn.SetReadDeadline(deadline)
-	}
-	line, err := bufio.NewReaderSize(io.LimitReader(conn, 1024), 1024).ReadString('\n')
-	if err != nil {
+	setProbeDeadline(ctx, conn)
+	// The plain-text exchange is short; the TLS handshake reads conn itself.
+	reader := bufio.NewReader(io.LimitReader(conn, probeReadLimit))
+	if _, ok := readGreeting(reader, c.Protocol); !ok {
 		return false
 	}
-	switch c.Protocol {
+	if !requestStartTLS(conn, reader, c.Protocol) || reader.Buffered() > 0 {
+		return false
+	}
+	tlsConn := tls.Client(conn, policy.TLSConfig(host, nil))
+	if tlsConn.HandshakeContext(ctx) != nil {
+		return false
+	}
+	// Sign off and wait for the answer, so the server is past its side of
+	// the upgrade before the connection closes.
+	logout := map[string]string{"imap": "a2 LOGOUT\r\n", "pop3": "QUIT\r\n"}[c.Protocol]
+	if logout == "" {
+		logout = "QUIT\r\n"
+	}
+	if _, err := io.WriteString(tlsConn, logout); err == nil {
+		_, _ = bufio.NewReader(io.LimitReader(tlsConn, probeReadLimit)).ReadString('\n')
+	}
+	return true
+}
+
+func setProbeDeadline(ctx context.Context, conn net.Conn) {
+	if deadline, ok := ctx.Deadline(); ok {
+		_ = conn.SetDeadline(deadline)
+	}
+}
+
+// readGreeting reads a server's first reply and reports whether it is the
+// greeting protocol expects. An SMTP greeting may span several lines.
+func readGreeting(reader *bufio.Reader, protocol string) (string, bool) {
+	switch protocol {
 	case "imap":
-		return strings.HasPrefix(line, "* OK") || strings.HasPrefix(line, "* PREAUTH")
+		line, err := reader.ReadString('\n')
+		return line, err == nil && (strings.HasPrefix(line, "* OK") || strings.HasPrefix(line, "* PREAUTH"))
 	case "pop3":
-		return strings.HasPrefix(line, "+OK")
+		line, err := reader.ReadString('\n')
+		return line, err == nil && strings.HasPrefix(line, "+OK")
 	default:
-		return strings.HasPrefix(line, "220")
+		return readSMTPReply(reader, "220")
+	}
+}
+
+// readSMTPReply reads a possibly multi-line SMTP reply and reports whether
+// its code is want.
+func readSMTPReply(reader *bufio.Reader, want string) (string, bool) {
+	for {
+		line, err := reader.ReadString('\n')
+		if err != nil || len(line) < 4 || line[:3] != want {
+			return line, false
+		}
+		if line[3] == ' ' || line[3] == '\r' || line[3] == '\n' {
+			return line, true
+		}
+	}
+}
+
+// requestStartTLS asks a server to upgrade the connection and reports
+// whether it agreed.
+func requestStartTLS(conn net.Conn, reader *bufio.Reader, protocol string) bool {
+	switch protocol {
+	case "imap":
+		if _, err := io.WriteString(conn, "a1 STARTTLS\r\n"); err != nil {
+			return false
+		}
+		// Untagged lines may come before the tagged answer.
+		for range 8 {
+			line, err := reader.ReadString('\n')
+			if err != nil {
+				return false
+			}
+			if strings.HasPrefix(line, "a1 ") {
+				return strings.HasPrefix(line, "a1 OK")
+			}
+		}
+		return false
+	case "pop3":
+		if _, err := io.WriteString(conn, "STLS\r\n"); err != nil {
+			return false
+		}
+		line, err := reader.ReadString('\n')
+		return err == nil && strings.HasPrefix(line, "+OK")
+	default:
+		if _, err := io.WriteString(conn, "EHLO outpost.invalid\r\n"); err != nil {
+			return false
+		}
+		if _, ok := readSMTPReply(reader, "250"); !ok {
+			return false
+		}
+		if _, err := io.WriteString(conn, "STARTTLS\r\n"); err != nil {
+			return false
+		}
+		_, ok := readSMTPReply(reader, "220")
+		return ok
 	}
 }
 
@@ -202,12 +332,24 @@ func autoconfigCandidates(ctx context.Context, policy outbound.Policy, email, lo
 		"https://" + domain + "/.well-known/autoconfig/mail/config-v1.1.xml",
 	}
 	client := policy.Client()
-	for _, u := range urls {
-		cfg, ok := fetchAutoconfig(ctx, client, u)
-		if !ok {
+	// Both files are fetched at once; the first one's servers are tried first,
+	// and the second's are a fallback when those do not answer.
+	configs := make([]autoconfig, len(urls))
+	fetched := make([]bool, len(urls))
+	var wg sync.WaitGroup
+	for i, u := range urls {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			configs[i], fetched[i] = fetchAutoconfig(ctx, client, u)
+		}()
+	}
+	wg.Wait()
+	var out []DiscoveredMailServer
+	for i, cfg := range configs {
+		if !fetched[i] {
 			continue
 		}
-		var out []DiscoveredMailServer
 		for _, s := range cfg.Provider.Incoming {
 			if s.Type == "imap" || s.Type == "pop3" {
 				if c, ok := s.candidate(email, local, domain); ok {
@@ -222,11 +364,8 @@ func autoconfigCandidates(ctx context.Context, policy outbound.Policy, email, lo
 				}
 			}
 		}
-		if len(out) > 0 {
-			return out
-		}
 	}
-	return nil
+	return out
 }
 
 func fetchAutoconfig(ctx context.Context, client *http.Client, u string) (autoconfig, bool) {
@@ -289,7 +428,12 @@ var srvServices = []struct {
 func srvCandidates(ctx context.Context, policy outbound.Policy, email, domain string) []DiscoveredMailServer {
 	ctx, cancel := context.WithTimeout(ctx, discoveryFetchTimeout)
 	defer cancel()
-	found := make([][]DiscoveredMailServer, len(srvServices))
+	type record struct {
+		server   DiscoveredMailServer
+		priority uint16
+		service  int
+	}
+	found := make([][]record, len(srvServices))
 	var wg sync.WaitGroup
 	for i, svc := range srvServices {
 		wg.Add(1)
@@ -305,17 +449,30 @@ func srvCandidates(ctx context.Context, policy outbound.Policy, email, domain st
 				if target == "" || r.Port == 0 {
 					continue
 				}
-				found[i] = append(found[i], DiscoveredMailServer{
+				found[i] = append(found[i], record{server: DiscoveredMailServer{
 					Protocol: svc.protocol, Host: target, Port: int(r.Port), Security: svc.security,
 					Username: email, Source: DiscoverySourceSRV,
-				})
+				}, priority: r.Priority, service: i})
 			}
 		}()
 	}
 	wg.Wait()
-	var out []DiscoveredMailServer
+	// RFC 6186 section 3.4: the record priority says which of IMAP and POP3
+	// (and which submission port) the domain prefers; the service order
+	// above breaks ties.
+	var all []record
 	for _, f := range found {
-		out = append(out, f...)
+		all = append(all, f...)
+	}
+	slices.SortStableFunc(all, func(a, b record) int {
+		if a.priority != b.priority {
+			return int(a.priority) - int(b.priority)
+		}
+		return a.service - b.service
+	})
+	out := make([]DiscoveredMailServer, len(all))
+	for i, r := range all {
+		out[i] = r.server
 	}
 	return out
 }

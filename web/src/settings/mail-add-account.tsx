@@ -35,10 +35,15 @@ function emailDomain(email: string): string | undefined {
 /** What the server lookup for "Other provider" has found so far. */
 type Lookup =
   | { state: 'idle' }
-  | { state: 'looking'; domain: string }
-  | { state: 'found'; domain: string; result: MailServerDiscovery }
-  | { state: 'none'; domain: string }
-  | { state: 'failed'; domain: string };
+  | { state: 'looking'; domain: string; email: string }
+  | { state: 'found'; domain: string; email: string; result: MailServerDiscovery }
+  | { state: 'none'; domain: string; email: string }
+  | { state: 'failed'; domain: string; email: string };
+
+/** Whether a host this server sits under belongs to the address's own domain. */
+function inDomain(host: string, domain: string) {
+  return host === domain || host.endsWith('.' + domain);
+}
 
 /** The presets the first step offers as tiles; the rest are behind "Other provider" and "Set up manually". */
 const manualProviders: ProviderID[] = ['generic', 'pop3'];
@@ -70,6 +75,7 @@ export function AddMailAccountDialog({ userID, presets, close, onCreated, finalF
   const [lookup, setLookup] = useState<Lookup>({ state: 'idle' });
   const lookupSeq = useRef(0);
   const [imapUsername, setIMAPUsername] = useState('');
+  const [smtpUsername, setSMTPUsername] = useState('');
   const [serversOpen, setServersOpen] = useState(false);
   const [provider, setProvider] = useState<ProviderID>('generic');
   const [imapHost, setIMAPHost] = useState('');
@@ -132,12 +138,15 @@ export function AddMailAccountDialog({ userID, presets, close, onCreated, finalF
   function choose(nextID: ProviderID, mode: 'preset' | 'discover' | 'manual') {
     // Render the next step now, so focus moves to its first field before the
     // dialog notices the button it was on is gone.
+    // A lookup still running belongs to the choice before this one.
+    lookupSeq.current++;
     flushSync(() => {
       selectProvider(nextID);
       setManual(mode !== 'preset');
       setDiscover(mode === 'discover');
       setLookup({ state: 'idle' });
       setIMAPUsername('');
+      setSMTPUsername('');
       setServersOpen(mode === 'manual');
       setStep('details');
     });
@@ -160,6 +169,21 @@ export function AddMailAccountDialog({ userID, presets, close, onCreated, finalF
       setSMTPPort(String(outgoing.port));
       setSMTPPortTouched(false);
       setSMTPSecurity(outgoing.security);
+      // Blank means "same as incoming", so only a different login is filled in.
+      const incomingLogin = (incoming?.username ?? email).trim().toLowerCase();
+      setSMTPUsername(outgoing.username.trim().toLowerCase() === incomingLogin ? '' : outgoing.username);
+    }
+  }
+
+  /** Clears the servers an earlier lookup filled in, unless the user has changed them since. */
+  function clearDiscovery(previous: MailServerDiscovery) {
+    if (previous.incoming && imapHost === previous.incoming.host) {
+      setIMAPHost('');
+      setIMAPUsername('');
+    }
+    if (previous.outgoing && smtpHost === previous.outgoing.host) {
+      setSMTPHost('');
+      setSMTPUsername('');
     }
   }
 
@@ -168,6 +192,18 @@ export function AddMailAccountDialog({ userID, presets, close, onCreated, finalF
     if (!discover) return;
     const domain = emailDomain(email);
     if (!domain) return;
+    const trimmed = email.trim();
+    if (lookup.state !== 'idle' && lookup.email === trimmed && lookup.state !== 'failed') return;
+    // Servers found for another address must not be used with this one.
+    let filled = { imap: imapHost.trim(), smtp: smtpHost.trim() };
+    if (lookup.state === 'found') {
+      clearDiscovery(lookup.result);
+      filled = {
+        imap: lookup.result.incoming && imapHost === lookup.result.incoming.host ? '' : filled.imap,
+        smtp: lookup.result.outgoing && smtpHost === lookup.result.outgoing.host ? '' : filled.smtp,
+      };
+    }
+    const seq = ++lookupSeq.current;
     const presetID = domainPresets[domain];
     if (presetID && presets.find((p) => p.id === presetID)?.enabled) {
       // A provider Outpost knows: use its preset and its sign-in advice.
@@ -177,27 +213,28 @@ export function AddMailAccountDialog({ userID, presets, close, onCreated, finalF
       setLookup({ state: 'idle' });
       return;
     }
-    if (lookup.state !== 'idle' && lookup.state !== 'failed' && lookup.domain === domain) return;
     // The user already typed servers in; don't overwrite them.
-    if (imapHost.trim() || smtpHost.trim()) return;
-    const seq = ++lookupSeq.current;
-    setLookup({ state: 'looking', domain });
-    void apiClient.POST(mailDiscoverPath, { body: { email: email.trim() } }).then(
+    if (filled.imap || filled.smtp) {
+      setLookup({ state: 'idle' });
+      return;
+    }
+    setLookup({ state: 'looking', domain, email: trimmed });
+    void apiClient.POST(mailDiscoverPath, { body: { email: trimmed } }).then(
       (response) => {
         if (seq !== lookupSeq.current) return;
         const result = requireData(response);
         if (!result.incoming && !result.outgoing) {
-          setLookup({ state: 'none', domain });
+          setLookup({ state: 'none', domain, email: trimmed });
           setServersOpen(true);
           return;
         }
         applyDiscovery(email, result);
-        setLookup({ state: 'found', domain, result });
+        setLookup({ state: 'found', domain, email: trimmed, result });
         if (!result.incoming) setServersOpen(true);
       },
     ).catch(() => {
       if (seq !== lookupSeq.current) return;
-      setLookup({ state: 'failed', domain });
+      setLookup({ state: 'failed', domain, email: trimmed });
       setServersOpen(true);
     });
   }
@@ -245,7 +282,8 @@ export function AddMailAccountDialog({ userID, presets, close, onCreated, finalF
     const email = value(data, 'email').trim();
     // Enter in the email field under "Other provider" looks the servers up
     // first; the user adds the account once they show.
-    if (discover && !imapHost.trim() && lookup.state !== 'none' && lookup.state !== 'failed') {
+    const staleLookup = lookup.state === 'found' && lookup.email !== email;
+    if (discover && (staleLookup || (!imapHost.trim() && lookup.state !== 'none' && lookup.state !== 'failed'))) {
       lookUpServers(email);
       return;
     }
@@ -273,7 +311,7 @@ export function AddMailAccountDialog({ userID, presets, close, onCreated, finalF
 
     const imapLogin = value(data, 'imap_username').trim() || email;
     const imapPassword = value(data, 'imap_password');
-    const smtpUsername = value(data, 'smtp_username').trim();
+    const smtpLogin = smtpUsername.trim();
     const smtpPassword = value(data, 'smtp_password');
     const invalid = (message: string) => {
       setServersOpen(true);
@@ -303,7 +341,7 @@ export function AddMailAccountDialog({ userID, presets, close, onCreated, finalF
               imap_host: trimmedIMAPHost, imap_port: parsedIMAPPort, imap_security: imapSecurity,
               imap_username: imapLogin, imap_password: imapPassword,
               ...(pinned ? { tls_pinned_cert_pem: pinned } : {}),
-              ...(trimmedSMTPHost ? { ...smtp, smtp_username: smtpUsername || undefined, smtp_password: smtpPassword || undefined } : {}),
+              ...(trimmedSMTPHost ? { ...smtp, smtp_username: smtpLogin || undefined, smtp_password: smtpPassword || undefined } : {}),
             },
           }));
         } catch (error) {
@@ -329,7 +367,7 @@ export function AddMailAccountDialog({ userID, presets, close, onCreated, finalF
             ...(pinned ? { tls_pinned_cert_pem: pinned } : {}),
             ...(trimmedSMTPHost ? {
               ...smtp,
-              ...(smtpUsername ? { smtp_username: smtpUsername } : {}),
+              ...(smtpLogin ? { smtp_username: smtpLogin } : {}),
               ...(smtpPassword ? { smtp_password: smtpPassword } : {}),
             } : {}),
           },
@@ -514,6 +552,7 @@ export function AddMailAccountDialog({ userID, presets, close, onCreated, finalF
         {!oauthMode && (
           <>
             <Field label="SMTP username (optional)" name="smtp_username" hint={`Uses your ${incoming} username if left blank.`}
+              value={smtpUsername} onChange={(e) => setSMTPUsername(e.currentTarget.value)}
               maxLength={320} autoComplete="off" autoCapitalize="none" autoCorrect="off" spellCheck={false} />
             <div className="password-field">
               <Field label="SMTP password (optional)" name="smtp_password" hint="Uses your password if left blank."
@@ -646,6 +685,11 @@ function MailLookupStatus({ lookup, onEdit }: { lookup: Exclude<Lookup, { state:
   if (lookup.state === 'found') {
     const { incoming, outgoing } = lookup.result;
     const found = [incoming?.host, outgoing?.host].filter((host, i, all): host is string => !!host && all.indexOf(host) === i);
+    // DNS records can point anywhere; a server outside the domain is named so the user can check it.
+    const elsewhere = [incoming, outgoing]
+      .filter((server) => server?.source === 'srv' && !inDomain(server.host, lookup.domain))
+      .map((server) => server!.host)
+      .filter((host, i, all) => all.indexOf(host) === i);
     return (
       <div role="status" className="mail-lookup" data-tone={incoming ? 'found' : undefined} data-testid="mail-lookup">
         {incoming ? <CheckCircle2 size={16} aria-hidden="true" /> : <Info size={16} aria-hidden="true" />}
@@ -653,6 +697,7 @@ function MailLookupStatus({ lookup, onEdit }: { lookup: Exclude<Lookup, { state:
           Found {found.join(' and ')}.
           {incoming && !outgoing && ' No outgoing server, so this account will only receive mail unless you add one.'}
           {!incoming && ` Enter the incoming server for ${lookup.domain} under Server settings.`}
+          {elsewhere.length > 0 && ` ${elsewhere.join(' and ')} ${elsewhere.length === 1 ? "isn't" : "aren't"} at ${lookup.domain}, so check this is your mail provider before you add the account.`}
         </p>
         <button type="button" className="text-button" onClick={onEdit}>Edit</button>
       </div>

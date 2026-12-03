@@ -180,6 +180,14 @@ test('Other provider looks up the servers from the address and falls back to man
       } });
       return;
     }
+    if (email.endsWith('@other.example')) {
+      await route.fulfill({ json: {
+        found: true,
+        incoming: { protocol: 'imap', host: 'mail.provider.example', port: 993, security: 'tls', username: email, source: 'srv' },
+        outgoing: { protocol: 'smtp', host: 'mail.provider.example', port: 465, security: 'tls', username: 'pat-send', source: 'srv' },
+      } });
+      return;
+    }
     await route.fulfill({ json: { found: false } });
   });
 
@@ -207,6 +215,18 @@ test('Other provider looks up the servers from the address and falls back to man
   await expect(dialog.getByLabel('SMTP port')).toHaveValue('587');
   await expect(dialog.getByRole('radio', { name: /^STARTTLS/ }).last()).toBeChecked();
 
+  // A different address looks its own servers up instead of keeping these.
+  await email.fill('pat@other.example');
+  await dialog.getByLabel('Password', { exact: true }).focus();
+  await expect(lookup).toContainText('Found mail.provider.example.');
+  // DNS pointed outside other.example, so the user is asked to check it.
+  await expect(lookup).toContainText("mail.provider.example isn't at other.example");
+  expect(lookups).toEqual(['sam@example.org', 'pat@other.example']);
+  await expect(dialog.getByLabel('IMAP server')).toHaveValue('mail.provider.example');
+  await expect(dialog.getByLabel('IMAP username')).toHaveValue('');
+  await expect(dialog.getByLabel('SMTP server')).toHaveValue('mail.provider.example');
+  await expect(dialog.getByLabel('SMTP username (optional)')).toHaveValue('pat-send');
+
   // Nothing found: the server fields open, with the IMAP or POP3 choice.
   await dialog.getByRole('button', { name: 'Back' }).click();
   await dialog.getByTestId('mail-provider-picker').getByRole('button', { name: /^Other provider/ }).click();
@@ -216,7 +236,7 @@ test('Other provider looks up the servers from the address and falls back to man
   await expect(dialog.getByLabel('IMAP server')).toBeVisible();
   await expect(dialog.getByLabel('IMAP server')).toHaveValue('');
   await expect(dialog.getByRole('radio', { name: /^POP3/ })).toBeVisible();
-  expect(lookups).toEqual(['sam@example.org', 'kim@unknown.example']);
+  expect(lookups).toEqual(['sam@example.org', 'pat@other.example', 'kim@unknown.example']);
 
   // An address Outpost has a preset for switches to it, with no lookup.
   await dialog.getByRole('button', { name: 'Back' }).click();
@@ -226,7 +246,7 @@ test('Other provider looks up the servers from the address and falls back to man
   await expect(dialog.getByTestId('mail-provider-guide')).toContainText('Fastmail app password');
   await expect(dialog.getByLabel('App password')).toBeVisible();
   await expect(lookup).toHaveCount(0);
-  expect(lookups).toHaveLength(2);
+  expect(lookups).toHaveLength(3);
 });
 
 test.describe('Mail settings at phone size', () => {
