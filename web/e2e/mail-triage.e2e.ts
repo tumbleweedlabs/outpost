@@ -124,6 +124,10 @@ test('triages with the keyboard, row checkboxes and the bulk bar', async ({ page
   await listPane.getByRole('checkbox', { name: 'Select all in view' }).check();
   await expect(bulkBar).toContainText('4 selected');
   await bulkBar.getByRole('button', { name: 'Delete forever', exact: true }).click();
+  // It can't be undone, so it asks first.
+  const confirm = page.getByTestId('mail-delete-confirm');
+  await expect(confirm).toContainText('These 4 messages are deleted from the mail server too');
+  await confirm.getByRole('button', { name: 'Delete forever' }).click();
   await expect(rows).toHaveCount(0);
 
   // The archived message is in Archive, flagged and read.
@@ -210,6 +214,13 @@ test('marks spam and not spam from the reader, and offers Delete forever only in
   await expect(rows).toHaveCount(1);
   await rows.first().click();
   await actions.getByRole('button', { name: 'Delete forever' }).click();
+  // Cancel keeps it; confirming deletes it.
+  const confirm = page.getByTestId('mail-delete-confirm');
+  await confirm.getByRole('button', { name: 'Cancel' }).click();
+  await expect(confirm).toHaveCount(0);
+  await expect(rows).toHaveCount(1);
+  await actions.getByRole('button', { name: 'Delete forever' }).click();
+  await confirm.getByRole('button', { name: 'Delete forever' }).click();
   await expect(rows).toHaveCount(0);
 });
 
