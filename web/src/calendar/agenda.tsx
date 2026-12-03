@@ -468,12 +468,13 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
   const schedule = { days, events: scheduled, today, format, busy: pending, onEvent: openEvent, selected };
   // A new event takes focus once it shows, so the grid scrolls to where it landed.
   useEffect(() => {
-    if (!focusSelected.current || !selected) return;
+    if (!focusSelected.current || !selected || pending) return;
+    // Cards stay disabled while the save finishes, and a disabled card takes no focus.
     const card = document.querySelector<HTMLElement>('.calendar-event[data-selected]');
     if (!card) return;
     focusSelected.current = false;
     card.focus();
-  }, [selected, scheduled]);
+  }, [selected, scheduled, pending]);
   const onDay = (day: string) => goToView('day', day);
 
   function calendarRow(calendar: Calendar) {
