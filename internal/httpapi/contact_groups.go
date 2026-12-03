@@ -49,6 +49,7 @@ type groupSummary struct {
 	AddressBookID string `json:"address_book_id"`
 	Name          string `json:"name"`
 	ETag          string `json:"etag"`
+	MemberCount   *int64 `json:"member_count,omitempty" doc:"How many of the book's Contacts are members. Set when listing an Address Book's Contact Groups."`
 }
 type groupDocument struct {
 	groupSummary
@@ -127,7 +128,9 @@ func registerContactGroups(api huma.API, deps Dependencies) {
 		}
 		items := make([]groupSummary, 0, len(rows))
 		for _, row := range rows {
-			items = append(items, summarizeGroup(row.ID, row.AddressBookID, row.Name, row.Version))
+			item := summarizeGroup(row.ID, row.AddressBookID, row.Name, row.Version)
+			item.MemberCount = &row.MemberCount
+			items = append(items, item)
 		}
 		page, err := contactPage(items, in.Limit, func(item groupSummary) (pagination.Cursor, error) {
 			return pagination.Cursor{Timestamp: scope, ID: item.ID}, nil
