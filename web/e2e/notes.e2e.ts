@@ -154,12 +154,13 @@ test.describe('Notes and standalone Drive Markdown', () => {
     await page.goto('/notes');
     await page.getByTestId('new-note-button').click();
     const titleInput = page.getByTestId('note-title-input');
+    const editor = page.getByRole('textbox', { name: 'Note editor' });
     await expect(titleInput).toBeFocused();
+    await expect(editor).toBeVisible();
     await page.keyboard.type('Groceries');
     await page.keyboard.press('Enter');
     await expect(page.getByTestId('note-path')).toHaveText('Notes/Groceries.md');
     await expect(titleInput).toHaveValue('Groceries');
-    const editor = page.getByRole('textbox', { name: 'Note editor' });
     await expect(editor).toBeFocused();
     await page.keyboard.type('- milk');
     await expect(page.getByTestId('note-save-status')).toHaveText('Saved');
