@@ -1,4 +1,4 @@
-import { useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
+import { useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type Ref } from 'react';
 import type { components } from '../api/schema';
 import { ContactAvatar } from './contact-photo';
 import { groupSelectionLimit } from './contact-groups';
@@ -101,7 +101,10 @@ function firstAt(entries: Entry[], offset: number) {
   return low;
 }
 
-export function ContactList({ rows, sort, selected, disabled, selection, selecting, onToggle, onSelect }: {
+/** Lets a page shortcut step through the list as the arrow keys on a row do. */
+export type ContactListHandle = { step: (by: 1 | -1) => void };
+
+export function ContactList({ rows, sort, selected, disabled, selection, selecting, onToggle, onSelect, handle }: {
   rows: Summary[];
   sort: ContactSort;
   selected: string;
@@ -111,6 +114,7 @@ export function ContactList({ rows, sort, selected, disabled, selection, selecti
   selecting: boolean;
   onToggle: (row: Summary) => void;
   onSelect: (id: string) => void;
+  handle?: Ref<ContactListHandle>;
 }) {
   const viewport = useRef<HTMLDivElement>(null);
   const [bounds, setBounds] = useState({ offset: 0, height: 480 });
@@ -149,6 +153,24 @@ export function ContactList({ rows, sort, selected, disabled, selection, selecti
   const pinned = letters[current];
   const next = letters[current + 1];
   const push = next ? Math.min(0, next.top - bounds.offset - letterHeight) : 0;
+  // move focuses a row and, outside selection mode, opens it, so the card follows the arrow keys.
+  function move(target: number) {
+    const node = viewport.current;
+    if (target < 0 || target >= rows.length || !node || disabled) return;
+    focusNext.current = target;
+    const top = rowTops[target] ?? 0;
+    // The pinned letter covers the top of the list.
+    if (top - letterHeight < node.scrollTop) scrollTo(Math.max(0, top - letterHeight));
+    else if (top + rowHeight > node.scrollTop + node.clientHeight) scrollTo(top + rowHeight - node.clientHeight);
+    else setBounds({ offset: node.scrollTop, height: node.clientHeight });
+    if (!selecting) onSelect(rows[target]!.id);
+  }
+  useImperativeHandle(handle, () => ({
+    step: (by) => {
+      const from = focused >= 0 ? focused : rows.findIndex(({ id }) => id === selected);
+      move(from < 0 ? (by > 0 ? 0 : rows.length - 1) : from + by);
+    },
+  }));
   function scrollTo(top: number) {
     const node = viewport.current;
     if (!node) return;
@@ -173,17 +195,7 @@ export function ContactList({ rows, sort, selected, disabled, selection, selecti
               disabled={disabled} full={selection.length >= groupSelectionLimit}
               onFocus={() => setFocused(entry.index)} onBlur={() => setFocused(-1)}
               onToggle={() => onToggle(entry.row)} onSelect={() => onSelect(entry.row.id)}
-              onArrow={(step) => {
-                const target = entry.index + step;
-                const node = viewport.current;
-                if (target < 0 || target >= rows.length || !node) return;
-                focusNext.current = target;
-                const top = rowTops[target] ?? 0;
-                // The pinned letter covers the top of the list.
-                if (top - letterHeight < node.scrollTop) scrollTo(Math.max(0, top - letterHeight));
-                else if (top + rowHeight > node.scrollTop + node.clientHeight) scrollTo(top + rowHeight - node.clientHeight);
-                else setBounds({ offset: node.scrollTop, height: node.clientHeight });
-              }} />)}
+              onArrow={(step) => move(entry.index + step)} />)}
         </ul>
       </div>
       {letters.length > 1 && (

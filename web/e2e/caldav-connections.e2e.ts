@@ -344,9 +344,10 @@ test('follows a provider Address Book as a read-only copy that Contacts can be c
   await expect(page.getByRole('button', { name: 'New Contact' })).toHaveCount(0);
   await expect(page.getByRole('button', { name: 'New Group' })).toHaveCount(0);
   await page.getByRole('checkbox', { name: 'Select Ada Lovelace' }).check();
-  await expect(page.getByRole('button', { name: 'Move selected Contacts' })).toHaveCount(0);
-  await expect(page.getByRole('button', { name: 'Delete selected Contacts' })).toHaveCount(0);
-  await page.getByRole('button', { name: 'Copy selected Contacts' }).click();
+  await expect(page.getByRole('toolbar', { name: 'Selected contacts' }).getByRole('button', { name: 'Move to address book' })).toHaveCount(0);
+  await expect(page.getByRole('toolbar', { name: 'Selected contacts' }).getByRole('button', { name: 'Delete', exact: true })).toHaveCount(0);
+  await page.getByRole('button', { name: 'More for selected contacts' }).click();
+  await page.getByRole('menuitem', { name: 'Copy to address book' }).click();
   const copy = page.getByRole('dialog', { name: 'Copy 1 Contact' });
   await copy.getByLabel('Destination Address Book').selectOption({ label: 'Mine' });
   await copy.getByRole('button', { name: 'Copy Contacts' }).click();
@@ -389,7 +390,7 @@ test('warns before a change that also deletes or adds Contacts at the provider',
   await page.goto('/contacts');
   await page.getByRole('button', { name: 'Phone', exact: true }).click();
   await page.getByRole('checkbox', { name: 'Select Ada Lovelace' }).check();
-  await page.getByRole('button', { name: 'Delete selected Contacts' }).click();
+  await page.getByRole('toolbar', { name: 'Selected contacts' }).getByRole('button', { name: 'Delete', exact: true }).click();
   const remove = page.getByRole('dialog', { name: /^Delete 1 Contact/ });
   await expect(remove).toContainText(warning);
   await remove.getByRole('button', { name: 'Cancel' }).click();
@@ -397,11 +398,11 @@ test('warns before a change that also deletes or adds Contacts at the provider',
 
   await page.getByRole('button', { name: 'Mine', exact: true }).click();
   await page.getByRole('checkbox', { name: 'Select Local Person' }).check();
-  await page.getByRole('button', { name: 'Delete selected Contacts' }).click();
+  await page.getByRole('toolbar', { name: 'Selected contacts' }).getByRole('button', { name: 'Delete', exact: true }).click();
   await expect(remove).toBeVisible();
   await expect(remove).not.toContainText('provider');
   await remove.getByRole('button', { name: 'Cancel' }).click();
-  await page.getByRole('button', { name: 'Move selected Contacts' }).click();
+  await page.getByRole('toolbar', { name: 'Selected contacts' }).getByRole('button', { name: 'Move to address book' }).click();
   const move = page.getByRole('dialog', { name: 'Move 1 Contact' });
   await expect(move).not.toContainText('provider');
   await move.getByLabel('Destination Address Book').selectOption({ label: 'Phone' });
