@@ -75,46 +75,32 @@
   .drive-table th, .drive-table td { @apply px-3 py-2 text-start align-middle; border-block-end: 1px solid var(--border-hairline); }
   .drive-table th { @apply font-medium; background: var(--bg-subtle); }
   .drive-table td:nth-child(n+3) { @apply whitespace-nowrap; color: var(--text-secondary); }
-  .drive-table td:nth-child(3) { font-variant-numeric: tabular-nums; }
+  .drive-table td:nth-child(4) { font-variant-numeric: tabular-nums; }
   .drive-trash-table :is(th, td):first-child { width: auto; }
   .drive-trash-table :is(th, td):nth-child(2) { white-space: nowrap; }
   .drive-trash-table tbody th { background: transparent; }
   .drive-trash-table .drive-item-name { overflow-wrap: anywhere; }
   .drive-trash-table .drive-item-name svg { flex-shrink: 0; }
   .drive-trash-actions { @apply flex flex-wrap gap-2; }
-  .drive-toolbar {
-    @apply grid w-full min-w-0 items-center gap-2;
-    grid-template-columns: max-content minmax(max-content, 1fr) max-content minmax(10rem, 14rem);
-    grid-template-areas: "display create selection search";
-  }
-  .drive-toolbar[data-mode="search"] { grid-template-columns: minmax(0, 14rem); grid-template-areas: "search"; justify-content: end; }
-  .drive-toolbar[data-mode="results"] {
-    grid-template-columns: max-content minmax(0, 14rem);
-    grid-template-areas: "selection search";
-    justify-content: end;
-  }
-  .drive-create { @apply flex min-h-9 items-center gap-1; grid-area: create; justify-content: center; }
-  .drive-selection { @apply flex min-h-9 items-center justify-end gap-1; grid-area: selection; min-inline-size: 11rem; }
+  /* One row: create or selection actions on the left, view controls and search on the right. */
+  .drive-toolbar { @apply flex w-full min-w-0 items-center gap-2; }
+  /* Every part is the same height, so swapping in the selection bar never moves the list. */
+  .drive-toolbar > * { min-block-size: 2.5rem; align-items: center; }
+  .drive-create { @apply flex flex-none items-center gap-1.5; }
+  .drive-create :is(.secondary-button, .primary-button) { @apply inline-flex min-h-9 items-center gap-1.5 font-medium; }
+  .drive-selection { @apply gap-1; }
+  .drive-selection-count { @apply flex-none px-1 text-sm font-medium; color: var(--text-primary); white-space: nowrap; }
+  .drive-toolbar-end { @apply ms-auto flex flex-none items-center gap-0.5; }
+  .drive-toolbar .drive-search { @apply flex min-w-0 items-center gap-1; flex: 0 1 18rem; min-inline-size: 9rem; }
+  .drive-toolbar[data-mode] .drive-search { margin-inline-start: auto; }
+  .drive-selection ~ .drive-search, .drive-selection ~ .drive-toolbar-end ~ .drive-search { flex-basis: 14rem; }
   .drive-entry-list { @apply w-full min-w-0; }
-  @container (max-width: 59rem) {
-    .drive-toolbar:not([data-mode]) {
-      grid-template-columns: minmax(0, 1fr) minmax(12rem, max-content);
-      grid-template-areas: "display create" "selection search";
-    }
-    .drive-create { justify-content: end; }
-    .drive-toolbar:not([data-mode]) .drive-search { max-inline-size: 19rem; justify-self: end; }
+  @container (max-width: 34rem) {
+    .drive-toolbar { flex-wrap: wrap; }
+    .drive-toolbar .drive-search { flex: 1 1 100%; }
   }
-  @container (max-width: 30rem) {
-    .drive-toolbar[data-mode="results"] {
-      grid-template-columns: minmax(0, 1fr);
-      grid-template-areas: "selection" "search";
-    }
-    .drive-toolbar:not([data-mode]) {
-      grid-template-columns: minmax(0, 1fr);
-      grid-template-areas: "display" "create" "selection" "search";
-    }
-    .drive-create, .drive-selection { justify-content: start; }
-  }
+  .drive-menu-separator { @apply my-1; border-block-start: 1px solid var(--border-hairline); }
+  .drive-menu-danger { color: var(--status-err); }
   .drive-status-row { @apply flex flex-wrap items-center gap-x-3 gap-y-2; }
   .drive-readonly {
     @apply inline-flex items-center rounded-md px-2 py-0.5 text-xs font-medium;
@@ -122,9 +108,11 @@
     color: var(--text-secondary);
     border: 1px solid var(--border-hairline);
   }
-  .drive-watch { @apply flex flex-wrap items-center gap-x-3 gap-y-2 text-sm; color: var(--text-secondary); }
-  .drive-watch button[aria-disabled='true'] { cursor: default; }
-  .drive-selection > span { @apply px-1 text-sm; color: var(--text-secondary); }
+  .drive-watch { @apply grid justify-items-start gap-1.5 pt-3; border-block-start: 1px solid var(--border-hairline); color: var(--text-secondary); }
+  .drive-watch h4 { @apply font-semibold; color: var(--text-primary); }
+  .drive-watch button[aria-disabled='true'], .drive-watch-alert button[aria-disabled='true'] { cursor: default; }
+  .drive-watch-alert { @apply flex flex-wrap items-center gap-x-3 gap-y-2 text-sm; }
+  .drive-watch-alert:empty { display: none; }
   .drive-table :is(th, td):first-child { @apply w-10 px-2; }
   .drive-checkbox { @apply grid min-h-7 min-w-7 cursor-pointer place-items-center; }
   .drive-checkbox input { @apply size-4; accent-color: var(--accent); }
@@ -139,6 +127,18 @@
   .drive-browser { container-type: inline-size; }
   .drive-display { @apply flex flex-wrap items-center gap-1; grid-area: display; }
   .drive-sort { @apply flex items-center gap-2 text-sm; color: var(--text-secondary); }
+  .drive-table th.drive-sort-header { @apply p-0; }
+  .drive-sort-header button {
+    @apply flex min-h-9 w-full items-center gap-1 px-3 text-start font-medium;
+    color: inherit;
+  }
+  .drive-sort-header button:hover { background: var(--bg-hover); }
+  .drive-sort-header button:focus-visible { outline: 2px solid var(--accent-text); outline-offset: -2px; }
+  .drive-sort-icon { @apply inline-grid size-3.5 place-items-center; color: var(--text-muted); }
+  .drive-table th[aria-sort] .drive-sort-icon { color: var(--accent-text); }
+  @container (max-width: 44rem) {
+    .drive-table :is(th, td):nth-child(3) { display: none; }
+  }
   .drive-sort select { @apply min-h-9 rounded-md px-2; background: var(--bg-subtle); color: var(--text-primary); }
   .drive-menu-label { @apply px-2 pb-1 pt-2 text-xs font-medium; color: var(--text-muted); }
   .drive-menu-choice[data-disabled] { color: var(--text-muted); }
