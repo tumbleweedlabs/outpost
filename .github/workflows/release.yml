@@ -325,9 +325,55 @@ jobs:
             echo "::endgroup::"
           done
 
+  load-gate:
+    name: Seeded-Workspace load gate
+    needs: [prepare, binaries]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.prepare.outputs.checkout_ref }}
+          persist-credentials: false
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+      - uses: actions/download-artifact@v8
+        with:
+          name: release-artifacts
+          path: ${{ runner.temp }}/release
+      # Latency budgets come from internal/loadgate/baseline.json under the
+      # runner key below. When that key has no entry, the gate fails and its
+      # results.json carries `baseline_entry`: copy it into baseline.json.
+      - name: Run the seeded-Workspace load gate against the release binary
+        env:
+          TAG: ${{ needs.prepare.outputs.tag }}
+        run: |
+          tar -xzf "$RUNNER_TEMP/release/outpost-$TAG-linux-amd64.tar.gz" -C "$RUNNER_TEMP"
+          candidate="$RUNNER_TEMP/outpost-$TAG-linux-amd64/outpost"
+          test -x "$candidate"
+          tools="$RUNNER_TEMP/loadgate-bin"
+          CGO_ENABLED=0 go build -trimpath -o "$tools/" ./cmd/outpost-fakemail ./cmd/outpost-seed ./cmd/outpost-loadgate
+          "$tools/outpost-loadgate" \
+            -outpost "$candidate" \
+            -fakemail "$tools/outpost-fakemail" \
+            -seed "$tools/outpost-seed" \
+            -work "$RUNNER_TEMP/loadgate" \
+            -runner github-ubuntu-latest \
+            -commit "$(git rev-parse HEAD)"
+      - name: Upload load gate results and logs
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: load-gate-results
+          path: |
+            ${{ runner.temp }}/loadgate/results.json
+            ${{ runner.temp }}/loadgate/logs/
+          if-no-files-found: ignore
+
   release:
     name: Promote manifest and draft GitHub Release
-    needs: [prepare, binaries, image, vuln-scan, upgrade-drill]
+    needs: [prepare, binaries, image, vuln-scan, upgrade-drill, load-gate]
     if: needs.prepare.outputs.publish == 'true'
     runs-on: ubuntu-latest
     concurrency:
