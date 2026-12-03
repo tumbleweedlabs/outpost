@@ -864,7 +864,7 @@ test('manages a read-only Calendar subscription from Sync & DAV', async ({ page,
 
   await page.getByRole('button', { name: 'Manage calendars', exact: true }).click();
   await page.getByRole('menuitem', { name: 'Subscriptions and sync' }).click();
-  await expect(page.getByRole('heading', { name: 'Sync & DAV' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Calendar & Contacts' })).toBeVisible();
   await expect(page.getByRole('link', { name: 'Manage App Passwords in Security' })).toBeVisible();
   await expect(page.getByText('Server URL', { exact: true })).toBeVisible();
   await page.getByLabel('iCalendar feed URL').fill(origin + '/fixture.ics');

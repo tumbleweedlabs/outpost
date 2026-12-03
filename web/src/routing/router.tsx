@@ -228,6 +228,12 @@ const appearance = createRoute({
   component: () => <LoadingSettings><ProfileAndAppearance user={appearance.useRouteContext().user} /></LoadingSettings>,
 });
 
+const profileSettings = createRoute({
+  getParentRoute: () => settings,
+  path: '/profile',
+  component: () => <LoadingSettings><ProfileAndAppearance user={profileSettings.useRouteContext().user} /></LoadingSettings>,
+});
+
 const storageSettings = createRoute({
   getParentRoute: () => settings,
   path: '/storage',
@@ -252,9 +258,18 @@ const notesSettings = createRoute({
   component: () => <NotesSettings userID={notesSettings.useRouteContext().user.id} />,
 });
 
-const syncDAV = createRoute({
+// The old Sync & DAV address, which provider sign-in still returns to.
+const syncDAVRedirect = createRoute({
   getParentRoute: () => settings,
   path: '/sync-dav',
+  beforeLoad: ({ location }) => {
+    throw redirect({ to: '/settings/calendar-contacts', search: location.search, hash: location.hash, replace: true });
+  },
+});
+
+const syncDAV = createRoute({
+  getParentRoute: () => settings,
+  path: '/calendar-contacts',
   component: () => {
     const { user } = syncDAV.useRouteContext();
     return <SyncDAVSettings userID={user.id} admin={user.is_admin} />;
@@ -465,7 +480,7 @@ const uiKitSection = createRoute({
 const routeTree = root.addChildren([
   workspace.addChildren([
     home, mail, drive, calendar, contacts, notes.addChildren([notesIndex, noteDetail]),
-    settings.addChildren([appearance, storageSettings, mailSettings, notesSettings, notificationSettings, syncDAV, security, securityActivity, shortcutSettings]),
+    settings.addChildren([appearance, profileSettings, storageSettings, mailSettings, notesSettings, notificationSettings, syncDAVRedirect, syncDAV, security, securityActivity, shortcutSettings]),
     uiKit.addChildren([uiKitSection]),
     admin.addChildren([adminUsers, adminInvites, adminSystem, adminJobs, adminAudit, adminBackups, adminGeneral, adminStorage, adminOIDC, adminSMTP]),
   ]),

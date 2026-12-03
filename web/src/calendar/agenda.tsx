@@ -684,7 +684,7 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
         <Menu side="bottom" align="start" finalFocus={menuFocus} trigger={<MenuTrigger ref={manageButton} className="secondary-button calendar-manage" disabled={pending}>
           <Settings2 size={16} aria-hidden="true" />Manage calendars</MenuTrigger>}>
           <MenuItem className="menu-item" onClick={() => opensForm(() => setImportOpen(true))}>Import events</MenuItem>
-          <MenuLinkItem className="menu-item" render={<Link to="/settings/sync-dav" />}>Subscriptions and sync</MenuLinkItem>
+          <MenuLinkItem className="menu-item" render={<Link to="/settings/calendar-contacts" />}>Subscriptions and sync</MenuLinkItem>
           <MenuItem className="menu-item" disabled={!prefs} onClick={() => opensForm(() => setPreferencesOpen(true))}>Calendar preferences</MenuItem>
         </Menu>
         {preferencesOpen && prefs && <Dialog title="Calendar preferences" testID="calendar-preferences" close={() => setPreferencesOpen(false)} finalFocus={manageButton}>
