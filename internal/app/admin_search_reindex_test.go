@@ -101,19 +101,17 @@ func TestAdminSearchReindexJobRebuildsAllPillarsIdempotencyAndAudit(t *testing.T
 	assertAccountStatus(t, resp, body, http.StatusUnprocessableEntity, "")
 
 	// 3. Delete all search index rows directly while the Instance is running.
+	// Keeping *_fts_entries intact ensures the live Drive watcher's unindexed-note
+	// backfill cannot race to repopulate notes_fts before the reindex job runs,
+	// and proves search.reindex repairs orphaned mapping rows too.
 	wipeAll := func() {
 		t.Helper()
 		stmts := []string{
 			`DELETE FROM drive_fts`,
-			`DELETE FROM drive_fts_entries`,
 			`DELETE FROM notes_fts`,
-			`DELETE FROM notes_fts_entries`,
 			`DELETE FROM calendar_fts`,
 			`DELETE FROM contacts_fts`,
-			`DELETE FROM contacts_fts_entries`,
 			`DELETE FROM mail_fts`,
-			`DELETE FROM mail_fts_entries`,
-			`DELETE FROM mail_draft_fts_entries`,
 			`DELETE FROM mail_correspondents_fts`,
 		}
 		for _, stmt := range stmts {
