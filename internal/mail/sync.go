@@ -252,6 +252,7 @@ func (s *Service) runSyncAccountJob(ctx context.Context, rc jobs.RunContext) err
 			// keep the account healthy and re-enqueue immediately to continue.
 			return s.finishAccountSync(ctx, rc, acct, true)
 		}
+		s.recordSyncActivity(0, 1)
 		return syncErr
 	}
 	return s.finishAccountSync(ctx, rc, acct, syncResult.hasMore)
@@ -923,8 +924,11 @@ func (s *Service) commitMessageBatch(
 	var batchChange wsync.Change
 	var changed bool
 	var skipped bool
+	var storedCount int64
 	err := s.store.WriteTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
 		skipped = false
+		changed = false
+		storedCount = 0
 		acct, err := q.GetMailAccountForSync(ctx, sqlcgen.GetMailAccountForSyncParams{
 			WorkspaceID: workspaceID,
 			ID:          accountID,
@@ -1182,6 +1186,7 @@ func (s *Service) commitMessageBatch(
 		}
 		batchChange = ch
 		changed = true
+		storedCount = int64(len(stored))
 		return nil
 	})
 	if err != nil || skipped {
@@ -1197,8 +1202,13 @@ func (s *Service) commitMessageBatch(
 		}
 		return err
 	}
-	if changed && s.syncSvc != nil {
-		s.syncSvc.NotifyChange(batchChange)
+	if changed {
+		if storedCount > 0 {
+			s.recordSyncActivity(storedCount, 0)
+		}
+		if s.syncSvc != nil {
+			s.syncSvc.NotifyChange(batchChange)
+		}
 	}
 	releaseStaged(batch)
 	s.enforceCacheLimitLogged(ctx, workspaceID)

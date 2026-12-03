@@ -19,6 +19,7 @@ import (
 	"github.com/tumbleweedlabs/outpost/internal/providersync"
 	"github.com/tumbleweedlabs/outpost/internal/sse"
 	wsync "github.com/tumbleweedlabs/outpost/internal/sync"
+	"github.com/tumbleweedlabs/outpost/internal/system"
 )
 
 const davJob = "sync.caldav"
@@ -226,6 +227,7 @@ func runDAVJob(ctx context.Context, deps Dependencies, rc jobs.RunContext) error
 		attempt := sqlcgen.FinishSyncConnectionAttemptParams{
 			ID: connectionID, WorkspaceID: job.WorkspaceID, State: "ready", LastAttemptAt: now, LastSuccessAt: fresh.LastSuccessAt,
 		}
+		var syncCounts davSyncCounts
 		switch {
 		case errors.Is(fetchErr, providersync.ErrUnauthorized):
 			attempt.State, attempt.Detail = stateReauthorize, fetchErr.Error()
@@ -239,10 +241,11 @@ func runDAVJob(ctx context.Context, deps Dependencies, rc jobs.RunContext) error
 				return err
 			}
 		default:
-			calendars, books, err := applyDAVFetch(ctx, deps, q, fresh, fetched)
+			calendars, books, counts, err := applyDAVFetch(ctx, deps, q, fresh, fetched)
 			if err != nil {
 				return err
 			}
+			syncCounts = counts
 			attempt.LastSuccessAt = now
 			// Count again: the fetch may have settled a change whose reply
 			// was lost.
@@ -271,6 +274,15 @@ func runDAVJob(ctx context.Context, deps Dependencies, rc jobs.RunContext) error
 			}
 		}
 		db.AfterCommit(ctx, func() {
+			if deps.SystemCounters != nil {
+				if resultErr != nil {
+					deps.SystemCounters.AddSyncErrors(1)
+				} else {
+					deps.SystemCounters.AddSyncItems(system.SyncPillarCalendar, syncCounts.calendarItems)
+					deps.SystemCounters.AddSyncItems(system.SyncPillarContacts, syncCounts.contactItems)
+					deps.SystemCounters.AddSyncErrors(syncCounts.errors)
+				}
+			}
 			if hub := deps.SSE(); hub != nil {
 				for _, pillar := range []string{"calendar", "contacts"} {
 					hub.PublishSyncStatus(job.WorkspaceID, sse.SyncStatusEvent{
@@ -610,29 +622,36 @@ func fetchCollection(ctx context.Context, client *providersync.DAVClient, collec
 	return item
 }
 
+type davSyncCounts struct {
+	calendarItems int64
+	contactItems  int64
+	errors        int64
+}
+
 // applyDAVFetch commits one sync. It returns how many Calendars and Address
-// Books need the User's attention.
-func applyDAVFetch(ctx context.Context, deps Dependencies, q *sqlcgen.Queries, row sqlcgen.GetDAVConnectionRow, fetched davFetch) (int, int, error) {
+// Books need the User's attention, plus aggregate counts of applied items and
+// collection errors for Instance monitoring.
+func applyDAVFetch(ctx context.Context, deps Dependencies, q *sqlcgen.Queries, row sqlcgen.GetDAVConnectionRow, fetched davFetch) (int, int, davSyncCounts, error) {
 	// Provider changes are mirrored, never sent back.
 	ctx = withoutDAVPush(ctx)
 	if fetched.label != "" && fetched.label != row.AccountLabel {
 		if err := q.SetDAVAccountLabel(ctx, sqlcgen.SetDAVAccountLabelParams{AccountLabel: fetched.label, ConnectionID: row.ID}); err != nil {
-			return 0, 0, err
+			return 0, 0, davSyncCounts{}, err
 		}
 	}
 	if fetched.home != "" && fetched.home != row.CalendarHomeUrl {
 		if err := q.SetDAVCalendarHome(ctx, sqlcgen.SetDAVCalendarHomeParams{CalendarHomeUrl: fetched.home, ConnectionID: row.ID}); err != nil {
-			return 0, 0, err
+			return 0, 0, davSyncCounts{}, err
 		}
 	}
 	if fetched.bookHome != "" && fetched.bookHome != row.AddressbookHomeUrl {
 		if err := q.SetDAVAddressBookHome(ctx, sqlcgen.SetDAVAddressBookHomeParams{AddressbookHomeUrl: fetched.bookHome, ConnectionID: row.ID}); err != nil {
-			return 0, 0, err
+			return 0, 0, davSyncCounts{}, err
 		}
 	}
 	if missing := fetched.contactsScopeMissing; missing != nil && *missing != row.ContactsScopeMissing {
 		if err := q.SetDAVContactsScopeMissing(ctx, sqlcgen.SetDAVContactsScopeMissingParams{ContactsScopeMissing: *missing, ConnectionID: row.ID}); err != nil {
-			return 0, 0, err
+			return 0, 0, davSyncCounts{}, err
 		}
 	}
 	listed := make(map[string]bool, len(fetched.discovered))
@@ -640,24 +659,24 @@ func applyDAVFetch(ctx context.Context, deps Dependencies, q *sqlcgen.Queries, r
 		listed[remote.Href] = true
 		collection, err := upsertDAVCollection(ctx, q, row.WorkspaceID, row.ID, remote)
 		if err != nil {
-			return 0, 0, err
+			return 0, 0, davSyncCounts{}, err
 		}
 		if collection.Pillar != string(remote.Pillar) {
 			continue // One URL cannot serve both pillars; keep the first.
 		}
 		if err := applyRemoteDisplay(ctx, deps, q, collection); err != nil {
-			return 0, 0, err
+			return 0, 0, davSyncCounts{}, err
 		}
 		if err := applyRemoteAddressBookName(ctx, deps, q, collection); err != nil {
-			return 0, 0, err
+			return 0, 0, davSyncCounts{}, err
 		}
 		if err := applyDAVAccess(ctx, deps, q, collection, davAccountReadOnly(row.ReadOnly, row.GrantReadOnly)); err != nil {
-			return 0, 0, err
+			return 0, 0, davSyncCounts{}, err
 		}
 	}
 	collections, err := q.ListDAVCollections(ctx, sqlcgen.ListDAVCollectionsParams{WorkspaceID: row.WorkspaceID, ConnectionID: row.ID})
 	if err != nil {
-		return 0, 0, err
+		return 0, 0, davSyncCounts{}, err
 	}
 	current := make(map[string]sqlcgen.DavCollection, len(collections))
 	for _, collection := range collections {
@@ -667,16 +686,17 @@ func applyDAVFetch(ctx context.Context, deps Dependencies, q *sqlcgen.Queries, r
 		case !davFollowed(collection):
 			// Nothing local depends on a collection nobody followed.
 			if err := q.DeleteDAVCollection(ctx, sqlcgen.DeleteDAVCollectionParams{WorkspaceID: row.WorkspaceID, ID: collection.ID}); err != nil {
-				return 0, 0, err
+				return 0, 0, davSyncCounts{}, err
 			}
 		case collection.Available:
 			// Keep the cached copy until the User removes it.
 			if err := q.MarkDAVCollectionUnavailable(ctx, sqlcgen.MarkDAVCollectionUnavailableParams{WorkspaceID: row.WorkspaceID, ID: collection.ID}); err != nil {
-				return 0, 0, err
+				return 0, 0, davSyncCounts{}, err
 			}
 		}
 	}
 	calendars, books := 0, 0
+	var counts davSyncCounts
 	for _, item := range fetched.collections {
 		collection, ok := current[item.collection.ID]
 		if !ok || collection.CalendarID != item.collection.CalendarID || collection.AddressBookID != item.collection.AddressBookID {
@@ -685,22 +705,34 @@ func applyDAVFetch(ctx context.Context, deps Dependencies, q *sqlcgen.Queries, r
 		if davContacts(collection) {
 			state, err := applyFetchedAddressBook(ctx, deps, q, collection, item)
 			if err != nil {
-				return 0, 0, err
+				return 0, 0, davSyncCounts{}, err
 			}
 			if state != "" {
 				books++
+			}
+			switch {
+			case item.err != nil:
+				counts.errors++
+			case !item.unchanged && state != stateEmptyGuard:
+				counts.contactItems += int64(len(item.objects) + len(item.removed))
 			}
 			continue
 		}
 		state, err := applyFetchedCollection(ctx, deps, q, collection, item)
 		if err != nil {
-			return 0, 0, err
+			return 0, 0, davSyncCounts{}, err
 		}
 		if state != "" {
 			calendars++
 		}
+		switch {
+		case item.err != nil:
+			counts.errors++
+		case !item.unchanged && state != stateEmptyGuard:
+			counts.calendarItems += int64(len(item.objects) + len(item.removed))
+		}
 	}
-	return calendars, books, nil
+	return calendars, books, counts, nil
 }
 
 // applyRemoteDisplay follows the provider's name and color unless the User
