@@ -39,6 +39,18 @@ const labelChoices: Partial<Record<Detail['kind'], string[]>> = {
 };
 // A new row starts with the label most rows get, so it is not left saying "Label".
 const defaultLabels: Partial<Record<Detail['kind'], string>> = { EMAIL: 'Home', TEL: 'Mobile', ADR: 'Home' };
+// nextLabel gives a new row the first label its kind has not used yet, the
+// usual one first, so a second email reads Work rather than another Home.
+function nextLabel(kind: Detail['kind'], rows: Row[]) {
+  const usual = defaultLabels[kind];
+  const choices = [...(usual ? [usual] : []), ...(labelChoices[kind] ?? []).filter((choice) => choice !== usual)];
+  if (!choices.length) return '';
+  // The empty Email or Phone row waiting at the bottom is not a use.
+  const waiting = (row: Row) => (growing as readonly string[]).includes(row.kind) && blank(row);
+  const used = new Set(rows.filter((row) => row.kind === kind && !row.removed && !waiting(row))
+    .map((row) => row.label.trim().toLowerCase()));
+  return choices.find((choice) => !used.has(choice.toLowerCase())) ?? choices.at(-1)!;
+}
 const inputTypes: Partial<Record<Detail['kind'], string>> = { EMAIL: 'email', TEL: 'tel', URL: 'url', 'X-SOCIALPROFILE': 'url' };
 const autocomplete: Partial<Record<Detail['kind'], string>> = { EMAIL: 'email', TEL: 'tel', URL: 'url' };
 // The rarer fields, behind "Add…".
@@ -68,11 +80,14 @@ export const usePhone = () => useSyncExternalStore(subscribePhone, () => matchMe
 
 const blank = (row: Row) => row.line < 0 && !row.value && !row.removed;
 
-function withBlankRows(rows: Row[], nextKey: () => number) {
-  let out = rows;
+// withBlankRows keeps one empty Email and Phone row at the bottom. Its label
+// follows the other rows until someone types one (picked holds those keys).
+function withBlankRows(rows: Row[], nextKey: () => number, picked: Set<number>) {
+  let out = rows.map((row) => (growing as readonly string[]).includes(row.kind) && blank(row) && !picked.has(row.key)
+    ? { ...row, label: nextLabel(row.kind, rows) } : row);
   for (const kind of growing) {
     if (!out.some((row) => row.kind === kind && blank(row))) {
-      out = [...out, { kind, line: -1, label: defaultLabels[kind] ?? '', value: '', key: nextKey(), removed: false }];
+      out = [...out, { kind, line: -1, label: nextLabel(kind, out), value: '', key: nextKey(), removed: false }];
     }
   }
   return out;
@@ -118,13 +133,15 @@ export function ContactForm({ card, etag, pending, changed, photos, save, cancel
   const [original] = useState(card);
   const nextKey = useRef(0);
   const newKey = () => nextKey.current++;
+  // Rows whose label was typed or chosen, which keep it.
+  const pickedLabels = useRef(new Set<number>());
   const [names, setNames] = useState(() =>
     Object.fromEntries(nameFields.map(([field]) => [field,
       card?.[field] ?? (field === 'first_name' || field === 'last_name' ? initial?.[field] ?? '' : '')])) as Record<NameField, string>);
   const [rows, setRows] = useState(() => withBlankRows([
     ...(card?.details ?? []).map((detail) => ({ ...detail, key: newKey(), removed: false })),
     ...(!card && initial?.email ? [{ kind: 'EMAIL' as const, line: -1, label: defaultLabels.EMAIL ?? '', value: initial.email, key: newKey(), removed: false }] : []),
-  ], newKey));
+  ], newKey, pickedLabels.current));
   const [photo, setPhoto] = useState<string>();
   const [focusKey, setFocusKey] = useState<number>();
   const lastAttempt = useRef<{ signature: string; key: string }>(undefined);
@@ -141,13 +158,14 @@ export function ContactForm({ card, etag, pending, changed, photos, save, cancel
     save(body, lastAttempt.current.key, ifMatch);
   }
   function update(key: number, patch: Partial<Row>) {
-    setRows((all) => withBlankRows(all.map((row) => row.key === key ? { ...row, ...patch } : row), newKey));
+    if (patch.label !== undefined) pickedLabels.current.add(key);
+    setRows((all) => withBlankRows(all.map((row) => row.key === key ? { ...row, ...patch } : row), newKey, pickedLabels.current));
   }
   function add(kind: Detail['kind'], other?: boolean) {
     const key = newKey();
-    const row: Row = { kind, line: -1, label: defaultLabels[kind] ?? '', value: '', key, removed: false };
+    const row: Row = { kind, line: -1, label: '', value: '', key, removed: false };
     if (other) row.other_date = true;
-    setRows((all) => [...all, row]);
+    setRows((all) => [...all, { ...row, label: nextLabel(kind, all) }]);
     setFocusKey(key);
   }
   function saveShortcut(event: KeyboardEvent<HTMLFormElement>) {
@@ -229,7 +247,7 @@ export function ContactForm({ card, etag, pending, changed, photos, save, cancel
     : form;
 
   function removeRow(row: Row) {
-    if (row.line < 0) setRows((all) => withBlankRows(all.filter((item) => item.key !== row.key), newKey));
+    if (row.line < 0) setRows((all) => withBlankRows(all.filter((item) => item.key !== row.key), newKey, pickedLabels.current));
     else update(row.key, { removed: true });
   }
 }

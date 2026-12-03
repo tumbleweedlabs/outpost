@@ -87,6 +87,10 @@
             "description": "Audited security or administration action name.",
             "type": "string"
           },
+          "action_label": {
+            "description": "The action in plain English, for display (for example Signed in). Exports keep the raw action name.",
+            "type": "string"
+          },
           "actor_email": {
             "description": "Current email address of the acting User when actor_type is user and the account exists.",
             "type": "string"
@@ -123,6 +127,10 @@
             "description": "Optional target resource identifier.",
             "type": "string"
           },
+          "target_name": {
+            "description": "Current display name, or email when no display name is set, of the target User when target_type is user or workspace and the account exists.",
+            "type": "string"
+          },
           "target_type": {
             "description": "Optional target resource kind.",
             "type": "string"
@@ -133,6 +141,7 @@
           "actor_type",
           "actor_id",
           "action",
+          "action_label",
           "metadata",
           "created_at"
         ],
@@ -141,6 +150,13 @@
       "AdminAuditLogPage": {
         "additionalProperties": false,
         "properties": {
+          "action_labels": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "description": "The plain-English label for each name in actions.",
+            "type": "object"
+          },
           "actions": {
             "description": "Distinct audit action names currently recorded on the Instance, sorted alphabetically. Populated on the first page (when cursor is omitted).",
             "items": {
@@ -183,6 +199,7 @@
           "next_cursor",
           "has_more",
           "actions",
+          "action_labels",
           "retention_days"
         ],
         "type": "object"
@@ -2145,6 +2162,10 @@
           "name_highlight": {
             "$ref": "#/components/schemas/HighlightedText"
           },
+          "organization": {
+            "description": "The Contact's company, or empty, so a hit can show it as the Contact list does.",
+            "type": "string"
+          },
           "snippet": {
             "$ref": "#/components/schemas/HighlightedText"
           }
@@ -2153,6 +2174,7 @@
           "id",
           "address_book_id",
           "address_book",
+          "organization",
           "name_highlight",
           "emails"
         ],

@@ -158,7 +158,7 @@ export function CommandPalette({ entries, userID, canSearchDrive, canSearchConta
   }));
   if (contactEntries.length) contactEntries.push({
     id: 'all-contacts', label: 'See all in Contacts', kind: 'navigation', icon: Search,
-    run: () => void navigate({ to: '/contacts', search: { q } }),
+    run: () => void navigate({ to: '/contacts', search: { q, books: 'all' } }),
   });
   const clock = useMemo(() => preferredCalendarClock(calendarTimezone, Intl.DateTimeFormat().resolvedOptions().timeZone), [calendarTimezone]);
   const calendarEntries: PaletteEntry[] = (calendar.data?.items ?? []).map((hit) => {
