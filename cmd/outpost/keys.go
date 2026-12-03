@@ -1,13 +1,12 @@
 package main
 
 import (
-	"context"
 	"errors"
 	"flag"
 	"fmt"
-	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/tumbleweedlabs/outpost/internal/config"
@@ -15,20 +14,55 @@ import (
 	"github.com/tumbleweedlabs/outpost/internal/db"
 )
 
-func runKeys(args []string, stdout, stderr io.Writer) error {
-	if len(args) == 0 || args[0] != "reset-unreadable" {
-		return errors.New("expected 'outpost keys reset-unreadable'")
+const keysResetUnreadableUsage = "outpost keys reset-unreadable [--config outpost.toml] --confirm"
+
+// keysCommands holds subcommands under "outpost keys". Add new keys
+// subcommands (such as "rotate") in their own file by calling
+// registerKeysCommand from init().
+var keysCommands = commandRegistry{}
+
+func registerKeysCommand(cmd command) {
+	keysCommands.register(cmd)
+}
+
+func init() {
+	registerKeysCommand(command{
+		name:  "reset-unreadable",
+		usage: []string{keysResetUnreadableUsage},
+		run:   runKeysResetUnreadable,
+	})
+	registerCommand(command{
+		name:      "keys",
+		usageFunc: keysCommands.usageLines,
+		run:       runKeys,
+	})
+}
+
+func runKeys(cli cliContext, args []string) error {
+	if len(args) > 0 {
+		if sub, ok := keysCommands[args[0]]; ok {
+			return sub.run(cli, args[1:])
+		}
 	}
+	names := make([]string, 0, len(keysCommands))
+	for name := range keysCommands {
+		names = append(names, "'outpost keys "+name+"'")
+	}
+	slices.Sort(names)
+	return fmt.Errorf("expected %s", strings.Join(names, " or "))
+}
+
+func runKeysResetUnreadable(cli cliContext, args []string) error {
 	flags := flag.NewFlagSet("keys reset-unreadable", flag.ContinueOnError)
-	flags.SetOutput(stderr)
+	flags.SetOutput(cli.stderr)
 	configPath := flags.String("config", "", "Path to optional outpost.toml configuration file")
 	confirm := flags.Bool("confirm", false, "Permanently discard unreadable credentials and reset affected TOTP enrollments")
 	flags.Usage = func() {
-		fmt.Fprintln(stderr, "Usage: outpost keys reset-unreadable [--config outpost.toml] --confirm")
-		fmt.Fprintln(stderr, "Stop Outpost and restore any Master Keys you still have before running recovery.")
+		fmt.Fprintln(cli.stderr, "Usage:", keysResetUnreadableUsage)
+		fmt.Fprintln(cli.stderr, "Stop Outpost and restore any Master Keys you still have before running recovery.")
 		flags.PrintDefaults()
 	}
-	if err := flags.Parse(args[1:]); err != nil {
+	if err := flags.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return nil
 		}
@@ -41,7 +75,7 @@ func runKeys(args []string, stdout, stderr io.Writer) error {
 		return errors.New("recovery permanently discards unreadable credentials and resets affected TOTP enrollments; re-run with --confirm to proceed")
 	}
 
-	cfg, err := config.Resolve(config.Input{Env: config.EnvMapFromOS(), TOMLPath: *configPath})
+	cfg, err := config.Resolve(config.Input{Env: cli.env, TOMLPath: *configPath})
 	if err != nil {
 		return err
 	}
@@ -65,7 +99,7 @@ func runKeys(args []string, stdout, stderr io.Writer) error {
 		return fmt.Errorf("load Master Key for recovery (fix configured key material first): %w", err)
 	}
 
-	ctx := context.Background()
+	ctx := cli.ctx
 	store, err := db.Open(ctx, db.OpenOptions{DataDir: cfg.DataDir})
 	if err != nil {
 		return err
@@ -78,13 +112,13 @@ func runKeys(args []string, stdout, stderr io.Writer) error {
 	if err != nil {
 		return err
 	}
-	_, err = fmt.Fprintf(stdout, "Reset %d unreadable DEKs, cleared TOTP for %d Users, and revoked %d App Passwords.\n",
+	_, err = fmt.Fprintf(cli.stdout, "Reset %d unreadable DEKs, cleared TOTP for %d Users, and revoked %d App Passwords.\n",
 		result.DEKs, result.TOTP, result.AppPasswords)
 	if err != nil {
 		return err
 	}
 	if result.OIDCClientSecret {
-		_, err = fmt.Fprintln(stdout, "Removed the stored OIDC client secret. If your provider requires it, configure the secret before relying on OIDC sign-in.")
+		_, err = fmt.Fprintln(cli.stdout, "Removed the stored OIDC client secret. If your provider requires it, configure the secret before relying on OIDC sign-in.")
 	}
 	return err
 }
