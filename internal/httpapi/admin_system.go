@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"reflect"
+	"time"
 
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/go-chi/chi/v5"
@@ -16,9 +17,36 @@ import (
 // SystemOverview is the OpenAPI-named response body of GET /api/v1/admin/system/overview.
 type SystemOverview system.Overview
 
+// SystemReading is the OpenAPI-named monitoring reading returned in
+// GET /api/v1/admin/system/readings and emitted as "system.reading" on
+// GET /api/v1/admin/events.
+type SystemReading system.Reading
+
+// SystemTotals is the OpenAPI-named running totals summary since Instance start-up.
+type SystemTotals system.Totals
+
 type getAdminSystemOverviewOutput struct {
 	CacheControl string `header:"Cache-Control"`
 	Body         SystemOverview
+}
+
+// AdminSystemReadingsResponseBody is the payload of GET /api/v1/admin/system/readings.
+type AdminSystemReadingsResponseBody struct {
+	Readings        []SystemReading `json:"readings" nullable:"false" doc:"In-memory monitoring readings in chronological order (oldest to newest). History starts fresh after every restart."`
+	Capacity        int             `json:"capacity" minimum:"1" doc:"Maximum number of readings retained in the 24-hour in-memory ring buffer (1,440)."`
+	IntervalSeconds int             `json:"interval_seconds" minimum:"1" doc:"Sampling cadence in seconds (60)."`
+	StartedAt       time.Time       `json:"started_at" doc:"Timestamp when the monitoring sampler started (UTC RFC 3339)."`
+	LatestSeq       int64           `json:"latest_seq" minimum:"0" doc:"Sequence number of the newest recorded reading, or 0 when the buffer is empty."`
+	Totals          SystemTotals    `json:"totals" doc:"Monotonic running totals accumulated since start-up."`
+}
+
+type getAdminSystemReadingsInput struct {
+	SinceSeq int64 `query:"since_seq" required:"false" minimum:"0" doc:"Return only readings strictly after this sequence number."`
+}
+
+type getAdminSystemReadingsOutput struct {
+	CacheControl string `header:"Cache-Control"`
+	Body         AdminSystemReadingsResponseBody
 }
 
 // AdminSystemLogsResponseBody is the payload of GET /api/v1/admin/system/logs.
@@ -75,6 +103,39 @@ func registerAdminSystem(adminRoot chi.Router, api, adminAPI, _ huma.API, deps D
 		}, nil
 	})
 
+	readingsOp := accountOperation("getAdminSystemReadings", http.MethodGet, "/api/v1/admin/system/readings", "Read 24-hour in-memory Instance monitoring readings", adminTag)
+	readingsOp.Description = "Returns the 24-hour in-memory ring buffer of 1-minute monitoring readings (processor, resident and Go heap memory, goroutines, uptime, database and backup-folder size, free local space, HTTP request status classes, ingress/egress bytes, and background sync throughput) plus monotonic running totals. Totals only — never client addresses, paths with IDs, or per-User records."
+	readingsOp.Errors = []int{http.StatusServiceUnavailable}
+	huma.Register(adminAPI, readingsOp, func(_ context.Context, input *getAdminSystemReadingsInput) (*getAdminSystemReadingsOutput, error) {
+		var svc *system.Service
+		if deps.System != nil {
+			svc = deps.System()
+		}
+		var sampler *system.Sampler
+		if svc != nil {
+			sampler = svc.Sampler()
+		}
+		if sampler == nil {
+			return nil, NewProblem(http.StatusServiceUnavailable, "service_unavailable", "system monitoring sampler unavailable")
+		}
+		snap := sampler.Snapshot(input.SinceSeq)
+		readings := make([]SystemReading, len(snap.Readings))
+		for i, r := range snap.Readings {
+			readings[i] = SystemReading(r)
+		}
+		return &getAdminSystemReadingsOutput{
+			CacheControl: "no-store",
+			Body: AdminSystemReadingsResponseBody{
+				Readings:        readings,
+				Capacity:        snap.Capacity,
+				IntervalSeconds: snap.IntervalSeconds,
+				StartedAt:       snap.StartedAt,
+				LatestSeq:       snap.LatestSeq,
+				Totals:          SystemTotals(snap.Totals),
+			},
+		}, nil
+	})
+
 	logsOp := accountOperation("getAdminSystemLogs", http.MethodGet, "/api/v1/admin/system/logs", "Read recent redacted Instance log tail", adminTag)
 	logsOp.Description = "Returns redacted log entries held in the 1,000-entry in-memory tail buffer, optionally filtered by level, subsystem, and sequence cursor."
 	huma.Register(adminAPI, logsOp, func(_ context.Context, input *getAdminSystemLogsInput) (*getAdminSystemLogsOutput, error) {
@@ -123,14 +184,18 @@ func registerAdminStreamOpenAPISchemas(api huma.API) {
 	reg := oas.Components.Schemas
 
 	logEntryRef := reg.Schema(reflect.TypeFor[logging.LogEntry](), true, "LogEntry")
+	overviewRef := reg.Schema(reflect.TypeFor[SystemOverview](), true, "SystemOverview")
+	readingRef := reg.Schema(reflect.TypeFor[SystemReading](), true, "SystemReading")
 	authExpiredRef := registerNamedSchema[adminstream.AdminAuthExpiredEvent](reg, "AdminAuthExpiredEvent")
 	problemRef := reg.Schema(reflect.TypeFor[Problem](), true, "Problem")
 
 	reg.Map()["AdminEventEnvelope"] = &huma.Schema{
 		Title:       "AdminEventEnvelope",
-		Description: "Union of JSON event data payloads emitted on GET /api/v1/admin/events (event: log.entry, auth.expired; extended by later System and Jobs tickets with system.overview, system.reading, and job.updated).",
+		Description: "Union of JSON event data payloads emitted on GET /api/v1/admin/events (event: log.entry, system.overview, system.reading, auth.expired; extended by the Jobs ticket with job.updated).",
 		OneOf: []*huma.Schema{
 			logEntryRef,
+			overviewRef,
+			readingRef,
 			authExpiredRef,
 		},
 	}
@@ -142,7 +207,7 @@ func registerAdminStreamOpenAPISchemas(api huma.API) {
 		Get: &huma.Operation{
 			OperationID: "streamAdminEvents",
 			Summary:     "Stream live Admin telemetry and log events via Server-Sent Events",
-			Description: "Dedicated Admin-only SSE stream separate from the per-User Workspace stream. Emits redacted log.entry records (and Instance telemetry/job events) plus ': ping' keepalives every 25s.",
+			Description: "Dedicated Admin-only SSE stream separate from the per-User Workspace stream. Emits redacted log.entry records, 1-minute system.reading and system.overview snapshots, and Instance job events plus ': ping' keepalives every 25s.",
 			Tags:        []string{adminTag},
 			Security:    authenticatedSecurity,
 			Responses: map[string]*huma.Response{

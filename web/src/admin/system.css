@@ -165,8 +165,13 @@
   }
 
   .admin-system-chart-axis {
-    @apply flex justify-between font-mono text-[0.7rem] tabular-nums;
+    @apply flex items-baseline justify-between gap-2 font-mono text-[0.7rem] tabular-nums;
     color: var(--text-muted);
+  }
+
+  .admin-system-chart-summary {
+    @apply min-w-0 text-center;
+    overflow-wrap: anywhere;
   }
 
   .admin-system-table-wrap {
