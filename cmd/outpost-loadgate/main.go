@@ -59,7 +59,8 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) (int, err
 	fs.IntVar(&seed.Notes, "notes", seed.Notes, "Seeded Notes")
 	fs.IntVar(&seed.Events, "events", seed.Events, "Seeded Calendar events")
 	fs.IntVar(&seed.Contacts, "contacts", seed.Contacts, "Seeded Contacts")
-	fs.IntVar(&load.MinSamples, "min-samples", load.MinSamples, "Least requests per list or search worker")
+	limits := loadgate.DefaultLimits()
+	fs.IntVar(&limits.MinLatencySamples, "min-samples", limits.MinLatencySamples, "Fewest list and fewest search requests, each, made while mail sync and the upload run")
 	if err := fs.Parse(args); err != nil {
 		return 2, err
 	}
@@ -116,7 +117,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) (int, err
 		ColdStarts:  *coldStarts,
 		Seed:        seed,
 		Load:        load,
-		Limits:      loadgate.DefaultLimits(),
+		Limits:      limits,
 		Budgets:     budgets,
 		BudgetErr:   budgetErr,
 		Progress:    stderr,
@@ -130,17 +131,15 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) (int, err
 	printSummary(stdout, results, *resultsPath)
 
 	if *record {
+		if failed := results.FailedBesidesLatency(); len(failed) > 0 {
+			return 1, fmt.Errorf("baseline not recorded: %s failed", strings.Join(failed, ", "))
+		}
 		baseline.Record(*runner, results.BaselineEntry)
 		if err := baseline.Save(*baselinePath); err != nil {
 			return 1, err
 		}
 		fmt.Fprintf(stdout, "Recorded the %s baseline in %s: list P95 %.1f ms, search P95 %.1f ms\n",
 			*runner, *baselinePath, results.BaselineEntry.ListP95MS, results.BaselineEntry.SearchP95MS)
-		for _, c := range results.Checks {
-			if !c.Pass && c.Name != "list_p95" && c.Name != "search_p95" {
-				return 1, errors.New("baseline recorded, but other checks failed")
-			}
-		}
 		return 0, nil
 	}
 	if !results.Pass {
@@ -163,6 +162,9 @@ func printSummary(w io.Writer, r *loadgate.Results, resultsPath string) {
 	}
 	for _, line := range r.BusyLines {
 		fmt.Fprintf(w, "  busy: %s\n", line)
+	}
+	for _, line := range r.JobRetryLines {
+		fmt.Fprintf(w, "  job retry: %s\n", line)
 	}
 	for _, line := range r.HTTPErrorLines {
 		fmt.Fprintf(w, "  request error: %s\n", line)

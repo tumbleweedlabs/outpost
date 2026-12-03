@@ -16,6 +16,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -23,13 +24,14 @@ import (
 type LoadSize struct {
 	ListWorkers   int
 	SearchWorkers int
-	// MinSamples is how many requests each latency worker makes at least; it
-	// keeps going past that until the mail sync, upload and fan-out finish.
-	MinSamples   int
-	Subscribers  int
+	Subscribers   int
+	// MailMessages is how many new messages each mail sync round delivers.
 	MailMessages int
-	UploadBytes  int
-	ChunkBytes   int
+	// MaxMailRounds caps the sync rounds run while the latency workers
+	// gather their samples.
+	MaxMailRounds int
+	UploadBytes   int
+	ChunkBytes    int
 }
 
 // DefaultLoadSize is the load a release candidate is held to.
@@ -37,9 +39,9 @@ func DefaultLoadSize() LoadSize {
 	return LoadSize{
 		ListWorkers:   4,
 		SearchWorkers: 4,
-		MinSamples:    100,
 		Subscribers:   8,
 		MailMessages:  200,
+		MaxMailRounds: 50,
 		UploadBytes:   16 << 20,
 		ChunkBytes:    4 << 20,
 	}
@@ -83,6 +85,16 @@ func (l *latencies) add(path string, d time.Duration) {
 	l.byPath[path] = append(l.byPath[path], d)
 }
 
+func (l *latencies) count() int {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	n := 0
+	for _, samples := range l.byPath {
+		n += len(samples)
+	}
+	return n
+}
+
 func (l *latencies) summary() LatencySummary {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -101,7 +113,12 @@ func (l *latencies) summary() LatencySummary {
 
 // runLoad runs mail sync, a resumable upload, list and search traffic and
 // several SSE subscribers at once, and records the outcome in r.
-func runLoad(ctx context.Context, c *Client, fm *fakeMail, size LoadSize, r *Results, say func(string, ...any)) {
+//
+// The upload starts only once the Instance has accepted the first mail sync,
+// and mail sync rounds keep going until the upload is done and the latency
+// workers have minSamples each, so the two always overlap. A latency sample
+// counts only when its request started while that load was running.
+func runLoad(ctx context.Context, c *Client, fm *fakeMail, size LoadSize, minSamples int, r *Results, say func(string, ...any)) {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	token := "lg" + randomHex(5)
@@ -115,40 +132,67 @@ func runLoad(ctx context.Context, c *Client, fm *fakeMail, size LoadSize, r *Res
 	}
 
 	var listLat, searchLat latencies
-	stop := make(chan struct{})
+	var loading atomic.Bool
+	loading.Store(true)
 	var workers sync.WaitGroup
-	for i := range size.ListWorkers {
+	worker := func(lat *latencies, path func(n int) string) {
 		workers.Go(func() {
-			for n := 0; ctx.Err() == nil && (n < size.MinSamples || !closed(stop)); n++ {
-				path := listPaths[(i+n)%len(listPaths)]
-				if d, err := c.Timed(ctx, path); err == nil {
-					listLat.add(path, d)
+			for n := 0; ctx.Err() == nil && loading.Load(); n++ {
+				p := path(n)
+				if d, err := c.Timed(ctx, p); err == nil {
+					lat.add(p, d)
 				}
 			}
 		})
 	}
+	for i := range size.ListWorkers {
+		worker(&listLat, func(n int) string { return listPaths[(i+n)%len(listPaths)] })
+	}
 	for i := range size.SearchWorkers {
-		workers.Go(func() {
-			for n := 0; ctx.Err() == nil && (n < size.MinSamples || !closed(stop)); n++ {
-				path := searchPaths[(i+n)%len(searchPaths)] + searchTerms[(i*3+n)%len(searchTerms)]
-				if d, err := c.Timed(ctx, path); err == nil {
-					searchLat.add(path, d)
-				}
-			}
+		worker(&searchLat, func(n int) string {
+			return searchPaths[(i+n)%len(searchPaths)] + searchTerms[(i*3+n)%len(searchTerms)]
 		})
 	}
 
+	var uploadDone atomic.Bool
+	more := func() bool {
+		return !uploadDone.Load() || listLat.count() < minSamples || searchLat.count() < minSamples
+	}
+	syncAccepted := make(chan struct{})
+	mailDone := make(chan struct{})
+	var mailStart, mailEnd, uploadStart, uploadEnd time.Time
 	var uploadedID string
 	var activities sync.WaitGroup
 	activities.Go(func() {
-		r.MailSync = mailSync(ctx, c, fm, token, size.MailMessages)
+		defer close(mailDone)
+		r.MailSync, mailStart = mailSync(ctx, c, fm, token, size.MailMessages, size.MaxMailRounds, syncAccepted, more)
+		mailEnd = time.Now()
 		say("mail sync: %s%s", r.MailSync.Detail, r.MailSync.Error)
 	})
 	activities.Go(func() {
+		defer uploadDone.Store(true)
+		select {
+		case <-syncAccepted:
+		case <-mailDone:
+			select {
+			case <-syncAccepted:
+			default:
+				r.Upload = ActivityResult{Error: "skipped: mail sync never started"}
+				return
+			}
+		}
+		uploadStart = time.Now()
 		r.Upload, uploadedID = resumableUpload(ctx, c, token, size.UploadBytes, size.ChunkBytes)
+		uploadEnd = time.Now()
 		say("upload: %s%s", r.Upload.Detail, r.Upload.Error)
 	})
 	activities.Wait()
+	loading.Store(false)
+	if !uploadStart.IsZero() && !mailStart.IsZero() {
+		if overlap := minTime(mailEnd, uploadEnd).Sub(maxTime(mailStart, uploadStart)); overlap > 0 {
+			r.ConcurrentMS = millis(overlap)
+		}
+	}
 
 	if uploadedID != "" && r.MailSync.Error == "" {
 		r.FanOut = fan.wait(ctx, uploadedID)
@@ -157,7 +201,6 @@ func runLoad(ctx context.Context, c *Client, fm *fakeMail, size LoadSize, r *Res
 	}
 	say("fan-out: %s%s", r.FanOut.Detail, r.FanOut.Error)
 
-	close(stop)
 	workers.Wait()
 	r.List = listLat.summary()
 	r.Search = searchLat.summary()
@@ -165,28 +208,36 @@ func runLoad(ctx context.Context, c *Client, fm *fakeMail, size LoadSize, r *Res
 		r.List.P95MS, r.List.Samples, r.Search.P95MS, r.Search.Samples)
 }
 
-func closed(ch <-chan struct{}) bool {
-	select {
-	case <-ch:
-		return true
-	default:
-		return false
+func minTime(a, b time.Time) time.Time {
+	if a.Before(b) {
+		return a
 	}
+	return b
 }
 
-// mailSync adds messages to the fake mail server, asks the Instance to sync
-// and waits, on SSE signals, until mail search finds every one of them.
-func mailSync(ctx context.Context, c *Client, fm *fakeMail, token string, count int) ActivityResult {
+func maxTime(a, b time.Time) time.Time {
+	if a.After(b) {
+		return a
+	}
+	return b
+}
+
+// mailSync runs sync rounds: each delivers count new messages to the fake
+// mail server, asks the Instance to sync and waits, on SSE signals, until mail
+// search finds every one of them. It closes accepted once the Instance has
+// accepted the first sync, and starts another round while more reports true.
+// It returns when the first sync was accepted.
+func mailSync(ctx context.Context, c *Client, fm *fakeMail, token string, count, maxRounds int, accepted chan<- struct{}, more func() bool) (ActivityResult, time.Time) {
 	var accounts struct {
 		Items []struct {
 			ID string `json:"id"`
 		} `json:"items"`
 	}
 	if err := c.GetJSON(ctx, "/api/v1/mail/accounts", &accounts); err != nil {
-		return ActivityResult{Error: "list mail accounts: " + err.Error()}
+		return ActivityResult{Error: "list mail accounts: " + err.Error()}, time.Time{}
 	}
 	if len(accounts.Items) == 0 {
-		return ActivityResult{Error: "the seeded Workspace has no Mail Account"}
+		return ActivityResult{Error: "the seeded Workspace has no Mail Account"}, time.Time{}
 	}
 	accountID := accounts.Items[0].ID
 
@@ -197,45 +248,60 @@ func mailSync(ctx context.Context, c *Client, fm *fakeMail, token string, count 
 		default:
 		}
 	}); err != nil {
-		return ActivityResult{Error: "subscribe to mail events: " + err.Error()}
+		return ActivityResult{Error: "subscribe to mail events: " + err.Error()}, time.Time{}
 	}
 
-	now := time.Now().UTC()
-	for i := range count {
-		msg := map[string]any{
-			"username": seedEmail,
-			"mailbox":  "INBOX",
-			"from":     "Load Gate <gate@example.test>",
-			"to":       []string{seedEmail},
-			"subject":  fmt.Sprintf("Load gate %s message %d", token, i+1),
-			"body":     fmt.Sprintf("Message %d of %d delivered by the release load gate (%s).", i+1, count, token),
-			"date":     now.Add(-time.Duration(count-i) * time.Second).Format(time.RFC3339),
+	var started time.Time
+	var first time.Duration
+	rounds := 0
+	for rounds == 0 || (rounds < maxRounds && more()) {
+		rounds++
+		roundToken := fmt.Sprintf("%sx%d", token, rounds)
+		now := time.Now().UTC()
+		for i := range count {
+			msg := map[string]any{
+				"username": seedEmail,
+				"mailbox":  "INBOX",
+				"from":     "Load Gate <gate@example.test>",
+				"to":       []string{seedEmail},
+				"subject":  fmt.Sprintf("Load gate %s message %d", roundToken, i+1),
+				"body":     fmt.Sprintf("Message %d of %d delivered by the release load gate (%s).", i+1, count, roundToken),
+				"date":     now.Add(-time.Duration(count-i) * time.Second).Format(time.RFC3339),
+			}
+			if err := postControl(ctx, fm.ControlURL+"/messages", msg); err != nil {
+				return ActivityResult{Error: fmt.Sprintf("round %d: deliver message %d to fakemail: %v", rounds, i+1, err)}, started
+			}
 		}
-		if err := postControl(ctx, fm.ControlURL+"/messages", msg); err != nil {
-			return ActivityResult{Error: fmt.Sprintf("deliver message %d to fakemail: %v", i+1, err)}
+		roundStart := time.Now()
+		if err := c.PostJSON(ctx, "/api/v1/mail/accounts/"+url.PathEscape(accountID)+"/sync", struct{}{}, nil, http.StatusAccepted); err != nil {
+			return ActivityResult{Error: fmt.Sprintf("round %d: start mail sync: %v", rounds, err)}, started
+		}
+		if rounds == 1 {
+			started = roundStart
+			close(accepted)
+		}
+		for {
+			var found struct {
+				TotalCount int64 `json:"total_count"`
+			}
+			if err := c.GetJSON(ctx, "/api/v1/mail/search?limit=1&q="+roundToken, &found); err != nil {
+				return ActivityResult{Error: fmt.Sprintf("round %d: search synced mail: %v", rounds, err)}, started
+			}
+			if found.TotalCount >= int64(count) {
+				break
+			}
+			select {
+			case <-changed:
+			case <-ctx.Done():
+				return ActivityResult{Error: fmt.Sprintf("round %d: only %d of %d new messages became searchable", rounds, found.TotalCount, count)}, started
+			}
+		}
+		if rounds == 1 {
+			first = time.Since(roundStart)
 		}
 	}
-	syncStart := time.Now()
-	if err := c.PostJSON(ctx, "/api/v1/mail/accounts/"+url.PathEscape(accountID)+"/sync", struct{}{}, nil, http.StatusAccepted); err != nil {
-		return ActivityResult{Error: "start mail sync: " + err.Error()}
-	}
-	for {
-		var found struct {
-			TotalCount int64 `json:"total_count"`
-		}
-		if err := c.GetJSON(ctx, "/api/v1/mail/search?limit=1&q="+token, &found); err != nil {
-			return ActivityResult{Error: "search synced mail: " + err.Error()}
-		}
-		if found.TotalCount >= int64(count) {
-			return ActivityResult{Done: true, Detail: fmt.Sprintf("%d new messages synced and searchable in %s",
-				found.TotalCount, time.Since(syncStart).Round(time.Millisecond))}
-		}
-		select {
-		case <-changed:
-		case <-ctx.Done():
-			return ActivityResult{Error: fmt.Sprintf("only %d of %d new messages became searchable", found.TotalCount, count)}
-		}
-	}
+	return ActivityResult{Done: true, Detail: fmt.Sprintf("%d rounds of %d new messages synced and searchable (first round in %s)",
+		rounds, count, first.Round(time.Millisecond))}, started
 }
 
 func postControl(ctx context.Context, endpoint string, body any) error {

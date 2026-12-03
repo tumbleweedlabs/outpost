@@ -143,6 +143,10 @@ func Run(ctx context.Context, cfg Config) (*Results, error) {
 			return nil, err
 		}
 		inst, took, err := startInstance(ctx, cfg.OutpostBin, env, client, logFile)
+		if inst == nil {
+			logFile.Close()
+			return nil, fmt.Errorf("cold start %d: %w", i+1, err)
+		}
 		if err == nil && i == 0 {
 			err = client.Login(ctx, seedEmail, seedPassword)
 			if err == nil {
@@ -184,6 +188,15 @@ func Run(ctx context.Context, cfg Config) (*Results, error) {
 		}
 	}()
 
+	// Job retries are not logged, so watch for them on the Admin stream for
+	// the whole measured run.
+	var retries JobRetries
+	watchCtx, stopWatching := context.WithCancel(ctx)
+	defer stopWatching()
+	if _, err := client.Subscribe(watchCtx, "/api/v1/admin/events", retries.Observe); err != nil {
+		return nil, fmt.Errorf("measured start: watch job retries: %w", err)
+	}
+
 	idleStart := time.Now()
 	if err := client.WaitIdle(ctx); err != nil {
 		return nil, fmt.Errorf("measured start: %w", err)
@@ -196,7 +209,7 @@ func Run(ctx context.Context, cfg Config) (*Results, error) {
 	say("idle after %s: RSS %.1f MB", time.Duration(r.IdleWaitMS*float64(time.Millisecond)).Round(time.Millisecond), r.IdleRSSMB)
 
 	say("running mail sync, a resumable upload, search and event fan-out together")
-	runLoad(ctx, client, fm, cfg.Load, r, say)
+	runLoad(ctx, client, fm, cfg.Load, cfg.Limits.MinLatencySamples, r, say)
 
 	if err := client.WaitIdle(ctx); err != nil {
 		return nil, fmt.Errorf("after load: %w", err)
@@ -210,12 +223,15 @@ func Run(ctx context.Context, cfg Config) (*Results, error) {
 	}
 	r.FailedJobs = failedAfter - failedBefore
 
+	stopWatching()
 	stopped = true
 	if err := inst.stop(); err != nil {
 		return nil, fmt.Errorf("measured start: %w", err)
 	}
 	collectBusy(inst)
-	r.BusyErrors, r.BusyLines = busy, busyLines
+	busyRetries, allRetries := retries.Counts()
+	r.BusyErrors, r.BusyLines = busy+busyRetries, busyLines
+	r.JobRetries, r.JobRetryLines = allRetries, retries.Lines()
 	r.HTTPErrors, r.HTTPErrorLines = client.Errors()
 
 	r.FinishedAt = time.Now().UTC()
