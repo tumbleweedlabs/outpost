@@ -1,11 +1,12 @@
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Ellipsis, FolderInput, Trash2, UserRound, X } from 'lucide-react';
+import { ChevronLeft, Ellipsis, FolderInput, Library, Plus, Trash2, UserRound, X } from 'lucide-react';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useBlocker } from '@tanstack/react-router';
 import { apiClient } from '../api/client';
 import { APIError, checkResponse, requireData } from '../api/result';
 import type { components } from '../api/schema';
 import { ConfirmDialog } from '../components/ui/confirm-dialog';
+import { Sheet } from '../components/ui/sheet';
 import { IconButton } from '../components/ui/icon-button';
 import { Menu, MenuItem, MenuLinkItem, MenuTrigger } from '../components/ui/menu';
 import { preferencesQuery } from '../api/queries';
@@ -17,7 +18,7 @@ import { pillars } from '../shell/pillars';
 import { AddressBookSidebar, contactCount } from './address-book-sidebar';
 import { AddToGroupMenu, GroupAssignment, groupSelectionLimit, refreshContactGroups, useBookGroups } from './contact-groups';
 import { ContactCard } from './contact-card';
-import { ContactForm } from './contact-form';
+import { ContactForm, usePhone } from './contact-form';
 import { BulkContactDialog, selectionLabel, type AddressBook, type BulkAction } from './contact-bulk-dialog';
 import { ContactImport, ExportSelectedContacts, type ContactImportHandle } from './contact-transfer';
 import { ContactList, displayName, type ContactListHandle, type ContactSort } from './contact-list';
@@ -55,6 +56,9 @@ export function ContactsPage({ userID, contactID, onSelectContact, query, onQuer
   const [selecting, setSelecting] = useState(false);
   const [formRevision, setFormRevision] = useState(0);
   const [mode, setMode] = useState<'new' | 'edit'>();
+  // A phone shows the list or the card full screen, and the Address Books in a sheet.
+  const phone = usePhone();
+  const [listsOpen, setListsOpen] = useState(false);
   const importer = useRef<ContactImportHandle>(null);
   const books = useInfiniteQuery({
     queryKey: [...root, 'books'],
@@ -319,7 +323,34 @@ export function ContactsPage({ userID, contactID, onSelectContact, query, onQuer
     : 'Could not confirm the result. Check the Address Book before trying again.';
 
   const { groups } = useBookGroups(groupScope);
-  const shownCount = groupID ? groups.find(({ id }) => id === groupID)?.member_count : sourceBook?.contact_count;
+  const shownGroup = groupID ? groups.find(({ id }) => id === groupID) : undefined;
+  const shownCount = groupID ? shownGroup?.member_count : sourceBook?.contact_count;
+  const detailShown = !!(contactID || mode);
+  // Back on a phone returns to where the list was. The page scrolls, so its
+  // position is noted while the list shows and put back when the card closes.
+  const listScroll = useRef(0);
+  useEffect(() => {
+    if (!phone || detailShown) return;
+    const note = () => { listScroll.current = window.scrollY; };
+    window.addEventListener('scroll', note, { passive: true });
+    return () => window.removeEventListener('scroll', note);
+  }, [phone, detailShown]);
+  const shownBefore = useRef(detailShown);
+  const returnTo = useRef('');
+  useLayoutEffect(() => {
+    if (shownBefore.current === detailShown) return;
+    shownBefore.current = detailShown;
+    if (phone) window.scrollTo({ top: detailShown ? 0 : listScroll.current });
+    // Back puts focus on the row that was open, without scrolling past it.
+    if (!detailShown && returnTo.current) {
+      listHandle.current?.focus(returnTo.current);
+    }
+    returnTo.current = '';
+  }, [phone, detailShown]);
+  function back() {
+    returnTo.current = contactID;
+    select('');
+  }
 
   async function reloadContact() {
     const latest = detail.isSuccess ? detail : await detail.refetch();
@@ -347,19 +378,37 @@ export function ContactsPage({ userID, contactID, onSelectContact, query, onQuer
     }
   }, overlay !== null || mergeOpen || !!bulkAction || !!moving || !!leaving, contactShortcuts);
 
+  const sidebar = (
+    <AddressBookSidebar userID={userID} books={addressBooks} activeBook={activeBook} groupID={groupID} busy={busy}
+      moreBooks={books.hasNextPage ? { pending: books.isFetchingNextPage, load: () => void books.fetchNextPage() } : undefined}
+      select={(id, book) => { setListsOpen(false); selectGroup(id, book); }}
+      addMembers={(id) => { setListsOpen(false); selectGroup(''); setAssignmentGroupID(id); }}
+      created={(id) => { setListsOpen(false); selectGroup('', id); }}
+      deleted={(id) => {
+        if (id !== activeBook) return;
+        setSelection([]);
+        setGroupID('');
+        select('', '');
+      }} />
+  );
+  const newContact = () => guard(() => { select(''); setMode('new'); });
+  const moreMenu = (
+    <Menu side="bottom" trigger={<MenuTrigger className="ui-icon-button" aria-label="More contact actions">
+      <Ellipsis size={17} aria-hidden="true" />
+    </MenuTrigger>}>
+      <MenuItem className="menu-item" disabled={busy} onClick={() => importer.current?.open()}>
+        {importer.current?.running ? 'View vCard import…' : 'Import vCard…'}
+      </MenuItem>
+      {activeBook && <MenuLinkItem className="menu-item" download
+        href={groupID ? `/api/v1/contact-groups/${groupID}/export` : `/api/v1/address-books/${activeBook}/export`}>
+        {groupID ? 'Export this group' : 'Export address book'}
+      </MenuLinkItem>}
+    </Menu>
+  );
+  const listName = shownGroup?.name ?? sourceBook?.name;
+
   return (
-    <PillarLayout pillar={pillar} sidebar={
-      <AddressBookSidebar userID={userID} books={addressBooks} activeBook={activeBook} groupID={groupID} busy={busy}
-        moreBooks={books.hasNextPage ? { pending: books.isFetchingNextPage, load: () => void books.fetchNextPage() } : undefined}
-        select={selectGroup} addMembers={(id) => { selectGroup(''); setAssignmentGroupID(id); }}
-        created={(id) => selectGroup('', id)}
-        deleted={(id) => {
-          if (id !== activeBook) return;
-          setSelection([]);
-          setGroupID('');
-          select('', '');
-        }} />
-    }>
+    <PillarLayout pillar={pillar} sidebar={phone ? undefined : sidebar}>
       <div className="work-surface contacts-surface">
         {error && <p role="alert">{error.message}</p>}
         {bulk.error && <p className="contact-bulk-feedback" role="alert">{bulkFailure}</p>}
@@ -382,34 +431,34 @@ export function ContactsPage({ userID, contactID, onSelectContact, query, onQuer
             }
           }}
           confirm={(id) => merge.mutate(id)} />}
-        <div className="contacts-panes" data-detail={!!(contactID || mode)}>
+        <div className="contacts-panes" data-detail={detailShown}>
           <section className="contacts-list" aria-label="Contact list">
             <ContactImport handle={importer} userID={userID} books={addressBooks.filter(({ writable }) => writable)} activeBook={activeBook}
               loadBooks={books.hasNextPage ? () => void books.fetchNextPage() : undefined}
               imported={(id) => selectGroup('', id)} />
-            <div className="contacts-list-head">
+            {!phone && <div className="contacts-list-head">
               {!readOnlySource && activeBook && <button type="button" className="primary-button" disabled={busy}
-                onClick={() => guard(() => { select(''); setMode('new'); })}>New contact</button>}
-              <Menu side="bottom" trigger={<MenuTrigger className="ui-icon-button" aria-label="More contact actions">
-                <Ellipsis size={17} aria-hidden="true" />
-              </MenuTrigger>}>
-                <MenuItem className="menu-item" disabled={busy} onClick={() => importer.current?.open()}>
-                  {importer.current?.running ? 'View vCard import…' : 'Import vCard…'}
-                </MenuItem>
-                {activeBook && <MenuLinkItem className="menu-item" download
-                  href={groupID ? `/api/v1/contact-groups/${groupID}/export` : `/api/v1/address-books/${activeBook}/export`}>
-                  {groupID ? 'Export this group' : 'Export address book'}
-                </MenuLinkItem>}
-              </Menu>
-            </div>
+                onClick={newContact}>New contact</button>}
+              {moreMenu}
+            </div>}
             <ContactSearch userID={userID} draft={query} books={addressBooks} setDraft={onQueryChange}
               moreBooks={books.hasNextPage && !books.isFetchingNextPage ? () => void books.fetchNextPage() : undefined}
-              selected={contactID} disabled={busy} onSelect={selectSearchHit} onShowing={setSearchShowing} />
+              selected={contactID} disabled={busy} onSelect={selectSearchHit} onShowing={setSearchShowing}
+              placeholder={phone ? 'Search' : undefined}
+              leading={phone && <button type="button" className="contacts-lists-button" disabled={busy}
+                aria-haspopup="dialog" onClick={() => setListsOpen(true)}>
+                <Library size={17} aria-hidden="true" />Lists
+              </button>}
+              trailing={phone && <>
+                {!readOnlySource && activeBook && <IconButton icon={Plus} label="New contact" disabled={busy} onClick={newContact} />}
+                {moreMenu}
+              </>} />
             {!searchShowing && activeBook && <>
               {readOnlySource && <p>This Address Book is read only. {syncedSource
                 ? 'Its provider does not allow changes, or they are turned off in Settings.'
                 : ''} To change a Contact, select it and copy it to another Address Book.</p>}
               <div className="contacts-list-meta">
+                {phone && listName && <span className="contacts-list-title">{listName}</span>}
                 <span role="status">{shownCount !== undefined && contactCount(shownCount)}</span>
                 <button type="button" className="contacts-select-toggle" aria-pressed={selecting} disabled={busy || (!selecting && rows.length === 0)}
                   onClick={() => setSelecting((on) => !on)}>{selecting ? 'Done' : 'Select'}</button>
@@ -467,10 +516,10 @@ export function ContactsPage({ userID, contactID, onSelectContact, query, onQuer
               )}
               {list.isSuccess && rows.length === 0 && (groupID
                 ? <p>No Contacts in this Group</p>
-                : <EmptyContacts title="No contacts in this Address Book" create={readOnlySource ? undefined : () => guard(() => { select(''); setMode('new'); })}
+                : <EmptyContacts title="No contacts in this Address Book" create={readOnlySource ? undefined : newContact}
                   importing={() => importer.current?.open()} disabled={busy} />)}
               <ContactList key={activeBook + sort + groupID} rows={rows} sort={sort} selected={contactID} disabled={busy || list.isRefetching}
-                selection={selectedIDs} selecting={selecting} handle={listHandle} onToggle={(row) => {
+                selection={selectedIDs} selecting={selecting} handle={listHandle} pageScroll={phone} onToggle={(row) => {
                   bulk.reset();
                   merge.reset();
                   setSelection((current) => current.some(({ id }) => id === row.id)
@@ -485,7 +534,7 @@ export function ContactsPage({ userID, contactID, onSelectContact, query, onQuer
             {!searchShowing && books.isSuccess && !activeBook && !contactID && <p>Create an Address Book to add Contacts.</p>}
           </section>
           <section className="contacts-detail" aria-label="Contact details" ref={detailPane}>
-            {(contactID || mode) && <button className="contacts-back" type="button" disabled={busy} onClick={() => select('')}>Back to Contacts</button>}
+            {detailShown && phone && <IconButton icon={ChevronLeft} label="Back to Contacts" className="contacts-back" disabled={busy} onClick={back} />}
             {changed && <>
               <p role="alert">
                 This Contact changed. Reload it to see the latest version.
@@ -508,7 +557,7 @@ export function ContactsPage({ userID, contactID, onSelectContact, query, onQuer
                   setMoving({ id: card.id, if_match: detail.data!.etag, name: displayName(card) });
                 }} />
             ) : !contactID && !mode && activeBook && <EmptyContacts title="Select a contact"
-              create={readOnlySource ? undefined : () => guard(() => { select(''); setMode('new'); })}
+              create={readOnlySource ? undefined : newContact}
               importing={() => importer.current?.open()} disabled={busy} />}
           </section>
         </div>
@@ -536,6 +585,9 @@ export function ContactsPage({ userID, contactID, onSelectContact, query, onQuer
             if (bulkAction === 'delete') deleteContacts(selection);
             else bulk.mutate({ action: bulkAction, destination });
           }} />}
+        {phone && listsOpen && <Sheet title="Lists" testID="contacts-lists" close={() => setListsOpen(false)}>
+          {sidebar}
+        </Sheet>}
       </div>
     </PillarLayout>
   );
