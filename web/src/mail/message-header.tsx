@@ -43,6 +43,21 @@ function useOwnAddresses(userID: string) {
 }
 
 /**
+ * An address that, when cut short, loses the end of its local part and keeps
+ * the @domain, which says more about who wrote.
+ */
+export function SenderAddress({ address }: { address: string }) {
+  const at = address.lastIndexOf('@');
+  if (at <= 0) return <span className="mail-sender-address" title={address}>{address}</span>;
+  return (
+    <span className="mail-sender-address" title={address}>
+      <span className="mail-sender-local">{address.slice(0, at)}</span>
+      <span className="mail-sender-domain">{address.slice(at)}</span>
+    </span>
+  );
+}
+
+/**
  * The first header line: who sent it, by name, with the address always beside
  * it so a borrowed name can't pass for someone the User knows. The name opens
  * the person menu (write, copy, add to Contacts).
@@ -77,7 +92,7 @@ function SenderName({ userID, person }: { userID: string; person: MailAddress })
       <strong className="mail-header-name">
         <MailPerson userID={userID} person={person}>{formatAddressDisplay(person)}</MailPerson>
       </strong>
-      {showAddress && name && <span className="mail-sender-address" title={address}>{address}</span>}
+      {showAddress && name && <SenderAddress address={address} />}
     </>
   );
 }
