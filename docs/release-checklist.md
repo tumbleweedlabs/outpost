@@ -55,7 +55,7 @@ Publishing the GitHub Release starts the **Publish release** workflow
 2. Checks every setting below, then stops the Instance on the VPS and
    archives its data volume to
    `~/outpost-backups/<volume>/outpost-<UTC time>-before-<tag>.tar.gz`
-   (`scripts/vps-backup`). The newest five archives are kept. A failed backup
+   (`scripts/vps-backup`). The newest three archives are kept. A failed backup
    starts the Instance again and ends the run. A volume name that does not
    exist ends the run before anything is stopped.
 3. Calls Coolify's deploy webhook, which pulls `release` and starts it on the

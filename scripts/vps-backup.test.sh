@@ -275,8 +275,8 @@ test_keeps_the_newest_archives() {
     : >"$OUTPOST_BACKUP_DIR/data/notes.txt"
     : >"$OUTPOST_BACKUP_DIR/data/outpost-20260101T000000Z-stale.tar.gz.partial"
     "$script" backup data before-v0.4.0 >/dev/null
-    [[ $(archives | wc -l) -eq 5 ]] || fail "expected five archives, got: $(archives)"
-    [[ $(archives | head -1) == outpost-20260103T000000Z-before-v0.1.03.tar.gz ]] ||
+    [[ $(archives | wc -l) -eq 3 ]] || fail "expected three archives, got: $(archives)"
+    [[ $(archives | head -1) == outpost-20260105T000000Z-before-v0.1.05.tar.gz ]] ||
         fail "the oldest archive left is $(archives | head -1)"
     assert_contains "$(archives | tail -1)" "before-v0.4.0"
     [[ -e $OUTPOST_BACKUP_DIR/data/notes.txt ]] || fail "another file in the folder was removed"
