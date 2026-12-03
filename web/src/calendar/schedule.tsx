@@ -58,6 +58,7 @@ function EventButton({ item, format, busy, onEvent, selected, style, showTime = 
     className: 'calendar-event',
     'data-nested': nested || undefined,
     'data-selected': !('contactID' in item) && item.event.id === selected || undefined,
+    'data-occurrence': !('contactID' in item) && item.event.recurrence_id || undefined,
     style: { ...calendarColor(item.calendar.color), ...style },
     title: [name, description].join(' · '),
   };

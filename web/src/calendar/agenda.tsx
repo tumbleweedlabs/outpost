@@ -470,9 +470,15 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
     });
   }
 
-  function deleteSelected() {
-    const event = selectedEvent.current;
-    if (!event || event.id !== selected || busy.current || eventForm || calendarForm) return;
+  // Deletes the selected event, or the occurrence of it that has focus, only
+  // while it shows in the current period.
+  function deleteSelected(occurrence?: string) {
+    const opened = selectedEvent.current;
+    if (!opened || opened.id !== selected || busy.current || eventForm || calendarForm) return;
+    const recurrenceID = occurrence ?? opened.recurrence_id;
+    const event = scheduled.find((item): item is ScheduledEvent => !('contactID' in item) &&
+      item.event.id === opened.id && item.event.recurrence_id === recurrenceID)?.event;
+    if (!event) return;
     if (!calendars.data?.some((calendar) => calendar.id === event.calendar_id && !calendar.read_only)) return;
     openEvent(event, { remove: true });
   }
@@ -484,9 +490,10 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
   useEffect(() => {
     const onKey = (key: KeyboardEvent) => {
       if (key.key !== 'Backspace' || key.defaultPrevented || key.altKey || key.ctrlKey || key.metaKey || key.shiftKey) return;
-      if (!(key.target instanceof Element && key.target.closest('.calendar-event[data-selected]'))) return;
+      const card = key.target instanceof Element ? key.target.closest<HTMLElement>('.calendar-event[data-selected]') : null;
+      if (!card) return;
       key.preventDefault();
-      deleteSelectedKey.current();
+      deleteSelectedKey.current(card.dataset.occurrence);
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
@@ -503,17 +510,19 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
       openEvent(event, { timeChange });
       return;
     }
+    let undo: (() => void) | undefined;
     void save(async () => {
       const before = await getCalendarEvent(event.id);
       const changed = await changeEventTiming(event, before, timeChange, clock.zone);
       // Undo puts the old times back on the same event.
-      const body = timeChange.kind === 'resize' ? { end: before.wall_end ?? before.end }
+      // An event that had no end of its own gets none back.
+      const body = timeChange.kind === 'resize' ? { end: before.wall_end ?? '' }
         : { start: before.wall_start, ...(before.wall_end ? { end: before.wall_end } : {}) };
-      showToast({
-        message: timeChange.kind === 'resize' ? 'Event resized' : 'Event moved',
-        action: { label: 'Undo', run: () => void save(async () => { await patchCalendarEvent(changed, body); }, 'grid') },
-      });
-    }, 'grid');
+      undo = () => void save(async () => { await patchCalendarEvent(changed, body); }, 'grid');
+    }, 'grid').then(() => {
+      // Offered once the Calendar has reloaded, so Undo never finds it still saving.
+      if (undo) showToast({ message: timeChange.kind === 'resize' ? 'Event resized' : 'Event moved', action: { label: 'Undo', run: undo } });
+    });
   }
 
   const scheduled = useMemo(() => scheduleEvents(

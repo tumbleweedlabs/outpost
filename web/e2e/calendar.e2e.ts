@@ -472,6 +472,8 @@ test('reads, edits and moves one event in a popover beside it', async ({ page, c
   await expect.poll(async () => (await readEvent(review.id)).calendar_id).toBe(work.id);
 });
 
+const openOverlays = 'dialog[open], [role="dialog"]:not([data-testid="toast"])';
+
 test('deletes at once with Undo that brings back the same event, and never asks for it again', async ({ page, context, origin }) => {
   await post(context, origin, '/auth/setup', admin);
   const calendar = await post<{ id: string }>(context, origin, '/calendars', { name: 'Personal' });
@@ -528,9 +530,41 @@ test('deletes at once with Undo that brings back the same event, and never asks 
   await expect(remove).toHaveAttribute('data-tone', 'danger');
   await remove.click();
   await expect(workout).toHaveCount(0);
-  await toast('Series deleted').getByRole('button', { name: 'Undo' }).click();
+  // The Z key is Undo too.
+  await page.keyboard.press('z');
   await expect(workout).toHaveCount(3);
+  await expect(toast('Series deleted')).toHaveCount(0);
   expect(await eventStatus(series.id)).toBe(200);
+  expect(deletes).toHaveLength(1);
+
+  // Backspace deletes the occurrence that has focus, not the one opened last;
+  // Cancel on its question closes everything and the keys still work.
+  await workout.nth(2).click();
+  await page.keyboard.press('Escape');
+  await workout.nth(0).focus();
+  await page.keyboard.press('Backspace');
+  await expect(confirm).toBeVisible();
+  await confirm.getByRole('button', { name: 'Cancel' }).click();
+  await expect(page.locator(openOverlays)).toHaveCount(0);
+  await workout.nth(0).focus();
+  await page.keyboard.press('Backspace');
+  await confirm.locator('input[value="occurrence"]').check();
+  await confirm.getByRole('button', { name: 'Delete event', exact: true }).click();
+  await expect(workout).toHaveCount(2);
+  await expect(page.locator('.calendar-event[data-occurrence^="2027-03-15"]')).toHaveCount(0);
+  await page.keyboard.press('z');
+  await expect(workout).toHaveCount(3);
+  await expect(toast('Event deleted')).toHaveCount(0);
+
+  // The Delete key does nothing once the selected event is out of view.
+  await workout.nth(0).click();
+  await page.keyboard.press('Escape');
+  await page.getByRole('button', { name: 'Next period' }).click();
+  await expect(workout).toHaveCount(0);
+  await page.keyboard.press('Delete');
+  await expect(page.locator(openOverlays)).toHaveCount(0);
+  await expect(page.getByTestId('toast')).toHaveCount(0);
+  await page.getByRole('button', { name: 'Previous period' }).click();
   expect(deletes).toHaveLength(1);
 
   // Nothing asked for the deleted event again.
