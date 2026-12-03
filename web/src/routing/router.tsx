@@ -157,7 +157,7 @@ const noteDetail = createRoute({
   component: () => null,
 });
 
-type DriveRouteParams = DriveSearchParams & { folder?: string; view?: DriveRouteView; file?: string; preview?: string };
+type DriveRouteParams = DriveSearchParams & { folder?: string; view?: DriveRouteView; file?: string; preview?: string; select?: string };
 const validDriveSearchSorts = new Set<DriveSearchSort>(['relevance', 'newest', 'oldest', 'name', 'size']);
 
 const drive = createRoute({
@@ -178,6 +178,8 @@ const drive = createRoute({
     if (!out.folder && (search.view === 'recent' || search.view === 'starred' || search.view === 'trash' || search.view === 'shared')) {
       out.view = search.view;
     }
+    // A search result's path opens its folder with that item selected.
+    if (typeof search.select === 'string' && search.select && !out.view) out.select = search.select;
     if (typeof search.q === 'string' && search.q.trim()) out.q = search.q;
     if (typeof search.type === 'string' && search.type.trim()) out.type = search.type.trim();
     if (search.scope === 'trash' && out.view !== 'trash') out.scope = 'trash';
@@ -188,7 +190,7 @@ const drive = createRoute({
     return out;
   },
   component: () => {
-    const { folder, view, file, preview, q, type, scope, hidden, sort } = drive.useSearch();
+    const { folder, view, file, preview, select, q, type, scope, hidden, sort } = drive.useSearch();
     return (
       <DriveBrowser
         userID={drive.useRouteContext().user.id}
@@ -196,6 +198,7 @@ const drive = createRoute({
         view={view}
         file={file}
         preview={preview}
+        select={select}
         showHiddenPreview={preview ? hidden : undefined}
         search={{ q, type, scope, hidden: preview ? undefined : hidden, sort }}
       />
