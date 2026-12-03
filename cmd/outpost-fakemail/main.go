@@ -56,6 +56,7 @@ func run(parentCtx context.Context, args []string, stdout io.Writer) error {
 	seedUser := fs.String("user", "alice@example.test", "initial seeded IMAP username (empty to skip)")
 	seedPass := fs.String("password", "test-app-password", "initial seeded IMAP password")
 	smtpMax := fs.Int64("smtp-max-message-bytes", 0, "SIZE the SMTP server advertises and enforces (0 for 50 MB)")
+	smtpAllowNoAuth := fs.Bool("smtp-allow-no-auth", false, "accept SMTP mail without AUTH (unauthenticated relay)")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -81,6 +82,7 @@ func run(parentCtx context.Context, args []string, stdout io.Writer) error {
 		SMTPListenAddr:      *smtpAddr,
 		POP3ListenAddr:      *pop3Addr,
 		SMTPMaxMessageBytes: *smtpMax,
+		SMTPAllowNoAuth:     *smtpAllowNoAuth,
 	})
 	if err != nil {
 		return err
