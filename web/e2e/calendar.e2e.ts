@@ -2,6 +2,20 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { admin, expect, post, profile, regularUser, test } from './instance';
 import type { components } from '../src/api/schema';
+import type { Page } from '@playwright/test';
+
+// Calendar preferences sit under Manage calendars.
+async function openPreferences(page: Page) {
+  await page.getByRole('button', { name: 'Manage calendars', exact: true }).click();
+  await page.getByRole('menuitem', { name: 'Calendar preferences', exact: true }).click();
+  return page.getByRole('dialog', { name: 'Calendar preferences' });
+}
+
+// A calendar's own actions sit in the menu on its row.
+async function calendarAction(page: Page, calendar: string, action: string) {
+  await page.getByRole('button', { name: 'Options for ' + calendar, exact: true }).click();
+  await page.getByRole('menuitem', { name: action, exact: true }).click();
+}
 
 test('navigates Calendar views, lays out timed overlaps and falls back to Agenda', async ({ page, context, origin }) => {
   await post(context, origin, '/auth/setup', admin);
@@ -26,12 +40,13 @@ test('navigates Calendar views, lays out timed overlaps and falls back to Agenda
   const strip = page.getByRole('region', { name: 'All-day and multi-day events' });
   await expect(strip.getByRole('button', { name: 'Trip' })).toBeVisible();
   await expect(strip.getByRole('button', { name: 'Trip' })).toHaveCSS('grid-column', '2 / 4');
-  await page.getByText('Calendar preferences', { exact: true }).click();
-  await page.getByRole('combobox', { name: 'Time zone', exact: true }).selectOption('America/New_York');
-  await page.getByRole('combobox', { name: 'Time format', exact: true }).selectOption('24h');
-  await page.getByRole('combobox', { name: 'Week starts on', exact: true }).selectOption('monday');
-  await page.getByRole('button', { name: 'Save preferences' }).click();
-  await expect(page.getByRole('button', { name: 'Save preferences' })).toBeEnabled();
+  const preferences = await openPreferences(page);
+  await preferences.getByRole('combobox', { name: 'Time zone', exact: true }).selectOption('America/New_York');
+  await preferences.getByRole('combobox', { name: 'Time format', exact: true }).selectOption('24h');
+  await preferences.getByRole('combobox', { name: 'Week starts on', exact: true }).selectOption('monday');
+  await preferences.getByRole('button', { name: 'Save preferences' }).click();
+  await expect(preferences).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Manage calendars', exact: true })).toBeFocused();
   await page.keyboard.press('d');
   await expect(page).toHaveURL(/view=day/);
   const timed = page.getByRole('region', { name: 'Timed events' });
@@ -88,9 +103,11 @@ test('navigates Calendar views, lays out timed overlaps and falls back to Agenda
   await expect(page.getByRole('button', { name: 'First meeting' })).toHaveCount(0);
   await page.reload();
   await expect(visible).not.toBeChecked();
-  await page.getByText('Calendar preferences', { exact: true }).click();
-  await expect(page.getByRole('combobox', { name: 'Week starts on' })).toHaveValue('monday');
-  await expect(page.getByRole('combobox', { name: 'Time zone' })).toHaveValue('America/New_York');
+  const saved = await openPreferences(page);
+  await expect(saved.getByRole('combobox', { name: 'Week starts on' })).toHaveValue('monday');
+  await expect(saved.getByRole('combobox', { name: 'Time zone' })).toHaveValue('America/New_York');
+  await page.keyboard.press('Escape');
+  await expect(saved).toHaveCount(0);
   await visible.click();
   await expect(page.getByRole('button', { name: 'First meeting' })).toBeVisible();
 
@@ -100,14 +117,14 @@ test('navigates Calendar views, lays out timed overlaps and falls back to Agenda
   await expect(page).toHaveURL(/view=month/);
   await page.setViewportSize({ width: 1280, height: 850 });
   await expect(page.getByRole('button', { name: 'Month', exact: true })).toHaveAttribute('aria-pressed', 'true');
-  await page.getByRole('button', { name: 'Edit Personal', exact: true }).click();
+  await calendarAction(page, 'Personal', 'Edit calendar');
   await page.getByLabel('Calendar name').fill('Home Calendar');
   await visible.click();
   await expect(visible).not.toBeChecked();
   await page.getByRole('button', { name: 'Save calendar' }).click();
   await expect(page.getByRole('checkbox', { name: 'Show Home Calendar' })).not.toBeChecked();
 
-  await page.getByRole('button', { name: 'Edit Home Calendar', exact: true }).click();
+  await calendarAction(page, 'Home Calendar', 'Edit calendar');
   await page.getByLabel('Calendar name').fill('Draft Calendar name');
   const endpoint = origin + '/api/v1/calendars/' + calendar.id;
   const latestCalendar = await context.request.get(endpoint);
@@ -122,7 +139,7 @@ test('navigates Calendar views, lays out timed overlaps and falls back to Agenda
   await page.getByRole('button', { name: 'Reload Calendar' }).click();
   await expect(page.getByLabel('Calendar name')).toHaveValue('Renamed elsewhere');
   await page.getByRole('button', { name: 'Cancel', exact: true }).click();
-  await expect(page.getByRole('button', { name: 'Edit Renamed elsewhere', exact: true })).toBeFocused();
+  await expect(page.getByRole('button', { name: 'Options for Renamed elsewhere', exact: true })).toBeFocused();
   await page.keyboard.press('g');
   await page.keyboard.press('d');
   await expect(page).toHaveURL(/\/drive$/);
@@ -234,7 +251,7 @@ test('creates, renames and uses a local Calendar in Agenda', async ({ page, cont
   await page.getByRole('button', { name: 'Create calendar', exact: true }).click();
   await page.getByLabel('Calendar name').fill('Personal');
   await page.getByRole('button', { name: 'Save calendar' }).click();
-  await page.getByRole('button', { name: 'Edit Personal' }).click();
+  await calendarAction(page, 'Personal', 'Edit calendar');
   await page.getByLabel('Calendar name').fill('Home');
   await page.getByLabel('Custom color').fill('#a21caf');
   await page.getByRole('button', { name: 'Save calendar' }).click();
@@ -845,7 +862,8 @@ test('manages a read-only Calendar subscription from Sync & DAV', async ({ page,
   await copy.getByRole('button', { name: 'Copy to Calendar' }).click();
   await expect(eventButton).toHaveCount(2);
 
-  await page.getByRole('link', { name: 'Manage connections' }).click();
+  await page.getByRole('button', { name: 'Manage calendars', exact: true }).click();
+  await page.getByRole('menuitem', { name: 'Subscriptions and sync' }).click();
   await expect(page.getByRole('heading', { name: 'Sync & DAV' })).toBeVisible();
   await expect(page.getByRole('link', { name: 'Manage App Passwords in Security' })).toBeVisible();
   await expect(page.getByText('Server URL', { exact: true })).toBeVisible();
@@ -1052,13 +1070,69 @@ test('names the period in one toolbar row, flags another time zone, and moves ar
     await expect(help).toHaveCount(0);
 
     // A Calendar zone other than the browser's shows as a small badge.
-    await page.getByText('Calendar preferences', { exact: true }).click();
-    await page.getByRole('combobox', { name: 'Time zone', exact: true }).selectOption('Asia/Tokyo');
-    await page.getByRole('button', { name: 'Save preferences' }).click();
+    const preferences = await openPreferences(page);
+    await preferences.getByRole('combobox', { name: 'Time zone', exact: true }).selectOption('Asia/Tokyo');
+    await preferences.getByRole('button', { name: 'Save preferences' }).click();
     const badge = toolbar.locator('.calendar-zone-badge');
     await expect(badge).toHaveText(/GMT\+9/);
     await expect(badge).toHaveAttribute('title', /Tokyo/);
   } finally {
     await context.close();
+  }
+});
+
+test('keeps calendar rows quiet until hovered, with every action two clicks away', async ({ browser, page, context, origin }) => {
+  await post(context, origin, '/auth/setup', admin);
+  const calendar = await post<{ id: string; color: string }>(context, origin, '/calendars', { name: 'Personal' });
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto('/calendar?view=week&date=2027-03-14');
+  const row = page.locator('.calendar-collection-row').filter({ hasText: 'Personal' });
+  const options = page.getByRole('button', { name: 'Options for Personal', exact: true });
+
+  // At rest the row shows its checkbox, colour and name, and no icons.
+  await page.mouse.move(900, 600);
+  await expect(options).toHaveCSS('opacity', '0');
+  await row.hover();
+  await expect(options).toHaveCSS('opacity', '1');
+  await page.mouse.move(900, 600);
+  await expect(options).toHaveCSS('opacity', '0');
+  // Keyboard focus shows it too.
+  await page.getByRole('checkbox', { name: 'Show Personal' }).focus();
+  await expect(options).toHaveCSS('opacity', '1');
+  await expect(page.getByRole('button', { name: 'New calendar', exact: true })).toBeVisible();
+
+  // Colour is one pick in the menu.
+  await options.click();
+  const menu = page.getByRole('menu');
+  await expect(menu.getByRole('menuitem', { name: 'Edit calendar' })).toBeVisible();
+  await expect(menu.getByRole('menuitem', { name: 'Export events' })).toHaveAttribute('href', '/api/v1/calendars/' + calendar.id + '/export');
+  await menu.getByRole('menuitemradio', { name: 'Teal' }).click();
+  await expect(menu).toHaveCount(0);
+  await expect.poll(async () => (await (await context.request.get(origin + '/api/v1/calendars/' + calendar.id)).json() as { color: string }).color).toBe('#0d9488');
+  await expect(row.locator('.calendar-swatch')).toHaveCSS('--calendar-color', '#0d9488');
+  await options.click();
+  await expect(page.getByRole('menuitemradio', { name: 'Teal' })).toBeChecked();
+  await page.keyboard.press('Escape');
+  await expect(options).toBeFocused();
+
+  // Import, sync and preferences share one entry.
+  const manage = page.getByRole('button', { name: 'Manage calendars', exact: true });
+  await manage.click();
+  await expect(page.getByRole('menu').getByRole('menuitem')).toHaveText(['Import events', 'Subscriptions and sync', 'Calendar preferences']);
+  await page.getByRole('menuitem', { name: 'Import events' }).click();
+  const importing = page.getByRole('dialog', { name: 'Import calendar events' });
+  await expect(importing).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(importing).toHaveCount(0);
+  await expect(manage).toBeFocused();
+
+  // On a touch screen, with no hover, the menu button always shows.
+  const touch = await browser.newContext({ hasTouch: true, viewport: { width: 1440, height: 900 }, storageState: await context.storageState() });
+  try {
+    const touchPage = await touch.newPage();
+    await touchPage.goto(origin + '/calendar?view=week&date=2027-03-14');
+    await expect(touchPage.getByRole('button', { name: 'Options for Personal', exact: true })).toHaveCSS('opacity', '1');
+  } finally {
+    await touch.close();
   }
 });
