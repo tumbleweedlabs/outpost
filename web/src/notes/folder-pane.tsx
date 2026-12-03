@@ -8,7 +8,7 @@ import { NoteFolderTree, type FolderNavigation } from './navigation';
 
 /**
  * The folders pane: All notes and Today, the folder tree with note counts,
- * Recently deleted, then an inline New folder row and Tags. On narrow screens the same pane
+ * an inline New folder row, Tags, then Recently deleted. On narrow screens the same pane
  * opens from the folder picker at the top of the note list.
  */
 export function NotesFolderPane({
@@ -31,7 +31,7 @@ export function NotesFolderPane({
   status: ReactNode;
 }) {
   return (
-    <div className="notes-folders-pane">
+    <div className="notes-folders-pane" data-testid="notes-folders-pane">
       {status}
       <nav aria-label="Note Folders" className="notes-folders-nav">
         <ul className="notes-tree">
@@ -55,18 +55,18 @@ export function NotesFolderPane({
           <h2 className="notes-pane-heading">Folders</h2>
           <NoteFolderTree folders={folders} nav={nav} top />
         </>}
-        {onDeleted && <ul className="notes-tree notes-deleted-folder">
-          <li>
-            <div className="notes-folder-row" aria-current={deletedSelected || undefined}>
-              <button type="button" className="notes-folder-button notes-folder-top" aria-current={deletedSelected || undefined} onClick={onDeleted}>
-                <Trash2 size={15} aria-hidden="true" /><span>Recently deleted</span>
-              </button>
-            </div>
-          </li>
-        </ul>}
       </nav>
       {newFolderParent && <NewFolderRow parent={newFolderParent} onCreated={onFolderCreated} />}
       {tags}
+      {onDeleted && <ul className="notes-tree notes-deleted-folder">
+        <li>
+          <div className="notes-folder-row" aria-current={deletedSelected || undefined}>
+            <button type="button" className="notes-folder-button notes-folder-top" aria-current={deletedSelected || undefined} onClick={onDeleted}>
+              <Trash2 size={15} aria-hidden="true" /><span>Recently deleted</span>
+            </button>
+          </div>
+        </li>
+      </ul>}
     </div>
   );
 }

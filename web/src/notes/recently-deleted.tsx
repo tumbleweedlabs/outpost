@@ -4,13 +4,12 @@
  */
 import { useInfiniteQuery, useMutation, useQueryClient, type InfiniteData, type QueryKey } from '@tanstack/react-query';
 import { Folder, RotateCcw, Trash2 } from 'lucide-react';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { apiClient } from '../api/client';
 import { APIError, checkResponse, requireData } from '../api/result';
 import type { components } from '../api/schema';
 import { ConfirmDialog } from '../components/ui/confirm-dialog';
 import { IconButton } from '../components/ui/icon-button';
-import { RelativeTime } from '../components/ui/relative-time';
 import { showToast } from '../components/ui/toast';
 import { isIndexing } from '../drive/listing';
 import { isMarkdownFile } from './api';
@@ -19,6 +18,13 @@ type TrashListing = components['schemas']['TrashListing'];
 type TrashItem = components['schemas']['TrashItem'];
 
 const day = 24 * 60 * 60 * 1000;
+/** Pages loaded before the list stops and offers Load more: 2,000 entries. */
+const autoPages = 10;
+
+/** Days until Trash removes it for good, as Trash counts them: from its expiry, which the server stores. */
+function daysLeft(expiresAt: string, now: number) {
+  return Math.max(0, Math.ceil((new Date(expiresAt).valueOf() - now) / day));
+}
 
 export function deletedNotesKey(userID: string) {
   return ['notes', userID, 'deleted'] as const;
@@ -63,9 +69,18 @@ export function RecentlyDeletedList({ userID, notesPath, canDelete, onRestored }
   const queryClient = useQueryClient();
   const query = useDeletedNotes(userID, notesPath);
   const retention = query.data?.pages[0]?.retention_days ?? 30;
-  // Soonest to expire comes first from the API; the most recently deleted reads better on top.
-  const items = (query.data?.pages.flatMap((page) => page.items ?? []) ?? []).filter(isNoteEntry).reverse();
+  // The API lists the soonest to expire first, so the newest deletion is on
+  // the last page. Load every page (up to a cap) and put the newest on top.
+  const pages = query.data?.pages.length ?? 0;
+  const { hasNextPage, isFetchingNextPage, isError, fetchNextPage } = query;
+  useEffect(() => {
+    if (hasNextPage && !isFetchingNextPage && !isError && pages < autoPages) void fetchNextPage();
+  }, [hasNextPage, isFetchingNextPage, isError, pages, fetchNextPage]);
+  const loadingAll = Boolean(hasNextPage) && pages < autoPages && !isError;
+  const items = (query.data?.pages.flatMap((page) => page.items ?? []) ?? []).filter(isNoteEntry)
+    .sort((a, b) => b.expires_at.localeCompare(a.expires_at));
   const [purging, setPurging] = useState<TrashItem>();
+  const now = Date.now();
 
   const refresh = () => Promise.all([
     queryClient.invalidateQueries({ queryKey: ['notes', userID] }),
@@ -97,16 +112,18 @@ export function RecentlyDeletedList({ userID, notesPath, canDelete, onRestored }
 
   const purge = useMutation({
     mutationFn: async (item: TrashItem) => {
-      checkResponse(await apiClient.DELETE('/api/v1/drive/trash/{id}', { params: { path: { id: item.id } } }));
+      const result = await apiClient.DELETE('/api/v1/drive/trash/{id}', { params: { path: { id: item.id } } });
+      checkResponse(result);
+      return result.response.status === 202;
     },
-    onSuccess: (_, item) => {
+    onSuccess: (queued, item) => {
       setPurging(undefined);
       void refresh();
-      showToast({ message: `Deleted “${displayName(item)}” permanently` });
+      showToast({ message: queued ? 'Deletion queued in Activity & Uploads.' : `Deleted “${displayName(item)}” permanently` });
     },
   });
 
-  if (query.isPending) return <p className="notes-list-status">Loading recently deleted notes…</p>;
+  if (query.isPending || loadingAll && items.length === 0) return <p className="notes-list-status">Loading recently deleted notes…</p>;
   if (isIndexing(query.error)) return <p className="notes-list-status">Indexing notes…</p>;
   if (query.isError && !query.data) return (
     <button type="button" className="secondary-button" onClick={() => void query.refetch()}>Reload recently deleted notes</button>
@@ -119,7 +136,7 @@ export function RecentlyDeletedList({ userID, notesPath, canDelete, onRestored }
         <ul className="notes-list notes-deleted-list" data-testid="notes-deleted-list">
           {items.map((item) => {
             const name = displayName(item);
-            const deleted = new Date(new Date(item.expires_at).valueOf() - retention * day);
+            const left = daysLeft(item.expires_at, now);
             return (
               <li key={item.id} className="notes-list-row notes-deleted-row" data-trash-id={item.id}>
                 <div className="notes-deleted-copy">
@@ -128,7 +145,7 @@ export function RecentlyDeletedList({ userID, notesPath, canDelete, onRestored }
                     <bdi>{name}</bdi>
                   </span>
                   <span className="notes-list-meta">
-                    Deleted <RelativeTime value={deleted} format="day" className="notes-list-time" />
+                    <span className="notes-list-time">{left === 0 ? 'Removed today' : left === 1 ? '1 day left' : `${left} days left`}</span>
                     <span className="notes-deleted-from">from <bdi>{fromFolder(item.original_path)}</bdi></span>
                   </span>
                 </div>
@@ -143,10 +160,10 @@ export function RecentlyDeletedList({ userID, notesPath, canDelete, onRestored }
           })}
         </ul>
       )}
-      {query.hasNextPage && <button type="button" className="secondary-button notes-list-more" disabled={query.isFetchingNextPage}
+      {query.hasNextPage && !loadingAll && <button type="button" className="secondary-button notes-list-more" disabled={query.isFetchingNextPage}
         onClick={() => void query.fetchNextPage()}>{query.isFetchingNextPage ? 'Loading…' : 'Load more'}</button>}
       {purging && <ConfirmDialog title={`Delete “${displayName(purging)}” permanently?`} confirmLabel="Delete permanently" destructive
-        message={purging.kind === 'folder' ? 'The folder and every note in it are removed for good. This can’t be undone.'
+        message={purging.kind === 'folder' ? 'The folder and everything in it, attachments too, are removed for good. This can’t be undone.'
           : 'The note is removed for good. This can’t be undone.'}
         onConfirm={() => purge.mutate(purging)} pending={purge.isPending}
         error={purge.error ? purge.error instanceof APIError ? purge.error.message : 'Could not delete it.' : undefined}

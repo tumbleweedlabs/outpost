@@ -93,7 +93,8 @@ export function NotesPage({ userID, search }: { userID: string; search: NoteSear
   function updateSearch(next: NoteSearchParams, replace = false) {
     void navigate({
       to: noteID ? '/notes/$noteId' : '/notes', params: noteID ? { noteId: noteID } : undefined,
-      search: { ...next, in: search.in }, replace,
+      // A search or tag leaves Recently deleted for the notes it finds.
+      search: { ...next, in: search.in === 'deleted' ? undefined : search.in }, replace,
     });
   }
 
