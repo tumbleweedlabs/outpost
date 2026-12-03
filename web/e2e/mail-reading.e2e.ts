@@ -151,8 +151,8 @@ test('loads older Inbox mail on scroll without skipping or repeating rows when n
     headers: { Origin: origin },
   });
   await expect(syncResp).toBeOK();
-  // Wait for the list to show it: a refresh that lands while Load more is
-  // fetching drops that page and leaves the button to be clicked again.
+  // Wait for the list to show it: a refresh that lands while the next page
+  // is loading drops that page, and the end of the list asks for it again.
   await expect(listPane.getByRole('button', { name: /Arrived mid-scroll/ })).toBeVisible();
 
   // The list asks again by itself and reaches the end, with no click.
@@ -167,6 +167,45 @@ test('loads older Inbox mail on scroll without skipping or repeating rows when n
   expect(new Set(ids).size).toBe(ids.length);
   await expect(listPane.getByRole('button', { name: /Paged message 01/ })).toBeVisible();
   await expect(listPane.getByRole('button', { name: /Paged message 02/ })).toBeVisible();
+});
+
+test('keeps the loaded Inbox rows when older mail fails to load, and loads it on Try again', async ({ page, context, origin, fakeMail }) => {
+  await post(context, origin, '/auth/setup', admin);
+  await setMarkReadDelay(context, origin, 'manual');
+  for (let i = 1; i <= 52; i++) {
+    const label = String(i).padStart(2, '0');
+    await fakeMail.deliverMessage({
+      from: `sender${label}@example.test`,
+      to: [fakeMail.username],
+      subject: `Paged message ${label}`,
+      body: `Message body ${label}`,
+    });
+  }
+  await connectLocalBridgeMailAccount(context, origin, fakeMail, { name: 'Personal' });
+
+  await page.goto('/mail');
+  const listPane = page.getByTestId('mail-list-pane');
+  const listEnd = listPane.locator('.mail-list-end');
+  await expect(listPane.locator('.mail-message-row')).toHaveCount(50);
+
+  // Every request for the second page fails until the test lets it through.
+  let failing = true;
+  await page.route((url) => url.pathname.startsWith('/api/v1/mail/') && url.searchParams.has('cursor'), async (route) => {
+    if (failing) {
+      await route.fulfill({ status: 500, contentType: 'application/problem+json', body: '{"title":"Internal Server Error","status":500}' });
+      return;
+    }
+    await route.continue().catch(() => {});
+  });
+
+  await listEnd.scrollIntoViewIfNeeded();
+  await expect(listEnd).toContainText('Older mail could not be loaded.');
+  await expect(listPane.locator('.mail-message-row')).toHaveCount(50);
+
+  failing = false;
+  await listEnd.getByRole('button', { name: 'Try again' }).click();
+  await expect(listPane.locator('.mail-message-row')).toHaveCount(52);
+  await expect(listEnd).toHaveText('No more mail');
 });
 
 test('switches reading layouts, resizes the split, and keeps the choice on the next visit', async ({ page, context, origin, fakeMail }) => {

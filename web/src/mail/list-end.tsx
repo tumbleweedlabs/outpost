@@ -33,7 +33,8 @@ export function MailListEnd({ list, loading, end }: { list: PagedList; loading: 
     // scrollMargin grows the list's own scroll box; rootMargin would only
     // grow the viewport, which the list never leaves.
     const options: IntersectionObserverInit & { scrollMargin?: string } = { scrollMargin: LOAD_AHEAD };
-    const observer = new IntersectionObserver(([entry]) => setNear(entry?.isIntersecting ?? false), options);
+    // The last entry is the newest: several changes can arrive in one call.
+    const observer = new IntersectionObserver((entries) => setNear(entries.at(-1)?.isIntersecting ?? false), options);
     observer.observe(element);
     return () => observer.disconnect();
   }, []);
