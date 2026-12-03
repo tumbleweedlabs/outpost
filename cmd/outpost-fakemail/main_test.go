@@ -18,7 +18,9 @@ import (
 	"github.com/emersion/go-sasl"
 	"github.com/emersion/go-smtp"
 
+	"github.com/tumbleweedlabs/outpost/internal/app"
 	"github.com/tumbleweedlabs/outpost/internal/mail/fakemail"
+	"github.com/tumbleweedlabs/outpost/internal/seed"
 )
 
 func TestOutpostFakeMailCLIAndControlAPI(t *testing.T) {
@@ -272,5 +274,173 @@ func TestOutpostFakeMailSMTPAllowNoAuth(t *testing.T) {
 	cancel()
 	if err := <-done; err != nil {
 		t.Fatalf("run shutdown: %v", err)
+	}
+}
+
+func TestOutpostFakeMailBulkSeedFlagAndControlAPI(t *testing.T) {
+	t.Parallel()
+
+	// Reject invalid combinations before binding listeners.
+	if err := run(t.Context(), []string{"-bulk-seed", "-5"}, io.Discard); err == nil {
+		t.Fatal("expected error for negative -bulk-seed")
+	}
+	if err := run(t.Context(), []string{"-user", "", "-bulk-seed", "10"}, io.Discard); err == nil {
+		t.Fatal("expected error for -bulk-seed with empty -user")
+	}
+	if err := run(t.Context(), []string{"-bulk-seed", "1", "-bulk-seed-now", "not-a-timestamp"}, io.Discard); err == nil {
+		t.Fatal("expected error for invalid -bulk-seed-now")
+	}
+
+	ctx, cancel := context.WithCancel(t.Context())
+	pr, pw := io.Pipe()
+	done := make(chan error, 1)
+	go func() {
+		done <- run(ctx, []string{
+			"-user", "bulk@example.test",
+			"-password", "bulk-pass",
+			"-bulk-seed", "40",
+			"-bulk-seed-seed", "7",
+			"-bulk-seed-now", "2026-06-15T12:00:00Z",
+		}, pw)
+		_ = pw.Close()
+	}()
+
+	line, err := bufio.NewReader(pr).ReadBytes('\n')
+	if err != nil {
+		cancel()
+		t.Fatalf("read listening line: %v", err)
+	}
+	var ev listeningEvent
+	if err := json.Unmarshal(line, &ev); err != nil {
+		cancel()
+		t.Fatalf("unmarshal listening line %q: %v", string(line), err)
+	}
+	if ev.Seeded != 40 {
+		cancel()
+		t.Fatalf("listening event seeded = %d, want 40", ev.Seeded)
+	}
+
+	// Bulk-seed 15 more into INBOX via POST /messages/bulk.
+	resp, err := http.Post(ev.ControlURL+"/messages/bulk", "application/json",
+		bytes.NewBufferString(`{"username":"bulk@example.test","count":15,"mailbox":"INBOX","seed":9}`))
+	if err != nil {
+		cancel()
+		t.Fatalf("POST /messages/bulk: %v", err)
+	}
+	var bulkRes fakemail.BulkSeedResult
+	err = json.NewDecoder(resp.Body).Decode(&bulkRes)
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusCreated || err != nil {
+		cancel()
+		t.Fatalf("POST /messages/bulk status=%d err=%v", resp.StatusCode, err)
+	}
+	if bulkRes.Count != 15 || bulkRes.Mailboxes["INBOX"] != 15 {
+		cancel()
+		t.Fatalf("POST /messages/bulk result = %+v", bulkRes)
+	}
+
+	// Verify total messages across all mailboxes over IMAP == 55.
+	conn, err := net.Dial("tcp", ev.IMAPAddr)
+	if err != nil {
+		cancel()
+		t.Fatalf("dial IMAP: %v", err)
+	}
+	client := imapclient.New(conn, nil)
+	if err := client.Login("bulk@example.test", "bulk-pass").Wait(); err != nil {
+		_ = client.Close()
+		cancel()
+		t.Fatalf("Login: %v", err)
+	}
+	boxes, err := client.List("", "*", nil).Collect()
+	if err != nil {
+		_ = client.Close()
+		cancel()
+		t.Fatalf("List: %v", err)
+	}
+	total := uint32(0)
+	for _, b := range boxes {
+		sel, err := client.Select(b.Mailbox, &imap.SelectOptions{ReadOnly: true}).Wait()
+		if err != nil {
+			_ = client.Close()
+			cancel()
+			t.Fatalf("Select %s: %v", b.Mailbox, err)
+		}
+		total += sel.NumMessages
+	}
+	_ = client.Logout().Wait()
+	_ = client.Close()
+	if total != 55 {
+		cancel()
+		t.Fatalf("total IMAP messages = %d, want 55", total)
+	}
+
+	// Error cases on POST /messages/bulk.
+	notFound, err := http.Post(ev.ControlURL+"/messages/bulk", "application/json",
+		bytes.NewBufferString(`{"username":"missing@example.test","count":5}`))
+	if err != nil {
+		cancel()
+		t.Fatalf("POST /messages/bulk missing: %v", err)
+	}
+	_ = notFound.Body.Close()
+	if notFound.StatusCode != http.StatusNotFound {
+		cancel()
+		t.Fatalf("missing account status = %d, want 404", notFound.StatusCode)
+	}
+
+	badCount, err := http.Post(ev.ControlURL+"/messages/bulk", "application/json",
+		bytes.NewBufferString(`{"username":"bulk@example.test","count":-1}`))
+	if err != nil {
+		cancel()
+		t.Fatalf("POST /messages/bulk negative: %v", err)
+	}
+	_ = badCount.Body.Close()
+	if badCount.StatusCode != http.StatusBadRequest {
+		cancel()
+		t.Fatalf("negative count status = %d, want 400", badCount.StatusCode)
+	}
+
+	cancel()
+	if err := <-done; err != nil {
+		t.Fatalf("run shutdown: %v", err)
+	}
+}
+
+func TestOutpostFakeMailControlHandlerWithSeeder(t *testing.T) {
+	t.Parallel()
+
+	srv, err := fakemail.Start(fakemail.Options{EnablePlain: true, DisablePOP3: true})
+	if err != nil {
+		t.Fatalf("fakemail.Start: %v", err)
+	}
+	t.Cleanup(func() { _ = srv.Close() })
+	if _, err := srv.AddAccount("seeder@example.test", "seeder-pass"); err != nil {
+		t.Fatal(err)
+	}
+	control := httptest.NewServer(newControlHandler(srv))
+	t.Cleanup(control.Close)
+
+	fastArgon := app.TestArgon2Params()
+	opts := seed.DefaultOptions()
+	opts.DataDir = t.TempDir()
+	opts.Email = "seeder@example.test"
+	opts.Username = "seeder"
+	opts.Emails = 12
+	opts.Files = 2
+	opts.Notes = 2
+	opts.Events = 2
+	opts.Contacts = 2
+	opts.IMAPAddr = srv.PlainAddr()
+	opts.SMTPAddr = srv.SMTPPlainAddr()
+	opts.MailUser = "seeder@example.test"
+	opts.MailPassword = "seeder-pass"
+	opts.MailControlURL = control.URL
+	opts.Argon2Params = &fastArgon
+
+	res, err := seed.Run(t.Context(), opts)
+	if err != nil {
+		t.Fatalf("seed.Run against real fakemail control handler: %v", err)
+	}
+	if res.Counts.MailMessages != 12 {
+		t.Fatalf("MailMessages = %d, want 12", res.Counts.MailMessages)
 	}
 }

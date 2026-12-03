@@ -442,6 +442,9 @@ func (i *Instance) Start(ctx context.Context) error {
 		sseHub.PublishJobUpdated(job)
 		driveSvc.OnS3JobUpdated(job)
 	})
+	jobsMgr.SetOnAdminJobUpdated(func(job jobs.Job) {
+		httpapi.PublishAdminJobUpdated(adminStream, jobsMgr, job)
+	})
 
 	if err := jobs.RegisterMaintenanceJobs(jobsMgr, store, syncSvc, i.clock, i.Config, i.logger); err != nil {
 		_ = i.Close()
