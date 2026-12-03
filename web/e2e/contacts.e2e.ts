@@ -591,7 +591,7 @@ test('merges selected Contacts only after choosing a survivor and confirming', a
   await expect(status).toHaveText('1 matching Contact');
   await expect(page.getByRole('search', { name: 'Search Contacts' }).getByRole('button', { name: /Augusta Lovelace/ })).toBeVisible();
   await search.fill('copy');
-  await expect(status).toHaveText('No matching Contacts');
+  await expect(page.getByRole('search', { name: 'Search Contacts' }).getByText('No contacts match')).toBeVisible();
 });
 
 test('keeps Address Book actions in the sidebar menu and scrolls only the panes', async ({ page, context, origin }) => {
@@ -887,4 +887,66 @@ test('deletes a Contact at once and Undo brings it back untouched', async ({ pag
   await expect.poll(async () => (await context.request.get(contactURL)).status()).toBe(404);
   await expect(page.getByRole('button', { name: 'Neighbors', exact: true })).toHaveAccessibleDescription('0 members');
   expect(missing).toEqual([]);
+});
+
+test('filters the Contact list in place as you type, without blanking it', async ({ page, context, origin }) => {
+  await post(context, origin, '/auth/setup', admin);
+  const book = await post<{ id: string }>(context, origin, '/address-books', { name: 'Friends' });
+  await post(context, origin, '/address-books/' + book.id + '/contacts', {
+    first_name: 'Hedy', last_name: 'Lamarr',
+    details: [{ line: -1, kind: 'TEL', label: 'mobile', value: '+1 (212) 555-0147' }],
+  });
+  await post(context, origin, '/address-books/' + book.id + '/contacts', { first_name: 'Ada', last_name: 'Lovelace', organization: 'Analytical Engines' });
+
+  // Each search answer waits until the test lets it through.
+  const held: Array<() => Promise<void>> = [];
+  await page.route('**/api/v1/contacts/search?*', (route) => {
+    held.push(() => route.continue());
+  });
+  await page.goto('/contacts');
+  const list = page.getByRole('region', { name: 'Contact list' });
+  const search = list.getByRole('searchbox', { name: 'Search Contacts' });
+  const box = list.getByRole('search', { name: 'Search Contacts' });
+  await expect(list.getByRole('button', { name: /Hedy Lamarr/ })).toBeVisible();
+  // One Address Book: no book filter.
+  await search.fill('2125550147');
+  await expect(box.getByRole('combobox', { name: 'Address Book' })).toHaveCount(0);
+
+  // The list stays while the answer is on its way, and typing keeps focus.
+  await expect.poll(() => held.length).toBeGreaterThan(0);
+  await expect(list.getByRole('button', { name: /Ada Lovelace/ })).toBeVisible();
+  await expect(search).toBeFocused();
+  await held.shift()!();
+  const hit = box.getByRole('button', { name: /Hedy Lamarr/ });
+  await expect(hit).toBeVisible();
+  await expect(hit.locator('mark')).not.toHaveCount(0);
+  await expect(box.getByRole('status')).toHaveText('1 matching Contact');
+  await expect(list.getByRole('button', { name: /Ada Lovelace/ })).toHaveCount(0);
+
+  // The next query keeps the old results up until its own arrive.
+  await search.fill('analytical');
+  await expect.poll(() => held.length).toBeGreaterThan(0);
+  await expect(hit).toBeVisible();
+  await held.shift()!();
+  await expect(box.getByRole('button', { name: /Ada Lovelace/ })).toBeVisible();
+  await expect(hit).toHaveCount(0);
+
+  // One clear button, and Escape clears too.
+  await expect(box.getByRole('button', { name: 'Clear search' })).toHaveCount(1);
+  await box.getByRole('button', { name: 'Clear search' }).click();
+  await expect(search).toHaveValue('');
+  await expect(search).toBeFocused();
+  await expect(list.getByRole('button', { name: /Hedy Lamarr/ })).toBeVisible();
+
+  await page.unroute('**/api/v1/contacts/search?*');
+  for (const release of held.splice(0)) await release();
+  await search.fill('nobody-here');
+  await expect(box.getByText('No contacts match')).toBeVisible();
+  await box.getByRole('button', { name: 'Clear search' }).last().click();
+  await expect(search).toHaveValue('');
+  await search.fill('lamarr');
+  await expect(box.getByRole('button', { name: /Hedy Lamarr/ })).toBeVisible();
+  await search.press('Escape');
+  await expect(search).toHaveValue('');
+  await expect(list.getByRole('button', { name: /Ada Lovelace/ })).toBeVisible();
 });

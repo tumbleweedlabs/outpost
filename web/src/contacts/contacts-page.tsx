@@ -181,6 +181,7 @@ export function ContactsPage({ userID, contactID, onSelectContact, query, onQuer
     },
   });
   const heldDeletes = useHeldDeletes();
+  const [searchShowing, setSearchShowing] = useState(false);
   // A link or the browser's back button can point at a Contact being deleted.
   useEffect(() => {
     if (contactID && heldDeletes.has(contactID)) onSelectContact('');
@@ -377,8 +378,8 @@ export function ContactsPage({ userID, contactID, onSelectContact, query, onQuer
             </div>
             <ContactSearch userID={userID} draft={query} books={addressBooks} setDraft={onQueryChange}
               moreBooks={books.hasNextPage && !books.isFetchingNextPage ? () => void books.fetchNextPage() : undefined}
-              selected={contactID} disabled={busy} onSelect={selectSearchHit} />
-            {!query.trim() && activeBook && <>
+              selected={contactID} disabled={busy} onSelect={selectSearchHit} onShowing={setSearchShowing} />
+            {!searchShowing && activeBook && <>
               {readOnlySource && <p>This Address Book is read only. {syncedSource
                 ? 'Its provider does not allow changes, or they are turned off in Settings.'
                 : ''} To change a Contact, select it and copy it to another Address Book.</p>}
@@ -441,7 +442,7 @@ export function ContactsPage({ userID, contactID, onSelectContact, query, onQuer
               {list.hasNextPage && <button type="button" disabled={list.isFetchingNextPage}
                 onClick={() => void list.fetchNextPage()}>Load more Contacts</button>}
             </>}
-            {!query.trim() && books.isSuccess && !activeBook && !contactID && <p>Create an Address Book to add Contacts.</p>}
+            {!searchShowing && books.isSuccess && !activeBook && !contactID && <p>Create an Address Book to add Contacts.</p>}
           </section>
           <section className="contacts-detail" aria-label="Contact details" ref={detailPane}>
             {(contactID || mode) && <button className="contacts-back" type="button" disabled={busy} onClick={() => select('')}>Back to Contacts</button>}
