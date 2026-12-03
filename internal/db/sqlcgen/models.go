@@ -502,22 +502,23 @@ type Invite struct {
 }
 
 type Job struct {
-	ID             string         `json:"id"`
-	WorkspaceID    sql.NullString `json:"workspace_id"`
-	Pool           string         `json:"pool"`
-	Kind           string         `json:"kind"`
-	DedupeKey      sql.NullString `json:"dedupe_key"`
-	PayloadJson    string         `json:"payload_json"`
-	Status         string         `json:"status"`
-	Attempts       int64          `json:"attempts"`
-	MaxAttempts    int64          `json:"max_attempts"`
-	RunAt          string         `json:"run_at"`
-	LeaseOwner     sql.NullString `json:"lease_owner"`
-	LeaseExpiresAt sql.NullString `json:"lease_expires_at"`
-	ProgressJson   sql.NullString `json:"progress_json"`
-	LastError      sql.NullString `json:"last_error"`
-	CreatedAt      string         `json:"created_at"`
-	UpdatedAt      string         `json:"updated_at"`
+	ID                string         `json:"id"`
+	WorkspaceID       sql.NullString `json:"workspace_id"`
+	Pool              string         `json:"pool"`
+	Kind              string         `json:"kind"`
+	DedupeKey         sql.NullString `json:"dedupe_key"`
+	PayloadJson       string         `json:"payload_json"`
+	Status            string         `json:"status"`
+	Attempts          int64          `json:"attempts"`
+	MaxAttempts       int64          `json:"max_attempts"`
+	RunAt             string         `json:"run_at"`
+	LeaseOwner        sql.NullString `json:"lease_owner"`
+	LeaseExpiresAt    sql.NullString `json:"lease_expires_at"`
+	ProgressJson      sql.NullString `json:"progress_json"`
+	LastError         sql.NullString `json:"last_error"`
+	CreatedAt         string         `json:"created_at"`
+	UpdatedAt         string         `json:"updated_at"`
+	CancelRequestedAt sql.NullString `json:"cancel_requested_at"`
 }
 
 type MailAccount struct {

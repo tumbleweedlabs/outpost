@@ -443,6 +443,9 @@ func (i *Instance) Start(ctx context.Context) error {
 		sseHub.PublishJobUpdated(job)
 		driveSvc.OnS3JobUpdated(job)
 	})
+	jobsMgr.SetOnAdminJobUpdated(func(job jobs.Job) {
+		httpapi.PublishAdminJobUpdated(adminStream, jobsMgr, job)
+	})
 
 	if err := jobs.RegisterMaintenanceJobs(jobsMgr, store, syncSvc, i.clock, i.Config, i.logger); err != nil {
 		_ = i.Close()
@@ -612,6 +615,10 @@ func (i *Instance) Start(ctx context.Context) error {
 	}); err != nil {
 		_ = i.Close()
 		return fmt.Errorf("app: register Calendar import job: %w", err)
+	}
+	if err := i.registerRestoreReconcileJob(ctx, jobsMgr, driveSvc, cfg.DataDir); err != nil {
+		_ = i.Close()
+		return fmt.Errorf("app: register restore reconcile job: %w", err)
 	}
 	if err := jobsMgr.Start(context.Background()); err != nil {
 		_ = i.Close()
