@@ -1,6 +1,9 @@
 package config_test
 
 import (
+	"os"
+	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -138,5 +141,93 @@ func TestResolvedSettingRedacted(t *testing.T) {
 	s, _ = cfg.Setting("server.listen_addr")
 	if red, didRedact := s.Redacted(); didRedact || red.Value != ":8080" || red.Type != config.TypeString {
 		t.Errorf("server.listen_addr Redacted() = (%+v, %v), want unchanged :8080 string", red, didRedact)
+	}
+
+	// A password written into a URL is replaced even in a non-secret setting.
+	for value, want := range map[string]string{
+		"https://admin:hunter2-url-secret@files.example.com": "https://admin:%5BREDACTED%5D@files.example.com",
+		"https://files.example.com":                          "",
+		"https://admin@files.example.com":                    "",
+	} {
+		red, didRedact := config.ResolvedSetting{Key: "server.public_url", Value: value}.Redacted()
+		if want == "" {
+			if didRedact || red.Value != value {
+				t.Errorf("Redacted(%q) = (%v, %v), want it unchanged", value, red.Value, didRedact)
+			}
+			continue
+		}
+		if !didRedact || red.Value != want {
+			t.Errorf("Redacted(%q) = (%v, %v), want (%q, true)", value, red.Value, didRedact, want)
+		}
+	}
+}
+
+func TestEffectiveSettingsShowNormalizedValues(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	tomlPath := filepath.Join(dir, "outpost.toml")
+	tomlData := `
+[storage.workspace_local_roots]
+bob = "` + filepath.ToSlash(dir) + `"
+carol = "` + filepath.ToSlash(dir) + `"
+`
+	if err := os.WriteFile(tomlPath, []byte(tomlData), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := config.Resolve(config.Input{
+		TOMLPath: tomlPath,
+		Env: map[string]string{
+			"OUTPOST_DATA_DIR":                     dir,
+			"OUTPOST_LOG_LEVEL":                    " DEBUG ",
+			"OUTPOST_PUBLIC_URL":                   "https://files.example.com/",
+			"OUTPOST_STORAGE_S3_ENDPOINT":          "https://s3.example.com",
+			"OUTPOST_STORAGE_S3_BUCKET":            "env-bucket",
+			"OUTPOST_STORAGE_S3_PREFIX":            "/example/",
+			"OUTPOST_STORAGE_S3_ACCESS_KEY_ID":     "ak",
+			"OUTPOST_STORAGE_S3_SECRET_ACCESS_KEY": "sk",
+			"OUTPOST_WORKSPACE_S3_OVERRIDES":       `{"bob":{"endpoint":"https://bob.example.com","bucket":"bob-bucket","path_style":true,"access_key_id":"bob-ak","secret_access_key":"bob-sk"}}`,
+		},
+	})
+	if err != nil {
+		t.Fatalf("Resolve() error = %v", err)
+	}
+
+	effective := map[string]config.ResolvedSetting{}
+	for _, s := range cfg.EffectiveSettings() {
+		effective[s.Key] = s
+	}
+	if got := len(effective); got != len(cfg.AllSettings()) {
+		t.Fatalf("EffectiveSettings() has %d settings, AllSettings() has %d", got, len(cfg.AllSettings()))
+	}
+	for key, want := range map[string]any{
+		"log.level":           "debug",
+		"server.public_url":   "https://files.example.com",
+		"storage.s3.bucket":   "env-bucket",
+		"storage.s3.prefix":   "example",
+		"storage.s3.endpoint": "https://s3.example.com",
+	} {
+		if got := effective[key].Value; got != want {
+			t.Errorf("effective %s = %#v, want %#v", key, got, want)
+		}
+	}
+
+	// bob's local root from outpost.toml lost to the env S3 override, so only
+	// carol is left, and the S3 overrides map is labelled with its env source.
+	roots := effective["storage.workspace_local_roots"]
+	if !reflect.DeepEqual(roots.Value, map[string]string{"carol": filepath.ToSlash(dir)}) && !reflect.DeepEqual(roots.Value, map[string]string{"carol": dir}) {
+		t.Errorf("effective workspace_local_roots = %#v, want only carol", roots.Value)
+	}
+	if roots.Source != config.SourceTOML {
+		t.Errorf("workspace_local_roots source = %s, want toml", roots.Source)
+	}
+	overrides := effective["storage.workspace_s3_overrides"]
+	if !reflect.DeepEqual(overrides.Value, map[string]string{"bob": "bob-bucket"}) || overrides.Source != config.SourceEnv {
+		t.Errorf("effective workspace_s3_overrides = %#v from %s, want bob from env", overrides.Value, overrides.Source)
+	}
+
+	// The raw values stay as written for the Admin screens.
+	if s, _ := cfg.Setting("storage.s3.prefix"); s.Value != "/example/" {
+		t.Errorf("Setting(storage.s3.prefix) = %#v, want the value as written", s.Value)
 	}
 }
