@@ -27,19 +27,52 @@ WHERE workspace_id = sqlc.arg(workspace_id)
 
 -- name: SetMailMessageLocation :execrows
 -- Moves a message row to a new folder position, only if it is still where the
--- caller last saw it.
+-- caller last saw it. Moving into a placeholder (uidvalidity = 0) saves the
+-- message's known pre-move change counter so settleMove can keep guarding
+-- queued flag writes across the move or restore it if the move fails.
 UPDATE mail_messages
 SET folder_id = sqlc.arg(folder_id),
     uidvalidity = sqlc.arg(uidvalidity),
     uid = sqlc.arg(uid),
+    pre_move_modseq = CASE
+        WHEN sqlc.arg(uidvalidity) = 0 THEN MAX(
+            modseq,
+            COALESCE((
+                SELECT mf.highest_modseq
+                FROM mail_folders mf
+                WHERE mf.workspace_id = mail_messages.workspace_id
+                  AND mf.id = sqlc.arg(from_folder_id)
+            ), 0)
+        )
+        ELSE 0
+    END,
     modseq = 0,
     version = version + 1,
     updated_at = sqlc.arg(updated_at)
-WHERE workspace_id = sqlc.arg(workspace_id)
-  AND id = sqlc.arg(id)
-  AND folder_id = sqlc.arg(from_folder_id)
-  AND uidvalidity = sqlc.arg(from_uidvalidity)
-  AND uid = sqlc.arg(from_uid);
+WHERE mail_messages.workspace_id = sqlc.arg(workspace_id)
+  AND mail_messages.id = sqlc.arg(id)
+  AND mail_messages.folder_id = sqlc.arg(from_folder_id)
+  AND mail_messages.uidvalidity = sqlc.arg(from_uidvalidity)
+  AND mail_messages.uid = sqlc.arg(from_uid);
+
+-- name: SettleMailMessageMove :execrows
+-- Moves a placeholder message row to its settled server position (or back to
+-- its source on a failed move), recording the destination mod-sequence and
+-- move hop history so queued flag writes keep their CONDSTORE guard.
+UPDATE mail_messages
+SET folder_id = sqlc.arg(folder_id),
+    uidvalidity = sqlc.arg(uidvalidity),
+    uid = sqlc.arg(uid),
+    modseq = sqlc.arg(modseq),
+    pre_move_modseq = 0,
+    move_modseq_json = sqlc.arg(move_modseq_json),
+    version = version + 1,
+    updated_at = sqlc.arg(updated_at)
+WHERE mail_messages.workspace_id = sqlc.arg(workspace_id)
+  AND mail_messages.id = sqlc.arg(id)
+  AND mail_messages.folder_id = sqlc.arg(from_folder_id)
+  AND mail_messages.uidvalidity = sqlc.arg(from_uidvalidity)
+  AND mail_messages.uid = sqlc.arg(from_uid);
 
 -- name: GetMailMessageIDAt :one
 SELECT id

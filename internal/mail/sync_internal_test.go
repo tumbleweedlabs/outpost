@@ -218,7 +218,7 @@ func TestApplyFolderDeltaHoldsCheckpointWhenUserActsBeforeTx(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := f.svc.storeMessageFlags(t.Context(), c, acctRow, afterFolder, flagTarget{
+	if err := f.svc.storeMessageFlags(t.Context(), c, nil, acctRow, afterFolder, flagTarget{
 		item: payload.Items[0],
 		row:  msgRow,
 	}, true); err != nil {
