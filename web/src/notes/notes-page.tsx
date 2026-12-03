@@ -71,7 +71,7 @@ export function NotesPage({ userID, search }: { userID: string; search: NoteSear
 
   // `in` in the URL says what the list shows, so reload and Back keep it.
   // A note opened from elsewhere (a link, the palette, Drive) shows its own folder.
-  const [openedNote, setOpenedNote] = useState<{ id: string; parent: string }>();
+  const [openedNote, setOpenedNote] = useState<{ id: string; parent: string; path: string }>();
   const openedParent = noteID && openedNote?.id === noteID ? openedNote.parent : undefined;
   const deletedView = search.in === 'deleted';
   const selectedID = search.in === 'all' || deletedView ? undefined : search.in ?? openedParent ?? root?.id;
@@ -139,12 +139,14 @@ export function NotesPage({ userID, search }: { userID: string; search: NoteSear
     ]);
   }
 
-  // A note made with New note, until it is left: left empty, it is removed.
-  const fresh = useRef<{ id: string; name: string }>(null);
+  // Notes made with New note, until each is opened and then left: one left
+  // empty goes to Trash. `seen` waits for it to open, so a second New note
+  // made before the first one opened does not discard the first.
+  const fresh = useRef<{ id: string; name: string; seen: boolean }[]>([]);
   const createNote = useMutation({
     mutationFn: (parentID: string) => createNoteRequest({ parentID, idempotencyKey: newIdempotencyKey() }),
     onSuccess: (created) => {
-      fresh.current = { id: created.id, name: created.name };
+      fresh.current = [...fresh.current, { id: created.id, name: created.name, seen: false }];
       setFocusTitleID(created.id);
       void refresh();
       void navigate({ to: '/notes/$noteId', params: { noteId: created.id }, search: { in: search.in } });
@@ -178,16 +180,16 @@ export function NotesPage({ userID, search }: { userID: string; search: NoteSear
     }).catch(() => { /* It stays as an empty note; nothing is lost. */ });
   }, [queryClient, userID]);
   useEffect(() => {
-    const made = fresh.current;
-    if (!made || noteID === made.id) return;
-    fresh.current = null;
-    dropBlank(made);
+    const left = fresh.current.filter((made) => made.seen && made.id !== noteID);
+    fresh.current = fresh.current.filter((made) => !left.includes(made));
+    for (const made of fresh.current) if (made.id === noteID) made.seen = true;
+    for (const made of left) dropBlank(made);
   }, [noteID, dropBlank]);
-  // Leaving Notes altogether is leaving the new note too.
+  // Leaving Notes altogether is leaving the new notes too.
   useEffect(() => () => {
-    const made = fresh.current;
-    fresh.current = null;
-    if (made) dropBlank(made);
+    const left = fresh.current;
+    fresh.current = [];
+    for (const made of left) dropBlank(made);
   }, [dropBlank]);
 
   // Pick up where you left off: on a wide screen, arriving at Notes with
@@ -246,6 +248,9 @@ export function NotesPage({ userID, search }: { userID: string; search: NoteSear
     const open = note.id === noteID;
     // Search results are not the folder list, so a deleted result has no neighbour to open.
     const next = searching ? undefined : neighbour(note.id);
+    // Deleting it here is the user's own call, with its own Undo; the
+    // empty-note clean-up stays out of the way.
+    fresh.current = fresh.current.filter((made) => made.id !== note.id);
     if (open) {
       if (editor.current && !(await editor.current.flush())) {
         showToast({ message: 'Finish saving the note before deleting it.', tone: 'error' });
@@ -279,7 +284,9 @@ export function NotesPage({ userID, search }: { userID: string; search: NoteSear
     // The list may be showing the folder, or a folder inside it. Leave it
     // first, through the usual unsaved-edits check, so nothing is typed into
     // a note that is going to Trash with it.
-    const showing = selectedID === folder.id || ancestors.has(folder.id);
+    // The open note may be in it too, while the list shows something else.
+    const holdsOpenNote = Boolean(noteID) && openedNote?.id === noteID && openedNote?.path.startsWith(folder.path + '/');
+    const showing = selectedID === folder.id || ancestors.has(folder.id) || holdsOpenNote;
     if (showing) {
       if (editor.current && !(await editor.current.flush())) {
         showToast({ message: 'Finish saving the note before deleting its folder.', tone: 'error' });
@@ -375,7 +382,7 @@ export function NotesPage({ userID, search }: { userID: string; search: NoteSear
   }
 
   const revealNote = useCallback((note: NoteDocument) => {
-    if (note.parent_id) setOpenedNote({ id: note.id, parent: note.parent_id });
+    if (note.parent_id) setOpenedNote({ id: note.id, parent: note.parent_id, path: note.path });
   }, []);
 
   const folderNav: FolderNavigation = {
