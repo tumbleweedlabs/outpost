@@ -20,8 +20,9 @@ type ctxKey struct{}
 // Options configures the structured Outpost logger.
 type Options struct {
 	Writer io.Writer
-	Level  string // debug, info, warn, error (default info)
-	Format string // json, text (default json)
+	Level  string      // debug, info, warn, error (default info)
+	Format string      // json, text (default json)
+	Tail   *TailBuffer // Optional bounded in-memory ring buffer receiving already-redacted records.
 }
 
 // ParseLevel parses a log level string into a slog.Level.
@@ -60,6 +61,13 @@ func New(opts Options) (*slog.Logger, error) {
 		base = slog.NewTextHandler(w, hOpts)
 	default:
 		return nil, fmt.Errorf("invalid log format %q (expected json or text)", opts.Format)
+	}
+
+	if opts.Tail != nil {
+		base = &teeHandler{
+			primary: base,
+			tail:    newTailHandler(opts.Tail),
+		}
 	}
 
 	return slog.New(&redactingHandler{next: base}), nil
@@ -117,6 +125,7 @@ func RequestIDMiddleware(logger *slog.Logger, nowFn func() time.Time) func(http.
 
 			if logger != nil {
 				logger.InfoContext(ctx, "http request",
+					"subsystem", "http",
 					"request_id", reqID,
 					"method", r.Method,
 					"path", requestLogPath(r.URL.Path),
@@ -211,16 +220,24 @@ func isSensitiveKey(key string) bool {
 
 func sanitizeValue(val slog.Value) slog.Value {
 	val = val.Resolve()
-	if val.Kind() == slog.KindString {
-		s := val.String()
-		lower := strings.ToLower(strings.TrimSpace(s))
-		if strings.HasPrefix(lower, "bearer ") ||
-			strings.HasPrefix(lower, "basic ") ||
-			strings.Contains(s, "op_dav_") {
+	switch val.Kind() {
+	case slog.KindString:
+		if isSensitiveString(val.String()) {
+			return slog.StringValue(RedactedValue)
+		}
+	case slog.KindAny:
+		if err, ok := val.Any().(error); ok && err != nil && isSensitiveString(err.Error()) {
 			return slog.StringValue(RedactedValue)
 		}
 	}
 	return val
+}
+
+func isSensitiveString(s string) bool {
+	lower := strings.ToLower(strings.TrimSpace(s))
+	return strings.HasPrefix(lower, "bearer ") ||
+		strings.HasPrefix(lower, "basic ") ||
+		strings.Contains(s, "op_dav_")
 }
 
 func redactAttr(a slog.Attr, parentSensitive bool) slog.Attr {
@@ -282,4 +299,11 @@ func (h *redactingHandler) WithGroup(name string) slog.Handler {
 		next:           h.next.WithGroup(name),
 		sensitiveGroup: h.sensitiveGroup || isSensitiveKey(name),
 	}
+}
+
+func (h *redactingHandler) tailBuffer() *TailBuffer {
+	if p, ok := h.next.(tailBufferProvider); ok {
+		return p.tailBuffer()
+	}
+	return nil
 }

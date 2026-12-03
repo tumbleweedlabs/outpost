@@ -132,6 +132,66 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/admin/audit-log": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Instance audit log entries
+         * @description Returns a keyset-paginated, read-only list of security and administration audit entries newest first, with optional action, actor, and date-range filters.
+         */
+        get: operations["listAdminAuditLog"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/audit-log/export": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Export filtered audit log entries as JSON or CSV
+         * @description Streams all audit log entries matching the supplied filters (newest first) as a JSON array or CSV attachment.
+         */
+        get: operations["exportAdminAuditLog"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/events": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Stream live Admin telemetry and log events via Server-Sent Events
+         * @description Dedicated Admin-only SSE stream separate from the per-User Workspace stream. Emits redacted log.entry records (and Instance telemetry/job events) plus ': ping' keepalives every 25s.
+         */
+        get: operations["streamAdminEvents"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/admin/invites": {
         parameters: {
             query?: never;
@@ -255,6 +315,41 @@ export interface paths {
         patch: operations["patchOIDCSettings"];
         trace?: never;
     };
+    "/api/v1/admin/settings/smtp": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Outbound SMTP settings */
+        get: operations["getSMTPSettings"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /** Update Outbound SMTP settings */
+        patch: operations["patchSMTPSettings"];
+        trace?: never;
+    };
+    "/api/v1/admin/settings/smtp/test": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Send a test email to the signed-in Admin */
+        post: operations["sendSMTPTestEmail"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/admin/settings/storage": {
         parameters: {
             query?: never;
@@ -357,6 +452,26 @@ export interface paths {
         post?: never;
         /** Remove a provider OAuth application */
         delete: operations["deleteSyncOAuthApplication"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/system/logs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read recent redacted Instance log tail
+         * @description Returns redacted log entries held in the 1,000-entry in-memory tail buffer, optionally filtered by level, subsystem, and sequence cursor.
+         */
+        get: operations["getAdminSystemLogs"];
+        put?: never;
+        post?: never;
+        delete?: never;
         options?: never;
         head?: never;
         patch?: never;
@@ -4067,6 +4182,57 @@ export interface components {
             /** @description Whether this Address Book accepts Contact mutations */
             writable: boolean;
         };
+        AdminAuditLogEntry: {
+            /** @description Audited security or administration action name. */
+            action: string;
+            /** @description Current email address of the acting User when actor_type is user and the account exists. */
+            actor_email?: string;
+            /** @description Actor identifier (User ID, cli, env, system component, or anonymous). */
+            actor_id: string;
+            /** @description Actor category (user, cli, env, system, anonymous). */
+            actor_type: string;
+            /** @description Current username of the acting User when actor_type is user and the account exists. */
+            actor_username?: string;
+            /** @description Trusted client IP observed when the event occurred. */
+            client_ip?: string;
+            /**
+             * Format: date-time
+             * @description Event timestamp (UTC RFC 3339).
+             */
+            created_at: string;
+            /** @description Type-prefixed UUIDv7 audit log identifier (aud_...). */
+            id: string;
+            /** @description Redacted structured event metadata. */
+            metadata: unknown;
+            /** @description Optional target resource identifier. */
+            target_id?: string;
+            /** @description Optional target resource kind. */
+            target_type?: string;
+        };
+        AdminAuditLogPage: {
+            /** @description Distinct audit action names currently recorded on the Instance, sorted alphabetically. Populated on the first page (when cursor is omitted). */
+            actions: string[] | null;
+            /** @description True when additional entries exist beyond this page. */
+            has_more: boolean;
+            /** @description Audit log entries in this page, newest first. */
+            items: components["schemas"]["AdminAuditLogEntry"][] | null;
+            /** @description Opaque cursor for fetching the next page, or null when no more entries exist. */
+            next_cursor: string | null;
+            /**
+             * Format: int64
+             * @description Configured retention period in days before old entries are pruned.
+             */
+            retention_days: number;
+        };
+        AdminAuthExpiredEvent: {
+            /** @description Reason the Admin stream closed due to credential expiration. */
+            reason: string;
+        };
+        /**
+         * AdminEventEnvelope
+         * @description Union of JSON event data payloads emitted on GET /api/v1/admin/events (event: log.entry, auth.expired; extended by later System and Jobs tickets with system.overview, system.reading, and job.updated).
+         */
+        AdminEventEnvelope: components["schemas"]["LogEntry"] | components["schemas"]["AdminAuthExpiredEvent"];
         AdminSettingsOutputBody: {
             etag: string;
             settings: components["schemas"]["GeneralSetting"][] | null;
@@ -4090,6 +4256,27 @@ export interface components {
             threshold_bytes: number;
             /** Format: int64 */
             total_bytes: number;
+        };
+        AdminSystemLogsResponseBody: {
+            /**
+             * Format: int64
+             * @description Maximum number of entries retained in the in-memory log tail buffer.
+             */
+            capacity: number;
+            /** @description Redacted log entries matching the filter in chronological order (oldest to newest). */
+            entries: components["schemas"]["LogEntry"][];
+            /**
+             * Format: int64
+             * @description Sequence number of the newest recorded log entry, or 0 when empty.
+             */
+            latest_seq: number;
+            /** @description Sorted list of subsystems currently present in the in-memory log tail buffer. */
+            subsystems: string[];
+            /**
+             * Format: int64
+             * @description Total number of entries currently held in the in-memory log tail buffer.
+             */
+            total_buffered: number;
         };
         AdminUserPatch: {
             is_admin?: boolean;
@@ -5236,6 +5423,31 @@ export interface components {
             items: components["schemas"]["Item"][] | null;
             /** @description Opaque cursor for fetching the next page, or null when no more items exist. */
             next_cursor: string | null;
+        };
+        LogEntry: {
+            /** @description Redacted structured attributes attached to the record. */
+            attrs?: {
+                [key: string]: string;
+            };
+            /**
+             * @description Normalized log severity level.
+             * @enum {string}
+             */
+            level: "debug" | "info" | "warn" | "error";
+            /** @description Log message. */
+            message: string;
+            /**
+             * Format: int64
+             * @description Monotonic sequence number assigned to this entry since process start.
+             */
+            seq: number;
+            /** @description Outpost subsystem that emitted the record. */
+            subsystem: string;
+            /**
+             * Format: date-time
+             * @description Timestamp when the log record was emitted (UTC RFC 3339).
+             */
+            time: string;
         };
         LoginRequestBody: {
             /** @description Email address or username. */
@@ -7040,6 +7252,60 @@ export interface components {
             skipped?: number;
             /** Format: int64 */
             total: number;
+        };
+        SMTPSettingsPatch: {
+            /** @description Bare email address used as the envelope and header From address. */
+            from_address?: string;
+            /** @description Outbound SMTP hostname or IP address. Send an empty string to disable outbound SMTP. */
+            host?: string;
+            /** @description Optional SMTP authentication password. Send an empty string to clear a stored password. */
+            password?: string;
+            /**
+             * Format: int64
+             * @description Outbound SMTP TCP port (1 to 65535).
+             */
+            port?: number;
+            /**
+             * @description Connection security mode: tls, starttls, or local_bridge (loopback-only plain TCP).
+             * @enum {string}
+             */
+            security?: "tls" | "starttls" | "local_bridge";
+            /** @description Optional SMTP authentication username. Leave empty for unauthenticated relays. */
+            username?: string;
+        };
+        SMTPSettingsView: {
+            /** @description True when both host and from_address are set. */
+            configured: boolean;
+            /** @description Effective envelope and header From email address. */
+            from_address: string;
+            /** @description Effective outbound SMTP hostname or IP address. */
+            host: string;
+            /** @description Field names overridden by OUTPOST_SMTP_* environment variables or outpost.toml. */
+            managed_fields: string[] | null;
+            /** @description True when an SMTP password is configured. */
+            password_set: boolean;
+            /**
+             * Format: int64
+             * @description Effective outbound SMTP TCP port.
+             */
+            port: number;
+            /**
+             * @description Effective connection security mode.
+             * @enum {string}
+             */
+            security: "tls" | "starttls" | "local_bridge";
+            /** @description Effective SMTP authentication username. */
+            username: string;
+        };
+        SMTPTestEmailResult: {
+            /** @description Plain-English failure summary when ok is false. */
+            error?: string;
+            /** @description True when the SMTP server accepted the test email. */
+            ok: boolean;
+            /** @description Signed-in Admin email address the test email was sent to. */
+            recipient: string;
+            /** @description Reply reported by the mail server, including any refusal code and text. */
+            server_response?: string;
         };
         SMTPTestResult: {
             /** Format: int64 */
@@ -9126,6 +9392,205 @@ export interface operations {
             };
         };
     };
+    listAdminAuditLog: {
+        parameters: {
+            query?: {
+                /** @description Opaque keyset pagination cursor from a previous response. */
+                cursor?: string;
+                /** @description Maximum number of entries to return (default 50, max 200). */
+                limit?: number;
+                /** @description Optional exact audit action filter (for example admin.user_created). */
+                action?: string;
+                /** @description Optional case-insensitive actor filter matching User email, username, display name, actor ID, or actor type (for example cli). */
+                actor?: string;
+                /** @description Optional inclusive start date (YYYY-MM-DD, interpreted in timezone) or RFC 3339 timestamp. */
+                from?: string;
+                /** @description Optional inclusive end date (YYYY-MM-DD, interpreted in timezone) or RFC 3339 timestamp. */
+                to?: string;
+                /** @description IANA time zone in which date-only from/to filters are interpreted. */
+                timezone?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AdminAuditLogPage"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    exportAdminAuditLog: {
+        parameters: {
+            query?: {
+                /** @description Export file format (json or csv). */
+                format?: "json" | "csv";
+                /** @description Optional exact audit action filter. */
+                action?: string;
+                /** @description Optional case-insensitive actor filter. */
+                actor?: string;
+                /** @description Optional inclusive start date (YYYY-MM-DD, interpreted in timezone) or RFC 3339 timestamp. */
+                from?: string;
+                /** @description Optional inclusive end date (YYYY-MM-DD, interpreted in timezone) or RFC 3339 timestamp. */
+                to?: string;
+                /** @description IANA time zone in which date-only from/to filters are interpreted. */
+                timezone?: string;
+                /** @description Validate filters and authorization, returning 204 without streaming the export. */
+                check?: boolean;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Streamed JSON or CSV export of matching audit log entries. */
+            200: {
+                headers: {
+                    /** @description Always no-store. */
+                    "Cache-Control"?: string;
+                    /** @description Attachment filename for the requested format. */
+                    "Content-Disposition"?: string;
+                    /** @description Always nosniff. */
+                    "X-Content-Type-Options"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AdminAuditLogEntry"][];
+                    "text/csv": string;
+                };
+            };
+            /** @description Export filter check succeeded (when check=true). No export body was streamed. */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    streamAdminEvents: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Admin Server-Sent Events stream (text/event-stream). */
+            200: {
+                headers: {
+                    /** @description Always no-cache. */
+                    "Cache-Control"?: string;
+                    /** @description Always no to disable reverse-proxy buffering. */
+                    "X-Accel-Buffering"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "text/event-stream": components["schemas"]["AdminEventEnvelope"];
+                };
+            };
+            /** @description Authentication required (RFC 9457 Problem Details). */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Admin role required (RFC 9457 Problem Details). */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
     listAdminInvites: {
         parameters: {
             query?: {
@@ -9554,6 +10019,145 @@ export interface operations {
             };
             /** @description Bad Gateway */
             502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    getSMTPSettings: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SMTPSettingsView"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    patchSMTPSettings: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SMTPSettingsPatch"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SMTPSettingsView"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    sendSMTPTestEmail: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SMTPTestEmailResult"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Too Many Requests */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -10048,6 +10652,45 @@ export interface operations {
             };
             /** @description Internal Server Error */
             500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    getAdminSystemLogs: {
+        parameters: {
+            query?: {
+                /** @description Optional exact log level filter. */
+                level?: "debug" | "info" | "warn" | "error";
+                /** @description Optional case-insensitive subsystem filter (e.g. http, auth, drive, mail, sync). */
+                subsystem?: string;
+                /** @description Return only entries strictly after this sequence number. */
+                since_seq?: number;
+                /** @description Maximum number of newest matching entries to return (default 1000, max 1000). */
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AdminSystemLogsResponseBody"];
+                };
+            };
+            /** @description Error */
+            default: {
                 headers: {
                     [name: string]: unknown;
                 };

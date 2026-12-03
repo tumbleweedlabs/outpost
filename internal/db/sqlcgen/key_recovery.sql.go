@@ -33,6 +33,19 @@ func (q *Queries) ClearStoredOIDCClientSecret(ctx context.Context) (int64, error
 	return result.RowsAffected()
 }
 
+const clearStoredSMTPPassword = `-- name: ClearStoredSMTPPassword :execrows
+DELETE FROM instance_settings
+WHERE key = 'smtp.password' AND value <> ''
+`
+
+func (q *Queries) ClearStoredSMTPPassword(ctx context.Context) (int64, error) {
+	result, err := q.db.ExecContext(ctx, clearStoredSMTPPassword)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
 const deleteAppPasswordsForMasterKey = `-- name: DeleteAppPasswordsForMasterKey :execrows
 DELETE FROM app_passwords WHERE key_id = ?
 `
