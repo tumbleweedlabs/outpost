@@ -21,6 +21,7 @@ const frontmatterLine = Decoration.line({ class: 'cm-styled-frontmatter-line' })
 const codeLine = Decoration.line({ class: 'cm-styled-code-line' });
 const quoteLine = Decoration.line({ class: 'cm-styled-quote-line' });
 const dividerLine = Decoration.line({ class: 'cm-styled-divider' });
+const doneTaskLine = Decoration.line({ class: 'cm-styled-task-done' });
 const headingLines = Array.from({ length: 6 }, (_, i) => Decoration.line({ class: `cm-styled-h${i + 1}` }));
 const calloutPrefix = /^>[ \t]*\[!([a-z][\w-]*)\][+-]?[ \t]*/i;
 
@@ -131,6 +132,9 @@ function inlineDecorations(view: EditorView) {
       if (name === 'FencedCode' || name === 'CodeBlock') {
         lineStyles(from, to, codeLine);
         return false;
+      }
+      if (name === 'TaskMarker' && /[xX]/.test(state.sliceDoc(from + 1, from + 2))) {
+        decorations.push(doneTaskLine.range(state.doc.lineAt(from).from));
       }
       if (name === 'HorizontalRule' && !selectionTouches(state, from, to)) {
         decorations.push(dividerLine.range(state.doc.lineAt(from).from), hiddenMark.range(from, to));

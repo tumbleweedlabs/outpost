@@ -51,7 +51,7 @@ test.describe('Notes and standalone Drive Markdown', () => {
     await list.getByRole('link', { name: /^Zulu/ }).click();
     await expect(page.getByTestId('note-path')).toHaveText('Notes/Projects/Ideas/Zulu.md');
 
-    await page.getByRole('button', { name: 'Move note', exact: true }).click();
+    await page.getByRole('button', { name: /^Move note/ }).click();
     const move = page.getByRole('dialog', { name: 'Move to folder' });
     await move.getByRole('button', { name: 'Notes', exact: true }).click();
     await move.getByRole('button', { name: 'Projects', exact: true }).click();
@@ -74,7 +74,7 @@ test.describe('Notes and standalone Drive Markdown', () => {
     expect(await readFile(join(vault, 'Ideas', 'Drafts', 'Alpha.md'), 'utf8')).toBe('# Alpha\n');
 
     await page.goto('/drive');
-    await page.getByRole('table', { name: 'Drive list' }).getByRole('link', { name: 'Notes', exact: true }).dblclick();
+    await page.getByRole('table', { name: 'All files list' }).getByRole('link', { name: 'Notes', exact: true }).dblclick();
     await page.getByRole('table', { name: 'Notes list' }).getByRole('link', { name: 'Projects', exact: true }).dblclick();
     await page.getByRole('table', { name: 'Projects list' }).getByRole('link', { name: 'Zulu.md', exact: true }).dblclick();
     await expect.poll(() => new URL(page.url()).pathname).toBe(notePath);
@@ -139,6 +139,78 @@ test.describe('Notes and standalone Drive Markdown', () => {
     await expect(picker).toHaveCount(0);
     await expect(page.getByRole('button', { name: 'Folders: Notes' })).toBeVisible();
     await expect(list.getByRole('link', { name: /^Loose/ })).toBeVisible();
+  });
+
+  test('shows one title, writes in a proportional reading column, and keeps a heading title byte-identical', async ({ page, context, origin, dataDir }) => {
+    const root = join(dataDir, 'storage', 'users', 'drive-smoke', 'Notes');
+    const sameSource = '# Same name\n\nFirst paragraph of the note.\n\n- [x] Packed the bag\n- [ ] Book the train\n';
+    const samePath = join(root, 'Same name.md');
+    await writeFile(samePath, sameSource);
+    await post(context, origin, '/auth/login', { identifier: admin.email, password: admin.password });
+    await post(context, origin, '/drive/rescan');
+    await page.setViewportSize({ width: 1440, height: 900 });
+
+    // A new note: typing a title replaces the empty "Untitled", and it shows once.
+    await page.goto('/notes');
+    await page.getByTestId('new-note-button').click();
+    const titleInput = page.getByTestId('note-title-input');
+    const editor = page.getByRole('textbox', { name: 'Note editor' });
+    await expect(titleInput).toBeFocused();
+    await expect(editor).toBeVisible();
+    await page.keyboard.type('Groceries');
+    await page.keyboard.press('Enter');
+    await expect(page.getByTestId('note-path')).toHaveText('Notes/Groceries.md');
+    await expect(titleInput).toHaveValue('Groceries');
+    await expect(editor).toBeFocused();
+    await page.keyboard.type('- milk');
+    await expect(page.getByTestId('note-save-status')).toHaveText('Saved');
+    await expect(page.getByTestId('note-editor-pane').getByText('Groceries', { exact: true })).toHaveCount(0);
+    await expect(editor.locator('.cm-styled-h1')).toHaveCount(0);
+
+    // Nothing between the title and the body; Properties and Outline wait in Note info.
+    await expect(page.getByText(/^Properties/)).toHaveCount(0);
+    await expect(page.getByText('Outline & links', { exact: true })).toHaveCount(0);
+    const gap = await page.evaluate(() => {
+      const title = document.querySelector('.notes-title-form')!.getBoundingClientRect();
+      const body = document.querySelector('.cm-content')!.getBoundingClientRect();
+      return body.top - title.bottom;
+    });
+    expect(gap).toBeLessThan(32);
+
+    // Styled text is proportional and no wider than about 75 characters.
+    const metrics = await editor.evaluate((content) => {
+      const line = content.querySelector('.cm-line')!;
+      const probe = document.createElement('span');
+      probe.textContent = '0'.repeat(10);
+      line.append(probe);
+      const ch = probe.getBoundingClientRect().width / 10;
+      probe.remove();
+      return { font: getComputedStyle(line).fontFamily, chars: content.getBoundingClientRect().width / ch };
+    });
+    expect(metrics.font).not.toMatch(/mono/i);
+    expect(metrics.chars).toBeLessThanOrEqual(75);
+
+    // An existing note that opens with `# Same name` shows that heading as its only title.
+    await page.getByRole('navigation', { name: 'Notes list' }).getByRole('link', { name: /^Same name/ }).click();
+    await expect(page.getByTestId('note-path')).toHaveText('Notes/Same name.md');
+    await expect(titleInput).toBeHidden();
+    await expect(editor.locator('.cm-styled-h1')).toHaveText('Same name');
+    await expect(page.getByTestId('note-editor-pane').getByText('Same name', { exact: true })).toHaveCount(1);
+    await expect(editor.locator('.cm-styled-task-done')).toContainText('Packed the bag');
+    await editor.locator('.cm-line', { hasText: 'First paragraph' }).click();
+    await page.keyboard.press('End');
+    await page.keyboard.type('!');
+    await expect(page.getByTestId('note-save-status')).toHaveText('Saved');
+    await page.keyboard.press('Backspace');
+    await expect.poll(() => readFile(samePath, 'utf8')).toBe(sameSource);
+
+    // Editing that heading renames the file and keeps the Markdown line.
+    await editor.locator('.cm-styled-h1').click();
+    await page.keyboard.press('End');
+    await page.keyboard.type(' again');
+    await page.getByRole('navigation', { name: 'Notes list' }).click({ position: { x: 5, y: 5 } });
+    await expect(page.getByTestId('note-path')).toHaveText('Notes/Same name again.md');
+    await expect.poll(() => readFile(join(root, 'Same name again.md'), 'utf8')).toBe(sameSource.replace('# Same name', '# Same name again'));
   });
 
   test('searches registered Notes, filters by a tag, and reopens a matched note', async ({ page, context, origin, dataDir }) => {
@@ -298,7 +370,12 @@ test.describe('Notes and standalone Drive Markdown', () => {
 
     const editor = page.getByRole('textbox', { name: 'Note editor' });
     await editor.focus();
+    // The note opens below its `# Start` title; Backspace at the body's first character keeps the hidden properties.
+    await editor.press('ArrowUp');
+    await editor.press('Home');
     await editor.press('Backspace');
+
+    await page.getByRole('button', { name: 'Note info' }).click();
 
     await page.getByText('Properties (6)', { exact: true }).click();
     await page.getByLabel('title', { exact: true }).fill('Revised: field notes');
@@ -338,6 +415,7 @@ test.describe('Notes and standalone Drive Markdown', () => {
 
     await page.goto('/notes');
     await page.getByRole('link', { name: /^Target/ }).click();
+    await page.getByRole('button', { name: 'Note info' }).click();
     await page.getByText('Properties (1)', { exact: true }).click();
     const name = page.getByLabel('Property name');
     const value = page.getByLabel('Property value');
@@ -393,7 +471,10 @@ test.describe('Notes and standalone Drive Markdown', () => {
 
     await page.getByTestId('new-note-button').click();
     const titleInput = page.getByTestId('note-title-input');
-    await expect(titleInput).toHaveValue('Untitled');
+    // A new note's title is empty, so typing replaces the "Untitled" placeholder.
+    await expect(page.getByTestId('note-path')).toHaveText('Notes/Untitled.md');
+    await expect(titleInput).toHaveValue('');
+    await expect(titleInput).toHaveAttribute('placeholder', 'Untitled');
     await expect(titleInput).toBeFocused();
     await expect(page).toHaveURL(/\/notes\/itm_/);
 
@@ -404,10 +485,11 @@ test.describe('Notes and standalone Drive Markdown', () => {
     await expect(notesList.getByRole('link', { name: 'Quick Capture' })).toBeVisible();
 
     await page.getByTestId('new-note-button').click();
-    await expect(titleInput).toHaveValue('Untitled');
+    await expect(page.getByTestId('note-path')).toHaveText('Notes/Untitled.md');
+    await expect(titleInput).toHaveValue('');
     await page.getByTestId('new-note-button').click();
-    await expect(titleInput).toHaveValue('Untitled 2');
     await expect(page.getByTestId('note-path')).toHaveText('Notes/Untitled 2.md');
+    await expect(titleInput).toHaveValue('');
 
     // 2. Global single-key shortcuts stay out of CodeMirror input while editing.
     const editorContent = page.locator('.cm-content');
@@ -496,7 +578,7 @@ test.describe('Notes and standalone Drive Markdown', () => {
 
     // 5. Drive routes Notes/ Markdown to /notes/<id> and standalone Files/README.md in-place in Drive.
     await page.goto('/drive');
-    const allFiles = page.getByRole('table', { name: 'Drive list' });
+    const allFiles = page.getByRole('table', { name: 'All files list' });
     await allFiles.getByRole('link', { name: 'Notes', exact: true }).dblclick();
     const notesTable = page.getByRole('table', { name: 'Notes list' });
     const fixtureLink = notesTable.getByRole('link', { name: 'Fixture.md', exact: true });
@@ -507,7 +589,7 @@ test.describe('Notes and standalone Drive Markdown', () => {
     await expect(page.getByTestId('note-path')).toHaveText('Notes/Fixture.md');
 
     await page.goto('/drive');
-    await page.getByRole('table', { name: 'Drive list' }).getByRole('link', { name: 'Files', exact: true }).dblclick();
+    await page.getByRole('table', { name: 'All files list' }).getByRole('link', { name: 'Files', exact: true }).dblclick();
     const filesTable = page.getByRole('table', { name: 'Files list' });
     await filesTable.getByRole('link', { name: 'README.md', exact: true }).dblclick();
     await expect(page).toHaveURL(/\/drive\?.*file=itm_/);
