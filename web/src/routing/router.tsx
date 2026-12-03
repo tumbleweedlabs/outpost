@@ -9,7 +9,7 @@ import { Standalone } from '../account/standalone';
 import { instanceQuery, profileQuery } from '../api/queries';
 import { useAppearance } from '../appearance/use-appearance';
 import { MailPage } from '../mail/mail-page';
-import { validateMailSearch } from '../mail/search';
+import { validateMailSearch, type MailPhoneScreen } from '../mail/search';
 import { DriveBrowser, type DriveRouteView } from '../drive/browser';
 import type { DriveSearchParams, DriveSearchSort } from '../drive/search';
 import { NotesPage } from '../notes/notes-page';
@@ -93,11 +93,17 @@ const mail = createRoute({
   validateSearch: validateMailSearch,
   component: function MailRoute() {
     const navigate = mail.useNavigate();
-    const { q, message } = mail.useSearch();
+    const router = useRouter();
+    const { q, message, view } = mail.useSearch();
     const onMessageOpened = useCallback(() => {
       void navigate({ search: (current) => ({ ...current, message: undefined }), replace: true, resetScroll: false });
     }, [navigate]);
+    const onPhoneScreen = useCallback((next: MailPhoneScreen | undefined, how: 'push' | 'replace' | 'back') => {
+      if (how === 'back') router.history.back();
+      else void navigate({ search: (current) => ({ ...current, view: next }), replace: how === 'replace', resetScroll: false });
+    }, [navigate, router]);
     return <MailPage userID={mail.useRouteContext().user.id} query={q ?? ''} openMessageID={message}
+      phoneScreen={view} onPhoneScreen={onPhoneScreen}
       onQueryChange={(query) => {
         void navigate({ search: (current) => ({ ...current, q: query || undefined }), replace: true, resetScroll: false });
       }}
