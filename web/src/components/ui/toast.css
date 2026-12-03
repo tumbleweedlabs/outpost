@@ -1,0 +1,67 @@
+@reference "../../styles.css";
+
+@layer components.ui {
+  /* The stack sits bottom-centre. --toast-bottom is raised on phone to clear
+     the tab bar, and by floating widgets (the Activity pill) that share the
+     bottom edge. */
+  .toast-viewport {
+    --toast-bottom: 1rem;
+    --toast-end: 0px;
+    position: fixed;
+    z-index: 60;
+    inset-block-end: var(--toast-bottom);
+    inset-inline: 1rem calc(1rem + var(--toast-end));
+    margin-inline: auto;
+    inline-size: min(26rem, calc(100vw - 2rem - var(--toast-end)));
+    display: flex;
+    flex-direction: column-reverse;
+    gap: 0.5rem;
+    pointer-events: none;
+  }
+
+  .toast-viewport:empty { display: none; }
+
+  /* Stay clear of the docked compose sheet in the bottom-right corner. */
+  :root:has(.compose-sheet:popover-open:not([data-view="minimized"], [data-view="expanded"])) .toast-viewport {
+    --toast-end: calc(min(36rem, 100vw - 2rem) + 1rem);
+  }
+
+  .toast {
+    pointer-events: auto;
+    border: 1px solid var(--border-hairline);
+    border-radius: 0.625rem;
+    background: var(--bg-elevated);
+    color: var(--text-primary);
+    box-shadow: var(--shadow-overlay);
+    transition: opacity 0.2s, translate 0.2s;
+  }
+
+  .toast[data-starting-style], .toast[data-ending-style] { opacity: 0; translate: 0 0.5rem; }
+  .toast[data-limited] { display: none; }
+
+  @media (prefers-reduced-motion: reduce) {
+    .toast { transition: none; }
+  }
+
+  .toast-content { @apply flex min-h-11 items-center gap-2 py-1.5 ps-3 pe-1.5; }
+  .toast-icon { flex: none; color: var(--status-err); }
+  .toast-text { @apply grid min-w-0 flex-1 gap-0.5; }
+  .toast-title { @apply text-sm font-medium; overflow-wrap: anywhere; }
+  .toast-detail { @apply text-xs; color: var(--text-secondary); overflow-wrap: anywhere; }
+  .toast-action {
+    @apply min-h-8 shrink-0 rounded-md px-2.5 text-sm font-semibold;
+    color: var(--accent-text);
+  }
+  .toast-action:hover { background: var(--bg-hover); }
+  .toast-close { @apply size-7; }
+
+  @media (width < 768px) {
+    /* Above the bottom tab bar (3rem entries plus padding and the safe area). */
+    .toast-viewport { --toast-bottom: calc(4.5rem + env(safe-area-inset-bottom)); }
+    :root:has(.compose-sheet:popover-open) .toast-viewport { --toast-end: 0px; }
+  }
+
+  @media (forced-colors: active) {
+    .toast { border-color: CanvasText; }
+  }
+}

@@ -1,0 +1,55 @@
+/*
+ * Sheet: a panel for a longer task than a dialog holds (an editor, a details
+ * view, a filter form). On desktop it slides in from the end edge at full
+ * height; on phone it rises from the bottom, or fills the screen with
+ * `size="full"`. It is a modal dialog: focus stays inside, Escape and the
+ * close button call `close`, and focus returns to what opened it.
+ *
+ *   {editing && (
+ *     <Sheet title="Edit contact" testID="contact-sheet" close={() => setEditing(false)}
+ *       footer={<button className="primary-button" form="contact-form">Save</button>}>
+ *       <form id="contact-form">...</form>
+ *     </Sheet>
+ *   )}
+ *
+ * Mount it while it is open, as with Dialog. The body scrolls; `footer` stays
+ * pinned at the bottom. `width` sets the desktop width ('narrow' 24rem,
+ * 'medium' 32rem by default, 'wide' 44rem).
+ */
+import { Dialog as BaseDialog } from '@base-ui/react/dialog';
+import { X } from 'lucide-react';
+import type { ReactNode, RefObject } from 'react';
+import './sheet.css';
+
+interface SheetProps {
+  title: string;
+  testID: string;
+  close: () => void;
+  children: ReactNode;
+  footer?: ReactNode;
+  /** Phone layout: rise from the bottom (default) or fill the screen. */
+  size?: 'auto' | 'full';
+  width?: 'narrow' | 'medium' | 'wide';
+  initialFocus?: RefObject<HTMLElement | null>;
+  finalFocus?: RefObject<HTMLElement | null>;
+}
+
+export function Sheet({ title, testID, close, children, footer, size = 'auto', width = 'medium', initialFocus, finalFocus }: SheetProps) {
+  return (
+    <BaseDialog.Root open onOpenChange={(open) => { if (!open) close(); }}>
+      <BaseDialog.Portal>
+        <BaseDialog.Backdrop className="dialog-backdrop sheet-backdrop" />
+        {/* .dialog keeps app shortcuts paused while the sheet is open. */}
+        <BaseDialog.Popup className="dialog sheet" data-size={size} data-width={width} data-testid={testID}
+          initialFocus={initialFocus} finalFocus={finalFocus}>
+          <div className="dialog-heading">
+            <BaseDialog.Title>{title}</BaseDialog.Title>
+            <BaseDialog.Close className="icon-button" aria-label="Close"><X aria-hidden="true" size={17} /></BaseDialog.Close>
+          </div>
+          <div className="sheet-body">{children}</div>
+          {footer && <div className="sheet-footer">{footer}</div>}
+        </BaseDialog.Popup>
+      </BaseDialog.Portal>
+    </BaseDialog.Root>
+  );
+}

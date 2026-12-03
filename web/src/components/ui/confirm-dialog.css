@@ -1,0 +1,11 @@
+@reference "../../styles.css";
+
+@layer components.ui {
+  .dialog.confirm-dialog { inline-size: min(26rem, calc(100% - 2rem)); }
+  .confirm-dialog-body { @apply grid gap-3 p-4; }
+  .confirm-dialog-title { @apply text-base font-semibold; }
+  .confirm-dialog-message { color: var(--text-secondary); overflow-wrap: anywhere; }
+  .confirm-dialog-actions { @apply flex flex-wrap justify-end gap-2 pt-1; }
+  .confirm-dialog-actions > * { @apply min-h-10; }
+  .primary-button[data-tone="danger"] { background: var(--status-err); color: var(--bg-canvas); }
+}

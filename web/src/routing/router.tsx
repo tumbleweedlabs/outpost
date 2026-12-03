@@ -441,10 +441,23 @@ const publicShareCatchAll = createRoute({
   component: PublicShareUnavailable,
 });
 
+// The shared interface pieces, one example each (not linked from the app).
+const uiKit = createRoute({
+  getParentRoute: () => workspace,
+  path: '/ui-kit',
+  component: lazyRouteComponent(() => import('../components/ui/kit'), 'UIKit'),
+});
+
+const uiKitSection = createRoute({
+  getParentRoute: () => uiKit,
+  path: '$section',
+});
+
 const routeTree = root.addChildren([
   workspace.addChildren([
     home, mail, drive, calendar, contacts, notes.addChildren([notesIndex, noteDetail]),
     settings.addChildren([appearance, storageSettings, mailSettings, notesSettings, notificationSettings, syncDAV, security, securityActivity, shortcutSettings]),
+    uiKit.addChildren([uiKitSection]),
     admin.addChildren([adminUsers, adminInvites, adminSystem, adminJobs, adminAudit, adminBackups, adminGeneral, adminStorage, adminOIDC, adminSMTP]),
   ]),
   composeWindow, login, setup, registration, invite, ...resetRoutes, publicShareIndex, publicShare, publicShareCatchAll,

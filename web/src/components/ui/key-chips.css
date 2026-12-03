@@ -1,0 +1,24 @@
+@reference "../../styles.css";
+
+@layer components.ui {
+  .key-chips, .key-chips-stroke { display: inline-flex; align-items: center; gap: 0.25rem; }
+  .key-chips { gap: 0.35rem; white-space: nowrap; }
+  .key-chips kbd {
+    display: inline-grid;
+    place-items: center;
+    min-inline-size: 1.375rem;
+    block-size: 1.375rem;
+    padding-inline: 0.3rem;
+    border-radius: 0.25rem;
+    background: var(--bg-code);
+    border: 1px solid var(--border-hairline);
+    border-block-end-width: 2px;
+    color: var(--text-secondary);
+    font: 500 0.6875rem/1 var(--font-sans);
+  }
+  .key-chips-then { font-size: 0.6875rem; color: var(--text-muted); }
+
+  @media (forced-colors: active) {
+    .key-chips kbd { border-color: CanvasText; }
+  }
+}
