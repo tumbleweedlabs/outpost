@@ -10,12 +10,12 @@ import {
 import { APIError } from '../api/result';
 import { IconButton } from '../components/ui/icon-button';
 import { preferencesQuery } from '../api/queries';
-import { DriveOrganizeDialog, runDriveAction } from '../drive/organize';
 import { toMarkdownFilename, type NoteDocument } from './api';
 import { useNoteSession } from './use-note-session';
 import { NoteConflictDiff } from './note-conflict-diff';
 import { leadingHeadingRange } from './frontmatter';
 import { NoteMenuButton, type NoteMenuActions } from './note-actions';
+import { moveNoteWithUndo, NoteMoveDialog } from './move-dialog';
 import type { EditorMode } from './editor-buffer';
 import { NoteTemplateDialog } from './templates';
 import '../drive/drive.css';
@@ -90,7 +90,6 @@ export function NoteEditorPane({
   const { doc, problem, working } = session;
   const [mode, setMode] = useState<EditorMode>('styled');
   const [moveOpen, setMoveOpen] = useState(false);
-  const [moveNotice, setMoveNotice] = useState('');
   const { data: prefs } = useQuery(preferencesQuery(userID));
   const [insertTemplate, setInsertTemplate] = useState<(source: string) => void>();
   const openTemplate = useCallback((insert: (source: string) => void) => {
@@ -187,10 +186,7 @@ export function NoteEditorPane({
       return !session.pending() && !session.dirty();
     },
     focusTitle,
-    openMove: () => {
-      setMoveNotice('');
-      setMoveOpen(true);
-    },
+    openMove: () => setMoveOpen(true),
   }));
 
   useEffect(() => {
@@ -354,14 +350,18 @@ export function NoteEditorPane({
     ]);
   }
 
-  async function moveNote(destination?: string) {
+  async function moveNote(destination: string | undefined, destinationName?: string) {
     if (!doc) return;
     await session.flushSave();
     if (session.pending() || session.dirty() || problem) throw new Error('Finish saving the note before moving it.');
-    const outcome = await runDriveAction({ kind: 'move', items: [doc] }, destination);
-    setMoveNotice([outcome.message + '.', outcome.detail].filter(Boolean).join(' '));
-    session.refresh();
-    void refreshLocations();
+    // The note stays open: its new path shows once the session reloads it.
+    await moveNoteWithUndo({
+      note: doc, destination, destinationName,
+      after: () => {
+        session.refresh();
+        void refreshLocations();
+      },
+    });
   }
 
   const backTarget = doc?.parent_id || undefined;
@@ -408,7 +408,7 @@ export function NoteEditorPane({
             <button type="button" className="notes-folder-chip" aria-describedby={pathID}
               aria-label={`Move note (in ${folderName(doc.path)})`}
               disabled={working || Boolean(problem) || session.offline}
-              title="Move note" onClick={() => { setMoveNotice(''); setMoveOpen(true); }}>
+              title="Move note" onClick={() => setMoveOpen(true)}>
               <Folder size={14} aria-hidden="true" /><bdi>{folderName(doc.path)}</bdi>
             </button>
           ) : (
@@ -417,7 +417,6 @@ export function NoteEditorPane({
             </span>
           )}
           <span id={pathID} className="sr-only" data-testid="note-path"><bdi>{doc.path}</bdi></span>
-          <span className="notes-move-status" role="status">{moveNotice}</span>
         </div>
 
         <div className="notes-editor-controls">
@@ -458,8 +457,7 @@ export function NoteEditorPane({
         </div>
       </header>
 
-      {moveOpen && <DriveOrganizeDialog userID={userID} action={{ kind: 'move', items: [doc] }}
-        close={() => setMoveOpen(false)} refresh={refreshLocations} submit={async (_, destination) => moveNote(destination)} />}
+      {moveOpen && <NoteMoveDialog userID={userID} note={doc} close={() => setMoveOpen(false)} move={moveNote} />}
 
       {problem && (
         <div className="notes-conflict-banner" data-testid={conflict ? 'note-conflict-banner' : 'note-deleted-banner'}>
