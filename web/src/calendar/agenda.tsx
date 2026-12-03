@@ -175,6 +175,7 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
   const busy = useRef(false);
   const savedDay = useRef<string | undefined>(undefined);
   const openedLink = useRef<string | undefined>(undefined);
+  const gridScroll = useRef<number | undefined>(undefined);
 
   // Focus moves in an effect, once React has removed the dialog and enabled
   // the buttons a save disabled. Until then the target is inert or disabled
@@ -580,7 +581,7 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
         {!searching && calendars.isSuccess && events.isSuccess && (
           view === 'agenda' ? <AgendaList {...schedule} loading={showBirthdays && birthdays.isPending} />
             : view === 'month' ? <MonthGrid {...schedule} {...{ date, onDay }} />
-            : <TimeGrid {...schedule} {...{ now, onDay, canCreate }}
+            : <TimeGrid {...schedule} {...{ now, onDay, canCreate }} scroll={gridScroll}
               onCreate={(createTime) => openEvent('new', { createTime })} onChange={changeGridTime} />
         )}
       </section>
