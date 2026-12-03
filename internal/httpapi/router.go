@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/netip"
+	"path"
 	"strings"
 	"time"
 
@@ -195,6 +196,11 @@ func NewRouter(deps Dependencies) (*Router, error) {
 		}
 		writeJSON(w, http.StatusServiceUnavailable, healthPayload{Status: "not_ready"})
 	})
+
+	// Prometheus metrics are served exclusively on the dedicated internal
+	// metrics listener, never on the main port. Explicit 404 prevents SPA fallback.
+	root.HandleFunc("/metrics", http.NotFound)
+	root.HandleFunc("/metrics/*", http.NotFound)
 
 	humaCfg := huma.DefaultConfig("Outpost API", version.ServerVersion)
 	humaCfg.OpenAPI.OpenAPI = "3.1.0"
@@ -496,7 +502,14 @@ func NewRouter(deps Dependencies) (*Router, error) {
 	// Embedded SPA fallback for all non-API, non-DAV routes.
 	// SPAHandler also guarantees unmatched /api/* paths return RFC 9457 404 JSON.
 	spa := SPAHandler(deps.StaticFS)
-	root.NotFound(spa.ServeHTTP)
+	root.NotFound(func(w http.ResponseWriter, r *http.Request) {
+		p := path.Clean("/" + r.URL.Path)
+		if p == "/metrics" || strings.HasPrefix(p, "/metrics/") {
+			http.NotFound(w, r)
+			return
+		}
+		spa.ServeHTTP(w, r)
+	})
 	root.Get("/", spa.ServeHTTP)
 	root.Head("/", spa.ServeHTTP)
 
