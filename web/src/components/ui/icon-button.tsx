@@ -38,11 +38,13 @@ interface IconButtonProps extends Omit<ComponentPropsWithRef<'button'>, 'childre
   size?: number;
 }
 
-export function IconButton({ icon: Icon, label, shortcut, tone = 'default', size = 17, className, type = 'button', ...props }: IconButtonProps) {
+export function IconButton({ icon: Icon, label, shortcut, tone = 'default', size = 17, className, type = 'button', disabled, ...props }: IconButtonProps) {
   return (
     <Tooltip.Root>
       <Tooltip.Trigger
-        render={<button type={type} />}
+        // The trigger's own `disabled` only turns the tooltip off, so the
+        // button gets it directly.
+        render={<button type={type} disabled={disabled} />}
         {...props}
         className={'ui-icon-button' + (className ? ' ' + className : '')}
         data-tone={tone}
