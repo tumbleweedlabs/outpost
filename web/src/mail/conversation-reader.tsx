@@ -28,6 +28,8 @@ interface ConversationReaderProps {
   /** Changes each time the User opens a conversation, so reopening one marks it read again. */
   selectionSeq: number;
   markReadDelay: MarkReadDelay;
+  /** False while the conversation was opened for the User (after Archive, or by j/k) and they have not acted on it yet. */
+  readArmed: boolean;
   accountsByID: Map<string, MailAccount>;
   showAccount: boolean;
   /** Archive, trash and the other triage buttons for this conversation. */
@@ -47,6 +49,7 @@ export function ConversationReader({
   includeTrash,
   selectionSeq,
   markReadDelay,
+  readArmed,
   accountsByID,
   showAccount,
   actions,
@@ -89,7 +92,7 @@ export function ConversationReader({
   const markKey = `${threadID}:${selectionSeq}`;
   const mutateRead = updateRead.mutate;
   useEffect(() => {
-    if (!anyUnread || markReadDelay === 'manual') return;
+    if (!anyUnread || markReadDelay === 'manual' || !readArmed) return;
     if (manualUnreadKeyRef.current === markKey || autoMarkedKeyRef.current === markKey) return;
     const mark = () => {
       autoMarkedKeyRef.current = markKey;
@@ -103,7 +106,7 @@ export function ConversationReader({
       if (manualUnreadKeyRef.current !== markKey) mark();
     }, SHORT_PAUSE_READ_DELAY_MS);
     return () => window.clearTimeout(timer);
-  }, [anyUnread, markKey, markReadDelay, mutateRead, unreadCopyIDs]);
+  }, [anyUnread, markKey, markReadDelay, mutateRead, readArmed, unreadCopyIDs]);
 
   function handleToggleRead() {
     if (!newest) return;
