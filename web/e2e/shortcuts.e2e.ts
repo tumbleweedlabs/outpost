@@ -1,67 +1,112 @@
+import type { Page } from '@playwright/test';
 import { admin, expect, post, test } from './instance';
 
-test.describe('per-pillar keyboard shortcuts', () => {
+/** One shortcut row in User Settings, found by its group and action. */
+function shortcutRow(page: Page, group: string, label: string) {
+  return page.getByTestId('shortcut-settings').getByRole('table', { name: group, exact: true }).getByRole('row')
+    .filter({ has: page.getByRole('rowheader', { name: new RegExp(`^${label}(\\s|$)`) }) });
+}
+
+/** The button that shows a row's keys and records new ones. */
+function keysButton(page: Page, group: string, label: string) {
+  return shortcutRow(page, group, label).getByRole('button').first();
+}
+
+/** The row's inline error, which says why a recorded shortcut was not saved. */
+function rowError(page: Page, group: string, label: string) {
+  return shortcutRow(page, group, label).getByRole('alert');
+}
+
+test.describe('keyboard shortcuts', () => {
   test.use({ driveSeed: admin });
 
-  test('applies per-pillar conflict rules in Settings and fires pillar shortcuts only while that pillar is open', async ({ page, context, origin }) => {
+  test('records a shortcut with one click, warns about conflicts within an app, and fires it only in that app', async ({ page, context, origin }) => {
     await post(context, origin, '/auth/login', { identifier: admin.email, password: admin.password });
     await post(context, origin, '/calendars', { name: 'Personal' });
 
     await page.goto('/settings/shortcuts');
     const settings = page.getByTestId('shortcut-settings');
     await expect(settings).toBeVisible();
+    await expect(settings).not.toContainText(/pillar/i);
+    await expect(settings.getByRole('button', { name: /save/i })).toHaveCount(0);
+    await expect(settings.getByRole('button', { name: 'Reset all' })).toHaveCount(0);
 
-    const shellGroup = settings.getByRole('group', { name: 'Shell', exact: true });
-    const driveGroup = settings.getByRole('group', { name: 'Drive', exact: true });
-    const calendarGroup = settings.getByRole('group', { name: 'Calendar', exact: true });
-    const saveButton = settings.getByRole('button', { name: 'Save shortcuts', exact: true });
+    const driveDetails = keysButton(page, 'Drive', 'Toggle Details');
+    const calendarNewEvent = keysButton(page, 'Calendar', 'New event');
+    const calendarToday = keysButton(page, 'Calendar', 'Today');
+    const shellSidebar = keysButton(page, 'Layout', 'Toggle sidebar');
+    await expect(driveDetails).toHaveAccessibleName(/, now I$/);
+    await expect(calendarNewEvent).toHaveAccessibleName(/, now N$/);
 
-    const driveDetails = driveGroup.getByLabel('Toggle Details', { exact: true });
-    const calendarNewEvent = calendarGroup.getByLabel('New event', { exact: true });
-    const calendarToday = calendarGroup.getByLabel('Today', { exact: true });
-    const shellSidebar = shellGroup.getByLabel('Toggle sidebar', { exact: true });
+    // The filter narrows the list.
+    await settings.getByRole('searchbox', { name: 'Filter shortcuts' }).fill('details');
+    await expect(settings.getByRole('table')).toHaveCount(1);
+    await expect(driveDetails).toBeVisible();
+    await settings.getByRole('searchbox', { name: 'Filter shortcuts' }).fill('');
 
-    await expect(driveDetails).toHaveValue('i');
-    await expect(calendarNewEvent).toHaveValue('n');
+    // Esc cancels recording and keeps the old keys.
+    await calendarToday.click();
+    await expect(calendarToday).toHaveAccessibleName(/^Recording a shortcut for Today/);
+    await page.keyboard.press('Escape');
+    await expect(calendarToday).toHaveAccessibleName(/, now T$/);
+    await expect(calendarToday).toBeFocused();
 
-    // Same-pillar conflict is rejected.
-    await calendarToday.fill('n');
-    await expect(calendarToday).toHaveAttribute('aria-invalid', 'true');
-    await expect(calendarToday).toHaveAccessibleDescription(/Conflicts with “New event”/);
-    await expect(saveButton).toBeDisabled();
-    await settings.getByRole('button', { name: 'Discard edits', exact: true }).click();
-    await expect(calendarToday).toHaveValue('t');
+    // Tab is never captured: it moves focus on and stops recording.
+    await calendarToday.click();
+    await page.keyboard.press('Tab');
+    await expect(calendarToday).not.toBeFocused();
+    await expect(calendarToday).toHaveAccessibleName(/, now T$/);
 
-    // Shell shortcuts still conflict with pillar shortcuts.
-    await shellSidebar.fill('n');
-    await expect(shellSidebar).toHaveAttribute('aria-invalid', 'true');
-    await expect(shellSidebar).toHaveAccessibleDescription(/Conflicts with “New event”/);
-    await expect(saveButton).toBeDisabled();
-    await settings.getByRole('button', { name: 'Discard edits', exact: true }).click();
-    await expect(shellSidebar).toHaveValue('[');
+    // A conflict in the same app is refused, with the reason on the row.
+    await calendarToday.click();
+    await page.keyboard.press('n');
+    await page.keyboard.press('Enter');
+    await expect(rowError(page, 'Calendar', 'Today')).toHaveText(/Conflicts with “New event”/);
+    await expect(calendarToday).toHaveAccessibleName(/, now T$/);
 
-    // Pillar shortcuts still conflict with Shell and Navigation shortcuts and chord prefixes.
-    await driveDetails.fill('/');
-    await expect(driveDetails).toHaveAttribute('aria-invalid', 'true');
-    await expect(driveDetails).toHaveAccessibleDescription(/Conflicts with “Focus filter”/);
-    await expect(saveButton).toBeDisabled();
+    // Shortcuts that work everywhere still conflict with an app's shortcuts.
+    await shellSidebar.click();
+    await page.keyboard.press('n');
+    await page.keyboard.press('Enter');
+    await expect(rowError(page, 'Layout', 'Toggle sidebar')).toHaveText(/Conflicts with “New event”/);
 
-    await driveDetails.fill('g');
-    await expect(driveDetails).toHaveAttribute('aria-invalid', 'true');
-    await expect(driveDetails).toHaveAccessibleDescription(/Conflicts with/);
-    await expect(saveButton).toBeDisabled();
+    await driveDetails.click();
+    await page.keyboard.press('/');
+    await page.keyboard.press('Enter');
+    await expect(rowError(page, 'Drive', 'Toggle Details')).toHaveText(/Conflicts with “Focus filter”/);
 
-    // Two different pillars can share the same single-key shortcut (`n`).
-    await driveDetails.fill('n');
-    await expect(driveDetails).toHaveAttribute('aria-invalid', 'false');
-    await expect(calendarNewEvent).toHaveAttribute('aria-invalid', 'false');
-    await expect(saveButton).toBeEnabled();
-    await saveButton.click();
-    await expect(settings.getByRole('status')).toHaveText('Shortcuts saved.');
+    // `g` starts the Go to shortcuts, so it can't be a key of its own.
+    await driveDetails.click();
+    await page.keyboard.press('g');
+    await page.keyboard.press('Enter');
+    await expect(rowError(page, 'Drive', 'Toggle Details')).toHaveText(/Conflicts with/);
+
+    // Two apps can share a key. A single key saves on its own after a moment.
+    await driveDetails.click();
+    await page.keyboard.press('n');
+    await expect(driveDetails).toHaveAccessibleName(/, now N$/);
+    await expect(rowError(page, 'Drive', 'Toggle Details')).toHaveCount(0);
+    await expect(page.getByTestId('toast').filter({ hasText: 'Toggle Details: N' })).toBeVisible();
+
+    // A two-key sequence records both keys.
+    const goToNotes = keysButton(page, 'Go to', 'Go to Notes');
+    await goToNotes.click();
+    await page.keyboard.press('g');
+    await page.keyboard.press('o');
+    await expect(goToNotes).toHaveAccessibleName(/, now G then O$/);
+
+    // A key with Ctrl saves at once, and each changed row can go back to its default.
+    await calendarToday.click();
+    await page.keyboard.press('Control+Shift+Y');
+    await expect(calendarToday).toHaveAccessibleName(/, now Ctrl Shift Y$/);
+    await settings.getByRole('button', { name: 'Reset Today to T' }).click();
+    await expect(calendarToday).toHaveAccessibleName(/, now T$/);
+    await expect(calendarToday).toBeFocused();
+    await expect(settings.getByRole('button', { name: 'Reset Today to T' })).toHaveCount(0);
 
     await page.reload();
-    await expect(driveDetails).toHaveValue('n');
-    await expect(calendarNewEvent).toHaveValue('n');
+    await expect(driveDetails).toHaveAccessibleName(/, now N$/);
+    await expect(goToNotes).toHaveAccessibleName(/, now G then O$/);
 
     // In Drive, pressing `n` triggers Drive's Toggle Details (not Calendar's New event),
     // existing Drive shortcuts keep working, and Navigation chord `g c` still takes precedence.
@@ -85,6 +130,11 @@ test.describe('per-pillar keyboard shortcuts', () => {
     await page.keyboard.press('ControlOrMeta+.');
     await expect(reports.getByRole('cell', { name: '.hidden.txt', exact: true })).toBeVisible();
 
+    // The recorded sequence works at once.
+    await page.keyboard.press('g');
+    await page.keyboard.press('o');
+    await expect(page).toHaveURL(/\/notes/);
+
     await page.keyboard.press('g');
     await page.keyboard.press('c');
     await expect(page).toHaveURL(/\/calendar/);
@@ -102,7 +152,7 @@ test.describe('per-pillar keyboard shortcuts', () => {
     await page.keyboard.press('d');
     await expect(page).toHaveURL(/view=day/);
 
-    // In Email (`/mail`), Calendar and Drive shortcuts (`n`, `a`) do not fire,
+    // In Mail, Calendar and Drive shortcuts (`n`, `a`) do not fire,
     // while Global and Navigation shortcuts keep working.
     await page.keyboard.press('g');
     await page.keyboard.press('e');
@@ -122,5 +172,13 @@ test.describe('per-pillar keyboard shortcuts', () => {
     await page.keyboard.press('g');
     await page.keyboard.press('d');
     await expect(page).toHaveURL(/\/drive$/);
+
+    // Reset all puts every shortcut back.
+    await page.goto('/settings/shortcuts');
+    await settings.getByRole('button', { name: 'Reset all' }).click();
+    await page.getByTestId('confirm-dialog').getByRole('button', { name: 'Reset all' }).click();
+    await expect(driveDetails).toHaveAccessibleName(/, now I$/);
+    await expect(goToNotes).toHaveAccessibleName(/, now G then N$/);
+    await expect(settings.getByRole('button', { name: 'Reset all' })).toHaveCount(0);
   });
 });
