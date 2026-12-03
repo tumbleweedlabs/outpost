@@ -203,7 +203,7 @@ test('switches a message to plain text after a warning and sends text only', asy
 
 test('starts new messages in plain text when the account is set to', async ({ page, context, origin, fakeMail }) => {
   const account = await connectSendingAccount(context, origin, fakeMail);
-  await page.goto('/settings/mail');
+  await page.goto(`/settings/mail/${account.id}`);
   const setting = page.getByTestId(`mail-account-${account.id}`).getByRole('switch', { name: 'Write new messages in plain text' });
   await expect(setting).not.toBeChecked();
   const saved = page.waitForResponse((r) => r.url().endsWith(`/mail/accounts/${account.id}`) && r.request().method() === 'PATCH');

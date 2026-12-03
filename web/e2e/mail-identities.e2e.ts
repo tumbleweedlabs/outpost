@@ -18,12 +18,12 @@ async function setSignature(context: BrowserContext, origin: string, identity: I
 }
 
 test('adds an address in Settings and swaps the signature when From changes, unless it was edited', async ({ page, context, origin, fakeMail }) => {
-  await connectSendingAccount(context, origin, fakeMail);
+  const account = await connectSendingAccount(context, origin, fakeMail);
   const [primary] = await identities(context, origin);
   await setSignature(context, origin, primary!, '<p>Alice from Personal</p>');
 
   // Settings → Mail adds a second address with its own name, Reply-To and signature.
-  await page.goto('/settings/mail');
+  await page.goto(`/settings/mail/${account.id}`);
   const section = page.getByTestId('mail-identities');
   await section.getByText('Addresses and signatures').click();
   await section.getByRole('button', { name: 'Add an address' }).click();

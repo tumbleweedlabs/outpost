@@ -40,7 +40,7 @@ test('shows the account folder tree with unread counts and lets the User overrid
   await expect(listPane.getByRole('button', { name: /Hello inbox/ })).toHaveCount(0);
 
   // Settings → Mail: the role picker shows what was detected, and a choice sticks.
-  await page.goto('/settings/mail');
+  await page.goto(`/settings/mail/${account.id}`);
   const card = page.getByTestId(`mail-account-${account.id}`);
   await card.getByText('Folder roles', { exact: true }).click();
   const archive = card.getByRole('combobox', { name: 'Archive' });
