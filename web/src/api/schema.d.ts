@@ -4409,6 +4409,8 @@ export interface components {
         AdminAuditLogEntry: {
             /** @description Audited security or administration action name. */
             action: string;
+            /** @description The action in plain English, for display (for example Signed in). Exports keep the raw action name. */
+            action_label: string;
             /** @description Current email address of the acting User when actor_type is user and the account exists. */
             actor_email?: string;
             /** @description Actor identifier (User ID, cli, env, system component, or anonymous). */
@@ -4430,10 +4432,16 @@ export interface components {
             metadata: unknown;
             /** @description Optional target resource identifier. */
             target_id?: string;
+            /** @description Current display name, or email when no display name is set, of the target User when target_type is user or workspace and the account exists. */
+            target_name?: string;
             /** @description Optional target resource kind. */
             target_type?: string;
         };
         AdminAuditLogPage: {
+            /** @description The plain-English label for each name in actions. */
+            action_labels: {
+                [key: string]: string;
+            };
             /** @description Distinct audit action names currently recorded on the Instance, sorted alphabetically. Populated on the first page (when cursor is omitted). */
             actions: string[] | null;
             /** @description True when additional entries exist beyond this page. */
