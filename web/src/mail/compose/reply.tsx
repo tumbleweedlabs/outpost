@@ -6,6 +6,7 @@ import { useMailAccounts } from '../../settings/mail';
 import { useShellState } from '../../shell/state';
 import { configuredShortcuts, type ShortcutActionId } from '../../shortcuts/registry';
 import { useShortcuts } from '../../shortcuts/use-shortcuts';
+import { IconButton } from '../../components/ui/icon-button';
 import { ComposeSheet } from './compose-sheet';
 import { fromAddress, getReplySeed } from './drafts';
 import { openCompose, registerInlineHost, useCompose, type ReplyKind } from './store';
@@ -20,8 +21,8 @@ const replyShortcuts: Partial<Record<ShortcutActionId, ReplyKind>> = {
 // with grouping off it is the open message.
 export type ReplySource = { id: string; is_draft?: boolean };
 
-// openReply opens a reply, reply all or forward inline at the top of the
-// conversation it answers, starting from what the server builds for it.
+// openReply opens a reply, reply all or forward inline below the message it
+// answers, starting from what the server builds for it.
 // When the User has left that conversation by the time the server answers
 // (stillHere is false), it opens docked instead of hidden.
 export async function openReply(message: ReplySource, kind: ReplyKind, threadID: string, stillHere = () => true) {
@@ -49,20 +50,11 @@ export function replyTarget(messages: readonly ReplySource[]) {
   return messages.find((m) => !m.is_draft) ?? null;
 }
 
-// Reply, Reply all and Forward for the open conversation, on buttons and on
-// R, A and F. With no account that can send, they are off and say why.
-export function ReplyActions({
-  userID, threadID, messages,
-}: {
-  userID: string;
-  threadID: string;
-  messages: readonly ReplySource[];
-}) {
-  const noteID = useId();
+// Starts replies to messages in one conversation, keeping whether one is
+// being prepared and whether the last one failed.
+function useReplyStarter(userID: string, threadID: string) {
   const accounts = useMailAccounts(userID).data;
   const canSend = (accounts ?? []).some((account) => account.has_smtp);
-  const target = replyTarget(messages);
-  const enabled = canSend && target !== null;
   const [opening, setOpening] = useState(false);
   const [failed, setFailed] = useState(false);
   const shownThread = useRef<string | null>(threadID);
@@ -70,58 +62,106 @@ export function ReplyActions({
     shownThread.current = threadID;
     return () => { shownThread.current = null; };
   }, [threadID]);
-  const start = useCallback((kind: ReplyKind) => {
-    if (!target || opening) return;
+  const start = useCallback((kind: ReplyKind, target: ReplySource) => {
+    if (opening) return;
     setOpening(true);
     setFailed(false);
     openReply(target, kind, threadID, () => shownThread.current === threadID)
       .catch(() => setFailed(true))
       .finally(() => setOpening(false));
-  }, [opening, target, threadID]);
+  }, [opening, threadID]);
+  const explanation = accounts !== undefined && !canSend ? 'No account can send mail' : '';
+  return { canSend, opening, failed, start, explanation };
+}
 
+// R, A and F for the open conversation: they answer its newest message.
+export function ReplyShortcuts({
+  userID, threadID, messages,
+}: {
+  userID: string;
+  threadID: string;
+  messages: readonly ReplySource[];
+}) {
+  const { canSend, start, failed } = useReplyStarter(userID, threadID);
+  const target = replyTarget(messages);
   const overlay = useShellState((s) => s.overlay);
   const { data: prefs } = useQuery(preferencesQuery(userID));
   const definitions = useMemo(() => configuredShortcuts(prefs?.shortcuts)
     .filter(({ id }) => id in replyShortcuts), [prefs?.shortcuts]);
   const onAction = useCallback((action: ShortcutActionId) => {
     const kind = replyShortcuts[action];
-    if (kind && enabled) start(kind);
-  }, [enabled, start]);
+    if (kind && canSend && target) start(kind, target);
+  }, [canSend, start, target]);
   useShortcuts(onAction, overlay !== null, definitions);
+  return failed ? <span role="alert" className="mail-reply-note">Could not start the reply. Try again.</span> : null;
+}
 
-  const buttons: { kind: ReplyKind; label: string; icon: typeof Reply }[] = [
-    { kind: 'reply', label: 'Reply', icon: Reply },
-    { kind: 'reply_all', label: 'Reply all', icon: ReplyAll },
-    { kind: 'forward', label: 'Forward', icon: Forward },
+// Reply, Reply all and Forward on one message, so it is clear which message
+// a reply answers. Reply shows its name; the others are icons. With no
+// account that can send, they are off and say why.
+export function MessageReplyButtons({
+  userID, threadID, message,
+}: {
+  userID: string;
+  threadID: string;
+  message: ReplySource;
+}) {
+  const noteID = useId();
+  const { canSend, opening, failed, start, explanation } = useReplyStarter(userID, threadID);
+  const { data: prefs } = useQuery(preferencesQuery(userID));
+  const bindings = useMemo(() => Object.fromEntries(configuredShortcuts(prefs?.shortcuts)
+    .filter(({ id }) => id in replyShortcuts).map(({ id, binding }) => [id, binding])), [prefs?.shortcuts]);
+  if (message.is_draft) return null;
+  const enabled = canSend && !opening;
+  const buttons: { kind: ReplyKind; id: ShortcutActionId; label: string; icon: typeof Reply }[] = [
+    { kind: 'reply', id: 'email.reply', label: 'Reply', icon: Reply },
+    { kind: 'reply_all', id: 'email.replyAll', label: 'Reply all', icon: ReplyAll },
+    { kind: 'forward', id: 'email.forward', label: 'Forward', icon: Forward },
   ];
-  const explanation = accounts !== undefined && !canSend ? 'No account can send mail' : '';
-
   return (
-    <>
-      {buttons.map(({ kind, label, icon: Icon }) => (
-        <button
-          key={kind}
-          type="button"
-          className="secondary-button mail-toolbar-btn"
-          disabled={!enabled || opening}
-          aria-describedby={explanation ? noteID : undefined}
-          title={explanation ? `${explanation}. Add one in Settings → Mail.` : undefined}
-          onClick={() => start(kind)}
-        >
-          <Icon size={15} aria-hidden="true" />
-          <span>{label}</span>
-        </button>
-      ))}
+    <div className="mail-message-reply" role="group" aria-label="Reply">
       {explanation && <span id={noteID} className="mail-reply-note">{explanation}</span>}
       {failed && <span role="alert" className="mail-reply-note">Could not start the reply. Try again.</span>}
-    </>
+      {buttons.map(({ kind, id, label, icon }) => (
+        <IconButton
+          key={kind}
+          icon={icon}
+          label={label}
+          shortcut={bindings[id]}
+          className={kind === 'reply' ? 'mail-reply-labelled' : undefined}
+          disabled={!enabled}
+          aria-describedby={explanation ? noteID : undefined}
+          onClick={() => start(kind, message)}
+        />
+      ))}
+    </div>
   );
 }
 
-// The reply being written to this conversation, inline at its top.
-export function InlineReply({ userID, threadID }: { userID: string; threadID: string }) {
+// Marks this conversation as on screen, so a reply to it opens inline.
+export function useInlineHost(threadID: string) {
   useEffect(() => registerInlineHost(threadID), [threadID]);
+}
+
+// The message in this conversation a reply opened here answers, whether the
+// reply is inline or was docked when the User left. Null when there is none.
+export function useInlineReplyFor(threadID: string) {
+  return useCompose((s) => (threadID && s.session?.seed.reply?.threadID === threadID ? s.session.seed.reply.messageID : null));
+}
+
+// The reply being written to this conversation, inline below the message it
+// answers. A reply docked when the User left comes back here, with what was
+// typed meanwhile.
+export function InlineReply({ userID, threadID }: { userID: string; threadID: string }) {
+  const undock = useCompose((s) => s.undock);
   const session = useCompose((s) => s.session);
+  useEffect(() => {
+    // Children's effects run before their parent's, so this slot counts as a
+    // host itself before asking for the reply back.
+    const release = registerInlineHost(threadID);
+    undock(threadID);
+    return release;
+  }, [threadID, undock]);
   if (session?.placement !== 'inline' || session.seed.reply?.threadID !== threadID) return null;
   return <ComposeSheet key={session.key} userID={userID} session={session} mode="inline" />;
 }

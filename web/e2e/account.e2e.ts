@@ -50,7 +50,7 @@ test('first-run setup and TOTP sign-in through the embedded SPA', async ({ page,
   await codeField.fill(totp(enrollment.secret, loginStep));
   await page.getByRole('button', { name: 'Verify code', exact: true }).click();
   await expect(page).toHaveURL(origin + '/notes');
-  await expect(page.getByRole('heading', { name: 'Notes', exact: true })).toBeVisible();
+  await expect(page.getByRole('heading', { level: 1, name: 'Notes', exact: true })).toBeVisible();
   expect(await profile(page)).toMatchObject({ email: admin.email, totp_enabled: true });
 });
 
@@ -102,7 +102,7 @@ test('isolated Workspaces and shell behavior on deep-link reload', async ({ page
     expect(await preferences.json()).toMatchObject({ theme: 'graphite', mode: 'system', surface: 'inset' });
 
     await page.goto('/notes');
-    await expect(page.getByRole('heading', { name: 'Notes', exact: true })).toBeVisible();
+    await expect(page.getByRole('heading', { level: 1, name: 'Notes', exact: true })).toBeVisible();
     await page.keyboard.press('ControlOrMeta+k');
     await expect(page.getByTestId('command-palette')).toBeVisible();
     await expect(page.getByTestId('command-input')).toBeFocused();
@@ -120,7 +120,7 @@ test('isolated Workspaces and shell behavior on deep-link reload', async ({ page
     expect(documentResponse?.headers()['content-type']).toContain('text/html');
     expect(await page.evaluate(() => Reflect.get(window, 'appearanceAtDOMContentLoaded'))).toEqual(appearance);
     await expect(page).toHaveURL(origin + '/notes');
-    await expect(page.getByRole('heading', { name: 'Notes', exact: true })).toBeVisible();
+    await expect(page.getByRole('heading', { level: 1, name: 'Notes', exact: true })).toBeVisible();
     const adminPreferences = await page.request.get('/api/v1/me/preferences');
     await expect(adminPreferences).toBeOK();
     expect(await adminPreferences.json()).toMatchObject(appearance);

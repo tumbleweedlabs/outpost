@@ -10,8 +10,10 @@ test.describe('over HTTPS', () => {
     await post(context, origin, '/auth/setup', { email: 'admin@example.test', password });
     await page.goto('/admin');
     const notice = page.getByTestId('master-key-notice');
-    await notice.getByRole('button', { name: 'Back up', exact: true }).click();
+    await notice.getByRole('button', { name: 'Show steps', exact: true }).click();
     const details = page.getByTestId('master-key-dialog');
+    // Download, with the server path still there to copy.
+    await expect(details.getByTestId('master-key-path')).toHaveText(join(dataDir, 'master.key'));
     const downloadButton = details.getByRole('button', { name: 'Download Master Key' });
     await downloadButton.click();
 
@@ -47,16 +49,23 @@ test('the Master Key reminder is one short line on phone, with the details one t
   await expect(notice).not.toContainText(dataDir);
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
 
-  const open = notice.getByRole('button', { name: 'Back up', exact: true });
+  const open = notice.getByRole('button', { name: 'Show steps', exact: true });
   await open.click();
   const details = page.getByTestId('master-key-dialog');
   await expect(details.getByTestId('master-key-path')).toHaveText(join(dataDir, 'master.key'));
+  await context.grantPermissions(['clipboard-read', 'clipboard-write'], { origin });
+  await details.getByRole('button', { name: 'Copy key file path' }).click();
+  await expect(details.getByRole('status')).toHaveText('Copied.');
+  expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(join(dataDir, 'master.key'));
   await page.keyboard.press('Escape');
   await expect(details).toHaveCount(0);
   await expect(open).toBeFocused();
 
   // Hidden for this sign-in, even across a reload; back after signing in again.
-  await notice.getByRole('button', { name: 'Hide until next sign-in' }).click();
+  const hide = notice.getByRole('button', { name: 'Hide until next sign-in' });
+  await hide.focus();
+  await expect(page.locator('.ui-tooltip')).toHaveText('Hide until next sign-in');
+  await hide.click();
   await expect(notice).toHaveCount(0);
   await page.reload();
   await expect(page.getByTestId('navigation-rail')).toBeVisible();

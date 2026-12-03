@@ -9,6 +9,7 @@ import {
   type KeyboardEvent,
 } from 'react';
 import { customWakeAt, formatWakeAt, snoozePresets, wallClockValue, type SnoozePreset } from './snooze-times';
+import { IconButton } from '../../components/ui/icon-button';
 import './snooze.css';
 
 export interface SnoozeMenuHandle {
@@ -19,6 +20,8 @@ export interface SnoozeMenuHandle {
 interface SnoozeMenuProps {
   /** "icon" in the bulk bar, "toolbar" in the reader. */
   variant: 'icon' | 'toolbar';
+  /** The User's Snooze key, shown in the tooltip. */
+  shortcut?: string;
   /** The User's time zone preference, in which the presets are worked out. */
   zone: string;
   /** The current wake time, when the rows are already snoozed. */
@@ -35,7 +38,7 @@ interface SnoozeMenuProps {
  * custom time, each showing when the mail comes back.
  */
 export const SnoozeMenu = forwardRef<SnoozeMenuHandle, SnoozeMenuProps>(function SnoozeMenu(
-  { variant, zone, snoozedUntil, canUnsnooze = false, pending = false, onSnooze, onUnsnooze },
+  { variant, shortcut, zone, snoozedUntil, canUnsnooze = false, pending = false, onSnooze, onUnsnooze },
   ref,
 ) {
   const menuID = useId();
@@ -113,13 +116,12 @@ export const SnoozeMenu = forwardRef<SnoozeMenuHandle, SnoozeMenuProps>(function
 
   return (
     <>
-      <button
+      <IconButton
         ref={triggerRef}
         id={triggerID}
-        type="button"
-        className={variant === 'icon' ? 'icon-button mail-action-btn' : 'secondary-button mail-toolbar-btn'}
-        aria-label={variant === 'icon' ? 'Snooze' : undefined}
-        title={variant === 'icon' ? 'Snooze' : undefined}
+        icon={Clock}
+        label="Snooze"
+        shortcut={shortcut}
         aria-haspopup="menu"
         aria-expanded={expanded}
         aria-disabled={pending || undefined}
@@ -134,10 +136,7 @@ export const SnoozeMenu = forwardRef<SnoozeMenuHandle, SnoozeMenuProps>(function
           }
         }}
         data-testid={`mail-snooze-${variant}`}
-      >
-        <Clock size={15} aria-hidden="true" />
-        {variant === 'toolbar' ? <span>Snooze</span> : null}
-      </button>
+      />
       <div
         ref={menuRef}
         id={menuID}

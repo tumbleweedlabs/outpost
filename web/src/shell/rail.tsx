@@ -7,7 +7,7 @@
 import { Link } from '@tanstack/react-router';
 import { useRef } from 'react';
 import {
-  Activity, ChevronsUpDown, Compass, Keyboard, LogOut, PanelLeftClose, PanelLeftOpen, Search, Settings, Shield,
+  Activity, ChevronsUpDown, Compass, Keyboard, LogOut, PanelLeftClose, PanelLeftOpen, Pin, PinOff, Search, Settings, Shield,
 } from 'lucide-react';
 import { Tip } from '../components/ui/icon-button';
 import { Menu, MenuItem, MenuTrigger } from '../components/ui/menu';
@@ -33,9 +33,11 @@ export function Rail({ path, shortcuts, userName, email, isAdmin, signingOut, si
   const compact = isCompactRailPath(path);
   const toggleRail = useShellState((s) => s.toggleRail);
   const setOverlay = useShellState((s) => s.setOverlay);
-  const PanelIcon = expanded ? PanelLeftClose : PanelLeftOpen;
+  // In Mail, Notes and Drive the toggle pins the labels open: a pin, so it
+  // doesn't look like the app sidebar's panel button beside it.
+  const PanelIcon = compact ? (expanded ? PinOff : Pin) : (expanded ? PanelLeftClose : PanelLeftOpen);
   const triggerLabel = compact
-    ? (expanded ? 'Unpin navigation rail' : 'Pin navigation rail open')
+    ? (expanded ? 'Unpin navigation rail (icons only)' : 'Pin navigation rail open (show labels)')
     : (expanded ? 'Collapse navigation rail' : 'Expand navigation rail');
   const paletteBinding = shortcutBinding('palette.open', shortcuts);
   const initials = Array.from(userName.trim())[0]?.toUpperCase() ?? 'U';

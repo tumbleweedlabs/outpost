@@ -1,10 +1,9 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { apiClient } from '../api/client';
 import { requireData } from '../api/result';
+import { RelativeTime } from '../components/ui/relative-time';
 
-const checkedFormat = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'medium' });
-
-export function DriveWatch({ userID }: { userID: string }) {
+function useDriveWatch(userID: string) {
   const client = useQueryClient();
   const queryKey = ['drive', userID, 'watch'];
   const status = useQuery({
@@ -21,20 +20,42 @@ export function DriveWatch({ userID }: { userID: string }) {
   });
   const { data } = status;
   const checking = rescan.isPending || data?.state === 'checking';
+  const problem = rescan.isError ? 'Could not start a rescan.' : status.isError ? 'Could not load storage status.' :
+    data?.state === 'failed' ? 'Could not check all Drive storage.' : undefined;
+  return { data, checking, problem, rescan: () => { if (!checking) rescan.mutate(); } };
+}
+
+function RescanButton({ checking, rescan }: { checking: boolean; rescan: () => void }) {
   return (
-    <div className="drive-watch">
-      {data && <span>{data.mode === 'watch' ? 'Watching for changes' : 'Polling for changes'}</span>}
-      {data?.last_checked && (
-        <span>Last checked <time dateTime={data.last_checked}>{checkedFormat.format(new Date(data.last_checked))}</time></span>
-      )}
-      <button type="button" className="secondary-button" aria-disabled={checking} aria-busy={checking}
-        onClick={() => { if (!checking) rescan.mutate(); }}>
-        {checking ? 'Checking storage…' : 'Rescan'}
-      </button>
-      <span role="status" className="drive-error">
-        {rescan.isError ? 'Could not start a rescan.' : status.isError ? 'Could not load storage status.' :
-          data?.state === 'failed' ? 'Could not check all Drive storage.' : null}
-      </span>
+    <button type="button" className="secondary-button" aria-disabled={checking} aria-busy={checking} onClick={rescan}>
+      {checking ? 'Checking storage…' : 'Rescan'}
+    </button>
+  );
+}
+
+/** Storage sync status for the Details panel: how Drive notices changes, when it last looked, and Rescan. */
+export function DriveWatchDetails({ userID }: { userID: string }) {
+  const { data, checking, problem, rescan } = useDriveWatch(userID);
+  return (
+    <section className="drive-watch" aria-label="Storage sync">
+      <h4>Storage</h4>
+      {data && <p>{data.mode === 'watch' ? 'Watching for changes' : 'Polling for changes'}</p>}
+      {data?.last_checked && <p>Last checked <RelativeTime value={data.last_checked} /></p>}
+      {problem && <p className="drive-error">{problem}</p>}
+      <RescanButton checking={checking} rescan={rescan} />
+    </section>
+  );
+}
+
+/** Shows only when Drive could not check its storage, with a way to try again. */
+export function DriveWatchAlert({ userID }: { userID: string }) {
+  const { checking, problem, rescan } = useDriveWatch(userID);
+  return (
+    <div className="drive-watch-alert" role="status">
+      {problem && <>
+        <span className="drive-error">{problem}</span>
+        <RescanButton checking={checking} rescan={rescan} />
+      </>}
     </div>
   );
 }

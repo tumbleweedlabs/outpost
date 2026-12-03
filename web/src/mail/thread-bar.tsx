@@ -1,0 +1,179 @@
+import {
+  Archive,
+  Clock,
+  Code2,
+  Ellipsis,
+  Flag,
+  FolderInput,
+  MailCheck,
+  MailOpen,
+  Printer,
+  ShieldAlert,
+  ShieldCheck,
+  Trash2,
+  XCircle,
+  type LucideIcon,
+} from 'lucide-react';
+import type { ReactNode } from 'react';
+import { IconButton } from '../components/ui/icon-button';
+import { Menu, MenuItem, MenuTrigger } from '../components/ui/menu';
+import type { ShortcutActionId } from '../shortcuts/registry';
+import type { MailMessageAction } from './triage-api';
+import './thread-bar.css';
+
+export type ShortcutBindings = Partial<Record<ShortcutActionId, string>>;
+
+interface MailThreadBarProps {
+  /** Names the toolbar, such as "Conversation actions" or "Selected messages". */
+  label: string;
+  available: ReadonlySet<MailMessageAction>;
+  /** Every target is flagged, so Flag unflags. */
+  flagged: boolean;
+  /** Some target is unread, so the read button marks read. */
+  unread: boolean;
+  pending: boolean;
+  /** The User's keys for the actions, shown in the tooltips. */
+  shortcuts: ShortcutBindings;
+  onAction: (action: MailMessageAction) => void;
+  onToggleRead: () => void;
+  /** Opens the folder picker (V). */
+  onMove?: () => void;
+  /** The Snooze menu, or nothing when this mail can't be snoozed. */
+  snooze?: ReactNode;
+  onViewSource?: () => void;
+  onPrint?: () => void;
+}
+
+type Slot = { action: MailMessageAction; label: string; icon: LucideIcon; tone?: 'danger' };
+
+const archiveSlot: Slot = { action: 'archive', label: 'Archive', icon: Archive };
+const notSpamSlot: Slot = { action: 'not_spam', label: 'Not spam', icon: ShieldCheck };
+const trashSlot: Slot = { action: 'trash', label: 'Trash', icon: Trash2 };
+const deleteSlot: Slot = { action: 'delete', label: 'Delete forever', icon: XCircle, tone: 'danger' };
+
+/**
+ * One row of icon buttons for the open conversation, or for the checked rows:
+ * Archive, Trash, Move | Snooze, Flag, Mark read | More. Each button keeps its
+ * place in every folder, so a run of clicks never lands on the wrong one: in
+ * Spam the first button is Not spam, and in Trash the second is Delete
+ * forever. Archive and Move show their names when the bar has room.
+ */
+export function MailThreadBar({
+  label,
+  available,
+  flagged,
+  unread,
+  pending,
+  shortcuts,
+  onAction,
+  onToggleRead,
+  onMove,
+  snooze,
+  onViewSource,
+  onPrint,
+}: MailThreadBarProps) {
+  const first = available.has('not_spam') ? notSpamSlot : archiveSlot;
+  const second = !available.has('trash') && available.has('delete') ? deleteSlot : trashSlot;
+  const more: Slot[] = [];
+  if (available.has('spam')) more.push({ action: 'spam', label: 'Spam', icon: ShieldAlert });
+  if (second !== deleteSlot && available.has('delete')) more.push(deleteSlot);
+
+  const slotButton = (slot: Slot, shortcut: ShortcutActionId | undefined, className?: string) => {
+    const enabled = available.has(slot.action);
+    return (
+      <IconButton
+        icon={slot.icon}
+        label={slot.label}
+        shortcut={shortcut ? shortcuts[shortcut] : undefined}
+        tone={slot.tone}
+        className={className}
+        aria-disabled={!enabled || pending || undefined}
+        onClick={() => enabled && !pending && onAction(slot.action)}
+      />
+    );
+  };
+
+  return (
+    <div className="mail-thread-bar" role="toolbar" aria-label={label} data-testid="mail-thread-bar">
+      <div className="mail-thread-bar-group" role="group" aria-label="Move">
+        {slotButton(first, first === archiveSlot ? 'mail.archive' : undefined, 'mail-bar-labelled')}
+        {slotButton(second, second === trashSlot ? 'mail.trash' : undefined)}
+        {onMove && (
+          <IconButton
+            icon={FolderInput}
+            label="Move"
+            aria-label="Move to folder"
+            shortcut={shortcuts['mail.move']}
+            className="mail-bar-labelled"
+            aria-disabled={pending || undefined}
+            onClick={() => !pending && onMove()}
+          />
+        )}
+      </div>
+      <span className="mail-thread-bar-sep" role="separator" aria-orientation="vertical" />
+      <div className="mail-thread-bar-group" role="group" aria-label="Mark">
+        {snooze ?? <IconButton icon={Clock} label="Snooze" aria-disabled="true" />}
+        <IconButton
+          icon={Flag}
+          label="Flag"
+          shortcut={shortcuts['mail.flag']}
+          aria-pressed={flagged}
+          className="mail-bar-flag"
+          onClick={() => onAction(flagged ? 'unflag' : 'flag')}
+        />
+        <IconButton
+          icon={unread ? MailCheck : MailOpen}
+          label={unread ? 'Mark read' : 'Mark unread'}
+          shortcut={shortcuts['mail.toggleRead']}
+          onClick={onToggleRead}
+        />
+      </div>
+      {(more.length > 0 || onViewSource || onPrint) && (
+        <>
+          <span className="mail-thread-bar-sep" role="separator" aria-orientation="vertical" />
+          <Menu
+            side="bottom"
+            trigger={<MenuTrigger render={<IconButton icon={Ellipsis} label="More actions" />} />}
+          >
+            {more.map((slot) => (
+              <MenuItem
+                key={slot.action}
+                className="menu-item"
+                data-danger={slot.tone === 'danger' ? 'true' : undefined}
+                disabled={pending}
+                onClick={() => onAction(slot.action)}
+              >
+                <slot.icon size={15} aria-hidden="true" />
+                {slot.label}
+              </MenuItem>
+            ))}
+            {onViewSource && (
+              <MenuItem className="menu-item" onClick={onViewSource}>
+                <Code2 size={15} aria-hidden="true" />
+                View source
+              </MenuItem>
+            )}
+            {onPrint && (
+              <MenuItem className="menu-item" onClick={onPrint}>
+                <Printer size={15} aria-hidden="true" />
+                Print
+              </MenuItem>
+            )}
+          </Menu>
+        </>
+      )}
+    </div>
+  );
+}
+
+/** Prints the open message or conversation, and nothing else on the page. */
+export function printReader() {
+  const root = document.documentElement;
+  root.classList.add('mail-printing');
+  const done = () => {
+    root.classList.remove('mail-printing');
+    window.removeEventListener('afterprint', done);
+  };
+  window.addEventListener('afterprint', done);
+  window.print();
+}
