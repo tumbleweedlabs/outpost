@@ -55,6 +55,7 @@ type Dependencies struct {
 	SSE             func() *sse.Hub
 	AdminStream     func() *adminstream.Hub
 	System          func() *system.Service
+	SystemCounters  *system.Counters
 	StaticFS        fs.FS
 	ProviderNetwork outbound.Network
 }
@@ -173,6 +174,7 @@ func NewRouter(deps Dependencies) (*Router, error) {
 
 	root := chi.NewRouter()
 	root.Use(logging.RequestIDMiddleware(deps.Logger, func() time.Time { return deps.Clock.Now() }))
+	root.Use(metricsMiddleware(deps.SystemCounters))
 	root.Use(TrustedProxyMiddleware(func() []netip.Prefix {
 		if cfg := deps.Config(); cfg != nil {
 			return cfg.TrustedProxyPrefixes()

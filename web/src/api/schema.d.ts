@@ -172,6 +172,50 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/admin/backups": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List database backups and scheduled backup status
+         * @description Returns read-only backup schedule and retention settings, the last scheduled run outcome, and a keyset-paginated list of scheduled, manual, and pre-migration backups on server disk plus recorded failed runs. Never returns database bytes.
+         */
+        get: operations["listAdminBackups"];
+        put?: never;
+        /**
+         * Trigger an immediate manual database backup
+         * @description Enqueues a background maintenance job that writes a verified manual database backup archive to server disk and records an audit entry. Accepts an optional UUID Idempotency-Key header for safe retries. Never returns database bytes.
+         */
+        post: operations["createAdminBackup"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/backups/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Inspect one database backup's metadata
+         * @description Returns metadata for one backup archive or recorded run by its typed bak_... identifier without returning database bytes.
+         */
+        get: operations["getAdminBackup"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/admin/events": {
         parameters: {
             query?: never;
@@ -181,7 +225,7 @@ export interface paths {
         };
         /**
          * Stream live Admin telemetry and log events via Server-Sent Events
-         * @description Dedicated Admin-only SSE stream separate from the per-User Workspace stream. Emits redacted log.entry records (and Instance telemetry/job events) plus ': ping' keepalives every 25s.
+         * @description Dedicated Admin-only SSE stream separate from the per-User Workspace stream. Emits redacted log.entry records, 1-minute system.reading and system.overview snapshots, and Instance job events plus ': ping' keepalives every 25s.
          */
         get: operations["streamAdminEvents"];
         put?: never;
@@ -569,6 +613,26 @@ export interface paths {
          * @description Returns Instance health, version, uptime, database and backup-folder sizes, free local disk space, detected optional media tools, live Storage Backend reachability, and per-User storage totals by category without exposing any private Workspace names or content.
          */
         get: operations["getAdminSystemOverview"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/system/readings": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read 24-hour in-memory Instance monitoring readings
+         * @description Returns the 24-hour in-memory ring buffer of 1-minute monitoring readings (processor, resident and Go heap memory, goroutines, uptime, database and backup-folder size, free local space, HTTP request status classes, ingress/egress bytes, and background sync throughput) plus monotonic running totals. Totals only — never client addresses, paths with IDs, or per-User records.
+         */
+        get: operations["getAdminSystemReadings"];
         put?: never;
         post?: never;
         delete?: never;
@@ -4328,11 +4392,162 @@ export interface components {
             /** @description Reason the Admin stream closed due to credential expiration. */
             reason: string;
         };
+        AdminBackupItem: {
+            /** @description Archive filename on server disk, or run label for a failed run with no archive. */
+            archive: string;
+            /**
+             * Format: date-time
+             * @description Backup or run timestamp (UTC RFC 3339).
+             */
+            created_at: string;
+            /** @description SHA-256 hex digest of the database snapshot inside the archive. */
+            database_sha256?: string;
+            /** @description Failure summary or manifest error when status is failed. */
+            detail?: string;
+            /** @description Type-prefixed UUIDv7 backup identifier (bak_...). */
+            id: string;
+            /** @description Background job ID when produced by a scheduled or Admin-triggered job. */
+            job_id?: string;
+            /**
+             * @description Backup category.
+             * @enum {string}
+             */
+            kind: "scheduled" | "manual" | "pre-migration";
+            /** @description True when the archive file is currently present in the backups directory. */
+            on_disk: boolean;
+            /** @description Outpost version recorded in the archive manifest. */
+            outpost_version?: string;
+            /**
+             * Format: int64
+             * @description Database schema version recorded in the archive or pre-migration snapshot.
+             */
+            schema_version?: number;
+            /**
+             * Format: int64
+             * @description Archive size in bytes on disk (0 for failed runs without an archive).
+             */
+            size_bytes: number;
+            /**
+             * @description Whether the archive or backup run succeeded or failed.
+             * @enum {string}
+             */
+            status: "succeeded" | "failed";
+        };
+        AdminBackupSchedule: {
+            /** @description Server filesystem directory where backup archives are written. */
+            backup_dir: string;
+            /** @description True when automatic scheduled backups are enabled. */
+            enabled: boolean;
+            /**
+             * @description Configuration layer supplying backup.schedule_enabled.
+             * @enum {string}
+             */
+            enabled_source: "env" | "toml" | "default";
+            /**
+             * Format: int64
+             * @description Hours between automatic scheduled backups (default 24).
+             */
+            interval_hours: number;
+            /**
+             * @description Configuration layer supplying backup.schedule_interval_hours.
+             * @enum {string}
+             */
+            interval_hours_source: "env" | "toml" | "default";
+            /**
+             * Format: int64
+             * @description Newest pre-migration copies kept by automatic pruning (default 5).
+             */
+            keep_pre_migration: number;
+            /**
+             * @description Configuration layer supplying backup.keep_pre_migration.
+             * @enum {string}
+             */
+            keep_pre_migration_source: "env" | "toml" | "default";
+            /**
+             * Format: int64
+             * @description Newest scheduled backups kept by automatic pruning (default 7).
+             */
+            keep_scheduled: number;
+            /**
+             * @description Configuration layer supplying backup.keep_scheduled.
+             * @enum {string}
+             */
+            keep_scheduled_source: "env" | "toml" | "default";
+            /** @description Most recently recorded scheduled backup run result, omitted if none has run yet. */
+            last_scheduled_run?: components["schemas"]["AdminBackupScheduledRun"];
+            /**
+             * Format: date-time
+             * @description Next scheduled backup run timestamp (UTC RFC 3339) when scheduled backups are enabled.
+             */
+            next_run_at?: string;
+        };
+        AdminBackupScheduledRun: {
+            /** @description Archive filename written on server disk when the run succeeded. */
+            archive_name?: string;
+            /** @description Failure summary when status is failed. */
+            error?: string;
+            /**
+             * Format: date-time
+             * @description Timestamp when the run finished (UTC RFC 3339).
+             */
+            finished_at: string;
+            /** @description Type-prefixed UUIDv7 backup run identifier (bak_...). */
+            id: string;
+            /**
+             * Format: int64
+             * @description Number of older backups removed by pruning after this run.
+             */
+            pruned_count: number;
+            /**
+             * Format: int64
+             * @description Archive size in bytes (0 when failed).
+             */
+            size_bytes: number;
+            /**
+             * Format: date-time
+             * @description Timestamp when the run started (UTC RFC 3339).
+             */
+            started_at: string;
+            /**
+             * @description Outcome of the scheduled backup run.
+             * @enum {string}
+             */
+            status: "succeeded" | "failed";
+        };
+        AdminBackupTriggerResponse: {
+            /**
+             * Format: date-time
+             * @description Timestamp when the backup job was enqueued (UTC RFC 3339).
+             */
+            created_at: string;
+            /** @description Type-prefixed UUIDv7 identifier of the enqueued backup job (job_...). */
+            job_id: string;
+            /**
+             * @description Backup kind being created.
+             * @enum {string}
+             */
+            kind: "manual";
+            /**
+             * @description Current status of the backup job.
+             * @enum {string}
+             */
+            status: "queued" | "running" | "succeeded" | "failed" | "cancelled";
+        };
+        AdminBackupsListResponseBody: {
+            /** @description True when additional backup entries exist beyond this page. */
+            has_more: boolean;
+            /** @description Backup archives on disk and recorded failed runs, newest first. */
+            items: components["schemas"]["AdminBackupItem"][];
+            /** @description Opaque cursor for fetching the next page, or null when no more items exist. */
+            next_cursor: string | null;
+            /** @description Read-only infrastructure backup schedule, retention settings, and last scheduled run state. */
+            schedule: components["schemas"]["AdminBackupSchedule"];
+        };
         /**
          * AdminEventEnvelope
-         * @description Union of JSON event data payloads emitted on GET /api/v1/admin/events (event: log.entry, auth.expired; extended by later System and Jobs tickets with system.overview, system.reading, and job.updated).
+         * @description Union of JSON event data payloads emitted on GET /api/v1/admin/events (event: log.entry, system.overview, system.reading, job.updated, auth.expired).
          */
-        AdminEventEnvelope: components["schemas"]["LogEntry"] | components["schemas"]["AdminAuthExpiredEvent"] | components["schemas"]["AdminJobUpdatedEvent"];
+        AdminEventEnvelope: components["schemas"]["LogEntry"] | components["schemas"]["SystemOverview"] | components["schemas"]["SystemReading"] | components["schemas"]["AdminAuthExpiredEvent"] | components["schemas"]["AdminJobUpdatedEvent"];
         AdminJob: {
             /**
              * Format: int64
@@ -4473,6 +4688,32 @@ export interface components {
              * @description Total number of entries currently held in the in-memory log tail buffer.
              */
             total_buffered: number;
+        };
+        AdminSystemReadingsResponseBody: {
+            /**
+             * Format: int64
+             * @description Maximum number of readings retained in the 24-hour in-memory ring buffer (1,440).
+             */
+            capacity: number;
+            /**
+             * Format: int64
+             * @description Sampling cadence in seconds (60).
+             */
+            interval_seconds: number;
+            /**
+             * Format: int64
+             * @description Sequence number of the newest recorded reading, or 0 when the buffer is empty.
+             */
+            latest_seq: number;
+            /** @description In-memory monitoring readings in chronological order (oldest to newest). History starts fresh after every restart. */
+            readings: components["schemas"]["SystemReading"][];
+            /**
+             * Format: date-time
+             * @description Timestamp when the monitoring sampler started (UTC RFC 3339).
+             */
+            started_at: string;
+            /** @description Monotonic running totals accumulated since start-up. */
+            totals: components["schemas"]["SystemTotals"];
         };
         AdminUserPatch: {
             is_admin?: boolean;
@@ -8383,6 +8624,217 @@ export interface components {
             /** @description Running Outpost server version. */
             version: string;
         };
+        SystemReading: {
+            /**
+             * Format: int64
+             * @description Total on-disk size in bytes of files inside the backups directory.
+             */
+            backups_bytes: number;
+            /**
+             * Format: int64
+             * @description HTTP request body bytes received during this interval.
+             */
+            bytes_in: number;
+            /**
+             * Format: double
+             * @description HTTP ingress rate in bytes per minute over this interval.
+             */
+            bytes_in_per_min: number;
+            /**
+             * Format: int64
+             * @description HTTP response body bytes sent during this interval.
+             */
+            bytes_out: number;
+            /**
+             * Format: double
+             * @description HTTP egress rate in bytes per minute over this interval.
+             */
+            bytes_out_per_min: number;
+            /**
+             * Format: double
+             * @description Average process processor utilization over the interval normalized to total logical CPUs (0–100%).
+             */
+            cpu_percent: number;
+            /**
+             * Format: int64
+             * @description On-disk size in bytes of the SQLite database including WAL and SHM files.
+             */
+            database_bytes: number;
+            /**
+             * Format: int64
+             * @description Live Go goroutine count.
+             */
+            goroutines: number;
+            /**
+             * Format: int64
+             * @description Allocated Go heap memory in bytes.
+             */
+            heap_alloc_bytes: number;
+            /**
+             * Format: double
+             * @description Elapsed wall-clock seconds since the previous reading (0 for the start-up reading).
+             */
+            interval_seconds: number;
+            /**
+             * Format: int64
+             * @description Free bytes available on local storage.
+             */
+            local_free_bytes: number;
+            /** @description True when local filesystem free-space stats could be read. */
+            local_storage_available: boolean;
+            /**
+             * Format: int64
+             * @description Total capacity in bytes of local storage.
+             */
+            local_total_bytes: number;
+            /**
+             * Format: date-time
+             * @description Timestamp when this reading was captured (UTC RFC 3339).
+             */
+            recorded_at: string;
+            /**
+             * Format: int64
+             * @description HTTP 2xx responses during this interval.
+             */
+            requests_2xx: number;
+            /**
+             * Format: int64
+             * @description HTTP 3xx responses during this interval.
+             */
+            requests_3xx: number;
+            /**
+             * Format: int64
+             * @description HTTP 4xx responses during this interval.
+             */
+            requests_4xx: number;
+            /**
+             * Format: int64
+             * @description HTTP 5xx responses during this interval.
+             */
+            requests_5xx: number;
+            /**
+             * Format: int64
+             * @description HTTP responses outside 2xx–5xx during this interval.
+             */
+            requests_other: number;
+            /**
+             * Format: double
+             * @description Total HTTP request rate in requests per minute over this interval.
+             */
+            requests_per_min: number;
+            /**
+             * Format: int64
+             * @description Process resident memory size in bytes.
+             */
+            rss_bytes: number;
+            /**
+             * Format: int64
+             * @description Monotonic in-memory reading sequence number since Instance start-up (starts at 1 for the start-up reading).
+             */
+            seq: number;
+            /**
+             * Format: int64
+             * @description Background Calendar sync items processed during this interval.
+             */
+            sync_calendar_items: number;
+            /**
+             * Format: int64
+             * @description Background Contacts sync items processed during this interval.
+             */
+            sync_contacts_items: number;
+            /**
+             * Format: int64
+             * @description Background sync errors recorded during this interval.
+             */
+            sync_errors: number;
+            /**
+             * Format: int64
+             * @description Total background sync items processed during this interval.
+             */
+            sync_items: number;
+            /**
+             * Format: double
+             * @description Background sync throughput in items per minute over this interval.
+             */
+            sync_items_per_min: number;
+            /**
+             * Format: int64
+             * @description Background Mail sync items processed during this interval.
+             */
+            sync_mail_items: number;
+            /**
+             * Format: int64
+             * @description Elapsed Instance uptime in whole seconds.
+             */
+            uptime_seconds: number;
+        };
+        SystemTotals: {
+            /**
+             * Format: int64
+             * @description Total HTTP request body bytes received since start-up.
+             */
+            bytes_in: number;
+            /**
+             * Format: int64
+             * @description Total HTTP response body bytes sent since start-up.
+             */
+            bytes_out: number;
+            /**
+             * Format: double
+             * @description Cumulative process CPU time (user + system) in seconds as of the latest reading.
+             */
+            cpu_time_seconds: number;
+            /**
+             * Format: int64
+             * @description Total HTTP 2xx responses since start-up.
+             */
+            requests_2xx: number;
+            /**
+             * Format: int64
+             * @description Total HTTP 3xx responses since start-up.
+             */
+            requests_3xx: number;
+            /**
+             * Format: int64
+             * @description Total HTTP 4xx responses since start-up.
+             */
+            requests_4xx: number;
+            /**
+             * Format: int64
+             * @description Total HTTP 5xx responses since start-up.
+             */
+            requests_5xx: number;
+            /**
+             * Format: int64
+             * @description Total HTTP responses outside 2xx–5xx since start-up.
+             */
+            requests_other: number;
+            /**
+             * Format: int64
+             * @description Total Calendar items processed by background sync since start-up.
+             */
+            sync_calendar_items: number;
+            /**
+             * Format: int64
+             * @description Total Contacts items processed by background sync since start-up.
+             */
+            sync_contacts_items: number;
+            /**
+             * Format: int64
+             * @description Total background sync errors recorded since start-up.
+             */
+            sync_errors: number;
+            /**
+             * Format: int64
+             * @description Total background sync items processed across Mail, Calendar, and Contacts since start-up.
+             */
+            sync_items: number;
+            /**
+             * Format: int64
+             * @description Total Mail items processed by background sync since start-up.
+             */
+            sync_mail_items: number;
+        };
         TestMailAccountInputBody: {
             /** @description IMAP server hostname or loopback address. */
             imap_host: string;
@@ -9910,6 +10362,225 @@ export interface operations {
             };
         };
     };
+    listAdminBackups: {
+        parameters: {
+            query?: {
+                /** @description Opaque keyset pagination cursor from a previous response. */
+                cursor?: string;
+                /** @description Maximum number of backup items to return (default 50, max 200). */
+                limit?: number;
+                /** @description Optional filter by backup kind. */
+                kind?: "scheduled" | "manual" | "pre-migration";
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AdminBackupsListResponseBody"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    createAdminBackup: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Optional UUID retry key, retained for 24 hours. */
+                "Idempotency-Key"?: string;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Accepted */
+            202: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AdminBackupTriggerResponse"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    getAdminBackup: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AdminBackupItem"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
     streamAdminEvents: {
         parameters: {
             query?: never;
@@ -11333,6 +12004,57 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["SystemOverview"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    getAdminSystemReadings: {
+        parameters: {
+            query?: {
+                /** @description Return only readings strictly after this sequence number. */
+                since_seq?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AdminSystemReadingsResponseBody"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
                 };
             };
             /** @description Internal Server Error */
