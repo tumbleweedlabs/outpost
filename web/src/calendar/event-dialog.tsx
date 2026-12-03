@@ -439,18 +439,26 @@ export function EventDialog({ selection, createTime, createDetails, timeChange, 
 
   // A double-click or the Delete key acts once the event has loaded.
   const actionStarted = useRef(false);
+  // A Delete key pressed while the event loads waits for it.
+  const deleteQueued = useRef(false);
   useEffect(() => {
-    if (!startAction || actionStarted.current || !event || staleSelection) return;
+    const action = startAction ?? (deleteQueued.current ? 'delete' : undefined);
+    if (!action || actionStarted.current || !event || staleSelection || mode !== 'details') return;
     actionStarted.current = true;
-    openAction(startAction);
+    deleteQueued.current = false;
+    openAction(action);
   });
   // The Delete and Backspace keys delete the event being read.
   function deleteKey(key: KeyboardEvent<HTMLElement>) {
     if ((key.key !== 'Delete' && key.key !== 'Backspace') || key.defaultPrevented || key.altKey || key.ctrlKey || key.metaKey) return;
-    if (mode !== 'details' || !event || readOnly || staleSelection || pending) return;
+    if (mode !== 'details' || readOnly || staleSelection || pending) return;
     if (key.target instanceof HTMLElement && key.target.closest('input, textarea, select, [contenteditable="true"]')) return;
     key.preventDefault();
-    openAction('delete');
+    if (event) openAction('delete');
+    else {
+      deleteQueued.current = true;
+      actionStarted.current = false;
+    }
   }
 
   function dismiss() {

@@ -496,11 +496,13 @@ test('deletes at once with Undo that brings back the same event, and never asks 
   // The Delete key in the open popover deletes at once; Undo restores it untouched,
   // with the same ID, UID and ETag, so a CalDAV client sees no change.
   await event.click();
+  await expect(page.getByRole('heading', { name: 'Dentist' })).toBeFocused();
   await page.keyboard.press('Delete');
   await expect(event).toHaveCount(0);
   await expect(page.locator('dialog[open]')).toHaveCount(0);
   await toast('Event deleted').getByRole('button', { name: 'Undo' }).click();
   await expect(event).toBeVisible();
+  await expect(toast('Event deleted')).toHaveCount(0);
   expect(deletes).toEqual([]);
   const restored = await context.request.get(origin + '/api/v1/calendar/events/' + dentist.id);
   expect(await restored.json()).toMatchObject({ id: dentist.id, etag: original.etag, icalendar: original.icalendar });
