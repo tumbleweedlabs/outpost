@@ -1,5 +1,5 @@
 import { useInfiniteQuery, useMutation, useQueryClient } from '@tanstack/react-query';
-import { useId, useRef, useState, type FormEvent } from 'react';
+import { useId, useRef, useState, type FormEvent, type ReactNode, type RefObject } from 'react';
 import { apiClient } from '../api/client';
 import { APIError, checkResponse, requireData } from '../api/result';
 import type { components } from '../api/schema';
@@ -237,7 +237,7 @@ function GroupDialog({ scope, action, synced, close, deleted }: {
   );
 }
 
-export function GroupAssignment({ scope, contactIDs, existing, bulk, initialGroupID, complete, disabled }: {
+export function GroupAssignment({ scope, contactIDs, existing, bulk, initialGroupID, complete, disabled, empty }: {
   scope: Scope;
   contactIDs: string[];
   existing?: Group[];
@@ -245,6 +245,8 @@ export function GroupAssignment({ scope, contactIDs, existing, bulk, initialGrou
   initialGroupID?: string;
   complete?: (assigned: string[]) => void;
   disabled?: boolean;
+  /** Shown instead when there is no Group left to add to. */
+  empty?: ReactNode;
 }) {
   const { groups, query } = useBookGroups(scope);
   const mutation = useGroupMutation(scope);
@@ -253,7 +255,7 @@ export function GroupAssignment({ scope, contactIDs, existing, bulk, initialGrou
   const choices = groups.filter(({ id }) => !existing?.some((group) => group.id === id));
   const selected = choices.find(({ id }) => id === groupID);
   const pending = disabled || mutation.isPending;
-  if (!bulk && !choices.length && !query.hasNextPage && !query.error) return null;
+  if (!bulk && !choices.length && !query.hasNextPage && !query.error) return empty ?? null;
 
   return (
     <form className="contact-group-assignment" onSubmit={(event) => {
@@ -281,7 +283,11 @@ export function GroupAssignment({ scope, contactIDs, existing, bulk, initialGrou
   );
 }
 
-export function ContactGroupChips({ scope, contactID, readOnly }: { scope: Scope; contactID: string; readOnly?: boolean }) {
+export function ContactGroupChips({ scope, contactID, readOnly, assigning, doneAssigning, finalFocus }: {
+  scope: Scope; contactID: string; readOnly?: boolean;
+  /** Shows the dialog that adds the Contact to a Group. */
+  assigning?: boolean; doneAssigning?: () => void; finalFocus?: RefObject<HTMLElement | null>;
+}) {
   const query = useInfiniteQuery({
     queryKey: [...membershipKey(scope), contactID],
     initialPageParam: undefined as string | undefined,
@@ -314,8 +320,13 @@ export function ContactGroupChips({ scope, contactID, readOnly }: { scope: Scope
       {query.hasNextPage && <button type="button" disabled={query.isFetchingNextPage}
         onClick={() => void query.fetchNextPage()}>More memberships</button>}
       {(mutation.error || query.error) && <p role="alert">{(mutation.error || query.error)?.message}</p>}
-      {query.isSuccess && !readOnly && <GroupAssignment scope={scope} contactIDs={[contactID]} existing={memberships}
-        disabled={mutation.isPending} />}
+      {assigning && !readOnly && <Dialog title="Add to group" testID="contact-group-dialog" variant="account" finalFocus={finalFocus}
+        close={() => doneAssigning?.()}>
+        {query.isSuccess
+          ? <GroupAssignment scope={scope} contactIDs={[contactID]} existing={memberships} disabled={mutation.isPending}
+            complete={() => doneAssigning?.()} empty={<p>This contact is already in every group.</p>} />
+          : <p role="status">Loading groups…</p>}
+      </Dialog>}
     </div>
   );
 }

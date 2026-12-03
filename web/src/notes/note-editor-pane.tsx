@@ -48,6 +48,8 @@ export interface NoteEditorPaneProps {
   autoFocusTitle?: boolean;
   onTitleFocused?: () => void;
   onOpen?: (note: NoteDocument) => void;
+  /** A Notes search to mark in the note's text. */
+  highlight?: string;
 }
 
 export function NoteEditorPane({
@@ -58,6 +60,7 @@ export function NoteEditorPane({
   autoFocusTitle = false,
   onTitleFocused,
   onOpen,
+  highlight,
 }: NoteEditorPaneProps) {
   const queryClient = useQueryClient();
   const navigate = useNavigate();
@@ -306,7 +309,8 @@ export function NoteEditorPane({
     if (!doc) return;
     await session.flushSave();
     if (session.pending() || session.dirty() || problem) throw new Error('Finish saving the note before moving it.');
-    setMoveNotice(await runDriveAction({ kind: 'move', items: [doc] }, destination));
+    const outcome = await runDriveAction({ kind: 'move', items: [doc] }, destination);
+    setMoveNotice([outcome.message + '.', outcome.detail].filter(Boolean).join(' '));
     session.refresh();
     void refreshLocations();
   }
@@ -511,6 +515,7 @@ export function NoteEditorPane({
             openTemplate={prefs?.notes_templates_folder_id ? openTemplate : undefined}
             infoSlot={infoSlot}
             onLeadingHeading={onLeadingHeading}
+            highlight={highlight}
           />
         </Suspense>
       </div>

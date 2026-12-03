@@ -74,9 +74,9 @@ test.describe('Notes and standalone Drive Markdown', () => {
     expect(await readFile(join(vault, 'Ideas', 'Drafts', 'Alpha.md'), 'utf8')).toBe('# Alpha\n');
 
     await page.goto('/drive');
-    await page.getByRole('table', { name: 'All files list' }).getByRole('link', { name: 'Notes', exact: true }).dblclick();
-    await page.getByRole('table', { name: 'Notes list' }).getByRole('link', { name: 'Projects', exact: true }).dblclick();
-    await page.getByRole('table', { name: 'Projects list' }).getByRole('link', { name: 'Zulu.md', exact: true }).dblclick();
+    await page.getByRole('table', { name: 'All files list' }).getByRole('link', { name: 'Notes', exact: true }).click();
+    await page.getByRole('table', { name: 'Notes list' }).getByRole('link', { name: 'Projects', exact: true }).click();
+    await page.getByRole('table', { name: 'Projects list' }).getByRole('link', { name: 'Zulu.md', exact: true }).click();
     await expect.poll(() => new URL(page.url()).pathname).toBe(notePath);
     // Opened from Drive, the list shows the note's own folder.
     await expect(heading).toHaveText('Projects');
@@ -119,7 +119,7 @@ test.describe('Notes and standalone Drive Markdown', () => {
     expect(sizes.editor).toBeGreaterThanOrEqual(640);
     await expect(page.getByTestId('pillar-sidebar')).toBeVisible();
     const pane = (await page.getByTestId('notes-list-pane').boundingBox())!;
-    const search = (await page.getByRole('button', { name: 'Search', exact: true }).boundingBox())!;
+    const search = (await page.getByRole('searchbox', { name: 'Search Notes', exact: true }).boundingBox())!;
     expect(search.x + search.width).toBeLessThanOrEqual(pane.x + pane.width);
 
     await page.reload();
@@ -139,6 +139,45 @@ test.describe('Notes and standalone Drive Markdown', () => {
     await expect(picker).toHaveCount(0);
     await expect(page.getByRole('button', { name: 'Folders: Notes' })).toBeVisible();
     await expect(list.getByRole('link', { name: /^Loose/ })).toBeVisible();
+  });
+
+  test('pins a note under a Pinned header with one click and keeps keyboard focus on it', async ({ page, context, origin, dataDir }) => {
+    const folder = join(dataDir, 'storage', 'users', 'drive-smoke', 'Notes', 'Pins');
+    await mkdir(folder, { recursive: true });
+    await writeFile(join(folder, 'Alpha.md'), '# Alpha\n');
+    await writeFile(join(folder, 'Bravo.md'), '# Bravo\n');
+    await post(context, origin, '/auth/login', { identifier: admin.email, password: admin.password });
+    await post(context, origin, '/drive/rescan');
+
+    await page.goto('/notes');
+    await page.getByRole('navigation', { name: 'Note Folders' }).getByRole('button', { name: 'Pins', exact: true }).click();
+    const list = page.getByRole('navigation', { name: 'Notes list' });
+    await expect(list.getByRole('link', { name: /^Bravo/ })).toBeVisible();
+    // Nothing pinned: no Pinned header, and the pin waits for hover or focus.
+    await expect(list.getByRole('heading', { name: 'Pinned' })).toHaveCount(0);
+    const pinBravo = list.getByRole('button', { name: 'Pin Bravo', exact: true });
+    await page.mouse.move(0, 0);
+    await expect(pinBravo).toHaveCSS('opacity', '0');
+    await list.getByRole('link', { name: /^Bravo/ }).hover();
+    await expect(pinBravo).toHaveCSS('opacity', '1');
+
+    await pinBravo.focus();
+    await page.keyboard.press('Enter');
+    const pinnedGroup = list.getByRole('region', { name: 'Pinned' });
+    await expect(pinnedGroup.getByRole('link')).toHaveCount(1);
+    await expect(pinnedGroup.getByRole('link', { name: /^Bravo/ })).toBeVisible();
+    await expect(list.getByRole('region', { name: 'Notes' }).getByRole('link', { name: /^Alpha/ })).toBeVisible();
+    const unpinBravo = pinnedGroup.getByRole('button', { name: 'Unpin Bravo', exact: true });
+    await expect(unpinBravo).toBeFocused();
+    // A pinned note's pin stays visible without hover.
+    await page.mouse.move(0, 0);
+    await page.getByRole('navigation', { name: 'Note Folders' }).getByRole('button', { name: 'Pins', exact: true }).focus();
+    await expect(unpinBravo).toHaveCSS('opacity', '1');
+
+    await unpinBravo.focus();
+    await page.keyboard.press('Enter');
+    await expect(list.getByRole('heading', { name: 'Pinned' })).toHaveCount(0);
+    await expect(list.getByRole('button', { name: 'Pin Bravo', exact: true })).toBeFocused();
   });
 
   test('shows one title, writes in a proportional reading column, and keeps a heading title byte-identical', async ({ page, context, origin, dataDir }) => {
@@ -242,10 +281,72 @@ test.describe('Notes and standalone Drive Markdown', () => {
     await expect(page).toHaveURL(/sort=newest/);
     await map.getByRole('link').click();
     await expect(page.getByTestId('note-path')).toHaveText('Notes/Map.md');
-    await page.getByRole('link', { name: 'Back to search results' }).click();
+    // The results stay in the list pane beside the opened note.
     await expect(map).toBeVisible();
     await page.getByRole('button', { name: 'Remove tag #field/wood' }).click();
     await expect(results.getByRole('status')).toHaveText('2 results');
+  });
+
+  test('searches as you type in the list pane, keeps the open note, and returns to the same list on Escape', async ({ page, context, origin, dataDir }) => {
+    const root = join(dataDir, 'storage', 'users', 'drive-smoke', 'Notes');
+    await mkdir(join(root, 'Many'), { recursive: true });
+    await mkdir(join(root, 'Other'), { recursive: true });
+    for (let index = 1; index <= 30; index++) {
+      await writeFile(join(root, 'Many', `Note ${String(index).padStart(2, '0')}.md`), `Plain note number ${index}.\n`);
+    }
+    await writeFile(join(root, 'Other', 'Target.md'), 'A zebrafish swims here. Zebras do not.\n');
+    await post(context, origin, '/auth/login', { identifier: admin.email, password: admin.password });
+    await post(context, origin, '/drive/rescan');
+
+    await page.goto('/notes');
+    const tree = page.getByRole('navigation', { name: 'Note Folders' });
+    const list = page.getByRole('navigation', { name: 'Notes list' });
+    await tree.getByRole('button', { name: 'Many', exact: true }).click();
+    await list.getByRole('link', { name: /^Note 01/ }).click();
+    await expect(page.getByTestId('note-path')).toHaveText('Notes/Many/Note 01.md');
+    const noteURL = page.url().split('?')[0];
+    await list.evaluate((element) => { element.scrollTop = 240; });
+    await expect.poll(() => list.evaluate((element) => element.scrollTop)).toBeGreaterThan(0);
+    const scrolled = await list.evaluate((element) => element.scrollTop);
+
+    // Results come in as you type, with no Enter, and the open note stays.
+    const search = page.getByRole('searchbox', { name: 'Search Notes', exact: true });
+    await search.pressSequentially('zebra');
+    const results = page.getByRole('region', { name: 'Notes search results' });
+    await expect(results.getByRole('link', { name: 'Target', exact: true })).toBeVisible();
+    await expect(list).toBeHidden();
+    await expect(page.getByTestId('note-path')).toHaveText('Notes/Many/Note 01.md');
+    expect(page.url().split('?')[0]).toBe(noteURL);
+    await expect(tree.getByRole('button', { name: 'Many', exact: true })).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Search', exact: true })).toHaveCount(0);
+    await expect(page.getByRole('button', { name: 'Clear search' })).toHaveCount(1);
+
+    // The scope switch narrows the search to the folder the list shows.
+    const scope = page.getByRole('group', { name: 'Search in' });
+    await expect(scope.getByRole('button', { name: 'All notes' })).toHaveAttribute('aria-pressed', 'true');
+    await scope.getByRole('button', { name: 'This folder' }).click();
+    await expect(results.getByRole('status')).toHaveText('No matching notes.');
+    await scope.getByRole('button', { name: 'All notes' }).click();
+    await expect(results.getByRole('status')).toHaveText('1 result');
+
+    // The arrow keys move into the results and Enter opens one; nothing opens while typing.
+    await search.focus();
+    await page.keyboard.press('ArrowDown');
+    await expect(results.getByRole('link', { name: 'Target', exact: true })).toBeFocused();
+    await page.keyboard.press('Enter');
+    await expect(page.getByTestId('note-path')).toHaveText('Notes/Other/Target.md');
+    await expect(page.locator('.cm-search-term')).toHaveText(['zebra', 'Zebra']);
+    await expect(results.getByRole('link', { name: 'Target', exact: true })).toHaveAttribute('aria-current', 'page');
+
+    // Escape clears the search and returns to the list as it was.
+    await search.focus();
+    await page.keyboard.press('Escape');
+    await expect(search).toHaveValue('');
+    await expect(results).toHaveCount(0);
+    await expect(list.getByRole('link', { name: /^Note 30/ })).toBeAttached();
+    await expect.poll(() => list.evaluate((element) => element.scrollTop)).toBe(scrolled);
+    await expect(page.locator('.cm-search-term')).toHaveCount(0);
+    await expect(search).toBeFocused();
   });
 
   test('opens grouped Command Palette results in Notes and Drive', async ({ page, context, origin, dataDir }) => {
@@ -284,7 +385,7 @@ test.describe('Notes and standalone Drive Markdown', () => {
     await expect(drive.getByRole('option', { name: /Ridgeline\.txt/ })).toBeVisible();
     await drive.getByRole('option', { name: 'See all in Drive' }).click();
     await expect(page.getByRole('searchbox', { name: 'Search Drive', exact: true })).toHaveValue('file contents');
-    await expect(page.getByRole('table', { name: 'Drive search results' }).getByRole('button', { name: 'Ridgeline.txt' })).toBeVisible();
+    await expect(page.getByRole('table', { name: 'Drive search results' }).getByRole('link', { name: 'Ridgeline.txt' })).toBeVisible();
 
     await page.keyboard.press('ControlOrMeta+k');
     await input.fill('drive: ridgeline');
@@ -579,19 +680,19 @@ test.describe('Notes and standalone Drive Markdown', () => {
     // 5. Drive routes Notes/ Markdown to /notes/<id> and standalone Files/README.md in-place in Drive.
     await page.goto('/drive');
     const allFiles = page.getByRole('table', { name: 'All files list' });
-    await allFiles.getByRole('link', { name: 'Notes', exact: true }).dblclick();
+    await allFiles.getByRole('link', { name: 'Notes', exact: true }).click();
     const notesTable = page.getByRole('table', { name: 'Notes list' });
     const fixtureLink = notesTable.getByRole('link', { name: 'Fixture.md', exact: true });
     const fixtureHref = await fixtureLink.getAttribute('href');
     expect(fixtureHref).toMatch(/^\/notes\/itm_/);
-    await fixtureLink.dblclick();
+    await fixtureLink.click();
     await expect.poll(() => new URL(page.url()).pathname).toBe(fixtureHref);
     await expect(page.getByTestId('note-path')).toHaveText('Notes/Fixture.md');
 
     await page.goto('/drive');
-    await page.getByRole('table', { name: 'All files list' }).getByRole('link', { name: 'Files', exact: true }).dblclick();
+    await page.getByRole('table', { name: 'All files list' }).getByRole('link', { name: 'Files', exact: true }).click();
     const filesTable = page.getByRole('table', { name: 'Files list' });
-    await filesTable.getByRole('link', { name: 'README.md', exact: true }).dblclick();
+    await filesTable.getByRole('link', { name: 'README.md', exact: true }).click();
     await expect(page).toHaveURL(/\/drive\?.*file=itm_/);
     await expect(page.getByTestId('note-path')).toHaveText('Files/README.md');
     await expect(editorContent).toContainText('Standalone Drive Doc');
@@ -678,6 +779,8 @@ test.describe('Notes and standalone Drive Markdown', () => {
     // The server can commit the first save while the browser loses its response.
     // Keep a later edit from the same buffer across revalidation.
     let rejectedResponse = false;
+    let responseLost!: () => void;
+    const lost = new Promise<void>((resolve) => { responseLost = resolve; });
     const lostResponse = async (route: import('@playwright/test').Route) => {
       if (route.request().method() !== 'PUT') return route.continue();
       if (!rejectedResponse) {
@@ -685,11 +788,14 @@ test.describe('Notes and standalone Drive Markdown', () => {
         await expect(await route.fetch()).toBeOK();
       }
       await route.abort('connectionreset');
+      responseLost();
     };
     await page.route('**/api/v1/notes/' + note.id, lostResponse);
     await editor.press('ControlOrMeta+End');
     await page.keyboard.insertText('Committed');
-    await expect(page.getByTestId('note-save-status')).toHaveText(/saved locally/i);
+    // "Saved locally" shows only until the page sees the server already has
+    // the save, which can be too brief to observe; wait on the lost response.
+    await lost;
     await expect.poll(() => readFile(moved, 'utf8')).toContain('Committed');
     await page.keyboard.insertText(' then edited again');
     await page.unroute('**/api/v1/notes/' + note.id, lostResponse);

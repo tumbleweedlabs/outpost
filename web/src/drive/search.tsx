@@ -1,6 +1,6 @@
 import { useInfiniteQuery, type InfiniteData, type QueryKey } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
-import { File, Folder, ListFilter, Search, X } from 'lucide-react';
+import { ListFilter, Search, X } from 'lucide-react';
 import { Fragment, useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { apiClient } from '../api/client';
 import { APIError, requireData } from '../api/result';
@@ -11,6 +11,7 @@ import { Menu, MenuTrigger } from '../components/ui/menu';
 import { DriveEntryCheckbox, DriveEntryContextMenu, driveEntrySelectionProps, type DriveEntrySelection } from './entries';
 import { isIndexing } from './listing';
 import { formatSize, listTime } from './views';
+import { FileIcon } from './file-icon';
 import './drive.css';
 
 export type SearchResults = components['schemas']['SearchResults'];
@@ -320,7 +321,6 @@ export function DriveSearchResults({ results, selection, contextActions, renderN
         </thead>
         <tbody>
           {hits.map((hit) => {
-            const Icon = hit.kind === 'folder' ? Folder : File;
             const interaction = hit.in_trash ? undefined : selection;
             const name = <bdi><HighlightedTextView value={hit.name_highlight} /></bdi>;
             return (
@@ -329,7 +329,7 @@ export function DriveSearchResults({ results, selection, contextActions, renderN
                 <th scope="row">
                   <div className="drive-search-hit-name">
                     {hit.in_trash ? <Link to="/drive" search={{ view: 'trash' }} className="drive-item-name">
-                      <Icon size={16} aria-hidden="true" />{name}
+                      <FileIcon item={hit} size={16} />{name}
                     </Link> : renderName(hit, name)}
                     {hit.in_trash && <span className="drive-badge">Trash</span>}
                     {hit.hidden && <span className="drive-badge">Hidden</span>}

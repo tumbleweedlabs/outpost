@@ -42,6 +42,7 @@ test('emails attendees of a local event only when the User says to', async ({ pa
   await page.getByRole('button', { name: 'Trail planning', exact: true }).click();
   await page.getByRole('dialog', { name: 'Trail planning' }).getByRole('button', { name: 'Edit event' }).click();
   const editor = page.getByRole('dialog', { name: 'Edit event' });
+  await editor.getByRole('button', { name: 'More options' }).click();
   await editor.getByLabel('Location').fill('Trailhead');
   await editor.getByRole('button', { name: 'Save event' }).click();
   await expect(ask.getByText('Update')).toBeVisible();
@@ -54,6 +55,7 @@ test('emails attendees of a local event only when the User says to', async ({ pa
   // Removing Cy and deleting the event each email what changed.
   await page.getByRole('button', { name: 'Trail planning', exact: true }).click();
   await page.getByRole('dialog', { name: 'Trail planning' }).getByRole('button', { name: 'Edit event' }).click();
+  await editor.getByRole('button', { name: 'More options' }).click();
   await editor.getByRole('list', { name: 'Attendees' }).getByRole('button', { name: 'Remove cy@example.test' }).click();
   await editor.getByRole('button', { name: 'Save event' }).click();
   await ask.getByRole('button', { name: 'Send', exact: true }).click();
