@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -299,6 +300,81 @@ func TestConfigCheck(t *testing.T) {
 		}
 		if after := dirEntries(t, cli.DataDir); !slices.Equal(before, after) {
 			t.Errorf("config check changed the data directory: before %v, after %v", before, after)
+		}
+	})
+
+	t.Run("broken outpost.toml never echoes its text", func(t *testing.T) {
+		t.Parallel()
+		cli := newTestCLI(t)
+		const secret = "k1unquotedmastersecret0006"
+		tomlPath := writeTOML(t, "[security]\nmaster_key = "+secret+"\n")
+		for _, args := range [][]string{
+			{"config", "check", "--config", tomlPath},
+			{"config", "dump", "--redacted", "--config", tomlPath},
+		} {
+			res := cli.run(args...)
+			if res.ExitCode == 0 || !strings.Contains(res.Stderr, "line 2") {
+				t.Fatalf("%v with broken TOML = exit %d\n%s", args, res.ExitCode, res.Combined())
+			}
+			if strings.Contains(res.Combined(), secret) {
+				t.Errorf("%v output quotes the TOML text:\n%s", args, res.Combined())
+			}
+		}
+	})
+
+	t.Run("master key serve would reject", func(t *testing.T) {
+		t.Parallel()
+		cli := newTestCLI(t)
+		res := cli.runWith(cliRunOptions{Env: map[string]string{"OUTPOST_MASTER_KEY": "k1:not-base64!"}}, "config", "check")
+		if res.ExitCode == 0 || !strings.Contains(res.Stderr, "master key") {
+			t.Fatalf("config check with a malformed Master Key = exit %d\n%s", res.ExitCode, res.Combined())
+		}
+
+		// A database with sealed keys and no Master Key anywhere: serve
+		// refuses to make a new key, so the check fails too.
+		store := seedConfigDB(t, cli.DataDir, nil)
+		if _, err := store.Writer().ExecContext(context.Background(),
+			`INSERT INTO encryption_keys (owner_id, wrapped_dek, key_id, created_at, updated_at) VALUES ('w1', 'sealed', 'k1', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')`); err != nil {
+			t.Fatalf("insert encryption key: %v", err)
+		}
+		res = cli.run("config", "check")
+		if res.ExitCode == 0 || !strings.Contains(res.Stderr, "Master Key") {
+			t.Fatalf("config check with sealed keys and no Master Key = exit %d\n%s", res.ExitCode, res.Combined())
+		}
+		if _, err := os.Stat(filepath.Join(cli.DataDir, "master.key")); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("config check made a master.key file: %v", err)
+		}
+	})
+
+	t.Run("wal left without shm after an unclean stop", func(t *testing.T) {
+		t.Parallel()
+		cli := newTestCLI(t)
+		// Copy a running database's main file and -wal file, but not its
+		// -shm file, into the data folder: what an unclean stop leaves.
+		running := t.TempDir()
+		store := seedConfigDB(t, running, map[string]string{"instance.name": "Before"})
+		if err := store.SetOperationalSetting(context.Background(), "instance.name", "Only in the wal"); err != nil {
+			t.Fatalf("save setting: %v", err)
+		}
+		for _, name := range []string{"outpost.db", "outpost.db-wal"} {
+			data, err := os.ReadFile(filepath.Join(running, name))
+			if err != nil {
+				t.Fatalf("read %s: %v", name, err)
+			}
+			if err := os.WriteFile(filepath.Join(cli.DataDir, name), data, 0o600); err != nil {
+				t.Fatalf("write %s: %v", name, err)
+			}
+		}
+		before := dirEntries(t, cli.DataDir)
+		out := decodeConfigDump(t, cli.run("config", "dump", "--redacted", "--json"))
+		if got := dumpSetting(t, out, "instance.name"); got.Value != "Only in the wal" {
+			t.Fatalf("instance.name = %+v, want the value from the -wal file", got)
+		}
+		if res := cli.run("config", "check"); res.ExitCode != 0 {
+			t.Fatalf("config check = exit %d\n%s", res.ExitCode, res.Combined())
+		}
+		if after := dirEntries(t, cli.DataDir); !slices.Equal(before, after) {
+			t.Errorf("reading the database changed the data folder: before %v, after %v", before, after)
 		}
 	})
 
