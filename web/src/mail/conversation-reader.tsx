@@ -9,7 +9,7 @@ import {
 } from './api';
 import { MailAttachments } from './attachments';
 import { MailBackButton } from './back-button';
-import { MessageRecipients } from './message-header';
+import { MessageRecipients, SenderAddress } from './message-header';
 import { InlineReply, MessageReplyButtons, ReplyShortcuts, useInlineHost, useInlineReplyFor, type ReplySource } from './compose/reply';
 import { formatAddressDisplay, formatFullDate, formatShortDate, senderInitial } from './format';
 import { MailHTMLBody } from './html-body';
@@ -280,7 +280,7 @@ function ConversationMessage({
             <span className="mail-unread-dot" aria-hidden="true" />
             <strong>{formatAddressDisplay(message.from)}</strong>
             {message.from?.name?.trim() && message.from.address && (
-              <span className="mail-sender-address" title={message.from.address}>{message.from.address}</span>
+              <SenderAddress address={message.from.address} />
             )}
           </span>
           {!open && message.snippet && <span className="mail-conversation-snippet">{message.snippet}</span>}
