@@ -215,3 +215,62 @@ func TestOutpostFakeMailControlChangesPassword(t *testing.T) {
 		t.Fatalf("unknown account status = %d, want 404", got)
 	}
 }
+
+func TestOutpostFakeMailSMTPAllowNoAuth(t *testing.T) {
+	t.Parallel()
+
+	ctx, cancel := context.WithCancel(t.Context())
+	pr, pw := io.Pipe()
+	done := make(chan error, 1)
+	go func() {
+		done <- run(ctx, []string{"-user", "", "-smtp-allow-no-auth"}, pw)
+		_ = pw.Close()
+	}()
+
+	line, err := bufio.NewReader(pr).ReadBytes('\n')
+	if err != nil {
+		cancel()
+		t.Fatalf("read listening line: %v", err)
+	}
+	var ev listeningEvent
+	if err := json.Unmarshal(line, &ev); err != nil {
+		cancel()
+		t.Fatalf("unmarshal listening line %q: %v", string(line), err)
+	}
+
+	c, err := smtp.Dial(ev.SMTPAddr)
+	if err != nil {
+		cancel()
+		t.Fatalf("dial SMTP: %v", err)
+	}
+	err = c.SendMail("outpost@example.test", []string{"admin@example.test"}, strings.NewReader("Subject: NoAuth\r\n\r\nHi\r\n"))
+	_ = c.Close()
+	if err != nil {
+		cancel()
+		t.Fatalf("SendMail without auth: %v", err)
+	}
+	resp, err := http.Get(ev.ControlURL + "/smtp/messages")
+	if err != nil {
+		cancel()
+		t.Fatalf("GET /smtp/messages: %v", err)
+	}
+	var sent struct {
+		Messages []struct {
+			Username string   `json:"username"`
+			From     string   `json:"from"`
+			To       []string `json:"to"`
+			Data     string   `json:"data"`
+		} `json:"messages"`
+	}
+	err = json.NewDecoder(resp.Body).Decode(&sent)
+	_ = resp.Body.Close()
+	if err != nil || len(sent.Messages) != 1 || sent.Messages[0].Username != "" ||
+		sent.Messages[0].From != "outpost@example.test" || !slices.Equal(sent.Messages[0].To, []string{"admin@example.test"}) {
+		cancel()
+		t.Fatalf("GET /smtp/messages = %+v, %v", sent, err)
+	}
+	cancel()
+	if err := <-done; err != nil {
+		t.Fatalf("run shutdown: %v", err)
+	}
+}
