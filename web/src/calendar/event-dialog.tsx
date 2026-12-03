@@ -8,6 +8,8 @@ import { addDays, eventRange, formatDate, formatMinutes, wallMinutes, type Calen
 import { IconButton } from '../components/ui/icon-button';
 import { Menu, MenuItem, MenuLinkItem, MenuSeparator, MenuTrigger } from '../components/ui/menu';
 import { Popover } from '../components/ui/popover';
+import { Sheet } from '../components/ui/sheet';
+import { useNarrowScreen } from './narrow';
 import { QuickEventForm, type CreateDraft } from './quick-create';
 import { wallTime } from './quick-time';
 import { calendarColor } from './schedule';
@@ -263,6 +265,7 @@ export function EventDialog({ selection, createTime, createDetails, timeChange, 
   // Reading and quick edits sit in a popover beside the event; every other
   // step is a modal dialog. Only one of them shows at a time.
   const inPopover = mode === 'details' || mode === 'quickEdit';
+  const narrow = useNarrowScreen();
   useLayoutEffect(() => {
     if (inPopover) return;
     const element = dialog.current;
@@ -582,79 +585,97 @@ export function EventDialog({ selection, createTime, createDetails, timeChange, 
   // A Delete key press waits unseen for the event, then deletes or asks.
   if (startAction === 'delete' && mode === 'details' && !details.isError && !staleSelection) return null;
 
+  const quickForm = mode === 'quickEdit' && quick ? (
+    <QuickEventForm label={title} titleRef={titleInput} draft={quick.draft} calendars={writable} format={format}
+      pending={pending} error={error} onChange={(next) => setQuick((current) => current && { ...current, draft: next })}
+      onSubmit={saveQuick} onCancel={() => { cancelledAction.current = 'edit'; setMode('details'); }}
+      onMore={() => { setDraft(quickDraft()); setMode('edit'); }} />
+  ) : undefined;
+  const readActions = (
+    <div className="calendar-event-popover-actions">
+      {event && !readOnly && <IconButton icon={Pencil} label="Edit event" ref={editButton} disabled={staleSelection || pending}
+        onClick={() => openAction('edit')} />}
+      {event && !readOnly && <IconButton icon={Trash2} label="Delete event" tone="danger" ref={deleteButton} disabled={staleSelection || pending}
+        onClick={() => openAction('delete')} />}
+      {event && <Menu side="bottom" trigger={<MenuTrigger className="ui-icon-button" aria-label="More event actions" disabled={pending}>
+        <Ellipsis size={17} aria-hidden="true" />
+      </MenuTrigger>}>
+        {!!writable.length && <MenuItem className="menu-item" onClick={() => openAction('duplicate')}>{duplicateLabel}</MenuItem>}
+        <MenuLinkItem className="menu-item" href={`/api/v1/calendar/events/${event.id}/export`} download>
+          {recurring ? 'Export series' : 'Export event'}
+        </MenuLinkItem>
+        {!readOnly && !staleSelection && moveTargets.length > 0 && <>
+          <MenuSeparator className="menu-separator" />
+          {moveTargets.map((target) => <MenuItem key={target.id} className="menu-item" onClick={() => moveTo(target.id)}>
+            <span className="calendar-swatch" style={calendarColor(target.color)} aria-hidden="true" />
+            Move to {target.name}{recurring && ' (series)'}
+          </MenuItem>)}
+        </>}
+      </Menu>}
+      <IconButton icon={X} label="Close" onClick={onClose} />
+    </div>
+  );
+  const readBody = <>
+    {error && <p role="alert" tabIndex={-1} ref={errorMessage}>{error}</p>}
+    {details.isPending && <p role="status">Loading event…</p>}
+    {details.isError && <p role="alert">Could not load event details.</p>}
+    {staleSelection && <p role="status">This series changed. Close these details and select the occurrence again.</p>}
+    {when && <p className="calendar-event-when">
+      {shown ? <time dateTime={shown.start}>{when.day}</time> : <span>{when.day}</span>}
+      {when.time && <span>{when.time}</span>}
+      {zoneRange && <small>{[zoneRange.time || zoneRange.day, zoneLabel(sourceZone)].join(' · ')}</small>}
+    </p>}
+    {calendar && <p className="calendar-event-line">
+      <span className="calendar-swatch" style={calendarColor(calendar.color)} aria-hidden="true" />
+      <span>{calendar.name}{readOnly && ' · Read only'}</span>
+    </p>}
+    {shown?.location && <p className="calendar-event-line"><MapPin size={15} aria-hidden="true" /><span>{shown.location}</span></p>}
+    {join && <p className="calendar-event-line"><Video size={15} aria-hidden="true" />
+      <a href={join} target="_blank" rel="noopener noreferrer">Join meeting</a></p>}
+    {shown?.description && <p className="calendar-event-description">{shown.description}</p>}
+    {shown && <dl className="calendar-event-details">
+      {shown.availability === 'free' && <><dt>Availability</dt><dd>Free</dd></>}
+      {shown.organizer && <><dt>Organizer</dt><dd><ComposeLink address={shown.organizer} onOpen={onClose} /></dd></>}
+      {!!shown.attendees?.length && <><dt>Attendees</dt><dd><ComposeLinks addresses={shown.attendees} onOpen={onClose} /></dd></>}
+      {!!shown.alarm_offsets?.length && <><dt>Reminders</dt><dd>{shown.alarm_offsets
+        .map(({ minutes_before }) => minutes_before === 0 ? 'At start' : minutes_before + ' min before start').join(', ')}</dd></>}
+      {recurring && <><dt>Repeats</dt><dd>{event?.recurrence_summary || 'Recurring series'}</dd></>}
+      {event?.sync_state && <><dt>Sync</dt><dd role="status">{event.sync_state === 'failed'
+        ? 'Not sent to the provider yet. Outpost will retry' + (event.sync_detail ? ': ' + event.sync_detail : '.')
+        : 'Waiting to send to the provider'}</dd></>}
+    </dl>}
+    {shown && providerSynced && <p className="text-xs">Edits and deletes here also change this event on the provider.</p>}
+    {event?.participation && !readOnly && !staleSelection && <InvitationResponse event={event} pending={pending}
+      respond={(status) => void save(async () => {
+        checkResponse(await apiClient.POST('/api/v1/calendar/events/{id}/response', {
+          params: { path: { id: event.id }, header: { 'If-Match': event.etag } }, body: { status },
+        }));
+      }, 'response')} />}
+  </>;
+
+  // On a phone the event opens in a bottom sheet with the same contents.
+  if (inPopover && narrow) return (
+    <Sheet title={title} testID="calendar-event-popover" close={(reason) => popoverClosed(false, reason)}
+      initialFocus={mode === 'quickEdit' ? titleInput : undefined} finalFocus={() => false} trailing={quickForm ? undefined : readActions}>
+      {quickForm ?? <div className="calendar-event-read" onKeyDown={deleteKey}>{readBody}</div>}
+    </Sheet>
+  );
+
   if (inPopover) return (
     <Popover label={title} open side={anchor ? 'right' : 'bottom'} align="start"
       anchor={() => anchor?.isConnected ? anchor
         : document.querySelector<HTMLElement>('.calendar-event[data-selected]') ?? new DOMRect(window.innerWidth / 2 - 176, 96, 352, 0)}
       initialFocus={mode === 'quickEdit' ? titleInput : heading} finalFocus={() => false}
       onOpenChange={popoverClosed} className="calendar-event-popover" testID="calendar-event-popover">
-      {mode === 'quickEdit' && quick ? <>
+      {quickForm ? <>
         <h2 id={id} ref={heading} tabIndex={-1} className="sr-only">{title}</h2>
-        <QuickEventForm label={title} titleRef={titleInput} draft={quick.draft} calendars={writable} format={format}
-          pending={pending} error={error} onChange={(next) => setQuick((current) => current && { ...current, draft: next })}
-          onSubmit={saveQuick} onCancel={() => { cancelledAction.current = 'edit'; setMode('details'); }}
-          onMore={() => { setDraft(quickDraft()); setMode('edit'); }} />
+        {quickForm}
       </> : <div className="calendar-event-read" onKeyDown={deleteKey}>
         <div className="calendar-event-popover-head">
           <h2 id={id} ref={heading} tabIndex={-1}>{title}</h2>
-          <div className="calendar-event-popover-actions">
-            {event && !readOnly && <IconButton icon={Pencil} label="Edit event" ref={editButton} disabled={staleSelection || pending}
-              onClick={() => openAction('edit')} />}
-            {event && !readOnly && <IconButton icon={Trash2} label="Delete event" tone="danger" ref={deleteButton} disabled={staleSelection || pending}
-              onClick={() => openAction('delete')} />}
-            {event && <Menu side="bottom" trigger={<MenuTrigger className="ui-icon-button" aria-label="More event actions" disabled={pending}>
-              <Ellipsis size={17} aria-hidden="true" />
-            </MenuTrigger>}>
-              {!!writable.length && <MenuItem className="menu-item" onClick={() => openAction('duplicate')}>{duplicateLabel}</MenuItem>}
-              <MenuLinkItem className="menu-item" href={`/api/v1/calendar/events/${event.id}/export`} download>
-                {recurring ? 'Export series' : 'Export event'}
-              </MenuLinkItem>
-              {!readOnly && !staleSelection && moveTargets.length > 0 && <>
-                <MenuSeparator className="menu-separator" />
-                {moveTargets.map((target) => <MenuItem key={target.id} className="menu-item" onClick={() => moveTo(target.id)}>
-                  <span className="calendar-swatch" style={calendarColor(target.color)} aria-hidden="true" />
-                  Move to {target.name}{recurring && ' (series)'}
-                </MenuItem>)}
-              </>}
-            </Menu>}
-            <IconButton icon={X} label="Close" onClick={onClose} />
-          </div>
+          {readActions}
         </div>
-        {error && <p role="alert" tabIndex={-1} ref={errorMessage}>{error}</p>}
-        {details.isPending && <p role="status">Loading event…</p>}
-        {details.isError && <p role="alert">Could not load event details.</p>}
-        {staleSelection && <p role="status">This series changed. Close these details and select the occurrence again.</p>}
-        {when && <p className="calendar-event-when">
-          {shown ? <time dateTime={shown.start}>{when.day}</time> : <span>{when.day}</span>}
-          {when.time && <span>{when.time}</span>}
-          {zoneRange && <small>{[zoneRange.time || zoneRange.day, zoneLabel(sourceZone)].join(' · ')}</small>}
-        </p>}
-        {calendar && <p className="calendar-event-line">
-          <span className="calendar-swatch" style={calendarColor(calendar.color)} aria-hidden="true" />
-          <span>{calendar.name}{readOnly && ' · Read only'}</span>
-        </p>}
-        {shown?.location && <p className="calendar-event-line"><MapPin size={15} aria-hidden="true" /><span>{shown.location}</span></p>}
-        {join && <p className="calendar-event-line"><Video size={15} aria-hidden="true" />
-          <a href={join} target="_blank" rel="noopener noreferrer">Join meeting</a></p>}
-        {shown?.description && <p className="calendar-event-description">{shown.description}</p>}
-        {shown && <dl className="calendar-event-details">
-          {shown.availability === 'free' && <><dt>Availability</dt><dd>Free</dd></>}
-          {shown.organizer && <><dt>Organizer</dt><dd><ComposeLink address={shown.organizer} onOpen={onClose} /></dd></>}
-          {!!shown.attendees?.length && <><dt>Attendees</dt><dd><ComposeLinks addresses={shown.attendees} onOpen={onClose} /></dd></>}
-          {!!shown.alarm_offsets?.length && <><dt>Reminders</dt><dd>{shown.alarm_offsets
-            .map(({ minutes_before }) => minutes_before === 0 ? 'At start' : minutes_before + ' min before start').join(', ')}</dd></>}
-          {recurring && <><dt>Repeats</dt><dd>{event?.recurrence_summary || 'Recurring series'}</dd></>}
-          {event?.sync_state && <><dt>Sync</dt><dd role="status">{event.sync_state === 'failed'
-            ? 'Not sent to the provider yet. Outpost will retry' + (event.sync_detail ? ': ' + event.sync_detail : '.')
-            : 'Waiting to send to the provider'}</dd></>}
-        </dl>}
-        {shown && providerSynced && <p className="text-xs">Edits and deletes here also change this event on the provider.</p>}
-        {event?.participation && !readOnly && !staleSelection && <InvitationResponse event={event} pending={pending}
-          respond={(status) => void save(async () => {
-            checkResponse(await apiClient.POST('/api/v1/calendar/events/{id}/response', {
-              params: { path: { id: event.id }, header: { 'If-Match': event.etag } }, body: { status },
-            }));
-          }, 'response')} />}
+        {readBody}
       </div>}
     </Popover>
   );

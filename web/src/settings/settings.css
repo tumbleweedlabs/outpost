@@ -87,8 +87,8 @@
   .account-page .settings-group :is(p, dd, strong, code) { overflow-wrap: anywhere; }
 
   /* The Admin storage and Shortcut Settings fieldsets. */
-  .storage-fieldset, .shortcut-fieldset { @apply grid min-w-0 gap-3 rounded-md p-3; border: 1px solid var(--border-hairline); }
-  .storage-fieldset > legend, .shortcut-fieldset > legend { @apply px-1 text-sm font-medium; color: var(--text-secondary); }
+  .storage-fieldset { @apply grid min-w-0 gap-3 rounded-md p-3; border: 1px solid var(--border-hairline); }
+  .storage-fieldset > legend { @apply px-1 text-sm font-medium; color: var(--text-secondary); }
 
   /* Settings -> Mail account management, provider presets, and custom TLS onboarding. */
   .mail-settings-section { @apply grid gap-3; }
