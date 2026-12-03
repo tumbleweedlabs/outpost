@@ -10,6 +10,12 @@ func init() {
 		{"GET", contactSearchPath}: {
 			target: contactIsolationTarget(false), queryID: "address_book_id", allowed: 200,
 		},
+		{"PATCH", addressBooksPath + "/{id}"}: {target: func(t *testing.T, f isolationFixture) isolationTarget {
+			target := contactIsolationTarget(false)(t, f)
+			target.payload = map[string]string{"name": "Renamed"}
+			return target
+		}, allowed: 200},
+		{"DELETE", addressBooksPath + "/{id}"}:                    {target: contactIsolationTarget(false), allowed: 204},
 		{"GET", addressBooksPath + "/{id}/contacts"}:              {target: contactIsolationTarget(false), allowed: 200},
 		{"POST", addressBooksPath + "/{id}/contacts"}:             {target: contactIsolationTarget(false), allowed: 201},
 		{"POST", addressBooksPath + "/{id}" + contactMergeSuffix}: {target: mergeContactIsolationTarget, allowed: 200},
