@@ -53,7 +53,9 @@ test('creates, reads, edits and deletes a local Contact', async ({ page }) => {
   await more.click();
   await page.getByRole('menuitem', { name: 'Delete' }).click();
   await expect(page.getByText('No contacts in this Address Book')).toBeVisible();
+  const deleted = page.waitForResponse((response) => response.request().method() === 'DELETE');
   await page.getByTestId('toast').filter({ hasText: 'Deleted Augusta Ada Lovelace' }).getByRole('button', { name: 'Dismiss notice' }).click();
+  expect((await deleted).ok()).toBe(true);
   await page.reload();
   await expect(page.getByText('No contacts in this Address Book')).toBeVisible();
 });
@@ -349,10 +351,10 @@ test('moves and deletes selected Contacts with conditional writes', async ({ pag
   await confirm.getByRole('button', { name: 'Delete Contacts', exact: true }).click();
   await page.getByTestId('toast').filter({ hasText: 'Deleted 2 Contacts' }).getByRole('button', { name: 'Dismiss notice' }).click();
   await expect(page.getByTestId('toast').filter({ hasText: 'No contacts were deleted' })).toContainText('changed');
-  await expect(page.getByRole('checkbox', { name: 'Select Lin' })).toBeChecked();
-  await expect(page.getByRole('checkbox', { name: 'Select Ada Updated' })).toBeChecked();
+  // Both come back unselected, with the list reloaded to pick them again.
+  await expect(page.getByRole('checkbox', { name: 'Select Ada Updated' })).not.toBeChecked();
+  await expect(page.getByRole('checkbox', { name: 'Select Lin' })).not.toBeChecked();
 
-  await page.getByRole('button', { name: 'Clear selection' }).click();
   await page.getByRole('checkbox', { name: 'Select Lin' }).check();
   await page.getByRole('checkbox', { name: 'Select Ada Updated' }).check();
   await page.getByRole('button', { name: 'Ada Updated', exact: true }).click();
@@ -855,6 +857,27 @@ test('deletes a Contact at once and Undo brings it back untouched', async ({ pag
   expect((await context.request.get(contactURL)).headers().etag).toBe(before);
   await list.getByRole('button', { name: 'Ada Lovelace' }).click();
   await expect(page.getByRole('article', { name: 'Ada Lovelace' }).getByRole('list', { name: 'Contact Groups' })).toContainText('Neighbors');
+
+  // Deleting the Contact being edited asks first, and "Keep editing" deletes nothing.
+  await page.getByRole('button', { name: 'Edit', exact: true }).click();
+  await page.getByLabel('Company').fill('Analytical Engines');
+  await page.getByRole('checkbox', { name: 'Select Ada Lovelace' }).check();
+  await page.getByRole('button', { name: 'Delete selected Contacts', exact: true }).click();
+  await page.getByRole('dialog', { name: 'Delete 1 Contact from Friends?' }).getByRole('button', { name: 'Delete Contacts', exact: true }).click();
+  const discard = page.getByRole('alertdialog', { name: 'Discard your changes?' });
+  await discard.getByRole('button', { name: 'Keep editing' }).click();
+  await expect(page.getByLabel('Company')).toHaveValue('Analytical Engines');
+  await expect(list.getByRole('button', { name: 'Ada Lovelace' })).toBeVisible();
+  await expect(page.getByTestId('toast').filter({ hasText: 'Deleted' })).toHaveCount(0);
+  // Discarding goes ahead, and Undo works for a delete from the selection too.
+  await page.getByRole('button', { name: 'Delete selected Contacts', exact: true }).click();
+  await page.getByRole('dialog', { name: 'Delete 1 Contact from Friends?' }).getByRole('button', { name: 'Delete Contacts', exact: true }).click();
+  await discard.getByRole('button', { name: 'Discard changes' }).click();
+  await expect(list.getByRole('button', { name: 'Ada Lovelace' })).toHaveCount(0);
+  await toast.last().getByRole('button', { name: 'Undo' }).click();
+  await expect(list.getByRole('button', { name: 'Ada Lovelace' })).toBeVisible();
+  expect(deletes).toEqual([]);
+  await list.getByRole('button', { name: 'Ada Lovelace' }).click();
 
   // Without Undo the delete is sent when the notice closes, and nothing asks for the deleted card.
   await page.getByRole('button', { name: 'Actions for this contact' }).click();
