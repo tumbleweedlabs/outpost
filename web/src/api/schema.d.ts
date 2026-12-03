@@ -2938,7 +2938,11 @@ export interface paths {
         delete?: never;
         options?: never;
         head?: never;
-        patch?: never;
+        /**
+         * Change the authenticated User's display name
+         * @description Changes the display name of the authenticated User. Username and email can only be changed by an Admin.
+         */
+        patch: operations["updateMe"];
         trace?: never;
     };
     "/api/v1/me/app-passwords": {
@@ -9178,6 +9182,10 @@ export interface components {
         UpdateMailMessageInputBody: {
             /** @description Set to true to mark read (\Seen) or false to mark unread. */
             is_read?: boolean;
+        };
+        UpdateMeInputBody: {
+            /** @description New display name: one line, 1 to 128 characters. Surrounding spaces are trimmed. */
+            display_name: string;
         };
         UpdateShareLinkInputBody: {
             /** @description Set true to use the Instance maximum lifetime, or remove expiration if uncapped. All edits apply the current maximum. */
@@ -28404,6 +28412,48 @@ export interface operations {
             };
             /** @description Error */
             default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    updateMe: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateMeInputBody"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UserProfileResponse"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
                 headers: {
                     [name: string]: unknown;
                 };

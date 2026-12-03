@@ -6,7 +6,8 @@
 :root[data-mode="light"] { color-scheme: light; }
 :root[data-mode="dark"] { color-scheme: dark; }
 
-:root {
+/* [data-palette-preview] lets Settings draw each palette as a swatch. */
+:root, [data-palette-preview] {
   --bg-chrome: light-dark(#f1f2f4, #0b0c0f);
   --bg-rail: light-dark(#f1f2f4, #0b0c0f);
   --bg-sidebar: light-dark(#f5f6f8, #101217);
@@ -37,7 +38,7 @@
   --shadow-overlay: 0 24px 60px light-dark(rgba(15, 23, 42, 0.14), rgba(0, 0, 0, 0.6)), 0 0 0 1px light-dark(rgba(15, 23, 42, 0.09), rgba(255, 255, 255, 0.11));
 }
 
-:root[data-theme="cobalt"] {
+:root[data-theme="cobalt"], [data-palette-preview="cobalt"] {
   --bg-chrome: light-dark(#eef1f6, #0b0e14);
   --bg-rail: light-dark(#eef1f6, #0b0e14);
   --bg-sidebar: light-dark(#f3f5fa, #10141d);
@@ -68,7 +69,7 @@
   --shadow-overlay: 0 24px 60px light-dark(rgba(20, 30, 60, 0.16), rgba(0, 0, 0, 0.62)), 0 0 0 1px light-dark(rgba(30, 41, 82, 0.1), rgba(180, 198, 255, 0.12));
 }
 
-:root[data-theme="crimson"] {
+:root[data-theme="crimson"], [data-palette-preview="crimson"] {
   --bg-chrome: light-dark(#f3f2f3, #0c0c0e);
   --bg-rail: light-dark(#f3f2f3, #0c0c0e);
   --bg-sidebar: light-dark(#f7f6f7, #111114);
@@ -99,7 +100,7 @@
   --shadow-overlay: 0 24px 60px light-dark(rgba(24, 24, 27, 0.15), rgba(0, 0, 0, 0.62)), 0 0 0 1px light-dark(rgba(24, 24, 27, 0.09), rgba(255, 255, 255, 0.11));
 }
 
-:root[data-theme="stone"] {
+:root[data-theme="stone"], [data-palette-preview="stone"] {
   --bg-chrome: light-dark(#f1eee9, #11100f);
   --bg-rail: light-dark(#f1eee9, #11100f);
   --bg-sidebar: light-dark(#f5f2ed, #161513);
@@ -130,7 +131,7 @@
   --shadow-overlay: 0 24px 60px light-dark(rgba(41, 37, 36, 0.15), rgba(0, 0, 0, 0.62)), 0 0 0 1px light-dark(rgba(41, 37, 36, 0.1), rgba(250, 245, 238, 0.12));
 }
 
-:root[data-theme="evergreen"] {
+:root[data-theme="evergreen"], [data-palette-preview="evergreen"] {
   --bg-chrome: light-dark(#edf2ef, #0b100e);
   --bg-rail: light-dark(#edf2ef, #0b100e);
   --bg-sidebar: light-dark(#f2f6f4, #101614);
@@ -161,7 +162,7 @@
   --shadow-overlay: 0 24px 60px light-dark(rgba(16, 42, 34, 0.15), rgba(0, 0, 0, 0.62)), 0 0 0 1px light-dark(rgba(16, 42, 34, 0.1), rgba(210, 245, 232, 0.12));
 }
 
-:root[data-theme="tokyo-night"] {
+:root[data-theme="tokyo-night"], [data-palette-preview="tokyo-night"] {
   --bg-chrome: light-dark(#e9ecf5, #131521);
   --bg-rail: light-dark(#e9ecf5, #131521);
   --bg-sidebar: light-dark(#eff2fa, #161927);
@@ -192,7 +193,7 @@
   --shadow-overlay: 0 24px 60px light-dark(rgba(26, 32, 54, 0.16), rgba(0, 0, 0, 0.65)), 0 0 0 1px light-dark(rgba(46, 60, 114, 0.11), rgba(169, 177, 214, 0.14));
 }
 
-:root[data-theme="catppuccin"] {
+:root[data-theme="catppuccin"], [data-palette-preview="catppuccin"] {
   --bg-chrome: light-dark(#eceff5, #13131f);
   --bg-rail: light-dark(#eceff5, #13131f);
   --bg-sidebar: light-dark(#f2f4f9, #171726);
@@ -223,7 +224,7 @@
   --shadow-overlay: 0 24px 60px light-dark(rgba(45, 48, 71, 0.16), rgba(0, 0, 0, 0.62)), 0 0 0 1px light-dark(rgba(76, 79, 105, 0.11), rgba(205, 214, 244, 0.13));
 }
 
-:root[data-theme="nordic"] {
+:root[data-theme="nordic"], [data-palette-preview="nordic"] {
   --bg-chrome: light-dark(#eaf0f5, #161b22);
   --bg-rail: light-dark(#eaf0f5, #161b22);
   --bg-sidebar: light-dark(#f0f4f8, #1b212a);
