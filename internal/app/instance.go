@@ -113,6 +113,7 @@ type Instance struct {
 	argon2         Argon2Params
 	systemCounters *system.Counters
 	router         *httpapi.Router
+	metricsHandler http.Handler
 
 	mu                     sync.Mutex
 	store                  *db.Store
@@ -219,6 +220,11 @@ func New(opts Options) (*Instance, error) {
 		return nil, fmt.Errorf("app: init http router: %w", err)
 	}
 	inst.router = router
+	metricsHandler, err := inst.newMetricsHandler()
+	if err != nil {
+		return nil, fmt.Errorf("app: init metrics handler: %w", err)
+	}
+	inst.metricsHandler = metricsHandler
 
 	return inst, nil
 }
@@ -925,6 +931,11 @@ func (i *Instance) Serve(ctx context.Context, tlsReload <-chan os.Signal) error 
 	}
 	defer ln.Close()
 
+	metricsSrv, err := i.startMetricsServer(cfg)
+	if err != nil {
+		return err
+	}
+
 	errCh := make(chan error, 1)
 	go func() {
 		if srv.TLSConfig != nil {
@@ -936,12 +947,30 @@ func (i *Instance) Serve(ctx context.Context, tlsReload <-chan os.Signal) error 
 		errCh <- srv.Serve(ln)
 	}()
 
+	var metricsErrCh <-chan error
+	if metricsSrv != nil {
+		metricsErrCh = metricsSrv.errCh
+	}
+
 	select {
 	case err := <-errCh:
-		return serveError(err)
+		var metricsErr error
+		if metricsSrv != nil {
+			drainCtx, cancel := context.WithTimeout(context.Background(), ShutdownGracePeriod)
+			metricsErr = errors.Join(metricsSrv.shutdown(drainCtx), serveError(<-metricsSrv.errCh))
+			cancel()
+		}
+		return errors.Join(serveError(err), metricsErr)
+	case err := <-metricsErrCh:
+		drainErr := i.drain(srv, nil)
+		return errors.Join(serveError(err), drainErr, serveError(<-errCh))
 	case <-ctx.Done():
-		drainErr := i.drain(srv)
-		return errors.Join(drainErr, serveError(<-errCh))
+		drainErr := i.drain(srv, metricsSrv)
+		var metricsErr error
+		if metricsSrv != nil {
+			metricsErr = serveError(<-metricsSrv.errCh)
+		}
+		return errors.Join(drainErr, serveError(<-errCh), metricsErr)
 	}
 }
 
@@ -952,11 +981,16 @@ func serveError(err error) error {
 	return err
 }
 
-func (i *Instance) drain(srv *http.Server) error {
+func (i *Instance) drain(srv *http.Server, metricsSrv *metricsServer) error {
 	i.ready.Store(false)
 	ctx, cancel := context.WithTimeout(context.Background(), ShutdownGracePeriod)
 	defer cancel()
 	i.logger.Info("shutting down outpost http server")
+
+	metricsDone := make(chan error, 1)
+	go func() {
+		metricsDone <- metricsSrv.shutdown(ctx)
+	}()
 
 	if sampler := i.SystemSampler(); sampler != nil {
 		sampler.Stop()
@@ -986,6 +1020,7 @@ func (i *Instance) drain(srv *http.Server) error {
 		_ = srv.Close()
 		httpErr = fmt.Errorf("app: drain HTTP requests: %w", httpErr)
 	}
+	metricsErr := <-metricsDone
 	<-streamsDone
 	jobErr := <-jobsDone
 	if jobErr != nil {
@@ -997,7 +1032,7 @@ func (i *Instance) drain(srv *http.Server) error {
 			mailErr = fmt.Errorf("app: drain mail service: %w", err)
 		}
 	}
-	return errors.Join(httpErr, jobErr, mailErr)
+	return errors.Join(httpErr, metricsErr, jobErr, mailErr)
 }
 
 // Close marks the Instance not ready, shuts down SSE streams and background
