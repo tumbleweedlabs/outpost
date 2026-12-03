@@ -626,7 +626,7 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
               {subscription && <SyncNowButton connection={subscription} userID={userID} />}
             </div>;
           })}
-          <Link to="/settings/sync-dav">Manage connections</Link>
+          <Link to="/settings/calendar-contacts">Manage connections</Link>
         </div>
         <div className="calendar-collection-row">
           <label>

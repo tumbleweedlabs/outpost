@@ -79,7 +79,7 @@ function CalendarNotificationSettings({ userID, notifPermission }: { userID: str
 
   const enabled = prefs?.calendar_desktop_notifications === true;
   return (
-    <section className="settings-group" aria-labelledby="calendar-notifications-title">
+    <section id="calendar-reminders" className="settings-group" aria-labelledby="calendar-notifications-title">
       <h2 id="calendar-notifications-title">Calendar reminders</h2>
       <p>Outpost shows reminders in the app while a tab is open. You can also receive desktop notifications.</p>
       <p role="status">
@@ -126,7 +126,7 @@ function MailNotificationSettings({ userID, notifPermission }: { userID: string;
     change.mutate(body, { onSettled: () => setDraft(null) });
   };
   return (
-    <section className="settings-group mail-notification-settings" aria-labelledby="mail-notifications-title">
+    <section id="mail-notifications" className="settings-group mail-notification-settings" aria-labelledby="mail-notifications-title">
       <h2 id="mail-notifications-title">Email</h2>
       {prefs && <>
         <fieldset className="mail-badge-choices" disabled={change.isPending} aria-describedby={badgeHelp}>
