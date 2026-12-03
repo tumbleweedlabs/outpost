@@ -717,6 +717,8 @@ test.describe('Notes and standalone Drive Markdown', () => {
     // The server can commit the first save while the browser loses its response.
     // Keep a later edit from the same buffer across revalidation.
     let rejectedResponse = false;
+    let responseLost!: () => void;
+    const lost = new Promise<void>((resolve) => { responseLost = resolve; });
     const lostResponse = async (route: import('@playwright/test').Route) => {
       if (route.request().method() !== 'PUT') return route.continue();
       if (!rejectedResponse) {
@@ -724,11 +726,14 @@ test.describe('Notes and standalone Drive Markdown', () => {
         await expect(await route.fetch()).toBeOK();
       }
       await route.abort('connectionreset');
+      responseLost();
     };
     await page.route('**/api/v1/notes/' + note.id, lostResponse);
     await editor.press('ControlOrMeta+End');
     await page.keyboard.insertText('Committed');
-    await expect(page.getByTestId('note-save-status')).toHaveText(/saved locally/i);
+    // "Saved locally" shows only until the page sees the server already has
+    // the save, which can be too brief to observe; wait on the lost response.
+    await lost;
     await expect.poll(() => readFile(moved, 'utf8')).toContain('Committed');
     await page.keyboard.insertText(' then edited again');
     await page.unroute('**/api/v1/notes/' + note.id, lostResponse);
