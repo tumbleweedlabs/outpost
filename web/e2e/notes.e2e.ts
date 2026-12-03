@@ -52,10 +52,9 @@ test.describe('Notes and standalone Drive Markdown', () => {
     await expect(page.getByTestId('note-path')).toHaveText('Notes/Projects/Ideas/Zulu.md');
 
     await page.getByRole('button', { name: /^Move note/ }).click();
-    const move = page.getByRole('dialog', { name: 'Move to folder' });
-    await move.getByRole('button', { name: 'Notes', exact: true }).click();
-    await move.getByRole('button', { name: 'Projects', exact: true }).click();
-    await move.getByRole('button', { name: 'Move here', exact: true }).click();
+    const move = page.getByRole('dialog', { name: 'Move note' });
+    await move.getByRole('radiogroup').getByText('Projects', { exact: true }).click();
+    await move.getByRole('button', { name: 'Move', exact: true }).click();
     await expect(page.getByTestId('note-path')).toHaveText('Notes/Projects/Zulu.md');
     const notePath = new URL(page.url()).pathname;
     expect(await readFile(join(vault, 'Zulu.md'), 'utf8')).toBe(zuluContent);
@@ -290,6 +289,90 @@ test.describe('Notes and standalone Drive Markdown', () => {
     await page.keyboard.type('Echo');
     await list.getByRole('link', { name: /^Delta/ }).focus();
     await expect(page.getByTestId('note-path')).toHaveText('Notes/Titled/Echo.md');
+  });
+
+  test('moves a note in two clicks from the Notes folders, undoes it, and makes a folder inside the dialog', async ({ page, context, origin, dataDir }) => {
+    const root = join(dataDir, 'storage', 'users', 'drive-smoke', 'Notes');
+    await mkdir(join(root, 'Work', 'Old'), { recursive: true });
+    await mkdir(join(root, 'Home'), { recursive: true });
+    await writeFile(join(root, 'Work', 'Plan.md'), '# Plan\n\nShip it.\n');
+    await writeFile(join(root, 'Home', 'Groceries.md'), '# Groceries\n');
+    await post(context, origin, '/auth/login', { identifier: admin.email, password: admin.password });
+    await post(context, origin, '/drive/rescan');
+
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto('/notes');
+    await page.getByRole('navigation', { name: 'Note Folders' }).getByRole('button', { name: 'Work', exact: true }).click();
+    await page.getByRole('navigation', { name: 'Notes list' }).getByRole('link', { name: /^Plan/ }).click();
+    const path = page.getByTestId('note-path');
+    await expect(path).toHaveText('Notes/Work/Plan.md');
+    const noteURL = page.url();
+    const toasts = page.getByTestId('toast');
+
+    // The dialog opens on the Notes folders, with the note's folder marked.
+    await page.getByRole('button', { name: /^Move note/ }).click();
+    const move = page.getByRole('dialog', { name: 'Move note' });
+    const folders = move.getByRole('radiogroup', { name: 'Note folders' });
+    await expect(folders.getByRole('radio', { name: /^Work/ })).toBeDisabled();
+    await expect(folders.getByRole('radio', { name: 'Old', exact: true })).toBeEnabled();
+    await expect(move.getByRole('button', { name: 'Move', exact: true })).toBeDisabled();
+    // Two clicks: the folder, then Move.
+    await folders.getByText('Home', { exact: true }).click();
+    await move.getByRole('button', { name: 'Move', exact: true }).click();
+    await expect(move).toBeHidden();
+    await expect(path).toHaveText('Notes/Home/Plan.md');
+    await expect(toasts).toHaveCount(1);
+    await expect(toasts).toContainText('Moved “Plan” to Home');
+    await expect.poll(() => readFile(join(root, 'Home', 'Plan.md'), 'utf8')).toBe('# Plan\n\nShip it.\n');
+    expect(page.url()).toBe(noteURL);
+    await expect(page.getByTestId('note-title-input')).toHaveValue('Plan');
+
+    // Undo puts it back, and the note stays open.
+    await toasts.getByRole('button', { name: 'Undo' }).click();
+    await expect(path).toHaveText('Notes/Work/Plan.md');
+    await expect(toasts).toContainText('Moved “Plan” back');
+    await expect.poll(() => readdir(join(root, 'Work'))).toContain('Plan.md');
+    expect(page.url()).toBe(noteURL);
+
+    // A double-click moves at once.
+    await page.getByRole('button', { name: /^Move note/ }).click();
+    await folders.getByText('Old', { exact: true }).dblclick();
+    await expect(path).toHaveText('Notes/Work/Old/Plan.md');
+
+    // A new folder is made in the dialog, selected, and Enter moves the note there.
+    await page.getByRole('button', { name: /^Move note/ }).click();
+    await expect(folders.getByRole('radio', { name: /^Old/ })).toBeDisabled();
+    await folders.getByText('Home', { exact: true }).click();
+    await move.getByRole('button', { name: 'New folder in Home' }).click();
+    await move.getByRole('textbox', { name: 'New folder name in Home' }).fill('Later');
+    await page.keyboard.press('Enter');
+    const later = folders.getByRole('radio', { name: 'Later', exact: true });
+    await expect(later).toBeChecked();
+    await expect(later).toBeFocused();
+    await page.keyboard.press('Enter');
+    await expect(move).toBeHidden();
+    await expect(path).toHaveText('Notes/Home/Later/Plan.md');
+    await expect(toasts.filter({ hasText: 'Moved “Plan” to Later' })).toBeVisible();
+
+    // A note that is not open moves the same way from its row menu; the open note stays open.
+    await page.getByRole('navigation', { name: 'Note Folders' }).getByRole('button', { name: 'Home', exact: true }).click();
+    await page.getByRole('navigation', { name: 'Notes list' }).getByRole('button', { name: 'Actions for Groceries' }).click();
+    await page.getByRole('menuitem', { name: 'Move…' }).click();
+    await expect(folders.getByRole('radio', { name: /^Home/ })).toBeDisabled();
+    await folders.getByText('Work', { exact: true }).click();
+    await move.getByRole('button', { name: 'Move', exact: true }).click();
+    await expect(toasts.filter({ hasText: 'Moved “Groceries” to Work' })).toBeVisible();
+    await expect.poll(() => readdir(join(root, 'Work'))).toContain('Groceries.md');
+    await expect(path).toHaveText('Notes/Home/Later/Plan.md');
+
+    // The rest of Drive is one step away, and only there.
+    await page.getByRole('button', { name: /^Move note/ }).click();
+    await move.getByRole('button', { name: 'Other location in Drive…' }).click();
+    const drive = page.getByRole('dialog', { name: 'Move to a Drive folder' });
+    await expect(drive.getByRole('button', { name: 'Move here' })).toBeVisible();
+    await drive.getByRole('button', { name: 'Cancel' }).click();
+    await expect(drive).toBeHidden();
+    await expect(path).toHaveText('Notes/Home/Later/Plan.md');
   });
 
   test('shows one title, writes in a proportional reading column, and keeps a heading title byte-identical', async ({ page, context, origin, dataDir }) => {
