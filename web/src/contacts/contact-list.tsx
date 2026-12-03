@@ -231,7 +231,9 @@ export function ContactList({ rows, sort, selected, disabled, selection, selecti
         </ul>
       </div>
       {letters.length > 1 && (
-        <nav className="contacts-letter-index" aria-label="Jump to letter">
+        <nav className="contacts-letter-index" aria-label="Jump to letter"
+          // On a phone the index spans what shows of the list, from its top (or the screen's) to the tab bar.
+          style={pageScroll ? { '--index-top': Math.max(0, -bounds.offset) + 'px' } as CSSProperties : undefined}>
           {/* The server sorts accented names after Z, so a letter can head two sections; the index jumps to the first. */}
           {letters.filter(({ letter }, i) => letters.findIndex((other) => other.letter === letter) === i).map(({ letter, top, index }) => (
             <button key={letter} type="button" onClick={() => {

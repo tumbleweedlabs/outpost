@@ -49,8 +49,15 @@ test('adds a sender to Contacts and suggests Contacts before recent corresponden
   await page.getByRole('menuitem', { name: 'Add to Contacts…' }).click();
   const form = page.getByRole('form', { name: 'New contact' });
   await expect(form.getByLabel('First name')).toHaveValue('Quinn');
+  // The details panel and the menu close, so nothing floats over the form.
+  await expect(page.getByTestId('mail-message-details')).toHaveCount(0);
+  await expect(page.getByRole('menu')).toHaveCount(0);
   await expect(form.getByLabel('Last name')).toHaveValue('Harper');
   await expect(form.getByLabel('Email', { exact: true }).first()).toHaveValue('quinn@harper.example');
+  // Labels start from a default, and blank rows say what they are for.
+  await expect(form.getByLabel('Email label').first()).toHaveValue('Home');
+  await expect(form.getByLabel('Phone', { exact: true }).first()).toHaveAttribute('placeholder', 'Phone');
+  await expect(form.getByLabel('Phone label').first()).toHaveValue('Mobile');
   await form.getByLabel('Company').fill('Harper Maps');
   await form.getByLabel('Address Book').selectOption({ label: 'Work' });
   await page.getByRole('button', { name: 'Save', exact: true }).click();
@@ -60,7 +67,8 @@ test('adds a sender to Contacts and suggests Contacts before recent corresponden
   // Mail stays on the message.
   await expect(reading).toContainText('Trail map');
 
-  // The details stay open, and the same menu writes to the sender.
+  // The same menu writes to the sender.
+  await reading.getByRole('button', { name: /^to me/ }).click();
   await page.getByTestId('mail-message-details').getByRole('button', { name: 'Quinn Harper <quinn@harper.example>', exact: true }).click();
   await page.getByRole('menuitem', { name: 'Write email' }).click();
   await expect(composeRecipients(page, 'To')).toContainText('quinn@harper.example');

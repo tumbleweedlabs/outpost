@@ -193,7 +193,7 @@
   .drive-sort-icon { @apply inline-grid size-3.5 place-items-center; color: var(--text-muted); }
   .drive-table th[aria-sort] .drive-sort-icon { color: var(--accent-text); }
   @container (max-width: 44rem) {
-    .drive-table :is(th, td):nth-child(3) { display: none; }
+    .drive-table:not([data-compact]) :is(th, td):nth-child(3) { display: none; }
   }
   .drive-sort select { @apply min-h-9 rounded-md px-2; background: var(--bg-subtle); color: var(--text-primary); }
   .drive-menu-label { @apply px-2 pb-1 pt-2 text-xs font-medium; color: var(--text-muted); }
@@ -282,7 +282,7 @@
   /* The star and ⋯ show on hover, focus or selection; touch screens always show them. */
   .drive-row-end { @apply flex items-center justify-end gap-1; }
   @media (hover: hover) {
-    .drive-table tbody tr:not(:hover, :focus-within, [data-selected]) .drive-row-menu { opacity: 0; }
+    .drive-table:not([data-compact]) tbody tr:not(:hover, :focus-within, [data-selected]) .drive-row-menu { opacity: 0; }
     .drive-card:not(:hover, :focus-within, [data-selected]) .drive-card-actions { opacity: 0; }
   }
   .drive-table tbody tr { cursor: default; }
@@ -633,5 +633,88 @@
 
   @media (forced-colors: active) {
     dialog.drive-lightbox { border: 1px solid CanvasText; }
+  }
+}
+
+/* Phone (#436): Drive opens on the files. One header row (back or the Drive
+   views, the place's name, search, add and one menu), then full-width rows of
+   icon, name on one line and its size or date under it. The views and storage
+   live in a sheet. Checkboxes show only while something is selected. */
+@layer components.drive {
+  .drive-status-row:not(:has(.drive-readonly, .drive-watch-alert:not(:empty))) { display: none; }
+
+  @media (width < 768px) {
+    [data-pillar="drive"] .workspace-heading { display: none; }
+    [data-pillar="drive"] .work-surface {
+      margin: 0;
+      border-radius: 0;
+      box-shadow: none;
+    }
+    .drive-browser { gap: 0.5rem; padding: 0.25rem 0.5rem 0.75rem; }
+    .drive-phone-header {
+      display: flex;
+      align-items: center;
+      gap: 0.125rem;
+      inline-size: 100%;
+      min-block-size: 3rem;
+    }
+    .drive-phone-header h2 {
+      flex: 1;
+      min-inline-size: 0;
+      padding-inline: 0.25rem;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      font-size: 1.125rem;
+    }
+    .drive-phone-header :is(.ui-icon-button, .icon-button) { inline-size: 2.75rem; block-size: 2.75rem; }
+    .drive-phone-back { color: var(--text-primary); }
+    .drive-toolbar { padding-inline: 0.25rem; }
+    .drive-toolbar .drive-search { flex: 1 1 100%; }
+
+    .drive-table[data-compact] { table-layout: fixed; }
+    /* The column headers stay for the column widths only; sorting is in the header menu. */
+    .drive-compact-head tr { visibility: collapse; }
+    .drive-table[data-compact]:not([data-selecting]) :is(th, td):first-child { display: none; }
+    .drive-table[data-compact] :is(th, td) { border-block-end: 1px solid var(--border-hairline); }
+    .drive-table[data-compact] :is(th, td):first-child { inline-size: 2.5rem; padding: 0 0 0 0.25rem; }
+    .drive-table[data-compact] :is(th, td):last-child { inline-size: 2.75rem; padding: 0; }
+    .drive-table[data-compact] .drive-compact-cell {
+      position: relative;
+      padding: 0.5rem 0.25rem 0.5rem 3rem;
+    }
+    .drive-compact-cell .drive-item-name {
+      min-inline-size: 0;
+      min-block-size: 1.5rem;
+      font-size: 0.9375rem;
+      font-weight: 500;
+    }
+    .drive-compact-cell .drive-item-name bdi {
+      min-inline-size: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    /* The icon spans both lines, centred on the row. */
+    .drive-compact-cell .drive-item-name > svg {
+      position: absolute;
+      inset-inline-start: 0.625rem;
+      inset-block-start: 50%;
+      translate: 0 -50%;
+      inline-size: 1.75rem;
+      block-size: 1.75rem;
+    }
+    .drive-row-meta {
+      display: block;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      font-size: 0.75rem;
+      color: var(--text-secondary);
+      font-variant-numeric: tabular-nums;
+    }
+    .drive-compact-end .drive-row-menu { inline-size: 2.75rem; block-size: 2.75rem; }
+    /* The list ends above the tab bar and the Activity strip, so the last row can scroll clear of both. */
+    .drive-entries { padding-block-end: 0.5rem; }
   }
 }

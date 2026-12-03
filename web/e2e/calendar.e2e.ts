@@ -1,6 +1,6 @@
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { admin, expect, post, profile, regularUser, test } from './instance';
+import { admin, expect, openCalendarConnection, openSubscribeToCalendar, post, profile, regularUser, test } from './instance';
 import type { components } from '../src/api/schema';
 import type { Page } from '@playwright/test';
 
@@ -866,13 +866,16 @@ test('manages a read-only Calendar subscription from Sync & DAV', async ({ page,
   await page.getByRole('button', { name: 'Manage calendars', exact: true }).click();
   await page.getByRole('menuitem', { name: 'Subscriptions and sync' }).click();
   await expect(page.getByRole('heading', { name: 'Calendar & Contacts' })).toBeVisible();
-  await expect(page.getByRole('link', { name: 'Manage App Passwords in Security' })).toBeVisible();
+  await expect(page.getByRole('link', { name: 'See your app passwords' })).toBeVisible();
   await expect(page.getByText('Server URL', { exact: true })).toBeVisible();
-  await page.getByLabel('iCalendar feed URL').fill(origin + '/fixture.ics');
-  await page.getByRole('button', { name: 'Test URL' }).click();
-  await expect(page.getByRole('alert')).toContainText('blocked by the Instance outbound policy');
+  await expect(page.getByRole('list', { name: 'Calendar subscriptions' }).getByRole('link', { name: 'Published schedule' })).toBeVisible();
+  const subscribe = await openSubscribeToCalendar(page);
+  await subscribe.getByLabel('iCalendar feed URL').fill(origin + '/fixture.ics');
+  await subscribe.getByRole('button', { name: 'Test URL' }).click();
+  await expect(subscribe.getByRole('alert')).toContainText('blocked by the Instance outbound policy');
+  await subscribe.getByRole('button', { name: 'Close' }).click();
 
-  const saved = page.getByRole('article', { name: 'Published schedule' });
+  const saved = await openCalendarConnection(page, 'Published schedule');
   await expect(saved.getByText('Up to date')).toBeVisible();
   // The seeded subscription has no readable feed URL, as after Master Key recovery.
   await expect(saved.getByRole('button', { name: 'Sync now for Published schedule' })).toHaveCount(0);
@@ -893,9 +896,10 @@ test('manages a read-only Calendar subscription from Sync & DAV', async ({ page,
   await confirmation.getByRole('radio', { name: 'Keep as a local Calendar' }).check();
   await confirmation.getByRole('button', { name: 'Disconnect', exact: true }).click();
   await expect(saved).toHaveCount(0);
-  // The invoker is gone, so focus lands on the list heading with an announcement.
-  await expect(page.getByRole('heading', { name: 'Calendar subscriptions' })).toBeFocused();
-  await expect(page.getByRole('status').filter({ hasText: 'Disconnected Published schedule. Kept 1 event as a local Calendar.' })).toBeVisible();
+  // The page is gone, so the list comes back with a toast.
+  await expect(page).toHaveURL(/\/settings\/calendar-contacts$/);
+  await expect(page.getByTestId('toast').filter({ hasText: 'Disconnected Published schedule. Kept 1 event as a local Calendar.' })).toBeVisible();
+  await expect(page.getByTestId('sync-empty')).toBeVisible();
   await page.goto('/calendar?view=agenda&date=2027-03-14');
   const response = await context.request.get(origin + '/api/v1/calendar/events/' + event.id);
   await expect(response).toBeOK();

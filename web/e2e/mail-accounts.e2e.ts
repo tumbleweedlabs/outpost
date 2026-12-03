@@ -163,6 +163,92 @@ test('fits one account and the Reading & sending card in one desktop screen', as
   expect(overflow).toBeLessThanOrEqual(0);
 });
 
+// The Instance looks the servers up over DNS and HTTPS, which this test
+// machine can't reach, so the lookup's answers are stubbed here. Go tests
+// cover the lookup itself (internal/mail/discover_test.go).
+test('Other provider looks up the servers from the address and falls back to manual setup', async ({ page, context, origin }) => {
+  await post(context, origin, '/auth/setup', admin);
+  const lookups: string[] = [];
+  await page.route('**/api/v1/mail/accounts/discover', async (route) => {
+    const { email } = route.request().postDataJSON() as { email: string };
+    lookups.push(email);
+    if (email.endsWith('@example.org')) {
+      await route.fulfill({ json: {
+        found: true,
+        incoming: { protocol: 'imap', host: 'imap.example.org', port: 993, security: 'tls', username: 'sam', source: 'srv' },
+        outgoing: { protocol: 'smtp', host: 'smtp.example.org', port: 587, security: 'starttls', username: email, source: 'srv' },
+      } });
+      return;
+    }
+    if (email.endsWith('@other.example')) {
+      await route.fulfill({ json: {
+        found: true,
+        incoming: { protocol: 'imap', host: 'mail.provider.example', port: 993, security: 'tls', username: email, source: 'srv' },
+        outgoing: { protocol: 'smtp', host: 'mail.provider.example', port: 465, security: 'tls', username: 'pat-send', source: 'srv' },
+      } });
+      return;
+    }
+    await route.fulfill({ json: { found: false } });
+  });
+
+  await page.goto('/settings/mail');
+  await page.getByTestId('mail-settings').getByRole('button', { name: 'Add account' }).click();
+  const dialog = page.getByRole('dialog', { name: 'Add a mail account' });
+  await dialog.getByTestId('mail-provider-picker').getByRole('button', { name: /^Other provider/ }).click();
+  const email = dialog.getByLabel('Email address');
+  await expect(email).toBeFocused();
+  // No server fields until the lookup needs them.
+  await expect(dialog.getByLabel('IMAP server')).toBeHidden();
+  await expect(dialog.getByRole('radio', { name: /^IMAP/ })).toBeHidden();
+
+  await email.fill('sam@example.org');
+  await dialog.getByLabel('Password', { exact: true }).focus();
+  const lookup = dialog.getByTestId('mail-lookup');
+  await expect(lookup).toContainText('Found imap.example.org and smtp.example.org.');
+  expect(lookups).toEqual(['sam@example.org']);
+  await expect(dialog.getByLabel('IMAP server')).toBeHidden();
+  await lookup.getByRole('button', { name: 'Edit' }).click();
+  await expect(dialog.getByLabel('IMAP server')).toHaveValue('imap.example.org');
+  await expect(dialog.getByLabel('IMAP port')).toHaveValue('993');
+  await expect(dialog.getByLabel('IMAP username')).toHaveValue('sam');
+  await expect(dialog.getByLabel('SMTP server')).toHaveValue('smtp.example.org');
+  await expect(dialog.getByLabel('SMTP port')).toHaveValue('587');
+  await expect(dialog.getByRole('radio', { name: /^STARTTLS/ }).last()).toBeChecked();
+
+  // A different address looks its own servers up instead of keeping these.
+  await email.fill('pat@other.example');
+  await dialog.getByLabel('Password', { exact: true }).focus();
+  await expect(lookup).toContainText('Found mail.provider.example.');
+  // DNS pointed outside other.example, so the user is asked to check it.
+  await expect(lookup).toContainText("mail.provider.example isn't at other.example");
+  expect(lookups).toEqual(['sam@example.org', 'pat@other.example']);
+  await expect(dialog.getByLabel('IMAP server')).toHaveValue('mail.provider.example');
+  await expect(dialog.getByLabel('IMAP username')).toHaveValue('');
+  await expect(dialog.getByLabel('SMTP server')).toHaveValue('mail.provider.example');
+  await expect(dialog.getByLabel('SMTP username (optional)')).toHaveValue('pat-send');
+
+  // Nothing found: the server fields open, with the IMAP or POP3 choice.
+  await dialog.getByRole('button', { name: 'Back' }).click();
+  await dialog.getByTestId('mail-provider-picker').getByRole('button', { name: /^Other provider/ }).click();
+  await email.fill('kim@unknown.example');
+  await email.press('Enter');
+  await expect(lookup).toContainText("Couldn't find the servers for unknown.example. Enter them under Server settings.");
+  await expect(dialog.getByLabel('IMAP server')).toBeVisible();
+  await expect(dialog.getByLabel('IMAP server')).toHaveValue('');
+  await expect(dialog.getByRole('radio', { name: /^POP3/ })).toBeVisible();
+  expect(lookups).toEqual(['sam@example.org', 'pat@other.example', 'kim@unknown.example']);
+
+  // An address Outpost has a preset for switches to it, with no lookup.
+  await dialog.getByRole('button', { name: 'Back' }).click();
+  await dialog.getByTestId('mail-provider-picker').getByRole('button', { name: /^Other provider/ }).click();
+  await email.fill('lee@fastmail.com');
+  await dialog.getByLabel('Password', { exact: true }).focus();
+  await expect(dialog.getByTestId('mail-provider-guide')).toContainText('Fastmail app password');
+  await expect(dialog.getByLabel('App password')).toBeVisible();
+  await expect(lookup).toHaveCount(0);
+  expect(lookups).toHaveLength(3);
+});
+
 test.describe('Mail settings at phone size', () => {
   test.use({ viewport: { width: 390, height: 844 }, hasTouch: true });
 
