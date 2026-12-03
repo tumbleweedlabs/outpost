@@ -59,6 +59,9 @@ asset=$(sed -n 's/.*src="\(\/assets\/[^"]*\.js\)".*/\1/p' "$scratch/setup.html")
 test -n "$asset"
 request "$OUTPOST_PUBLIC_URL$asset" -o "$scratch/app.js"
 test -s "$scratch/app.js"
+request "$OUTPOST_PUBLIC_URL/third-party-licenses.md" -o "$scratch/third-party-licenses.md"
+test -s "$scratch/third-party-licenses.md"
+grep -q "OFL-1.1" "$scratch/third-party-licenses.md"
 request "$OUTPOST_PUBLIC_URL/api/v1/meta" | jq -e '.initialized == false'
 # OUTPOST_EXPECT_VERSION checks the version a release build reports.
 if [[ -n ${OUTPOST_EXPECT_VERSION:-} ]]; then
@@ -85,15 +88,24 @@ echo "Checking the non-root runtime, media tools, and source attributions"
     pdftotext -v
     test -s /usr/share/doc/outpost/LICENSE
     test -s /usr/share/doc/outpost/NOTICE
+    grep -q "^- github.com/go-chi/chi/v5 " /usr/share/doc/outpost/NOTICE
+    grep -q "^- react " /usr/share/doc/outpost/NOTICE
     grep -q "/package/ffmpeg/[^/]*%3A" /usr/share/doc/outpost/debian-sources.txt
     for package in ffmpeg libvips-tools poppler-utils libheif-plugin-libde265 libde265-0 util-linux; do
         source=$(dpkg-query -W -f="\${source:Package}" "$package")
         grep -q "/package/$source/" /usr/share/doc/outpost/debian-sources.txt
         test -s "/usr/share/doc/$package/copyright"
     done
-    test -s /usr/share/doc/outpost/go-notices/dependencies.csv
-    test -s /usr/share/doc/outpost/go-notices/github.com/go-chi/chi/v5/LICENSE
+    test -s /usr/share/doc/outpost/notices/dependencies.csv
+    grep -q "^go,github.com/go-chi/chi/v5," /usr/share/doc/outpost/notices/dependencies.csv
+    grep -q "^web,react," /usr/share/doc/outpost/notices/dependencies.csv
+    test -s /usr/share/doc/outpost/notices/go-licenses.txt
+    grep -q "^Go Standard Library (The Go Authors)$" /usr/share/doc/outpost/notices/go-licenses.txt
+    grep -q "^github.com/go-chi/chi/v5 (" /usr/share/doc/outpost/notices/go-licenses.txt
+    test -s /usr/share/doc/outpost/notices/web-licenses.txt
+    grep -q "^react (" /usr/share/doc/outpost/notices/web-licenses.txt
     test -s /usr/share/doc/outpost/go-toolchain/LICENSE
+    test -s /usr/share/doc/outpost/go-toolchain/PATENTS
 '
 master_key_checksum=$("${compose[@]}" exec -T outpost sha256sum /var/lib/outpost/master.key)
 
