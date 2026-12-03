@@ -30,7 +30,7 @@ test.describe('Admin at desktop size', () => {
 
     // Old addresses still open the right page.
     for (const [from, to, testID] of [
-      ['/admin/invites', '/admin/users', 'admin-invites'],
+      ['/admin/invites', '/admin/users', 'admin-users'],
       ['/admin/oidc', '/admin/sign-in', 'admin-oidc'],
       ['/admin/smtp', '/admin/email', 'admin-smtp'],
       ['/admin/system', '/admin/system', 'admin-system-overview'],

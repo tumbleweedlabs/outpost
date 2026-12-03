@@ -22,7 +22,6 @@ import { pillars } from '../shell/pillars';
 import { AdminAudit } from '../admin/audit';
 import { AdminBackups } from '../admin/backups';
 import { General } from '../admin/general';
-import { Invites } from '../admin/invites';
 import { AdminJobs } from '../admin/jobs';
 import { AdminLayout } from '../admin/layout';
 import { adminRedirects } from '../admin/sections';
@@ -318,26 +317,24 @@ const admin = createRoute({
   component: AdminLayout,
 });
 
-function UsersAndInvites({ userID }: { userID: string }) {
-  return (
-    <>
-      <Users userID={userID} />
-      <Invites userID={userID} />
-    </>
-  );
-}
-
 // The list route: Users & invites beside the section list on desktop.
 const adminIndex = createRoute({
   getParentRoute: () => admin,
   path: '/',
-  component: () => <UsersAndInvites userID={adminIndex.useRouteContext().user.id} />,
+  component: () => <Users userID={adminIndex.useRouteContext().user.id} />,
 });
 
 const adminUsers = createRoute({
   getParentRoute: () => admin,
   path: '/users',
-  component: () => <UsersAndInvites userID={adminUsers.useRouteContext().user.id} />,
+  component: () => <Users userID={adminUsers.useRouteContext().user.id} />,
+});
+
+// A User's details open in a sheet over the list; a full page on phone.
+const adminUser = createRoute({
+  getParentRoute: () => admin,
+  path: '/users/$userId',
+  component: () => <Users userID={adminUser.useRouteContext().user.id} openUserID={adminUser.useParams().userId} />,
 });
 
 // Addresses from before Admin had grouped sections.
@@ -511,7 +508,7 @@ const routeTree = root.addChildren([
     home, mail, drive, calendar, contacts, notes.addChildren([notesIndex, noteDetail]),
     settings.addChildren([appearance, profileSettings, storageSettings, mailSettings, mailAccountSettings, notesSettings, notificationSettings, syncDAVRedirect, syncDAV, security, securityActivity, shortcutSettings]),
     uiKit.addChildren([uiKitSection]),
-    admin.addChildren([adminIndex, adminUsers, ...adminRedirectRoutes, adminSystem, adminJobs, adminAudit, adminBackups, adminGeneral, adminSignIn, adminStorage, adminEmail]),
+    admin.addChildren([adminIndex, adminUsers, adminUser, ...adminRedirectRoutes, adminSystem, adminJobs, adminAudit, adminBackups, adminGeneral, adminSignIn, adminStorage, adminEmail]),
   ]),
   composeWindow, login, setup, registration, invite, ...resetRoutes, publicShareIndex, publicShare, publicShareCatchAll,
 ]);
