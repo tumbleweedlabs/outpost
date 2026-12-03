@@ -197,6 +197,12 @@ loaded_go_run() {
     if ! go test -race -c -o "$work/pkg.test" "./$dir"; then
         return 1
     fi
+    # Build constraints can leave a package with no test file at all here.
+    # go test -c then succeeds and writes nothing, so there is nothing to run.
+    if [[ ! -e $work/pkg.test ]]; then
+        loaded_missing=$names
+        return 0
+    fi
     export -f loaded_copies_run
     export work loaded_copies loaded_procs
     # shellcheck disable=SC2016 # expanded by the inner shell

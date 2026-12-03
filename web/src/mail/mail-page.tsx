@@ -802,7 +802,9 @@ export function MailPage({ userID, query: filter, onQueryChange: setFilter, open
                   <div className="mail-list-empty" role="status">
                     <p>Loading messages…</p>
                   </div>
-                ) : listQuery.isError ? (
+                ) : listQuery.isError && !listQuery.data ? (
+                  // Only with nothing loaded: when a later page fails, the
+                  // rows stay and the end of the list offers Try again.
                   <div className="mail-list-empty" role="alert">
                     <p>Could not load messages.</p>
                   </div>

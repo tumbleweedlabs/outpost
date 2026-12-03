@@ -80,7 +80,8 @@ function OutboxRow({ userID, entry }: { userID: string; entry: OutboxEntry }) {
               Send now
             </button>
           )}
-          {!entry.calendar && (
+          {/* Not for an email the mail server already took: it was sent. */}
+          {!entry.calendar && !entry.smtp_accepted_at && (
             <button type="button" className="secondary-button" disabled={busy} onClick={editAsDraft}>
               Edit as draft
             </button>

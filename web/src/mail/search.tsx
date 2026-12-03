@@ -170,7 +170,9 @@ export function MailSearchResults({ search, selectedID, checked, onSelect }: {
   if (!ready || results.isPending) {
     return <div className="mail-list-empty" role="status"><p>Searching Email…</p></div>;
   }
-  if (results.isError) {
+  // Only with nothing loaded: when a later page fails, the matches stay and
+  // the end of the list offers Try again.
+  if (results.isError && !results.data) {
     return <div className="mail-list-empty" role="alert"><p>Could not search Email.</p></div>;
   }
   return (
@@ -231,7 +233,7 @@ export function MailSearchResults({ search, selectedID, checked, onSelect }: {
           ))}
         </ul>
       )}
-      {hits.length > 0 && (
+      {(hits.length > 0 || results.hasNextPage) && (
         <MailListEnd
           list={results}
           loading="Loading more matches…"
