@@ -203,6 +203,67 @@ func TestDriveTrashSelectionAndCollisionSafeRestore(t *testing.T) {
 	}
 }
 
+func TestDriveTrashListsOnlyItemsFromAFolder(t *testing.T) {
+	t.Parallel()
+	f := newIsolationFixture(t)
+	createOrdinaryDriveFolders(t, f)
+	top := listDrive(t, f.ti, f.aliceCookie, "").Items
+	notes := driveItemNamed(t, top, "Notes")
+	files := driveItemNamed(t, top, "Files")
+	work := driveCreateFolder(t, f, notes.ID, "Work", nil)
+	// "Notes archive" sorts between "Notes/" and "Notes0" only by prefix, and must not match.
+	archive := driveCreateFolder(t, f, files.ID, "Notes archive", nil)
+	create := func(parent, name string) string {
+		item, err := f.ti.Instance.Drive().CreateFile(t.Context(), f.alice.WorkspaceID, parent, name, strings.NewReader(name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return item.ID
+	}
+	plan := create(work.ID, "Plan.md")
+	ideas := create(notes.ID, "Ideas.md")
+	report := create(files.ID, "Report.md")
+	old := create(archive.ID, "Old.md")
+	trashDriveSelection(t, f, plan, ideas, report, old)
+
+	ids := func(items []drive.TrashItem) []string {
+		out := make([]string, 0, len(items))
+		for _, item := range items {
+			out = append(out, item.ID)
+		}
+		slices.Sort(out)
+		return out
+	}
+	want := []string{ideas, plan}
+	slices.Sort(want)
+	if got := ids(listDriveTrash(t, f, "?under=Notes").Items); !slices.Equal(got, want) {
+		t.Fatalf("Notes Trash = %v, want %v", got, want)
+	}
+	if got := ids(listDriveTrash(t, f, "?under="+url.QueryEscape("Notes/Work")).Items); !slices.Equal(got, []string{plan}) {
+		t.Fatalf("Notes/Work Trash = %v, want %v", got, []string{plan})
+	}
+	if got := listDriveTrash(t, f, "").Items; len(got) != 4 {
+		t.Fatalf("whole Trash has %d items, want 4", len(got))
+	}
+
+	// Paging keeps the filter, and a cursor from another filter is refused.
+	first := listDriveTrash(t, f, "?under=Notes&limit=1")
+	if !first.HasMore || first.NextCursor == nil {
+		t.Fatalf("unexpected first Notes page %+v", first)
+	}
+	second := listDriveTrash(t, f, "?under=Notes&limit=1&cursor="+url.QueryEscape(*first.NextCursor))
+	if got := ids(append(first.Items, second.Items...)); second.HasMore || !slices.Equal(got, want) {
+		t.Fatalf("paged Notes Trash = %v (more %v), want %v", got, second.HasMore, want)
+	}
+	res, raw := doJSONReq(t, f.ti, http.MethodGet, driveTrashPath+"?limit=1&cursor="+url.QueryEscape(*first.NextCursor), nil, f.aliceCookie, nil)
+	assertAccountStatus(t, res, raw, http.StatusUnprocessableEntity, "")
+
+	for _, under := range []string{"/Notes", "Notes/", "../Notes", "Notes/../Files", "."} {
+		res, raw := doJSONReq(t, f.ti, http.MethodGet, driveTrashPath+"?under="+url.QueryEscape(under), nil, f.aliceCookie, nil)
+		assertAccountStatus(t, res, raw, http.StatusUnprocessableEntity, "invalid_trash_folder")
+	}
+}
+
 func TestDriveTrashWorkspaceAndBearerIsolation(t *testing.T) {
 	t.Parallel()
 	f := newIsolationFixture(t)
