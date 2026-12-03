@@ -3,6 +3,7 @@ import { apiClient } from '../api/client';
 import { requireData } from '../api/result';
 import type { components } from '../api/schema';
 import { mailFoldersKey, type MailView } from './api';
+import type { MovedMessage } from './undo';
 
 export type MailMessageAction = components['schemas']['MailMessageActionRequest']['action'];
 
@@ -35,6 +36,7 @@ export function useMailAction(userID: string) {
       // The API takes up to MAX_ACTION_IDS rows a request, so Select all
       // over a long list goes in batches, one after another.
       const changed: string[] = [];
+      const moved: MovedMessage[] = [];
       for (let start = 0; start < req.rowIDs.length; start += MAX_ACTION_IDS) {
         const batch = req.rowIDs.slice(start, start + MAX_ACTION_IDS);
         const conversationIDs = batch.filter((id) => id.startsWith('thr_'));
@@ -52,8 +54,9 @@ export function useMailAction(userID: string) {
           }),
         );
         changed.push(...(result.message_ids ?? []));
+        moved.push(...(result.moved ?? []));
       }
-      return { message_ids: changed };
+      return { message_ids: changed, moved };
     },
     onMutate: async (req) => {
       if (!movingActions.has(req.action)) return;

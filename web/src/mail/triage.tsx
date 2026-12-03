@@ -33,6 +33,10 @@ export interface RowSelection {
   toggle: (id: string, range: boolean, from?: string | null) => void;
   selectAll: () => void;
   clear: () => void;
+  /** Checks these rows again, as after Undo, if the list is still the one they were checked in. */
+  restore: (scopeKey: string, ids: Iterable<string>) => void;
+  /** Which list the checks belong to. */
+  scopeKey: string;
 }
 
 /**
@@ -88,7 +92,17 @@ export function useRowSelection(rowIDs: readonly string[], scopeKey: string): Ro
     setState({ key: scopeKey, ids: new Set(), anchor: null });
   }, [scopeKey]);
 
-  return useMemo(() => ({ ids, has: (id: string) => ids.has(id), toggle, selectAll, clear }), [ids, toggle, selectAll, clear]);
+  const restore = useCallback((key: string, restored: Iterable<string>) => {
+    setState((prev) => {
+      if (key !== scopeKey || prev.key !== scopeKey) return prev;
+      return { ...prev, ids: new Set([...prev.ids, ...restored]) };
+    });
+  }, [scopeKey]);
+
+  return useMemo(
+    () => ({ ids, has: (id: string) => ids.has(id), toggle, selectAll, clear, restore, scopeKey }),
+    [ids, toggle, selectAll, clear, restore, scopeKey],
+  );
 }
 
 /**

@@ -12,7 +12,8 @@
  *
  * - An action closes its toast and then runs. An action labelled "Undo" (or
  *   any action with `undo: true`) is also what the global Undo shortcut (Z by
- *   default, `shell.undo` in the registry) runs, for the newest such toast.
+ *   default, `shell.undo` in the registry, and Ctrl+Z or Cmd+Z) runs, for the
+ *   newest such toast.
  *   Only offer actions that the screen also offers some other way.
  * - `duration` is in milliseconds: 5 s by default, 8 s when there is an
  *   action, 0 to stay until closed. Hovering or focusing the stack pauses it.
@@ -25,9 +26,9 @@
  */
 import { Toast } from '@base-ui/react/toast';
 import { CircleAlert, X } from 'lucide-react';
-import { useMemo } from 'react';
+import { useEffect, useMemo } from 'react';
 import type { ShortcutDefinition } from '../../shortcuts/registry';
-import { useShortcuts } from '../../shortcuts/use-shortcuts';
+import { isEditingTarget, useShortcuts } from '../../shortcuts/use-shortcuts';
 import './toast.css';
 
 export interface ToastAction {
@@ -102,6 +103,7 @@ function ToastList({ shortcuts }: { shortcuts: readonly ShortcutDefinition[] }) 
     .sort((a, b) => (b.data?.sequence ?? 0) - (a.data?.sequence ?? 0))[0]?.data?.undo;
   const definitions = useMemo(() => shortcuts.filter(({ id }) => id === 'shell.undo'), [shortcuts]);
   useShortcuts(() => latestUndo?.(), !latestUndo, definitions, undefined, { priority: true });
+  useCtrlZ(latestUndo);
   return toasts.map((toast) => (
     <Toast.Root key={toast.id} toast={toast} className="toast" data-tone={toast.data?.tone} data-testid="toast">
       <Toast.Content className="toast-content">
@@ -118,4 +120,25 @@ function ToastList({ shortcuts }: { shortcuts: readonly ShortcutDefinition[] }) 
       </Toast.Content>
     </Toast.Root>
   ));
+}
+
+/**
+ * Ctrl+Z (Cmd+Z on a Mac) undoes too, besides the User's own Undo key. It
+ * listens only while a notice offers Undo, and never in a text field or
+ * dialog, where it keeps its usual meaning.
+ */
+function useCtrlZ(undo: (() => void) | undefined) {
+  useEffect(() => {
+    if (!undo) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || event.repeat || event.shiftKey || event.altKey) return;
+      if (!(event.ctrlKey || event.metaKey) || event.key.toLowerCase() !== 'z') return;
+      if (isEditingTarget(event.composedPath()[0])) return;
+      if (document.querySelector('.dialog[data-open], dialog[open]')) return;
+      event.preventDefault();
+      undo();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [undo]);
 }
