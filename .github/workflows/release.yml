@@ -462,9 +462,18 @@ jobs:
           total=$(printf '%s\n' "$jobs" | grep -c . || true)
           [ "$green" -eq "$EXPECTED" ] && [ "$total" -eq "$EXPECTED" ]
 
+  interop:
+    name: Protocol interop
+    needs: [prepare]
+    permissions:
+      contents: read
+    uses: ./.github/workflows/interop.yml
+    with:
+      ref: ${{ needs.prepare.outputs.checkout_ref }}
+
   release:
     name: Promote manifest and draft GitHub Release
-    needs: [prepare, binaries, image, vuln-scan, upgrade-drill, load-gate, packaging-passed]
+    needs: [prepare, binaries, image, vuln-scan, upgrade-drill, load-gate, packaging-passed, interop]
     if: needs.prepare.outputs.publish == 'true'
     runs-on: ubuntu-latest
     concurrency:

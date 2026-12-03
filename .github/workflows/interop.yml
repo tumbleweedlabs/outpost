@@ -5,14 +5,19 @@ name: Protocol interop
 # the embedded DAV server against the vdirsyncer client, and the mail client
 # against pinned Dovecot (IMAP/POP3) and Mailpit (sandboxed SMTP) Docker
 # containers. The required go and contract checks never run this; it is not a
-# required check and blocks no merge. It runs on release tags, by hand, and on
-# a pull request labeled "interop": when the label is added, and on every push
-# while it stays. Nothing runs it on a schedule. A spec that touches sync, DAV
-# server or mail code runs make test-interop locally before its PR opens, or
-# labels the PR (AGENTS.md, "Testing").
+# required check and blocks no merge. The Release workflow calls it as a gate,
+# so a release whose interop tests fail is never promoted. It also runs by
+# hand, and on a pull request labeled "interop": when the label is added, and
+# on every push while it stays. Nothing runs it on a schedule. A spec that
+# touches sync, DAV server or mail code runs make test-interop locally before
+# its PR opens, or labels the PR (AGENTS.md, "Testing").
 on:
-  push:
-    tags: ["v*"]
+  workflow_call:
+    inputs:
+      ref:
+        description: Git ref to test; defaults to the ref of the calling run
+        required: false
+        type: string
   workflow_dispatch:
   pull_request:
     types: [labeled, synchronize]
@@ -31,9 +36,10 @@ jobs:
         (github.event.action == 'synchronize' &&
          contains(github.event.pull_request.labels.*.name, 'interop'))))
     # A newer run on the same ref supersedes the previous one. The group sits
-    # on the job, so a skipped run (another label added) cancels nothing.
+    # on the job, so a skipped run (another label added) cancels nothing. It
+    # names the calling workflow, so a run by hand never cancels a release's.
     concurrency:
-      group: interop-${{ github.ref }}
+      group: interop-${{ github.workflow }}-${{ github.ref }}
       cancel-in-progress: true
     runs-on: ubuntu-latest
     # Ten minutes past make test-interop's 20m go test timeout, for checkout,
@@ -42,6 +48,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
+          ref: ${{ inputs.ref }}
           persist-credentials: false
       - uses: actions/setup-go@v6
         with:
