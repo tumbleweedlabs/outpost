@@ -48,14 +48,14 @@ test('isolated Workspaces and shell behavior on deep-link reload', async ({ page
     await expect(page.getByTestId('admin-nav')).toBeVisible();
     const appearance = { theme: 'cobalt', mode: 'dark', surface: 'flat' };
     for (const [key, value] of Object.entries(appearance)) {
-      await page.getByTestId('appearance-' + key).selectOption(value);
+      await page.getByTestId('appearance-' + key).locator(`input[value="${value}"]`).check();
       await expect(page.locator('html')).toHaveAttribute('data-' + key, value);
     }
 
     const adminProfile = await profile(page);
     const userPage = await userContext.newPage();
     await userPage.goto('/settings');
-    await expect(userPage.getByTestId('appearance-theme')).toHaveValue('graphite');
+    await expect(userPage.getByTestId('appearance-theme').getByRole('radio', { name: 'Graphite' })).toBeChecked();
     await expect(userPage.getByTestId('admin-nav')).toHaveCount(0);
     const otherUser = await profile(userPage);
     expect(adminProfile).toMatchObject({ email: admin.email, is_admin: true });
