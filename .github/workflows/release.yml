@@ -254,9 +254,80 @@ jobs:
       - name: Scan Go and web production dependencies
         run: make check-vulns
 
+  upgrade-drill:
+    name: Backup, restore and upgrade drill
+    needs: [prepare, binaries]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.prepare.outputs.checkout_ref }}
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+      - uses: actions/download-artifact@v8
+        with:
+          name: release-artifacts
+          path: ${{ runner.temp }}/release
+      - name: Run backup, restore and upgrade drill from previous releases
+        env:
+          TAG: ${{ needs.prepare.outputs.tag }}
+        run: |
+          tar -xzf "$RUNNER_TEMP/release/outpost-$TAG-linux-amd64.tar.gz" -C "$RUNNER_TEMP"
+          candidate="$RUNNER_TEMP/outpost-$TAG-linux-amd64/outpost"
+          test -x "$candidate"
+
+          head_sha=$(git rev-parse HEAD)
+          tags=()
+          add_tag() {
+            local t=$1 existing
+            git rev-parse --verify --quiet "refs/tags/$t^{commit}" >/dev/null || return 0
+            [[ $t != "$TAG" ]] || return 0
+            [[ $(git rev-parse "refs/tags/$t^{commit}") != "$head_sha" ]] || return 0
+            for existing in "${tags[@]}"; do
+              [[ $existing != "$t" ]] || return 0
+            done
+            tags+=("$t")
+          }
+
+          while IFS= read -r t; do
+            [[ -n $t && $t != v0.0.0-dev.* ]] || continue
+            add_tag "$t"
+            if ((${#tags[@]} > 0)); then
+              break
+            fi
+          done < <(git -c versionsort.suffix=- tag --merged HEAD --list 'v*' --sort=-v:refname)
+
+          if [[ $TAG == v1.0.0* || $TAG == v0.0.0-dev.* ]]; then
+            add_tag "v0.3.0-beta"
+            add_tag "v0.1.0-alpha"
+          fi
+
+          if ((${#tags[@]} == 0)); then
+            echo "No previous release tag found to drill against" >&2
+            exit 1
+          fi
+
+          newest=$(find internal/db/migrations -name '*.sql' -exec basename {} \; | sed 's/_.*//' | sort -n | tail -1)
+          for prev in "${tags[@]}"; do
+            echo "::group::Drill from $prev -> $TAG"
+            old="$RUNNER_TEMP/prev-$prev"
+            rm -rf -- "$old"
+            mkdir -p "$old"
+            git archive "$prev" | tar -x -C "$old"
+            (cd "$old" && go build -o "$RUNNER_TEMP/outpost-$prev" ./cmd/outpost)
+            OUTPOST_UPGRADE_EXPECT_SCHEMA=$((10#$newest)) python3 -I scripts/test-release-upgrade.py \
+              "$RUNNER_TEMP/outpost-$prev" "$candidate" --expect-mail
+            rm -rf -- "$old" "$RUNNER_TEMP/outpost-$prev"
+            echo "::endgroup::"
+          done
+
   release:
     name: Promote manifest and draft GitHub Release
-    needs: [prepare, binaries, image, vuln-scan]
+    needs: [prepare, binaries, image, vuln-scan, upgrade-drill]
     if: needs.prepare.outputs.publish == 'true'
     runs-on: ubuntu-latest
     concurrency:
