@@ -39,9 +39,11 @@ function isStale(error: Error | null) {
   return error instanceof APIError && error.status === 412;
 }
 
-export function ContactsPage({ userID, contactID, onSelectContact, query, onQueryChange }: {
+export function ContactsPage({ userID, contactID, onSelectContact, query, onQueryChange, allBooks, onAllBooksTaken }: {
   userID: string; contactID: string; onSelectContact: (contact: string) => void;
   query: string; onQueryChange: (query: string) => void;
+  /** A link asks the search to cover every Address Book. */
+  allBooks?: boolean; onAllBooksTaken?: () => void;
 }) {
   const cache = useQueryClient();
   const root = ['contacts', userID];
@@ -367,6 +369,14 @@ export function ContactsPage({ userID, contactID, onSelectContact, query, onQuer
   const inSelection = selecting || selection.length > 0;
   const noDestination = !destinations.length && !books.hasNextPage;
   const exportSelected = useExportSelectedContacts(selectedIDs);
+  // Select all takes every loaded row, up to the most one action can change.
+  const selectable = rows.slice(0, groupSelectionLimit);
+  const allSelected = selectable.every(({ id }) => selection.some((chosen) => chosen.id === id));
+  function selectAll() {
+    bulk.reset();
+    merge.reset();
+    setSelection(selectable.map((row) => ({ id: row.id, if_match: row.etag, name: displayName(row) })));
+  }
   function endSelection() {
     bulk.reset();
     merge.reset();
@@ -456,6 +466,7 @@ export function ContactsPage({ userID, contactID, onSelectContact, query, onQuer
               {moreMenu}
             </div>}
             <ContactSearch userID={userID} activeBook={activeBook} draft={query} books={addressBooks} setDraft={onQueryChange}
+              allBooks={allBooks} onAllBooksTaken={onAllBooksTaken}
               moreBooks={books.hasNextPage && !books.isFetchingNextPage ? () => void books.fetchNextPage() : undefined}
               selected={contactID} disabled={busy} onSelect={selectSearchHit} onShowing={setSearchShowing}
               placeholder={phone ? 'Search' : undefined}
@@ -487,11 +498,12 @@ export function ContactsPage({ userID, contactID, onSelectContact, query, onQuer
                   {writableSource && <IconButton icon={Trash2} label="Delete" tone="danger" disabled={busy || !selection.length}
                     onClick={() => { bulk.reset(); setBulkAction('delete'); }} />}
                   <Menu side="bottom" trigger={<MenuTrigger render={<IconButton ref={moreForSelection} icon={Ellipsis}
-                    label="More for selected contacts" disabled={busy || !selection.length} />} />}>
-                    <MenuItem className="menu-item" disabled={exportSelected.isPending} onClick={() => exportSelected.mutate()}>
+                    label="More for selected contacts" disabled={busy} />} />}>
+                    <MenuItem className="menu-item" disabled={allSelected} onClick={selectAll}>Select all</MenuItem>
+                    <MenuItem className="menu-item" disabled={!selection.length || exportSelected.isPending} onClick={() => exportSelected.mutate()}>
                       Export vCard
                     </MenuItem>
-                    <MenuItem className="menu-item" disabled={noDestination}
+                    <MenuItem className="menu-item" disabled={!selection.length || noDestination}
                       onClick={() => { bulk.reset(); setBulkAction('copy'); }}>
                       {noDestination ? 'Copy to address book (create another first)' : 'Copy to address book'}
                     </MenuItem>
