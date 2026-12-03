@@ -24,7 +24,7 @@ export function Invites({ userID }: { userID: string }) {
       <h2 id="invites-title">Invites</h2>
       {instance.isPending && <p role="status">Checking registration policy…</p>}
       <ActionError error={instance.error} />
-      {instance.data && !canInvite && <p>Enable password sign-in in OIDC settings to issue invitations.</p>}
+      {instance.data && !canInvite && <p>Turn on password sign-in under Sign-in &amp; security to create invite links.</p>}
       {canInvite && <form className="account-form" method="post" action="/api/v1/admin/invites" aria-label="Create invitation"
         onSubmit={submit((form, element) => void create.run(async () => {
           setInvite(requireData(await apiClient.POST('/api/v1/admin/invites', {
