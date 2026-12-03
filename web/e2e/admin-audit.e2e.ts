@@ -88,7 +88,16 @@ test.describe('Audit log at desktop size', () => {
     // Date presets: today keeps everything; chosen dates in the future match nothing.
     await audit.getByRole('button', { name: 'Clear filters' }).click();
     const when = audit.getByLabel('When');
-    await when.selectOption({ label: 'Today' });
+    // Each preset ends today, so a row dated later never matches.
+    for (const preset of ['Last 30 days', 'Last 7 days', 'Today']) {
+      const [request] = await Promise.all([
+        page.waitForRequest((r) => r.url().includes('/api/v1/admin/audit-log?')),
+        when.selectOption({ label: preset }),
+      ]);
+      const params = new URL(request.url()).searchParams;
+      expect(params.get('to'), preset).toBeTruthy();
+      expect(params.get('from')! <= params.get('to')!, preset).toBe(true);
+    }
     await expect(entry('Created a user')).toBeVisible();
     await expect(entry('Signed in')).toBeVisible();
     await when.selectOption({ label: 'Choose dates…' });

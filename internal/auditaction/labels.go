@@ -21,7 +21,7 @@ var labels = map[string]string{
 	"admin.password_reset_issued":               "Made a password reset link",
 	"admin.role_granted":                        "Made someone an admin",
 	"admin.role_revoked":                        "Removed someone's admin role",
-	"admin.search_reindex_queued":               "Started rebuilding search",
+	"admin.search_reindex_queued":               "Queued a search rebuild",
 	"admin.share_expiry_policy_updated":         "Changed how long share links last",
 	"admin.sharing_paused":                      "Paused share links",
 	"admin.sharing_resumed":                     "Turned share links back on",

@@ -56,9 +56,10 @@ function daysBack(days: number) {
 }
 
 function rangeFor(when: When, custom: { from: string; to: string }) {
-  if (when === 'today') return { from: isoDay(new Date()), to: '' };
-  if (when === '7') return { from: daysBack(7), to: '' };
-  if (when === '30') return { from: daysBack(30), to: '' };
+  const today = isoDay(new Date());
+  if (when === 'today') return { from: today, to: today };
+  if (when === '7') return { from: daysBack(7), to: today };
+  if (when === '30') return { from: daysBack(30), to: today };
   if (when === 'custom') return custom;
   return { from: '', to: '' };
 }
@@ -127,6 +128,8 @@ export function AdminAudit({ userID }: { userID: string }) {
   const rangeError = range.from && range.to && range.from > range.to
     ? new Error('The start date is after the end date.') : null;
   const filters: AuditFilters = { action, actor, ...range };
+  // Export waits until the Who box has applied what was typed.
+  const actorPending = actorInput.trim() !== actor;
   const filtered = Boolean(action || actorInput || when !== 'any');
 
   useEffect(() => {
@@ -176,7 +179,7 @@ export function AdminAudit({ userID }: { userID: string }) {
   }
 
   async function exportEntries(format: 'json' | 'csv') {
-    if (exportRequest.current || rangeError) return;
+    if (exportRequest.current || rangeError || actorPending) return;
     const controller = new AbortController();
     exportRequest.current = controller;
     setExportingFormat(format);
@@ -220,7 +223,7 @@ export function AdminAudit({ userID }: { userID: string }) {
           <div className="admin-audit-export">
             {(['csv', 'json'] as const).map((format) => (
               <button key={format} type="button" className="secondary-button"
-                disabled={exportingFormat !== null || rangeError !== null}
+                disabled={exportingFormat !== null || rangeError !== null || actorPending}
                 onClick={() => void exportEntries(format)}>
                 <Download size={14} aria-hidden="true" />
                 {exportingFormat === format ? `Exporting ${format.toUpperCase()}…` : `Export ${format.toUpperCase()}`}

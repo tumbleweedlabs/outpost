@@ -15,15 +15,6 @@ import (
 
 var codePattern = regexp.MustCompile(`^[a-z]+\.[a-z0-9_]+$`)
 
-// builtCodes are written by joining strings, so the source scan cannot see them
-// (internal/auth/account_links.go builds them from ResetKind).
-var builtCodes = []string{
-	"admin.password_reset_issued",
-	"admin.totp_reset_issued",
-	"auth.password_reset",
-	"auth.totp_reset",
-}
-
 // writtenCodes scans the server's Go source for audit action codes: string
 // literals set as an Action field, assigned to an action variable, declared
 // as a constant named audit… or …Action, or passed to an audit helper.
@@ -88,6 +79,15 @@ func writtenCodes(t *testing.T) map[string]string {
 						lower := strings.ToLower(name.Name)
 						if (strings.HasPrefix(lower, "audit") || strings.HasSuffix(lower, "action")) && i < len(n.Values) {
 							add(n.Values[i])
+							// A named table of codes, such as a map from kind to code.
+							if table, ok := n.Values[i].(*ast.CompositeLit); ok {
+								for _, elt := range table.Elts {
+									if kv, ok := elt.(*ast.KeyValueExpr); ok {
+										elt = kv.Value
+									}
+									add(elt)
+								}
+							}
 						}
 					}
 				case *ast.CallExpr:
@@ -111,9 +111,6 @@ func writtenCodes(t *testing.T) map[string]string {
 		if err != nil {
 			t.Fatal(err)
 		}
-	}
-	for _, code := range builtCodes {
-		found[code] = "built in internal/auth/account_links.go"
 	}
 	return found
 }
