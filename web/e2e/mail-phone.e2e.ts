@@ -112,6 +112,8 @@ test('search opens over the header and stays as it was after reading a result', 
   const search = listPane.getByRole('searchbox', { name: 'Search mail' });
 
   await expect(search).toBeHidden();
+  // The list's own search is the only one: the top row's is gone in Mail.
+  await expect(page.getByTestId('command-trigger')).toBeHidden();
   await listPane.getByRole('button', { name: 'Search mail' }).click();
   await expect(search).toBeFocused();
   await search.fill('note 03');
@@ -123,6 +125,16 @@ test('search opens over the header and stays as it was after reading a result', 
   await page.goBack();
   await expect(search).toHaveValue('note 03');
   await expect(hits).toHaveCount(1);
+
+  // Unread lives in Filter, and shows as a removable chip.
+  await listPane.getByRole('button', { name: 'Filter', exact: true }).click();
+  const filters = page.getByTestId('mail-filter');
+  await filters.getByRole('checkbox', { name: 'Unread' }).check();
+  await page.keyboard.press('Escape');
+  await expect(search).toHaveValue('note 03 is:unread');
+  await expect(listPane.getByRole('list', { name: 'Filters in use' }).getByRole('button')).toHaveText(['Unread']);
+  await listPane.getByRole('button', { name: 'Remove filter: Unread' }).click();
+  await expect(search).toHaveValue('note 03');
 
   // Cancel clears the search and closes it.
   await listPane.getByRole('button', { name: 'Cancel' }).click();
