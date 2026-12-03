@@ -27,6 +27,7 @@ import { Rail } from './rail';
 import { ShellShortcutActions } from './shortcut-actions';
 import { useShellState } from './state';
 import type { components } from '../api/schema';
+import { sendPendingDeletes } from '../calendar/pending-deletes';
 
 type User = components['schemas']['UserProfileResponse'];
 
@@ -106,6 +107,8 @@ function WorkspaceChrome({ user }: { user: User }) {
   const signOutForm = useRef<HTMLFormElement>(null);
   const signOut = useMutation({
     mutationFn: async () => {
+      // Calendar deletes waiting on Undo go now, while the session can send them.
+      await sendPendingDeletes();
       forgetHiddenNotices();
       const instance = await queryClient.ensureQueryData(instanceQuery);
       if (instance.oidc.available) {
