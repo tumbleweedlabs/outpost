@@ -252,7 +252,7 @@ test('creates, renames and uses a local Calendar in Agenda', async ({ page, cont
   await page.getByRole('button', { name: 'Garden day' }).click();
   await page.getByRole('button', { name: 'Edit event' }).click();
   await page.getByLabel('Event title').fill('Plant seedlings');
-  await page.getByRole('button', { name: 'Save event' }).click();
+  await page.getByRole('button', { name: 'Save', exact: true }).click();
   await page.getByRole('button', { name: 'Plant seedlings' }).click();
   await page.getByRole('button', { name: 'Delete event' }).click();
   const confirmation = page.getByRole('dialog', { name: 'Delete event?' });
@@ -286,7 +286,10 @@ test('opens, edits and duplicates Calendar event details with the keyboard', asy
   await page.getByRole('button', { name: 'Convert me', exact: true }).press('Enter');
   await page.getByRole('dialog', { name: 'Convert me' }).getByRole('button', { name: 'Edit event' }).press('Enter');
   await editor.getByLabel('All day').uncheck();
-  await expect(editor.getByRole('combobox', { name: 'Event time zone' })).toHaveValue('America/Los_Angeles');
+  await editor.getByRole('button', { name: 'More options' }).press('Enter');
+  const zone = editor.getByRole('combobox', { name: 'Event time zone' });
+  await expect(zone).toHaveValue('Pacific Time — Los Angeles');
+  await expect(zone).toHaveAttribute('aria-description', 'America/Los_Angeles');
   await editor.getByRole('button', { name: 'Save event' }).press('Enter');
   await expect(editor).toBeHidden();
   const converted = await context.request.get(origin + '/api/v1/calendar/events/' + allDay.id);
@@ -320,7 +323,8 @@ test('opens, edits and duplicates Calendar event details with the keyboard', asy
   await full.getByLabel('All day').uncheck();
   await expect(end).toHaveValue('2027-03-15T10:00');
   await end.fill('2027-03-14T10:00');
-  await full.getByRole('combobox', { name: 'Event time zone' }).selectOption('America/New_York');
+  await full.getByRole('combobox', { name: 'Event time zone' }).fill('new york');
+  await full.getByRole('option', { name: /Eastern Time — New York/ }).click();
   await full.getByLabel('Meeting URL').fill('https://meet.example.test/team');
   await full.getByLabel('Description').fill('Read the brief');
   await full.getByRole('combobox', { name: 'Availability' }).selectOption('free');
@@ -340,7 +344,9 @@ test('opens, edits and duplicates Calendar event details with the keyboard', asy
   await details.getByRole('button', { name: 'Edit event' }).press('Enter');
 
   await expect(editor.getByLabel('Event title')).toBeFocused();
-  await expect(editor.getByRole('combobox', { name: 'Event time zone' })).toHaveValue('America/New_York');
+  await editor.getByRole('button', { name: 'More options' }).press('Enter');
+  await expect(editor.getByLabel('Event title')).toBeFocused();
+  await expect(editor.getByRole('combobox', { name: 'Event time zone' })).toHaveValue('Eastern Time — New York');
   await expect(editor.getByLabel('Start', { exact: true })).toHaveValue('2027-03-14T09:00');
   await editor.getByRole('combobox', { name: 'Calendar', exact: true }).selectOption(work.id);
   await editor.getByLabel('End', { exact: true }).fill('2027-03-14T10:30');
@@ -349,7 +355,8 @@ test('opens, edits and duplicates Calendar event details with the keyboard', asy
   const workEntry = page.getByRole('listitem').filter({ hasText: 'Work' }).filter({ has: event });
   await workEntry.getByRole('button', { name: 'Planning' }).press('Enter');
 
-  await details.getByRole('button', { name: 'Duplicate event' }).press('Enter');
+  await details.getByRole('button', { name: 'More event actions' }).press('Enter');
+  await page.getByRole('menuitem', { name: 'Duplicate event' }).press('Enter');
   const duplicate = page.getByRole('dialog', { name: 'Duplicate event' });
   await expect(duplicate.getByRole('combobox', { name: 'Calendar', exact: true })).toBeFocused();
   await duplicate.getByRole('combobox', { name: 'Calendar', exact: true }).selectOption(personal.id);
@@ -368,9 +375,101 @@ test('opens, edits and duplicates Calendar event details with the keyboard', asy
     data: { location: 'Changed elsewhere' },
   })).toBeOK();
   await editor.getByLabel('Event title').fill('My draft title');
-  await editor.getByRole('button', { name: 'Save event' }).press('Enter');
+  await editor.getByLabel('Event title').press('Enter');
   await expect(editor.getByRole('alert')).toContainText('This item changed');
   await expect(editor.getByLabel('Event title')).toHaveValue('My draft title');
+});
+
+test('reads, edits and moves one event in a popover beside it', async ({ page, context, origin }) => {
+  await post(context, origin, '/auth/setup', admin);
+  const preferencesURL = origin + '/api/v1/me/preferences';
+  const preferences = await context.request.get(preferencesURL);
+  await expect(await context.request.patch(preferencesURL, {
+    headers: { Origin: origin, 'If-Match': preferences.headers().etag! },
+    data: { calendar_timezone: 'UTC' },
+  })).toBeOK();
+  const personal = await post<{ id: string }>(context, origin, '/calendars', { name: 'Personal' });
+  const work = await post<{ id: string }>(context, origin, '/calendars', { name: 'Work' });
+  const review = await post<{ id: string }>(context, origin, '/calendar/events', {
+    calendar_id: personal.id, summary: 'Design review', start: '2027-03-16T10:00:00', end: '2027-03-16T11:30:00', timezone: 'UTC',
+    location: 'Room 4', url: 'https://meet.example.test/review', description: 'Bring the sketches',
+  });
+  await post(context, origin, '/calendar/events', {
+    calendar_id: personal.id, summary: 'Tokyo sync', start: '2027-03-17T09:00:00', end: '2027-03-17T10:00:00', timezone: 'Asia/Tokyo',
+  });
+  const readEvent = async (id: string) => {
+    const response = await context.request.get(origin + '/api/v1/calendar/events/' + id);
+    await expect(response).toBeOK();
+    return await response.json() as components['schemas']['CalendarEventResource'];
+  };
+  await page.goto('/calendar?view=week&date=2027-03-15');
+  const event = page.getByRole('button', { name: 'Design review', exact: true });
+  const popover = page.getByTestId('calendar-event-popover');
+
+  // The read view sits beside the event: range, calendar, place, link and notes.
+  await event.click();
+  await expect(popover.getByRole('heading', { name: 'Design review' })).toBeFocused();
+  await expect(popover.getByText('10:00 – 11:30 AM', { exact: true })).toBeVisible();
+  await expect(popover.getByText('Personal', { exact: true })).toBeVisible();
+  await expect(popover.getByText('Room 4')).toBeVisible();
+  await expect(popover.getByRole('link', { name: 'Join meeting' })).toHaveAttribute('href', 'https://meet.example.test/review');
+  await expect(popover.getByText('Bring the sketches')).toBeVisible();
+  await expect(page.locator('dialog[open]')).toHaveCount(0);
+
+  // Renaming in place keeps the 90 minutes.
+  await popover.getByRole('button', { name: 'Edit event' }).click();
+  await expect(popover.getByLabel('Start', { exact: true })).toHaveValue('10:00 AM');
+  await expect(popover.getByLabel('End', { exact: true })).toHaveValue('11:30 AM');
+  await expect(page.locator('dialog[open]')).toHaveCount(0);
+  await popover.getByLabel('Event title').fill('Design critique');
+  await popover.getByLabel('Event title').press('Enter');
+  const renamed = page.getByRole('button', { name: 'Design critique', exact: true });
+  await expect(renamed).toBeVisible();
+  expect(await readEvent(review.id)).toMatchObject({
+    summary: 'Design critique', start: '2027-03-16T10:00:00Z', end: '2027-03-16T11:30:00Z',
+  });
+
+  // A double-click edits straight away; Escape steps back to reading, then closes.
+  await renamed.dblclick();
+  await expect(popover.getByLabel('Event title')).toBeFocused();
+  await expect(page.locator('dialog[open]')).toHaveCount(0);
+  await page.keyboard.press('Escape');
+  await expect(popover.getByRole('heading', { name: 'Design critique' })).toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(popover).toBeHidden();
+  await expect(renamed).toBeFocused();
+
+  // The full editor finds a zone by city, and Enter in the notes adds a line.
+  await renamed.click();
+  await popover.getByRole('button', { name: 'Edit event' }).click();
+  await popover.getByRole('button', { name: 'More options' }).click();
+  const editor = page.getByRole('dialog', { name: 'Edit event' });
+  await expect(popover).toBeHidden();
+  const zone = editor.getByRole('combobox', { name: 'Event time zone' });
+  await zone.fill('tok');
+  await expect(editor.getByRole('option', { name: /Japan Standard Time — Tokyo/ })).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(zone).toHaveValue('Coordinated Universal Time — UTC');
+  const notes = editor.getByLabel('Description');
+  await notes.fill('Bring the sketches');
+  await notes.press('End');
+  await notes.press('Enter');
+  await notes.pressSequentially('and the samples');
+  await expect(notes).toHaveValue('Bring the sketches\nand the samples');
+  await expect(editor).toBeVisible();
+  await editor.getByRole('button', { name: 'Cancel' }).click();
+  await expect(editor).toBeHidden();
+
+  // An event kept in another zone shows that zone beside its time.
+  await page.getByRole('button', { name: 'Tokyo sync', exact: true }).click();
+  await expect(popover.getByText('9:00 – 10:00 AM · Japan Standard Time — Tokyo')).toBeVisible();
+  await page.keyboard.press('Escape');
+
+  // Move to another calendar from the ⋯ menu.
+  await renamed.click();
+  await popover.getByRole('button', { name: 'More event actions' }).click();
+  await page.getByRole('menuitem', { name: 'Move to Work' }).click();
+  await expect.poll(async () => (await readEvent(review.id)).calendar_id).toBe(work.id);
 });
 
 test('suggests Contact addresses when adding event attendees', async ({ page, context, origin }) => {
@@ -391,6 +490,7 @@ test('suggests Contact addresses when adding event attendees', async ({ page, co
   await page.getByRole('button', { name: 'Standup', exact: true }).press('Enter');
   await page.getByRole('dialog', { name: 'Standup' }).getByRole('button', { name: 'Edit event' }).press('Enter');
   const editor = page.getByRole('dialog', { name: 'Edit event' });
+  await editor.getByRole('button', { name: 'More options' }).press('Enter');
   const input = editor.getByRole('combobox', { name: 'Add attendee' });
   const attendees = editor.getByRole('list', { name: 'Attendees' });
 
@@ -430,6 +530,7 @@ test('suggests Contact addresses when adding event attendees', async ({ page, co
   const details = page.getByRole('dialog', { name: 'Standup' });
   await expect(details.getByText('alex.r@home.test, sam@example.test, lee@example.test')).toBeVisible();
   await details.getByRole('button', { name: 'Edit event' }).press('Enter');
+  await editor.getByRole('button', { name: 'More options' }).press('Enter');
   await expect(attendees.getByRole('listitem')).toHaveText(['alex.r@home.test', 'sam@example.test', 'lee@example.test']);
 });
 
@@ -446,7 +547,10 @@ test('preserves imported recurrence when editing details and hides unsafe meetin
   const details = page.getByRole('dialog', { name: 'Weekly' });
   await expect(details.getByText('Advanced recurrence · weekly · 2 occurrences', { exact: true })).toBeVisible();
   await expect(details.getByRole('link', { name: 'Join meeting' })).toHaveCount(0);
-  await expect(details.getByRole('button', { name: 'Duplicate series' })).toBeEnabled();
+  await details.getByRole('button', { name: 'More event actions' }).click();
+  await expect(page.getByRole('menuitem', { name: 'Duplicate series' })).toBeEnabled();
+  await page.keyboard.press('Escape');
+  await expect(page.getByRole('menuitem', { name: 'Duplicate series' })).toBeHidden();
   await page.keyboard.press('Escape');
   await expect(opener).toBeFocused();
 
@@ -491,9 +595,9 @@ test('Agenda shows and sorts zoned events in the browser timezone', async ({ bro
     await expect(events.nth(1).getByRole('button', { name: 'Floating' })).toBeVisible();
     await events.first().getByRole('button', { name: 'Zoned' }).click();
     await page.getByRole('button', { name: 'Edit event' }).click();
-    await expect(page.getByLabel('Start', { exact: true })).toHaveValue('2027-03-14T14:00');
+    await expect(page.getByLabel('Start', { exact: true })).toHaveValue('7:00 AM');
     await page.getByLabel('Event title').fill('Zoned meeting');
-    await page.getByRole('button', { name: 'Save event' }).click();
+    await page.getByRole('button', { name: 'Save', exact: true }).click();
     await expect(events.first().getByRole('button', { name: 'Zoned meeting' })).toBeVisible();
   } finally {
     await context.close();
@@ -632,7 +736,8 @@ test('manages a read-only Calendar subscription from Sync & DAV', async ({ page,
   await expect(details.getByText('Published schedule · Read only')).toBeVisible();
   await expect(details.getByRole('button', { name: 'Edit event' })).toHaveCount(0);
   await expect(details.getByRole('button', { name: 'Delete event' })).toHaveCount(0);
-  await details.getByRole('button', { name: 'Copy to Calendar' }).click();
+  await details.getByRole('button', { name: 'More event actions' }).click();
+  await page.getByRole('menuitem', { name: 'Copy to Calendar' }).click();
   const copy = page.getByRole('dialog', { name: 'Copy to Calendar' });
   await expect(copy.getByRole('combobox', { name: 'Calendar' })).toHaveValue(local.id);
   await expect(copy.getByRole('option')).toHaveText('Personal');
