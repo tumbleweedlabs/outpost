@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net"
 	"regexp"
 	"strconv"
@@ -253,16 +254,25 @@ func isUntagged(rec []byte, name string) bool {
 // client must have no command in flight. The caller's connection deadline
 // bounds the wait.
 func (w *imapWire) Exec(command string) ([]string, error) {
+	lines, _, err := w.ExecStatus(command)
+	return lines, err
+}
+
+// ExecStatus sends one command and returns its untagged responses and the
+// tagged OK response text (after "OK "), so callers can inspect response codes
+// such as [MODIFIED ...] that go-imap/v2 discards. The go-imap client must
+// have no command in flight.
+func (w *imapWire) ExecStatus(command string) ([]string, string, error) {
 	c := &wireCapture{tag: fmt.Sprintf("OW%d", w.tags.Add(1)), done: make(chan struct{})}
 	w.mu.Lock()
 	if w.readErr != nil {
 		err := w.readErr
 		w.mu.Unlock()
-		return nil, err
+		return nil, "", err
 	}
 	if w.capture != nil {
 		w.mu.Unlock()
-		return nil, errors.New("imap: a raw command is already running")
+		return nil, "", errors.New("imap: a raw command is already running")
 	}
 	w.capture = c
 	w.mu.Unlock()
@@ -273,20 +283,20 @@ func (w *imapWire) Exec(command string) ([]string, error) {
 			w.capture = nil
 		}
 		w.mu.Unlock()
-		return nil, err
+		return nil, "", err
 	}
 	<-c.done
 	if c.err != nil {
-		return nil, c.err
+		return nil, "", c.err
 	}
 	kind, text, _ := strings.Cut(c.status, " ")
 	switch strings.ToUpper(kind) {
 	case "OK":
-		return c.lines, nil
+		return c.lines, text, nil
 	case "NO":
-		return c.lines, &imap.Error{Type: imap.StatusResponseTypeNo, Text: text}
+		return c.lines, text, &imap.Error{Type: imap.StatusResponseTypeNo, Text: text}
 	default:
-		return c.lines, &imap.Error{Type: imap.StatusResponseTypeBad, Text: text}
+		return c.lines, text, &imap.Error{Type: imap.StatusResponseTypeBad, Text: text}
 	}
 }
 
@@ -377,6 +387,93 @@ func parseUIDList(set string) ([]imap.UID, error) {
 		}
 	}
 	return out, nil
+}
+
+// parseModifiedUID reports whether a tagged OK response's text begins with a
+// [MODIFIED <uid-set>] response code (RFC 7162 §3.1.3) containing uid.
+func parseModifiedUID(statusText string, uid imap.UID) bool {
+	if !strings.HasPrefix(statusText, "[") || uid == 0 {
+		return false
+	}
+	end := strings.IndexByte(statusText, ']')
+	if end <= 1 {
+		return false
+	}
+	code, rest, ok := strings.Cut(statusText[1:end], " ")
+	if !ok || !strings.EqualFold(code, "MODIFIED") {
+		return false
+	}
+	return uidSetContains(strings.TrimSpace(rest), uid)
+}
+
+func uidSetContains(set string, target imap.UID) bool {
+	if set == "" || target == 0 {
+		return false
+	}
+	for _, part := range strings.Split(set, ",") {
+		loStr, hiStr, isRange := strings.Cut(part, ":")
+		lo, ok := parseUIDBound(loStr)
+		if !ok {
+			continue
+		}
+		hi := lo
+		if isRange {
+			if hi, ok = parseUIDBound(hiStr); !ok {
+				continue
+			}
+		}
+		if lo > hi {
+			lo, hi = hi, lo
+		}
+		if target >= lo && target <= hi {
+			return true
+		}
+	}
+	return false
+}
+
+func parseUIDBound(s string) (imap.UID, bool) {
+	if s == "*" {
+		return imap.UID(math.MaxUint32), true
+	}
+	n, err := strconv.ParseUint(s, 10, 32)
+	if err != nil || n == 0 {
+		return 0, false
+	}
+	return imap.UID(n), true
+}
+
+// parseStoreFetch extracts FLAGS and MODSEQ for uid from untagged FETCH
+// responses returned during a UID STORE command.
+func parseStoreFetch(lines []string, uid imap.UID) storeResult {
+	var res storeResult
+	for _, l := range lines {
+		if !strings.Contains(strings.ToUpper(l), " FETCH (") {
+			continue
+		}
+		stripped := fetchFlagsRe.ReplaceAllString(l, "")
+		m := fetchUIDRe.FindStringSubmatch(stripped)
+		if m == nil {
+			continue
+		}
+		gotUID, err := strconv.ParseUint(m[1], 10, 32)
+		if err != nil || imap.UID(gotUID) != uid {
+			continue
+		}
+		if f := fetchFlagsRe.FindStringSubmatch(l); f != nil {
+			res.hasFlags = true
+			res.flags = nil
+			for _, flag := range strings.Fields(f[1]) {
+				res.flags = append(res.flags, canonicalFlag(imap.Flag(flag)))
+			}
+		}
+		if ms := fetchModSeqRe.FindStringSubmatch(stripped); ms != nil {
+			if modSeq, err := strconv.ParseUint(ms[1], 10, 64); err == nil {
+				res.modSeq = modSeq
+			}
+		}
+	}
+	return res
 }
 
 // startTLSWire upgrades a plain connection with STARTTLS (RFC 3501 §6.2.1)

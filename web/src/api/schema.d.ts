@@ -132,6 +132,46 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/admin/audit-log": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Instance audit log entries
+         * @description Returns a keyset-paginated, read-only list of security and administration audit entries newest first, with optional action, actor, and date-range filters.
+         */
+        get: operations["listAdminAuditLog"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/audit-log/export": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Export filtered audit log entries as JSON or CSV
+         * @description Streams all audit log entries matching the supplied filters (newest first) as a JSON array or CSV attachment.
+         */
+        get: operations["exportAdminAuditLog"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/admin/events": {
         parameters: {
             query?: never;
@@ -4106,6 +4146,48 @@ export interface components {
             sync_connection_id?: string;
             /** @description Whether this Address Book accepts Contact mutations */
             writable: boolean;
+        };
+        AdminAuditLogEntry: {
+            /** @description Audited security or administration action name. */
+            action: string;
+            /** @description Current email address of the acting User when actor_type is user and the account exists. */
+            actor_email?: string;
+            /** @description Actor identifier (User ID, cli, env, system component, or anonymous). */
+            actor_id: string;
+            /** @description Actor category (user, cli, env, system, anonymous). */
+            actor_type: string;
+            /** @description Current username of the acting User when actor_type is user and the account exists. */
+            actor_username?: string;
+            /** @description Trusted client IP observed when the event occurred. */
+            client_ip?: string;
+            /**
+             * Format: date-time
+             * @description Event timestamp (UTC RFC 3339).
+             */
+            created_at: string;
+            /** @description Type-prefixed UUIDv7 audit log identifier (aud_...). */
+            id: string;
+            /** @description Redacted structured event metadata. */
+            metadata: unknown;
+            /** @description Optional target resource identifier. */
+            target_id?: string;
+            /** @description Optional target resource kind. */
+            target_type?: string;
+        };
+        AdminAuditLogPage: {
+            /** @description Distinct audit action names currently recorded on the Instance, sorted alphabetically. Populated on the first page (when cursor is omitted). */
+            actions: string[] | null;
+            /** @description True when additional entries exist beyond this page. */
+            has_more: boolean;
+            /** @description Audit log entries in this page, newest first. */
+            items: components["schemas"]["AdminAuditLogEntry"][] | null;
+            /** @description Opaque cursor for fetching the next page, or null when no more entries exist. */
+            next_cursor: string | null;
+            /**
+             * Format: int64
+             * @description Configured retention period in days before old entries are pruned.
+             */
+            retention_days: number;
         };
         AdminAuthExpiredEvent: {
             /** @description Reason the Admin stream closed due to credential expiration. */
@@ -9212,6 +9294,163 @@ export interface operations {
             };
             /** @description Service Unavailable */
             503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    listAdminAuditLog: {
+        parameters: {
+            query?: {
+                /** @description Opaque keyset pagination cursor from a previous response. */
+                cursor?: string;
+                /** @description Maximum number of entries to return (default 50, max 200). */
+                limit?: number;
+                /** @description Optional exact audit action filter (for example admin.user_created). */
+                action?: string;
+                /** @description Optional case-insensitive actor filter matching User email, username, display name, actor ID, or actor type (for example cli). */
+                actor?: string;
+                /** @description Optional inclusive start date (YYYY-MM-DD, interpreted in timezone) or RFC 3339 timestamp. */
+                from?: string;
+                /** @description Optional inclusive end date (YYYY-MM-DD, interpreted in timezone) or RFC 3339 timestamp. */
+                to?: string;
+                /** @description IANA time zone in which date-only from/to filters are interpreted. */
+                timezone?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AdminAuditLogPage"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    exportAdminAuditLog: {
+        parameters: {
+            query?: {
+                /** @description Export file format (json or csv). */
+                format?: "json" | "csv";
+                /** @description Optional exact audit action filter. */
+                action?: string;
+                /** @description Optional case-insensitive actor filter. */
+                actor?: string;
+                /** @description Optional inclusive start date (YYYY-MM-DD, interpreted in timezone) or RFC 3339 timestamp. */
+                from?: string;
+                /** @description Optional inclusive end date (YYYY-MM-DD, interpreted in timezone) or RFC 3339 timestamp. */
+                to?: string;
+                /** @description IANA time zone in which date-only from/to filters are interpreted. */
+                timezone?: string;
+                /** @description Validate filters and authorization, returning 204 without streaming the export. */
+                check?: boolean;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Streamed JSON or CSV export of matching audit log entries. */
+            200: {
+                headers: {
+                    /** @description Always no-store. */
+                    "Cache-Control"?: string;
+                    /** @description Attachment filename for the requested format. */
+                    "Content-Disposition"?: string;
+                    /** @description Always nosniff. */
+                    "X-Content-Type-Options"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AdminAuditLogEntry"][];
+                    "text/csv": string;
+                };
+            };
+            /** @description Export filter check succeeded (when check=true). No export body was streamed. */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
                 headers: {
                     [name: string]: unknown;
                 };
