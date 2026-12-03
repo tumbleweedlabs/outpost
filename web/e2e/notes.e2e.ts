@@ -119,7 +119,7 @@ test.describe('Notes and standalone Drive Markdown', () => {
     expect(sizes.editor).toBeGreaterThanOrEqual(640);
     await expect(page.getByTestId('pillar-sidebar')).toBeVisible();
     const pane = (await page.getByTestId('notes-list-pane').boundingBox())!;
-    const search = (await page.getByRole('button', { name: 'Search', exact: true }).boundingBox())!;
+    const search = (await page.getByRole('searchbox', { name: 'Search Notes', exact: true }).boundingBox())!;
     expect(search.x + search.width).toBeLessThanOrEqual(pane.x + pane.width);
 
     await page.reload();
@@ -281,10 +281,72 @@ test.describe('Notes and standalone Drive Markdown', () => {
     await expect(page).toHaveURL(/sort=newest/);
     await map.getByRole('link').click();
     await expect(page.getByTestId('note-path')).toHaveText('Notes/Map.md');
-    await page.getByRole('link', { name: 'Back to search results' }).click();
+    // The results stay in the list pane beside the opened note.
     await expect(map).toBeVisible();
     await page.getByRole('button', { name: 'Remove tag #field/wood' }).click();
     await expect(results.getByRole('status')).toHaveText('2 results');
+  });
+
+  test('searches as you type in the list pane, keeps the open note, and returns to the same list on Escape', async ({ page, context, origin, dataDir }) => {
+    const root = join(dataDir, 'storage', 'users', 'drive-smoke', 'Notes');
+    await mkdir(join(root, 'Many'), { recursive: true });
+    await mkdir(join(root, 'Other'), { recursive: true });
+    for (let index = 1; index <= 30; index++) {
+      await writeFile(join(root, 'Many', `Note ${String(index).padStart(2, '0')}.md`), `Plain note number ${index}.\n`);
+    }
+    await writeFile(join(root, 'Other', 'Target.md'), 'A zebrafish swims here. Zebras do not.\n');
+    await post(context, origin, '/auth/login', { identifier: admin.email, password: admin.password });
+    await post(context, origin, '/drive/rescan');
+
+    await page.goto('/notes');
+    const tree = page.getByRole('navigation', { name: 'Note Folders' });
+    const list = page.getByRole('navigation', { name: 'Notes list' });
+    await tree.getByRole('button', { name: 'Many', exact: true }).click();
+    await list.getByRole('link', { name: /^Note 01/ }).click();
+    await expect(page.getByTestId('note-path')).toHaveText('Notes/Many/Note 01.md');
+    const noteURL = page.url().split('?')[0];
+    await list.evaluate((element) => { element.scrollTop = 240; });
+    await expect.poll(() => list.evaluate((element) => element.scrollTop)).toBeGreaterThan(0);
+    const scrolled = await list.evaluate((element) => element.scrollTop);
+
+    // Results come in as you type, with no Enter, and the open note stays.
+    const search = page.getByRole('searchbox', { name: 'Search Notes', exact: true });
+    await search.pressSequentially('zebra');
+    const results = page.getByRole('region', { name: 'Notes search results' });
+    await expect(results.getByRole('link', { name: 'Target', exact: true })).toBeVisible();
+    await expect(list).toBeHidden();
+    await expect(page.getByTestId('note-path')).toHaveText('Notes/Many/Note 01.md');
+    expect(page.url().split('?')[0]).toBe(noteURL);
+    await expect(tree.getByRole('button', { name: 'Many', exact: true })).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Search', exact: true })).toHaveCount(0);
+    await expect(page.getByRole('button', { name: 'Clear search' })).toHaveCount(1);
+
+    // The scope switch narrows the search to the folder the list shows.
+    const scope = page.getByRole('group', { name: 'Search in' });
+    await expect(scope.getByRole('button', { name: 'All notes' })).toHaveAttribute('aria-pressed', 'true');
+    await scope.getByRole('button', { name: 'This folder' }).click();
+    await expect(results.getByRole('status')).toHaveText('No matching notes.');
+    await scope.getByRole('button', { name: 'All notes' }).click();
+    await expect(results.getByRole('status')).toHaveText('1 result');
+
+    // The arrow keys move into the results and Enter opens one; nothing opens while typing.
+    await search.focus();
+    await page.keyboard.press('ArrowDown');
+    await expect(results.getByRole('link', { name: 'Target', exact: true })).toBeFocused();
+    await page.keyboard.press('Enter');
+    await expect(page.getByTestId('note-path')).toHaveText('Notes/Other/Target.md');
+    await expect(page.locator('.cm-search-term')).toHaveText(['zebra', 'Zebra']);
+    await expect(results.getByRole('link', { name: 'Target', exact: true })).toHaveAttribute('aria-current', 'page');
+
+    // Escape clears the search and returns to the list as it was.
+    await search.focus();
+    await page.keyboard.press('Escape');
+    await expect(search).toHaveValue('');
+    await expect(results).toHaveCount(0);
+    await expect(list.getByRole('link', { name: /^Note 30/ })).toBeAttached();
+    await expect.poll(() => list.evaluate((element) => element.scrollTop)).toBe(scrolled);
+    await expect(page.locator('.cm-search-term')).toHaveCount(0);
+    await expect(search).toBeFocused();
   });
 
   test('opens grouped Command Palette results in Notes and Drive', async ({ page, context, origin, dataDir }) => {

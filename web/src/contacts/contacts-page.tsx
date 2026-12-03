@@ -1,6 +1,6 @@
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Ellipsis, UserRound } from 'lucide-react';
-import { useCallback, useLayoutEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useBlocker } from '@tanstack/react-router';
 import { apiClient } from '../api/client';
 import { APIError, checkResponse, requireData } from '../api/result';
@@ -182,23 +182,36 @@ export function ContactsPage({ userID, contactID, onSelectContact, query, onQuer
   });
   const heldDeletes = useHeldDeletes();
   const [searchShowing, setSearchShowing] = useState(false);
+  // A link or the browser's back button can point at a Contact being deleted.
+  useEffect(() => {
+    if (contactID && heldDeletes.has(contactID)) onSelectContact('');
+  }, [contactID, heldDeletes, onSelectContact]);
   // A delete happens at once on screen and is sent when its Undo toast
   // closes. The card is closed first, so nothing asks for a Contact that is gone.
   function deleteContacts(contacts: SelectedContact[], bookID = activeBook) {
     const ids = contacts.map(({ id }) => id);
-    if (ids.includes(contactID)) select('');
+    // Unsaved edits to the open Contact ask first; "Keep editing" deletes nothing.
+    if (ids.includes(contactID)) guard(() => {
+      select('');
+      holdContacts(contacts, bookID);
+    });
+    else holdContacts(contacts, bookID);
+  }
+  function holdContacts(contacts: SelectedContact[], bookID: string) {
+    const ids = contacts.map(({ id }) => id);
     setSelection((current) => current.filter(({ id }) => !ids.includes(id)));
     const only = contacts.length === 1 ? contacts[0] : undefined;
     const scope = { userID, bookID };
     holdDelete({
       ids,
       message: only ? `Deleted ${only.name}` : `Deleted ${selectionLabel(contacts.length)}`,
-      send: async (keepalive) => only
+      send: async () => only
         ? checkResponse(await apiClient.DELETE('/api/v1/contacts/{id}', {
-          params: { path: { id: only.id } }, headers: { 'If-Match': only.if_match }, keepalive,
+          params: { path: { id: only.id } }, headers: { 'If-Match': only.if_match }, keepalive: true,
         }))
         : requireData(await apiClient.POST('/api/v1/address-books/{id}/contacts/bulk', {
-          params: { path: { id: bookID } }, keepalive,
+          // At most 200 Contacts, well inside keepalive's 64 KB.
+          params: { path: { id: bookID } }, keepalive: true,
           body: { action: 'delete', contacts: contacts.map(({ id, if_match }) => ({ id, if_match })) },
         })),
       sent: () => {
@@ -212,8 +225,8 @@ export function ContactsPage({ userID, contactID, onSelectContact, query, onQuer
         void refreshContactGroups(cache, scope);
       },
       failed: (failure) => {
-        // A failed bulk delete keeps what was selected, to fix and try again.
-        if (!only) setSelection((current) => [...current, ...contacts.filter(({ id }) => !current.some((item) => item.id === id))]);
+        // The selection is not restored: the user may be elsewhere by now, and
+        // its versions are stale. The list reloads to select again from.
         showToast({
           tone: 'error',
           message: only ? `${only.name} was not deleted` : 'No contacts were deleted',
