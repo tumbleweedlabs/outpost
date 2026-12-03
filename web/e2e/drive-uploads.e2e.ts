@@ -125,7 +125,7 @@ test.describe('Resumable Drive uploads', () => {
     for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 }]) {
       await page.setViewportSize(viewport);
       await page.goto('/drive');
-      await page.getByRole('table', { name: 'Drive list' }).getByRole('link', { name: 'Files', exact: true }).dblclick();
+      await page.getByRole('table', { name: 'Drive list' }).getByRole('link', { name: 'Files', exact: true }).press('Enter');
       await expect(page.getByRole('table', { name: 'Files list' })).toBeVisible();
       await expect(tray).toHaveCount(0);
 
