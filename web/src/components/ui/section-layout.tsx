@@ -18,7 +18,8 @@
  *
  * `current` is the id of the section being shown, or null on the list route
  * itself (`home`). On desktop, the list route shows `children` too, so
- * render a default section or a short prompt there. Links use `to` and
+ * render a default section or a short prompt there, and name it in `fallback`
+ * so the desktop list marks it. Links use `to` and
  * optional `params`/`search` as TanStack Router links do, and the current
  * section is marked with aria-current. `description` adds a second line to a
  * list entry.
@@ -43,10 +44,12 @@ export interface SectionGroup {
   sections: SectionEntry[];
 }
 
-export function SectionLayout({ title, home, current, groups, children, testID = 'section-layout' }: {
+export function SectionLayout({ title, home, current, fallback, groups, children, testID = 'section-layout' }: {
   title: string;
   home: LinkProps['to'];
   current: string | null;
+  /** The section the list route shows on desktop. */
+  fallback?: string;
   groups: SectionGroup[];
   children: ReactNode;
   testID?: string;
@@ -64,7 +67,8 @@ export function SectionLayout({ title, home, current, groups, children, testID =
                 return (
                   <li key={entry.id}>
                     <Link to={entry.to} params={entry.params} search={entry.search} className="section-layout-link"
-                      aria-current={entry.id === current ? 'page' : undefined}>
+                      aria-current={entry.id === current ? 'page' : undefined}
+                      data-fallback={!current && entry.id === fallback ? 'true' : undefined}>
                       {Icon && <Icon size={17} aria-hidden="true" />}
                       <span className="section-layout-link-text">
                         <span>{entry.label}</span>
