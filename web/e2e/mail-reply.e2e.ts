@@ -1,5 +1,5 @@
 import type { BrowserContext, Page } from '@playwright/test';
-import { admin, composeRecipients, connectLocalBridgeMailAccount, connectSendingAccount, expect, post, setPreferences, test, type FakeMailServer } from './instance';
+import { admin, composeRecipients, connectLocalBridgeMailAccount, connectSendingAccount, expect, hoursAgo, post, setPreferences, test, type FakeMailServer } from './instance';
 
 // Samira writes to the User and Carol, copying Dave.
 async function seedPlans(fakeMail: FakeMailServer) {
@@ -183,7 +183,7 @@ test('turns reply off, saying why, when no account can send', async ({ page, con
   const reading = await openPlans(page);
 
   for (const name of ['Reply', 'Reply all', 'Forward']) {
-    const button = reading.getByRole('button', { name, exact: true });
+    const button = reading.getByRole('button', { name, exact: true }).first();
     await expect(button).toBeDisabled();
     await expect(button).toHaveAccessibleDescription('No account can send mail');
   }
@@ -250,4 +250,30 @@ test('undoes an inline reply back into its conversation, and docks it if the use
   expect(sent!.data).toMatch(/^References: <ridge-1@studio\.example> <ridge-2@studio\.example>/mu);
   expect(sent!.data).toContain('Wait, check the map first.');
   expect(sent!.data).toContain('> Shall we take the north ridge on Saturday?');
+});
+
+test('replies to an older message in a conversation from that message’s own Reply button', async ({ page, context, origin, fakeMail }) => {
+  await fakeMail.deliverMessage({
+    from: 'Devon Ortiz <devon@workshop.example>',
+    to: [fakeMail.username],
+    subject: 'Ridge trip plan',
+    body: 'I can drive on Saturday.',
+    headers: { 'Message-ID': '<ridge-1@studio.example>' },
+    date: hoursAgo(2),
+  });
+  await seedPlans(fakeMail);
+  await connectSendingAccount(context, origin, fakeMail);
+  const reading = await openPlans(page);
+  const messages = reading.getByRole('list', { name: 'Messages, newest first' }).locator('details');
+  await expect(messages).toHaveCount(2);
+
+  // Both are unread, so both are open, each with its own Reply.
+  const older = messages.nth(1);
+  await expect(older.getByRole('button', { name: 'Reply', exact: true })).toBeVisible();
+  await older.getByRole('button', { name: 'Reply', exact: true }).click();
+
+  const sheet = reading.getByTestId('compose-sheet');
+  await expect(sheet).toHaveAttribute('data-view', 'inline');
+  await expect(composeRecipients(page, 'To')).toContainText('devon@workshop.example');
+  await expect(composeRecipients(page, 'To')).not.toContainText('samira@studio.example');
 });

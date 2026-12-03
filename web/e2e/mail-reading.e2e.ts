@@ -69,7 +69,8 @@ test('syncs INBOX, reads plain-text body and metadata, writes read state back to
   await expect.poll(async () => (await fakeMail.messageFlags(first.uid)).flags).not.toContain('\\Seen');
 
   // View original source and headers in the native <dialog>.
-  await readingPane.getByRole('button', { name: 'View source', exact: true }).click();
+  await readingPane.getByRole('button', { name: 'More actions' }).click();
+  await page.getByRole('menuitem', { name: 'View source' }).click();
   const dialog = page.getByTestId('mail-source-dialog');
   await expect(dialog).toBeVisible();
   await expect(dialog.getByTestId('mail-source-headers')).toContainText('X-Outpost-Probe');
