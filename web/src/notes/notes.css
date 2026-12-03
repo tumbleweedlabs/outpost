@@ -402,6 +402,14 @@
     @apply flex min-h-0 flex-col overflow-hidden;
   }
 
+  /* In Notes the editor is the page itself, not a card inside it. */
+  .notes-workspace > .notes-editor-surface {
+    margin: 0;
+    border-radius: 0;
+    box-shadow: none;
+    border-inline-start: 1px solid var(--border-hairline);
+  }
+
   .notes-drive-bar {
     @apply flex items-center gap-2 px-4 pt-4;
   }
@@ -434,10 +442,37 @@
     }
   }
 
-  .notes-editor-path {
-    @apply text-xs;
-    color: var(--text-muted);
-    overflow-wrap: anywhere;
+  .notes-folder-chip {
+    @apply inline-flex min-h-7 max-w-64 items-center gap-1.5 rounded-full px-2.5 text-xs font-medium;
+    background: var(--bg-subtle);
+    color: var(--text-secondary);
+  }
+
+  .notes-folder-chip bdi {
+    @apply truncate;
+  }
+
+  @media (hover: hover) {
+    button.notes-folder-chip:hover:not(:disabled) {
+      background: var(--bg-hover);
+      color: var(--text-primary);
+    }
+  }
+
+  button.notes-folder-chip:focus-visible {
+    outline: 2px solid var(--accent-text);
+    outline-offset: 2px;
+  }
+
+  .notes-info-slot {
+    display: contents;
+  }
+
+  .notes-info-popover {
+    @apply grid gap-1 p-2;
+    inline-size: min(24rem, calc(100vw - 2rem));
+    max-block-size: min(32rem, 70dvh);
+    overflow: auto;
   }
 
   .notes-editor-controls {
@@ -572,8 +607,11 @@
     color: var(--status-err);
   }
 
+  /* A reading column of about 70 characters of body text. */
   .notes-editor-column {
-    @apply mx-auto flex min-h-0 w-full max-w-[48rem] flex-1 flex-col px-5 pt-5 pb-6;
+    @apply mx-auto flex min-h-0 w-full flex-1 flex-col px-5 pt-6 pb-6;
+    font-size: 0.96875rem;
+    max-inline-size: calc(70ch + 2.5rem);
   }
 
   .notes-title-form {
@@ -672,9 +710,7 @@
   }
 
   .notes-document-editing {
-    @apply grid min-h-0 flex-1 gap-x-3;
-    grid-template-columns: minmax(0, 1fr) auto;
-    grid-template-rows: auto minmax(0, 1fr);
+    @apply flex min-h-0 flex-1 flex-col;
   }
 
   .notes-properties,
@@ -688,18 +724,7 @@
     @apply min-h-8 cursor-pointer rounded-md px-2 py-1 font-medium;
   }
 
-  .notes-outline {
-    grid-column: 2;
-    grid-row: 1 / span 2;
-  }
 
-  .notes-outline[open] {
-    inline-size: 12rem;
-    max-block-size: 100%;
-    overflow: auto;
-    border-inline-start: 1px solid var(--border-hairline);
-    padding-inline-start: 0.4rem;
-  }
 
   .notes-outline h2 {
     @apply mt-3 mb-1 font-medium;
@@ -770,22 +795,6 @@
     border: 1px solid var(--border-hairline);
   }
 
-  @container (inline-size < 33rem) {
-    .notes-document-editing {
-      grid-template-columns: minmax(0, 1fr);
-      grid-template-rows: auto auto minmax(0, 1fr);
-    }
-
-    .notes-outline,
-    .notes-outline[open] {
-      grid-column: auto;
-      grid-row: auto;
-      inline-size: auto;
-      max-block-size: 25dvh;
-      padding-inline-start: 0;
-      border-inline-start: 0;
-    }
-  }
 
   .notes-editor-host {
     @apply flex min-h-0 flex-1 flex-col;
@@ -861,6 +870,11 @@
   .notes-editor-host .cm-styled-h6 {
     font-size: 1em;
     font-weight: 650;
+  }
+
+  .notes-editor-host .cm-styled-task-done {
+    color: var(--text-muted);
+    text-decoration: line-through;
   }
 
   .notes-editor-host .cm-styled-bold {

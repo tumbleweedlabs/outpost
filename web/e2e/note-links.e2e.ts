@@ -25,6 +25,7 @@ test('completes, follows and creates wikilinks, then opens indexed backlinks', a
   await editor.getByRole('link', { name: 'Read more' }).press('Enter');
   await expect(page.getByTestId('note-title-input')).toHaveValue('Leaf');
   await expect(editor.locator('.cm-activeLine')).toContainText('Growth');
+  await page.getByRole('button', { name: 'Note info' }).click();
   await page.getByText('Outline & links', { exact: true }).click();
   const backlinks = page.getByRole('region', { name: 'Linked Backlinks' });
   await expect(backlinks).toContainText('Read [[Projects/Leaf#Growth|Read more]]');
@@ -56,6 +57,7 @@ test('completes, follows and creates wikilinks, then opens indexed backlinks', a
   expect(await readFile(join(notes, 'Future Note.md'), 'utf8')).toBe('');
 
   await page.getByRole('link', { name: 'Plan', exact: true }).click();
+  await page.getByRole('button', { name: 'Note info' }).click();
   await page.getByText('Outline & links', { exact: true }).click();
   const outgoing = page.getByRole('region', { name: 'Outgoing links' });
   await expect(outgoing.getByRole('link', { name: 'Future Note' })).toBeVisible();
