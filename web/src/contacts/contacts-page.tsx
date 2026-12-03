@@ -435,12 +435,13 @@ export function ContactsPage({ userID, contactID, onSelectContact, query, onQuer
               {!assignmentGroupID && selection.length > 0 && (
                 <div className="contact-bulk-bar" role="toolbar" aria-label="Selected contacts">
                   <p role="status">{selection.length} selected</p>
+                  <span className="contact-bulk-break" aria-hidden="true" />
                   {writableSource && <AddToGroupMenu scope={groupScope} contactIDs={selectedIDs} disabled={busy}
                     complete={() => setSelection([])} />}
-                  {writableSource && <button type="button" className="contact-bulk-button"
+                  {writableSource && <button type="button" className="contact-bulk-button" aria-label="Move to address book"
                     disabled={busy || (!destinations.length && !books.hasNextPage)}
                     onClick={() => { bulk.reset(); setBulkAction('move'); }}>
-                    <FolderInput size={15} aria-hidden="true" />Move to address book
+                    <FolderInput size={15} aria-hidden="true" />Move
                   </button>}
                   <ExportSelectedContacts ids={selectedIDs} disabled={busy} />
                   {writableSource && <button type="button" className="contact-bulk-button" data-tone="danger" disabled={busy}

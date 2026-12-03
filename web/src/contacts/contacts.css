@@ -936,17 +936,29 @@
     border-radius: .75rem;
     background: var(--selection-bg);
   }
+  /* The count, More and Clear on top; the actions on a row of their own. */
   .contact-bulk-bar > p[role="status"] {
-    margin: 0 auto 0 0;
+    flex: 1 0 auto;
+    margin: 0;
     font-size: .875rem;
     font-weight: 600;
+  }
+  .contact-bulk-bar > .contact-bulk-button {
+    order: 1;
+  }
+  .contact-bulk-bar > .contact-bulk-note, .contact-bulk-bar > [role="alert"] {
+    order: 2;
+  }
+  .contact-bulk-break {
+    order: 1;
+    flex-basis: 100%;
   }
   .contacts-surface .contact-bulk-button {
     display: inline-flex;
     align-items: center;
     gap: .375rem;
     min-height: 2rem;
-    padding-inline: .625rem;
+    padding-inline: .5rem;
     border-radius: 999px;
     font-size: .8125rem;
     white-space: nowrap;
