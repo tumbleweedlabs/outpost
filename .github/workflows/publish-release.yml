@@ -83,10 +83,35 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
         run: |
           echo "$GITHUB_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
-          docker tag "outpost:$TAG" "$IMAGE:$TAG"
-          docker tag "outpost:$TAG" "$IMAGE:release"
-          docker push "$IMAGE:$TAG"
-          docker push "$IMAGE:release"
+          docker tag "outpost:$TAG" "${IMAGE}:${TAG}"
+          docker tag "outpost:$TAG" "${IMAGE}:release"
+          docker push "${IMAGE}:${TAG}" | tee "$RUNNER_TEMP/push.log"
+          docker push "${IMAGE}:release"
+      # A push that reports success is not the proof: the registry is asked
+      # what each tag points at, and both must be the image that was pushed.
+      - name: Check both tags in GHCR
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          want=$(sed -n 's/.*digest: \(sha256:[0-9a-f]\{64\}\).*/\1/p' "$RUNNER_TEMP/push.log" | tail -n 1)
+          if [[ -z $want ]]; then
+            echo "docker push did not report a digest for ${IMAGE}:${TAG}" >&2
+            exit 1
+          fi
+          token=$(curl --fail --silent --show-error --user "$GITHUB_ACTOR:$GITHUB_TOKEN" \
+            "https://ghcr.io/token?service=ghcr.io&scope=repository:$GITHUB_REPOSITORY:pull" | jq -r .token)
+          for tag in "$TAG" release; do
+            got=$(curl --fail --silent --show-error --head \
+              --header "Authorization: Bearer $token" \
+              --header "Accept: application/vnd.oci.image.index.v1+json, application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.list.v2+json, application/vnd.docker.distribution.manifest.v2+json" \
+              "https://ghcr.io/v2/$GITHUB_REPOSITORY/manifests/$tag" |
+              tr -d '\r' | awk 'tolower($1) == "docker-content-digest:" { print $2 }')
+            if [[ $got != "$want" ]]; then
+              echo "${IMAGE}:$tag is '${got:-missing}' in GHCR, not $want" >&2
+              exit 1
+            fi
+            echo "${IMAGE}:$tag is $got"
+          done
 
   deploy:
     name: Load it on the VPS

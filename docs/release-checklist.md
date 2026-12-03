@@ -50,7 +50,8 @@ Publishing the GitHub Release starts the **Publish release** workflow
 `outpost:<tag>`, and a `SHA256SUMS` that lists it. The workflow:
 
 1. Pushes that image to `ghcr.io/tumbleweedlabs/outpost` as `<tag>` and as
-   `release`. It rebuilds nothing.
+   `release`. It rebuilds nothing. It then asks GHCR what both tags point
+   at and fails unless both are the image it pushed.
 2. Checks every setting below, then stops the Instance on the VPS and
    archives its data volume to
    `~/outpost-backups/<volume>/outpost-<UTC time>-before-<tag>.tar.gz`
