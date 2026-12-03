@@ -1,18 +1,27 @@
 @reference "../styles.css";
 
 @layer components.mail {
-  /* Line 1: name, the address once (dimmed), and a short time. */
+  /* Line 1: name, the address once (dimmed), and a short time. The address
+     stays on the name's line and is cut short with an ellipsis rather than
+     wrapping; its tooltip and the details hold all of it. */
   .mail-header-sender {
     @apply flex min-w-0 items-baseline gap-x-3 text-sm;
   }
 
   .mail-header-from {
-    @apply flex min-w-0 flex-1 flex-wrap items-baseline gap-x-1.5;
+    @apply flex min-w-0 flex-1 items-baseline gap-x-1.5 whitespace-nowrap;
+  }
+
+  .mail-header-from .mail-header-name {
+    @apply min-w-0 truncate;
+    flex: none;
+    max-inline-size: 70%;
   }
 
   .mail-header-from .mail-sender-address {
-    display: inline;
-    overflow-wrap: anywhere;
+    @apply min-w-0 truncate;
+    flex: 0 1 auto;
+    overflow-wrap: normal;
   }
 
   .mail-header-time {

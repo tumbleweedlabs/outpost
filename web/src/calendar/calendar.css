@@ -12,21 +12,84 @@
     color: var(--text-secondary);
     cursor: default;
   }
-  .calendar-search { @apply min-w-0 space-y-3; }
-  .calendar-search header { @apply flex flex-wrap items-center justify-between gap-2; }
-  .calendar-search form { @apply flex flex-wrap items-end gap-3; }
-  .calendar-search form > div { @apply grid min-w-0 gap-1 text-sm; }
-  .calendar-search-query { @apply w-full; }
-  .calendar-search ul { @apply space-y-2; }
-  .calendar-search li a {
-    @apply grid gap-1 rounded-md p-3;
+  /* Search: a field in the toolbar, its results in a panel below it. On a
+     wide screen the grid makes room, so a picked event is never under it. */
+  .calendar-workspace { position: relative; }
+  .calendar-search-field {
+    @apply relative flex min-w-0 items-center;
+    flex: 0 1 14rem;
+    anchor-name: --calendar-search;
+  }
+  .calendar-search-field > svg { @apply pointer-events-none absolute; inset-inline-start: 0.5rem; color: var(--text-secondary); }
+  .calendar-search-field input {
+    @apply min-h-8 w-full rounded-md text-sm;
+    padding-inline: 1.75rem 0.5rem;
+    border: 1px solid var(--border-hairline);
     background: var(--bg-subtle);
+  }
+  .calendar-search-panel {
+    @apply absolute grid content-start gap-2 rounded-lg p-3;
+    z-index: 20;
+    position-anchor: --calendar-search;
+    inset-block-start: calc(anchor(bottom) + 0.5rem);
+    inset-inline-end: 1rem;
+    inline-size: min(24rem, calc(100% - 2rem));
+    max-block-size: min(40rem, calc(100dvh - 9rem));
+    overflow-y: auto;
+    background: var(--bg-elevated);
+    border: 1px solid var(--border-hairline);
+    box-shadow: var(--shadow-overlay);
+  }
+  .calendar-search-panel header { @apply flex items-center gap-1; }
+  .calendar-search-panel h2 { @apply me-auto text-sm font-semibold; }
+  .calendar-search-panel .icon-button { @apply size-7; }
+  .calendar-search-filter-button[aria-expanded="true"] { background: var(--selection-bg); color: var(--accent-text); }
+  .calendar-search-note, .calendar-search-panel > p { @apply text-xs; color: var(--text-secondary); }
+  .calendar-search-filters { @apply grid gap-2 rounded-md p-2 text-sm; background: var(--bg-subtle); }
+  .calendar-search-filters label { @apply grid gap-1; }
+  .calendar-search-filters :is(input, select) {
+    @apply min-w-0 rounded px-2 py-1;
+    border: 1px solid var(--border-hairline);
+    background: var(--bg-elevated);
+  }
+  .calendar-search-chips { @apply flex flex-wrap gap-1.5; }
+  .calendar-search-chip {
+    @apply inline-flex min-h-7 items-center gap-1 rounded-full px-2.5 text-xs font-medium;
+    background: var(--selection-bg);
+    color: var(--accent-text);
+  }
+  .calendar-search-results, .calendar-search-series ul { @apply grid gap-0.5; }
+  .calendar-search-series ul { @apply mt-1 ps-3; border-inline-start: 2px solid var(--border-hairline); }
+  .calendar-search-results > li { @apply grid gap-0.5 rounded-md px-2 py-1.5; }
+  .calendar-search-results > li:has(> .calendar-search-pick[aria-current]),
+  .calendar-search-series:has(.calendar-search-series-row [aria-current]) { background: var(--selection-bg); }
+  .calendar-search-series-row { @apply flex items-start gap-1; }
+  .calendar-search-pick {
+    @apply grid min-w-0 flex-1 gap-0.5 rounded-sm text-start text-sm;
     overflow-wrap: anywhere;
   }
-  .calendar-search li a:hover { background: var(--selection-bg); }
-  .calendar-search li small { color: var(--text-secondary); }
-  .calendar-search li small .calendar-swatch { @apply me-1.5 inline-block align-baseline; }
-  .calendar-new-event, .calendar-search-button { @apply inline-flex items-center gap-1.5; }
+  .calendar-search-series ul .calendar-search-pick { @apply px-1 py-0.5; }
+  .calendar-search-series ul .calendar-search-pick[aria-current] { background: var(--selection-bg); }
+  .calendar-search-pick:hover .calendar-search-title { text-decoration: underline; }
+  .calendar-search-title { @apply font-medium; }
+  .calendar-search-repeat { @apply font-normal; color: var(--text-secondary); }
+  .calendar-search-when { @apply text-xs tabular-nums; color: var(--text-primary); }
+  .calendar-search-meta { @apply text-xs; color: var(--text-secondary); overflow-wrap: anywhere; }
+  .calendar-search-meta .calendar-swatch { @apply me-1.5 inline-block align-baseline; }
+  .calendar-search-expand { @apply inline-flex w-auto items-center gap-0.5 px-1.5 text-xs; color: var(--text-secondary); }
+  .calendar-search-expand[aria-expanded="true"] svg { rotate: 180deg; }
+  @media (width >= 1200px) {
+    .calendar-workspace:has(> .calendar-search-panel) > :not(.calendar-toolbar, .calendar-search-panel, .sr-only) { margin-inline-end: 25rem; }
+  }
+  @media (width < 768px) {
+    .calendar-search-field { flex: 1 1 10rem; }
+    /* On a phone the results sit in the page above the agenda, which scrolls clear of the tab bar. */
+    .calendar-search-panel { position: static; inline-size: auto; max-block-size: 24rem; }
+  }
+  @media (forced-colors: active) {
+    .calendar-search-panel { border-color: CanvasText; }
+  }
+  .calendar-new-event { @apply inline-flex items-center gap-1.5; }
   .calendar-views { @apply gap-0 rounded-md p-0.5; border: 1px solid var(--border-hairline); }
   .calendar-views button { @apply min-h-8 rounded-sm px-2.5 text-sm; }
   .calendar-views button[aria-pressed="true"] { background: var(--selection-bg); color: var(--accent-text); font-weight: 600; }
@@ -49,11 +112,23 @@
   .calendar-collection-row label > :last-child { overflow-wrap: anywhere; }
   .calendar-collection-row input { accent-color: var(--accent); }
   .calendar-swatch { @apply size-2.5 shrink-0 rounded-full; background: var(--calendar-color); border: 1px solid var(--border-hairline); }
-  .calendar-preferences { @apply pt-3 text-sm; border-block-start: 1px solid var(--border-hairline); }
-  .calendar-preferences summary { @apply cursor-pointer; }
-  .calendar-preferences fieldset { @apply mt-2 grid gap-2; }
+  .calendar-preferences { @apply text-sm; }
+  .calendar-preferences fieldset { @apply grid gap-3; }
+  .calendar-preferences .primary-button { justify-self: end; }
+  /* A row's menu shows on hover or focus, and always where there is no hover. */
+  .calendar-row-menu { opacity: 0; }
+  .calendar-collection-row:is(:hover, :focus-within) .calendar-row-menu, .calendar-row-menu[data-popup-open] { opacity: 1; }
+  @media (hover: none) { .calendar-row-menu { opacity: 1; } }
+  .calendar-menu-label { @apply px-2 pb-1 pt-2 text-xs font-medium; color: var(--text-muted); }
+  .calendar-menu-colors { @apply flex flex-wrap gap-1.5 px-2 pb-2 pt-1; max-inline-size: 12rem; }
+  .calendar-menu-color {
+    @apply grid size-6 cursor-pointer place-items-center rounded-full;
+    background: var(--calendar-color);
+    color: white;
+  }
+  .calendar-menu-color[data-highlighted] { outline: 2px solid var(--accent-text); outline-offset: 2px; }
+  .calendar-manage { @apply inline-flex items-center gap-1.5 self-start; }
   .calendar-preferences label { @apply grid gap-0.5; }
-  .calendar-search input, .calendar-search select,
   .calendar-preferences select, .calendar-editor input:not([type="checkbox"], [type="radio"], [type="color"]), .calendar-editor select {
     @apply min-w-0 max-w-full rounded px-2 py-1;
     border: 1px solid var(--border-hairline);
