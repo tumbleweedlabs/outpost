@@ -23,6 +23,18 @@ const (
 	resetTTL                = time.Hour
 )
 
+// The audit codes for reset links, spelled out so the audit label test sees them.
+var (
+	auditResetIssuedAction = map[ResetKind]string{
+		ResetPassword: "admin.password_reset_issued",
+		ResetTOTP:     "admin.totp_reset_issued",
+	}
+	auditResetRedeemedAction = map[ResetKind]string{
+		ResetPassword: "auth.password_reset",
+		ResetTOTP:     "auth.totp_reset",
+	}
+)
+
 type Invite struct {
 	ID        string     `json:"id"`
 	Email     string     `json:"email"`
@@ -233,7 +245,7 @@ func (s *Service) CreateResetLink(ctx context.Context, p *authctx.Principal, use
 			return err
 		}
 		out = ResetLink{ID: resetID, Kind: kind, URL: s.accountLink(token, "reset", string(kind)), ExpiresAt: expiry}
-		return insertAuditLog(ctx, q, db.FormatTime(now), userAudit(p.UserID, user.toPublic(), "admin."+string(kind)+"_reset_issued", clientIP))
+		return insertAuditLog(ctx, q, db.FormatTime(now), userAudit(p.UserID, user.toPublic(), auditResetIssuedAction[kind], clientIP))
 	})
 	return out, err
 }
@@ -282,7 +294,7 @@ func (s *Service) RedeemResetLink(ctx context.Context, kind ResetKind, token, pa
 		if err := applyAccountRecovery(ctx, q, user, kind, passwordHash, now); err != nil {
 			return err
 		}
-		return insertAuditLog(ctx, q, now, userAudit(user.ID, user.toPublic(), "auth."+string(kind)+"_reset", clientIP))
+		return insertAuditLog(ctx, q, now, userAudit(user.ID, user.toPublic(), auditResetRedeemedAction[kind], clientIP))
 	})
 	if err == nil {
 		s.disconnectWorkspace(workspaceID)

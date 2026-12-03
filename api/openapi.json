@@ -87,6 +87,10 @@
             "description": "Audited security or administration action name.",
             "type": "string"
           },
+          "action_label": {
+            "description": "The action in plain English, for display (for example Signed in). Exports keep the raw action name.",
+            "type": "string"
+          },
           "actor_email": {
             "description": "Current email address of the acting User when actor_type is user and the account exists.",
             "type": "string"
@@ -123,6 +127,10 @@
             "description": "Optional target resource identifier.",
             "type": "string"
           },
+          "target_name": {
+            "description": "Current display name, or email when no display name is set, of the target User when target_type is user or workspace and the account exists.",
+            "type": "string"
+          },
           "target_type": {
             "description": "Optional target resource kind.",
             "type": "string"
@@ -133,6 +141,7 @@
           "actor_type",
           "actor_id",
           "action",
+          "action_label",
           "metadata",
           "created_at"
         ],
@@ -141,6 +150,13 @@
       "AdminAuditLogPage": {
         "additionalProperties": false,
         "properties": {
+          "action_labels": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "description": "The plain-English label for each name in actions.",
+            "type": "object"
+          },
           "actions": {
             "description": "Distinct audit action names currently recorded on the Instance, sorted alphabetically. Populated on the first page (when cursor is omitted).",
             "items": {
@@ -183,6 +199,7 @@
           "next_cursor",
           "has_more",
           "actions",
+          "action_labels",
           "retention_days"
         ],
         "type": "object"
@@ -2145,6 +2162,10 @@
           "name_highlight": {
             "$ref": "#/components/schemas/HighlightedText"
           },
+          "organization": {
+            "description": "The Contact's company, or empty, so a hit can show it as the Contact list does.",
+            "type": "string"
+          },
           "snippet": {
             "$ref": "#/components/schemas/HighlightedText"
           }
@@ -2153,6 +2174,7 @@
           "id",
           "address_book_id",
           "address_book",
+          "organization",
           "name_highlight",
           "emails"
         ],
@@ -13767,6 +13789,21 @@
             "type": "boolean"
           }
         },
+        "type": "object"
+      },
+      "UpdateMeInputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "display_name": {
+            "description": "New display name: one line, 1 to 128 characters. Surrounding spaces are trimmed.",
+            "maxLength": 128,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "display_name"
+        ],
         "type": "object"
       },
       "UpdateShareLinkInputBody": {
@@ -29716,12 +29753,23 @@
         "operationId": "listDriveTrash",
         "parameters": [
           {
-            "description": "Opaque cursor returned by this listing.",
+            "description": "Only items that were inside this Workspace-relative folder, such as Notes.",
+            "explode": false,
+            "in": "query",
+            "name": "under",
+            "schema": {
+              "description": "Only items that were inside this Workspace-relative folder, such as Notes.",
+              "maxLength": 4096,
+              "type": "string"
+            }
+          },
+          {
+            "description": "Opaque cursor returned by this listing, with the same under.",
             "explode": false,
             "in": "query",
             "name": "cursor",
             "schema": {
-              "description": "Opaque cursor returned by this listing.",
+              "description": "Opaque cursor returned by this listing, with the same under.",
               "maxLength": 4096,
               "type": "string"
             }
@@ -42052,6 +42100,64 @@
           }
         ],
         "summary": "Get the authenticated User's profile",
+        "tags": [
+          "Me"
+        ]
+      },
+      "patch": {
+        "description": "Changes the display name of the authenticated User. Username and email can only be changed by an Admin.",
+        "operationId": "updateMe",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateMeInputBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UserProfileResponse"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "oauthBearer": []
+          }
+        ],
+        "summary": "Change the authenticated User's display name",
         "tags": [
           "Me"
         ]

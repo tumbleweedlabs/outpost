@@ -130,8 +130,12 @@ const contacts = createRoute({
   validateSearch: validateContactSearch,
   component: () => {
     const navigate = contacts.useNavigate();
-    const { contact, q } = contacts.useSearch();
+    const { contact, q, books } = contacts.useSearch();
     return <ContactsPage userID={contacts.useRouteContext().user.id} contactID={contact ?? ''} query={q ?? ''}
+      allBooks={books === 'all'}
+      onAllBooksTaken={() => {
+        void navigate({ search: (current) => ({ ...current, books: undefined }), replace: true, resetScroll: false });
+      }}
       onSelectContact={(id) => {
         void navigate({ search: (current) => ({ ...current, contact: id || undefined }), replace: true, resetScroll: false });
       }}
