@@ -1,126 +1,311 @@
-import { useQueryClient, useSuspenseQuery } from '@tanstack/react-query';
-import { useState } from 'react';
+/*
+ * Single sign-on: an explanation and Set up when it is off, a setup dialog in
+ * steps (callback URL → provider details → test sign-in → how people sign
+ * in), and a status card when it is on.
+ *
+ * A test sign-in links the admin's own provider account (or re-checks it when
+ * already linked). "Single sign-on only" is offered once that link exists; the
+ * server refuses it too until an active admin is linked to the issuer.
+ */
+import { useQuery, useQueryClient, useSuspenseQuery } from '@tanstack/react-query';
+import { AlertTriangle, KeyRound } from 'lucide-react';
+import { useEffect, useState } from 'react';
 import { apiClient } from '../api/client';
 import { instanceQuery } from '../api/queries';
 import { requireData } from '../api/result';
 import type { components } from '../api/schema';
-import { ActionError, Field, SelectField, submit, SubmitButton, useAction, value } from '../account/controls';
+import { ActionError, Field, useAction } from '../account/controls';
 import { CopyValue } from '../account/secret';
-import { useStepUp } from '../account/step-up';
+import { followProvider, useStepUp } from '../account/step-up';
+import { ConfirmDialog } from '../components/ui/confirm-dialog';
+import { Dialog } from '../components/ui/dialog';
+import { showToast } from '../components/ui/toast';
+import { StatusCard } from './status-card';
 
 type Settings = components['schemas']['OIDCSettingsView'];
 type Patch = components['schemas']['OIDCSettingsPatch'];
+type Mode = NonNullable<Patch['login_mode']>;
 
-const textFields = [
-  ['display_name', 'Provider display name'],
-  ['issuer', 'Issuer URL'],
-  ['client_id', 'Client ID'],
-] as const;
-
-const groupFields = [
-  ['allowed_groups', 'Allowed groups'],
-  ['admin_groups', 'Admin groups'],
-] as const;
+const endpoint = '/api/v1/admin/settings/oidc' as const;
+const lockText = 'Managed by config';
+const text = { autoComplete: 'off', autoCorrect: 'off', autoCapitalize: 'none', spellCheck: false } as const;
+/** The address a test sign-in returns to, and what it means. */
+const returnParam = 'sso';
 
 const toggles = [
-  ['auto_link_email', 'Auto-link accounts by verified email'],
-  ['jit_provisioning', 'Create Users on first provider sign-in'],
-  ['sync_admin_groups', 'Sync Admin role from provider groups'],
-  ['rp_initiated_logout', 'Sign out from the provider when signing out of Outpost'],
+  ['jit_provisioning', 'Create an Outpost account the first time someone signs in'],
+  ['auto_link_email', 'Link to an existing account with the same verified email'],
+  ['sync_admin_groups', 'Make people admins when they are in an admin group'],
+  ['rp_initiated_logout', 'Also sign out of the provider when signing out of Outpost'],
 ] as const;
 
-const lockText = 'Managed by config';
-
 export function OIDC({ userID }: { userID: string }) {
-  const endpoint = '/api/v1/admin/settings/oidc' as const;
   const queryKey = ['admin', 'oidc', userID];
+  const identitiesKey = ['settings', 'oidc-identities', userID];
   const queryClient = useQueryClient();
-  const [saved, setSaved] = useState(false);
-  const { data } = useSuspenseQuery({
+  const stepUp = useStepUp();
+  const { data: settings } = useSuspenseQuery({
     queryKey, queryFn: async ({ signal }) => requireData(await apiClient.GET(endpoint, { signal })),
   });
+  const identities = useQuery({
+    queryKey: identitiesKey, queryFn: async ({ signal }) => requireData(await apiClient.GET('/api/v1/me/oidc', { signal })),
+  });
+  const linked = Boolean(settings.issuer && identities.data?.items?.some((identity) => identity.issuer === settings.issuer));
+  const on = settings.login_mode !== 'built_in';
+  const locked = (key: string) => Boolean(settings.managed_fields?.includes(key));
+  const [step, setStep] = useState<Step>();
+  const [turningOff, setTurningOff] = useState(false);
+  const test = useAction();
+  const provider = settings.display_name || 'your provider';
 
+  // Back from a test sign-in: continue setup, or just say it worked.
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const back = params.get(returnParam);
+    if (!back) return;
+    params.delete(returnParam);
+    const rest = params.toString();
+    window.history.replaceState(window.history.state, '', window.location.pathname + (rest ? '?' + rest : ''));
+    if (back === 'setup') setStep('choose');
+    else showToast({ message: 'Test sign-in worked' });
+  }, []);
+
+  const save = (patch: Patch) => stepUp(async () => {
+    const updated = requireData(await apiClient.PATCH(endpoint, { body: patch }));
+    await queryClient.cancelQueries({ queryKey });
+    queryClient.setQueryData(queryKey, updated);
+    await queryClient.invalidateQueries({ queryKey: instanceQuery.queryKey });
+    await queryClient.invalidateQueries({ queryKey: ['admin', 'general', userID] });
+  });
+
+  const startTest = (back: 'setup' | 'tested') => stepUp(async () => {
+    const next = `/admin/sign-in?${returnParam}=${back}`;
+    // Linking proves the provider works; once linked, a fresh provider sign-in re-checks it.
+    const result = linked
+      ? requireData(await apiClient.POST('/api/v1/auth/oidc/step-up', { params: { query: { next } } }))
+      : requireData(await apiClient.POST('/api/v1/me/oidc/link', { params: { query: { next } } }));
+    followProvider(result.authorization_url);
+  });
+
+  const groups = settings.allowed_groups?.length ?? 0;
   return (
-    <OIDCForm key={JSON.stringify(data)} settings={data} saved={saved} clearSaved={() => setSaved(false)} save={async (patch) => {
-      const updated = requireData(await apiClient.PATCH(endpoint, { body: patch }));
-      await queryClient.cancelQueries({ queryKey });
-      queryClient.setQueryData(queryKey, updated);
-      await queryClient.invalidateQueries({ queryKey: instanceQuery.queryKey });
-      setSaved(true);
-    }} />
+    <section className="admin-setup" aria-labelledby="oidc-title" data-testid="admin-oidc">
+      <h2 id="oidc-title">Single sign-on</h2>
+      {!on ? (
+        <div className="admin-setup-intro" data-testid="admin-oidc-off">
+          <KeyRound size={22} aria-hidden="true" />
+          <div>
+            <p>Let people sign in to Outpost with an account they already have, from a provider such as Google Workspace,
+              Microsoft Entra ID, Authentik or Keycloak. Password sign-in keeps working until you decide otherwise.</p>
+            {locked('login_mode')
+              ? <p className="muted">{lockText}</p>
+              : <button type="button" className="primary-button" onClick={() => setStep('callback')}>Set up</button>}
+          </div>
+        </div>
+      ) : (
+        <StatusCard testID="admin-oidc-status" title={`Signing in with ${provider}`}
+          tone={linked ? 'ok' : 'neutral'}
+          lines={[
+            settings.login_mode === 'oidc_only' ? 'Single sign-on only. Passwords are off.' : 'Password sign-in also works.',
+            groups ? `${groups} ${groups === 1 ? 'group' : 'groups'} allowed` : 'Anyone your provider lets in',
+            linked ? 'Your account is linked and tested.' : 'Not tested yet. Do a test sign-in.',
+          ]}
+          managed={locked('login_mode')}
+          actions={<>
+            <button type="button" className="secondary-button" onClick={() => setStep('details')}>Edit</button>
+            <button type="button" className="secondary-button" disabled={test.pending}
+              onClick={() => void test.run(() => startTest('tested'))}>Test sign-in</button>
+            {!locked('login_mode') && <button type="button" className="text-button" onClick={() => setTurningOff(true)}>Turn off</button>}
+          </>}>
+          <ActionError error={test.error} />
+        </StatusCard>
+      )}
+
+      {step && (
+        <SetupDialog settings={settings} step={step} setStep={setStep} linked={linked} locked={locked}
+          save={save} startTest={() => startTest('setup')} close={() => setStep(undefined)} />
+      )}
+      {turningOff && (
+        <ConfirmDialog title="Turn off single sign-on?" confirmLabel="Turn off" destructive
+          message={<p>The “Sign in with {provider}” button goes away and everyone signs in with a password. People who
+            never set one need a password reset link from you. The provider details are kept.</p>}
+          onConfirm={async () => {
+            await save({ login_mode: 'built_in' });
+            showToast({ message: 'Single sign-on turned off' });
+          }}
+          close={() => setTurningOff(false)} />
+      )}
+    </section>
   );
 }
 
-function OIDCForm({ settings, saved, clearSaved, save }: {
-  settings: Settings; saved: boolean; clearSaved: () => void; save: (patch: Patch) => Promise<void>;
+const steps = ['callback', 'details', 'test', 'choose'] as const;
+type Step = typeof steps[number];
+const stepTitles: Record<Step, string> = {
+  callback: 'Register Outpost with your provider',
+  details: 'Provider details',
+  test: 'Test sign-in',
+  choose: 'How people sign in',
+};
+
+function SetupDialog({ settings, step, setStep, linked, locked, save, startTest, close }: {
+  settings: Settings;
+  step: Step;
+  setStep: (step: Step) => void;
+  linked: boolean;
+  locked: (key: string) => boolean;
+  save: (patch: Patch) => Promise<unknown>;
+  startTest: () => Promise<void>;
+  close: () => void;
 }) {
   const action = useAction();
-  const stepUp = useStepUp();
-  const [secretMode, setSecretMode] = useState('keep');
-  const locked = (key: string) => settings.managed_fields?.includes(key);
-  const fields = [...textFields, ...groupFields, ...toggles].map(([key]) => key);
-  const editable = [...fields, 'login_mode', 'client_secret'].some((key) => !locked(key));
+  const [changeSecret, setChangeSecret] = useState(!settings.client_secret_set);
+  const [mode, setMode] = useState<Mode>(settings.login_mode === 'built_in' ? 'hybrid' : settings.login_mode as Mode);
+  const index = steps.indexOf(step);
+  const provider = settings.display_name || 'your provider';
+  const go = (next: Step) => { action.clearError(); setStep(next); };
+
+  function detailsPatch(form: FormData): Patch {
+    const patch: Patch = {};
+    const field = (name: string) => String(form.get(name) ?? '').trim();
+    for (const key of ['display_name', 'issuer', 'client_id'] as const) {
+      if (!locked(key) && form.has(key) && field(key) !== settings[key]) patch[key] = field(key);
+    }
+    if (!locked('client_secret') && changeSecret && form.has('client_secret')) {
+      const secret = String(form.get('client_secret'));
+      if (secret || settings.client_secret_set) patch.client_secret = secret;
+    }
+    if (settings.client_secret_set && patch.client_secret === undefined && (patch.issuer !== undefined || patch.client_id !== undefined)) {
+      throw new Error('Enter the client secret again when you change the issuer URL or client ID.');
+    }
+    for (const key of ['allowed_groups', 'admin_groups'] as const) {
+      if (locked(key) || !form.has(key)) continue;
+      const list = field(key).split('\n').map((group) => group.trim()).filter(Boolean);
+      if (JSON.stringify(list) !== JSON.stringify(settings[key] ?? [])) patch[key] = list;
+    }
+    for (const [key] of toggles) {
+      if (!locked(key) && form.has(key + '_shown') && form.has(key) !== settings[key]) patch[key] = form.has(key);
+    }
+    // Saving the provider puts its button on the sign-in page, so it can be tested.
+    if (settings.login_mode === 'built_in' && !locked('login_mode')) patch.login_mode = 'hybrid';
+    return patch;
+  }
 
   return (
-    <section className="settings-group" aria-labelledby="oidc-title" data-testid="admin-oidc">
-      <h2 id="oidc-title">Single sign-on</h2>
-      <p>Use an external identity provider for Outpost sign-in.</p>
-      <CopyValue label="Callback URL" value={settings.redirect_uri} />
-      <form className="account-form" method="post" aria-labelledby="oidc-title" onSubmit={submit((form) => {
-        clearSaved();
-        const patch: Patch = {};
-        const mode = value(form, 'login_mode');
-        if ((mode === 'built_in' || mode === 'hybrid' || mode === 'oidc_only') && mode !== settings.login_mode) patch.login_mode = mode;
-        for (const [key] of textFields) {
-          const nextValue = value(form, key).trim();
-          if (form.has(key) && nextValue !== settings[key]) patch[key] = nextValue;
-        }
-        for (const [key] of groupFields) {
-          const groups = value(form, key).split('\n').map((group) => group.trim()).filter(Boolean);
-          if (form.has(key) && JSON.stringify(groups) !== JSON.stringify(settings[key] ?? [])) patch[key] = groups;
-        }
-        for (const [key] of toggles) {
-          if (!locked(key) && form.has(key) !== settings[key]) patch[key] = form.has(key);
-        }
-        if (!locked('client_secret')) {
-          if (secretMode === 'replace') patch.client_secret = value(form, 'client_secret');
-          if (secretMode === 'clear') patch.client_secret = '';
-        }
-        if (!Object.keys(patch).length) return;
-        void action.run(() => stepUp(async () => {
-          await save(patch);
-          setSecretMode('keep');
-        }));
-      })}>
-        <SelectField label="Login mode" name="login_mode" defaultValue={settings.login_mode}
-          disabled={locked('login_mode')} hint={locked('login_mode') ? lockText : undefined}>
-          <option value="built_in">Password only</option>
-          <option value="hybrid">Password and identity provider</option>
-          <option value="oidc_only">Identity provider only</option>
-        </SelectField>
-        {textFields.map(([key, label]) => <Field key={key} label={label} name={key}
-          type={key === 'issuer' ? 'url' : 'text'} defaultValue={settings[key]}
-          disabled={locked(key)} hint={locked(key) ? lockText : undefined} />)}
-        <SelectField label="Client secret" name="secret_mode" value={secretMode} disabled={locked('client_secret') || action.pending}
-          hint={locked('client_secret') ? lockText : (settings.client_secret_set ? 'A client secret is configured.' : 'No client secret is configured.')}
-          onChange={(event) => setSecretMode(event.currentTarget.value)}>
-          <option value="keep">Keep current value</option>
-          <option value="replace">Set a new secret</option>
-          <option value="clear">Clear secret</option>
-        </SelectField>
-        {secretMode === 'replace' && <Field label="New client secret" name="client_secret" type="password" required autoComplete="off" />}
-        {groupFields.map(([key, label]) => <label key={key} className="account-field">{label}
-          <small>{locked(key) ? lockText : 'One group per line.'}</small>
-          <textarea name={key} rows={3} defaultValue={settings[key]?.join('\n')} disabled={locked(key)} spellCheck={false} />
-        </label>)}
-        {toggles.map(([key, label]) => <label key={key} className="check-field">
-          <input type="checkbox" name={key} defaultChecked={settings[key]} disabled={locked(key)} />
-          <span>{label}{locked(key) && <small className="config-lock">{lockText}</small>}</span>
-        </label>)}
-        {editable && <SubmitButton pending={action.pending}>Save OIDC settings</SubmitButton>}
+    <Dialog variant="account" title="Set up single sign-on" testID="sso-setup-dialog" close={close}>
+      <form className="account-form admin-setting-form" onSubmit={(event) => {
+        event.preventDefault();
+        const form = new FormData(event.currentTarget);
+        void action.run(async () => {
+          if (step === 'callback') return go('details');
+          if (step === 'details') {
+            const patch = detailsPatch(form);
+            if (Object.keys(patch).length) await save(patch);
+            return go('test');
+          }
+          if (step === 'test') return startTest();
+          if (mode !== settings.login_mode) {
+            await save({ login_mode: mode });
+            showToast({ message: mode === 'oidc_only' ? 'Single sign-on only is on' : 'Single sign-on is on' });
+          }
+          close();
+        });
+      }}>
+        <p className="admin-steps" aria-live="polite">Step {index + 1} of {steps.length}: {stepTitles[step]}</p>
+        {step === 'callback' && (
+          <div className="admin-step-body">
+            <p>In your provider, create an app (it may be called a client or an application) for Outpost, and paste this
+              address as its callback or redirect URL.</p>
+            <CopyValue label="Callback URL" value={settings.redirect_uri} />
+          </div>
+        )}
+        {step === 'details' && (
+          <div className="admin-step-body">
+            <Field label="Name on the sign-in button" name="display_name" defaultValue={settings.display_name}
+              placeholder="Company account" disabled={locked('display_name')} maxLength={64}
+              hint={locked('display_name') ? lockText : 'People see “Sign in with …” on the sign-in page.'} />
+            <Field label="Issuer URL" name="issuer" type="url" defaultValue={settings.issuer} required={!locked('issuer')}
+              disabled={locked('issuer')} {...text} hint={locked('issuer') ? lockText : 'From your provider. It starts with https://'} />
+            <Field label="Client ID" name="client_id" defaultValue={settings.client_id} required={!locked('client_id')}
+              disabled={locked('client_id')} {...text} hint={locked('client_id') ? lockText : undefined} />
+            {locked('client_secret') ? <p><strong>Client secret</strong> · {lockText}</p>
+              : settings.client_secret_set && !changeSecret ? (
+                <div className="admin-secret-row">
+                  <span><strong>Client secret</strong> · Set</span>
+                  <button type="button" className="text-button" onClick={() => setChangeSecret(true)}>Change</button>
+                </div>
+              ) : (
+                <Field label={settings.client_secret_set ? 'New client secret' : 'Client secret'} name="client_secret"
+                  type="password" autoComplete="off"
+                  hint={settings.client_secret_set ? 'Leave blank to remove the saved secret.' : 'Leave blank if your provider gives none.'} />
+              )}
+            <details className="admin-setting-details">
+              <summary>Who can sign in</summary>
+              {(['allowed_groups', 'admin_groups'] as const).map((key) => (
+                <label key={key} className="account-field">{key === 'allowed_groups' ? 'Only these groups can sign in' : 'Admin groups'}
+                  <small>{locked(key) ? lockText : key === 'allowed_groups' ? 'One group per line. Leave blank to allow anyone.' : 'One group per line.'}</small>
+                  <textarea name={key} rows={2} defaultValue={settings[key]?.join('\n')} disabled={locked(key)} spellCheck={false} />
+                </label>
+              ))}
+              {toggles.map(([key, label]) => (
+                <label key={key} className="check-field">
+                  <input type="hidden" name={key + '_shown'} value="1" />
+                  <input type="checkbox" name={key} defaultChecked={settings[key]} disabled={locked(key)} />
+                  <span>{label}{locked(key) && <small className="config-lock">{lockText}</small>}</span>
+                </label>
+              ))}
+            </details>
+            {settings.login_mode === 'built_in' && (
+              <p className="muted">Saving adds a “Sign in with …” button to the sign-in page so you can test it.
+                Password sign-in keeps working. You may be asked for your password first.</p>
+            )}
+          </div>
+        )}
+        {step === 'test' && (
+          <div className="admin-step-body" data-testid="sso-test-step">
+            <p>Sign in with {provider} as yourself. This links your provider account to your Outpost account and shows the
+              setup works. You come back here afterwards.</p>
+            {linked && <p className="admin-smtp-test-result" role="status">Your account is already linked. You can test again or go on.</p>}
+          </div>
+        )}
+        {step === 'choose' && (
+          <fieldset className="admin-choices" data-testid="sso-choose-step">
+            <legend className="sr-only">How people sign in</legend>
+            {linked
+              ? <p className="admin-smtp-test-result" role="status">Test sign-in worked.</p>
+              : <p className="muted">Do a test sign-in to offer single sign-on only.</p>}
+            <label className="check-field">
+              <input type="radio" name="login_mode" value="hybrid" checked={mode === 'hybrid'} disabled={locked('login_mode')}
+                onChange={() => setMode('hybrid')} />
+              <span>Password or single sign-on</span>
+            </label>
+            <label className="check-field">
+              <input type="radio" name="login_mode" value="oidc_only" checked={mode === 'oidc_only'}
+                disabled={locked('login_mode') || !linked} onChange={() => setMode('oidc_only')} />
+              <span>Single sign-on only</span>
+            </label>
+            {mode === 'oidc_only' && (
+              <div className="admin-smtp-warning" role="note" data-testid="sso-lockout-warning">
+                <AlertTriangle size={16} aria-hidden="true" />
+                <p>Nobody can sign in with a password, you included. If {provider} stops working, someone with access to
+                  the server has to run <code>outpost admin enable-hybrid</code> to let people back in.</p>
+              </div>
+            )}
+          </fieldset>
+        )}
         <ActionError error={action.error} />
-        {saved && <p role="status">OIDC settings saved.</p>}
+        <div className="admin-setting-form-actions">
+          {index > 0
+            ? <button type="button" className="secondary-button" onClick={() => go(steps[index - 1]!)}>Back</button>
+            : <button type="button" className="secondary-button" onClick={close}>Cancel</button>}
+          {step === 'test' && linked && (
+            <button type="button" className="secondary-button" onClick={() => go('choose')}>Go on without testing</button>
+          )}
+          <button type="submit" className="primary-button" disabled={action.pending}>
+            {step === 'callback' ? 'Next' : step === 'details' ? 'Save and continue' : step === 'test' ? 'Test sign-in' : 'Finish'}
+          </button>
+        </div>
       </form>
-    </section>
+    </Dialog>
   );
 }

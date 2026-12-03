@@ -22,6 +22,10 @@
     @apply grid min-w-0 gap-3 sm:grid-cols-[minmax(0,1fr)_7.5rem];
   }
 
+  .admin-smtp-login {
+    @apply grid min-w-0 items-start gap-3 sm:grid-cols-2;
+  }
+
   .admin-smtp-fieldset {
     @apply grid min-w-0 gap-2.5 rounded-md p-3;
     border: 1px solid var(--border-hairline);

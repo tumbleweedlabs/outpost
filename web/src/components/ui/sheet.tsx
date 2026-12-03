@@ -17,7 +17,11 @@
  * 'medium' 32rem by default, 'wide' 44rem).
  *
  * `leading` and `trailing` put actions in the header, as a phone form's
- * Cancel and Save; `trailing` takes the close button's place.
+ * Cancel and Save; `trailing` takes the close button's place. With only
+ * `trailing`, the title sits at the start.
+ *
+ * `close` gets why it closed ('escape-key', 'outside-press', 'close-press'),
+ * so a draft can be kept on a tap outside but not on Escape.
  */
 import { Dialog as BaseDialog } from '@base-ui/react/dialog';
 import { X } from 'lucide-react';
@@ -27,21 +31,22 @@ import './sheet.css';
 interface SheetProps {
   title: string;
   testID: string;
-  close: () => void;
+  close: (reason?: string) => void;
   children: ReactNode;
   footer?: ReactNode;
   /** Phone layout: rise from the bottom (default) or fill the screen. */
   size?: 'auto' | 'full';
   width?: 'narrow' | 'medium' | 'wide';
   initialFocus?: RefObject<HTMLElement | null>;
-  finalFocus?: RefObject<HTMLElement | null>;
+  /** Where focus returns. A function returning false leaves focus to the caller. */
+  finalFocus?: RefObject<HTMLElement | null> | ((closeType: string) => void | boolean | HTMLElement | null);
   leading?: ReactNode;
   trailing?: ReactNode;
 }
 
 export function Sheet({ title, testID, close, children, footer, size = 'auto', width = 'medium', initialFocus, finalFocus, leading, trailing }: SheetProps) {
   return (
-    <BaseDialog.Root open onOpenChange={(open) => { if (!open) close(); }}>
+    <BaseDialog.Root open onOpenChange={(open, details) => { if (!open) close(details?.reason); }}>
       <BaseDialog.Portal>
         <BaseDialog.Backdrop className="dialog-backdrop sheet-backdrop" />
         {/* .dialog keeps app shortcuts paused while the sheet is open. */}

@@ -29731,12 +29731,23 @@
         "operationId": "listDriveTrash",
         "parameters": [
           {
-            "description": "Opaque cursor returned by this listing.",
+            "description": "Only items that were inside this Workspace-relative folder, such as Notes.",
+            "explode": false,
+            "in": "query",
+            "name": "under",
+            "schema": {
+              "description": "Only items that were inside this Workspace-relative folder, such as Notes.",
+              "maxLength": 4096,
+              "type": "string"
+            }
+          },
+          {
+            "description": "Opaque cursor returned by this listing, with the same under.",
             "explode": false,
             "in": "query",
             "name": "cursor",
             "schema": {
-              "description": "Opaque cursor returned by this listing.",
+              "description": "Opaque cursor returned by this listing, with the same under.",
               "maxLength": 4096,
               "type": "string"
             }

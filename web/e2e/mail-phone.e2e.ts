@@ -131,7 +131,7 @@ test('search opens over the header and stays as it was after reading a result', 
   const filters = page.getByTestId('mail-filter');
   await filters.getByRole('checkbox', { name: 'Unread' }).check();
   await page.keyboard.press('Escape');
-  await expect(search).toHaveValue('note 03 is:unread');
+  await expect(search).toHaveValue('note 03');
   await expect(listPane.getByRole('list', { name: 'Filters in use' }).getByRole('button')).toHaveText(['Unread']);
   await listPane.getByRole('button', { name: 'Remove filter: Unread' }).click();
   await expect(search).toHaveValue('note 03');
@@ -243,6 +243,15 @@ test('a message header keeps a long address on one line, and Back names the list
   const addressBox = (await shown.boundingBox())!;
   expect(addressBox.height).toBeLessThan(nameBox.height * 1.5);
   expect(Math.abs(addressBox.y + addressBox.height / 2 - (nameBox.y + nameBox.height / 2))).toBeLessThanOrEqual(4);
+  // Cut short, it loses the end of the name before the @, so the domain
+  // still starts in view.
+  const local = shown.locator('.mail-sender-local');
+  const domain = shown.locator('.mail-sender-domain');
+  await expect(domain).toHaveText('@workshop-collective.example');
+  expect(await local.evaluate((el) => el.scrollWidth > el.clientWidth)).toBe(true);
+  const domainBox = (await domain.boundingBox())!;
+  expect(domainBox.width).toBeGreaterThan(30);
+  expect(domainBox.x + 8).toBeLessThanOrEqual(addressBox.x + addressBox.width);
 
   // "to me" sits right under the sender.
   const recipients = reading.getByRole('button', { name: 'to me', exact: true });
@@ -261,4 +270,43 @@ test('a message header keeps a long address on one line, and Back names the list
   // Back names the list it returns to.
   await reading.getByRole('button', { name: 'Back to Inbox', exact: true }).click();
   await expect(listPane).toBeVisible();
+});
+
+test('a reply on a phone fits the screen: one scrolling format row and Plain text in full', async ({ page, context, origin, fakeMail }) => {
+  await post(context, origin, '/auth/setup', admin);
+  await fakeMail.deliverMessage({
+    from: 'Devon Ortiz <devon.ortiz.workshop-bench-orders@workshop-collective.example>',
+    to: [fakeMail.username],
+    subject: 'Workshop bench',
+    body: 'The bench is 180 cm long.',
+  });
+  await connectLocalBridgeMailAccount(context, origin, fakeMail, { name: 'Personal', smtp_host: fakeMail.smtpHost, smtp_port: fakeMail.smtpPort });
+
+  await page.goto('/mail');
+  const listPane = page.getByTestId('mail-list-pane');
+  await listPane.getByRole('button', { name: /Workshop bench/ }).click();
+  const reading = page.getByTestId('mail-reading-pane');
+  await expect(reading.getByRole('heading', { name: 'Workshop bench', exact: true })).toBeVisible();
+  await page.getByRole('button', { name: 'Reply', exact: true }).last().click();
+  await expect(page.getByTestId('compose-body')).toBeVisible();
+
+  // A long address in To never pushes the page sideways.
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+  const sheet = page.getByTestId('compose-sheet').or(reading.locator('.compose-sheet')).first();
+  const sheetBox = (await sheet.boundingBox())!;
+
+  // The Send shortcut hint is for keyboards, so it is gone here.
+  await expect(sheet.locator('.compose-kbd')).toBeHidden();
+
+  // The formatting buttons stay on one row, which scrolls.
+  const toolbar = sheet.getByRole('toolbar', { name: 'Formatting' });
+  const tops = await toolbar.getByRole('button').evaluateAll((buttons) => buttons.map((b) => Math.round(b.getBoundingClientRect().top)));
+  expect(new Set(tops).size).toBe(1);
+
+  // Plain text shows in full inside the reply.
+  const plain = sheet.locator('.compose-plain-switch');
+  await expect(plain).toHaveText('Plain text');
+  const plainBox = (await plain.boundingBox())!;
+  expect(plainBox.x + plainBox.width).toBeLessThanOrEqual(sheetBox.x + sheetBox.width);
+  expect(await plain.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
 });

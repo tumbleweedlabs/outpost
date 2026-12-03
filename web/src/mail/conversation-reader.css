@@ -10,8 +10,11 @@
     color: var(--text-muted);
   }
 
+  /* One column no wider than the pane, so a long address in a reply's To
+     field never pushes the page sideways. */
   .mail-conversation {
     @apply grid gap-2;
+    grid-template-columns: minmax(0, 1fr);
     margin: 0;
     padding: 0;
     list-style: none;

@@ -291,6 +291,88 @@ test.describe('Notes and standalone Drive Markdown', () => {
     await expect(page.getByTestId('note-path')).toHaveText('Notes/Titled/Echo.md');
   });
 
+  test('lists notes deleted from Notes under Recently deleted, restores one to its folder, and deletes one for good', async ({ page, context, origin, dataDir }) => {
+    const home = join(dataDir, 'storage', 'users', 'drive-smoke');
+    await mkdir(join(home, 'Notes', 'Work'), { recursive: true });
+    await writeFile(join(home, 'Notes', 'Work', 'Gone.md'), 'Gone body\n');
+    await writeFile(join(home, 'Notes', 'Old.md'), 'Old body\n');
+    await writeFile(join(home, 'Notes', 'Keep.md'), 'Keep body\n');
+    await writeFile(join(home, 'Outside.md'), 'Not a note\n');
+    await post(context, origin, '/auth/login', { identifier: admin.email, password: admin.password });
+    await post(context, origin, '/drive/rescan');
+
+    type Listing = components['schemas']['Listing'];
+    async function itemAt(path: string) {
+      let parent: string | undefined;
+      let id = '';
+      for (const name of path.split('/')) {
+        const response = await context.request.get(`${origin}/api/v1/drive/items${parent ? `?parent_id=${parent}` : ''}`);
+        await expect(response).toBeOK();
+        const listing = await response.json() as Listing;
+        id = listing.items!.find((item) => item.name === name)!.id;
+        parent = id;
+      }
+      return id;
+    }
+    const ids = await Promise.all(['Notes/Work/Gone.md', 'Notes/Old.md', 'Outside.md'].map(itemAt));
+    await expect(await context.request.post(`${origin}/api/v1/drive/trash`, { data: { item_ids: ids }, headers: { Origin: origin } })).toBeOK();
+
+    // Desktop: the row below the folders and tags opens the list.
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto('/notes');
+    const opener = page.getByTestId('notes-folders-pane').getByRole('button', { name: 'Recently deleted' });
+    await opener.click();
+    await expect(page).toHaveURL(/in=deleted/);
+    await expect(opener).toHaveAttribute('aria-current', 'true');
+    const deleted = page.getByTestId('notes-deleted-list');
+    // Both went in one go, so their order is not fixed.
+    await expect(deleted.locator('.notes-list-title')).toHaveCount(2);
+    await expect(deleted.locator('.notes-list-title').filter({ hasText: 'Old' })).toBeVisible();
+    await expect(deleted.locator('.notes-list-title').filter({ hasText: 'Gone' })).toBeVisible();
+    await expect(deleted).not.toContainText('Outside');
+    await expect(deleted.getByText('from Work')).toBeVisible();
+    await expect(deleted.getByText(/^\d+ days left$/).first()).toBeVisible();
+    await expect(page.getByText(/Deleted notes stay here for \d+ days/)).toBeVisible();
+
+    // Phone: delete a note in Notes, find it through the folder picker, and restore it to its folder.
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.goto('/notes');
+    const list = page.getByRole('navigation', { name: 'Notes list' });
+    await list.getByRole('link', { name: /^Keep/ }).focus();
+    await page.keyboard.press('Delete');
+    await expect(page.getByTestId('toast').filter({ hasText: 'Moved “Keep” to Trash' })).toBeVisible();
+    await page.getByRole('button', { name: /^Folders:/ }).click();
+    await page.getByTestId('notes-folder-picker').getByRole('button', { name: 'Recently deleted' }).click();
+    await expect(deleted.locator('.notes-list-title')).toHaveCount(3);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+    await deleted.getByRole('button', { name: 'Restore Keep' }).click();
+    await expect(page.getByTestId('toast').filter({ hasText: 'Restored “Keep” to Notes' })).toBeVisible();
+    await expect(deleted.locator('.notes-list-title')).toHaveCount(2);
+    expect(await readFile(join(home, 'Notes', 'Keep.md'), 'utf8')).toBe('Keep body\n');
+
+    // Desktop again: Restore puts it back in its own folder and offers to open it.
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto('/notes?in=deleted');
+    await deleted.getByRole('button', { name: 'Restore Gone' }).click();
+    const toast = page.getByTestId('toast').filter({ hasText: 'Restored “Gone” to Work' });
+    await expect(toast).toBeVisible();
+    await expect(deleted.locator('.notes-list-title')).toHaveText(['Old']);
+    expect(await readFile(join(home, 'Notes', 'Work', 'Gone.md'), 'utf8')).toBe('Gone body\n');
+    await toast.getByRole('button', { name: 'Open' }).click();
+    await expect(page.getByTestId('note-path')).toHaveText('Notes/Work/Gone.md');
+
+    // Delete permanently asks first.
+    await page.goto('/notes?in=deleted');
+    await page.getByRole('button', { name: 'Delete Old permanently' }).click();
+    const dialog = page.getByRole('alertdialog');
+    await expect(dialog).toContainText('Delete “Old” permanently?');
+    await dialog.getByRole('button', { name: 'Delete permanently' }).click();
+    await expect(page.getByText('No recently deleted notes')).toBeVisible();
+    const trash = await context.request.get(`${origin}/api/v1/drive/trash`);
+    const left = (await trash.json() as components['schemas']['TrashListing']).items ?? [];
+    expect(left.map((item) => item.original_path)).toEqual(['Outside.md']);
+  });
+
   test('moves a note in two clicks from the Notes folders, undoes it, and makes a folder inside the dialog', async ({ page, context, origin, dataDir }) => {
     const root = join(dataDir, 'storage', 'users', 'drive-smoke', 'Notes');
     await mkdir(join(root, 'Work', 'Old'), { recursive: true });

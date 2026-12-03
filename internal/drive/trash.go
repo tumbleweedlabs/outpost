@@ -1,6 +1,8 @@
 package drive
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"context"
 	"database/sql"
 	"errors"
@@ -26,7 +28,10 @@ const (
 	trashPurging   = "purging"
 )
 
-var ErrTrashItemMissing = errors.New("drive: trashed item is missing from storage")
+var (
+	ErrTrashItemMissing   = errors.New("drive: trashed item is missing from storage")
+	ErrInvalidTrashFolder = errors.New("drive: invalid Trash folder filter")
+)
 
 type TrashItem struct {
 	ID           string    `json:"id"`
@@ -46,7 +51,9 @@ type RestoreResult struct {
 	Path string `json:"path" doc:"Actual Workspace-relative path, including any collision suffix."`
 }
 
-func (s *Service) ListTrash(ctx context.Context, workspaceID, rawCursor string, limit int) (TrashListing, error) {
+// ListTrash lists recoverable items, soonest to expire first. A non-empty
+// under keeps only items that were inside that folder, such as "Notes".
+func (s *Service) ListTrash(ctx context.Context, workspaceID, under, rawCursor string, limit int) (TrashListing, error) {
 	var listing TrashListing
 	if err := s.workspaceStatus(workspaceID); err != nil {
 		return listing, err
@@ -57,7 +64,19 @@ func (s *Service) ListTrash(ctx context.Context, workspaceID, rawCursor string, 
 	}
 	now := s.clock.Now().Unix()
 	params := sqlcgen.ListDriveTrashParams{Workspace: workspaceID, Now: now, AfterExpiry: now, PageSize: int64(size + 1)}
+	if under != "" {
+		if under != path.Clean(under) || path.IsAbs(under) || under == "." || under == ".." || strings.HasPrefix(under, "../") {
+			return listing, ErrInvalidTrashFolder
+		}
+		params.UnderStart, params.UnderEnd = under+"/", under+"0"
+	}
+	// A filtered cursor is bound to its folder by a fixed-length digest; the
+	// unfiltered format is unchanged, so cursors already handed out still work.
 	scope := workspaceID + ":trash:"
+	if under != "" {
+		digest := sha256.Sum256([]byte(under))
+		scope += "under:" + hex.EncodeToString(digest[:8]) + ":"
+	}
 	if rawCursor != "" {
 		cursor, err := pagination.DecodeCursor(rawCursor)
 		if err != nil {
