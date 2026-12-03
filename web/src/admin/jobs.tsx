@@ -1,9 +1,10 @@
 import { type InfiniteData, useInfiniteQuery, useQueryClient } from '@tanstack/react-query';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { RefreshCw } from 'lucide-react';
+import { type FormEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ActionError, SelectField } from '../account/controls';
 import { DateTime } from '../account/pagination';
 import { apiClient } from '../api/client';
-import { requireData } from '../api/result';
+import { APIError, requireData } from '../api/result';
 import type { components } from '../api/schema';
 import type { ConnectionStatus } from '../realtime/events';
 import { startAdminEventStream } from './events';
@@ -15,6 +16,20 @@ type AdminJobsPage = components['schemas']['AdminJobsPage'];
 type AdminJobUpdatedEvent = components['schemas']['AdminJobUpdatedEvent'];
 type StateFilter = 'failed' | 'queued' | 'running' | 'cancelled' | 'succeeded' | 'all';
 type QueueFilter = 'all' | 'io' | 'maintenance';
+type ReindexPillar = 'all' | 'drive' | 'notes' | 'calendar' | 'contacts' | 'mail';
+
+const REINDEX_PILLAR_OPTIONS: { value: ReindexPillar; label: string }[] = [
+  { value: 'all', label: 'All pillars' },
+  { value: 'drive', label: 'Drive' },
+  { value: 'notes', label: 'Notes' },
+  { value: 'calendar', label: 'Calendar' },
+  { value: 'contacts', label: 'Contacts' },
+  { value: 'mail', label: 'Email' },
+];
+
+function reindexPillarLabel(pillar: ReindexPillar): string {
+  return REINDEX_PILLAR_OPTIONS.find((opt) => opt.value === pillar)?.label ?? pillar;
+}
 
 const DEFAULT_QUEUES: AdminJobQueueCounts[] = [
   { queue: 'io', queued: 0, running: 0, failed: 0, cancelled: 0, succeeded: 0 },
@@ -93,6 +108,10 @@ export function AdminJobs({ userID }: { userID: string }) {
   const [queueFilter, setQueueFilter] = useState<QueueFilter>('all');
   const [streamStatus, setStreamStatus] = useState<ConnectionStatus>('connecting');
   const [pendingJobs, setPendingJobs] = useState<Record<string, 'retry' | 'cancel'>>({});
+  const [reindexPillar, setReindexPillar] = useState<ReindexPillar>('all');
+  const [reindexing, setReindexing] = useState(false);
+  const [reindexError, setReindexError] = useState<Error | null>(null);
+  const reindexKeyRef = useRef<string | null>(null);
   const [actionError, setActionError] = useState<Error | null>(null);
   const [statusMessage, setStatusMessage] = useState('');
   const lastStatusRef = useRef('');
@@ -240,6 +259,44 @@ export function AdminJobs({ userID }: { userID: string }) {
     }
   }
 
+  async function rebuildSearchIndex(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (reindexing) return;
+    setReindexError(null);
+    setReindexing(true);
+    const chosenPillar = reindexPillar;
+    const idempotencyKey = (reindexKeyRef.current ??= crypto.randomUUID());
+    try {
+      const queued = requireData(await apiClient.POST('/api/v1/admin/jobs/search-reindex', {
+        params: {
+          header: { 'Idempotency-Key': idempotencyKey },
+        },
+        body: {
+          pillar: chosenPillar,
+        },
+      }));
+      reindexKeyRef.current = null;
+      const nextStateFilter: StateFilter =
+        stateFilter === 'failed' || stateFilter === 'cancelled' ? 'all' : stateFilter;
+      const nextQueueFilter: QueueFilter = queueFilter === 'io' ? 'all' : queueFilter;
+      if (nextStateFilter !== stateFilter) setStateFilter(nextStateFilter);
+      if (nextQueueFilter !== queueFilter) setQueueFilter(nextQueueFilter);
+      queryClient.setQueryData<InfiniteData<AdminJobsPage>>(
+        ['admin', 'jobs', userID, nextStateFilter, nextQueueFilter],
+        (current) => applyJobUpdateToPages(current, queued, undefined, nextStateFilter, nextQueueFilter),
+      );
+      void queryClient.invalidateQueries({ queryKey: ['admin', 'jobs', userID] });
+      announceStatus(`Queued search index rebuild (${reindexPillarLabel(chosenPillar)}, ${queued.id}).`);
+    } catch (error) {
+      if (error instanceof APIError && error.status >= 400 && error.status < 500) {
+        reindexKeyRef.current = null;
+      }
+      setReindexError(error instanceof Error ? error : new Error('Could not queue search index rebuild.'));
+    } finally {
+      setReindexing(false);
+    }
+  }
+
   return (
     <div className="admin-jobs" data-testid="admin-jobs">
       <section className="admin-jobs-panel" aria-labelledby="jobs-queues-title">
@@ -287,6 +344,47 @@ export function AdminJobs({ userID }: { userID: string }) {
             );
           })}
         </div>
+      </section>
+
+      <section className="admin-jobs-panel" aria-labelledby="jobs-reindex-title" data-testid="admin-jobs-reindex">
+        <div className="admin-jobs-header">
+          <h2 id="jobs-reindex-title">Search index</h2>
+        </div>
+
+        <p className="muted">
+          Rebuild search indexes from stored data without touching Workspace files or messages.
+        </p>
+
+        <form
+          className="admin-jobs-reindex-form"
+          aria-labelledby="jobs-reindex-title"
+          onSubmit={(event) => void rebuildSearchIndex(event)}
+        >
+          <SelectField
+            label="Pillar"
+            name="reindex_pillar"
+            value={reindexPillar}
+            disabled={reindexing}
+            onChange={(event) => {
+              reindexKeyRef.current = null;
+              setReindexPillar(event.currentTarget.value as ReindexPillar);
+            }}
+          >
+            {REINDEX_PILLAR_OPTIONS.map((option) => (
+              <option key={option.value} value={option.value}>{option.label}</option>
+            ))}
+          </SelectField>
+          <button
+            type="submit"
+            className="secondary-button admin-jobs-reindex-button"
+            disabled={reindexing}
+          >
+            <RefreshCw size={14} aria-hidden="true" />
+            {reindexing ? 'Queuing…' : 'Rebuild search index'}
+          </button>
+        </form>
+
+        <ActionError error={reindexError} />
       </section>
 
       <section className="admin-jobs-panel" aria-labelledby="jobs-list-title" data-testid="admin-jobs-list">

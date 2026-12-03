@@ -104,6 +104,10 @@ func (s *Service) GetNoteMetadata(ctx context.Context, workspaceID, itemID strin
 // writeNoteMetadataTx is the write seam for projections of parsed Notes.
 // A read can publish only while the observed content version is still current.
 func (s *Service) writeNoteMetadataTx(ctx context.Context, q *sqlcgen.Queries, workspaceID, itemID, version string, projection noteProjection) (bool, error) {
+	return s.writeNoteMetadataTxWithForce(ctx, q, workspaceID, itemID, version, projection, false)
+}
+
+func (s *Service) writeNoteMetadataTxWithForce(ctx context.Context, q *sqlcgen.Queries, workspaceID, itemID, version string, projection noteProjection, forceSearch bool) (bool, error) {
 	headings, err := json.Marshal(projection.Headings)
 	if err != nil {
 		return false, err
@@ -134,7 +138,7 @@ func (s *Service) writeNoteMetadataTx(ctx context.Context, q *sqlcgen.Queries, w
 	}
 	var searchWritten, linksWritten bool
 	if s.noteSearchEnabled {
-		searchWritten, err = writeNoteSearchTx(ctx, q, workspaceID, itemID, version, projection, n > 0, s.notePropertiesEnabled)
+		searchWritten, err = writeNoteSearchTx(ctx, q, workspaceID, itemID, version, projection, n > 0 || forceSearch, s.notePropertiesEnabled)
 		if err != nil {
 			return false, err
 		}

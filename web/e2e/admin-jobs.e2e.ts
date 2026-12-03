@@ -118,3 +118,56 @@ test('retries a failed job on a narrow screen without horizontal overflow', asyn
   const afterOverflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
   expect(afterOverflow).toBeLessThanOrEqual(1);
 });
+
+test('Rebuild search index queues a maintenance job for the chosen pillar, updates live, writes an audit entry, and fits narrow screens', async ({ page, context, origin }) => {
+  await post(context, origin, '/auth/setup', admin);
+  const calendar = await post(context, origin, '/calendars', { name: 'Reindex E2E' }) as { id: string };
+  const event = await post(context, origin, '/calendar/events', {
+    calendar_id: calendar.id,
+    summary: 'ChromiumReindexEvent4201',
+    start: '2027-06-01',
+  }) as { id: string };
+
+  await page.goto('/admin/jobs');
+  const jobs = page.getByTestId('admin-jobs');
+  const reindexPanel = jobs.getByTestId('admin-jobs-reindex');
+  const list = jobs.getByTestId('admin-jobs-list');
+
+  await expect(jobs.getByRole('heading', { name: 'Background jobs' })).toBeVisible();
+  await expect(jobs.getByText('Live updates active')).toBeVisible();
+  await expect(reindexPanel.getByRole('heading', { name: 'Search index' })).toBeVisible();
+
+  await reindexPanel.getByLabel('Pillar', { exact: true }).selectOption('calendar');
+  await reindexPanel.getByRole('button', { name: 'Rebuild search index' }).click();
+
+  await expect(list.getByRole('status')).toContainText('Queued search index rebuild (Calendar, job_');
+  const row = list.locator('tbody tr').filter({ has: page.getByRole('rowheader', { name: 'search.reindex' }) }).first();
+  await expect(row).toBeVisible();
+  await expect(row).toContainText('maintenance');
+  await expect(row).toContainText('succeeded');
+
+  // Verify the audit entry was written for the queued search reindex job.
+  const auditRes = await context.request.get(`${origin}/api/v1/admin/audit-log?action=admin.search_reindex_queued`);
+  expect(auditRes.ok()).toBe(true);
+  const auditPage = await auditRes.json() as {
+    items: { action: string; target_type?: string; metadata?: { pillar?: string; kind?: string } }[];
+  };
+  expect(auditPage.items.length).toBeGreaterThanOrEqual(1);
+  expect(auditPage.items[0]?.target_type).toBe('job');
+  expect(auditPage.items[0]?.metadata?.pillar).toBe('calendar');
+  expect(auditPage.items[0]?.metadata?.kind).toBe('search.reindex');
+
+  // Search still finds the seeded Calendar event after the live rebuild.
+  const searchRes = await context.request.get(`${origin}/api/v1/search?q=ChromiumReindexEvent4201`);
+  expect(searchRes.ok()).toBe(true);
+  const searchBody = await searchRes.json() as {
+    calendar: { id: string; summary_highlight: { text: string } }[];
+  };
+  expect(searchBody.calendar.some((hit) => hit.id === event.id && hit.summary_highlight.text === 'ChromiumReindexEvent4201')).toBe(true);
+
+  // Verify narrow screen has no horizontal overflow with the Search index controls.
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect(reindexPanel.getByRole('button', { name: 'Rebuild search index' })).toBeVisible();
+  const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+  expect(overflow).toBeLessThanOrEqual(1);
+});
