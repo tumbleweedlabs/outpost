@@ -74,6 +74,113 @@
         ],
         "type": "object"
       },
+      "AdminAuditLogEntry": {
+        "additionalProperties": false,
+        "properties": {
+          "action": {
+            "description": "Audited security or administration action name.",
+            "type": "string"
+          },
+          "actor_email": {
+            "description": "Current email address of the acting User when actor_type is user and the account exists.",
+            "type": "string"
+          },
+          "actor_id": {
+            "description": "Actor identifier (User ID, cli, env, system component, or anonymous).",
+            "type": "string"
+          },
+          "actor_type": {
+            "description": "Actor category (user, cli, env, system, anonymous).",
+            "type": "string"
+          },
+          "actor_username": {
+            "description": "Current username of the acting User when actor_type is user and the account exists.",
+            "type": "string"
+          },
+          "client_ip": {
+            "description": "Trusted client IP observed when the event occurred.",
+            "type": "string"
+          },
+          "created_at": {
+            "description": "Event timestamp (UTC RFC 3339).",
+            "format": "date-time",
+            "type": "string"
+          },
+          "id": {
+            "description": "Type-prefixed UUIDv7 audit log identifier (aud_...).",
+            "type": "string"
+          },
+          "metadata": {
+            "description": "Redacted structured event metadata."
+          },
+          "target_id": {
+            "description": "Optional target resource identifier.",
+            "type": "string"
+          },
+          "target_type": {
+            "description": "Optional target resource kind.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "actor_type",
+          "actor_id",
+          "action",
+          "metadata",
+          "created_at"
+        ],
+        "type": "object"
+      },
+      "AdminAuditLogPage": {
+        "additionalProperties": false,
+        "properties": {
+          "actions": {
+            "description": "Distinct audit action names currently recorded on the Instance, sorted alphabetically. Populated on the first page (when cursor is omitted).",
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "has_more": {
+            "description": "True when additional entries exist beyond this page.",
+            "type": "boolean"
+          },
+          "items": {
+            "description": "Audit log entries in this page, newest first.",
+            "items": {
+              "$ref": "#/components/schemas/AdminAuditLogEntry"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "next_cursor": {
+            "description": "Opaque cursor for fetching the next page, or null when no more entries exist.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "retention_days": {
+            "description": "Configured retention period in days before old entries are pruned.",
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "items",
+          "next_cursor",
+          "has_more",
+          "actions",
+          "retention_days"
+        ],
+        "type": "object"
+      },
       "AdminSettingsOutputBody": {
         "additionalProperties": false,
         "properties": {
@@ -14023,6 +14130,351 @@
         "summary": "Create a Contact Group",
         "tags": [
           "Contacts"
+        ]
+      }
+    },
+    "/api/v1/admin/audit-log": {
+      "get": {
+        "description": "Returns a keyset-paginated, read-only list of security and administration audit entries newest first, with optional action, actor, and date-range filters.",
+        "operationId": "listAdminAuditLog",
+        "parameters": [
+          {
+            "description": "Opaque keyset pagination cursor from a previous response.",
+            "explode": false,
+            "in": "query",
+            "name": "cursor",
+            "schema": {
+              "description": "Opaque keyset pagination cursor from a previous response.",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Maximum number of entries to return (default 50, max 200).",
+            "explode": false,
+            "in": "query",
+            "name": "limit",
+            "schema": {
+              "default": 50,
+              "description": "Maximum number of entries to return (default 50, max 200).",
+              "format": "int64",
+              "maximum": 200,
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          {
+            "description": "Optional exact audit action filter (for example admin.user_created).",
+            "explode": false,
+            "in": "query",
+            "name": "action",
+            "schema": {
+              "description": "Optional exact audit action filter (for example admin.user_created).",
+              "maxLength": 128,
+              "type": "string"
+            }
+          },
+          {
+            "description": "Optional case-insensitive actor filter matching User email, username, display name, actor ID, or actor type (for example cli).",
+            "explode": false,
+            "in": "query",
+            "name": "actor",
+            "schema": {
+              "description": "Optional case-insensitive actor filter matching User email, username, display name, actor ID, or actor type (for example cli).",
+              "maxLength": 254,
+              "type": "string"
+            }
+          },
+          {
+            "description": "Optional inclusive start date (YYYY-MM-DD, interpreted in timezone) or RFC 3339 timestamp.",
+            "explode": false,
+            "in": "query",
+            "name": "from",
+            "schema": {
+              "description": "Optional inclusive start date (YYYY-MM-DD, interpreted in timezone) or RFC 3339 timestamp.",
+              "maxLength": 64,
+              "type": "string"
+            }
+          },
+          {
+            "description": "Optional inclusive end date (YYYY-MM-DD, interpreted in timezone) or RFC 3339 timestamp.",
+            "explode": false,
+            "in": "query",
+            "name": "to",
+            "schema": {
+              "description": "Optional inclusive end date (YYYY-MM-DD, interpreted in timezone) or RFC 3339 timestamp.",
+              "maxLength": 64,
+              "type": "string"
+            }
+          },
+          {
+            "description": "IANA time zone in which date-only from/to filters are interpreted.",
+            "explode": false,
+            "in": "query",
+            "name": "timezone",
+            "schema": {
+              "default": "UTC",
+              "description": "IANA time zone in which date-only from/to filters are interpreted.",
+              "maxLength": 128,
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminAuditLogPage"
+                }
+              }
+            },
+            "description": "OK",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "oauthBearer": []
+          }
+        ],
+        "summary": "List Instance audit log entries",
+        "tags": [
+          "Administration"
+        ]
+      }
+    },
+    "/api/v1/admin/audit-log/export": {
+      "get": {
+        "description": "Streams all audit log entries matching the supplied filters (newest first) as a JSON array or CSV attachment.",
+        "operationId": "exportAdminAuditLog",
+        "parameters": [
+          {
+            "description": "Export file format (json or csv).",
+            "explode": false,
+            "in": "query",
+            "name": "format",
+            "schema": {
+              "default": "json",
+              "description": "Export file format (json or csv).",
+              "enum": [
+                "json",
+                "csv"
+              ],
+              "type": "string"
+            }
+          },
+          {
+            "description": "Optional exact audit action filter.",
+            "explode": false,
+            "in": "query",
+            "name": "action",
+            "schema": {
+              "description": "Optional exact audit action filter.",
+              "maxLength": 128,
+              "type": "string"
+            }
+          },
+          {
+            "description": "Optional case-insensitive actor filter.",
+            "explode": false,
+            "in": "query",
+            "name": "actor",
+            "schema": {
+              "description": "Optional case-insensitive actor filter.",
+              "maxLength": 254,
+              "type": "string"
+            }
+          },
+          {
+            "description": "Optional inclusive start date (YYYY-MM-DD, interpreted in timezone) or RFC 3339 timestamp.",
+            "explode": false,
+            "in": "query",
+            "name": "from",
+            "schema": {
+              "description": "Optional inclusive start date (YYYY-MM-DD, interpreted in timezone) or RFC 3339 timestamp.",
+              "maxLength": 64,
+              "type": "string"
+            }
+          },
+          {
+            "description": "Optional inclusive end date (YYYY-MM-DD, interpreted in timezone) or RFC 3339 timestamp.",
+            "explode": false,
+            "in": "query",
+            "name": "to",
+            "schema": {
+              "description": "Optional inclusive end date (YYYY-MM-DD, interpreted in timezone) or RFC 3339 timestamp.",
+              "maxLength": 64,
+              "type": "string"
+            }
+          },
+          {
+            "description": "IANA time zone in which date-only from/to filters are interpreted.",
+            "explode": false,
+            "in": "query",
+            "name": "timezone",
+            "schema": {
+              "default": "UTC",
+              "description": "IANA time zone in which date-only from/to filters are interpreted.",
+              "maxLength": 128,
+              "type": "string"
+            }
+          },
+          {
+            "description": "Validate filters and authorization, returning 204 without streaming the export.",
+            "explode": false,
+            "in": "query",
+            "name": "check",
+            "schema": {
+              "description": "Validate filters and authorization, returning 204 without streaming the export.",
+              "type": "boolean"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/AdminAuditLogEntry"
+                  },
+                  "type": "array"
+                }
+              },
+              "text/csv": {
+                "schema": {
+                  "contentMediaType": "application/octet-stream",
+                  "format": "binary",
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Streamed JSON or CSV export of matching audit log entries.",
+            "headers": {
+              "Cache-Control": {
+                "description": "Always no-store.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "Content-Disposition": {
+                "description": "Attachment filename for the requested format.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "X-Content-Type-Options": {
+                "description": "Always nosniff.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "204": {
+            "description": "Export filter check succeeded (when check=true). No export body was streamed."
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "oauthBearer": []
+          }
+        ],
+        "summary": "Export filtered audit log entries as JSON or CSV",
+        "tags": [
+          "Administration"
         ]
       }
     },

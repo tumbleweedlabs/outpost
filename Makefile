@@ -41,6 +41,16 @@ check-licenses:
 	CGO_ENABLED=0 GOFLAGS=-tags=webui go run github.com/google/go-licenses/v2@v2.0.1 check --allowed_licenses=$(GO_LICENSES) ./cmd/outpost
 	npm --prefix web run check:licenses
 
+.PHONY: generate-notices check-notices
+
+generate-notices:
+	npm --prefix web run build
+	go run ./cmd/outpost-notices generate
+
+check-notices:
+	@test -d web/build || npm --prefix web run build
+	go run ./cmd/outpost-notices check
+
 .PHONY: dev dev-snapshot dev-restore dev-snapshots dev-install dev-uninstall dev-logs dev-address
 
 # The live development Instance: the Go backend and Vite behind one address,
@@ -199,6 +209,7 @@ ci-contract-checks:
 	npm --prefix web test
 	$(MAKE) build-binary
 	$(MAKE) check-licenses
+	$(MAKE) check-notices
 
 # One slice of the Chromium scenarios: make ci-e2e SHARD=2/3. With no SHARD it
 # runs them all.
