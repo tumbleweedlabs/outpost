@@ -307,15 +307,15 @@ export function MailSettings({ userID }: { userID: string }) {
         )}
       </div>
 
-      <AddMailAccountForm
+      <div id="add-mail-account"><AddMailAccountForm
         userID={userID}
         presets={presets}
         onCreated={(created) => {
           setNotice(`Added ${created.name} (${created.email}).`);
         }}
-      />
-      <MailRemoteImageSenders userID={userID} />
-      <UndoSendSetting userID={userID} />
+      /></div>
+      <div id="remote-images"><MailRemoteImageSenders userID={userID} /></div>
+      <div id="undo-send"><UndoSendSetting userID={userID} /></div>
     </section>
   );
 }

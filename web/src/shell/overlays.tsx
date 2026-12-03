@@ -25,6 +25,10 @@ export interface PaletteEntry {
   highlight?: HighlightedText;
   path?: string;
   snippet?: HighlightedText;
+  /** Lowercased text matched besides the label, such as a setting's keywords. */
+  keywords?: string;
+  /** Shown only once the User types, as settings are. */
+  searchOnly?: boolean;
   run: () => void;
 }
 
@@ -55,8 +59,10 @@ export function CommandPalette({ entries, userID, canSearchDrive, canSearchConta
   const typedPillar = candidate && searchablePillars.includes(candidate) ? candidate : undefined;
   const pillar = typedPillar ?? (commandsOnly ? undefined : scope);
   const q = term.slice(commandsOnly ? 1 : typedPillar ? typedPillar.length + 1 : 0).trim();
-  const local = typedPillar || (pillar && q) ? [] : entries.filter(({ label, kind }) =>
-    (!commandsOnly || kind === 'command') && label.toLowerCase().includes(q.toLowerCase()));
+  const lowerQ = q.toLowerCase();
+  const local = typedPillar || (pillar && q) ? [] : entries.filter(({ label, kind, keywords, searchOnly }) =>
+    (!commandsOnly || kind === 'command') && (!searchOnly || lowerQ !== '')
+    && (label.toLowerCase().includes(lowerQ) || !!keywords?.includes(lowerQ)));
   const searching = canSearch && !commandsOnly && q !== '';
   const ready = searching && q === settledQuery;
   const driveQ = ready && canSearchDrive && (!pillar || pillar === 'drive') ? q : '';
