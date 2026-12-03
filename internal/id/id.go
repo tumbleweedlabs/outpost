@@ -20,6 +20,7 @@ const (
 	PrefixInvite     Prefix = "inv"
 	PrefixResetToken Prefix = "rst"
 	PrefixAuditLog   Prefix = "aud"
+	PrefixBackup     Prefix = "bak"
 
 	// Reserved ADR-0013 pillar entity prefixes.
 	PrefixItem            Prefix = "itm"
@@ -62,6 +63,7 @@ var canonicalPrefixes = map[Prefix]struct{}{
 	PrefixInvite:          {},
 	PrefixResetToken:      {},
 	PrefixAuditLog:        {},
+	PrefixBackup:          {},
 	PrefixItem:            {},
 	PrefixMessage:         {},
 	PrefixThread:          {},
@@ -97,6 +99,7 @@ func KnownPrefixes() []Prefix {
 		PrefixInvite,
 		PrefixResetToken,
 		PrefixAuditLog,
+		PrefixBackup,
 		PrefixItem,
 		PrefixMessage,
 		PrefixThread,
