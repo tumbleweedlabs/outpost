@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/netip"
+	"path"
 	"strings"
 	"time"
 
@@ -15,6 +16,7 @@ import (
 	"github.com/danielgtaylor/huma/v2/adapters/humachi"
 	"github.com/go-chi/chi/v5"
 
+	"github.com/tumbleweedlabs/outpost/internal/adminstream"
 	"github.com/tumbleweedlabs/outpost/internal/auth"
 	"github.com/tumbleweedlabs/outpost/internal/authctx"
 	"github.com/tumbleweedlabs/outpost/internal/clock"
@@ -29,6 +31,7 @@ import (
 	"github.com/tumbleweedlabs/outpost/internal/shares"
 	"github.com/tumbleweedlabs/outpost/internal/sse"
 	wsync "github.com/tumbleweedlabs/outpost/internal/sync"
+	"github.com/tumbleweedlabs/outpost/internal/system"
 	"github.com/tumbleweedlabs/outpost/internal/version"
 	"github.com/tumbleweedlabs/outpost/web"
 )
@@ -51,6 +54,9 @@ type Dependencies struct {
 	Jobs            func() *jobs.Manager
 	Sync            func() *wsync.Service
 	SSE             func() *sse.Hub
+	AdminStream     func() *adminstream.Hub
+	System          func() *system.Service
+	SystemCounters  *system.Counters
 	StaticFS        fs.FS
 	ProviderNetwork outbound.Network
 }
@@ -169,6 +175,7 @@ func NewRouter(deps Dependencies) (*Router, error) {
 
 	root := chi.NewRouter()
 	root.Use(logging.RequestIDMiddleware(deps.Logger, func() time.Time { return deps.Clock.Now() }))
+	root.Use(metricsMiddleware(deps.SystemCounters))
 	root.Use(TrustedProxyMiddleware(func() []netip.Prefix {
 		if cfg := deps.Config(); cfg != nil {
 			return cfg.TrustedProxyPrefixes()
@@ -189,6 +196,11 @@ func NewRouter(deps Dependencies) (*Router, error) {
 		}
 		writeJSON(w, http.StatusServiceUnavailable, healthPayload{Status: "not_ready"})
 	})
+
+	// Prometheus metrics are served exclusively on the dedicated internal
+	// metrics listener, never on the main port. Explicit 404 prevents SPA fallback.
+	root.HandleFunc("/metrics", http.NotFound)
+	root.HandleFunc("/metrics/*", http.NotFound)
 
 	humaCfg := huma.DefaultConfig("Outpost API", version.ServerVersion)
 	humaCfg.OpenAPI.OpenAPI = "3.1.0"
@@ -306,6 +318,7 @@ func NewRouter(deps Dependencies) (*Router, error) {
 	adminAPI.UseMiddleware(adminMiddleware)
 	adminStepUpAPI := huma.NewGroup(adminAPI)
 	adminStepUpAPI.UseMiddleware(humaStepUpMiddleware(api, deps.Clock))
+	adminRoot := root.With(requireAdminMiddleware(deps.Authenticator, deps.Config))
 	registerAdminUsers(adminAPI, adminStepUpAPI, deps)
 	registerAdminWorkspaceStorage(adminAPI, adminStepUpAPI, deps)
 	registerAdminInvites(adminAPI, deps)
@@ -314,6 +327,11 @@ func NewRouter(deps Dependencies) (*Router, error) {
 	registerSyncOAuthApplications(adminAPI, adminStepUpAPI, deps)
 	registerAdminStorageSettings(adminAPI, adminStepUpAPI, deps)
 	registerAdminStorageUsage(adminAPI, adminStepUpAPI, deps)
+	registerAdminSystem(adminRoot, api, adminAPI, adminStepUpAPI, deps)
+	registerAdminJobs(adminRoot, api, adminAPI, adminStepUpAPI, deps)
+	registerAdminAuditLog(adminRoot, api, adminAPI, adminStepUpAPI, deps)
+	registerAdminBackups(adminRoot, api, adminAPI, adminStepUpAPI, deps)
+	registerAdminSMTP(adminRoot, api, adminAPI, adminStepUpAPI, deps)
 	registerOIDCRoutes(root, authedAPI, stepUpAPI, adminAPI, adminStepUpAPI, deps)
 	mail.RegisterRoutes(mail.RouteDeps{
 		Root:           root,
@@ -484,7 +502,14 @@ func NewRouter(deps Dependencies) (*Router, error) {
 	// Embedded SPA fallback for all non-API, non-DAV routes.
 	// SPAHandler also guarantees unmatched /api/* paths return RFC 9457 404 JSON.
 	spa := SPAHandler(deps.StaticFS)
-	root.NotFound(spa.ServeHTTP)
+	root.NotFound(func(w http.ResponseWriter, r *http.Request) {
+		p := path.Clean("/" + r.URL.Path)
+		if p == "/metrics" || strings.HasPrefix(p, "/metrics/") {
+			http.NotFound(w, r)
+			return
+		}
+		spa.ServeHTTP(w, r)
+	})
 	root.Get("/", spa.ServeHTTP)
 	root.Head("/", spa.ServeHTTP)
 
@@ -509,6 +534,20 @@ func writeJSON(w http.ResponseWriter, status int, payload any) {
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(payload)
+}
+
+func requireAdminMiddleware(authFn func() authctx.Authenticator, cfgFn func() *config.Config) func(http.Handler) http.Handler {
+	requireAuth := RequireAuthMiddleware(authFn, cfgFn)
+	return func(next http.Handler) http.Handler {
+		return requireAuth(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			p, ok := authctx.FromContext(r.Context())
+			if !ok || !p.IsAdmin {
+				WriteProblem(w, r, NewProblem(http.StatusForbidden, "admin_required", auth.ErrAdminRequired.Error()))
+				return
+			}
+			next.ServeHTTP(w, r)
+		}))
+	}
 }
 
 func recoverMiddleware(logger *slog.Logger) func(http.Handler) http.Handler {

@@ -1,0 +1,295 @@
+#!/usr/bin/env bash
+# Verifies and promotes multi-arch OCI image manifests in GHCR without
+# rebuilding or re-uploading layers.
+#
+# Subcommands:
+#   verify  --repo <owner/repo> --ref <tag-or-digest> --platforms <os/arch,...>
+#   promote --repo <owner/repo> --source <tag-or-digest> --target <tag>
+#           --platforms <os/arch,...>
+#
+# Environment:
+#   GITHUB_ACTOR   GHCR username (required)
+#   GITHUB_TOKEN   GHCR token with package read (verify) or write (promote)
+#   GHCR_BASE_URL  Registry base URL (default: https://ghcr.io; http:// allowed
+#                  only on loopback for local tests)
+set -euo pipefail
+# Bash disables errexit inside $(...) unless inherit_errexit is on (bash 4.4+).
+shopt -s inherit_errexit 2>/dev/null || true
+
+base_url=${GHCR_BASE_URL:-https://ghcr.io}
+base_url=${base_url%/}
+
+readonly INDEX_ACCEPT="application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.list.v2+json"
+readonly ANY_ACCEPT="application/vnd.oci.image.index.v1+json, application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.list.v2+json, application/vnd.docker.distribution.manifest.v2+json"
+
+tmp=""
+cleanup() {
+    if [[ -n $tmp ]]; then
+        rm -rf -- "$tmp"
+    fi
+}
+trap cleanup EXIT
+
+die() {
+    echo "ghcr-manifest: $*" >&2
+    exit 1
+}
+
+usage() {
+    cat <<'EOF'
+usage:
+  ghcr-manifest verify  --repo <owner/repo> --ref <tag-or-digest> --platforms <os/arch,...>
+  ghcr-manifest promote --repo <owner/repo> --source <tag-or-digest> --target <tag> --platforms <os/arch,...>
+EOF
+}
+
+check_repo() {
+    [[ $1 =~ ^[a-z0-9._-]+/[a-z0-9._-]+$ ]] || die "'$1' is not a valid owner/repo"
+}
+
+check_ref() {
+    local kind=$1 val=$2
+    if [[ $val =~ ^sha256:[0-9a-f]{64}$ ]]; then
+        return 0
+    fi
+    if [[ $val =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$ ]]; then
+        return 0
+    fi
+    die "'$val' is not a valid $kind"
+}
+
+check_tag() {
+    local kind=$1 val=$2
+    if [[ $val =~ ^sha256: ]] || [[ ! $val =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$ ]]; then
+        die "'$val' is not a valid $kind tag"
+    fi
+}
+
+proto_args=()
+configure_proto() {
+    if [[ $base_url == https://* ]]; then
+        proto_args=(--proto '=https')
+    elif [[ $base_url =~ ^http://(127\.0\.0\.1|localhost|\[::1\])(:[0-9]+)?$ ]]; then
+        proto_args=(--proto '=http')
+    else
+        die "GHCR_BASE_URL must use https:// (or loopback http:// for tests), got '$base_url'"
+    fi
+}
+
+sha256_hex() {
+    if command -v sha256sum >/dev/null 2>&1; then
+        sha256sum -- "$1" | awk '{print $1}'
+    elif command -v shasum >/dev/null 2>&1; then
+        shasum -a 256 -- "$1" | awk '{print $1}'
+    else
+        die "neither sha256sum nor shasum is installed"
+    fi
+}
+
+get_token() {
+    local repo=$1 scope=$2 auth_cfg resp token
+    [[ -n ${GITHUB_ACTOR:-} && -n ${GITHUB_TOKEN:-} ]] ||
+        die "GITHUB_ACTOR and GITHUB_TOKEN must be set"
+    auth_cfg="$tmp/auth.cfg"
+    (umask 077 && jq -rn --arg u "$GITHUB_ACTOR:$GITHUB_TOKEN" '"user = " + ($u | @json)' >"$auth_cfg") || return 1
+    resp=$(curl --fail --silent --show-error --max-time 30 \
+        "${proto_args[@]}" \
+        --config "$auth_cfg" \
+        "$base_url/token?service=ghcr.io&scope=repository:$repo:$scope") || {
+        rm -f -- "$auth_cfg"
+        return 1
+    }
+    rm -f -- "$auth_cfg"
+    token=$(printf '%s' "$resp" | jq -er '.token | select(type == "string" and length > 0)') || return 1
+    printf '%s' "$token"
+}
+
+header_value() {
+    local file=$1 name=$2
+    tr -d '\r' <"$file" | awk -v key="$name" '
+        tolower($1) == key ":" {
+            sub(/^[^:]*:[[:space:]]*/, "")
+            val = $0
+        }
+        END { print val }
+    '
+}
+
+manifest_type=""
+manifest_digest=""
+
+fetch_and_check_manifest() {
+    local repo=$1 ref=$2 token=$3 platforms_csv=$4
+    local headers="$tmp/get.headers" body="$tmp/manifest.json"
+    local auth_hdr="$tmp/bearer.cfg"
+    (umask 077 && jq -rn --arg h "Authorization: Bearer $token" '"header = " + ($h | @json)' >"$auth_hdr")
+
+    curl --fail --silent --show-error --max-time 60 \
+        "${proto_args[@]}" \
+        --config "$auth_hdr" \
+        --header "Accept: $INDEX_ACCEPT" \
+        --dump-header "$headers" \
+        --output "$body" \
+        "$base_url/v2/$repo/manifests/$ref"
+
+    manifest_type=$(header_value "$headers" content-type)
+    manifest_type=${manifest_type%%;*}
+    case $manifest_type in
+    application/vnd.oci.image.index.v1+json | application/vnd.docker.distribution.manifest.list.v2+json) ;;
+    *)
+        die "ghcr.io/$repo:$ref is '$manifest_type', not a multi-arch manifest index"
+        ;;
+    esac
+
+    local computed header_digest
+    computed="sha256:$(sha256_hex "$body")"
+    header_digest=$(header_value "$headers" docker-content-digest)
+    if [[ -n $header_digest && $header_digest != "$computed" ]]; then
+        die "registry digest '$header_digest' does not match downloaded manifest digest '$computed'"
+    fi
+    if [[ $ref == sha256:* && $ref != "$computed" ]]; then
+        die "downloaded manifest digest '$computed' does not match requested '$ref'"
+    fi
+    manifest_digest=$computed
+
+    local missing
+    missing=$(jq -r --arg platforms "$platforms_csv" '
+        ($platforms | split(",")) as $want |
+        [
+            (.manifests // [])[]
+            | select((.annotations["vnd.docker.reference.type"] // "") != "attestation-manifest")
+            | select(.platform.os != null and .platform.architecture != null)
+            | "\(.platform.os)/\(.platform.architecture)"
+        ] as $have |
+        ($want - $have) | join(", ")
+    ' "$body")
+    if [[ -n $missing ]]; then
+        die "ghcr.io/$repo ($ref) is missing required platform(s): $missing"
+    fi
+}
+
+head_digest() {
+    local repo=$1 ref=$2 token=$3
+    local headers="$tmp/head.headers" auth_hdr="$tmp/bearer.cfg"
+    rm -f -- "$headers"
+    (umask 077 && jq -rn --arg h "Authorization: Bearer $token" '"header = " + ($h | @json)' >"$auth_hdr") || return 1
+    curl --fail --silent --show-error --max-time 30 \
+        "${proto_args[@]}" \
+        --head \
+        --config "$auth_hdr" \
+        --header "Accept: $ANY_ACCEPT" \
+        --dump-header "$headers" \
+        --output /dev/null \
+        "$base_url/v2/$repo/manifests/$ref" || return 1
+    header_value "$headers" docker-content-digest
+}
+
+parse_platforms() {
+    local csv=$1 p
+    IFS=',' read -r -a list <<<"$csv"
+    ((${#list[@]} > 0)) || die "--platforms must list at least one os/arch"
+    for p in "${list[@]}"; do
+        [[ $p =~ ^[a-z0-9]+/[a-z0-9]+$ ]] || die "'$p' is not a valid os/arch platform"
+    done
+}
+
+(($# >= 1)) || { usage >&2; exit 2; }
+cmd=$1
+shift
+
+repo=""
+ref=""
+source_ref=""
+target_tag=""
+platforms=""
+
+while (($# > 0)); do
+    case $1 in
+    --repo)
+        (($# >= 2)) && [[ -n $2 ]] || die "--repo requires a value"
+        repo=$(printf '%s' "$2" | tr '[:upper:]' '[:lower:]')
+        shift 2
+        ;;
+    --ref)
+        (($# >= 2)) && [[ -n $2 ]] || die "--ref requires a value"
+        ref=$2
+        shift 2
+        ;;
+    --source)
+        (($# >= 2)) && [[ -n $2 ]] || die "--source requires a value"
+        source_ref=$2
+        shift 2
+        ;;
+    --target)
+        (($# >= 2)) && [[ -n $2 ]] || die "--target requires a value"
+        target_tag=$2
+        shift 2
+        ;;
+    --platforms)
+        (($# >= 2)) && [[ -n $2 ]] || die "--platforms requires a value"
+        platforms=$2
+        shift 2
+        ;;
+    -h | --help)
+        usage
+        exit 0
+        ;;
+    *)
+        echo "ghcr-manifest: unknown argument: $1" >&2
+        usage >&2
+        exit 2
+        ;;
+    esac
+done
+
+configure_proto
+[[ -n $repo ]] || die "missing --repo"
+check_repo "$repo"
+[[ -n $platforms ]] || die "missing --platforms"
+parse_platforms "$platforms"
+
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/ghcr-manifest.XXXXXX")
+
+case $cmd in
+verify)
+    [[ -n $ref ]] || die "verify requires --ref"
+    check_ref ref "$ref"
+    token=$(get_token "$repo" pull) || die "failed to obtain GHCR pull token"
+    fetch_and_check_manifest "$repo" "$ref" "$token" "$platforms"
+    echo "ghcr.io/$repo ($ref) is $manifest_digest ($platforms)"
+    ;;
+promote)
+    [[ -n $source_ref ]] || die "promote requires --source"
+    [[ -n $target_tag ]] || die "promote requires --target"
+    check_ref source "$source_ref"
+    check_tag target "$target_tag"
+    token=$(get_token "$repo" "pull,push") || die "failed to obtain GHCR push token"
+    fetch_and_check_manifest "$repo" "$source_ref" "$token" "$platforms"
+
+    auth_hdr="$tmp/bearer.cfg"
+    (umask 077 && jq -rn --arg h "Authorization: Bearer $token" '"header = " + ($h | @json)' >"$auth_hdr")
+    curl --fail --silent --show-error --max-time 60 \
+        "${proto_args[@]}" \
+        --request PUT \
+        --config "$auth_hdr" \
+        --header "Content-Type: $manifest_type" \
+        --data-binary "@$tmp/manifest.json" \
+        --output /dev/null \
+        "$base_url/v2/$repo/manifests/$target_tag"
+
+    # Ask the registry what both refs point at; a successful PUT is not proof by itself.
+    for check in "$source_ref" "$target_tag"; do
+        got=$(head_digest "$repo" "$check" "$token") ||
+            die "failed to query ghcr.io/$repo ($check) in GHCR"
+        if [[ $got != "$manifest_digest" ]]; then
+            die "ghcr.io/$repo ($check) is '${got:-missing}' in GHCR, expected $manifest_digest"
+        fi
+        echo "ghcr.io/$repo ($check) is $got ($platforms)"
+    done
+    ;;
+*)
+    echo "ghcr-manifest: unknown subcommand '$cmd'" >&2
+    usage >&2
+    exit 2
+    ;;
+esac

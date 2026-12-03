@@ -184,7 +184,16 @@ func (s *Service) runDriveBodyExtraction(ctx context.Context, rc jobs.RunContext
 	if len(results) == 0 {
 		return readErr
 	}
-	err := s.store.WriteTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
+	err := s.publishExtractedDriveBodies(ctx, workspaceID, results)
+	// Retrying the batch only re-reads generations that are still pending.
+	return errors.Join(readErr, err)
+}
+
+func (s *Service) publishExtractedDriveBodies(ctx context.Context, workspaceID string, results []extractedDriveBody) error {
+	if len(results) == 0 {
+		return nil
+	}
+	return s.store.WriteTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
 		for _, result := range results {
 			// Invalidation and Note Folder changes replace the mapped row ID.
 			// The workspace and canonical item still have to be live at publish.
@@ -200,8 +209,6 @@ func (s *Service) runDriveBodyExtraction(ctx context.Context, rc jobs.RunContext
 		}
 		return nil
 	})
-	// Retrying the batch only re-reads generations that are still pending.
-	return errors.Join(readErr, err)
 }
 
 func (s *Service) extractDriveBody(ctx context.Context, workspaceID string, task driveBodyTask) (sql.NullString, error) {

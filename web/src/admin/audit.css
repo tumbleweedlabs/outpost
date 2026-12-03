@@ -1,0 +1,170 @@
+@reference "../styles.css";
+
+@layer components.admin-audit {
+  .admin-audit {
+    @apply grid min-w-0 gap-5;
+    inline-size: 100%;
+    max-inline-size: 72rem;
+  }
+
+  .admin-audit-panel {
+    @apply grid min-w-0 content-start gap-4;
+  }
+
+  :root[data-surface="inset"] .admin-audit-panel {
+    @apply rounded-xl p-5;
+    background: var(--bg-subtle);
+    border: 1px solid var(--border-hairline);
+  }
+
+  .admin-audit-header {
+    @apply flex flex-wrap items-center justify-between gap-3;
+  }
+
+  .admin-audit-heading {
+    @apply flex flex-wrap items-center gap-2;
+  }
+
+  .admin-audit-panel h2 {
+    @apply text-[1.15rem] font-semibold tracking-tight;
+  }
+
+  .admin-audit-export {
+    @apply flex flex-wrap items-center gap-2;
+  }
+
+  .admin-audit-export .secondary-button {
+    @apply inline-flex items-center gap-1.5;
+  }
+
+  .admin-audit-filter-form {
+    @apply flex flex-wrap items-end gap-2.5;
+  }
+
+  .admin-audit-filter-form .account-field {
+    flex: 1 1 10.5rem;
+    max-inline-size: 15rem;
+  }
+
+  .admin-audit-filter-actions {
+    @apply flex flex-wrap items-center gap-2;
+  }
+
+  .admin-audit-table-wrap {
+    overflow: auto;
+    max-inline-size: 100%;
+    border-radius: 0.5rem;
+    border: 1px solid var(--border-hairline);
+    background: var(--bg-canvas);
+    container-type: inline-size;
+  }
+
+  .admin-audit-table {
+    inline-size: 100%;
+    border-collapse: separate;
+    border-spacing: 0;
+    font-size: 0.875rem;
+  }
+
+  .admin-audit-table caption {
+    @apply sr-only;
+  }
+
+  .admin-audit-table thead th {
+    position: sticky;
+    inset-block-start: 0;
+    z-index: 1;
+    background: var(--bg-elevated);
+    color: var(--text-secondary);
+    @apply px-3 py-2 text-start text-xs font-semibold;
+    border-block-end: 1px solid var(--border-hairline);
+    white-space: nowrap;
+  }
+
+  .admin-audit-table tbody :is(th, td) {
+    @apply px-3 py-2.5 text-start align-top;
+    border-block-end: 1px solid var(--border-hairline);
+  }
+
+  .admin-audit-table tbody tr:last-child :is(th, td) {
+    border-block-end: 0;
+  }
+
+  .admin-audit-table tbody th {
+    @apply font-normal whitespace-nowrap tabular-nums;
+  }
+
+  .admin-audit-actor,
+  .admin-audit-target {
+    overflow-wrap: anywhere;
+  }
+
+  .admin-audit-action {
+    @apply font-mono text-xs;
+    overflow-wrap: anywhere;
+  }
+
+  .admin-audit-actor-cli {
+    @apply inline-flex items-center rounded px-1.5 py-0.5 font-mono text-xs font-semibold;
+    background: var(--accent-soft);
+    color: var(--accent-text);
+  }
+
+  .admin-audit-ip {
+    @apply font-mono text-xs;
+    color: var(--text-secondary);
+    overflow-wrap: anywhere;
+  }
+
+  .admin-audit-footer {
+    @apply flex flex-wrap items-center justify-between gap-2 text-xs;
+    color: var(--text-secondary);
+  }
+
+  @container (inline-size < 42rem) {
+    .admin-audit-table,
+    .admin-audit-table thead,
+    .admin-audit-table tbody,
+    .admin-audit-table tr,
+    .admin-audit-table th,
+    .admin-audit-table td {
+      display: block;
+    }
+
+    .admin-audit-table thead {
+      display: none;
+    }
+
+    .admin-audit-table tbody tr {
+      @apply grid gap-1.5 p-3;
+      border-block-end: 1px solid var(--border-hairline);
+    }
+
+    .admin-audit-table tbody tr:last-child {
+      border-block-end: 0;
+    }
+
+    .admin-audit-table tbody th {
+      @apply p-0 text-xs;
+      color: var(--text-secondary);
+      border-block-end: 0;
+    }
+
+    .admin-audit-table tbody td {
+      @apply flex flex-wrap items-baseline justify-between gap-2 p-0;
+      border-block-end: 0;
+    }
+
+    .admin-audit-table tbody td::before {
+      content: attr(data-label);
+      color: var(--text-secondary);
+      @apply text-xs font-medium;
+    }
+  }
+
+  @media (width < 768px) {
+    .admin-audit-filter-form .account-field {
+      max-inline-size: none;
+    }
+  }
+}

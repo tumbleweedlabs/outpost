@@ -9,7 +9,6 @@ import (
 	"errors"
 	"fmt"
 	netmail "net/mail"
-	"net/netip"
 	"regexp"
 	"strings"
 	"time"
@@ -19,6 +18,7 @@ import (
 	"github.com/tumbleweedlabs/outpost/internal/db"
 	"github.com/tumbleweedlabs/outpost/internal/db/sqlcgen"
 	"github.com/tumbleweedlabs/outpost/internal/id"
+	"github.com/tumbleweedlabs/outpost/internal/outbound"
 	"github.com/tumbleweedlabs/outpost/internal/pagination"
 	wsync "github.com/tumbleweedlabs/outpost/internal/sync"
 )
@@ -41,7 +41,6 @@ const (
 
 var (
 	colorHexPattern = regexp.MustCompile(`^#[0-9a-fA-F]{6}$`)
-	hostNamePattern = regexp.MustCompile(`^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`)
 
 	// ErrAccountNotFound indicates no Mail Account with the given ID exists in the Workspace.
 	ErrAccountNotFound = errors.New("Mail Account not found.")
@@ -867,53 +866,21 @@ func normalizeCreateAccount(in CreateAccountParams) (CreateAccountParams, string
 	return out, pinnedSHA, nil
 }
 
+// validateEndpoint applies the shared mail server check and words its errors
+// for a Mail Account.
 func validateEndpoint(rawHost string, port int, security string) (string, int, error) {
-	host := strings.ToLower(strings.TrimSpace(rawHost))
-	if strings.HasPrefix(host, "[") && strings.HasSuffix(host, "]") {
-		host = host[1 : len(host)-1]
-	}
-	host = strings.TrimSuffix(host, ".")
-	if host == "" || len(host) > 253 || strings.ContainsAny(host, " \t\r\n/@") {
-		return "", 0, fmt.Errorf("%w: enter a valid server host name or IP address", ErrInvalidAccount)
-	}
-	if port < 1 || port > 65535 {
-		return "", 0, fmt.Errorf("%w: port must be between 1 and 65535", ErrInvalidAccount)
-	}
-	ip, ipErr := netip.ParseAddr(host)
-	if ipErr != nil && strings.Contains(host, ":") {
-		return "", 0, fmt.Errorf("%w: enter a valid server host name or IP address", ErrInvalidAccount)
-	}
-	switch security {
-	case SecurityTLS, SecurityStartTLS:
-		if ipErr == nil {
-			ip = ip.Unmap()
-			if ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() || !ip.IsGlobalUnicast() || ip.Zone() != "" {
-				return "", 0, ErrMailDestinationBlocked
-			}
-			return ip.String(), port, nil
-		}
-		if !hostNamePattern.MatchString(host) ||
-			strings.HasSuffix(host, ".localhost") ||
-			strings.HasSuffix(host, ".localdomain") ||
-			host == "metadata.google.internal" ||
-			host == "instance-data.ec2.internal" {
-			return "", 0, ErrMailDestinationBlocked
-		}
+	host, port, err := outbound.MailEndpoint(rawHost, port, security)
+	switch {
+	case err == nil:
 		return host, port, nil
-
-	case SecurityLocalBridge:
-		if ipErr == nil {
-			ip = ip.Unmap()
-			if !ip.IsValid() || ip.Zone() != "" || !ip.IsLoopback() {
-				return "", 0, fmt.Errorf("%w: Local bridge only allows loopback addresses (127.0.0.1, ::1, or localhost)", ErrMailDestinationBlocked)
-			}
-			return ip.String(), port, nil
-		}
-		if host == "localhost" || (strings.HasSuffix(host, ".localhost") && hostNamePattern.MatchString(host)) {
-			return host, port, nil
-		}
+	case errors.Is(err, outbound.ErrEndpointHost):
+		return "", 0, fmt.Errorf("%w: enter a valid server host name or IP address", ErrInvalidAccount)
+	case errors.Is(err, outbound.ErrEndpointPort):
+		return "", 0, fmt.Errorf("%w: port must be between 1 and 65535", ErrInvalidAccount)
+	case errors.Is(err, outbound.ErrEndpointBlocked):
+		return "", 0, ErrMailDestinationBlocked
+	case errors.Is(err, outbound.ErrEndpointNotLoopback):
 		return "", 0, fmt.Errorf("%w: Local bridge only allows loopback addresses (127.0.0.1, ::1, or localhost)", ErrMailDestinationBlocked)
-
 	default:
 		return "", 0, fmt.Errorf("%w: choose TLS, STARTTLS, or Local bridge", ErrInvalidAccount)
 	}

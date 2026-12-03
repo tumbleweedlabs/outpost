@@ -74,6 +74,656 @@
         ],
         "type": "object"
       },
+      "AdminAuditLogEntry": {
+        "additionalProperties": false,
+        "properties": {
+          "action": {
+            "description": "Audited security or administration action name.",
+            "type": "string"
+          },
+          "actor_email": {
+            "description": "Current email address of the acting User when actor_type is user and the account exists.",
+            "type": "string"
+          },
+          "actor_id": {
+            "description": "Actor identifier (User ID, cli, env, system component, or anonymous).",
+            "type": "string"
+          },
+          "actor_type": {
+            "description": "Actor category (user, cli, env, system, anonymous).",
+            "type": "string"
+          },
+          "actor_username": {
+            "description": "Current username of the acting User when actor_type is user and the account exists.",
+            "type": "string"
+          },
+          "client_ip": {
+            "description": "Trusted client IP observed when the event occurred.",
+            "type": "string"
+          },
+          "created_at": {
+            "description": "Event timestamp (UTC RFC 3339).",
+            "format": "date-time",
+            "type": "string"
+          },
+          "id": {
+            "description": "Type-prefixed UUIDv7 audit log identifier (aud_...).",
+            "type": "string"
+          },
+          "metadata": {
+            "description": "Redacted structured event metadata."
+          },
+          "target_id": {
+            "description": "Optional target resource identifier.",
+            "type": "string"
+          },
+          "target_type": {
+            "description": "Optional target resource kind.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "actor_type",
+          "actor_id",
+          "action",
+          "metadata",
+          "created_at"
+        ],
+        "type": "object"
+      },
+      "AdminAuditLogPage": {
+        "additionalProperties": false,
+        "properties": {
+          "actions": {
+            "description": "Distinct audit action names currently recorded on the Instance, sorted alphabetically. Populated on the first page (when cursor is omitted).",
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "has_more": {
+            "description": "True when additional entries exist beyond this page.",
+            "type": "boolean"
+          },
+          "items": {
+            "description": "Audit log entries in this page, newest first.",
+            "items": {
+              "$ref": "#/components/schemas/AdminAuditLogEntry"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "next_cursor": {
+            "description": "Opaque cursor for fetching the next page, or null when no more entries exist.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "retention_days": {
+            "description": "Configured retention period in days before old entries are pruned.",
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "items",
+          "next_cursor",
+          "has_more",
+          "actions",
+          "retention_days"
+        ],
+        "type": "object"
+      },
+      "AdminAuthExpiredEvent": {
+        "additionalProperties": false,
+        "properties": {
+          "reason": {
+            "description": "Reason the Admin stream closed due to credential expiration.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "reason"
+        ],
+        "type": "object"
+      },
+      "AdminBackupItem": {
+        "additionalProperties": false,
+        "properties": {
+          "archive": {
+            "description": "Archive filename on server disk, or run label for a failed run with no archive.",
+            "type": "string"
+          },
+          "created_at": {
+            "description": "Backup or run timestamp (UTC RFC 3339).",
+            "format": "date-time",
+            "type": "string"
+          },
+          "database_sha256": {
+            "description": "SHA-256 hex digest of the database snapshot inside the archive.",
+            "type": "string"
+          },
+          "detail": {
+            "description": "Failure summary or manifest error when status is failed.",
+            "type": "string"
+          },
+          "id": {
+            "description": "Type-prefixed UUIDv7 backup identifier (bak_...).",
+            "type": "string"
+          },
+          "job_id": {
+            "description": "Background job ID when produced by a scheduled or Admin-triggered job.",
+            "type": "string"
+          },
+          "kind": {
+            "description": "Backup category.",
+            "enum": [
+              "scheduled",
+              "manual",
+              "pre-migration"
+            ],
+            "type": "string"
+          },
+          "on_disk": {
+            "description": "True when the archive file is currently present in the backups directory.",
+            "type": "boolean"
+          },
+          "outpost_version": {
+            "description": "Outpost version recorded in the archive manifest.",
+            "type": "string"
+          },
+          "schema_version": {
+            "description": "Database schema version recorded in the archive or pre-migration snapshot.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "size_bytes": {
+            "description": "Archive size in bytes on disk (0 for failed runs without an archive).",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "status": {
+            "description": "Whether the archive or backup run succeeded or failed.",
+            "enum": [
+              "succeeded",
+              "failed"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "archive",
+          "kind",
+          "status",
+          "size_bytes",
+          "created_at",
+          "on_disk"
+        ],
+        "type": "object"
+      },
+      "AdminBackupSchedule": {
+        "additionalProperties": false,
+        "properties": {
+          "backup_dir": {
+            "description": "Server filesystem directory where backup archives are written.",
+            "type": "string"
+          },
+          "enabled": {
+            "description": "True when automatic scheduled backups are enabled.",
+            "type": "boolean"
+          },
+          "enabled_source": {
+            "description": "Configuration layer supplying backup.schedule_enabled.",
+            "enum": [
+              "env",
+              "toml",
+              "default"
+            ],
+            "type": "string"
+          },
+          "interval_hours": {
+            "description": "Hours between automatic scheduled backups (default 24).",
+            "format": "int64",
+            "minimum": 1,
+            "type": "integer"
+          },
+          "interval_hours_source": {
+            "description": "Configuration layer supplying backup.schedule_interval_hours.",
+            "enum": [
+              "env",
+              "toml",
+              "default"
+            ],
+            "type": "string"
+          },
+          "keep_pre_migration": {
+            "description": "Newest pre-migration copies kept by automatic pruning (default 5).",
+            "format": "int64",
+            "minimum": 1,
+            "type": "integer"
+          },
+          "keep_pre_migration_source": {
+            "description": "Configuration layer supplying backup.keep_pre_migration.",
+            "enum": [
+              "env",
+              "toml",
+              "default"
+            ],
+            "type": "string"
+          },
+          "keep_scheduled": {
+            "description": "Newest scheduled backups kept by automatic pruning (default 7).",
+            "format": "int64",
+            "minimum": 1,
+            "type": "integer"
+          },
+          "keep_scheduled_source": {
+            "description": "Configuration layer supplying backup.keep_scheduled.",
+            "enum": [
+              "env",
+              "toml",
+              "default"
+            ],
+            "type": "string"
+          },
+          "last_scheduled_run": {
+            "$ref": "#/components/schemas/AdminBackupScheduledRun",
+            "description": "Most recently recorded scheduled backup run result, omitted if none has run yet."
+          },
+          "next_run_at": {
+            "description": "Next scheduled backup run timestamp (UTC RFC 3339) when scheduled backups are enabled.",
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "required": [
+          "enabled",
+          "interval_hours",
+          "keep_scheduled",
+          "keep_pre_migration",
+          "backup_dir",
+          "enabled_source",
+          "interval_hours_source",
+          "keep_scheduled_source",
+          "keep_pre_migration_source"
+        ],
+        "type": "object"
+      },
+      "AdminBackupScheduledRun": {
+        "additionalProperties": false,
+        "properties": {
+          "archive_name": {
+            "description": "Archive filename written on server disk when the run succeeded.",
+            "type": "string"
+          },
+          "error": {
+            "description": "Failure summary when status is failed.",
+            "type": "string"
+          },
+          "finished_at": {
+            "description": "Timestamp when the run finished (UTC RFC 3339).",
+            "format": "date-time",
+            "type": "string"
+          },
+          "id": {
+            "description": "Type-prefixed UUIDv7 backup run identifier (bak_...).",
+            "type": "string"
+          },
+          "pruned_count": {
+            "description": "Number of older backups removed by pruning after this run.",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "size_bytes": {
+            "description": "Archive size in bytes (0 when failed).",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "started_at": {
+            "description": "Timestamp when the run started (UTC RFC 3339).",
+            "format": "date-time",
+            "type": "string"
+          },
+          "status": {
+            "description": "Outcome of the scheduled backup run.",
+            "enum": [
+              "succeeded",
+              "failed"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "status",
+          "size_bytes",
+          "pruned_count",
+          "started_at",
+          "finished_at"
+        ],
+        "type": "object"
+      },
+      "AdminBackupTriggerResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "created_at": {
+            "description": "Timestamp when the backup job was enqueued (UTC RFC 3339).",
+            "format": "date-time",
+            "type": "string"
+          },
+          "job_id": {
+            "description": "Type-prefixed UUIDv7 identifier of the enqueued backup job (job_...).",
+            "type": "string"
+          },
+          "kind": {
+            "description": "Backup kind being created.",
+            "enum": [
+              "manual"
+            ],
+            "type": "string"
+          },
+          "status": {
+            "description": "Current status of the backup job.",
+            "enum": [
+              "queued",
+              "running",
+              "succeeded",
+              "failed",
+              "cancelled"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "job_id",
+          "kind",
+          "status",
+          "created_at"
+        ],
+        "type": "object"
+      },
+      "AdminBackupsListResponseBody": {
+        "additionalProperties": false,
+        "properties": {
+          "has_more": {
+            "description": "True when additional backup entries exist beyond this page.",
+            "type": "boolean"
+          },
+          "items": {
+            "description": "Backup archives on disk and recorded failed runs, newest first.",
+            "items": {
+              "$ref": "#/components/schemas/AdminBackupItem"
+            },
+            "type": "array"
+          },
+          "next_cursor": {
+            "description": "Opaque cursor for fetching the next page, or null when no more items exist.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "schedule": {
+            "$ref": "#/components/schemas/AdminBackupSchedule",
+            "description": "Read-only infrastructure backup schedule, retention settings, and last scheduled run state."
+          }
+        },
+        "required": [
+          "schedule",
+          "items",
+          "next_cursor",
+          "has_more"
+        ],
+        "type": "object"
+      },
+      "AdminEventEnvelope": {
+        "description": "Union of JSON event data payloads emitted on GET /api/v1/admin/events (event: log.entry, system.overview, system.reading, job.updated, backup.updated, auth.expired).",
+        "oneOf": [
+          {
+            "$ref": "#/components/schemas/LogEntry"
+          },
+          {
+            "$ref": "#/components/schemas/SystemOverview"
+          },
+          {
+            "$ref": "#/components/schemas/SystemReading"
+          },
+          {
+            "$ref": "#/components/schemas/AdminAuthExpiredEvent"
+          },
+          {
+            "$ref": "#/components/schemas/AdminJobUpdatedEvent"
+          }
+        ],
+        "title": "AdminEventEnvelope"
+      },
+      "AdminJob": {
+        "additionalProperties": false,
+        "properties": {
+          "attempts": {
+            "description": "Number of execution attempts made so far.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "cancel_requested": {
+            "description": "True when a running job has been marked to stop at its next checkpoint.",
+            "type": "boolean"
+          },
+          "cancel_requested_at": {
+            "description": "Timestamp when cancellation was requested for a running job (UTC RFC 3339).",
+            "format": "date-time",
+            "type": "string"
+          },
+          "created_at": {
+            "description": "Creation timestamp (UTC RFC 3339).",
+            "format": "date-time",
+            "type": "string"
+          },
+          "error_summary": {
+            "description": "Redacted error summary when retrying or failed. Never contains secrets or Workspace content.",
+            "type": "string"
+          },
+          "id": {
+            "description": "Type-prefixed UUIDv7 job identifier (job_...).",
+            "type": "string"
+          },
+          "kind": {
+            "description": "Background job kind (for example mail.sync or maintenance.prune_audit_logs).",
+            "type": "string"
+          },
+          "max_attempts": {
+            "description": "Maximum attempts allowed for this job.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "queue": {
+            "description": "Worker queue (pool) executing this job (io or maintenance).",
+            "type": "string"
+          },
+          "run_at": {
+            "description": "Next scheduled execution time (UTC RFC 3339).",
+            "format": "date-time",
+            "type": "string"
+          },
+          "status": {
+            "description": "Current lifecycle state of the job.",
+            "enum": [
+              "queued",
+              "running",
+              "succeeded",
+              "failed",
+              "cancelled"
+            ],
+            "type": "string"
+          },
+          "updated_at": {
+            "description": "Last state transition timestamp (UTC RFC 3339).",
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "kind",
+          "queue",
+          "status",
+          "attempts",
+          "max_attempts",
+          "cancel_requested",
+          "run_at",
+          "created_at",
+          "updated_at"
+        ],
+        "type": "object"
+      },
+      "AdminJobQueueCounts": {
+        "additionalProperties": false,
+        "properties": {
+          "cancelled": {
+            "description": "Number of cancelled jobs.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "failed": {
+            "description": "Number of failed jobs.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "queue": {
+            "description": "Worker queue (pool) name, such as io or maintenance.",
+            "type": "string"
+          },
+          "queued": {
+            "description": "Number of queued jobs waiting to run.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "running": {
+            "description": "Number of currently running jobs.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "succeeded": {
+            "description": "Number of succeeded jobs.",
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "queue",
+          "queued",
+          "running",
+          "failed",
+          "cancelled",
+          "succeeded"
+        ],
+        "type": "object"
+      },
+      "AdminJobQueuesResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "queues": {
+            "description": "Per-queue background job counts broken down by state.",
+            "items": {
+              "$ref": "#/components/schemas/AdminJobQueueCounts"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "queues"
+        ],
+        "type": "object"
+      },
+      "AdminJobUpdatedEvent": {
+        "additionalProperties": false,
+        "properties": {
+          "job": {
+            "$ref": "#/components/schemas/AdminJob",
+            "description": "Updated privacy-safe job summary."
+          },
+          "queues": {
+            "description": "Updated per-queue job counts across the Instance.",
+            "items": {
+              "$ref": "#/components/schemas/AdminJobQueueCounts"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "job"
+        ],
+        "type": "object"
+      },
+      "AdminJobsPage": {
+        "additionalProperties": false,
+        "properties": {
+          "has_more": {
+            "description": "True when additional jobs exist beyond this page.",
+            "type": "boolean"
+          },
+          "items": {
+            "description": "Background jobs matching the selected filters in this page, newest updated first.",
+            "items": {
+              "$ref": "#/components/schemas/AdminJob"
+            },
+            "type": "array"
+          },
+          "next_cursor": {
+            "description": "Opaque keyset pagination cursor for the next page, or null when no more jobs exist.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "queues": {
+            "description": "Per-queue background job counts broken down by state.",
+            "items": {
+              "$ref": "#/components/schemas/AdminJobQueueCounts"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "queues",
+          "items",
+          "next_cursor",
+          "has_more"
+        ],
+        "type": "object"
+      },
+      "AdminSearchReindexRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "pillar": {
+            "description": "Search pillar to rebuild (all, drive, notes, calendar, contacts, or mail). Omit or pass all to rebuild every pillar.",
+            "enum": [
+              "all",
+              "drive",
+              "notes",
+              "calendar",
+              "contacts",
+              "mail"
+            ],
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
       "AdminSettingsOutputBody": {
         "additionalProperties": false,
         "properties": {
@@ -157,6 +807,96 @@
           "status",
           "total_bytes",
           "categories"
+        ],
+        "type": "object"
+      },
+      "AdminSystemLogsResponseBody": {
+        "additionalProperties": false,
+        "properties": {
+          "capacity": {
+            "description": "Maximum number of entries retained in the in-memory log tail buffer.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "entries": {
+            "description": "Redacted log entries matching the filter in chronological order (oldest to newest).",
+            "items": {
+              "$ref": "#/components/schemas/LogEntry"
+            },
+            "type": "array"
+          },
+          "latest_seq": {
+            "description": "Sequence number of the newest recorded log entry, or 0 when empty.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "subsystems": {
+            "description": "Sorted list of subsystems currently present in the in-memory log tail buffer.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "total_buffered": {
+            "description": "Total number of entries currently held in the in-memory log tail buffer.",
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "entries",
+          "subsystems",
+          "capacity",
+          "total_buffered",
+          "latest_seq"
+        ],
+        "type": "object"
+      },
+      "AdminSystemReadingsResponseBody": {
+        "additionalProperties": false,
+        "properties": {
+          "capacity": {
+            "description": "Maximum number of readings retained in the 24-hour in-memory ring buffer (1,440).",
+            "format": "int64",
+            "minimum": 1,
+            "type": "integer"
+          },
+          "interval_seconds": {
+            "description": "Sampling cadence in seconds (60).",
+            "format": "int64",
+            "minimum": 1,
+            "type": "integer"
+          },
+          "latest_seq": {
+            "description": "Sequence number of the newest recorded reading, or 0 when the buffer is empty.",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "readings": {
+            "description": "In-memory monitoring readings in chronological order (oldest to newest). History starts fresh after every restart.",
+            "items": {
+              "$ref": "#/components/schemas/SystemReading"
+            },
+            "type": "array"
+          },
+          "started_at": {
+            "description": "Timestamp when the monitoring sampler started (UTC RFC 3339).",
+            "format": "date-time",
+            "type": "string"
+          },
+          "totals": {
+            "$ref": "#/components/schemas/SystemTotals",
+            "description": "Monotonic running totals accumulated since start-up."
+          }
+        },
+        "required": [
+          "readings",
+          "capacity",
+          "interval_seconds",
+          "started_at",
+          "latest_seq",
+          "totals"
         ],
         "type": "object"
       },
@@ -3825,6 +4565,86 @@
         ],
         "type": "object"
       },
+      "LocalStorageSpace": {
+        "additionalProperties": false,
+        "properties": {
+          "available": {
+            "description": "True when filesystem space statistics could be read.",
+            "type": "boolean"
+          },
+          "free_bytes": {
+            "description": "Bytes available to the Outpost process on the local filesystem.",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "path": {
+            "description": "Local directory path inspected for filesystem space.",
+            "type": "string"
+          },
+          "total_bytes": {
+            "description": "Total capacity in bytes of the local filesystem.",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "path",
+          "available",
+          "free_bytes",
+          "total_bytes"
+        ],
+        "type": "object"
+      },
+      "LogEntry": {
+        "additionalProperties": false,
+        "properties": {
+          "attrs": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "description": "Structured attributes attached to the record, built from an allowlist: numbers, matched route patterns, Outpost IDs and a fixed set of Outpost-written values are shown; errors appear as an allowlisted summary; any other value is replaced with [REDACTED].",
+            "type": "object"
+          },
+          "level": {
+            "description": "Normalized log severity level.",
+            "enum": [
+              "debug",
+              "info",
+              "warn",
+              "error"
+            ],
+            "type": "string"
+          },
+          "message": {
+            "description": "Log message.",
+            "type": "string"
+          },
+          "seq": {
+            "description": "Monotonic sequence number assigned to this entry since process start.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "subsystem": {
+            "description": "Outpost subsystem that emitted the record.",
+            "type": "string"
+          },
+          "time": {
+            "description": "Timestamp when the log record was emitted (UTC RFC 3339).",
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "required": [
+          "seq",
+          "time",
+          "level",
+          "subsystem",
+          "message"
+        ],
+        "type": "object"
+      },
       "LoginRequestBody": {
         "additionalProperties": false,
         "properties": {
@@ -6372,6 +7192,39 @@
           "auto_generated",
           "confirmed",
           "show_warning"
+        ],
+        "type": "object"
+      },
+      "MediaToolStatus": {
+        "additionalProperties": false,
+        "properties": {
+          "active": {
+            "description": "True when Outpost can run this tool on the current platform.",
+            "type": "boolean"
+          },
+          "detail": {
+            "description": "Plain-language summary of what is enabled or unavailable.",
+            "type": "string"
+          },
+          "found": {
+            "description": "True when the required CLI binaries were found on PATH.",
+            "type": "boolean"
+          },
+          "name": {
+            "description": "Optional media tool name.",
+            "enum": [
+              "ffmpeg",
+              "libvips",
+              "poppler"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "found",
+          "active",
+          "detail"
         ],
         "type": "object"
       },
@@ -9485,6 +10338,135 @@
         ],
         "type": "object"
       },
+      "SMTPSettingsPatch": {
+        "additionalProperties": false,
+        "properties": {
+          "from_address": {
+            "description": "Bare email address used as the envelope and header From address.",
+            "maxLength": 254,
+            "type": "string"
+          },
+          "host": {
+            "description": "Outbound SMTP hostname or IP address. Send an empty string to disable outbound SMTP.",
+            "maxLength": 253,
+            "type": "string"
+          },
+          "password": {
+            "description": "Optional SMTP authentication password. Send an empty string to clear a stored password.",
+            "maxLength": 4096,
+            "type": "string",
+            "writeOnly": true
+          },
+          "port": {
+            "description": "Outbound SMTP TCP port (1 to 65535).",
+            "format": "int64",
+            "maximum": 65535,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "security": {
+            "description": "Connection security mode: tls, starttls, or local_bridge (loopback-only plain TCP).",
+            "enum": [
+              "tls",
+              "starttls",
+              "local_bridge"
+            ],
+            "type": "string"
+          },
+          "username": {
+            "description": "Optional SMTP authentication username. Leave empty for unauthenticated relays.",
+            "maxLength": 320,
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "SMTPSettingsView": {
+        "additionalProperties": false,
+        "properties": {
+          "configured": {
+            "description": "True when both host and from_address are set.",
+            "type": "boolean"
+          },
+          "from_address": {
+            "description": "Effective envelope and header From email address.",
+            "type": "string"
+          },
+          "host": {
+            "description": "Effective outbound SMTP hostname or IP address.",
+            "type": "string"
+          },
+          "managed_fields": {
+            "description": "Field names overridden by OUTPOST_SMTP_* environment variables or outpost.toml.",
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "password_set": {
+            "description": "True when an SMTP password is configured.",
+            "type": "boolean"
+          },
+          "port": {
+            "description": "Effective outbound SMTP TCP port.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "security": {
+            "description": "Effective connection security mode.",
+            "enum": [
+              "tls",
+              "starttls",
+              "local_bridge"
+            ],
+            "type": "string"
+          },
+          "username": {
+            "description": "Effective SMTP authentication username.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "configured",
+          "host",
+          "port",
+          "security",
+          "username",
+          "password_set",
+          "from_address",
+          "managed_fields"
+        ],
+        "type": "object"
+      },
+      "SMTPTestEmailResult": {
+        "additionalProperties": false,
+        "properties": {
+          "error": {
+            "description": "Plain-English failure summary when ok is false.",
+            "type": "string"
+          },
+          "ok": {
+            "description": "True when the SMTP server accepted the test email.",
+            "type": "boolean"
+          },
+          "recipient": {
+            "description": "Signed-in Admin email address the test email was sent to.",
+            "type": "string"
+          },
+          "server_response": {
+            "description": "Reply reported by the mail server, including any refusal code and text.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "ok",
+          "recipient"
+        ],
+        "type": "object"
+      },
       "SMTPTestResult": {
         "additionalProperties": false,
         "properties": {
@@ -9764,6 +10746,39 @@
         },
         "required": [
           "items"
+        ],
+        "type": "object"
+      },
+      "ScheduledBackupStatus": {
+        "additionalProperties": false,
+        "properties": {
+          "error": {
+            "description": "Sanitized single-line failure summary when status is failed.",
+            "type": "string"
+          },
+          "finished_at": {
+            "description": "Timestamp when the run finished (UTC RFC 3339).",
+            "format": "date-time",
+            "type": "string"
+          },
+          "started_at": {
+            "description": "Timestamp when the run started (UTC RFC 3339).",
+            "format": "date-time",
+            "type": "string"
+          },
+          "status": {
+            "description": "Outcome of the most recent scheduled backup run.",
+            "enum": [
+              "succeeded",
+              "failed"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "status",
+          "started_at",
+          "finished_at"
         ],
         "type": "object"
       },
@@ -10463,6 +11478,69 @@
         "required": [
           "step_up_at",
           "step_up_expires_at"
+        ],
+        "type": "object"
+      },
+      "StorageBackendStatus": {
+        "additionalProperties": false,
+        "properties": {
+          "detail": {
+            "description": "Plain-language status or redacted failure summary.",
+            "type": "string"
+          },
+          "id": {
+            "description": "Stable backend identifier (e.g. default, local:\u003cslug\u003e, s3:\u003cslug\u003e).",
+            "type": "string"
+          },
+          "kind": {
+            "description": "Storage Backend driver kind.",
+            "enum": [
+              "local",
+              "s3"
+            ],
+            "type": "string"
+          },
+          "latency_ms": {
+            "description": "Elapsed duration of the reachability check in milliseconds.",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "name": {
+            "description": "Human-readable backend label.",
+            "type": "string"
+          },
+          "reachable": {
+            "description": "True when the live reachability check succeeded.",
+            "type": "boolean"
+          },
+          "scope": {
+            "description": "Whether this is the Instance default or a per-Workspace override.",
+            "enum": [
+              "default",
+              "workspace"
+            ],
+            "type": "string"
+          },
+          "target": {
+            "description": "Local directory path or S3 endpoint/bucket location (never credentials).",
+            "type": "string"
+          },
+          "writable": {
+            "description": "True when the backend appears writable.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "kind",
+          "scope",
+          "target",
+          "reachable",
+          "writable",
+          "latency_ms",
+          "detail"
         ],
         "type": "object"
       },
@@ -11595,6 +12673,416 @@
         ],
         "type": "object"
       },
+      "SystemOverview": {
+        "additionalProperties": false,
+        "properties": {
+          "backups_bytes": {
+            "description": "Total on-disk size in bytes of files inside the configured backups directory (0 when absent).",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "database_bytes": {
+            "description": "Total on-disk size in bytes of the SQLite database including WAL and SHM files.",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "database_ok": {
+            "description": "True when SQLite reader and writer pools respond to ping.",
+            "type": "boolean"
+          },
+          "goroutines": {
+            "description": "Current number of live Go goroutines.",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "heap_alloc_bytes": {
+            "description": "Current allocated Go heap memory in bytes.",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "last_scheduled_backup": {
+            "$ref": "#/components/schemas/ScheduledBackupStatus",
+            "description": "Most recently recorded scheduled backup run when scheduled backups are enabled, omitted when scheduled backups are disabled or none has run yet."
+          },
+          "local_storage": {
+            "$ref": "#/components/schemas/LocalStorageSpace",
+            "description": "Free and total space on the local filesystem holding Instance storage."
+          },
+          "media_tools": {
+            "description": "Detection status of optional external media CLI tools (ffmpeg, libvips, poppler).",
+            "items": {
+              "$ref": "#/components/schemas/MediaToolStatus"
+            },
+            "type": "array"
+          },
+          "started_at": {
+            "description": "Timestamp when the Instance started (UTC RFC 3339).",
+            "format": "date-time",
+            "type": "string"
+          },
+          "status": {
+            "description": "Overall Instance health status.",
+            "enum": [
+              "healthy",
+              "degraded",
+              "unhealthy"
+            ],
+            "type": "string"
+          },
+          "storage_backends": {
+            "description": "Live reachability status for every configured Storage Backend.",
+            "items": {
+              "$ref": "#/components/schemas/StorageBackendStatus"
+            },
+            "type": "array"
+          },
+          "uptime_seconds": {
+            "description": "Elapsed uptime in whole seconds since Instance startup.",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "user_storage": {
+            "description": "Per-User indexed storage totals broken down by standard category (totals only, never file or custom folder names).",
+            "items": {
+              "$ref": "#/components/schemas/UserStorageSummary"
+            },
+            "type": "array"
+          },
+          "version": {
+            "description": "Running Outpost server version.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "status",
+          "database_ok",
+          "version",
+          "started_at",
+          "uptime_seconds",
+          "goroutines",
+          "heap_alloc_bytes",
+          "database_bytes",
+          "backups_bytes",
+          "local_storage",
+          "media_tools",
+          "storage_backends",
+          "user_storage"
+        ],
+        "type": "object"
+      },
+      "SystemReading": {
+        "additionalProperties": false,
+        "properties": {
+          "backups_bytes": {
+            "description": "Total on-disk size in bytes of files inside the backups directory.",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "bytes_in": {
+            "description": "HTTP request body bytes received during this interval.",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "bytes_in_per_min": {
+            "description": "HTTP ingress rate in bytes per minute over this interval.",
+            "format": "double",
+            "minimum": 0,
+            "type": "number"
+          },
+          "bytes_out": {
+            "description": "HTTP response body bytes sent during this interval.",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "bytes_out_per_min": {
+            "description": "HTTP egress rate in bytes per minute over this interval.",
+            "format": "double",
+            "minimum": 0,
+            "type": "number"
+          },
+          "cpu_percent": {
+            "description": "Average process processor utilization over the interval normalized to total logical CPUs (0–100%).",
+            "format": "double",
+            "maximum": 100,
+            "minimum": 0,
+            "type": "number"
+          },
+          "database_bytes": {
+            "description": "On-disk size in bytes of the SQLite database including WAL and SHM files.",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "goroutines": {
+            "description": "Live Go goroutine count.",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "heap_alloc_bytes": {
+            "description": "Allocated Go heap memory in bytes.",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "interval_seconds": {
+            "description": "Elapsed wall-clock seconds since the previous reading (0 for the start-up reading).",
+            "format": "double",
+            "minimum": 0,
+            "type": "number"
+          },
+          "local_free_bytes": {
+            "description": "Free bytes available on local storage.",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "local_storage_available": {
+            "description": "True when local filesystem free-space stats could be read.",
+            "type": "boolean"
+          },
+          "local_total_bytes": {
+            "description": "Total capacity in bytes of local storage.",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "recorded_at": {
+            "description": "Timestamp when this reading was captured (UTC RFC 3339).",
+            "format": "date-time",
+            "type": "string"
+          },
+          "requests_2xx": {
+            "description": "HTTP 2xx responses during this interval.",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "requests_3xx": {
+            "description": "HTTP 3xx responses during this interval.",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "requests_4xx": {
+            "description": "HTTP 4xx responses during this interval.",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "requests_5xx": {
+            "description": "HTTP 5xx responses during this interval.",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "requests_other": {
+            "description": "HTTP responses outside 2xx–5xx during this interval.",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "requests_per_min": {
+            "description": "Total HTTP request rate in requests per minute over this interval.",
+            "format": "double",
+            "minimum": 0,
+            "type": "number"
+          },
+          "rss_bytes": {
+            "description": "Process resident memory size in bytes.",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "seq": {
+            "description": "Monotonic in-memory reading sequence number since Instance start-up (starts at 1 for the start-up reading).",
+            "format": "int64",
+            "minimum": 1,
+            "type": "integer"
+          },
+          "sync_calendar_items": {
+            "description": "Background Calendar sync items processed during this interval.",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "sync_contacts_items": {
+            "description": "Background Contacts sync items processed during this interval.",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "sync_errors": {
+            "description": "Background sync errors recorded during this interval.",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "sync_items": {
+            "description": "Total background sync items processed during this interval.",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "sync_items_per_min": {
+            "description": "Background sync throughput in items per minute over this interval.",
+            "format": "double",
+            "minimum": 0,
+            "type": "number"
+          },
+          "sync_mail_items": {
+            "description": "Background Mail sync items processed during this interval.",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "uptime_seconds": {
+            "description": "Elapsed Instance uptime in whole seconds.",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "seq",
+          "recorded_at",
+          "interval_seconds",
+          "uptime_seconds",
+          "cpu_percent",
+          "rss_bytes",
+          "heap_alloc_bytes",
+          "goroutines",
+          "database_bytes",
+          "backups_bytes",
+          "local_storage_available",
+          "local_free_bytes",
+          "local_total_bytes",
+          "bytes_in",
+          "bytes_out",
+          "bytes_in_per_min",
+          "bytes_out_per_min",
+          "requests_2xx",
+          "requests_3xx",
+          "requests_4xx",
+          "requests_5xx",
+          "requests_other",
+          "requests_per_min",
+          "sync_mail_items",
+          "sync_calendar_items",
+          "sync_contacts_items",
+          "sync_items",
+          "sync_errors",
+          "sync_items_per_min"
+        ],
+        "type": "object"
+      },
+      "SystemTotals": {
+        "additionalProperties": false,
+        "properties": {
+          "bytes_in": {
+            "description": "Total HTTP request body bytes received since start-up.",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "bytes_out": {
+            "description": "Total HTTP response body bytes sent since start-up.",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "cpu_time_seconds": {
+            "description": "Cumulative process CPU time (user + system) in seconds as of the latest reading.",
+            "format": "double",
+            "minimum": 0,
+            "type": "number"
+          },
+          "requests_2xx": {
+            "description": "Total HTTP 2xx responses since start-up.",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "requests_3xx": {
+            "description": "Total HTTP 3xx responses since start-up.",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "requests_4xx": {
+            "description": "Total HTTP 4xx responses since start-up.",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "requests_5xx": {
+            "description": "Total HTTP 5xx responses since start-up.",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "requests_other": {
+            "description": "Total HTTP responses outside 2xx–5xx since start-up.",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "sync_calendar_items": {
+            "description": "Total Calendar items processed by background sync since start-up.",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "sync_contacts_items": {
+            "description": "Total Contacts items processed by background sync since start-up.",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "sync_errors": {
+            "description": "Total background sync errors recorded since start-up.",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "sync_items": {
+            "description": "Total background sync items processed across Mail, Calendar, and Contacts since start-up.",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "sync_mail_items": {
+            "description": "Total Mail items processed by background sync since start-up.",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "requests_2xx",
+          "requests_3xx",
+          "requests_4xx",
+          "requests_5xx",
+          "requests_other",
+          "bytes_in",
+          "bytes_out",
+          "sync_mail_items",
+          "sync_calendar_items",
+          "sync_contacts_items",
+          "sync_items",
+          "sync_errors",
+          "cpu_time_seconds"
+        ],
+        "type": "object"
+      },
       "TestMailAccountInputBody": {
         "additionalProperties": false,
         "properties": {
@@ -12164,6 +13652,103 @@
           "totp_enabled",
           "created_at",
           "updated_at"
+        ],
+        "type": "object"
+      },
+      "UserStorageSummary": {
+        "additionalProperties": false,
+        "properties": {
+          "display_name": {
+            "description": "User display name.",
+            "type": "string"
+          },
+          "files_bytes": {
+            "description": "Bytes under Files.",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "music_bytes": {
+            "description": "Bytes under Music.",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "notes_bytes": {
+            "description": "Bytes under Notes.",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "other_bytes": {
+            "description": "Bytes at the Workspace root and in any other folders (aggregated without folder names).",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "photos_bytes": {
+            "description": "Bytes under Photos.",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "status": {
+            "description": "Soft threshold state for this User.",
+            "enum": [
+              "unlimited",
+              "normal",
+              "warning",
+              "exceeded"
+            ],
+            "type": "string"
+          },
+          "threshold_bytes": {
+            "description": "Effective soft storage threshold in bytes (0 means unlimited).",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "total_bytes": {
+            "description": "Total indexed bytes across all categories.",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "trash_bytes": {
+            "description": "Bytes in Trash.",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "user_id": {
+            "description": "Type-prefixed User identifier.",
+            "type": "string"
+          },
+          "username": {
+            "description": "User login handle.",
+            "type": "string"
+          },
+          "videos_bytes": {
+            "description": "Bytes under Videos.",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "user_id",
+          "display_name",
+          "username",
+          "total_bytes",
+          "files_bytes",
+          "photos_bytes",
+          "music_bytes",
+          "videos_bytes",
+          "notes_bytes",
+          "other_bytes",
+          "trash_bytes",
+          "threshold_bytes",
+          "status"
         ],
         "type": "object"
       },
@@ -13897,6 +15482,746 @@
         ]
       }
     },
+    "/api/v1/admin/audit-log": {
+      "get": {
+        "description": "Returns a keyset-paginated, read-only list of security and administration audit entries newest first, with optional action, actor, and date-range filters.",
+        "operationId": "listAdminAuditLog",
+        "parameters": [
+          {
+            "description": "Opaque keyset pagination cursor from a previous response.",
+            "explode": false,
+            "in": "query",
+            "name": "cursor",
+            "schema": {
+              "description": "Opaque keyset pagination cursor from a previous response.",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Maximum number of entries to return (default 50, max 200).",
+            "explode": false,
+            "in": "query",
+            "name": "limit",
+            "schema": {
+              "default": 50,
+              "description": "Maximum number of entries to return (default 50, max 200).",
+              "format": "int64",
+              "maximum": 200,
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          {
+            "description": "Optional exact audit action filter (for example admin.user_created).",
+            "explode": false,
+            "in": "query",
+            "name": "action",
+            "schema": {
+              "description": "Optional exact audit action filter (for example admin.user_created).",
+              "maxLength": 128,
+              "type": "string"
+            }
+          },
+          {
+            "description": "Optional case-insensitive actor filter matching User email, username, display name, actor ID, or actor type (for example cli).",
+            "explode": false,
+            "in": "query",
+            "name": "actor",
+            "schema": {
+              "description": "Optional case-insensitive actor filter matching User email, username, display name, actor ID, or actor type (for example cli).",
+              "maxLength": 254,
+              "type": "string"
+            }
+          },
+          {
+            "description": "Optional inclusive start date (YYYY-MM-DD, interpreted in timezone) or RFC 3339 timestamp.",
+            "explode": false,
+            "in": "query",
+            "name": "from",
+            "schema": {
+              "description": "Optional inclusive start date (YYYY-MM-DD, interpreted in timezone) or RFC 3339 timestamp.",
+              "maxLength": 64,
+              "type": "string"
+            }
+          },
+          {
+            "description": "Optional inclusive end date (YYYY-MM-DD, interpreted in timezone) or RFC 3339 timestamp.",
+            "explode": false,
+            "in": "query",
+            "name": "to",
+            "schema": {
+              "description": "Optional inclusive end date (YYYY-MM-DD, interpreted in timezone) or RFC 3339 timestamp.",
+              "maxLength": 64,
+              "type": "string"
+            }
+          },
+          {
+            "description": "IANA time zone in which date-only from/to filters are interpreted.",
+            "explode": false,
+            "in": "query",
+            "name": "timezone",
+            "schema": {
+              "default": "UTC",
+              "description": "IANA time zone in which date-only from/to filters are interpreted.",
+              "maxLength": 128,
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminAuditLogPage"
+                }
+              }
+            },
+            "description": "OK",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "oauthBearer": []
+          }
+        ],
+        "summary": "List Instance audit log entries",
+        "tags": [
+          "Administration"
+        ]
+      }
+    },
+    "/api/v1/admin/audit-log/export": {
+      "get": {
+        "description": "Streams all audit log entries matching the supplied filters (newest first) as a JSON array or CSV attachment.",
+        "operationId": "exportAdminAuditLog",
+        "parameters": [
+          {
+            "description": "Export file format (json or csv).",
+            "explode": false,
+            "in": "query",
+            "name": "format",
+            "schema": {
+              "default": "json",
+              "description": "Export file format (json or csv).",
+              "enum": [
+                "json",
+                "csv"
+              ],
+              "type": "string"
+            }
+          },
+          {
+            "description": "Optional exact audit action filter.",
+            "explode": false,
+            "in": "query",
+            "name": "action",
+            "schema": {
+              "description": "Optional exact audit action filter.",
+              "maxLength": 128,
+              "type": "string"
+            }
+          },
+          {
+            "description": "Optional case-insensitive actor filter.",
+            "explode": false,
+            "in": "query",
+            "name": "actor",
+            "schema": {
+              "description": "Optional case-insensitive actor filter.",
+              "maxLength": 254,
+              "type": "string"
+            }
+          },
+          {
+            "description": "Optional inclusive start date (YYYY-MM-DD, interpreted in timezone) or RFC 3339 timestamp.",
+            "explode": false,
+            "in": "query",
+            "name": "from",
+            "schema": {
+              "description": "Optional inclusive start date (YYYY-MM-DD, interpreted in timezone) or RFC 3339 timestamp.",
+              "maxLength": 64,
+              "type": "string"
+            }
+          },
+          {
+            "description": "Optional inclusive end date (YYYY-MM-DD, interpreted in timezone) or RFC 3339 timestamp.",
+            "explode": false,
+            "in": "query",
+            "name": "to",
+            "schema": {
+              "description": "Optional inclusive end date (YYYY-MM-DD, interpreted in timezone) or RFC 3339 timestamp.",
+              "maxLength": 64,
+              "type": "string"
+            }
+          },
+          {
+            "description": "IANA time zone in which date-only from/to filters are interpreted.",
+            "explode": false,
+            "in": "query",
+            "name": "timezone",
+            "schema": {
+              "default": "UTC",
+              "description": "IANA time zone in which date-only from/to filters are interpreted.",
+              "maxLength": 128,
+              "type": "string"
+            }
+          },
+          {
+            "description": "Validate filters and authorization, returning 204 without streaming the export.",
+            "explode": false,
+            "in": "query",
+            "name": "check",
+            "schema": {
+              "description": "Validate filters and authorization, returning 204 without streaming the export.",
+              "type": "boolean"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/AdminAuditLogEntry"
+                  },
+                  "type": "array"
+                }
+              },
+              "text/csv": {
+                "schema": {
+                  "contentMediaType": "application/octet-stream",
+                  "format": "binary",
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Streamed JSON or CSV export of matching audit log entries.",
+            "headers": {
+              "Cache-Control": {
+                "description": "Always no-store.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "Content-Disposition": {
+                "description": "Attachment filename for the requested format.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "X-Content-Type-Options": {
+                "description": "Always nosniff.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "204": {
+            "description": "Export filter check succeeded (when check=true). No export body was streamed."
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "oauthBearer": []
+          }
+        ],
+        "summary": "Export filtered audit log entries as JSON or CSV",
+        "tags": [
+          "Administration"
+        ]
+      }
+    },
+    "/api/v1/admin/backups": {
+      "get": {
+        "description": "Returns read-only backup schedule and retention settings, the last scheduled run outcome, and a keyset-paginated list of scheduled, manual, and pre-migration backups on server disk plus recorded failed runs. Never returns database bytes.",
+        "operationId": "listAdminBackups",
+        "parameters": [
+          {
+            "description": "Opaque keyset pagination cursor from a previous response.",
+            "explode": false,
+            "in": "query",
+            "name": "cursor",
+            "schema": {
+              "description": "Opaque keyset pagination cursor from a previous response.",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Maximum number of backup items to return (default 50, max 200).",
+            "explode": false,
+            "in": "query",
+            "name": "limit",
+            "schema": {
+              "default": 50,
+              "description": "Maximum number of backup items to return (default 50, max 200).",
+              "format": "int64",
+              "maximum": 200,
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          {
+            "description": "Optional filter by backup kind.",
+            "explode": false,
+            "in": "query",
+            "name": "kind",
+            "schema": {
+              "description": "Optional filter by backup kind.",
+              "enum": [
+                "scheduled",
+                "manual",
+                "pre-migration"
+              ],
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminBackupsListResponseBody"
+                }
+              }
+            },
+            "description": "OK",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "oauthBearer": []
+          }
+        ],
+        "summary": "List database backups and scheduled backup status",
+        "tags": [
+          "Administration"
+        ]
+      },
+      "post": {
+        "description": "Enqueues a background maintenance job that writes a verified manual database backup archive to server disk and records an audit entry. Accepts an optional UUID Idempotency-Key header for safe retries. Never returns database bytes.",
+        "operationId": "createAdminBackup",
+        "parameters": [
+          {
+            "description": "Optional UUID retry key, retained for 24 hours.",
+            "in": "header",
+            "name": "Idempotency-Key",
+            "schema": {
+              "description": "Optional UUID retry key, retained for 24 hours.",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminBackupTriggerResponse"
+                }
+              }
+            },
+            "description": "Accepted",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "oauthBearer": []
+          }
+        ],
+        "summary": "Trigger an immediate manual database backup",
+        "tags": [
+          "Administration"
+        ]
+      }
+    },
+    "/api/v1/admin/backups/{id}": {
+      "get": {
+        "description": "Returns metadata for one backup archive or recorded run by its typed bak_... identifier without returning database bytes.",
+        "operationId": "getAdminBackup",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminBackupItem"
+                }
+              }
+            },
+            "description": "OK",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "oauthBearer": []
+          }
+        ],
+        "summary": "Inspect one database backup's metadata",
+        "tags": [
+          "Administration"
+        ]
+      }
+    },
+    "/api/v1/admin/events": {
+      "get": {
+        "description": "Dedicated Admin-only SSE stream separate from the per-User Workspace stream. Emits redacted log.entry records, 1-minute system.reading and system.overview snapshots, Instance job events, and backup.updated events plus ': ping' keepalives every 25s.",
+        "operationId": "streamAdminEvents",
+        "responses": {
+          "200": {
+            "content": {
+              "text/event-stream": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminEventEnvelope"
+                }
+              }
+            },
+            "description": "Admin Server-Sent Events stream (text/event-stream).",
+            "headers": {
+              "Cache-Control": {
+                "description": "Always no-cache.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "X-Accel-Buffering": {
+                "description": "Always no to disable reverse-proxy buffering.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Authentication required (RFC 9457 Problem Details)."
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Admin role required (RFC 9457 Problem Details)."
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "oauthBearer": []
+          }
+        ],
+        "summary": "Stream live Admin telemetry and log events via Server-Sent Events",
+        "tags": [
+          "Administration"
+        ]
+      }
+    },
     "/api/v1/admin/invites": {
       "get": {
         "operationId": "listAdminInvites",
@@ -14079,6 +16404,502 @@
           }
         ],
         "summary": "Revoke a pending invite",
+        "tags": [
+          "Administration"
+        ]
+      }
+    },
+    "/api/v1/admin/jobs": {
+      "get": {
+        "description": "Returns per-queue job counts by state and a keyset-paginated list of background jobs (newest updated first) with redacted error summaries and no payload or Workspace content.",
+        "operationId": "listAdminJobs",
+        "parameters": [
+          {
+            "description": "Optional job state filter (for example failed or queued). Omit to include all states.",
+            "explode": false,
+            "in": "query",
+            "name": "status",
+            "schema": {
+              "description": "Optional job state filter (for example failed or queued). Omit to include all states.",
+              "enum": [
+                "queued",
+                "running",
+                "failed",
+                "cancelled",
+                "succeeded"
+              ],
+              "type": "string"
+            }
+          },
+          {
+            "description": "Optional worker queue (pool) filter.",
+            "explode": false,
+            "in": "query",
+            "name": "queue",
+            "schema": {
+              "description": "Optional worker queue (pool) filter.",
+              "enum": [
+                "io",
+                "maintenance"
+              ],
+              "type": "string"
+            }
+          },
+          {
+            "description": "Opaque keyset pagination cursor from a previous response.",
+            "explode": false,
+            "in": "query",
+            "name": "cursor",
+            "schema": {
+              "description": "Opaque keyset pagination cursor from a previous response.",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Maximum number of jobs to return (default 50, max 200).",
+            "explode": false,
+            "in": "query",
+            "name": "limit",
+            "schema": {
+              "default": 50,
+              "description": "Maximum number of jobs to return (default 50, max 200).",
+              "format": "int64",
+              "maximum": 200,
+              "minimum": 1,
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminJobsPage"
+                }
+              }
+            },
+            "description": "OK",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "oauthBearer": []
+          }
+        ],
+        "summary": "List background jobs and per-queue counts",
+        "tags": [
+          "Administration"
+        ]
+      }
+    },
+    "/api/v1/admin/jobs/queues": {
+      "get": {
+        "description": "Returns per-queue background job counts grouped by lifecycle state (queued, running, failed, cancelled, succeeded).",
+        "operationId": "getAdminJobQueues",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminJobQueuesResponse"
+                }
+              }
+            },
+            "description": "OK",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "oauthBearer": []
+          }
+        ],
+        "summary": "Get per-queue background job counts",
+        "tags": [
+          "Administration"
+        ]
+      }
+    },
+    "/api/v1/admin/jobs/search-reindex": {
+      "post": {
+        "description": "Enqueues a maintenance job to rebuild search indexes for one pillar or all pillars from canonical source rows, accepts an Idempotency-Key header, and writes an audit entry.",
+        "operationId": "reindexAdminSearch",
+        "parameters": [
+          {
+            "description": "Optional retry key in UUID format, retained for 24 hours.",
+            "in": "header",
+            "name": "Idempotency-Key",
+            "schema": {
+              "description": "Optional retry key in UUID format, retained for 24 hours.",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AdminSearchReindexRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminJob"
+                }
+              }
+            },
+            "description": "Accepted",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "A search index rebuild job is already queued or running"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Invalid pillar or invalid/conflicting Idempotency-Key"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "oauthBearer": []
+          }
+        ],
+        "summary": "Queue a search index rebuild",
+        "tags": [
+          "Administration"
+        ]
+      }
+    },
+    "/api/v1/admin/jobs/{id}/cancel": {
+      "post": {
+        "description": "Cancels a queued job immediately or marks a running job to stop at its next cooperative checkpoint, and writes an audit entry.",
+        "operationId": "cancelAdminJob",
+        "parameters": [
+          {
+            "description": "Background job ID (job_...).",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "description": "Background job ID (job_...).",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminJob"
+                }
+              }
+            },
+            "description": "OK",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "oauthBearer": []
+          }
+        ],
+        "summary": "Cancel a queued or running background job",
+        "tags": [
+          "Administration"
+        ]
+      }
+    },
+    "/api/v1/admin/jobs/{id}/retry": {
+      "post": {
+        "description": "Re-queues a failed background job for immediate execution, accepts an Idempotency-Key header, and writes an audit entry.",
+        "operationId": "retryAdminJob",
+        "parameters": [
+          {
+            "description": "Background job ID (job_...).",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "description": "Background job ID (job_...).",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Optional retry key in UUID format, retained for 24 hours.",
+            "in": "header",
+            "name": "Idempotency-Key",
+            "schema": {
+              "description": "Optional retry key in UUID format, retained for 24 hours.",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminJob"
+                }
+              }
+            },
+            "description": "OK",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Job not found"
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Job cannot be retried in its current state or has an active duplicate"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Invalid or conflicting Idempotency-Key"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "oauthBearer": []
+          }
+        ],
+        "summary": "Retry a failed background job",
         "tags": [
           "Administration"
         ]
@@ -14534,6 +17355,202 @@
           }
         ],
         "summary": "Update OIDC provider settings",
+        "tags": [
+          "Administration"
+        ]
+      }
+    },
+    "/api/v1/admin/settings/smtp": {
+      "get": {
+        "operationId": "getSMTPSettings",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SMTPSettingsView"
+                }
+              }
+            },
+            "description": "OK",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "oauthBearer": []
+          }
+        ],
+        "summary": "Get Outbound SMTP settings",
+        "tags": [
+          "Administration"
+        ]
+      },
+      "patch": {
+        "operationId": "patchSMTPSettings",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SMTPSettingsPatch"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SMTPSettingsView"
+                }
+              }
+            },
+            "description": "OK",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "oauthBearer": []
+          }
+        ],
+        "summary": "Update Outbound SMTP settings",
+        "tags": [
+          "Administration"
+        ]
+      }
+    },
+    "/api/v1/admin/settings/smtp/test": {
+      "post": {
+        "operationId": "sendSMTPTestEmail",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SMTPTestEmailResult"
+                }
+              }
+            },
+            "description": "OK",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "429": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Too Many Requests"
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "oauthBearer": []
+          }
+        ],
+        "summary": "Send a test email to the signed-in Admin",
         "tags": [
           "Administration"
         ]
@@ -15272,6 +18289,245 @@
           }
         ],
         "summary": "Replace a provider OAuth application",
+        "tags": [
+          "Administration"
+        ]
+      }
+    },
+    "/api/v1/admin/system/logs": {
+      "get": {
+        "description": "Returns redacted log entries held in the 1,000-entry in-memory tail buffer, optionally filtered by level, subsystem, and sequence cursor.",
+        "operationId": "getAdminSystemLogs",
+        "parameters": [
+          {
+            "description": "Optional exact log level filter.",
+            "explode": false,
+            "in": "query",
+            "name": "level",
+            "schema": {
+              "description": "Optional exact log level filter.",
+              "enum": [
+                "debug",
+                "info",
+                "warn",
+                "error"
+              ],
+              "type": "string"
+            }
+          },
+          {
+            "description": "Optional case-insensitive subsystem filter (e.g. http, auth, drive, mail, sync).",
+            "explode": false,
+            "in": "query",
+            "name": "subsystem",
+            "schema": {
+              "description": "Optional case-insensitive subsystem filter (e.g. http, auth, drive, mail, sync).",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Return only entries strictly after this sequence number.",
+            "explode": false,
+            "in": "query",
+            "name": "since_seq",
+            "schema": {
+              "description": "Return only entries strictly after this sequence number.",
+              "format": "int64",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          {
+            "description": "Maximum number of newest matching entries to return (default 1000, max 1000).",
+            "explode": false,
+            "in": "query",
+            "name": "limit",
+            "schema": {
+              "default": 1000,
+              "description": "Maximum number of newest matching entries to return (default 1000, max 1000).",
+              "format": "int64",
+              "maximum": 1000,
+              "minimum": 1,
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminSystemLogsResponseBody"
+                }
+              }
+            },
+            "description": "OK",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "oauthBearer": []
+          }
+        ],
+        "summary": "Read recent redacted Instance log tail",
+        "tags": [
+          "Administration"
+        ]
+      }
+    },
+    "/api/v1/admin/system/overview": {
+      "get": {
+        "description": "Returns Instance health, version, uptime, database and backup-folder sizes, free local disk space, detected optional media tools, live Storage Backend reachability, the most recent scheduled backup status when enabled, and per-User storage totals by category without exposing any private Workspace names or content.",
+        "operationId": "getAdminSystemOverview",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SystemOverview"
+                }
+              }
+            },
+            "description": "OK",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "oauthBearer": []
+          }
+        ],
+        "summary": "Read live Instance health, storage, media tools, and Storage Backends",
+        "tags": [
+          "Administration"
+        ]
+      }
+    },
+    "/api/v1/admin/system/readings": {
+      "get": {
+        "description": "Returns the 24-hour in-memory ring buffer of 1-minute monitoring readings (processor, resident and Go heap memory, goroutines, uptime, database and backup-folder size, free local space, HTTP request status classes, ingress/egress bytes, and background sync throughput) plus monotonic running totals. Totals only — never client addresses, paths with IDs, or per-User records.",
+        "operationId": "getAdminSystemReadings",
+        "parameters": [
+          {
+            "description": "Return only readings strictly after this sequence number.",
+            "explode": false,
+            "in": "query",
+            "name": "since_seq",
+            "schema": {
+              "description": "Return only readings strictly after this sequence number.",
+              "format": "int64",
+              "minimum": 0,
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminSystemReadingsResponseBody"
+                }
+              }
+            },
+            "description": "OK",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "oauthBearer": []
+          }
+        ],
+        "summary": "Read 24-hour in-memory Instance monitoring readings",
         "tags": [
           "Administration"
         ]

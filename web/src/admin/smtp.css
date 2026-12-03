@@ -1,0 +1,94 @@
+@reference "../styles.css";
+
+@layer components.admin-smtp {
+  .admin-smtp-header {
+    @apply flex flex-wrap items-center gap-2;
+  }
+
+  .admin-smtp-badge {
+    @apply inline-flex items-center rounded-full px-2.5 py-0.5 text-xs font-medium;
+    background: var(--badge-bg);
+    color: var(--badge-text);
+    border: 1px solid var(--border-hairline);
+  }
+
+  .admin-smtp-badge--configured {
+    background: color-mix(in oklab, var(--status-ok) 14%, var(--bg-canvas));
+    border-color: color-mix(in oklab, var(--status-ok) 40%, var(--border-hairline));
+    color: var(--text-primary);
+  }
+
+  .admin-smtp-host-port {
+    @apply grid min-w-0 gap-3 sm:grid-cols-[minmax(0,1fr)_7.5rem];
+  }
+
+  .admin-smtp-fieldset {
+    @apply grid min-w-0 gap-2.5 rounded-md p-3;
+    border: 1px solid var(--border-hairline);
+  }
+
+  .admin-smtp-fieldset > legend {
+    @apply px-1 text-sm font-medium;
+    color: var(--text-secondary);
+  }
+
+  .admin-smtp-advanced {
+    @apply rounded-md px-3 py-2;
+    background: var(--bg-canvas);
+    border: 1px solid var(--border-hairline);
+  }
+
+  .admin-smtp-advanced > summary {
+    @apply cursor-pointer text-sm font-medium;
+    color: var(--text-secondary);
+  }
+
+  .admin-smtp-advanced-body {
+    @apply mt-2.5 grid gap-2.5;
+  }
+
+  .admin-smtp-warning {
+    @apply flex items-start gap-2 rounded-md p-2.5 text-xs leading-relaxed;
+    background: color-mix(in oklab, var(--status-warn) 14%, var(--bg-canvas));
+    border: 1px solid color-mix(in oklab, var(--status-warn) 45%, var(--border-hairline));
+    color: var(--text-primary);
+  }
+
+  .admin-smtp-warning svg {
+    @apply mt-0.5 shrink-0;
+    color: var(--status-warn);
+  }
+
+  .admin-smtp-test-action {
+    @apply inline-flex items-center gap-1.5;
+  }
+
+  .admin-smtp-test-result {
+    @apply flex items-start gap-2 rounded-md px-3 py-2 text-sm;
+    background: color-mix(in oklab, var(--status-ok) 12%, var(--bg-canvas));
+    border: 1px solid color-mix(in oklab, var(--status-ok) 35%, var(--border-hairline));
+    color: var(--text-primary);
+  }
+
+  .admin-smtp-test-result svg {
+    @apply mt-0.5 shrink-0;
+    color: var(--status-ok);
+  }
+
+  .admin-smtp-test-copy {
+    @apply grid min-w-0 gap-1;
+  }
+
+  .admin-smtp-test-copy p {
+    @apply m-0;
+  }
+
+  .admin-smtp-test-copy code {
+    @apply font-mono text-xs;
+    overflow-wrap: anywhere;
+  }
+
+  .admin-smtp-test-error {
+    @apply grid gap-1;
+  }
+}

@@ -88,7 +88,7 @@ func (s *Service) workspaceUsage(ctx context.Context, q *sqlcgen.Queries, worksp
 	}
 	cfg := s.cfgFn()
 	first := rows[0]
-	threshold, source := resolveThreshold(cfg, first.StorageSlug, first.StorageThresholdBytes)
+	threshold, source := cfg.EffectiveStorageThreshold(first.StorageSlug, first.StorageThresholdBytes.Int64, first.StorageThresholdBytes.Valid)
 	usage := AdminStorageUsage{
 		StorageUsage:   StorageUsage{StorageBreakdown: newStorageBreakdown(), ThresholdBytes: threshold},
 		OverrideSource: source,
@@ -100,7 +100,7 @@ func (s *Service) workspaceUsage(ctx context.Context, q *sqlcgen.Queries, worksp
 	for _, row := range rows {
 		usage.add(row.Folder, row.Bytes, showFolders)
 	}
-	usage.Status = thresholdStatus(usage.TotalBytes, usage.ThresholdBytes)
+	usage.Status = config.StorageStatus(usage.TotalBytes, usage.ThresholdBytes)
 	return usage, nil
 }
 
@@ -120,11 +120,11 @@ func (s *Service) InstanceStorageUsage(ctx context.Context) (InstanceStorageUsag
 			total += row.Bytes
 			start++
 		}
-		threshold, _ := resolveThreshold(cfg, first.StorageSlug, first.StorageThresholdBytes)
-		switch thresholdStatus(total, threshold) {
-		case "warning":
+		threshold, _ := cfg.EffectiveStorageThreshold(first.StorageSlug, first.StorageThresholdBytes.Int64, first.StorageThresholdBytes.Valid)
+		switch config.StorageStatus(total, threshold) {
+		case config.StorageWarning:
 			usage.WarningWorkspaces++
-		case "exceeded":
+		case config.StorageExceeded:
 			usage.ExceededWorkspaces++
 		}
 	}
@@ -135,6 +135,15 @@ func (s *Service) UpdateDefaultStorageThreshold(ctx context.Context, p *authctx.
 	if s.applyConfig == nil {
 		return DefaultStorageThreshold{}, errors.New("auth: runtime configuration updates are unavailable")
 	}
+	next, err := s.saveDefaultStorageThreshold(ctx, p, threshold, clientIP)
+	if err != nil {
+		return DefaultStorageThreshold{}, err
+	}
+	s.CheckAllStorageWarnings(context.WithoutCancel(ctx))
+	return StorageThreshold(next), nil
+}
+
+func (s *Service) saveDefaultStorageThreshold(ctx context.Context, p *authctx.Principal, threshold int64, clientIP string) (*config.Config, error) {
 	s.settingsMu.Lock()
 	defer s.settingsMu.Unlock()
 	value := strconv.FormatInt(threshold, 10)
@@ -163,10 +172,10 @@ func (s *Service) UpdateDefaultStorageThreshold(ctx context.Context, p *authctx.
 		})
 	})
 	if err != nil {
-		return DefaultStorageThreshold{}, err
+		return nil, err
 	}
 	s.applyConfig(next)
-	return StorageThreshold(next), nil
+	return next, nil
 }
 
 func (s *Service) UpdateUserStorageThreshold(ctx context.Context, p *authctx.Principal, userID string, threshold int64, clientIP string) (AdminStorageUsage, error) {
@@ -241,28 +250,5 @@ func (u *StorageBreakdown) add(folder string, size int64, showFolders bool) {
 		u.Categories = append(u.Categories, StorageCategory{Category: "custom", Bytes: size})
 	default:
 		u.Categories[firstCustom].Bytes += size
-	}
-}
-
-func resolveThreshold(cfg *config.Config, slug string, override sql.NullInt64) (int64, config.Source) {
-	if managed, ok := cfg.WorkspaceStorageThreshold(slug); ok {
-		return managed.Bytes, managed.Source
-	}
-	if override.Valid {
-		return override.Int64, config.SourceDB
-	}
-	return cfg.StorageThresholdBytes, config.SourceDefault
-}
-
-func thresholdStatus(total, threshold int64) string {
-	switch {
-	case threshold == 0:
-		return "unlimited"
-	case total >= threshold:
-		return "exceeded"
-	case total >= (threshold*85+99)/100:
-		return "warning"
-	default:
-		return "normal"
 	}
 }

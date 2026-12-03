@@ -26,6 +26,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/emersion/go-imap/v2"
@@ -81,6 +82,11 @@ type Options struct {
 	// SMTPMaxMessageBytes is the SIZE the SMTP listeners advertise and
 	// enforce. It defaults to 50 MB.
 	SMTPMaxMessageBytes int64
+	// SMTPAllowNoAuth lets the fake SMTP server accept MAIL/RCPT/DATA without
+	// an AUTH command, simulating an unauthenticated relay (such as a local
+	// Postfix or msmtp daemon). When a client does send AUTH, credentials are
+	// still checked against registered accounts.
+	SMTPAllowNoAuth bool
 
 	// DisablePOP3 skips the POP3 listeners that otherwise start beside each
 	// enabled IMAP listener (see pop3.go). The POP3 maildrop is separate
@@ -153,8 +159,9 @@ type Account struct {
 	mu         sync.RWMutex
 	specialUse map[string][]imap.MailboxAttr
 
-	modseq modseqTracker
-	conns  connTracker
+	modseq        modseqTracker
+	conns         connTracker
+	bulkSeedBatch atomic.Uint64
 }
 
 // SeedMessage defines structured fields for Account.DeliverMessage.

@@ -1,6 +1,8 @@
 **
 !LICENSE
 !NOTICE
+!notices/
+!notices/**
 !go.mod
 !go.sum
 !cmd/

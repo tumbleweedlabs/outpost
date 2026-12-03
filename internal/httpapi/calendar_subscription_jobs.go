@@ -16,6 +16,7 @@ import (
 	"github.com/tumbleweedlabs/outpost/internal/providersync"
 	"github.com/tumbleweedlabs/outpost/internal/sse"
 	wsync "github.com/tumbleweedlabs/outpost/internal/sync"
+	"github.com/tumbleweedlabs/outpost/internal/system"
 )
 
 const feedKind = "ical_feed"
@@ -133,14 +134,16 @@ func runFeedJob(ctx context.Context, deps Dependencies, job jobs.Job) error {
 		attempt := sqlcgen.FinishSyncConnectionAttemptParams{
 			ID: connectionID, WorkspaceID: job.WorkspaceID, State: "ready", LastAttemptAt: now, LastSuccessAt: fresh.LastSuccessAt,
 		}
+		var syncedItems int64
 		if fetchErr != nil {
 			attempt.State, attempt.Detail = "error", fetchErr.Error()
 			resultErr = fetchErr
 		} else {
-			guarded, err := applySubscriptionFeed(ctx, deps, q, job.WorkspaceID, fresh.CalendarID, feed)
+			guarded, count, err := applySubscriptionFeed(ctx, deps, q, job.WorkspaceID, fresh.CalendarID, feed)
 			if err != nil {
 				return err
 			}
+			syncedItems = count
 			if guarded {
 				attempt.State = "empty_guard"
 				attempt.Detail = "The feed unexpectedly returned no events. Existing events were kept."
@@ -158,6 +161,13 @@ func runFeedJob(ctx context.Context, deps Dependencies, job jobs.Job) error {
 			return err
 		}
 		db.AfterCommit(ctx, func() {
+			if deps.SystemCounters != nil {
+				if resultErr != nil {
+					deps.SystemCounters.AddSyncErrors(1)
+				} else if syncedItems > 0 {
+					deps.SystemCounters.AddSyncItems(system.SyncPillarCalendar, syncedItems)
+				}
+			}
 			if hub := deps.SSE(); hub != nil {
 				hub.PublishSyncStatus(job.WorkspaceID, sse.SyncStatusEvent{
 					Pillar: "calendar", ConnectionID: connectionID, State: attempt.State, Detail: attempt.Detail,
@@ -193,46 +203,50 @@ func fetchSubscription(ctx context.Context, deps Dependencies, settings sqlcgen.
 	})
 }
 
-func applySubscriptionFeed(ctx context.Context, deps Dependencies, q *sqlcgen.Queries, workspace, calendarID string, feed providersync.Feed) (bool, error) {
+func applySubscriptionFeed(ctx context.Context, deps Dependencies, q *sqlcgen.Queries, workspace, calendarID string, feed providersync.Feed) (bool, int64, error) {
 	if feed.Unchanged {
-		return false, nil
+		return false, 0, nil
 	}
 	rows, err := q.ListSubscriptionEvents(ctx, sqlcgen.ListSubscriptionEventsParams{WorkspaceID: workspace, CalendarID: calendarID})
 	if err != nil {
-		return false, err
+		return false, 0, err
 	}
 	if len(rows) > 0 && len(feed.Events) == 0 {
-		return true, nil
+		return true, 0, nil
 	}
 	byUID := make(map[string]sqlcgen.CalendarEvent, len(rows))
 	for _, row := range rows {
 		byUID[row.Uid] = row
 	}
+	var processed int64
 	for _, payload := range feed.Events {
 		current, exists := byUID[payload.UID]
 		delete(byUID, payload.UID)
 		if exists {
 			if !calendar.SameFeedContent(current.Ical, payload.Raw) {
 				if _, err := replaceCalendarEventTx(ctx, deps, q, current, calendarID, payload); err != nil {
-					return false, err
+					return false, 0, err
 				}
+				processed++
 			}
 			continue
 		}
 		entityID, err := id.New(id.PrefixEvent)
 		if err != nil {
-			return false, err
+			return false, 0, err
 		}
 		if _, err := createCalendarEventTx(ctx, deps, q, workspace, calendarID, entityID, "", payload); err != nil {
-			return false, err
+			return false, 0, err
 		}
+		processed++
 	}
 	for _, row := range rows {
 		if _, removed := byUID[row.Uid]; removed {
 			if err := deleteCalendarEventTx(ctx, deps, q, row); err != nil {
-				return false, err
+				return false, 0, err
 			}
+			processed++
 		}
 	}
-	return false, nil
+	return false, processed, nil
 }

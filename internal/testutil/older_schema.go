@@ -1,0 +1,161 @@
+package testutil
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"testing"
+
+	"github.com/tumbleweedlabs/outpost/internal/clock"
+	"github.com/tumbleweedlabs/outpost/internal/db"
+)
+
+// An upgrade test starts today's Instance on an older schema
+// (MigrationsBefore), adds data through it, then upgrades. Today's Instance
+// cannot start without the columns its startup code reads, and a real older
+// database does not have the ones a later migration adds. startupColumns
+// lists those columns. The harness lends each one to an older database while
+// today's code runs on it, and takes it back before the upgrade, so the
+// migration that really adds it runs against the schema an older release left.
+//
+// Add an entry when a migration adds a column that the Instance needs to
+// start, or that most tests touch while they add data (the job queue, sign-in).
+// A missing entry shows up as "no such column" in every upgrade test.
+var startupColumns = []startupColumn{
+	// Every job query reads it.
+	{table: "jobs", column: "cancel_requested_at", definition: "TEXT",
+		tableFrom: "crypto_jobs_sync_audit", columnFrom: "admin_jobs"},
+	// Mail sync reads both.
+	{table: "mail_messages", column: "pre_move_modseq", definition: "INTEGER NOT NULL DEFAULT 0",
+		tableFrom: "mail_messages", columnFrom: "mail_message_move_modseq"},
+	{table: "mail_messages", column: "move_modseq_json", definition: "TEXT NOT NULL DEFAULT ''",
+		tableFrom: "mail_messages", columnFrom: "mail_message_move_modseq"},
+}
+
+type startupColumn struct {
+	table      string
+	column     string
+	definition string
+	// tableFrom is the migration that creates the table, and columnFrom the
+	// one that adds the column.
+	tableFrom  string
+	columnFrom string
+}
+
+// lendStartupColumns makes the database in dataDir fit for today's Instance
+// to start on the migrations in fsys. For an older schema it applies the
+// migrations and lends the startup columns. For the full schema it takes back
+// any column lent earlier, so the upgrade adds it for real.
+func lendStartupColumns(t testing.TB, dataDir string, fsys fs.FS, clk clock.Clock) {
+	t.Helper()
+	if fsys == nil {
+		fsys = db.MigrationsFS()
+	}
+	stems, err := migrationStems(fsys)
+	if err != nil {
+		// Not a migrations folder the harness understands: the Instance
+		// reports what is wrong with it.
+		return
+	}
+	for _, col := range startupColumns {
+		if version, ok := stems[col.columnFrom]; ok {
+			takeBackColumn(t, dataDir, col, version)
+		} else if _, ok := stems[col.tableFrom]; ok {
+			lendColumn(t, dataDir, fsys, clk, col)
+		}
+	}
+}
+
+func lendColumn(t testing.TB, dataDir string, fsys fs.FS, clk clock.Clock, col startupColumn) {
+	t.Helper()
+	ctx := context.Background()
+	store, err := db.Open(ctx, db.OpenOptions{DataDir: dataDir, MigrationsFS: fsys, Clock: clk})
+	if err != nil {
+		return // The Instance reports it.
+	}
+	defer func() { _ = store.Close() }()
+	// The Instance would run these migrations at start. Running them here
+	// first writes the same pre-migration backup and leaves it nothing to do.
+	if err := store.Migrate(ctx); err != nil {
+		return // A test of a failing migration: the Instance reports it.
+	}
+	has, err := hasColumn(ctx, store.Writer(), col)
+	if err != nil {
+		t.Fatalf("testutil: inspect %s.%s: %v", col.table, col.column, err)
+	}
+	if has {
+		return
+	}
+	ddl := fmt.Sprintf("ALTER TABLE %s ADD COLUMN %s %s", col.table, col.column, col.definition)
+	if _, err := store.Writer().ExecContext(ctx, ddl); err != nil {
+		t.Fatalf("testutil: lend %s.%s to the older schema: %v", col.table, col.column, err)
+	}
+}
+
+// takeBackColumn drops col when the database has it on loan: the column is
+// there, and the migration that adds it (version) has not run.
+func takeBackColumn(t testing.TB, dataDir string, col startupColumn, version int64) {
+	t.Helper()
+	path := filepath.Join(dataDir, "outpost.db")
+	if _, err := os.Stat(path); errors.Is(err, os.ErrNotExist) {
+		return
+	}
+	ctx := context.Background()
+	conn, err := sql.Open("sqlite", path)
+	if err != nil {
+		return // The Instance reports it.
+	}
+	defer func() { _ = conn.Close() }()
+	has, err := hasColumn(ctx, conn, col)
+	if err != nil || !has {
+		return
+	}
+	var migrated int
+	if err := conn.QueryRowContext(ctx,
+		"SELECT COUNT(*) FROM goose_db_version WHERE version_id = ? AND is_applied = 1", version,
+	).Scan(&migrated); err != nil {
+		t.Fatalf("testutil: look up migration %d: %v", version, err)
+	}
+	if migrated > 0 {
+		return // The real migration added the column.
+	}
+	if _, err := conn.ExecContext(ctx, fmt.Sprintf("ALTER TABLE %s DROP COLUMN %s", col.table, col.column)); err != nil {
+		t.Fatalf("testutil: take back %s.%s before the upgrade: %v", col.table, col.column, err)
+	}
+}
+
+func hasColumn(ctx context.Context, conn *sql.DB, col startupColumn) (bool, error) {
+	var n int
+	err := conn.QueryRowContext(ctx,
+		"SELECT COUNT(*) FROM pragma_table_info(?) WHERE name = ?", col.table, col.column,
+	).Scan(&n)
+	return n > 0, err
+}
+
+// migrationStems returns the migrations in fsys: each name, without its
+// number and extension, and its version.
+func migrationStems(fsys fs.FS) (map[string]int64, error) {
+	entries, err := fs.ReadDir(fsys, ".")
+	if err != nil {
+		return nil, err
+	}
+	stems := make(map[string]int64, len(entries))
+	for _, entry := range entries {
+		number, stem, ok := strings.Cut(strings.TrimSuffix(entry.Name(), ".sql"), "_")
+		if !ok {
+			return nil, fmt.Errorf("migration %q has no number prefix", entry.Name())
+		}
+		version, err := strconv.ParseInt(number, 10, 64)
+		if err != nil {
+			return nil, fmt.Errorf("migration %q: %w", entry.Name(), err)
+		}
+		stems[stem] = version
+	}
+	return stems, nil
+}

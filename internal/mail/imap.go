@@ -22,11 +22,11 @@ import (
 
 const (
 	// SecurityTLS uses implicit TLS (typically port 993 for IMAP, 465 for SMTP).
-	SecurityTLS = "tls"
+	SecurityTLS = outbound.SecurityTLS
 	// SecurityStartTLS upgrades a plain TCP socket using STARTTLS before auth.
-	SecurityStartTLS = "starttls"
+	SecurityStartTLS = outbound.SecurityStartTLS
 	// SecurityLocalBridge opens an unencrypted TCP socket strictly to loopback.
-	SecurityLocalBridge = "local_bridge"
+	SecurityLocalBridge = outbound.SecurityLocalBridge
 
 	defaultIMAPTestTimeout = 15 * time.Second
 )

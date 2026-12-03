@@ -568,7 +568,11 @@ func (s *Service) syncFolderChanges(ctx context.Context, run *accountSyncRun, f 
 	if !res.hasMore {
 		lastUID = max(lastUID, delta.maxUID)
 	}
-	changed, heldBack, err := s.applyFolderDelta(ctx, run.acct, f, uidValidity, local, delta, !res.hasMore, sel.HighestModSeq, int64(lastUID))
+	highestModSeq := sel.HighestModSeq
+	if run.mode == syncPlain {
+		highestModSeq = 0
+	}
+	changed, heldBack, err := s.applyFolderDelta(ctx, run.acct, f, uidValidity, local, delta, !res.hasMore, highestModSeq, int64(lastUID))
 	if err != nil {
 		return res, err
 	}
@@ -696,8 +700,10 @@ func (s *Service) applyFolderDelta(
 	var change wsync.Change
 	var changed bool
 	var heldBack bool
+	var applied int64
 	err := s.store.WriteTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
 		changed = false
+		applied = 0
 		// heldBack is set when a server flag state was not applied. The
 		// mod-sequence checkpoint then stays where it was, so the next sync
 		// asks for that message again instead of losing the change.
@@ -719,7 +725,10 @@ func (s *Service) applyFolderDelta(
 			if err != nil {
 				return err
 			}
-			changed = changed || n > 0
+			if n > 0 {
+				changed = true
+				applied += n
+			}
 		}
 		for uid, flags := range delta.flags {
 			row := local[uid]
@@ -748,7 +757,10 @@ func (s *Service) applyFolderDelta(
 			// No row means the User changed the message since it was read
 			// above; its write-back is queued, so hold the checkpoint.
 			heldBack = heldBack || n == 0
-			changed = changed || n > 0
+			if n > 0 {
+				changed = true
+				applied += n
+			}
 		}
 		if complete {
 			modSeq := int64(highestModSeq)
@@ -765,6 +777,19 @@ func (s *Service) applyFolderDelta(
 				ID:            f.ID,
 			}); err != nil {
 				return err
+			}
+			// Without a mod-sequence checkpoint (plain IMAP or NOMODSEQ), STATUS
+			// can stay identical after a flag-only change; clear the stored
+			// fingerprint so the very next sync reopens the folder instead of
+			// waiting for plainRecheckInterval.
+			if heldBack && (modSeq == 0 || highestModSeq == 0) && f.StatusFingerprint != "" {
+				if err := q.SetMailFolderStatusFingerprint(ctx, sqlcgen.SetMailFolderStatusFingerprintParams{
+					StatusFingerprint: "",
+					WorkspaceID:       ws,
+					ID:                f.ID,
+				}); err != nil {
+					return err
+				}
 			}
 		}
 		if !changed {
@@ -794,8 +819,13 @@ func (s *Service) applyFolderDelta(
 	if err != nil {
 		return false, false, err
 	}
-	if changed && s.syncSvc != nil {
-		s.syncSvc.NotifyChange(change)
+	if changed {
+		if applied > 0 {
+			s.recordSyncActivity(applied, 0)
+		}
+		if s.syncSvc != nil {
+			s.syncSvc.NotifyChange(change)
+		}
 	}
 	return changed, heldBack, nil
 }

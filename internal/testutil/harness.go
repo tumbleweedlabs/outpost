@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/tumbleweedlabs/outpost/internal/adminstream"
 	"github.com/tumbleweedlabs/outpost/internal/app"
 	"github.com/tumbleweedlabs/outpost/internal/auth"
 	"github.com/tumbleweedlabs/outpost/internal/authctx"
@@ -18,6 +19,7 @@ import (
 	"github.com/tumbleweedlabs/outpost/internal/crypto"
 	"github.com/tumbleweedlabs/outpost/internal/db"
 	"github.com/tumbleweedlabs/outpost/internal/jobs"
+	"github.com/tumbleweedlabs/outpost/internal/logging"
 	"github.com/tumbleweedlabs/outpost/internal/mail"
 	"github.com/tumbleweedlabs/outpost/internal/outbound"
 	"github.com/tumbleweedlabs/outpost/internal/shares"
@@ -53,20 +55,22 @@ func (b *SyncBuffer) Reset() {
 // TestInstance wraps an isolated, parallel-safe running Outpost Instance for
 // HTTP and SQLite integration tests.
 type TestInstance struct {
-	Server   *httptest.Server
-	URL      string
-	Client   *http.Client
-	Instance *app.Instance
-	Clock    *clock.FakeClock
-	Logs     *SyncBuffer
-	DataDir  string
-	DB       *db.Store
-	Crypto   *crypto.Service
-	Auth     *auth.Service
-	Mail     *mail.Service
-	Sync     *wsync.Service
-	Jobs     *jobs.Manager
-	SSE      *sse.Hub
+	Server      *httptest.Server
+	URL         string
+	Client      *http.Client
+	Instance    *app.Instance
+	Clock       *clock.FakeClock
+	Logs        *SyncBuffer
+	DataDir     string
+	DB          *db.Store
+	Crypto      *crypto.Service
+	Auth        *auth.Service
+	Mail        *mail.Service
+	Sync        *wsync.Service
+	Jobs        *jobs.Manager
+	SSE         *sse.Hub
+	AdminStream *adminstream.Hub
+	LogTail     *logging.TailBuffer
 }
 
 type configOptions struct {
@@ -246,6 +250,9 @@ func NewTestInstance(t testing.TB, opts ...Option) *TestInstance {
 	}
 
 	fc := clock.NewFake(cfg.startTime)
+	// An upgrade test runs today's Instance on an older schema. See
+	// startupColumns.
+	lendStartupColumns(t, cfg.env["OUTPOST_DATA_DIR"], cfg.migrationsFS, fc)
 	logs := &SyncBuffer{}
 	argon2 := app.TestArgon2Params()
 
@@ -283,29 +290,34 @@ func NewTestInstance(t testing.TB, opts ...Option) *TestInstance {
 
 	srv := httptest.NewServer(inst.Handler())
 	t.Cleanup(func() {
-		// Close SSE hub first so httptest.Server.Close never blocks on open SSE streams.
+		// Close SSE hubs first so httptest.Server.Close never blocks on open SSE streams.
 		if hub := inst.SSE(); hub != nil {
 			hub.Shutdown()
+		}
+		if adminHub := inst.AdminStream(); adminHub != nil {
+			adminHub.Shutdown()
 		}
 		srv.Close()
 		_ = inst.Close()
 	})
 
 	return &TestInstance{
-		Server:   srv,
-		URL:      srv.URL,
-		Client:   srv.Client(),
-		Instance: inst,
-		Clock:    fc,
-		Logs:     logs,
-		DataDir:  dataDir,
-		DB:       inst.DB(),
-		Crypto:   inst.Crypto(),
-		Auth:     inst.Auth(),
-		Mail:     inst.Mail(),
-		Sync:     inst.Sync(),
-		Jobs:     inst.Jobs(),
-		SSE:      inst.SSE(),
+		Server:      srv,
+		URL:         srv.URL,
+		Client:      srv.Client(),
+		Instance:    inst,
+		Clock:       fc,
+		Logs:        logs,
+		DataDir:     dataDir,
+		DB:          inst.DB(),
+		Crypto:      inst.Crypto(),
+		Auth:        inst.Auth(),
+		Mail:        inst.Mail(),
+		Sync:        inst.Sync(),
+		Jobs:        inst.Jobs(),
+		SSE:         inst.SSE(),
+		AdminStream: inst.AdminStream(),
+		LogTail:     inst.LogTail(),
 	}
 }
 

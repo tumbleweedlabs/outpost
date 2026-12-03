@@ -1,41 +1,115 @@
 # Release checklist
 
-Checks a person runs before tagging a release, and before landing a major
-protocol change
+How a release is cut, and the checks a person runs before tagging it or
+before landing a major protocol change
 ([ADR-0017](adr/0017-phased-mvp-build-sequence-and-testing-strategy.md)).
-Automated CI cannot drive these apps. Record each run in the results table at
-the end of its section, and link the table from the release notes in
-`docs/releases/`.
+The release workflow builds and tests everything a machine can. The sections
+after "Publish to the VPS" cover what it cannot: real hardware, real phones
+and real accounts. Record each run in the results table at the end of its
+section, and link the table from the release notes in `docs/releases/`.
 
-## Docker image and upgrade, on x86-64
+## Cut a release
 
-Releases are built on an arm64 Mac, and most Instances run on x86-64. Once
-per release, on the commit being tagged, run the **Release checks** GitHub
-Actions workflow. It runs on GitHub's x86-64 Linux machine and never on a PR
-or a push:
+The **Release** workflow (`.github/workflows/release.yml`) builds a release on
+GitHub's machines. It runs when a `v*` tag is pushed, and by hand. Its jobs:
 
-```sh
-gh workflow run release-checks.yml --ref release-branch \
-  -f previous=v0.3.0-beta -f version=0.4.0
-```
+- **Binaries** build the static `outpost` binary for Linux x86-64
+  (`linux-amd64`), Linux arm64 (`linux-arm64`) and macOS on Apple silicon
+  (`darwin-arm64`), check the version each one reports, and check the
+  license and notice files (`make check-licenses`, `make check-notices`).
+- **Image** builds the Docker image for `linux/amd64` and `linux/arm64` and
+  pushes it to `ghcr.io/tumbleweedlabs/outpost` as `candidate-<tag>`.
+- **Packaging checks** start the image on each architecture with the
+  reference Compose file and the dev one, start each binary on a matching
+  machine, run `outpost doctor` against them, and validate the Compose file
+  and systemd units.
+- **Vulnerability scan** runs `make check-vulns`.
+- **Backup, restore and upgrade drill** runs `scripts/test-release-upgrade.py`
+  from the previous release's tag to the candidate. For `v1.0.0` it also
+  starts from `v0.3.0-beta` and `v0.1.0-alpha`.
+- **Load gate** seeds a Reference Workspace, checks idle memory and
+  start-up time against fixed limits, and compares list and search speed
+  with the baseline for GitHub's machine (see
+  [The load-gate baseline](#the-load-gate-baseline)). Its measurements are
+  saved as the `load-gate-results` artifact.
+- **Protocol interop** runs `make test-interop` from the Protocol interop
+  workflow (`.github/workflows/interop.yml`): the sync client against
+  Radicale, the DAV server against vdirsyncer, and the mail client against
+  Dovecot and Mailpit.
+- **Release** runs only when every job above passed. It points the `<tag>`
+  image tag at the tested image and creates or updates a draft GitHub
+  Release named "Outpost &lt;tag&gt;" with these files:
+  `outpost-<tag>-linux-amd64.tar.gz`, `outpost-<tag>-linux-arm64.tar.gz`,
+  `outpost-<tag>-darwin-arm64.tar.gz`, `outpost-<tag>-notices.tar.gz` and
+  `SHA256SUMS`. A tag with a `-` in it, such as `v1.0.0-rc.1`, is marked a
+  prerelease.
 
-`--ref` is the branch or tag that holds the commit being tagged, `previous`
-is the last release's tag or commit, and `version` is the new version with
-no `v`. GitHub only offers a workflow started by hand once its file is on
-`master`.
+The API-break check runs elsewhere: on every PR, in the required `contract`
+check (README, "API contract"), so a release never finds a break for the
+first time.
 
-- **Docker image** builds the image and runs `bash scripts/test-docker.sh`
-  on it (README, "Docker").
-- **Upgrade from the last release** builds the last release from `previous`,
-  builds the candidate the way the published binary is built, and runs
-  `scripts/test-release-upgrade.py` with `--expect-mail`: upgrade, roll back
-  to the pre-migration snapshot, upgrade again.
-  A release with no new migrations takes no snapshot, so the last release
-  then runs on the same data instead.
+`make build-release TAG=v1.0.0` builds the same binary archives on your own
+machine, for a look before tagging. The release workflow's files are the ones
+that ship.
 
-Day-to-day work and review run from source with `make dev`, so nothing
-before the release builds the image. Both scripts also run locally, but a
-run on this Mac does not exercise the x86-64 build.
+### Steps
+
+1. **Write the release notes** in `docs/releases/<tag>.md` and add the
+   release to `CHANGELOG.md`. The workflow uses that file as the Release's
+   text. List any deliberate API change, and link the results tables from
+   this checklist.
+2. **Try a dry run** (optional). Start the workflow by hand on the branch
+   about to be tagged:
+
+   ```sh
+   gh workflow run release.yml --ref <branch>
+   ```
+
+   It runs every check and builds every file, then stops before the Release
+   job. Only a `candidate-…` image tag is pushed, and no Release is made. GitHub only offers a workflow started by
+   hand once its file is on `master`.
+3. **Tag and push** from `master`:
+
+   ```sh
+   git tag v1.0.0
+   git push origin v1.0.0
+   ```
+
+   The workflow refuses a tag that is not shaped like `v1.0.0` or
+   `v1.0.0-rc.1`, and refuses to touch a Release that is already published.
+   A draft is fine: a rerun updates it. To rerun for a tag that already
+   exists:
+
+   ```sh
+   gh workflow run release.yml --ref v1.0.0 -f publish=true
+   ```
+
+4. **Review the draft Release.** Check that the text and the five files are
+   there, and that the manual sections below have results for this release.
+5. **Publish it.** Publishing starts the **Publish release** workflow below.
+
+### The load-gate baseline
+
+The load gate compares list and search speed with a stored baseline for the
+machine it runs on, in `internal/loadgate/baseline.json`. A run on a machine with no
+entry fails. GitHub's machine (`github-ubuntu-latest`) has no entry yet, so
+the first release workflow run will fail its load gate. Record the entry once:
+
+1. Open the failed run and download the `load-gate-results` artifact.
+2. Copy the `baseline_entry` object from its `results.json` into
+   `internal/loadgate/baseline.json`, under `runners` as
+   `"github-ubuntu-latest"`.
+3. Land that change as code (on the fixes branch, or in the spec PR), then
+   run the workflow again.
+
+A dry run before the first tag gets the artifact without failing a real
+release.
+
+To measure on your own machine, `make load-gate` builds and runs the gate
+against the baseline for `local-<os>-<arch>`, and
+`make load-gate LOADGATE_ARGS=-record` writes this machine's entry into
+`baseline.json`. Record a new baseline only for a change that is meant to
+make Outpost slower, and say why in the commit.
 
 ## Publish to the VPS
 
@@ -45,27 +119,26 @@ release to the next, so each release upgrades data that earlier releases
 wrote. Day-to-day review stays on the Mac's live Instance.
 
 Publishing the GitHub Release starts the **Publish release** workflow
-(`.github/workflows/publish-release.yml`). It needs the Release to carry
-`outpost-<tag>-linux-amd64.docker.tar.gz`, holding the image tagged
-`outpost:<tag>`, and a `SHA256SUMS` that lists it. The workflow:
+(`.github/workflows/publish-release.yml`). It rebuilds nothing:
 
-1. Pushes that image to `ghcr.io/tumbleweedlabs/outpost` as `<tag>` and as
-   `release`. It rebuilds nothing. It then asks GHCR what both tags point
-   at and fails unless both are the image it pushed.
-2. Checks every setting below, then stops the Instance on the VPS and
+1. It checks that the image the release workflow pushed as `<tag>` is in
+   GHCR for both `linux/amd64` and `linux/arm64`, then points the `release`
+   tag at that same image and checks both tags agree.
+2. It checks every setting below, then stops the Instance on the VPS and
    archives its data volume to
    `~/outpost-backups/<volume>/outpost-<UTC time>-before-<tag>.tar.gz`
    (`scripts/vps-backup`). The newest three archives are kept. A failed backup
    starts the Instance again and ends the run. A volume name that does not
    exist ends the run before anything is stopped.
-3. Calls Coolify's deploy webhook, which pulls `release` and starts it on the
-   same volume. Outpost saves its own copy of the database before it applies
-   a new migration (README, "Upgrading").
-4. Waits until `/api/v1/meta` at the Instance's address reports the released
-   version. When it does not within 15 minutes, the run fails and the old
-   container is started again, unless a container is already running on the
-   data. When Coolify has already removed the old container, that step fails
-   too and says nothing is running: start the Instance in Coolify.
+3. It calls Coolify's deploy webhook, which pulls `release` and starts it on
+   the same volume. Outpost saves its own copy of the database before it
+   applies a new migration ([Upgrade](upgrade.md#after-the-upgrade)).
+4. It waits until `/api/v1/meta` at the Instance's address reports the
+   released version. When it does not within 15 minutes, the run fails and
+   the old container is started again, unless a container is already running
+   on the data. When Coolify has already removed the old container, that
+   step fails too and says nothing is running: start the Instance in
+   Coolify.
 
 After each release:
 
@@ -73,17 +146,16 @@ After each release:
 - [ ] The Instance opens and you can sign in with the account you already
       had. Data from before the release is still there.
 
-To publish a release that already exists, or to put an older one back, start
-the run by hand. GitHub only offers that once the workflow file is on
-`master`:
+To publish a release that already exists, start the run by hand:
 
 ```sh
-gh workflow run publish-release.yml -f tag=v0.3.0-beta
+gh workflow run publish-release.yml -f tag=v1.0.0
 ```
 
-Putting an older release back loads its image on the current data. Outpost
-does not undo migrations, so restore the backup taken before the newer
-release first.
+To go back to an older release, restore the backup taken before the newer
+one (below), then set the application's image tag in Coolify to the older
+version tag and deploy it. Outpost does not undo migrations, so the older
+image on the newer data is not enough.
 
 ### One-time setup
 
@@ -102,7 +174,7 @@ In Coolify:
    new one in its place: that is a fresh Instance.
 5. Set `OUTPOST_PUBLIC_URL` to the same `https://` address. Set
    `OUTPOST_TRUSTED_PROXIES` to the proxy's address as the container sees it
-   (README, "Docker").
+   ([Install](install.md#reverse-proxy-and-tls)).
 6. Turn off any option that starts the new container before the old one
    stops. Outpost locks its data folder, so a second container on the same
    volume fails to start.
@@ -137,9 +209,9 @@ the VPS: `ssh-keygen -F <host>` prints its lines (`ssh-keygen -F
 `ssh-keyscan` proves nothing until its fingerprint matches the one
 `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub` prints on the VPS itself.
 
-Set `VPS_OUTPOST_URL` last. Until it is set, the workflow pushes the image
-and skips the VPS. Once it is set, every other setting must be there, and a
-run that finds one missing fails before it touches the VPS.
+Set `VPS_OUTPOST_URL` last. Until it is set, the workflow points `release` at
+the new image and skips the VPS. Once it is set, every other setting must be
+there, and a run that finds one missing fails before it touches the VPS.
 
 ### Restore a backup
 
@@ -160,9 +232,177 @@ that data and deploy it. The archive holds everything in the volume except
 `cache/previews`, which Outpost rebuilds. The backups sit on the VPS's own
 disk: they undo a bad upgrade, and they do not survive losing the VPS.
 
+## Restore from an Outpost backup, on the VPS
+
+The release workflow's drill restores archives on a throwaway machine. This
+run restores one on the VPS's real data, with `outpost restore` rather than
+the volume archive above.
+
+1. Make something you will recognize: a test event and a Note.
+2. List the database archives and pick the newest scheduled one, which was
+   taken before step 1:
+
+   ```sh
+   docker exec <container> ls -l /var/lib/outpost/backups/scheduled/
+   ```
+
+3. From a checkout on your own machine, take a volume archive so the run can
+   be undone. This stops the Instance and leaves it stopped:
+
+   ```sh
+   ssh <vps> bash -s -- backup <volume> before-restore-test <scripts/vps-backup
+   ```
+
+4. Restore with the running release's image:
+
+   ```sh
+   docker run --rm -v <volume>:/var/lib/outpost \
+     ghcr.io/tumbleweedlabs/outpost:<tag> \
+     restore /var/lib/outpost/backups/scheduled/<archive>
+   ```
+
+5. Start the Instance in Coolify, then run
+   `docker exec <container> outpost doctor`.
+
+- [ ] Restore printed `Backup restored` and the path of the safety copy.
+- [ ] The Instance starts and you can sign in. The test event from step 1 is
+      gone, and data from before it is there.
+- [ ] The Note file from step 1 is still in Drive's `Notes/` folder after
+      the start-up comparison, and shows in Notes again.
+- [ ] Mail Accounts sync without asking for passwords again.
+- [ ] `outpost doctor` passes.
+
+| Date | Release | Archive | Tester | Result | Notes |
+| ---- | ------- | ------- | ------ | ------ | ----- |
+| | | | | | |
+
+## Master Key rotation
+
+Run on the VPS, or on a throwaway Instance with real data in it. Read
+[Instance Master Key rotation](account-api.md#instance-master-key-rotation)
+first. With the generated `master.key` (the VPS's mode), rotation removes the
+old key at once, so every DAV App Password stops working and Users must make
+new ones.
+
+1. Take an `outpost backup`, and copy the current `master.key` somewhere
+   safe.
+2. Stop the Instance in Coolify, then rotate:
+
+   ```sh
+   docker run --rm -v <volume>:/var/lib/outpost \
+     ghcr.io/tumbleweedlabs/outpost:<tag> keys rotate
+   ```
+
+3. Start the Instance and copy the new key out:
+   `docker cp <container>:/var/lib/outpost/master.key ./outpost-master.key`.
+   Store it with the old one.
+
+- [ ] Sign-in, TOTP and Mail Accounts work without asking for anything again.
+- [ ] Provider accounts (Sync Connections) keep syncing.
+- [ ] An App Password made before the rotation is refused, and a new one
+      works.
+- [ ] `outpost doctor` passes its `master_key` check.
+- [ ] `outpost backup verify` passes on a new archive, and `outpost restore`
+      of an archive taken before the rotation refuses the new key with a
+      clear message.
+
+| Date | Release | Where | Tester | Result | Notes |
+| ---- | ------- | ----- | ------ | ------ | ----- |
+| | | | | | |
+
+## arm64 install on real hardware
+
+The release workflow starts the arm64 image and binary on GitHub's arm64
+machines. This run installs them on hardware people use, such as a Raspberry
+Pi 5 or an Ampere VPS, following [Install](install.md).
+
+- [ ] Docker Compose: the reference stack starts with the release's image,
+      `docker compose exec outpost outpost doctor` passes, and the Instance
+      opens over HTTPS.
+- [ ] Upload a photo, a PDF and a short video to Drive. Each shows a
+      preview.
+- [ ] Connect a Mail Account and a phone calendar. Both sync.
+- [ ] Note how long the first start and the first page take.
+
+| Date | Release | Hardware | OS | Install | Tester | Result | Notes |
+| ---- | ------- | -------- | -- | ------- | ------ | ------ | ----- |
+| | | | | Docker Compose | | | |
+| | | | | Bare metal | | | |
+
+## Bare-metal install with systemd
+
+The release workflow validates the systemd units, but only a real Linux
+machine runs them. Use a fresh Debian or Ubuntu server, x86-64 or arm64, and
+follow [Install](install.md#bare-metal-with-systemd) word for word, from the
+release's archive and the tag's `deploy/systemd/` files.
+
+1. Before installing, from a checkout of the tag:
+
+   ```sh
+   scripts/check-deploy --strict
+   ```
+
+   This runs `docker compose config` on the reference Compose file and
+   `systemd-analyze verify` on the units. `--strict` fails if either tool is
+   missing.
+
+2. Install, put a proxy in front, and create the first Admin.
+
+- [ ] `scripts/check-deploy --strict` passes on real Linux.
+- [ ] `systemctl status outpost` is active, and `journalctl -u outpost`
+      shows no errors.
+- [ ] The `outpost-run` function from the install guide works:
+      `outpost-run doctor` passes, and `outpost-run backup` writes an archive
+      owned by `outpost`.
+- [ ] `sudo systemctl restart outpost` and a reboot both bring it back.
+- [ ] An upgrade by the [Upgrade](upgrade.md#bare-metal) steps keeps the
+      data.
+- [ ] `outpost-run restore` of that archive works with the service stopped,
+      and refuses while it runs.
+- [ ] With the preview packages installed, `outpost-run doctor` reports the
+      media tools.
+
+| Date | Release | Distribution | Architecture | Tester | Result | Notes |
+| ---- | ------- | ------------ | ------------ | ------ | ------ | ----- |
+| | | | | | | |
+
+## Obsidian against a live Storage Backend
+
+Notes are plain Markdown files in the Workspace's `Notes/` folder, and
+Obsidian can edit that folder directly
+([ADR-0007](adr/0006-drive-notes-storage-backend-and-indexing.md)). This run
+checks that Outpost keeps up when another app writes the files.
+
+**Desktop.** Open the `Notes/` folder as an Obsidian vault: directly on the
+machine that holds local storage, or through a Syncthing copy of it.
+
+**Mobile.** Open a synced copy of `Notes/` in Obsidian on iOS or Android,
+using Syncthing, or the S3 bucket through a sync plugin when the Workspace
+uses S3-compatible storage.
+
+For each:
+
+- [ ] A Note made in Obsidian appears in Outpost, and one made in Outpost
+      appears in Obsidian.
+- [ ] Edits made on either side show on the other, and a Note open in Outpost
+      while Obsidian changes it does not lose either edit silently.
+- [ ] Renaming a Note in Obsidian keeps it in Outpost, and links that
+      Obsidian rewrote still work in Outpost.
+- [ ] An attachment pasted in Obsidian shows in the Note in Outpost.
+- [ ] Deleting a Note in Obsidian removes it from Outpost.
+- [ ] After a batch of changes while Outpost was stopped, **Rescan** in
+      Drive picks them all up.
+
+| Date | Release | Obsidian version | Device and OS | Storage and sync | Tester | Result | Notes |
+| ---- | ------- | ---------------- | ------------- | ---------------- | ------ | ------ | ----- |
+| | | | macOS | Local, direct | | | |
+| | | | | Local, Syncthing | | | |
+| | | | iOS | | | | |
+| | | | Android | | | | |
+
 ## Calendar and contacts apps (CalDAV and CardDAV)
 
-`make test-interop` (README, "DAV interop") already runs Radicale and
+`make test-interop` (README, "Protocol interop (DAV and mail)") already runs Radicale and
 vdirsyncer. This section covers the apps people use every day: Apple Calendar
 and Contacts on macOS and iOS, DAVx⁵ on Android, and Thunderbird.
 
