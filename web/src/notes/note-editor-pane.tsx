@@ -78,12 +78,13 @@ export function NoteEditorPane({
   const [infoSlot, setInfoSlot] = useState<HTMLSpanElement | null>(null);
   // When the body opens with `# <note title>`, that heading is the title: the
   // title field hides and editing the heading renames the file.
-  const [bodyTitle, setBodyTitle] = useState<{ id: string; heading: string | null }>();
+  // `synced` is the heading text the file name last matched; only an edit away from it renames.
+  const [bodyTitle, setBodyTitle] = useState<{ id: string; heading: string | null; synced: string }>();
   const titleInBody = bodyTitle?.id === itemID && bodyTitle.heading !== null;
   const onLeadingHeading = useCallback((heading: string | null) => {
     setBodyTitle((previous) => {
-      if (previous?.id === itemID) return previous.heading === heading ? previous : { id: itemID, heading };
-      return heading !== null && heading === docTitleRef.current ? { id: itemID, heading } : previous;
+      if (previous?.id === itemID) return previous.heading === heading ? previous : { ...previous, heading };
+      return heading !== null && heading === docTitleRef.current ? { id: itemID, heading, synced: heading } : previous;
     });
   }, [itemID]);
   const docTitleRef = useRef<string | undefined>(undefined);
@@ -199,12 +200,19 @@ export function NoteEditorPane({
   }
 
   async function renameFromHeading() {
-    const heading = bodyTitle?.id === itemID ? bodyTitle.heading : null;
-    if (!heading?.trim() || !canDelete || !doc || problem || session.offline) return;
+    if (bodyTitle?.id !== itemID) return;
+    const { heading, synced } = bodyTitle;
+    // Only a heading the user edited renames, so a rename made elsewhere (Drive) is never undone.
+    if (!heading?.trim() || heading === synced || !canDelete || !doc || problem || session.offline) return;
     const nextFileName = toMarkdownFilename(heading);
     if (!nextFileName || nextFileName === doc.name) return;
     try {
-      await session.rename(nextFileName);
+      // Save the body first, so a rename that rewrites links in this note doesn't collide with an unsaved draft.
+      await session.flushSave();
+      if (session.dirty() || session.pending()) return;
+      if (await session.rename(nextFileName)) {
+        setBodyTitle((previous) => previous?.id === itemID ? { ...previous, synced: heading } : previous);
+      }
       setRenameError('');
     } catch (error) {
       setRenameError(error instanceof APIError ? error.message : 'Could not rename this note.');
@@ -573,6 +581,8 @@ export function NoteEditorPane({
 }
 
 function folderName(path: string) {
-  const parent = path.slice(0, path.lastIndexOf('/'));
-  return parent.slice(parent.lastIndexOf('/') + 1) || parent;
+  const slash = path.lastIndexOf('/');
+  if (slash < 0) return 'Drive';
+  const parent = path.slice(0, slash);
+  return parent.slice(parent.lastIndexOf('/') + 1);
 }
