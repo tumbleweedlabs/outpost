@@ -49,9 +49,22 @@
   .calendar-collection-row label > :last-child { overflow-wrap: anywhere; }
   .calendar-collection-row input { accent-color: var(--accent); }
   .calendar-swatch { @apply size-2.5 shrink-0 rounded-full; background: var(--calendar-color); border: 1px solid var(--border-hairline); }
-  .calendar-preferences { @apply pt-3 text-sm; border-block-start: 1px solid var(--border-hairline); }
-  .calendar-preferences summary { @apply cursor-pointer; }
-  .calendar-preferences fieldset { @apply mt-2 grid gap-2; }
+  .calendar-preferences { @apply text-sm; }
+  .calendar-preferences fieldset { @apply grid gap-3; }
+  .calendar-preferences .primary-button { justify-self: end; }
+  /* A row's menu shows on hover or focus, and always where there is no hover. */
+  .calendar-row-menu { opacity: 0; }
+  .calendar-collection-row:is(:hover, :focus-within) .calendar-row-menu, .calendar-row-menu[data-popup-open] { opacity: 1; }
+  @media (hover: none) { .calendar-row-menu { opacity: 1; } }
+  .calendar-menu-label { @apply px-2 pb-1 pt-2 text-xs font-medium; color: var(--text-muted); }
+  .calendar-menu-colors { @apply flex flex-wrap gap-1.5 px-2 pb-2 pt-1; max-inline-size: 12rem; }
+  .calendar-menu-color {
+    @apply grid size-6 cursor-pointer place-items-center rounded-full;
+    background: var(--calendar-color);
+    color: white;
+  }
+  .calendar-menu-color[data-highlighted] { outline: 2px solid var(--accent-text); outline-offset: 2px; }
+  .calendar-manage { @apply inline-flex items-center gap-1.5 self-start; }
   .calendar-preferences label { @apply grid gap-0.5; }
   .calendar-search input, .calendar-search select,
   .calendar-preferences select, .calendar-editor input:not([type="checkbox"], [type="radio"], [type="color"]), .calendar-editor select {
