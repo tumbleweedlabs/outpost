@@ -14,6 +14,7 @@ import { ContactGroupChips, GroupAssignment, groupSelectionLimit, refreshContact
 import { ContactAvatar, ContactPhotoEditor } from './contact-photo';
 import { BulkContactDialog, selectionLabel, type AddressBook, type BulkAction } from './contact-bulk-dialog';
 import { ContactImport, ExportSelectedContacts, type ContactImportHandle } from './contact-transfer';
+import { avatarLook, ContactList, displayName, type ContactSort } from './contact-list';
 import { ContactSearch } from './search';
 import { ContactMergeDialog, type MergeChoice } from './contact-merge-dialog';
 import './contacts.css';
@@ -60,12 +61,6 @@ function isStale(error: Error | null) {
   return error instanceof APIError && error.status === 412;
 }
 
-function displayName(contact: Summary) {
-  return contact.display_name ||
-    [contact.name_prefix, contact.first_name, contact.middle_name, contact.last_name, contact.name_suffix].filter(Boolean).join(' ') ||
-    contact.organization;
-}
-
 // ContactEmail opens the Outpost composer addressed to the Contact.
 function ContactEmail({ value, name }: { value: string; name: string }) {
   const address = value.trim();
@@ -85,7 +80,8 @@ export function ContactsPage({ userID, contactID, onSelectContact, query, onQuer
   const [bulkAction, setBulkAction] = useState<BulkAction>();
   const [mergeOpen, setMergeOpen] = useState(false);
   const [assignmentGroupID, setAssignmentGroupID] = useState('');
-  const [sort, setSort] = useState<'first' | 'last'>('first');
+  const [sort, setSort] = useState<ContactSort>('first');
+  const [selecting, setSelecting] = useState(false);
   const [deleteETag, setDeleteETag] = useState('');
   const [formRevision, setFormRevision] = useState(0);
   const [mode, setMode] = useState<'new' | 'edit' | 'delete'>();
@@ -348,6 +344,8 @@ export function ContactsPage({ userID, contactID, onSelectContact, query, onQuer
                 : ''} To change a Contact, select it and copy it to another Address Book.</p>}
               <div className="contacts-list-meta">
                 <span role="status">{shownCount !== undefined && contactCount(shownCount)}</span>
+                <button type="button" className="contacts-select-toggle" aria-pressed={selecting} disabled={busy || (!selecting && rows.length === 0)}
+                  onClick={() => setSelecting((on) => !on)}>{selecting ? 'Done' : 'Select'}</button>
                 <select aria-label="Sort contacts" value={sort} disabled={busy}
                   onChange={(e) => setSort(e.target.value === 'last' ? 'last' : 'first')}>
                   <option value="first">By first name</option><option value="last">By last name</option>
@@ -387,8 +385,8 @@ export function ContactsPage({ userID, contactID, onSelectContact, query, onQuer
                 </div>
               )}
               {list.isSuccess && rows.length === 0 && <p>{groupID ? 'No Contacts in this Group' : 'No contacts in this Address Book'}</p>}
-              <ContactList key={activeBook + sort + groupID} rows={rows} selected={contactID} disabled={busy || list.isRefetching}
-                selection={selectedIDs} onToggle={(row) => {
+              <ContactList key={activeBook + sort + groupID} rows={rows} sort={sort} selected={contactID} disabled={busy || list.isRefetching}
+                selection={selectedIDs} selecting={selecting} onToggle={(row) => {
                   bulk.reset();
                   merge.reset();
                   setSelection((current) => current.some(({ id }) => id === row.id)
@@ -420,7 +418,7 @@ export function ContactsPage({ userID, contactID, onSelectContact, query, onQuer
             ) : card && (
               <>
                 <div className="contact-detail-heading">
-                  <ContactAvatar src={card.photo_url} size={72} label="Contact photo" />
+                  <ContactAvatar src={card.photo_url} size={72} label="Contact photo" {...avatarLook(card.id, displayName(card))} />
                   <h2>{displayName(card)}</h2>
                 </div>
                 {card.organization && card.organization !== displayName(card) && <p>{card.organization}</p>}
@@ -489,85 +487,6 @@ function RawVCardSource({ userID, contactID }: { userID: string; contactID: stri
   if (source.isPending) return <p role="status">Loading vCard…</p>;
   if (source.isError) return <p role="alert">{source.error.message}</p>;
   return <pre role="region" aria-label="vCard source" tabIndex={0}><code>{source.data.vcard}</code></pre>;
-}
-
-const rowHeight = 44;
-const overscan = 6;
-
-function ContactList({ rows, selected, disabled, selection, onToggle, onSelect }: {
-  rows: Summary[];
-  selected: string;
-  disabled: boolean;
-  selection: string[];
-  onToggle: (row: Summary) => void;
-  onSelect: (id: string) => void;
-}) {
-  const viewport = useRef<HTMLDivElement>(null);
-  const [bounds, setBounds] = useState({ offset: 0, height: 480 });
-  const [focused, setFocused] = useState(-1);
-  const focusNext = useRef<number | null>(null);
-  useLayoutEffect(() => {
-    const index = focusNext.current;
-    if (index === null) return;
-    const row = viewport.current?.querySelector<HTMLButtonElement>('[data-contact-index="' + index + '"]');
-    if (row) {
-      focusNext.current = null;
-      row.focus();
-    }
-  });
-  useLayoutEffect(() => {
-    const node = viewport.current;
-    if (!node) return;
-    const observer = new ResizeObserver(() => {
-      setBounds({ offset: node.scrollTop, height: node.clientHeight });
-    });
-    observer.observe(node);
-    return () => observer.disconnect();
-  }, []);
-  const start = Math.max(0, Math.min(rows.length, Math.floor(bounds.offset / rowHeight) - overscan));
-  const end = Math.min(rows.length, Math.ceil((bounds.offset + bounds.height) / rowHeight) + overscan);
-  const visible = rows.slice(start, end).map((row, index) => ({ row, index: start + index }));
-  if (rows[focused] && focused < start) visible.unshift({ row: rows[focused], index: focused });
-  if (rows[focused] && focused >= end) visible.push({ row: rows[focused], index: focused });
-  return (
-    <div className="contacts-list-scroll" ref={viewport} onScroll={(e) => {
-      setBounds({ offset: e.currentTarget.scrollTop, height: e.currentTarget.clientHeight });
-    }}>
-      <ul style={{ height: rows.length * rowHeight }}>
-        {visible.map(({ row, index }) => (
-          <li key={row.id} aria-posinset={index + 1} aria-setsize={rows.length} style={{ top: index * rowHeight, height: rowHeight }}
-            onFocus={() => setFocused(index)} onBlur={(event) => {
-              if (!event.currentTarget.contains(event.relatedTarget)) setFocused(-1);
-            }}>
-            <label className="contact-checkbox">
-              <input type="checkbox" aria-label={'Select ' + displayName(row)} checked={selection.includes(row.id)}
-                disabled={disabled || (selection.length >= groupSelectionLimit && !selection.includes(row.id))}
-                onChange={() => onToggle(row)} />
-            </label>
-            <button data-contact-index={index} type="button" disabled={disabled} aria-current={selected === row.id ? 'true' : undefined}
-              onKeyDown={(event) => {
-                if (event.key !== 'ArrowUp' && event.key !== 'ArrowDown') return;
-                event.preventDefault();
-                const target = index + (event.key === 'ArrowDown' ? 1 : -1);
-                const node = viewport.current;
-                if (target < 0 || target >= rows.length || !node) return;
-                focusNext.current = target;
-                const top = target * rowHeight;
-                if (top < node.scrollTop) node.scrollTop = top;
-                if (top + rowHeight > node.scrollTop + node.clientHeight) {
-                  node.scrollTop = top + rowHeight - node.clientHeight;
-                }
-                setBounds({ offset: node.scrollTop, height: node.clientHeight });
-              }}
-              onClick={() => onSelect(row.id)}>
-              <ContactAvatar src={row.photo_url} size={28} />
-              <span className="contact-list-name">{displayName(row)}</span>
-            </button>
-          </li>
-        ))}
-      </ul>
-    </div>
-  );
 }
 
 function ContactForm({ card, etag, pending, changed, photos, save, cancel }: {
