@@ -169,6 +169,8 @@
   .drive-checkbox input { @apply size-4; accent-color: var(--accent); }
   .drive-table tr[data-selected] { background: var(--selection-bg); }
   .drive-browser .drive-notice:empty { display: none; }
+  /* Only catches the Delete key for the search results; adds no box. */
+  .drive-search-list { display: contents; }
   .drive-error { color: var(--status-err); }
   [data-drive-drop="true"] {
     background: var(--selection-bg);

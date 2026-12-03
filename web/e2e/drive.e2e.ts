@@ -645,6 +645,104 @@ test.describe('Drive', () => {
     }
   });
 
+  test('undoes a trash and a move from the toast and trashes with Delete only from the list', async ({ page, context, origin }) => {
+    await post(context, origin, '/auth/login', { identifier: admin.email, password: admin.password });
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto('/drive');
+    await page.getByRole('table', { name: 'All files list' }).getByRole('link', { name: 'Files', exact: true }).click();
+    await page.getByRole('table', { name: 'Files list' }).getByRole('link', { name: 'Reports', exact: true }).click();
+    const reports = page.getByRole('table', { name: 'Reports list' });
+    const summary = reports.getByRole('link', { name: 'Summary.txt', exact: true });
+    const budget = reports.getByRole('link', { name: 'Budget [draft].txt', exact: true });
+    const toast = page.getByTestId('toast');
+    const selection = page.getByRole('group', { name: 'Selection actions' });
+
+    // Trash one file: the toast names it, the table stays put, and Undo brings it back.
+    await reports.getByRole('checkbox', { name: 'Select Summary.txt', exact: true }).check();
+    const top = (await reports.boundingBox())!.y;
+    await selection.getByRole('button', { name: 'Move to Trash', exact: true }).click();
+    const trashed = toast.filter({ hasText: 'Summary.txt moved to Trash' });
+    await expect(trashed).toBeVisible();
+    await expect(summary).toHaveCount(0);
+    expect((await reports.boundingBox())!.y).toBe(top);
+    await trashed.getByRole('button', { name: 'Undo' }).click();
+    await expect(summary).toBeVisible();
+    await expect(trashed).toHaveCount(0);
+    await page.getByRole('navigation', { name: 'Drive views' }).getByRole('link', { name: 'Trash', exact: true }).click();
+    await expect(page.getByText('Trash is empty.')).toBeVisible();
+    await page.goBack();
+
+    // Move two files: the toast names where they went, and Undo moves them back.
+    await reports.getByRole('checkbox', { name: 'Select Summary.txt', exact: true }).check();
+    await reports.getByRole('checkbox', { name: 'Select Budget [draft].txt', exact: true }).check();
+    await selection.getByRole('button', { name: 'Move to…', exact: true }).click();
+    const picker = page.getByRole('dialog', { name: 'Move to folder' });
+    await expect(picker.getByRole('heading', { name: 'Drive', exact: true })).toBeVisible();
+    await picker.getByRole('button', { name: 'Music', exact: true }).click();
+    await picker.getByRole('button', { name: 'Move here' }).click();
+    const moved = toast.filter({ hasText: '2 items moved to Music' });
+    await expect(moved).toBeVisible();
+    await expect(summary).toHaveCount(0);
+    await moved.getByRole('button', { name: 'Undo' }).click();
+    await expect(summary).toBeVisible();
+    await expect(budget).toBeVisible();
+
+    // Delete in the search box or the rename field never trashes; in the list it does.
+    await reports.getByRole('checkbox', { name: 'Select Budget [draft].txt', exact: true }).check();
+    const search = page.getByRole('searchbox', { name: 'Search Drive' });
+    await search.fill('xyz');
+    await search.press('Home');
+    await search.press('Delete');
+    await expect(search).toHaveValue('yz');
+    await search.fill('');
+    await page.keyboard.press('Escape');
+    await expect(budget).toBeVisible();
+    await expect(selection.getByText('1 selected', { exact: true })).toBeVisible();
+    await (await driveMenuItem(page, 'More', 'Rename')).click();
+    const renameField = page.getByRole('dialog', { name: 'Rename item' }).getByRole('textbox', { name: 'Name' });
+    await renameField.press('Home');
+    await renameField.press('Delete');
+    await expect(renameField).toHaveValue('udget [draft]');
+    await page.keyboard.press('Escape');
+    await expect(budget).toBeVisible();
+    await budget.focus();
+    await page.keyboard.press('Delete');
+    await expect(toast.filter({ hasText: 'Budget [draft].txt moved to Trash' })).toBeVisible();
+    await expect(budget).toHaveCount(0);
+    // Z is the Undo shortcut for the newest toast.
+    await page.keyboard.press('z');
+    await expect(budget).toBeVisible();
+  });
+
+  test.describe('toasts on a phone', () => {
+    test.use({ hasTouch: true, isMobile: true, viewport: { width: 390, height: 844 } });
+
+    test('keeps the trash toast clear of the Activity pill and the tab bar', async ({ page, context, origin }) => {
+      await post(context, origin, '/auth/login', { identifier: admin.email, password: admin.password });
+      await page.goto('/drive');
+      await page.getByRole('table', { name: 'All files list' }).getByRole('link', { name: 'Files', exact: true }).tap();
+      const files = page.getByRole('table', { name: 'Files list' });
+      // A finished upload keeps the Activity pill on screen.
+      await page.getByLabel('Files to upload').setInputFiles({ name: 'Pill.txt', mimeType: 'text/plain', buffer: Buffer.from('pill') });
+      await expect(files.getByRole('link', { name: 'Pill.txt', exact: true })).toBeVisible();
+      const pill = page.getByRole('complementary', { name: 'Activity and uploads' });
+      const toggle = pill.getByRole('button', { name: 'Activity & Uploads', exact: true });
+      if (await toggle.getAttribute('aria-expanded') === 'true') await toggle.tap();
+      await expect(toggle).toHaveAttribute('aria-expanded', 'false');
+      await files.getByRole('checkbox', { name: 'Select Reports', exact: true }).tap();
+      await page.getByRole('group', { name: 'Selection actions' }).getByRole('button', { name: 'Move to Trash', exact: true }).tap();
+      const toast = page.getByTestId('toast').filter({ hasText: 'Reports moved to Trash' });
+      await expect(toast).toBeVisible();
+      const box = (await toast.boundingBox())!;
+      const pillBox = (await pill.boundingBox())!;
+      const tabs = (await page.getByRole('navigation', { name: 'Workspace navigation' }).boundingBox())!;
+      expect(box.y + box.height).toBeLessThanOrEqual(pillBox.y);
+      expect(box.y + box.height).toBeLessThanOrEqual(tabs.y);
+      await toast.getByRole('button', { name: 'Undo' }).tap();
+      await expect(files.getByRole('link', { name: 'Reports', exact: true })).toBeVisible();
+    });
+  });
+
   test('organizes a selection with the keyboard and a folder drop', async ({ page, context, origin }) => {
     await post(context, origin, '/auth/login', { identifier: admin.email, password: admin.password });
     await page.goto('/drive');
@@ -755,7 +853,7 @@ test.describe('Drive', () => {
     await reports.getByRole('checkbox', { name: 'Select Budget [draft].txt', exact: true }).check();
     await reports.getByRole('checkbox', { name: 'Select Summary.txt', exact: true }).check();
     await page.getByRole('group', { name: 'Selection actions' }).getByRole('button', { name: 'Move to Trash', exact: true }).click();
-    await expect(page.getByText('2 items moved to Trash.')).toBeVisible();
+    await expect(page.getByTestId('toast').filter({ hasText: '2 items moved to Trash' })).toBeVisible();
     await expect(reports.getByText('Budget [draft].txt', { exact: true })).toHaveCount(0);
     await expect(reports.getByText('Summary.txt', { exact: true })).toHaveCount(0);
 
@@ -806,7 +904,7 @@ test.describe('Drive', () => {
     await page.getByRole('table', { name: 'All files list' }).getByRole('link', { name: 'Files', exact: true }).click();
     await page.getByRole('checkbox', { name: 'Select Reports', exact: true }).check();
     await page.getByRole('group', { name: 'Selection actions' }).getByRole('button', { name: 'Move to Trash', exact: true }).click();
-    await expect(page.getByText('Item moved to Trash.')).toBeVisible();
+    await expect(page.getByTestId('toast').filter({ hasText: 'Reports moved to Trash' })).toBeVisible();
     await trash.click();
     await expect(listing.getByRole('rowheader', { name: /Files\/Reports/ })).toHaveCount(1);
     await page.getByRole('button', { name: 'Empty Trash', exact: true }).click();

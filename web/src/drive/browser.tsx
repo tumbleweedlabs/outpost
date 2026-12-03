@@ -2,11 +2,12 @@ import { Menu as BaseMenu } from '@base-ui/react/menu';
 import { skipToken, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link, useRouter } from '@tanstack/react-router';
 import { Clock, Download, Ellipsis, HardDrive, FolderInput, FolderPlus, FolderUp, Link2, Plus, Star, Trash2, Upload, X } from 'lucide-react';
-import { Fragment, useEffect, useId, useRef, useState, type DragEvent, type ReactNode, type Ref } from 'react';
+import { Fragment, useEffect, useId, useRef, useState, type DragEvent, type KeyboardEvent, type ReactNode, type Ref } from 'react';
 import { apiClient } from '../api/client';
 import { APIError, checkResponse, requireData } from '../api/result';
 import { IconButton, IconToolbar } from '../components/ui/icon-button';
 import { Menu, MenuItem, MenuTrigger } from '../components/ui/menu';
+import { showToast } from '../components/ui/toast';
 import { PillarLayout } from '../shell/pillar-frame';
 import { pillars } from '../shell/pillars';
 import { useShellState } from '../shell/state';
@@ -255,11 +256,37 @@ export function DriveBrowser({ userID, folder, view, file, preview, showHiddenPr
   }
 
   async function submit(action: DriveAction, value?: string) {
-    const message = await runDriveAction(action, value);
+    const outcome = await runDriveAction(action, value);
     await queryClient.invalidateQueries({ queryKey: ['drive', userID] });
     if (action.kind === 'trash') await queryClient.invalidateQueries({ queryKey: ['shares', userID] });
     if (action.kind === 'move' || action.kind === 'trash') setSelection({ location: selectionLocation, ids: new Set() });
-    setNotice(message);
+    // A toast leaves the list where it is; queued work and errors stay as notices.
+    if (outcome.undo) {
+      setNotice('');
+      showToast({ message: outcome.message, detail: outcome.detail, action: { label: 'Undo', run: () => void undo(outcome.undo!) } });
+    } else {
+      setNotice(outcome.message);
+    }
+  }
+
+  async function undo(run: () => Promise<void>) {
+    try {
+      await run();
+    } catch (error) {
+      showToast({ tone: 'error', message: error instanceof APIError ? error.message : 'Could not undo that change.' });
+    } finally {
+      await queryClient.invalidateQueries({ queryKey: ['drive', userID] });
+    }
+  }
+
+  /** Delete moves the selection to Trash, only while focus is in the file list itself. */
+  function trashOnDelete(event: KeyboardEvent<HTMLElement>) {
+    if (event.key !== 'Delete' || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+    const target = event.target as HTMLElement;
+    if (target.closest('input:not([type="checkbox"]), textarea, select, [contenteditable]:not([contenteditable="false"]), [role="menu"], dialog')) return;
+    if (!canDelete || busy || selectedItems.length === 0 || !canMutateSelection) return;
+    event.preventDefault();
+    void moveSelectionToTrash();
   }
 
   async function commitMoveToTrash(targetItems: Item[]) {
@@ -596,8 +623,10 @@ export function DriveBrowser({ userID, folder, view, file, preview, showHiddenPr
         <p className="drive-notice" role="status">{notice}</p>
         </>}
         {searchActive ? (
-          <DriveSearchResults results={searchResults} selection={selectableSearch ? { selected, select, openItem } : undefined}
-            contextActions={itemActions} renderName={(item, name) => renderItemName(item, name, <FileIcon item={item} size={16} />)} onSortChange={updateSearchSort} onClear={clearSearch} />
+          <div className="drive-search-list" onKeyDown={selectableSearch ? trashOnDelete : undefined}>
+            <DriveSearchResults results={searchResults} selection={selectableSearch ? { selected, select, openItem } : undefined}
+              contextActions={itemActions} renderName={(item, name) => renderItemName(item, name, <FileIcon item={item} size={16} />)} onSortChange={updateSearchSort} onClear={clearSearch} />
+          </div>
         ) : inShared ? <ShareLinkList userID={userID} /> : inTrash ? <DriveTrash userID={userID} title={title} /> : <>
         <div className="drive-status-row">
           <DriveWatchAlert userID={userID} />
@@ -618,7 +647,7 @@ export function DriveBrowser({ userID, folder, view, file, preview, showHiddenPr
           </>
         )}
         <div className="drive-content" data-inspector={detailsOpen || undefined}>
-          <div className="drive-entries">
+          <div className="drive-entries" onKeyDown={trashOnDelete}>
             {showListing && (items.length > 0 ? (
               <DriveEntries items={items} label={label} layout={layout} sort={sort} order={order}
                 selected={selected} select={select} openItem={openItem} contextActions={itemActions} startDrag={startDrag} endDrag={endDrag} readOnly={readOnly}

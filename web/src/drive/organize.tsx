@@ -13,40 +13,91 @@ type TransferAction = { kind: 'move' | 'copy'; items: Pick<Item, 'id' | 'parent_
 export type OrganizeAction = NameAction | TransferAction;
 export type DriveAction = OrganizeAction | { kind: 'trash'; items: Item[] };
 
-export async function runDriveAction(action: DriveAction, value?: string) {
+/**
+ * What a finished action reports. A trash or move that finished at once
+ * carries `undo`, and the browser shows it as a toast with an Undo button;
+ * everything else is a notice above the list.
+ */
+export interface DriveOutcome {
+  message: string;
+  detail?: string;
+  undo?: () => Promise<void>;
+}
+
+/** "Lease.txt" for one item, "3 items" for several. */
+function countLabel(items: Pick<Item, 'name'>[]) {
+  return items.length === 1 ? items[0]!.name : `${items.length} items`;
+}
+
+/** The folder a Drive path sits in, by name; "All files" for the root. */
+function parentName(path: string) {
+  const parts = path.split('/');
+  return parts.length > 1 ? parts.at(-2)! : 'All files';
+}
+
+/** Puts trashed items back where they were. Trash keeps each item's ID. */
+async function restoreItems(ids: string[]) {
+  for (const id of ids) {
+    requireData(await apiClient.POST('/api/v1/drive/trash/{id}/restore', { params: { path: { id } } }));
+  }
+}
+
+/** Moves items back to the folders they came from, one request per folder. */
+async function moveBack(moves: { id: string; parent?: string }[]) {
+  const byParent = new Map<string, string[]>();
+  for (const { id, parent = '' } of moves) byParent.set(parent, [...byParent.get(parent) ?? [], id]);
+  for (const [parent, ids] of byParent) {
+    requireData(await apiClient.POST('/api/v1/drive/items/transfer', {
+      body: { item_ids: ids, operation: 'move', destination_id: parent || undefined },
+    }));
+  }
+}
+
+export async function runDriveAction(action: DriveAction, value?: string): Promise<DriveOutcome> {
   switch (action.kind) {
     case 'trash': {
       const response = await apiClient.POST('/api/v1/drive/trash', {
         body: { item_ids: action.items.map((item) => item.id) },
       });
       checkResponse(response);
-      if (response.response.status === 202) return 'Trash operation queued in Activity & Uploads.';
-      return action.items.length === 1 ? 'Item moved to Trash.' : `${action.items.length} items moved to Trash.`;
+      if (response.response.status === 202) return { message: 'Trash operation queued in Activity & Uploads.' };
+      const ids = action.items.map((item) => item.id);
+      return { message: `${countLabel(action.items)} moved to Trash`, undo: () => restoreItems(ids) };
     }
     case 'new-folder': {
       const item = requireData(await apiClient.POST('/api/v1/drive/items/folders', {
         body: { name: value!, parent_id: action.parent },
       }));
-      return item.name.startsWith('.') ? 'Folder created and hidden in Drive.' : 'Folder created.';
+      return { message: item.name.startsWith('.') ? 'Folder created and hidden in Drive.' : 'Folder created.' };
     }
     case 'rename': {
       const item = requireData(await apiClient.PATCH('/api/v1/drive/items/{id}', {
         params: { path: { id: action.item.id } }, body: { name: value! },
       }));
-      if ('job_id' in item) return 'Rename queued in Activity & Uploads.';
-      const message = item.name.startsWith('.') ? 'Item renamed and hidden in Drive.' : 'Item renamed.';
-      return [message, formatLinkUpdates(item.link_updates)].filter(Boolean).join(' ');
+      if ('job_id' in item) return { message: 'Rename queued in Activity & Uploads.' };
+      // The new name shows in its row, so a plain rename says nothing.
+      const message = [item.name.startsWith('.') ? 'Item renamed and hidden in Drive.' : '', formatLinkUpdates(item.link_updates)];
+      return { message: message.filter(Boolean).join(' ') };
     }
     case 'move':
     case 'copy': {
       const result = requireData(await apiClient.POST('/api/v1/drive/items/transfer', {
         body: { item_ids: action.items.map((item) => item.id), operation: action.kind, destination_id: value },
       }));
-      if ('job_id' in result) return 'Transfer queued in Activity & Uploads.';
-      if (action.kind === 'move') return ['Items moved.', formatLinkUpdates(result.link_updates)].filter(Boolean).join(' ');
+      if ('job_id' in result) return { message: 'Transfer queued in Activity & Uploads.' };
+      if (action.kind === 'move') {
+        const moved = result.items ?? [];
+        // Results come back in request order, so each pairs with where it came from.
+        const back = moved.map((item, index) => ({ id: item.id, parent: action.items[index]?.parent_id }));
+        return {
+          message: `${countLabel(moved)} moved to ${moved[0] ? parentName(moved[0].path) : 'the folder'}`,
+          detail: formatLinkUpdates(result.link_updates) || undefined,
+          undo: () => moveBack(back),
+        };
+      }
       const skipped = result.skipped_entries ?? 0;
-      if (skipped === 1) return 'Items copied. One ignored entry was skipped.';
-      return skipped > 1 ? `Items copied. ${skipped} ignored entries were skipped.` : 'Items copied.';
+      if (skipped === 1) return { message: 'Items copied. One ignored entry was skipped.' };
+      return { message: skipped > 1 ? `Items copied. ${skipped} ignored entries were skipped.` : 'Items copied.' };
     }
   }
 }
