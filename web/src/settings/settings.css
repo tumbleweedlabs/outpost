@@ -48,6 +48,22 @@
   .sync-conflict-policy small { padding-inline-start: 1.5rem; color: var(--text-secondary); }
 
   .settings-surface { @apply p-4 sm:p-7; }
+  /* User Settings: the open section sits in a ~720px column beside the list. */
+  .settings-content { inline-size: 100%; max-inline-size: 45rem; }
+  @media (width >= 768px) {
+    [data-testid="settings-layout"] > .section-layout-content { @apply p-6; }
+  }
+  .settings-content [data-landed] {
+    border-radius: 0.5rem;
+    animation: settings-landed 1.6s ease-out;
+  }
+  @keyframes settings-landed {
+    from { outline: 2px solid var(--accent-text); outline-offset: 4px; }
+    to { outline: 2px solid transparent; outline-offset: 4px; }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .settings-content [data-landed] { animation: none; outline: 2px solid var(--accent-text); outline-offset: 4px; }
+  }
   .settings-group { @apply max-w-[43rem]; }
   .settings-group h2 { @apply mb-4 text-[1.15rem] font-semibold tracking-tight; }
   :root[data-surface="inset"] .settings-group {

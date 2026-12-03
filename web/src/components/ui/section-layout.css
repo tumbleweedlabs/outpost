@@ -20,7 +20,7 @@
   }
   .section-layout-link > svg { flex: none; }
   .section-layout-link:hover { background: var(--bg-hover); color: var(--text-primary); }
-  .section-layout-link[aria-current="page"] { background: var(--selection-bg); color: var(--accent-text); }
+  .section-layout-link:is([aria-current="page"], [data-fallback]) { background: var(--selection-bg); color: var(--accent-text); }
   .section-layout-link-text { @apply grid min-w-0 flex-1 py-1; }
   .section-layout-link-text small { @apply truncate text-xs font-normal; color: var(--text-muted); }
   .section-layout-chevron { display: none; color: var(--text-muted); }
@@ -34,6 +34,7 @@
     .section-layout-nav { border-inline-end: 0; background: transparent; }
     .section-layout-link { min-block-size: 3rem; }
     .section-layout-chevron { display: block; }
+    .section-layout-link[data-fallback] { background: none; color: var(--text-secondary); }
     .section-layout-back {
       @apply -ms-1 inline-flex min-h-10 items-center gap-1 justify-self-start rounded-md pe-2 font-medium;
       color: var(--accent-text);

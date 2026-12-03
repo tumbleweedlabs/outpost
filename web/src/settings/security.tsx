@@ -30,7 +30,7 @@ function PasswordSettings({ userID }: { userID: string }) {
   const [saved, setSaved] = useState(false);
 
   return (
-    <section className="settings-group" aria-labelledby="password-title">
+    <section id="change-password" className="settings-group" aria-labelledby="password-title">
       <h2 id="password-title">Password</h2>
       <form method="post" action="/api/v1/me/security/password" className="account-form" aria-labelledby="password-title"
         data-testid="change-password-form" onSubmit={submit((form, element) => {
@@ -69,7 +69,7 @@ function TOTPSettings({ enabled }: { enabled: boolean }) {
   const refreshProfile = () => queryClient.invalidateQueries({ queryKey: profileQuery.queryKey });
 
   return (
-    <section className="settings-group" aria-labelledby="totp-title" data-testid="totp-settings">
+    <section id="two-factor" className="settings-group" aria-labelledby="totp-title" data-testid="totp-settings">
       <h2 id="totp-title">Two-factor authentication</h2>
       <p>{enabled ? 'Your authenticator is enabled.' : 'Add an authenticator app to protect password sign-in.'}</p>
       {enabled ? <div className="account-actions">
@@ -164,7 +164,7 @@ function Sessions({ userID }: { userID: string }) {
     requireData(await apiClient.GET('/api/v1/me/sessions', { signal, params: { query: { cursor } } })));
 
   return (
-    <section className="settings-group" aria-labelledby="sessions-title" data-testid="session-settings">
+    <section id="sessions" className="settings-group" aria-labelledby="sessions-title" data-testid="session-settings">
       <h2 id="sessions-title">Active sessions</h2>
       <ul className="account-list">
         {list.items.map((session) => (

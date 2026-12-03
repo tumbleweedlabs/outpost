@@ -1011,3 +1011,84 @@ test('tidies many Contacts from the selection bar and the keyboard', async ({ pa
     await expect(contacts.getByText(label, { exact: true })).toBeVisible();
   }
 });
+
+test('fills a phone with the Contact list and opens each card full screen', async ({ page, context, origin }) => {
+  await post(context, origin, '/auth/setup', admin);
+  const book = await post<{ id: string }>(context, origin, '/address-books', { name: 'Friends' });
+  await post(context, origin, '/address-books', { name: 'Work' });
+  await post(context, origin, '/address-books/' + book.id + '/contacts', {
+    first_name: 'Aaron', last_name: 'Quick', details: [
+      { line: -1, kind: 'EMAIL', label: '', value: 'aaron@example.test' },
+      { line: -1, kind: 'TEL', label: '', value: '+1 555 0100' },
+    ],
+  });
+  for (let i = 0; i < 40; i++) {
+    await post(context, origin, '/address-books/' + book.id + '/contacts', { first_name: 'Person', last_name: String(i).padStart(2, '0') });
+  }
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto('/contacts');
+  const list = page.locator('.contacts-list-scroll');
+  await expect(list.getByRole('button', { name: 'Aaron Quick' })).toBeVisible();
+  await expect(page.getByText('Friends', { exact: true })).toBeVisible();
+
+  // The list starts near the top, so at least eight Contacts show above the tab bar.
+  const tabBar = page.locator('.rail-pillars');
+  const shown = async () => {
+    const edge = (await tabBar.boundingBox())!.y;
+    return list.locator('[data-contact-index]').evaluateAll((rows, edge) => rows.filter((row) => {
+      const box = row.getBoundingClientRect();
+      return box.top >= 0 && box.bottom <= edge;
+    }).length, edge);
+  };
+  expect(await shown()).toBeGreaterThanOrEqual(8);
+  // The page scrolls, not a box inside it, and never sideways.
+  expect(await list.evaluate((el) => getComputedStyle(el).overflowY)).toBe('visible');
+  expect(await page.evaluate(() => document.scrollingElement!.scrollHeight > innerHeight)).toBe(true);
+  expect(await page.evaluate(() => document.scrollingElement!.scrollWidth <= innerWidth)).toBe(true);
+
+  // The last Contact scrolls clear of the tab bar.
+  await page.evaluate(() => window.scrollTo({ top: document.scrollingElement!.scrollHeight }));
+  const last = list.getByRole('button', { name: 'Person 39' });
+  await expect(last).toBeVisible();
+  expect((await last.boundingBox())!.y + (await last.boundingBox())!.height).toBeLessThanOrEqual((await tabBar.boundingBox())!.y);
+
+  // Address Books and Groups open in a sheet, which closes on a choice.
+  await page.getByRole('button', { name: 'Lists' }).click();
+  const lists = page.getByRole('dialog', { name: 'Lists' });
+  await lists.getByRole('button', { name: 'Work', exact: true }).click();
+  await expect(lists).toHaveCount(0);
+  await expect(page.getByText('No contacts in this Address Book')).toBeVisible();
+  await page.getByRole('button', { name: 'Lists' }).click();
+  await lists.getByRole('button', { name: 'Friends', exact: true }).click();
+  await expect(lists).toHaveCount(0);
+
+  // A card opens full screen, and Back returns to the same place in the list.
+  await page.evaluate(() => window.scrollTo({ top: 900 }));
+  const row = list.getByRole('button', { name: 'Person 20' });
+  await expect(row).toBeInViewport();
+  const before = await page.evaluate(() => window.scrollY);
+  await row.click();
+  await expect(page.getByRole('heading', { name: 'Person 20' })).toBeInViewport();
+  await expect(page.getByRole('region', { name: 'Contact list' })).toBeHidden();
+  await page.getByRole('button', { name: 'Back to Contacts' }).click();
+  await expect(row).toBeFocused();
+  await expect.poll(() => page.evaluate(() => window.scrollY)).toBe(before);
+
+  // Quick actions are big enough to tap.
+  await page.evaluate(() => window.scrollTo({ top: 0 }));
+  await list.getByRole('button', { name: 'Aaron Quick' }).click();
+  const call = page.locator('.contact-quick-action').first();
+  await expect(call).toBeVisible();
+  expect((await call.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+  expect(await page.evaluate(() => document.scrollingElement!.scrollWidth <= innerWidth)).toBe(true);
+  await page.getByRole('button', { name: 'Back to Contacts' }).click();
+
+  // Back keeps the search too.
+  await page.getByRole('searchbox', { name: 'Search Contacts' }).fill('Person 3');
+  const hit = page.locator('.contacts-hits').getByRole('button', { name: /Person 3/ }).first();
+  await hit.click();
+  await expect(page.getByRole('heading', { name: /Person 3/ })).toBeVisible();
+  await page.getByRole('button', { name: 'Back to Contacts' }).click();
+  await expect(page.getByRole('searchbox', { name: 'Search Contacts' })).toHaveValue('Person 3');
+  await expect(hit).toBeVisible();
+});

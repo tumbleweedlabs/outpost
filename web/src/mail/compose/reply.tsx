@@ -52,7 +52,7 @@ export function replyTarget(messages: readonly ReplySource[]) {
 
 // Starts replies to messages in one conversation, keeping whether one is
 // being prepared and whether the last one failed.
-function useReplyStarter(userID: string, threadID: string) {
+export function useReplyStarter(userID: string, threadID: string) {
   const accounts = useMailAccounts(userID).data;
   const canSend = (accounts ?? []).some((account) => account.has_smtp);
   const [opening, setOpening] = useState(false);
