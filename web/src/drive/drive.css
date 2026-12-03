@@ -2,8 +2,9 @@
 
 @layer components.drive {
   /* The Activity pill shows only while something runs (see uploads.tsx). It
-     sits bottom-right, left of a docked compose window, and above the phone
-     tab bar, so it never covers a control. */
+     sits bottom-right, left of a docked compose window, and the page gets
+     room for it while it shows (styles.css). On phone it is a full-width
+     strip docked on the tab bar, and the page ends above it. */
   .upload-tray {
     --tray-end: 0px;
     position: fixed;
@@ -41,8 +42,28 @@
     }
   }
   @media (width < 768px) {
-    .upload-tray { inset-block-end: calc(4.5rem + env(safe-area-inset-bottom)); }
-    .upload-tray-panel { max-block-size: min(28rem, 100dvh - 10rem); }
+    :root { --tray-strip-size: 2.75rem; }
+    :root:has(.upload-tray) .workspace-main { padding-block-end: var(--tray-strip-size); }
+    .upload-tray {
+      inset-inline: 0;
+      inset-block-end: var(--tab-bar-size);
+      max-inline-size: none;
+      justify-items: stretch;
+    }
+    .upload-tray-toggle {
+      min-block-size: var(--tray-strip-size);
+      border-radius: 0;
+      border-inline: 0;
+      border-block-end: 0;
+      box-shadow: none;
+      padding-inline: 1rem;
+    }
+    .upload-tray-toggle > svg:last-child { margin-inline-start: auto; }
+    .upload-tray-panel {
+      inline-size: auto;
+      margin-inline: 0.5rem;
+      max-block-size: min(28rem, 100dvh - 10rem);
+    }
   }
   .upload-entry { @apply grid justify-items-start gap-2 py-3; }
   .upload-entry:first-child { @apply pt-0; }
