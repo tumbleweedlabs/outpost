@@ -1,18 +1,18 @@
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Ellipsis, UserRound } from 'lucide-react';
-import { useLayoutEffect, useRef, useState, type FormEvent } from 'react';
+import { useCallback, useLayoutEffect, useRef, useState } from 'react';
+import { useBlocker } from '@tanstack/react-router';
 import { apiClient } from '../api/client';
 import { APIError, checkResponse, requireData } from '../api/result';
 import type { components } from '../api/schema';
 import { ConfirmDialog } from '../components/ui/confirm-dialog';
 import { Menu, MenuItem, MenuLinkItem, MenuTrigger } from '../components/ui/menu';
-import { newIdempotencyKey } from '../notes/api';
 import { PillarLayout } from '../shell/pillar-frame';
 import { pillars } from '../shell/pillars';
 import { AddressBookSidebar, contactCount } from './address-book-sidebar';
 import { GroupAssignment, groupSelectionLimit, refreshContactGroups, useBookGroups } from './contact-groups';
-import { ContactPhotoEditor } from './contact-photo';
-import { addressFields, ContactCard, detailName, detailNames } from './contact-card';
+import { ContactCard } from './contact-card';
+import { ContactForm } from './contact-form';
 import { BulkContactDialog, selectionLabel, type AddressBook, type BulkAction } from './contact-bulk-dialog';
 import { ContactImport, ExportSelectedContacts, type ContactImportHandle } from './contact-transfer';
 import { ContactList, displayName, type ContactSort } from './contact-list';
@@ -23,21 +23,10 @@ import './contacts.css';
 type Card = components['schemas']['ContactOutputBody'];
 type Summary = components['schemas']['ContactSummary'];
 type Detail = components['schemas']['Detail'];
-type DetailChoice = Detail['kind'] | 'X-ABDATE';
 type Edit = components['schemas']['Edit'];
-type Address = components['schemas']['Address'];
 type SelectedContact = components['schemas']['BulkContactSelection'] & { name: string };
 
 const pillar = pillars.find(({ path }) => path === '/contacts')!;
-const identityFields = [
-  ['name_prefix', 'Name prefix', 'honorific-prefix'],
-  ['first_name', 'First name', 'given-name'],
-  ['middle_name', 'Middle name', 'additional-name'],
-  ['last_name', 'Last name', 'family-name'],
-  ['name_suffix', 'Name suffix', 'honorific-suffix'],
-  ['organization', 'Organization', 'organization'],
-  ['department', 'Department', 'off'],
-] as const;
 function isStale(error: Error | null) {
   return error instanceof APIError && error.status === 412;
 }
@@ -107,7 +96,27 @@ export function ContactsPage({ userID, contactID, onSelectContact, query, onQuer
     getNextPageParam: (page) => page.next_cursor ?? undefined,
   });
 
+  // Leaving a form with edits asks first.
+  const formDirty = useRef(false);
+  const [leaving, setLeaving] = useState<() => void>();
+  const trackDirty = useCallback((dirty: boolean) => { formDirty.current = dirty; }, []);
+  function guard(action: () => void) {
+    if (formDirty.current) setLeaving(() => action);
+    else action();
+  }
+  const navBlocker = useBlocker({
+    // Search and other in-place changes keep the form; leaving the page or the contact asks.
+    shouldBlockFn: ({ current, next }) => formDirty.current && (current.pathname !== next.pathname ||
+      (current.search as { contact?: string }).contact !== (next.search as { contact?: string }).contact),
+    enableBeforeUnload: () => formDirty.current,
+    withResolver: true,
+  });
+  const detailPane = useRef<HTMLElement>(null);
   function select(id: string, book = activeBook) {
+    if (formDirty.current) {
+      guard(() => select(id, book));
+      return;
+    }
     save.reset();
     remove.reset();
     setBookID(book);
@@ -115,6 +124,10 @@ export function ContactsPage({ userID, contactID, onSelectContact, query, onQuer
     setMode(undefined);
   }
   function selectGroup(id: string, book = activeBook) {
+    if (formDirty.current) {
+      guard(() => selectGroup(id, book));
+      return;
+    }
     bulk.reset();
     merge.reset();
     setGroupID(id);
@@ -123,6 +136,10 @@ export function ContactsPage({ userID, contactID, onSelectContact, query, onQuer
     select('', book);
   }
   function selectSearchHit(id: string, book: string) {
+    if (formDirty.current) {
+      guard(() => selectSearchHit(id, book));
+      return;
+    }
     if (book !== activeBook) {
       bulk.reset();
       setGroupID('');
@@ -152,6 +169,8 @@ export function ContactsPage({ userID, contactID, onSelectContact, query, onQuer
     },
     onError: refreshAfterConflict,
     onSuccess: (result) => {
+      formDirty.current = false;
+      detailPane.current?.scrollTo({ top: 0 });
       cache.setQueryData([...root, 'card', result.card.id], result);
       setSelection((current) => current.map((item) => item.id === result.card.id
         ? { ...item, if_match: result.etag, name: displayName(result.card) }
@@ -307,7 +326,7 @@ export function ContactsPage({ userID, contactID, onSelectContact, query, onQuer
               imported={(id) => selectGroup('', id)} />
             <div className="contacts-list-head">
               {!readOnlySource && activeBook && <button type="button" className="primary-button" disabled={busy}
-                onClick={() => { select(''); setMode('new'); }}>New contact</button>}
+                onClick={() => guard(() => { select(''); setMode('new'); })}>New contact</button>}
               <Menu side="bottom" trigger={<MenuTrigger className="ui-icon-button" aria-label="More contact actions">
                 <Ellipsis size={17} aria-hidden="true" />
               </MenuTrigger>}>
@@ -371,7 +390,7 @@ export function ContactsPage({ userID, contactID, onSelectContact, query, onQuer
               )}
               {list.isSuccess && rows.length === 0 && (groupID
                 ? <p>No Contacts in this Group</p>
-                : <EmptyContacts title="No contacts in this Address Book" create={readOnlySource ? undefined : () => { select(''); setMode('new'); }}
+                : <EmptyContacts title="No contacts in this Address Book" create={readOnlySource ? undefined : () => guard(() => { select(''); setMode('new'); })}
                   importing={() => importer.current?.open()} disabled={busy} />)}
               <ContactList key={activeBook + sort + groupID} rows={rows} sort={sort} selected={contactID} disabled={busy || list.isRefetching}
                 selection={selectedIDs} selecting={selecting} onToggle={(row) => {
@@ -388,7 +407,7 @@ export function ContactsPage({ userID, contactID, onSelectContact, query, onQuer
             </>}
             {!query.trim() && books.isSuccess && !activeBook && !contactID && <p>Create an Address Book to add Contacts.</p>}
           </section>
-          <section className="contacts-detail" aria-label="Contact details">
+          <section className="contacts-detail" aria-label="Contact details" ref={detailPane}>
             {(contactID || mode) && <button className="contacts-back" type="button" disabled={busy} onClick={() => select('')}>Back to Contacts</button>}
             {changed && <>
               <p role="alert">
@@ -400,8 +419,8 @@ export function ContactsPage({ userID, contactID, onSelectContact, query, onQuer
             {mode === 'new' || (mode === 'edit' && card) ? (
               <ContactForm key={mode + contactID + ':' + formRevision} card={mode === 'new' ? undefined : card}
                 etag={detail.data?.etag ?? ''} pending={busy} changed={changed}
-                photos={photosWritable}
-                cancel={() => { save.reset(); setMode(undefined); }}
+                photos={photosWritable} onDirty={trackDirty}
+                cancel={() => guard(() => { formDirty.current = false; save.reset(); setMode(undefined); })}
                 save={(body, key, ifMatch) => save.mutate({ body, key, ifMatch })} />
             ) : card ? (
               <ContactCard userID={userID} card={card} readOnly={readOnlyCard} busy={busy}
@@ -412,10 +431,16 @@ export function ContactsPage({ userID, contactID, onSelectContact, query, onQuer
                   setMoving({ id: card.id, if_match: detail.data!.etag, name: displayName(card) });
                 }} />
             ) : !contactID && !mode && activeBook && <EmptyContacts title="Select a contact"
-              create={readOnlySource ? undefined : () => { select(''); setMode('new'); }}
+              create={readOnlySource ? undefined : () => guard(() => { select(''); setMode('new'); })}
               importing={() => importer.current?.open()} disabled={busy} />}
           </section>
         </div>
+        {leaving && <ConfirmDialog title="Discard your changes?" message="The changes to this contact are not saved."
+          confirmLabel="Discard changes" cancelLabel="Keep editing" destructive testID="discard-contact"
+          onConfirm={() => { formDirty.current = false; setLeaving(undefined); leaving(); }} close={() => setLeaving(undefined)} />}
+        {navBlocker.status === 'blocked' && <ConfirmDialog title="Discard your changes?" message="The changes to this contact are not saved."
+          confirmLabel="Discard changes" cancelLabel="Keep editing" destructive testID="discard-contact"
+          onConfirm={() => { formDirty.current = false; navBlocker.proceed(); }} close={() => navBlocker.reset()} />}
         {mode === 'delete' && card && <ConfirmDialog title={`Delete ${displayName(card)}?`} confirmLabel="Delete contact" destructive
           message={syncedCard ? 'It is also deleted from the account this address book syncs with.' : 'This cannot be undone.'}
           pending={busy || detail.isFetching}
@@ -449,104 +474,5 @@ function EmptyContacts({ title, create, importing, disabled }: {
         <button type="button" className="secondary-button" disabled={disabled} onClick={importing}>Import vCard…</button>
       </div>
     </div>
-  );
-}
-
-function ContactForm({ card, etag, pending, changed, photos, save, cancel }: {
-  card?: Card; etag: string; pending: boolean; changed: boolean; photos: boolean;
-  save: (body: Edit, key: string, ifMatch: string) => void; cancel: () => void;
-}) {
-  const [ifMatch] = useState(etag);
-  const [originalCard] = useState(card);
-  const [details, setDetails] = useState(() => (card?.details ?? []).map((detail, key) => ({ ...detail, key, removed: false })));
-  const nextDetail = useRef(details.length);
-  const lastAttempt = useRef<{ signature: string; key: string }>(undefined);
-  const [kind, setKind] = useState<DetailChoice>('EMAIL');
-  const [photo, setPhoto] = useState<string>();
-  function submit(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    if (changed) return;
-    const form = new FormData(event.currentTarget);
-    const original = originalCard?.details ?? [];
-    const body: Edit = {};
-    if (photo !== undefined) body.photo = photo;
-    for (const [field] of identityFields) {
-      const value = String(form.get(field) ?? '').trim();
-      if (originalCard ? value !== (originalCard[field] ?? '') : !!value) body[field] = value;
-    }
-    body.details = details.flatMap(({ key: _key, removed, ...detail }) => {
-      if (removed) return [{ ...detail, value: '', address: undefined }];
-      const old = original.find((item) => item.line === detail.line);
-      const addressChanged = addressFields.some(([field]) =>
-        (detail.address?.[field] ?? '') !== (old?.address?.[field] ?? ''));
-      const dirty = old
-        ? detail.value !== old.value || detail.label !== old.label || addressChanged
-        : !!detail.value || addressChanged;
-      return dirty ? [detail] : [];
-    });
-    const signature = JSON.stringify(body);
-    if (lastAttempt.current?.signature !== signature) lastAttempt.current = { signature, key: newIdempotencyKey() };
-    save(body, lastAttempt.current.key, ifMatch);
-  }
-  function update(key: number, patch: Partial<Detail & { removed: boolean }>) {
-    setDetails((all) => all.map((d) => d.key === key ? { ...d, ...patch } : d));
-  }
-  return (
-    <form className="contact-edit" aria-labelledby="edit-contact-heading" onSubmit={submit}>
-      <h2 id="edit-contact-heading">{card ? 'Edit Contact' : 'New Contact'}</h2>
-      <fieldset disabled={pending}>
-        {photos && <ContactPhotoEditor src={photo ?? originalCard?.photo_url}
-          hasPhoto={photo === undefined ? !!originalCard?.has_photo : !!photo} onChange={setPhoto} />}
-        {identityFields.map(([field, label, autocomplete]) => (
-          <div className="contact-identity-field" key={field}>
-            <label htmlFor={'contact-' + field}>{label}</label>
-            <input id={'contact-' + field} name={field} autoComplete={autocomplete} defaultValue={card?.[field]} maxLength={512} />
-          </div>
-        ))}
-        {details.map((d) => d.removed ? null : (
-          <fieldset key={d.key}>
-            <legend>{detailName(d)}</legend>
-            <label htmlFor={'contact-label-' + d.key}>Label</label>
-            <input id={'contact-label-' + d.key} value={d.label} maxLength={128}
-              onChange={(e) => update(d.key, { label: e.target.value })} />
-            {d.kind === 'ADR' ? addressFields.map(([field, label]) => (
-              <div className="contact-identity-field" key={field}>
-                <label htmlFor={`contact-${d.key}-${field}`}>{label}</label>
-                <textarea id={`contact-${d.key}-${field}`} value={d.address?.[field] ?? ''}
-                  rows={field === 'street' ? 2 : 1} maxLength={4000}
-                  onChange={(e) => {
-                    const address: Address = { ...d.address, [field]: e.target.value };
-                    update(d.key, { address });
-                  }} />
-              </div>
-            )) : (
-              <>
-                <label htmlFor={'contact-value-' + d.key}>{detailName(d)}</label>
-                <textarea id={'contact-value-' + d.key} value={d.value} maxLength={4000} rows={d.kind === 'NOTE' ? 3 : 1}
-                  onChange={(e) => update(d.key, { value: e.target.value })} />
-              </>
-            )}
-            <button type="button" onClick={() => {
-              if (d.line < 0) setDetails((all) => all.filter((item) => item.key !== d.key));
-              else update(d.key, { removed: true });
-            }}>
-              Remove {detailName(d).toLowerCase()}
-            </button>
-          </fieldset>
-        ))}
-        <label htmlFor="contact-detail-kind">Detail type</label>
-        <select id="contact-detail-kind" value={kind} onChange={(e) => setKind(e.target.value as DetailChoice)}>
-          {(Object.keys(detailNames) as DetailChoice[]).map((type) => <option key={type} value={type}>{detailNames[type]}</option>)}
-        </select>
-        <button type="button" onClick={() => {
-          const key = nextDetail.current++;
-          const detail: Detail = { kind: kind === 'X-ABDATE' ? 'ANNIVERSARY' : kind, line: -1, label: '', value: '' };
-          if (kind === 'X-ABDATE') detail.other_date = true;
-          setDetails((all) => [...all, { ...detail, key, removed: false }]);
-        }}>Add detail</button>
-        <button type="submit" disabled={changed}>Save Contact</button>
-        <button type="button" onClick={cancel}>Cancel</button>
-      </fieldset>
-    </form>
   );
 }
