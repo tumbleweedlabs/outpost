@@ -40,7 +40,7 @@ func (q *Queries) GetMailMessageIDAt(ctx context.Context, arg GetMailMessageIDAt
 }
 
 const listMailTriageMessagesByIDs = `-- name: ListMailTriageMessagesByIDs :many
-SELECT m.id, m.workspace_id, m.mail_account_id, m.folder_id, m.uidvalidity, m.uid, m.thread_id, m.message_id_header, m.in_reply_to, m.references_json, m.subject, m.from_name, m.from_address, m.from_json, m.to_json, m.cc_json, m.bcc_json, m.reply_to_json, m.sent_at, m.received_at, m.size_bytes, m.flags_json, m.is_read, m.is_flagged, m.is_answered, m.is_draft, m.has_attachments, m.body_structure_json, m.attachments_json, m.snippet, m.text_body, m.has_html, m.raw_blob_sha256, m.body_fetched, m.version, m.created_at, m.updated_at, m.modseq, m.resurfaced_at, m.sort_at, f.role AS folder_role
+SELECT m.id, m.workspace_id, m.mail_account_id, m.folder_id, m.uidvalidity, m.uid, m.thread_id, m.message_id_header, m.in_reply_to, m.references_json, m.subject, m.from_name, m.from_address, m.from_json, m.to_json, m.cc_json, m.bcc_json, m.reply_to_json, m.sent_at, m.received_at, m.size_bytes, m.flags_json, m.is_read, m.is_flagged, m.is_answered, m.is_draft, m.has_attachments, m.body_structure_json, m.attachments_json, m.snippet, m.text_body, m.has_html, m.raw_blob_sha256, m.body_fetched, m.version, m.created_at, m.updated_at, m.modseq, m.resurfaced_at, m.sort_at, m.pre_move_modseq, m.move_modseq_json, f.role AS folder_role
 FROM mail_messages m
 JOIN mail_folders f ON f.id = m.folder_id AND f.workspace_id = m.workspace_id
 WHERE m.workspace_id = ?1
@@ -119,6 +119,8 @@ func (q *Queries) ListMailTriageMessagesByIDs(ctx context.Context, arg ListMailT
 			&i.MailMessage.Modseq,
 			&i.MailMessage.ResurfacedAt,
 			&i.MailMessage.SortAt,
+			&i.MailMessage.PreMoveModseq,
+			&i.MailMessage.MoveModseqJson,
 			&i.FolderRole,
 		); err != nil {
 			return nil, err
@@ -135,7 +137,7 @@ func (q *Queries) ListMailTriageMessagesByIDs(ctx context.Context, arg ListMailT
 }
 
 const listMailTriageMessagesByThreads = `-- name: ListMailTriageMessagesByThreads :many
-SELECT m.id, m.workspace_id, m.mail_account_id, m.folder_id, m.uidvalidity, m.uid, m.thread_id, m.message_id_header, m.in_reply_to, m.references_json, m.subject, m.from_name, m.from_address, m.from_json, m.to_json, m.cc_json, m.bcc_json, m.reply_to_json, m.sent_at, m.received_at, m.size_bytes, m.flags_json, m.is_read, m.is_flagged, m.is_answered, m.is_draft, m.has_attachments, m.body_structure_json, m.attachments_json, m.snippet, m.text_body, m.has_html, m.raw_blob_sha256, m.body_fetched, m.version, m.created_at, m.updated_at, m.modseq, m.resurfaced_at, m.sort_at, f.role AS folder_role
+SELECT m.id, m.workspace_id, m.mail_account_id, m.folder_id, m.uidvalidity, m.uid, m.thread_id, m.message_id_header, m.in_reply_to, m.references_json, m.subject, m.from_name, m.from_address, m.from_json, m.to_json, m.cc_json, m.bcc_json, m.reply_to_json, m.sent_at, m.received_at, m.size_bytes, m.flags_json, m.is_read, m.is_flagged, m.is_answered, m.is_draft, m.has_attachments, m.body_structure_json, m.attachments_json, m.snippet, m.text_body, m.has_html, m.raw_blob_sha256, m.body_fetched, m.version, m.created_at, m.updated_at, m.modseq, m.resurfaced_at, m.sort_at, m.pre_move_modseq, m.move_modseq_json, f.role AS folder_role
 FROM mail_messages m
 JOIN mail_folders f ON f.id = m.folder_id AND f.workspace_id = m.workspace_id
 WHERE m.workspace_id = ?1
@@ -216,6 +218,8 @@ func (q *Queries) ListMailTriageMessagesByThreads(ctx context.Context, arg ListM
 			&i.MailMessage.Modseq,
 			&i.MailMessage.ResurfacedAt,
 			&i.MailMessage.SortAt,
+			&i.MailMessage.PreMoveModseq,
+			&i.MailMessage.MoveModseqJson,
 			&i.FolderRole,
 		); err != nil {
 			return nil, err
@@ -318,39 +322,53 @@ UPDATE mail_messages
 SET folder_id = ?1,
     uidvalidity = ?2,
     uid = ?3,
+    pre_move_modseq = CASE
+        WHEN ?2 = 0 THEN MAX(
+            modseq,
+            COALESCE((
+                SELECT mf.highest_modseq
+                FROM mail_folders mf
+                WHERE mf.workspace_id = mail_messages.workspace_id
+                  AND mf.id = ?4
+            ), 0)
+        )
+        ELSE 0
+    END,
     modseq = 0,
     version = version + 1,
-    updated_at = ?4
-WHERE workspace_id = ?5
-  AND id = ?6
-  AND folder_id = ?7
-  AND uidvalidity = ?8
-  AND uid = ?9
+    updated_at = ?5
+WHERE mail_messages.workspace_id = ?6
+  AND mail_messages.id = ?7
+  AND mail_messages.folder_id = ?4
+  AND mail_messages.uidvalidity = ?8
+  AND mail_messages.uid = ?9
 `
 
 type SetMailMessageLocationParams struct {
 	FolderID        string `json:"folder_id"`
 	Uidvalidity     int64  `json:"uidvalidity"`
 	Uid             int64  `json:"uid"`
+	FromFolderID    string `json:"from_folder_id"`
 	UpdatedAt       string `json:"updated_at"`
 	WorkspaceID     string `json:"workspace_id"`
 	ID              string `json:"id"`
-	FromFolderID    string `json:"from_folder_id"`
 	FromUidvalidity int64  `json:"from_uidvalidity"`
 	FromUid         int64  `json:"from_uid"`
 }
 
 // Moves a message row to a new folder position, only if it is still where the
-// caller last saw it.
+// caller last saw it. Moving into a placeholder (uidvalidity = 0) saves the
+// message's known pre-move change counter so settleMove can keep guarding
+// queued flag writes across the move or restore it if the move fails.
 func (q *Queries) SetMailMessageLocation(ctx context.Context, arg SetMailMessageLocationParams) (int64, error) {
 	result, err := q.db.ExecContext(ctx, setMailMessageLocation,
 		arg.FolderID,
 		arg.Uidvalidity,
 		arg.Uid,
+		arg.FromFolderID,
 		arg.UpdatedAt,
 		arg.WorkspaceID,
 		arg.ID,
-		arg.FromFolderID,
 		arg.FromUidvalidity,
 		arg.FromUid,
 	)
@@ -393,6 +411,60 @@ func (q *Queries) SetMailMessageModseq(ctx context.Context, arg SetMailMessageMo
 	return err
 }
 
+const settleMailMessageMove = `-- name: SettleMailMessageMove :execrows
+UPDATE mail_messages
+SET folder_id = ?1,
+    uidvalidity = ?2,
+    uid = ?3,
+    modseq = ?4,
+    pre_move_modseq = 0,
+    move_modseq_json = ?5,
+    version = version + 1,
+    updated_at = ?6
+WHERE mail_messages.workspace_id = ?7
+  AND mail_messages.id = ?8
+  AND mail_messages.folder_id = ?9
+  AND mail_messages.uidvalidity = ?10
+  AND mail_messages.uid = ?11
+`
+
+type SettleMailMessageMoveParams struct {
+	FolderID        string `json:"folder_id"`
+	Uidvalidity     int64  `json:"uidvalidity"`
+	Uid             int64  `json:"uid"`
+	Modseq          int64  `json:"modseq"`
+	MoveModseqJson  string `json:"move_modseq_json"`
+	UpdatedAt       string `json:"updated_at"`
+	WorkspaceID     string `json:"workspace_id"`
+	ID              string `json:"id"`
+	FromFolderID    string `json:"from_folder_id"`
+	FromUidvalidity int64  `json:"from_uidvalidity"`
+	FromUid         int64  `json:"from_uid"`
+}
+
+// Moves a placeholder message row to its settled server position (or back to
+// its source on a failed move), recording the destination mod-sequence and
+// move hop history so queued flag writes keep their CONDSTORE guard.
+func (q *Queries) SettleMailMessageMove(ctx context.Context, arg SettleMailMessageMoveParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, settleMailMessageMove,
+		arg.FolderID,
+		arg.Uidvalidity,
+		arg.Uid,
+		arg.Modseq,
+		arg.MoveModseqJson,
+		arg.UpdatedAt,
+		arg.WorkspaceID,
+		arg.ID,
+		arg.FromFolderID,
+		arg.FromUidvalidity,
+		arg.FromUid,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
 const updateMailMessageLocalFlags = `-- name: UpdateMailMessageLocalFlags :one
 UPDATE mail_messages
 SET flags_json = ?1,
@@ -402,7 +474,7 @@ SET flags_json = ?1,
     updated_at = ?4
 WHERE workspace_id = ?5
   AND id = ?6
-RETURNING id, workspace_id, mail_account_id, folder_id, uidvalidity, uid, thread_id, message_id_header, in_reply_to, references_json, subject, from_name, from_address, from_json, to_json, cc_json, bcc_json, reply_to_json, sent_at, received_at, size_bytes, flags_json, is_read, is_flagged, is_answered, is_draft, has_attachments, body_structure_json, attachments_json, snippet, text_body, has_html, raw_blob_sha256, body_fetched, version, created_at, updated_at, modseq, resurfaced_at, sort_at
+RETURNING id, workspace_id, mail_account_id, folder_id, uidvalidity, uid, thread_id, message_id_header, in_reply_to, references_json, subject, from_name, from_address, from_json, to_json, cc_json, bcc_json, reply_to_json, sent_at, received_at, size_bytes, flags_json, is_read, is_flagged, is_answered, is_draft, has_attachments, body_structure_json, attachments_json, snippet, text_body, has_html, raw_blob_sha256, body_fetched, version, created_at, updated_at, modseq, resurfaced_at, sort_at, pre_move_modseq, move_modseq_json
 `
 
 type UpdateMailMessageLocalFlagsParams struct {
@@ -466,6 +538,8 @@ func (q *Queries) UpdateMailMessageLocalFlags(ctx context.Context, arg UpdateMai
 		&i.Modseq,
 		&i.ResurfacedAt,
 		&i.SortAt,
+		&i.PreMoveModseq,
+		&i.MoveModseqJson,
 	)
 	return i, err
 }

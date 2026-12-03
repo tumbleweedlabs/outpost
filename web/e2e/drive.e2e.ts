@@ -945,14 +945,35 @@ test.describe('Drive', () => {
     }
 
     // Replace a real file between metadata inspection and the player's first
-    // read. This avoids dependence on how much Chromium has buffered.
-    await page.route((url) => url.origin === origin && url.pathname.endsWith('/content') && url.searchParams.has('version'), async (route) => {
-      await writeFile(join(root, 'replace.webm'), Buffer.concat([videoBytes, Buffer.from([0])]));
+    // read. This avoids dependence on how much Chromium has buffered. Hold
+    // subsequent metadata refreshes (from Drive's item.changed watcher event
+    // or video metadata polling) until Reload preview is clicked so the reload
+    // card is exercised deterministically instead of racing auto-refresh.
+    const metadataRoute = (url: URL) =>
+      url.origin === origin && /\/api\/v1\/drive\/items\/[^/]+\/metadata$/.test(url.pathname);
+    let metadataRequests = 0;
+    let releaseMetadata!: () => void;
+    const metadataReleased = new Promise<void>((resolve) => { releaseMetadata = resolve; });
+    await page.route(metadataRoute, async (route) => {
+      if (++metadataRequests > 1) {
+        await metadataReleased;
+        await route.continue().catch(() => {});
+        return;
+      }
       await route.continue();
-    }, { times: 1 });
-    await openFile('replace.webm');
-    await expect(lightbox.getByRole('heading', { name: 'This file changed' })).toBeVisible();
-    await lightbox.getByRole('button', { name: 'Reload preview' }).click();
+    });
+    try {
+      await page.route((url) => url.origin === origin && url.pathname.endsWith('/content') && url.searchParams.has('version'), async (route) => {
+        await writeFile(join(root, 'replace.webm'), Buffer.concat([videoBytes, Buffer.from([0])]));
+        await route.continue();
+      }, { times: 1 });
+      await openFile('replace.webm');
+      await expect(lightbox.getByRole('heading', { name: 'This file changed' })).toBeVisible();
+      await lightbox.getByRole('button', { name: 'Reload preview' }).click();
+    } finally {
+      releaseMetadata();
+      await page.unroute(metadataRoute);
+    }
     await expect.poll(() => lightbox.locator('video').evaluate((el: HTMLVideoElement) => el.seekable.length)).toBe(1);
     await closePreview();
 
