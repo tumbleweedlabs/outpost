@@ -35,6 +35,7 @@ import { AdminSystem } from '../admin/system';
 import { Users } from '../admin/users';
 import { ProfileAndAppearance, SettingsLayout } from '../settings/layout';
 import { MailSettings } from '../settings/mail';
+import { MailAccountDetails } from '../settings/mail-account-details';
 import { Security } from '../settings/security';
 import { NotificationSettings } from '../settings/notifications';
 import { NotesSettings } from '../settings/notes';
@@ -245,6 +246,14 @@ const mailSettings = createRoute({
   getParentRoute: () => settings,
   path: '/mail',
   component: () => <MailSettings userID={mailSettings.useRouteContext().user.id} />,
+});
+
+const mailAccountSettings = createRoute({
+  getParentRoute: () => settings,
+  path: '/mail/$accountId',
+  component: () => (
+    <MailAccountDetails userID={mailAccountSettings.useRouteContext().user.id} accountID={mailAccountSettings.useParams().accountId} />
+  ),
 });
 
 const notificationSettings = createRoute({
@@ -500,7 +509,7 @@ const uiKitSection = createRoute({
 const routeTree = root.addChildren([
   workspace.addChildren([
     home, mail, drive, calendar, contacts, notes.addChildren([notesIndex, noteDetail]),
-    settings.addChildren([appearance, profileSettings, storageSettings, mailSettings, notesSettings, notificationSettings, syncDAVRedirect, syncDAV, security, securityActivity, shortcutSettings]),
+    settings.addChildren([appearance, profileSettings, storageSettings, mailSettings, mailAccountSettings, notesSettings, notificationSettings, syncDAVRedirect, syncDAV, security, securityActivity, shortcutSettings]),
     uiKit.addChildren([uiKitSection]),
     admin.addChildren([adminIndex, adminUsers, ...adminRedirectRoutes, adminSystem, adminJobs, adminAudit, adminBackups, adminGeneral, adminSignIn, adminStorage, adminEmail]),
   ]),

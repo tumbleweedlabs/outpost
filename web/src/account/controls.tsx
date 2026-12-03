@@ -1,6 +1,6 @@
 import { useMutation } from '@tanstack/react-query';
 import { useId, useRef, useState } from 'react';
-import type { FormEvent, InputHTMLAttributes, ReactNode, SelectHTMLAttributes } from 'react';
+import type { FormEvent, InputHTMLAttributes, ReactNode, Ref, SelectHTMLAttributes } from 'react';
 
 export function useAction() {
   const [error, setError] = useState<Error | null>(null);
@@ -38,7 +38,7 @@ export function value(data: FormData, name: string) {
   return typeof entry === 'string' ? entry : '';
 }
 
-type FieldProps = InputHTMLAttributes<HTMLInputElement> & { label: string; name: string; hint?: string; testID?: string };
+type FieldProps = InputHTMLAttributes<HTMLInputElement> & { label: string; name: string; hint?: string; testID?: string; ref?: Ref<HTMLInputElement> };
 
 export function Field({ label, name, hint, id, testID, ...input }: FieldProps) {
   const fallbackID = useId();

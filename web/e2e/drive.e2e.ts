@@ -376,6 +376,77 @@ test.describe('Drive', () => {
     await expect(card.getByRole('button', { name: 'Actions for Summary.txt' })).toBeVisible();
   });
 
+  test('browses, previews and returns to the row with only the keyboard', async ({ page, context, origin, dataDir }) => {
+    await writeFile(join(dataDir, 'storage', 'users', 'drive-smoke', 'Files', 'Reports', 'tool.go'), 'package main\n\nfunc main() {}\n');
+    await post(context, origin, '/auth/login', { identifier: admin.email, password: admin.password });
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto('/drive');
+    await page.getByRole('table', { name: 'All files list' }).getByRole('link', { name: 'Files', exact: true }).click();
+    await page.getByRole('table', { name: 'Files list' }).getByRole('link', { name: 'Reports', exact: true }).click();
+    const reports = page.getByRole('table', { name: 'Reports list' });
+    const name = (file: string) => reports.getByRole('link', { name: file, exact: true });
+    const check = (file: string) => reports.getByRole('checkbox', { name: 'Select ' + file });
+    const count = page.getByText(/^\d+ selected$/);
+    await expect(name('tool.go')).toBeVisible();
+
+    // Arrows move and select, Shift extends, Ctrl+A takes everything.
+    await name('Budget [draft].txt').focus();
+    await page.keyboard.press('ArrowDown');
+    await expect(name('Summary.txt')).toBeFocused();
+    await expect(check('Summary.txt')).toBeChecked();
+    await expect(count).toHaveText('1 selected');
+    await page.keyboard.press('Shift+ArrowDown');
+    await expect(name('tool.go')).toBeFocused();
+    await expect(count).toHaveText('2 selected');
+    await page.keyboard.press('ArrowUp');
+    await expect(name('Summary.txt')).toBeFocused();
+    await expect(count).toHaveText('1 selected');
+    await page.keyboard.press('ControlOrMeta+a');
+    await expect(count).toHaveText('3 selected');
+    await page.keyboard.press('ArrowUp');
+    await page.keyboard.press('ArrowUp');
+    await expect(name('Budget [draft].txt')).toBeFocused();
+    await expect(count).toHaveText('1 selected');
+
+    // Space previews in plain words: prose has no line numbers, code does.
+    const lightbox = page.getByTestId('drive-lightbox');
+    await page.keyboard.press('Space');
+    await expect(lightbox.getByRole('heading', { level: 1, name: 'Budget [draft].txt', exact: true })).toBeVisible();
+    await expect(lightbox.locator('.drive-code-line').first()).toBeVisible();
+    await expect(lightbox.locator('.drive-code-gutter')).toHaveCount(0);
+    await expect(lightbox.locator('.drive-lightbox-footer')).toContainText('Plain text');
+    await expect(lightbox.getByRole('button', { name: 'Download', exact: true })).toBeVisible();
+    await lightbox.getByRole('button', { name: 'Details', exact: true }).click();
+    const details = lightbox.getByRole('complementary', { name: 'File details', exact: true });
+    await expect(details.getByRole('heading', { name: 'Details', exact: true })).toBeVisible();
+    await expect(details.getByText('Plain text', { exact: true })).toBeVisible();
+    await details.getByRole('button', { name: 'Close details' }).click();
+    await expect(lightbox).toBeVisible();
+    await expect(lightbox.getByRole('button', { name: 'Details', exact: true })).toBeFocused();
+    await page.keyboard.press('ArrowRight');
+    await expect(lightbox.getByRole('heading', { level: 1, name: 'Summary.txt', exact: true })).toBeVisible();
+    await page.keyboard.press('ArrowRight');
+    await expect(lightbox.getByRole('heading', { level: 1, name: 'tool.go', exact: true })).toBeVisible();
+    await expect(lightbox.locator('.drive-code-gutter')).toHaveCount(4);
+    await expect(lightbox.locator('.drive-lightbox-footer')).toContainText('Code');
+
+    // Closing returns focus to the row of the file shown last; Enter opens it again.
+    await page.keyboard.press('Escape');
+    await expect(lightbox).toHaveCount(0);
+    await expect(name('tool.go')).toBeFocused();
+    await page.keyboard.press('Enter');
+    await expect(lightbox.getByRole('heading', { level: 1, name: 'tool.go', exact: true })).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(name('tool.go')).toBeFocused();
+
+    // The shortcuts help lists the list keys.
+    await page.keyboard.press('?');
+    const guide = page.getByTestId('shortcut-guide');
+    await expect(guide.getByText('Preview the focused file', { exact: true })).toBeVisible();
+    await expect(guide.getByText('Move between files', { exact: true })).toBeVisible();
+    await expect(guide.getByText('Select all', { exact: true })).toBeVisible();
+  });
+
   test.describe('on a phone', () => {
     test.use({ hasTouch: true, isMobile: true, viewport: { width: 390, height: 844 } });
 
@@ -1240,7 +1311,7 @@ test.describe('Drive', () => {
     await expect.poll(() => photoImg.evaluate((el: HTMLImageElement) => el.naturalWidth)).toBe(1);
 
     await page.keyboard.press('i');
-    const metaAside = lightbox.getByRole('complementary', { name: 'File metadata', exact: true });
+    const metaAside = lightbox.getByRole('complementary', { name: 'File details', exact: true });
     await expect(metaAside.getByText('/Files/Preview/01-photo.png', { exact: true })).toBeVisible();
     await expect(metaAside.getByText('1 × 1 px', { exact: true })).toBeVisible();
     await page.keyboard.press('i');
@@ -1274,7 +1345,7 @@ test.describe('Drive', () => {
     await expect(csvTable).toBeVisible();
 
     const downloadPromise = page.waitForEvent('download');
-    await lightbox.getByRole('button', { name: 'Download original', exact: true }).first().click();
+    await lightbox.getByRole('button', { name: 'Download', exact: true }).first().click();
     expect((await downloadPromise).suggestedFilename()).toBe('04-data.csv');
 
     await page.keyboard.press('ArrowRight');
@@ -1284,7 +1355,8 @@ test.describe('Drive', () => {
     await expect(lightbox.getByRole('heading', { level: 1, name: '04-data.csv', exact: true })).toBeVisible();
     await page.keyboard.press('Escape');
     await expect(lightbox).toBeHidden();
-    await expect(photoTrigger).toBeFocused();
+    // Focus lands on the row of the file shown last, not the one first opened.
+    await expect(table.getByRole('link', { name: '04-data.csv', exact: true })).toBeFocused();
   });
 
   test('uses a selective display preview and falls back for RAW files with no embedded JPEG', async ({ page, context, origin, dataDir }) => {
@@ -1327,7 +1399,7 @@ test.describe('Drive', () => {
     await files.getByRole('link', { name: 'missing.dng', exact: true }).click();
     await expect(lightbox.getByRole('heading', { name: 'Preview unavailable for this file' })).toBeVisible();
     const download = page.waitForEvent('download');
-    await lightbox.getByRole('button', { name: 'Download original' }).first().click();
+    await lightbox.getByRole('button', { name: 'Download', exact: true }).first().click();
     expect((await download).suggestedFilename()).toBe('missing.dng');
   });
 
@@ -1434,7 +1506,7 @@ test.describe('Drive', () => {
     await expect(lightbox.getByRole('heading', { name: 'Cannot play this file in the browser' })).toBeVisible();
     await expect(lightbox.getByText('video/x-msvideo', { exact: true }).first()).toBeVisible();
     const download = page.waitForEvent('download');
-    await lightbox.getByRole('button', { name: 'Download original' }).last().click();
+    await lightbox.getByRole('button', { name: 'Download', exact: true }).last().click();
     expect((await download).suggestedFilename()).toBe('legacy.avi');
   });
 
