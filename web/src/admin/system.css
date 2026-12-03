@@ -25,6 +25,10 @@
     @apply flex flex-wrap items-center gap-2;
   }
 
+  .admin-system-refresh {
+    @apply inline-flex items-center gap-1.5;
+  }
+
   .admin-system-panel h2 {
     @apply text-[1.15rem] font-semibold tracking-tight;
   }
@@ -207,6 +211,10 @@
 
   .admin-system-table tbody th {
     @apply font-medium;
+  }
+
+  .admin-system-table-empty {
+    @apply px-3 py-4 text-center;
   }
 
   @container (inline-size < 40rem) {
