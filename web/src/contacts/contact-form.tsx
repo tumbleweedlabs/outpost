@@ -37,6 +37,8 @@ const labelChoices: Partial<Record<Detail['kind'], string[]>> = {
   ADR: ['Home', 'Work', 'Other'],
   URL: ['Home', 'Work', 'Blog', 'Other'],
 };
+// A new row starts with the label most rows get, so it is not left saying "Label".
+const defaultLabels: Partial<Record<Detail['kind'], string>> = { EMAIL: 'Home', TEL: 'Mobile', ADR: 'Home' };
 const inputTypes: Partial<Record<Detail['kind'], string>> = { EMAIL: 'email', TEL: 'tel', URL: 'url', 'X-SOCIALPROFILE': 'url' };
 const autocomplete: Partial<Record<Detail['kind'], string>> = { EMAIL: 'email', TEL: 'tel', URL: 'url' };
 // The rarer fields, behind "Add…".
@@ -70,7 +72,7 @@ function withBlankRows(rows: Row[], nextKey: () => number) {
   let out = rows;
   for (const kind of growing) {
     if (!out.some((row) => row.kind === kind && blank(row))) {
-      out = [...out, { kind, line: -1, label: '', value: '', key: nextKey(), removed: false }];
+      out = [...out, { kind, line: -1, label: defaultLabels[kind] ?? '', value: '', key: nextKey(), removed: false }];
     }
   }
   return out;
@@ -121,7 +123,7 @@ export function ContactForm({ card, etag, pending, changed, photos, save, cancel
       card?.[field] ?? (field === 'first_name' || field === 'last_name' ? initial?.[field] ?? '' : '')])) as Record<NameField, string>);
   const [rows, setRows] = useState(() => withBlankRows([
     ...(card?.details ?? []).map((detail) => ({ ...detail, key: newKey(), removed: false })),
-    ...(!card && initial?.email ? [{ kind: 'EMAIL' as const, line: -1, label: '', value: initial.email, key: newKey(), removed: false }] : []),
+    ...(!card && initial?.email ? [{ kind: 'EMAIL' as const, line: -1, label: defaultLabels.EMAIL ?? '', value: initial.email, key: newKey(), removed: false }] : []),
   ], newKey));
   const [photo, setPhoto] = useState<string>();
   const [focusKey, setFocusKey] = useState<number>();
@@ -143,7 +145,7 @@ export function ContactForm({ card, etag, pending, changed, photos, save, cancel
   }
   function add(kind: Detail['kind'], other?: boolean) {
     const key = newKey();
-    const row: Row = { kind, line: -1, label: '', value: '', key, removed: false };
+    const row: Row = { kind, line: -1, label: defaultLabels[kind] ?? '', value: '', key, removed: false };
     if (other) row.other_date = true;
     setRows((all) => [...all, row]);
     setFocusKey(key);
@@ -194,7 +196,8 @@ export function ContactForm({ card, etag, pending, changed, photos, save, cancel
           </div>
         </div>
         {growing.map((kind) => (
-          <div key={kind} className="contact-edit-rows">
+          <div key={kind} className="contact-edit-rows" role="group" aria-label={kind === 'EMAIL' ? 'Email addresses' : 'Phone numbers'}>
+            <span className="contact-edit-group-name" aria-hidden="true">{kind === 'EMAIL' ? 'Email' : 'Phone'}</span>
             {live.filter((row) => row.kind === kind).map((row) => (
               <DetailRow key={row.key} row={row} focus={row.key === focusKey} update={update}
                 remove={blank(row) ? undefined : () => removeRow(row)} />

@@ -1,4 +1,3 @@
-import { Download } from 'lucide-react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useId, useImperativeHandle, useRef, useState, type FormEvent, type Ref } from 'react';
 import { apiClient } from '../api/client';
@@ -210,8 +209,9 @@ export function ContactImport({ handle, userID, books, activeBook, loadBooks, im
   </>;
 }
 
-export function ExportSelectedContacts({ ids, disabled }: { ids: string[]; disabled: boolean }) {
-  const download = useMutation({
+/** Downloads the chosen Contacts as one vCard file; a failure shows as a toast. */
+export function useExportSelectedContacts(ids: string[]) {
+  return useMutation({
     mutationFn: async () => {
       const result = await apiClient.POST('/api/v1/contacts/export', { body: { contact_ids: ids }, parseAs: 'blob' });
       checkResponse(result);
@@ -223,11 +223,6 @@ export function ExportSelectedContacts({ ids, disabled }: { ids: string[]; disab
       link.click();
       setTimeout(() => URL.revokeObjectURL(url), 1000);
     },
+    onError: (error) => showToast({ tone: 'error', message: 'Could not export the contacts', detail: error.message }),
   });
-  return <>
-    <button type="button" className="contact-bulk-button" disabled={disabled || download.isPending} onClick={() => download.mutate()}>
-      <Download size={15} aria-hidden="true" />Export
-    </button>
-    {download.error && <p role="alert">{download.error.message}</p>}
-  </>;
 }

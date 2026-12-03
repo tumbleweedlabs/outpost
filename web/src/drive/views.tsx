@@ -35,34 +35,43 @@ export function formatSize(bytes: number) {
   return sizeFormat.format(bytes) + ' ' + units[unit];
 }
 
-export function DriveViewMenu({
-  layout, folderLayout, effectiveLayout, fallback, showHidden, disabled, setFolderLayout, setFallback, setHidden,
-}: {
+type DriveViewProps = {
   layout: Layout; folderLayout?: FolderLayout; effectiveLayout: Layout; fallback: Layout; showHidden: boolean; disabled: boolean;
   setFolderLayout: (layout: FolderLayout) => void; setFallback: (layout: Layout) => void; setHidden: (show: boolean) => void;
-}) {
+};
+
+export function DriveViewMenu(props: DriveViewProps) {
   return (
-    <Menu side="bottom" trigger={<MenuTrigger render={<IconButton icon={layout === 'grid' ? LayoutGrid : List} label="View" />} />}>
-      {folderLayout !== undefined && (
-        <BaseMenu.RadioGroup value={folderLayout} onValueChange={(value) => setFolderLayout(value as FolderLayout)} aria-label="This folder">
-          <div aria-hidden="true" className="drive-menu-label">This folder</div>
-          <LayoutChoice disabled={disabled} value="default">Default ({effectiveLayout === 'grid' ? 'Grid' : 'List'})</LayoutChoice>
-          <LayoutChoice disabled={disabled} value="list">List</LayoutChoice>
-          <LayoutChoice disabled={disabled} value="grid">Grid</LayoutChoice>
-        </BaseMenu.RadioGroup>
-      )}
-      <BaseMenu.RadioGroup value={fallback} onValueChange={(value) => setFallback(value as Layout)} aria-label="Default for other folders">
-        <div aria-hidden="true" className="drive-menu-label">Default for other folders</div>
+    <Menu side="bottom" trigger={<MenuTrigger render={<IconButton icon={props.layout === 'grid' ? LayoutGrid : List} label="View" />} />}>
+      <DriveViewChoices {...props} />
+    </Menu>
+  );
+}
+
+/** The View menu's choices, for a menu of their own or the phone header's one menu. */
+export function DriveViewChoices({
+  folderLayout, effectiveLayout, fallback, showHidden, disabled, setFolderLayout, setFallback, setHidden,
+}: DriveViewProps) {
+  return <>
+    {folderLayout !== undefined && (
+      <BaseMenu.RadioGroup value={folderLayout} onValueChange={(value) => setFolderLayout(value as FolderLayout)} aria-label="This folder">
+        <div aria-hidden="true" className="drive-menu-label">This folder</div>
+        <LayoutChoice disabled={disabled} value="default">Default ({effectiveLayout === 'grid' ? 'Grid' : 'List'})</LayoutChoice>
         <LayoutChoice disabled={disabled} value="list">List</LayoutChoice>
         <LayoutChoice disabled={disabled} value="grid">Grid</LayoutChoice>
       </BaseMenu.RadioGroup>
-      <BaseMenu.Separator className="drive-menu-separator" />
-      <BaseMenu.CheckboxItem className="menu-item drive-menu-choice" checked={showHidden} disabled={disabled} closeOnClick onCheckedChange={setHidden}>
-        <span className="drive-menu-indicator"><BaseMenu.CheckboxItemIndicator><Check size={15} aria-hidden="true" /></BaseMenu.CheckboxItemIndicator></span>
-        Show hidden files
-      </BaseMenu.CheckboxItem>
-    </Menu>
-  );
+    )}
+    <BaseMenu.RadioGroup value={fallback} onValueChange={(value) => setFallback(value as Layout)} aria-label="Default for other folders">
+      <div aria-hidden="true" className="drive-menu-label">Default for other folders</div>
+      <LayoutChoice disabled={disabled} value="list">List</LayoutChoice>
+      <LayoutChoice disabled={disabled} value="grid">Grid</LayoutChoice>
+    </BaseMenu.RadioGroup>
+    <BaseMenu.Separator className="drive-menu-separator" />
+    <BaseMenu.CheckboxItem className="menu-item drive-menu-choice" checked={showHidden} disabled={disabled} closeOnClick onCheckedChange={setHidden}>
+      <span className="drive-menu-indicator"><BaseMenu.CheckboxItemIndicator><Check size={15} aria-hidden="true" /></BaseMenu.CheckboxItemIndicator></span>
+      Show hidden files
+    </BaseMenu.CheckboxItem>
+  </>;
 }
 
 const sortLabels: Record<DriveSort, string> = { name: 'Name', modified: 'Modified', size: 'Size', type: 'Kind' };
@@ -71,25 +80,32 @@ export function defaultOrder(sort: DriveSort): DriveOrder {
   return sort === 'modified' || sort === 'size' ? 'desc' : 'asc';
 }
 
+type DriveSortProps = { sort: DriveSort; order: DriveOrder; setSort: (sort: DriveSort, order: DriveOrder) => void };
+
 /** The sort control for grid view; list view sorts from its column headers. */
-export function DriveSortMenu({ sort, order, setSort }: {
-  sort: DriveSort; order: DriveOrder; setSort: (sort: DriveSort, order: DriveOrder) => void;
-}) {
+export function DriveSortMenu(props: DriveSortProps) {
   return (
     <Menu side="bottom" trigger={<MenuTrigger render={<IconButton icon={ArrowDownUp} label="Sort" />} />}>
-      <BaseMenu.RadioGroup value={sort} onValueChange={(value) => setSort(value as DriveSort, defaultOrder(value as DriveSort))} aria-label="Sort by">
-        <div aria-hidden="true" className="drive-menu-label">Sort by</div>
-        {(Object.keys(sortLabels) as DriveSort[]).map((value) => (
-          <Choice key={value} value={value}>{sortLabels[value]}</Choice>
-        ))}
-      </BaseMenu.RadioGroup>
-      <BaseMenu.Separator className="drive-menu-separator" />
-      <BaseMenu.RadioGroup value={order} onValueChange={(value) => setSort(sort, value as DriveOrder)} aria-label="Order">
-        <Choice value="asc">Ascending</Choice>
-        <Choice value="desc">Descending</Choice>
-      </BaseMenu.RadioGroup>
+      <DriveSortChoices {...props} />
     </Menu>
   );
+}
+
+/** The Sort menu's choices, for a menu of their own or the phone header's one menu. */
+export function DriveSortChoices({ sort, order, setSort }: DriveSortProps) {
+  return <>
+    <BaseMenu.RadioGroup value={sort} onValueChange={(value) => setSort(value as DriveSort, defaultOrder(value as DriveSort))} aria-label="Sort by">
+      <div aria-hidden="true" className="drive-menu-label">Sort by</div>
+      {(Object.keys(sortLabels) as DriveSort[]).map((value) => (
+        <Choice key={value} value={value}>{sortLabels[value]}</Choice>
+      ))}
+    </BaseMenu.RadioGroup>
+    <BaseMenu.Separator className="drive-menu-separator" />
+    <BaseMenu.RadioGroup value={order} onValueChange={(value) => setSort(sort, value as DriveOrder)} aria-label="Order">
+      <Choice value="asc">Ascending</Choice>
+      <Choice value="desc">Descending</Choice>
+    </BaseMenu.RadioGroup>
+  </>;
 }
 
 function Choice({ value, children }: { value: string; children: ReactNode }) {
