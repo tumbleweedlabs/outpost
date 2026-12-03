@@ -19,7 +19,7 @@ import { preferencesQuery } from '../api/queries';
 import { useMailAccounts } from '../settings/mail';
 import { AccountReconnectHint } from './account-reconnect-hint';
 import { ComposeButton } from './compose/compose-button';
-import { openDraft, setComposeAccount } from './compose/store';
+import { openDraft, setComposeAccount, useCompose } from './compose/store';
 import { cannotSendReason } from './identities';
 import { PillarLayout } from '../shell/pillar-frame';
 import { pillars } from '../shell/pillars';
@@ -142,6 +142,9 @@ export function MailPage({ userID, query: filter, onQueryChange: setFilter, open
   // results, as when reading it takes it out of is:unread.
   const [pinnedMessageID, setPinnedMessageID] = useState<string | null>(null);
   const [selectionSeq, setSelectionSeq] = useState(0);
+  // A message the User did not pick (the next one after Archive, or one
+  // reached with j/k) stays unread until they act on it in the reader.
+  const [openedPassively, setOpenedPassively] = useState(false);
   const [collapsedAccounts, setCollapsedAccounts] = useState<Record<string, boolean>>({});
   const [sourceOpen, setSourceOpen] = useState(false);
   const [outboxOpen, setOutboxOpen] = useState(false);
@@ -249,22 +252,13 @@ export function MailPage({ userID, query: filter, onQueryChange: setFilter, open
     setSelectedMessageID(openMessageID);
     setPinnedMessageID(openMessageID);
     setSelectionSeq((n) => n + 1);
+    setOpenedPassively(false);
     setSourceOpen(false);
     onMessageOpened();
   }, [openMessageID, onMessageOpened]);
 
-  // In the split layouts on desktop, select the first message once messages load if nothing is selected.
-  // Full-width List and narrow screens open on the list instead.
-  const splitShowsReader = readingLayout.ready && readingLayout.layout !== 'list';
-  useEffect(() => {
-    if (selectedMessageID !== null) return;
-    if (!splitShowsReader || isStackedViewport()) return;
-    const first = visibleRows[0];
-    if (first) {
-      setSelectedMessageID(first.id);
-      setSelectionSeq((n) => n + 1);
-    }
-  }, [selectedMessageID, splitShowsReader, visibleRows]);
+  // Nothing opens on arrival: the reader says "Select a message" until the
+  // User picks one, so landing in Mail never marks anything read.
 
   // If the selected message disappears from the current view (e.g., switched folders), clear or reselect.
   const selectedSummary: Pick<ListRow, 'id'> | null = useMemo(
@@ -286,9 +280,13 @@ export function MailPage({ userID, query: filter, onQueryChange: setFilter, open
   const activeMessageIsRead = activeMessage?.is_read ?? true;
   const updateReadMutate = updateRead.mutate;
 
+  // Replying to or forwarding the open message counts as acting on it.
+  const replyThreadID = useCompose((s) => s.session?.seed.reply?.threadID ?? null);
+  const readArmed = !openedPassively || (selectedSummary !== null && replyThreadID === selectedSummary.id);
+
   useEffect(() => {
     if (!activeMessageID || activeMessageIsRead) return;
-    if (markReadDelay === 'manual') return;
+    if (markReadDelay === 'manual' || !readArmed) return;
 
     const key = `${activeMessageID}:${selectionSeq}`;
     if (manualUnreadKeyRef.current === key || autoMarkedKeyRef.current === key) return;
@@ -305,7 +303,7 @@ export function MailPage({ userID, query: filter, onQueryChange: setFilter, open
       updateReadMutate({ id: activeMessageID, isRead: true });
     }, SHORT_PAUSE_READ_DELAY_MS);
     return () => window.clearTimeout(timer);
-  }, [activeMessageID, activeMessageIsRead, markReadDelay, selectionSeq, updateReadMutate]);
+  }, [activeMessageID, activeMessageIsRead, markReadDelay, readArmed, selectionSeq, updateReadMutate]);
 
   const headingLabel = useMemo(() => {
     if (selection.kind === 'scheduled') return 'Scheduled';
@@ -423,17 +421,23 @@ export function MailPage({ userID, query: filter, onQueryChange: setFilter, open
     });
   }
 
-  /** Archive, trash, snooze and the other moves open the next message in the list. */
+  /**
+   * Archive, trash, snooze and the other moves open the next message in the
+   * list, unread until the User acts on it. On a phone they go back to the
+   * list instead: nothing opens there by itself.
+   */
   function leaveRows(ids: string[]) {
     if (selectedMessageID && ids.includes(selectedMessageID)) {
       const gone = new Set(ids);
       const index = visibleRows.findIndex((row) => row.id === selectedMessageID);
-      const next =
-        visibleRows.slice(index + 1).find((row) => !gone.has(row.id)) ??
-        visibleRows.slice(0, Math.max(index, 0)).reverse().find((row) => !gone.has(row.id));
+      const next = isStackedViewport()
+        ? undefined
+        : visibleRows.slice(index + 1).find((row) => !gone.has(row.id)) ??
+          visibleRows.slice(0, Math.max(index, 0)).reverse().find((row) => !gone.has(row.id));
       setSelectedMessageID(next?.id ?? null);
       if (pinnedMessageID && gone.has(pinnedMessageID)) setPinnedMessageID(null);
       setSelectionSeq((n) => n + 1);
+      setOpenedPassively(true);
       setSourceOpen(false);
     }
   }
@@ -491,7 +495,7 @@ export function MailPage({ userID, query: filter, onQueryChange: setFilter, open
     const index = visibleRows.findIndex((row) => row.id === selectedMessageID);
     const target = index < 0 ? visibleRows[0] : visibleRows[index + step];
     if (!target) return;
-    handleSelectMessage(target.id);
+    handleSelectMessage(target.id, true);
     requestAnimationFrame(() =>
       document.querySelector(`[data-row-id="${CSS.escape(target.id)}"]`)?.scrollIntoView({ block: 'nearest' }),
     );
@@ -533,10 +537,17 @@ export function MailPage({ userID, query: filter, onQueryChange: setFilter, open
     setSourceOpen(false);
   }
 
-  function handleSelectMessage(id: string) {
+  /** Opens a message. A passive open (j/k) leaves it unread until the User acts on it. */
+  function handleSelectMessage(id: string, passive = false) {
     setSelectedMessageID(id);
     setSelectionSeq((n) => n + 1);
+    setOpenedPassively(passive);
     setSourceOpen(false);
+  }
+
+  /** A click, tap or scroll inside the reader means the User is reading. */
+  function armRead() {
+    if (openedPassively) setOpenedPassively(false);
   }
 
   function handleToggleRead() {
@@ -892,7 +903,14 @@ export function MailPage({ userID, query: filter, onQueryChange: setFilter, open
               </section>
             }
             reader={
-              <section className="mail-reading-pane" aria-label="Reading pane" data-testid="mail-reading-pane">
+              <section
+                className="mail-reading-pane"
+                aria-label="Reading pane"
+                data-testid="mail-reading-pane"
+                onPointerDown={armRead}
+                onWheel={armRead}
+                onScrollCapture={armRead}
+              >
                 {selectedSummary && readingConversation ? (
                   <ConversationReader
                     key={selectedSummary.id}
@@ -901,6 +919,7 @@ export function MailPage({ userID, query: filter, onQueryChange: setFilter, open
                     includeTrash={includeTrash}
                     selectionSeq={selectionSeq}
                     markReadDelay={markReadDelay}
+                    readArmed={readArmed}
                     accountsByID={accountsByID}
                     showAccount={showMultipleAccounts}
                     actions={
