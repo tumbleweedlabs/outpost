@@ -78,7 +78,7 @@ type getAdminSystemLogsOutput struct {
 // Admin auth middleware) and document their OpenAPI schemas on api if needed.
 func registerAdminSystem(adminRoot chi.Router, api, adminAPI, _ huma.API, deps Dependencies) {
 	overviewOp := accountOperation("getAdminSystemOverview", http.MethodGet, "/api/v1/admin/system/overview", "Read live Instance health, storage, media tools, and Storage Backends", adminTag)
-	overviewOp.Description = "Returns Instance health, version, uptime, database and backup-folder sizes, free local disk space, detected optional media tools, live Storage Backend reachability, and per-User storage totals by category without exposing any private Workspace names or content."
+	overviewOp.Description = "Returns Instance health, version, uptime, database and backup-folder sizes, free local disk space, detected optional media tools, live Storage Backend reachability, the most recent scheduled backup status when enabled, and per-User storage totals by category without exposing any private Workspace names or content."
 	overviewOp.Errors = []int{http.StatusServiceUnavailable}
 	huma.Register(adminAPI, overviewOp, func(ctx context.Context, _ *struct{}) (*getAdminSystemOverviewOutput, error) {
 		var svc *system.Service
@@ -191,7 +191,7 @@ func registerAdminStreamOpenAPISchemas(api huma.API) {
 
 	reg.Map()["AdminEventEnvelope"] = &huma.Schema{
 		Title:       "AdminEventEnvelope",
-		Description: "Union of JSON event data payloads emitted on GET /api/v1/admin/events (event: log.entry, system.overview, system.reading, job.updated, auth.expired).",
+		Description: "Union of JSON event data payloads emitted on GET /api/v1/admin/events (event: log.entry, system.overview, system.reading, job.updated, backup.updated, auth.expired).",
 		OneOf: []*huma.Schema{
 			logEntryRef,
 			overviewRef,
@@ -207,7 +207,7 @@ func registerAdminStreamOpenAPISchemas(api huma.API) {
 		Get: &huma.Operation{
 			OperationID: "streamAdminEvents",
 			Summary:     "Stream live Admin telemetry and log events via Server-Sent Events",
-			Description: "Dedicated Admin-only SSE stream separate from the per-User Workspace stream. Emits redacted log.entry records, 1-minute system.reading and system.overview snapshots, and Instance job events plus ': ping' keepalives every 25s.",
+			Description: "Dedicated Admin-only SSE stream separate from the per-User Workspace stream. Emits redacted log.entry records, 1-minute system.reading and system.overview snapshots, Instance job events, and backup.updated events plus ': ping' keepalives every 25s.",
 			Tags:        []string{adminTag},
 			Security:    authenticatedSecurity,
 			Responses: map[string]*huma.Response{

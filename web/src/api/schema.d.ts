@@ -225,7 +225,7 @@ export interface paths {
         };
         /**
          * Stream live Admin telemetry and log events via Server-Sent Events
-         * @description Dedicated Admin-only SSE stream separate from the per-User Workspace stream. Emits redacted log.entry records, 1-minute system.reading and system.overview snapshots, and Instance job events plus ': ping' keepalives every 25s.
+         * @description Dedicated Admin-only SSE stream separate from the per-User Workspace stream. Emits redacted log.entry records, 1-minute system.reading and system.overview snapshots, Instance job events, and backup.updated events plus ': ping' keepalives every 25s.
          */
         get: operations["streamAdminEvents"];
         put?: never;
@@ -305,6 +305,26 @@ export interface paths {
         get: operations["getAdminJobQueues"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/jobs/search-reindex": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Queue a search index rebuild
+         * @description Enqueues a maintenance job to rebuild search indexes for one pillar or all pillars from canonical source rows, accepts an Idempotency-Key header, and writes an audit entry.
+         */
+        post: operations["reindexAdminSearch"];
         delete?: never;
         options?: never;
         head?: never;
@@ -610,7 +630,7 @@ export interface paths {
         };
         /**
          * Read live Instance health, storage, media tools, and Storage Backends
-         * @description Returns Instance health, version, uptime, database and backup-folder sizes, free local disk space, detected optional media tools, live Storage Backend reachability, and per-User storage totals by category without exposing any private Workspace names or content.
+         * @description Returns Instance health, version, uptime, database and backup-folder sizes, free local disk space, detected optional media tools, live Storage Backend reachability, the most recent scheduled backup status when enabled, and per-User storage totals by category without exposing any private Workspace names or content.
          */
         get: operations["getAdminSystemOverview"];
         put?: never;
@@ -4545,7 +4565,7 @@ export interface components {
         };
         /**
          * AdminEventEnvelope
-         * @description Union of JSON event data payloads emitted on GET /api/v1/admin/events (event: log.entry, system.overview, system.reading, job.updated, auth.expired).
+         * @description Union of JSON event data payloads emitted on GET /api/v1/admin/events (event: log.entry, system.overview, system.reading, job.updated, backup.updated, auth.expired).
          */
         AdminEventEnvelope: components["schemas"]["LogEntry"] | components["schemas"]["SystemOverview"] | components["schemas"]["SystemReading"] | components["schemas"]["AdminAuthExpiredEvent"] | components["schemas"]["AdminJobUpdatedEvent"];
         AdminJob: {
@@ -4643,6 +4663,13 @@ export interface components {
             next_cursor: string | null;
             /** @description Per-queue background job counts broken down by state. */
             queues: components["schemas"]["AdminJobQueueCounts"][];
+        };
+        AdminSearchReindexRequest: {
+            /**
+             * @description Search pillar to rebuild (all, drive, notes, calendar, contacts, or mail). Omit or pass all to rebuild every pillar.
+             * @enum {string}
+             */
+            pillar?: "all" | "drive" | "notes" | "calendar" | "contacts" | "mail";
         };
         AdminSettingsOutputBody: {
             etag: string;
@@ -7877,6 +7904,25 @@ export interface components {
             /** @description The saved files, in the order of the message's attachments list. */
             items: components["schemas"]["Item"][];
         };
+        ScheduledBackupStatus: {
+            /** @description Sanitized single-line failure summary when status is failed. */
+            error?: string;
+            /**
+             * Format: date-time
+             * @description Timestamp when the run finished (UTC RFC 3339).
+             */
+            finished_at: string;
+            /**
+             * Format: date-time
+             * @description Timestamp when the run started (UTC RFC 3339).
+             */
+            started_at: string;
+            /**
+             * @description Outcome of the most recent scheduled backup run.
+             * @enum {string}
+             */
+            status: "succeeded" | "failed";
+        };
         SearchHit: {
             /** @description Plain-text excerpt and code point highlights when the file body matches. */
             body_snippet?: components["schemas"]["HighlightedText"];
@@ -8598,6 +8644,8 @@ export interface components {
              * @description Current allocated Go heap memory in bytes.
              */
             heap_alloc_bytes: number;
+            /** @description Most recently recorded scheduled backup run when scheduled backups are enabled, omitted when scheduled backups are disabled or none has run yet. */
+            last_scheduled_backup?: components["schemas"]["ScheduledBackupStatus"];
             /** @description Free and total space on the local filesystem holding Instance storage. */
             local_storage: components["schemas"]["LocalStorageSpace"];
             /** @description Detection status of optional external media CLI tools (ffmpeg, libvips, poppler). */
@@ -10838,6 +10886,61 @@ export interface operations {
             };
             /** @description Internal Server Error */
             500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    reindexAdminSearch: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Optional retry key in UUID format, retained for 24 hours. */
+                "Idempotency-Key"?: string;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AdminSearchReindexRequest"];
+            };
+        };
+        responses: {
+            /** @description Accepted */
+            202: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AdminJob"];
+                };
+            };
+            /** @description A search index rebuild job is already queued or running */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Invalid pillar or invalid/conflicting Idempotency-Key */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Error */
+            default: {
                 headers: {
                     [name: string]: unknown;
                 };
