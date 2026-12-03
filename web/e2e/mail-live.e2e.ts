@@ -96,7 +96,7 @@ test('updates rail badge, folder counts, badge mode and tab title live across pa
   await expect(page.getByTestId('mail-rail-count')).toHaveText('1');
 
   // Exclude Work from All Inboxes in Settings -> Mail.
-  await page.goto('/settings/mail');
+  await page.goto(`/settings/mail/${workAccount.id}`);
   const workSwitch = page.getByTestId(`mail-account-${workAccount.id}`).getByRole('switch', { name: 'Include in All Inboxes' });
   await expect(workSwitch).toBeChecked();
   const savedExclusion = page.waitForResponse((r) => r.url().endsWith(`/mail/accounts/${workAccount.id}`) && r.request().method() === 'PATCH');

@@ -68,7 +68,11 @@ test('formats a selection and inserts a slash action in the same editor history'
   await page.keyboard.press('Enter');
   await expect(editor).toBeFocused();
   await expect.poll(() => readFile(path, 'utf8')).toBe('*Alpha* beta\r\n\r\n');
+  // Ctrl+I on italic text turns it off, and on again.
   await editor.press('ControlOrMeta+i');
+  await expect.poll(() => readFile(path, 'utf8')).toBe('Alpha beta\r\n\r\n');
+  await editor.press('ControlOrMeta+i');
+  await expect.poll(() => readFile(path, 'utf8')).toBe('*Alpha* beta\r\n\r\n');
 
   await editor.press('ControlOrMeta+End');
   await page.keyboard.type('/tip');
@@ -91,3 +95,80 @@ test('formats a selection and inserts a slash action in the same editor history'
   await page.keyboard.press('Enter');
   await expect.poll(() => readFile(path, 'utf8')).toBe('*Alpha* beta\r\n\r\n---\r\n\r\n/tip');
 });
+
+for (const mode of ['Styled', 'Raw'] as const) {
+  test(`the formatting bar writes plain Markdown in ${mode} mode, and Ctrl+B toggles cleanly`, async ({ page, context, origin, dataDir }) => {
+    const path = join(dataDir, 'storage', 'users', 'drive-smoke', 'Notes', `Bar ${mode}.md`);
+    await writeFile(path, 'Plan\n\nMilk\n');
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await post(context, origin, '/auth/login', { identifier: account.email, password: account.password });
+    await post(context, origin, '/drive/rescan');
+    await page.goto('/notes');
+    await page.getByRole('navigation', { name: 'Notes list' }).getByRole('link', { name: new RegExp(`^Bar ${mode}`) }).click();
+    const editor = page.getByRole('textbox', { name: 'Note editor' });
+    await expect(editor).toContainText('Milk');
+    await page.getByRole('button', { name: mode, exact: true }).click();
+    const bar = page.getByRole('toolbar', { name: 'Formatting', exact: true });
+    const saved = () => readFile(path, 'utf8');
+
+    // Aa → Heading on the first line.
+    await editor.press('ControlOrMeta+Home');
+    await bar.getByRole('button', { name: 'Text style' }).click();
+    await page.getByRole('menuitemradio', { name: 'Heading', exact: true }).click();
+    await expect.poll(saved).toBe('## Plan\n\nMilk\n');
+    await expect(editor).toBeFocused();
+
+    // Checklist on the last line, shown as pressed at the caret.
+    await editor.press('ControlOrMeta+End');
+    await editor.press('ArrowUp');
+    await bar.getByRole('button', { name: 'Checklist' }).click();
+    await expect.poll(saved).toBe('## Plan\n\n- [ ] Milk\n');
+    await expect(bar.getByRole('button', { name: 'Checklist' })).toHaveAttribute('aria-pressed', 'true');
+
+    // Ctrl+B, type, Ctrl+B leaves **text** and nothing else.
+    await editor.press('End');
+    await page.keyboard.type(' ');
+    await editor.press('ControlOrMeta+b');
+    await page.keyboard.type('fresh');
+    await expect(bar.getByRole('button', { name: 'Bold' })).toHaveAttribute('aria-pressed', 'true');
+    await editor.press('ControlOrMeta+b');
+    await expect(bar.getByRole('button', { name: 'Bold' })).toHaveAttribute('aria-pressed', 'false');
+    await page.keyboard.type(' and');
+    await expect.poll(saved).toBe('## Plan\n\n- [ ] Milk **fresh** and\n');
+
+    // Italic and Link buttons on a selection.
+    await page.keyboard.type(' cheap');
+    for (let count = 0; count < 5; count++) await editor.press('Shift+ArrowLeft');
+    await bar.getByRole('button', { name: 'Italic' }).click();
+    await expect.poll(saved).toBe('## Plan\n\n- [ ] Milk **fresh** and *cheap*\n');
+    await expect(bar.getByRole('button', { name: 'Italic' })).toHaveAttribute('aria-pressed', 'true');
+    await editor.press('ControlOrMeta+End');
+    await page.keyboard.type('Shop');
+    for (let count = 0; count < 4; count++) await editor.press('Shift+ArrowLeft');
+    await bar.getByRole('button', { name: 'Link' }).click();
+    await page.keyboard.type('https://shop.example');
+    await expect.poll(saved).toBe('## Plan\n\n- [ ] Milk **fresh** and *cheap*\n[Shop](https://shop.example)');
+
+    // The Bold button on a selection, then Aa → Quote and Aa → Code block.
+    await editor.press('End');
+    await editor.press('Enter');
+    await page.keyboard.type('Wise');
+    for (let count = 0; count < 4; count++) await editor.press('Shift+ArrowLeft');
+    await bar.getByRole('button', { name: 'Bold' }).click();
+    await expect.poll(saved).toBe('## Plan\n\n- [ ] Milk **fresh** and *cheap*\n[Shop](https://shop.example)\n**Wise**');
+    await expect(bar.getByRole('button', { name: 'Bold' })).toHaveAttribute('aria-pressed', 'true');
+    await bar.getByRole('button', { name: 'Text style' }).click();
+    await page.getByRole('menuitemradio', { name: 'Quote', exact: true }).click();
+    await expect.poll(saved).toBe('## Plan\n\n- [ ] Milk **fresh** and *cheap*\n[Shop](https://shop.example)\n> **Wise**');
+    await bar.getByRole('button', { name: 'Text style' }).click();
+    await page.getByRole('menuitemradio', { name: 'Code block', exact: true }).click();
+    await expect.poll(saved).toBe('## Plan\n\n- [ ] Milk **fresh** and *cheap*\n[Shop](https://shop.example)\n```\n> **Wise**\n```');
+    await bar.getByRole('button', { name: 'Text style' }).click();
+    await expect(page.getByRole('menuitemradio', { name: 'Code block', exact: true })).toHaveAttribute('aria-checked', 'true');
+    await page.keyboard.press('Escape');
+
+    // The tooltip names the shortcut.
+    await bar.getByRole('button', { name: 'Bold' }).hover();
+    await expect(page.locator('.ui-tooltip').filter({ hasText: 'Bold' })).toContainText(/Ctrl|⌘/);
+  });
+}
