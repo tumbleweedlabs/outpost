@@ -1,5 +1,7 @@
 import { ContextMenu } from '@base-ui/react/context-menu';
-import { ArrowDown, ArrowUp, Star } from 'lucide-react';
+import { ArrowDown, ArrowUp, Ellipsis, Star } from 'lucide-react';
+import { IconButton } from '../components/ui/icon-button';
+import { Menu, MenuTrigger } from '../components/ui/menu';
 import { useRef, type DragEvent, type MouseEvent, type ReactNode } from 'react';
 import type { DriveOrder, DriveSort, Item } from './listing';
 import type { DropTargetProps } from './transfer';
@@ -27,26 +29,55 @@ type EntryProps = DriveEntrySelection & {
   selectAll: (all: boolean) => void;
 };
 
-function isRowControl(event: MouseEvent) {
-  return (event.target as Element).closest('input, label, .drive-star');
+function isRowControl(event: MouseEvent<HTMLElement>) {
+  // Menus render in a portal, but their clicks still bubble through the row in React.
+  return !event.currentTarget.contains(event.target as Node) ||
+    (event.target as Element).closest('input, label, button');
 }
 
+/*
+ * A row or card: a plain click on the name follows its link and opens the
+ * item. Ctrl, Cmd or Shift on the name, or a click anywhere else, selects.
+ * A double-click on the row opens, and so does a tap on touch screens.
+ */
 export function driveEntrySelectionProps(item: Item, { selected, select, openItem }: DriveEntrySelection) {
   return {
     'data-drive-item': item.id,
     'data-selected': selected.has(item.id) || undefined,
     onClickCapture: (event: MouseEvent<HTMLElement>) => {
       if (event.detail === 0 || isRowControl(event)) return;
+      const modified = event.shiftKey || event.metaKey || event.ctrlKey;
+      if (!modified && (event.target as Element).closest('.drive-item-name')) return;
       event.preventDefault();
       event.stopPropagation();
+      if (!modified && (event.nativeEvent as PointerEvent).pointerType === 'touch') {
+        openItem(item);
+        return;
+      }
       event.currentTarget.querySelector<HTMLElement>('.drive-item-name')?.focus();
       select(item.id, event.shiftKey ? 'range' : event.metaKey || event.ctrlKey ? 'toggle' : 'replace');
     },
-    onDoubleClick: (event: MouseEvent) => {
-      if (isRowControl(event) || event.shiftKey || event.metaKey || event.ctrlKey) return;
+    onDoubleClick: (event: MouseEvent<HTMLElement>) => {
+      // The name's first click already opened it.
+      if (isRowControl(event) || (event.target as Element).closest('.drive-item-name') ||
+        event.shiftKey || event.metaKey || event.ctrlKey) return;
       openItem(item);
     },
   };
+}
+
+/** The ⋯ button on a row or card: the same actions as its right-click menu. */
+export function DriveRowMenu({ item, selected, select, actions }: {
+  item: Item; selected: DriveEntrySelection['selected']; select: DriveEntrySelection['select']; actions: ReactNode;
+}) {
+  return (
+    <Menu side="bottom" label={'Actions for ' + item.name}
+      onOpenChange={(open) => { if (open && !selected.has(item.id)) select(item.id, 'replace'); }}
+      trigger={<MenuTrigger render={<IconButton icon={Ellipsis} label="More actions" aria-label={'Actions for ' + item.name}
+        className="drive-row-menu" />} />}>
+      {actions}
+    </Menu>
+  );
 }
 
 export function DriveEntryCheckbox({ item, selected, select }: {
@@ -102,7 +133,11 @@ export function DriveEntries({
         <ul className="drive-grid" aria-label={label + ' grid'}>
           {items.map((item) => (
             <li key={item.id} className="drive-card" {...entryProps(item)}>
-              <div className="drive-card-actions"><DriveEntryCheckbox item={item} selected={selected} select={select} />{star(item)}</div>
+              <div className="drive-card-actions">
+                <DriveEntryCheckbox item={item} selected={selected} select={select} />
+                {star(item)}
+                <DriveRowMenu item={item} selected={selected} select={select} actions={contextActions} />
+              </div>
               {renderName(item)}
             </li>
           ))}
@@ -148,7 +183,7 @@ export function DriveEntries({
               {header('type', 'Kind')}
               {header('size', 'Size')}
               {header('modified', 'Modified')}
-              <th scope="col"><span className="sr-only">Star</span></th>
+              <th scope="col"><span className="sr-only">Actions</span></th>
             </tr>
           </thead>
           <tbody>
@@ -159,7 +194,10 @@ export function DriveEntries({
                 <td className="drive-kind-cell">{fileKindLabel(fileKind(item))}</td>
                 <td>{item.kind === 'file' ? formatSize(item.size_bytes) : null}</td>
                 <td>{listTime(item.modified_at)}</td>
-                <td>{star(item)}</td>
+                <td><div className="drive-row-end">
+                  {star(item)}
+                  <DriveRowMenu item={item} selected={selected} select={select} actions={contextActions} />
+                </div></td>
               </tr>
             ))}
           </tbody>
