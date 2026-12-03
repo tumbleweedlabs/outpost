@@ -139,6 +139,10 @@ func TestMailSnoozeHTTP(t *testing.T) {
 		if !slices.Equal(got.MessageIDs, []string{lunch.ID}) {
 			t.Fatalf("snoozed = %v, want [%s]", got.MessageIDs, lunch.ID)
 		}
+		// The result says where it came from, so the snooze can be undone.
+		if wantMoved := []mail.MovedMessage{{MessageID: lunch.ID, FromFolderID: a.folders["INBOX"].ID}}; !slices.Equal(got.Moved, wantMoved) {
+			t.Fatalf("snooze moved = %+v, want %+v", got.Moved, wantMoved)
+		}
 		// Outpost made the folder and gave it the Snoozed role.
 		folders := listMailFoldersHTTP(t, a.f, a.f.aliceCookie, a.acct.ID)
 		snoozed, ok := folders["Snoozed"]
@@ -271,6 +275,30 @@ func TestMailSnoozeHTTP(t *testing.T) {
 		}
 		if c := a.snoozeCounts(t); c.ConversationCount != 0 {
 			t.Fatalf("counts = %+v, want none", c)
+		}
+	})
+
+	t.Run("undo a snooze puts the mail back in its place", func(t *testing.T) {
+		t.Parallel()
+		a := newTriageAccount(t, fakemail.Options{}, func(s *fakemail.Account) {
+			deliverAt(t, s, "INBOX", "Lunch plans", before(9))
+		})
+		lunch := a.local(t, "INBOX")["Lunch plans"]
+		got := a.snooze(t, map[string]any{"conversation_ids": []string{lunch.ThreadID}}, a.f.ti.Clock.Now().Add(time.Hour))
+		if len(got.Moved) != 1 || !got.Moved[0].WasUnread {
+			t.Fatalf("snooze moved = %+v, want the unread message", got.Moved)
+		}
+		a.stream.waitJob(t, "", mail.KindMoveMessages, "succeeded")
+		resp, raw := doJSONReq(t, a.f.ti, http.MethodPost, mailSnoozeWakePath, map[string]any{
+			"message_ids": []string{lunch.ID}, "keep_position": true,
+		}, a.f.aliceCookie, sameOriginHeaders(a.f.ti))
+		assertAccountStatus(t, resp, raw, http.StatusOK, "")
+		back, ok := a.local(t, "INBOX")["Lunch plans"]
+		if !ok || back.ID != lunch.ID || back.IsRead || back.ResurfacedAt != "" {
+			t.Fatalf("local INBOX = %v, want Lunch plans back, unread and not stamped", a.local(t, "INBOX"))
+		}
+		if c := a.snoozeCounts(t); c.ConversationCount != 0 {
+			t.Fatalf("snooze counts after undo = %+v, want none", c)
 		}
 	})
 

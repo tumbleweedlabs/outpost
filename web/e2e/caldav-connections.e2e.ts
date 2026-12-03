@@ -390,7 +390,7 @@ test('warns before a change that also deletes or adds Contacts at the provider',
   await page.getByRole('button', { name: 'Phone', exact: true }).click();
   await page.getByRole('checkbox', { name: 'Select Ada Lovelace' }).check();
   await page.getByRole('button', { name: 'Delete selected Contacts' }).click();
-  const remove = page.getByRole('dialog', { name: 'Delete 1 Contact?' });
+  const remove = page.getByRole('dialog', { name: /^Delete 1 Contact/ });
   await expect(remove).toContainText(warning);
   await remove.getByRole('button', { name: 'Cancel' }).click();
   await expect(remove).toHaveCount(0);
