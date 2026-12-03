@@ -126,7 +126,7 @@ test('triages with the keyboard, row checkboxes and the bulk bar', async ({ page
   await bulkBar.getByRole('button', { name: 'Delete forever', exact: true }).click();
   // It can't be undone, so it asks first.
   const confirm = page.getByTestId('mail-delete-confirm');
-  await expect(confirm).toContainText('These 4 messages are deleted from the mail server too');
+  await expect(confirm).toContainText('These 4 messages are deleted for good');
   await confirm.getByRole('button', { name: 'Delete forever' }).click();
   await expect(rows).toHaveCount(0);
 

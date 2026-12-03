@@ -8,6 +8,26 @@ import type { MailMessageAction } from './triage-api';
 /** A message an action moved, and where it was before. */
 export type MovedMessage = components['schemas']['MovedMessage'];
 
+/**
+ * The newest action to move each message. An older notice's Undo leaves out
+ * mail a later action moved again, so it never pulls mail back out of where
+ * the User put it since.
+ */
+const latestMove = new Map<string, number>();
+let moveSequence = 0;
+
+/** Records an action's moves; returns its token for {@link stillUndoable}. */
+export function claimMoves(moved: MovedMessage[]): number {
+  const token = ++moveSequence;
+  for (const m of moved) latestMove.set(m.message_id, token);
+  return token;
+}
+
+/** The moves no later action has superseded. */
+export function stillUndoable(token: number, moved: MovedMessage[]): MovedMessage[] {
+  return moved.filter((m) => latestMove.get(m.message_id) === token);
+}
+
 /** The most IDs one request takes (the API's maxItems). */
 const MAX_IDS = 500;
 
@@ -42,6 +62,8 @@ async function whenMoveSettles<T>(run: () => Promise<T>): Promise<T> {
  * the mail keeps its place in the list and gets no wake time.
  */
 export async function undoMoves(queryClient: QueryClient, userID: string, moved: MovedMessage[], snoozed: boolean) {
+  // Undo is a move too, so an older notice can't move this mail again.
+  claimMoves(moved);
   try {
     const ids = moved.map((m) => m.message_id);
     if (snoozed) {

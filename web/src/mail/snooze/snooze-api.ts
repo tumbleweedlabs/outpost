@@ -49,6 +49,7 @@ export function useMailSnooze(userID: string) {
   return useMutation({
     mutationFn: async (req: SnoozeRequest) => {
       const moved: MovedMessage[] = [];
+      const snoozed: string[] = [];
       for (const batch of batches(req.rowIDs)) {
         const result = requireData(
           await apiClient.POST('/api/v1/mail/snoozes', {
@@ -61,8 +62,9 @@ export function useMailSnooze(userID: string) {
           }),
         );
         moved.push(...(result.moved ?? []));
+        snoozed.push(...(result.message_ids ?? []));
       }
-      return { moved };
+      return { moved, snoozed };
     },
     onSettled: () => refreshMail(queryClient, userID),
   });
