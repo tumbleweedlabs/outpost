@@ -440,6 +440,24 @@
   margin: 0;
 }
 /* Results look like the list's own rows. */
+/* A long company gives way before the match, so what matched stays in view. */
+.contacts-hit-line {
+  display: flex;
+}
+.contacts-hit-part {
+  flex: 0 10 auto;
+  min-inline-size: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.contacts-hit-part[data-match] {
+  flex-shrink: 1;
+  min-inline-size: min(100%, 8ch);
+}
+.contacts-hit-separator {
+  flex: none;
+  white-space: pre;
+}
 .contacts-hits {
   display: grid;
   margin: 0;
