@@ -89,7 +89,7 @@ dev-logs:
 dev-address:
 	@go run ./cmd/outpost-dev address
 
-.PHONY: preflight-setup ci-go ci-go-vet ci-go-rest ci-go-app ci-contract ci-contract-checks ci-e2e test-go-test-shard test-interop interop-setup check-land-group check-renumber-migrations check-interop-scripts check-new-tests test-check-new-tests test-loaded test-clean-worktrees test-vps-backup test-build-release test-ghcr-manifest test-check-vulns test-check-api-break lint-workflows preflight
+.PHONY: preflight-setup ci-go ci-go-vet ci-go-rest ci-go-app ci-contract ci-contract-checks ci-e2e test-go-test-shard test-interop interop-setup check-land-group check-renumber-migrations check-interop-scripts check-new-tests test-check-new-tests test-loaded test-clean-worktrees test-vps-backup test-build-release test-ghcr-manifest test-check-vulns test-check-api-break test-release-upgrade lint-workflows preflight
 
 # Set PLAYWRIGHT_INSTALL_FLAGS=--with-deps on Linux hosts that need Chromium system libraries.
 preflight-setup:
@@ -206,6 +206,10 @@ test-check-vulns:
 test-check-api-break:
 	scripts/check-api-break.test.sh
 
+# Runs scripts/test-release-upgrade.py's unit and stand-in drill tests.
+test-release-upgrade:
+	python3 -I scripts/test-release-upgrade.test.py
+
 # Lints every GitHub Actions workflow under .github/workflows/.
 lint-workflows:
 	@command -v actionlint >/dev/null 2>&1 || { echo "actionlint is required (install with 'brew install actionlint')" >&2; exit 1; }
@@ -236,6 +240,7 @@ ci-contract-checks:
 	$(MAKE) test-ghcr-manifest
 	$(MAKE) test-check-vulns
 	$(MAKE) test-check-api-break
+	$(MAKE) test-release-upgrade
 	$(MAKE) check-openapi
 	npm --prefix web test
 	$(MAKE) build-binary
