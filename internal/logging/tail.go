@@ -26,7 +26,7 @@ type LogEntry struct {
 	Level     string            `json:"level" enum:"debug,info,warn,error" doc:"Normalized log severity level."`
 	Subsystem string            `json:"subsystem" doc:"Outpost subsystem that emitted the record."`
 	Message   string            `json:"message" doc:"Log message."`
-	Attrs     map[string]string `json:"attrs,omitempty" doc:"Redacted structured attributes attached to the record."`
+	Attrs     map[string]string `json:"attrs,omitempty" doc:"Structured attributes attached to the record, built from an allowlist: numbers, matched route patterns, Outpost IDs and a fixed set of Outpost-written values are shown; errors appear as an allowlisted summary; any other value is replaced with [REDACTED]."`
 }
 
 // TailFilter narrows entries returned by TailBuffer.List.
@@ -201,7 +201,8 @@ func TailBufferFromLogger(logger *slog.Logger) *TailBuffer {
 
 // teeHandler fans already-redacted slog records out to the primary output
 // handler and the in-memory tailHandler. Because redactingHandler sits above
-// teeHandler, both destinations see identical redacted attributes.
+// teeHandler, both destinations have secrets removed; the tailHandler then
+// keeps only allowlisted attributes (see tailAttrValue).
 type teeHandler struct {
 	primary slog.Handler
 	tail    *tailHandler
@@ -353,14 +354,13 @@ func collectFlatAttr(dst map[string]string, prefix string, a slog.Attr, subsyste
 	if prefix != "" {
 		key = prefix + "." + a.Key
 	}
-	strVal := formatSlogValue(val)
 	if prefix == "" && a.Key == "subsystem" {
-		if sub := normalizeSubsystem(strVal); sub != "" {
+		if sub := normalizeSubsystem(formatSlogValue(val)); sub != "" {
 			*subsystem = sub
 			return
 		}
 	}
-	dst[key] = strVal
+	dst[key] = tailAttrValue(a.Key, val)
 }
 
 func formatSlogValue(v slog.Value) string {

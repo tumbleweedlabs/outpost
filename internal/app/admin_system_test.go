@@ -105,6 +105,7 @@ func init() {
 		return body
 	})
 	registerAdminContentCheck("admin_log_tail", func(t *testing.T, f adminContentFixture) []byte {
+		driveLogTailMarkerTraffic(t, f)
 		body := f.getAdmin(t, adminSystemLogsPath)
 		parsed := decodeIsolation[httpapi.AdminSystemLogsResponseBody](t, body)
 		if len(parsed.Entries) == 0 {
@@ -113,27 +114,80 @@ func init() {
 		return body
 	})
 	registerAdminContentCheck("admin_event_stream", func(t *testing.T, f adminContentFixture) []byte {
-		ctx, cancel := context.WithCancel(t.Context())
-		defer cancel()
-
-		resp, reader := openSSEWithCookie(t, f.ti, ctx, adminEventsPath, f.adminCookie)
-		defer resp.Body.Close()
-
-		const probeMsg = "admin-content-stream-probe"
-		f.ti.Instance.Logger().Info(probeMsg, "subsystem", "system")
-
-		var collected bytes.Buffer
-		for {
-			ev, err := readAdminSSEEvent(reader)
-			if err != nil {
-				t.Fatalf("read admin event stream: %v", err)
-			}
-			collected.WriteString(ev.Raw)
-			if ev.Event == adminstream.EventLogEntry && strings.Contains(ev.Data, probeMsg) {
-				return collected.Bytes()
-			}
-		}
+		return driveLogTailMarkerTraffic(t, f)
 	})
+}
+
+// driveLogTailMarkerTraffic sends real requests whose paths carry Workspace
+// markers (a CalDAV handle, calendar slug and resource name, and a Drive file
+// name) and logs a mail error whose text quotes a marker folder, the way the
+// mail code logs a failed IMAP command. It reads the Admin event stream until
+// the log entry for every one of them has arrived, so the REST tail read that
+// follows is certain to hold them, and returns the collected stream frames.
+func driveLogTailMarkerTraffic(t *testing.T, f adminContentFixture) []byte {
+	t.Helper()
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+
+	resp, reader := openSSEWithCookie(t, f.ti, ctx, adminEventsPath, f.adminCookie)
+	defer resp.Body.Close()
+
+	pending := map[string]bool{}
+	send := func(method, path string) {
+		t.Helper()
+		req, err := http.NewRequestWithContext(ctx, method, f.ti.URL+path, nil)
+		if err != nil {
+			t.Fatalf("new request %s %s: %v", method, path, err)
+		}
+		if strings.HasPrefix(path, "/api/") {
+			req.AddCookie(f.aliceCookie)
+		}
+		res, err := f.ti.Client.Do(req)
+		if err != nil {
+			t.Fatalf("%s %s: %v", method, path, err)
+		}
+		_, _ = io.Copy(io.Discard, res.Body)
+		_ = res.Body.Close()
+		reqID := res.Header.Get("X-Request-Id")
+		if reqID == "" {
+			t.Fatalf("%s %s: response has no X-Request-Id", method, path)
+		}
+		pending[reqID] = true
+	}
+	davPath := "/dav/" + f.markers.DAVHandle + "/calendars/" + f.markers.CalendarName + "/" + f.markers.DAVResource
+	send("PROPFIND", davPath)
+	send(http.MethodPut, davPath)
+	send(http.MethodGet, "/files/"+f.markers.FolderName+"/"+f.markers.FileName)
+	send(http.MethodGet, "/api/v1/drive/"+f.markers.FileName)
+
+	const probeMsg = "mail body download failed"
+	f.ti.Instance.Logger().Warn(probeMsg,
+		"subsystem", "mail",
+		"folder", f.markers.FolderName,
+		"error", errors.New(`imap: SELECT "`+f.markers.FolderName+`" for `+f.markers.Address+`: [NONEXISTENT] Unknown Mailbox: `+f.markers.FolderName),
+	)
+
+	var collected bytes.Buffer
+	sawProbe := false
+	for len(pending) > 0 || !sawProbe {
+		ev, err := readAdminSSEEvent(reader)
+		if err != nil {
+			t.Fatalf("read admin event stream: %v", err)
+		}
+		collected.WriteString(ev.Raw)
+		if ev.Event != adminstream.EventLogEntry {
+			continue
+		}
+		var entry logging.LogEntry
+		if err := json.Unmarshal([]byte(ev.Data), &entry); err != nil {
+			t.Fatalf("decode log entry %s: %v", ev.Data, err)
+		}
+		if entry.Message == probeMsg {
+			sawProbe = true
+		}
+		delete(pending, entry.Attrs["request_id"])
+	}
+	return collected.Bytes()
 }
 
 type rawAdminSSEEvent struct {
@@ -270,12 +324,13 @@ func TestAdminStreamAndLogTailLiveAndRedacted(t *testing.T) {
 	const rawDAV = "op_dav_secret_token_664"
 	const rawNested = "nested-oidc-secret-555"
 
+	visibleAccountID := id.MustNew(id.PrefixMailAccount)
 	logging.WithSubsystem(f.ti.Instance.Logger(), "mail").Warn(secretMsg,
 		"password", rawPassword,
 		"access_token", rawToken,
 		"header_value", rawBearer,
 		"dav_token", rawDAV,
-		"account_id", "mac_visible",
+		"account_id", visibleAccountID,
 		slog.Group("oidc", "client_secret", rawNested, "issuer", "https://idp.example.test"),
 	)
 
@@ -288,8 +343,8 @@ func TestAdminStreamAndLogTailLiveAndRedacted(t *testing.T) {
 			t.Fatalf("streamed.Attrs[%q] = %q, want %q", key, got, logging.RedactedValue)
 		}
 	}
-	if streamed.Attrs["account_id"] != "mac_visible" {
-		t.Fatalf("streamed.Attrs[account_id] = %q, want mac_visible", streamed.Attrs["account_id"])
+	if streamed.Attrs["account_id"] != visibleAccountID {
+		t.Fatalf("streamed.Attrs[account_id] = %q, want %q", streamed.Attrs["account_id"], visibleAccountID)
 	}
 
 	// Verify the per-User stream never receives Admin log.entry events:

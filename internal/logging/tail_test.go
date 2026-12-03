@@ -2,13 +2,20 @@ package logging_test
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
+	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"sync"
 	"testing"
+	"time"
+
+	"github.com/go-chi/chi/v5"
 
 	"github.com/tumbleweedlabs/outpost/internal/logging"
 )
@@ -237,13 +244,13 @@ func TestTailBufferReceivesAlreadyRedactedRecords(t *testing.T) {
 	if entry.Level != "warn" || entry.Subsystem != "mail" {
 		t.Fatalf("entry level/subsystem = %q/%q, want warn/mail", entry.Level, entry.Subsystem)
 	}
-	for _, key := range []string{"api_key", "password", "header", "dav", "error", "oidc.client_secret"} {
+	for _, key := range []string{"api_key", "password", "header", "dav", "oidc.client_secret", "oidc.issuer", "account_id"} {
 		if got := entry.Attrs[key]; got != logging.RedactedValue {
 			t.Fatalf("entry.Attrs[%q] = %q, want %q", key, got, logging.RedactedValue)
 		}
 	}
-	if entry.Attrs["account_id"] != "mac_safe" || entry.Attrs["oidc.issuer"] != "https://idp.example.com" {
-		t.Fatalf("non-sensitive attrs corrupted: %+v", entry.Attrs)
+	if got := entry.Attrs["error"]; got != "error ("+logging.RedactedValue+")" {
+		t.Fatalf("entry.Attrs[error] = %q, want the allowlisted error summary", got)
 	}
 	if _, hasSubAttr := entry.Attrs["subsystem"]; hasSubAttr {
 		t.Fatalf("subsystem attr should be lifted to Subsystem field, not duplicated in Attrs: %+v", entry.Attrs)
@@ -255,8 +262,8 @@ func TestTailBufferReceivesAlreadyRedactedRecords(t *testing.T) {
 	}
 
 	structEntry := snap.Entries[2]
-	if !strings.Contains(structEntry.Attrs["payload"], "visible-value") {
-		t.Fatalf("struct payload missing public field: %q", structEntry.Attrs["payload"])
+	if structEntry.Attrs["payload"] != logging.RedactedValue {
+		t.Fatalf("struct payload = %q, want %q", structEntry.Attrs["payload"], logging.RedactedValue)
 	}
 
 	// Verify none of the raw secrets appear in stdout OR in any tail entry.
@@ -283,6 +290,129 @@ func TestTailBufferReceivesAlreadyRedactedRecords(t *testing.T) {
 				}
 			}
 		}
+	}
+}
+
+// The tail is an Admin surface, so it is built from an allowlist: a value
+// reaches it only when it cannot carry Workspace content.
+func TestTailShowsOnlyAllowlistedAttributes(t *testing.T) {
+	t.Parallel()
+
+	var sink bytes.Buffer
+	buf := logging.NewTailBuffer(16)
+	logger, err := logging.New(logging.Options{Writer: &sink, Level: "debug", Format: "json", Tail: buf})
+	if err != nil {
+		t.Fatalf("logging.New: %v", err)
+	}
+
+	const (
+		folder  = "Tax Returns 2026"
+		file    = "/srv/outpost/files/usr_x/Tax Returns 2026/passport.pdf"
+		jobID   = "job_01936f4c-7f00-7a00-8000-000000000001"
+		notAnID = "Holiday plans"
+		address = "friend@example.test"
+	)
+	logger.Warn("mail body download failed",
+		"subsystem", "mail",
+		"message_id", jobID,
+		"folder_id", notAnID,
+		"folder", folder,
+		"error", fmt.Errorf("imap: SELECT %q for %s: [NONEXISTENT] Unknown Mailbox", folder, address),
+	)
+	logger.Error("Drive request failed",
+		"kind", "drive.index",
+		"attempts", 3,
+		"duration", 1500*time.Millisecond,
+		"ok", false,
+		"reason", "open "+file+": no such file or directory",
+		slog.Group("upload", "name", "passport.pdf", "size", 42),
+	)
+
+	snap := buf.Snapshot(logging.TailFilter{})
+	if len(snap.Entries) != 2 {
+		t.Fatalf("expected 2 entries, got %d", len(snap.Entries))
+	}
+	mail, drive := snap.Entries[0], snap.Entries[1]
+	want := map[string]string{
+		"message_id": jobID,
+		"folder_id":  logging.RedactedValue,
+		"folder":     logging.RedactedValue,
+		"error":      "IMAP error: [NONEXISTENT] (" + logging.RedactedValue + ")",
+	}
+	if !maps.Equal(mail.Attrs, want) {
+		t.Fatalf("mail entry attrs = %v, want %v", mail.Attrs, want)
+	}
+	want = map[string]string{
+		"kind":        "drive.index",
+		"attempts":    "3",
+		"duration":    "1.5s",
+		"ok":          "false",
+		"reason":      "file not found (" + logging.RedactedValue + ")",
+		"upload.name": logging.RedactedValue,
+		"upload.size": "42",
+	}
+	if !maps.Equal(drive.Attrs, want) {
+		t.Fatalf("drive entry attrs = %v, want %v", drive.Attrs, want)
+	}
+
+	// The server's own output keeps the detail the operator needs.
+	if !strings.Contains(sink.String(), folder) || !strings.Contains(sink.String(), "passport.pdf") {
+		t.Fatalf("standard output lost operator detail: %s", sink.String())
+	}
+}
+
+// A request is shown in the tail by the route that served it, never by its raw
+// path, which can carry a calendar, a DAV resource or a file name.
+func TestRequestLogNamesTheRouteForTheTail(t *testing.T) {
+	t.Parallel()
+
+	var sink bytes.Buffer
+	buf := logging.NewTailBuffer(16)
+	logger, err := logging.New(logging.Options{Writer: &sink, Level: "info", Format: "json", Tail: buf})
+	if err != nil {
+		t.Fatalf("logging.New: %v", err)
+	}
+	r := chi.NewRouter()
+	r.Use(logging.RequestIDMiddleware(logger, nil))
+	r.Use(func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+			if strings.HasPrefix(req.URL.Path, "/dav/") {
+				w.WriteHeader(http.StatusMultiStatus)
+				return
+			}
+			next.ServeHTTP(w, req)
+		})
+	})
+	r.Get("/api/v1/drive/items/{id}", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
+	r.NotFound(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
+
+	for _, p := range []string{
+		"/api/v1/drive/items/itm_secret-holiday",
+		"/dav/alice/calendars/secret-holiday/secret-holiday.ics",
+		"/files/secret-holiday/passport.pdf",
+	} {
+		r.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, p, nil))
+	}
+
+	snap := buf.Snapshot(logging.TailFilter{})
+	var routes []string
+	for _, e := range snap.Entries {
+		if e.Attrs["path"] != logging.RedactedValue {
+			t.Fatalf("tail path = %q, want %q", e.Attrs["path"], logging.RedactedValue)
+		}
+		routes = append(routes, e.Attrs["route"])
+	}
+	if want := []string{"/api/v1/drive/items/{id}", "/dav/*", "/*"}; !slices.Equal(routes, want) {
+		t.Fatalf("routes = %q, want %q", routes, want)
+	}
+	for _, e := range snap.Entries {
+		raw, _ := json.Marshal(e)
+		if strings.Contains(string(raw), "secret-holiday") {
+			t.Fatalf("tail entry leaked a path segment: %s", raw)
+		}
+	}
+	if !strings.Contains(sink.String(), "secret-holiday.ics") {
+		t.Fatalf("standard output lost the raw path: %s", sink.String())
 	}
 }
 

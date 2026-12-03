@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 )
 
@@ -128,6 +129,7 @@ func RequestIDMiddleware(logger *slog.Logger, nowFn func() time.Time) func(http.
 					"subsystem", "http",
 					"request_id", reqID,
 					"method", r.Method,
+					"route", requestRoute(r),
 					"path", requestLogPath(r.URL.Path),
 					"status", sw.status,
 					"bytes", sw.bytes,
@@ -135,6 +137,27 @@ func RequestIDMiddleware(logger *slog.Logger, nowFn func() time.Time) func(http.
 				)
 			}
 		})
+	}
+}
+
+// requestRoute names the route that served r without any value taken from the
+// path: the matched chi pattern ("/api/v1/drive/items/{id}"), or a fixed name
+// for the families served outside chi's routing table. The Admin log tail shows
+// this in place of the raw path, which can carry a calendar name, a DAV
+// resource name or a file name.
+func requestRoute(r *http.Request) string {
+	if rctx := chi.RouteContext(r.Context()); rctx != nil {
+		if pattern := rctx.RoutePattern(); pattern != "" {
+			return pattern
+		}
+	}
+	switch p := r.URL.Path; {
+	case p == "/dav" || strings.HasPrefix(p, "/dav/"):
+		return "/dav/*"
+	case p == "/.well-known/caldav" || p == "/.well-known/carddav":
+		return p
+	default:
+		return "/*"
 	}
 }
 
