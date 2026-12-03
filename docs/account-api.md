@@ -153,6 +153,22 @@ Omit `--config` if you do not use a config file. The command permanently discard
 
 The command reports counts and records a redacted audit event when it changes credentials.
 
+## Instance Master Key rotation
+
+Stop Outpost before rotating the Master Key. `outpost keys rotate` takes the exclusive data-directory lock and refuses to run while `outpost serve` or another offline command holds it. It re-wraps the Instance and per-User DEKs under the new Master Key in one SQLite transaction and writes a `cli.keys_rotate` audit entry with `cli` as the actor. Encrypted credentials under those DEKs are not re-encrypted.
+
+```sh
+outpost keys rotate [--config outpost.toml] [--new-key-file path | --new-key-stdin]
+```
+
+How to supply the new Master Key depends on the active Master Key mode (the new key must always use a fresh key ID):
+
+- **Generated file (`<data_dir>/master.key`)**: run `outpost keys rotate` with no key flags to generate a fresh 256-bit key under the next `k<n>` key ID, or pass `--new-key-file` / `--new-key-stdin` with a fresh key ID (for example `k2:<base64>`). Outpost replaces `master.key` in three steps — staging the new and old keys together (`0600`), committing the database transaction, then trimming the old key — so an interrupted run leaves the old key (or the new key after commit) valid. Because the old key is removed from `master.key` immediately, App Passwords signed under retired key IDs are revoked and audited in the same transaction. Back up the updated `master.key` separately from database backups before starting Outpost.
+- **Explicit key file (`OUTPOST_MASTER_KEY_FILE` or `security.master_key_file`)**: either place the new key first ahead of the old key in that file and run `outpost keys rotate`, or keep the current file and pass `--new-key-file`. (`--new-key-stdin` is not accepted outside generated-file mode so the new key is saved durably before the database commits.) Outpost does not modify external key files; update or swap the key file as printed by the command before starting Outpost.
+- **Environment or config value (`OUTPOST_MASTER_KEY` or `security.master_key`)**: either set it to `<new_id>:<new>,<old_id>:<old>` (new key first) and run `outpost keys rotate`, or keep the current value and pass `--new-key-file`. Update the setting to keep only the new key before starting Outpost.
+
+Existing DAV App Passwords are verified with an HKDF subkey derived from the Master Key ID that created them. Once the old Master Key is removed from the ring, those App Passwords stop working and affected Users must reissue them.
+
 
 ## Drive media preview API
 
