@@ -3,6 +3,7 @@ package doctor
 import (
 	"context"
 	"crypto/tls"
+	"crypto/x509"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -21,7 +22,6 @@ import (
 	"time"
 
 	"golang.org/x/sys/unix"
-	_ "modernc.org/sqlite"
 
 	"github.com/tumbleweedlabs/outpost/internal/backup"
 	"github.com/tumbleweedlabs/outpost/internal/clock"
@@ -137,19 +137,12 @@ type Options struct {
 	// Defaults to tls.LoadX509KeyPair.
 	LoadX509KeyPair func(certFile, keyFile string) (tls.Certificate, error)
 
-	// ProbeBackends probes configured Storage Backends. Defaults to drive.ProbeStorageBackends.
-	ProbeBackends func(ctx context.Context, opts drive.ProbeStorageBackendsOptions) ([]drive.StorageBackendProbe, error)
-
 	// S3HTTPClient optionally overrides the HTTP client used by default S3 backend probes.
 	S3HTTPClient *http.Client
 
 	// LatestBackup reads the newest backup archive from dataDir. Defaults to
 	// backup.Latest(dataDir, backup.KindScheduled, backup.KindManual).
 	LatestBackup func(dataDir string) (backup.Entry, bool, error)
-
-	// LastScheduledRun reads the most recent scheduled backup run from SQLite.
-	// Defaults to backup.LastScheduledRunFromDB.
-	LastScheduledRun func(ctx context.Context, conn *sql.DB) (backup.RunRecord, bool, error)
 }
 
 // Run executes all independent install health checks against the configured
@@ -186,19 +179,11 @@ func Run(ctx context.Context, opts Options) Report {
 	if loadKeyPairFn == nil {
 		loadKeyPairFn = tls.LoadX509KeyPair
 	}
-	probeBackendsFn := opts.ProbeBackends
-	if probeBackendsFn == nil {
-		probeBackendsFn = drive.ProbeStorageBackends
-	}
 	latestBackupFn := opts.LatestBackup
 	if latestBackupFn == nil {
 		latestBackupFn = func(dataDir string) (backup.Entry, bool, error) {
 			return backup.Latest(dataDir, backup.KindScheduled, backup.KindManual)
 		}
-	}
-	lastScheduledRunFn := opts.LastScheduledRun
-	if lastScheduledRunFn == nil {
-		lastScheduledRunFn = backup.LastScheduledRunFromDB
 	}
 
 	var checks []Check
@@ -218,17 +203,18 @@ func Run(ctx context.Context, opts Options) Report {
 		}
 	}
 
-	// Open SQLite strictly read-only (if present) without altering journal_mode
-	// or creating a missing database file.
+	// Open SQLite query-only. This leaves the journal mode alone, never
+	// creates a missing database, and takes no lock, so doctor can run next
+	// to a serving Instance.
 	dbPath := filepath.Join(cfg.DataDir, "outpost.db")
-	roDB, dbOpenErr := openReadOnlyDB(ctx, dbPath, statFn)
-	if roDB != nil {
-		defer func() { _ = roDB.Close() }()
+	store, dbOpenErr := db.OpenReadOnly(ctx, dbPath)
+	if store != nil {
+		defer func() { _ = store.Close() }()
 
-		// Merge SQLite operational settings when config came from ConfigInput so
-		// DB-backed storage and proxy settings are inspected accurately.
+		// Merge the operational settings stored in SQLite, as serve does, so
+		// storage and proxy settings saved in Admin are checked too.
 		if opts.Config == nil {
-			if dbSettings, err := loadOperationalSettingsReadOnly(ctx, roDB); err == nil && len(dbSettings) > 0 {
+			if dbSettings, err := store.LoadOperationalSettings(ctx); err == nil && len(dbSettings) > 0 {
 				mergedInput := opts.ConfigInput
 				mergedInput.DBSettings = dbSettings
 				if mergedCfg, merr := config.Resolve(mergedInput); merr != nil {
@@ -247,7 +233,18 @@ func Run(ctx context.Context, opts Options) Report {
 
 	// Load the Master Key ring once without auto-generating a missing file so
 	// both the master_key check and read-only S3 backend probes can use it.
-	ring, ringErr := crypto.LoadKeyRingWithAutoGenerate(cfg.MasterKey, cfg.MasterKeyFile, cfg.DataDir, false)
+	var ring *crypto.KeyRing
+	var ringErr error
+	if keyPath := masterKeyPath(cfg); keyPath != "" {
+		// Reading a FIFO or device would block every check after this one;
+		// the key_file_permissions check reports the path itself.
+		if info, err := os.Stat(keyPath); err == nil && !info.Mode().IsRegular() {
+			ringErr = fmt.Errorf("Master Key file %s is not a regular file", keyPath)
+		}
+	}
+	if ringErr == nil {
+		ring, ringErr = crypto.LoadKeyRingWithAutoGenerate(cfg.MasterKey, cfg.MasterKeyFile, cfg.DataDir, false)
+	}
 	if ring != nil {
 		defer ring.Zeroize()
 	}
@@ -259,25 +256,29 @@ func Run(ctx context.Context, opts Options) Report {
 	checks = append(checks, checkKeyFilePermissions(cfg, statFn, accessFn))
 
 	// 3. Database integrity and journal mode.
-	checks = append(checks, checkDatabaseIntegrity(ctx, dbPath, roDB, dbOpenErr))
+	checks = append(checks, checkDatabaseIntegrity(ctx, dbPath, store, dbOpenErr))
 
-	// 4. Pending migrations.
-	checks = append(checks, checkMigrations(ctx, roDB, dbOpenErr, migrationsFS))
+	// 4. Pending migrations. The checks below read tables a pending
+	// migration may add, so their fixes point at the migrations first.
+	migrationsCheck := checkMigrations(ctx, store, dbOpenErr, migrationsFS)
+	checks = append(checks, migrationsCheck)
+	schemaCurrent := migrationsCheck.Status == StatusPass
 
 	// 5. Master Key mode and unwrapping stored DEKs.
-	checks = append(checks, checkMasterKey(ctx, cfg, roDB, dbOpenErr, ring, ringErr))
+	cryptoSvc, masterKeyCheck := checkMasterKey(ctx, cfg, store, ring, ringErr, clk, schemaCurrent)
+	checks = append(checks, masterKeyCheck)
 
 	// 6. Storage Backends reachable and writable (one check per backend).
-	checks = append(checks, checkStorageBackends(ctx, cfg, roDB, ring, clk, opts.S3HTTPClient, probeBackendsFn)...)
+	checks = append(checks, checkStorageBackends(ctx, cfg, store, cryptoSvc, clk, opts.S3HTTPClient, schemaCurrent)...)
 
 	// 7. Optional media tools (warning only, never failure).
 	checks = append(checks, checkMediaTools(goos, lookPathFn))
 
 	// 8. Public URL and proxy/TLS consistency.
-	checks = append(checks, checkPublicURLAndProxy(cfg, loadKeyPairFn))
+	checks = append(checks, checkPublicURLAndProxy(cfg, loadKeyPairFn, clk.Now()))
 
 	// 9. Age of newest backup against the schedule.
-	checks = append(checks, checkBackupFreshness(ctx, cfg, roDB, clk, latestBackupFn, lastScheduledRunFn))
+	checks = append(checks, checkBackupFreshness(ctx, cfg, store, schemaCurrent, clk, latestBackupFn))
 
 	return buildReport(checks)
 }
@@ -324,75 +325,26 @@ func defaultAccess(path string, mode AccessMode) error {
 	return unix.Faccessat(unix.AT_FDCWD, path, mask, unix.AT_EACCESS)
 }
 
-var (
-	errDBMissing    = errors.New("database file does not exist")
-	errDBNotRegular = errors.New("database path is not a regular file")
-)
-
-func openReadOnlyDB(ctx context.Context, dbPath string, statFn func(string) (fs.FileInfo, error)) (*sql.DB, error) {
-	info, err := statFn(dbPath)
-	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return nil, errDBMissing
-		}
-		return nil, err
+// dbFix is the fix for a check that could not read what it needs from
+// SQLite: pending migrations come first, a damaged database second.
+// masterKeyPath is the file the key ring is read from, or "" when the Master
+// Key comes from OUTPOST_MASTER_KEY.
+func masterKeyPath(cfg *config.Config) string {
+	switch {
+	case cfg.MasterKey != "":
+		return ""
+	case cfg.MasterKeyFile != "":
+		return cfg.MasterKeyFile
+	default:
+		return filepath.Join(cfg.DataDir, crypto.AutoGeneratedKeyFileName)
 	}
-	if !info.Mode().IsRegular() {
-		return nil, errDBNotRegular
-	}
-
-	q := url.Values{}
-	q.Add("_pragma", "busy_timeout(5000)")
-	q.Add("_pragma", "query_only(ON)")
-	u := url.URL{
-		Scheme:   "file",
-		Path:     filepath.ToSlash(dbPath),
-		RawQuery: q.Encode(),
-	}
-
-	conn, err := sql.Open("sqlite", u.String())
-	if err != nil {
-		return nil, err
-	}
-	conn.SetMaxOpenConns(1)
-
-	var count int
-	if err := conn.QueryRowContext(ctx, "SELECT count(*) FROM sqlite_master").Scan(&count); err != nil {
-		_ = conn.Close()
-		return nil, err
-	}
-	return conn, nil
 }
 
-func loadOperationalSettingsReadOnly(ctx context.Context, conn *sql.DB) (map[string]string, error) {
-	var exists int
-	err := conn.QueryRowContext(ctx,
-		"SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'instance_settings'",
-	).Scan(&exists)
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil, nil
+func dbFix(schemaCurrent bool) string {
+	if !schemaCurrent {
+		return "Resolve the database_integrity and migrations results first (start Outpost to apply pending migrations), then re-run 'outpost doctor'."
 	}
-	if err != nil {
-		return nil, err
-	}
-	rows, err := conn.QueryContext(ctx, "SELECT key, value FROM instance_settings")
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-
-	out := make(map[string]string)
-	for rows.Next() {
-		var k, v string
-		if err := rows.Scan(&k, &v); err != nil {
-			return nil, err
-		}
-		out[k] = v
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return out, nil
+	return "Check database integrity and re-run 'outpost doctor'."
 }
 
 func checkDataDirPermissions(dataDir string, statFn func(string) (fs.FileInfo, error), accessFn func(string, AccessMode) error) Check {
@@ -460,13 +412,13 @@ func checkKeyFilePermissions(cfg *config.Config, statFn func(string) (fs.FileInf
 	const id = "key_file_permissions"
 
 	type fileTarget struct {
-		label            string
-		path             string
-		required         bool
-		allowGroupRead   bool
-		missingWarnMsg   string
-		missingWarnFix   string
-		missingFailFix   string
+		label          string
+		path           string
+		required       bool
+		allowGroupRead bool
+		missingWarnMsg string
+		missingWarnFix string
+		missingFailFix string
 	}
 
 	var targets []fileTarget
@@ -591,10 +543,10 @@ func checkKeyFilePermissions(cfg *config.Config, statFn func(string) (fs.FileInf
 	}
 }
 
-func checkDatabaseIntegrity(ctx context.Context, dbPath string, roDB *sql.DB, openErr error) Check {
+func checkDatabaseIntegrity(ctx context.Context, dbPath string, store *db.Store, openErr error) Check {
 	const id = "database_integrity"
 	if openErr != nil {
-		if errors.Is(openErr, errDBMissing) {
+		if errors.Is(openErr, os.ErrNotExist) {
 			return Check{
 				ID:      id,
 				Status:  StatusFail,
@@ -602,23 +554,18 @@ func checkDatabaseIntegrity(ctx context.Context, dbPath string, roDB *sql.DB, op
 				Fix:     "Start Outpost once to initialize the database, restore a backup with 'outpost restore <archive>', or check OUTPOST_DATA_DIR.",
 			}
 		}
-		if errors.Is(openErr, errDBNotRegular) {
-			return Check{
-				ID:      id,
-				Status:  StatusFail,
-				Message: fmt.Sprintf("Database path %s is not a regular file", dbPath),
-				Fix:     fmt.Sprintf("Ensure %s is a regular SQLite database file.", dbPath),
-			}
-		}
 		return Check{
 			ID:      id,
 			Status:  StatusFail,
-			Message: fmt.Sprintf("Cannot open database %s: %v", dbPath, openErr),
-			Fix:     "Check file permissions and whether the database is corrupted; stop Outpost and restore a verified backup with 'outpost restore <archive>' if needed.",
+			Message: fmt.Sprintf("Cannot open database %s: %s", dbPath, oneLine(openErr.Error())),
+			Fix:     "Check that the file is a readable SQLite database; if it is damaged, stop Outpost and restore a verified backup with 'outpost restore <archive>'.",
 		}
 	}
+	conn := store.Reader()
 
-	rows, err := roDB.QueryContext(ctx, "PRAGMA integrity_check;")
+	// integrity_check also cross-checks every index against its table, which
+	// quick_check skips. It reads the whole file, and doctor is run by hand.
+	rows, err := conn.QueryContext(ctx, "PRAGMA integrity_check;")
 	if err != nil {
 		return Check{
 			ID:      id,
@@ -671,7 +618,7 @@ func checkDatabaseIntegrity(ctx context.Context, dbPath string, roDB *sql.DB, op
 	}
 
 	var journalMode string
-	if err := roDB.QueryRowContext(ctx, "PRAGMA journal_mode;").Scan(&journalMode); err != nil {
+	if err := conn.QueryRowContext(ctx, "PRAGMA journal_mode;").Scan(&journalMode); err != nil {
 		return Check{
 			ID:      id,
 			Status:  StatusFail,
@@ -695,9 +642,9 @@ func checkDatabaseIntegrity(ctx context.Context, dbPath string, roDB *sql.DB, op
 	}
 }
 
-func checkMigrations(ctx context.Context, roDB *sql.DB, openErr error, migrationsFS fs.FS) Check {
+func checkMigrations(ctx context.Context, store *db.Store, openErr error, migrationsFS fs.FS) Check {
 	const id = "migrations"
-	if openErr != nil || roDB == nil {
+	if openErr != nil || store == nil {
 		return Check{
 			ID:      id,
 			Status:  StatusFail,
@@ -705,6 +652,7 @@ func checkMigrations(ctx context.Context, roDB *sql.DB, openErr error, migration
 			Fix:     "Resolve the database_integrity failure first and re-run 'outpost doctor'.",
 		}
 	}
+	conn := store.Reader()
 
 	known, err := listKnownMigrations(migrationsFS)
 	if err != nil {
@@ -721,7 +669,7 @@ func checkMigrations(ctx context.Context, roDB *sql.DB, openErr error, migration
 	}
 
 	var tableExists int
-	err = roDB.QueryRowContext(ctx,
+	err = conn.QueryRowContext(ctx,
 		"SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'goose_db_version'",
 	).Scan(&tableExists)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -741,7 +689,7 @@ func checkMigrations(ctx context.Context, roDB *sql.DB, openErr error, migration
 		}
 	}
 
-	rows, err := roDB.QueryContext(ctx, "SELECT version_id FROM goose_db_version WHERE is_applied != 0")
+	rows, err := conn.QueryContext(ctx, "SELECT version_id FROM goose_db_version WHERE is_applied != 0")
 	if err != nil {
 		return Check{
 			ID:      id,
@@ -836,18 +784,21 @@ func listKnownMigrations(migrationsFS fs.FS) ([]int64, error) {
 	return slices.Compact(versions), nil
 }
 
-func checkMasterKey(ctx context.Context, cfg *config.Config, roDB *sql.DB, dbOpenErr error, ring *crypto.KeyRing, ringErr error) Check {
+// checkMasterKey loads nothing itself: ring is the Master Key ring Run loaded
+// without auto-generating a missing file. It unwraps every stored DEK and
+// returns the crypto service so the storage check can decrypt S3 credentials.
+func checkMasterKey(ctx context.Context, cfg *config.Config, store *db.Store, ring *crypto.KeyRing, ringErr error, clk clock.Clock, schemaCurrent bool) (*crypto.Service, Check) {
 	const id = "master_key"
 
 	modeDesc := masterKeyModeDescription(cfg)
 	if ringErr != nil {
-		fix := fmt.Sprintf("Restore %s or configure OUTPOST_MASTER_KEY / OUTPOST_MASTER_KEY_FILE (if permanently lost, run 'outpost keys reset-unreadable --confirm').", filepath.Join(cfg.DataDir, crypto.AutoGeneratedKeyFileName))
+		fix := fmt.Sprintf("Restore %s or configure OUTPOST_MASTER_KEY / OUTPOST_MASTER_KEY_FILE (if it is permanently lost, run 'outpost keys reset-unreadable --confirm').", filepath.Join(cfg.DataDir, crypto.AutoGeneratedKeyFileName))
 		if errors.Is(ringErr, crypto.ErrInvalidMasterKey) {
 			fix = "Fix the Master Key format (base64 32-byte key, 64-char hex, or '<key_id>:<base64>')."
 		} else if strings.TrimSpace(cfg.MasterKeyFile) != "" {
 			fix = fmt.Sprintf("Create or restore OUTPOST_MASTER_KEY_FILE (%s) with valid key material, or update the setting.", cfg.MasterKeyFile)
 		}
-		return Check{
+		return nil, Check{
 			ID:      id,
 			Status:  StatusFail,
 			Message: fmt.Sprintf("Master Key (%s) could not be loaded: %s", modeDesc, sanitizeMasterKeyError(ringErr)),
@@ -855,8 +806,8 @@ func checkMasterKey(ctx context.Context, cfg *config.Config, roDB *sql.DB, dbOpe
 		}
 	}
 
-	if dbOpenErr != nil || roDB == nil {
-		return Check{
+	if store == nil {
+		return nil, Check{
 			ID:      id,
 			Status:  StatusFail,
 			Message: fmt.Sprintf("Master Key loaded (%s, primary %s), but stored encryption keys could not be verified because the database could not be opened", modeDesc, ring.PrimaryKeyID()),
@@ -864,107 +815,73 @@ func checkMasterKey(ctx context.Context, cfg *config.Config, roDB *sql.DB, dbOpe
 		}
 	}
 
-	var tableExists int
-	err := roDB.QueryRowContext(ctx,
-		"SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'encryption_keys'",
-	).Scan(&tableExists)
-	if errors.Is(err, sql.ErrNoRows) {
-		return Check{
-			ID:      id,
-			Status:  StatusFail,
-			Message: fmt.Sprintf("Master Key loaded (%s, primary %s), but encryption_keys table is missing", modeDesc, ring.PrimaryKeyID()),
-			Fix:     "Start Outpost ('outpost serve') to apply pending database migrations.",
-		}
-	}
+	svc, err := crypto.NewService(store, ring, clk)
 	if err != nil {
-		return Check{
-			ID:      id,
-			Status:  StatusFail,
-			Message: fmt.Sprintf("Failed to inspect encryption_keys table: %v", err),
-			Fix:     "Check database integrity and re-run 'outpost doctor'.",
-		}
+		return nil, Check{ID: id, Status: StatusFail, Message: fmt.Sprintf("Master Key could not be used: %v", err), Fix: dbFix(schemaCurrent)}
 	}
 
-	rows, err := roDB.QueryContext(ctx, "SELECT owner_id, wrapped_dek, key_id FROM encryption_keys ORDER BY owner_id")
-	if err != nil {
-		return Check{
-			ID:      id,
-			Status:  StatusFail,
-			Message: fmt.Sprintf("Failed to read stored encryption keys: %v", err),
-			Fix:     "Check database integrity and re-run 'outpost doctor'.",
-		}
-	}
-	defer rows.Close()
-
-	var total, failed int
-	badKeyIDSet := make(map[string]struct{})
-	for rows.Next() {
-		var ownerID, wrappedDEK, keyID string
-		if err := rows.Scan(&ownerID, &wrappedDEK, &keyID); err != nil {
-			return Check{
+	if err := svc.VerifyStoredDEKs(ctx); err != nil {
+		if !errors.Is(err, crypto.ErrMasterKeyMismatch) {
+			return svc, Check{
 				ID:      id,
 				Status:  StatusFail,
-				Message: fmt.Sprintf("Failed to scan stored encryption key: %v", err),
-				Fix:     "Check database integrity and re-run 'outpost doctor'.",
+				Message: fmt.Sprintf("Master Key loaded (%s, primary %s), but stored encryption keys could not be read: %s", modeDesc, ring.PrimaryKeyID(), oneLine(err.Error())),
+				Fix:     dbFix(schemaCurrent),
 			}
 		}
-		total++
-		if err := crypto.VerifyWrappedDEK(ring, ownerID, wrappedDEK); err != nil {
-			failed++
-			if keyID != "" {
-				badKeyIDSet[keyID] = struct{}{}
-			}
-		}
-	}
-	if err := rows.Err(); err != nil {
-		return Check{
+		// The mismatch error names the owner and key_id it could not unwrap;
+		// no key material appears in it.
+		return svc, Check{
 			ID:      id,
 			Status:  StatusFail,
-			Message: fmt.Sprintf("Failed to iterate stored encryption keys: %v", err),
-			Fix:     "Check database integrity and re-run 'outpost doctor'.",
-		}
-	}
-
-	if failed > 0 {
-		badIDs := make([]string, 0, len(badKeyIDSet))
-		for k := range badKeyIDSet {
-			badIDs = append(badIDs, k)
-		}
-		slices.Sort(badIDs)
-		keyDetail := ""
-		if len(badIDs) > 0 {
-			keyDetail = fmt.Sprintf(" (affected key_id(s): %s)", strings.Join(badIDs, ", "))
-		}
-		return Check{
-			ID:      id,
-			Status:  StatusFail,
-			Message: fmt.Sprintf("Master Key (%s, primary %s) failed to unwrap %d of %d stored encryption key(s)%s", modeDesc, ring.PrimaryKeyID(), failed, total, keyDetail),
-			Fix:     fmt.Sprintf("Ensure OUTPOST_MASTER_KEY, OUTPOST_MASTER_KEY_FILE, or %s includes the original Master Key; if it is permanently lost, stop Outpost and run 'outpost keys reset-unreadable --confirm'.", filepath.Join(cfg.DataDir, crypto.AutoGeneratedKeyFileName)),
+			Message: fmt.Sprintf("Master Key (%s, primary %s) does not unwrap the stored encryption keys: %s", modeDesc, ring.PrimaryKeyID(), mismatchDetail(err)),
+			Fix:     fmt.Sprintf("Configure the original Master Key in OUTPOST_MASTER_KEY, OUTPOST_MASTER_KEY_FILE or %s; if it is permanently lost, stop Outpost and run 'outpost keys reset-unreadable --confirm'.", filepath.Join(cfg.DataDir, crypto.AutoGeneratedKeyFileName)),
 		}
 	}
 
 	if ring.AutoGenerated() {
-		confirmed, _ := crypto.MasterKeyBackupConfirmedFromDB(ctx, roDB, ring)
-		if !confirmed {
-			return Check{
+		notice, err := svc.MasterKeyBackupNotice(ctx)
+		if err != nil {
+			return svc, Check{
 				ID:      id,
-				Status:  StatusWarning,
-				Message: fmt.Sprintf("Using auto-generated Master Key file %s (primary %s); verified %d stored key(s), backup not confirmed", ring.FilePath(), ring.PrimaryKeyID(), total),
-				Fix:     fmt.Sprintf("Back up %s separately from database backups and confirm in Admin -> System, or set OUTPOST_MASTER_KEY / OUTPOST_MASTER_KEY_FILE.", ring.FilePath()),
+				Status:  StatusFail,
+				Message: fmt.Sprintf("Could not read whether the Master Key backup was confirmed: %s", oneLine(err.Error())),
+				Fix:     dbFix(schemaCurrent),
 			}
 		}
-		return Check{
+		if !notice.Confirmed {
+			return svc, Check{
+				ID:      id,
+				Status:  StatusWarning,
+				Message: fmt.Sprintf("Using auto-generated Master Key file %s (primary %s); it unwraps every stored key, but its backup has not been confirmed", ring.FilePath(), ring.PrimaryKeyID()),
+				Fix:     fmt.Sprintf("Copy %s somewhere safe, apart from database backups, and confirm it in Admin -> System, or set OUTPOST_MASTER_KEY / OUTPOST_MASTER_KEY_FILE.", ring.FilePath()),
+			}
+		}
+		return svc, Check{
 			ID:      id,
 			Status:  StatusPass,
-			Message: fmt.Sprintf("Using auto-generated Master Key file %s (primary %s, backup confirmed); verified %d stored key(s)", ring.FilePath(), ring.PrimaryKeyID(), total),
+			Message: fmt.Sprintf("Using auto-generated Master Key file %s (primary %s, backup confirmed); it unwraps every stored key", ring.FilePath(), ring.PrimaryKeyID()),
 		}
 	}
 
-	return Check{
+	return svc, Check{
 		ID:      id,
 		Status:  StatusPass,
-		Message: fmt.Sprintf("Master Key loaded from %s (primary %s); verified %d stored key(s)", modeDesc, ring.PrimaryKeyID(), total),
+		Message: fmt.Sprintf("Master Key loaded from %s (primary %s); it unwraps every stored key", modeDesc, ring.PrimaryKeyID()),
 	}
+}
+
+// mismatchDetail keeps the part of VerifyStoredDEKs' error that names the
+// owner and key_id, and drops its long recovery text, which the fix covers.
+func mismatchDetail(err error) string {
+	msg := oneLine(err.Error())
+	if i := strings.Index(msg, ": failed to unwrap DEK for "); i >= 0 {
+		msg = msg[i+2:]
+	}
+	if i := strings.Index(msg, "; ensure "); i >= 0 {
+		msg = msg[:i]
+	}
+	return msg
 }
 
 func masterKeyModeDescription(cfg *config.Config) string {
@@ -1000,25 +917,37 @@ func sanitizeMasterKeyError(err error) string {
 func checkStorageBackends(
 	ctx context.Context,
 	cfg *config.Config,
-	roDB *sql.DB,
-	ring *crypto.KeyRing,
+	store *db.Store,
+	cryptoSvc *crypto.Service,
 	clk clock.Clock,
 	s3HTTPClient *http.Client,
-	probeFn func(ctx context.Context, opts drive.ProbeStorageBackendsOptions) ([]drive.StorageBackendProbe, error),
+	schemaCurrent bool,
 ) []Check {
-	probes, err := probeFn(ctx, drive.ProbeStorageBackendsOptions{
-		Config:       cfg,
-		DB:           roDB,
-		KeyRing:      ring,
-		S3HTTPClient: s3HTTPClient,
-		Clock:        clk,
-	})
-	if err != nil {
+	if store == nil {
 		return []Check{{
 			ID:      "storage_backends",
 			Status:  StatusFail,
-			Message: fmt.Sprintf("Failed to probe Storage Backends: %v", err),
-			Fix:     "Check storage configuration (storage.backend, storage.local_root, and S3 settings) and re-run 'outpost doctor'.",
+			Message: "Cannot list Storage Backends because the database could not be opened",
+			Fix:     "Resolve the database_integrity failure first and re-run 'outpost doctor'.",
+		}}
+	}
+	probes, err := drive.ProbeStorageBackends(ctx, drive.Options{
+		Config:       cfg,
+		Store:        store,
+		Crypto:       cryptoSvc,
+		Clock:        clk,
+		S3HTTPClient: s3HTTPClient,
+	})
+	if err != nil {
+		fix := "Check the storage settings (storage.backend, storage.local_root, Workspace storage overrides and S3 settings) and re-run 'outpost doctor'."
+		if !schemaCurrent {
+			fix = dbFix(false)
+		}
+		return []Check{{
+			ID:      "storage_backends",
+			Status:  StatusFail,
+			Message: fmt.Sprintf("Failed to read the Storage Backend settings: %s", oneLine(err.Error())),
+			Fix:     fix,
 		}}
 	}
 	if len(probes) == 0 {
@@ -1076,6 +1005,14 @@ func checkStorageBackends(
 				Status:  StatusFail,
 				Message: fmt.Sprintf("%s is reachable but not writable (%s)", label, detail),
 				Fix:     fix,
+			})
+		case p.Kind == drive.StorageBackendS3:
+			// The probe lists the bucket and writes nothing, so doctor
+			// never adds objects to a bucket a running Instance uses.
+			out = append(out, Check{
+				ID:      checkID,
+				Status:  StatusPass,
+				Message: fmt.Sprintf("%s is reachable and its bucket can be listed; doctor does not test writes", label),
 			})
 		default:
 			out = append(out, Check{
@@ -1136,7 +1073,7 @@ func checkMediaTools(goos string, lookPath system.LookPathFunc) Check {
 	}
 }
 
-func checkPublicURLAndProxy(cfg *config.Config, loadKeyPairFn func(certFile, keyFile string) (tls.Certificate, error)) Check {
+func checkPublicURLAndProxy(cfg *config.Config, loadKeyPairFn func(certFile, keyFile string) (tls.Certificate, error), now time.Time) Check {
 	const id = "public_url_proxy"
 
 	hasDirectTLS := strings.TrimSpace(cfg.TLSCertFile) != "" || strings.TrimSpace(cfg.TLSKeyFile) != ""
@@ -1163,12 +1100,21 @@ func checkPublicURLAndProxy(cfg *config.Config, loadKeyPairFn func(certFile, key
 				Fix:     "Change OUTPOST_PUBLIC_URL to https:// to match direct TLS, or clear tls.cert_file and tls.key_file.",
 			}
 		}
-		if _, err := loadKeyPairFn(cfg.TLSCertFile, cfg.TLSKeyFile); err != nil {
+		pair, err := loadKeyPairFn(cfg.TLSCertFile, cfg.TLSKeyFile)
+		if err != nil {
 			return Check{
 				ID:      id,
 				Status:  StatusFail,
 				Message: fmt.Sprintf("Direct TLS certificate/key pair failed to load: %v", err),
 				Fix:     fmt.Sprintf("Verify tls.cert_file (%s) and tls.key_file (%s) exist, are readable, and contain a matching PEM certificate and private key.", cfg.TLSCertFile, cfg.TLSKeyFile),
+			}
+		}
+		if problem := certificateProblem(pair, cfg.PublicURL, now); problem != "" {
+			return Check{
+				ID:      id,
+				Status:  StatusFail,
+				Message: fmt.Sprintf("Direct TLS certificate %s %s", cfg.TLSCertFile, problem),
+				Fix:     fmt.Sprintf("Install a current certificate whose names include the OUTPOST_PUBLIC_URL host at tls.cert_file (%s), or change OUTPOST_PUBLIC_URL to match it.", cfg.TLSCertFile),
 			}
 		}
 		return Check{
@@ -1179,10 +1125,13 @@ func checkPublicURLAndProxy(cfg *config.Config, loadKeyPairFn func(certFile, key
 	}
 
 	if cfg.IsHTTPS() && !hasTrustedProxies {
+		// Pages still load through a TLS-terminating proxy, but every request
+		// appears to come from the proxy, so rate limits and the audit log
+		// see one address.
 		return Check{
 			ID:      id,
-			Status:  StatusFail,
-			Message: fmt.Sprintf("OUTPOST_PUBLIC_URL (%s) uses https://, but neither direct TLS nor OUTPOST_TRUSTED_PROXIES is configured", cfg.PublicURL),
+			Status:  StatusWarning,
+			Message: fmt.Sprintf("OUTPOST_PUBLIC_URL (%s) uses https://, but neither direct TLS nor OUTPOST_TRUSTED_PROXIES is configured, so client addresses are the proxy's", cfg.PublicURL),
 			Fix:     "Set OUTPOST_TRUSTED_PROXIES to your reverse proxy's IP or CIDR (for example 127.0.0.1 or the Docker bridge subnet), or configure tls.cert_file and tls.key_file for direct HTTPS.",
 		}
 	}
@@ -1211,13 +1160,42 @@ func checkPublicURLAndProxy(cfg *config.Config, loadKeyPairFn func(certFile, key
 	}
 }
 
+// certificateProblem says why browsers would reject pair for publicURL at now,
+// or returns "" when its leaf certificate names the host and is in date.
+func certificateProblem(pair tls.Certificate, publicURL string, now time.Time) string {
+	leaf := pair.Leaf
+	if leaf == nil {
+		if len(pair.Certificate) == 0 {
+			return "contains no certificate"
+		}
+		var err error
+		if leaf, err = x509.ParseCertificate(pair.Certificate[0]); err != nil {
+			return fmt.Sprintf("cannot be parsed: %v", err)
+		}
+	}
+	u, err := url.Parse(publicURL)
+	if err != nil || u.Hostname() == "" {
+		return fmt.Sprintf("cannot be matched against public URL %q", publicURL)
+	}
+	if err := leaf.VerifyHostname(u.Hostname()); err != nil {
+		return fmt.Sprintf("is not valid for %s: %v", u.Hostname(), err)
+	}
+	if now.Before(leaf.NotBefore) {
+		return fmt.Sprintf("is not valid until %s", leaf.NotBefore.UTC().Format(time.RFC3339))
+	}
+	if now.After(leaf.NotAfter) {
+		return fmt.Sprintf("expired at %s", leaf.NotAfter.UTC().Format(time.RFC3339))
+	}
+	return ""
+}
+
 func checkBackupFreshness(
 	ctx context.Context,
 	cfg *config.Config,
-	roDB *sql.DB,
+	store *db.Store,
+	schemaCurrent bool,
 	clk clock.Clock,
 	latestBackupFn func(dataDir string) (backup.Entry, bool, error),
-	lastScheduledRunFn func(ctx context.Context, conn *sql.DB) (backup.RunRecord, bool, error),
 ) Check {
 	const id = "backups"
 
@@ -1263,14 +1241,16 @@ func checkBackupFreshness(
 
 	// Check whether the most recent recorded scheduled backup job failed (and no
 	// newer archive has been created since that failure).
-	if roDB != nil {
-		lastRun, ok, rerr := lastScheduledRunFn(ctx, roDB)
+	// An older schema may not have the run history yet; the migrations
+	// check already reports that.
+	if store != nil && schemaCurrent {
+		lastRun, ok, rerr := backup.LastScheduledRun(ctx, store)
 		if rerr != nil {
 			return Check{
 				ID:      id,
 				Status:  StatusFail,
 				Message: fmt.Sprintf("Failed to read scheduled backup history: %v", rerr),
-				Fix:     "Check database integrity and re-run 'outpost doctor'.",
+				Fix:     dbFix(true),
 			}
 		}
 		if ok && lastRun.Status == backup.RunStatusFailed {

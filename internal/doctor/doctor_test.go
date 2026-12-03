@@ -2,19 +2,25 @@ package doctor_test
 
 import (
 	"bytes"
-	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/tls"
+	"crypto/x509"
+	"crypto/x509/pkix"
 	"database/sql"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"io/fs"
+	"math/big"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
+	"syscall"
 	"testing"
 	"testing/fstest"
 	"time"
@@ -26,8 +32,9 @@ import (
 	"github.com/tumbleweedlabs/outpost/internal/config"
 	"github.com/tumbleweedlabs/outpost/internal/crypto"
 	"github.com/tumbleweedlabs/outpost/internal/db"
+	"github.com/tumbleweedlabs/outpost/internal/db/sqlcgen"
+
 	"github.com/tumbleweedlabs/outpost/internal/doctor"
-	"github.com/tumbleweedlabs/outpost/internal/drive"
 )
 
 type fakeFileInfo struct {
@@ -44,11 +51,11 @@ func (f fakeFileInfo) IsDir() bool        { return f.dir }
 func (f fakeFileInfo) Sys() any           { return nil }
 
 type healthyFixture struct {
-	dataDir     string
-	keyFile     string
-	storageDir  string
-	now         time.Time
-	baseOpts    doctor.Options
+	dataDir      string
+	keyFile      string
+	storageDir   string
+	now          time.Time
+	baseOpts     doctor.Options
 	masterKeyB64 string
 }
 
@@ -132,13 +139,6 @@ func newHealthyFixture(t *testing.T) healthyFixture {
 				Name:      "outpost-backup-20261201T060000Z.tar.gz",
 				Path:      filepath.Join(dataDir, "backups", "scheduled", "outpost-backup-20261201T060000Z.tar.gz"),
 				CreatedAt: now.Add(-6 * time.Hour),
-			}, true, nil
-		},
-		LastScheduledRun: func(context.Context, *sql.DB) (backup.RunRecord, bool, error) {
-			return backup.RunRecord{
-				Kind:       backup.KindScheduled,
-				Status:     backup.RunStatusSucceeded,
-				FinishedAt: now.Add(-6 * time.Hour),
 			}, true, nil
 		},
 	}
@@ -422,12 +422,11 @@ func TestDatabaseIntegrityAndJournalModeFailures(t *testing.T) {
 		if _, err := os.Stat(dbPath); !errors.Is(err, os.ErrNotExist) {
 			t.Fatalf("doctor created missing outpost.db: stat err = %v", err)
 		}
-		// Independent checks still ran.
-		if findCheck(t, report, "public_url_proxy").Status != doctor.StatusPass {
-			t.Errorf("expected public_url_proxy to still pass independently")
-		}
-		if findCheck(t, report, "storage_backend:default").Status != doctor.StatusPass {
-			t.Errorf("expected storage_backend:default to still pass independently")
+		// Checks that need no database still ran.
+		for _, id := range []string{"data_dir_permissions", "key_file_permissions", "media_tools", "public_url_proxy"} {
+			if c := findCheck(t, report, id); c.Status != doctor.StatusPass {
+				t.Errorf("%s = %+v, want pass without a database", id, c)
+			}
 		}
 	})
 
@@ -539,9 +538,14 @@ func TestPendingMigrationsFailure(t *testing.T) {
 	t.Run("database newer than binary fails", func(t *testing.T) {
 		t.Parallel()
 		fix := newHealthyFixture(t)
+		// A binary that knows only the first migration.
+		entries, err := fs.ReadDir(db.MigrationsFS(), ".")
+		if err != nil || len(entries) == 0 {
+			t.Fatalf("read migrations: %v", err)
+		}
 		opts := fix.baseOpts
 		opts.MigrationsFS = fstest.MapFS{
-			"00001_initial_settings.sql": &fstest.MapFile{Data: []byte("-- +goose Up\nSELECT 1;\n")},
+			entries[0].Name(): &fstest.MapFile{Data: []byte("-- +goose Up\nSELECT 1;\n")},
 		}
 		report := doctor.Run(t.Context(), opts)
 		c := findCheck(t, report, "migrations")
@@ -553,6 +557,21 @@ func TestPendingMigrationsFailure(t *testing.T) {
 
 func TestMasterKeyModeAndUnwrap(t *testing.T) {
 	t.Parallel()
+
+	t.Run("key path that is a named pipe fails without blocking", func(t *testing.T) {
+		t.Parallel()
+		fix := newHealthyFixture(t)
+		fifo := filepath.Join(t.TempDir(), "master.key")
+		if err := syscall.Mkfifo(fifo, 0o600); err != nil {
+			t.Skipf("mkfifo: %v", err)
+		}
+		report := doctor.Run(t.Context(), fix.withEnv(t, map[string]string{"OUTPOST_MASTER_KEY_FILE": fifo}))
+		for _, id := range []string{"key_file_permissions", "master_key"} {
+			if c := findCheck(t, report, id); c.Status != doctor.StatusFail || c.Fix == "" {
+				t.Errorf("%s = %+v, want fail with a fix", id, c)
+			}
+		}
+	})
 
 	t.Run("wrong master key fails to unwrap stored DEK without leaking secret", func(t *testing.T) {
 		t.Parallel()
@@ -575,7 +594,7 @@ func TestMasterKeyModeAndUnwrap(t *testing.T) {
 
 		report := doctor.Run(t.Context(), opts)
 		c := findCheck(t, report, "master_key")
-		if c.Status != doctor.StatusFail || !strings.Contains(c.Message, "failed to unwrap") || c.Fix == "" {
+		if c.Status != doctor.StatusFail || !strings.Contains(c.Message, `failed to unwrap DEK for "instance"`) || c.Fix == "" {
 			t.Fatalf("master_key = %+v, want fail with unwrap message and fix", c)
 		}
 		if strings.Contains(c.Message, wrongB64) || strings.Contains(c.Fix, wrongB64) {
@@ -660,133 +679,213 @@ func TestMasterKeyModeAndUnwrap(t *testing.T) {
 	})
 }
 
+// withEnv resolves a config from the fixture's env plus extra and returns
+// options that use it.
+func (f healthyFixture) withEnv(t *testing.T, extra map[string]string) doctor.Options {
+	t.Helper()
+	env := map[string]string{
+		"OUTPOST_DATA_DIR":        f.dataDir,
+		"OUTPOST_MASTER_KEY_FILE": f.keyFile,
+		"OUTPOST_PUBLIC_URL":      "https://outpost.example.test",
+		"OUTPOST_TRUSTED_PROXIES": "127.0.0.1",
+	}
+	for k, v := range extra {
+		env[k] = v
+	}
+	cfg, err := config.Resolve(config.Input{Env: env})
+	if err != nil {
+		t.Fatal(err)
+	}
+	opts := f.baseOpts
+	opts.Config = cfg
+	return opts
+}
+
 func TestStorageBackendChecks(t *testing.T) {
 	t.Parallel()
-	fix := newHealthyFixture(t)
 
-	t.Run("unreachable local backend fails", func(t *testing.T) {
+	t.Run("missing local root fails and is not created", func(t *testing.T) {
 		t.Parallel()
-		opts := fix.baseOpts
-		opts.ProbeBackends = func(context.Context, drive.ProbeStorageBackendsOptions) ([]drive.StorageBackendProbe, error) {
-			return []drive.StorageBackendProbe{{
-				ID:        "default",
-				Name:      "Local default",
-				Kind:      drive.StorageBackendLocal,
-				Scope:     "default",
-				Target:    "/srv/missing",
-				Reachable: false,
-				Writable:  false,
-				Detail:    "Directory does not exist",
-			}}, nil
-		}
+		fix := newHealthyFixture(t)
+		missing := filepath.Join(t.TempDir(), "gone")
+		opts := fix.withEnv(t, map[string]string{"OUTPOST_STORAGE_LOCAL_ROOT": missing})
+
 		report := doctor.Run(t.Context(), opts)
 		c := findCheck(t, report, "storage_backend:default")
+		if c.Status != doctor.StatusFail || !strings.Contains(c.Message, "does not exist") || c.Fix == "" {
+			t.Fatalf("storage_backend:default = %+v, want fail with a fix", c)
+		}
+		if report.OK {
+			t.Fatal("report.OK = true with an unreachable backend")
+		}
+		if _, err := os.Stat(missing); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("doctor created the missing root: stat err = %v", err)
+		}
+	})
+
+	t.Run("read-only local root fails", func(t *testing.T) {
+		t.Parallel()
+		if os.Geteuid() == 0 {
+			t.Skip("root ignores directory permissions")
+		}
+		fix := newHealthyFixture(t)
+		users := filepath.Join(fix.storageDir, "users")
+		if err := os.Chmod(users, 0o500); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(users, 0o750) })
+
+		c := findCheck(t, doctor.Run(t.Context(), fix.baseOpts), "storage_backend:default")
 		if c.Status != doctor.StatusFail || c.Fix == "" {
-			t.Fatalf("storage_backend:default = %+v, want fail with fix", c)
+			t.Fatalf("storage_backend:default = %+v, want fail with a fix", c)
 		}
 	})
 
-	t.Run("read-only local backend fails", func(t *testing.T) {
+	t.Run("bound local root must still carry its identity and users directory", func(t *testing.T) {
 		t.Parallel()
-		opts := fix.baseOpts
-		opts.ProbeBackends = func(context.Context, drive.ProbeStorageBackendsOptions) ([]drive.StorageBackendProbe, error) {
-			return []drive.StorageBackendProbe{{
-				ID:        "default",
-				Name:      "Local default",
-				Kind:      drive.StorageBackendLocal,
-				Scope:     "default",
-				Target:    "/srv/readonly",
-				Reachable: true,
-				Writable:  false,
-				Detail:    "Readable (read-only)",
-			}}, nil
-		}
-		report := doctor.Run(t.Context(), opts)
-		c := findCheck(t, report, "storage_backend:default")
-		if c.Status != doctor.StatusFail || !strings.Contains(c.Message, "not writable") || c.Fix == "" {
-			t.Fatalf("storage_backend:default = %+v, want fail reporting not writable", c)
+		const rootID = "6f1c2a7e-8a52-4c1e-9d4b-0a1b2c3d4e5f"
+		for _, tc := range []struct {
+			name      string
+			marker    string
+			dropUsers bool
+			want      doctor.Status
+			wantText  string
+		}{
+			{name: "marker matches", marker: rootID, want: doctor.StatusPass},
+			{name: "marker missing, as on an unmounted volume", want: doctor.StatusFail, wantText: "identity is missing"},
+			{name: "marker from another Instance", marker: "0e5b4a3c-2d1f-4e6a-8b7c-9d0e1f2a3b4c", want: doctor.StatusFail, wantText: "another Instance"},
+			{name: "users directory missing", marker: rootID, dropUsers: true, want: doctor.StatusFail, wantText: "users"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				fix := newHealthyFixture(t)
+				store, err := db.Open(t.Context(), db.OpenOptions{DataDir: fix.dataDir})
+				if err != nil {
+					t.Fatal(err)
+				}
+				err = store.SetOperationalSetting(t.Context(), "drive.local_root_id", rootID)
+				_ = store.Close()
+				if err != nil {
+					t.Fatal(err)
+				}
+				if tc.marker != "" {
+					if err := os.WriteFile(filepath.Join(fix.storageDir, ".outpost-storage-id"), []byte(tc.marker), 0o600); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if tc.dropUsers {
+					if err := os.Remove(filepath.Join(fix.storageDir, "users")); err != nil {
+						t.Fatal(err)
+					}
+				}
+
+				c := findCheck(t, doctor.Run(t.Context(), fix.baseOpts), "storage_backend:default")
+				if c.Status != tc.want || !strings.Contains(c.Message, tc.wantText) {
+					t.Fatalf("storage_backend:default = %+v, want %s mentioning %q", c, tc.want, tc.wantText)
+				}
+				if tc.want == doctor.StatusFail && c.Fix == "" {
+					t.Fatalf("storage_backend:default has no fix: %+v", c)
+				}
+			})
 		}
 	})
 
-	t.Run("multiple backends report independently", func(t *testing.T) {
+	t.Run("each Workspace local root gets its own line", func(t *testing.T) {
 		t.Parallel()
-		opts := fix.baseOpts
-		opts.ProbeBackends = func(context.Context, drive.ProbeStorageBackendsOptions) ([]drive.StorageBackendProbe, error) {
-			return []drive.StorageBackendProbe{
-				{
-					ID:        "default",
-					Name:      "Local default",
-					Kind:      drive.StorageBackendLocal,
-					Scope:     "default",
-					Target:    fix.storageDir,
-					Reachable: true,
-					Writable:  true,
-					Detail:    "Writable",
-				},
-				{
-					ID:        "s3:alice",
-					Name:      "S3 (alice)",
-					Kind:      drive.StorageBackendS3,
-					Scope:     "workspace",
-					Target:    "https://s3.example.test/bucket",
-					Reachable: false,
-					Writable:  false,
-					Detail:    "Access denied (HTTP 403)",
-				},
-			}, nil
-		}
-		report := doctor.Run(t.Context(), opts)
-		if findCheck(t, report, "storage_backend:default").Status != doctor.StatusPass {
-			t.Errorf("expected default backend to pass")
-		}
-		s3Check := findCheck(t, report, "storage_backend:s3:alice")
-		if s3Check.Status != doctor.StatusFail || s3Check.Fix == "" {
-			t.Fatalf("storage_backend:s3:alice = %+v, want fail with fix", s3Check)
-		}
-	})
-
-	t.Run("real standalone S3 probe succeeds and fails against fake server", func(t *testing.T) {
-		t.Parallel()
-		status := http.StatusOK
-		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			w.WriteHeader(status)
-			if status == http.StatusOK {
-				_, _ = w.Write([]byte(`<?xml version="1.0" encoding="UTF-8"?><ListBucketResult></ListBucketResult>`))
-			}
-		}))
-		defer srv.Close()
-
-		s3Cfg, err := config.Resolve(config.Input{
-			Env: map[string]string{
-				"OUTPOST_DATA_DIR":                 fix.dataDir,
-				"OUTPOST_MASTER_KEY_FILE":          fix.keyFile,
-				"OUTPOST_PUBLIC_URL":               "https://outpost.example.test",
-				"OUTPOST_TRUSTED_PROXIES":          "127.0.0.1",
-				"OUTPOST_STORAGE_BACKEND":          "s3",
-				"OUTPOST_STORAGE_S3_ENDPOINT":      srv.URL,
-				"OUTPOST_STORAGE_S3_REGION":        "us-east-1",
-				"OUTPOST_STORAGE_S3_BUCKET":        "test-bucket",
-				"OUTPOST_STORAGE_S3_PATH_STYLE":    "true",
-				"OUTPOST_STORAGE_S3_ACCESS_KEY_ID": "test-ak",
-				"OUTPOST_STORAGE_S3_SECRET_KEY":    "test-sk",
-			},
+		fix := newHealthyFixture(t)
+		roots, err := json.Marshal(map[string]string{
+			"alice": t.TempDir(),
+			"bob":   filepath.Join(t.TempDir(), "missing"),
 		})
 		if err != nil {
 			t.Fatal(err)
 		}
-		opts := fix.baseOpts
-		opts.Config = s3Cfg
+		opts := fix.withEnv(t, map[string]string{"OUTPOST_WORKSPACE_LOCAL_ROOTS": string(roots)})
+
+		report := doctor.Run(t.Context(), opts)
+		var alice, bob *doctor.Check
+		for i := range report.Checks {
+			c := &report.Checks[i]
+			if !strings.HasPrefix(c.ID, "storage_backend:") || c.ID == "storage_backend:default" {
+				continue
+			}
+			switch {
+			case strings.Contains(c.Message, "alice"):
+				alice = c
+			case strings.Contains(c.Message, "bob"):
+				bob = c
+			}
+		}
+		if alice == nil || bob == nil {
+			t.Fatalf("missing Workspace lines in %+v", report.Checks)
+		}
+		if c := findCheck(t, report, "storage_backend:default"); c.Status != doctor.StatusPass {
+			t.Errorf("default = %+v, want pass", c)
+		}
+		if alice.Status != doctor.StatusPass {
+			t.Errorf("alice = %+v, want pass", *alice)
+		}
+		if bob.Status != doctor.StatusFail {
+			t.Errorf("bob = %+v, want fail", *bob)
+		}
+	})
+
+	t.Run("S3 default is probed with one read request", func(t *testing.T) {
+		t.Parallel()
+		const secret = "doctor-test-secret-key-0123456789"
+		var status atomic.Int32
+		var badMethod atomic.Value
+		srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method != http.MethodGet {
+				badMethod.Store(r.Method)
+			}
+			code := int(status.Load())
+			w.WriteHeader(code)
+			if code == http.StatusOK {
+				_, _ = w.Write([]byte(`<?xml version="1.0" encoding="UTF-8"?><ListBucketResult><Name>bucket</Name><KeyCount>0</KeyCount><IsTruncated>false</IsTruncated></ListBucketResult>`))
+			} else {
+				_, _ = w.Write([]byte(`<?xml version="1.0" encoding="UTF-8"?><Error><Code>AccessDenied</Code><Message>denied</Message></Error>`))
+			}
+		}))
+		t.Cleanup(srv.Close)
+
+		fix := newHealthyFixture(t)
+		opts := fix.withEnv(t, map[string]string{
+			"OUTPOST_STORAGE_BACKEND":              "s3",
+			"OUTPOST_STORAGE_S3_ENDPOINT":          srv.URL,
+			"OUTPOST_STORAGE_S3_BUCKET":            "bucket",
+			"OUTPOST_STORAGE_S3_PATH_STYLE":        "true",
+			"OUTPOST_STORAGE_S3_ACCESS_KEY_ID":     "doctor-test-access",
+			"OUTPOST_STORAGE_S3_SECRET_ACCESS_KEY": secret,
+		})
 		opts.S3HTTPClient = srv.Client()
 
-		okReport := doctor.Run(t.Context(), opts)
-		if c := findCheck(t, okReport, "storage_backend:default"); c.Status != doctor.StatusPass {
-			t.Fatalf("S3 200 probe = %+v, want pass", c)
+		for _, tc := range []struct {
+			code int
+			want doctor.Status
+		}{
+			{http.StatusOK, doctor.StatusPass},
+			{http.StatusForbidden, doctor.StatusFail},
+		} {
+			status.Store(int32(tc.code))
+			report := doctor.Run(t.Context(), opts)
+			c := findCheck(t, report, "storage_backend:default")
+			if c.Status != tc.want {
+				t.Errorf("S3 answering %d: default = %+v, want %s", tc.code, c, tc.want)
+			}
+			if tc.want == doctor.StatusPass && !strings.Contains(c.Message, "does not test writes") {
+				t.Errorf("S3 pass must say writes are untested: %q", c.Message)
+			}
+			var out bytes.Buffer
+			if err := report.WriteJSON(&out); err != nil {
+				t.Fatal(err)
+			}
+			if strings.Contains(out.String(), secret) {
+				t.Errorf("S3 answering %d: report leaks the secret key", tc.code)
+			}
 		}
-
-		status = http.StatusForbidden
-		failReport := doctor.Run(t.Context(), opts)
-		if c := findCheck(t, failReport, "storage_backend:default"); c.Status != doctor.StatusFail || c.Fix == "" {
-			t.Fatalf("S3 403 probe = %+v, want fail with fix", c)
+		if m := badMethod.Load(); m != nil {
+			t.Fatalf("doctor sent a %v request to S3, want only GET", m)
 		}
 	})
 }
@@ -849,6 +948,12 @@ func TestMediaToolsWarningNeverFails(t *testing.T) {
 func TestPublicURLAndProxyConsistency(t *testing.T) {
 	t.Parallel()
 	fix := newHealthyFixture(t)
+	goodCert := selfSignedCert(t, "cloud.example.test", fix.now.Add(90*24*time.Hour))
+	otherHostCert := selfSignedCert(t, "other.example.test", fix.now.Add(90*24*time.Hour))
+	expiredCert := selfSignedCert(t, "cloud.example.test", fix.now.Add(-time.Hour))
+	loadCert := func(c tls.Certificate) func(string, string) (tls.Certificate, error) {
+		return func(string, string) (tls.Certificate, error) { return c, nil }
+	}
 
 	cases := []struct {
 		name       string
@@ -857,11 +962,11 @@ func TestPublicURLAndProxyConsistency(t *testing.T) {
 		wantStatus doctor.Status
 	}{
 		{
-			name: "https without direct TLS or trusted_proxies fails",
+			name: "https without direct TLS or trusted_proxies warns",
 			env: map[string]string{
 				"OUTPOST_PUBLIC_URL": "https://cloud.example.test",
 			},
-			wantStatus: doctor.StatusFail,
+			wantStatus: doctor.StatusWarning,
 		},
 		{
 			name: "http with direct TLS configured fails",
@@ -870,7 +975,7 @@ func TestPublicURLAndProxyConsistency(t *testing.T) {
 				"OUTPOST_TLS_CERT_FILE": "/etc/outpost/cert.pem",
 				"OUTPOST_TLS_KEY_FILE":  "/etc/outpost/key.pem",
 			},
-			loadTLS:    func(string, string) (tls.Certificate, error) { return tls.Certificate{}, nil },
+			loadTLS:    loadCert(goodCert),
 			wantStatus: doctor.StatusFail,
 		},
 		{
@@ -912,8 +1017,28 @@ func TestPublicURLAndProxyConsistency(t *testing.T) {
 				"OUTPOST_TLS_CERT_FILE": "/etc/outpost/cert.pem",
 				"OUTPOST_TLS_KEY_FILE":  "/etc/outpost/key.pem",
 			},
-			loadTLS:    func(string, string) (tls.Certificate, error) { return tls.Certificate{}, nil },
+			loadTLS:    loadCert(goodCert),
 			wantStatus: doctor.StatusPass,
+		},
+		{
+			name: "direct TLS certificate for another hostname fails",
+			env: map[string]string{
+				"OUTPOST_PUBLIC_URL":    "https://cloud.example.test",
+				"OUTPOST_TLS_CERT_FILE": "/etc/outpost/cert.pem",
+				"OUTPOST_TLS_KEY_FILE":  "/etc/outpost/key.pem",
+			},
+			loadTLS:    loadCert(otherHostCert),
+			wantStatus: doctor.StatusFail,
+		},
+		{
+			name: "expired direct TLS certificate fails",
+			env: map[string]string{
+				"OUTPOST_PUBLIC_URL":    "https://cloud.example.test",
+				"OUTPOST_TLS_CERT_FILE": "/etc/outpost/cert.pem",
+				"OUTPOST_TLS_KEY_FILE":  "/etc/outpost/key.pem",
+			},
+			loadTLS:    loadCert(expiredCert),
+			wantStatus: doctor.StatusFail,
 		},
 	}
 
@@ -956,14 +1081,14 @@ func TestPublicURLAndProxyConsistency(t *testing.T) {
 
 func TestBackupFreshnessCheck(t *testing.T) {
 	t.Parallel()
-	fix := newHealthyFixture(t)
+	now := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
 
 	cases := []struct {
 		name       string
 		enabled    string
 		interval   string
 		latest     func(string) (backup.Entry, bool, error)
-		lastRun    func(context.Context, *sql.DB) (backup.RunRecord, bool, error)
+		lastRun    *backup.RunRecord
 		wantStatus doctor.Status
 	}{
 		{
@@ -971,7 +1096,7 @@ func TestBackupFreshnessCheck(t *testing.T) {
 			enabled:  "true",
 			interval: "24",
 			latest: func(string) (backup.Entry, bool, error) {
-				return backup.Entry{Kind: backup.KindScheduled, Name: "a.tar.gz", CreatedAt: fix.now.Add(-12 * time.Hour)}, true, nil
+				return backup.Entry{Kind: backup.KindScheduled, Name: "a.tar.gz", CreatedAt: now.Add(-12 * time.Hour)}, true, nil
 			},
 			wantStatus: doctor.StatusPass,
 		},
@@ -980,7 +1105,7 @@ func TestBackupFreshnessCheck(t *testing.T) {
 			enabled:  "true",
 			interval: "24",
 			latest: func(string) (backup.Entry, bool, error) {
-				return backup.Entry{Kind: backup.KindScheduled, Name: "a.tar.gz", CreatedAt: fix.now.Add(-30 * time.Hour)}, true, nil
+				return backup.Entry{Kind: backup.KindScheduled, Name: "a.tar.gz", CreatedAt: now.Add(-30 * time.Hour)}, true, nil
 			},
 			wantStatus: doctor.StatusWarning,
 		},
@@ -989,7 +1114,7 @@ func TestBackupFreshnessCheck(t *testing.T) {
 			enabled:  "true",
 			interval: "24",
 			latest: func(string) (backup.Entry, bool, error) {
-				return backup.Entry{Kind: backup.KindScheduled, Name: "a.tar.gz", CreatedAt: fix.now.Add(-50 * time.Hour)}, true, nil
+				return backup.Entry{Kind: backup.KindScheduled, Name: "a.tar.gz", CreatedAt: now.Add(-50 * time.Hour)}, true, nil
 			},
 			wantStatus: doctor.StatusFail,
 		},
@@ -998,15 +1123,12 @@ func TestBackupFreshnessCheck(t *testing.T) {
 			enabled:  "true",
 			interval: "24",
 			latest: func(string) (backup.Entry, bool, error) {
-				return backup.Entry{Kind: backup.KindScheduled, Name: "a.tar.gz", CreatedAt: fix.now.Add(-20 * time.Hour)}, true, nil
+				return backup.Entry{Kind: backup.KindScheduled, Name: "a.tar.gz", CreatedAt: now.Add(-20 * time.Hour)}, true, nil
 			},
-			lastRun: func(context.Context, *sql.DB) (backup.RunRecord, bool, error) {
-				return backup.RunRecord{
-					Kind:       backup.KindScheduled,
-					Status:     backup.RunStatusFailed,
-					Error:      "no space left on device",
-					FinishedAt: fix.now.Add(-1 * time.Hour),
-				}, true, nil
+			lastRun: &backup.RunRecord{
+				Status:     backup.RunStatusFailed,
+				Error:      "no space left on device",
+				FinishedAt: now.Add(-1 * time.Hour),
 			},
 			wantStatus: doctor.StatusFail,
 		},
@@ -1015,15 +1137,12 @@ func TestBackupFreshnessCheck(t *testing.T) {
 			enabled:  "true",
 			interval: "24",
 			latest: func(string) (backup.Entry, bool, error) {
-				return backup.Entry{Kind: backup.KindManual, Name: "manual.tar.gz", CreatedAt: fix.now.Add(-10 * time.Minute)}, true, nil
+				return backup.Entry{Kind: backup.KindManual, Name: "manual.tar.gz", CreatedAt: now.Add(-10 * time.Minute)}, true, nil
 			},
-			lastRun: func(context.Context, *sql.DB) (backup.RunRecord, bool, error) {
-				return backup.RunRecord{
-					Kind:       backup.KindScheduled,
-					Status:     backup.RunStatusFailed,
-					Error:      "transient error",
-					FinishedAt: fix.now.Add(-2 * time.Hour),
-				}, true, nil
+			lastRun: &backup.RunRecord{
+				Status:     backup.RunStatusFailed,
+				Error:      "transient error",
+				FinishedAt: now.Add(-2 * time.Hour),
 			},
 			wantStatus: doctor.StatusPass,
 		},
@@ -1059,7 +1178,7 @@ func TestBackupFreshnessCheck(t *testing.T) {
 			enabled:  "false",
 			interval: "24",
 			latest: func(string) (backup.Entry, bool, error) {
-				return backup.Entry{Kind: backup.KindManual, Name: "manual.tar.gz", CreatedAt: fix.now.Add(-72 * time.Hour)}, true, nil
+				return backup.Entry{Kind: backup.KindManual, Name: "manual.tar.gz", CreatedAt: now.Add(-72 * time.Hour)}, true, nil
 			},
 			wantStatus: doctor.StatusPass,
 		},
@@ -1068,13 +1187,17 @@ func TestBackupFreshnessCheck(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
+			fix := newHealthyFixture(t)
+			if tc.lastRun != nil {
+				recordScheduledRun(t, fix.dataDir, *tc.lastRun)
+			}
 			cfg, err := config.Resolve(config.Input{
 				Env: map[string]string{
-					"OUTPOST_DATA_DIR":                      fix.dataDir,
-					"OUTPOST_MASTER_KEY_FILE":               fix.keyFile,
-					"OUTPOST_PUBLIC_URL":                    "https://outpost.example.test",
-					"OUTPOST_TRUSTED_PROXIES":               "127.0.0.1",
-					"OUTPOST_BACKUP_SCHEDULE_ENABLED":       tc.enabled,
+					"OUTPOST_DATA_DIR":                       fix.dataDir,
+					"OUTPOST_MASTER_KEY_FILE":                fix.keyFile,
+					"OUTPOST_PUBLIC_URL":                     "https://outpost.example.test",
+					"OUTPOST_TRUSTED_PROXIES":                "127.0.0.1",
+					"OUTPOST_BACKUP_SCHEDULE_ENABLED":        tc.enabled,
 					"OUTPOST_BACKUP_SCHEDULE_INTERVAL_HOURS": tc.interval,
 				},
 			})
@@ -1085,13 +1208,6 @@ func TestBackupFreshnessCheck(t *testing.T) {
 			opts.Config = cfg
 			opts.Clock = clock.NewFake(fix.now)
 			opts.LatestBackup = tc.latest
-			if tc.lastRun != nil {
-				opts.LastScheduledRun = tc.lastRun
-			} else {
-				opts.LastScheduledRun = func(context.Context, *sql.DB) (backup.RunRecord, bool, error) {
-					return backup.RunRecord{}, false, nil
-				}
-			}
 
 			report := doctor.Run(t.Context(), opts)
 			c := findCheck(t, report, "backups")
@@ -1103,4 +1219,51 @@ func TestBackupFreshnessCheck(t *testing.T) {
 			}
 		})
 	}
+}
+
+// recordScheduledRun stores run as the newest scheduled backup run, the way
+// the backup job records one.
+func recordScheduledRun(t *testing.T, dataDir string, run backup.RunRecord) {
+	t.Helper()
+	store, err := db.Open(t.Context(), db.OpenOptions{DataDir: dataDir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = store.Close() }()
+	errMsg := sql.NullString{String: run.Error, Valid: run.Error != ""}
+	if err := store.WriteQueries().InsertBackupRun(t.Context(), sqlcgen.InsertBackupRunParams{
+		ID:           "bak_doctortest",
+		Kind:         string(backup.KindScheduled),
+		Status:       string(run.Status),
+		ErrorMessage: errMsg,
+		StartedAt:    run.FinishedAt.Add(-time.Minute).UTC().Format(time.RFC3339Nano),
+		FinishedAt:   run.FinishedAt.UTC().Format(time.RFC3339Nano),
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// selfSignedCert returns a certificate for host that expires at notAfter.
+func selfSignedCert(t *testing.T, host string, notAfter time.Time) tls.Certificate {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tmpl := &x509.Certificate{
+		SerialNumber: big.NewInt(1),
+		Subject:      pkix.Name{CommonName: host},
+		DNSNames:     []string{host},
+		NotBefore:    notAfter.Add(-365 * 24 * time.Hour),
+		NotAfter:     notAfter,
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	leaf, err := x509.ParseCertificate(der)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return tls.Certificate{Certificate: [][]byte{der}, PrivateKey: key, Leaf: leaf}
 }
