@@ -1,0 +1,447 @@
+package app_test
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/url"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/tumbleweedlabs/outpost/internal/adminstream"
+	"github.com/tumbleweedlabs/outpost/internal/db"
+	"github.com/tumbleweedlabs/outpost/internal/db/sqlcgen"
+	"github.com/tumbleweedlabs/outpost/internal/httpapi"
+	"github.com/tumbleweedlabs/outpost/internal/id"
+	"github.com/tumbleweedlabs/outpost/internal/jobs"
+	"github.com/tumbleweedlabs/outpost/internal/mail"
+	"github.com/tumbleweedlabs/outpost/internal/search"
+)
+
+const adminSearchReindexAPIPath = "/api/v1/admin/jobs/search-reindex"
+
+func init() {
+	registerAdminContentCheck("admin_search_reindex", func(t *testing.T, f adminContentFixture) []byte {
+		streamCtx, cancelStream := context.WithCancel(t.Context())
+		defer cancelStream()
+		streamResp, reader := openSSEWithCookie(t, f.ti, streamCtx, adminEventsPath, f.adminCookie)
+		defer streamResp.Body.Close()
+
+		headers := sameOriginHeaders(f.ti)
+		headers["Idempotency-Key"] = uuid.NewString()
+		resp, body := doJSONReq(t, f.ti, http.MethodPost, adminSearchReindexAPIPath, map[string]any{
+			"pillar": "all",
+		}, f.adminCookie, headers)
+		assertAccountStatus(t, resp, body, http.StatusAccepted, "")
+		queued := decodeIsolation[httpapi.AdminJob](t, body)
+
+		var out bytes.Buffer
+		out.Write(body)
+		out.WriteByte('\n')
+		for {
+			ev, err := readAdminSSEEvent(reader)
+			if err != nil {
+				t.Fatalf("read admin stream for search reindex privacy check: %v", err)
+			}
+			out.WriteString(ev.Raw)
+			if ev.Event == adminstream.EventJobUpdated && strings.Contains(ev.Data, queued.ID) && strings.Contains(ev.Data, `"succeeded"`) {
+				break
+			}
+		}
+		out.Write(f.getAdmin(t, adminAuditLogAPIPath+"?action=admin.search_reindex_queued"))
+		out.WriteByte('\n')
+		return out.Bytes()
+	})
+}
+
+func TestAdminSearchReindexJobRebuildsAllPillarsIdempotencyAndAudit(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	f := newIsolationFixture(t)
+
+	// 1. Seed all five searchable pillars in Alice's Workspace.
+	driveFile := successfulUpload(t, f, "", "online-reindex-report.txt", []byte("OnlineDriveBodyToken6101 quarterly review"), nil)
+	waitForDriveBodyHit(t, f, "OnlineDriveBodyToken6101", driveFile.ID)
+
+	note := createNoteHTTP(t, f, map[string]any{
+		"name":    "OnlineReindexNote.md",
+		"content": "---\ncategory: OnlineNotePropToken6202\ntags:\n  - ops-reindex\n---\n# Runbook\n\nOnlineNoteBodyToken6202 details.",
+	}, nil)
+
+	cal := createCalendarHTTP(t, f)
+	event := createCalendarEventHTTP(t, f, map[string]string{
+		"calendar_id": cal.ID,
+		"start":       "2027-05-12",
+		"summary":     "OnlineCalSummaryToken6303",
+	}, "")
+
+	book := groupBook(t, f, "Online Reindex Contacts")
+	contactID, _ := groupContact(t, f, book, "OnlineContactToken6404")
+
+	seedAdminReindexMail(t, f, f.alice.WorkspaceID, "OnlineMailSubjectToken6505", "OnlineMailBodyToken6505", "OnlineMailDraftToken6606", "onlinecorr6707@example.test")
+
+	// Open Admin SSE stream so we observe live job.updated progress.
+	adminCtx, adminCancel := context.WithCancel(ctx)
+	defer adminCancel()
+	adminResp, adminReader := openSSEWithCookie(t, f.ti, adminCtx, adminEventsPath, f.adminCookie)
+	defer adminResp.Body.Close()
+
+	// 2. Validation and authorization edge cases.
+	badKeyHeaders := sameOriginHeaders(f.ti)
+	badKeyHeaders["Idempotency-Key"] = "not-a-uuid"
+	resp, body := doJSONReq(t, f.ti, http.MethodPost, adminSearchReindexAPIPath, map[string]any{"pillar": "all"}, f.adminCookie, badKeyHeaders)
+	assertAccountStatus(t, resp, body, http.StatusUnprocessableEntity, "invalid_idempotency_key")
+
+	resp, body = doJSONReq(t, f.ti, http.MethodPost, adminSearchReindexAPIPath, map[string]any{"pillar": "bogus"}, f.adminCookie, sameOriginHeaders(f.ti))
+	assertAccountStatus(t, resp, body, http.StatusUnprocessableEntity, "")
+
+	// 3. Delete all search index rows directly while the Instance is running.
+	wipeAll := func() {
+		t.Helper()
+		stmts := []string{
+			`DELETE FROM drive_fts`,
+			`DELETE FROM drive_fts_entries`,
+			`DELETE FROM notes_fts`,
+			`DELETE FROM notes_fts_entries`,
+			`DELETE FROM calendar_fts`,
+			`DELETE FROM contacts_fts`,
+			`DELETE FROM contacts_fts_entries`,
+			`DELETE FROM mail_fts`,
+			`DELETE FROM mail_fts_entries`,
+			`DELETE FROM mail_draft_fts_entries`,
+			`DELETE FROM mail_correspondents_fts`,
+		}
+		for _, stmt := range stmts {
+			if _, err := f.ti.DB.Writer().ExecContext(ctx, stmt); err != nil {
+				t.Fatalf("wipe %q: %v", stmt, err)
+			}
+		}
+	}
+	searchMail := func(q string) []mail.MailSearchHit {
+		t.Helper()
+		r, b := doJSONReq(t, f.ti, http.MethodGet, unifiedSearchPath+"?"+url.Values{"q": {"mail:" + q}}.Encode(), nil, f.aliceCookie, nil)
+		assertAccountStatus(t, r, b, http.StatusOK, "")
+		var parsed struct {
+			Mail []mail.MailSearchHit `json:"mail"`
+		}
+		if err := json.Unmarshal(b, &parsed); err != nil {
+			t.Fatalf("decode mail search: %v", err)
+		}
+		return parsed.Mail
+	}
+
+	wipeAll()
+
+	// Confirm search returns zero hits across all five pillars after deletion.
+	if got := searchWorkspace(t, f, f.aliceCookie, nil, url.Values{"q": {"OnlineDriveBodyToken6101"}}); len(got.Drive) != 0 {
+		t.Fatalf("expected 0 drive hits after wipe, got %+v", got.Drive)
+	}
+	if got := searchWorkspace(t, f, f.aliceCookie, nil, url.Values{"q": {"OnlineNoteBodyToken6202"}}); len(got.Notes) != 0 {
+		t.Fatalf("expected 0 notes hits after wipe, got %+v", got.Notes)
+	}
+	if got := searchWorkspace(t, f, f.aliceCookie, nil, url.Values{"q": {"OnlineCalSummaryToken6303"}}); len(got.Calendar) != 0 {
+		t.Fatalf("expected 0 calendar hits after wipe, got %+v", got.Calendar)
+	}
+	if got := searchWorkspace(t, f, f.aliceCookie, nil, url.Values{"q": {"OnlineContactToken6404"}}); len(got.Contacts) != 0 {
+		t.Fatalf("expected 0 contacts hits after wipe, got %+v", got.Contacts)
+	}
+	if got := searchMail("OnlineMailBodyToken6505"); len(got) != 0 {
+		t.Fatalf("expected 0 mail hits after wipe, got %+v", got)
+	}
+
+	// 4. Rebuild a single pillar (calendar) with Idempotency-Key and verify idempotent replay.
+	calKey := uuid.NewString()
+	calHeaders := sameOriginHeaders(f.ti)
+	calHeaders["Idempotency-Key"] = calKey
+	resp, calJobBody := doJSONReq(t, f.ti, http.MethodPost, adminSearchReindexAPIPath, map[string]any{"pillar": "calendar"}, f.adminCookie, calHeaders)
+	assertAccountStatus(t, resp, calJobBody, http.StatusAccepted, "")
+	if cc := resp.Header.Get("Cache-Control"); cc != "no-store" {
+		t.Fatalf("Cache-Control = %q, want no-store", cc)
+	}
+	calJob := decodeIsolation[httpapi.AdminJob](t, calJobBody)
+	if calJob.Kind != search.ReindexJobKind || calJob.Queue != string(jobs.PoolMaintenance) {
+		t.Fatalf("unexpected reindex job: %+v", calJob)
+	}
+
+	waitForAdminJobEvent(t, adminReader, calJob.ID, "succeeded")
+
+	// Calendar is found again, while other pillars remain empty.
+	if got := searchWorkspace(t, f, f.aliceCookie, nil, url.Values{"q": {"OnlineCalSummaryToken6303"}}); len(got.Calendar) != 1 || got.Calendar[0].ID != event.ID {
+		t.Fatalf("expected calendar hit %s after calendar reindex, got %+v", event.ID, got.Calendar)
+	}
+	if got := searchWorkspace(t, f, f.aliceCookie, nil, url.Values{"q": {"OnlineDriveBodyToken6101"}}); len(got.Drive) != 0 {
+		t.Fatalf("expected drive to remain empty after calendar-only reindex, got %+v", got.Drive)
+	}
+
+	// Replaying the same Idempotency-Key + body returns the exact cached 202 response without queuing a new job or audit entry.
+	resp, replayBody := doJSONReq(t, f.ti, http.MethodPost, adminSearchReindexAPIPath, map[string]any{"pillar": "calendar"}, f.adminCookie, calHeaders)
+	assertAccountStatus(t, resp, replayBody, http.StatusAccepted, "")
+	if string(replayBody) != string(calJobBody) {
+		t.Fatalf("idempotent replay body = %s, want %s", replayBody, calJobBody)
+	}
+
+	// Reusing the same Idempotency-Key with a different pillar returns 422 idempotency_key_reused.
+	resp, errBody := doJSONReq(t, f.ti, http.MethodPost, adminSearchReindexAPIPath, map[string]any{"pillar": "drive"}, f.adminCookie, calHeaders)
+	assertAccountStatus(t, resp, errBody, http.StatusUnprocessableEntity, "idempotency_key_reused")
+
+	// 5. Rebuild all pillars via the Admin endpoint and wait for succeeded on the Admin stream.
+	allHeaders := sameOriginHeaders(f.ti)
+	allHeaders["Idempotency-Key"] = uuid.NewString()
+	resp, allJobBody := doJSONReq(t, f.ti, http.MethodPost, adminSearchReindexAPIPath, map[string]any{"pillar": "all"}, f.adminCookie, allHeaders)
+	assertAccountStatus(t, resp, allJobBody, http.StatusAccepted, "")
+	allJob := decodeIsolation[httpapi.AdminJob](t, allJobBody)
+
+	waitForAdminJobEvent(t, adminReader, allJob.ID, "succeeded")
+
+	// Verify all five pillars are searchable again through the HTTP API.
+	if got := searchWorkspace(t, f, f.aliceCookie, nil, url.Values{"q": {"OnlineDriveBodyToken6101"}}); len(got.Drive) != 1 || got.Drive[0].ID != driveFile.ID {
+		t.Fatalf("drive search after full reindex = %+v, want %s", got.Drive, driveFile.ID)
+	}
+	if got := searchWorkspace(t, f, f.aliceCookie, nil, url.Values{"q": {"OnlineNoteBodyToken6202"}}); len(got.Notes) != 1 || got.Notes[0].ID != note.ID {
+		t.Fatalf("notes search after full reindex = %+v, want %s", got.Notes, note.ID)
+	}
+	if got := searchWorkspace(t, f, f.aliceCookie, nil, url.Values{"q": {"notes:category = OnlineNotePropToken6202"}}); len(got.Notes) != 1 || got.Notes[0].ID != note.ID {
+		t.Fatalf("notes property search after full reindex = %+v, want %s", got.Notes, note.ID)
+	}
+	if got := searchWorkspace(t, f, f.aliceCookie, nil, url.Values{"q": {"OnlineCalSummaryToken6303"}}); len(got.Calendar) != 1 || got.Calendar[0].ID != event.ID {
+		t.Fatalf("calendar search after full reindex = %+v, want %s", got.Calendar, event.ID)
+	}
+	if got := searchWorkspace(t, f, f.aliceCookie, nil, url.Values{"q": {"OnlineContactToken6404"}}); len(got.Contacts) != 1 || got.Contacts[0].ID != contactID {
+		t.Fatalf("contacts search after full reindex = %+v, want %s", got.Contacts, contactID)
+	}
+	if got := searchMail("OnlineMailBodyToken6505"); len(got) == 0 {
+		t.Fatal("expected mail message search hit after full reindex")
+	}
+	if got := searchMail("OnlineMailDraftToken6606"); len(got) == 0 {
+		t.Fatal("expected mail draft search hit after full reindex")
+	}
+	suggResp, suggBody := doJSONReq(t, f.ti, http.MethodGet, "/api/v1/mail/recipient-suggestions?q=onlinecorr6707", nil, f.aliceCookie, nil)
+	assertAccountStatus(t, suggResp, suggBody, http.StatusOK, "")
+	if !strings.Contains(string(suggBody), "onlinecorr6707@example.test") {
+		t.Fatalf("expected correspondent suggestion after reindex, got %s", suggBody)
+	}
+
+	// 6. Verify audit log entries (exactly 2 despite idempotent replay: calendar + all).
+	resp, body = doJSONReq(t, f.ti, http.MethodGet, adminAuditLogAPIPath+"?action=admin.search_reindex_queued", nil, f.adminCookie, nil)
+	assertAccountStatus(t, resp, body, http.StatusOK, "")
+	auditPage := decodeIsolation[httpapi.AdminAuditLogPage](t, body)
+	if len(auditPage.Items) != 2 {
+		t.Fatalf("admin.search_reindex_queued count = %d, want 2 (%+v)", len(auditPage.Items), auditPage.Items)
+	}
+	seenTargets := map[string]string{}
+	for _, entry := range auditPage.Items {
+		if entry.TargetType == nil || *entry.TargetType != "job" || entry.TargetID == nil {
+			t.Fatalf("unexpected audit target: %+v", entry)
+		}
+		var meta map[string]string
+		if err := json.Unmarshal(entry.Metadata, &meta); err != nil {
+			t.Fatalf("decode audit metadata: %v", err)
+		}
+		seenTargets[*entry.TargetID] = meta["pillar"]
+	}
+	if seenTargets[calJob.ID] != "calendar" || seenTargets[allJob.ID] != "all" {
+		t.Fatalf("audit targets/pillars = %+v, want %s=calendar and %s=all", seenTargets, calJob.ID, allJob.ID)
+	}
+}
+
+func TestSearchReindexHonorsCooperativeCancellationAndConcurrency(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	f := newIsolationFixture(t)
+
+	// 1. Mid-run cooperative cancellation stops between pillars (after drive,
+	// before notes/calendar/contacts/mail).
+	driveFile := successfulUpload(t, f, "", "cancel-midrun.txt", []byte("CancelMidRunDrive7101"), nil)
+	waitForDriveBodyHit(t, f, "CancelMidRunDrive7101", driveFile.ID)
+	cal := createCalendarHTTP(t, f)
+	createCalendarEventHTTP(t, f, map[string]string{
+		"calendar_id": cal.ID,
+		"start":       "2027-08-01",
+		"summary":     "CancelMidRunCal7101",
+	}, "")
+	if _, err := f.ti.DB.Writer().ExecContext(ctx, `DELETE FROM calendar_fts`); err != nil {
+		t.Fatalf("wipe calendar_fts: %v", err)
+	}
+
+	stopAfterFirst := false
+	res, err := search.Reindex(ctx, search.ReindexOptions{
+		Store:  f.ti.DB,
+		Drive:  f.ti.Instance.Drive(),
+		Pillar: search.PillarAll,
+		ShouldStop: func() bool {
+			return stopAfterFirst
+		},
+		OnProgress: func(_ context.Context, progress search.ReindexProgress) error {
+			if len(progress.CompletedPillars) == 1 {
+				stopAfterFirst = true
+			}
+			return nil
+		},
+	})
+	if !errors.Is(err, jobs.ErrJobCancelled) {
+		t.Fatalf("mid-run Reindex err = %v, want jobs.ErrJobCancelled", err)
+	}
+	if len(res.Pillars) != 1 || res.Pillars[0].Pillar != search.PillarDrive {
+		t.Fatalf("expected only drive pillar completed before mid-run cancel, got %+v", res.Pillars)
+	}
+	if got := searchWorkspace(t, f, f.aliceCookie, nil, url.Values{"q": {"CancelMidRunCal7101"}}); len(got.Calendar) != 0 {
+		t.Fatalf("expected calendar_fts to remain un-rebuilt after mid-run cancel, got %+v", got.Calendar)
+	}
+
+	// 2. Corrupted Drive body_text is repaired on reindex without wiping on read failure.
+	if _, err := f.ti.DB.Writer().ExecContext(ctx, `UPDATE drive_fts SET body_text = 'corrupted-stale-token' WHERE item_id = ?`, driveFile.ID); err != nil {
+		t.Fatalf("corrupt drive_fts body: %v", err)
+	}
+	if _, err := search.Reindex(ctx, search.ReindexOptions{
+		Store:  f.ti.DB,
+		Drive:  f.ti.Instance.Drive(),
+		Pillar: search.PillarDrive,
+	}); err != nil {
+		t.Fatalf("drive reindex repair: %v", err)
+	}
+	if got := searchWorkspace(t, f, f.aliceCookie, nil, url.Values{"q": {"CancelMidRunDrive7101"}}); len(got.Drive) != 1 || got.Drive[0].ID != driveFile.ID {
+		t.Fatalf("expected repaired drive body hit, got %+v", got.Drive)
+	}
+
+	// 3. Only one search.reindex job can be active at a time across the Instance;
+	// a second request returns 409 job_already_active without writing an audit entry,
+	// and cancelling the active job via the Admin API allows a fresh rebuild to queue.
+	adminCtx, adminCancel := context.WithCancel(ctx)
+	defer adminCancel()
+	adminResp, adminReader := openSSEWithCookie(t, f.ti, adminCtx, adminEventsPath, f.adminCookie)
+	defer adminResp.Body.Close()
+
+	activeJob, err := f.ti.Jobs.Enqueue(ctx, jobs.EnqueueInput{
+		Pool:        jobs.PoolMaintenance,
+		Kind:        search.ReindexJobKind,
+		DedupeKey:   search.ReindexJobKind,
+		Payload:     json.RawMessage(`{"pillar":"all"}`),
+		RunAt:       f.ti.Clock.Now().Add(time.Hour),
+		MaxAttempts: 3,
+	})
+	if err != nil {
+		t.Fatalf("enqueue active search.reindex job: %v", err)
+	}
+
+	busyHeaders := sameOriginHeaders(f.ti)
+	busyHeaders["Idempotency-Key"] = uuid.NewString()
+	resp, body := doJSONReq(t, f.ti, http.MethodPost, adminSearchReindexAPIPath, map[string]any{"pillar": "drive"}, f.adminCookie, busyHeaders)
+	assertAccountStatus(t, resp, body, http.StatusConflict, "job_already_active")
+
+	// No audit entry was written for the rejected 409 request.
+	resp, body = doJSONReq(t, f.ti, http.MethodGet, adminAuditLogAPIPath+"?action=admin.search_reindex_queued", nil, f.adminCookie, nil)
+	assertAccountStatus(t, resp, body, http.StatusOK, "")
+	if auditPage := decodeIsolation[httpapi.AdminAuditLogPage](t, body); len(auditPage.Items) != 0 {
+		t.Fatalf("expected 0 audit entries after 409 busy rejection, got %+v", auditPage.Items)
+	}
+
+	// Cancel the queued search.reindex job through the Admin cancel API.
+	resp, body = doJSONReq(t, f.ti, http.MethodPost, adminJobsAPIPath+"/"+activeJob.ID+"/cancel", nil, f.adminCookie, sameOriginHeaders(f.ti))
+	assertAccountStatus(t, resp, body, http.StatusOK, "")
+	waitForAdminJobEvent(t, adminReader, activeJob.ID, "cancelled")
+
+	// Now a new rebuild can be queued and completes cleanly.
+	freshHeaders := sameOriginHeaders(f.ti)
+	freshHeaders["Idempotency-Key"] = uuid.NewString()
+	resp, body = doJSONReq(t, f.ti, http.MethodPost, adminSearchReindexAPIPath, map[string]any{"pillar": "calendar"}, f.adminCookie, freshHeaders)
+	assertAccountStatus(t, resp, body, http.StatusAccepted, "")
+	rebuiltJob := decodeIsolation[httpapi.AdminJob](t, body)
+	waitForAdminJobEvent(t, adminReader, rebuiltJob.ID, "succeeded")
+	if got := searchWorkspace(t, f, f.aliceCookie, nil, url.Values{"q": {"CancelMidRunCal7101"}}); len(got.Calendar) != 1 {
+		t.Fatalf("expected calendar hit after queued rebuild succeeded, got %+v", got.Calendar)
+	}
+}
+
+func seedAdminReindexMail(t *testing.T, f isolationFixture, workspaceID, subject, textBody, draftToken, correspondentAddr string) {
+	t.Helper()
+	now := f.ti.Clock.Now().UTC()
+	nowStr := db.FormatTime(now)
+	acctID := id.MustNew(id.PrefixMailAccount)
+	folderID := id.MustNew(id.PrefixMailFolder)
+	msgID := id.MustNew(id.PrefixMessage)
+	draftID := id.MustNew(id.PrefixMailDraft)
+
+	if err := f.ti.DB.WriteTx(t.Context(), func(ctx context.Context, q *sqlcgen.Queries) error {
+		if _, err := q.DB().ExecContext(ctx, `
+INSERT INTO mail_accounts (
+    id, workspace_id, name, email, color, provider, protocol, auth_kind,
+    imap_host, imap_port, imap_security, imap_username,
+    smtp_host, smtp_port, smtp_security, smtp_username,
+    state, created_at, updated_at
+) VALUES (?, ?, 'Online Mail', 'alice@example.test', '#2563eb', 'generic', 'imap', 'password',
+          'imap.example.test', 993, 'tls', 'alice@example.test',
+          'smtp.example.test', 465, 'tls', 'alice@example.test',
+          'ready', ?, ?)`,
+			acctID, workspaceID, nowStr, nowStr,
+		); err != nil {
+			return err
+		}
+		if _, err := q.UpsertMailFolder(ctx, sqlcgen.UpsertMailFolderParams{
+			ID:            folderID,
+			WorkspaceID:   workspaceID,
+			MailAccountID: acctID,
+			ImapName:      "INBOX",
+			DisplayName:   "Inbox",
+			Delimiter:     "/",
+			Role:          "inbox",
+			Uidvalidity:   1,
+			LastSyncedUid: 1,
+			UnreadCount:   1,
+			TotalCount:    1,
+			LastSyncedAt:  nowStr,
+			CreatedAt:     nowStr,
+			UpdatedAt:     nowStr,
+		}); err != nil {
+			return err
+		}
+		if _, err := q.UpsertMailMessage(ctx, sqlcgen.UpsertMailMessageParams{
+			ID:                msgID,
+			WorkspaceID:       workspaceID,
+			MailAccountID:     acctID,
+			FolderID:          folderID,
+			Uidvalidity:       1,
+			Uid:               1,
+			MessageIDHeader:   "online-reindex-msg@example.test",
+			ReferencesJson:    "[]",
+			Subject:           subject,
+			FromName:          "Correspondent",
+			FromAddress:       correspondentAddr,
+			FromJson:          `[{"name":"Correspondent","address":"` + correspondentAddr + `"}]`,
+			ToJson:            `[{"address":"alice@example.test"}]`,
+			CcJson:            "[]",
+			BccJson:           "[]",
+			ReplyToJson:       "[]",
+			SentAt:            now.Format(time.RFC3339),
+			ReceivedAt:        nowStr,
+			SizeBytes:         int64(len(textBody)),
+			FlagsJson:         "[]",
+			IsRead:            0,
+			BodyStructureJson: "{}",
+			AttachmentsJson:   "[]",
+			Snippet:           textBody,
+			TextBody:          textBody,
+			RawBlobSha256:     "",
+			BodyFetched:       1,
+			CreatedAt:         nowStr,
+			UpdatedAt:         nowStr,
+		}); err != nil {
+			return err
+		}
+		_, err := q.DB().ExecContext(ctx, `
+INSERT INTO mail_drafts (
+    id, workspace_id, mail_account_id, to_json, cc_json, bcc_json,
+    subject, body_html, body_text, snippet, version, created_at, updated_at
+) VALUES (?, ?, ?, '[{"address":"bob@example.test"}]', '[]', '[]',
+          ?, '<p>draft</p>', ?, ?, 1, ?, ?)`,
+			draftID, workspaceID, acctID, draftToken, draftToken, draftToken, nowStr, nowStr,
+		)
+		return err
+	}); err != nil {
+		t.Fatalf("seed admin reindex mail: %v", err)
+	}
+}
