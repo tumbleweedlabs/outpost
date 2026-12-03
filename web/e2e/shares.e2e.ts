@@ -1,7 +1,7 @@
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { admin, blockExternalRequests, driveMenuItem, expect, post, previewPDF, regularUser, test } from './instance';
+import { admin, blockExternalRequests, expect, post, previewPDF, regularUser, test } from './instance';
 import type { components } from '../src/api/schema';
 
 test.describe('Read-only Share Links', () => {
@@ -517,7 +517,7 @@ test.describe('Read-only Share Links', () => {
       await page.goto('/drive');
       await page.getByRole('table', { name: 'Drive list' }).getByRole('link', { name: 'Files', exact: true }).dblclick();
       await list.getByRole('checkbox', { name: 'Select Release notes.txt', exact: true }).check();
-      await (await driveMenuItem(page, 'More', 'Move to Trash')).click();
+      await page.getByRole('group', { name: 'Selection actions' }).getByRole('button', { name: 'Move to Trash', exact: true }).click();
       const warning = page.getByTestId('drive-trash-share-warning');
       await expect(warning).toBeVisible();
       await expect(warning).toContainText(/permanently revoke 1 active Share Link/i);
