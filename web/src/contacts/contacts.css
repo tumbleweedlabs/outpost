@@ -440,19 +440,16 @@
   margin: 0;
 }
 /* Results look like the list's own rows. */
-/* A long company gives way before the match, so what matched stays in view. */
+/* Each part gives way in proportion to its length, so a long company never
+   pushes what matched out of view. */
 .contacts-hit-line {
   display: flex;
 }
 .contacts-hit-part {
-  flex: 0 10 auto;
+  flex: 0 1 auto;
   min-inline-size: 0;
   overflow: hidden;
   text-overflow: ellipsis;
-}
-.contacts-hit-part[data-match] {
-  flex-shrink: 1;
-  min-inline-size: min(100%, 8ch);
 }
 .contacts-hit-separator {
   flex: none;
