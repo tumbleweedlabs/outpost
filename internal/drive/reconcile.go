@@ -49,6 +49,7 @@ type scanOutcome struct {
 	retryAt      time.Time
 	partial      bool
 	unstable     bool
+	deferred     bool
 	s3NoteTarget *s3WorkspaceTarget
 }
 
@@ -247,7 +248,7 @@ func (s *Service) reconcileItems(
 		}
 	}
 	retryStep := missingRetry
-	if grace > LocalMissingGrace {
+	if grace > LocalMissingGrace || (grace > 0 && grace < retryStep) {
 		retryStep = grace
 	}
 	for batch := range slices.Chunk(absent, indexBatchSize) {

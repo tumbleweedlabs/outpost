@@ -128,6 +128,7 @@ type Service struct {
 	goos             string
 	statFS           StatFSFunc
 	version          string
+	sampler          *Sampler
 }
 
 // NewService constructs a System overview Service.
@@ -209,6 +210,47 @@ func (s *Service) SetBackupsDir(dir string) {
 	s.backupsDir = dir
 }
 
+// SetSampler attaches the Instance's in-memory monitoring Sampler to this Service.
+func (s *Service) SetSampler(sampler *Sampler) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.sampler = sampler
+}
+
+// Sampler returns the Instance's in-memory monitoring Sampler, or nil if unset.
+func (s *Service) Sampler() *Sampler {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.sampler
+}
+
+// DiskStats reads database size, backup-folder size, and local filesystem free
+// space using this Service's configured paths and StatFS reader. Shared by
+// Overview and Sampler so size and free-space logic lives in one place.
+func (s *Service) DiskStats() DiskStats {
+	var cfg *config.Config
+	if s.cfgFn != nil {
+		cfg = s.cfgFn()
+	}
+	s.mu.RLock()
+	statFS := s.statFS
+	backupsDir := s.backupsDir
+	s.mu.RUnlock()
+
+	var dbBytes int64
+	if s.store != nil {
+		dbBytes = DatabaseSizeBytes(s.store.DBPath())
+	}
+	if backupsDir == "" && cfg != nil && cfg.DataDir != "" {
+		backupsDir = filepath.Join(cfg.DataDir, "backups")
+	}
+	return DiskStats{
+		DatabaseBytes: dbBytes,
+		BackupsBytes:  DirectorySizeBytes(backupsDir),
+		LocalStorage:  inspectLocalStorage(cfg, statFS),
+	}
+}
+
 // Overview gathers a live snapshot of Instance health, version, uptime, disk
 // sizes, optional media tools, Storage Backend reachability, and per-User
 // storage totals by category.
@@ -222,8 +264,6 @@ func (s *Service) Overview(ctx context.Context) (Overview, error) {
 	lookPath := s.lookPath
 	lookPathOverride := s.lookPathOverride
 	goos := s.goos
-	statFS := s.statFS
-	backupsDir := s.backupsDir
 	ver := s.version
 	s.mu.RUnlock()
 
@@ -243,17 +283,10 @@ func (s *Service) Overview(ctx context.Context) (Overview, error) {
 	databaseOK := s.store != nil && s.store.Ping(ctx) == nil
 	ready := databaseOK && (s.isReady == nil || s.isReady(ctx))
 
-	var dbBytes int64
-	if s.store != nil {
-		dbBytes = DatabaseSizeBytes(s.store.DBPath())
-	}
-
-	if backupsDir == "" && cfg != nil && cfg.DataDir != "" {
-		backupsDir = filepath.Join(cfg.DataDir, "backups")
-	}
-	backupsBytes := DirectorySizeBytes(backupsDir)
-
-	localSpace := inspectLocalStorage(cfg, statFS)
+	disk := s.DiskStats()
+	dbBytes := disk.DatabaseBytes
+	backupsBytes := disk.BackupsBytes
+	localSpace := disk.LocalStorage
 
 	var driveCaps *drive.PreviewToolCapabilities
 	if s.drive != nil && !lookPathOverride {

@@ -6,7 +6,7 @@ COPY web/index.html web/tsconfig.json web/vite.config.ts ./
 COPY web/src/ ./src/
 RUN npm run build
 
-FROM --platform=$BUILDPLATFORM golang:1.27.3-trixie AS go-build
+FROM --platform=$BUILDPLATFORM golang:1.27.4-trixie AS go-build
 WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download
