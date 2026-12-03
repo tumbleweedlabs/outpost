@@ -48,6 +48,8 @@ export interface NoteEditorPaneProps {
   autoFocusTitle?: boolean;
   onTitleFocused?: () => void;
   onOpen?: (note: NoteDocument) => void;
+  /** A Notes search to mark in the note's text. */
+  highlight?: string;
 }
 
 export function NoteEditorPane({
@@ -58,6 +60,7 @@ export function NoteEditorPane({
   autoFocusTitle = false,
   onTitleFocused,
   onOpen,
+  highlight,
 }: NoteEditorPaneProps) {
   const queryClient = useQueryClient();
   const navigate = useNavigate();
@@ -511,6 +514,7 @@ export function NoteEditorPane({
             openTemplate={prefs?.notes_templates_folder_id ? openTemplate : undefined}
             infoSlot={infoSlot}
             onLeadingHeading={onLeadingHeading}
+            highlight={highlight}
           />
         </Suspense>
       </div>

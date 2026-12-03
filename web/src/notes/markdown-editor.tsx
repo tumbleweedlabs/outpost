@@ -12,6 +12,7 @@ import { RelatedNotes } from './related-notes';
 import { wikilinkScope } from './wikilink-editor';
 import { frontmatterRange, leadingHeading } from './frontmatter';
 import { NoteOutline } from './note-outline';
+import { searchHighlight, searchTerms } from './search-highlight';
 import type { SourcePatch } from './note-properties';
 import type { NoteDocument } from './api';
 import { AttachmentPicker } from './attachment-picker';
@@ -51,6 +52,8 @@ export interface MarkdownEditorProps {
   infoSlot?: HTMLElement | null;
   /** Reports the note's leading `# Heading`, or null when the body does not start with one. */
   onLeadingHeading?: (heading: string | null) => void;
+  /** A Notes search whose words are marked in the text. */
+  highlight?: string;
 }
 
 
@@ -67,6 +70,7 @@ export function MarkdownEditor({
   openTemplate,
   infoSlot,
   onLeadingHeading,
+  highlight,
 }: MarkdownEditorProps) {
   const [source, setSource] = useState(initialContent);
   const [linkNotice, setLinkNotice] = useState('');
@@ -105,6 +109,11 @@ export function MarkdownEditor({
     }) : [],
   ], [attachments.scope, canWrite, note.id, note.in_note_folder, note.path, openLink, queryClient, userID]);
   const scopeCompartment = useRef(new Compartment());
+  const highlightKey = searchTerms(highlight).join('\u0000');
+  const highlightExtension = useMemo(() => searchHighlight(highlightKey ? highlightKey.split('\u0000') : []), [highlightKey]);
+  const highlightCompartment = useRef(new Compartment());
+  const highlightRef = useRef(highlightExtension);
+  highlightRef.current = highlightExtension;
   const scopeRef = useRef(scopes);
   scopeRef.current = scopes;
 
@@ -119,7 +128,11 @@ export function MarkdownEditor({
       doc,
       mode,
       modeCompartment: compartment,
-      resourceExtensions: [attachments.extensions, scopeCompartment.current.of(scopeRef.current)],
+      resourceExtensions: [
+        attachments.extensions,
+        scopeCompartment.current.of(scopeRef.current),
+        highlightCompartment.current.of(highlightRef.current),
+      ],
       openTemplate: openTemplateRef.current,
       onToggleMode: () => onToggleModeRef.current(),
       onDocChange(nextDoc) {
@@ -185,6 +198,10 @@ export function MarkdownEditor({
   useEffect(() => {
     viewRef.current?.dispatch({ effects: scopeCompartment.current.reconfigure(scopes) });
   }, [scopes]);
+
+  useEffect(() => {
+    viewRef.current?.dispatch({ effects: highlightCompartment.current.reconfigure(highlightExtension) });
+  }, [highlightExtension]);
 
   useEffect(() => {
     const view = viewRef.current;
