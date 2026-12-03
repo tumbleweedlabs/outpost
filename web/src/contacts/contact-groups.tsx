@@ -6,9 +6,11 @@ import type { components } from '../api/schema';
 import { Ellipsis, Plus, Users } from 'lucide-react';
 import { Dialog } from '../components/ui/dialog';
 import { Menu, MenuItem, MenuSeparator, MenuTrigger } from '../components/ui/menu';
+import { IconButton } from '../components/ui/icon-button';
 import { closeToast, showToast } from '../components/ui/toast';
 import { openCompose } from '../mail/compose/store';
 import { newIdempotencyKey } from '../notes/api';
+import { useHeldCount } from './held-deletes';
 import './contact-groups.css';
 
 type Group = components['schemas']['GroupSummary'];
@@ -98,10 +100,13 @@ export function ContactGroupSidebar({ scope, groupID, disabled, readOnly, synced
   const { groups, query } = useBookGroups(scope);
   const [action, setAction] = useState<DialogAction>();
   const countID = useId();
+  const heldCount = useHeldCount();
   return (
     <div className="contact-groups-sidebar">
       <ul aria-label="Contact Groups">
-        {groups.map((group) => (
+        {groups.map(({ member_count, ...group }) => ({
+          ...group, member_count: member_count === undefined ? undefined : Math.max(0, member_count - heldCount('group:' + group.id)),
+        })).map((group) => (
           <li key={group.id} className="contacts-nav-row">
             <button type="button" className="contacts-nav-item" aria-current={groupID === group.id ? 'true' : undefined}
               aria-describedby={`${countID}-${group.id}`} disabled={disabled} onClick={() => select(group.id)}>
@@ -307,9 +312,8 @@ export function AddToGroupMenu({ scope, contactIDs, disabled, complete }: {
   }
   return (
     <Menu side="bottom" align="start" label="Add to group" trigger={
-      <MenuTrigger className="contact-bulk-button" disabled={disabled || mutation.isPending || !contactIDs.length}>
-        <Users size={15} aria-hidden="true" />Add to group
-      </MenuTrigger>}>
+      <MenuTrigger render={<IconButton icon={Users} label="Add to group"
+        disabled={disabled || mutation.isPending || !contactIDs.length} />} />}>
       {groups.map((group) => (
         <MenuItem key={group.id} className="menu-item" onClick={() => add(group)}>{group.name}</MenuItem>
       ))}
