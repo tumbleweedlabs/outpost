@@ -7,6 +7,9 @@ import {
 import type { GridCreateTime, GridTimeChange } from './event-timing';
 import { useTimeGridDrag } from './time-grid-drag';
 
+/** A new event on the grid: minutes after midnight on its day, and its calendar's colour. */
+export type GridDraft = { day: string; start: number; end: number; allDay: boolean; summary: string; color?: string };
+
 type ScheduleProps = {
   days: string[];
   events: ScheduleItem[];
@@ -14,6 +17,8 @@ type ScheduleProps = {
   format: TimeFormat;
   busy: boolean;
   onEvent: (event: CalendarEvent) => void;
+  /** The event last opened or created, shown highlighted. */
+  selected?: string;
 };
 
 function occurrenceKey(item: ScheduleItem) {
@@ -26,11 +31,12 @@ export function calendarColor(value: string): CSSProperties {
   return { '--calendar-color': value } as CSSProperties;
 }
 
-function EventButton({ item, format, busy, onEvent, style, showTime = false, showRepeats = true, nested = false, onDrag }: {
+function EventButton({ item, format, busy, onEvent, selected, style, showTime = false, showRepeats = true, nested = false, onDrag }: {
   item: ScheduleItem;
   format: TimeFormat;
   busy: boolean;
   onEvent: ScheduleProps['onEvent'];
+  selected?: string;
   style?: CSSProperties;
   showTime?: boolean;
   showRepeats?: boolean;
@@ -49,6 +55,7 @@ function EventButton({ item, format, busy, onEvent, style, showTime = false, sho
   const props = {
     className: 'calendar-event',
     'data-nested': nested || undefined,
+    'data-selected': !('contactID' in item) && item.event.id === selected || undefined,
     style: { ...calendarColor(item.calendar.color), ...style },
     title: [name, description].join(' · '),
   };
@@ -68,13 +75,15 @@ function openingHour(now: string) {
   return Math.min(18, Math.max(7, Math.floor(wallMinutes(now) / 60) - 1));
 }
 
-export function TimeGrid({ days, events, today, format, busy, onEvent, now, scroll, onDay, canCreate, onCreate, onChange }: ScheduleProps & {
+export function TimeGrid({ days, events, today, format, busy, onEvent, selected, now, scroll, onDay, canCreate, onCreate, onChange, draft }: ScheduleProps & {
   now: string;
   /** Where the grid was scrolled, kept by the page so paging keeps the visible hours. */
   scroll: RefObject<number | undefined>;
   onDay: (date: string) => void;
   canCreate: boolean;
   onCreate: (timing: GridCreateTime) => void;
+  /** A new event being placed, before it is saved. */
+  draft?: GridDraft;
   onChange: (item: ScheduledEvent, change: GridTimeChange) => void;
 }) {
   const scroller = useRef<HTMLDivElement>(null);
@@ -122,7 +131,11 @@ export function TimeGrid({ days, events, today, format, busy, onEvent, now, scro
         <section className="calendar-grid-tracks calendar-day-strips" aria-label="All-day and multi-day events">
           <span className="calendar-hour-label" style={{ gridArea: '1 / 1' }}>All day</span>
           {strips.map(({ item, row, start, end }) => <EventButton key={occurrenceKey(item)} {...{ item, format, busy, onEvent }}
-            style={{ gridColumn: `${start + 2} / ${end + 3}`, gridRow: row + 1 }} />)}
+            selected={selected} style={{ gridColumn: `${start + 2} / ${end + 3}`, gridRow: row + 1 }} />)}
+          {draft?.allDay && days.includes(draft.day) && <div className="calendar-draft" style={{
+            ...calendarColor(draft.color ?? 'var(--accent)'),
+            gridColumn: days.indexOf(draft.day) + 2, gridRow: Math.max(0, ...strips.map(({ row }) => row)) + 2,
+          }}><span className="calendar-event-title">{draft.summary || 'New event'}</span></div>}
         </section>
       </div>
       <section className="calendar-grid-tracks calendar-timed" aria-label="Timed events" ref={grid} {...handlers}>
@@ -139,7 +152,7 @@ export function TimeGrid({ days, events, today, format, busy, onEvent, now, scro
               }}
               onClick={clickSlot}>
               {blocks.map(({ item, start, end, column, columns, indent }) => <EventButton key={occurrenceKey(item)}
-                {...{ item, format, busy, onEvent }} onDrag={handleFor(item)} showTime={end - start >= 45}
+                {...{ item, format, busy, onEvent, selected }} onDrag={handleFor(item)} showTime={end - start >= 45}
                 showRepeats={end - start >= 75} style={{
                   '--indent': indent,
                   insetBlockStart: `${start / 14.4}%`,
@@ -148,6 +161,14 @@ export function TimeGrid({ days, events, today, format, busy, onEvent, now, scro
                   inlineSize: `calc((100% - var(--indent) * 0.75rem) / ${columns} - 4px)`,
                   zIndex: indent || undefined,
                 } as CSSProperties} nested={indent > 0} />)}
+              {draft && !draft.allDay && draft.day === day && <div className="calendar-draft" style={{
+                ...calendarColor(draft.color ?? 'var(--accent)'),
+                insetBlockStart: `${draft.start / 14.4}%`,
+                blockSize: `${(draft.end - draft.start) / 14.4}%`,
+              }}>
+                <span className="calendar-event-title">{draft.summary || 'New event'}</span>
+                <span className="calendar-event-time">{formatMinutes(draft.start, format)} – {formatMinutes(draft.end % 1440, format)}</span>
+              </div>}
               {preview?.day === day && <div className="calendar-drag-preview" aria-hidden="true" style={{
                 ...(preview.color ? calendarColor(preview.color) : {}),
                 insetBlockStart: `${preview.start / 14.4}%`,
