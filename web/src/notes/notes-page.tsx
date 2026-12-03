@@ -19,6 +19,7 @@ import {
 } from './api';
 import type { NoteMenuActions } from './note-actions';
 import { NotesFolderPane } from './folder-pane';
+import { RecentlyDeletedList } from './recently-deleted';
 import { moveNoteWithUndo, NoteMoveDialog } from './move-dialog';
 import { NoteRows, type FolderNavigation, type NotesView } from './navigation';
 import { NoteEditorPane, type NoteEditorHandle } from './note-editor-pane';
@@ -67,7 +68,8 @@ export function NotesPage({ userID, search }: { userID: string; search: NoteSear
   // A note opened from elsewhere (a link, the palette, Drive) shows its own folder.
   const [openedNote, setOpenedNote] = useState<{ id: string; parent: string }>();
   const openedParent = noteID && openedNote?.id === noteID ? openedNote.parent : undefined;
-  const selectedID = search.in === 'all' ? undefined : search.in ?? openedParent ?? root?.id;
+  const deletedView = search.in === 'deleted';
+  const selectedID = search.in === 'all' || deletedView ? undefined : search.in ?? openedParent ?? root?.id;
   const selectedRoot = folders.find((folder) => folder.id === selectedID);
   const selectedListing = useListing(userID, selectedID, true, undefined, Boolean(selectedID) && !selectedRoot);
   const crumbs = selectedListing.data?.pages[0]?.breadcrumbs ?? [];
@@ -81,7 +83,7 @@ export function NotesPage({ userID, search }: { userID: string; search: NoteSear
   const ancestors = useMemo(() => new Set(crumbs.slice(0, -1).map((crumb) => crumb.id)), [crumbs]);
   const view: NotesView = selectedFolder ? { kind: 'folder', folder: selectedFolder } : { kind: 'all' };
   const linkIn = selectedFolder ? selectedFolder.id : 'all';
-  const createParent = selectedFolder ? (insideNotes ? selectedFolder : undefined) : root;
+  const createParent = deletedView ? undefined : selectedFolder ? (insideNotes ? selectedFolder : undefined) : root;
 
   const indexing = isIndexing(foldersQuery.error);
   const searching = isNoteSearchActive(search);
@@ -91,7 +93,8 @@ export function NotesPage({ userID, search }: { userID: string; search: NoteSear
   function updateSearch(next: NoteSearchParams, replace = false) {
     void navigate({
       to: noteID ? '/notes/$noteId' : '/notes', params: noteID ? { noteId: noteID } : undefined,
-      search: { ...next, in: search.in }, replace,
+      // A search or tag leaves Recently deleted for the notes it finds.
+      search: { ...next, in: search.in === 'deleted' ? undefined : search.in }, replace,
     });
   }
 
@@ -113,7 +116,9 @@ export function NotesPage({ userID, search }: { userID: string; search: NoteSear
     void navigate({
       to: noteID ? '/notes/$noteId' : '/notes', params: noteID ? { noteId: noteID } : undefined,
       // A search scoped to "This folder" follows the newly chosen folder.
-      search: { ...search, in: next, folder: search.folder && next !== 'all' ? next ?? root?.id : undefined },
+      // Recently deleted has no search, so it leaves any search behind.
+      search: next === 'deleted' ? { in: next }
+        : { ...search, in: next, folder: search.folder && next !== 'all' ? next ?? root?.id : undefined },
     });
   }
 
@@ -310,8 +315,9 @@ export function NotesPage({ userID, search }: { userID: string; search: NoteSear
   </>;
 
   const folderPane = (
-    <NotesFolderPane folders={folders} nav={folderNav} allSelected={view.kind === 'all'} totalCount={totalCount}
+    <NotesFolderPane folders={folders} nav={folderNav} allSelected={view.kind === 'all' && !deletedView} totalCount={totalCount}
       onAll={() => showView('all')}
+      deletedSelected={deletedView} onDeleted={root ? () => showView('deleted') : undefined}
       today={(canWrite || readOnly) && root ? () => { setPickerOpen(false); today.mutate(); } : undefined}
       todayPending={today.isPending || indexing}
       newFolderParent={canWrite ? createParent : undefined}
@@ -324,7 +330,7 @@ export function NotesPage({ userID, search }: { userID: string; search: NoteSear
       status={status} />
   );
 
-  const title = view.kind === 'all' ? 'All notes' : view.folder.name;
+  const title = deletedView ? 'Recently deleted' : view.kind === 'all' ? 'All notes' : view.folder.name;
   const count = view.kind === 'all' ? totalCount : counts.get(view.folder.id) ?? 0;
   const error = today.error ?? createNote.error ?? pin.error ?? dropMove.error ?? duplicate.error ?? prefs.error;
   const listPane = (
@@ -342,7 +348,7 @@ export function NotesPage({ userID, search }: { userID: string; search: NoteSear
         ) : (
           <h2 id="notes-list-heading" className="notes-list-heading"><bdi>{title}</bdi></h2>
         )}
-        <span className="notes-list-count" aria-label={count === 1 ? '1 note' : `${count} notes`}>{count}</span>
+        {!deletedView && <span className="notes-list-count" aria-label={count === 1 ? '1 note' : `${count} notes`}>{count}</span>}
         <div className="notes-list-actions">
           {canWrite && prefs.templatesFolderID && createParent && <IconButton icon={LayoutTemplate} label="New from template"
             onClick={() => setTemplateParent(createParent.id)} />}
@@ -352,11 +358,17 @@ export function NotesPage({ userID, search }: { userID: string; search: NoteSear
             onClick={() => createNote.mutate(createParent.id)} />}
         </div>
       </header>
-      <NoteSearchBox params={search} folder={insideNotes ? selectedFolder : undefined} onChange={updateSearch} onClear={clearSearch} />
+      {!deletedView && <NoteSearchBox params={search} folder={insideNotes ? selectedFolder : undefined} onChange={updateSearch} onClear={clearSearch} />}
       {error && <p className="drive-error" role="alert">{error instanceof APIError ? error.message : error.message || 'The Notes change could not be saved.'}</p>}
       {searching && <NoteSearchResultList userID={userID} params={search} noteID={noteID} onClear={clearSearch}
         onSort={(sort) => updateSearch({ ...search, sort }, true)} />}
-      {root && (
+      {root && deletedView && (
+        <div className="notes-list-nav" data-testid="notes-deleted-pane">
+          <RecentlyDeletedList userID={userID} notesPath={root.path} canDelete={canDelete}
+            onRestored={(id) => void navigate({ to: '/notes/$noteId', params: { noteId: id }, search: {} })} />
+        </div>
+      )}
+      {root && !deletedView && (
         <nav ref={listNav} className="notes-list-nav" aria-label="Notes list" hidden={searching}
           onScroll={(event) => { if (!searching) listScroll.current = event.currentTarget.scrollTop; }}>
           <NoteRows userID={userID} sort={prefs.sort} view={view} comfortable={prefs.layout === 'comfortable'} noteID={noteID}

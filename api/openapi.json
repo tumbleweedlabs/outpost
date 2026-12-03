@@ -2162,6 +2162,10 @@
           "name_highlight": {
             "$ref": "#/components/schemas/HighlightedText"
           },
+          "organization": {
+            "description": "The Contact's company, or empty, so a hit can show it as the Contact list does.",
+            "type": "string"
+          },
           "snippet": {
             "$ref": "#/components/schemas/HighlightedText"
           }
@@ -2170,6 +2174,7 @@
           "id",
           "address_book_id",
           "address_book",
+          "organization",
           "name_highlight",
           "emails"
         ],
@@ -13784,6 +13789,21 @@
             "type": "boolean"
           }
         },
+        "type": "object"
+      },
+      "UpdateMeInputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "display_name": {
+            "description": "New display name: one line, 1 to 128 characters. Surrounding spaces are trimmed.",
+            "maxLength": 128,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "display_name"
+        ],
         "type": "object"
       },
       "UpdateShareLinkInputBody": {
@@ -29733,12 +29753,23 @@
         "operationId": "listDriveTrash",
         "parameters": [
           {
-            "description": "Opaque cursor returned by this listing.",
+            "description": "Only items that were inside this Workspace-relative folder, such as Notes.",
+            "explode": false,
+            "in": "query",
+            "name": "under",
+            "schema": {
+              "description": "Only items that were inside this Workspace-relative folder, such as Notes.",
+              "maxLength": 4096,
+              "type": "string"
+            }
+          },
+          {
+            "description": "Opaque cursor returned by this listing, with the same under.",
             "explode": false,
             "in": "query",
             "name": "cursor",
             "schema": {
-              "description": "Opaque cursor returned by this listing.",
+              "description": "Opaque cursor returned by this listing, with the same under.",
               "maxLength": 4096,
               "type": "string"
             }
@@ -42069,6 +42100,64 @@
           }
         ],
         "summary": "Get the authenticated User's profile",
+        "tags": [
+          "Me"
+        ]
+      },
+      "patch": {
+        "description": "Changes the display name of the authenticated User. Username and email can only be changed by an Admin.",
+        "operationId": "updateMe",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateMeInputBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UserProfileResponse"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "oauthBearer": []
+          }
+        ],
+        "summary": "Change the authenticated User's display name",
         "tags": [
           "Me"
         ]
