@@ -1,5 +1,5 @@
 import { Plus, X } from 'lucide-react';
-import { useEffect, useId, useMemo, useRef, useState, useSyncExternalStore, type FormEvent, type KeyboardEvent } from 'react';
+import { useEffect, useId, useMemo, useRef, useState, useSyncExternalStore, type FormEvent, type KeyboardEvent, type ReactNode } from 'react';
 import type { components } from '../api/schema';
 import { IconButton } from '../components/ui/icon-button';
 import { Menu, MenuItem, MenuTrigger } from '../components/ui/menu';
@@ -100,20 +100,29 @@ function changes(card: Card | undefined, names: Record<NameField, string>, rows:
   return body;
 }
 
-export function ContactForm({ card, etag, pending, changed, photos, save, cancel, onDirty }: {
+export function ContactForm({ card, etag, pending, changed, photos, save, cancel, onDirty, initial, extra, asSheet = false }: {
   card?: Card; etag: string; pending: boolean; changed: boolean; photos: boolean;
   save: (body: Edit, key: string, ifMatch: string) => void; cancel: () => void;
   /** Tells the page whether leaving would lose edits. */
   onDirty: (dirty: boolean) => void;
+  /** Fills a new Contact's form, as from a mail sender. */
+  initial?: { first_name?: string; last_name?: string; email?: string };
+  /** Shown above the fields, such as where the Contact is saved. */
+  extra?: ReactNode;
+  /** Opens in a sheet on desktop too, as over Mail. */
+  asSheet?: boolean;
 }) {
   const [ifMatch] = useState(etag);
   const [original] = useState(card);
   const nextKey = useRef(0);
   const newKey = () => nextKey.current++;
   const [names, setNames] = useState(() =>
-    Object.fromEntries(nameFields.map(([field]) => [field, card?.[field] ?? ''])) as Record<NameField, string>);
-  const [rows, setRows] = useState(() => withBlankRows(
-    (card?.details ?? []).map((detail) => ({ ...detail, key: newKey(), removed: false })), newKey));
+    Object.fromEntries(nameFields.map(([field]) => [field,
+      card?.[field] ?? (field === 'first_name' || field === 'last_name' ? initial?.[field] ?? '' : '')])) as Record<NameField, string>);
+  const [rows, setRows] = useState(() => withBlankRows([
+    ...(card?.details ?? []).map((detail) => ({ ...detail, key: newKey(), removed: false })),
+    ...(!card && initial?.email ? [{ kind: 'EMAIL' as const, line: -1, label: '', value: initial.email, key: newKey(), removed: false }] : []),
+  ], newKey));
   const [photo, setPhoto] = useState<string>();
   const [focusKey, setFocusKey] = useState<number>();
   const lastAttempt = useRef<{ signature: string; key: string }>(undefined);
@@ -150,6 +159,7 @@ export function ContactForm({ card, etag, pending, changed, photos, save, cancel
   const moreOpen = moreNames.some(([field]) => !!card?.[field]);
   const hasBirthday = live.some((row) => row.kind === 'BDAY');
   const phone = usePhone();
+  const sheet = phone || asSheet;
   const formID = useId();
   const title = card ? 'Edit contact' : 'New contact';
   const cancelButton = <button type="button" className="secondary-button" onClick={cancel}>Cancel</button>;
@@ -157,12 +167,13 @@ export function ContactForm({ card, etag, pending, changed, photos, save, cancel
 
   const form = (
     <form id={formID} className="contact-edit" aria-label={title} noValidate onSubmit={submit} onKeyDown={saveShortcut}>
-      {!phone && <header className="contact-edit-head">
+      {!sheet && <header className="contact-edit-head">
         {cancelButton}
         <h2>{title}</h2>
         {saveButton}
       </header>}
       <fieldset className="contact-edit-body" disabled={pending}>
+        {extra}
         <div className="contact-edit-names">
           <ContactPhotoEditor src={photo ?? original?.photo_url} editable={photos}
             hasPhoto={photo === undefined ? !!original?.has_photo : !!photo} onChange={setPhoto}
@@ -210,8 +221,8 @@ export function ContactForm({ card, etag, pending, changed, photos, save, cancel
       </fieldset>
     </form>
   );
-  return phone
-    ? <Sheet title={title} testID="contact-form-sheet" size="full" close={cancel} leading={cancelButton} trailing={saveButton}>{form}</Sheet>
+  return sheet
+    ? <Sheet title={title} testID="contact-form-sheet" size={phone ? 'full' : 'auto'} close={cancel} leading={cancelButton} trailing={saveButton}>{form}</Sheet>
     : form;
 
   function removeRow(row: Row) {
