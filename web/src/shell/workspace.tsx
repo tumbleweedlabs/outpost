@@ -2,6 +2,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Outlet, useLocation, useNavigate } from '@tanstack/react-router';
 import { CalendarDays, Keyboard, PanelLeft, PanelLeftClose, Settings, Shield, WifiOff } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef } from 'react';
+import { forgetHiddenNotices } from '../admin/hidden-notices';
 import { AdminNotices } from '../admin/notices';
 import { StepUpProvider } from '../account/step-up';
 import { apiClient } from '../api/client';
@@ -85,7 +86,7 @@ function WorkspaceChrome({ user }: { user: User }) {
     switch (action) {
       case 'palette.open': setOverlay('palette'); break;
       case 'shell.cheatSheet': setOverlay('shortcuts'); break;
-      case 'shell.toggleRail': toggleRail(); break;
+      case 'shell.toggleRail': toggleRail(path); break;
       case 'shell.toggleSidebar': if (currentPillar) setSidebarOpen(!sidebarOpen); break;
       case 'shell.focusFilter':
         if (currentPillar) {
@@ -96,7 +97,7 @@ function WorkspaceChrome({ user }: { user: User }) {
         break;
       case 'nav.settings': void navigate({ to: '/settings' }); break;
     }
-  }, [currentPillar, navigate, setOverlay, setSidebarOpen, sidebarOpen, toggleRail]);
+  }, [currentPillar, navigate, path, setOverlay, setSidebarOpen, sidebarOpen, toggleRail]);
   const shellShortcuts = useMemo(() => shortcuts.filter(({ scope }) => scope !== 'Drive' && scope !== 'Calendar'), [shortcuts]);
   // Calendar shares one matcher with the shell so chords like G D take
   // precedence over a single D when the prefix is active.
@@ -105,6 +106,7 @@ function WorkspaceChrome({ user }: { user: User }) {
   const signOutForm = useRef<HTMLFormElement>(null);
   const signOut = useMutation({
     mutationFn: async () => {
+      forgetHiddenNotices();
       const instance = await queryClient.ensureQueryData(instanceQuery);
       if (instance.oidc.available) {
         // A browser form follows the provider's logout redirect as a navigation.
@@ -146,7 +148,7 @@ function WorkspaceChrome({ user }: { user: User }) {
     });
   }
   entries.push(
-    { id: 'rail', label: 'Toggle navigation rail', icon: PanelLeftClose, kind: 'command', binding: shortcutBinding('shell.toggleRail', shortcuts), run: toggleRail },
+    { id: 'rail', label: 'Toggle navigation rail', icon: PanelLeftClose, kind: 'command', binding: shortcutBinding('shell.toggleRail', shortcuts), run: () => toggleRail(path) },
     { id: 'shortcuts', label: 'Keyboard shortcuts', icon: Keyboard, kind: 'command', binding: shortcutBinding('shell.cheatSheet', shortcuts), run: () => setOverlay('shortcuts') },
   );
 
@@ -155,7 +157,7 @@ function WorkspaceChrome({ user }: { user: User }) {
       <DriveUploads userID={user.id}>
         <div className="workspace" data-testid="workspace-shell">
           <a className="skip-link" href="#workspace-main">Skip to main content</a>
-          <Rail userID={user.id} paletteBinding={shortcutBinding('palette.open', shortcuts)} userName={user.display_name || user.username} email={user.email} isAdmin={user.is_admin}
+          <Rail userID={user.id} path={path} shortcuts={shortcuts} userName={user.display_name || user.username} email={user.email} isAdmin={user.is_admin}
             signingOut={signOut.isPending} signOut={() => signOut.mutate()} />
           <form ref={signOutForm} method="post" action="/api/v1/auth/logout" hidden />
           <main id="workspace-main" className="workspace-main" tabIndex={-1}>

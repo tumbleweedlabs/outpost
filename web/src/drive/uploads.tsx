@@ -46,7 +46,14 @@ const Uploads = createContext<{
   canDelete: boolean;
   backend?: 'local' | 's3';
   enqueue: (sources: UploadSelectionEntry[], parent?: string, onFinished?: UploadFinished) => void;
+  /** Whether there is an Activity panel to open (Drive can be written, or there is past activity). */
+  hasActivity: boolean;
+  /** Opens the Activity panel. Focus goes back to `returnFocus` when it closes with nothing running. */
+  openActivity: (returnFocus?: HTMLElement | null) => void;
 } | null>(null);
+
+// How long the pill stays after the last upload or job finishes, so its result can be read.
+const lingerMs = 6000;
 
 export function useDriveUploads() {
   const uploads = useContext(Uploads);
@@ -114,9 +121,16 @@ export function DriveUploads({ userID, children }: { userID: string; children: R
     setJobs((current) => [...current, ...newJobs]);
     setOpen(true);
   }, [limit]);
+  const hasActivity = !readOnly || jobs.length > 0 || storageJobs.length > 0;
+  const returnFocus = useRef<HTMLElement | null>(null);
+  const openActivity = useCallback((focusAfter?: HTMLElement | null) => {
+    returnFocus.current = focusAfter ?? null;
+    setOpen(true);
+    requestAnimationFrame(() => trayToggle.current?.focus());
+  }, []);
   const controls = useMemo(
-    () => ({ limit, loading, readOnly, canWrite, canDelete, backend, enqueue }),
-    [limit, loading, readOnly, canWrite, canDelete, backend, enqueue],
+    () => ({ limit, loading, readOnly, canWrite, canDelete, backend, enqueue, hasActivity, openActivity }),
+    [limit, loading, readOnly, canWrite, canDelete, backend, enqueue, hasActivity, openActivity],
   );
 
   const updateByID = useCallback((id: string, patch: Partial<UploadJob> | ((entry: UploadJob) => Partial<UploadJob>)) => {
@@ -311,18 +325,60 @@ export function DriveUploads({ userID, children }: { userID: string; children: R
       job.onFinished?.();
     }
     setJobs((current) => current.filter((job) => !finishedIDs.has(job.id)));
-    if (finished.length === jobs.length && storageJobs.length === 0) setOpen(false);
-    trayToggle.current?.focus();
+    const remaining = jobs.filter((job) => !finishedIDs.has(job.id));
+    const stillBusy = storageActive || remaining.some((job) => ['queued', 'collision', 'paused', 'failed'].includes(job.status));
+    if (remaining.length === 0 && storageJobs.length === 0 && !stillBusy) {
+      setOpen(false);
+      setLingering(false);
+      const target = returnFocus.current?.isConnected ? returnFocus.current : document.getElementById('workspace-main');
+      requestAnimationFrame(() => target?.focus());
+    } else {
+      if (finished.length === jobs.length && storageJobs.length === 0) setOpen(false);
+      trayToggle.current?.focus();
+    }
   }
 
-  const showTray = !readOnly || jobs.length > 0 || storageJobs.length > 0;
+  // The pill shows only while something runs or needs a choice, for a few
+  // seconds after it finishes, or while the panel is open. Otherwise the
+  // profile menu's Activity entry opens it.
+  const failed = jobs.some((job) => job.status === 'failed');
+  const busy = next !== undefined || hasPaused || storageActive || failed;
+  const [lingering, setLingering] = useState(false);
+  const wasBusy = useRef(busy);
+  const storageCount = useRef(storageJobs.length);
+  storageCount.current = storageJobs.length;
+  useEffect(() => {
+    const finished = wasBusy.current && !busy;
+    wasBusy.current = busy;
+    if (!finished) {
+      if (busy) setLingering(false);
+      return;
+    }
+    // Linger only when there is a result left to read.
+    if (jobsRef.current.length === 0 && storageCount.current === 0) return;
+    setLingering(true);
+    const timer = window.setTimeout(() => setLingering(false), lingerMs);
+    return () => window.clearTimeout(timer);
+  }, [busy]);
+  const showTray = hasActivity && (busy || lingering || open);
+  const finishedCount = jobs.filter((job) => job.status === 'complete').length;
+
+  function toggle() {
+    if (open && !busy && !lingering) {
+      // The pill goes away with the panel; put focus somewhere that stays.
+      const target = returnFocus.current?.isConnected ? returnFocus.current : document.getElementById('workspace-main');
+      requestAnimationFrame(() => target?.focus());
+    }
+    setOpen(!open);
+  }
 
   return (
     <Uploads.Provider value={controls}>
       {children}
-      {showTray && <aside className="upload-tray" aria-label="Activity and uploads">
-        <span className="sr-only" role="status">{announcement}</span>
-        <button ref={trayToggle} className="upload-tray-toggle" type="button" onClick={() => setOpen(!open)}
+      <span className="sr-only" role="status">{announcement}</span>
+      {showTray && <aside className="upload-tray" aria-label="Activity and uploads"
+        onKeyDown={(event) => { if (event.key === 'Escape' && open) { event.stopPropagation(); toggle(); } }}>
+        <button ref={trayToggle} className="upload-tray-toggle" type="button" onClick={toggle}
           aria-label="Activity & Uploads" aria-expanded={open} aria-controls={panelID}>
           <Upload size={16} aria-hidden="true" />
           Activity &amp; Uploads
@@ -330,6 +386,8 @@ export function DriveUploads({ userID, children }: { userID: string; children: R
           {active && <span className="upload-attention">Uploading</span>}
           {storageActive && <span className="upload-attention">Storage job active</span>}
           {!active && next?.status !== 'collision' && hasPaused && <span className="upload-attention">Paused</span>}
+          {!next && !hasPaused && failed && <span className="upload-attention" data-tone="error">Failed</span>}
+          {lingering && !busy && <span className="upload-attention">{finishedCount === 1 ? '1 upload done' : finishedCount > 1 ? finishedCount + ' uploads done' : 'Done'}</span>}
           {open ? <ChevronDown size={16} aria-hidden="true" /> : <ChevronUp size={16} aria-hidden="true" />}
         </button>
         <div id={panelID} className="upload-tray-panel" hidden={!open}>
