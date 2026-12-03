@@ -12,8 +12,12 @@
   .key-notice-steps { @apply grid list-decimal gap-2 ps-5; }
   .key-notice-steps li { padding-inline-start: 0.25rem; }
   .key-notice-steps small { @apply mt-1 block; color: var(--text-secondary); }
+  .key-notice-path-row { @apply mt-1 flex flex-wrap items-center gap-x-2 gap-y-1; }
+  .key-notice-copy { @apply inline-flex min-h-8 items-center gap-1.5 px-2.5 text-sm; }
+  .key-notice-copied { @apply text-sm; color: var(--text-secondary); }
+  .key-notice-copied:empty { display: none; }
   .key-notice-path {
-    @apply mt-1 block rounded-md px-2 py-1 text-sm;
+    @apply block min-w-0 flex-1 rounded-md px-2 py-1 text-sm;
     font-family: var(--font-mono);
     background: var(--bg-subtle);
     overflow-wrap: anywhere;

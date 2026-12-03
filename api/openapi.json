@@ -7571,6 +7571,25 @@
         ],
         "type": "object"
       },
+      "NoteFolderCount": {
+        "additionalProperties": false,
+        "properties": {
+          "count": {
+            "description": "Markdown notes directly inside the folder.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "folder_id": {
+            "description": "Drive folder ID.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "folder_id",
+          "count"
+        ],
+        "type": "object"
+      },
       "NoteFolderList": {
         "additionalProperties": false,
         "properties": {
@@ -7592,12 +7611,23 @@
               "null"
             ]
           },
+          "note_counts": {
+            "description": "Notes directly inside each folder of the Notes tree. Folders with no notes are left out.",
+            "items": {
+              "$ref": "#/components/schemas/NoteFolderCount"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
           "unavailable": {
             "type": "string"
           }
         },
         "required": [
-          "items"
+          "items",
+          "note_counts"
         ],
         "type": "object"
       },
