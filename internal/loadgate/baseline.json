@@ -7,6 +7,12 @@
       "commit": "f1bf6371624a2fcede5ee11674ecf62855dd34c1",
       "list_p95_ms": 85.77,
       "search_p95_ms": 1047.58
+    },
+    "github-ubuntu-latest": {
+      "recorded_at": "2026-12-03T15:44:11Z",
+      "commit": "879dea5b052facefc30ae7cfe832026cf166ef3d",
+      "list_p95_ms": 1054.28,
+      "search_p95_ms": 2008.34
     }
   }
 }
