@@ -18,7 +18,7 @@ test('completes, follows and creates wikilinks, then opens indexed backlinks', a
   await writeFile(join(other, 'Leaf.md'), '# Other leaf\n');
   await post(context, origin, '/auth/login', { identifier: account.email, password: account.password });
   await post(context, origin, '/drive/rescan');
-  await page.goto('/notes');
+  await page.goto('/notes?in=all');
   await page.getByRole('link', { name: 'Plan', exact: true }).click();
 
   const editor = page.getByRole('textbox', { name: 'Note editor' });
