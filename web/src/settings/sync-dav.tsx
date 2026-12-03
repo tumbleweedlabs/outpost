@@ -112,11 +112,11 @@ export function SyncDAVSettings({ userID, admin }: { userID: string; admin: bool
       {status}
       {connections.data?.filter(({ kind }) => accountKinds.includes(kind)).map(card)}
       <h3 id="subscriptions-title" ref={feedsHeading} tabIndex={-1}>Calendar subscriptions</h3>
-      <SubscribeForm userID={userID} />
+      <div id="calendar-subscription"><SubscribeForm userID={userID} /></div>
       {status}
       {connections.data?.filter(({ kind }) => !accountKinds.includes(kind)).map(card)}
     </section>
-    <section className="settings-group" aria-labelledby="dav-setup-title">
+    <section id="dav-address" className="settings-group" aria-labelledby="dav-setup-title">
       <h3 id="dav-setup-title">DAV client setup</h3>
       {dav.isError && <p role="alert">Could not load DAV setup details.</p>}
       {dav.data && <DAVSetupDetails userID={userID} setup={dav.data} />}
