@@ -12,10 +12,17 @@ import (
 	"testing"
 	"time"
 
+	"github.com/tumbleweedlabs/outpost/internal/auth"
 	"github.com/tumbleweedlabs/outpost/internal/backup"
+	"github.com/tumbleweedlabs/outpost/internal/clock"
+	"github.com/tumbleweedlabs/outpost/internal/config"
+	"github.com/tumbleweedlabs/outpost/internal/crypto"
+	"github.com/tumbleweedlabs/outpost/internal/db"
+	"github.com/tumbleweedlabs/outpost/internal/drive"
 	"github.com/tumbleweedlabs/outpost/internal/httpapi"
 	"github.com/tumbleweedlabs/outpost/internal/jobs"
 	"github.com/tumbleweedlabs/outpost/internal/shares"
+	wsync "github.com/tumbleweedlabs/outpost/internal/sync"
 	"github.com/tumbleweedlabs/outpost/internal/testutil"
 )
 
@@ -324,30 +331,114 @@ func TestRestoreOlderSchemaMigratesAndReconcilesOnNextStart(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 
-	oldFS := testutil.MigrationsBefore(t, "contact_groups")
-	oldVersion := testutil.MigrationVersionBefore(t, "contact_groups")
+	oldFS := testutil.MigrationsBefore(t, "storage_warnings")
+	oldVersion := testutil.MigrationVersionBefore(t, "storage_warnings")
 
-	older := testutil.NewTestInstance(t, testutil.WithMigrationsFS(oldFS))
-	dataDir := older.DataDir
-	admin, _ := setupAdminHTTP(t, older, "admin@example.test", "admin", isolationPassword)
-	adminRoot := older.WorkspaceStoragePath(t, admin.WorkspaceID)
-
-	if _, err := older.Instance.Drive().CreateFile(ctx, admin.WorkspaceID, "", "legacy.txt", strings.NewReader("before upgrade")); err != nil {
+	// Seed an older-schema data directory without starting the current binary's
+	// job manager (whose queries expect newer columns on the jobs table).
+	dataDir := t.TempDir()
+	fc := clock.NewFake(time.Date(2026, 11, 26, 12, 0, 0, 0, time.UTC))
+	cfg, err := config.Resolve(config.Input{
+		Env: map[string]string{
+			"OUTPOST_DATA_DIR":   dataDir,
+			"OUTPOST_PUBLIC_URL": "http://127.0.0.1:8080",
+		},
+	})
+	if err != nil {
 		t.Fatal(err)
 	}
+	store, err := db.Open(ctx, db.OpenOptions{DataDir: dataDir, MigrationsFS: oldFS, Clock: fc})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Migrate(ctx); err != nil {
+		_ = store.Close()
+		t.Fatal(err)
+	}
+	ring, err := crypto.LoadKeyRingWithAutoGenerate("", "", dataDir, true)
+	if err != nil {
+		_ = store.Close()
+		t.Fatal(err)
+	}
+	cryptoSvc, err := crypto.NewService(store, ring, fc)
+	if err != nil {
+		ring.Zeroize()
+		_ = store.Close()
+		t.Fatal(err)
+	}
+	if err := cryptoSvc.EnsureInstanceDEK(ctx); err != nil {
+		cryptoSvc.Close()
+		_ = store.Close()
+		t.Fatal(err)
+	}
+	syncSvc := wsync.NewService(store, fc)
+	driveSvc, err := drive.Open(ctx, cfg, store, fc, syncSvc, nil)
+	if err != nil {
+		cryptoSvc.Close()
+		_ = store.Close()
+		t.Fatal(err)
+	}
+	authSvc, err := auth.NewService(auth.Options{
+		Store:        store,
+		Crypto:       cryptoSvc,
+		Drive:        driveSvc,
+		Clock:        fc,
+		Config:       func() *config.Config { return cfg },
+		Argon2Params: auth.Argon2Params{Memory: 8 * 1024, Iterations: 1, Parallelism: 1, SaltLength: 16, KeyLength: 32},
+	})
+	if err != nil {
+		_ = driveSvc.Close()
+		cryptoSvc.Close()
+		_ = store.Close()
+		t.Fatal(err)
+	}
+	admin, _, err := authSvc.BootstrapHeadless(ctx, auth.SetupInput{
+		Email:       "admin@example.test",
+		Username:    "admin",
+		DisplayName: "Admin",
+		Password:    isolationPassword,
+		Source:      "cli",
+	}, true)
+	if err != nil {
+		_ = driveSvc.Close()
+		cryptoSvc.Close()
+		_ = store.Close()
+		t.Fatal(err)
+	}
+	if _, err := driveSvc.CreateFile(ctx, admin.WorkspaceID, "", "legacy.txt", strings.NewReader("before upgrade")); err != nil {
+		_ = driveSvc.Close()
+		cryptoSvc.Close()
+		_ = store.Close()
+		t.Fatal(err)
+	}
+	slug, err := store.Queries().GetDriveStorageSlug(ctx, admin.WorkspaceID)
+	if err != nil {
+		_ = driveSvc.Close()
+		cryptoSvc.Close()
+		_ = store.Close()
+		t.Fatal(err)
+	}
+	adminRoot := filepath.Join(cfg.LocalStorageRoot(), "users", slug)
 
 	created, err := backup.Create(ctx, backup.CreateOptions{
 		DataDir: dataDir,
 		Kind:    backup.KindManual,
-		Clock:   older.Clock,
+		Clock:   fc,
 	})
 	if err != nil {
+		_ = driveSvc.Close()
+		cryptoSvc.Close()
+		_ = store.Close()
 		t.Fatalf("backup.Create older schema: %v", err)
 	}
 	if created.Manifest.SchemaVersion != oldVersion {
 		t.Fatalf("archive schema = %d, want %d", created.Manifest.SchemaVersion, oldVersion)
 	}
-	if err := older.Instance.Close(); err != nil {
+	if err := driveSvc.Close(); err != nil {
+		t.Fatal(err)
+	}
+	cryptoSvc.Close()
+	if err := store.Close(); err != nil {
 		t.Fatal(err)
 	}
 
