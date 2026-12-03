@@ -7,11 +7,11 @@ test('Outbound SMTP saves loopback relay settings, sends a real test email via k
 
   await page.goto('/admin');
   const nav = page.getByRole('navigation', { name: 'Admin sections' });
-  await nav.getByRole('link', { name: 'Outbound SMTP', exact: true }).click();
-  await expect(page).toHaveURL(origin + '/admin/smtp');
+  await nav.getByRole('link', { name: 'Email delivery', exact: true }).click();
+  await expect(page).toHaveURL(origin + '/admin/email');
 
   const smtp = page.getByTestId('admin-smtp');
-  await expect(smtp.getByRole('heading', { name: 'Outbound SMTP' })).toBeVisible();
+  await expect(smtp.getByRole('heading', { name: 'Email delivery' })).toBeVisible();
   await expect(smtp.getByText('Not configured', { exact: true })).toBeVisible();
 
   const testSection = page.getByTestId('admin-smtp-test');
@@ -66,7 +66,7 @@ test('Outbound SMTP saves loopback relay settings, sends a real test email via k
 
   // Narrow viewport (< 768px) stays free of horizontal overflow.
   await page.setViewportSize({ width: 390, height: 844 });
-  await expect(smtp.getByRole('heading', { name: 'Outbound SMTP' })).toBeVisible();
+  await expect(smtp.getByRole('heading', { name: 'Email delivery' })).toBeVisible();
   const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
   expect(overflow).toBeLessThanOrEqual(1);
 });

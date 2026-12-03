@@ -18,7 +18,7 @@ test('Jobs screen shows live queue counts, retries a failed job via keyboard, ca
 
   await page.goto('/admin');
   const nav = page.getByRole('navigation', { name: 'Admin sections' });
-  await nav.getByRole('link', { name: 'Jobs', exact: true }).click();
+  await nav.getByRole('link', { name: 'Background jobs', exact: true }).click();
   await expect(page).toHaveURL(origin + '/admin/jobs');
 
   const jobs = page.getByTestId('admin-jobs');

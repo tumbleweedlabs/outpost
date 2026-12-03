@@ -77,7 +77,7 @@ function SenderName({ userID, person }: { userID: string; person: MailAddress })
       <strong className="mail-header-name">
         <MailPerson userID={userID} person={person}>{formatAddressDisplay(person)}</MailPerson>
       </strong>
-      {showAddress && name && <span className="mail-sender-address">{address}</span>}
+      {showAddress && name && <span className="mail-sender-address" title={address}>{address}</span>}
     </>
   );
 }
