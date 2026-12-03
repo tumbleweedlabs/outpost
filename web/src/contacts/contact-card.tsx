@@ -25,6 +25,8 @@ export const detailNames: Record<DetailChoice, string> = {
   NOTE: 'Note', TITLE: 'Job title', NICKNAME: 'Nickname',
 };
 
+const fieldOrder: Detail['kind'][] = ['EMAIL', 'TEL', 'ADR', 'URL'];
+
 export function detailName(detail: Detail) {
   return detailNames[detail.other_date ? 'X-ABDATE' : detail.kind];
 }
@@ -173,7 +175,11 @@ export function ContactCard({ userID, card, readOnly, busy, edit, remove, move }
     const display = detail.value.replace(/^tel:/i, '');
     return href ? [{ label: choice(detail, display), value: display, href }] : [];
   });
-  const fields = details.filter(({ kind }) => kind !== 'NOTE');
+  // Fields group by type: every email, then phones, addresses and websites, then the rest as entered.
+  const fields = details.filter(({ kind }) => kind !== 'NOTE')
+    .map((detail, index) => ({ detail, index, rank: fieldOrder.indexOf(detail.kind) }))
+    .sort((a, b) => (a.rank < 0 ? fieldOrder.length : a.rank) - (b.rank < 0 ? fieldOrder.length : b.rank) || a.index - b.index)
+    .map(({ detail }) => detail);
   const notes = details.filter(({ kind, value }) => kind === 'NOTE' && value);
   const subtitle = [card.organization !== name && card.organization, card.department].filter(Boolean).join(' · ');
   return (
