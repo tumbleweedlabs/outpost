@@ -1,6 +1,6 @@
 import { useInfiniteQuery, skipToken } from '@tanstack/react-query';
 import { X } from 'lucide-react';
-import { Fragment, useEffect, useState, type ReactNode } from 'react';
+import { Fragment, useEffect, useRef, useState, type ReactNode } from 'react';
 import { apiClient } from '../api/client';
 import { requireData } from '../api/result';
 import type { components, operations } from '../api/schema';
@@ -38,27 +38,35 @@ function splitWords(value: Highlighted): Highlighted[] {
   return words;
 }
 
-// matchLine is a hit's second line: the matched field, or its first email
-// when only the name matched. Several matching addresses each get their own
-// place, the matching ones first, instead of running together.
-export function matchLine(snippet: Highlighted | undefined, emails: string[]): Highlighted[] {
+// hitLine is a hit's second line. It starts as the Contact list's does, with
+// the company, else the first email, and adds the matched field when that is
+// something else. Several matching addresses each get their own place, the
+// matching ones first, instead of running together.
+export function hitLine(snippet: Highlighted | undefined, emails: string[], organization = '', name = ''): Highlighted[] {
+  const usual = organization && organization !== name ? organization : emails[0] ?? '';
+  const plain = (text: string): Highlighted => ({ text, spans: [] });
   if (!snippet || !splitHighlightedSegments(snippet).some(({ highlighted }) => highlighted)) {
-    return emails[0] ? [{ text: emails[0], spans: [] }] : [];
+    return usual ? [plain(usual)] : [];
   }
   const words = splitWords(snippet);
   const bare = (word: Highlighted) => word.text.replace(/^…|…$/g, '');
+  let matched = [snippet];
   if (words.length > 1 && words.every((word) => bare(word) === '' || bare(word).includes('@'))) {
-    const matched = words.filter((word) => word.spans?.length);
-    return matched.length ? matched : [snippet];
+    const hits = words.filter((word) => word.spans?.length);
+    if (hits.length) matched = hits;
   }
-  return [snippet];
+  // The match already shows the usual line, as a matching company or email does.
+  if (!usual || matched.some((part) => bare(part).includes(usual))) return matched;
+  return [plain(usual), ...matched];
 }
 
-export function validateContactSearch({ contact, q }: Record<string, unknown>): { contact?: string; q?: string } {
+export function validateContactSearch({ contact, q, books }: Record<string, unknown>): { contact?: string; q?: string; books?: 'all' } {
   const query = typeof q === 'number' && Number.isSafeInteger(q) ? String(q) : q;
   return {
     contact: typeof contact === 'string' && /^cnt_[0-9a-f-]{36}$/.test(contact) ? contact : undefined,
     q: typeof query === 'string' && query ? query.slice(0, 1024) : undefined,
+    // Ctrl+K's "See all in Contacts" searches every Address Book, as Ctrl+K did.
+    books: books === 'all' ? 'all' : undefined,
   };
 }
 
@@ -68,7 +76,7 @@ export function validateContactSearch({ contact, q }: Record<string, unknown>): 
  * without blanking, so typing never empties the pane. `onShowing` says when
  * results have taken the list's place.
  */
-export function ContactSearch({ userID, activeBook, draft, setDraft, books, moreBooks, selected, disabled, onSelect, onShowing, leading, trailing, placeholder = 'Name, company, email or phone' }: {
+export function ContactSearch({ userID, activeBook, draft, setDraft, books, moreBooks, allBooks = false, onAllBooksTaken, selected, disabled, onSelect, onShowing, leading, trailing, placeholder = 'Name, company, email or phone' }: {
   userID: string;
   /** The open Address Book, where a search starts. */
   activeBook: string;
@@ -76,6 +84,10 @@ export function ContactSearch({ userID, activeBook, draft, setDraft, books, more
   setDraft: (draft: string) => void;
   books: { id: string; name: string }[];
   moreBooks?: () => void;
+  /** Widens the scope to every Address Book, as a link from Ctrl+K asks. */
+  allBooks?: boolean;
+  /** Called once the widened scope is taken, so the link's ask can be dropped. */
+  onAllBooksTaken?: () => void;
   selected: string;
   disabled: boolean;
   onSelect: (id: string, book: string) => void;
@@ -87,7 +99,15 @@ export function ContactSearch({ userID, activeBook, draft, setDraft, books, more
 }) {
   const held = useHeldDeletes();
   // The scope starts at the open Address Book; "All Address Books" widens it.
-  const [bookChoice, setBookChoice] = useState<string>();
+  const [bookChoice, setBookChoice] = useState<string | undefined>(allBooks ? '' : undefined);
+  const takeAllBooks = useRef(onAllBooksTaken);
+  takeAllBooks.current = onAllBooksTaken;
+  useEffect(() => {
+    if (!allBooks) return;
+    setBookChoice('');
+    setGroupID('');
+    takeAllBooks.current?.();
+  }, [allBooks]);
   const bookID = bookChoice ?? activeBook;
   const [groupID, setGroupID] = useState('');
   const q = draft.trim();
@@ -111,6 +131,8 @@ export function ContactSearch({ userID, activeBook, draft, setDraft, books, more
 
   // Only when there is more than one Address Book to choose between.
   const manyBooks = books.length > 1 || !!moreBooks;
+  // A hit names its Address Book only when the search spans them all.
+  const showBook = manyBooks && bookID === '';
   // The last results that arrived stay up while the next ones load.
   const [shown, setShown] = useState<typeof results.data>();
   const fresh = ready ? results.data : undefined;
@@ -168,7 +190,7 @@ export function ContactSearch({ userID, activeBook, draft, setDraft, books, more
           {bookID && <>
             <select aria-label="Contact Group" value={selectedGroup}
               onChange={(event) => setGroupID(event.currentTarget.value)}>
-              <option value="">All Contact Groups</option>
+              <option value="">All groups</option>
               {groups.map((group) => <option key={group.id} value={group.id}>{group.name}</option>)}
             </select>
             {groupQuery.hasNextPage && <button type="button" disabled={groupQuery.isFetchingNextPage}
@@ -189,7 +211,7 @@ export function ContactSearch({ userID, activeBook, draft, setDraft, books, more
         {page && page.total_count > 0 && <ul className="contacts-hits">
           {hits.map((hit) => {
             const name = splitHighlightedSegments(hit.name_highlight).map(({ text }) => text).join('');
-            const line = matchLine(hit.snippet, hit.emails ?? []);
+            const line = hitLine(hit.snippet, hit.emails ?? [], hit.organization, name);
             return (
               <li key={hit.id}>
                 <button type="button" disabled={disabled} aria-current={selected === hit.id || undefined}
@@ -203,7 +225,7 @@ export function ContactSearch({ userID, activeBook, draft, setDraft, books, more
                         <HighlightedTextView value={part} />
                       </Fragment>)}
                     </bdi>}
-                    {manyBooks && <bdi className="contact-list-detail contacts-hit-book">{hit.address_book}</bdi>}
+                    {showBook && <bdi className="contact-list-detail contacts-hit-book">{hit.address_book}</bdi>}
                   </span>
                 </button>
               </li>

@@ -5162,6 +5162,8 @@ export interface components {
             emails: string[];
             id: string;
             name_highlight: components["schemas"]["HighlightedText"];
+            /** @description The Contact's company, or empty, so a hit can show it as the Contact list does. */
+            organization: string;
             snippet?: components["schemas"]["HighlightedText"];
         };
         ContactSearchResults: {

@@ -2145,6 +2145,10 @@
           "name_highlight": {
             "$ref": "#/components/schemas/HighlightedText"
           },
+          "organization": {
+            "description": "The Contact's company, or empty, so a hit can show it as the Contact list does.",
+            "type": "string"
+          },
           "snippet": {
             "$ref": "#/components/schemas/HighlightedText"
           }
@@ -2153,6 +2157,7 @@
           "id",
           "address_book_id",
           "address_book",
+          "organization",
           "name_highlight",
           "emails"
         ],
