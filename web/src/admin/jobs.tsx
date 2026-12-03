@@ -1,140 +1,243 @@
-import { RefreshCw } from 'lucide-react';
-import { useMemo, useState } from 'react';
-import { SelectField } from '../account/controls';
+import { type InfiniteData, useInfiniteQuery, useQueryClient } from '@tanstack/react-query';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { ActionError, SelectField } from '../account/controls';
 import { DateTime } from '../account/pagination';
+import { apiClient } from '../api/client';
+import { requireData } from '../api/result';
+import type { components } from '../api/schema';
+import type { ConnectionStatus } from '../realtime/events';
+import { startAdminEventStream } from './events';
 import './jobs.css';
 
-type JobState = 'failed' | 'queued' | 'running' | 'cancelled';
+type AdminJob = components['schemas']['AdminJob'];
+type AdminJobQueueCounts = components['schemas']['AdminJobQueueCounts'];
+type AdminJobsPage = components['schemas']['AdminJobsPage'];
+type AdminJobUpdatedEvent = components['schemas']['AdminJobUpdatedEvent'];
+type StateFilter = 'failed' | 'queued' | 'running' | 'cancelled' | 'succeeded' | 'all';
+type QueueFilter = 'all' | 'io' | 'maintenance';
 
-interface QueueSummary {
-  queue: string;
-  queued: number;
-  running: number;
-  failed: number;
-}
-
-interface PlaceholderJob {
-  id: string;
-  kind: string;
-  queue: string;
-  state: JobState;
-  attempts: number;
-  maxAttempts: number;
-  updatedAt: string;
-  errorSummary: string;
-}
-
-const INITIAL_JOBS: PlaceholderJob[] = [
-  {
-    id: 'job_01j8k201',
-    kind: 'mail.sync',
-    queue: 'mail-sync',
-    state: 'failed',
-    attempts: 3,
-    maxAttempts: 5,
-    updatedAt: '2026-12-02T22:08:00Z',
-    errorSummary: 'IMAP connection reset by peer while syncing folder [REDACTED]',
-  },
-  {
-    id: 'job_01j8k202',
-    kind: 'media.preview',
-    queue: 'media-preview',
-    state: 'failed',
-    attempts: 2,
-    maxAttempts: 3,
-    updatedAt: '2026-12-02T21:44:00Z',
-    errorSummary: 'poppler binary not found on PATH for PDF preview',
-  },
-  {
-    id: 'job_01j8k203',
-    kind: 'drive.scan',
-    queue: 'drive-index',
-    state: 'queued',
-    attempts: 0,
-    maxAttempts: 3,
-    updatedAt: '2026-12-02T22:15:00Z',
-    errorSummary: '—',
-  },
-  {
-    id: 'job_01j8k204',
-    kind: 'caldav.sync',
-    queue: 'mail-sync',
-    state: 'running',
-    attempts: 1,
-    maxAttempts: 5,
-    updatedAt: '2026-12-02T22:16:00Z',
-    errorSummary: '—',
-  },
-  {
-    id: 'job_01j8k205',
-    kind: 'backup.prune',
-    queue: 'maintenance',
-    state: 'queued',
-    attempts: 0,
-    maxAttempts: 3,
-    updatedAt: '2026-12-02T22:12:00Z',
-    errorSummary: '—',
-  },
+const DEFAULT_QUEUES: AdminJobQueueCounts[] = [
+  { queue: 'io', queued: 0, running: 0, failed: 0, cancelled: 0, succeeded: 0 },
+  { queue: 'maintenance', queued: 0, running: 0, failed: 0, cancelled: 0, succeeded: 0 },
 ];
 
-const QUEUE_NAMES = ['mail-sync', 'drive-index', 'media-preview', 'maintenance', 'search-reindex'] as const;
+function isAdminJob(value: unknown): value is AdminJob {
+  if (!value || typeof value !== 'object') return false;
+  const obj = value as Record<string, unknown>;
+  return typeof obj.id === 'string'
+    && typeof obj.kind === 'string'
+    && typeof obj.queue === 'string'
+    && typeof obj.status === 'string'
+    && typeof obj.attempts === 'number'
+    && typeof obj.max_attempts === 'number'
+    && typeof obj.updated_at === 'string';
+}
 
-export function AdminJobs({ userID: _userID }: { userID: string }) {
-  const [jobs, setJobs] = useState<PlaceholderJob[]>(INITIAL_JOBS);
-  const [stateFilter, setStateFilter] = useState<'all' | 'failed' | 'queued' | 'running'>('failed');
-  const [queueFilter, setQueueFilter] = useState<string>('all');
-  const [statusMessage, setStatusMessage] = useState('');
+function isAdminJobUpdatedEvent(value: unknown): value is AdminJobUpdatedEvent {
+  if (!value || typeof value !== 'object') return false;
+  const obj = value as Record<string, unknown>;
+  return isAdminJob(obj.job);
+}
 
-  const queues = useMemo<QueueSummary[]>(() => QUEUE_NAMES.map((queue) => {
-    let queued = 0;
-    let running = 0;
-    let failed = 0;
-    for (const job of jobs) {
-      if (job.queue !== queue) continue;
-      if (job.state === 'queued') queued += 1;
-      if (job.state === 'running') running += 1;
-      if (job.state === 'failed') failed += 1;
+function jobMatchesFilters(job: AdminJob, stateFilter: StateFilter, queueFilter: QueueFilter): boolean {
+  if (stateFilter !== 'all' && job.status !== stateFilter) return false;
+  if (queueFilter !== 'all' && job.queue !== queueFilter) return false;
+  return true;
+}
+
+function applyJobUpdateToPages(
+  current: InfiniteData<AdminJobsPage> | undefined,
+  job: AdminJob,
+  queues: AdminJobQueueCounts[] | null | undefined,
+  stateFilter: StateFilter,
+  queueFilter: QueueFilter,
+): InfiniteData<AdminJobsPage> | undefined {
+  if (!current || current.pages.length === 0) return current;
+  const matches = jobMatchesFilters(job, stateFilter, queueFilter);
+
+  const pages = current.pages.map((page, index) => {
+    const filtered = page.items.filter((item) => item.id !== job.id);
+    const nextQueues = queues && queues.length > 0 ? queues : page.queues;
+    if (index === 0 && matches) {
+      const nextItems = [job, ...filtered].sort((a, b) => {
+        if (a.updated_at !== b.updated_at) return a.updated_at > b.updated_at ? -1 : 1;
+        return a.id > b.id ? -1 : a.id < b.id ? 1 : 0;
+      });
+      return { ...page, queues: nextQueues, items: nextItems };
     }
-    return { queue, queued, running, failed };
-  }), [jobs]);
+    if (filtered.length !== page.items.length || nextQueues !== page.queues) {
+      return { ...page, queues: nextQueues, items: filtered };
+    }
+    return page;
+  });
 
-  const visibleJobs = useMemo(
-    () => jobs.filter((job) =>
-      (stateFilter === 'all' || job.state === stateFilter)
-      && (queueFilter === 'all' || job.queue === queueFilter)),
-    [jobs, stateFilter, queueFilter],
-  );
+  return { ...current, pages };
+}
 
-  function retryJob(id: string, kind: string) {
-    setJobs((current) => current.map((job) => (
-      job.id === id ? { ...job, state: 'queued', errorSummary: '—' } : job
-    )));
-    setStatusMessage(`Queued ${kind} (${id}) for retry (placeholder action).`);
+function streamStatusLabel(status: ConnectionStatus): string {
+  switch (status) {
+    case 'connected':
+      return 'Live updates active';
+    case 'reconnecting':
+      return 'Reconnecting to live updates…';
+    case 'closed':
+      return 'Live updates paused';
+    default:
+      return 'Connecting to live updates…';
   }
+}
 
-  function cancelJob(id: string, kind: string) {
-    setJobs((current) => current.map((job) => (
-      job.id === id ? { ...job, state: 'cancelled' } : job
-    )));
-    setStatusMessage(`Cancelled ${kind} (${id}) (placeholder action).`);
-  }
+export function AdminJobs({ userID }: { userID: string }) {
+  const queryClient = useQueryClient();
+  const [stateFilter, setStateFilter] = useState<StateFilter>('failed');
+  const [queueFilter, setQueueFilter] = useState<QueueFilter>('all');
+  const [streamStatus, setStreamStatus] = useState<ConnectionStatus>('connecting');
+  const [pendingJobs, setPendingJobs] = useState<Record<string, 'retry' | 'cancel'>>({});
+  const [actionError, setActionError] = useState<Error | null>(null);
+  const [statusMessage, setStatusMessage] = useState('');
+  const lastStatusRef = useRef('');
 
-  function enqueueReindex() {
-    const id = `job_01j8k${210 + jobs.length}`;
-    setJobs((current) => [
-      {
-        id,
-        kind: 'search.reindex',
-        queue: 'search-reindex',
-        state: 'queued',
-        attempts: 0,
-        maxAttempts: 1,
-        updatedAt: new Date().toISOString(),
-        errorSummary: '—',
+  const announceStatus = useCallback((message: string) => {
+    let next = message;
+    if (next === lastStatusRef.current) next += '\u00A0';
+    lastStatusRef.current = next;
+    setStatusMessage(next);
+  }, []);
+
+  const query = useInfiniteQuery({
+    queryKey: ['admin', 'jobs', userID, stateFilter, queueFilter],
+    initialPageParam: undefined as string | undefined,
+    queryFn: async ({ pageParam, signal }) => requireData(await apiClient.GET('/api/v1/admin/jobs', {
+      signal,
+      params: {
+        query: {
+          status: stateFilter === 'all' ? undefined : stateFilter,
+          queue: queueFilter === 'all' ? undefined : queueFilter,
+          cursor: pageParam,
+        },
       },
-      ...current,
-    ]);
-    setStatusMessage(`Queued search index rebuild (${id}) (placeholder action).`);
+    })),
+    getNextPageParam: (page) => (page.has_more ? page.next_cursor ?? undefined : undefined),
+  });
+
+  useEffect(() => {
+    const stop = startAdminEventStream({
+      status(next) {
+        setStreamStatus(next);
+      },
+      opened(reconnected) {
+        if (reconnected) {
+          void queryClient.invalidateQueries({ queryKey: ['admin', 'jobs', userID] });
+        }
+      },
+      event(ev) {
+        if (ev.event !== 'job.updated' || !ev.data) return;
+        let parsed: unknown;
+        try {
+          parsed = JSON.parse(ev.data);
+        } catch {
+          return;
+        }
+        if (!isAdminJobUpdatedEvent(parsed)) return;
+        for (const [key] of queryClient.getQueriesData<InfiniteData<AdminJobsPage>>({
+          queryKey: ['admin', 'jobs', userID],
+        })) {
+          const keyState = key[3] as StateFilter | undefined;
+          const keyQueue = key[4] as QueueFilter | undefined;
+          if (!keyState || !keyQueue) continue;
+          queryClient.setQueryData<InfiniteData<AdminJobsPage>>(
+            key,
+            (current) => applyJobUpdateToPages(current, parsed.job, parsed.queues, keyState, keyQueue),
+          );
+        }
+      },
+      ended() {
+        setStreamStatus('closed');
+      },
+    });
+    return stop;
+  }, [queryClient, userID]);
+
+  const queues = useMemo<AdminJobQueueCounts[]>(() => {
+    const fromQuery = query.data?.pages[0]?.queues;
+    if (fromQuery && fromQuery.length > 0) return fromQuery;
+    return DEFAULT_QUEUES;
+  }, [query.data]);
+
+  const items = useMemo<AdminJob[]>(() => {
+    const pages = query.data?.pages ?? [];
+    const seen = new Set<string>();
+    const merged: AdminJob[] = [];
+    for (const page of pages) {
+      for (const item of page.items) {
+        if (seen.has(item.id)) continue;
+        seen.add(item.id);
+        merged.push(item);
+      }
+    }
+    return merged;
+  }, [query.data]);
+
+  const queueOptions = useMemo(() => queues.map((q) => q.queue), [queues]);
+
+  async function retryJob(job: AdminJob) {
+    if (pendingJobs[job.id]) return;
+    setActionError(null);
+    setPendingJobs((prev) => ({ ...prev, [job.id]: 'retry' }));
+    const idempotencyKey = crypto.randomUUID();
+    try {
+      const updated = requireData(await apiClient.POST('/api/v1/admin/jobs/{id}/retry', {
+        params: {
+          path: { id: job.id },
+          header: { 'Idempotency-Key': idempotencyKey },
+        },
+      }));
+      queryClient.setQueryData<InfiniteData<AdminJobsPage>>(
+        ['admin', 'jobs', userID, stateFilter, queueFilter],
+        (current) => applyJobUpdateToPages(current, updated, undefined, stateFilter, queueFilter),
+      );
+      void queryClient.invalidateQueries({ queryKey: ['admin', 'jobs', userID] });
+      announceStatus(`Queued ${job.kind} (${job.id}) for retry.`);
+    } catch (error) {
+      setActionError(error instanceof Error ? error : new Error('Could not retry the job.'));
+    } finally {
+      setPendingJobs((prev) => {
+        const next = { ...prev };
+        delete next[job.id];
+        return next;
+      });
+    }
+  }
+
+  async function cancelJob(job: AdminJob) {
+    if (pendingJobs[job.id]) return;
+    setActionError(null);
+    setPendingJobs((prev) => ({ ...prev, [job.id]: 'cancel' }));
+    try {
+      const updated = requireData(await apiClient.POST('/api/v1/admin/jobs/{id}/cancel', {
+        params: {
+          path: { id: job.id },
+        },
+      }));
+      queryClient.setQueryData<InfiniteData<AdminJobsPage>>(
+        ['admin', 'jobs', userID, stateFilter, queueFilter],
+        (current) => applyJobUpdateToPages(current, updated, undefined, stateFilter, queueFilter),
+      );
+      void queryClient.invalidateQueries({ queryKey: ['admin', 'jobs', userID] });
+      announceStatus(
+        updated.status === 'cancelled'
+          ? `Cancelled ${job.kind} (${job.id}).`
+          : `Requested cancellation for ${job.kind} (${job.id}).`,
+      );
+    } catch (error) {
+      setActionError(error instanceof Error ? error : new Error('Could not cancel the job.'));
+    } finally {
+      setPendingJobs((prev) => {
+        const next = { ...prev };
+        delete next[job.id];
+        return next;
+      });
+    }
   }
 
   return (
@@ -143,11 +246,10 @@ export function AdminJobs({ userID: _userID }: { userID: string }) {
         <div className="admin-jobs-header">
           <div className="admin-jobs-heading">
             <h2 id="jobs-queues-title">Background jobs</h2>
-            <span className="admin-jobs-badge">Placeholder data</span>
           </div>
-          <button type="button" className="secondary-button" onClick={enqueueReindex}>
-            <RefreshCw size={14} aria-hidden="true" /> Rebuild search index
-          </button>
+          <span className="admin-jobs-stream-status" data-status={streamStatus}>
+            {streamStatusLabel(streamStatus)}
+          </span>
         </div>
 
         <p className="muted">
@@ -156,14 +258,15 @@ export function AdminJobs({ userID: _userID }: { userID: string }) {
 
         <div className="admin-jobs-queues" data-testid="admin-jobs-queues">
           {queues.map((summary) => {
-            const selected = queueFilter === summary.queue;
+            const queueValue = summary.queue as QueueFilter;
+            const selected = queueFilter === queueValue;
             return (
               <button
                 key={summary.queue}
                 type="button"
                 className="admin-jobs-queue-card"
                 aria-pressed={selected}
-                onClick={() => setQueueFilter(selected ? 'all' : summary.queue)}
+                onClick={() => setQueueFilter(selected ? 'all' : queueValue)}
               >
                 <span className="admin-jobs-queue-name">{summary.queue}</span>
                 <dl className="admin-jobs-queue-counts">
@@ -198,24 +301,36 @@ export function AdminJobs({ userID: _userID }: { userID: string }) {
               label="State"
               name="job_state"
               value={stateFilter}
-              onChange={(event) => setStateFilter(event.currentTarget.value as 'all' | 'failed' | 'queued' | 'running')}
+              onChange={(event) => setStateFilter(event.currentTarget.value as StateFilter)}
             >
               <option value="failed">Failed</option>
               <option value="queued">Queued</option>
               <option value="running">Running</option>
+              <option value="cancelled">Cancelled</option>
+              <option value="succeeded">Succeeded</option>
               <option value="all">All states</option>
             </SelectField>
             <SelectField
               label="Queue"
               name="job_queue"
               value={queueFilter}
-              onChange={(event) => setQueueFilter(event.currentTarget.value)}
+              onChange={(event) => setQueueFilter(event.currentTarget.value as QueueFilter)}
             >
               <option value="all">All queues</option>
-              {QUEUE_NAMES.map((queue) => <option key={queue} value={queue}>{queue}</option>)}
+              {queueOptions.map((queue) => <option key={queue} value={queue}>{queue}</option>)}
             </SelectField>
           </div>
         </search>
+
+        <ActionError error={query.error} />
+        <ActionError error={actionError} />
+        {query.error && items.length === 0 && (
+          <div>
+            <button type="button" className="secondary-button" onClick={() => void query.refetch()}>
+              Retry loading
+            </button>
+          </div>
+        )}
 
         <div
           className="admin-jobs-table-wrap"
@@ -237,48 +352,85 @@ export function AdminJobs({ userID: _userID }: { userID: string }) {
               </tr>
             </thead>
             <tbody>
-              {visibleJobs.length === 0 ? (
+              {query.isPending ? (
+                <tr>
+                  <td colSpan={7} className="muted">Loading jobs…</td>
+                </tr>
+              ) : items.length === 0 ? (
                 <tr>
                   <td colSpan={7} className="muted">No jobs match the selected filters.</td>
                 </tr>
-              ) : visibleJobs.map((job) => (
-                <tr key={job.id}>
-                  <th scope="row">{job.kind}</th>
-                  <td data-label="Queue">{job.queue}</td>
-                  <td data-label="State">
-                    <span className="admin-jobs-badge" data-state={job.state}>{job.state}</span>
-                  </td>
-                  <td data-label="Attempts">{job.attempts} / {job.maxAttempts}</td>
-                  <td data-label="Updated"><DateTime value={job.updatedAt} /></td>
-                  <td data-label="Error summary" className="admin-jobs-summary">{job.errorSummary}</td>
-                  <td data-label="Actions">
-                    <div className="admin-jobs-row-actions">
-                      {job.state === 'failed' && (
-                        <button
-                          type="button"
-                          className="secondary-button"
-                          aria-label={`Retry ${job.kind} ${job.id}`}
-                          onClick={() => retryJob(job.id, job.kind)}
-                        >
-                          Retry
-                        </button>
+              ) : items.map((job) => {
+                const pending = pendingJobs[job.id];
+                const cancelling = job.status === 'running' && job.cancel_requested;
+                return (
+                  <tr key={job.id}>
+                    <th scope="row">{job.kind}</th>
+                    <td data-label="Queue">{job.queue}</td>
+                    <td data-label="State">
+                      <span className="admin-jobs-badge" data-state={cancelling ? 'cancelling' : job.status}>
+                        {cancelling ? 'cancelling' : job.status}
+                      </span>
+                    </td>
+                    <td data-label="Attempts">{job.attempts} / {job.max_attempts}</td>
+                    <td data-label="Updated" className="admin-jobs-times">
+                      <DateTime value={job.updated_at} />
+                      {job.status === 'queued' && (
+                        <span className="admin-jobs-run-at">
+                          Runs <DateTime value={job.run_at} />
+                        </span>
                       )}
-                      {(job.state === 'queued' || job.state === 'running' || job.state === 'failed') && (
-                        <button
-                          type="button"
-                          className="secondary-button"
-                          aria-label={`Cancel ${job.kind} ${job.id}`}
-                          onClick={() => cancelJob(job.id, job.kind)}
-                        >
-                          Cancel
-                        </button>
-                      )}
-                    </div>
-                  </td>
-                </tr>
-              ))}
+                    </td>
+                    <td data-label="Error summary" className="admin-jobs-summary">
+                      {job.error_summary || '—'}
+                    </td>
+                    <td data-label="Actions">
+                      <div className="admin-jobs-row-actions">
+                        {job.status === 'failed' && (
+                          <button
+                            type="button"
+                            className="secondary-button"
+                            disabled={pending !== undefined}
+                            aria-label={`Retry ${job.kind} ${job.id}`}
+                            onClick={() => void retryJob(job)}
+                          >
+                            {pending === 'retry' ? 'Retrying…' : 'Retry'}
+                          </button>
+                        )}
+                        {(job.status === 'queued' || job.status === 'running') && (
+                          <button
+                            type="button"
+                            className="secondary-button"
+                            disabled={pending !== undefined || cancelling}
+                            aria-label={`Cancel ${job.kind} ${job.id}`}
+                            onClick={() => void cancelJob(job)}
+                          >
+                            {cancelling || pending === 'cancel' ? 'Cancelling…' : 'Cancel'}
+                          </button>
+                        )}
+                      </div>
+                    </td>
+                  </tr>
+                );
+              })}
             </tbody>
           </table>
+        </div>
+
+        <div className="admin-jobs-footer">
+          <span>
+            {query.isPending
+              ? 'Loading…'
+              : `Showing ${items.length} ${items.length === 1 ? 'job' : 'jobs'}`}
+          </span>
+          <button
+            type="button"
+            className="secondary-button"
+            disabled={!query.hasNextPage || query.isFetchingNextPage}
+            onClick={() => void query.fetchNextPage()}
+          >
+            {query.isFetchingNextPage ? 'Loading…' : 'Load more'}
+          </button>
         </div>
 
         <p role="status" className={statusMessage ? 'muted' : 'sr-only'}>{statusMessage}</p>
