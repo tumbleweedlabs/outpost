@@ -182,7 +182,7 @@ test.describe('Notes and standalone Drive Markdown', () => {
     await writeFile(join(root, 'Files', 'Reports', 'Ridgeline.txt'), 'Ridgeline file contents');
     await post(context, origin, '/auth/login', { identifier: admin.email, password: admin.password });
     await post(context, origin, '/drive/rescan');
-    await page.goto('/mail');
+    await page.goto('/settings');
     await expect(page.getByTestId('workspace-shell')).toBeVisible();
 
     const palette = page.getByRole('dialog', { name: 'Search and commands' });
@@ -234,7 +234,7 @@ test.describe('Notes and standalone Drive Markdown', () => {
     await post(context, origin, '/admin/users', regularUser);
     await post(context, origin, '/notes', { name: 'Private Observatory.md', content: 'Admin note body' });
     await post(context, origin, '/drive/rescan');
-    await page.goto('/mail');
+    await page.goto('/settings');
     await expect(page.getByTestId('workspace-shell')).toBeVisible();
 
     const palette = page.getByRole('dialog', { name: 'Search and commands' });

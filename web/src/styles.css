@@ -248,6 +248,12 @@
   .dialog-heading h2 { @apply text-sm; }
   .palette-field { @apply flex min-h-12 shrink-0 items-center gap-2 px-3.5; color: var(--text-secondary); }
   .palette-field input { @apply w-full min-w-0 bg-transparent py-2; color: var(--text-primary); }
+  .palette-scope {
+    @apply inline-flex flex-none cursor-pointer items-center gap-1 rounded-full ps-2.5 pe-2 py-0.5 text-xs font-medium;
+    color: var(--accent-text);
+    background: var(--selection-bg);
+  }
+  .palette-scope:hover { color: var(--text-primary); }
   .palette-results { @apply min-h-0 overflow-y-auto p-2; }
   .palette-results:empty { display: none; }
   .palette-empty { @apply px-3.5; color: var(--text-muted); }
