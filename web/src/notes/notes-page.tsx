@@ -1,5 +1,5 @@
 import { useMutation, useQueryClient } from '@tanstack/react-query';
-import { Outlet, useNavigate, useParams } from '@tanstack/react-router';
+import { Outlet, useNavigate, useParams, useRouter } from '@tanstack/react-router';
 import { BookOpen, ChevronDown, LayoutTemplate, SquarePen } from 'lucide-react';
 import { useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { apiClient } from '../api/client';
@@ -7,7 +7,7 @@ import { APIError, checkResponse, requireData } from '../api/result';
 import { EmptyState } from '../components/ui/empty-state';
 import { IconButton } from '../components/ui/icon-button';
 import { Popover } from '../components/ui/popover';
-import { closeToast, showToast } from '../components/ui/toast';
+import { showToast } from '../components/ui/toast';
 import { isIndexing, useListing } from '../drive/listing';
 import { DriveOrganizeDialog, runDriveAction } from '../drive/organize';
 import { canTransferTo } from '../drive/transfer';
@@ -39,6 +39,7 @@ const narrowQuery = '(width < 1100px)';
 export function NotesPage({ userID, search }: { userID: string; search: NoteSearchParams }) {
   const { noteId: noteID } = useParams({ strict: false });
   const navigate = useNavigate();
+  const router = useRouter();
   const queryClient = useQueryClient();
   const { canWrite, canDelete, readOnly } = useDriveUploads();
   const narrow = useMediaQuery(narrowQuery);
@@ -47,8 +48,7 @@ export function NotesPage({ userID, search }: { userID: string; search: NoteSear
   const [rowFocus, setRowFocus] = useState<string>();
   const [moving, setMoving] = useState<ListedNote>();
   const editor = useRef<NoteEditorHandle>(null);
-  /** Brings back the latest deleted note; Ctrl+Z in the list runs it, as does the toast's Undo. */
-  const lastUndo = useRef<(() => void) | null>(null);
+  const deleting = useRef(false);
   const [openFolders, setOpenFolders] = useState<Record<string, boolean>>({});
   const [pickerOpen, setPickerOpen] = useState(false);
   const [templateParent, setTemplateParent] = useState<string>();
@@ -148,9 +148,8 @@ export function NotesPage({ userID, search }: { userID: string; search: NoteSear
     onSuccess: refresh,
   });
 
-  /** `afterDelete` skips the unsaved-edits check, which the deleted note already passed. */
-  function openNote(id: string, afterDelete = false) {
-    return navigate({ to: '/notes/$noteId', params: { noteId: id }, search: { in: search.in }, replace: afterDelete, ignoreBlocker: afterDelete });
+  function openNote(id: string, replace = false) {
+    return navigate({ to: '/notes/$noteId', params: { noteId: id }, search: { in: search.in }, replace });
   }
 
   /** The note after this one in the list, or the one before it when it is last. */
@@ -172,12 +171,29 @@ export function NotesPage({ userID, search }: { userID: string; search: NoteSear
 
   /** `fromList`: the delete came from a list row, so focus moves on to the next row. */
   async function removeNote(note: { id: string; title: string }, fromList: boolean) {
-    const open = note.id === noteID;
-    if (open && editor.current && !(await editor.current.flush())) {
-      showToast({ message: 'Finish saving the note before deleting it.', tone: 'error' });
-      return;
+    if (deleting.current) return;
+    deleting.current = true;
+    try {
+      await trashNote(note, fromList);
+    } finally {
+      deleting.current = false;
     }
-    const next = neighbour(note.id);
+  }
+
+  async function trashNote(note: { id: string; title: string }, fromList: boolean) {
+    const open = note.id === noteID;
+    // Search results are not the folder list, so a deleted result has no neighbour to open.
+    const next = searching ? undefined : neighbour(note.id);
+    if (open) {
+      if (editor.current && !(await editor.current.flush())) {
+        showToast({ message: 'Finish saving the note before deleting it.', tone: 'error' });
+        return;
+      }
+      // Leave the note before it goes, through the usual unsaved-edits check,
+      // so nothing can be typed into it once it is in Trash.
+      await (next ? openNote(next, true) : navigate({ to: '/notes', search, replace: true }));
+      if (router.state.location.pathname.endsWith('/' + note.id)) return;
+    }
     let queued = false;
     try {
       const response = await apiClient.POST('/api/v1/drive/trash', { body: { item_ids: [note.id] } });
@@ -188,23 +204,13 @@ export function NotesPage({ userID, search }: { userID: string; search: NoteSear
       return;
     }
     void refresh();
-    if (open) void (next ? openNote(next, true) : navigate({ to: '/notes', search: { in: search.in }, replace: true, ignoreBlocker: true }));
     if (fromList && next) setRowFocus(next);
     if (queued) {
-      showToast({ message: 'Delete queued in Activity & Uploads.' });
+      // Storage finishes the delete later, so there is nothing to restore yet.
+      showToast({ message: 'Delete queued in Activity & Uploads.', detail: 'Restore it from Drive Trash if you need it back.' });
       return;
     }
-    let done = false;
-    let toastID = '';
-    const undo = () => {
-      if (done) return;
-      done = true;
-      if (lastUndo.current === undo) lastUndo.current = null;
-      closeToast(toastID);
-      void restoreNote(note, open);
-    };
-    lastUndo.current = undo;
-    toastID = showToast({ message: `Moved “${note.title}” to Trash`, action: { label: 'Undo', run: undo } });
+    showToast({ message: `Moved “${note.title}” to Trash`, action: { label: 'Undo', run: () => void restoreNote(note, open) } });
   }
 
   async function restoreNote(note: { id: string; title: string }, reopen: boolean) {
@@ -257,7 +263,7 @@ export function NotesPage({ userID, search }: { userID: string; search: NoteSear
         if (open && editor.current) editor.current.openMove();
         else setMoving(listed(note.id));
       } : undefined,
-      showInDrive: () => void navigate({ to: '/drive', search: { folder: note.parent_id || undefined } }),
+      showInDrive: () => void navigate({ to: '/drive', search: { folder: note.parent_id || undefined, preview: note.id } }),
       remove: canDelete ? () => void removeNote(note, fromList) : undefined,
     };
   }
@@ -353,14 +359,7 @@ export function NotesPage({ userID, search }: { userID: string; search: NoteSear
         onSort={(sort) => updateSearch({ ...search, sort }, true)} />}
       {root && (
         <nav ref={listNav} className="notes-list-nav" aria-label="Notes list" hidden={searching}
-          onScroll={(event) => { if (!searching) listScroll.current = event.currentTarget.scrollTop; }}
-          onKeyDown={(event) => {
-            // Ctrl+Z (⌘Z) in the list brings back the note it just deleted.
-            if (event.key.toLowerCase() !== 'z' || !(event.ctrlKey || event.metaKey) || event.shiftKey || event.altKey) return;
-            if (!lastUndo.current) return;
-            event.preventDefault();
-            lastUndo.current();
-          }}>
+          onScroll={(event) => { if (!searching) listScroll.current = event.currentTarget.scrollTop; }}>
           <NoteRows userID={userID} sort={prefs.sort} view={view} comfortable={prefs.layout === 'comfortable'} noteID={noteID}
             linkIn={linkIn} pin={(note) => pin.mutate(note)} pinPending={pin.isPending}
             startDrag={(event, note) => {

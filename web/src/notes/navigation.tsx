@@ -163,7 +163,8 @@ export function NoteRows({
             onKeyDown={(event) => {
               // Delete removes the focused row's note; on a Mac keyboard, ⌘⌫ does.
               if (event.key !== 'Delete' && !(event.key === 'Backspace' && event.metaKey)) return;
-              if (event.altKey || event.ctrlKey || event.shiftKey) return;
+              // A held key would go on to delete the row that gets focus next.
+              if (event.altKey || event.ctrlKey || event.shiftKey || event.repeat) return;
               const row = event.target instanceof Element ? event.target.closest<HTMLElement>('[data-note-id]') : null;
               const note = notes.find((item) => item.id === row?.dataset.noteId);
               const remove = note && actions(note).remove;

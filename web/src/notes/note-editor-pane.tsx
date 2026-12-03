@@ -14,6 +14,7 @@ import { DriveOrganizeDialog, runDriveAction } from '../drive/organize';
 import { toMarkdownFilename, type NoteDocument } from './api';
 import { useNoteSession } from './use-note-session';
 import { NoteConflictDiff } from './note-conflict-diff';
+import { leadingHeadingRange } from './frontmatter';
 import { NoteMenuButton, type NoteMenuActions } from './note-actions';
 import type { EditorMode } from './editor-buffer';
 import { NoteTemplateDialog } from './templates';
@@ -169,16 +170,12 @@ export function NoteEditorPane({
 
   function focusTitle() {
     const view = editorViewRef.current;
-    if (titleInBody && view && bodyTitle?.heading) {
-      // The heading that is the title: select its text, after the `# `.
-      for (let number = 1; number <= Math.min(view.state.doc.lines, 200); number++) {
-        const line = view.state.doc.line(number);
-        const match = /^#[ \t]+/.exec(line.text);
-        if (!match || line.text.slice(match[0].length).trim() !== bodyTitle.heading) continue;
-        view.dispatch({ selection: { anchor: line.from + match[0].length, head: line.to }, scrollIntoView: true });
-        view.focus();
-        return;
-      }
+    // The heading that is the title: select its text, without the `#` marks.
+    const heading = titleInBody && view ? leadingHeadingRange(view.state.doc.toString()) : null;
+    if (view && heading) {
+      view.dispatch({ selection: { anchor: heading.from, head: heading.to }, scrollIntoView: true });
+      view.focus();
+      return;
     }
     titleInputRef.current?.focus();
     titleInputRef.current?.select();
