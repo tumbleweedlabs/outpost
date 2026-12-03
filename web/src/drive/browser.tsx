@@ -8,6 +8,9 @@ import { APIError, checkResponse, requireData } from '../api/result';
 import { IconButton, IconToolbar } from '../components/ui/icon-button';
 import { Menu, MenuItem, MenuTrigger } from '../components/ui/menu';
 import { showToast } from '../components/ui/toast';
+
+/** Drive's trash and move toasts share one id, so the newest replaces the last. */
+const driveUndoToast = 'drive-undo';
 import { PillarLayout } from '../shell/pillar-frame';
 import { pillars } from '../shell/pillars';
 import { useShellState } from '../shell/state';
@@ -260,30 +263,42 @@ export function DriveBrowser({ userID, folder, view, file, preview, showHiddenPr
     await queryClient.invalidateQueries({ queryKey: ['drive', userID] });
     if (action.kind === 'trash') await queryClient.invalidateQueries({ queryKey: ['shares', userID] });
     if (action.kind === 'move' || action.kind === 'trash') setSelection({ location: selectionLocation, ids: new Set() });
-    // A toast leaves the list where it is; queued work and errors stay as notices.
-    if (outcome.undo) {
+    // A toast leaves the list where it is. Each one replaces the last, so an
+    // older Undo can never reverse a newer change to the same items.
+    if (outcome.toast) {
       setNotice('');
-      showToast({ message: outcome.message, detail: outcome.detail, action: { label: 'Undo', run: () => void undo(outcome.undo!) } });
+      const undo = outcome.undo;
+      showToast({
+        id: driveUndoToast, message: outcome.message, detail: outcome.detail,
+        action: undo && { label: 'Undo', run: () => void runUndo(undo) },
+      });
     } else {
       setNotice(outcome.message);
     }
   }
 
-  async function undo(run: () => Promise<void>) {
+  async function runUndo(run: () => Promise<string | void>) {
     try {
-      await run();
+      const note = await run();
+      if (note) showToast({ id: driveUndoToast, message: note });
     } catch (error) {
-      showToast({ tone: 'error', message: error instanceof APIError ? error.message : 'Could not undo that change.' });
+      showToast({ id: driveUndoToast, tone: 'error', message: error instanceof Error ? error.message : 'Could not undo that change.' });
     } finally {
       await queryClient.invalidateQueries({ queryKey: ['drive', userID] });
     }
   }
 
-  /** Delete moves the selection to Trash, only while focus is in the file list itself. */
+  /**
+   * Delete moves the selection to Trash, only while focus is on a selected
+   * row (its name, or the row itself) or on the list's scroll area: never
+   * from a text field, a toolbar button or another row's checkbox.
+   */
   function trashOnDelete(event: KeyboardEvent<HTMLElement>) {
     if (event.key !== 'Delete' || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
     const target = event.target as HTMLElement;
-    if (target.closest('input:not([type="checkbox"]), textarea, select, [contenteditable]:not([contenteditable="false"]), [role="menu"], dialog')) return;
+    const row = target.closest<HTMLElement>('[data-drive-item]');
+    const onList = target.matches('.drive-table-scroll, .drive-entry-list');
+    if (!onList && !(row && selected.has(row.dataset.driveItem ?? '') && !target.closest('input, button, textarea, [role="menu"]'))) return;
     if (!canDelete || busy || selectedItems.length === 0 || !canMutateSelection) return;
     event.preventDefault();
     void moveSelectionToTrash();
