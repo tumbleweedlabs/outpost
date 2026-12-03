@@ -21,12 +21,26 @@ export async function searchMailRequest(query: SearchQuery, signal: AbortSignal)
   return requireData(await apiClient.GET('/api/v1/mail/search', { params: { query }, signal }));
 }
 
-/** Reads the Email search (?q=) and a message to open (?message=) from the address bar. */
-export function validateMailSearch({ q, message }: Record<string, unknown>): { q?: string; message?: string } {
+/**
+ * The screen a phone shows over the list: the mailboxes, or the open message.
+ * Each is a history entry of its own, so Back returns to the list.
+ */
+export type MailPhoneScreen = 'mailboxes' | 'message';
+
+/**
+ * Reads the Email search (?q=), a message to open (?message=) and the phone
+ * screen (?view=) from the address bar.
+ */
+export function validateMailSearch({ q, message, view }: Record<string, unknown>): {
+  q?: string;
+  message?: string;
+  view?: MailPhoneScreen;
+} {
   const query = typeof q === 'number' && Number.isSafeInteger(q) ? String(q) : q;
   return {
     q: typeof query === 'string' && query ? query.slice(0, 1024) : undefined,
     message: typeof message === 'string' && messageIDPattern.test(message) ? message : undefined,
+    view: view === 'mailboxes' || view === 'message' ? view : undefined,
   };
 }
 

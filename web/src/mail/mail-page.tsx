@@ -4,19 +4,22 @@ import {
   AlertTriangle,
   ArrowLeft,
   ChevronDown,
+  ChevronLeft,
   ChevronRight,
   Mail,
   Paperclip,
   RefreshCw,
+  Search,
   Settings,
+  SquarePen,
   Star,
 } from 'lucide-react';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { preferencesQuery } from '../api/queries';
 import { useMailAccounts } from '../settings/mail';
 import { AccountReconnectHint } from './account-reconnect-hint';
 import { ComposeButton } from './compose/compose-button';
-import { openDraft, setComposeAccount, useCompose } from './compose/store';
+import { openCompose, openDraft, setComposeAccount, useCompose } from './compose/store';
 import { cannotSendReason } from './identities';
 import { PillarLayout } from '../shell/pillar-frame';
 import { pillars } from '../shell/pillars';
@@ -41,7 +44,15 @@ import { MailListEnd } from './list-end';
 import { MailHTMLBody } from './html-body';
 import { MailSourceDialog } from './source-dialog';
 import { IconButton } from '../components/ui/icon-button';
-import { MailActiveFilters, MailFilterButtons, MailSearchBox, MailSearchResults, useMailSearch, type MailSearchLink } from './search';
+import {
+  MailActiveFilters,
+  MailFilterButtons,
+  MailSearchBox,
+  MailSearchResults,
+  useMailSearch,
+  type MailPhoneScreen,
+  type MailSearchLink,
+} from './search';
 import { MailLayoutPicker, useMailLayout } from './reading-layout';
 import { configuredShortcuts, type ShortcutActionId } from '../shortcuts/registry';
 import { useShortcuts } from '../shortcuts/use-shortcuts';
@@ -58,8 +69,9 @@ import { OutboxNavItem } from './outbox/outbox-nav';
 import { OutboxView } from './outbox/outbox-view';
 import { DraftsView } from './drafts/drafts-view';
 import { useDraftsView } from './drafts/drafts';
-import { isStackedViewport, MailReadingSplit } from './reading-split';
-import { InlineReply, MessageReplyButtons, ReplyShortcuts } from './compose/reply';
+import { isStackedViewport, MailReadingSplit, useStackedViewport } from './reading-split';
+import { useRowGestures } from './row-gestures';
+import { InlineReply, MessageReplyButtons, ReplyShortcuts, type ReplySource } from './compose/reply';
 import {
   allInboxesUnread as countAllInboxesUnread,
   defaultMailSelection,
@@ -158,7 +170,24 @@ function messageRow(m: MailMessageSummary): ListRow {
   };
 }
 
-export function MailPage({ userID, query: filter, onQueryChange: setFilter, openMessageID, onMessageOpened }: { userID: string } & MailSearchLink) {
+export function MailPage({
+  userID,
+  query: filter,
+  onQueryChange: setFilter,
+  openMessageID,
+  onMessageOpened,
+  phoneScreen,
+  onPhoneScreen,
+}: {
+  userID: string;
+  /** The screen a phone shows over the list, from the address. */
+  phoneScreen?: MailPhoneScreen;
+  /** Shows a phone screen as a new history entry, or leaves one. */
+  onPhoneScreen: (screen: MailPhoneScreen | undefined, how: 'push' | 'replace' | 'back') => void;
+} & MailSearchLink) {
+  // Below 768px Mail shows one screen at a time: mailboxes, list, message.
+  const phone = useStackedViewport();
+  const [phoneSearchOpen, setPhoneSearchOpen] = useState(() => filter.trim() !== '');
   // null until the User picks a view, so Mail opens on the default one.
   const [pickedSelection, setSelection] = useState<MailSelection | null>(null);
   const [selectedMessageID, setSelectedMessageID] = useState<string | null>(null);
@@ -646,6 +675,7 @@ export function MailPage({ userID, query: filter, onQueryChange: setFilter, open
   }, overlay !== null || outboxOpen || scheduledOpen || folderDialog !== null || moveRows !== null, emailShortcuts);
 
   function selectView(next: MailSelection) {
+    leavePhoneScreen('mailboxes');
     setOutboxOpen(false);
     setSelection(next);
     setSelectedMessageID(null);
@@ -708,6 +738,97 @@ export function MailPage({ userID, query: filter, onQueryChange: setFilter, open
   const activeAccount = activeMessage ? accountsByID.get(activeMessage.account_id) : undefined;
   const isReading = selectedSummary !== null;
   const searchBox = <MailSearchBox value={filter} onChange={setFilter} />;
+
+  // Each phone screen over the list is a history entry, so the header arrow,
+  // the browser's Back and the back gesture all return to the list as it was.
+  const pushedScreen = useRef<MailPhoneScreen | null>(null);
+  const lastPhoneScreen = useRef(phoneScreen);
+  function showPhoneScreen(screen: MailPhoneScreen) {
+    pushedScreen.current = screen;
+    onPhoneScreen(screen, phoneScreen ? 'replace' : 'push');
+  }
+  /** Leaves `screen` when it is showing: back, when Mail added it to history. */
+  function leavePhoneScreen(screen: MailPhoneScreen) {
+    if (phoneScreen !== screen) return;
+    if (pushedScreen.current === screen) onPhoneScreen(undefined, 'back');
+    else onPhoneScreen(undefined, 'replace');
+    pushedScreen.current = null;
+  }
+  useEffect(() => {
+    const last = lastPhoneScreen.current;
+    lastPhoneScreen.current = phoneScreen;
+    if (!phone) {
+      if (phoneScreen) onPhoneScreen(undefined, 'replace');
+      pushedScreen.current = null;
+      return;
+    }
+    if (last === 'message' && phoneScreen !== 'message' && isReading) {
+      // Back from the message.
+      setSelectedMessageID(null);
+      setSourceOpen(false);
+    } else if (phoneScreen === 'message' && !isReading) {
+      // The message closed in Mail: Back to list, Archive, Trash.
+      leavePhoneScreen('message');
+    } else if (isReading && phoneScreen !== 'message' && last !== 'message') {
+      showPhoneScreen('message');
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [phone, phoneScreen, isReading]);
+  const screen = !phone ? undefined : phoneScreen === 'mailboxes' ? 'mailboxes' : isReading ? 'message' : 'list';
+  // On a phone the page itself scrolls. The list keeps its place while a
+  // message or the mailboxes are on screen, and those open at the top.
+  const listScrollY = useRef(0);
+  const shownScreen = useRef(screen);
+  useEffect(() => {
+    if (screen !== 'list') return;
+    // Hiding the list scrolls the page to the top; that is not the list's place.
+    const remember = () => {
+      if (shownScreen.current === 'list') listScrollY.current = window.scrollY;
+    };
+    window.addEventListener('scroll', remember, { passive: true });
+    return () => window.removeEventListener('scroll', remember);
+  }, [screen]);
+  const shownStep = useRef(phoneScreen);
+  useLayoutEffect(() => {
+    const was = shownScreen.current;
+    const step = shownStep.current;
+    shownScreen.current = screen;
+    shownStep.current = phoneScreen;
+    // The screen changed, or the history step that goes with it landed.
+    if (!was || (was === screen && step === phoneScreen)) return;
+    const top = screen === 'list' ? listScrollY.current : 0;
+    window.scrollTo(0, top);
+    // The router puts the page at the top after each history step; put it
+    // back once that is done.
+    const frame = requestAnimationFrame(() => window.scrollTo(0, top));
+    return () => cancelAnimationFrame(frame);
+  }, [screen, phoneScreen]);
+
+  // The mailboxes screen is the sidebar, so it shows even when the sidebar
+  // was hidden on a wider screen.
+  const sidebarOpen = useShellState((s) => s.sidebarOpen);
+  const setSidebarOpen = useShellState((s) => s.setSidebarOpen);
+  useEffect(() => {
+    if (screen === 'mailboxes' && !sidebarOpen) setSidebarOpen(true);
+  }, [screen, sidebarOpen, setSidebarOpen]);
+  const mailboxesButton = (
+    <button type="button" className="mail-mailboxes-button" onClick={() => showPhoneScreen('mailboxes')}>
+      <ChevronLeft size={20} aria-hidden="true" />
+      <span>Mailboxes</span>
+    </button>
+  );
+
+  // On a phone, a swipe archives a row and a long press starts selecting.
+  const rowGestures = useRowGestures({
+    enabled: phone,
+    onSwipe: (id) => {
+      const row = visibleRows.find((r) => r.id === id);
+      if (row) runAction('archive', [row], availableActions(row.folderRole ?? actionScopeRole));
+    },
+    onLongPress: (id) => checked.toggle(id, false),
+  });
+  const phoneBar = (messages: readonly ReplySource[]) =>
+    phone && selectedSummary ? { userID, threadID: selectedSummary.id, messages } : undefined;
 
   return (
     <PillarLayout
@@ -808,7 +929,10 @@ export function MailPage({ userID, query: filter, onQueryChange: setFilter, open
             </nav>
           )}
 
-          <OutboxNavItem userID={userID} active={outboxOpen} onSelect={() => setOutboxOpen(true)} />
+          <OutboxNavItem userID={userID} active={outboxOpen} onSelect={() => {
+            leavePhoneScreen('mailboxes');
+            setOutboxOpen(true);
+          }} />
 
           <div className="mail-sidebar-footer">
             <Link to="/settings/mail" className="mail-settings-link" data-testid="mail-settings-link">
@@ -819,7 +943,7 @@ export function MailPage({ userID, query: filter, onQueryChange: setFilter, open
         </div>
       }
     >
-      <div className="work-surface mail-surface" data-testid="mail-surface">
+      <div className="work-surface mail-surface" data-testid="mail-surface" data-mail-screen={screen}>
         {accountsQuery.isSuccess && accounts.length === 0 ? (
           <div className="mail-empty-onboarding" data-testid="mail-no-accounts">
             <div className="empty-state">
@@ -834,11 +958,11 @@ export function MailPage({ userID, query: filter, onQueryChange: setFilter, open
             </div>
           </div>
         ) : outboxOpen && !search.active ? (
-          <OutboxView userID={userID} search={searchBox} />
+          <OutboxView userID={userID} search={searchBox} mailboxes={mailboxesButton} />
         ) : scheduledOpen ? (
-          <ScheduledView userID={userID} accounts={accounts} zone={zone} search={searchBox} />
+          <ScheduledView userID={userID} accounts={accounts} zone={zone} search={searchBox} mailboxes={mailboxesButton} />
         ) : draftsOpen ? (
-          <DraftsView userID={userID} accounts={accounts} title={headingLabel} search={searchBox}
+          <DraftsView userID={userID} accounts={accounts} title={headingLabel} search={searchBox} mailboxes={mailboxesButton}
             accountID={selection.kind === 'folder' ? folders.find((f) => f.id === selection.id)?.account_id : undefined} />
         ) : (
           <MailReadingSplit
@@ -846,7 +970,12 @@ export function MailPage({ userID, query: filter, onQueryChange: setFilter, open
             reading={isReading}
             list={
               <section className="mail-list-pane" aria-label="Message list" data-testid="mail-list-pane">
-                <header className="mail-list-header" data-selecting={checked.ids.size > 0 ? '' : undefined}>
+                <header
+                  className="mail-list-header"
+                  data-selecting={checked.ids.size > 0 ? '' : undefined}
+                  data-searching={phoneSearchOpen ? '' : undefined}
+                >
+                  {mailboxesButton}
                   <SelectAllCheckbox
                     selected={checked.ids.size}
                     total={visibleRows.length}
@@ -855,8 +984,28 @@ export function MailPage({ userID, query: filter, onQueryChange: setFilter, open
                   />
                   {/* The sidebar marks the open folder, so the list's own
                       name is for screen readers; its top row is the search. */}
-                  <h2 className="sr-only">{search.active ? 'Search results' : headingLabel}</h2>
+                  <h2 className="mail-list-heading">{search.active ? 'Search results' : headingLabel}</h2>
                   {searchBox}
+                  <button
+                    type="button"
+                    className="mail-search-cancel"
+                    onClick={() => {
+                      setFilter('');
+                      setPhoneSearchOpen(false);
+                    }}
+                  >
+                    Cancel
+                  </button>
+                  <IconButton
+                    icon={Search}
+                    label="Search mail"
+                    size={18}
+                    className="mail-search-open"
+                    onClick={() => {
+                      setPhoneSearchOpen(true);
+                      requestAnimationFrame(() => document.getElementById('pillar-filter')?.focus());
+                    }}
+                  />
                   <MailFilterButtons value={filter} onChange={setFilter} />
                   <MailLayoutPicker
                     prefs={readingLayout}
@@ -875,6 +1024,13 @@ export function MailPage({ userID, query: filter, onQueryChange: setFilter, open
                     className={syncAccount.isPending ? 'mail-sync-button mail-spinning' : 'mail-sync-button'}
                     disabled={syncAccount.isPending || accounts.length === 0}
                     onClick={handleSyncAll}
+                  />
+                  <IconButton
+                    icon={SquarePen}
+                    label="Compose"
+                    size={18}
+                    className="mail-compose-icon"
+                    onClick={() => void openCompose()}
                   />
                 </header>
                 <MailActiveFilters value={filter} onChange={setFilter} />
@@ -953,7 +1109,8 @@ export function MailPage({ userID, query: filter, onQueryChange: setFilter, open
                             className="mail-row-item"
                             data-row-id={row.id}
                             data-selected={checked.has(row.id) ? 'true' : undefined}
-                            draggable
+                            {...rowGestures(row.id, availableActions(row.folderRole ?? actionScopeRole).has('archive'))}
+                            draggable={!phone}
                             onDragStart={(e) => {
                               // The row item is what drags: Chromium starts no drag from a
                               // button. Dragging a checked row moves every checked row.
@@ -980,7 +1137,10 @@ export function MailPage({ userID, query: filter, onQueryChange: setFilter, open
                               aria-current={isSelected ? 'true' : undefined}
                               onMouseDown={keepTextOnShift}
                               onClick={(event) => {
-                                if (!checkOnClick(event, row.id, checked, selectedSummary?.id ?? null)) handleSelectMessage(row.id);
+                                if (checkOnClick(event, row.id, checked, selectedSummary?.id ?? null)) return;
+                                // While selecting on a phone, a tap checks the row.
+                                if (phone && checked.ids.size > 0) checked.toggle(row.id, false);
+                                else handleSelectMessage(row.id);
                               }}
                             >
                               <span className="mail-row-top">
@@ -1046,6 +1206,7 @@ export function MailPage({ userID, query: filter, onQueryChange: setFilter, open
                     showAccount={showMultipleAccounts}
                     bar={(reader) => (
                       <MailThreadBar
+                        phone={phoneBar(reader.messages)}
                         label="Conversation actions"
                         available={selectedRow ? readerActions : new Set()}
                         flagged={selectedRow?.isFlagged ?? false}
@@ -1081,6 +1242,7 @@ export function MailPage({ userID, query: filter, onQueryChange: setFilter, open
                         <span>Back to list</span>
                       </button>
                       <MailThreadBar
+                        phone={phoneBar(activeMessage ? [activeMessage] : [])}
                         label="Message actions"
                         available={selectedRow || activeMessage ? readerActions : new Set()}
                         flagged={activeMessage?.is_flagged ?? selectedRow?.isFlagged ?? false}
