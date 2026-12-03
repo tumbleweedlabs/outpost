@@ -61,8 +61,10 @@ export function providerName(provider?: string) {
 /** Account kinds listed under Calendar accounts rather than subscriptions. */
 export const accountKinds = ['caldav', 'google'];
 
+export type OAuthReturn = { grant: string; provider: Provider | ''; reauthorized: string; error: string };
+
 /** Reads and clears the OAuth callback result from the address bar once. */
-function useOAuthReturn() {
+export function useOAuthReturn(): OAuthReturn {
   const [params] = useState(() => {
     const search = new URLSearchParams(window.location.search);
     const result = {
@@ -84,17 +86,10 @@ const oauthMessages: Record<string, string> = {
   account: 'You signed in with a different Google account. Reauthorize with the account this connection follows, or connect the other account separately.',
 };
 
-export function ConnectCalendarAccount({ userID }: { userID: string }) {
-  const returned = useOAuthReturn();
-  const notice = returned.error ? (oauthMessages[returned.error] ?? 'The provider sign-in failed. Try again.') :
-    returned.reauthorized ? 'Reauthorized. Sync resumed.' : '';
-  return <>
-    <p>Follow calendars and address books from iCloud, Google, Fastmail, or another CalDAV or CardDAV server.
-      Changes you make to Google and CalDAV Calendars and CardDAV Address Books in Outpost are sent back to the provider, unless you make
-      the account, a Calendar or an Address Book read only.</p>
-    <p role="status">{notice}</p>
-    <ConnectAccountForm userID={userID} grant={returned.grant} grantProvider={returned.provider} />
-  </>;
+/** What the page says after a provider sign-in that did not end in the Add account dialog. */
+export function oauthReturnNotice(returned: OAuthReturn) {
+  if (returned.error) return oauthMessages[returned.error] ?? 'The provider sign-in failed. Try again.';
+  return returned.reauthorized ? 'Signed in again. Sync resumed.' : '';
 }
 
 function useOAuthChoices() {
@@ -111,7 +106,13 @@ async function startOAuth(applicationID: string, connectionID?: string) {
   window.location.assign(result.authorization_url);
 }
 
-function ConnectAccountForm({ userID, grant, grantProvider }: { userID: string; grant: string; grantProvider: Provider | '' }) {
+/**
+ * The Add account dialog's body: choose a provider and sign in, then choose
+ * the calendars and address books to follow.
+ */
+export function ConnectAccountForm({ userID, grant, grantProvider, connected }: {
+  userID: string; grant: string; grantProvider: Provider | ''; connected: (name: string) => void;
+}) {
   const client = useQueryClient();
   const choices = useOAuthChoices();
   const [provider, setProvider] = useState<Provider>(grantProvider || 'icloud');
@@ -120,7 +121,6 @@ function ConnectAccountForm({ userID, grant, grantProvider }: { userID: string; 
     calendars: Discovered[]; books: DiscoveredBook[]; account: Record<string, string>; google: boolean;
     contactsAccess?: ContactsAccess; contactsDetail?: string;
   }>();
-  const [added, setAdded] = useState(false);
   const action = useAction();
   const retryKey = useRef<string | undefined>(undefined);
   const guideID = useId();
@@ -151,11 +151,11 @@ function ConnectAccountForm({ userID, grant, grantProvider }: { userID: string; 
   // Move focus to the calendar list once discovery shows it.
   useEffect(() => { if (found) pickedHeading.current?.focus(); }, [found]);
 
+  // The sign-in form stays mounted behind the picker, so Back keeps what was typed.
   return <>
-    <form className="account-form" method="post" action={discoverPath} aria-labelledby="connect-title"
-      onChange={() => { setFound(undefined); setAdded(false); }}
+    <form className="account-form sync-connect-form" method="post" action={discoverPath} aria-label="Connect an account"
+      hidden={!!found}
       onSubmit={submit((data) => {
-        setAdded(false);
         void action.run(async () => {
           if (method !== 'password') {
             await startOAuth(method);
@@ -167,15 +167,16 @@ function ConnectAccountForm({ userID, grant, grantProvider }: { userID: string; 
           }, false);
         });
       })}>
-      <h4 id="connect-title">Connect an account</h4>
-      <fieldset disabled={action.pending}>
+      <p>Follow calendars and address books from iCloud, Google, Fastmail, or another CalDAV or CardDAV server.
+        Changes you make in Outpost go back to the provider unless you make them read only.</p>
+      <fieldset className="sync-provider-choices" disabled={action.pending}>
         <legend>Provider</legend>
         {providers.map((choice) => <label key={choice.id}>
           <input type="radio" name="provider" value={choice.id} checked={provider === choice.id}
             aria-describedby={guideID} onChange={() => { setProvider(choice.id); setMethod('password'); }} /> {choice.name}
         </label>)}
       </fieldset>
-      <p id={guideID}>{guide.guide}</p>
+      <p id={guideID} className="muted">{guide.guide}</p>
       {google && choices.isSuccess && oauthChoices.length === 0 &&
         <p role="status">Google sign-in is not set up yet. Ask an Admin to add it under Provider sign-in (OAuth).</p>}
       {oauthChoices.length > 0 && <fieldset disabled={action.pending}>
@@ -200,7 +201,6 @@ function ConnectAccountForm({ userID, grant, grantProvider }: { userID: string; 
       </button>
       {action.pending && <p role="status">Contacting the provider…</p>}
       {!found && <ActionError error={action.error} />}
-      <p role="status">{added ? 'Account connected. First sync queued.' : ''}</p>
     </form>
     {found && <form className="account-form" method="post" action={found.google ? googleConnectPath : connectPath}
       aria-labelledby="pick-title" onSubmit={submit((data) => void action.run(async () => {
@@ -213,9 +213,8 @@ function ConnectAccountForm({ userID, grant, grantProvider }: { userID: string; 
           } as never,
           params: { header: { 'Idempotency-Key': retryKey.current ??= newIdempotencyKey() } },
         }));
-        setFound(undefined);
-        setAdded(true);
         await refreshSynced(client, userID);
+        connected(found.account.username || providerName(found.google ? 'google' : provider));
       }))}>
       <h4 id="pick-title" ref={pickedHeading} tabIndex={-1}>
         Found {plural(found.calendars.length, 'calendar')}{found.books.length > 0 && ' and ' + plural(found.books.length, 'address book')}

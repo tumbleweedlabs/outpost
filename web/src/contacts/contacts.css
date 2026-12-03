@@ -276,10 +276,6 @@
   font-size: .8125rem;
   color: var(--text-secondary);
 }
-.contacts-surface .contacts-list-meta .contacts-select-toggle[aria-pressed="true"] {
-  color: var(--accent-text);
-  font-weight: 600;
-}
 .contact-photo-dialog:modal {
   inline-size: min(26rem, calc(100% - 2rem));
   max-block-size: calc(100dvh - 2rem);
@@ -545,7 +541,8 @@
 .contacts-nav-more[data-popup-open] {
   opacity: 1;
 }
-@media (hover: none) {
+/* Touch has no hover, and the phone's Lists sheet is used by touch. */
+@media (hover: none), (width < 768px) {
   .contacts-nav-more {
     opacity: 1;
   }
@@ -801,7 +798,7 @@
   display: grid;
   gap: .25rem;
 }
-.contact-edit-field label, .contact-edit-row-name {
+.contact-edit-field label, .contact-edit-row-name, .contact-edit-group-name {
   font-size: .8125rem;
   color: var(--text-muted);
 }
@@ -834,6 +831,11 @@
 .contact-edit-label {
   grid-area: label;
   min-inline-size: 0;
+}
+/* The label's suggestions open as it is focused; Chrome's own arrow for them
+   shows as a raw black ▼ on a phone. */
+.contact-edit-label::-webkit-calendar-picker-indicator {
+  display: none;
 }
 .contact-edit-row > :is(input:not(.contact-edit-label), textarea, .contact-edit-address) {
   grid-area: value;
@@ -917,54 +919,51 @@
 }
 }
 
-/* With rows checked, one bar holds what you can do with them. */
+/* With rows checked, one bar takes the place of the count row: the count,
+   the actions as icons, ⋯ for the rest and Done. It never wraps. */
 @layer components.contacts {
   .contact-bulk-bar {
     display: flex;
-    flex-wrap: wrap;
+    flex-wrap: nowrap;
     align-items: center;
-    gap: .375rem;
-    margin-block-end: .5rem;
-    padding: .375rem .375rem .375rem .75rem;
+    gap: .125rem;
+    min-block-size: 2.5rem;
+    margin-block-end: .25rem;
+    padding-inline: .75rem .25rem;
     border: 1px solid var(--selection-border);
     border-radius: .75rem;
     background: var(--selection-bg);
   }
-  /* The count, More and Clear on top; the actions on a row of their own. */
   .contact-bulk-bar > p[role="status"] {
-    flex: 1 0 auto;
+    flex: 1 1 auto;
+    min-inline-size: 0;
     margin: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
     font-size: .875rem;
     font-weight: 600;
   }
-  .contact-bulk-bar > .contact-bulk-button {
-    order: 1;
-  }
-  .contact-bulk-bar > .contact-bulk-note, .contact-bulk-bar > [role="alert"] {
-    order: 2;
-  }
-  .contact-bulk-break {
-    order: 1;
-    flex-basis: 100%;
-  }
-  .contacts-surface .contact-bulk-button {
-    display: inline-flex;
-    align-items: center;
-    gap: .375rem;
+  .contacts-surface .contact-bulk-bar .ui-icon-button {
     min-height: 2rem;
-    padding-inline: .5rem;
-    border-radius: 999px;
-    font-size: .8125rem;
-    white-space: nowrap;
+    padding-inline: .375rem;
   }
-  .contacts-surface .contact-bulk-button[data-tone="danger"] {
+  .contacts-surface .contact-bulk-bar .ui-icon-button[data-tone="danger"]:not(:disabled) {
     color: var(--status-err);
   }
-  .contact-bulk-note {
-    flex-basis: 100%;
-    margin: 0;
+  .contacts-surface .contact-bulk-done {
+    flex: none;
+    min-height: 2rem;
+    margin-inline-start: .25rem;
+    padding-inline: .625rem;
     font-size: .8125rem;
-    color: var(--text-muted);
+    font-weight: 600;
+    color: var(--accent-text);
+  }
+  @media (pointer: coarse) {
+    .contacts-surface .contact-bulk-bar .ui-icon-button {
+      min-width: 44px;
+    }
   }
 }
 
@@ -1028,14 +1027,35 @@
     .contacts-list-scroll[data-page-scroll] li > button {
       scroll-margin-block: 1.75rem calc(var(--tab-bar-size, 0px) + .5rem);
     }
+    /* The index fills the part of the screen the list shows in: from the
+       list's top, or the screen's once that scrolls away, to the tab bar. */
     .contacts-list-scroll[data-page-scroll] ~ .contacts-letter-index {
-      position: sticky;
-      top: 0;
-      align-self: flex-start;
-      block-size: calc(100dvh - var(--tab-bar-size, 0px));
+      position: fixed;
+      inset-block: var(--index-top, 0px) var(--tab-bar-size, 0px);
+      inset-inline-end: 0;
+      z-index: 3;
+      padding-block: .25rem;
     }
-    .contacts-back {
-      margin-inline-start: -.5rem;
+    .contacts-list-frame:has(.contacts-letter-index) .contacts-list-scroll[data-page-scroll] {
+      margin-inline-end: 1.25rem;
+    }
+    /* A phone card puts Edit and ⋯ on the back arrow's row. */
+    .contacts-detail:has(> .contacts-back) {
+      position: relative;
+    }
+    .contacts-detail:has(> .contacts-back) .contact-card-tools {
+      position: absolute;
+      inset-block-start: .5rem;
+      inset-inline-end: .75rem;
+      min-block-size: 44px;
+    }
+    .contacts-detail:has(> .contacts-back) .contact-card-head {
+      grid-template-columns: auto minmax(0, 1fr);
+    }
+    .contacts-surface .contacts-back {
+      min-width: 44px;
+      min-height: 44px;
+      margin-inline-start: -.75rem;
       margin-block-end: .25rem;
     }
     .contacts-surface .contact-quick-action {

@@ -1,4 +1,4 @@
-import { admin, connectLocalBridgeMailAccount, expect, post, test } from './instance';
+import { admin, connectLocalBridgeMailAccount, expect, openSyncInstanceSettings, post, test } from './instance';
 
 // The smoke Instance and the browser must never reach Microsoft. The real
 // backend starts each sign-in; a page route reads the Microsoft address it
@@ -33,6 +33,7 @@ test('sets up Microsoft 365 sign-in, handles a cancelled sign-in, and adds a Mai
   // Admin: Microsoft's endpoints and the IMAP and SMTP scopes are filled in.
   const scopes = 'https://outlook.office.com/IMAP.AccessAsUser.All https://outlook.office.com/SMTP.Send offline_access';
   await page.goto('/settings/sync-dav');
+  await openSyncInstanceSettings(page);
   const oauth = page.getByRole('region', { name: 'Provider sign-in (OAuth)' });
   await oauth.getByRole('button', { name: 'Add OAuth application' }).click();
   await oauth.getByRole('radio', { name: 'Microsoft 365' }).check();

@@ -11,6 +11,7 @@ import { showToast } from '../components/ui/toast';
 import { newIdempotencyKey } from '../notes/api';
 import type { AddressBook } from './contact-bulk-dialog';
 import { ContactGroupSidebar } from './contact-groups';
+import { useHeldCount } from './held-deletes';
 
 type BookDialog = { kind: 'create' } | { kind: 'rename' | 'delete'; book: AddressBook };
 
@@ -66,6 +67,7 @@ export function AddressBookSidebar({ userID, books, activeBook, groupID, busy, m
   });
   const headingID = useId();
   const listID = useId();
+  const heldCount = useHeldCount();
   return (
     <div className="contacts-books">
       <div className="contacts-nav-heading">
@@ -78,6 +80,7 @@ export function AddressBookSidebar({ userID, books, activeBook, groupID, busy, m
             const open = book.id === activeBook;
             const local = !book.sync_connection_id;
             const exposed = exposing?.id === book.id ? exposing.exposed : book.dav_exposed;
+            const count = Math.max(0, book.contact_count - heldCount('book:' + book.id));
             return (
               <li key={book.id}>
                 <div className="contacts-nav-row">
@@ -88,8 +91,8 @@ export function AddressBookSidebar({ userID, books, activeBook, groupID, busy, m
                     <span className="contacts-nav-label">{book.name}{!book.writable && <small> · Read only</small>}</span>
                     {/* Read as the button's description, so its name stays the book's name. */}
                     <span className="contacts-nav-count" aria-hidden="true">
-                      <span className="sr-only" id={`${listID}-${book.id}`}>{contactCount(book.contact_count)}</span>
-                      {book.contact_count}
+                      <span className="sr-only" id={`${listID}-${book.id}`}>{contactCount(count)}</span>
+                      {count}
                     </span>
                   </button>
                   <Menu side="bottom" trigger={<MenuTrigger className="ui-icon-button contacts-nav-more" aria-label={'More actions for ' + book.name}>
