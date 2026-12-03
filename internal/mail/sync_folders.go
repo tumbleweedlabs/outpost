@@ -568,7 +568,11 @@ func (s *Service) syncFolderChanges(ctx context.Context, run *accountSyncRun, f 
 	if !res.hasMore {
 		lastUID = max(lastUID, delta.maxUID)
 	}
-	changed, heldBack, err := s.applyFolderDelta(ctx, run.acct, f, uidValidity, local, delta, !res.hasMore, sel.HighestModSeq, int64(lastUID))
+	highestModSeq := sel.HighestModSeq
+	if run.mode == syncPlain {
+		highestModSeq = 0
+	}
+	changed, heldBack, err := s.applyFolderDelta(ctx, run.acct, f, uidValidity, local, delta, !res.hasMore, highestModSeq, int64(lastUID))
 	if err != nil {
 		return res, err
 	}
@@ -765,6 +769,19 @@ func (s *Service) applyFolderDelta(
 				ID:            f.ID,
 			}); err != nil {
 				return err
+			}
+			// Without a mod-sequence checkpoint (plain IMAP or NOMODSEQ), STATUS
+			// can stay identical after a flag-only change; clear the stored
+			// fingerprint so the very next sync reopens the folder instead of
+			// waiting for plainRecheckInterval.
+			if heldBack && (modSeq == 0 || highestModSeq == 0) && f.StatusFingerprint != "" {
+				if err := q.SetMailFolderStatusFingerprint(ctx, sqlcgen.SetMailFolderStatusFingerprintParams{
+					StatusFingerprint: "",
+					WorkspaceID:       ws,
+					ID:                f.ID,
+				}); err != nil {
+					return err
+				}
 			}
 		}
 		if !changed {

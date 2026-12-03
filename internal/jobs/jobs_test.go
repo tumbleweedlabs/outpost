@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"runtime"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -576,5 +577,341 @@ func TestUniquePerClaimLeaseTokenPreventsStaleClobberAndNotifiesOnLeaseExpiry(t 
 	}
 	if !sawRequeuedEvent {
 		t.Fatal("expected job.updated SSE notification when expired lease was requeued")
+	}
+}
+
+func TestRegisterOnFailedRunsAtomicallyForErrorsAndExpiredLeases(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	t0 := time.Date(2026, 11, 26, 12, 0, 0, 0, time.UTC)
+	fc := clock.NewFake(t0)
+	store := openJobsStore(t, t.TempDir(), fc)
+	defer store.Close()
+
+	mgr, err := jobs.NewManager(jobs.Options{
+		Store:         store,
+		Clock:         fc,
+		IOConcurrency: 2,
+		LeaseDuration: 30 * time.Second,
+		BaseBackoff:   5 * time.Second,
+	})
+	if err != nil {
+		t.Fatalf("NewManager: %v", err)
+	}
+
+	type failEvent struct {
+		job   jobs.Job
+		cause error
+	}
+	errEvents := make(chan failEvent, 4)
+	leaseEvents := make(chan failEvent, 4)
+	staleEvents := make(chan failEvent, 4)
+	jobUpdates := make(chan jobs.Job, 64)
+	mgr.SetOnJobUpdated(func(j jobs.Job) {
+		jobUpdates <- j
+	})
+
+	// 1. Plain error on every attempt (with one simulated on-failed DB error to prove atomic rollback).
+	var errAttempts atomic.Int32
+	var failHookOnce atomic.Bool
+	failHookOnce.Store(true)
+	hookRolledBack := make(chan struct{})
+	wantErr := errors.New("boom on every attempt")
+	if err := mgr.Register("test.always_err", jobs.PoolIO, func(_ context.Context, _ jobs.RunContext) error {
+		errAttempts.Add(1)
+		return wantErr
+	}); err != nil {
+		t.Fatalf("Register(always_err): %v", err)
+	}
+	if err := mgr.RegisterOnFailed("test.always_err", func(txCtx context.Context, _ *sqlcgen.Queries, job jobs.Job, cause error) error {
+		if failHookOnce.Swap(false) {
+			close(hookRolledBack)
+			return errors.New("transient hook error")
+		}
+		db.AfterCommit(txCtx, func() {
+			errEvents <- failEvent{job: job, cause: cause}
+		})
+		return nil
+	}); err != nil {
+		t.Fatalf("RegisterOnFailed(always_err): %v", err)
+	}
+
+	// 2. Lease expiry at max attempts.
+	leaseStarted := make(chan struct{})
+	leaseRelease := make(chan struct{})
+	if err := mgr.Register("test.lease_exhaust", jobs.PoolIO, func(hctx context.Context, _ jobs.RunContext) error {
+		close(leaseStarted)
+		select {
+		case <-leaseRelease:
+			return nil
+		case <-hctx.Done():
+			return hctx.Err()
+		}
+	}); err != nil {
+		t.Fatalf("Register(lease_exhaust): %v", err)
+	}
+	if err := mgr.RegisterOnFailed("test.lease_exhaust", func(txCtx context.Context, _ *sqlcgen.Queries, job jobs.Job, cause error) error {
+		db.AfterCommit(txCtx, func() {
+			leaseEvents <- failEvent{job: job, cause: cause}
+		})
+		return nil
+	}); err != nil {
+		t.Fatalf("RegisterOnFailed(lease_exhaust): %v", err)
+	}
+
+	// 3. Stale worker losing its lease before returning a permanent error must NOT trigger OnFailed.
+	stale1Started := make(chan struct{})
+	stale1Release := make(chan struct{})
+	stale2Started := make(chan struct{})
+	stale2Release := make(chan struct{})
+	var staleCalls atomic.Int32
+	if err := mgr.Register("test.stale_fail", jobs.PoolIO, func(hctx context.Context, _ jobs.RunContext) error {
+		if staleCalls.Add(1) == 1 {
+			close(stale1Started)
+			select {
+			case <-stale1Release:
+			case <-hctx.Done():
+				return hctx.Err()
+			}
+			return jobs.Permanent(errors.New("stale worker error"))
+		}
+		close(stale2Started)
+		select {
+		case <-stale2Release:
+		case <-hctx.Done():
+			return hctx.Err()
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("Register(stale_fail): %v", err)
+	}
+	if err := mgr.RegisterOnFailed("test.stale_fail", func(_ context.Context, _ *sqlcgen.Queries, job jobs.Job, cause error) error {
+		staleEvents <- failEvent{job: job, cause: cause}
+		return nil
+	}); err != nil {
+		t.Fatalf("RegisterOnFailed(stale_fail): %v", err)
+	}
+
+	// 4. Permanently broken OnFailed hook during lease recovery must not stall PoolIO.
+	brokenStarted := make(chan struct{})
+	brokenRelease := make(chan struct{})
+	if err := mgr.Register("test.broken_hook", jobs.PoolIO, func(hctx context.Context, _ jobs.RunContext) error {
+		close(brokenStarted)
+		select {
+		case <-brokenRelease:
+			return nil
+		case <-hctx.Done():
+			return hctx.Err()
+		}
+	}); err != nil {
+		t.Fatalf("Register(broken_hook): %v", err)
+	}
+	if err := mgr.RegisterOnFailed("test.broken_hook", func(_ context.Context, _ *sqlcgen.Queries, _ jobs.Job, _ error) error {
+		return errors.New("persistent hook failure")
+	}); err != nil {
+		t.Fatalf("RegisterOnFailed(broken_hook): %v", err)
+	}
+	if err := mgr.Register("test.after_broken", jobs.PoolIO, func(_ context.Context, _ jobs.RunContext) error {
+		return nil
+	}); err != nil {
+		t.Fatalf("Register(after_broken): %v", err)
+	}
+
+	// 5. Hook failure on a jobs.Permanent error with attempts remaining must commit FailJob (no retry).
+	var permCalls atomic.Int32
+	if err := mgr.Register("test.perm_hook_err", jobs.PoolIO, func(_ context.Context, _ jobs.RunContext) error {
+		permCalls.Add(1)
+		return jobs.Permanent(errors.New("permanent failure"))
+	}); err != nil {
+		t.Fatalf("Register(perm_hook_err): %v", err)
+	}
+	if err := mgr.RegisterOnFailed("test.perm_hook_err", func(_ context.Context, _ *sqlcgen.Queries, _ jobs.Job, _ error) error {
+		return errors.New("hook error on permanent failure")
+	}); err != nil {
+		t.Fatalf("RegisterOnFailed(perm_hook_err): %v", err)
+	}
+
+	if err := mgr.Start(ctx); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	var releaseOnce, stale1Once, stale2Once, brokenOnce sync.Once
+	releaseLease := func() { releaseOnce.Do(func() { close(leaseRelease) }) }
+	releaseStale1 := func() { stale1Once.Do(func() { close(stale1Release) }) }
+	releaseStale2 := func() { stale2Once.Do(func() { close(stale2Release) }) }
+	releaseBroken := func() { brokenOnce.Do(func() { close(brokenRelease) }) }
+	defer func() {
+		releaseLease()
+		releaseStale1()
+		releaseStale2()
+		releaseBroken()
+		_ = mgr.Shutdown(context.Background())
+	}()
+
+	waitChan := func(ch <-chan struct{}, desc string) {
+		t.Helper()
+		select {
+		case <-ch:
+		case <-t.Context().Done():
+			t.Fatalf("context ended waiting for %s: %v", desc, t.Context().Err())
+		}
+	}
+	waitFailEvent := func(ch <-chan failEvent, desc string) failEvent {
+		t.Helper()
+		select {
+		case ev := <-ch:
+			return ev
+		case <-t.Context().Done():
+			t.Fatalf("context ended waiting for %s: %v", desc, t.Context().Err())
+			return failEvent{}
+		}
+	}
+	waitJobStatus := func(jobID string, want jobs.Status, wantAttempts int64, desc string) {
+		t.Helper()
+		for {
+			select {
+			case u := <-jobUpdates:
+				if u.ID == jobID && u.Status == want && (wantAttempts == 0 || u.Attempts == wantAttempts) {
+					return
+				}
+			case <-t.Context().Done():
+				t.Fatalf("context ended waiting for %s: %v", desc, t.Context().Err())
+			}
+		}
+	}
+
+	// Exercise case 1: attempt 1 fails -> backoff -> attempt 2 fails, hook fails once (rollback keeps job running),
+	// then lease expires at max_attempts and hook succeeds atomically with FailExpiredLeasedJobsAtMaxAttempts.
+	j1, err := mgr.Enqueue(ctx, jobs.EnqueueInput{
+		WorkspaceID: "ws_1",
+		Pool:        jobs.PoolIO,
+		Kind:        "test.always_err",
+		MaxAttempts: 2,
+	})
+	if err != nil {
+		t.Fatalf("Enqueue(always_err): %v", err)
+	}
+	waitJobStatus(j1.ID, jobs.StatusQueued, 1, "always_err requeued after attempt 1")
+	fc.Advance(10 * time.Second)
+	mgr.Wake()
+	waitChan(hookRolledBack, "always_err attempt 2 hook rolled back once")
+	// Once its lease expires, recovery invokes OnFailed again and succeeds.
+	fc.Advance(35 * time.Second)
+	mgr.Wake()
+	if ev := waitFailEvent(errEvents, "recovery OnFailed event"); ev.job.ID != j1.ID || !errors.Is(ev.cause, jobs.ErrLeaseExpired) {
+		t.Fatalf("recovery fail event = %+v, want job %s with ErrLeaseExpired", ev, j1.ID)
+	}
+
+	// Now enqueue a second always_err job where OnFailed succeeds directly inside finishFailed.
+	j1b, err := mgr.Enqueue(ctx, jobs.EnqueueInput{
+		WorkspaceID: "ws_1",
+		Pool:        jobs.PoolIO,
+		Kind:        "test.always_err",
+		MaxAttempts: 1,
+	})
+	if err != nil {
+		t.Fatalf("Enqueue(always_err 2): %v", err)
+	}
+	if ev := waitFailEvent(errEvents, "finishFailed OnFailed event"); ev.job.ID != j1b.ID || !errors.Is(ev.cause, wantErr) || ev.job.Status != jobs.StatusFailed {
+		t.Fatalf("finishFailed event = %+v, want job %s failed with %v", ev, j1b.ID, wantErr)
+	}
+
+	// Exercise case 2: lease expires at max_attempts = 1.
+	j2, err := mgr.Enqueue(ctx, jobs.EnqueueInput{
+		WorkspaceID: "ws_1",
+		Pool:        jobs.PoolIO,
+		Kind:        "test.lease_exhaust",
+		MaxAttempts: 1,
+	})
+	if err != nil {
+		t.Fatalf("Enqueue(lease_exhaust): %v", err)
+	}
+	waitChan(leaseStarted, "lease_exhaust started")
+	expiredAt := fc.Now().UTC().Add(-1 * time.Second).Format(jobs.TimestampFormat)
+	if _, err := store.Writer().ExecContext(ctx, `UPDATE jobs SET lease_expires_at = ? WHERE id = ?`, expiredAt, j2.ID); err != nil {
+		t.Fatalf("expire lease: %v", err)
+	}
+	mgr.Wake()
+	if ev := waitFailEvent(leaseEvents, "lease_exhaust OnFailed event"); ev.job.ID != j2.ID || !errors.Is(ev.cause, jobs.ErrLeaseExpired) || ev.job.Status != jobs.StatusFailed {
+		t.Fatalf("lease_exhaust event = %+v, want job %s failed with ErrLeaseExpired", ev, j2.ID)
+	}
+	// Release case 2's stalled worker so its IO pool slot is free for subsequent cases.
+	releaseLease()
+
+	// Exercise case 3: stale worker losing lease before permanent error must NOT fire OnFailed.
+	j3, err := mgr.Enqueue(ctx, jobs.EnqueueInput{
+		WorkspaceID: "ws_1",
+		Pool:        jobs.PoolIO,
+		Kind:        "test.stale_fail",
+		MaxAttempts: 2,
+	})
+	if err != nil {
+		t.Fatalf("Enqueue(stale_fail): %v", err)
+	}
+	waitChan(stale1Started, "stale_fail attempt 1 started")
+	expiredAt = fc.Now().UTC().Add(-1 * time.Second).Format(jobs.TimestampFormat)
+	if _, err := store.Writer().ExecContext(ctx, `UPDATE jobs SET lease_expires_at = ? WHERE id = ?`, expiredAt, j3.ID); err != nil {
+		t.Fatalf("expire stale_fail lease: %v", err)
+	}
+	mgr.Wake()
+	waitChan(stale2Started, "stale_fail attempt 2 started")
+	releaseStale1()
+	releaseStale2()
+	waitJobStatus(j3.ID, jobs.StatusSucceeded, 2, "stale_fail attempt 2 succeeded")
+
+	// Exercise case 4: a persistently failing hook during lease recovery does not stall PoolIO.
+	j4, err := mgr.Enqueue(ctx, jobs.EnqueueInput{
+		WorkspaceID: "ws_1",
+		Pool:        jobs.PoolIO,
+		Kind:        "test.broken_hook",
+		MaxAttempts: 1,
+	})
+	if err != nil {
+		t.Fatalf("Enqueue(broken_hook): %v", err)
+	}
+	waitChan(brokenStarted, "broken_hook started")
+	expiredAt = fc.Now().UTC().Add(-1 * time.Second).Format(jobs.TimestampFormat)
+	if _, err := store.Writer().ExecContext(ctx, `UPDATE jobs SET lease_expires_at = ? WHERE id = ?`, expiredAt, j4.ID); err != nil {
+		t.Fatalf("expire broken_hook lease: %v", err)
+	}
+	jAfter, err := mgr.Enqueue(ctx, jobs.EnqueueInput{
+		WorkspaceID: "ws_1",
+		Pool:        jobs.PoolIO,
+		Kind:        "test.after_broken",
+		MaxAttempts: 1,
+	})
+	if err != nil {
+		t.Fatalf("Enqueue(after_broken): %v", err)
+	}
+	waitJobStatus(j4.ID, jobs.StatusFailed, 1, "broken_hook failed despite hook error")
+	waitJobStatus(jAfter.ID, jobs.StatusSucceeded, 1, "after_broken succeeded on same pool")
+	releaseBroken()
+
+	// Exercise case 5: a hook failure on a jobs.Permanent error commits FailJob without retrying.
+	j5, err := mgr.Enqueue(ctx, jobs.EnqueueInput{
+		WorkspaceID: "ws_1",
+		Pool:        jobs.PoolIO,
+		Kind:        "test.perm_hook_err",
+		MaxAttempts: 3,
+	})
+	if err != nil {
+		t.Fatalf("Enqueue(perm_hook_err): %v", err)
+	}
+	waitJobStatus(j5.ID, jobs.StatusFailed, 1, "perm_hook_err failed without retry")
+	fc.Advance(35 * time.Second)
+	mgr.Wake()
+	if got := permCalls.Load(); got != 1 {
+		t.Fatalf("perm_hook_err ran %d times, want 1 (permanent failure must not retry)", got)
+	}
+
+	// Shutdown drains all in-flight handlers (including stale attempt 1's finishFailed)
+	// before asserting staleEvents stayed empty.
+	if err := mgr.Shutdown(ctx); err != nil {
+		t.Fatalf("Shutdown: %v", err)
+	}
+	select {
+	case ev := <-staleEvents:
+		t.Fatalf("stale worker unexpectedly fired OnFailed: %+v", ev)
+	default:
 	}
 }
