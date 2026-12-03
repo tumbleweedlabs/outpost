@@ -13769,6 +13769,21 @@
         },
         "type": "object"
       },
+      "UpdateMeInputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "display_name": {
+            "description": "New display name: one line, 1 to 128 characters. Surrounding spaces are trimmed.",
+            "maxLength": 128,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "display_name"
+        ],
+        "type": "object"
+      },
       "UpdateShareLinkInputBody": {
         "additionalProperties": false,
         "properties": {
@@ -42052,6 +42067,64 @@
           }
         ],
         "summary": "Get the authenticated User's profile",
+        "tags": [
+          "Me"
+        ]
+      },
+      "patch": {
+        "description": "Changes the display name of the authenticated User. Username and email can only be changed by an Admin.",
+        "operationId": "updateMe",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateMeInputBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UserProfileResponse"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "oauthBearer": []
+          }
+        ],
+        "summary": "Change the authenticated User's display name",
         "tags": [
           "Me"
         ]
