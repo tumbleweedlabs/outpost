@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"io"
@@ -19,7 +20,12 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/tumbleweedlabs/outpost/internal/adminstream"
+	"github.com/tumbleweedlabs/outpost/internal/backup"
+	"github.com/tumbleweedlabs/outpost/internal/db"
+	"github.com/tumbleweedlabs/outpost/internal/db/sqlcgen"
 	"github.com/tumbleweedlabs/outpost/internal/httpapi"
+	"github.com/tumbleweedlabs/outpost/internal/id"
+	"github.com/tumbleweedlabs/outpost/internal/jobs"
 	"github.com/tumbleweedlabs/outpost/internal/logging"
 	"github.com/tumbleweedlabs/outpost/internal/system"
 	"github.com/tumbleweedlabs/outpost/internal/testutil"
@@ -41,6 +47,30 @@ func init() {
 		path:   adminEventsPath,
 	})
 	registerAdminContentCheck("admin_system_overview", func(t *testing.T, f adminContentFixture) []byte {
+		// Record a real failed scheduled backup run so last_scheduled_backup.error
+		// carries live failure text when scanned for private Workspace markers.
+		sseCtx, sseCancel := context.WithCancel(t.Context())
+		defer sseCancel()
+		sseResp, sseReader := openSSEWithCookie(t, f.ti, sseCtx, adminEventsPath, f.adminCookie)
+		defer sseResp.Body.Close()
+
+		restoreSchedDir := blockScheduledBackupDir(t, f.ti.DataDir)
+		if _, err := f.ti.Instance.Jobs().Enqueue(t.Context(), jobs.EnqueueInput{
+			Pool:        jobs.PoolMaintenance,
+			Kind:        backup.JobKindScheduled,
+			MaxAttempts: 1,
+		}); err != nil {
+			restoreSchedDir()
+			t.Fatalf("enqueue failed scheduled backup for content check: %v", err)
+		}
+		for {
+			ev := waitBackupUpdatedEvent(t, sseReader)
+			if ev.Kind == backup.KindScheduled && ev.Status == backup.RunStatusFailed {
+				break
+			}
+		}
+		restoreSchedDir()
+
 		body := f.getAdmin(t, adminSystemOverviewPath)
 		parsed := decodeIsolation[system.Overview](t, body)
 		if len(parsed.MediaTools) != 3 {
@@ -48,6 +78,9 @@ func init() {
 		}
 		if len(parsed.StorageBackends) == 0 {
 			t.Fatalf("expected at least 1 Storage Backend in overview, got %s", body)
+		}
+		if parsed.LastScheduledBackup == nil || parsed.LastScheduledBackup.Status != string(backup.RunStatusFailed) || parsed.LastScheduledBackup.Error == "" {
+			t.Fatalf("expected failed last_scheduled_backup with error text in overview, got %+v", parsed.LastScheduledBackup)
 		}
 		var sawAliceBytes bool
 		for _, row := range parsed.UserStorage {
@@ -957,5 +990,185 @@ func TestAdminSystemMonitoringSamplerAndStream(t *testing.T) {
 	afterRestart := decodeIsolation[httpapi.AdminSystemReadingsResponseBody](t, restartBody)
 	if len(afterRestart.Readings) != 1 || afterRestart.LatestSeq != 1 || afterRestart.Readings[0].Seq != 1 {
 		t.Fatalf("restarted instance readings = %+v (latest_seq=%d), want fresh start-up reading seq=1 only", afterRestart.Readings, afterRestart.LatestSeq)
+	}
+}
+
+// blockScheduledBackupDir replaces <dataDir>/backups/scheduled with a regular
+// file so the next scheduled backup fails naturally with ENOTDIR, and returns
+// an idempotent restore function also registered with t.Cleanup.
+func blockScheduledBackupDir(t *testing.T, dataDir string) func() {
+	t.Helper()
+	schedDir, err := backup.KindDir(dataDir, backup.KindScheduled)
+	if err != nil {
+		t.Fatalf("KindDir(scheduled): %v", err)
+	}
+	if err := os.MkdirAll(filepath.Dir(schedDir), 0o750); err != nil {
+		t.Fatalf("mkdir backups parent: %v", err)
+	}
+	savedSchedDir := schedDir + ".saved"
+	hadExisting := false
+	if _, statErr := os.Stat(schedDir); statErr == nil {
+		if err := os.Rename(schedDir, savedSchedDir); err != nil {
+			t.Fatalf("move scheduled dir aside: %v", err)
+		}
+		hadExisting = true
+	}
+	if err := os.WriteFile(schedDir, []byte("not-a-directory"), 0o600); err != nil {
+		if hadExisting {
+			_ = os.Rename(savedSchedDir, schedDir)
+		}
+		t.Fatalf("write blocking file at scheduled dir: %v", err)
+	}
+	var once sync.Once
+	restore := func() {
+		once.Do(func() {
+			_ = os.Remove(schedDir)
+			if hadExisting {
+				_ = os.Rename(savedSchedDir, schedDir)
+			}
+		})
+	}
+	t.Cleanup(restore)
+	return restore
+}
+
+func TestAdminSystemOverviewLastScheduledBackup(t *testing.T) {
+	t.Parallel()
+
+	ti := testutil.NewTestInstance(t, testutil.WithEnv(map[string]string{
+		"OUTPOST_BACKUP_SCHEDULE_INTERVAL_HOURS": "12",
+	}))
+	headers := sameOriginHeaders(ti)
+
+	resp, body := doJSONReq(t, ti, http.MethodPost, "/api/v1/auth/setup", map[string]any{
+		"email":        "sys-backup-admin@example.test",
+		"username":     "sysbackupadmin",
+		"display_name": "Sys Backup Admin",
+		"password":     isolationPassword,
+	}, nil, headers)
+	assertAccountStatus(t, resp, body, http.StatusCreated, "")
+	adminCookie := requireAuditSessionCookie(t, resp)
+
+	// 1. Before any scheduled backup has run, last_scheduled_backup is omitted.
+	resp, body = doJSONReq(t, ti, http.MethodGet, adminSystemOverviewPath, nil, adminCookie, nil)
+	assertAccountStatus(t, resp, body, http.StatusOK, "")
+	if strings.Contains(string(body), `"last_scheduled_backup"`) {
+		t.Fatalf("expected last_scheduled_backup omitted before any scheduled run: %s", body)
+	}
+	initial := decodeIsolation[system.Overview](t, body)
+	if initial.LastScheduledBackup != nil {
+		t.Fatalf("initial.LastScheduledBackup = %+v, want nil", initial.LastScheduledBackup)
+	}
+
+	sseCtx, sseCancel := context.WithCancel(t.Context())
+	defer sseCancel()
+	sseResp, sseReader := openSSEWithCookie(t, ti, sseCtx, adminEventsPath, adminCookie)
+	defer sseResp.Body.Close()
+
+	// 2. When a scheduled backup fails, the overview reports the failed status, timestamp, and error.
+	restoreSchedDir := blockScheduledBackupDir(t, ti.DataDir)
+	ti.Clock.Advance(12 * time.Hour)
+	failEv := waitBackupUpdatedEvent(t, sseReader)
+	if failEv.Kind != backup.KindScheduled || failEv.Status != backup.RunStatusFailed || failEv.Error == "" {
+		t.Fatalf("expected failed scheduled backup.updated event, got %+v", failEv)
+	}
+	restoreSchedDir()
+
+	resp, body = doJSONReq(t, ti, http.MethodGet, adminSystemOverviewPath, nil, adminCookie, nil)
+	assertAccountStatus(t, resp, body, http.StatusOK, "")
+	afterFail := decodeIsolation[system.Overview](t, body)
+	if afterFail.LastScheduledBackup == nil {
+		t.Fatalf("expected last_scheduled_backup after failure, got nil: %s", body)
+	}
+	if afterFail.LastScheduledBackup.Status != string(backup.RunStatusFailed) {
+		t.Fatalf("last_scheduled_backup.status = %q, want failed", afterFail.LastScheduledBackup.Status)
+	}
+	if afterFail.LastScheduledBackup.Error != failEv.Error {
+		t.Fatalf("last_scheduled_backup.error = %q, want %q", afterFail.LastScheduledBackup.Error, failEv.Error)
+	}
+	if afterFail.LastScheduledBackup.StartedAt.IsZero() || !afterFail.LastScheduledBackup.FinishedAt.Equal(failEv.FinishedAt) {
+		t.Fatalf("last_scheduled_backup timestamps = (%v, %v), want finished=%v",
+			afterFail.LastScheduledBackup.StartedAt, afterFail.LastScheduledBackup.FinishedAt, failEv.FinishedAt)
+	}
+
+	// Streamed system.overview events also carry the failed last_scheduled_backup.
+	ti.Clock.Advance(time.Minute)
+	var streamedFail system.Overview
+	for {
+		ev, err := readAdminSSEEvent(sseReader)
+		if err != nil {
+			t.Fatalf("waiting for system.overview after failure: %v", err)
+		}
+		if ev.Event != adminstream.EventSystemOverview {
+			continue
+		}
+		if err := json.Unmarshal([]byte(ev.Data), &streamedFail); err != nil {
+			t.Fatalf("decode system.overview %q: %v", ev.Data, err)
+		}
+		if streamedFail.LastScheduledBackup != nil && streamedFail.LastScheduledBackup.Status == string(backup.RunStatusFailed) {
+			break
+		}
+	}
+	if streamedFail.LastScheduledBackup.Error != failEv.Error {
+		t.Fatalf("streamed overview last_scheduled_backup.error = %q, want %q", streamedFail.LastScheduledBackup.Error, failEv.Error)
+	}
+
+	// 3. When a later scheduled backup succeeds, the overview switches to succeeded and clears the error.
+	ti.Clock.Advance(12 * time.Hour)
+	okEv := waitBackupUpdatedEvent(t, sseReader)
+	if okEv.Kind != backup.KindScheduled || okEv.Status != backup.RunStatusSucceeded {
+		t.Fatalf("expected succeeded scheduled backup.updated event, got %+v", okEv)
+	}
+
+	resp, body = doJSONReq(t, ti, http.MethodGet, adminSystemOverviewPath, nil, adminCookie, nil)
+	assertAccountStatus(t, resp, body, http.StatusOK, "")
+	afterSuccess := decodeIsolation[system.Overview](t, body)
+	if afterSuccess.LastScheduledBackup == nil {
+		t.Fatalf("expected last_scheduled_backup after success, got nil: %s", body)
+	}
+	if afterSuccess.LastScheduledBackup.Status != string(backup.RunStatusSucceeded) || afterSuccess.LastScheduledBackup.Error != "" {
+		t.Fatalf("last_scheduled_backup after success = %+v, want succeeded with empty error", afterSuccess.LastScheduledBackup)
+	}
+	if !afterSuccess.LastScheduledBackup.FinishedAt.Equal(okEv.FinishedAt) || !afterSuccess.LastScheduledBackup.FinishedAt.After(failEv.FinishedAt) {
+		t.Fatalf("last_scheduled_backup.finished_at = %v, want %v (after %v)",
+			afterSuccess.LastScheduledBackup.FinishedAt, okEv.FinishedAt, failEv.FinishedAt)
+	}
+
+	// 4. When scheduled backups are disabled, last_scheduled_backup stays omitted
+	// even if a prior failed scheduled run exists in backup_runs.
+	disabled := testutil.NewTestInstance(t, testutil.WithEnv(map[string]string{
+		"OUTPOST_BACKUP_SCHEDULE_ENABLED": "false",
+	}))
+	resp, body = doJSONReq(t, disabled, http.MethodPost, "/api/v1/auth/setup", map[string]any{
+		"email":        "sys-backup-disabled@example.test",
+		"username":     "sysbackupdisabled",
+		"display_name": "Sys Backup Disabled",
+		"password":     isolationPassword,
+	}, nil, sameOriginHeaders(disabled))
+	assertAccountStatus(t, resp, body, http.StatusCreated, "")
+	disabledCookie := requireAuditSessionCookie(t, resp)
+
+	now := disabled.Clock.Now().UTC()
+	if err := disabled.DB.WriteTx(t.Context(), func(txCtx context.Context, q *sqlcgen.Queries) error {
+		return q.InsertBackupRun(txCtx, sqlcgen.InsertBackupRunParams{
+			ID:           id.MustNew(id.PrefixBackup),
+			Kind:         string(backup.KindScheduled),
+			Status:       string(backup.RunStatusFailed),
+			ErrorMessage: sql.NullString{String: "prior failure before disabling schedule", Valid: true},
+			StartedAt:    db.FormatTime(now.Add(-time.Minute)),
+			FinishedAt:   db.FormatTime(now),
+		})
+	}); err != nil {
+		t.Fatalf("seed historical failed scheduled run: %v", err)
+	}
+
+	resp, body = doJSONReq(t, disabled, http.MethodGet, adminSystemOverviewPath, nil, disabledCookie, nil)
+	assertAccountStatus(t, resp, body, http.StatusOK, "")
+	if strings.Contains(string(body), `"last_scheduled_backup"`) {
+		t.Fatalf("expected last_scheduled_backup omitted when scheduled backups are disabled: %s", body)
+	}
+	disabledOverview := decodeIsolation[system.Overview](t, body)
+	if disabledOverview.LastScheduledBackup != nil {
+		t.Fatalf("disabledOverview.LastScheduledBackup = %+v, want nil", disabledOverview.LastScheduledBackup)
 	}
 }

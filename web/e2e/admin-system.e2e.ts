@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -225,5 +226,96 @@ test('System screen renders live overview, degraded backends, missing tools, liv
     await expect(userPage).toHaveURL(origin + '/mail');
   } finally {
     await userContext.close();
+  }
+});
+
+test('System screen shows failed scheduled backup warning, links to Backups, and clears live when a backup succeeds', async ({ page, context, origin }) => {
+  await post(context, origin, '/auth/setup', admin);
+
+  type ScheduledBackupStatus = {
+    status: 'succeeded' | 'failed';
+    started_at: string;
+    finished_at: string;
+    error?: string;
+  };
+  let simulatedLastBackup: ScheduledBackupStatus | undefined;
+
+  await page.route(origin + '/api/v1/admin/system/overview', async (route) => {
+    const upstream = await route.fetch();
+    const json = await upstream.json() as Record<string, unknown>;
+    if (simulatedLastBackup) {
+      json.last_scheduled_backup = simulatedLastBackup;
+    } else {
+      delete json.last_scheduled_backup;
+    }
+    await route.fulfill({ response: upstream, json });
+  });
+
+  try {
+    await page.goto('/admin/system');
+    const system = page.getByTestId('admin-system');
+    await expect(system.getByTestId('system-health-badge')).toHaveText('Healthy');
+    await expect(system.getByTestId('system-log-stream-badge')).toHaveText('Streaming');
+    await expect(system.getByRole('button', { name: 'Refresh' })).toBeEnabled();
+
+    // Nothing shows when no scheduled backup has run yet.
+    const alert = system.getByTestId('system-backup-failure-alert');
+    await expect(alert).toHaveCount(0);
+
+    // Trigger a real backup job so the server emits backup.updated over the Admin SSE stream;
+    // the System screen refreshes without a reload and displays the failed scheduled backup warning.
+    const failedAt = '2026-12-02T03:00:04Z';
+    simulatedLastBackup = {
+      status: 'failed',
+      started_at: '2026-12-02T03:00:00Z',
+      finished_at: failedAt,
+      error: 'create scheduled backup: disk full',
+    };
+    const triggerFailResp = await context.request.post(origin + '/api/v1/admin/backups', {
+      headers: { Origin: origin, 'Idempotency-Key': randomUUID() },
+    });
+    expect(triggerFailResp.status()).toBe(202);
+
+    await expect(alert).toBeVisible();
+    await expect(alert).toHaveAttribute('role', 'alert');
+    await expect(alert).toContainText('Last scheduled backup failed');
+    await expect(alert).toContainText('create scheduled backup: disk full');
+    await expect(alert.locator(`time[datetime="${failedAt}"]`)).toBeVisible();
+
+    // Narrow viewport keeps the warning free of horizontal overflow.
+    await page.setViewportSize({ width: 390, height: 844 });
+    await expect(alert).toBeVisible();
+    const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+    expect(overflow).toBeLessThanOrEqual(1);
+    await page.setViewportSize({ width: 1280, height: 720 });
+
+    // Clicking the warning's link navigates to the Backups screen.
+    const backupsLink = alert.getByRole('link', { name: 'View Backups' });
+    await expect(backupsLink).toHaveAttribute('href', '/admin/backups');
+    await backupsLink.click();
+    await expect(page).toHaveURL(origin + '/admin/backups');
+    await expect(page.getByTestId('admin-backups')).toBeVisible();
+
+    // Return to System, wait for the live Admin stream and initial overview fetch to settle,
+    // then trigger another real backup after switching to succeeded; the warning clears without a reload.
+    await page.getByRole('navigation', { name: 'Admin sections' }).getByRole('link', { name: 'System', exact: true }).click();
+    await expect(page).toHaveURL(origin + '/admin/system');
+    await expect(alert).toBeVisible();
+    await expect(system.getByTestId('system-log-stream-badge')).toHaveText('Streaming');
+    await expect(system.getByRole('button', { name: 'Refresh' })).toBeEnabled();
+
+    simulatedLastBackup = {
+      status: 'succeeded',
+      started_at: '2026-12-03T03:00:00Z',
+      finished_at: '2026-12-03T03:00:02Z',
+    };
+    const triggerOkResp = await context.request.post(origin + '/api/v1/admin/backups', {
+      headers: { Origin: origin, 'Idempotency-Key': randomUUID() },
+    });
+    expect(triggerOkResp.status()).toBe(202);
+
+    await expect(alert).toHaveCount(0);
+  } finally {
+    await page.unroute(origin + '/api/v1/admin/system/overview');
   }
 });
