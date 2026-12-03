@@ -6,6 +6,12 @@ set -euo pipefail
 
 readonly go_count=5
 readonly e2e_repeat=3
+# The loaded run: this many copies of the Go tests side by side, each held to
+# a few cores, while scripts/under-load keeps every core busy.
+readonly loaded_copies=4
+readonly loaded_procs=2
+
+under_load=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)/under-load
 
 die() {
     printf 'check-new-tests: %s\n' "$*" >&2
@@ -20,8 +26,12 @@ Compares the working tree, including uncommitted and untracked files, with
 its merge base with <base-ref>. Runs each top-level Go test added or changed
 in a changed _test.go file with
   go test -race -count=5 -shuffle=on -run '^(TestA|TestB)$' ./<package>
-and each changed web/e2e/*.e2e.ts file with --repeat-each=3, then prints a
-summary to paste into the handoff. --list prints what would run and exits.
+and each changed web/e2e/*.e2e.ts file with --repeat-each=3. What passes
+runs once more on a busy processor, as on a small shared CI machine: four
+copies of the Go tests side by side with GOMAXPROCS=2 each, and the
+Chromium file with CI's timeouts, both under scripts/under-load. Then it
+prints a summary to paste into the handoff. --list prints what would run
+and exits.
 EOF
     exit 2
 }
@@ -146,7 +156,79 @@ summary=()
 failed=0
 empty=0
 log=$(mktemp "${TMPDIR:-/tmp}/check-new-tests.XXXXXX")
-trap 'rm -f -- "$log"' EXIT
+work=$(mktemp -d "${TMPDIR:-/tmp}/check-new-tests-loaded.XXXXXX")
+trap 'rm -rf -- "$log" "$work"' EXIT
+loaded_note="and under load: $loaded_copies copies, GOMAXPROCS=$loaded_procs, every core busy"
+
+# Runs the tests matching a pattern in one package directory as several
+# copies side by side. Each copy's output goes to $work/copy.<n>.log, and a
+# copy that fails leaves $work/copy.<n>.failed. Fails when any copy fails.
+loaded_copies_run() {
+    local dir=$1 pattern=$2 pids=() status=0 i
+    for ((i = 1; i <= loaded_copies; i++)); do
+        (
+            cd "$dir"
+            GOMAXPROCS=$loaded_procs "$work/pkg.test" -test.run "$pattern" -test.count=1 \
+                -test.shuffle=on -test.timeout=20m -test.v
+        ) >"$work/copy.$i.log" 2>&1 &
+        pids+=("$!")
+    done
+    for ((i = 1; i <= loaded_copies; i++)); do
+        if ! wait "${pids[i - 1]}"; then
+            status=1
+            : >"$work/copy.$i.failed"
+        fi
+    done
+    return "$status"
+}
+
+# The loaded run for one package. Prints nothing to the summary by itself:
+# returns 0 when every copy passed and leaves in $loaded_missing the tests
+# that never ran. Otherwise it leaves the names of the failing tests in
+# $loaded_failing and the first failing copy's shuffle seed in $loaded_seed.
+loaded_go_run() {
+    local dir=$1 pattern=$2 names=$3 i name
+    loaded_failing=""
+    loaded_seed=""
+    loaded_missing=""
+    printf "\n=== under load: %s copies of '%s' in ./%s, GOMAXPROCS=%s each, every core busy\n" \
+        "$loaded_copies" "$pattern" "$dir" "$loaded_procs"
+    rm -f -- "$work"/copy.* "$work/pkg.test"
+    if ! go test -race -c -o "$work/pkg.test" "./$dir"; then
+        return 1
+    fi
+    # Build constraints can leave a package with no test file at all here.
+    # go test -c then succeeds and writes nothing, so there is nothing to run.
+    if [[ ! -e $work/pkg.test ]]; then
+        loaded_missing=$names
+        return 0
+    fi
+    export -f loaded_copies_run
+    export work loaded_copies loaded_procs
+    # shellcheck disable=SC2016 # expanded by the inner shell
+    if "$under_load" bash -c 'loaded_copies_run "$1" "$2"' _ "$dir" "$pattern"; then
+        printf 'ok: %s copies passed\n' "$loaded_copies"
+        # A build constraint can leave out one changed test while the others
+        # run, which the package's own "no tests to run" line does not show.
+        for name in $names; do
+            grep -Eqs "^--- (PASS|SKIP): $name " "$work/copy.1.log" || loaded_missing+="$name "
+        done
+        loaded_missing=${loaded_missing% }
+        return 0
+    fi
+    for ((i = 1; i <= loaded_copies; i++)); do
+        # Every copy that failed, however it ended: a failed test, a panic, a
+        # runtime fatal error, a timeout or a signal.
+        if [[ -e $work/copy.$i.failed ]]; then
+            printf -- '--- copy %s\n' "$i"
+            # Without the lines of the tests that passed.
+            grep -Ev '^(=== (RUN|PAUSE|CONT|NAME) |--- PASS|PASS$)' "$work/copy.$i.log" || true
+            [[ -n $loaded_seed ]] || loaded_seed=$(sed -nE 's/^-test\.shuffle ([0-9]+)$/\1/p' "$work/copy.$i.log" | head -n 1)
+        fi
+    done
+    loaded_failing=$(cat "$work"/copy.*.log 2>/dev/null | sed -nE 's/^--- FAIL: ([^ /]+) .*/\1/p' | sort -u | tr '\n' ' ' | sed 's/ $//')
+    return 1
+}
 
 for dir in "${go_dirs[@]}"; do
     names=$(tests_in "$dir")
@@ -157,8 +239,17 @@ for dir in "${go_dirs[@]}"; do
             # Build constraints, such as a _windows_test.go file, left nothing to run here.
             empty=$((empty + 1))
             summary+=("NONE  ./$dir  $names  (no test ran on $(go env GOOS); check build constraints)")
+        elif loaded_go_run "$dir" "$pattern" "$names"; then
+            summary+=("PASS  ./$dir  $names  ($loaded_note)")
+            if [[ -n $loaded_missing ]]; then
+                summary+=("      did not run on $(go env GOOS): $loaded_missing  (check build constraints)")
+            fi
         else
-            summary+=("PASS  ./$dir  $names")
+            failed=$((failed + 1))
+            summary+=("FAIL  ./$dir  $names  (under load; passed on an idle machine)")
+            summary+=("      failed: ${loaded_failing:-no single test (build error, panic or timeout); see the output above}")
+            summary+=("      reproduce: run this check again; the failure came from $loaded_copies copies side by side")
+            summary+=("      one copy: GOMAXPROCS=$loaded_procs scripts/under-load go test -race -count=1 -shuffle=${loaded_seed:-on} -run '$pattern' ./$dir")
         fi
     else
         failed=$((failed + 1))
@@ -180,7 +271,14 @@ if ((${#e2e_files[@]} > 0)); then
         for file in "${e2e_files[@]}"; do
             printf '\n=== playwright test --repeat-each=%s %s\n' "$e2e_repeat" "$file"
             if npm --prefix web run test:e2e -- --repeat-each="$e2e_repeat" "$file"; then
-                summary+=("PASS  web/$file  (--repeat-each=$e2e_repeat)")
+                printf '\n=== under load: CI=1 playwright test --repeat-each=%s %s, every core busy\n' "$e2e_repeat" "$file"
+                if CI=1 "$under_load" npm --prefix web run test:e2e -- --repeat-each="$e2e_repeat" "$file"; then
+                    summary+=("PASS  web/$file  (--repeat-each=$e2e_repeat, and under load with CI's timeouts)")
+                else
+                    failed=$((failed + 1))
+                    summary+=("FAIL  web/$file  (under load; passed on an idle machine)")
+                    summary+=("      reproduce: CI=1 scripts/under-load npm --prefix web run test:e2e -- --repeat-each=$e2e_repeat $file")
+                fi
             else
                 failed=$((failed + 1))
                 summary+=("FAIL  web/$file  (--repeat-each=$e2e_repeat)")
@@ -190,7 +288,7 @@ if ((${#e2e_files[@]} > 0)); then
 fi
 
 total=$((${#go_dirs[@]} + ${#e2e_files[@]}))
-printf '\ncheck-new-tests against %s (%s): Go tests run with -race -count=%s -shuffle=on\n' \
+printf '\ncheck-new-tests against %s (%s): Go tests run with -race -count=%s -shuffle=on, and what passes runs again on a busy processor\n' \
     "$base" "$(git rev-parse --short "$merge_base")" "$go_count"
 printf '  %s\n' "${summary[@]}"
 if ((failed > 0)); then

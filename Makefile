@@ -73,7 +73,7 @@ dev-logs:
 dev-address:
 	@go run ./cmd/outpost-dev address
 
-.PHONY: preflight-setup ci-go ci-go-vet ci-go-rest ci-go-app ci-contract ci-contract-checks ci-e2e test-go-test-shard test-interop interop-setup check-land-group check-renumber-migrations check-interop-scripts check-new-tests test-check-new-tests test-clean-worktrees preflight
+.PHONY: preflight-setup ci-go ci-go-vet ci-go-rest ci-go-app ci-contract ci-contract-checks ci-e2e test-go-test-shard test-interop interop-setup check-land-group check-renumber-migrations check-interop-scripts check-new-tests test-check-new-tests test-loaded test-clean-worktrees preflight
 
 # Set PLAYWRIGHT_INSTALL_FLAGS=--with-deps on Linux hosts that need Chromium system libraries.
 preflight-setup:
@@ -142,13 +142,29 @@ check-renumber-migrations:
 	scripts/renumber-migrations.test.sh
 
 # Stresses the Go tests and Chromium scenarios added or changed since BASE
-# before handoff (AGENTS.md, Testing). Does nothing when no test changed.
+# before handoff (AGENTS.md, Testing): repeated and shuffled, then once more
+# on a busy processor. Does nothing when no test changed.
 check-new-tests:
 	scripts/check-new-tests $(BASE)
 
-# Lints scripts/check-new-tests and runs it against throwaway repositories.
+# Lints scripts/check-new-tests and scripts/under-load and runs them against
+# throwaway repositories.
 test-check-new-tests:
 	scripts/check-new-tests.test.sh
+
+# Runs the whole Go suite and every Chromium scenario once while every
+# processor core is kept busy (scripts/under-load), with few cores for each
+# Go package and CI's browser timeouts. A spec or fixes branch gets one such
+# run before its PR opens (docs/agents/landing.md): a test that only passes
+# on an idle machine fails here instead of on GitHub's small runners.
+# The Chromium half runs even when the Go half fails, so one run finds both.
+test-loaded: build-binary
+	@status=0; \
+	echo "GOMAXPROCS=4 scripts/under-load go test -race -shuffle=on -timeout=90m ./..."; \
+	GOMAXPROCS=4 scripts/under-load go test -race -shuffle=on -timeout=90m ./... || status=1; \
+	echo "CI=1 PLAYWRIGHT_WORKERS=8 scripts/under-load npm --prefix web run test:e2e"; \
+	CI=1 PLAYWRIGHT_WORKERS=8 scripts/under-load npm --prefix web run test:e2e || status=1; \
+	exit $$status
 
 # Lints scripts/clean-worktrees and runs it against throwaway repositories.
 test-clean-worktrees:

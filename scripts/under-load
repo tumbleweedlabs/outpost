@@ -1,0 +1,41 @@
+#!/usr/bin/env bash
+# Runs a command while every processor core is kept busy, the way a small
+# shared CI machine is. A test that only passes on an idle machine fails
+# here instead of in the PR's CI run. See AGENTS.md (Testing).
+set -euo pipefail
+
+if (($# == 0)); then
+    cat >&2 <<'USAGE'
+Usage: scripts/under-load <command> [args...]
+
+Starts one busy loop per processor core, runs the command, stops the loops
+and exits with the command's status. UNDER_LOAD_CORES overrides how many
+loops run.
+USAGE
+    exit 2
+fi
+
+cores=${UNDER_LOAD_CORES:-$(getconf _NPROCESSORS_ONLN)}
+[[ $cores =~ ^[1-9][0-9]*$ ]] || {
+    printf 'under-load: UNDER_LOAD_CORES must be a positive whole number, got %s\n' "$cores" >&2
+    exit 2
+}
+
+burners=()
+stop() {
+    ((${#burners[@]} > 0)) || return 0
+    kill "${burners[@]}" 2>/dev/null || true
+    wait "${burners[@]}" 2>/dev/null || true
+}
+trap stop EXIT
+
+# Each loop looks for this script between bursts and ends when it is gone,
+# so a kill that skips the trap above (SIGKILL) leaves nothing running.
+for ((i = 0; i < cores; i++)); do
+    while kill -0 "$$" 2>/dev/null; do
+        for ((n = 0; n < 200000; n++)); do :; done
+    done &
+    burners+=("$!")
+done
+
+"$@"

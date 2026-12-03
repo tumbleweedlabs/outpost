@@ -113,8 +113,10 @@ and Poppler. Outpost runs the media tools as separate processes. See
 dependency attributions, and exact Debian source links for the bundled packages.
 Debian package license files are under `/usr/share/doc/<package>/copyright`.
 
-Run the **Docker smoke** GitHub Actions workflow manually, or run
-`bash scripts/test-docker.sh` locally with Docker Compose, curl, and jq. It builds
+Once per release, on the commit being tagged, run the **Release checks**
+GitHub Actions workflow by hand (`docs/release-checklist.md`). Its Docker
+image job runs this test. Or run `bash scripts/test-docker.sh` locally with Docker Compose, curl,
+and jq. It builds
 the image, tests actual HEIC, TIFF, PDF, and video previews, and checks setup
 and sign-in across a restart and container replacement using a disposable
 Compose project. It also creates a Calendar event and a Contact, finds them
@@ -578,8 +580,11 @@ repository and lints it with `shellcheck` when installed; CI requires it.
 `make check-interop-scripts` lints the interop scripts the same way.
 `make check-new-tests BASE=origin/master` reruns the Go tests a branch adds or
 changes with `-race -count=5 -shuffle=on`, and its changed Chromium files with
-`--repeat-each=3`, to catch flaky tests before handoff; it prints a summary
-and does nothing when no test changed. `make test-check-new-tests` tests that
+`--repeat-each=3`, to catch flaky tests before handoff. What passes runs once
+more on a busy processor (`scripts/under-load`). It prints a summary
+and does nothing when no test changed. `make test-loaded` runs the whole Go
+suite and every Chromium scenario once on a busy processor; a spec or fixes
+branch gets one such run before its PR opens. `make test-check-new-tests` tests that
 script against throwaway repositories; `make preflight` runs it, and the
 required checks do not. Use
 `make oasdiff BASE=origin/master` for the advisory API compatibility report.

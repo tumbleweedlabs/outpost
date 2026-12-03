@@ -448,6 +448,55 @@ func (q *Queries) DeleteCachedDraftMessage(ctx context.Context, arg DeleteCached
 	return err
 }
 
+const deleteDiscardableMailOutbox = `-- name: DeleteDiscardableMailOutbox :one
+DELETE FROM mail_outbox
+WHERE workspace_id = ?1 AND id = ?2
+  AND ((status IN ('queued', 'failed') AND smtp_accepted_at = '') OR (status = 'failed' AND smtp_accepted_at <> ''))
+RETURNING id, workspace_id, mail_account_id, draft_id, idempotency_key, message_id_header, subject, envelope_from, recipients_json, raw_message, draft_json, status, attempts, last_error, deliver_at, smtp_accepted_at, sent_copy_state, version, created_at, updated_at, remote_draft_account_id, remote_draft_folder, remote_draft_uidvalidity, remote_draft_uid, remote_draft_message_id, remote_draft_pending_message_id, scheduled
+`
+
+type DeleteDiscardableMailOutboxParams struct {
+	WorkspaceID string `json:"workspace_id"`
+	ID          string `json:"id"`
+}
+
+// What Discard may remove: an unsent entry, or a failed one the mail server
+// already took, which has nothing left to take back.
+func (q *Queries) DeleteDiscardableMailOutbox(ctx context.Context, arg DeleteDiscardableMailOutboxParams) (MailOutbox, error) {
+	row := q.db.QueryRowContext(ctx, deleteDiscardableMailOutbox, arg.WorkspaceID, arg.ID)
+	var i MailOutbox
+	err := row.Scan(
+		&i.ID,
+		&i.WorkspaceID,
+		&i.MailAccountID,
+		&i.DraftID,
+		&i.IdempotencyKey,
+		&i.MessageIDHeader,
+		&i.Subject,
+		&i.EnvelopeFrom,
+		&i.RecipientsJson,
+		&i.RawMessage,
+		&i.DraftJson,
+		&i.Status,
+		&i.Attempts,
+		&i.LastError,
+		&i.DeliverAt,
+		&i.SmtpAcceptedAt,
+		&i.SentCopyState,
+		&i.Version,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.RemoteDraftAccountID,
+		&i.RemoteDraftFolder,
+		&i.RemoteDraftUidvalidity,
+		&i.RemoteDraftUid,
+		&i.RemoteDraftMessageID,
+		&i.RemoteDraftPendingMessageID,
+		&i.Scheduled,
+	)
+	return i, err
+}
+
 const deleteMailDraft = `-- name: DeleteMailDraft :execrows
 DELETE FROM mail_drafts
 WHERE workspace_id = ?1 AND id = ?2
@@ -1158,6 +1207,8 @@ SET status = 'sending',
 WHERE workspace_id = ?2
   AND id = ?3
   AND status IN ('queued', 'sending')
+  -- A worker that lost its lease must not send what another already sent.
+  AND smtp_accepted_at = ''
 RETURNING id, workspace_id, mail_account_id, draft_id, idempotency_key, message_id_header, subject, envelope_from, recipients_json, raw_message, draft_json, status, attempts, last_error, deliver_at, smtp_accepted_at, sent_copy_state, version, created_at, updated_at, remote_draft_account_id, remote_draft_folder, remote_draft_uidvalidity, remote_draft_uid, remote_draft_message_id, remote_draft_pending_message_id, scheduled
 `
 
@@ -1309,12 +1360,12 @@ func (q *Queries) RecordMailDraftSynced(ctx context.Context, arg RecordMailDraft
 
 const requeueFailedMailOutbox = `-- name: RequeueFailedMailOutbox :one
 UPDATE mail_outbox
-SET status = 'queued',
+SET status = CASE WHEN smtp_accepted_at = '' THEN 'queued' ELSE 'sending' END,
     last_error = '',
     deliver_at = ?1,
     version = version + 1,
     updated_at = ?1
-WHERE workspace_id = ?2 AND id = ?3 AND status = 'failed' AND smtp_accepted_at = ''
+WHERE workspace_id = ?2 AND id = ?3 AND status = 'failed'
 RETURNING id, workspace_id, mail_account_id, draft_id, idempotency_key, message_id_header, subject, envelope_from, recipients_json, raw_message, draft_json, status, attempts, last_error, deliver_at, smtp_accepted_at, sent_copy_state, version, created_at, updated_at, remote_draft_account_id, remote_draft_folder, remote_draft_uidvalidity, remote_draft_uid, remote_draft_message_id, remote_draft_pending_message_id, scheduled
 `
 
@@ -1324,6 +1375,8 @@ type RequeueFailedMailOutboxParams struct {
 	ID          string `json:"id"`
 }
 
+// An entry the mail server already took goes back as sending: its job skips
+// the send and only finishes the work after it, so it is never offered Undo.
 func (q *Queries) RequeueFailedMailOutbox(ctx context.Context, arg RequeueFailedMailOutboxParams) (MailOutbox, error) {
 	row := q.db.QueryRowContext(ctx, requeueFailedMailOutbox, arg.Now, arg.WorkspaceID, arg.ID)
 	var i MailOutbox

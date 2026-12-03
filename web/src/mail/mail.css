@@ -247,8 +247,16 @@
     list-style: none;
   }
 
-  .mail-load-more {
-    @apply flex justify-center p-3;
+  /* Always in the list, even when empty, so it can be watched for scrolling
+     into view. The min height keeps it from being a zero-size target. */
+  .mail-list-end {
+    @apply flex items-center justify-center gap-2 text-xs;
+    min-block-size: 1px;
+    color: var(--text-muted);
+  }
+
+  .mail-list-end:not(:empty) {
+    @apply p-3;
   }
 
   .mail-sync-banner {
