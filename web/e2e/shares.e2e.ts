@@ -11,11 +11,13 @@ test.describe('Read-only Share Links', () => {
     await post(context, origin, '/auth/login', { identifier: admin.email, password: admin.password });
     await post(context, origin, '/admin/users', regularUser);
     await page.goto('/admin/general');
-    const hours = page.getByLabel('Maximum Share Link lifetime (hours)', { exact: true });
-    await expect(hours).toBeVisible();
-    await hours.fill('2');
-    await page.getByRole('button', { name: 'Save general settings' }).click();
-    await expect(page.getByText('General settings saved.')).toBeVisible();
+    await page.getByRole('button', { name: 'Edit share link expiry' }).click();
+    const lifetime = page.getByTestId('share-lifetime-dialog');
+    await lifetime.getByRole('radio', { name: 'Custom' }).check();
+    await lifetime.getByLabel('Amount').fill('2');
+    await lifetime.getByLabel('Unit').selectOption('hours');
+    await lifetime.getByRole('button', { name: 'Save' }).click();
+    await expect(page.getByTestId('share-lifetime-row')).toContainText('2 hours');
 
     const ownerContext = await browser.newContext({ baseURL: origin, serviceWorkers: 'block' });
     try {
@@ -498,18 +500,17 @@ test.describe('Read-only Share Links', () => {
 
       // Admin pauses sharing Instance-wide via General settings; recipient sees generic 404.
       await page.goto('/admin/general');
-      const adminGeneral = page.getByTestId('admin-general');
-      await adminGeneral.getByLabel('Share Links').selectOption('paused');
-      await adminGeneral.getByRole('button', { name: 'Save general settings' }).click();
-      await expect(adminGeneral.getByRole('status')).toHaveText(/General settings saved/);
+      const sharing = page.getByRole('switch', { name: 'Share links' });
+      await sharing.click();
+      await page.getByRole('alertdialog', { name: 'Pause all share links?' }).getByRole('button', { name: 'Pause share links' }).click();
+      await expect(sharing).not.toBeChecked();
       const pausedResponse = await recipientPage.goto(secondPath);
       expect(pausedResponse?.status()).toBe(404);
       await expect(recipientPage.getByRole('heading', { name: 'This link is no longer available' })).toBeVisible();
 
       // Admin resumes sharing; second link serves again.
-      await adminGeneral.getByLabel('Share Links').selectOption('enabled');
-      await adminGeneral.getByRole('button', { name: 'Save general settings' }).click();
-      await expect(adminGeneral.getByRole('status')).toHaveText(/General settings saved/);
+      await sharing.click();
+      await expect(sharing).toBeChecked();
       const resumedResponse = await recipientPage.goto(secondPath);
       expect(resumedResponse?.status()).toBe(200);
 
