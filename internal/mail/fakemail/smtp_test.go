@@ -138,3 +138,36 @@ func TestFakeSMTPServerTransportsAuthAndFailures(t *testing.T) {
 		}
 	})
 }
+
+func TestFakeSMTPServerAcceptsWithoutLogin(t *testing.T) {
+	t.Parallel()
+
+	srv, err := fakemail.Start(fakemail.Options{
+		EnablePlain:     true,
+		SMTPAllowNoAuth: true,
+	})
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	t.Cleanup(func() { _ = srv.Close() })
+
+	conn, err := net.Dial("tcp", srv.SMTPPlainAddr())
+	if err != nil {
+		t.Fatalf("dial plain: %v", err)
+	}
+	c := smtp.NewClient(conn)
+	t.Cleanup(func() { _ = c.Close() })
+
+	const body = "Subject: relay test\r\n\r\nhello without login\r\n"
+	if err := c.SendMail("outpost@example.test", []string{"admin@example.test"}, strings.NewReader(body)); err != nil {
+		t.Fatalf("SendMail without AUTH: %v", err)
+	}
+	msgs, err := srv.WaitSMTPMessages(t.Context(), 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := msgs[0]
+	if got.Username != "" || got.From != "outpost@example.test" || len(got.To) != 1 || got.To[0] != "admin@example.test" || !bytes.Equal(got.Data, []byte(body)) {
+		t.Fatalf("unexpected message %+v", got)
+	}
+}

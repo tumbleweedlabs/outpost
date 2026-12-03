@@ -395,6 +395,41 @@ export interface paths {
         patch: operations["patchOIDCSettings"];
         trace?: never;
     };
+    "/api/v1/admin/settings/smtp": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Outbound SMTP settings */
+        get: operations["getSMTPSettings"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /** Update Outbound SMTP settings */
+        patch: operations["patchSMTPSettings"];
+        trace?: never;
+    };
+    "/api/v1/admin/settings/smtp/test": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Send a test email to the signed-in Admin */
+        post: operations["sendSMTPTestEmail"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/admin/settings/storage": {
         parameters: {
             query?: never;
@@ -514,6 +549,26 @@ export interface paths {
          * @description Returns redacted log entries held in the 1,000-entry in-memory tail buffer, optionally filtered by level, subsystem, and sequence cursor.
          */
         get: operations["getAdminSystemLogs"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/system/overview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read live Instance health, storage, media tools, and Storage Backends
+         * @description Returns Instance health, version, uptime, database and backup-folder sizes, free local disk space, detected optional media tools, live Storage Backend reachability, and per-User storage totals by category without exposing any private Workspace names or content.
+         */
+        get: operations["getAdminSystemOverview"];
         put?: never;
         post?: never;
         delete?: never;
@@ -5565,6 +5620,22 @@ export interface components {
             /** @description Opaque cursor for fetching the next page, or null when no more items exist. */
             next_cursor: string | null;
         };
+        LocalStorageSpace: {
+            /** @description True when filesystem space statistics could be read. */
+            available: boolean;
+            /**
+             * Format: int64
+             * @description Bytes available to the Outpost process on the local filesystem.
+             */
+            free_bytes: number;
+            /** @description Local directory path inspected for filesystem space. */
+            path: string;
+            /**
+             * Format: int64
+             * @description Total capacity in bytes of the local filesystem.
+             */
+            total_bytes: number;
+        };
         LogEntry: {
             /** @description Redacted structured attributes attached to the record. */
             attrs?: {
@@ -6399,6 +6470,19 @@ export interface components {
             etag: string;
             key_file_path?: string;
             show_warning: boolean;
+        };
+        MediaToolStatus: {
+            /** @description True when Outpost can run this tool on the current platform. */
+            active: boolean;
+            /** @description Plain-language summary of what is enabled or unavailable. */
+            detail: string;
+            /** @description True when the required CLI binaries were found on PATH. */
+            found: boolean;
+            /**
+             * @description Optional media tool name.
+             * @enum {string}
+             */
+            name: "ffmpeg" | "libvips" | "poppler";
         };
         MergeContactSelection: {
             id: string;
@@ -7394,6 +7478,60 @@ export interface components {
             /** Format: int64 */
             total: number;
         };
+        SMTPSettingsPatch: {
+            /** @description Bare email address used as the envelope and header From address. */
+            from_address?: string;
+            /** @description Outbound SMTP hostname or IP address. Send an empty string to disable outbound SMTP. */
+            host?: string;
+            /** @description Optional SMTP authentication password. Send an empty string to clear a stored password. */
+            password?: string;
+            /**
+             * Format: int64
+             * @description Outbound SMTP TCP port (1 to 65535).
+             */
+            port?: number;
+            /**
+             * @description Connection security mode: tls, starttls, or local_bridge (loopback-only plain TCP).
+             * @enum {string}
+             */
+            security?: "tls" | "starttls" | "local_bridge";
+            /** @description Optional SMTP authentication username. Leave empty for unauthenticated relays. */
+            username?: string;
+        };
+        SMTPSettingsView: {
+            /** @description True when both host and from_address are set. */
+            configured: boolean;
+            /** @description Effective envelope and header From email address. */
+            from_address: string;
+            /** @description Effective outbound SMTP hostname or IP address. */
+            host: string;
+            /** @description Field names overridden by OUTPOST_SMTP_* environment variables or outpost.toml. */
+            managed_fields: string[] | null;
+            /** @description True when an SMTP password is configured. */
+            password_set: boolean;
+            /**
+             * Format: int64
+             * @description Effective outbound SMTP TCP port.
+             */
+            port: number;
+            /**
+             * @description Effective connection security mode.
+             * @enum {string}
+             */
+            security: "tls" | "starttls" | "local_bridge";
+            /** @description Effective SMTP authentication username. */
+            username: string;
+        };
+        SMTPTestEmailResult: {
+            /** @description Plain-English failure summary when ok is false. */
+            error?: string;
+            /** @description True when the SMTP server accepted the test email. */
+            ok: boolean;
+            /** @description Signed-in Admin email address the test email was sent to. */
+            recipient: string;
+            /** @description Reply reported by the mail server, including any refusal code and text. */
+            server_response?: string;
+        };
         SMTPTestResult: {
             /** Format: int64 */
             max_message_bytes: number;
@@ -7788,6 +7926,35 @@ export interface components {
              */
             step_up_expires_at: string;
         };
+        StorageBackendStatus: {
+            /** @description Plain-language status or redacted failure summary. */
+            detail: string;
+            /** @description Stable backend identifier (e.g. default, local:<slug>, s3:<slug>). */
+            id: string;
+            /**
+             * @description Storage Backend driver kind.
+             * @enum {string}
+             */
+            kind: "local" | "s3";
+            /**
+             * Format: int64
+             * @description Elapsed duration of the reachability check in milliseconds.
+             */
+            latency_ms: number;
+            /** @description Human-readable backend label. */
+            name: string;
+            /** @description True when the live reachability check succeeded. */
+            reachable: boolean;
+            /**
+             * @description Whether this is the Instance default or a per-Workspace override.
+             * @enum {string}
+             */
+            scope: "default" | "workspace";
+            /** @description Local directory path or S3 endpoint/bucket location (never credentials). */
+            target: string;
+            /** @description True when the backend appears writable. */
+            writable: boolean;
+        };
         StorageCategory: {
             /** Format: int64 */
             bytes: number;
@@ -8167,6 +8334,55 @@ export interface components {
             /** @description True stops Outpost from changing the provider. Changes already saved still upload. */
             read_only: boolean;
         };
+        SystemOverview: {
+            /**
+             * Format: int64
+             * @description Total on-disk size in bytes of files inside the configured backups directory (0 when absent).
+             */
+            backups_bytes: number;
+            /**
+             * Format: int64
+             * @description Total on-disk size in bytes of the SQLite database including WAL and SHM files.
+             */
+            database_bytes: number;
+            /** @description True when SQLite reader and writer pools respond to ping. */
+            database_ok: boolean;
+            /**
+             * Format: int64
+             * @description Current number of live Go goroutines.
+             */
+            goroutines: number;
+            /**
+             * Format: int64
+             * @description Current allocated Go heap memory in bytes.
+             */
+            heap_alloc_bytes: number;
+            /** @description Free and total space on the local filesystem holding Instance storage. */
+            local_storage: components["schemas"]["LocalStorageSpace"];
+            /** @description Detection status of optional external media CLI tools (ffmpeg, libvips, poppler). */
+            media_tools: components["schemas"]["MediaToolStatus"][];
+            /**
+             * Format: date-time
+             * @description Timestamp when the Instance started (UTC RFC 3339).
+             */
+            started_at: string;
+            /**
+             * @description Overall Instance health status.
+             * @enum {string}
+             */
+            status: "healthy" | "degraded" | "unhealthy";
+            /** @description Live reachability status for every configured Storage Backend. */
+            storage_backends: components["schemas"]["StorageBackendStatus"][];
+            /**
+             * Format: int64
+             * @description Elapsed uptime in whole seconds since Instance startup.
+             */
+            uptime_seconds: number;
+            /** @description Per-User indexed storage totals broken down by standard category (totals only, never file or custom folder names). */
+            user_storage: components["schemas"]["UserStorageSummary"][];
+            /** @description Running Outpost server version. */
+            version: string;
+        };
         TestMailAccountInputBody: {
             /** @description IMAP server hostname or loopback address. */
             imap_host: string;
@@ -8392,6 +8608,64 @@ export interface components {
             username: string;
             /** @description Auth-derived Workspace identifier. */
             workspace_id: string;
+        };
+        UserStorageSummary: {
+            /** @description User display name. */
+            display_name: string;
+            /**
+             * Format: int64
+             * @description Bytes under Files.
+             */
+            files_bytes: number;
+            /**
+             * Format: int64
+             * @description Bytes under Music.
+             */
+            music_bytes: number;
+            /**
+             * Format: int64
+             * @description Bytes under Notes.
+             */
+            notes_bytes: number;
+            /**
+             * Format: int64
+             * @description Bytes at the Workspace root and in any other folders (aggregated without folder names).
+             */
+            other_bytes: number;
+            /**
+             * Format: int64
+             * @description Bytes under Photos.
+             */
+            photos_bytes: number;
+            /**
+             * @description Soft threshold state for this User.
+             * @enum {string}
+             */
+            status: "unlimited" | "normal" | "warning" | "exceeded";
+            /**
+             * Format: int64
+             * @description Effective soft storage threshold in bytes (0 means unlimited).
+             */
+            threshold_bytes: number;
+            /**
+             * Format: int64
+             * @description Total indexed bytes across all categories.
+             */
+            total_bytes: number;
+            /**
+             * Format: int64
+             * @description Bytes in Trash.
+             */
+            trash_bytes: number;
+            /** @description Type-prefixed User identifier. */
+            user_id: string;
+            /** @description User login handle. */
+            username: string;
+            /**
+             * Format: int64
+             * @description Bytes under Videos.
+             */
+            videos_bytes: number;
         };
         UserThresholdInputBody: {
             /**
@@ -10370,6 +10644,145 @@ export interface operations {
             };
         };
     };
+    getSMTPSettings: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SMTPSettingsView"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    patchSMTPSettings: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SMTPSettingsPatch"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SMTPSettingsView"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    sendSMTPTestEmail: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SMTPTestEmailResult"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Too Many Requests */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
     getStorageSettings: {
         parameters: {
             query?: never;
@@ -10894,6 +11307,45 @@ export interface operations {
             };
             /** @description Error */
             default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    getAdminSystemOverview: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SystemOverview"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };
