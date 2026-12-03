@@ -29,7 +29,7 @@
   }
 
   .mail-split[data-layout="right_split"] {
-    grid-template-columns: clamp(16rem, var(--mail-split-size, 23rem), calc(100% - 22rem)) 1px minmax(0, 1fr);
+    grid-template-columns: clamp(16rem, var(--mail-split-size, 20rem), calc(100% - 22rem)) 1px minmax(0, 1fr);
     grid-template-rows: minmax(0, 1fr);
   }
 

@@ -40,15 +40,18 @@ test('navigates Calendar views, lays out timed overlaps and falls back to Agenda
   await expect(first).toContainText('11:00');
   await expect(overlap).toContainText('12:00');
   await expect(timed.getByRole('button', { name: 'Checkpoint' })).toHaveAccessibleDescription(/12:30/);
-  const [left, right] = await Promise.all([first.boundingBox(), overlap.boundingBox()]);
+  // An event that starts an hour later nests over the first, below its title and time.
+  const [left, right, firstTime] = await Promise.all([first.boundingBox(), overlap.boundingBox(),
+    first.locator('.calendar-event-time').boundingBox()]);
   expect(left).not.toBeNull();
   expect(right).not.toBeNull();
-  expect(right!.x).toBeGreaterThanOrEqual(left!.x + left!.width);
+  expect(right!.x).toBeGreaterThan(left!.x);
+  expect(right!.y).toBeGreaterThanOrEqual(firstTime!.y + firstTime!.height);
   expect(right!.y).toBeLessThan(left!.y + left!.height);
   await expect(strip.getByRole('button', { name: 'Trip' })).toBeVisible();
   await expect(strip.getByRole('button', { name: 'Overnight' })).toBeVisible();
   await expect(timed.getByText('Current time', { exact: true })).toBeAttached();
-  await first.click();
+  await first.click({ position: { x: 12, y: 8 } });
   const firstDetails = page.getByRole('dialog', { name: 'First meeting' });
   await expect(firstDetails).toBeVisible();
   await firstDetails.getByRole('button', { name: 'Close', exact: true }).click();
@@ -123,6 +126,61 @@ test('navigates Calendar views, lays out timed overlaps and falls back to Agenda
   await page.keyboard.press('g');
   await page.keyboard.press('d');
   await expect(page).toHaveURL(/\/drive$/);
+});
+
+test('fills the window with a 24-hour week grid and keeps every card readable', async ({ page, context, origin }) => {
+  await post(context, origin, '/auth/setup', admin);
+  const calendar = await post<{ id: string }>(context, origin, '/calendars', { name: 'Work' });
+  for (const [summary, times] of [
+    ['Design review', ['DTSTART:20270316T100000', 'DTEND:20270316T113000']],
+    ['Sam one to one', ['DTSTART:20270316T100000', 'DTEND:20270316T110000']],
+    ['Quick call', ['DTSTART:20270317T110000', 'DTEND:20270317T111500']],
+    ['Late dinner', ['DTSTART:20270318T203000', 'DTEND:20270318T220000']],
+    ['Grandma\'s birthday party', ['DTSTART;VALUE=DATE:20270319', 'DTEND;VALUE=DATE:20270320']],
+  ] as const) {
+    const icalendar = ['BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//Test//EN', 'BEGIN:VEVENT',
+      'UID:' + summary.replace(/\W/g, '-') + '@example.test', 'DTSTAMP:20260101T000000Z', ...times,
+      'SUMMARY:' + summary, 'END:VEVENT', 'END:VCALENDAR', ''].join('\r\n');
+    await post(context, origin, '/calendar/events', { calendar_id: calendar.id, icalendar });
+  }
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.clock.setFixedTime(new Date('2027-03-16T12:00:00'));
+  await page.goto('/calendar?view=week&date=2027-03-16');
+  const timed = page.getByRole('region', { name: 'Timed events' });
+  const review = timed.getByRole('button', { name: 'Design review' });
+  await expect(review).toBeVisible();
+
+  const scroller = page.locator('.calendar-time-scroll');
+  const box = await scroller.boundingBox();
+  expect(box!.y + box!.height).toBeGreaterThan(900 - 40);
+  expect(await page.evaluate(() => document.scrollingElement!.scrollHeight)).toBeLessThanOrEqual(900);
+
+  // Two events at the same time sit side by side, and neither cuts off its time.
+  const one = timed.getByRole('button', { name: 'Sam one to one' });
+  const [reviewBox, oneBox] = await Promise.all([review.boundingBox(), one.boundingBox()]);
+  expect(Math.abs(reviewBox!.x - oneBox!.x)).toBeGreaterThan(20);
+  await expect(review).toContainText('10–11:30 AM');
+  await expect(one).toContainText('10–11 AM');
+  for (const time of await timed.locator('.calendar-event-time').all()) {
+    expect(await time.evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(true);
+  }
+  const quick = timed.getByRole('button', { name: 'Quick call' });
+  const [quickBox, quickTitle] = await Promise.all([quick.boundingBox(), quick.getByText('Quick call').boundingBox()]);
+  expect(quickTitle!.y + quickTitle!.height).toBeLessThanOrEqual(quickBox!.y + quickBox!.height + 1);
+
+  const party = page.getByRole('region', { name: 'All-day and multi-day events' }).getByRole('button', { name: 'Grandma\'s birthday party' });
+  expect(await party.locator('.calendar-event-title').evaluate((element) => element.scrollHeight <= element.clientHeight)).toBe(true);
+  await expect(page.locator('.calendar-day-headings').getByRole('button', { name: 'Tuesday, March 16, 2027' })).toHaveAttribute('aria-current', 'date');
+
+  const dinner = timed.getByRole('button', { name: 'Late dinner' });
+  await scroller.evaluate((element) => { element.scrollTop = element.scrollHeight; });
+  await expect(dinner).toBeInViewport();
+  // Paging to the next week keeps the hours that were in view.
+  await scroller.evaluate((element) => { element.scrollTop = 400; });
+  await page.getByRole('button', { name: 'Next period' }).click();
+  await expect(page).toHaveURL(/date=2027-03-23/);
+  await expect(page.getByRole('region', { name: 'Timed events' })).toBeVisible();
+  await expect.poll(() => scroller.evaluate((element) => element.scrollTop)).toBe(400);
 });
 
 test('creates, renames and uses a local Calendar in Agenda', async ({ page, context, origin }) => {
