@@ -173,6 +173,8 @@ type Contact struct {
 	Version       int64          `json:"version"`
 	Uid           string         `json:"uid"`
 	DavName       sql.NullString `json:"dav_name"`
+	SortFirst     sql.NullString `json:"sort_first"`
+	SortLast      sql.NullString `json:"sort_last"`
 }
 
 type ContactGroup struct {
