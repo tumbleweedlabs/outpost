@@ -2938,7 +2938,11 @@ export interface paths {
         delete?: never;
         options?: never;
         head?: never;
-        patch?: never;
+        /**
+         * Change the authenticated User's display name
+         * @description Changes the display name of the authenticated User. Username and email can only be changed by an Admin.
+         */
+        patch: operations["updateMe"];
         trace?: never;
     };
     "/api/v1/me/app-passwords": {
@@ -4409,6 +4413,8 @@ export interface components {
         AdminAuditLogEntry: {
             /** @description Audited security or administration action name. */
             action: string;
+            /** @description The action in plain English, for display (for example Signed in). Exports keep the raw action name. */
+            action_label: string;
             /** @description Current email address of the acting User when actor_type is user and the account exists. */
             actor_email?: string;
             /** @description Actor identifier (User ID, cli, env, system component, or anonymous). */
@@ -4430,10 +4436,16 @@ export interface components {
             metadata: unknown;
             /** @description Optional target resource identifier. */
             target_id?: string;
+            /** @description Current display name, or email when no display name is set, of the target User when target_type is user or workspace and the account exists. */
+            target_name?: string;
             /** @description Optional target resource kind. */
             target_type?: string;
         };
         AdminAuditLogPage: {
+            /** @description The plain-English label for each name in actions. */
+            action_labels: {
+                [key: string]: string;
+            };
             /** @description Distinct audit action names currently recorded on the Instance, sorted alphabetically. Populated on the first page (when cursor is omitted). */
             actions: string[] | null;
             /** @description True when additional entries exist beyond this page. */
@@ -5162,6 +5174,8 @@ export interface components {
             emails: string[];
             id: string;
             name_highlight: components["schemas"]["HighlightedText"];
+            /** @description The Contact's company, or empty, so a hit can show it as the Contact list does. */
+            organization: string;
             snippet?: components["schemas"]["HighlightedText"];
         };
         ContactSearchResults: {
@@ -9176,6 +9190,10 @@ export interface components {
         UpdateMailMessageInputBody: {
             /** @description Set to true to mark read (\Seen) or false to mark unread. */
             is_read?: boolean;
+        };
+        UpdateMeInputBody: {
+            /** @description New display name: one line, 1 to 128 characters. Surrounding spaces are trimmed. */
+            display_name: string;
         };
         UpdateShareLinkInputBody: {
             /** @description Set true to use the Instance maximum lifetime, or remove expiration if uncapped. All edits apply the current maximum. */
@@ -19520,7 +19538,9 @@ export interface operations {
     listDriveTrash: {
         parameters: {
             query?: {
-                /** @description Opaque cursor returned by this listing. */
+                /** @description Only items that were inside this Workspace-relative folder, such as Notes. */
+                under?: string;
+                /** @description Opaque cursor returned by this listing, with the same under. */
                 cursor?: string;
                 limit?: number;
             };
@@ -28400,6 +28420,48 @@ export interface operations {
             };
             /** @description Error */
             default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    updateMe: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateMeInputBody"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UserProfileResponse"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
                 headers: {
                     [name: string]: unknown;
                 };

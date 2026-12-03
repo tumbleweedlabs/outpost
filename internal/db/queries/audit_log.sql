@@ -1,7 +1,15 @@
 -- name: ListAdminAuditLogs :many
 SELECT a.id, a.workspace_id, a.actor_type, a.actor_id, a.action,
     a.target_type, a.target_id, a.client_ip, a.metadata_json, a.created_at,
-    u.email AS actor_email, u.username AS actor_username
+    u.email AS actor_email, u.username AS actor_username,
+    CAST(COALESCE(
+        (SELECT CASE WHEN tu.display_name <> '' THEN tu.display_name ELSE tu.email END
+         FROM users tu WHERE a.target_type = 'user' AND tu.id = a.target_id),
+        (SELECT CASE WHEN tw.display_name <> '' THEN tw.display_name ELSE tw.email END
+         FROM workspaces w JOIN users tw ON tw.id = w.user_id
+         WHERE a.target_type = 'workspace' AND w.id = a.target_id),
+        ''
+    ) AS TEXT) AS target_name
 FROM audit_logs a
 LEFT JOIN users u ON a.actor_type = 'user' AND u.id = a.actor_id
 WHERE (a.created_at, a.id) < (sqlc.arg(before_time), sqlc.arg(before_id))
@@ -21,7 +29,15 @@ LIMIT sqlc.arg(page_size);
 -- name: ListAdminAuditLogsByAction :many
 SELECT a.id, a.workspace_id, a.actor_type, a.actor_id, a.action,
     a.target_type, a.target_id, a.client_ip, a.metadata_json, a.created_at,
-    u.email AS actor_email, u.username AS actor_username
+    u.email AS actor_email, u.username AS actor_username,
+    CAST(COALESCE(
+        (SELECT CASE WHEN tu.display_name <> '' THEN tu.display_name ELSE tu.email END
+         FROM users tu WHERE a.target_type = 'user' AND tu.id = a.target_id),
+        (SELECT CASE WHEN tw.display_name <> '' THEN tw.display_name ELSE tw.email END
+         FROM workspaces w JOIN users tw ON tw.id = w.user_id
+         WHERE a.target_type = 'workspace' AND w.id = a.target_id),
+        ''
+    ) AS TEXT) AS target_name
 FROM audit_logs a
 LEFT JOIN users u ON a.actor_type = 'user' AND u.id = a.actor_id
 WHERE a.action = sqlc.arg(action)

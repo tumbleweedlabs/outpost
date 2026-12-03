@@ -110,7 +110,7 @@ export function ContactList({ rows, sort, selected, disabled, selection, selecti
   selected: string;
   disabled: boolean;
   selection: string[];
-  /** Shows every checkbox, and a click on a row selects it. */
+  /** A click on a row selects it. Every checkbox shows in this mode, and whenever a row is checked. */
   selecting: boolean;
   onToggle: (row: Summary) => void;
   onSelect: (id: string) => void;
@@ -212,7 +212,7 @@ export function ContactList({ rows, sort, selected, disabled, selection, selecti
   }
   return (
     <div className="contacts-list-frame">
-      <div className="contacts-list-scroll" ref={viewport} data-selecting={selecting || undefined}
+      <div className="contacts-list-scroll" ref={viewport} data-selecting={selecting || selection.length > 0 || undefined}
         data-page-scroll={pageScroll || undefined} onScroll={pageScroll ? undefined : () => setBounds(measure())}>
         {pinned && bounds.offset > 0 && (
           <div className="contacts-letter contacts-letter-pinned" aria-hidden="true" style={{ translate: `0 ${push}px` }}>
