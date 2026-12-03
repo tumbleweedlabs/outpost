@@ -3,7 +3,10 @@ import { useId, useRef, useState, type FormEvent } from 'react';
 import { apiClient } from '../api/client';
 import { APIError, checkResponse, requireData } from '../api/result';
 import type { components } from '../api/schema';
+import { Ellipsis, Plus, Users } from 'lucide-react';
 import { Dialog } from '../components/ui/dialog';
+import { Menu, MenuItem, MenuSeparator, MenuTrigger } from '../components/ui/menu';
+import { closeToast, showToast } from '../components/ui/toast';
 import { openCompose } from '../mail/compose/store';
 import { newIdempotencyKey } from '../notes/api';
 import './contact-groups.css';
@@ -94,36 +97,43 @@ export function ContactGroupSidebar({ scope, groupID, disabled, readOnly, synced
 }) {
   const { groups, query } = useBookGroups(scope);
   const [action, setAction] = useState<DialogAction>();
-  const allContacts = useRef<HTMLButtonElement>(null);
-  const active = groups.find(({ id }) => id === groupID);
+  const countID = useId();
   return (
     <div className="contact-groups-sidebar">
-      <button type="button" className="section-link" ref={allContacts} aria-current={!groupID ? 'true' : undefined}
-        disabled={disabled} onClick={() => select('')}>All Contacts</button>
-      <h3>Contact Groups</h3>
-      {query.error && <p role="alert">{query.error.message}</p>}
-      <ul>
+      <ul aria-label="Contact Groups">
         {groups.map((group) => (
-          <li key={group.id}>
-            <button type="button" className="section-link" aria-current={groupID === group.id ? 'true' : undefined}
-              disabled={disabled} onClick={() => select(group.id)}>{group.name}</button>
+          <li key={group.id} className="contacts-nav-row">
+            <button type="button" className="contacts-nav-item" aria-current={groupID === group.id ? 'true' : undefined}
+              aria-describedby={`${countID}-${group.id}`} disabled={disabled} onClick={() => select(group.id)}>
+              <Users size={15} aria-hidden="true" />
+              <span className="contacts-nav-label">{group.name}</span>
+              {group.member_count !== undefined && <span className="contacts-nav-count" aria-hidden="true">
+                <span className="sr-only" id={`${countID}-${group.id}`}>{group.member_count === 1 ? '1 member' : `${group.member_count} members`}</span>
+                {group.member_count}
+              </span>}
+            </button>
+            <Menu side="bottom" trigger={<MenuTrigger className="ui-icon-button contacts-nav-more" aria-label={'More actions for ' + group.name}>
+              <Ellipsis size={16} aria-hidden="true" />
+            </MenuTrigger>}>
+              <MenuItem className="menu-item" disabled={disabled} onClick={() => void emailGroup(group)}>Email group</MenuItem>
+              {!readOnly && <>
+                <MenuItem className="menu-item" disabled={disabled} onClick={() => addMembers(group.id)}>Add members…</MenuItem>
+                <MenuItem className="menu-item" disabled={disabled} onClick={() => setAction({ kind: 'rename', group })}>Rename…</MenuItem>
+                <MenuSeparator className="menu-separator" />
+                <MenuItem className="menu-item" data-tone="danger" disabled={disabled}
+                  onClick={() => setAction({ kind: 'delete', group })}>Delete…</MenuItem>
+              </>}
+            </Menu>
           </li>
         ))}
       </ul>
-      {query.hasNextPage && <button type="button" disabled={query.isFetchingNextPage}
-        onClick={() => void query.fetchNextPage()}>More Groups</button>}
-      {!readOnly && <button type="button" disabled={disabled} onClick={() => setAction({ kind: 'create' })}>New Group</button>}
-      {active && <div className="contact-groups-actions">
-        <EmailGroupButton key={active.id} group={active} disabled={disabled} />
-        {!readOnly && <>
-          <button type="button" disabled={disabled} onClick={() => addMembers(active.id)}>Add members</button>
-          <button type="button" disabled={disabled} onClick={() => setAction({ kind: 'rename', group: active })}>Rename Group</button>
-          <button type="button" disabled={disabled} onClick={() => setAction({ kind: 'delete', group: active })}>Delete Group</button>
-        </>}
-      </div>}
+      {query.error && <p role="alert">{query.error.message}</p>}
+      {query.hasNextPage && <button type="button" className="contacts-nav-item" disabled={query.isFetchingNextPage}
+        onClick={() => void query.fetchNextPage()}>More groups</button>}
+      {!readOnly && <button type="button" className="contacts-nav-item contacts-nav-add" disabled={disabled}
+        onClick={() => setAction({ kind: 'create' })}><Plus size={15} aria-hidden="true" />New group</button>}
       {action && <GroupDialog action={action} scope={scope} synced={synced} close={() => setAction(undefined)} deleted={() => {
-        select('');
-        allContacts.current?.focus();
+        if (action.kind === 'delete' && groupID === action.group.id) select('');
       }} />}
     </div>
   );
@@ -155,38 +165,24 @@ export async function groupEmails(groupID: string): Promise<{ addresses: string[
   return { addresses: [...addresses.values()], tooMany: false };
 }
 
-// EmailGroupButton opens the composer with every member in Bcc, so members
-// do not see each other's addresses.
-function EmailGroupButton({ group, disabled }: { group: Group; disabled: boolean }) {
-  const [state, setState] = useState<'idle' | 'loading' | 'empty' | 'too-many' | 'error'>('idle');
-  async function emailGroup() {
-    setState('loading');
-    try {
-      const { addresses: bcc, tooMany } = await groupEmails(group.id);
-      if (tooMany) {
-        setState('too-many');
-        return;
-      }
-      if (bcc.length === 0) {
-        setState('empty');
-        return;
-      }
+// emailGroup opens the composer with every member in Bcc, so members do
+// not see each other's addresses.
+async function emailGroup(group: Group) {
+  const busy = showToast({ message: `Collecting addresses in ${group.name}…`, duration: 0 });
+  try {
+    const { addresses: bcc, tooMany } = await groupEmails(group.id);
+    closeToast(busy);
+    if (tooMany) {
+      showToast({ message: `${group.name} has more than ${maxGroupRecipients} email addresses`, detail: `One message can hold up to ${maxGroupRecipients} recipients.`, tone: 'error' });
+    } else if (bcc.length === 0) {
+      showToast({ message: `No one in ${group.name} has an email address` });
+    } else {
       openCompose({ bcc });
-      setState('idle');
-    } catch {
-      setState('error');
     }
+  } catch {
+    closeToast(busy);
+    showToast({ message: `Could not load the members of ${group.name}`, tone: 'error' });
   }
-  return (
-    <>
-      <button type="button" disabled={disabled || state === 'loading'} onClick={() => void emailGroup()}>Email group</button>
-      {state === 'empty' && <p role="status">No one in {group.name} has an email address.</p>}
-      {state === 'too-many' && (
-        <p role="alert">{group.name} has more than {maxGroupRecipients} email addresses. One message can hold up to {maxGroupRecipients} recipients.</p>
-      )}
-      {state === 'error' && <p role="alert">Could not load the members of {group.name}.</p>}
-    </>
-  );
 }
 
 function GroupDialog({ scope, action, synced, close, deleted }: {
@@ -197,8 +193,8 @@ function GroupDialog({ scope, action, synced, close, deleted }: {
   const pendingCreate = useRef<{ name: string; key: string }>(undefined);
   const fieldID = useId();
   const stale = groupChanged(mutation.error);
-  const title = action.kind === 'create' ? 'New Group' : action.kind === 'rename' ? 'Rename Group' : 'Delete Group';
-  const submitLabel = action.kind === 'create' ? 'Create Group' : action.kind === 'rename' ? 'Save name' : 'Confirm Group deletion';
+  const title = action.kind === 'create' ? 'New group' : action.kind === 'rename' ? 'Rename group' : 'Delete group';
+  const submitLabel = action.kind === 'create' ? 'Create group' : action.kind === 'rename' ? 'Save name' : 'Delete group';
 
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();

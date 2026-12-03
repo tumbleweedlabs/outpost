@@ -31,6 +31,7 @@ type addressBook struct {
 	SyncConnectionID string `json:"sync_connection_id,omitempty" doc:"Sync Connection this Address Book mirrors. It is writable when writable is true."`
 	DAVExposed       bool   `json:"dav_exposed" doc:"Whether native CardDAV clients see this Address Book. Mirrors of a Sync Connection start hidden."`
 	PhotosWritable   bool   `json:"photos_writable" doc:"Whether its Contacts accept photo changes. False when writable is false, and for Google Contacts."`
+	ContactCount     int64  `json:"contact_count" doc:"How many Contacts it holds."`
 }
 type bookOutput struct{ Body addressBook }
 type bookInput struct {
@@ -100,6 +101,7 @@ func contactsOperation(operation, method, path, summary string) huma.Operation {
 
 func registerContacts(api huma.API, deps Dependencies) {
 	registerBulkContacts(api, deps)
+	registerAddressBookEdits(api, deps)
 	book := contactsOperation("createAddressBook", "POST", booksPath, "Create an Address Book")
 	book.DefaultStatus = 201
 	book.Middlewares = huma.Middlewares{transactionalCreation(deps, false, false)}
@@ -240,7 +242,12 @@ func localAddressBook(row sqlcgen.AddressBook, google bool) addressBook {
 
 func addressBookJSON(ctx context.Context, q *sqlcgen.Queries, row sqlcgen.AddressBook) (addressBook, error) {
 	google, err := googleAddressBook(ctx, q, row)
-	return localAddressBook(row, google), err
+	if err != nil {
+		return addressBook{}, err
+	}
+	book := localAddressBook(row, google)
+	book.ContactCount, err = q.CountAddressBookContacts(ctx, sqlcgen.CountAddressBookContactsParams{WorkspaceID: row.WorkspaceID, AddressBookID: row.ID})
+	return book, err
 }
 
 func createAddressBook(ctx context.Context, q *sqlcgen.Queries, workspace, bookID, name string) (sqlcgen.AddressBook, error) {

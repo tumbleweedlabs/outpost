@@ -11,15 +11,61 @@
     background: var(--selection-bg);
   }
 
+  /* The gutter keeps its width whether the checkbox shows or not, so text
+     never shifts. The checkbox and the unread dot share it. */
   .mail-row-check {
     @apply grid place-items-center;
+    grid-template-areas: "gutter";
     padding-inline-start: 0.625rem;
     min-inline-size: 1.75rem;
+  }
+
+  .mail-row-check > * {
+    grid-area: gutter;
   }
 
   .mail-row-check input {
     @apply size-4 cursor-pointer;
     accent-color: var(--accent);
+  }
+
+  .mail-gutter-dot {
+    @apply size-2 rounded-full;
+    pointer-events: none;
+  }
+
+  .mail-gutter-dot[data-unread="true"] {
+    background: var(--accent);
+  }
+
+  /* With a mouse, a quiet list: no checkboxes until a row is hovered or has
+     keyboard focus, or some row is checked. Touch screens keep them. */
+  @media (hover: hover) {
+    .mail-row-item .mail-row-sender > .mail-unread-dot {
+      display: none;
+    }
+
+    /* With the dot in the gutter, the lines under the sender start where
+       the sender does. */
+    .mail-row-item :is(.mail-row-subject, .mail-row-snippet) {
+      padding-inline-start: 0;
+    }
+
+    .mail-message-list:not([data-selecting]) > .mail-row-item:not(:hover, :focus-within) .mail-row-check input,
+    .mail-list-header:not([data-selecting], :hover, :focus-within) .mail-select-all input {
+      opacity: 0;
+    }
+
+    .mail-message-list[data-selecting] .mail-gutter-dot,
+    .mail-row-item:is(:hover, :focus-within) .mail-gutter-dot {
+      opacity: 0;
+    }
+  }
+
+  @media (hover: none) {
+    .mail-gutter-dot {
+      display: none;
+    }
   }
 
   .mail-row-item .mail-message-row {

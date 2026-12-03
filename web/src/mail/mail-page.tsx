@@ -33,20 +33,20 @@ import {
   type MailMessageSummary,
 } from './api';
 import { ConversationReader } from './conversation-reader';
-import { formatAddressDisplay, formatFullDate, formatShortDate, senderInitial } from './format';
+import { formatAddressDisplay, formatShortDate, senderInitial } from './format';
 import { MailFolderTree, folderLabel } from './folder-tree';
 import { FolderDialog, MAIL_ROWS_DRAG_TYPE, MoveFolderPicker, type FolderDialogState } from './folder-manage';
 import { MailAttachments } from './attachments';
 import { MailListEnd } from './list-end';
 import { MailHTMLBody } from './html-body';
-import { MailPeople, MailPerson } from './people/mail-person';
 import { MailSourceDialog } from './source-dialog';
 import { MailSearchBox, MailSearchResults, useMailSearch, type MailSearchLink } from './search';
 import { MailLayoutPicker, useMailLayout } from './reading-layout';
 import { configuredShortcuts, type ShortcutActionId } from '../shortcuts/registry';
 import { useShortcuts } from '../shortcuts/use-shortcuts';
 import { useShellState } from '../shell/state';
-import { availableActions, MailBulkBar, RowCheckbox, SelectAllCheckbox, useRowSelection } from './triage';
+import { availableActions, checkOnClick, keepTextOnShift, MailBulkBar, RowCheckbox, SelectAllCheckbox, useRowSelection } from './triage';
+import { MessageRecipients, MessageSender } from './message-header';
 import { MailThreadBar, printReader, type ShortcutBindings } from './thread-bar';
 import { movingActions, useMailAction, type MailMessageAction } from './triage-api';
 import { OutboxNavItem } from './outbox/outbox-nav';
@@ -732,7 +732,7 @@ export function MailPage({ userID, query: filter, onQueryChange: setFilter, open
             reading={isReading}
             list={
               <section className="mail-list-pane" aria-label="Message list" data-testid="mail-list-pane">
-                <header className="mail-list-header">
+                <header className="mail-list-header" data-selecting={checked.ids.size > 0 ? '' : undefined}>
                   <SelectAllCheckbox
                     selected={checked.ids.size}
                     total={visibleRows.length}
@@ -829,7 +829,7 @@ export function MailPage({ userID, query: filter, onQueryChange: setFilter, open
                   </div>
                 ) : (
                   <div className="mail-message-list-scroll">
-                    <ul className="mail-message-list" role="list">
+                    <ul className="mail-message-list" role="list" data-selecting={checked.ids.size > 0 ? '' : undefined}>
                       {visibleRows.map((row) => {
                         const isSelected = selectedSummary?.id === row.id;
                         const msgAccount = accountsByID.get(row.accountID);
@@ -854,6 +854,7 @@ export function MailPage({ userID, query: filter, onQueryChange: setFilter, open
                             <RowCheckbox
                               checked={checked.has(row.id)}
                               label={`Select ${row.subject || '(No subject)'}`}
+                              unread={!row.isRead}
                               onToggle={(range) => checked.toggle(row.id, range)}
                             />
                             <button
@@ -863,7 +864,10 @@ export function MailPage({ userID, query: filter, onQueryChange: setFilter, open
                               data-conversation-id={grouping ? row.id : undefined}
                               data-unread={row.isRead ? 'false' : 'true'}
                               aria-current={isSelected ? 'true' : undefined}
-                              onClick={() => handleSelectMessage(row.id)}
+                              onMouseDown={keepTextOnShift}
+                              onClick={(event) => {
+                                if (!checkOnClick(event, row.id, checked, selectedSummary?.id ?? null)) handleSelectMessage(row.id);
+                              }}
                             >
                               <span className="mail-row-top">
                                 <span className="mail-row-sender">
@@ -1000,59 +1004,18 @@ export function MailPage({ userID, query: filter, onQueryChange: setFilter, open
                     ) : (
                       <div className="mail-reader-body">
                         <header className="mail-message-header">
-                          <div className="mail-subject-row">
-                            <h2 className="mail-message-subject">{activeMessage.subject || '(No subject)'}</h2>
-                            {showMultipleAccounts && activeAccount && (
-                              <span className="mail-account-pill">
-                                <span
-                                  className="mail-account-dot"
-                                  style={{ background: activeAccount.color }}
-                                  aria-hidden="true"
-                                />
-                                <span>{activeAccount.name}</span>
-                              </span>
-                            )}
-                          </div>
+                          <h2 className="mail-message-subject">{activeMessage.subject || '(No subject)'}</h2>
                           <div className="mail-sender-bar">
                             <span className="mail-sender-avatar" aria-hidden="true">
                               {senderInitial(activeMessage.from)}
                             </span>
                             <div className="mail-sender-details">
-                              <div className="mail-sender-line">
-                                {(activeMessage.from_list?.length ?? 0) > 1 ? (
-                                  <MailPeople userID={userID} label="From" people={activeMessage.from_list} />
-                                ) : (
-                                  <>
-                                    <strong>
-                                      <MailPerson userID={userID} person={activeMessage.from ?? {}}>
-                                        {formatAddressDisplay(activeMessage.from)}
-                                      </MailPerson>
-                                    </strong>
-                                    {activeMessage.from?.address && (
-                                      <span className="mail-sender-address">&lt;{activeMessage.from.address}&gt;</span>
-                                    )}
-                                  </>
-                                )}
-                              </div>
-                              <div className="mail-recipient-line">
-                                <MailPeople userID={userID} label="To" people={activeMessage.to} />
-                                {(activeMessage.cc?.length ?? 0) > 0 && (
-                                  <>
-                                    <span aria-hidden="true">·</span>
-                                    <MailPeople userID={userID} label="Cc" people={activeMessage.cc} />
-                                  </>
-                                )}
-                                {(activeMessage.bcc?.length ?? 0) > 0 && (
-                                  <>
-                                    <span aria-hidden="true">·</span>
-                                    <MailPeople userID={userID} label="Bcc" people={activeMessage.bcc} />
-                                  </>
-                                )}
-                                <span aria-hidden="true">·</span>
-                                <time dateTime={activeMessage.sent_at || activeMessage.received_at}>
-                                  {formatFullDate(activeMessage.sent_at || activeMessage.received_at)}
-                                </time>
-                              </div>
+                              <MessageSender userID={userID} message={activeMessage} />
+                              <MessageRecipients
+                                userID={userID}
+                                message={activeMessage}
+                                account={showMultipleAccounts ? activeAccount : null}
+                              />
                             </div>
                             <MessageReplyButtons userID={userID} threadID={selectedSummary.id} message={activeMessage} />
                           </div>
