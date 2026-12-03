@@ -91,6 +91,7 @@ type Options struct {
 	RateLimit          RateLimitConfig
 	OnSessionRevoked   func(sessionID string)
 	OnWorkspaceRevoked func(workspaceID string)
+	OnAdminRevoked     func(workspaceID string)
 	OnWorkspaceChange  func(wsync.Change)
 	OIDCHTTPClient     *http.Client
 }
@@ -240,6 +241,7 @@ type Service struct {
 	limiter              *LoginRateLimiter
 	onSessionRevoked     func(sessionID string)
 	onWorkspaceRevoked   func(workspaceID string)
+	onAdminRevoked       func(workspaceID string)
 	onWorkspaceChange    func(wsync.Change)
 	oidcHTTPClient       *http.Client
 	settingsMu           sync.Mutex
@@ -289,6 +291,7 @@ func NewService(opts Options) (*Service, error) {
 		limiter:            NewLoginRateLimiter(clk, opts.RateLimit),
 		onSessionRevoked:   opts.OnSessionRevoked,
 		onWorkspaceRevoked: opts.OnWorkspaceRevoked,
+		onAdminRevoked:     opts.OnAdminRevoked,
 		onWorkspaceChange:  opts.OnWorkspaceChange,
 		oidcHTTPClient:     oidcHTTPClient(opts.OIDCHTTPClient),
 	}, nil
