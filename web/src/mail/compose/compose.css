@@ -231,6 +231,27 @@
 
   .compose-status[data-error] { color: var(--status-err); }
 
+  /* Phones and touch screens: the Send shortcut hint goes, the formatting
+     row scrolls sideways in one line (the cut-off button at its edge shows
+     there is more), and the footer tightens, wrapping before it would cut
+     off Plain text. */
+  @media (hover: none), (width < 768px) {
+    .compose-kbd { display: none; }
+
+    .compose-toolbar {
+      flex-wrap: nowrap;
+      overflow-x: auto;
+      overscroll-behavior-inline: contain;
+      scrollbar-width: thin;
+    }
+
+    .compose-toolbar > :not(.compose-link-form) { flex: none; }
+
+    .compose-footer {
+      @apply flex-wrap gap-x-1 gap-y-1 px-2;
+    }
+  }
+
   /* A save that lost to a newer copy: the sheet stops autosaving and asks. */
   .compose-conflict {
     @apply flex shrink-0 flex-wrap items-center gap-2 px-3 py-2 text-sm;
@@ -404,3 +425,4 @@
   .compose-quote-actions { @apply flex flex-wrap gap-1.5 px-3 pb-1; }
   .compose-quote-actions .secondary-button { @apply inline-flex items-center gap-1.5 text-xs; }
 }
+

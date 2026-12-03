@@ -82,4 +82,31 @@
     color: var(--text-primary);
   }
   .admin-size-inputs input { @apply w-32 min-w-0; }
+
+  /* Set up / status pattern: an explanation and Set up when off, a status card when on. */
+  .admin-setup { @apply grid min-w-0 gap-3; }
+  .admin-setup > h2 { @apply text-[1.15rem] font-semibold tracking-tight; }
+  .admin-setup-intro {
+    @apply flex items-start gap-3 rounded-xl p-4;
+    background: var(--bg-subtle);
+    border: 1px solid var(--border-hairline);
+  }
+  .admin-setup-intro > svg { @apply mt-0.5 shrink-0; color: var(--text-secondary); }
+  .admin-setup-intro > div { @apply grid min-w-0 justify-items-start gap-3; }
+  .admin-status-card {
+    @apply grid min-w-0 gap-3 rounded-xl p-4;
+    background: var(--bg-subtle);
+    border: 1px solid var(--border-hairline);
+  }
+  .admin-status-card-summary { @apply flex items-start gap-3; }
+  .admin-status-card-summary > div { @apply grid min-w-0 justify-items-start gap-0.5; overflow-wrap: anywhere; }
+  .admin-status-card-summary > svg { @apply mt-0.5 shrink-0; color: var(--text-secondary); }
+  .admin-status-card[data-tone="ok"] .admin-status-card-summary > svg { color: var(--status-ok); }
+  .admin-status-card-title { @apply font-medium; }
+  .admin-status-card-actions { @apply flex flex-wrap items-center gap-2; }
+  .admin-status-card-actions > button { @apply inline-flex items-center gap-1.5; }
+  .admin-steps { @apply flex gap-1.5 text-sm; color: var(--text-secondary); }
+  .admin-step-body { @apply grid gap-3; }
+  .admin-step-body > h3 { @apply font-semibold; }
 }
+

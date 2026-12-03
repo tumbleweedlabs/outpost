@@ -24,6 +24,23 @@
     overflow-wrap: normal;
   }
 
+  /* Split at the @: the local part gives way first, the domain stays. */
+  .mail-sender-address:has(.mail-sender-domain) {
+    @apply flex;
+    text-overflow: clip;
+  }
+
+  .mail-sender-local {
+    @apply truncate;
+    flex: 0 1000 auto;
+    min-inline-size: 2ch;
+  }
+
+  .mail-sender-domain {
+    @apply min-w-0 truncate;
+    flex: 0 1 auto;
+  }
+
   .mail-header-time {
     @apply shrink-0 text-xs;
     color: var(--text-muted);
