@@ -48,10 +48,24 @@ test('syncs INBOX, reads plain-text body and metadata, writes read state back to
 
   await firstRow.click();
   await expect(readingPane.getByRole('heading', { name: 'Friday cabin plan', exact: true })).toBeVisible();
-  await expect(readingPane).toContainText('Samira Chen');
-  await expect(readingPane).toContainText('samira@studio.example');
-  await expect(readingPane).toContainText('To Alice <alice@example.test>');
-  await expect(readingPane).toContainText('Cc Devon Ortiz <devon@workshop.example>');
+  // Line 1: the name with its address beside it, each once. Line 2: who
+  // else got it, by name.
+  const sender = readingPane.locator('details.mail-conversation-message > summary .mail-conversation-from');
+  await expect(sender).toContainText('Samira Chen');
+  await expect(sender).toContainText('samira@studio.example');
+  await expect(sender.getByText('samira@studio.example')).toHaveCount(1);
+  const recipients = readingPane.getByRole('button', { name: 'to me · cc Devon Ortiz' });
+  await expect(recipients).toBeVisible();
+  await expect(readingPane).not.toContainText('alice@example.test');
+  // One click shows every address and the full date.
+  await recipients.click();
+  const details = page.getByTestId('mail-message-details');
+  await expect(details).toContainText('Samira Chen <samira@studio.example>');
+  await expect(details).toContainText('Alice <alice@example.test>');
+  await expect(details).toContainText('Devon Ortiz <devon@workshop.example>');
+  await expect(details.locator('dt')).toHaveText(['From', 'To', 'Cc', 'Date']);
+  await page.keyboard.press('Escape');
+  await expect(details).toHaveCount(0);
   await expect(readingPane.getByTestId('mail-message-body')).toContainText('We meet at 4:00 PM sharp by the east trailhead.');
 
   // Manual mode keeps the message unread locally and on the fake IMAP server until clicked.
@@ -377,4 +391,53 @@ test('switches reading layouts, resizes the split, and keeps the choice on the n
   await expect(readingPane.getByRole('heading', { name: 'Ridge map', exact: true })).toBeVisible();
   await readingPane.getByRole('button', { name: 'Back to list' }).click();
   await expect(listPane).toBeVisible();
+});
+
+test('shows who sent a message on one line and who got it on the next, with every detail one click away', async ({ page, context, origin, fakeMail }) => {
+  await post(context, origin, '/auth/setup', admin);
+  const work = { username: 'work@example.test', password: 'work-secret-pw' };
+  await fakeMail.addAccount(work.username, work.password);
+  await fakeMail.deliverMessage({
+    username: work.username,
+    from: 'Samira Chen <samira@studio.example>',
+    to: [`Alice <${work.username}>`, 'Lee Park <lee@example.test>'],
+    subject: 'Studio keys',
+    body: 'The spare keys are with the front desk.',
+    headers: { 'Reply-To': 'Front Desk <desk@studio.example>' },
+  });
+  await setPreferences(context, origin, { mail_conversation_grouping: false });
+  await connectLocalBridgeMailAccount(context, origin, fakeMail, { name: 'Personal' });
+  await connectLocalBridgeMailAccount(context, origin, fakeMail, {
+    name: 'Work', email: work.username, username: work.username, password: work.password,
+  });
+
+  // All Inboxes: two accounts are in view.
+  await page.goto('/mail');
+  await page.getByTestId('mail-list-pane').getByRole('button', { name: /Studio keys/ }).click();
+  const reading = page.getByTestId('mail-reading-pane');
+  await expect(reading.getByRole('heading', { name: 'Studio keys', exact: true })).toBeVisible();
+
+  // Line 1: the name, its address beside it once, and a short time that
+  // shows the full date on hover.
+  const sender = reading.locator('.mail-header-sender');
+  await expect(sender.getByRole('button', { name: 'Samira Chen', exact: true })).toBeVisible();
+  await expect(sender.locator('.mail-sender-address')).toHaveText('samira@studio.example');
+  await expect(sender.locator('time')).toHaveAttribute('title', /\d{4}/u);
+  const header = reading.locator('.mail-message-header');
+  await expect(header.getByText('samira@studio.example', { exact: true })).toHaveCount(1);
+
+  // Line 2: "me" and the others by name, beside the account that got it.
+  const line = reading.locator('.mail-header-recipients');
+  await expect(line.getByRole('button', { name: 'to me, Lee Park', exact: true })).toBeVisible();
+  await expect(line.locator('.mail-account-pill')).toHaveText('Work');
+  await expect(header).not.toContainText('lee@example.test');
+
+  // One click shows every address, the full date and the account.
+  await line.getByRole('button', { name: 'to me, Lee Park', exact: true }).click();
+  const details = page.getByTestId('mail-message-details');
+  await expect(details.locator('dt')).toHaveText(['From', 'Reply to', 'To', 'Date', 'Account']);
+  await expect(details).toContainText('Front Desk <desk@studio.example>');
+  await expect(details).toContainText(`Alice <${work.username}>`);
+  await expect(details).toContainText('Lee Park <lee@example.test>');
+  await expect(details).toContainText(`Work (${work.username})`);
 });

@@ -150,11 +150,25 @@ test.describe('Resumable Drive uploads', () => {
       expect(pill.x).toBeGreaterThanOrEqual(0);
       expect(pill.x + pill.width).toBeLessThanOrEqual(viewport.width);
       if (viewport.width < 768) {
+        // A full-width strip docked on the tab bar.
         const bar = (await tabBar.boundingBox())!;
-        expect(pill.y + pill.height).toBeLessThanOrEqual(bar.y);
+        expect(pill.width).toBe(viewport.width);
+        expect(Math.abs(pill.y + pill.height - bar.y)).toBeLessThanOrEqual(1);
       } else {
         expect(pill.y + pill.height).toBeLessThanOrEqual(viewport.height);
       }
+      // The page makes room for it: scrolled to the end, no control is under it.
+      await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
+      await expect.poll(() => page.evaluate(() => window.scrollY + window.innerHeight >= document.documentElement.scrollHeight - 1)).toBe(true);
+      const covered = await page.evaluate(() => {
+        const strip = document.querySelector('.upload-tray-toggle')!.getBoundingClientRect();
+        return [...document.querySelectorAll<HTMLElement>('#workspace-main :is(a[href], button, input, select, textarea, [role="button"])')]
+          .filter((control) => control.checkVisibility())
+          .map((control) => ({ control, box: control.getBoundingClientRect() }))
+          .filter(({ box }) => box.width > 0 && box.bottom > strip.top && box.top < strip.bottom && box.right > strip.left && box.left < strip.right)
+          .map(({ control }) => control.getAttribute('aria-label') || control.textContent?.trim() || control.tagName);
+      });
+      expect(covered).toEqual([]);
 
       // Done: it says so, then goes away by itself once collapsed.
       release();
