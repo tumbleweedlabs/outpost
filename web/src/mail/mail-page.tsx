@@ -48,6 +48,9 @@ import {
   MailFilterButton,
   MailSearchBox,
   MailSearchResults,
+  isFilterOnlyQuery,
+  mailListScope,
+  splitMailQuery,
   useMailSearch,
   type MailPhoneScreen,
   type MailSearchLink,
@@ -294,7 +297,12 @@ export function MailPage({
   }, [grouping, messagesQuery.data, conversationsQuery.data]);
 
   // Search results are single messages, whether or not grouping is on.
-  const search = useMailSearch(userID, filter);
+  // Filters alone narrow the list on screen; typing searches all mail.
+  const filterOnly = isFilterOnlyQuery(filter);
+  const listScope = filterOnly ? mailListScope(selection, accounts) : null;
+  const filtersOnList = listScope !== null;
+  const searchText = splitMailQuery(filter).text.trim();
+  const search = useMailSearch(userID, listScope ? `${filter} ${listScope}` : filter);
   const searchRows = useMemo(
     () => search.hits.map((hit) => ({ ...messageRow(hit), folderRole: hit.folder_role || undefined })),
     [search.hits],
@@ -367,7 +375,8 @@ export function MailPage({
     return folder ? folderLabel(folder) : 'Folder';
   }, [selection, folders]);
   // Where Back from a message goes, by name.
-  const backTo = search.active ? 'Search results' : headingLabel;
+  const listTitle = search.active && !filtersOnList ? 'Search results' : headingLabel;
+  const backTo = listTitle;
   // The unread count beside the list's name, as the sidebar shows it.
   const headingUnread = selection.kind === 'folder'
     ? folders.find((f) => f.id === selection.id)?.unread_count ?? 0
@@ -981,7 +990,7 @@ export function MailPage({
                 <header
                   className="mail-list-header"
                   data-selecting={checked.ids.size > 0 ? '' : undefined}
-                  data-searching={searchOpen || filter.trim() !== '' ? '' : undefined}
+                  data-searching={searchOpen || searchText !== '' ? '' : undefined}
                   onFocus={(event) => {
                     if (event.target.id === 'pillar-filter') setSearchOpen(true);
                   }}
@@ -989,7 +998,7 @@ export function MailPage({
                     // On a wider screen an empty search folds away once focus
                     // leaves the header and its Filter menu.
                     const next = event.relatedTarget;
-                    if (phone || filter.trim() !== '') return;
+                    if (phone || searchText !== '') return;
                     if (next instanceof Node && (event.currentTarget.contains(next) || (next instanceof Element && next.closest('.mail-filter-popover')))) return;
                     setSearchOpen(false);
                   }}
@@ -1002,8 +1011,8 @@ export function MailPage({
                     onClear={checked.clear}
                   />
                   <div className="mail-list-title">
-                    <h2 className="mail-list-heading">{search.active ? 'Search results' : headingLabel}</h2>
-                    {!search.active && headingUnread > 0 && (
+                    <h2 className="mail-list-heading">{listTitle}</h2>
+                    {(!search.active || filtersOnList) && headingUnread > 0 && (
                       <span className="mail-list-count">{headingUnread}<span className="sr-only"> unread</span></span>
                     )}
                   </div>
@@ -1092,6 +1101,7 @@ export function MailPage({
                 {search.active ? (
                   <MailSearchResults
                     search={search}
+                    scope={filtersOnList ? 'list' : filterOnly ? 'all mail' : 'all'}
                     selectedID={selectedSummary?.id ?? null}
                     checked={checked}
                     onSelect={(id) => {
