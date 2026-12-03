@@ -8,6 +8,18 @@ See the [changelog](CHANGELOG.md) for release and upgrade notes.
 
 See the [account API and Admin recovery guide](docs/account-api.md) for Phase 0 account operations.
 
+Guides for running an Instance:
+
+- [Install](docs/install.md) with Docker Compose or on bare metal with
+  systemd, including the reverse proxy and TLS
+- [Back up and restore](docs/backup-and-restore.md)
+- [Upgrade](docs/upgrade.md)
+- [Metrics and health checks](docs/metrics.md)
+- [Outbound SMTP and storage warnings](docs/outbound-smtp.md)
+- [Settings reference](docs/configuration.md), every setting with its
+  environment variable and default
+- [Release checklist](docs/release-checklist.md), for maintainers
+
 ## Workspace web UI
 
 Run `make build` to compile the production SPA and embed it in the pure-Go
@@ -87,25 +99,23 @@ which fields are managed by environment variables or TOML.
 
 ## Docker
 
-From a checkout with Docker and the Compose plugin installed, run:
+To run an Instance, use the release image and the reference stack in
+`deploy/`, as [Install](docs/install.md#docker-compose) describes.
+
+The `compose.yaml` at the top of the repository is for development: it builds
+the image from your checkout. With Docker and the Compose plugin installed,
+run:
 
 ```sh
 docker compose up --build -d
 ```
 
 Open `http://localhost:8080` and create the first Admin. Compose publishes the
-port on loopback. Set `OUTPOST_HOST_PORT` to change the host port or
-`OUTPOST_PUBLIC_URL` to the public HTTPS URL when serving through a reverse
-proxy. The listener inside the container stays on port 8080. To preserve client
-IPs behind a proxy, set `OUTPOST_TRUSTED_PROXIES` to the proxy address as seen
-from the container, typically the Docker bridge gateway for a host-based proxy.
-
-The image runs as UID/GID `10001:10001`. Compose mounts a named volume at
-`/var/lib/outpost` for SQLite, the generated Master Key, backups, and the
-default local Drive storage. Keep the volume when replacing containers. Plain
-`docker compose down` keeps it. The `--volumes` option deletes the Instance data.
-If you use a host directory in place of the named volume, give the container's
-UID/GID access to that directory and its contents before starting Outpost.
+port on loopback. Set `OUTPOST_HOST_PORT` to change the host port. Data lives
+in the `outpost-data` volume, mounted at `/var/lib/outpost`, which plain
+`docker compose down` keeps and `--volumes` deletes. If you use a host
+directory in its place, give UID/GID `10001:10001` access to it before
+starting Outpost.
 
 The image includes FFmpeg, libvips with the libheif/libde265 HEIC decoder,
 and Poppler. Outpost runs the media tools as separate processes. See
@@ -113,34 +123,22 @@ and Poppler. Outpost runs the media tools as separate processes. See
 dependency attributions, and exact Debian source links for the bundled packages.
 Debian package license files are under `/usr/share/doc/<package>/copyright`.
 
-Once per release, on the commit being tagged, run the **Release checks**
-GitHub Actions workflow by hand (`docs/release-checklist.md`). Its Docker
-image job runs this test. Or run `bash scripts/test-docker.sh` locally with Docker Compose, curl,
-and jq. It builds
-the image, tests actual HEIC, TIFF, PDF, and video previews, and checks setup
-and sign-in across a restart and container replacement using a disposable
-Compose project. It also creates a Calendar event and a Contact, finds them
+`bash scripts/test-docker.sh` needs Docker Compose, curl and jq. It builds
+the image and runs it with the dev `compose.yaml`, or with the reference stack
+in `deploy/` when you add `--compose reference`, in a disposable Compose
+project. It runs `outpost doctor`, tests actual HEIC, TIFF, PDF, and video
+previews, and checks setup and sign-in across a restart and container
+replacement. It also creates a Calendar event and a Contact, finds them
 through search, and reads them over CalDAV and CardDAV with an App Password,
 and checks that Mail answers with no Mail Accounts connected.
 Set `OUTPOST_IMAGE` to an image tag to test that image instead of building
-one. The regular PR workflow runs independently.
+one. Nothing runs it on a PR. The release workflow runs the image and binary
+packaging checks on each architecture before a release is published
+([release checklist](docs/release-checklist.md#cut-a-release)).
 
 ## Upgrading
 
-1. Stop Outpost. Back up the data directory, the Master Key and the storage
-   root (or note the S3 bucket and prefix).
-2. Replace the binary, or pull or load the new image. With Compose, keep the
-   named volume.
-3. Start the new version on the same data. Before it changes the database,
-   Outpost saves a copy in
-   `<data.dir>/backups/pre-migration/outpost-pre-migration-v<old schema>-*.db`.
-
-To go back, stop the new version, restore all three backups and start the
-old version. The automatic copy holds only the database. To use it instead,
-leave the Master Key and storage in place, delete `outpost.db`,
-`outpost.db-wal` and `outpost.db-shm` in the data directory, and copy the
-snapshot to `<data.dir>/outpost.db`. Either way, anything created after the
-upgrade is lost. Each release's notes in `docs/releases/` list
+See [Upgrade](docs/upgrade.md). Each release's notes in `docs/releases/` list
 what changes. See
 [upgrading from v0.2.0-alpha](docs/releases/v0.3.0-beta.md#upgrading-from-v020-alpha)
 and
@@ -588,8 +586,8 @@ and does nothing when no test changed. `make test-loaded` runs the whole Go
 suite and every Chromium scenario once on a busy processor; a spec or fixes
 branch gets one such run before its PR opens. `make test-check-new-tests` tests that
 script against throwaway repositories; `make preflight` runs it, and the
-required checks do not. Use
-`make oasdiff BASE=origin/master` for the advisory API compatibility report.
+required checks do not. `make oasdiff BASE=origin/master` checks the API for breaking changes (see
+"API contract").
 Run one browser/build invocation per worktree at a time. Use separate
 worktrees for simultaneous runs so binaries and diagnostic files stay isolated.
 
@@ -597,7 +595,7 @@ worktrees for simultaneous runs so binaries and diagnostic files stay isolated.
 fresh temporary data directory and loopback port for each smoke test. The smoke
 tests fail if Chromium requests another HTTP origin. Failed runs retain a trace and
 Outpost process logs in `web/test-results/`. The PR workflow runs these checks
-with Chromium and treats the OpenAPI breaking-change report as informational.
+with Chromium.
 
 The required `go` and `contract` checks cover these same `make` targets on
 GitHub-hosted runners for every pull request to `master`
@@ -614,6 +612,37 @@ by side, and each required check passes only when every job behind it passed:
 deals them out in turn, so a new test joins a slice with no list to keep.
 `make test-go-test-shard` checks that script. Playwright deals the scenario
 files out between the `e2e` slices the same way.
+
+## Notices, seeding and the load gate
+
+`NOTICE` and the files in `notices/` list the licenses of every Go and web
+dependency that ships in the binary. After adding or upgrading a dependency,
+run `make generate-notices` and commit what changes. It builds the web app
+first. `make check-notices` fails when the committed files are out of date,
+and runs with `make check-licenses` in the required `contract` check. A
+release build refuses to start without them.
+
+`cmd/outpost-seed` fills a data directory with the Reference Workspace
+([ADR-0017](docs/adr/0017-phased-mvp-build-sequence-and-testing-strategy.md)):
+about 10,000 emails, 5,000 Drive files, 1,000 Notes, 2,000 events and 2,000
+Contacts, with mail served by a throwaway fake mail server unless you pass
+`-imap-addr`. Use it to try the app with a realistic amount of data:
+
+```sh
+go run ./cmd/outpost-seed -data-dir /tmp/outpost-seed
+```
+
+Flags such as `-emails` and `-files` change the counts (0 skips that kind),
+and `-seed` makes a different but repeatable set. Run it with `-h` for the
+rest.
+
+`make load-gate` builds Outpost, the seeder and the fake mail server, seeds a
+Reference Workspace, and checks idle memory and start-up time against fixed
+limits and list and search speed against this machine's entry in
+`internal/loadgate/baseline.json`. The release workflow
+runs it on every release. `make load-gate LOADGATE_ARGS=-record` records a new
+entry; see
+[the load-gate baseline](docs/release-checklist.md#the-load-gate-baseline).
 
 ## Protocol interop (DAV and mail)
 
@@ -708,8 +737,16 @@ with `POST /api/v1/admin/users/{id}/share-links/revoke`.
 
 - `make check-openapi` compares the live CLI dump with the committed OpenAPI
   document, checks the generated types, and runs `tsc --noEmit`.
-- `make oasdiff BASE=origin/master` reports breaking changes against another
-  revision. The report is informational in the current PR workflow.
+- `make oasdiff BASE=origin/master` checks the API for breaking changes
+  (`scripts/check-api-break`), and runs in the required `contract` check.
+  Until the `v1.0.0` tag exists it compares with `BASE` and only reports.
+  Once the tag exists it compares with `v1.0.0` and fails on any breaking
+  change. There is no list of allowed exceptions. A deliberate break is made
+  before `v1.0.0` and listed in that release's notes. After it, `/api/v1`
+  only grows: a breaking change goes in `/api/v2` or a new route, and the old
+  one is marked with `Deprecation` and `Sunset` headers
+  ([ADR-0013](docs/adr/0013-api-contract-delta-sync-streaming-and-versioning.md)).
+  `make test-check-api-break` tests the script.
 - `go test ./internal/app -run TestOpenAPIWorkspaceIDIsolation` checks the
   CLI dump for authenticated `{id}` operations and requires a corresponding
   isolation case for each HTTP method and path. Add a case with a real resource,
