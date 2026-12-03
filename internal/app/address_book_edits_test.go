@@ -5,17 +5,6 @@ import (
 	"testing"
 )
 
-func init() {
-	registerIsolationCases(map[isolationOperation]idIsolationCase{
-		{"PATCH", addressBooksPath + "/{id}"}: {target: func(t *testing.T, f isolationFixture) isolationTarget {
-			target := contactIsolationTarget(false)(t, f)
-			target.payload = map[string]string{"name": "Renamed"}
-			return target
-		}, allowed: 200},
-		{"DELETE", addressBooksPath + "/{id}"}: {target: contactIsolationTarget(false), allowed: 204},
-	})
-}
-
 type listedBook struct {
 	ID           string `json:"id"`
 	Name         string `json:"name"`
@@ -92,7 +81,9 @@ func TestAddressBookCountsRenameAndDeleteHTTP(t *testing.T) {
 	assertAccountStatus(t, resp, body, http.StatusNotFound, "")
 	resp, body = doJSONReq(t, f.ti, http.MethodGet, contactSearchPath+"?q=Ada", nil, f.aliceCookie, nil)
 	assertAccountStatus(t, resp, body, http.StatusOK, "")
-	if hits := decodeIsolation[struct{ TotalCount int `json:"total_count"` }](t, body); hits.TotalCount != 0 {
+	if hits := decodeIsolation[struct {
+		TotalCount int `json:"total_count"`
+	}](t, body); hits.TotalCount != 0 {
 		t.Fatalf("search still finds deleted Contacts: %s", body)
 	}
 

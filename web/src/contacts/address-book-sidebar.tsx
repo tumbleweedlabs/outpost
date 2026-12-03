@@ -129,9 +129,7 @@ export function AddressBookSidebar({ userID, books, activeBook, groupID, busy, m
           if (dialog.kind === 'create') created(book.id);
         }} />}
       {dialog?.kind === 'delete' && <ConfirmDialog title={`Delete ${dialog.book.name}?`} confirmLabel="Delete address book" destructive
-        message={dialog.book.contact_count
-          ? `Its ${contactCount(dialog.book.contact_count)} and its groups are deleted too, here and on every device that syncs it.`
-          : 'It is empty. Devices that sync it stop showing it.'}
+        message="Every contact and group in it is deleted too, here and on every device that syncs it."
         onConfirm={() => remove.mutate(dialog.book)} pending={remove.isPending} error={remove.error?.message}
         close={() => setDialog(undefined)} testID="delete-address-book" />}
     </div>
