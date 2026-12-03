@@ -9,7 +9,7 @@ import { Standalone } from '../account/standalone';
 import { instanceQuery, profileQuery } from '../api/queries';
 import { useAppearance } from '../appearance/use-appearance';
 import { MailPage } from '../mail/mail-page';
-import { validateMailSearch } from '../mail/search';
+import { validateMailSearch, type MailPhoneScreen } from '../mail/search';
 import { DriveBrowser, type DriveRouteView } from '../drive/browser';
 import type { DriveSearchParams, DriveSearchSort } from '../drive/search';
 import { NotesPage } from '../notes/notes-page';
@@ -93,11 +93,17 @@ const mail = createRoute({
   validateSearch: validateMailSearch,
   component: function MailRoute() {
     const navigate = mail.useNavigate();
-    const { q, message } = mail.useSearch();
+    const router = useRouter();
+    const { q, message, view } = mail.useSearch();
     const onMessageOpened = useCallback(() => {
       void navigate({ search: (current) => ({ ...current, message: undefined }), replace: true, resetScroll: false });
     }, [navigate]);
+    const onPhoneScreen = useCallback((next: MailPhoneScreen | undefined, how: 'push' | 'replace' | 'back') => {
+      if (how === 'back') router.history.back();
+      else void navigate({ search: (current) => ({ ...current, view: next }), replace: how === 'replace', resetScroll: false });
+    }, [navigate, router]);
     return <MailPage userID={mail.useRouteContext().user.id} query={q ?? ''} openMessageID={message}
+      phoneScreen={view} onPhoneScreen={onPhoneScreen}
       onQueryChange={(query) => {
         void navigate({ search: (current) => ({ ...current, q: query || undefined }), replace: true, resetScroll: false });
       }}
@@ -157,7 +163,7 @@ const noteDetail = createRoute({
   component: () => null,
 });
 
-type DriveRouteParams = DriveSearchParams & { folder?: string; view?: DriveRouteView; file?: string; preview?: string };
+type DriveRouteParams = DriveSearchParams & { folder?: string; view?: DriveRouteView; file?: string; preview?: string; select?: string };
 const validDriveSearchSorts = new Set<DriveSearchSort>(['relevance', 'newest', 'oldest', 'name', 'size']);
 
 const drive = createRoute({
@@ -178,6 +184,8 @@ const drive = createRoute({
     if (!out.folder && (search.view === 'recent' || search.view === 'starred' || search.view === 'trash' || search.view === 'shared')) {
       out.view = search.view;
     }
+    // A search result's path opens its folder with that item selected.
+    if (typeof search.select === 'string' && search.select && !out.view) out.select = search.select;
     if (typeof search.q === 'string' && search.q.trim()) out.q = search.q;
     if (typeof search.type === 'string' && search.type.trim()) out.type = search.type.trim();
     if (search.scope === 'trash' && out.view !== 'trash') out.scope = 'trash';
@@ -188,7 +196,7 @@ const drive = createRoute({
     return out;
   },
   component: () => {
-    const { folder, view, file, preview, q, type, scope, hidden, sort } = drive.useSearch();
+    const { folder, view, file, preview, select, q, type, scope, hidden, sort } = drive.useSearch();
     return (
       <DriveBrowser
         userID={drive.useRouteContext().user.id}
@@ -196,6 +204,7 @@ const drive = createRoute({
         view={view}
         file={file}
         preview={preview}
+        select={select}
         showHiddenPreview={preview ? hidden : undefined}
         search={{ q, type, scope, hidden: preview ? undefined : hidden, sort }}
       />
