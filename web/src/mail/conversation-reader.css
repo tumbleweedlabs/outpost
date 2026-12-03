@@ -46,8 +46,16 @@
     outline-offset: -2px;
   }
 
+  /* An open message's header is the sender line and "to me" under it, with
+     one divider below both. */
   .mail-conversation-message[open] > summary {
-    @apply rounded-b-none;
+    @apply rounded-b-none pb-1;
+  }
+
+  .mail-conversation-message[open] .mail-message-card-head {
+    @apply pb-3;
+    margin-inline: -1rem;
+    padding-inline: 3.625rem 1rem;
     border-block-end: 1px solid var(--border-hairline);
   }
 
@@ -59,17 +67,24 @@
     @apply grid min-w-0 flex-1 gap-0.5;
   }
 
-  /* The name and its address. The address wraps under the name rather than
-     being cut off, so a borrowed name never hides who really sent it. */
+  /* The name and its address on one line, so a borrowed name never hides
+     who really sent it. A long address ends in an ellipsis; its tooltip
+     and the details hold all of it. */
   .mail-conversation-from {
-    @apply flex min-w-0 flex-wrap items-baseline gap-x-1.5 text-sm;
+    @apply flex min-w-0 items-baseline gap-x-1.5 whitespace-nowrap text-sm;
     color: var(--text-primary);
   }
 
+  .mail-conversation-from > strong {
+    @apply min-w-0 truncate;
+    flex: none;
+    max-inline-size: 70%;
+  }
+
   .mail-conversation-from .mail-sender-address {
-    display: inline;
-    min-inline-size: 0;
-    overflow-wrap: anywhere;
+    @apply min-w-0 truncate;
+    flex: 0 1 auto;
+    overflow-wrap: normal;
   }
 
   .mail-conversation-from .mail-unread-dot {
@@ -90,7 +105,7 @@
   }
 
   .mail-conversation-content {
-    @apply grid min-w-0 gap-4 p-4;
+    @apply grid min-w-0 gap-4 p-4 pt-0;
   }
 }
 

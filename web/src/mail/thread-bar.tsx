@@ -66,7 +66,7 @@ const deleteSlot: Slot = { action: 'delete', label: 'Delete forever', icon: XCir
  * Archive, Trash, Move | Snooze, Flag, Mark read | More. Each button keeps its
  * place in every folder, so a run of clicks never lands on the wrong one: in
  * Spam the first button is Not spam, and in Trash the second is Delete
- * forever. Archive and Move show their names when the bar has room.
+ * forever. Archive, Trash and Move show their names when the bar has room.
  */
 export function MailThreadBar(props: MailThreadBarProps) {
   return props.phone ? <MailPhoneBar {...props} phone={props.phone} /> : <MailDesktopBar {...props} />;
@@ -111,7 +111,7 @@ function MailDesktopBar({
     <div className="mail-thread-bar" role="toolbar" aria-label={label} data-testid="mail-thread-bar">
       <div className="mail-thread-bar-group" role="group" aria-label="Move">
         {slotButton(first, first === archiveSlot ? 'mail.archive' : undefined, 'mail-bar-labelled')}
-        {slotButton(second, second === trashSlot ? 'mail.trash' : undefined)}
+        {slotButton(second, second === trashSlot ? 'mail.trash' : undefined, 'mail-bar-labelled')}
         {onMove && (
           <IconButton
             icon={FolderInput}

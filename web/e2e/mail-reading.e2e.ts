@@ -367,7 +367,7 @@ test('switches reading layouts, resizes the split, and keeps the choice on the n
   await expect(listPane).toBeHidden();
   await expect(readingPane.getByRole('heading', { name: 'Gear list', exact: true })).toBeVisible();
   await expect(readingPane.getByTestId('mail-message-body')).toContainText('Bring two headlamps.');
-  await readingPane.getByRole('button', { name: 'Back to list' }).click();
+  await readingPane.getByRole('button', { name: /^Back to / }).click();
   await expect(readingPane).toBeHidden();
   await expect(listPane.getByRole('button', { name: /Gear list/ })).toBeFocused();
 
@@ -396,7 +396,7 @@ test('switches reading layouts, resizes the split, and keeps the choice on the n
   await listPane.getByRole('button', { name: /Ridge map/ }).click();
   await expect(listPane).toBeHidden();
   await expect(readingPane.getByRole('heading', { name: 'Ridge map', exact: true })).toBeVisible();
-  await readingPane.getByRole('button', { name: 'Back to list' }).click();
+  await readingPane.getByRole('button', { name: /^Back to / }).click();
   await expect(listPane).toBeVisible();
 });
 

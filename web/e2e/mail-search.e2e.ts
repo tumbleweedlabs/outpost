@@ -197,7 +197,9 @@ test('keeps search and filters in one row above the list, with Trash and Spam on
   const heading = listPane.getByRole('heading', { name: 'Inbox', exact: true });
   await expect(heading).toBeVisible();
   await expect(header.locator('.mail-list-count')).toHaveText('1 unread');
-  await expect(listPane.getByRole('checkbox', { name: 'Select all in view' })).toBeHidden();
+  // Select all takes no room: it waits, unseen, in the rows' checkbox column.
+  await page.mouse.move(0, 0);
+  await expect(listPane.getByRole('checkbox', { name: 'Select all in view' })).toHaveCSS('opacity', '0');
   await expect(listPane.getByRole('button', { name: 'Unread only' })).toHaveCount(0);
   const filter = listPane.getByRole('button', { name: 'Filter', exact: true });
   const layout = listPane.getByRole('button', { name: 'Reading layout' });
@@ -212,7 +214,9 @@ test('keeps search and filters in one row above the list, with Trash and Spam on
     expect(Math.abs(await middle(control) - row)).toBeLessThanOrEqual(2);
   }
   const headerBox = (await header.boundingBox())!;
-  expect((await heading.boundingBox())!.x - headerBox.x).toBeLessThanOrEqual(20);
+  // The name lines up with the senders below it.
+  const sender = listPane.locator('.mail-row-sender').first();
+  expect(Math.abs((await heading.boundingBox())!.x - (await sender.boundingBox())!.x)).toBeLessThanOrEqual(2);
   await expect(listPane.getByRole('list', { name: 'Filters in use' })).toHaveCount(0);
 
   // Clicking into the search widens it over the name, layout and sync.
