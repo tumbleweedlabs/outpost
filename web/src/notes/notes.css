@@ -5,6 +5,9 @@
      768px up the frame fills the window and each pane scrolls by itself. */
   @media (width >= 768px) {
     [data-pillar="notes"].pillar-frame {
+      /* The shell's flex: 1 has a zero basis, which would size the frame to
+         its content and let a long list grow the page instead of scrolling. */
+      flex: none;
       block-size: calc(100dvh - 3.75rem);
       min-block-size: 24rem;
     }
@@ -216,8 +219,7 @@
   }
 
   .notes-list-pane > .drive-search,
-  .notes-list-pane > .drive-error,
-  .notes-list-back {
+  .notes-list-pane > .drive-error {
     @apply mx-3;
     /* Drive's later layer sets a full width; cap it inside the margins. */
     inline-size: auto;
@@ -232,11 +234,6 @@
   .notes-list-pane .drive-search-form {
     flex-wrap: nowrap;
     min-inline-size: 0;
-  }
-
-  .notes-list-back {
-    @apply text-sm font-medium;
-    color: var(--accent-text);
   }
 
   .notes-list-nav {
@@ -702,36 +699,150 @@
     color: var(--text-secondary);
   }
 
+  /* Search results take the list's place in the list pane. Each result is
+     one click target: the title link stretches over the whole row. */
   .notes-search-results {
-    @apply grid min-h-0 content-start justify-items-start gap-3 overflow-auto p-4 sm:p-6;
+    @apply grid min-h-0 flex-1 content-start gap-1 px-2 pb-3;
+    overflow-y: auto;
+    overscroll-behavior: contain;
   }
 
-  .notes-search-results h2 {
-    @apply text-lg font-semibold;
+  .notes-search-results[data-stale] .notes-search-hits {
+    opacity: 0.6;
+  }
+
+  .notes-search-bar {
+    @apply flex min-h-8 items-center justify-between gap-2 px-1;
+  }
+
+  .notes-search-summary {
+    @apply text-xs;
+    color: var(--text-secondary);
+  }
+
+  .notes-search-sort {
+    @apply min-h-7 rounded-md px-1.5 text-xs;
+    background: transparent;
+    color: var(--text-secondary);
+  }
+
+  @media (hover: hover) {
+    .notes-search-sort:hover {
+      background: var(--bg-hover);
+    }
   }
 
   .notes-search-hits {
-    @apply grid w-full gap-2;
+    @apply grid min-w-0;
   }
 
-  .notes-search-hits li {
-    @apply grid min-w-0 gap-1 rounded-md border p-2;
-    border-color: var(--border-hairline);
+  .notes-search-hit {
+    @apply relative grid min-w-0 gap-0.5 rounded-lg px-3 py-2;
     overflow-wrap: anywhere;
   }
 
-  .notes-search-hits .notes-list-link {
-    @apply w-fit font-medium;
+  .notes-search-hit + .notes-search-hit::before {
+    content: "";
+    position: absolute;
+    inset-block-start: 0;
+    inset-inline: 0.75rem;
+    border-block-start: 1px solid var(--border-hairline);
+  }
+
+  .notes-search-title {
+    @apply text-sm font-semibold;
+    color: var(--text-primary);
+    outline: none;
+  }
+
+  .notes-search-title::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    border-radius: inherit;
+  }
+
+  .notes-search-hit:has(.notes-search-title:focus-visible) {
+    outline: 2px solid var(--accent-text);
+    outline-offset: -2px;
+  }
+
+  @media (hover: hover) {
+    .notes-search-hit:hover {
+      background: var(--bg-hover);
+    }
+  }
+
+  .notes-search-hit:has([aria-current="page"]) {
+    background: var(--selection-bg);
+  }
+
+  .notes-search-hit:has([aria-current="page"]) .notes-search-title {
+    color: var(--accent-text);
   }
 
   .notes-search-path,
   .notes-search-snippet {
-    @apply px-1.5 text-sm;
+    @apply text-xs;
     color: var(--text-secondary);
   }
 
   .notes-search-path {
-    @apply text-xs;
+    color: var(--text-muted);
+  }
+
+  .notes-search-snippet {
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    overflow: hidden;
+  }
+
+  /* One clear button: the browser's own is hidden. */
+  .notes-search input::-webkit-search-cancel-button {
+    appearance: none;
+    display: none;
+  }
+
+  .notes-search-scope {
+    @apply mt-1.5;
+  }
+
+  .notes-scope-switch {
+    @apply inline-flex rounded-md p-0.5 text-xs font-medium;
+    background: var(--bg-subtle);
+    border: 1px solid var(--border-hairline);
+  }
+
+  .notes-scope-switch button {
+    @apply min-h-6 rounded px-2.5;
+    color: var(--text-secondary);
+  }
+
+  .notes-scope-switch button[aria-pressed="true"] {
+    background: var(--bg-elevated);
+    color: var(--text-primary);
+    box-shadow: 0 1px 2px rgb(0 0 0 / 0.08);
+  }
+
+  .notes-scope-switch button:disabled {
+    opacity: 0.5;
+  }
+
+  /* Search words, marked in the open note. */
+  .cm-search-term {
+    background: var(--accent-soft);
+    border-radius: 0.2em;
+    text-decoration: underline;
+    text-decoration-color: var(--accent-text);
+    text-underline-offset: 0.15em;
+  }
+
+  @media (forced-colors: active) {
+    .cm-search-term {
+      background: Mark;
+      color: MarkText;
+    }
   }
 
   .notes-editor-column {
