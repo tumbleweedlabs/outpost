@@ -544,4 +544,167 @@
 .contacts-surface .contacts-list-meta select:hover {
   background: var(--bg-hover);
 }
+
+.contact-card {
+  display: grid;
+  gap: 1.25rem;
+  max-inline-size: 35rem;
+  margin-inline: auto;
+  padding-block: .5rem 2rem;
+}
+.contact-card-head {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 1rem;
+}
+.contact-card-title {
+  min-inline-size: 0;
+}
+.contact-card-title h2 {
+  margin: 0;
+  font-size: 1.5rem;
+  font-weight: 650;
+  line-height: 1.2;
+  overflow-wrap: anywhere;
+}
+.contact-card-title p {
+  margin: .25rem 0 0;
+  color: var(--text-secondary);
+  overflow-wrap: anywhere;
+}
+.contact-card-tools {
+  display: flex;
+  align-items: center;
+  gap: .25rem;
+  align-self: start;
+}
+.contact-quick-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: .5rem;
+}
+.contacts-surface .contact-quick-action {
+  display: inline-flex;
+  align-items: center;
+  gap: .5rem;
+  min-height: 2.25rem;
+  padding-inline: .875rem;
+  border: 1px solid var(--border-hairline);
+  border-radius: 999px;
+  background: var(--bg-canvas);
+  color: var(--accent-text);
+  font-weight: 550;
+  text-decoration: none;
+}
+.contacts-surface .contact-quick-action:hover {
+  background: var(--bg-hover);
+}
+.contact-fields {
+  display: grid;
+  margin: 0;
+  border-block-start: 1px solid var(--border-hairline);
+}
+.contact-field {
+  padding-block: .625rem;
+  border-block-end: 1px solid var(--border-hairline);
+}
+.contact-field dt {
+  font-size: .8125rem;
+  color: var(--text-muted);
+}
+.contacts-detail .contact-field dd {
+  display: flex;
+  align-items: start;
+  gap: .5rem;
+  white-space: normal;
+}
+.contact-field-value {
+  flex: 1;
+  min-inline-size: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.contact-card .contact-card-groups {
+  margin-block: 0;
+}
+.contact-card .contact-card-groups:empty {
+  display: none;
+}
+.contacts-surface .contact-link {
+  min-height: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--accent-text);
+  font: inherit;
+  text-align: start;
+  text-decoration: none;
+  cursor: pointer;
+}
+.contacts-surface .contact-link:hover {
+  text-decoration: underline;
+}
+.contact-copy {
+  flex: none;
+  margin-block: -.375rem;
+  opacity: 0;
+}
+.contact-field:hover .contact-copy, .contact-field:focus-within .contact-copy {
+  opacity: 1;
+}
+@media (hover: none) {
+  .contact-copy {
+    opacity: 1;
+  }
+}
+.contact-notes h3 {
+  margin: 0 0 .375rem;
+  font-size: .8125rem;
+  font-weight: 500;
+  color: var(--text-muted);
+}
+.contact-notes p {
+  margin: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.contact-vcard-body pre {
+  max-block-size: 60dvh;
+  margin: 0;
+  padding: .75rem;
+  overflow: auto;
+  background: var(--bg-canvas);
+  font-size: .8125rem;
+}
+.contacts-empty {
+  display: grid;
+  justify-items: center;
+  align-content: center;
+  gap: .75rem;
+  min-block-size: 100%;
+  padding: 2rem 1rem;
+  color: var(--text-muted);
+  text-align: center;
+}
+.contacts-empty p {
+  margin: 0;
+  font-size: 1.0625rem;
+  color: var(--text-secondary);
+}
+.contacts-empty div {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: .5rem;
+}
+@media (width < 480px) {
+  .contact-card-head {
+    grid-template-columns: auto minmax(0, 1fr);
+  }
+  .contact-card-tools {
+    grid-column: 1 / -1;
+    justify-content: start;
+  }
+}
 }
