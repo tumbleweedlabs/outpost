@@ -19,7 +19,7 @@ test.describe('Drive downloads', () => {
     await expect(page.getByRole('status').filter({ hasText: 'The entire Workspace cannot be downloaded as one ZIP. Choose a folder or a smaller selection.' })).toBeVisible();
 
     await root.getByRole('link', { name: 'Files', exact: true }).click();
-    const files = page.getByRole('table', { name: 'Files list' });
+    const files = page.getByRole('table', { name: 'Files list', exact: true });
     const reports = page.getByRole('table', { name: 'Reports list' });
     const download = async (link: ReturnType<Page['getByRole']>, filename: string) => {
       const started = page.waitForEvent('download');
@@ -321,7 +321,7 @@ test.describe('Drive', () => {
     // Names are real links, so they can open in a new tab.
     await expect(filesLink).toHaveAttribute('href', /\/drive\?folder=/);
     await filesLink.click();
-    const files = page.getByRole('table', { name: 'Files list' });
+    const files = page.getByRole('table', { name: 'Files list', exact: true });
     await files.getByRole('link', { name: 'Reports', exact: true }).click();
     const reports = page.getByRole('table', { name: 'Reports list' });
     const summary = reports.getByRole('link', { name: 'Summary.txt', exact: true });
@@ -450,24 +450,147 @@ test.describe('Drive', () => {
   test.describe('on a phone', () => {
     test.use({ hasTouch: true, isMobile: true, viewport: { width: 390, height: 844 } });
 
-    test('opens a row on tap and keeps its checkbox and menu for selection', async ({ page, context, origin }) => {
+    /** Rows wholly on screen and above the tab bar. */
+    const rowsOnScreen = (page: Page, table: Locator) => table.evaluate((element) => {
+      const tabs = document.querySelector('[aria-label="Workspace navigation"]')!.getBoundingClientRect().top;
+      return [...element.querySelectorAll('tbody tr')].filter((row) => {
+        const box = row.getBoundingClientRect();
+        return box.top >= 0 && box.bottom <= tabs;
+      }).length;
+    });
+
+    test('opens on the files, keeps views in a sheet and selects from the row menu or a long-press', async ({ page, context, origin, dataDir }) => {
       await post(context, origin, '/auth/login', { identifier: admin.email, password: admin.password });
       await page.goto('/drive');
       const root = page.getByRole('table', { name: 'All files list' });
-      // A tap beside the name opens the row too.
-      await root.getByRole('row').filter({ has: page.getByRole('link', { name: 'Files', exact: true }) }).getByRole('cell').nth(2).tap();
-      const files = page.getByRole('table', { name: 'Files list' });
+      await expect(root).toBeVisible();
+      // Enough to scroll the root, and a folder of files with one long name.
+      const workspace = join(dataDir, 'storage', 'users', 'drive-smoke');
+      for (let index = 1; index <= 16; index++) await mkdir(join(workspace, `Trip ${String(index).padStart(2, '0')}`));
+      const reportsDir = join(workspace, 'Files', 'Reports');
+      for (let index = 1; index <= 8; index++) await writeFile(join(reportsDir, `Report ${index}.txt`), 'report ' + index);
+      const longName = 'Quarterly planning notes for the whole team and everyone else.txt';
+      await writeFile(join(reportsDir, longName), 'long');
+      await expect(root.getByRole('link', { name: 'Trip 16', exact: true })).toBeAttached();
+
+      // Drive opens on the files: no sidebar, no page heading, at least six whole rows, nothing wider than the screen.
+      await page.reload();
+      await expect(root.getByRole('link', { name: 'Files', exact: true })).toBeVisible();
+      await expect(page.getByRole('navigation', { name: 'Drive views' })).toHaveCount(0);
+      await expect(page.getByRole('heading', { name: 'Drive', level: 1 })).toBeHidden();
+      expect(await rowsOnScreen(page, root)).toBeGreaterThanOrEqual(6);
+      expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+
+      // Recent, Starred, Shared, Trash and storage are in a sheet; choosing one closes it.
+      await page.getByRole('button', { name: 'Drive views', exact: true }).tap();
+      const views = page.getByTestId('drive-views');
+      for (const name of ['All files', 'Recent', 'Starred', 'Shared', 'Trash', 'Storage usage']) {
+        await expect(views.getByRole('link', { name, exact: true })).toBeVisible();
+      }
+      await views.getByRole('link', { name: 'Starred', exact: true }).tap();
+      await expect(views).toBeHidden();
+      await expect(page.getByRole('heading', { name: 'Starred', level: 2 })).toBeVisible();
+      await page.getByTestId('nav-drive').tap();
+      await expect(root).toBeVisible();
+
+      // Going back restores the parent's scroll and focuses the folder just left.
+      const videos = root.getByRole('link', { name: 'Videos', exact: true });
+      await videos.scrollIntoViewIfNeeded();
+      const scrolled = await page.evaluate(() => document.scrollingElement!.scrollTop);
+      expect(scrolled).toBeGreaterThan(0);
+      await videos.tap();
+      await expect(page.getByRole('heading', { name: 'Videos', level: 2 })).toBeFocused();
+      await page.getByRole('link', { name: 'Back to All files', exact: true }).tap();
+      await expect(videos).toBeFocused();
+      await expect.poll(() => page.evaluate(() => document.scrollingElement!.scrollTop)).toBe(scrolled);
+
+      // A tap beside the name opens the row too; a folder has a back arrow to its parent.
+      await page.evaluate(() => document.scrollingElement!.scrollTo(0, 0));
+      const filesCell = root.getByRole('row').filter({ has: page.getByRole('link', { name: 'Files', exact: true }) }).locator('.drive-compact-cell');
+      const cellBox = (await filesCell.boundingBox())!;
+      await filesCell.tap({ position: { x: cellBox.width - 8, y: cellBox.height / 2 } });
+      const files = page.getByRole('table', { name: 'Files list', exact: true });
       await expect(files).toBeVisible();
       await files.getByRole('link', { name: 'Reports', exact: true }).tap();
-      const reports = page.getByRole('table', { name: 'Reports list' });
-      await reports.getByRole('checkbox', { name: 'Select Summary.txt' }).tap();
-      await expect(page.getByText('1 selected', { exact: true })).toBeVisible();
-      await page.getByRole('button', { name: 'Clear selection' }).tap();
+      const reports = page.getByRole('table', { name: 'Reports list', exact: true });
+      await expect(reports.getByRole('link', { name: longName, exact: true })).toBeVisible();
+      await expect(page.getByRole('link', { name: 'Back to Files', exact: true })).toBeVisible();
+      expect(await rowsOnScreen(page, reports)).toBeGreaterThanOrEqual(6);
+      // A long name stays on one line, cut short with an ellipsis, over its size and date.
+      const longRow = reports.getByRole('row').filter({ has: page.getByRole('link', { name: longName, exact: true }) });
+      const nameBox = (await longRow.getByRole('link').boundingBox())!;
+      expect(nameBox.height).toBeLessThan(30);
+      expect(nameBox.x + nameBox.width).toBeLessThanOrEqual(390);
+      await expect(longRow).toContainText(/\d+ B · /);
+      expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+
+      // ⋯ holds the row's actions; closing it leaves nothing selected.
+      const summary = reports.getByRole('checkbox', { name: 'Select Summary.txt' });
+      await expect(summary).toBeHidden();
       await reports.getByRole('button', { name: 'Actions for Summary.txt' }).tap();
-      await expect(page.getByRole('menu', { name: 'Actions for Summary.txt' }).getByRole('menuitem', { name: 'Move to Trash' })).toBeVisible();
+      const menu = page.getByRole('menu', { name: 'Actions for Summary.txt' });
+      await expect(menu.getByRole('menuitem', { name: 'Move to Trash' })).toBeVisible();
       await page.keyboard.press('Escape');
-      await reports.getByRole('row').filter({ has: page.getByRole('link', { name: 'Summary.txt', exact: true }) }).getByRole('cell').nth(2).tap();
+      await expect(menu).toBeHidden();
+      await expect(page.getByRole('group', { name: 'Selection actions' })).toHaveCount(0);
+      // Its Select starts a selection: checkboxes show, and a tap on another row adds it.
+      await reports.getByRole('button', { name: 'Actions for Summary.txt' }).tap();
+      await menu.getByRole('menuitem', { name: 'Select', exact: true }).tap();
+      await expect(page.getByText('1 selected', { exact: true })).toBeVisible();
+      await expect(summary).toBeChecked();
+      await reports.getByRole('row').filter({ has: page.getByRole('link', { name: 'Report 1.txt', exact: true }) }).locator('.drive-row-meta').tap();
+      await expect(page.getByText('2 selected', { exact: true })).toBeVisible();
+      await page.getByRole('button', { name: 'Clear selection' }).tap();
+      await expect(summary).toBeHidden();
+
+      // A long-press selects a row without opening it.
+      const report2 = reports.getByRole('link', { name: 'Report 2.txt', exact: true });
+      const box = (await report2.boundingBox())!;
+      const cdp = await context.newCDPSession(page);
+      const point = { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+      await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [point] });
+      await expect(page.getByText('1 selected', { exact: true })).toBeVisible();
+      await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+      await expect(reports.getByRole('checkbox', { name: 'Select Report 2.txt' })).toBeChecked();
+      await page.getByRole('button', { name: 'Clear selection' }).tap();
+
+      // A tap on a file's row previews it.
+      await reports.getByRole('row').filter({ has: page.getByRole('link', { name: 'Summary.txt', exact: true }) }).locator('.drive-row-meta').tap();
       await expect(page.getByTestId('drive-lightbox').getByRole('heading', { name: 'Summary.txt', exact: true })).toBeVisible();
+    });
+
+    test('keeps search, New and the sort and view menu in the header', async ({ page, context, origin }) => {
+      await post(context, origin, '/auth/login', { identifier: admin.email, password: admin.password });
+      await page.goto('/drive');
+      await page.getByRole('table', { name: 'All files list' }).getByRole('link', { name: 'Files', exact: true }).tap();
+      const files = page.getByRole('table', { name: 'Files list', exact: true });
+      await expect(files).toBeVisible();
+      const search = page.getByRole('searchbox', { name: 'Search Drive', exact: true });
+      await expect(search).toHaveCount(0);
+      await page.getByRole('button', { name: 'Search Drive', exact: true }).tap();
+      await expect(search).toBeFocused();
+      await search.fill('Summary');
+      await expect(page.getByRole('table', { name: 'Drive search results' }).getByRole('link', { name: 'Summary.txt', exact: true })).toBeVisible();
+      await page.getByRole('button', { name: 'Close search', exact: true }).tap();
+      await expect(search).toHaveCount(0);
+      await expect(files).toBeVisible();
+
+      await page.getByRole('button', { name: 'New', exact: true }).tap();
+      for (const name of ['New folder', 'Upload files', 'Upload folder']) await expect(page.getByRole('menuitem', { name, exact: true })).toBeInViewport();
+      const chooser = page.waitForEvent('filechooser');
+      await page.getByRole('menuitem', { name: 'Upload files', exact: true }).tap();
+      expect((await chooser).isMultiple()).toBe(true);
+
+      await page.getByRole('button', { name: 'Folder options', exact: true }).tap();
+      await page.getByRole('menuitemradio', { name: 'Grid', exact: true }).first().tap();
+      await expect(page.getByRole('list', { name: 'Files grid' })).toBeVisible();
+      await page.getByRole('button', { name: 'Folder options', exact: true }).tap();
+      await page.getByRole('menuitemradio', { name: 'Size', exact: true }).tap();
+      await page.getByRole('button', { name: 'Folder options', exact: true }).tap();
+      await expect(page.getByRole('menuitemradio', { name: 'Size', exact: true })).toBeChecked();
+      await page.getByRole('menuitem', { name: 'Select all', exact: true }).tap();
+      await expect(page.getByText(/^\d+ selected$/)).toBeVisible();
+      expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
     });
   });
 
@@ -488,7 +611,7 @@ test.describe('Drive', () => {
     await expect(page.getByText('Watching for changes', { exact: true })).toHaveCount(0);
 
     await root.getByRole('link', { name: 'Files', exact: true }).click();
-    const files = page.getByRole('table', { name: 'Files list' });
+    const files = page.getByRole('table', { name: 'Files list', exact: true });
     await expect(files).toBeVisible();
     await oneRow();
     // Upload is one click away.
@@ -572,7 +695,8 @@ test.describe('Drive', () => {
   test('keeps Drive toolbar controls usable at narrow widths', async ({ page, context, origin, dataDir }) => {
     await post(context, origin, '/auth/login', { identifier: admin.email, password: admin.password });
     await writeFile(join(dataDir, 'storage', 'users', 'drive-smoke', 'Files', 'Outside Notes.md'), '# Drive Markdown');
-    await page.setViewportSize({ width: 390, height: 844 });
+    // The narrowest desktop layout: a phone gets its own header (the 'on a phone' tests).
+    await page.setViewportSize({ width: 800, height: 844 });
     await page.goto('/drive');
     const controls = page.getByRole('group', { name: 'Drive controls' });
     const files = page.getByRole('table', { name: 'All files list' }).getByRole('link', { name: 'Files', exact: true });
@@ -885,7 +1009,7 @@ test.describe('Drive', () => {
       await post(context, origin, '/auth/login', { identifier: admin.email, password: admin.password });
       await page.goto('/drive');
       await page.getByRole('table', { name: 'All files list' }).getByRole('link', { name: 'Files', exact: true }).tap();
-      const files = page.getByRole('table', { name: 'Files list' });
+      const files = page.getByRole('table', { name: 'Files list', exact: true });
       // An upload held open keeps the Activity pill on screen for the whole test.
       let releaseUpload!: () => void;
       const held = new Promise<void>((resolve) => { releaseUpload = resolve; });
@@ -899,7 +1023,8 @@ test.describe('Drive', () => {
       const toggle = pill.getByRole('button', { name: 'Activity & Uploads', exact: true });
       if (await toggle.getAttribute('aria-expanded') === 'true') await toggle.tap();
       await expect(toggle).toHaveAttribute('aria-expanded', 'false');
-      await files.getByRole('checkbox', { name: 'Select Reports', exact: true }).tap();
+      await files.getByRole('button', { name: 'Actions for Reports', exact: true }).tap();
+      await page.getByRole('menuitem', { name: 'Select', exact: true }).tap();
       await page.getByRole('group', { name: 'Selection actions' }).getByRole('button', { name: 'Move to Trash', exact: true }).tap();
       const toast = page.getByTestId('toast').filter({ hasText: 'Reports moved to Trash' });
       await expect(toast).toBeVisible();
@@ -950,9 +1075,10 @@ test.describe('Drive', () => {
       const box = (await reports.boundingBox())!;
       expect(box.x + box.width).toBeLessThanOrEqual(390);
 
-      await page.getByRole('group', { name: 'Selection actions' }).getByRole('button', { name: 'Clear selection' }).tap();
+      // The menu's row is let go once the rename is done.
+      await expect(page.getByRole('group', { name: 'Selection actions' })).toHaveCount(0);
       await page.getByRole('button', { name: 'New', exact: true }).tap();
-      await page.getByRole('menuitem', { name: 'Folder', exact: true }).tap();
+      await page.getByRole('menuitem', { name: 'New folder', exact: true }).tap();
       await expect(sheet.getByRole('heading', { name: 'New folder' })).toBeVisible();
       const sheetBox = (await sheet.boundingBox())!;
       expect(sheetBox.x).toBeGreaterThanOrEqual(0);
@@ -1380,7 +1506,7 @@ test.describe('Drive', () => {
 
     await page.goto('/drive');
     await page.getByRole('table', { name: 'All files list' }).getByRole('link', { name: 'Files', exact: true }).click();
-    const files = page.getByRole('table', { name: 'Files list' });
+    const files = page.getByRole('table', { name: 'Files list', exact: true });
     const lightbox = page.getByTestId('drive-lightbox');
 
     const large = files.getByRole('link', { name: 'large.png', exact: true });
@@ -1421,7 +1547,7 @@ test.describe('Drive', () => {
     });
     await page.goto('/drive');
     await page.getByRole('table', { name: 'All files list' }).getByRole('link', { name: 'Files', exact: true }).click();
-    const files = page.getByRole('table', { name: 'Files list' });
+    const files = page.getByRole('table', { name: 'Files list', exact: true });
     const lightbox = page.getByTestId('drive-lightbox');
     const openFile = (name: string) => files.getByRole('link', { name, exact: true }).click();
     const closePreview = () => lightbox.getByRole('button', { name: 'Close preview' }).click();
