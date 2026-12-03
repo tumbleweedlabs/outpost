@@ -22,8 +22,12 @@ test('sets up Microsoft 365 sign-in, handles a cancelled sign-in, and adds a Mai
 
   // Without an OAuth application, Microsoft 365 says who can set it up.
   await page.goto('/settings/mail');
-  const form = page.getByRole('form', { name: 'Add a Mail Account' });
-  await form.getByTestId('mail-provider-picker').getByRole('radio', { name: /^Microsoft 365/ }).check();
+  const form = page.getByRole('dialog', { name: 'Add a mail account' });
+  const pickMicrosoft = async () => {
+    await page.getByRole('button', { name: 'Add account' }).click();
+    await form.getByTestId('mail-provider-picker').getByRole('button', { name: /^Microsoft 365/ }).click();
+  };
+  await pickMicrosoft();
   await expect(form.getByTestId('mail-oauth-unavailable')).toContainText('Sign in with Microsoft is not set up on this Instance yet.');
 
   // Admin: Microsoft's endpoints and the IMAP and SMTP scopes are filled in.
@@ -45,10 +49,10 @@ test('sets up Microsoft 365 sign-in, handles a cancelled sign-in, and adds a Mai
 
   // Microsoft 365 now signs in on Microsoft's page: no password fields.
   await page.goto('/settings/mail');
-  await form.getByTestId('mail-provider-picker').getByRole('radio', { name: /^Microsoft 365/ }).check();
+  await pickMicrosoft();
   await expect(form.getByRole('radio', { name: 'Sign in with Microsoft', exact: true })).toBeChecked();
   await expect(form.getByRole('radio', { name: 'App password', exact: true })).toHaveCount(0);
-  await expect(form.getByLabel('IMAP password or app password')).toHaveCount(0);
+  await expect(form.getByLabel('Password', { exact: true })).toHaveCount(0);
   await expect(form.getByRole('button', { name: 'Test connection' })).toHaveCount(0);
   await form.getByLabel('Account name').fill('Work');
   await form.getByLabel('Email address').fill('jane@contoso.example');
@@ -74,7 +78,7 @@ test('sets up Microsoft 365 sign-in, handles a cancelled sign-in, and adds a Mai
     await route.fulfill({ status: 201, json: { id: 'mac_work', name: 'Work', email: 'jane@contoso.example' } });
   });
   signIn = 'grant';
-  await form.getByTestId('mail-provider-picker').getByRole('radio', { name: /^Microsoft 365/ }).check();
+  await pickMicrosoft();
   await form.getByLabel('Account name').fill('Work');
   await form.getByLabel('Email address').fill('jane@contoso.example');
   await form.getByRole('button', { name: 'Continue to Microsoft sign-in' }).click();
@@ -111,7 +115,7 @@ test('asks a paused Microsoft 365 account to sign in again and confirms when it 
     await route.fulfill({ status: 201, json: { authorization_url: `${origin}/settings/mail?reconnected=${account.id}` } });
   });
 
-  await page.goto('/settings/mail');
+  await page.goto(`/settings/mail/${account.id}`);
   const warning = page.getByTestId(`mail-reconnect-${account.id}`);
   await expect(warning.getByRole('heading', { name: 'Reconnect required' })).toBeVisible();
   await expect(warning).toContainText('Microsoft no longer accepts Outpost');

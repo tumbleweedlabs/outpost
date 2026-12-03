@@ -56,6 +56,7 @@ test('opens on All Inboxes with two accounts, marks each row with its account, a
   await unified.getByRole('button', { name: /^All Inboxes/ }).click();
   await expect(listPane.getByRole('button', { name: /Quarterly numbers/ })).toBeVisible();
   await page.getByTestId('mail-settings-link').click();
+  await page.getByRole('list', { name: 'Mail accounts' }).getByRole('link', { name: /^Work/ }).click();
   const workSwitch = page.getByTestId(`mail-account-${workAccount.id}`).getByRole('switch', { name: 'Include in All Inboxes' });
   await expect(workSwitch).toBeChecked();
   const saved = page.waitForResponse((r) => r.url().endsWith(`/mail/accounts/${workAccount.id}`) && r.request().method() === 'PATCH');
@@ -71,6 +72,6 @@ test('opens on All Inboxes with two accounts, marks each row with its account, a
   await expect(listPane.getByRole('button', { name: /Quarterly numbers/ })).toBeVisible();
 
   // The setting is saved.
-  await page.goto('/settings/mail');
+  await page.goto(`/settings/mail/${workAccount.id}`);
   await expect(page.getByTestId(`mail-account-${workAccount.id}`).getByRole('switch', { name: 'Include in All Inboxes' })).not.toBeChecked();
 });
