@@ -59,9 +59,17 @@
     @apply grid min-w-0 flex-1 gap-0.5;
   }
 
+  /* The name and its address. The address wraps under the name rather than
+     being cut off, so a borrowed name never hides who really sent it. */
   .mail-conversation-from {
-    @apply flex min-w-0 items-baseline gap-x-1.5 truncate text-sm;
+    @apply flex min-w-0 flex-wrap items-baseline gap-x-1.5 text-sm;
     color: var(--text-primary);
+  }
+
+  .mail-conversation-from .mail-sender-address {
+    display: inline;
+    min-inline-size: 0;
+    overflow-wrap: anywhere;
   }
 
   .mail-conversation-from .mail-unread-dot {

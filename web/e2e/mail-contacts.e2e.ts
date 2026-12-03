@@ -42,7 +42,9 @@ test('adds a sender to Contacts and suggests Contacts before recent corresponden
   await page.goto('/mail');
   await page.getByTestId('mail-list-pane').getByRole('button', { name: /Trail map/ }).click();
   const reading = page.getByTestId('mail-reading-pane');
-  await reading.getByRole('button', { name: 'Quinn Harper <quinn@harper.example>', exact: true }).click();
+  // The message details list everyone, each with the person menu.
+  await reading.getByRole('button', { name: /^to me/ }).click();
+  await page.getByTestId('mail-message-details').getByRole('button', { name: 'Quinn Harper <quinn@harper.example>', exact: true }).click();
   await page.getByRole('menuitem', { name: 'Add to Contacts…' }).click();
   const dialog = page.getByTestId('add-to-contacts-dialog');
   await expect(dialog.getByLabel('Email')).toHaveValue('quinn@harper.example');
@@ -54,8 +56,8 @@ test('adds a sender to Contacts and suggests Contacts before recent corresponden
   await dialog.getByRole('button', { name: 'Done' }).click();
   await expect(dialog).toHaveCount(0);
 
-  // A recipient is written to from the reader's menu.
-  await reading.getByRole('button', { name: 'Quinn Harper <quinn@harper.example>', exact: true }).click();
+  // The details stay open, and the same menu writes to the sender.
+  await page.getByTestId('mail-message-details').getByRole('button', { name: 'Quinn Harper <quinn@harper.example>', exact: true }).click();
   await page.getByRole('menuitem', { name: 'Write email' }).click();
   await expect(composeRecipients(page, 'To')).toContainText('quinn@harper.example');
   await discardCompose(page);
