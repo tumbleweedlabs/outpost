@@ -6438,6 +6438,8 @@ export interface components {
         MailMessageActionResult: {
             /** @description Every stored message (msg_...) the action changed, moved or deleted. */
             message_ids: string[] | null;
+            /** @description Every message the action moved to another folder, with where it was before, so the action can be undone. */
+            moved: components["schemas"]["MovedMessage"][] | null;
         };
         MailMessageDetail: {
             account_id: string;
@@ -6758,12 +6760,16 @@ export interface components {
         MailSnoozeResult: {
             /** @description Every stored message (msg_...) now snoozed, moved or with a changed wake time. */
             message_ids: string[] | null;
+            /** @description Every message the snooze moved into Snoozed, with where it was before, so the snooze can be undone. */
+            moved: components["schemas"]["MovedMessage"][] | null;
             /** @description When the conversations come back to the Inbox. */
             wake_at?: string;
         };
         MailUnsnoozeRequest: {
             /** @description Snoozed conversations (thr_...). */
             conversation_ids?: string[] | null;
+            /** @description Bring the mail back where it was in the list instead of at the top, as when undoing a snooze. */
+            keep_position?: boolean;
             /** @description Snoozed messages (msg_...); each one's conversation comes back. */
             message_ids?: string[] | null;
         };
@@ -6834,6 +6840,14 @@ export interface components {
             tags: string[] | null;
             /** @description YAML title when provided, otherwise the current filename without its extension. */
             title: string;
+        };
+        MovedMessage: {
+            /** @description The folder (mfld_...) the message was in before the move. */
+            from_folder_id: string;
+            /** @description The stored message (msg_...) that moved. It keeps this ID in its new folder. */
+            message_id: string;
+            /** @description The message was unread before the move. */
+            was_unread: boolean;
         };
         NewAccount: {
             display_name?: string;

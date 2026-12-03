@@ -1,0 +1,146 @@
+import { admin, connectLocalBridgeMailAccount, expect, hoursAgo, post, setPreferences, test, type FakeMailServer } from './instance';
+
+const subjects = ['Alder report', 'Beech notes', 'Cedar invoice'] as const;
+
+async function seed(fakeMail: FakeMailServer, list: readonly string[], username?: string) {
+  for (const [index, subject] of list.entries()) {
+    await fakeMail.deliverMessage({
+      username,
+      from: 'Rowan Park <rowan@grove.example>',
+      to: [username ?? fakeMail.username],
+      subject,
+      body: `About the ${subject.toLowerCase()}.`,
+      headers: { 'Message-ID': `<undo-${username ?? 'me'}-${index}@grove.example>` },
+      date: hoursAgo(index + 1),
+    });
+  }
+}
+
+test('E then Z puts the message back in the Inbox, unread and open; Ctrl+Z and the Undo button work too', async ({
+  page,
+  context,
+  origin,
+  fakeMail,
+}) => {
+  await post(context, origin, '/auth/setup', admin);
+  await setPreferences(context, origin, { mail_mark_read_delay: 'manual', mail_conversation_grouping: false });
+  await seed(fakeMail, subjects);
+  await connectLocalBridgeMailAccount(context, origin, fakeMail, { name: 'Personal' });
+
+  await page.goto('/mail');
+  const listPane = page.getByTestId('mail-list-pane');
+  const rows = listPane.locator('.mail-message-row');
+  const row = (subject: string) => listPane.locator('.mail-message-row', { hasText: subject });
+  const openRow = listPane.locator('.mail-message-row[aria-current="true"]');
+  const toast = page.getByTestId('toast').filter({ hasText: /Archived|Moved|Snoozed/ });
+
+  await expect(rows).toHaveCount(3);
+  await row('Alder report').click();
+  await expect(openRow).toContainText('Alder report');
+  await expect(row('Alder report')).toHaveAttribute('data-unread', 'true');
+
+  // E archives and opens the next message; the notice sits over the list.
+  await page.keyboard.press('e');
+  await expect(row('Alder report')).toHaveCount(0);
+  await expect(openRow).toContainText('Beech notes');
+  await expect(toast).toContainText('Archived 1 message');
+  const list = await listPane.boundingBox();
+  const notice = await toast.boundingBox();
+  expect(notice!.x).toBeGreaterThanOrEqual(list!.x);
+  expect(notice!.x + notice!.width).toBeLessThanOrEqual(list!.x + list!.width);
+  expect(notice!.y + notice!.height).toBeLessThanOrEqual(Math.min(list!.y + list!.height, page.viewportSize()!.height));
+
+  // Z puts it back: in the Inbox, still unread, and open again.
+  await page.keyboard.press('z');
+  await expect(row('Alder report')).toHaveAttribute('data-unread', 'true');
+  await expect(openRow).toContainText('Alder report');
+  await expect(rows).toHaveCount(3);
+  await expect(row('Alder report')).toHaveAttribute('data-unread', 'true');
+
+  // Ctrl+Z undoes a move to Trash.
+  await page.keyboard.press('#');
+  await expect(row('Alder report')).toHaveCount(0);
+  await expect(toast).toContainText('Moved 1 message to Trash');
+  await page.keyboard.press('Control+z');
+  await expect(openRow).toContainText('Alder report');
+  await expect(rows).toHaveCount(3);
+
+  // The Undo button undoes a snooze of the middle message: it is back, and
+  // nothing is snoozed.
+  const unified = page.getByTestId('mail-sidebar').getByRole('navigation', { name: 'Unified views' });
+  await row('Beech notes').click();
+  await expect(openRow).toContainText('Beech notes');
+  await page.keyboard.press('b');
+  await page.getByRole('menu').filter({ visible: true }).getByRole('menuitem', { name: /^Tomorrow/ }).click();
+  await expect(row('Beech notes')).toHaveCount(0);
+  await expect(toast).toContainText(/Snoozed 1 message until/);
+  await expect(unified.getByRole('button', { name: /^Snoozed/ })).toHaveAccessibleName(/^Snoozed\s*1$/);
+  await toast.getByRole('button', { name: 'Undo' }).click();
+  await expect(openRow).toContainText('Beech notes');
+  await expect(rows).toHaveCount(3);
+  await expect(unified.getByRole('button', { name: /^Snoozed/ })).toHaveAccessibleName(/^Snoozed$/);
+  // Back where it was in the list, not at the top as a wake would put it.
+  await expect(rows.nth(1)).toContainText('Beech notes');
+
+  // Nothing is left in Archive or Trash.
+  const accountNav = page.getByTestId('mail-sidebar').getByRole('navigation', { name: 'Mail Accounts' });
+  await accountNav.getByRole('button', { name: /^Archive\b/ }).click();
+  await expect(rows).toHaveCount(0);
+  await accountNav.getByRole('button', { name: /^Trash\b/ }).click();
+  await expect(rows).toHaveCount(0);
+});
+
+test('undoing a bulk archive in All Inboxes puts each message back in its own account', async ({
+  page,
+  context,
+  origin,
+  fakeMail,
+}) => {
+  await post(context, origin, '/auth/setup', admin);
+  await setPreferences(context, origin, { mail_mark_read_delay: 'manual', mail_conversation_grouping: false });
+  const work = { username: 'work@example.test', password: 'work-secret-pw' };
+  await fakeMail.addAccount(work.username, work.password);
+  await fakeMail.createMailbox('Archive', { username: work.username, specialUse: ['\\Archive'] });
+  await seed(fakeMail, subjects);
+  await seed(fakeMail, ['Dogwood estimate', 'Elm schedule', 'Fir budget'], work.username);
+  await connectLocalBridgeMailAccount(context, origin, fakeMail, { name: 'Personal' });
+  await connectLocalBridgeMailAccount(context, origin, fakeMail, {
+    name: 'Work',
+    email: work.username,
+    username: work.username,
+    password: work.password,
+  });
+
+  await page.goto('/mail');
+  const listPane = page.getByTestId('mail-list-pane');
+  const rows = listPane.locator('.mail-message-row');
+  const unified = page.getByTestId('mail-sidebar').getByRole('navigation', { name: 'Unified views' });
+  await unified.getByRole('button', { name: /^All Inboxes\b/ }).click();
+  await expect(rows).toHaveCount(6);
+
+  await listPane.getByRole('checkbox', { name: 'Select all in view' }).check();
+  const bulkBar = page.getByTestId('mail-bulk-bar');
+  await expect(bulkBar).toContainText('6 selected');
+  await bulkBar.getByRole('button', { name: 'Archive', exact: true }).click();
+  await expect(rows).toHaveCount(0);
+
+  const toast = page.getByTestId('toast').filter({ hasText: 'Archived 6 messages' });
+  await expect(toast).toBeVisible();
+  await toast.getByRole('button', { name: 'Undo' }).click();
+  await expect(rows).toHaveCount(6);
+  // The rows come back checked, as they were.
+  await expect(bulkBar).toContainText('6 selected');
+  for (const row of await rows.all()) await expect(row).toHaveAttribute('data-unread', 'true');
+
+  // Each account's Inbox has its own three again, and Archive is empty.
+  const accountNav = page.getByTestId('mail-sidebar').getByRole('navigation', { name: 'Mail Accounts' });
+  const personal = accountNav.locator('.mail-account-group', { hasText: 'Personal' });
+  const workNav = accountNav.locator('.mail-account-group', { hasText: 'Work' });
+  for (const [nav, mine] of [[personal, subjects], [workNav, ['Dogwood estimate', 'Elm schedule', 'Fir budget']]] as const) {
+    await nav.getByRole('button', { name: /^Inbox\b/ }).click();
+    await expect(rows).toHaveCount(3);
+    for (const subject of mine) await expect(listPane.locator('.mail-message-row', { hasText: subject })).toBeVisible();
+    await nav.getByRole('button', { name: /^Archive\b/ }).click();
+    await expect(rows).toHaveCount(0);
+  }
+});

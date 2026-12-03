@@ -28,6 +28,7 @@ type MailSnoozeRequest struct {
 type MailUnsnoozeRequest struct {
 	MessageIDs      []string `json:"message_ids,omitempty" maxItems:"500" doc:"Snoozed messages (msg_...); each one's conversation comes back."`
 	ConversationIDs []string `json:"conversation_ids,omitempty" maxItems:"500" doc:"Snoozed conversations (thr_...)."`
+	KeepPosition    bool     `json:"keep_position,omitempty" doc:"Bring the mail back where it was in the list instead of at the top, as when undoing a snooze."`
 }
 
 type mailSnoozeInput struct {
@@ -86,6 +87,7 @@ func registerSnoozeRoutes(deps RouteDeps) {
 		res, err := svc.Unsnooze(ctx, principal.WorkspaceID, principal.UserID, UnsnoozeParams{
 			MessageIDs:      in.Body.MessageIDs,
 			ConversationIDs: in.Body.ConversationIDs,
+			KeepPosition:    in.Body.KeepPosition,
 		})
 		if err != nil {
 			return nil, mapSnoozeError(ctx, deps, err)

@@ -1,6 +1,6 @@
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Ellipsis, UserRound } from 'lucide-react';
-import { useCallback, useLayoutEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useBlocker } from '@tanstack/react-router';
 import { apiClient } from '../api/client';
 import { APIError, checkResponse, requireData } from '../api/result';
@@ -18,6 +18,8 @@ import { ContactImport, ExportSelectedContacts, type ContactImportHandle } from 
 import { ContactList, displayName, type ContactSort } from './contact-list';
 import { ContactSearch } from './search';
 import { ContactMergeDialog, type MergeChoice } from './contact-merge-dialog';
+import { holdDelete, useHeldDeletes } from './held-deletes';
+import { showToast } from '../components/ui/toast';
 import './contacts.css';
 
 type Card = components['schemas']['ContactOutputBody'];
@@ -46,9 +48,8 @@ export function ContactsPage({ userID, contactID, onSelectContact, query, onQuer
   const [assignmentGroupID, setAssignmentGroupID] = useState('');
   const [sort, setSort] = useState<ContactSort>('first');
   const [selecting, setSelecting] = useState(false);
-  const [deleteETag, setDeleteETag] = useState('');
   const [formRevision, setFormRevision] = useState(0);
-  const [mode, setMode] = useState<'new' | 'edit' | 'delete'>();
+  const [mode, setMode] = useState<'new' | 'edit'>();
   const importer = useRef<ContactImportHandle>(null);
   const books = useInfiniteQuery({
     queryKey: [...root, 'books'],
@@ -81,7 +82,6 @@ export function ContactsPage({ userID, contactID, onSelectContact, query, onQuer
   // Changes to a synced Address Book also reach its provider.
   const syncedSource = !!sourceBook?.sync_connection_id;
   const readOnlyCard = cardBook?.writable === false;
-  const syncedCard = !!cardBook?.sync_connection_id;
   const destinations = addressBooks.filter(({ id, writable }) => writable && id !== activeBook);
   // Google Contacts takes Contact and group changes from Outpost, but not yet photo changes.
   const photosWritable = !!(mode === 'new' ? sourceBook : cardBook)?.photos_writable;
@@ -118,7 +118,6 @@ export function ContactsPage({ userID, contactID, onSelectContact, query, onQuer
       return;
     }
     save.reset();
-    remove.reset();
     setBookID(book);
     onSelectContact(id);
     setMode(undefined);
@@ -181,26 +180,66 @@ export function ContactsPage({ userID, contactID, onSelectContact, query, onQuer
       void cache.invalidateQueries({ queryKey: [...root, 'search'] });
     },
   });
-  const remove = useMutation({
-    mutationFn: async (etag: string) => checkResponse(await apiClient.DELETE('/api/v1/contacts/{id}', {
-      params: { path: { id: contactID } }, headers: { 'If-Match': etag },
-    })),
-    // A stale delete reloads the card, so the dialog names what is deleted now.
-    onError: async (failure) => {
-      if (!isStale(failure)) return;
-      const fresh = await detail.refetch();
-      if (fresh.data) setDeleteETag(fresh.data.etag);
-      void cache.invalidateQueries({ queryKey: [...root, 'list', activeBook] });
-    },
-    onSuccess: () => {
-      setMode(undefined);
+  const heldDeletes = useHeldDeletes();
+  const [searchShowing, setSearchShowing] = useState(false);
+  // A link or the browser's back button can point at a Contact being deleted.
+  useEffect(() => {
+    if (contactID && heldDeletes.has(contactID)) onSelectContact('');
+  }, [contactID, heldDeletes, onSelectContact]);
+  // A delete happens at once on screen and is sent when its Undo toast
+  // closes. The card is closed first, so nothing asks for a Contact that is gone.
+  function deleteContacts(contacts: SelectedContact[], bookID = activeBook) {
+    const ids = contacts.map(({ id }) => id);
+    // Unsaved edits to the open Contact ask first; "Keep editing" deletes nothing.
+    if (ids.includes(contactID)) guard(() => {
       select('');
-      cache.removeQueries({ queryKey: [...root, 'card', contactID] });
-      setSelection((current) => current.filter(({ id }) => id !== contactID));
-      void refreshCounts();
-      void refreshContactGroups(cache, groupScope);
-    },
-  });
+      holdContacts(contacts, bookID);
+    });
+    else holdContacts(contacts, bookID);
+  }
+  function holdContacts(contacts: SelectedContact[], bookID: string) {
+    const ids = contacts.map(({ id }) => id);
+    setSelection((current) => current.filter(({ id }) => !ids.includes(id)));
+    const only = contacts.length === 1 ? contacts[0] : undefined;
+    const scope = { userID, bookID };
+    holdDelete({
+      ids,
+      message: only ? `Deleted ${only.name}` : `Deleted ${selectionLabel(contacts.length)}`,
+      send: async () => only
+        ? checkResponse(await apiClient.DELETE('/api/v1/contacts/{id}', {
+          params: { path: { id: only.id } }, headers: { 'If-Match': only.if_match }, keepalive: true,
+        }))
+        : requireData(await apiClient.POST('/api/v1/address-books/{id}/contacts/bulk', {
+          // At most 200 Contacts, well inside keepalive's 64 KB.
+          params: { path: { id: bookID } }, keepalive: true,
+          body: { action: 'delete', contacts: contacts.map(({ id, if_match }) => ({ id, if_match })) },
+        })),
+      sent: () => {
+        for (const id of ids) {
+          cache.removeQueries({ queryKey: [...root, 'card', id] });
+          cache.removeQueries({ queryKey: [...root, 'vcard', id] });
+        }
+        void cache.invalidateQueries({ queryKey: [...root, 'list', bookID] });
+        void cache.invalidateQueries({ queryKey: [...root, 'search'] });
+        void refreshCounts();
+        void refreshContactGroups(cache, scope);
+      },
+      failed: (failure) => {
+        // The selection is not restored: the user may be elsewhere by now, and
+        // its versions are stale. The list reloads to select again from.
+        showToast({
+          tone: 'error',
+          message: only ? `${only.name} was not deleted` : 'No contacts were deleted',
+          detail: (failure instanceof APIError && failure.status === 412) || (failure instanceof APIError && failure.status === 404)
+            ? 'It changed somewhere else. Check it and try again.'
+            : failure instanceof Error ? failure.message : undefined,
+        });
+        void cache.invalidateQueries({ queryKey: [...root, 'list', bookID] });
+        for (const id of ids) void cache.invalidateQueries({ queryKey: [...root, 'card', id] });
+      },
+      undone: () => undefined,
+    });
+  }
   const bulk = useMutation({
     // contacts names the Contacts when the card's menu moves one; otherwise
     // the action applies to the selection.
@@ -260,8 +299,8 @@ export function ContactsPage({ userID, contactID, onSelectContact, query, onQuer
       if (contactID) await detail.refetch();
     },
   });
-  const busy = save.isPending || remove.isPending || bulk.isPending || merge.isPending;
-  const rows = list.data?.pages.flatMap(({ items }) => items ?? []) ?? [];
+  const busy = save.isPending || bulk.isPending || merge.isPending;
+  const rows = (list.data?.pages.flatMap(({ items }) => items ?? []) ?? []).filter(({ id }) => !heldDeletes.has(id));
   const changed = isStale(save.error);
   const error = books.error || list.error || detail.error || (changed ? null : save.error);
   const bulkError = bulk.error;
@@ -280,10 +319,8 @@ export function ContactsPage({ userID, contactID, onSelectContact, query, onQuer
   async function reloadContact() {
     const latest = detail.isSuccess ? detail : await detail.refetch();
     if (!latest.isSuccess) return;
-    setDeleteETag(latest.data.etag);
     setFormRevision((revision) => revision + 1);
     save.reset();
-    remove.reset();
   }
   return (
     <PillarLayout pillar={pillar} sidebar={
@@ -341,8 +378,8 @@ export function ContactsPage({ userID, contactID, onSelectContact, query, onQuer
             </div>
             <ContactSearch userID={userID} draft={query} books={addressBooks} setDraft={onQueryChange}
               moreBooks={books.hasNextPage && !books.isFetchingNextPage ? () => void books.fetchNextPage() : undefined}
-              selected={contactID} disabled={busy} onSelect={selectSearchHit} />
-            {!query.trim() && activeBook && <>
+              selected={contactID} disabled={busy} onSelect={selectSearchHit} onShowing={setSearchShowing} />
+            {!searchShowing && activeBook && <>
               {readOnlySource && <p>This Address Book is read only. {syncedSource
                 ? 'Its provider does not allow changes, or they are turned off in Settings.'
                 : ''} To change a Contact, select it and copy it to another Address Book.</p>}
@@ -405,7 +442,7 @@ export function ContactsPage({ userID, contactID, onSelectContact, query, onQuer
               {list.hasNextPage && <button type="button" disabled={list.isFetchingNextPage}
                 onClick={() => void list.fetchNextPage()}>Load more Contacts</button>}
             </>}
-            {!query.trim() && books.isSuccess && !activeBook && !contactID && <p>Create an Address Book to add Contacts.</p>}
+            {!searchShowing && books.isSuccess && !activeBook && !contactID && <p>Create an Address Book to add Contacts.</p>}
           </section>
           <section className="contacts-detail" aria-label="Contact details" ref={detailPane}>
             {(contactID || mode) && <button className="contacts-back" type="button" disabled={busy} onClick={() => select('')}>Back to Contacts</button>}
@@ -425,7 +462,7 @@ export function ContactsPage({ userID, contactID, onSelectContact, query, onQuer
             ) : card ? (
               <ContactCard userID={userID} card={card} readOnly={readOnlyCard} busy={busy}
                 edit={() => { save.reset(); setMode('edit'); }}
-                remove={() => { remove.reset(); setDeleteETag(detail.data!.etag); setMode('delete'); }}
+                remove={() => deleteContacts([{ id: card.id, if_match: detail.data!.etag, name: displayName(card) }], card.address_book_id)}
                 move={readOnlyCard || (!destinations.length && !books.hasNextPage) ? undefined : () => {
                   bulk.reset();
                   setMoving({ id: card.id, if_match: detail.data!.etag, name: displayName(card) });
@@ -441,11 +478,6 @@ export function ContactsPage({ userID, contactID, onSelectContact, query, onQuer
         {navBlocker.status === 'blocked' && <ConfirmDialog title="Discard your changes?" message="The changes to this contact are not saved."
           confirmLabel="Discard changes" cancelLabel="Keep editing" destructive testID="discard-contact"
           onConfirm={() => { formDirty.current = false; navBlocker.proceed(); }} close={() => navBlocker.reset()} />}
-        {mode === 'delete' && card && <ConfirmDialog title={`Delete ${displayName(card)}?`} confirmLabel="Delete contact" destructive
-          message={syncedCard ? 'It is also deleted from the account this address book syncs with.' : 'This cannot be undone.'}
-          pending={busy || detail.isFetching}
-          error={isStale(remove.error) ? 'This contact changed since you opened it. Check it and delete again.' : remove.error?.message}
-          onConfirm={() => remove.mutate(deleteETag)} close={() => { remove.reset(); setMode(undefined); }} testID="delete-contact" />}
         {moving && <BulkContactDialog action="move" count={1} synced={syncedSource} destinations={destinations}
           moreBooks={books.hasNextPage ? {
             pending: books.isFetchingNextPage, load: () => void books.fetchNextPage(),
@@ -455,7 +487,11 @@ export function ContactsPage({ userID, contactID, onSelectContact, query, onQuer
           moreBooks={books.hasNextPage ? {
             pending: books.isFetchingNextPage, load: () => void books.fetchNextPage(),
           } : undefined}
-          close={() => setBulkAction(undefined)} confirm={(destination) => bulk.mutate({ action: bulkAction, destination })} />}
+          bookName={sourceBook?.name}
+          close={() => setBulkAction(undefined)} confirm={(destination) => {
+            if (bulkAction === 'delete') deleteContacts(selection);
+            else bulk.mutate({ action: bulkAction, destination });
+          }} />}
       </div>
     </PillarLayout>
   );
