@@ -100,6 +100,12 @@ interface ListRow {
   snoozedUntil?: string;
 }
 
+/** The role of the folder every row is in, when they share one. */
+function sharedFolderRole(rows: ListRow[]): string | undefined {
+  const role = rows[0]?.folderRole;
+  return role && rows.every((row) => row.folderRole === role) ? role : undefined;
+}
+
 function conversationRow(c: MailConversationSummary): ListRow {
   const people = c.participants?.length ? c.participants : c.from ? [c.from] : [];
   return {
@@ -1179,10 +1185,12 @@ export function MailPage({ userID, query: filter, onQueryChange: setFilter, open
       {folderDialog && <FolderDialog userID={userID} state={folderDialog} onClose={() => setFolderDialog(null)} />}
       {moveRows && (
         <MoveFolderPicker
+          userID={userID}
           folders={folders}
           accountIDs={[...new Set(moveRows.map((row) => row.accountID))]}
           count={moveRows.length}
           excludeFolderID={!search.active && selection.kind === 'folder' ? selection.id : undefined}
+          excludeRole={sharedFolderRole(moveRows)}
           onMove={(folder) => runAction('move', moveRows, undefined, folder.id)}
           onClose={() => setMoveRows(null)}
         />
