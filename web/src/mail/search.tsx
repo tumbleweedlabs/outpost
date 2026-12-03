@@ -1,11 +1,13 @@
 import { skipToken, useInfiniteQuery } from '@tanstack/react-query';
-import { Paperclip, Search, Star, X } from 'lucide-react';
+import { ListFilter, MailDot, Paperclip, Search, Star, X } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
 import { apiClient } from '../api/client';
 import { requireData } from '../api/result';
 import type { components, operations } from '../api/schema';
+import { IconButton } from '../components/ui/icon-button';
+import { Popover } from '../components/ui/popover';
 import { HighlightedTextView } from '../drive/search';
-import { RowCheckbox, type RowSelection } from './triage';
+import { checkOnClick, keepTextOnShift, RowCheckbox, type RowSelection } from './triage';
 import { MailRemoteSearch } from './remote-search';
 import { MailListEnd } from './list-end';
 import './search.css';
@@ -32,15 +34,15 @@ function browserTimezone(): string {
   return Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
 }
 
-/** The filter chips. Each one adds or removes one search operator in the query text. */
-const chips = [
-  { operator: 'is:unread', label: 'Unread' },
+/** The filters. Each one adds or removes one search operator in the query text. */
+const unreadFilter = { operator: 'is:unread', label: 'Unread' } as const;
+const popoverFilters = [
   { operator: 'is:flagged', label: 'Flagged' },
   { operator: 'has:attachment', label: 'Has attachment' },
-  { operator: 'in:anywhere', label: 'Include Trash and Spam' },
 ] as const;
+const anywhereFilter = { operator: 'in:anywhere', label: 'Include Trash and Spam' } as const;
 
-// Quoted phrases stay whole, so a chip never edits words inside quotes.
+// Quoted phrases stay whole, so a filter never edits words inside quotes.
 function queryTokens(query: string): string[] {
   return query.match(/"[^"]*"|\S+/g) ?? [];
 }
@@ -90,10 +92,13 @@ export function useMailSearch(userID: string, query: string) {
 
 export type MailSearchState = ReturnType<typeof useMailSearch>;
 
-/** The Email search field and its filter chips. `/` focuses the field through #pillar-filter. */
+/**
+ * The "Search mail" field at the top of the message list. `/` focuses it
+ * through #pillar-filter. It has one clear button: the browser's own is hidden.
+ */
 export function MailSearchBox({ value, onChange }: { value: string; onChange: (value: string) => void }) {
   return (
-    <search aria-label="Search Email" className="mail-search">
+    <search aria-label="Search mail" className="mail-search">
       <form
         onSubmit={(event) => event.preventDefault()}
         onKeyDown={(event) => {
@@ -102,15 +107,15 @@ export function MailSearchBox({ value, onChange }: { value: string; onChange: (v
           onChange('');
         }}
       >
-        <label htmlFor="pillar-filter" className="sr-only">Search Email</label>
-        <div className="filter-field">
-          <Search aria-hidden="true" size={16} />
+        <label htmlFor="pillar-filter" className="sr-only">Search mail</label>
+        <div className="filter-field mail-search-field">
+          <Search aria-hidden="true" size={15} />
           <input
             id="pillar-filter"
             data-testid="pillar-filter"
             type="search"
             name="q"
-            placeholder="Search Email"
+            placeholder="Search mail"
             maxLength={1024}
             autoComplete="off"
             autoCorrect="off"
@@ -126,10 +131,40 @@ export function MailSearchBox({ value, onChange }: { value: string; onChange: (v
             </button>
           )}
         </div>
-        <fieldset className="mail-search-chips">
+      </form>
+    </search>
+  );
+}
+
+/**
+ * Unread, one click away, and the Filter button beside it: Flagged and Has
+ * attachment, plus Include Trash and Spam while a search is running.
+ */
+export function MailFilterButtons({ value, onChange }: { value: string; onChange: (value: string) => void }) {
+  const searching = value.trim() !== '';
+  const set = popoverFilters.filter(({ operator }) => hasOperator(value, operator)).length
+    + (hasOperator(value, anywhereFilter.operator) ? 1 : 0);
+  const options = searching ? [...popoverFilters, anywhereFilter] : popoverFilters;
+  return (
+    <div className="mail-filter-buttons">
+      <IconButton
+        icon={MailDot}
+        label="Unread only"
+        className="mail-filter-unread"
+        aria-pressed={hasOperator(value, unreadFilter.operator)}
+        onClick={() => onChange(toggleOperator(value, unreadFilter.operator))}
+      />
+      <Popover
+        label="Filter"
+        testID="mail-filter"
+        className="mail-filter-popover"
+        align="end"
+        trigger={<IconButton icon={ListFilter} label="Filter" className="mail-filter-trigger" data-active={set > 0 || undefined} />}
+      >
+        <fieldset className="mail-filter-options">
           <legend className="sr-only">Search filters</legend>
-          {chips.map(({ operator, label }) => (
-            <label key={operator} className="mail-search-chip">
+          {options.map(({ operator, label }) => (
+            <label key={operator} className="mail-filter-option">
               <input
                 type="checkbox"
                 name="filter"
@@ -141,8 +176,31 @@ export function MailSearchBox({ value, onChange }: { value: string; onChange: (v
             </label>
           ))}
         </fieldset>
-      </form>
-    </search>
+      </Popover>
+    </div>
+  );
+}
+
+/** The filters that are set, each one removable. Nothing shows when none is. */
+export function MailActiveFilters({ value, onChange }: { value: string; onChange: (value: string) => void }) {
+  const active = [...popoverFilters, anywhereFilter].filter(({ operator }) => hasOperator(value, operator));
+  if (active.length === 0) return null;
+  return (
+    <ul className="mail-active-filters" aria-label="Filters in use">
+      {active.map(({ operator, label }) => (
+        <li key={operator}>
+          <button
+            type="button"
+            className="mail-filter-chip"
+            aria-label={`Remove filter: ${label}`}
+            onClick={() => onChange(toggleOperator(value, operator))}
+          >
+            <span>{label}</span>
+            <X size={12} aria-hidden="true" />
+          </button>
+        </li>
+      ))}
+    </ul>
   );
 }
 
@@ -185,7 +243,7 @@ export function MailSearchResults({ search, selectedID, checked, onSelect }: {
           </p>
         )}
       {hits.length > 0 && (
-        <ul className="mail-message-list" role="list">
+        <ul className="mail-message-list" role="list" data-selecting={checked && checked.ids.size > 0 ? '' : undefined}>
           {hits.map((hit) => (
             <li
               key={hit.id}
@@ -197,6 +255,7 @@ export function MailSearchResults({ search, selectedID, checked, onSelect }: {
                 <RowCheckbox
                   checked={checked.has(hit.id)}
                   label={`Select ${hit.subject || '(No subject)'}`}
+                  unread={!hit.is_read}
                   onToggle={(range) => checked.toggle(hit.id, range)}
                 />
               )}
@@ -206,7 +265,10 @@ export function MailSearchResults({ search, selectedID, checked, onSelect }: {
                 data-message-id={hit.id}
                 data-unread={hit.is_read ? 'false' : 'true'}
                 aria-current={selectedID === hit.id ? 'true' : undefined}
-                onClick={() => onSelect(hit.id)}
+                onMouseDown={checked ? keepTextOnShift : undefined}
+                onClick={(event) => {
+                  if (!checked || !checkOnClick(event, hit.id, checked, selectedID)) onSelect(hit.id);
+                }}
               >
                 <span className="mail-row-top">
                   <span className="mail-row-sender">

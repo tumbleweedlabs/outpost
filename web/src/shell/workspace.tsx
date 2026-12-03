@@ -180,7 +180,8 @@ function WorkspaceChrome({ user }: { user: User }) {
             desktop={prefs.calendar_desktop_notifications} />}
           {overlay === 'palette' && <CommandPalette entries={entries} userID={user.id}
             canSearchDrive={!!capabilities?.features.drive} canSearchContacts={!!capabilities?.features.contacts}
-            canSearchCalendar={!!capabilities?.features.calendar} canSearchMail={!!capabilities?.features.mail} calendarTimezone={prefs?.calendar_timezone} close={() => setOverlay(null)} />}
+            canSearchCalendar={!!capabilities?.features.calendar} canSearchMail={!!capabilities?.features.mail} calendarTimezone={prefs?.calendar_timezone}
+            scope={currentPillar?.path === '/mail' ? 'mail' : undefined} close={() => setOverlay(null)} />}
           <ToastHost shortcuts={shortcuts} />
           {overlay === 'shortcuts' && <ShortcutGuide shortcuts={shortcuts} close={() => setOverlay(null)} />}
         </div>

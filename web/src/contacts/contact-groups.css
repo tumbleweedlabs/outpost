@@ -49,25 +49,48 @@
 .contact-group-chips li > span {
   min-width: 0;
 }
+/* The checkbox sits over the avatar. It shows on hover or focus, and on
+   every row in selection mode; touch screens use the Select button. */
 .contacts-list-scroll li:has(.contact-checkbox) {
   display: flex;
   align-items: center;
 }
 .contact-checkbox {
+  position: absolute;
+  inset-block: 0;
+  inset-inline-start: 0;
+  z-index: 1;
   display: grid;
   place-items: center;
-  flex: none;
-  min-width: 2.75rem;
-  min-height: 100%;
+  inline-size: 3.75rem;
   cursor: pointer;
+  opacity: 0;
 }
 .contacts-surface .contact-checkbox input {
-  width: auto;
+  width: 1.125rem;
+  height: 1.125rem;
   margin: 0;
   accent-color: var(--accent-text);
+}
+.contacts-list-scroll li:is(:hover, :focus-within, [data-checked]) .contact-checkbox,
+.contacts-list-scroll[data-selecting] .contact-checkbox {
+  opacity: 1;
+}
+.contacts-list-scroll li:is(:hover, :focus-within, [data-checked]) .contact-avatar,
+.contacts-list-scroll[data-selecting] .contact-avatar {
+  visibility: hidden;
+}
+@media (hover: none) {
+  .contacts-list-scroll:not([data-selecting]) li:not([data-checked]) .contact-checkbox {
+    display: none;
+  }
+  .contacts-list-scroll:not([data-selecting]) li:not([data-checked]) .contact-avatar {
+    visibility: visible;
+  }
 }
 .contacts-list-scroll .contact-checkbox + button {
   flex: 1;
   min-width: 0;
+  padding-inline: .75rem;
 }
 }

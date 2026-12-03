@@ -1,9 +1,23 @@
 @reference "../styles.css";
 
 @layer components.mail {
-  /* Email search: the field and filter chips in the sidebar, results in the list pane. */
-  .mail-search form {
-    @apply grid gap-2;
+  /* "Search mail" at the top of the message list, with Unread and Filter
+     beside it. The browser's own clear button is hidden: ours is the one. */
+  .mail-search {
+    @apply min-w-0 flex-1;
+  }
+
+  .mail-search-field {
+    @apply min-h-8 gap-1.5 px-2;
+  }
+
+  .mail-search-field input {
+    @apply min-w-0 py-1 text-sm;
+  }
+
+  .mail-search-field input::-webkit-search-cancel-button {
+    appearance: none;
+    display: none;
   }
 
   .mail-search-clear {
@@ -16,32 +30,51 @@
     background: var(--selection-bg);
   }
 
-  .mail-search-chips {
-    @apply m-0 flex flex-wrap gap-1.5 border-0 p-0;
+  .mail-filter-buttons {
+    @apply flex flex-none items-center;
   }
 
-  .mail-search-chip {
-    @apply relative inline-flex min-h-7 cursor-pointer items-center rounded-full px-2.5 text-xs font-medium;
-    color: var(--text-muted);
-    border: 1px solid var(--border-hairline);
-    background: var(--bg-canvas);
+  .mail-filter-unread[aria-pressed="true"],
+  .mail-filter-trigger[data-active] {
+    color: var(--accent-text);
+    background: var(--selection-bg);
   }
 
-  .mail-search-chip input {
-    @apply absolute inset-0 m-0 cursor-pointer opacity-0;
+  .mail-filter-options {
+    @apply m-0 grid gap-0.5 border-0 p-0;
   }
 
-  .mail-search-chip:hover {
+  .mail-filter-option {
+    @apply flex min-h-8 cursor-pointer items-center gap-2 rounded px-1.5 text-sm;
+  }
+
+  .mail-filter-option:hover {
+    background: var(--bg-hover);
+  }
+
+  .mail-filter-option input {
+    accent-color: var(--accent);
+  }
+
+  /* The filters in use, under the header, only while some are. */
+  .mail-active-filters {
+    @apply m-0 flex flex-wrap gap-1.5 px-3.5 py-2;
+    list-style: none;
+    border-block-end: 1px solid var(--border-hairline);
+  }
+
+  .mail-filter-chip {
+    @apply inline-flex min-h-7 cursor-pointer items-center gap-1 rounded-full ps-2.5 pe-2 text-xs font-medium;
+    color: var(--accent-text);
+    background: var(--selection-bg);
+    border: 1px solid currentColor;
+  }
+
+  .mail-filter-chip:hover {
     color: var(--text-primary);
   }
 
-  .mail-search-chip:has(input:checked) {
-    color: var(--accent-text);
-    background: var(--selection-bg);
-    border-color: currentColor;
-  }
-
-  .mail-search-chip:has(input:focus-visible) {
+  .mail-filter-chip:focus-visible {
     outline: 2px solid var(--accent-text);
     outline-offset: 1px;
   }
@@ -51,14 +84,23 @@
     color: var(--text-muted);
   }
 
+  /* The folder a hit is in, lined up with the subject above it. */
   .mail-search-folder {
     @apply text-xs;
+    padding-inline-start: 0.875rem;
     color: var(--text-muted);
   }
 
+  @media (hover: hover) {
+    .mail-row-item .mail-search-folder {
+      padding-inline-start: 0;
+    }
+  }
+
   @media (forced-colors: active) {
-    .mail-search-chip:has(input:checked) {
-      border-color: Highlight;
+    .mail-filter-unread[aria-pressed="true"],
+    .mail-filter-trigger[data-active],
+    .mail-filter-chip {
       outline: 1px solid Highlight;
     }
   }

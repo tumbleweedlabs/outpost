@@ -47,7 +47,7 @@ func (q *Queries) AddressObjectKindByUID(ctx context.Context, arg AddressObjectK
 }
 
 const contactByBookUID = `-- name: ContactByBookUID :one
-SELECT id, workspace_id, address_book_id, first_name, last_name, organization, card, version, uid, dav_name FROM contacts WHERE workspace_id = ? AND address_book_id = ? AND uid = ?
+SELECT id, workspace_id, address_book_id, first_name, last_name, organization, card, version, uid, dav_name, sort_first, sort_last FROM contacts WHERE workspace_id = ? AND address_book_id = ? AND uid = ?
 `
 
 type ContactByBookUIDParams struct {
@@ -70,6 +70,8 @@ func (q *Queries) ContactByBookUID(ctx context.Context, arg ContactByBookUIDPara
 		&i.Version,
 		&i.Uid,
 		&i.DavName,
+		&i.SortFirst,
+		&i.SortLast,
 	)
 	return i, err
 }

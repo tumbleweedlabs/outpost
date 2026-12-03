@@ -52,8 +52,8 @@ test('triages with the keyboard, row checkboxes and the bulk bar', async ({ page
   await row('Alder report').click();
   await expect(openRow).toContainText('Alder report');
 
-  // Shortcuts stay quiet while typing in Search Email.
-  const searchBox = page.getByRole('searchbox', { name: 'Search Email' });
+  // Shortcuts stay quiet while typing in Search mail.
+  const searchBox = page.getByRole('searchbox', { name: 'Search mail' });
   await searchBox.pressSequentially('ejy');
   await expect(searchBox).toHaveValue('ejy');
   await searchBox.fill('');
@@ -236,7 +236,7 @@ test('triages rows in All Inboxes and in search results', async ({ page, context
   await expect(rows).toHaveCount(4);
 
   // Search for a message and flag it straight from the search results list.
-  const searchBox = page.getByRole('searchbox', { name: 'Search Email' });
+  const searchBox = page.getByRole('searchbox', { name: 'Search mail' });
   await searchBox.fill('invoice');
   await expect(page.getByTestId('mail-search-results')).toBeVisible();
   await expect(row('Cedar invoice')).toBeVisible();
@@ -307,4 +307,55 @@ test('keeps the thread toolbar on one row and offers Move without a shortcut', a
   const picker = page.getByTestId('mail-move-picker');
   await picker.getByRole('option', { name: /Receipts/ }).click();
   await expect(listPane.locator('.mail-message-row', { hasText: 'Alder report' })).toHaveCount(0);
+});
+
+test('keeps the list quiet until a row is hovered, and Shift+Click checks a range', async ({ page, context, origin, fakeMail }) => {
+  await post(context, origin, '/auth/setup', admin);
+  await setPreferences(context, origin, { mail_mark_read_delay: 'manual', mail_conversation_grouping: false });
+  await seedInbox(fakeMail);
+  await connectLocalBridgeMailAccount(context, origin, fakeMail, { name: 'Personal' });
+  await page.setViewportSize({ width: 1440, height: 900 });
+
+  await page.goto('/mail');
+  const listPane = page.getByTestId('mail-list-pane');
+  const rows = listPane.locator('.mail-message-row');
+  await expect(rows).toHaveCount(5);
+  const item = (subject: string) => listPane.locator('.mail-row-item', { hasText: subject });
+  const box = (subject: string) => item(subject).getByRole('checkbox');
+  const opacity = (subject: string) => box(subject).evaluate((el) => getComputedStyle(el).opacity);
+
+  // An idle list shows no checkboxes, only the unread dots in their place.
+  await page.mouse.move(0, 0);
+  for (const subject of subjects) await expect.poll(() => opacity(subject)).toBe('0');
+  await expect(item('Cedar invoice').locator('.mail-gutter-dot')).toHaveAttribute('data-unread', 'true');
+  await expect(listPane.getByRole('checkbox', { name: 'Select all in view' })).toHaveCSS('opacity', '0');
+
+  // Hovering a row shows its checkbox, and nothing in the row moves.
+  const before = await item('Cedar invoice').locator('.mail-row-subject').boundingBox();
+  await item('Cedar invoice').hover();
+  await expect.poll(() => opacity('Cedar invoice')).toBe('1');
+  await expect.poll(() => opacity('Beech notes')).toBe('0');
+  expect(await item('Cedar invoice').locator('.mail-row-subject').boundingBox()).toEqual(before);
+
+  // Open one, then Shift+Click another: every row between is checked, and
+  // every checkbox shows while any is checked.
+  await rows.filter({ hasText: 'Beech notes' }).click();
+  await rows.filter({ hasText: 'Dogwood estimate' }).click({ modifiers: ['Shift'] });
+  const bulk = page.getByTestId('mail-bulk-bar');
+  await expect(bulk).toContainText('3 selected');
+  for (const subject of ['Beech notes', 'Cedar invoice', 'Dogwood estimate']) await expect(box(subject)).toBeChecked();
+  await expect(box('Alder report')).not.toBeChecked();
+  await page.mouse.move(0, 0);
+  for (const subject of subjects) await expect.poll(() => opacity(subject)).toBe('1');
+
+  // Ctrl+Click adds one more, and X still checks the open row.
+  await rows.filter({ hasText: 'Elm schedule' }).click({ modifiers: ['ControlOrMeta'] });
+  await expect(bulk).toContainText('4 selected');
+  await expect(box('Elm schedule')).toBeChecked();
+  await bulk.getByRole('button', { name: 'Clear selection' }).click();
+  await expect(bulk).toHaveCount(0);
+  await rows.filter({ hasText: 'Alder report' }).click();
+  await page.keyboard.press('x');
+  await expect(box('Alder report')).toBeChecked();
+  await expect(bulk).toContainText('1 selected');
 });

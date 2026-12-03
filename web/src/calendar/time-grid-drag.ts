@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type MouseEvent, type PointerEvent } from 'react';
-import { addDays, wallMinutes, type ScheduledEvent } from './dates';
+import { wallMinutes, type ScheduledEvent } from './dates';
+import { wallTime } from './quick-time';
 import type { GridCreateTime, GridTimeChange } from './event-timing';
 
 const dayMinutes = 1440;
@@ -8,12 +9,6 @@ const clamp = (minutes: number, min: number, max: number) => Math.max(min, Math.
 const snap = (minutes: number) => Math.round(minutes / slotMinutes) * slotMinutes;
 const floorSlot = (minutes: number) => clamp(Math.floor(minutes / slotMinutes) * slotMinutes, 0, dayMinutes - slotMinutes);
 
-function wallTime(day: string, minutes: number) {
-  if (minutes === dayMinutes) return addDays(day, 1) + 'T00:00:00';
-  const hh = String(Math.floor(minutes / 60)).padStart(2, '0');
-  const mm = String(minutes % 60).padStart(2, '0');
-  return `${day}T${hh}:${mm}:00`;
-}
 
 type Position = { day: string; minute: number };
 type ItemDrag = { kind: GridTimeChange['kind']; item: ScheduledEvent };

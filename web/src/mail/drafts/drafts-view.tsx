@@ -1,5 +1,5 @@
 import { FileText, Loader2 } from 'lucide-react';
-import { useState } from 'react';
+import { useState, type ReactNode } from 'react';
 import type { MailAccount } from '../api';
 import { formatAddressDisplay, formatShortDate } from '../format';
 import { openDraft } from '../compose/store';
@@ -55,11 +55,13 @@ function DraftRow({ item, account, showAccount, onOpen }: {
 // The Drafts view fills the work surface in place of the list and reader:
 // every unsent draft, whether Outpost stored it or another mail app left it
 // in the provider's Drafts folder. Opening one continues it in the composer.
-export function DraftsView({ userID, accounts, accountID, title }: {
+export function DraftsView({ userID, accounts, accountID, title, search }: {
   userID: string;
   accounts: MailAccount[];
   accountID?: string;
   title: string;
+  /** The Search mail field, at the end of the header. */
+  search?: ReactNode;
 }) {
   const query = useDraftsView(userID, accountID);
   const pages = query.data?.pages ?? [];
@@ -77,6 +79,7 @@ export function DraftsView({ userID, accounts, accountID, title }: {
           <h2>{title}</h2>
           <span className="mail-list-count" data-testid="mail-drafts-count">{total ?? ''}</span>
         </div>
+        {search && <div className="mail-list-search-slot">{search}</div>}
       </header>
       <div className="drafts-scroll">
         {query.isSuccess && items.length === 0 ? (
