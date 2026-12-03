@@ -58,6 +58,22 @@ type AuditLog struct {
 	CreatedAt    string         `json:"created_at"`
 }
 
+type BackupRun struct {
+	ID             string         `json:"id"`
+	Kind           string         `json:"kind"`
+	Status         string         `json:"status"`
+	JobID          sql.NullString `json:"job_id"`
+	ArchiveName    sql.NullString `json:"archive_name"`
+	SizeBytes      int64          `json:"size_bytes"`
+	OutpostVersion sql.NullString `json:"outpost_version"`
+	SchemaVersion  int64          `json:"schema_version"`
+	DatabaseSha256 sql.NullString `json:"database_sha256"`
+	ErrorMessage   sql.NullString `json:"error_message"`
+	PrunedCount    int64          `json:"pruned_count"`
+	StartedAt      string         `json:"started_at"`
+	FinishedAt     string         `json:"finished_at"`
+}
+
 type Calendar struct {
 	ID               string         `json:"id"`
 	WorkspaceID      string         `json:"workspace_id"`

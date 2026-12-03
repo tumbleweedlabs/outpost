@@ -85,7 +85,7 @@ type ResolvedSetting struct {
 
 // Schema returns the canonical ordered list of all Outpost configuration fields.
 func Schema() []FieldSpec {
-	return append(append(append(append([]FieldSpec{
+	return append(append(append(append(append([]FieldSpec{
 		{
 			Key:             "server.listen_addr",
 			EnvVar:          "OUTPOST_LISTEN_ADDR",
@@ -443,7 +443,7 @@ func Schema() []FieldSpec {
 			RestartRequired: true,
 			Description:     "Optional headless first-run Admin display name.",
 		},
-	}, oidcFields()...), s3Fields()...), smtpFields()...), metricsFields()...)
+	}, oidcFields()...), s3Fields()...), smtpFields()...), backupFields()...), metricsFields()...)
 }
 
 // Input supplies explicit configuration sources so resolution never reads
@@ -491,6 +491,7 @@ type Config struct {
 	AuthLoginMode              string
 	OIDC                       OIDCSettings
 	SMTP                       SMTPSettings
+	Backup                     BackupSettings
 	Metrics                    MetricsSettings
 	AuthRegistrationMode       string
 	AuthSessionIdleDays        int
@@ -943,7 +944,7 @@ func assignField(cfg *Config, key string, val any) {
 	case "bootstrap.admin_display_name":
 		cfg.BootstrapAdminDisplayName = strings.TrimSpace(val.(string))
 	default:
-		if !cfg.StorageS3.assign(key, val) && !cfg.SMTP.assign(key, val) && !cfg.Metrics.assign(key, val) {
+		if !cfg.StorageS3.assign(key, val) && !cfg.SMTP.assign(key, val) && !cfg.Backup.assign(key, val) && !cfg.Metrics.assign(key, val) {
 			cfg.OIDC.assign(key, val)
 		}
 	}
@@ -1078,6 +1079,9 @@ func (c *Config) validate() error {
 	}
 	pwSetting, _ := c.Setting(SMTPPasswordKey)
 	if err := c.SMTP.validate(pwSetting.Source == SourceDB); err != nil {
+		return err
+	}
+	if err := c.Backup.validate(); err != nil {
 		return err
 	}
 	if err := c.Metrics.validate(); err != nil {
