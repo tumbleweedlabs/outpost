@@ -17,6 +17,7 @@ import { useShellState } from '../shell/state';
 import { useShortcuts } from '../shortcuts/use-shortcuts';
 import { downloadItemURL, downloadSelectionURL, useDriveDownload } from './download';
 import { DriveEntries, type DropTarget } from './entries';
+import { arrowDirections, nearestInDirection } from './list-keys';
 import { DriveLightbox } from './lightbox';
 import { DriveStorageUsage } from '../settings/storage';
 import { isIndexing, useListing, type Breadcrumb, type DriveOrder, type DriveSort, type DriveView, type Item } from './listing';
@@ -133,6 +134,7 @@ export function DriveBrowser({ userID, folder, view, file, preview, select: sele
   const location = view ?? folder;
   const searchResults = useDriveSearchResults(userID, search, folder, inTrash, searchActive && !editingMarkdown);
   const selectableSearch = searchActive && !inTrash && search.scope !== 'trash';
+  const selectableList = !searchActive || selectableSearch;
   const selectionLocation = searchActive ? JSON.stringify([location, searchResults.selectionKey]) : location;
   const router = useRouter();
   const noteFoldersQuery = useNoteFolders(userID);
@@ -300,19 +302,61 @@ export function DriveBrowser({ userID, folder, view, file, preview, select: sele
   }
 
   /**
-   * Keys for the file list itself: Delete moves the selection to Trash and F2
-   * renames it. Both fire only while focus is on a selected row (its name,
-   * checkbox or the row itself) or on the list's scroll area: never from a
-   * text field, a toolbar button, a menu or another row's checkbox.
+   * Keys for the file list itself, from a row's name or checkbox or from the
+   * list's scroll area: never from a text field, a toolbar button or a menu.
+   * Arrows move to the next row or card on screen and select it (Shift
+   * extends the selection), Space previews a file, Enter on a checkbox opens
+   * its item (on a name the link opens it), and Ctrl+A selects everything.
+   * Delete moves the selection to Trash and F2 renames it; both need focus on
+   * a selected row or on the list.
    */
   function onListKeyDown(event: KeyboardEvent<HTMLElement>) {
-    if (event.key !== 'Delete' && event.key !== 'F2') return;
-    if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+    if (event.defaultPrevented || event.nativeEvent.isComposing) return;
     const target = event.target as HTMLElement;
     const row = target.closest<HTMLElement>('[data-drive-item]');
     const onList = target.matches('.drive-table-scroll, .drive-entry-list');
-    if (!onList && !(row && selected.has(row.dataset.driveItem ?? '')
-      && !target.closest('input:not([type="checkbox"]), button, textarea, [role="menu"]'))) return;
+    const onRow = !!row && target.matches('.drive-item-name, input[type="checkbox"]');
+    if (!onList && !onRow) return;
+    const rowItem = row ? items.find(({ id }) => id === row.dataset.driveItem) : undefined;
+    const direction = arrowDirections[event.key];
+    if (direction && !event.altKey && !event.ctrlKey && !event.metaKey) {
+      const rows = [...event.currentTarget.querySelectorAll<HTMLElement>('[data-drive-item]')].filter((each) => each.checkVisibility());
+      let next: HTMLElement | undefined;
+      if (row) {
+        next = rows[nearestInDirection(row.getBoundingClientRect(), rows.map((each) => each.getBoundingClientRect()), direction)];
+      } else if (direction === 'down' || direction === 'right') {
+        next = rows.find((each) => selected.has(each.dataset.driveItem ?? '')) ?? rows[0];
+      }
+      const id = next?.dataset.driveItem;
+      // Nothing that way: leave the key to the browser, which scrolls.
+      if (!next || !id) return;
+      event.preventDefault();
+      const name = next.querySelector<HTMLElement>('.drive-item-name');
+      name?.focus({ preventScroll: true });
+      next.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+      if (selectableList) select(id, event.shiftKey ? 'range' : 'replace');
+      return;
+    }
+    if (event.altKey || event.metaKey || event.ctrlKey || event.shiftKey) {
+      if (event.key.toLowerCase() === 'a' && (event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey && selectableList) {
+        event.preventDefault();
+        selectAll(true);
+      }
+      return;
+    }
+    if (event.key === ' ' && rowItem && !target.matches('input')) {
+      // A checkbox keeps Space for checking itself.
+      event.preventDefault();
+      if (rowItem.kind === 'file') setPreviewID(rowItem.id);
+      return;
+    }
+    if (event.key === 'Enter' && rowItem && target.matches('input')) {
+      event.preventDefault();
+      openItem(rowItem);
+      return;
+    }
+    if (event.key !== 'Delete' && event.key !== 'F2') return;
+    if (!onList && !(row && selected.has(row.dataset.driveItem ?? ''))) return;
     if (event.key === 'F2') {
       if (!canDelete || busy || !singleItem || !canMutateSelection) return;
       event.preventDefault();
@@ -333,7 +377,7 @@ export function DriveBrowser({ userID, folder, view, file, preview, select: sele
       document.getElementById('pillar-filter')?.focus();
       return;
     }
-    if (selectableSearch) onListKeyDown(event);
+    onListKeyDown(event);
   }
 
   function startRename(item: Item) {
@@ -786,7 +830,10 @@ export function DriveBrowser({ userID, folder, view, file, preview, select: sele
         </>}
         {previewItem && !uploadsLoading && <DriveLightbox userID={userID} items={previewFiles} active={previewItem}
           onSelect={setPreviewID} close={() => {
+            const id = previewItem.id;
             setPreviewID(undefined);
+            // Back to the row of the file shown last, which may not be the one opened.
+            requestAnimationFrame(() => focusItem(id));
             if (previewFileID) void router.navigate({ to: '/drive', search: { folder, view }, replace: true });
           }} />}
         {dialogAction && <DriveOrganizeDialog userID={userID} action={dialogAction}
