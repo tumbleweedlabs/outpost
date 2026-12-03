@@ -2,7 +2,6 @@ package main
 
 import (
 	"bytes"
-	"context"
 	"errors"
 	"flag"
 	"fmt"
@@ -17,21 +16,33 @@ import (
 	"github.com/tumbleweedlabs/outpost/internal/db"
 )
 
-func runAdmin(args []string, stdin io.Reader, stdout io.Writer) error {
+func init() {
+	registerCommand(command{
+		name: "admin",
+		usage: []string{
+			"outpost admin enable-hybrid [--config outpost.toml]",
+			"outpost admin reset-password [--config outpost.toml] --user <email or username> < password-file",
+			"outpost admin disable-totp [--config outpost.toml] --user <email or username>",
+		},
+		run: runAdmin,
+	})
+}
+
+func runAdmin(cli cliContext, args []string) error {
 	if len(args) == 0 {
 		return errors.New("expected admin enable-hybrid, reset-password, or disable-totp")
 	}
-	command := args[0]
-	switch command {
+	subcommand := args[0]
+	switch subcommand {
 	case "enable-hybrid", "reset-password", "disable-totp":
 	default:
-		return fmt.Errorf("unknown admin command %q", command)
+		return fmt.Errorf("unknown admin command %q", subcommand)
 	}
-	flags := flag.NewFlagSet(command, flag.ContinueOnError)
+	flags := flag.NewFlagSet(subcommand, flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
 	configPath := flags.String("config", "", "Path to optional outpost.toml configuration file")
 	var user *string
-	if command != "enable-hybrid" {
+	if subcommand != "enable-hybrid" {
 		user = flags.String("user", "", "Admin email or username")
 	}
 	if err := flags.Parse(args[1:]); err != nil {
@@ -44,7 +55,7 @@ func runAdmin(args []string, stdin io.Reader, stdout io.Writer) error {
 		return errors.New("specify the active Admin with --user <email or username>")
 	}
 
-	in := config.Input{Env: config.EnvMapFromOS(), TOMLPath: *configPath}
+	in := config.Input{Env: cli.env, TOMLPath: *configPath}
 	cfg, err := config.Resolve(in)
 	if err != nil {
 		return err
@@ -59,7 +70,7 @@ func runAdmin(args []string, stdin io.Reader, stdout io.Writer) error {
 	if _, err := os.Stat(path); err != nil {
 		return fmt.Errorf("open existing Outpost database: %w", err)
 	}
-	ctx := context.Background()
+	ctx := cli.ctx
 	clk := clock.RealClock{}
 	store, err := db.Open(ctx, db.OpenOptions{DataDir: cfg.DataDir, DBPath: path, Clock: clk})
 	if err != nil {
@@ -70,7 +81,7 @@ func runAdmin(args []string, stdin io.Reader, stdout io.Writer) error {
 		return err
 	}
 
-	switch command {
+	switch subcommand {
 	case "enable-hybrid":
 		in.DBSettings, err = store.LoadOperationalSettings(ctx)
 		if err != nil {
@@ -83,7 +94,7 @@ func runAdmin(args []string, stdin io.Reader, stdout io.Writer) error {
 		err = auth.EnableHybridOffline(ctx, store, cfg, clk)
 	case "reset-password":
 		var password string
-		password, err = readRecoveryPassword(stdin)
+		password, err = readRecoveryPassword(cli.stdin)
 		if err == nil {
 			err = auth.ResetAdminPasswordOffline(ctx, store, clk, *user, password)
 		}
@@ -93,7 +104,7 @@ func runAdmin(args []string, stdin io.Reader, stdout io.Writer) error {
 	if err != nil {
 		return err
 	}
-	_, err = fmt.Fprintln(stdout, "Admin recovery completed.")
+	_, err = fmt.Fprintln(cli.stdout, "Admin recovery completed.")
 	return err
 }
 

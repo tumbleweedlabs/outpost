@@ -2,223 +2,174 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
-	"flag"
 	"fmt"
 	"io"
 	"os"
-	"os/signal"
+	"slices"
 	"strings"
-	"syscall"
-	"time"
 
-	"github.com/tumbleweedlabs/outpost/internal/app"
-	"github.com/tumbleweedlabs/outpost/internal/auth"
 	"github.com/tumbleweedlabs/outpost/internal/config"
-	"github.com/tumbleweedlabs/outpost/internal/db"
-	"github.com/tumbleweedlabs/outpost/internal/httpapi"
 )
 
-func main() {
-	if err := run(os.Args[1:], os.Stdout, os.Stderr); err != nil {
-		fmt.Fprintf(os.Stderr, "outpost: %v\n", err)
-		os.Exit(1)
-	}
+// cliContext carries the context, environment, and standard streams for one
+// command run. Commands read from cliContext instead of os.Environ or
+// os.Stdin/os.Stdout/os.Stderr so they can run in-process and in parallel.
+type cliContext struct {
+	ctx    context.Context
+	env    map[string]string
+	stdin  io.Reader
+	stdout io.Writer
+	stderr io.Writer
 }
 
-func run(args []string, stdout, stderr io.Writer) error {
+// command describes one top-level outpost subcommand (or a subcommand inside a
+// command's own commandRegistry).
+//
+// Each command lives in its own file under cmd/outpost/ and registers itself
+// from init() via registerCommand. Adding a command requires only adding that
+// file; dispatch and usage output update automatically.
+type command struct {
+	name      string
+	usage     []string
+	usageFunc func() []string
+	run       func(cli cliContext, args []string) error
+}
+
+// commandRegistry stores registered commands keyed by name.
+type commandRegistry map[string]command
+
+var commands = commandRegistry{}
+
+func registerCommand(cmd command) {
+	commands.register(cmd)
+}
+
+func (r commandRegistry) register(cmd command) {
+	if cmd.name == "" {
+		panic("cmd/outpost: command name must not be empty")
+	}
+	if cmd.run == nil {
+		panic(fmt.Sprintf("cmd/outpost: command %q has nil run function", cmd.name))
+	}
+	if len(cmd.usage) == 0 && cmd.usageFunc == nil {
+		panic(fmt.Sprintf("cmd/outpost: command %q must provide at least one usage line", cmd.name))
+	}
+	switch cmd.name {
+	case "-h", "--help", "help":
+		panic(fmt.Sprintf("cmd/outpost: command name %q is reserved", cmd.name))
+	}
+	if _, exists := r[cmd.name]; exists {
+		panic(fmt.Sprintf("cmd/outpost: duplicate command %q", cmd.name))
+	}
+	r[cmd.name] = cmd
+}
+
+func (r commandRegistry) dispatch(cli cliContext, args []string) error {
 	if len(args) == 0 {
-		printUsage(stderr)
+		r.printUsage(cli.stderr)
 		return errors.New("missing command")
 	}
-
 	switch args[0] {
-	case "serve":
-		return runServe(args[1:], stdout)
-	case "bootstrap":
-		return runBootstrap(args[1:], stdout)
-	case "admin":
-		return runAdmin(args[1:], os.Stdin, stdout)
-	case "keys":
-		return runKeys(args[1:], stdout, stderr)
-	case "openapi":
-		return runOpenAPI(args[1:], stdout, stderr)
 	case "-h", "--help", "help":
-		printUsage(stdout)
+		r.printUsage(cli.stdout)
 		return nil
-	default:
-		printUsage(stderr)
+	}
+	cmd, ok := r[args[0]]
+	if !ok {
+		r.printUsage(cli.stderr)
 		return fmt.Errorf("unknown command %q", args[0])
 	}
+	return cmd.run(cli, args[1:])
 }
 
-func runServe(args []string, stdout io.Writer) error {
-	fs := flag.NewFlagSet("serve", flag.ContinueOnError)
-	fs.SetOutput(io.Discard)
-	var configPath string
-	fs.StringVar(&configPath, "config", "", "Path to optional outpost.toml configuration file")
-	if err := fs.Parse(args); err != nil {
-		return err
+func (r commandRegistry) usageLines() []string {
+	names := make([]string, 0, len(r))
+	for name := range r {
+		names = append(names, name)
 	}
+	slices.Sort(names)
 
-	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
-	defer stop()
-
-	result := make(chan error, 1)
-	go func() {
-		result <- serveInstance(ctx, configPath, stdout)
-	}()
-
-	select {
-	case err := <-result:
-		return err
-	case <-ctx.Done():
-		// Allow the Instance to drain, then give canceled handlers time to
-		// unwind. A stuck handler cannot keep the CLI process alive indefinitely.
-		timer := time.NewTimer(app.ShutdownGracePeriod + 2*time.Second)
-		defer timer.Stop()
-		select {
-		case err := <-result:
-			return err
-		case <-timer.C:
-			return errors.New("outpost shutdown deadline exceeded")
+	var lines []string
+	for _, name := range names {
+		cmd := r[name]
+		if cmd.usageFunc != nil {
+			lines = append(lines, cmd.usageFunc()...)
+		} else {
+			lines = append(lines, cmd.usage...)
 		}
 	}
+	return lines
 }
 
-func serveInstance(ctx context.Context, configPath string, stdout io.Writer) error {
-	inst, err := app.New(app.Options{
-		Env:      config.EnvMapFromOS(),
-		TOMLPath: configPath,
-		LogSink:  stdout,
-	})
-	if err != nil {
-		return err
-	}
-	lock, err := db.LockDataDir(inst.Config().DataDir)
-	if err != nil {
-		return err
-	}
-	defer lock.Close()
-	defer inst.Close()
-
-	var tlsReload chan os.Signal
-	if inst.Config().TLSCertFile != "" {
-		tlsReload = make(chan os.Signal, 1)
-		signal.Notify(tlsReload, syscall.SIGHUP)
-		defer signal.Stop(tlsReload)
-	}
-	if err := inst.Start(ctx); err != nil {
-		return err
-	}
-	return inst.Serve(ctx, tlsReload)
-}
-
-func runBootstrap(args []string, stdout io.Writer) error {
-	fs := flag.NewFlagSet("bootstrap", flag.ContinueOnError)
-	fs.SetOutput(io.Discard)
-	var (
-		configPath   string
-		email        string
-		username     string
-		displayName  string
-		password     string
-		instanceName string
-	)
-	fs.StringVar(&configPath, "config", "", "Path to optional outpost.toml configuration file")
-	fs.StringVar(&email, "email", "", "Initial Admin email address (defaults to OUTPOST_BOOTSTRAP_ADMIN_EMAIL)")
-	fs.StringVar(&username, "username", "", "Optional initial Admin username (defaults to OUTPOST_BOOTSTRAP_ADMIN_USERNAME)")
-	fs.StringVar(&displayName, "display-name", "", "Optional initial Admin display name (defaults to OUTPOST_BOOTSTRAP_ADMIN_DISPLAY_NAME)")
-	fs.StringVar(&password, "password", "", "Initial Admin password (defaults to OUTPOST_BOOTSTRAP_ADMIN_PASSWORD)")
-	fs.StringVar(&instanceName, "instance-name", "", "Optional Instance display name")
-	if err := fs.Parse(args); err != nil {
-		return err
-	}
-
-	ctx := context.Background()
-	inst, err := app.New(app.Options{
-		Env:              config.EnvMapFromOS(),
-		TOMLPath:         configPath,
-		LogSink:          io.Discard,
-		SkipEnvBootstrap: true,
-	})
-	if err != nil {
-		return err
-	}
-	lock, err := db.LockDataDir(inst.Config().DataDir)
-	if err != nil {
-		return err
-	}
-	defer lock.Close()
-	defer inst.Close()
-
-	if err := inst.Start(ctx); err != nil {
-		return err
-	}
-
-	cfg := inst.Config()
-	if strings.TrimSpace(email) == "" {
-		email = cfg.BootstrapAdminEmail
-	}
-	if strings.TrimSpace(username) == "" {
-		username = cfg.BootstrapAdminUsername
-	}
-	if strings.TrimSpace(displayName) == "" {
-		displayName = cfg.BootstrapAdminDisplayName
-	}
-	if password == "" {
-		password = cfg.BootstrapAdminPassword
-	}
-	if strings.TrimSpace(email) == "" || password == "" {
-		return errors.New("bootstrap requires --email and --password (or bootstrap.admin_email / bootstrap.admin_password)")
-	}
-
-	user, _, err := inst.Auth().BootstrapHeadless(ctx, auth.SetupInput{
-		Email:        email,
-		Username:     username,
-		DisplayName:  displayName,
-		Password:     password,
-		InstanceName: instanceName,
-		Source:       "cli",
-	}, false)
-	if err != nil {
-		return err
-	}
-
-	out := map[string]any{
-		"status":       "initialized",
-		"user_id":      user.ID,
-		"workspace_id": user.WorkspaceID,
-		"email":        user.Email,
-		"username":     user.Username,
-		"is_admin":     user.IsAdmin,
-	}
-	enc := json.NewEncoder(stdout)
-	enc.SetIndent("", "  ")
-	return enc.Encode(out)
-}
-
-func runOpenAPI(args []string, stdout, stderr io.Writer) error {
-	if len(args) == 0 || args[0] != "dump" {
-		fmt.Fprintln(stderr, "Usage: outpost openapi dump")
-		return errors.New("expected 'outpost openapi dump'")
-	}
-	data, err := httpapi.DumpOpenAPIJSON()
-	if err != nil {
-		return err
-	}
-	_, err = fmt.Fprintf(stdout, "%s\n", data)
-	return err
-}
-
-func printUsage(w io.Writer) {
+func (r commandRegistry) printUsage(w io.Writer) {
 	fmt.Fprintln(w, "Usage:")
-	fmt.Fprintln(w, "  outpost serve [--config outpost.toml]")
-	fmt.Fprintln(w, "  outpost bootstrap [--config outpost.toml] --email <email> --password <password> [--username <user>]")
-	fmt.Fprintln(w, "  outpost openapi dump")
-	fmt.Fprintln(w, "  outpost admin enable-hybrid [--config outpost.toml]")
-	fmt.Fprintln(w, "  outpost admin reset-password [--config outpost.toml] --user <email or username> < password-file")
-	fmt.Fprintln(w, "  outpost admin disable-totp [--config outpost.toml] --user <email or username>")
-	fmt.Fprintln(w, "  outpost keys reset-unreadable [--config outpost.toml] --confirm")
+	for _, line := range r.usageLines() {
+		fmt.Fprintf(w, "  %s\n", line)
+	}
+}
+
+// exitCodeError lets a command choose a specific non-zero exit status and,
+// when err is nil, omit the default "outpost: <err>" line on stderr.
+type exitCodeError struct {
+	code int
+	err  error
+}
+
+func (e *exitCodeError) Error() string {
+	if e.err == nil {
+		return fmt.Sprintf("exit status %d", e.code)
+	}
+	return e.err.Error()
+}
+
+func (e *exitCodeError) Unwrap() error {
+	return e.err
+}
+
+func main() {
+	os.Exit(run(context.Background(), os.Args[1:], config.EnvMapFromOS(), os.Stdin, os.Stdout, os.Stderr))
+}
+
+func run(ctx context.Context, args []string, env map[string]string, stdin io.Reader, stdout, stderr io.Writer) int {
+	return commands.run(ctx, args, env, stdin, stdout, stderr)
+}
+
+func (r commandRegistry) run(ctx context.Context, args []string, env map[string]string, stdin io.Reader, stdout, stderr io.Writer) int {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if stdin == nil {
+		stdin = strings.NewReader("")
+	}
+	if stdout == nil {
+		stdout = io.Discard
+	}
+	if stderr == nil {
+		stderr = io.Discard
+	}
+	err := r.dispatch(cliContext{
+		ctx:    ctx,
+		env:    env,
+		stdin:  stdin,
+		stdout: stdout,
+		stderr: stderr,
+	}, args)
+	if err == nil {
+		return 0
+	}
+	var exitErr *exitCodeError
+	if errors.As(err, &exitErr) {
+		if err != exitErr {
+			fmt.Fprintf(stderr, "outpost: %v\n", err)
+		} else if exitErr.err != nil {
+			fmt.Fprintf(stderr, "outpost: %v\n", exitErr.err)
+		}
+		if exitErr.code != 0 {
+			return exitErr.code
+		}
+		return 1
+	}
+	fmt.Fprintf(stderr, "outpost: %v\n", err)
+	return 1
 }

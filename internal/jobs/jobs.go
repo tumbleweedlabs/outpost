@@ -58,6 +58,9 @@ var (
 	// ErrLeaseLost is returned when a worker attempts to update a job whose lease
 	// has expired or been reclaimed by another worker.
 	ErrLeaseLost = errors.New("jobs: lease lost")
+	// ErrLeaseExpired is passed to an OnFailedFunc when a job reaches
+	// max_attempts through expired leases rather than a handler error.
+	ErrLeaseExpired = errors.New("jobs: lease expired after max attempts")
 )
 
 // Job is the public representation of a row in the durable SQLite jobs table.
@@ -117,6 +120,20 @@ func (e permanentError) Unwrap() error { return e.error }
 // HandlerFunc executes a single claimed job attempt.
 type HandlerFunc func(ctx context.Context, rc RunContext) error
 
+// OnFailedFunc runs inside the same database write transaction that transitions
+// a job to StatusFailed — whether the handler returned a final or permanent
+// error, panicked, or ran out of attempts through expired leases (in which case
+// cause is ErrLeaseExpired). Callbacks must use q rather than starting a nested
+// Store.WriteTx, and may register db.AfterCommit callbacks for notifications.
+//
+// If the callback returns an error on a final-attempt failure (attempts >=
+// max_attempts) in finishFailed, the transaction rolls back so lease recovery
+// retries it once more. On lease recovery itself, or on a permanent failure
+// with attempts remaining, a non-cancellation error is logged and does not roll
+// back the job failure, so one broken hook never stalls the pool or turns a
+// permanent error into a retry.
+type OnFailedFunc func(ctx context.Context, q *sqlcgen.Queries, job Job, cause error) error
+
 // PeriodicSpec configures a clock-driven recurring job enqueued into a pool.
 type PeriodicSpec struct {
 	Kind        string
@@ -164,6 +181,7 @@ type Manager struct {
 
 	mu                sync.RWMutex
 	handlers          map[string]handlerEntry
+	onFailed          map[string]OnFailedFunc
 	periodics         []PeriodicSpec
 	periodicsByDedupe map[string]PeriodicSpec
 	onJobUpdated      func(Job)
@@ -226,6 +244,7 @@ func NewManager(opts Options) (*Manager, error) {
 		maxBackoff:        maxBackoff,
 		ownerPrefix:       ownerPrefix,
 		handlers:          make(map[string]handlerEntry),
+		onFailed:          make(map[string]OnFailedFunc),
 		periodicsByDedupe: make(map[string]PeriodicSpec),
 		pools: map[Pool]*poolState{
 			PoolIO: {
@@ -265,6 +284,29 @@ func (m *Manager) Register(kind string, pool Pool, fn HandlerFunc) error {
 	m.handlers[kind] = handlerEntry{pool: pool, fn: fn}
 	m.mu.Unlock()
 	return nil
+}
+
+// RegisterOnFailed binds a transactional callback invoked in the same write
+// transaction that marks a job of kind failed (after a final/permanent error,
+// panic, missing handler, or expired lease at max_attempts).
+func (m *Manager) RegisterOnFailed(kind string, fn OnFailedFunc) error {
+	if kind == "" {
+		return errors.New("jobs: kind is required")
+	}
+	if fn == nil {
+		return errors.New("jobs: on-failed callback is required")
+	}
+	m.mu.Lock()
+	m.onFailed[kind] = fn
+	m.mu.Unlock()
+	return nil
+}
+
+func (m *Manager) onFailedFor(kind string) OnFailedFunc {
+	m.mu.RLock()
+	fn := m.onFailed[kind]
+	m.mu.RUnlock()
+	return fn
 }
 
 // SchedulePeriodic registers a durable recurring job. On Start (and after each
@@ -722,6 +764,9 @@ func (m *Manager) claimNextJob(ctx context.Context, pool Pool) (Job, bool, error
 	var expiredRequeued []Job
 
 	err = m.store.WriteTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
+		expiredFailed = expiredFailed[:0]
+		expiredRequeued = expiredRequeued[:0]
+
 		// 1. Recover any expired leases in this pool atomically before claiming.
 		failedRows, err := q.FailExpiredLeasedJobsAtMaxAttempts(ctx, sqlcgen.FailExpiredLeasedJobsAtMaxAttemptsParams{
 			UpdatedAt:      nowStr,
@@ -732,8 +777,19 @@ func (m *Manager) claimNextJob(ctx context.Context, pool Pool) (Job, bool, error
 			return fmt.Errorf("fail expired max-attempt jobs: %w", err)
 		}
 		for _, r := range failedRows {
-			if j, perr := jobFromRow(r); perr == nil {
-				expiredFailed = append(expiredFailed, j)
+			j, perr := jobFromRow(r)
+			if perr != nil {
+				m.logger.Warn("parse expired failed job row failed", "job_id", r.ID, "kind", r.Kind, "error", perr)
+				continue
+			}
+			expiredFailed = append(expiredFailed, j)
+			if onFail := m.onFailedFor(j.Kind); onFail != nil {
+				if hookErr := onFail(ctx, q, j, ErrLeaseExpired); hookErr != nil {
+					if ctx.Err() != nil {
+						return fmt.Errorf("on-failed hook for job %s (%s): %w", j.ID, j.Kind, hookErr)
+					}
+					m.logger.Error("on-failed hook failed during lease recovery", "job_id", j.ID, "kind", j.Kind, "error", hookErr)
+				}
 			}
 		}
 
@@ -1022,11 +1078,39 @@ func (m *Manager) finishFailed(job Job, runErr error) {
 	errMsg := runErr.Error()
 	// A failed job is otherwise only visible in the jobs table.
 	m.logger.Warn("job failed", "job_id", job.ID, "kind", job.Kind, "attempts", job.Attempts, "error", errMsg)
-	affected, err := m.store.WriteQueries().FailJob(m.execCtx, sqlcgen.FailJobParams{
-		LastError:  sql.NullString{String: errMsg, Valid: true},
-		UpdatedAt:  db.FormatTime(now),
-		ID:         job.ID,
-		LeaseOwner: sql.NullString{String: job.LeaseOwner, Valid: true},
+
+	failedJob := job
+	failedJob.Status = StatusFailed
+	failedJob.LastError = &errMsg
+	failedJob.LeaseOwner = ""
+	failedJob.LeaseExpiresAt = nil
+	failedJob.UpdatedAt = now
+
+	onFail := m.onFailedFor(job.Kind)
+	var affected int64
+	err := m.store.WriteTx(m.execCtx, func(ctx context.Context, q *sqlcgen.Queries) error {
+		var err error
+		affected, err = q.FailJob(ctx, sqlcgen.FailJobParams{
+			LastError:  sql.NullString{String: errMsg, Valid: true},
+			UpdatedAt:  db.FormatTime(now),
+			ID:         job.ID,
+			LeaseOwner: sql.NullString{String: job.LeaseOwner, Valid: true},
+		})
+		if err != nil || affected == 0 {
+			return err
+		}
+		if onFail != nil {
+			if hookErr := onFail(ctx, q, failedJob, runErr); hookErr != nil {
+				// On a final-attempt failure (or context cancellation), roll back so
+				// lease recovery retries the failure transition. On a permanent error
+				// with attempts left, commit FailJob and log so the job is never requeued.
+				if ctx.Err() != nil || job.Attempts >= job.MaxAttempts {
+					return hookErr
+				}
+				m.logger.Error("on-failed hook failed on permanent error", "job_id", job.ID, "kind", job.Kind, "error", hookErr)
+			}
+		}
+		return nil
 	})
 	if err != nil {
 		m.logger.Error("fail job update failed", "job_id", job.ID, "error", err)
@@ -1036,13 +1120,8 @@ func (m *Manager) finishFailed(job Job, runErr error) {
 		m.logger.Warn("job lease lost before fail", "job_id", job.ID, "kind", job.Kind)
 		return
 	}
-	job.Status = StatusFailed
-	job.LastError = &errMsg
-	job.LeaseOwner = ""
-	job.LeaseExpiresAt = nil
-	job.UpdatedAt = now
-	m.notifyUpdated(job)
-	m.reschedulePeriodicIfRegistered(job)
+	m.notifyUpdated(failedJob)
+	m.reschedulePeriodicIfRegistered(failedJob)
 }
 
 func (m *Manager) invokeHandlerSafely(fn HandlerFunc, rc RunContext) (err error) {

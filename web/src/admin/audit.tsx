@@ -1,133 +1,138 @@
+import { useInfiniteQuery } from '@tanstack/react-query';
 import { Download } from 'lucide-react';
-import { useMemo, useState } from 'react';
-import { Field, SelectField, submit, value } from '../account/controls';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { apiClient } from '../api/client';
+import { APIError, checkResponse, requireData } from '../api/result';
+import type { components } from '../api/schema';
+import { ActionError, Field, SelectField, submit, value } from '../account/controls';
 import { DateTime } from '../account/pagination';
 import './audit.css';
 
-interface AuditEntry {
-  id: string;
-  createdAt: string;
-  actor: string;
-  actorKind: 'user' | 'cli';
+type AuditEntry = components['schemas']['AdminAuditLogEntry'];
+
+interface AuditFilters {
   action: string;
-  target: string;
-  clientIP: string;
+  actor: string;
+  from: string;
+  to: string;
 }
 
-const SAMPLE_ENTRIES: AuditEntry[] = [
-  {
-    id: 'aud_01j8k307',
-    createdAt: '2026-12-02T22:10:00Z',
-    actor: 'admin@example.test',
-    actorKind: 'user',
-    action: 'admin.backup.created',
-    target: 'outpost-backup-2026-12-02T221000Z.tar.gz',
-    clientIP: '192.0.2.14',
-  },
-  {
-    id: 'aud_01j8k306',
-    createdAt: '2026-12-02T21:42:00Z',
-    actor: 'admin@example.test',
-    actorKind: 'user',
-    action: 'admin.job.retried',
-    target: 'job_01j8k201 (mail.sync)',
-    clientIP: '192.0.2.14',
-  },
-  {
-    id: 'aud_01j8k305',
-    createdAt: '2026-12-02T20:15:00Z',
-    actor: 'admin@example.test',
-    actorKind: 'user',
-    action: 'admin.smtp.updated',
-    target: 'instance.smtp',
-    clientIP: '192.0.2.14',
-  },
-  {
-    id: 'aud_01j8k304',
-    createdAt: '2026-12-02T18:30:00Z',
-    actor: 'cli',
-    actorKind: 'cli',
-    action: 'cli.keys.rotated',
-    target: 'instance.master_key',
-    clientIP: 'local',
-  },
-  {
-    id: 'aud_01j8k303',
-    createdAt: '2026-12-01T16:05:00Z',
-    actor: 'admin@example.test',
-    actorKind: 'user',
-    action: 'admin.invite.created',
-    target: 'inv_01j8k190',
-    clientIP: '198.51.100.8',
-  },
-  {
-    id: 'aud_01j8k302',
-    createdAt: '2026-11-30T11:20:00Z',
-    actor: 'admin@example.test',
-    actorKind: 'user',
-    action: 'admin.user.created',
-    target: 'usr_01j8k144',
-    clientIP: '198.51.100.8',
-  },
-  {
-    id: 'aud_01j8k301',
-    createdAt: '2026-11-29T09:12:00Z',
-    actor: 'cli',
-    actorKind: 'cli',
-    action: 'cli.restore.completed',
-    target: 'outpost-backup-2026-11-29T030000Z.tar.gz',
-    clientIP: 'local',
-  },
-];
+const EMPTY_FILTERS: AuditFilters = { action: '', actor: '', from: '', to: '' };
 
-const ACTIONS = [
-  'admin.backup.created',
-  'admin.invite.created',
-  'admin.job.retried',
-  'admin.smtp.updated',
-  'admin.user.created',
-  'cli.keys.rotated',
-  'cli.restore.completed',
-] as const;
-
-function csvEscape(cell: string) {
-  if (/[",\n\r]/.test(cell)) return `"${cell.replace(/"/g, '""')}"`;
-  return cell;
+function buildExportURL(format: 'json' | 'csv', filters: AuditFilters, timezone: string, check = false): string {
+  const params = new URLSearchParams({ format, timezone });
+  if (filters.action) params.set('action', filters.action);
+  if (filters.actor) params.set('actor', filters.actor);
+  if (filters.from) params.set('from', filters.from);
+  if (filters.to) params.set('to', filters.to);
+  if (check) params.set('check', 'true');
+  return `/api/v1/admin/audit-log/export?${params.toString()}`;
 }
 
-export function AdminAudit({ userID: _userID }: { userID: string }) {
-  const [actionFilter, setActionFilter] = useState('all');
-  const [actorFilter, setActorFilter] = useState('');
-  const [fromDate, setFromDate] = useState('');
-  const [toDate, setToDate] = useState('');
+function formatTarget(entry: AuditEntry): string {
+  if (entry.target_type && entry.target_id) {
+    return `${entry.target_type}: ${entry.target_id}`;
+  }
+  return entry.target_type || entry.target_id || '—';
+}
+
+function formatClientAddress(entry: AuditEntry): string {
+  if (entry.client_ip) return entry.client_ip;
+  if (entry.actor_type === 'cli' || entry.actor_type === 'env') return 'local';
+  return '—';
+}
+
+export function AdminAudit({ userID }: { userID: string }) {
+  const timezone = useMemo(() => Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC', []);
+  const [actionInput, setActionInput] = useState('');
+  const [actorInput, setActorInput] = useState('');
+  const [fromInput, setFromInput] = useState('');
+  const [toInput, setToInput] = useState('');
+  const [filters, setFilters] = useState<AuditFilters>(EMPTY_FILTERS);
+  const [exportingFormat, setExportingFormat] = useState<'json' | 'csv' | null>(null);
   const [exportStatus, setExportStatus] = useState('');
+  const [exportError, setExportError] = useState<Error | null>(null);
+  const exportRequest = useRef<AbortController | null>(null);
 
-  const filtered = useMemo(() => SAMPLE_ENTRIES.filter((entry) => {
-    if (actionFilter !== 'all' && entry.action !== actionFilter) return false;
-    if (actorFilter && !entry.actor.toLowerCase().includes(actorFilter.toLowerCase())) return false;
-    const entryDate = entry.createdAt.slice(0, 10);
-    if (fromDate && entryDate < fromDate) return false;
-    if (toDate && entryDate > toDate) return false;
-    return true;
-  }), [actionFilter, actorFilter, fromDate, toDate]);
+  useEffect(() => () => exportRequest.current?.abort(), []);
 
-  function exportEntries(format: 'json' | 'csv') {
-    const content = format === 'json'
-      ? JSON.stringify(filtered, null, 2)
-      : [
-          'id,created_at,actor,action,target,client_ip',
-          ...filtered.map((entry) => [
-            entry.id, entry.createdAt, entry.actor, entry.action, entry.target, entry.clientIP,
-          ].map(csvEscape).join(',')),
-        ].join('\n');
-    const blob = new Blob([content], { type: format === 'json' ? 'application/json' : 'text/csv;charset=utf-8' });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement('a');
-    link.href = url;
-    link.download = `outpost-audit-placeholder.${format}`;
-    link.click();
-    setTimeout(() => URL.revokeObjectURL(url), 1_000);
-    setExportStatus(`Exported ${filtered.length} placeholder audit ${filtered.length === 1 ? 'entry' : 'entries'} as ${format.toUpperCase()}.`);
+  const dateRangeError = useMemo(
+    () => (fromInput && toInput && fromInput > toInput ? new Error('From date must not be after To date.') : null),
+    [fromInput, toInput],
+  );
+
+  const query = useInfiniteQuery({
+    queryKey: ['admin', 'audit-log', userID, timezone, filters],
+    initialPageParam: undefined as string | undefined,
+    queryFn: async ({ pageParam, signal }) => requireData(await apiClient.GET('/api/v1/admin/audit-log', {
+      signal,
+      params: {
+        query: {
+          cursor: pageParam,
+          action: filters.action || undefined,
+          actor: filters.actor || undefined,
+          from: filters.from || undefined,
+          to: filters.to || undefined,
+          timezone,
+        },
+      },
+    })),
+    getNextPageParam: (page) => (page.has_more ? page.next_cursor ?? undefined : undefined),
+  });
+  const items = useMemo(() => query.data?.pages.flatMap((page) => page.items ?? []) ?? [], [query.data]);
+  const list = { ...query, items };
+
+  const retentionDays = list.data?.pages[0]?.retention_days ?? 90;
+
+  const actions = useMemo(() => {
+    const known = list.data?.pages[0]?.actions ?? [];
+    if (actionInput && !known.includes(actionInput)) {
+      return [...known, actionInput].sort();
+    }
+    return known;
+  }, [list.data, actionInput]);
+
+  function applyFilters(next: AuditFilters) {
+    setFilters(next);
+    setExportStatus('');
+    setExportError(null);
+  }
+
+  async function exportEntries(format: 'json' | 'csv') {
+    if (exportRequest.current || dateRangeError) return;
+    const controller = new AbortController();
+    exportRequest.current = controller;
+    setExportingFormat(format);
+    setExportStatus('');
+    setExportError(null);
+    try {
+      const response = await fetch(buildExportURL(format, filters, timezone, true), {
+        credentials: 'same-origin',
+        signal: controller.signal,
+      });
+      if (!response.ok) {
+        checkResponse({ response, error: await response.json().catch(() => undefined) });
+      }
+      if (response.status !== 204) {
+        await response.body?.cancel();
+        throw new Error('Unexpected export check response');
+      }
+      controller.signal.throwIfAborted();
+
+      // Hand the transfer to the browser so large exports stream straight to disk.
+      const link = document.createElement('a');
+      link.href = buildExportURL(format, filters, timezone);
+      link.download = `outpost-audit-log.${format}`;
+      link.click();
+      setExportStatus(`Export started as ${format.toUpperCase()}.`);
+    } catch (error) {
+      if (!controller.signal.aborted) {
+        setExportError(error instanceof APIError ? error : new Error('Could not start the audit log export. Try again.'));
+      }
+    } finally {
+      exportRequest.current = null;
+      setExportingFormat(null);
+    }
   }
 
   return (
@@ -136,21 +141,32 @@ export function AdminAudit({ userID: _userID }: { userID: string }) {
         <div className="admin-audit-header">
           <div className="admin-audit-heading">
             <h2 id="audit-title">Audit log</h2>
-            <span className="admin-audit-badge">Placeholder data</span>
           </div>
           <div className="admin-audit-export">
-            <button type="button" className="secondary-button" onClick={() => exportEntries('json')}>
-              <Download size={14} aria-hidden="true" /> Export JSON
+            <button
+              type="button"
+              className="secondary-button"
+              disabled={exportingFormat !== null || dateRangeError !== null}
+              onClick={() => void exportEntries('json')}
+            >
+              <Download size={14} aria-hidden="true" />
+              {exportingFormat === 'json' ? 'Exporting JSON…' : 'Export JSON'}
             </button>
-            <button type="button" className="secondary-button" onClick={() => exportEntries('csv')}>
-              <Download size={14} aria-hidden="true" /> Export CSV
+            <button
+              type="button"
+              className="secondary-button"
+              disabled={exportingFormat !== null || dateRangeError !== null}
+              onClick={() => void exportEntries('csv')}
+            >
+              <Download size={14} aria-hidden="true" />
+              {exportingFormat === 'csv' ? 'Exporting CSV…' : 'Export CSV'}
             </button>
           </div>
         </div>
 
         <p className="muted">
-          Read-only record of security and administration events, newest first. Entries older than 90 days are pruned
-          automatically.
+          Read-only record of security and administration events, newest first. Entries older than {retentionDays} days
+          are pruned automatically.
         </p>
 
         <search aria-label="Filter audit log">
@@ -158,47 +174,89 @@ export function AdminAudit({ userID: _userID }: { userID: string }) {
             className="admin-audit-filter-form"
             method="get"
             onSubmit={submit((form) => {
-              setActionFilter(value(form, 'audit_action') || 'all');
-              setActorFilter(value(form, 'audit_actor').trim());
-              setFromDate(value(form, 'audit_from'));
-              setToDate(value(form, 'audit_to'));
-              setExportStatus('');
+              const next: AuditFilters = {
+                action: value(form, 'audit_action'),
+                actor: value(form, 'audit_actor').trim(),
+                from: value(form, 'audit_from'),
+                to: value(form, 'audit_to'),
+              };
+              setActionInput(next.action);
+              setActorInput(next.actor);
+              setFromInput(next.from);
+              setToInput(next.to);
+              if (next.from && next.to && next.from > next.to) return;
+              applyFilters(next);
             })}
           >
             <SelectField
               label="Action"
               name="audit_action"
-              value={actionFilter}
-              onChange={(event) => setActionFilter(event.currentTarget.value)}
+              value={actionInput}
+              onChange={(event) => {
+                const nextAction = event.currentTarget.value;
+                setActionInput(nextAction);
+                if (!fromInput || !toInput || fromInput <= toInput) {
+                  applyFilters({
+                    action: nextAction,
+                    actor: actorInput.trim(),
+                    from: fromInput,
+                    to: toInput,
+                  });
+                }
+              }}
             >
-              <option value="all">All actions</option>
-              {ACTIONS.map((action) => <option key={action} value={action}>{action}</option>)}
+              <option value="">All actions</option>
+              {actions.map((action) => <option key={action} value={action}>{action}</option>)}
             </SelectField>
             <Field
               label="Actor"
               name="audit_actor"
               type="search"
-              value={actorFilter}
-              onChange={(event) => setActorFilter(event.currentTarget.value)}
+              value={actorInput}
+              onChange={(event) => setActorInput(event.currentTarget.value)}
               autoComplete="off"
               autoCorrect="off"
               autoCapitalize="none"
               spellCheck={false}
-              hint="User email or cli"
+              hint="User email, username, ID, or cli"
             />
             <Field
               label="From date"
               name="audit_from"
               type="date"
-              value={fromDate}
-              onChange={(event) => setFromDate(event.currentTarget.value)}
+              value={fromInput}
+              max={toInput || undefined}
+              onChange={(event) => {
+                const nextFrom = event.currentTarget.value;
+                setFromInput(nextFrom);
+                if (!nextFrom || !toInput || nextFrom <= toInput) {
+                  applyFilters({
+                    action: actionInput,
+                    actor: actorInput.trim(),
+                    from: nextFrom,
+                    to: toInput,
+                  });
+                }
+              }}
             />
             <Field
               label="To date"
               name="audit_to"
               type="date"
-              value={toDate}
-              onChange={(event) => setToDate(event.currentTarget.value)}
+              value={toInput}
+              min={fromInput || undefined}
+              onChange={(event) => {
+                const nextTo = event.currentTarget.value;
+                setToInput(nextTo);
+                if (!fromInput || !nextTo || fromInput <= nextTo) {
+                  applyFilters({
+                    action: actionInput,
+                    actor: actorInput.trim(),
+                    from: fromInput,
+                    to: nextTo,
+                  });
+                }
+              }}
             />
             <div className="admin-audit-filter-actions">
               <button type="submit" className="primary-button">Apply filters</button>
@@ -206,11 +264,11 @@ export function AdminAudit({ userID: _userID }: { userID: string }) {
                 type="button"
                 className="secondary-button"
                 onClick={() => {
-                  setActionFilter('all');
-                  setActorFilter('');
-                  setFromDate('');
-                  setToDate('');
-                  setExportStatus('');
+                  setActionInput('');
+                  setActorInput('');
+                  setFromInput('');
+                  setToInput('');
+                  applyFilters(EMPTY_FILTERS);
                 }}
               >
                 Clear
@@ -218,6 +276,17 @@ export function AdminAudit({ userID: _userID }: { userID: string }) {
             </div>
           </form>
         </search>
+
+        <ActionError error={dateRangeError} />
+        <ActionError error={list.error} />
+        <ActionError error={exportError} />
+        {list.error && !list.items.length && (
+          <div>
+            <button type="button" className="secondary-button" onClick={() => void list.refetch()}>
+              Retry
+            </button>
+          </div>
+        )}
 
         <div
           className="admin-audit-table-wrap"
@@ -237,21 +306,27 @@ export function AdminAudit({ userID: _userID }: { userID: string }) {
               </tr>
             </thead>
             <tbody>
-              {filtered.length === 0 ? (
+              {list.isPending ? (
+                <tr>
+                  <td colSpan={5} className="muted">Loading audit entries…</td>
+                </tr>
+              ) : list.items.length === 0 ? (
                 <tr>
                   <td colSpan={5} className="muted">No audit entries match the current filters.</td>
                 </tr>
-              ) : filtered.map((entry) => (
+              ) : list.items.map((entry) => (
                 <tr key={entry.id}>
-                  <th scope="row"><DateTime value={entry.createdAt} /></th>
-                  <td data-label="Actor">
-                    {entry.actorKind === 'cli'
-                      ? <span className="admin-audit-actor-cli">cli</span>
-                      : entry.actor}
+                  <th scope="row"><DateTime value={entry.created_at} /></th>
+                  <td data-label="Actor" className="admin-audit-actor">
+                    {entry.actor_type === 'cli' || entry.actor_type === 'env' || entry.actor_type === 'system'
+                      ? <span className="admin-audit-actor-cli">{entry.actor_id}</span>
+                      : entry.actor_email
+                        ? <span title={entry.actor_id}>{entry.actor_email}</span>
+                        : entry.actor_id}
                   </td>
                   <td data-label="Action" className="admin-audit-action">{entry.action}</td>
-                  <td data-label="Target">{entry.target}</td>
-                  <td data-label="Client address" className="admin-audit-ip">{entry.clientIP}</td>
+                  <td data-label="Target" className="admin-audit-target">{formatTarget(entry)}</td>
+                  <td data-label="Client address" className="admin-audit-ip">{formatClientAddress(entry)}</td>
                 </tr>
               ))}
             </tbody>
@@ -259,8 +334,19 @@ export function AdminAudit({ userID: _userID }: { userID: string }) {
         </div>
 
         <div className="admin-audit-footer">
-          <span>Showing {filtered.length} of {SAMPLE_ENTRIES.length} sample entries</span>
-          <button type="button" className="secondary-button" disabled>Load more</button>
+          <span>
+            {list.isPending
+              ? 'Loading…'
+              : `Showing ${list.items.length} ${list.items.length === 1 ? 'entry' : 'entries'}`}
+          </span>
+          <button
+            type="button"
+            className="secondary-button"
+            disabled={!list.hasNextPage || list.isFetchingNextPage}
+            onClick={() => void list.fetchNextPage()}
+          >
+            {list.isFetchingNextPage ? 'Loading…' : 'Load more'}
+          </button>
         </div>
 
         <p role="status" className={exportStatus ? 'muted' : 'sr-only'}>{exportStatus}</p>
