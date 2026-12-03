@@ -325,9 +325,100 @@ jobs:
             echo "::endgroup::"
           done
 
+  # Each artifact on the machine type it is built for: the static binary starts
+  # and passes `outpost doctor`, and on Linux the image's own architecture runs
+  # the Docker smoke against both Compose files, after their validators.
+  packaging:
+    name: Packaging checks (${{ matrix.target }})
+    needs: [prepare, binaries, image]
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: linux/amd64
+            runner: ubuntu-24.04
+            docker: true
+          - target: linux/arm64
+            runner: ubuntu-24.04-arm
+            docker: true
+          - target: darwin/arm64
+            runner: macos-15
+            docker: false
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 40
+    permissions:
+      contents: read
+      packages: read
+    env:
+      TARGET: ${{ matrix.target }}
+      TAG: ${{ needs.prepare.outputs.tag }}
+      VERSION: ${{ needs.prepare.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.prepare.outputs.checkout_ref }}
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          name: release-artifacts
+          path: ${{ runner.temp }}/release
+      - name: Start the static binary and run outpost doctor
+        run: scripts/check-binary --target "$TARGET" --version "$VERSION" "$RUNNER_TEMP/release/outpost-$TAG-${TARGET/\//-}.tar.gz"
+      - name: Validate the reference Compose file and systemd units
+        if: matrix.docker
+        run: scripts/check-deploy --strict
+      - uses: docker/login-action@v4
+        if: matrix.docker
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Pull this architecture of the candidate image
+        if: matrix.docker
+        env:
+          IMAGE_REF: ${{ needs.image.outputs.ref }}
+        run: |
+          docker pull --platform "$TARGET" "$IMAGE_REF"
+          docker tag "$IMAGE_REF" outpost-packaging:candidate
+      - name: Docker smoke with the development Compose file
+        if: matrix.docker
+        run: OUTPOST_IMAGE=outpost-packaging:candidate OUTPOST_EXPECT_VERSION="$VERSION" bash scripts/test-docker.sh --compose dev
+      - name: Docker smoke with the reference Compose file
+        if: matrix.docker
+        run: OUTPOST_IMAGE=outpost-packaging:candidate OUTPOST_EXPECT_VERSION="$VERSION" bash scripts/test-docker.sh --compose reference
+
+  # needs gives one result for a whole matrix, and that can read success when
+  # a slice was cancelled before it got a runner (ci.yml's `go` job has the
+  # same guard). So this asks GitHub for each packaging job by name.
+  packaging-passed:
+    name: Every packaging check passed
+    if: ${{ always() }}
+    needs: [packaging]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+    steps:
+      - name: Every packaging job passed
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RESULT: ${{ needs.packaging.result }}
+          # One job per packaging matrix target. Change it with the matrix.
+          EXPECTED: 3
+        run: |
+          echo "packaging: $RESULT"
+          [ "$RESULT" = success ] || exit 1
+          jobs=$(gh api --paginate \
+            "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs?filter=latest&per_page=100" \
+            --jq '.jobs[] | select(.name | startswith("Packaging checks (")) | "\(.conclusion) \(.name)"')
+          echo "$jobs"
+          green=$(printf '%s\n' "$jobs" | grep -c '^success ' || true)
+          total=$(printf '%s\n' "$jobs" | grep -c . || true)
+          [ "$green" -eq "$EXPECTED" ] && [ "$total" -eq "$EXPECTED" ]
+
   release:
     name: Promote manifest and draft GitHub Release
-    needs: [prepare, binaries, image, vuln-scan, upgrade-drill]
+    needs: [prepare, binaries, image, vuln-scan, upgrade-drill, packaging-passed]
     if: needs.prepare.outputs.publish == 'true'
     runs-on: ubuntu-latest
     concurrency:
