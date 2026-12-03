@@ -84,7 +84,7 @@ test('lists attachments, previews them in the lightbox without running their scr
   expect(await page.evaluate(() => Reflect.get(window, '__htmlExecuted'))).toBeUndefined();
 
   const fromLightbox = page.waitForEvent('download');
-  await lightbox.getByRole('button', { name: 'Download original', exact: true }).first().click();
+  await lightbox.getByRole('button', { name: 'Download', exact: true }).first().click();
   expect((await fromLightbox).suggestedFilename()).toBe('page.html');
 
   // Audio and video play from byte ranges and can seek.
