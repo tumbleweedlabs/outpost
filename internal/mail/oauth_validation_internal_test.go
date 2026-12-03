@@ -37,3 +37,18 @@ func TestOAuthAccountRefusesLocalBridge(t *testing.T) {
 		}
 	}
 }
+
+// TestAccountRefusesControlCharactersInHost shows a mail server host with a
+// control character is refused as invalid settings, the same check the
+// Instance SMTP settings use.
+func TestAccountRefusesControlCharactersInHost(t *testing.T) {
+	t.Parallel()
+	in := CreateAccountParams{
+		Name: "Work", Email: "alice@example.test", Provider: ProviderGeneric,
+		IMAPHost: "imap.example.test\x00", IMAPPort: 993, IMAPSecurity: SecurityTLS,
+		SMTPHost: "smtp.example.test", SMTPPort: 587, SMTPSecurity: SecurityStartTLS,
+	}
+	if _, _, err := normalizeCreateAccount(in); !errors.Is(err, ErrInvalidAccount) {
+		t.Fatalf("host with a control character: err = %v, want ErrInvalidAccount", err)
+	}
+}
