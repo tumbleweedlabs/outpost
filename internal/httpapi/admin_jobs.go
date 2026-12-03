@@ -20,13 +20,16 @@ import (
 	"github.com/tumbleweedlabs/outpost/internal/jobs"
 	"github.com/tumbleweedlabs/outpost/internal/logging"
 	"github.com/tumbleweedlabs/outpost/internal/pagination"
+	"github.com/tumbleweedlabs/outpost/internal/search"
 )
 
 const (
-	adminJobsPath       = "/api/v1/admin/jobs"
-	adminJobQueuesPath  = adminJobsPath + "/queues"
-	auditJobRetried     = "admin.job_retried"
-	auditJobCancelled   = "admin.job_cancelled"
+	adminJobsPath             = "/api/v1/admin/jobs"
+	adminJobQueuesPath        = adminJobsPath + "/queues"
+	adminJobSearchReindexPath = adminJobsPath + "/search-reindex"
+	auditJobRetried           = "admin.job_retried"
+	auditJobCancelled         = "admin.job_cancelled"
+	auditSearchReindexQueued  = "admin.search_reindex_queued"
 )
 
 // AdminJobQueueCounts reports the number of background jobs in each lifecycle
@@ -102,6 +105,16 @@ type adminJobRetryInput struct {
 
 type adminJobCancelInput struct {
 	ID string `path:"id" doc:"Background job ID (job_...)."`
+}
+
+// AdminSearchReindexRequest selects which search pillar(s) to rebuild.
+type AdminSearchReindexRequest struct {
+	Pillar string `json:"pillar,omitempty" required:"false" enum:"all,drive,notes,calendar,contacts,mail" doc:"Search pillar to rebuild (all, drive, notes, calendar, contacts, or mail). Omit or pass all to rebuild every pillar."`
+}
+
+type adminSearchReindexInput struct {
+	IdempotencyKey string                    `header:"Idempotency-Key" required:"false" doc:"Optional retry key in UUID format, retained for 24 hours."`
+	Body           AdminSearchReindexRequest
 }
 
 type adminJobOutput struct {
@@ -266,7 +279,7 @@ func registerAdminJobs(_ chi.Router, api, adminAPI, _ huma.API, deps Dependencie
 		if err != nil {
 			return nil, mapAdminJobMutationError(ctx, deps.Logger, err)
 		}
-		if err := recordAdminJobAuditTx(ctx, q, deps, principal, auditJobRetried, retried, ""); err != nil {
+		if err := recordAdminJobAuditTx(ctx, q, deps, principal, auditJobRetried, retried, "", nil); err != nil {
 			return nil, internalAdminJobsError(ctx, deps.Logger, "failed to record job retry audit entry", err)
 		}
 		return &adminJobOutput{
@@ -298,7 +311,7 @@ func registerAdminJobs(_ chi.Router, api, adminAPI, _ huma.API, deps Dependencie
 			if cerr != nil {
 				return cerr
 			}
-			return recordAdminJobAuditTx(ctx, q, deps, principal, auditJobCancelled, updated, prevStatus)
+			return recordAdminJobAuditTx(ctx, q, deps, principal, auditJobCancelled, updated, prevStatus, nil)
 		})
 		if err != nil {
 			return nil, mapAdminJobMutationError(ctx, deps.Logger, err)
@@ -306,6 +319,51 @@ func registerAdminJobs(_ chi.Router, api, adminAPI, _ huma.API, deps Dependencie
 		return &adminJobOutput{
 			CacheControl: "no-store",
 			Body:         adminJobFromSummary(jobs.AdminSummaryFromJob(updated)),
+		}, nil
+	})
+
+	reindexOp := accountOperation("reindexAdminSearch", http.MethodPost, adminJobSearchReindexPath, "Queue a search index rebuild", adminTag)
+	reindexOp.Description = "Enqueues a maintenance job to rebuild search indexes for one pillar or all pillars from canonical source rows, accepts an Idempotency-Key header, and writes an audit entry."
+	reindexOp.DefaultStatus = http.StatusAccepted
+	reindexOp.Responses = map[string]*huma.Response{
+		"default": {Description: "Error", Content: problemContent},
+		"409":     {Description: "A search index rebuild job is already queued or running", Content: problemContent},
+		"422":     {Description: "Invalid pillar or invalid/conflicting Idempotency-Key", Content: problemContent},
+	}
+	reindexOp.Middlewares = huma.Middlewares{transactionalCreation(deps, true, false)}
+	huma.Register(adminAPI, reindexOp, func(ctx context.Context, input *adminSearchReindexInput) (*adminJobOutput, error) {
+		mgr, _, err := availableAdminJobs(ctx, deps)
+		if err != nil {
+			return nil, err
+		}
+		principal, ok := authctx.FromContext(ctx)
+		if !ok || principal == nil {
+			return nil, NewProblem(http.StatusUnauthorized, "unauthenticated", "authentication required")
+		}
+		q := creationQueries(ctx)
+		if q == nil {
+			return nil, internalAdminJobsError(ctx, deps.Logger, "missing search reindex transaction", errors.New("creationQueries returned nil"))
+		}
+
+		queued, pillar, err := search.EnqueueReindexTx(ctx, mgr, q, input.Body.Pillar)
+		if err != nil {
+			if errors.Is(err, search.ErrInvalidPillar) {
+				p := NewProblem(http.StatusUnprocessableEntity, "validation_failed", err.Error())
+				p.Errors = []FieldError{{Location: "body.pillar", Message: err.Error(), Code: "invalid_pillar"}}
+				p.RequestID = logging.RequestIDFromContext(ctx)
+				return nil, p
+			}
+			if errors.Is(err, jobs.ErrJobBusy) {
+				return nil, mapAdminJobMutationError(ctx, deps.Logger, err)
+			}
+			return nil, internalAdminJobsError(ctx, deps.Logger, "failed to enqueue search index rebuild", err)
+		}
+		if err := recordAdminJobAuditTx(ctx, q, deps, principal, auditSearchReindexQueued, queued, "", map[string]string{"pillar": string(pillar)}); err != nil {
+			return nil, internalAdminJobsError(ctx, deps.Logger, "failed to record search reindex audit entry", err)
+		}
+		return &adminJobOutput{
+			CacheControl: "no-store",
+			Body:         adminJobFromSummary(jobs.AdminSummaryFromJob(queued)),
 		}, nil
 	})
 }
@@ -395,6 +453,7 @@ func recordAdminJobAuditTx(
 	action string,
 	job jobs.Job,
 	previousStatus jobs.Status,
+	extra map[string]string,
 ) error {
 	audID, err := id.New(id.PrefixAuditLog)
 	if err != nil {
@@ -406,6 +465,9 @@ func recordAdminJobAuditTx(
 	}
 	if previousStatus != "" {
 		meta["previous_status"] = string(previousStatus)
+	}
+	for k, v := range extra {
+		meta[k] = v
 	}
 	metaBytes, err := json.Marshal(meta)
 	if err != nil {
