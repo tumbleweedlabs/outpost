@@ -1,4 +1,4 @@
-import { mkdir, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, readdir, rename, rm, utimes, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { Frame } from '@playwright/test';
 import { admin, expect, post, regularUser, test } from './instance';
@@ -86,6 +86,8 @@ test.describe('Notes and standalone Drive Markdown', () => {
     const root = join(dataDir, 'storage', 'users', 'drive-smoke', 'Notes');
     await mkdir(join(root, 'Work'), { recursive: true });
     await writeFile(join(root, 'Work', 'Plan.md'), '# Plan\n\nShip the onboarding by Friday.\n');
+    const edited = new Date('2026-01-15T12:00:00Z');
+    await utimes(join(root, 'Work', 'Plan.md'), edited, edited);
     await writeFile(join(root, 'Work', 'Budget.md'), 'Numbers for next year.\n');
     await writeFile(join(root, 'Loose.md'), 'A note at the top.\n');
     await post(context, origin, '/auth/login', { identifier: admin.email, password: admin.password });
@@ -103,7 +105,8 @@ test.describe('Notes and standalone Drive Markdown', () => {
     await tree.getByRole('button', { name: 'Work', exact: true }).click();
     await expect(heading).toHaveText('Work');
     const plan = list.getByRole('listitem').filter({ hasText: 'Plan' });
-    await expect(plan.getByTestId('relative-time')).toHaveText('Just now');
+    await expect(plan.getByTestId('relative-time')).toHaveAttribute('datetime', edited.toISOString());
+    await expect(plan.getByTestId('relative-time')).not.toBeEmpty();
     await expect(plan.locator('.notes-preview')).toHaveText('Ship the onboarding by Friday.');
     await plan.getByRole('link').click();
     await expect(page.getByTestId('note-editor-pane')).toBeVisible();

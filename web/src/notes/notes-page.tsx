@@ -63,6 +63,8 @@ export function NotesPage({ userID, search }: { userID: string; search: NoteSear
   const selectedRoot = folders.find((folder) => folder.id === selectedID);
   const selectedListing = useListing(userID, selectedID, true, undefined, Boolean(selectedID) && !selectedRoot);
   const crumbs = selectedListing.data?.pages[0]?.breadcrumbs ?? [];
+  // A stale link can name a folder that has since left the Notes tree; offer no New folder or New note there.
+  const insideNotes = Boolean(selectedRoot) || crumbs.some((crumb) => folders.some((folder) => folder.id === crumb.id));
   const selectedFolder: NoteFolder | undefined = selectedID === undefined ? undefined : selectedRoot ?? {
     id: selectedID,
     name: crumbs.at(-1)?.name ?? '',
@@ -71,7 +73,7 @@ export function NotesPage({ userID, search }: { userID: string; search: NoteSear
   const ancestors = useMemo(() => new Set(crumbs.slice(0, -1).map((crumb) => crumb.id)), [crumbs]);
   const view: NotesView = selectedFolder ? { kind: 'folder', folder: selectedFolder } : { kind: 'all' };
   const linkIn = selectedFolder ? selectedFolder.id : 'all';
-  const createParent = selectedFolder ?? root;
+  const createParent = selectedFolder ? (insideNotes ? selectedFolder : undefined) : root;
 
   const indexing = isIndexing(foldersQuery.error);
   const searching = isNoteSearchActive(search);
@@ -85,7 +87,8 @@ export function NotesPage({ userID, search }: { userID: string; search: NoteSear
     setPickerOpen(false);
     void navigate({
       to: noteID ? '/notes/$noteId' : '/notes', params: noteID ? { noteId: noteID } : undefined,
-      search: { ...search, in: next },
+      // A search scoped to "This folder" follows the newly chosen folder.
+      search: { ...search, in: next, folder: search.folder && next !== 'all' ? next ?? root?.id : undefined },
     });
   }
 
