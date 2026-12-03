@@ -157,3 +157,55 @@ describe('after the closing marks', () => {
     expect(e.text).toBe('**one******');
   });
 });
+
+describe('review fixes', () => {
+  it('Ctrl+B on an empty line shows bold, and a trailing space ends up outside the marks', () => {
+    const e = editor('', 0);
+    e.run(formatSelection('bold'));
+    expect(inlineActive(e.state, 'bold')).toBe(true);
+    e.type('word ');
+    e.run(formatSelection('bold'));
+    expect(inlineActive(e.state, 'bold')).toBe(false);
+    e.type('next');
+    expect(e.text).toBe('**word** next');
+  });
+
+  it('italic is not shown on inside empty bold marks', () => {
+    const e = editor('**', 0);
+    e.run(formatSelection('bold'));
+    expect(inlineActive(e.state, 'italic')).toBe(false);
+  });
+
+  it('leaving an unclosed code block keeps a literal ``` line', () => {
+    const e = editor('````\n```\n', 6);
+    expect(activeBlockStyle(e.state)).toBe('code');
+    e.run(setBlockStyle('code'));
+    expect(e.text).toBe('```\n');
+  });
+
+  it('with CRLF line breaks the caret stays before the closing fence', () => {
+    const e = editor('a\r\nb', 0, 3);
+    e.run(setBlockStyle('code'));
+    e.type('c');
+    expect(e.text).toBe('```\r\na\r\nbc\r\n```');
+  });
+
+  it('with CRLF line breaks a link selects exactly the address', () => {
+    const e = editor('one\r\ntwo', 0, 7);
+    e.run(insertLink);
+    e.type('https://x.example');
+    expect(e.text).toBe('[one\r\ntwo](https://x.example)');
+  });
+
+  it('Checklist on a mixed selection keeps ticked items ticked', () => {
+    const e = editor('- [x] Done\nTodo', 0, 15);
+    e.run(setBlockStyle('checklist'));
+    expect(e.text).toBe('- [x] Done\n- [ ] Todo');
+  });
+
+  it('Body leaves a # line inside a code block alone', () => {
+    const e = editor('```\n# data\n```\n', 6);
+    e.run(setBlockStyle('body'));
+    expect(e.text).toBe('```\n# data\n```\n');
+  });
+});

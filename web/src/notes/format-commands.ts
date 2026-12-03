@@ -46,8 +46,27 @@ function marks(node: SyntaxNode) {
   return { openEnd: first.to, closeStart: last.from };
 }
 
+/**
+ * Marks turned on with the caret between them, `**|**` or `**word |**`, that
+ * Markdown does not read as a style yet. Returns where the typed text starts.
+ */
+function pendingStart(state: EditorState, range: SelectionRange, open: string, close: string) {
+  if (!range.empty) return -1;
+  const line = state.doc.lineAt(range.head);
+  const before = state.sliceDoc(line.from, range.head);
+  const after = state.sliceDoc(range.head, line.to);
+  if (!after.startsWith(close)) return -1;
+  const index = before.lastIndexOf(open);
+  if (index < 0) return -1;
+  // A single `*` must not be half of a `**` pair.
+  if (open.length === 1 && (before[index - 1] === open || after[close.length] === close)) return -1;
+  return line.from + index + open.length;
+}
+
 export function inlineActive(state: EditorState, format: InlineFormat) {
-  return enclosing(state, state.selection.main, inlineFormats[format].node) !== null;
+  const { node, open, close } = inlineFormats[format];
+  const range = state.selection.main;
+  return enclosing(state, range, node) !== null || (format !== 'wikilink' && pendingStart(state, range, open, close) >= 0);
 }
 
 function codeDelimiters(text: string) {
@@ -97,6 +116,19 @@ export function formatSelection(format: InlineFormat): StateCommand {
             range: EditorSelection.cursor(range.head - open.length),
           };
         }
+        // Typed between marks Markdown does not count as a style yet, such as
+        // `**word |**`: step out, moving trailing spaces outside the marks.
+        const start = format === 'wikilink' ? -1 : pendingStart(state, range, open, close);
+        if (start >= 0) {
+          const typed = state.sliceDoc(start, range.head);
+          const trimmed = typed.trimEnd();
+          if (trimmed.length === typed.length) return { range: EditorSelection.cursor(range.head + close.length) };
+          const spaces = typed.slice(trimmed.length);
+          return {
+            changes: [{ from: start + trimmed.length, to: range.head }, { from: range.head + close.length, insert: spaces }],
+            range: EditorSelection.cursor(range.head + close.length),
+          };
+        }
         if (format === 'wikilink') {
           const placeholder = 'Note';
           const start = range.from + open.length;
@@ -124,10 +156,11 @@ export function formatSelection(format: InlineFormat): StateCommand {
 export const insertLink: StateCommand = ({ state, dispatch }) => {
   if (state.readOnly) return false;
   const transaction = state.changeByRange((range) => {
-    const text = state.sliceDoc(range.from, range.to) || 'link text';
+    const text = range.empty ? 'link text' : state.sliceDoc(range.from, range.to);
     const address = 'https://';
     const insert = `[${text}](${address})`;
-    const start = range.from + text.length + 3;
+    // Positions count a CRLF line break as one, so measure the range, not the text.
+    const start = range.from + (range.empty ? text.length : range.to - range.from) + 3;
     return {
       changes: { from: range.from, to: range.to, insert },
       range: EditorSelection.range(start, start + address.length),
@@ -205,7 +238,9 @@ export function setBlockStyle(style: BlockStyle): StateCommand {
         const open = state.doc.lineAt(fence.from);
         const close = state.doc.lineAt(fence.to);
         const changes: ChangeSpec[] = [{ from: open.from, to: Math.min(open.to + 1, state.doc.length) }];
-        if (close.number !== open.number && /^\s*(```|~~~)/.test(close.text)) {
+        // Only a real closing fence goes; an unclosed block keeps its last line.
+        const closing = fence.lastChild;
+        if (close.number !== open.number && closing?.name === 'CodeMark' && closing.from >= close.from) {
           changes.push({ from: Math.max(close.from - 1, open.to), to: close.to });
         }
         dispatch(state.update({ changes, userEvent: 'input', annotations: isolateHistory.of('full') }));
@@ -214,16 +249,23 @@ export function setBlockStyle(style: BlockStyle): StateCommand {
       const first = lines[0]!;
       const last = lines[lines.length - 1]!;
       const lineBreak = state.lineBreak;
+      const set = state.changes([{ from: first.from, insert: '```' + lineBreak }, { from: last.to, insert: lineBreak + '```' }]);
       dispatch(state.update({
-        changes: [{ from: first.from, insert: '```' + lineBreak }, { from: last.to, insert: lineBreak + '```' }],
-        selection: EditorSelection.cursor(last.to + 3 + lineBreak.length),
+        changes: set,
+        // The caret stays at the end of the code, before the closing fence.
+        selection: EditorSelection.cursor(set.mapPos(last.to, -1)),
         userEvent: 'input', annotations: isolateHistory.of('full'), scrollIntoView: true,
       }));
       return true;
     }
-    const target = lines.every((line) => lineStyle(line.text) === style) ? 'body' : style;
+    // Lines of a code block are code: a `# ` there is text, not a heading.
+    const styled = lines.filter((line) => !inCodeBlock(state, line.from));
+    if (!styled.length) return true;
+    const target = styled.every((line) => lineStyle(line.text) === style) ? 'body' : style;
     const changes: ChangeSpec[] = [];
-    lines.forEach((line, index) => {
+    styled.forEach((line, index) => {
+      // Checking a mixed selection keeps the items already ticked.
+      if (target === 'checklist' && lineStyle(line.text) === 'checklist') return;
       const match = linePrefix.exec(line.text)!;
       const indent = match[1]!.length;
       const marker = match[2] ?? '';

@@ -149,6 +149,24 @@ for (const mode of ['Styled', 'Raw'] as const) {
     await page.keyboard.type('https://shop.example');
     await expect.poll(saved).toBe('## Plan\n\n- [ ] Milk **fresh** and *cheap*\n[Shop](https://shop.example)');
 
+    // The Bold button on a selection, then Aa → Quote and Aa → Code block.
+    await editor.press('End');
+    await editor.press('Enter');
+    await page.keyboard.type('Wise');
+    for (let count = 0; count < 4; count++) await editor.press('Shift+ArrowLeft');
+    await bar.getByRole('button', { name: 'Bold' }).click();
+    await expect.poll(saved).toBe('## Plan\n\n- [ ] Milk **fresh** and *cheap*\n[Shop](https://shop.example)\n**Wise**');
+    await expect(bar.getByRole('button', { name: 'Bold' })).toHaveAttribute('aria-pressed', 'true');
+    await bar.getByRole('button', { name: 'Text style' }).click();
+    await page.getByRole('menuitemradio', { name: 'Quote', exact: true }).click();
+    await expect.poll(saved).toBe('## Plan\n\n- [ ] Milk **fresh** and *cheap*\n[Shop](https://shop.example)\n> **Wise**');
+    await bar.getByRole('button', { name: 'Text style' }).click();
+    await page.getByRole('menuitemradio', { name: 'Code block', exact: true }).click();
+    await expect.poll(saved).toBe('## Plan\n\n- [ ] Milk **fresh** and *cheap*\n[Shop](https://shop.example)\n```\n> **Wise**\n```');
+    await bar.getByRole('button', { name: 'Text style' }).click();
+    await expect(page.getByRole('menuitemradio', { name: 'Code block', exact: true })).toHaveAttribute('aria-checked', 'true');
+    await page.keyboard.press('Escape');
+
     // The tooltip names the shortcut.
     await bar.getByRole('button', { name: 'Bold' }).hover();
     await expect(page.locator('.ui-tooltip').filter({ hasText: 'Bold' })).toContainText(/Ctrl|⌘/);
