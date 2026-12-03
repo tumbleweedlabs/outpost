@@ -6141,10 +6141,21 @@
               "array",
               "null"
             ]
+          },
+          "moved": {
+            "description": "Every message the action moved to another folder, with where it was before, so the action can be undone.",
+            "items": {
+              "$ref": "#/components/schemas/MovedMessage"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
           }
         },
         "required": [
-          "message_ids"
+          "message_ids",
+          "moved"
         ],
         "type": "object"
       },
@@ -7154,13 +7165,24 @@
               "null"
             ]
           },
+          "moved": {
+            "description": "Every message the snooze moved into Snoozed, with where it was before, so the snooze can be undone.",
+            "items": {
+              "$ref": "#/components/schemas/MovedMessage"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
           "wake_at": {
             "description": "When the conversations come back to the Inbox.",
             "type": "string"
           }
         },
         "required": [
-          "message_ids"
+          "message_ids",
+          "moved"
         ],
         "type": "object"
       },
@@ -7177,6 +7199,10 @@
               "array",
               "null"
             ]
+          },
+          "keep_position": {
+            "description": "Bring the mail back where it was in the list instead of at the top, as when undoing a snooze.",
+            "type": "boolean"
           },
           "message_ids": {
             "description": "Snoozed messages (msg_...); each one's conversation comes back.",
@@ -7418,6 +7444,29 @@
           "headings",
           "tags",
           "aliases"
+        ],
+        "type": "object"
+      },
+      "MovedMessage": {
+        "additionalProperties": false,
+        "properties": {
+          "from_folder_id": {
+            "description": "The folder (mfld_...) the message was in before the move.",
+            "type": "string"
+          },
+          "message_id": {
+            "description": "The stored message (msg_...) that moved. It keeps this ID in its new folder.",
+            "type": "string"
+          },
+          "was_unread": {
+            "description": "The message was unread before the move.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "message_id",
+          "from_folder_id",
+          "was_unread"
         ],
         "type": "object"
       },
