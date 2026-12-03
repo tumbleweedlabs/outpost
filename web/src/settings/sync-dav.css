@@ -1,0 +1,82 @@
+@reference "../styles.css";
+
+/* Settings -> Calendar & contacts: account and subscription cards, the
+   "Use on other devices" card, and one account's own page. */
+@layer components.settings {
+  .sync-section { @apply grid gap-3; }
+  .sync-subheading { @apply pt-1 text-sm font-medium; color: var(--text-secondary); }
+  .sync-empty-actions { @apply flex flex-wrap justify-center gap-2; }
+  .sync-empty-actions > button, .sync-section .settings-group-header button { @apply inline-flex items-center gap-1.5; }
+
+  .sync-cards { @apply grid gap-2; container-type: inline-size; }
+  .sync-card {
+    @apply flex flex-wrap items-center gap-x-2 rounded-lg pe-3;
+    background: var(--bg-elevated);
+    border: 1px solid var(--border-hairline);
+  }
+  .sync-card:has(.sync-card-link:hover) { background: var(--bg-hover); }
+  .sync-card-link {
+    @apply flex min-h-16 min-w-0 flex-1 items-center gap-3 rounded-lg py-2.5 ps-3.5;
+    color: var(--text-primary);
+  }
+  .sync-card-link:focus-visible { outline: 2px solid var(--accent-text); outline-offset: 2px; }
+  .sync-card-icon {
+    @apply grid size-8 shrink-0 place-items-center rounded-md;
+    background: var(--bg-hover);
+    color: var(--text-secondary);
+  }
+  .sync-card-text { @apply grid min-w-0 flex-1 gap-0.5; }
+  .sync-card-text > * { @apply truncate; }
+  .sync-card-text .muted { @apply text-sm; }
+  .sync-card-chevron { @apply shrink-0; color: var(--text-muted); }
+  .sync-card-fix { @apply inline-flex shrink-0 items-center; }
+  /* On a narrow list the fix button drops under the text, so the name and status keep the full width. */
+  @container (width < 30rem) {
+    .sync-card-link { flex-basis: 100%; }
+    .sync-card-fix { @apply mb-3; margin-inline-start: calc(var(--spacing) * 14.5); }
+  }
+  .sync-card-status { @apply inline-flex min-w-0 items-center gap-1.5 text-xs; color: var(--text-secondary); }
+  .sync-card-status[data-tone="error"] { color: var(--status-err); }
+  .sync-card-status svg { @apply shrink-0; }
+
+  /* Use on other devices: label, value and Copy on one row. */
+  .sync-devices { @apply grid gap-3; }
+  .sync-devices:focus { outline: none; }
+  .sync-copy-rows { @apply grid gap-2; }
+  .sync-copy-rows .copy-value {
+    @apply grid max-w-none items-center gap-x-2 gap-y-1;
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+  .sync-copy-rows .copy-value > label { grid-column: 1 / -1; @apply text-sm; color: var(--text-secondary); }
+  .sync-copy-rows .copy-value > .account-actions { @apply flex-nowrap; }
+  .sync-collection-urls > summary { @apply cursor-pointer text-sm font-medium; color: var(--accent-text); }
+  .sync-collection-urls[open] { @apply grid gap-2; }
+  .sync-devices-actions { @apply flex flex-wrap items-center gap-x-4 gap-y-2; }
+  .sync-devices-actions > button { @apply inline-flex items-center gap-1.5; }
+
+  .sync-admin > summary { @apply cursor-pointer font-semibold; }
+  .sync-admin[open] { @apply grid gap-3; }
+
+  /* The Add account dialog. */
+  .sync-connect-form[hidden] { display: none; }
+  .sync-provider-choices { @apply grid gap-1.5 sm:grid-cols-2; }
+  .sync-provider-choices > legend { @apply mb-1 text-sm font-medium; }
+  .sync-provider-choices > label {
+    @apply flex min-h-11 cursor-pointer items-center gap-2 rounded-md px-3;
+    border: 1px solid var(--border-hairline);
+  }
+  .sync-provider-choices > label:has(:checked) { border-color: var(--accent); background: var(--bg-hover); }
+
+  /* One account's own page. */
+  .section-layout-content:has(.sync-connection-page) > .section-layout-back { display: none; }
+  .sync-connection-page { @apply grid min-w-0 gap-5; }
+  .sync-connection-summary { @apply grid gap-2; }
+  .sync-connection-heading { @apply flex flex-wrap items-start gap-3; }
+  .sync-connection-heading h2 { @apply text-[1.15rem] font-semibold tracking-tight; }
+  .sync-connection-status { @apply grid gap-1; }
+  .sync-connection-status .sync-card-status { @apply text-sm; }
+  .sync-connection-detail { @apply text-sm; color: var(--text-secondary); overflow-wrap: anywhere; }
+  .sync-account-details { @apply grid min-w-0 gap-3; overflow-wrap: anywhere; }
+  .sync-disconnect { @apply flex justify-end; }
+  .sync-disconnect > button { @apply inline-flex items-center gap-1.5; color: var(--status-err); }
+}

@@ -19522,7 +19522,9 @@ export interface operations {
     listDriveTrash: {
         parameters: {
             query?: {
-                /** @description Opaque cursor returned by this listing. */
+                /** @description Only items that were inside this Workspace-relative folder, such as Notes. */
+                under?: string;
+                /** @description Opaque cursor returned by this listing, with the same under. */
                 cursor?: string;
                 limit?: number;
             };

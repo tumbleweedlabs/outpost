@@ -1,6 +1,6 @@
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { admin, expect, post, profile, regularUser, test } from './instance';
+import { admin, expect, openCalendarConnection, openSubscribeToCalendar, post, profile, regularUser, test } from './instance';
 import type { components } from '../src/api/schema';
 import type { Page } from '@playwright/test';
 
@@ -17,7 +17,7 @@ async function calendarAction(page: Page, calendar: string, action: string) {
   await page.getByRole('menuitem', { name: action, exact: true }).click();
 }
 
-test('navigates Calendar views, lays out timed overlaps and falls back to Agenda', async ({ page, context, origin }) => {
+test('navigates Calendar views, lays out timed overlaps and keeps the view on a phone', async ({ page, context, origin }) => {
   await post(context, origin, '/auth/setup', admin);
   const calendar = await post<{ id: string }>(context, origin, '/calendars', { name: 'Personal' });
   for (const [summary, times] of [
@@ -112,7 +112,8 @@ test('navigates Calendar views, lays out timed overlaps and falls back to Agenda
   await expect(page.getByRole('button', { name: 'First meeting' })).toBeVisible();
 
   await page.setViewportSize({ width: 390, height: 800 });
-  await expect(page.getByRole('heading', { name: /, Agenda$/ })).toBeVisible();
+  await expect(page.getByRole('heading', { name: /, Month$/ })).toBeAttached();
+  await expect(page.getByRole('button', { name: 'View: Month' })).toBeVisible();
   await expect(page.getByRole('button', { name: 'First meeting' })).toBeVisible();
   await expect(page).toHaveURL(/view=month/);
   await page.setViewportSize({ width: 1280, height: 850 });
@@ -866,13 +867,16 @@ test('manages a read-only Calendar subscription from Sync & DAV', async ({ page,
   await page.getByRole('button', { name: 'Manage calendars', exact: true }).click();
   await page.getByRole('menuitem', { name: 'Subscriptions and sync' }).click();
   await expect(page.getByRole('heading', { name: 'Calendar & Contacts' })).toBeVisible();
-  await expect(page.getByRole('link', { name: 'Manage App Passwords in Security' })).toBeVisible();
+  await expect(page.getByRole('link', { name: 'See your app passwords' })).toBeVisible();
   await expect(page.getByText('Server URL', { exact: true })).toBeVisible();
-  await page.getByLabel('iCalendar feed URL').fill(origin + '/fixture.ics');
-  await page.getByRole('button', { name: 'Test URL' }).click();
-  await expect(page.getByRole('alert')).toContainText('blocked by the Instance outbound policy');
+  await expect(page.getByRole('list', { name: 'Calendar subscriptions' }).getByRole('link', { name: 'Published schedule' })).toBeVisible();
+  const subscribe = await openSubscribeToCalendar(page);
+  await subscribe.getByLabel('iCalendar feed URL').fill(origin + '/fixture.ics');
+  await subscribe.getByRole('button', { name: 'Test URL' }).click();
+  await expect(subscribe.getByRole('alert')).toContainText('blocked by the Instance outbound policy');
+  await subscribe.getByRole('button', { name: 'Close' }).click();
 
-  const saved = page.getByRole('article', { name: 'Published schedule' });
+  const saved = await openCalendarConnection(page, 'Published schedule');
   await expect(saved.getByText('Up to date')).toBeVisible();
   // The seeded subscription has no readable feed URL, as after Master Key recovery.
   await expect(saved.getByRole('button', { name: 'Sync now for Published schedule' })).toHaveCount(0);
@@ -893,9 +897,10 @@ test('manages a read-only Calendar subscription from Sync & DAV', async ({ page,
   await confirmation.getByRole('radio', { name: 'Keep as a local Calendar' }).check();
   await confirmation.getByRole('button', { name: 'Disconnect', exact: true }).click();
   await expect(saved).toHaveCount(0);
-  // The invoker is gone, so focus lands on the list heading with an announcement.
-  await expect(page.getByRole('heading', { name: 'Calendar subscriptions' })).toBeFocused();
-  await expect(page.getByRole('status').filter({ hasText: 'Disconnected Published schedule. Kept 1 event as a local Calendar.' })).toBeVisible();
+  // The page is gone, so the list comes back with a toast.
+  await expect(page).toHaveURL(/\/settings\/calendar-contacts$/);
+  await expect(page.getByTestId('toast').filter({ hasText: 'Disconnected Published schedule. Kept 1 event as a local Calendar.' })).toBeVisible();
+  await expect(page.getByTestId('sync-empty')).toBeVisible();
   await page.goto('/calendar?view=agenda&date=2027-03-14');
   const response = await context.request.get(origin + '/api/v1/calendar/events/' + event.id);
   await expect(response).toBeOK();
@@ -1241,7 +1246,11 @@ test('searches events on a phone without covering the tab bar', async ({ page, c
   await seedStandups(context, origin);
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto('/calendar?date=2026-12-06');
+  // The field shows once the search button is tapped.
+  await expect(page.getByRole('searchbox', { name: 'Search events' })).toHaveCount(0);
+  await page.getByRole('button', { name: 'Search events' }).click();
   const input = page.getByRole('searchbox', { name: 'Search events' });
+  await expect(input).toBeFocused();
   await input.fill('retro');
   const results = page.getByRole('region', { name: 'Matching events' });
   const retro = results.getByRole('button', { name: /Standup retro/ });
@@ -1257,4 +1266,146 @@ test('searches events on a phone without covering the tab bar', async ({ page, c
   await expect(page).toHaveURL((url) => url.searchParams.get('date') === '2027-01-06');
   await expect(page.locator('.calendar-event[data-selected]')).toContainText('Standup retro');
   await expect(results).toBeVisible();
+});
+
+test.describe('on a phone', () => {
+  test.use({ viewport: { width: 390, height: 844 }, hasTouch: true });
+
+  // Touches through the DevTools protocol, so the page gets real touch and
+  // pointer events: a tap, a held finger, or a sideways swipe.
+  async function finger(page: Page, x: number, y: number) {
+    const cdp = await page.context().newCDPSession(page);
+    const point = (dx: number) => [{ x: x + dx, y, id: 1 }];
+    return {
+      down: () => cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: point(0) }),
+      move: (dx: number) => cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: point(dx) }),
+      up: () => cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] }),
+    };
+  }
+
+  // A point at the given time in a day's column, scrolled into view first.
+  async function slot(page: Page, day: string, minutes: number) {
+    const column = page.getByRole('group', { name: day });
+    const height = (await column.boundingBox())!.height;
+    await page.locator('.calendar-time-scroll').evaluate((element, top) => { element.scrollTop = top; }, (minutes - 60) * height / 1440);
+    await expect.poll(async () => (await column.boundingBox())!.y + minutes * height / 1440).toBeLessThan(600);
+    const box = (await column.boundingBox())!;
+    return { x: box.x + box.width / 2, y: box.y + minutes * box.height / 1440 + 4 };
+  }
+
+  test('fits one header row and puts every view two taps away', async ({ page, context, origin }) => {
+    await seedStandups(context, origin);
+    await page.goto('/calendar?date=2027-01-04');
+    await expect(page.getByRole('heading', { name: /, Agenda$/ })).toBeAttached();
+    await expect(page.getByTestId('sidebar-toggle')).toHaveCount(0);
+
+    // The first event shows in the top quarter of the screen.
+    const first = page.locator('.calendar-agenda .calendar-event').first();
+    await expect(first).toContainText('Team standup');
+    expect((await first.boundingBox())!.y).toBeLessThan(844 / 4);
+
+    // Month, Today, search and the view button share one row.
+    const month = page.getByRole('button', { name: /show month and calendars$/ });
+    const row = await Promise.all([month, page.getByRole('button', { name: 'Today', exact: true }),
+      page.getByRole('button', { name: 'Search events' }), page.getByRole('button', { name: 'View: Agenda' })]
+      .map(async (control) => (await control.boundingBox())!));
+    for (const box of row) {
+      expect(Math.abs(box.y + box.height / 2 - (row[0]!.y + row[0]!.height / 2))).toBeLessThan(4);
+      expect(box.x + box.width).toBeLessThanOrEqual(390);
+    }
+
+    for (const [name, heading, param] of [['Day', 'Day', 'day'], ['3 days', '3 days', '3day'], ['Month', 'Month', 'month'], ['Agenda', 'Agenda', 'agenda']] as const) {
+      await page.getByRole('button', { name: /^View: / }).click();
+      await page.getByRole('menuitemradio', { name, exact: true }).click();
+      await expect(page.getByRole('heading', { name: new RegExp(', ' + heading + '$') })).toBeAttached();
+      await expect(page).toHaveURL((url) => url.searchParams.get('view') === param);
+      expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+    }
+    await page.getByRole('button', { name: /^View: / }).click();
+    await page.getByRole('menuitemradio', { name: '3 days', exact: true }).click();
+    await expect(page.getByRole('group', { name: 'Wednesday, January 6, 2027' })).toBeVisible();
+    await expect(page.getByRole('group', { name: 'Thursday, January 7, 2027' })).toHaveCount(0);
+
+    // The month button opens the mini month and the calendars in a sheet.
+    await month.click();
+    const sheet = page.getByRole('dialog', { name: 'Calendars' });
+    await expect(sheet.getByRole('checkbox', { name: 'Show Work' })).toBeChecked();
+    await expect(sheet.getByRole('button', { name: 'Manage calendars' })).toBeVisible();
+    await sheet.getByRole('button', { name: 'Friday, January 8, 2027' }).click();
+    await expect(sheet).toHaveCount(0);
+    await expect(page).toHaveURL((url) => url.searchParams.get('date') === '2027-01-08');
+    await expect(month).toBeFocused();
+  });
+
+  test('creates from the floating button and from a held time slot, never from a tap', async ({ page, context, origin }) => {
+    await seedStandups(context, origin);
+    await page.goto('/calendar?view=day&date=2027-01-05');
+    await expect(page.getByRole('heading', { name: /, Day$/ })).toBeAttached();
+
+    // The New event button floats above the tab bar.
+    const add = page.getByRole('button', { name: 'New event', exact: true });
+    const addBox = (await add.boundingBox())!;
+    expect(addBox.y + addBox.height).toBeLessThanOrEqual((await page.locator('.rail-pillars').boundingBox())!.y);
+    expect(addBox.x + addBox.width).toBeLessThanOrEqual(390);
+    await add.click();
+    const form = page.getByRole('dialog', { name: 'New event' });
+    const saveBox = (await form.getByRole('button', { name: 'Save event' }).boundingBox())!;
+    expect(saveBox.y + saveBox.height).toBeLessThanOrEqual(844);
+    await form.getByRole('button', { name: 'Cancel' }).click();
+    await expect(form).toHaveCount(0);
+
+    // A tap on an empty slot does nothing; holding a finger there creates.
+    const tap = await slot(page, 'Tuesday, January 5, 2027', 13 * 60);
+    const tapFinger = await finger(page, tap.x, tap.y);
+    await tapFinger.down();
+    await tapFinger.up();
+    const hold = await slot(page, 'Tuesday, January 5, 2027', 14 * 60);
+    const holdFinger = await finger(page, hold.x, hold.y);
+    await holdFinger.down();
+    const quick = page.getByTestId('calendar-quick-create');
+    await expect(quick).toBeVisible();
+    await holdFinger.up();
+    await expect(quick.getByRole('combobox', { name: 'Start' })).toHaveValue(/^2:00\sPM$/);
+    await quick.getByLabel('Event title').fill('Dentist');
+    const save = quick.getByRole('button', { name: 'Save', exact: true });
+    const box = (await save.boundingBox())!;
+    expect(box.y + box.height).toBeLessThanOrEqual(844);
+    await save.click();
+    await expect(quick).toHaveCount(0);
+    await expect(page.locator('.calendar-time-column .calendar-event', { hasText: 'Dentist' })).toBeVisible();
+    await expect(page.locator('.calendar-time-column .calendar-event')).toHaveCount(2);
+
+    // An event opens in a bottom sheet.
+    await page.locator('.calendar-time-column .calendar-event', { hasText: 'Dentist' }).click();
+    const details = page.getByRole('dialog', { name: 'Dentist' });
+    await expect(details.getByRole('button', { name: 'Edit event' })).toBeVisible();
+    const detailsBox = (await details.boundingBox())!;
+    expect(Math.round(detailsBox.y + detailsBox.height)).toBe(844);
+    await details.getByRole('button', { name: 'Close' }).click();
+    await expect(details).toHaveCount(0);
+  });
+
+  test('swipes sideways to the next and previous period', async ({ page, context, origin }) => {
+    await seedStandups(context, origin);
+    await page.goto('/calendar?view=day&date=2027-01-05');
+    await expect(page.getByRole('group', { name: 'Tuesday, January 5, 2027' })).toBeVisible();
+    const grid = (await page.locator('.calendar-time-scroll').boundingBox())!;
+    const y = grid.y + grid.height / 2;
+    const swipe = await finger(page, 300, y);
+    await swipe.down();
+    await swipe.move(-100);
+    await swipe.move(-200);
+    await swipe.up();
+    await expect(page).toHaveURL((url) => url.searchParams.get('date') === '2027-01-06');
+    await expect(page.getByRole('group', { name: 'Wednesday, January 6, 2027' })).toBeVisible();
+    // The finger moved, so the slot under it made no event.
+    await expect(page.getByTestId('calendar-quick-create')).toHaveCount(0);
+
+    const back = await finger(page, 90, y);
+    await back.down();
+    await back.move(100);
+    await back.move(200);
+    await back.up();
+    await expect(page).toHaveURL((url) => url.searchParams.get('date') === '2027-01-05');
+  });
 });

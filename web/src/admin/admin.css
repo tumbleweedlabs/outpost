@@ -7,4 +7,106 @@
   @media (width >= 768px) {
     [data-testid="admin-layout"] > .section-layout-content { @apply p-6; }
   }
+
+  /* Settings as rows: label, value in plain words, control (setting-rows.tsx). */
+  .admin-settings-page, .admin-content:has(> .admin-setting-rows) { @apply grid gap-8; }
+  .admin-setting-rows { @apply grid min-w-0 gap-2; }
+  .admin-setting-rows h2 { @apply text-[1.15rem] font-semibold tracking-tight; }
+  .admin-setting-rows > dl { @apply grid; }
+  .admin-setting-row {
+    @apply grid items-center gap-x-4 gap-y-1 py-3;
+    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-areas: "label action" "value action";
+    border-block-start: 1px solid var(--border-hairline);
+  }
+  .admin-setting-row > dt { grid-area: label; @apply text-sm; color: var(--text-secondary); }
+  .admin-setting-value { grid-area: value; @apply grid min-w-0 justify-items-start gap-1; overflow-wrap: anywhere; }
+  .admin-setting-action { grid-area: action; @apply flex items-center justify-end gap-2; }
+  .admin-setting-action > a.secondary-button { @apply inline-flex items-center no-underline; }
+  @media (width >= 640px) {
+    .admin-setting-row {
+      grid-template-columns: minmax(9rem, 13rem) minmax(0, 1fr) auto;
+      grid-template-areas: "label value action";
+    }
+    .admin-setting-row > dt { @apply self-start pt-0.5; }
+  }
+  .admin-setting-badges { @apply flex flex-wrap gap-1.5; }
+  .admin-setting-badge {
+    @apply inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-xs;
+    background: var(--bg-subtle);
+    border: 1px solid var(--border-hairline);
+    color: var(--text-secondary);
+  }
+  .admin-instant { @apply grid gap-1; }
+  .admin-instant select {
+    @apply min-h-9 max-w-full rounded-md px-2.5;
+    background: var(--bg-elevated);
+    border: 1px solid var(--text-muted);
+    color: var(--text-primary);
+  }
+
+  /* On/off switch: a styled checkbox with role="switch". */
+  .admin-switch { @apply inline-flex cursor-pointer items-center; }
+  .admin-switch input {
+    @apply relative m-0 h-6 w-11 shrink-0 cursor-pointer appearance-none rounded-full transition-colors;
+    background: var(--text-muted);
+  }
+  .admin-switch input::before {
+    @apply absolute top-0.5 left-0.5 size-5 rounded-full transition-transform content-[''];
+    background: var(--bg-elevated);
+  }
+  .admin-switch input:checked { background: var(--accent); }
+  .admin-switch input:checked::before { transform: translateX(1.25rem); }
+  .admin-switch input:focus-visible { outline: 2px solid var(--accent-text); outline-offset: 3px; }
+  .admin-switch input:disabled { @apply cursor-wait opacity-60; }
+  @media (prefers-reduced-motion: reduce) {
+    .admin-switch input, .admin-switch input::before { transition: none; }
+  }
+
+  /* Edit dialogs. */
+  .admin-setting-form { @apply grid gap-4; }
+  .admin-setting-form-actions { @apply flex flex-wrap justify-end gap-2; }
+  .admin-setting-sensitive { @apply flex items-center gap-1.5 text-sm; }
+  .admin-setting-details { @apply grid gap-3; }
+  .admin-setting-details > summary { @apply cursor-pointer text-sm font-medium; color: var(--text-secondary); }
+  .admin-setting-details[open] > summary { @apply mb-1; }
+  .admin-choices { @apply grid gap-2; }
+  .admin-secret-row { @apply flex flex-wrap items-center justify-between gap-2; }
+  .admin-size-field { @apply grid min-w-0 gap-2; }
+  .admin-size-field > legend { @apply mb-1 text-sm font-medium; }
+  .admin-size-inputs { @apply flex gap-2; }
+  .admin-size-inputs :is(input, select) {
+    @apply min-h-10 rounded-md px-2.5;
+    background: var(--bg-elevated);
+    border: 1px solid var(--text-muted);
+    color: var(--text-primary);
+  }
+  .admin-size-inputs input { @apply w-32 min-w-0; }
+
+  /* Set up / status pattern: an explanation and Set up when off, a status card when on. */
+  .admin-setup { @apply grid min-w-0 gap-3; }
+  .admin-setup > h2 { @apply text-[1.15rem] font-semibold tracking-tight; }
+  .admin-setup-intro {
+    @apply flex items-start gap-3 rounded-xl p-4;
+    background: var(--bg-subtle);
+    border: 1px solid var(--border-hairline);
+  }
+  .admin-setup-intro > svg { @apply mt-0.5 shrink-0; color: var(--text-secondary); }
+  .admin-setup-intro > div { @apply grid min-w-0 justify-items-start gap-3; }
+  .admin-status-card {
+    @apply grid min-w-0 gap-3 rounded-xl p-4;
+    background: var(--bg-subtle);
+    border: 1px solid var(--border-hairline);
+  }
+  .admin-status-card-summary { @apply flex items-start gap-3; }
+  .admin-status-card-summary > div { @apply grid min-w-0 justify-items-start gap-0.5; overflow-wrap: anywhere; }
+  .admin-status-card-summary > svg { @apply mt-0.5 shrink-0; color: var(--text-secondary); }
+  .admin-status-card[data-tone="ok"] .admin-status-card-summary > svg { color: var(--status-ok); }
+  .admin-status-card-title { @apply font-medium; }
+  .admin-status-card-actions { @apply flex flex-wrap items-center gap-2; }
+  .admin-status-card-actions > button { @apply inline-flex items-center gap-1.5; }
+  .admin-steps { @apply flex gap-1.5 text-sm; color: var(--text-secondary); }
+  .admin-step-body { @apply grid gap-3; }
+  .admin-step-body > h3 { @apply font-semibold; }
 }
+

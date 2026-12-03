@@ -21,7 +21,7 @@ import { validateNoteSearch } from '../notes/search';
 import { pillars } from '../shell/pillars';
 import { AdminAudit } from '../admin/audit';
 import { AdminBackups } from '../admin/backups';
-import { General } from '../admin/general';
+import { General, SignInSettings } from '../admin/general';
 import { AdminJobs } from '../admin/jobs';
 import { AdminLayout } from '../admin/layout';
 import { adminRedirects } from '../admin/sections';
@@ -40,7 +40,7 @@ import { NotificationSettings } from '../settings/notifications';
 import { NotesSettings } from '../settings/notes';
 import { SecurityActivity } from '../settings/activity';
 import { ShortcutSettings } from '../settings/shortcuts';
-import { SyncDAVSettings } from '../settings/sync-dav';
+import { SyncConnectionDetails, SyncDAVSettings } from '../settings/sync-dav';
 import { PublicSharePage, PublicShareUnavailable } from '../shares/public';
 import { validateNext } from './next';
 
@@ -289,6 +289,14 @@ const syncDAV = createRoute({
   },
 });
 
+const syncConnection = createRoute({
+  getParentRoute: () => settings,
+  path: '/calendar-contacts/$connectionId',
+  component: () => (
+    <SyncConnectionDetails userID={syncConnection.useRouteContext().user.id} connectionID={syncConnection.useParams().connectionId} />
+  ),
+});
+
 const security = createRoute({
   getParentRoute: () => settings,
   path: '/security',
@@ -373,7 +381,15 @@ const adminStorage = createRoute({
 const adminSignIn = createRoute({
   getParentRoute: () => admin,
   path: '/sign-in',
-  component: () => <LoadingSettings><OIDC userID={adminSignIn.useRouteContext().user.id} /></LoadingSettings>,
+  component: () => {
+    const { user } = adminSignIn.useRouteContext();
+    return (
+      <LoadingSettings>
+        <SignInSettings userID={user.id} />
+        <OIDC userID={user.id} />
+      </LoadingSettings>
+    );
+  },
 });
 
 const adminSystem = createRoute({
@@ -510,7 +526,7 @@ const uiKitSection = createRoute({
 const routeTree = root.addChildren([
   workspace.addChildren([
     home, mail, drive, calendar, contacts, notes.addChildren([notesIndex, noteDetail]),
-    settings.addChildren([appearance, profileSettings, storageSettings, mailSettings, mailAccountSettings, notesSettings, notificationSettings, syncDAVRedirect, syncDAV, security, securityActivity, shortcutSettings]),
+    settings.addChildren([appearance, profileSettings, storageSettings, mailSettings, mailAccountSettings, notesSettings, notificationSettings, syncDAVRedirect, syncDAV, syncConnection, security, securityActivity, shortcutSettings]),
     uiKit.addChildren([uiKitSection]),
     admin.addChildren([adminIndex, adminUsers, adminUser, ...adminRedirectRoutes, adminSystem, adminJobs, adminAudit, adminBackups, adminGeneral, adminSignIn, adminStorage, adminEmail]),
   ]),

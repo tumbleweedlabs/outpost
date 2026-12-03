@@ -13,6 +13,9 @@
  *
  *   <RelativeTime value={item.modified_at} format="day" />
  *
+ * `midSentence` keeps the words in lower case after other text:
+ * "Last used <RelativeTime value={…} midSentence />" reads "Last used just now".
+ *
  * Every RelativeTime on the page shares one 30-second clock, so a long list
  * re-renders together and costs one timer. `formatRelativeTime(date, now)` is
  * the pure formatter, for text that is not shown as an element.
@@ -27,16 +30,21 @@ function startOfDay(date: Date) {
   return new Date(date.getFullYear(), date.getMonth(), date.getDate()).getTime();
 }
 
-function capitalize(text: string) {
+function capitalizeFirst(text: string) {
   return text.charAt(0).toLocaleUpperCase() + text.slice(1);
 }
 
-/** The relative label for `date` as seen at `now`, in the browser's locale unless one is given. */
-export function formatRelativeTime(date: Date, now: Date, locale?: string): string {
+/**
+ * The relative label for `date` as seen at `now`, in the browser's locale
+ * unless one is given. `midSentence` leaves "just now", "yesterday" and
+ * "5 minutes ago" in lower case, for "Last used just now".
+ */
+export function formatRelativeTime(date: Date, now: Date, locale?: string, midSentence = false): string {
   const diff = date.getTime() - now.getTime();
   const distance = Math.abs(diff);
   const rtf = new Intl.RelativeTimeFormat(locale, { numeric: 'auto' });
-  if (distance < minute) return diff <= 0 || distance < 30_000 ? 'Just now' : capitalize(rtf.format(1, 'minute'));
+  const capitalize = midSentence ? (text: string) => text : capitalizeFirst;
+  if (distance < minute) return diff <= 0 || distance < 30_000 ? capitalize('just now') : capitalize(rtf.format(1, 'minute'));
   if (distance < hour) return capitalize(rtf.format(Math.trunc(diff / minute), 'minute'));
   const days = Math.round((startOfDay(date) - startOfDay(now)) / day);
   if (days === 0) return capitalize(rtf.format(Math.trunc(diff / hour), 'hour'));
@@ -55,8 +63,8 @@ function shortDate(date: Date, now: Date, locale?: string) {
 export function formatDayTime(date: Date, now: Date, locale?: string): string {
   const days = Math.round((startOfDay(date) - startOfDay(now)) / day);
   const rtf = new Intl.RelativeTimeFormat(locale, { numeric: 'auto' });
-  if (days === 0) return capitalize(rtf.format(0, 'day')) + ', ' + date.toLocaleTimeString(locale, { hour: 'numeric', minute: '2-digit' });
-  if (Math.abs(days) === 1) return capitalize(rtf.format(days, 'day'));
+  if (days === 0) return capitalizeFirst(rtf.format(0, 'day')) + ', ' + date.toLocaleTimeString(locale, { hour: 'numeric', minute: '2-digit' });
+  if (Math.abs(days) === 1) return capitalizeFirst(rtf.format(days, 'day'));
   return shortDate(date, now, locale);
 }
 
@@ -91,8 +99,8 @@ function useNow() {
   return useSyncExternalStore(subscribe, () => now);
 }
 
-export function RelativeTime({ value, className, format = 'relative' }: {
-  value: string | number | Date; className?: string; format?: 'relative' | 'day';
+export function RelativeTime({ value, className, format = 'relative', midSentence = false }: {
+  value: string | number | Date; className?: string; format?: 'relative' | 'day'; midSentence?: boolean;
 }) {
   const current = useNow();
   const date = value instanceof Date ? value : new Date(value);
@@ -102,7 +110,7 @@ export function RelativeTime({ value, className, format = 'relative' }: {
   const reference = new Date(Math.max(current, Math.min(Date.now(), date.getTime())));
   return (
     <time className={className} dateTime={date.toISOString()} title={formatExactTime(date)} data-testid="relative-time">
-      {(format === 'day' ? formatDayTime : formatRelativeTime)(date, reference)}
+      {format === 'day' ? formatDayTime(date, reference) : formatRelativeTime(date, reference, undefined, midSentence)}
     </time>
   );
 }
