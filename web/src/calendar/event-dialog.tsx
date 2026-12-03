@@ -1,9 +1,18 @@
-import { useId, useLayoutEffect, useRef, useState, type FormEvent } from 'react';
+import { useEffect, useId, useLayoutEffect, useRef, useState, type FormEvent } from 'react';
+import { Ellipsis, MapPin, Pencil, Trash2, Video, X } from 'lucide-react';
 import { useQuery } from '@tanstack/react-query';
 import { apiClient } from '../api/client';
 import { checkResponse, requireData } from '../api/result';
 import type { components } from '../api/schema';
-import { addDays, formatDate, formatMinutes, wallMinutes, type CalendarEvent, type CalendarResource, type TimeFormat } from './dates';
+import { addDays, eventRange, formatDate, formatMinutes, wallMinutes, type CalendarEvent, type CalendarResource, type TimeFormat } from './dates';
+import { IconButton } from '../components/ui/icon-button';
+import { Menu, MenuItem, MenuLinkItem, MenuSeparator, MenuTrigger } from '../components/ui/menu';
+import { Popover } from '../components/ui/popover';
+import { QuickEventForm, type CreateDraft } from './quick-create';
+import { wallTime } from './quick-time';
+import { calendarColor } from './schedule';
+import { TimeZoneField } from './time-zone-field';
+import { convertWall, viewerWall, zoneLabel } from './time-zones';
 import { changeEventTiming, getCalendarEvent, patchCalendarEvent, type RecurrenceScope } from './event-mutation';
 import type { GridCreateTime, GridTimeChange } from './event-timing';
 
@@ -16,7 +25,7 @@ import { defaultSender, invitationPlan, InvitationStep, NoSenderNotice, planIsEm
 
 type EventDocument = components['schemas']['CalendarEventDocument'];
 const editorTitles = {
-  quick: 'New event', create: 'Event options', edit: 'Edit event', duplicate: 'Duplicate event', delete: 'Delete event?',
+  quick: 'New event', create: 'Event options', edit: 'Edit event', quickEdit: 'Edit event', duplicate: 'Duplicate event', delete: 'Delete event?',
 };
 type Mode = keyof typeof editorTitles | 'details' | 'editScope' | 'invite';
 
@@ -154,9 +163,13 @@ function InvitationResponse({ event, pending, respond }: { event: EventDocument;
   </div>;
 }
 
-export function EventDialog({ selection, createTime, createDetails, timeChange, userID, calendars, date, timezone, timeZones, format, pending, error,
-  onClose, onSaved, save, retryKey }: {
+export function EventDialog({ selection, createTime, createDetails, timeChange, anchor, startEditing, userID, calendars, date, timezone, timeZones,
+  format, pending, error, onClose, onSaved, save, retryKey }: {
   selection: CalendarEvent | 'new';
+  /** The event card or row it opened from; its popover sits beside it. */
+  anchor?: HTMLElement | null;
+  /** Opens straight into editing, as a double-click on the grid does. */
+  startEditing?: boolean;
   createTime?: GridCreateTime;
   createDetails?: CreateDetails;
   timeChange?: GridTimeChange;
@@ -191,6 +204,8 @@ export function EventDialog({ selection, createTime, createDetails, timeChange, 
     ...(createDetails && { summary: createDetails.summary, calendar_id: createDetails.calendar_id || defaultCalendar, allDay: createDetails.allDay }),
   }));
   const [snapshot, setSnapshot] = useState<EventDocument>();
+  // The popover's short edit form, in the viewer's clock times like the grid.
+  const [quick, setQuick] = useState<{ draft: CreateDraft; before: CreateDraft }>();
   const [original, setOriginal] = useState<Draft>();
   const [scope, setScope] = useState<RecurrenceScope>('occurrence');
   const [sendStep, setSendStep] = useState<{ from: SavingMode; plan: InvitationPlan }>();
@@ -242,11 +257,15 @@ export function EventDialog({ selection, createTime, createDetails, timeChange, 
           : mode === 'delete' && scoped ? 'Delete recurring event?'
             : mode === 'edit' && wholeSeries ? 'Edit series' : editorTitles[mode];
 
+  // Reading and quick edits sit in a popover beside the event; every other
+  // step is a modal dialog. Only one of them shows at a time.
+  const inPopover = mode === 'details' || mode === 'quickEdit';
   useLayoutEffect(() => {
+    if (inPopover) return;
     const element = dialog.current;
     element?.showModal();
     return () => element?.close();
-  }, []);
+  }, [inPopover]);
   useLayoutEffect(() => {
     const action = cancelledAction.current === 'delete' ? deleteButton.current
       : cancelledAction.current === 'edit' ? editButton.current : null;
@@ -308,6 +327,7 @@ export function EventDialog({ selection, createTime, createDetails, timeChange, 
     setScope(recurrenceID ? 'occurrence' : 'series');
     if (next === 'edit') {
       if (recurrenceID) setMode('editScope');
+      else if (!event.recurring && quickFits()) startQuickEdit(event);
       else prepareEdit(event);
       return;
     }
@@ -317,6 +337,105 @@ export function EventDialog({ selection, createTime, createDetails, timeChange, 
     setDraft(draft);
     setMode(next);
   }
+
+  // The grid's range for this event, as clock times in the viewer's zone.
+  function viewerRange() {
+    if (selection === 'new') return undefined;
+    return { start: viewerWall(selection.start, timezone), end: selection.end ? viewerWall(selection.end, timezone) : '' };
+  }
+
+  // The short form handles an event within one day; longer ones use the full editor.
+  function quickFits() {
+    const range = viewerRange();
+    if (!range?.end) return false;
+    const day = range.start.slice(0, 10);
+    if (range.start.length === 10) return range.end === addDays(day, 1);
+    return range.end.slice(0, 10) === day || range.end === addDays(day, 1) + 'T00:00:00';
+  }
+
+  function startQuickEdit(source: EventDocument) {
+    const range = viewerRange()!;
+    const day = range.start.slice(0, 10);
+    const allDay = range.start.length === 10;
+    const draft: CreateDraft = {
+      day, allDay, summary: source.summary, calendar_id: source.calendar_id,
+      start: allDay ? 9 * 60 : Math.round(wallMinutes(range.start)),
+      end: allDay ? 10 * 60 : range.end.slice(0, 10) > day ? 1440 : Math.round(wallMinutes(range.end)),
+    };
+    const editing = initialDraft(date, defaultCalendar, timezone, source);
+    setOriginal(editing);
+    setDraft(editing);
+    setQuick({ draft, before: draft });
+    setMode('quickEdit');
+  }
+
+  // The full draft a quick edit stands for. Times move back into the event's
+  // own zone, so a meeting set in Tokyo stays a Tokyo meeting.
+  function quickDraft() {
+    if (!quick || !original) return draft;
+    const { draft: next, before } = quick;
+    const result = { ...original, summary: next.summary, calendar_id: next.calendar_id };
+    const timing = next.day !== before.day || next.allDay !== before.allDay || next.start !== before.start || next.end !== before.end;
+    if (!timing) return result;
+    if (next.allDay) return { ...result, allDay: true, start: next.day, end: addDays(next.day, 1) };
+    const zone = original.allDay ? timezone : original.timezone;
+    return {
+      ...result, allDay: false, timezone: zone,
+      start: convertWall(wallTime(next.day, next.start), timezone, zone),
+      end: convertWall(wallTime(next.day, next.end), timezone, zone),
+    };
+  }
+
+  function saveQuick() {
+    if (pending || !quick?.draft.summary.trim()) return;
+    const next = quickDraft();
+    if (Object.keys(payload(next, original)).length === 0) {
+      onClose();
+      return;
+    }
+    const plan = invitationAsk('edit', next);
+    setDraft(next);
+    if (plan && senders?.length !== 0) {
+      setSendStep({ from: 'edit', plan });
+      setMode('invite');
+      return;
+    }
+    commit('edit', undefined, next);
+  }
+
+  function popoverClosed(open: boolean, reason?: string) {
+    if (open || pending) return;
+    if (mode === 'quickEdit') {
+      // Escape steps back to reading; focus goes to the title so the next
+      // Escape closes the popover instead of the Edit button's tooltip.
+      if (reason === 'escape-key') {
+        setMode('details');
+        return;
+      }
+      // A click away keeps a valid edit, as it keeps a titled new event.
+      if (quick?.draft.summary.trim()) {
+        saveQuick();
+        return;
+      }
+    }
+    onClose();
+  }
+
+  function moveTo(calendarID: string) {
+    if (!event || readOnly) return;
+    void save(async () => {
+      const moved = await patchCalendarEvent(event, { calendar_id: calendarID }, event.recurring ? { scope: 'series' } : {});
+      if (!event.recurring) onSaved(moved);
+    });
+  }
+
+  // A double-click on the grid opens editing once the event has loaded.
+  const editingStarted = useRef(false);
+  useEffect(() => {
+    if (!startEditing || editingStarted.current || !event || staleSelection) return;
+    editingStarted.current = true;
+    openAction('edit');
+  });
 
   function dismiss() {
     if (pending) return;
@@ -351,7 +470,7 @@ export function EventDialog({ selection, createTime, createDetails, timeChange, 
       commit(mode);
       return;
     }
-    if (mode === 'details') return;
+    if (mode === 'details' || mode === 'quickEdit') return;
     const plan = invitationAsk(mode);
     // Without a sending address the event saves quietly, as the editor's
     // notice says. While the addresses load, the question waits for them.
@@ -364,11 +483,11 @@ export function EventDialog({ selection, createTime, createDetails, timeChange, 
   }
 
   // Who this save would email, or undefined when it emails nobody.
-  function invitationAsk(action: SavingMode): InvitationPlan | undefined {
+  function invitationAsk(action: SavingMode, using = draft): InvitationPlan | undefined {
     if (!organizes) return undefined;
     const before = action === 'edit' || action === 'delete' ? snapshot?.attendees ?? [] : [];
-    const body: Record<string, unknown> = action === 'delete' ? {} : payload(draft, action === 'edit' ? original : undefined);
-    const plan = invitationPlan(before, draftAttendees, {
+    const body: Record<string, unknown> = action === 'delete' ? {} : payload(using, action === 'edit' ? original : undefined);
+    const plan = invitationPlan(before, addAttendees(using.attendees, splitAddresses(using.attendeeText)), {
       changed: noticedChanges.some((key) => key in body) || (action === 'delete' && !wholeSeries),
       deleting: action === 'delete' && (!snapshot?.recurring || wholeSeries),
     });
@@ -377,7 +496,7 @@ export function EventDialog({ selection, createTime, createDetails, timeChange, 
 
   // sending names the Sending Identity that emails the attendees, and the
   // attendees the User was shown, or is undefined to email nobody.
-  function commit(action: SavingMode | 'duplicate', sending?: { from: string; to: string[] }) {
+  function commit(action: SavingMode | 'duplicate', sending?: { from: string; to: string[] }, using = draft) {
     const invitations = sending ? { send_invitations_from: sending.from, send_invitations_to: sending.to } : {};
     const query = { ...(!snapshot?.recurring ? {} : wholeSeries
       ? { scope: 'series' as const } : { scope, recurrence_id: recurrenceID }), ...invitations };
@@ -399,7 +518,7 @@ export function EventDialog({ selection, createTime, createDetails, timeChange, 
         return;
       }
       if (action === 'edit' && snapshot) {
-        const body = payload(draft, original);
+        const body = payload(using, original);
         if (Object.keys(body).length === 0) return;
         const edited = await patchCalendarEvent(snapshot, body, query);
         if (!snapshot.recurring) onSaved(edited);
@@ -422,63 +541,98 @@ export function EventDialog({ selection, createTime, createDetails, timeChange, 
   const importedZone = snapshot?.timezone;
   const zoneOptions = importedZone && !timeZones.includes(importedZone) ? [importedZone, ...timeZones] : timeZones;
 
+  const range = viewerRange();
+  const when = range ? eventRange(range.start, range.end, format) : undefined;
+  const sourceZone = shown && shown.start.length !== 10 ? shown.timezone ?? '' : '';
+  const otherZone = !!sourceZone && sourceZone !== timezone && !!shown?.wall_start;
+  const zoneRange = otherZone && shown ? eventRange(shown.wall_start, shown.wall_end ?? '', format) : undefined;
+  const calendar = calendars.find((item) => item.id === (shown?.calendar_id ?? (selection === 'new' ? '' : selection.calendar_id)));
+  const moveTargets = writable.filter(({ id: value }) => value !== eventCalendarID);
+  const duplicateLabel = readOnly ? (recurring ? 'Copy series to Calendar' : 'Copy to Calendar') : (recurring ? 'Duplicate series' : 'Duplicate event');
+
+  if (inPopover) return (
+    <Popover label={title} open side={anchor ? 'right' : 'bottom'} align="start"
+      anchor={() => anchor?.isConnected ? anchor
+        : document.querySelector<HTMLElement>('.calendar-event[data-selected]') ?? new DOMRect(window.innerWidth / 2 - 176, 96, 352, 0)}
+      initialFocus={mode === 'quickEdit' ? titleInput : heading} finalFocus={() => false}
+      onOpenChange={popoverClosed} className="calendar-event-popover" testID="calendar-event-popover">
+      {mode === 'quickEdit' && quick ? <>
+        <h2 id={id} ref={heading} tabIndex={-1} className="sr-only">{title}</h2>
+        <QuickEventForm label={title} titleRef={titleInput} draft={quick.draft} calendars={writable} format={format}
+          pending={pending} error={error} onChange={(next) => setQuick((current) => current && { ...current, draft: next })}
+          onSubmit={saveQuick} onCancel={() => { cancelledAction.current = 'edit'; setMode('details'); }}
+          onMore={() => { setDraft(quickDraft()); setMode('edit'); }} />
+      </> : <>
+        <div className="calendar-event-popover-head">
+          <h2 id={id} ref={heading} tabIndex={-1}>{title}</h2>
+          <div className="calendar-event-popover-actions">
+            {event && !readOnly && <IconButton icon={Pencil} label="Edit event" ref={editButton} disabled={staleSelection || pending}
+              onClick={() => openAction('edit')} />}
+            {event && !readOnly && <IconButton icon={Trash2} label="Delete event" tone="danger" ref={deleteButton} disabled={staleSelection || pending}
+              onClick={() => openAction('delete')} />}
+            {event && <Menu side="bottom" trigger={<MenuTrigger className="ui-icon-button" aria-label="More event actions" disabled={pending}>
+              <Ellipsis size={17} aria-hidden="true" />
+            </MenuTrigger>}>
+              {!!writable.length && <MenuItem className="menu-item" onClick={() => openAction('duplicate')}>{duplicateLabel}</MenuItem>}
+              <MenuLinkItem className="menu-item" href={`/api/v1/calendar/events/${event.id}/export`} download>
+                {recurring ? 'Export series' : 'Export event'}
+              </MenuLinkItem>
+              {!readOnly && !staleSelection && moveTargets.length > 0 && <>
+                <MenuSeparator className="menu-separator" />
+                {moveTargets.map((target) => <MenuItem key={target.id} className="menu-item" onClick={() => moveTo(target.id)}>
+                  <span className="calendar-swatch" style={calendarColor(target.color)} aria-hidden="true" />
+                  Move to {target.name}{recurring && ' (series)'}
+                </MenuItem>)}
+              </>}
+            </Menu>}
+            <IconButton icon={X} label="Close" onClick={onClose} />
+          </div>
+        </div>
+        {error && <p role="alert" tabIndex={-1} ref={errorMessage}>{error}</p>}
+        {details.isPending && <p role="status">Loading event…</p>}
+        {details.isError && <p role="alert">Could not load event details.</p>}
+        {staleSelection && <p role="status">This series changed. Close these details and select the occurrence again.</p>}
+        {when && <p className="calendar-event-when">
+          {shown ? <time dateTime={shown.start}>{when.day}</time> : <span>{when.day}</span>}
+          {when.time && <span>{when.time}</span>}
+          {zoneRange && <small>{[zoneRange.time || zoneRange.day, zoneLabel(sourceZone)].join(' · ')}</small>}
+        </p>}
+        {calendar && <p className="calendar-event-line">
+          <span className="calendar-swatch" style={calendarColor(calendar.color)} aria-hidden="true" />
+          <span>{calendar.name}{readOnly && ' · Read only'}</span>
+        </p>}
+        {shown?.location && <p className="calendar-event-line"><MapPin size={15} aria-hidden="true" /><span>{shown.location}</span></p>}
+        {join && <p className="calendar-event-line"><Video size={15} aria-hidden="true" />
+          <a href={join} target="_blank" rel="noopener noreferrer">Join meeting</a></p>}
+        {shown?.description && <p className="calendar-event-description">{shown.description}</p>}
+        {shown && <dl className="calendar-event-details">
+          {shown.availability === 'free' && <><dt>Availability</dt><dd>Free</dd></>}
+          {shown.organizer && <><dt>Organizer</dt><dd><ComposeLink address={shown.organizer} onOpen={onClose} /></dd></>}
+          {!!shown.attendees?.length && <><dt>Attendees</dt><dd><ComposeLinks addresses={shown.attendees} onOpen={onClose} /></dd></>}
+          {!!shown.alarm_offsets?.length && <><dt>Reminders</dt><dd>{shown.alarm_offsets
+            .map(({ minutes_before }) => minutes_before === 0 ? 'At start' : minutes_before + ' min before start').join(', ')}</dd></>}
+          {recurring && <><dt>Repeats</dt><dd>{event?.recurrence_summary || 'Recurring series'}</dd></>}
+          {event?.sync_state && <><dt>Sync</dt><dd role="status">{event.sync_state === 'failed'
+            ? 'Not sent to the provider yet. Outpost will retry' + (event.sync_detail ? ': ' + event.sync_detail : '.')
+            : 'Waiting to send to the provider'}</dd></>}
+        </dl>}
+        {shown && providerSynced && <p className="text-xs">Edits and deletes here also change this event on the provider.</p>}
+        {event?.participation && !readOnly && !staleSelection && <InvitationResponse event={event} pending={pending}
+          respond={(status) => void save(async () => {
+            checkResponse(await apiClient.POST('/api/v1/calendar/events/{id}/response', {
+              params: { path: { id: event.id }, header: { 'If-Match': event.etag } }, body: { status },
+            }));
+          }, 'response')} />}
+      </>}
+    </Popover>
+  );
+
   return (
     <dialog ref={dialog} className={full ? 'calendar-event-dialog calendar-event-dialog-full' : 'calendar-event-dialog'}
       aria-labelledby={id} onCancel={(event) => { event.preventDefault(); dismiss(); }}>
       <h2 id={id} ref={heading} tabIndex={-1}>{title}</h2>
       {error && <p role="alert" tabIndex={-1} ref={errorMessage}>{error}</p>}
-      {mode === 'details' ? (
-        <>
-          {details.isPending && <p role="status">Loading event…</p>}
-          {details.isError && <p role="alert">Could not load event details.</p>}
-          {staleSelection && <p role="status">This series changed. Close these details and select the occurrence again.</p>}
-          {shown && (
-            <dl className="calendar-event-details">
-              <dt>Calendar</dt><dd>{calendars.find((calendar) => calendar.id === shown.calendar_id)?.name}{readOnly && ' · Read only'}</dd>
-              <dt>Start</dt><dd><time dateTime={shown.start}>{detailTime(shown.wall_start, format, shown.timezone)}</time></dd>
-              {shown.start.length === 10 ? shown.end > addDays(shown.start, 1) && <>
-                <dt>Last day</dt><dd>{detailTime(addDays(shown.end, -1), format)}</dd>
-              </> : shown.wall_end && <>
-                <dt>End</dt><dd><time dateTime={shown.end}>{detailTime(shown.wall_end, format, shown.end_timezone)}</time></dd>
-              </>}
-              {shown.location && <><dt>Location</dt><dd>{shown.location}</dd></>}
-              {shown.description && <><dt>Description</dt><dd className="calendar-event-description">{shown.description}</dd></>}
-              <dt>Availability</dt><dd>{shown.availability === 'free' ? 'Free' : 'Busy'}</dd>
-              {shown.organizer && <><dt>Organizer</dt><dd><ComposeLink address={shown.organizer} onOpen={onClose} /></dd></>}
-              {!!shown.attendees?.length && <><dt>Attendees</dt><dd><ComposeLinks addresses={shown.attendees} onOpen={onClose} /></dd></>}
-              {!!shown.alarm_offsets?.length && <><dt>Reminders</dt><dd>{shown.alarm_offsets
-                .map(({ minutes_before }) => minutes_before === 0 ? 'At start' : minutes_before + ' min before start').join(', ')}</dd></>}
-              {recurring && <><dt>Repeats</dt><dd>{event?.recurrence_summary || 'Recurring series'}</dd></>}
-              {event?.sync_state && <><dt>Sync</dt><dd role="status">{event.sync_state === 'failed'
-                ? 'Not sent to the provider yet. Outpost will retry' + (event.sync_detail ? ': ' + event.sync_detail : '.')
-                : 'Waiting to send to the provider'}</dd></>}
-            </dl>
-          )}
-          {shown && providerSynced && <p className="text-xs">Edits and deletes here also change this event on the provider.</p>}
-          {event?.participation && !readOnly && !staleSelection && <InvitationResponse event={event} pending={pending}
-            respond={(status) => void save(async () => {
-              checkResponse(await apiClient.POST('/api/v1/calendar/events/{id}/response', {
-                params: { path: { id: event.id }, header: { 'If-Match': event.etag } }, body: { status },
-              }));
-            }, 'response')} />}
-          <div className="calendar-event-actions">
-            {join && <a className="primary-button" href={join} target="_blank" rel="noopener noreferrer">Join meeting</a>}
-            {event && !readOnly && <button className="secondary-button" type="button" ref={editButton} disabled={staleSelection} onClick={() => openAction('edit')}>
-              Edit event
-            </button>}
-            {event && !!writable.length && <button className="secondary-button" type="button" onClick={() => openAction('duplicate')}>
-              {readOnly ? (recurring ? 'Copy series to Calendar' : 'Copy to Calendar') : (recurring ? 'Duplicate series' : 'Duplicate event')}
-            </button>}
-            {event && <a className="secondary-button" href={`/api/v1/calendar/events/${event.id}/export`} download>
-              {recurring ? 'Export series' : 'Export event'}
-            </a>}
-            {event && !readOnly && <button className="secondary-button" type="button" ref={deleteButton} disabled={staleSelection} onClick={() => openAction('delete')}>
-              Delete event
-            </button>}
-            <button className="secondary-button" type="button" onClick={onClose}>Close</button>
-          </div>
-        </>
-      ) : (
+      {(
         <form onSubmit={submit} aria-busy={pending}>
           <fieldset disabled={pending} className="calendar-event-fields" aria-label={title}>
             {timeChange && <>
@@ -512,10 +666,8 @@ export function EventDialog({ selection, createTime, createDetails, timeChange, 
                     onChange={(change) => update('end', normalizeWall(change.currentTarget.value))} /></label>}
                 </div>
                 {(full || createTime?.end) && draft.allDay && <small id={id + '-exclusive'}>The end date is the first day after the event.</small>}
-                {full && !draft.allDay && <label>Event time zone<select value={draft.timezone} disabled={timingLocked} onChange={(change) => update('timezone', change.currentTarget.value)}>
-                  <option value="">Floating (local wall time)</option>
-                  {zoneOptions.map((zone) => <option key={zone}>{zone}</option>)}
-                </select></label>}
+                {full && !draft.allDay && <TimeZoneField label="Event time zone" value={draft.timezone} zones={zoneOptions}
+                  disabled={timingLocked} onChange={(zone) => update('timezone', zone)} />}
                 <label>Location<input value={draft.location} onChange={(change) => update('location', change.currentTarget.value)} /></label>
                 {full && <>
                   {(!scoped || scope !== 'occurrence') && <RecurrenceEditor original={wholeSeries ? snapshot?.recurrence : undefined}
