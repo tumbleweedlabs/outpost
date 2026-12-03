@@ -52,3 +52,14 @@ describe('keyChipStrokes', () => {
     expect(keyChipText('')).toBe('');
   });
 });
+
+describe('formatRelativeTime midSentence', () => {
+  const now = new Date(2026, 2, 10, 12, 0);
+  it('keeps relative words in lower case and dates as they are', () => {
+    expect(formatRelativeTime(new Date(2026, 2, 10, 11, 59, 50), now, 'en-US', true)).toBe('just now');
+    expect(formatRelativeTime(new Date(2026, 2, 10, 11, 55), now, 'en-US', true)).toBe('5 minutes ago');
+    expect(formatRelativeTime(new Date(2026, 2, 9, 12, 0), now, 'en-US', true)).toBe('yesterday');
+    expect(formatRelativeTime(new Date(2026, 1, 1), now, 'en-US', true)).toBe('Feb 1');
+    expect(formatRelativeTime(new Date(2026, 2, 10, 11, 59, 50), now, 'en-US')).toBe('Just now');
+  });
+});

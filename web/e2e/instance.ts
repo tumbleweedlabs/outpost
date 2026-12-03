@@ -1,3 +1,4 @@
+import { createHmac } from 'node:crypto';
 import { execFile, spawn } from 'node:child_process';
 import { request } from 'node:http';
 import { createServer } from 'node:https';
@@ -639,4 +640,24 @@ export async function openSyncInstanceSettings(page: Page) {
   const admin = page.getByTestId('sync-admin');
   if (!(await admin.evaluate((element) => (element as HTMLDetailsElement).open))) await admin.locator('summary').click();
   return admin;
+}
+
+// Outpost accepts the adjacent time steps. Use the next step for login so the
+// enrollment code isn't reused and the smoke never has to wait for a rollover.
+export const timeStep = () => Math.floor(Date.now() / 30_000);
+
+/** A TOTP code for an unpadded base32 secret at a 30-second step. */
+export function totp(secret: string, step: number) {
+  const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
+  const bits = Array.from(secret, (char) => {
+    const digit = alphabet.indexOf(char);
+    if (digit < 0) throw new Error('Expected an unpadded base32 enrollment secret');
+    return digit.toString(2).padStart(5, '0');
+  }).join('');
+  const key = Buffer.from((bits.match(/.{8}/g) ?? []).map((byte) => parseInt(byte, 2)));
+  const counter = Buffer.alloc(8);
+  counter.writeBigUInt64BE(BigInt(step));
+  const digest = createHmac('sha1', key).update(counter).digest();
+  const offset = digest.readUInt8(digest.length - 1) & 15;
+  return ((digest.readUInt32BE(offset) & 0x7fff_ffff) % 1_000_000).toString().padStart(6, '0');
 }
