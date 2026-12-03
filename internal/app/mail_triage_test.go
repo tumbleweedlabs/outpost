@@ -964,6 +964,304 @@ func TestMailTriageFlagWriteBackGuardsHTTP(t *testing.T) {
 	})
 }
 
+// TestMailTriageMovedAndPlainGuardsHTTP reproduces the flag write-back and
+// plain-IMAP catch-up cases from #343:
+//   - Case 1: flag changes queued before a move stay guarded against another
+//     device toggling the same flag on and back off before or after the move
+//     (and across multiple moves).
+//   - Plain non-INBOX: a held-back flag-only change on a non-INBOX folder of a
+//     server without CONDSTORE catches up on the very next sync instead of
+//     waiting for the slow recheck timer.
+func TestMailTriageMovedAndPlainGuardsHTTP(t *testing.T) {
+	t.Parallel()
+
+	setAccountState := func(t *testing.T, a triageAccount, state string) {
+		t.Helper()
+		if _, err := a.f.ti.DB.Writer().ExecContext(t.Context(),
+			`UPDATE mail_accounts SET state = ? WHERE id = ?`, state, a.acct.ID); err != nil {
+			t.Fatalf("set account state %s: %v", state, err)
+		}
+	}
+
+	wakeJob := func(t *testing.T, a triageAccount, jobID string) {
+		t.Helper()
+		if _, err := a.f.ti.DB.Writer().ExecContext(t.Context(),
+			`UPDATE jobs SET run_at = ? WHERE id = ? AND status = 'queued'`,
+			db.FormatTime(a.f.ti.Clock.Now().UTC()), jobID); err != nil {
+			t.Fatalf("wake job %s: %v", jobID, err)
+		}
+		a.f.ti.Jobs.Wake()
+	}
+
+	t.Run("flag change queued before a move loses to same-flag toggle before the move", func(t *testing.T) {
+		t.Parallel()
+		a := newTriageAccount(t, fakemail.Options{DisableIdle: true}, func(s *fakemail.Account) {
+			deliverSubject(t, s, "INBOX", "Pre-move toggle")
+		}, testutil.WithJobBaseBackoff(time.Hour))
+		msg := a.local(t, "INBOX")["Pre-move toggle"]
+		stored, ok := serverMessage(t, a.server, "INBOX", "Pre-move toggle")
+		if !ok {
+			t.Fatal("missing message on server INBOX")
+		}
+
+		// Queue a flag change while the message is in INBOX, with the account
+		// paused so the write-back backs off.
+		setAccountState(t, a, "reauthorization_required")
+		a.act(t, map[string]any{"action": "flag", "message_ids": []string{msg.ID}})
+		job1ID := a.stream.waitJobRetry(t, mail.KindStoreFlags).JobID
+
+		// Before the move runs on the server, another device flags and unflags
+		// the message in INBOX (flags return to empty, modseq advances).
+		if err := a.server.SetFlags("INBOX", []imap.UID{stored.UID}, imap.StoreFlagsAdd, imap.FlagFlagged); err != nil {
+			t.Fatal(err)
+		}
+		if err := a.server.SetFlags("INBOX", []imap.UID{stored.UID}, imap.StoreFlagsDel, imap.FlagFlagged); err != nil {
+			t.Fatal(err)
+		}
+		setAccountState(t, a, "ready")
+
+		// Now the User archives the message; the move settles it in Archive.
+		a.act(t, map[string]any{"action": "archive", "message_ids": []string{msg.ID}})
+		a.stream.waitJob(t, "", mail.KindMoveMessages, "succeeded")
+
+		// The older INBOX flag job wakes up and runs against Archive; the other
+		// device's newer unflag in INBOX must win.
+		wakeJob(t, a, job1ID)
+		a.stream.waitJob(t, job1ID, mail.KindStoreFlags, "succeeded")
+
+		moved, ok := serverMessage(t, a.server, "Archive", "Pre-move toggle")
+		if !ok {
+			t.Fatal("moved message missing from server Archive")
+		}
+		if flags := sortedFlags(moved.Flags); len(flags) != 0 {
+			t.Fatalf("server Archive flags = %v, want empty (other device's pre-move unflag must win)", flags)
+		}
+		got := a.local(t, "Archive")["Pre-move toggle"]
+		if got.IsFlagged {
+			t.Fatal("local Archive message stayed flagged; want server's unflagged state")
+		}
+	})
+
+	t.Run("flag change queued before a move loses to same-flag toggle after the move", func(t *testing.T) {
+		t.Parallel()
+		a := newTriageAccount(t, fakemail.Options{DisableIdle: true}, func(s *fakemail.Account) {
+			deliverSubject(t, s, "INBOX", "Post-move toggle")
+		}, testutil.WithJobBaseBackoff(time.Hour))
+		msg := a.local(t, "INBOX")["Post-move toggle"]
+
+		setAccountState(t, a, "reauthorization_required")
+		a.act(t, map[string]any{"action": "flag", "message_ids": []string{msg.ID}})
+		job1ID := a.stream.waitJobRetry(t, mail.KindStoreFlags).JobID
+		setAccountState(t, a, "ready")
+
+		a.act(t, map[string]any{"action": "archive", "message_ids": []string{msg.ID}})
+		a.stream.waitJob(t, "", mail.KindMoveMessages, "succeeded")
+
+		// After the move settles in Archive and before job1 wakes up, another
+		// device flags and unflags the message in Archive (flags return to
+		// empty, Archive modseq advances).
+		moved, ok := serverMessage(t, a.server, "Archive", "Post-move toggle")
+		if !ok {
+			t.Fatal("moved message missing from server Archive")
+		}
+		if err := a.server.SetFlags("Archive", []imap.UID{moved.UID}, imap.StoreFlagsAdd, imap.FlagFlagged); err != nil {
+			t.Fatal(err)
+		}
+		if err := a.server.SetFlags("Archive", []imap.UID{moved.UID}, imap.StoreFlagsDel, imap.FlagFlagged); err != nil {
+			t.Fatal(err)
+		}
+
+		wakeJob(t, a, job1ID)
+		a.stream.waitJob(t, job1ID, mail.KindStoreFlags, "succeeded")
+
+		moved, _ = serverMessage(t, a.server, "Archive", "Post-move toggle")
+		if flags := sortedFlags(moved.Flags); len(flags) != 0 {
+			t.Fatalf("server Archive flags = %v, want empty (other device's post-move unflag must win)", flags)
+		}
+		got := a.local(t, "Archive")["Post-move toggle"]
+		if got.IsFlagged {
+			t.Fatal("local Archive message stayed flagged; want server's unflagged state")
+		}
+	})
+
+	t.Run("flag change queued before two moves loses to toggle between moves", func(t *testing.T) {
+		t.Parallel()
+		a := newTriageAccount(t, fakemail.Options{DisableIdle: true}, func(s *fakemail.Account) {
+			deliverSubject(t, s, "INBOX", "Two-hop toggle")
+		}, testutil.WithJobBaseBackoff(time.Hour))
+		msg := a.local(t, "INBOX")["Two-hop toggle"]
+
+		setAccountState(t, a, "reauthorization_required")
+		a.act(t, map[string]any{"action": "flag", "message_ids": []string{msg.ID}})
+		job1ID := a.stream.waitJobRetry(t, mail.KindStoreFlags).JobID
+		setAccountState(t, a, "ready")
+
+		// First move: INBOX -> Archive.
+		a.act(t, map[string]any{"action": "archive", "message_ids": []string{msg.ID}})
+		a.stream.waitJob(t, "", mail.KindMoveMessages, "succeeded")
+
+		// Another device flags then unflags the message in Archive before the
+		// second move.
+		inArchive, ok := serverMessage(t, a.server, "Archive", "Two-hop toggle")
+		if !ok {
+			t.Fatal("message missing from Archive")
+		}
+		if err := a.server.SetFlags("Archive", []imap.UID{inArchive.UID}, imap.StoreFlagsAdd, imap.FlagFlagged); err != nil {
+			t.Fatal(err)
+		}
+		if err := a.server.SetFlags("Archive", []imap.UID{inArchive.UID}, imap.StoreFlagsDel, imap.FlagFlagged); err != nil {
+			t.Fatal(err)
+		}
+
+		// Second move: Archive -> Projects.
+		a.act(t, map[string]any{
+			"action":                "move",
+			"message_ids":           []string{msg.ID},
+			"destination_folder_id": a.folders["Projects"].ID,
+		})
+		a.stream.waitJob(t, "", mail.KindMoveMessages, "succeeded")
+
+		// Now the original INBOX flag job wakes up and runs against Projects.
+		wakeJob(t, a, job1ID)
+		a.stream.waitJob(t, job1ID, mail.KindStoreFlags, "succeeded")
+
+		inProjects, ok := serverMessage(t, a.server, "Projects", "Two-hop toggle")
+		if !ok {
+			t.Fatal("message missing from Projects")
+		}
+		if flags := sortedFlags(inProjects.Flags); len(flags) != 0 {
+			t.Fatalf("server Projects flags = %v, want empty (other device's toggle in Archive must win)", flags)
+		}
+		got := a.local(t, "Projects")["Two-hop toggle"]
+		if got.IsFlagged {
+			t.Fatal("local Projects message stayed flagged; want server's unflagged state")
+		}
+	})
+
+	t.Run("flag change queued before a move succeeds when unchanged on server", func(t *testing.T) {
+		t.Parallel()
+		a := newTriageAccount(t, fakemail.Options{DisableIdle: true}, func(s *fakemail.Account) {
+			deliverSubject(t, s, "INBOX", "Clean move flag")
+		}, testutil.WithJobBaseBackoff(time.Hour))
+		msg := a.local(t, "INBOX")["Clean move flag"]
+
+		setAccountState(t, a, "reauthorization_required")
+		a.act(t, map[string]any{"action": "flag", "message_ids": []string{msg.ID}})
+		job1ID := a.stream.waitJobRetry(t, mail.KindStoreFlags).JobID
+		setAccountState(t, a, "ready")
+
+		a.act(t, map[string]any{"action": "archive", "message_ids": []string{msg.ID}})
+		a.stream.waitJob(t, "", mail.KindMoveMessages, "succeeded")
+
+		wakeJob(t, a, job1ID)
+		a.stream.waitJob(t, job1ID, mail.KindStoreFlags, "succeeded")
+
+		moved, ok := serverMessage(t, a.server, "Archive", "Clean move flag")
+		if !ok {
+			t.Fatal("moved message missing from server Archive")
+		}
+		if flags := sortedFlags(moved.Flags); !slices.Equal(flags, []imap.Flag{imap.FlagFlagged}) {
+			t.Fatalf("server Archive flags = %v, want [\\Flagged]", flags)
+		}
+		got := a.local(t, "Archive")["Clean move flag"]
+		if !got.IsFlagged {
+			t.Fatal("local Archive message lost its flag after clean move")
+		}
+	})
+
+	t.Run("held-back flag-only change on non-INBOX plain folder catches up on next sync", func(t *testing.T) {
+		t.Parallel()
+		a := newTriageAccount(t, fakemail.Options{DisableCondStore: true, DisableIdle: true}, func(s *fakemail.Account) {
+			deliverSubject(t, s, "Projects", "Plain held-back", imap.FlagSeen)
+		})
+		msg := a.local(t, "Projects")["Plain held-back"]
+		stored, ok := serverMessage(t, a.server, "Projects", "Plain held-back")
+		if !ok {
+			t.Fatal("missing message on server Projects")
+		}
+
+		// Another device adds \Answered (a flag-only change that does not alter
+		// NumMessages, UIDNext, or NumUnseen in STATUS).
+		if err := a.server.SetFlags("Projects", []imap.UID{stored.UID}, imap.StoreFlagsAdd, imap.FlagAnswered); err != nil {
+			t.Fatal(err)
+		}
+
+		// Advance the fake clock past plainRecheckInterval so the sync opens
+		// Projects despite its unchanged STATUS fingerprint.
+		a.f.ti.Clock.Advance(20 * time.Minute)
+
+		// While sync holds the IMAP command slot and selects Projects, the User
+		// flags the message (also leaving NumUnseen unchanged). Sync holds back
+		// \Answered, and store_flags writes \Flagged afterwards.
+		entered := make(chan struct{})
+		release := make(chan struct{})
+		var once sync.Once
+		a.fake.SetBeforeCommand(func(cmd, _ string, args string) {
+			if cmd == "SELECT" && strings.Contains(args, "Projects") {
+				once.Do(func() {
+					close(entered)
+					<-release
+				})
+			}
+		})
+		resp, raw := doJSONReq(t, a.f.ti, http.MethodPost, mailAccountsPath+"/"+a.acct.ID+"/sync", nil, a.f.aliceCookie, sameOriginHeaders(a.f.ti))
+		assertAccountStatus(t, resp, raw, http.StatusAccepted, "")
+		var accepted struct {
+			JobID string `json:"job_id"`
+		}
+		if err := json.Unmarshal(raw, &accepted); err != nil {
+			t.Fatal(err)
+		}
+		<-entered
+		a.act(t, map[string]any{"action": "flag", "message_ids": []string{msg.ID}})
+		a.fake.SetBeforeCommand(nil)
+		close(release)
+
+		syncDone, flagDone := false, false
+		for !syncDone || !flagDone {
+			select {
+			case <-t.Context().Done():
+				t.Fatalf("context ended waiting for sync=%v store_flags=%v: %v", syncDone, flagDone, t.Context().Err())
+			case err := <-a.stream.errCh:
+				t.Fatalf("SSE stream error: %v", err)
+			case frame, ok := <-a.stream.events:
+				if !ok {
+					t.Fatalf("SSE stream closed before sync=%v store_flags=%v", syncDone, flagDone)
+				}
+				if frame.Event != sse.EventJobUpdated {
+					continue
+				}
+				var ev sse.JobUpdatedEvent
+				if err := json.Unmarshal([]byte(frame.Data), &ev); err != nil {
+					continue
+				}
+				switch {
+				case ev.JobID == accepted.JobID && ev.Kind == mail.KindSyncAccount && ev.Status == "succeeded":
+					syncDone = true
+				case ev.Kind == mail.KindStoreFlags && ev.Status == "succeeded":
+					flagDone = true
+				case ev.Status == "failed" || ev.Status == "cancelled":
+					t.Fatalf("job %s (%s) ended with %q: %v", ev.JobID, ev.Kind, ev.Status, ev.LastError)
+				}
+			}
+		}
+
+		// Immediately run the next sync WITHOUT advancing the clock past
+		// plainRecheckInterval. Projects must reopen and pick up \Answered.
+		triggerMailSyncAndWaitSSE(t, a.f, a.stream, a.f.aliceCookie, a.acct.ID, "succeeded")
+
+		var isAnswered int64
+		if err := a.f.ti.DB.Reader().QueryRowContext(t.Context(),
+			`SELECT is_answered FROM mail_messages WHERE id = ?`,
+			msg.ID).Scan(&isAnswered); err != nil {
+			t.Fatal(err)
+		}
+		if isAnswered != 1 {
+			t.Fatalf("local is_answered after immediate next sync = %d, want 1", isAnswered)
+		}
+	})
+}
+
 // sortedFlags drops \Recent and sorts, for comparing flag lists.
 func sortedFlags(flags []imap.Flag) []imap.Flag {
 	var out []imap.Flag
