@@ -235,7 +235,9 @@
     border-block-end: 1px solid var(--border-hairline);
   }
 
-  /* The list's top row is one line: search, Unread, Filter, layout, sync. */
+  /* The list's top row is one line: the folder's name and unread count, the
+     search, Filter, layout and sync. Clicking into the search widens it over
+     the name, layout and sync; it stays wide while it holds a query. */
   .mail-list-header .ui-icon-button:not(.mail-layout-option) {
     @apply min-h-7 min-w-7 px-1;
   }
@@ -651,13 +653,33 @@
     white-space: nowrap;
   }
 
+  .mail-list-header .mail-list-title {
+    flex: 0 1 auto;
+    padding-inline-start: 0.25rem;
+  }
+
   .mail-list-heading {
-    @apply sr-only;
+    @apply truncate text-sm font-semibold;
+  }
+
+  .mail-list-count {
+    white-space: nowrap;
   }
 
   @media (width >= 768px) {
     .mail-search-open,
     .mail-compose-icon {
+      display: none;
+    }
+
+    /* The name gives way before the search goes below 7rem. */
+    .mail-list-header .mail-search {
+      flex: 1 0 7rem;
+    }
+
+    /* The select-all box comes with selecting, so nothing sits left of the name. */
+    .mail-list-header:not([data-selecting]) .mail-select-all,
+    .mail-list-header[data-searching] :is(.mail-list-title, .mail-layout-picker, .mail-sync-button) {
       display: none;
     }
   }
@@ -686,6 +708,11 @@
 
     [data-pillar="mail"]:has(.mail-surface:not([data-mail-screen="mailboxes"])) .pillar-sidebar,
     .mail-surface[data-mail-screen="mailboxes"] {
+      display: none;
+    }
+
+    /* The list has its own search, so the top row's goes. */
+    :root:has(.mail-surface[data-mail-screen="list"]) .rail-search {
       display: none;
     }
 
@@ -746,8 +773,18 @@
       display: inline-flex;
     }
 
+    .mail-list-header .mail-list-title {
+      @apply min-w-0 flex-1;
+      padding-inline-start: 0;
+    }
+
     .mail-list-heading {
-      @apply not-sr-only min-w-0 flex-1 truncate text-base font-semibold;
+      @apply text-base;
+    }
+
+    /* No room for the count beside Mailboxes and the buttons. */
+    .mail-list-header .mail-list-count {
+      display: none;
     }
 
     .mail-list-header .ui-icon-button:not(.mail-layout-option) {
@@ -756,9 +793,8 @@
 
     .mail-list-header:not([data-selecting]) .mail-select-all,
     .mail-list-header:not([data-searching]) .mail-search,
-    .mail-list-header:not([data-searching]) .mail-filter-unread,
     .mail-list-header .mail-layout-picker,
-    .mail-list-header[data-searching] :is(.mail-mailboxes-button, .mail-list-heading, .mail-search-open, .mail-sync-button, .mail-compose-icon),
+    .mail-list-header[data-searching] :is(.mail-mailboxes-button, .mail-list-title, .mail-search-open, .mail-sync-button, .mail-compose-icon),
     .mail-list-header[data-selecting] :is(.mail-mailboxes-button, .mail-search-open) {
       display: none;
     }

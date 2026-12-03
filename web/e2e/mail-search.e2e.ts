@@ -189,11 +189,18 @@ test('keeps search and filters in one row above the list, with Trash and Spam on
   const listPane = page.getByTestId('mail-list-pane');
   await expect(listPane.getByRole('button', { name: /Your November invoice/ })).toBeVisible();
 
-  // With no filter set, search, Unread, Filter, the layouts and Sync share one row.
+  // With no filter set, the folder's name, search, Filter, the layouts and
+  // Sync share one row, and nothing sits left of the name.
+  const header = listPane.locator('.mail-list-header');
   const search = listPane.getByRole('searchbox', { name: 'Search mail' });
   await expect(search).toHaveAttribute('placeholder', 'Search mail');
-  const unread = listPane.getByRole('button', { name: 'Unread only' });
+  const heading = listPane.getByRole('heading', { name: 'Inbox', exact: true });
+  await expect(heading).toBeVisible();
+  await expect(header.locator('.mail-list-count')).toHaveText('1 unread');
+  await expect(listPane.getByRole('checkbox', { name: 'Select all in view' })).toBeHidden();
+  await expect(listPane.getByRole('button', { name: 'Unread only' })).toHaveCount(0);
   const filter = listPane.getByRole('button', { name: 'Filter', exact: true });
+  const layout = listPane.getByRole('button', { name: 'Reading layout' });
   const sync = listPane.getByRole('button', { name: 'Sync now' });
   const middle = async (locator: typeof search) => {
     const box = await locator.boundingBox();
@@ -201,42 +208,68 @@ test('keeps search and filters in one row above the list, with Trash and Spam on
     return Math.round(box!.y + box!.height / 2);
   };
   const row = await middle(search);
-  for (const control of [unread, filter, listPane.getByRole('button', { name: 'Reading layout' }), sync]) {
+  for (const control of [heading, filter, layout, sync]) {
     expect(Math.abs(await middle(control) - row)).toBeLessThanOrEqual(2);
   }
+  const headerBox = (await header.boundingBox())!;
+  expect((await heading.boundingBox())!.x - headerBox.x).toBeLessThanOrEqual(20);
   await expect(listPane.getByRole('list', { name: 'Filters in use' })).toHaveCount(0);
 
+  // Clicking into the search widens it over the name, layout and sync.
+  const narrow = (await search.boundingBox())!.width;
+  await search.click();
+  await expect(heading).toBeHidden();
+  await expect(layout).toBeHidden();
+  await expect(filter).toBeVisible();
+  expect((await search.boundingBox())!.width).toBeGreaterThan(narrow + 100);
+  // Empty, it folds away again when focus leaves it.
+  await page.keyboard.press('Escape');
+  await expect(heading).toBeVisible();
+  await expect(sync).toBeVisible();
+
   // The layout button names itself on hover.
-  await listPane.getByRole('button', { name: 'Reading layout' }).hover();
+  await layout.hover();
   await expect(page.locator('.ui-tooltip')).toHaveText('Reading layout');
 
-  // Outside a search, Filter offers no Trash and Spam.
+  // Outside a search, Filter offers Unread, Flagged and Has attachment, but no Trash and Spam.
   await filter.click();
   const filters = page.getByTestId('mail-filter');
+  await expect(filters.getByRole('checkbox')).toHaveCount(3);
+  await expect(filters.getByRole('checkbox', { name: 'Unread' })).toBeVisible();
   await expect(filters.getByRole('checkbox', { name: 'Flagged' })).toBeVisible();
   await expect(filters.getByRole('checkbox', { name: 'Has attachment' })).toBeVisible();
   await expect(filters.getByRole('checkbox', { name: 'Include Trash and Spam' })).toHaveCount(0);
   await page.keyboard.press('Escape');
   await expect(filters).toBeHidden();
 
-  // Unread is one click, and the search has exactly one clear button.
-  await search.fill('invoice');
-  await unread.click();
-  await expect(unread).toHaveAttribute('aria-pressed', 'true');
-  await expect(search).toHaveValue('invoice is:unread');
+  // Unread from Filter shows as a removable chip under the header, and the
+  // result count stays in view.
+  await filter.click();
+  await filters.getByRole('checkbox', { name: 'Unread' }).check();
+  await page.keyboard.press('Escape');
+  await expect(search).toHaveValue('is:unread');
+  const inUse = listPane.getByRole('list', { name: 'Filters in use' });
+  await expect(inUse.getByRole('button')).toHaveText(['Unread']);
   const results = page.getByTestId('mail-search-results');
   await expect(results.getByRole('status')).toHaveText('1 matching message');
+  await expect(results.getByRole('status')).toBeInViewport();
+  expect((await inUse.boundingBox())!.y).toBeGreaterThanOrEqual(headerBox.y + headerBox.height - 1);
   await expect(results.getByRole('button', { name: /Your November invoice/ })).toBeVisible();
+  await inUse.getByRole('button', { name: 'Remove filter: Unread' }).click();
+  await expect(search).toHaveValue('');
+  await expect(inUse).toHaveCount(0);
+  await expect(results).toHaveCount(0);
+
+  // The search has exactly one clear button.
+  await search.fill('invoice');
+  await expect(results.getByRole('status')).toHaveText('2 matching messages');
   await expect(listPane.getByRole('button', { name: 'Clear search' })).toHaveCount(1);
-  await unread.click();
-  await expect(unread).toHaveAttribute('aria-pressed', 'false');
 
   // While searching, Trash and Spam are a choice, and a set filter shows as a chip.
   await filter.click();
   await filters.getByRole('checkbox', { name: 'Include Trash and Spam' }).check();
   await expect(results.getByRole('status')).toHaveText('3 matching messages');
   await page.keyboard.press('Escape');
-  const inUse = listPane.getByRole('list', { name: 'Filters in use' });
   await expect(inUse.getByRole('button')).toHaveText(['Include Trash and Spam']);
   await inUse.getByRole('button', { name: 'Remove filter: Include Trash and Spam' }).click();
   await expect(search).toHaveValue('invoice');

@@ -79,7 +79,7 @@ test.describe('Notes', () => {
     await page.goto('/notes');
     const tree = page.getByRole('navigation', { name: 'Note Folders' });
     await tree.getByRole('button', { name: 'Projects', exact: true }).click();
-    await tree.getByRole('link', { name: 'Plan', exact: true }).click();
+    await page.getByRole('navigation', { name: 'Notes list' }).getByRole('link', { name: /^Plan/ }).click();
     const editor = page.getByTestId('markdown-editor');
     await expect(editor).toContainText('A short note.');
     await expect(page.getByTestId('navigation-rail')).toHaveAttribute('data-expanded', 'false');

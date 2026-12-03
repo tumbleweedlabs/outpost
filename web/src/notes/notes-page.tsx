@@ -9,7 +9,6 @@ import { IconButton } from '../components/ui/icon-button';
 import { Popover } from '../components/ui/popover';
 import { showToast } from '../components/ui/toast';
 import { isIndexing, useListing } from '../drive/listing';
-import { DriveOrganizeDialog, runDriveAction } from '../drive/organize';
 import { canTransferTo } from '../drive/transfer';
 import { useDriveUploads } from '../drive/uploads';
 import { PillarLayout } from '../shell/pillar-frame';
@@ -20,6 +19,7 @@ import {
 } from './api';
 import type { NoteMenuActions } from './note-actions';
 import { NotesFolderPane } from './folder-pane';
+import { moveNoteWithUndo, NoteMoveDialog } from './move-dialog';
 import { NoteRows, type FolderNavigation, type NotesView } from './navigation';
 import { NoteEditorPane, type NoteEditorHandle } from './note-editor-pane';
 import { NotesViewMenu, useNotesPreferences } from './preferences';
@@ -144,8 +144,7 @@ export function NotesPage({ userID, search }: { userID: string; search: NoteSear
 
   const dropMove = useMutation({
     mutationFn: ({ note, folder }: { note: ListedNote; folder: NoteFolder }) =>
-      runDriveAction({ kind: 'move', items: [note] }, folder.id),
-    onSuccess: refresh,
+      moveNoteWithUndo({ note, destination: folder.id, destinationName: folder.name, after: refresh }),
   });
 
   function openNote(id: string, replace = false) {
@@ -402,12 +401,8 @@ export function NotesPage({ userID, search }: { userID: string; search: NoteSear
             void navigate({ to: '/notes/$noteId', params: { noteId: note.id }, search: { in: search.in } });
           },
         }} />}
-      {moving && <DriveOrganizeDialog userID={userID} action={{ kind: 'move', items: [moving] }}
-        close={() => setMoving(undefined)} refresh={refresh}
-        submit={async (_, destination) => {
-          await runDriveAction({ kind: 'move', items: [moving] }, destination);
-          await refresh();
-        }} />}
+      {moving && <NoteMoveDialog userID={userID} note={moving} close={() => setMoving(undefined)}
+        move={(destination, destinationName) => moveNoteWithUndo({ note: moving, destination, destinationName, after: refresh })} />}
       <Outlet />
     </PillarLayout>
   );

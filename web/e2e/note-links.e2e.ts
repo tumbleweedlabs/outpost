@@ -83,11 +83,10 @@ test('updates incoming links on rename and move and honors the Notes preference'
   await expect.poll(() => readFile(sourcePath, 'utf8')).toBe(renamed);
 
   await page.getByRole('button', { name: 'Move note' }).click();
-  const move = page.getByRole('dialog', { name: 'Move to folder' });
-  await move.getByRole('button', { name: 'Notes', exact: true }).click();
-  await move.getByRole('button', { name: 'Archive', exact: true }).click();
-  await move.getByRole('button', { name: 'Move here' }).click();
-  await expect(page.getByRole('status').filter({ hasText: 'Updated 1 link.' })).toBeVisible();
+  const move = page.getByRole('dialog', { name: 'Move note' });
+  await move.getByRole('radiogroup').getByText('Archive', { exact: true }).click();
+  await move.getByRole('button', { name: 'Move', exact: true }).click();
+  await expect(page.getByTestId('toast').filter({ hasText: 'Updated 1 link.' })).toBeVisible();
   await expect(page.getByTestId('note-path')).toContainText('Archive/Renamed.md');
   const updated = renamed.replace('Renamed.md', 'Archive/Renamed.md');
   await expect.poll(() => readFile(sourcePath, 'utf8')).toBe(updated);
