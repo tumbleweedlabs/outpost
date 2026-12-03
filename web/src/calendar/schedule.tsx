@@ -120,7 +120,7 @@ export function TimeGrid({ days, events, today, format, busy, onEvent, selected,
   }, []);
 
   const strips = layoutDayStrips(events, days);
-  const { handlers, start: startDrag, preview, clickSlot } = useTimeGridDrag({ enabled: !busy, canCreate, onCreate, onChange });
+  const { handlers, start: startDrag, preview } = useTimeGridDrag({ enabled: !busy, canCreate, onCreate, onChange });
   function handleFor(item: ScheduleItem) {
     if ('contactID' in item || item.calendar.read_only || item.event.start_zone || item.event.end_zone ||
       (item.event.recurring && !item.event.recurrence_id)) return;
@@ -162,8 +162,7 @@ export function TimeGrid({ days, events, today, format, busy, onEvent, selected,
               data-calendar-day={day} data-can-create={canCreate && !busy || undefined} data-today={day === today || undefined}
               onPointerDown={(event) => {
                 if (canCreate && event.target === event.currentTarget) startDrag(event, { kind: 'create' });
-              }}
-              onClick={clickSlot}>
+              }}>
               {blocks.map(({ item, start, end, column, columns, indent }) => <EventButton key={occurrenceKey(item)}
                 {...{ item, format, busy, onEvent, selected }} onDrag={handleFor(item)} showTime={end - start >= 45}
                 showRepeats={end - start >= 75} style={{
