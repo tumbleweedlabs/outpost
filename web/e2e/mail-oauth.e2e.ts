@@ -123,4 +123,7 @@ test('asks a paused Microsoft 365 account to sign in again and confirms when it 
   await warning.getByRole('button', { name: 'Sign in with Microsoft' }).click();
   await expect(page.getByText('Signed in again. Sync is starting.')).toBeVisible();
   expect(started).toEqual({ account_id: account.id, login_hint: account.email });
+  // The page keeps refetching the account list; let a fetch still in flight
+  // when the test ends finish quietly.
+  await page.unrouteAll({ behavior: 'ignoreErrors' });
 });
