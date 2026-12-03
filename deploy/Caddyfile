@@ -9,7 +9,7 @@
 # CalDAV / CardDAV methods, streams SSE (text/event-stream) without buffering,
 # and imposes no request body size cap on large Drive uploads.
 
-{$OUTPOST_DOMAIN:outpost.example.com} {
+{$OUTPOST_DOMAIN} {
 	# Uncomment on a dedicated public domain once HTTPS is verified:
 	# header Strict-Transport-Security "max-age=31536000"
 

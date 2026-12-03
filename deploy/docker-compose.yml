@@ -26,7 +26,7 @@ services:
       - "8080"
     environment:
       OUTPOST_DATA_DIR: "/var/lib/outpost"
-      OUTPOST_PUBLIC_URL: "${OUTPOST_PUBLIC_URL:-https://${OUTPOST_DOMAIN:-outpost.example.com}}"
+      OUTPOST_PUBLIC_URL: "${OUTPOST_PUBLIC_URL:-https://${OUTPOST_DOMAIN:?Set OUTPOST_DOMAIN in .env (for example outpost.example.com)}}"
       # Outpost only listens on the private bridge network shared with Caddy.
       # Docker allocates Compose bridge subnets from private ranges; narrow this
       # to Caddy's exact subnet or IP if other containers join this network.
@@ -49,7 +49,7 @@ services:
       - "${OUTPOST_HTTPS_PORT:-443}:443"
       - "${OUTPOST_HTTPS_PORT:-443}:443/udp"
     environment:
-      OUTPOST_DOMAIN: "${OUTPOST_DOMAIN:-outpost.example.com}"
+      OUTPOST_DOMAIN: "${OUTPOST_DOMAIN:?Set OUTPOST_DOMAIN in .env (for example outpost.example.com)}"
     volumes:
       - ./Caddyfile:/etc/caddy/Caddyfile:ro
       - caddy-data:/data

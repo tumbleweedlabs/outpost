@@ -94,12 +94,12 @@ validate_compose() {
     set +e
     out=$(env \
         -u OUTPOST_IMAGE \
-        -u OUTPOST_DOMAIN \
         -u OUTPOST_PUBLIC_URL \
         -u OUTPOST_TRUSTED_PROXIES \
         -u OUTPOST_HTTP_PORT \
         -u OUTPOST_HTTPS_PORT \
         -u CADDY_IMAGE \
+        OUTPOST_DOMAIN=outpost.example.com \
         docker compose --env-file /dev/null -f "$compose_file" config --quiet 2>&1)
     status=$?
     set -e

@@ -298,6 +298,11 @@ test_validates_repo_deploy_files() {
     if docker compose version >/dev/null 2>&1; then
         assert_contains "$out" "compose: ok"
         assert_not_contains "$out" "compose: skipped"
+        # Reference Compose must refuse to start when OUTPOST_DOMAIN is unset.
+        if missing_out=$(env -u OUTPOST_DOMAIN docker compose --env-file /dev/null -f "$root/deploy/docker-compose.yml" config --quiet 2>&1); then
+            fail "deploy/docker-compose.yml accepted an unset OUTPOST_DOMAIN"
+        fi
+        assert_contains "$missing_out" "OUTPOST_DOMAIN"
     fi
     if command -v systemd-analyze >/dev/null 2>&1; then
         assert_contains "$out" "systemd: ok"
@@ -318,6 +323,7 @@ test_validates_repo_deploy_files() {
     grep -q 'OUTPOST_DATA_DIR' "$root/deploy/systemd/outpost.service" || fail "OUTPOST_DATA_DIR missing from deploy/systemd/outpost.service"
     grep -q 'OUTPOST_LISTEN_ADDR' "$root/deploy/systemd/outpost.service" || fail "OUTPOST_LISTEN_ADDR missing from deploy/systemd/outpost.service"
     grep -q 'User=outpost' "$root/deploy/systemd/outpost.service" || fail "User=outpost missing from deploy/systemd/outpost.service"
+    grep -q 'SystemCallErrorNumber=EPERM' "$root/deploy/systemd/outpost.service" || fail "SystemCallErrorNumber=EPERM missing from deploy/systemd/outpost.service"
 }
 
 lint
