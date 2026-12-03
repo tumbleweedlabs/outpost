@@ -3182,6 +3182,21 @@
         ],
         "type": "object"
       },
+      "DiscoverMailServersInputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "email": {
+            "description": "Email address whose domain is looked up.",
+            "maxLength": 320,
+            "minLength": 3,
+            "type": "string"
+          }
+        },
+        "required": [
+          "email"
+        ],
+        "type": "object"
+      },
       "DiscoveredAddressBook": {
         "additionalProperties": false,
         "properties": {
@@ -3222,6 +3237,59 @@
         "required": [
           "href",
           "name"
+        ],
+        "type": "object"
+      },
+      "DiscoveredMailServer": {
+        "additionalProperties": false,
+        "properties": {
+          "host": {
+            "description": "Server host name.",
+            "type": "string"
+          },
+          "port": {
+            "description": "Server TCP port.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "protocol": {
+            "description": "imap or pop3 for incoming mail, smtp for outgoing.",
+            "enum": [
+              "imap",
+              "pop3",
+              "smtp"
+            ],
+            "type": "string"
+          },
+          "security": {
+            "description": "tls connects with TLS from the start; starttls upgrades a plain connection.",
+            "enum": [
+              "tls",
+              "starttls"
+            ],
+            "type": "string"
+          },
+          "source": {
+            "description": "autoconfig is the domain's published config file, srv its DNS SRV records (RFC 6186), guess a common host name that answered.",
+            "enum": [
+              "autoconfig",
+              "srv",
+              "guess"
+            ],
+            "type": "string"
+          },
+          "username": {
+            "description": "Login name the provider expects, usually the email address.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "protocol",
+          "host",
+          "port",
+          "security",
+          "username",
+          "source"
         ],
         "type": "object"
       },
@@ -7076,6 +7144,25 @@
           "items",
           "next_cursor",
           "has_more"
+        ],
+        "type": "object"
+      },
+      "MailServerDiscovery": {
+        "additionalProperties": false,
+        "properties": {
+          "found": {
+            "description": "True when an incoming server was found.",
+            "type": "boolean"
+          },
+          "incoming": {
+            "$ref": "#/components/schemas/DiscoveredMailServer"
+          },
+          "outgoing": {
+            "$ref": "#/components/schemas/DiscoveredMailServer"
+          }
+        },
+        "required": [
+          "found"
         ],
         "type": "object"
       },
@@ -30722,6 +30809,152 @@
           }
         ],
         "summary": "Connect a new Mail Account to the authenticated Workspace",
+        "tags": [
+          "Mail"
+        ]
+      }
+    },
+    "/api/v1/mail/accounts/discover": {
+      "post": {
+        "operationId": "discoverMailServers",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DiscoverMailServersInputBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MailServerDiscovery"
+                }
+              }
+            },
+            "description": "OK",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "412": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Precondition Failed"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "429": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Too Many Requests"
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "oauthBearer": []
+          }
+        ],
+        "summary": "Look up the incoming and outgoing mail servers for an email address",
         "tags": [
           "Mail"
         ]
