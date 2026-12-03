@@ -1,0 +1,95 @@
+/*
+ * Popover: a small panel anchored to a button or to a rectangle on screen.
+ * It flips to the other side when there is no room, closes on Escape or a
+ * click outside, and gives focus back to whatever opened it.
+ *
+ * Anchored to a trigger (uncontrolled):
+ *
+ *   <Popover label="Snooze until" trigger={<button type="button">Snooze</button>}>
+ *     ...content...
+ *   </Popover>
+ *
+ * Anchored to a rectangle, such as a calendar slot (controlled):
+ *
+ *   <Popover label="New event" open={!!slot} onOpenChange={(open) => !open && setSlot(null)}
+ *     anchor={slot?.rect} side="right">...</Popover>
+ *
+ * `anchor` takes a DOMRect, an element, or a function returning either.
+ * `label` names the panel for screen readers; `title` also shows it as a
+ * heading. `close` is passed to a function child, for buttons inside:
+ * `{(close) => <button onClick={close}>Done</button>}`. `testID` sets
+ * data-testid on the panel. On phone it keeps the same anchoring; use Sheet
+ * for anything larger than a short form.
+ */
+import { Popover as BasePopover } from '@base-ui/react/popover';
+import { useMemo, useRef, useState, type ReactElement, type ReactNode, type RefObject } from 'react';
+import './popover.css';
+
+type Anchor = DOMRect | Element | (() => DOMRect | Element | null | undefined);
+
+interface PopoverProps {
+  label: string;
+  title?: string;
+  /** The button that opens it. Omit when anchoring to `anchor`. */
+  trigger?: ReactElement;
+  anchor?: Anchor | null;
+  open?: boolean;
+  onOpenChange?: (open: boolean) => void;
+  side?: 'top' | 'bottom' | 'left' | 'right';
+  align?: 'start' | 'center' | 'end';
+  /** Where focus goes when it opens. Defaults to the first focusable element. */
+  initialFocus?: RefObject<HTMLElement | null>;
+  /** Where focus returns when it closes. Defaults to the trigger, or what had focus before. */
+  finalFocus?: RefObject<HTMLElement | null>;
+  testID?: string;
+  className?: string;
+  children: ReactNode | ((close: () => void) => ReactNode);
+}
+
+function virtualAnchor(anchor: Anchor | null | undefined) {
+  if (!anchor) return undefined;
+  const resolve = () => {
+    const value = typeof anchor === 'function' ? anchor() : anchor;
+    return value instanceof Element ? value.getBoundingClientRect() : value ?? new DOMRect();
+  };
+  return { getBoundingClientRect: resolve };
+}
+
+export function Popover({
+  label, title, trigger, anchor, open, onOpenChange, side = 'bottom', align = 'start',
+  initialFocus, finalFocus, testID, className, children,
+}: PopoverProps) {
+  const [uncontrolled, setUncontrolled] = useState(false);
+  const isOpen = open ?? uncontrolled;
+  // Opened from a rectangle, there is no trigger to return focus to, so focus
+  // goes back to whatever had it when the popover opened. It is read during
+  // render, before the popup takes focus.
+  const opener = useRef<HTMLElement | null>(null);
+  const wasOpen = useRef(false);
+  if (isOpen && !wasOpen.current && !trigger) {
+    opener.current = document.activeElement instanceof HTMLElement && document.activeElement !== document.body ? document.activeElement : null;
+  }
+  wasOpen.current = isOpen;
+  const setOpen = (next: boolean) => {
+    if (open === undefined) setUncontrolled(next);
+    onOpenChange?.(next);
+  };
+  const positioned = useMemo(() => virtualAnchor(anchor), [anchor]);
+  const close = () => setOpen(false);
+  return (
+    <BasePopover.Root open={isOpen} onOpenChange={setOpen}>
+      {trigger && <BasePopover.Trigger render={trigger} />}
+      <BasePopover.Portal>
+        <BasePopover.Positioner className="popover-positioner" side={side} align={align} sideOffset={6}
+          anchor={positioned} collisionPadding={8}>
+          <BasePopover.Popup className={'popover' + (className ? ' ' + className : '')} aria-label={title ? undefined : label}
+            data-testid={testID} initialFocus={initialFocus}
+            finalFocus={finalFocus ?? (trigger ? undefined : opener)}>
+            {title && <BasePopover.Title className="popover-title">{title}</BasePopover.Title>}
+            {typeof children === 'function' ? children(close) : children}
+          </BasePopover.Popup>
+        </BasePopover.Positioner>
+      </BasePopover.Portal>
+    </BasePopover.Root>
+  );
+}

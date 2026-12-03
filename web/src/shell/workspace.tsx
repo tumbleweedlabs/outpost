@@ -19,6 +19,7 @@ import { validateNext } from '../routing/next';
 import { WorkspaceStorageNotice } from '../settings/storage';
 import { configuredShortcuts, shortcutBinding, type ShortcutActionId } from '../shortcuts/registry';
 import { useShortcuts } from '../shortcuts/use-shortcuts';
+import { ToastHost } from '../components/ui/toast';
 import { CommandPalette, ShortcutGuide, type PaletteEntry } from './overlays';
 import { pillars } from './pillars';
 import { Rail } from './rail';
@@ -178,6 +179,7 @@ function WorkspaceChrome({ user }: { user: User }) {
           {overlay === 'palette' && <CommandPalette entries={entries} userID={user.id}
             canSearchDrive={!!capabilities?.features.drive} canSearchContacts={!!capabilities?.features.contacts}
             canSearchCalendar={!!capabilities?.features.calendar} canSearchMail={!!capabilities?.features.mail} calendarTimezone={prefs?.calendar_timezone} close={() => setOverlay(null)} />}
+          <ToastHost shortcuts={shortcuts} />
           {overlay === 'shortcuts' && <ShortcutGuide shortcuts={shortcuts} close={() => setOverlay(null)} />}
         </div>
       </DriveUploads>

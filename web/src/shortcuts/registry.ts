@@ -4,6 +4,7 @@ export type ShortcutActionId =
   | 'shell.toggleRail'
   | 'shell.focusFilter'
   | 'shell.cheatSheet'
+  | 'shell.undo'
   | 'nav.email'
   | 'nav.drive'
   | 'nav.notes'
@@ -87,6 +88,7 @@ export function isScopeActive(scope: ShortcutScope, activePillar: PillarShortcut
 export const shortcuts: readonly ShortcutDefinition[] = [
   { id: 'palette.open', label: 'Search and commands', scope: 'Global', description: 'Open the command palette', binding: 'mod+k' },
   { id: 'shell.cheatSheet', label: 'Keyboard shortcuts', scope: 'Global', description: 'Open the shortcut guide', binding: '?' },
+  { id: 'shell.undo', label: 'Undo', scope: 'Global', description: 'Undo the action in the latest notice', binding: 'z' },
   { id: 'shell.toggleSidebar', label: 'Toggle sidebar', scope: 'Shell', description: 'Show or hide the pillar sidebar', binding: '[' },
   { id: 'shell.toggleRail', label: 'Toggle navigation rail', scope: 'Shell', description: 'Show or hide navigation labels', binding: '\\' },
   { id: 'shell.focusFilter', label: 'Focus filter', scope: 'Shell', description: 'Focus the current pillar’s filter', binding: '/' },

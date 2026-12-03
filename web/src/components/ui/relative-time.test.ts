@@ -1,0 +1,41 @@
+import { describe, expect, it } from 'vitest';
+import { keyChipStrokes, keyChipText } from './key-chips';
+import { formatRelativeTime } from './relative-time';
+
+describe('formatRelativeTime', () => {
+  const now = new Date(2026, 2, 12, 15, 0, 0); // Thursday 12 March 2026, 15:00
+  const at = (offsetMs: number) => new Date(now.getTime() + offsetMs);
+  const cases: [string, Date, string][] = [
+    ['seconds ago', at(-20_000), 'Just now'],
+    ['minutes ago', at(-2 * 60_000), '2 minutes ago'],
+    ['hours ago today', at(-3 * 3_600_000), '3 hours ago'],
+    ['yesterday', new Date(2026, 2, 11, 9, 0), 'Yesterday'],
+    ['this week', new Date(2026, 2, 9, 9, 0), 'Monday'],
+    ['this year', new Date(2026, 0, 4, 9, 0), 'Jan 4'],
+    ['an earlier year', new Date(2024, 11, 24, 9, 0), 'Dec 24, 2024'],
+    ['in a few minutes', at(5 * 60_000), 'In 5 minutes'],
+    ['tomorrow', new Date(2026, 2, 13, 9, 0), 'Tomorrow'],
+  ];
+  for (const [name, date, label] of cases) {
+    it(name, () => expect(formatRelativeTime(date, now, 'en-US')).toBe(label));
+  }
+});
+
+describe('keyChipStrokes', () => {
+  it('splits a modifier stroke', () => {
+    expect(keyChipStrokes('mod+k', false)).toEqual([['Ctrl', 'K']]);
+    expect(keyChipStrokes('mod+k', true)).toEqual([['⌘', 'K']]);
+  });
+  it('splits a chord into strokes', () => {
+    expect(keyChipStrokes('g e', false)).toEqual([['G'], ['E']]);
+  });
+  it('names arrows and keeps symbols', () => {
+    expect(keyChipStrokes('shift+arrowleft', false)).toEqual([['Shift', '←']]);
+    expect(keyChipStrokes('?', false)).toEqual([['?']]);
+    expect(keyChipStrokes('mod++', false)).toEqual([['Ctrl', '+']]);
+  });
+  it('reads as text', () => {
+    expect(keyChipText('g e')).toBe('G then E');
+    expect(keyChipText('')).toBe('');
+  });
+});

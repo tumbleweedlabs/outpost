@@ -52,10 +52,10 @@ describe('workspace shortcuts', () => {
   it('keeps valid swaps and falls back for conflicting saved bindings', () => {
     const definitions = configuredShortcuts({
       'nav.drive': 'g e', 'nav.email': 'g d',
-      'nav.notes': 'z', 'nav.contacts': 'z', 'nav.settings': 'y s',
+      'nav.notes': 'q', 'nav.contacts': 'q', 'nav.settings': 'y s',
     });
     const matcher = createShortcutMatcher(definitions);
-    expect(matcher.press('z', 0)).toBeNull();
+    expect(matcher.press('q', 0)).toBeNull();
     matcher.press('g', 100);
     expect(matcher.press('d', 200)).toEqual({ action: 'nav.email' });
     matcher.press('g', 300);
@@ -133,14 +133,14 @@ describe('workspace shortcuts', () => {
   it('keeps cross-pillar overrides in configuredShortcuts and falls back on same-pillar or shared collisions', () => {
     const definitions = configuredShortcuts({
       'drive.details': 'c',
-      'email.compose': 'z',
-      'calendar.newEvent': 'z',
+      'email.compose': 'q',
+      'calendar.newEvent': 'q',
       'email.replyAll': 'g',
     }, shortcutsWithEmail);
     const byId = new Map(definitions.map((d) => [d.id, d.binding]));
     expect(byId.get('drive.details')).toBe('c');
-    expect(byId.get('email.compose')).toBe('z');
-    expect(byId.get('calendar.newEvent')).toBe('z');
+    expect(byId.get('email.compose')).toBe('q');
+    expect(byId.get('calendar.newEvent')).toBe('q');
     // Collides with Navigation chord prefix `g *` -> falls back to default `a`.
     expect(byId.get('email.replyAll')).toBe('a');
   });
