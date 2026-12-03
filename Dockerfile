@@ -16,8 +16,11 @@ COPY web/*.go ./web/
 COPY --from=web-build /src/web/build/ ./web/build/
 ARG TARGETOS
 ARG TARGETARCH
+ARG OUTPOST_VERSION=0.0.0-dev
 RUN CGO_ENABLED=0 GOOS="$TARGETOS" GOARCH="$TARGETARCH" GOFLAGS=-tags=webui \
-    go build -trimpath -o /outpost ./cmd/outpost
+    go build -trimpath \
+    -ldflags "-X github.com/tumbleweedlabs/outpost/internal/version.ServerVersion=${OUTPOST_VERSION:-0.0.0-dev}" \
+    -o /outpost ./cmd/outpost
 
 FROM debian:trixie-slim
 LABEL org.opencontainers.image.source="https://github.com/tumbleweedlabs/outpost" \
