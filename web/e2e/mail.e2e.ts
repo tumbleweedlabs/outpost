@@ -103,7 +103,7 @@ test('stacks Email list and reading pane below 768px', async ({ page, context, o
   await expect(readingPane.getByRole('heading', { name: 'Weekend cabin checklist & arrival times', exact: true })).toBeVisible();
 
   // Back button returns to the message list.
-  await readingPane.getByRole('button', { name: 'Back to list', exact: true }).click();
+  await readingPane.getByRole('button', { name: /^Back to / }).click();
   await expect(listPane).toBeVisible();
   await expect(readingPane).toBeHidden();
 });

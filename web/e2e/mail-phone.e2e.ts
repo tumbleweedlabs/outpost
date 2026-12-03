@@ -100,7 +100,7 @@ test('goes Mailboxes, list, message and back, keeping the list where it was', as
   // So does the arrow at the top of the message.
   await far.click();
   await expect(readingPane.getByRole('heading', { name: 'Trail note 24', exact: true })).toBeVisible();
-  await readingPane.getByRole('button', { name: 'Back to list' }).click();
+  await readingPane.getByRole('button', { name: /^Back to / }).click();
   await expect(listPane).toBeVisible();
   await expect.poll(scrollY).toBe(scrolled);
 });
@@ -212,4 +212,53 @@ test('pressing and holding a row starts selecting; taps then add rows', async ({
 
   await bulkBar.getByRole('button', { name: 'Archive', exact: true }).click();
   await expect(listPane.locator('.mail-message-row')).toHaveCount(1);
+});
+
+test('a message header keeps a long address on one line, and Back names the list', async ({ page, context, origin, fakeMail }) => {
+  await post(context, origin, '/auth/setup', admin);
+  const address = 'devon.ortiz.workshop-bench-orders@workshop-collective.example';
+  await fakeMail.deliverMessage({
+    from: `Devon Ortiz <${address}>`,
+    to: ['Alice <alice@example.test>'],
+    subject: 'Workshop bench',
+    body: 'The bench is 180 cm long.',
+  });
+  await setPreferences(context, origin, { mail_conversation_grouping: false });
+  await connectLocalBridgeMailAccount(context, origin, fakeMail, { name: 'Personal' });
+
+  await page.goto('/mail');
+  const listPane = page.getByTestId('mail-list-pane');
+  await expect(listPane.getByRole('heading', { name: 'Inbox', exact: true })).toBeVisible();
+  await listPane.getByRole('button', { name: /Workshop bench/ }).click();
+  const reading = page.getByTestId('mail-reading-pane');
+  await expect(reading.getByRole('heading', { name: 'Workshop bench', exact: true })).toBeVisible();
+
+  // The address sits on the name's line, cut short rather than wrapped, and
+  // its tooltip holds all of it.
+  const sender = reading.locator('.mail-header-sender');
+  const name = sender.getByRole('button', { name: 'Devon Ortiz', exact: true });
+  const shown = sender.locator('.mail-sender-address');
+  await expect(shown).toHaveAttribute('title', address);
+  const nameBox = (await name.boundingBox())!;
+  const addressBox = (await shown.boundingBox())!;
+  expect(addressBox.height).toBeLessThan(nameBox.height * 1.5);
+  expect(Math.abs(addressBox.y + addressBox.height / 2 - (nameBox.y + nameBox.height / 2))).toBeLessThanOrEqual(4);
+
+  // "to me" sits right under the sender.
+  const recipients = reading.getByRole('button', { name: 'to me', exact: true });
+  const toBox = (await recipients.boundingBox())!;
+  expect(toBox.y).toBeGreaterThanOrEqual(nameBox.y + nameBox.height - 2);
+  expect(toBox.y - (nameBox.y + nameBox.height)).toBeLessThanOrEqual(12);
+
+  // Reply lives in the bottom bar, and Reply all and Forward under More, so
+  // the message has no reply row of its own.
+  await expect(reading.getByRole('group', { name: 'Reply' })).toBeHidden();
+  await page.getByRole('button', { name: 'More actions' }).click();
+  await expect(page.getByRole('menuitem', { name: 'Reply all' })).toBeVisible();
+  await expect(page.getByRole('menuitem', { name: 'Forward' })).toBeVisible();
+  await page.keyboard.press('Escape');
+
+  // Back names the list it returns to.
+  await reading.getByRole('button', { name: 'Back to Inbox', exact: true }).click();
+  await expect(listPane).toBeVisible();
 });

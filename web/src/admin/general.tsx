@@ -136,7 +136,7 @@ export function General({ userID }: { userID: string }) {
             <dt>{label}</dt>
             <dd>{typeof setting.value === 'boolean' ? (setting.value ? 'Enabled' : 'Disabled') : String(setting.value)}
               {setting.managed_by_config && <small className="config-lock">Managed by config</small>}
-              {key === 'auth.login_mode' && !setting.managed_by_config && <small className="config-lock">Edit under OIDC</small>}
+              {key === 'auth.login_mode' && !setting.managed_by_config && <small className="config-lock">Edit under Sign-in &amp; security</small>}
             </dd>
           </div>;
         })}
