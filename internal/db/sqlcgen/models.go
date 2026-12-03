@@ -1023,6 +1023,12 @@ type ShareLink struct {
 	PasswordCiphertext sql.NullString `json:"password_ciphertext"`
 }
 
+type StorageWarning struct {
+	WorkspaceID      string `json:"workspace_id"`
+	ThresholdPercent int64  `json:"threshold_percent"`
+	TriggeredAt      string `json:"triggered_at"`
+}
+
 type SyncConflict struct {
 	ID           string `json:"id"`
 	WorkspaceID  string `json:"workspace_id"`
