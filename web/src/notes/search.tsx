@@ -1,10 +1,11 @@
 import { useInfiniteQuery, type InfiniteData, type QueryKey } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
-import { Search, X } from 'lucide-react';
+import { CircleHelp, Search, X } from 'lucide-react';
 import { useEffect, useId, useRef, useState } from 'react';
 import { apiClient } from '../api/client';
 import { requireData } from '../api/result';
 import type { components, operations } from '../api/schema';
+import { Popover } from '../components/ui/popover';
 import { isIndexing } from '../drive/listing';
 import { HighlightedTextView } from '../drive/search';
 
@@ -21,6 +22,8 @@ export interface NoteSearchParams {
   tag?: string;
   folder?: string;
   sort?: NoteSearchSort;
+  /** What the note list shows: `all`, or a folder ID. Not part of the search itself. */
+  in?: string;
 }
 
 export function validateNoteSearch(search: Record<string, unknown>): NoteSearchParams {
@@ -31,6 +34,7 @@ export function validateNoteSearch(search: Record<string, unknown>): NoteSearchP
   if (search.sort === 'relevance' || search.sort === 'newest' || search.sort === 'oldest' || search.sort === 'name') {
     out.sort = search.sort;
   }
+  if (typeof search.in === 'string' && search.in) out.in = search.in;
   return out;
 }
 
@@ -96,6 +100,14 @@ export function NoteSearchBox({ params, folder, live, onChange }: {
             onChange={(event) => update(event.currentTarget.value)}
             onCompositionStart={() => { composing.current = true; window.clearTimeout(timer.current); }}
             onCompositionEnd={(event) => { composing.current = false; update(event.currentTarget.value); }} />
+          <Popover label="Search tips" side="bottom" align="end" testID="notes-search-tips" trigger={
+            <button type="button" className="icon-button notes-search-help" aria-label="Search tips" title="Search tips">
+              <CircleHelp size={15} aria-hidden="true" />
+            </button>
+          }>
+            <p className="notes-search-tip">Type words to find notes that contain them.</p>
+            <p className="notes-search-tip">Filter by a property with <code>status = draft</code>.</p>
+          </Popover>
           {(draft || isNoteSearchActive(params)) && (
             <button type="button" className="icon-button drive-search-clear" aria-label="Clear search" onClick={clear}>
               <X size={15} aria-hidden="true" />
@@ -104,7 +116,7 @@ export function NoteSearchBox({ params, folder, live, onChange }: {
         </div>
         <button type="submit" className="secondary-button">Search</button>
       </form>
-      <p id={propertyHelpID} className="drive-search-summary">Filter by property with <code>status = draft</code>.</p>
+      <p id={propertyHelpID} className="sr-only">Filter by property with status = draft.</p>
       {(folder || scoped || params.tag) && <div className="drive-search-chips" role="group" aria-label="Notes search filters">
         {(folder || scoped) && <button type="button" className="drive-chip" aria-pressed={scoped}
           title={folder && (!scoped || params.folder === folder.id) ? folder.name : undefined}
