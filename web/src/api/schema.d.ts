@@ -315,6 +315,41 @@ export interface paths {
         patch: operations["patchOIDCSettings"];
         trace?: never;
     };
+    "/api/v1/admin/settings/smtp": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Outbound SMTP settings */
+        get: operations["getSMTPSettings"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /** Update Outbound SMTP settings */
+        patch: operations["patchSMTPSettings"];
+        trace?: never;
+    };
+    "/api/v1/admin/settings/smtp/test": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Send a test email to the signed-in Admin */
+        post: operations["sendSMTPTestEmail"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/admin/settings/storage": {
         parameters: {
             query?: never;
@@ -7218,6 +7253,60 @@ export interface components {
             /** Format: int64 */
             total: number;
         };
+        SMTPSettingsPatch: {
+            /** @description Bare email address used as the envelope and header From address. */
+            from_address?: string;
+            /** @description Outbound SMTP hostname or IP address. Send an empty string to disable outbound SMTP. */
+            host?: string;
+            /** @description Optional SMTP authentication password. Send an empty string to clear a stored password. */
+            password?: string;
+            /**
+             * Format: int64
+             * @description Outbound SMTP TCP port (1 to 65535).
+             */
+            port?: number;
+            /**
+             * @description Connection security mode: tls, starttls, or local_bridge (loopback-only plain TCP).
+             * @enum {string}
+             */
+            security?: "tls" | "starttls" | "local_bridge";
+            /** @description Optional SMTP authentication username. Leave empty for unauthenticated relays. */
+            username?: string;
+        };
+        SMTPSettingsView: {
+            /** @description True when both host and from_address are set. */
+            configured: boolean;
+            /** @description Effective envelope and header From email address. */
+            from_address: string;
+            /** @description Effective outbound SMTP hostname or IP address. */
+            host: string;
+            /** @description Field names overridden by OUTPOST_SMTP_* environment variables or outpost.toml. */
+            managed_fields: string[] | null;
+            /** @description True when an SMTP password is configured. */
+            password_set: boolean;
+            /**
+             * Format: int64
+             * @description Effective outbound SMTP TCP port.
+             */
+            port: number;
+            /**
+             * @description Effective connection security mode.
+             * @enum {string}
+             */
+            security: "tls" | "starttls" | "local_bridge";
+            /** @description Effective SMTP authentication username. */
+            username: string;
+        };
+        SMTPTestEmailResult: {
+            /** @description Plain-English failure summary when ok is false. */
+            error?: string;
+            /** @description True when the SMTP server accepted the test email. */
+            ok: boolean;
+            /** @description Signed-in Admin email address the test email was sent to. */
+            recipient: string;
+            /** @description Reply reported by the mail server, including any refusal code and text. */
+            server_response?: string;
+        };
         SMTPTestResult: {
             /** Format: int64 */
             max_message_bytes: number;
@@ -9930,6 +10019,145 @@ export interface operations {
             };
             /** @description Bad Gateway */
             502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    getSMTPSettings: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SMTPSettingsView"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    patchSMTPSettings: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SMTPSettingsPatch"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SMTPSettingsView"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    sendSMTPTestEmail: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SMTPTestEmailResult"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Too Many Requests */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };
