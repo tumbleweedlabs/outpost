@@ -319,7 +319,7 @@ test('moves and deletes selected Contacts with conditional writes', async ({ pag
   await page.getByRole('checkbox', { name: 'Select Ada' }).check();
   await page.getByRole('checkbox', { name: 'Select Lin' }).check();
   await expect(page.getByRole('status').filter({ hasText: '2 selected' })).toBeVisible();
-  await page.getByRole('button', { name: 'Move selected Contacts', exact: true }).click();
+  await page.getByRole('toolbar', { name: 'Selected contacts' }).getByRole('button', { name: 'Move to address book' }).click();
   const move = page.getByRole('dialog', { name: 'Move 2 Contacts' });
   const destination = move.getByLabel('Destination Address Book');
   await expect(destination.locator('option')).toHaveText(['Choose an Address Book', 'Work']);
@@ -332,7 +332,7 @@ test('moves and deletes selected Contacts with conditional writes', async ({ pag
   await page.getByRole('button', { name: 'Work', exact: true }).click();
   await page.getByRole('checkbox', { name: 'Select Ada' }).check();
   await page.getByRole('checkbox', { name: 'Select Lin' }).check();
-  const deleteSelection = page.getByRole('button', { name: 'Delete selected Contacts', exact: true });
+  const deleteSelection = page.getByRole('toolbar', { name: 'Selected contacts' }).getByRole('button', { name: 'Delete', exact: true });
   await deleteSelection.click();
   const confirm = page.getByRole('dialog', { name: 'Delete 2 Contacts from Work?' });
   await expect(confirm.getByRole('button', { name: 'Cancel' })).toBeFocused();
@@ -408,7 +408,7 @@ test('previews and imports vCards into a new Address Book and exports Contacts',
   await page.getByRole('button', { name: 'Actions for this contact' }).click();
   await download(() => page.getByRole('menuitem', { name: 'Export vCard' }).click(), 'contact.vcf');
   await page.getByRole('checkbox', { name: 'Select Ada Lovelace' }).check();
-  await download(() => page.getByRole('button', { name: 'Export selected Contacts' }).click(), 'contacts.vcf');
+  await download(() => page.getByRole('toolbar', { name: 'Selected contacts' }).getByRole('button', { name: 'Export' }).click(), 'contacts.vcf');
 
   await page.getByRole('button', { name: 'More contact actions' }).click();
   await page.getByRole('menuitem', { name: 'Import vCard' }).click();
@@ -520,10 +520,14 @@ test('merges selected Contacts only after choosing a survivor and confirming', a
   });
 
   await page.goto('/contacts');
-  const merge = page.getByRole('button', { name: 'Merge selected Contacts' });
+  const more = page.getByRole('button', { name: 'More for selected contacts' });
+  const merge = page.getByRole('menuitem', { name: 'Merge' });
   await page.getByRole('checkbox', { name: 'Select Ada Copy' }).check();
+  await more.click();
   await expect(merge).toHaveCount(0);
+  await page.keyboard.press('Escape');
   await page.getByRole('checkbox', { name: 'Select Ada Lovelace' }).check();
+  await more.click();
   await merge.click();
   const dialog = page.getByRole('dialog', { name: 'Merge Contacts' });
   const confirm = dialog.getByRole('button', { name: 'Confirm merge' });
@@ -533,7 +537,7 @@ test('merges selected Contacts only after choosing a survivor and confirming', a
   await expect(dialog.getByText('ada@home.test')).toBeVisible();
   await page.keyboard.press('Escape');
   await expect(dialog).toBeHidden();
-  await expect(merge).toBeFocused();
+  await expect(more).toBeFocused();
   await expect(page.getByRole('button', { name: 'Ada Copy', exact: true })).toBeVisible();
 
   async function addDetail(id: string, kind: 'NOTE' | 'TEL', value: string) {
@@ -548,6 +552,7 @@ test('merges selected Contacts only after choosing a survivor and confirming', a
     })).toBeOK();
   }
   await addDetail(survivor.id, 'NOTE', 'Updated elsewhere');
+  await more.click();
   await merge.click();
   await dialog.getByLabel('Contact to keep').selectOption({ label: 'Ada Lovelace' });
   await expect(dialog.getByText('This Contact changed.', { exact: false })).toBeVisible();
@@ -560,6 +565,7 @@ test('merges selected Contacts only after choosing a survivor and confirming', a
   await selectSurvivor.check();
 
   await addDetail(copy.id, 'TEL', '+15550100');
+  await more.click();
   await merge.click();
   await dialog.getByLabel('Contact to keep').selectOption({ label: 'Ada Lovelace' });
   await confirm.click();
@@ -568,6 +574,7 @@ test('merges selected Contacts only after choosing a survivor and confirming', a
   await page.getByRole('checkbox', { name: 'Select Ada Copy' }).check();
   await page.getByRole('checkbox', { name: 'Select Ada Lovelace' }).check();
 
+  await more.click();
   await merge.click();
   await expect(confirm).toBeDisabled();
   await dialog.getByLabel('Contact to keep').selectOption({ label: 'Ada Lovelace' });
@@ -862,7 +869,7 @@ test('deletes a Contact at once and Undo brings it back untouched', async ({ pag
   await page.getByRole('button', { name: 'Edit', exact: true }).click();
   await page.getByLabel('Company').fill('Analytical Engines');
   await page.getByRole('checkbox', { name: 'Select Ada Lovelace' }).check();
-  await page.getByRole('button', { name: 'Delete selected Contacts', exact: true }).click();
+  await page.getByRole('toolbar', { name: 'Selected contacts' }).getByRole('button', { name: 'Delete', exact: true }).click();
   await page.getByRole('dialog', { name: 'Delete 1 Contact from Friends?' }).getByRole('button', { name: 'Delete Contacts', exact: true }).click();
   const discard = page.getByRole('alertdialog', { name: 'Discard your changes?' });
   await discard.getByRole('button', { name: 'Keep editing' }).click();
@@ -870,7 +877,7 @@ test('deletes a Contact at once and Undo brings it back untouched', async ({ pag
   await expect(list.getByRole('button', { name: 'Ada Lovelace' })).toBeVisible();
   await expect(page.getByTestId('toast').filter({ hasText: 'Deleted' })).toHaveCount(0);
   // Discarding goes ahead, and Undo works for a delete from the selection too.
-  await page.getByRole('button', { name: 'Delete selected Contacts', exact: true }).click();
+  await page.getByRole('toolbar', { name: 'Selected contacts' }).getByRole('button', { name: 'Delete', exact: true }).click();
   await page.getByRole('dialog', { name: 'Delete 1 Contact from Friends?' }).getByRole('button', { name: 'Delete Contacts', exact: true }).click();
   await discard.getByRole('button', { name: 'Discard changes' }).click();
   await expect(list.getByRole('button', { name: 'Ada Lovelace' })).toHaveCount(0);
@@ -949,4 +956,58 @@ test('filters the Contact list in place as you type, without blanking it', async
   await search.press('Escape');
   await expect(search).toHaveValue('');
   await expect(list.getByRole('button', { name: /Ada Lovelace/ })).toBeVisible();
+});
+
+test('tidies many Contacts from the selection bar and the keyboard', async ({ page, context, origin }) => {
+  await post(context, origin, '/auth/setup', admin);
+  const book = await post<{ id: string }>(context, origin, '/address-books', { name: 'Friends' });
+  for (const [first_name, last_name] of [['Ada', 'Lovelace'], ['Alan', 'Turing'], ['Grace', 'Hopper'], ['Hedy', 'Lamarr'], ['Katherine', 'Johnson'], ['Linus', 'Torvalds']]) {
+    await post(context, origin, '/address-books/' + book.id + '/contacts', { first_name, last_name });
+  }
+  await post(context, origin, '/address-books/' + book.id + '/groups', { name: 'Neighbors' });
+
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto('/contacts');
+  for (const name of ['Ada Lovelace', 'Alan Turing', 'Grace Hopper', 'Hedy Lamarr', 'Katherine Johnson']) {
+    await page.getByRole('checkbox', { name: 'Select ' + name }).check();
+  }
+  const bar = page.getByRole('toolbar', { name: 'Selected contacts' });
+  await expect(bar.getByRole('status')).toHaveText('5 selected');
+  for (const name of ['Add to group', 'Move to address book', 'Export', 'Delete']) {
+    await expect(bar.getByRole('button', { name, exact: true })).toBeVisible();
+  }
+  // Two clicks put five Contacts in a Group.
+  await bar.getByRole('button', { name: 'Add to group' }).click();
+  await page.getByRole('menuitem', { name: 'Neighbors' }).click();
+  await expect(page.getByTestId('toast').filter({ hasText: 'Added 5 contacts to Neighbors' })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Neighbors', exact: true })).toHaveAccessibleDescription('5 members');
+  await expect(bar).toHaveCount(0);
+
+  // The arrow keys walk the list and the card follows.
+  await page.locator('body').click({ position: { x: 5, y: 5 } });
+  await page.keyboard.press('ArrowDown');
+  await expect(page.getByRole('heading', { name: 'Ada Lovelace' })).toBeVisible();
+  await page.keyboard.press('ArrowDown');
+  await expect(page.getByRole('heading', { name: 'Alan Turing' })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Alan Turing' })).toBeFocused();
+  await page.keyboard.press('ArrowUp');
+  await expect(page.getByRole('heading', { name: 'Ada Lovelace' })).toBeVisible();
+  await page.keyboard.press('e');
+  await expect(page.getByRole('form', { name: 'Edit contact' })).toBeVisible();
+  await page.getByRole('button', { name: 'Cancel', exact: true }).click();
+  await page.keyboard.press('n');
+  await expect(page.getByRole('form', { name: 'New contact' })).toBeVisible();
+  await page.getByRole('button', { name: 'Cancel', exact: true }).click();
+  await page.keyboard.press('/');
+  await expect(page.getByRole('searchbox', { name: 'Search Contacts' })).toBeFocused();
+  await page.keyboard.press('Escape');
+  await page.locator('body').click({ position: { x: 5, y: 5 } });
+
+  // Every Contacts shortcut is in the guide.
+  await page.keyboard.press('?');
+  const guide = page.getByTestId('shortcut-guide');
+  const contacts = guide.locator('section').filter({ has: page.getByRole('heading', { name: 'Contacts' }) });
+  for (const label of ['Next contact', 'Previous contact', 'New contact', 'Edit contact', 'Open the focused contact']) {
+    await expect(contacts.getByText(label, { exact: true })).toBeVisible();
+  }
 });

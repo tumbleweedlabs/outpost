@@ -7,7 +7,7 @@ export function Menu({ trigger, children, side = 'right', align = 'end', onOpenC
   onOpenChange?: (open: boolean) => void;
   /** The popup's accessible name, when the trigger's own name does not fit it. */
   label?: string;
-  /** Where focus goes as the menu closes; the trigger by default. */
+  /** Where focus goes as the menu closes, when not back to its trigger (Base UI's `finalFocus`). */
   finalFocus?: ComponentProps<typeof BaseMenu.Popup>['finalFocus'];
 }) {
   return (

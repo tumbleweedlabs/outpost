@@ -922,3 +922,54 @@
   }
 }
 }
+
+/* With rows checked, one bar holds what you can do with them. */
+@layer components.contacts {
+  .contact-bulk-bar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: .375rem;
+    margin-block-end: .5rem;
+    padding: .375rem .375rem .375rem .75rem;
+    border: 1px solid var(--selection-border);
+    border-radius: .75rem;
+    background: var(--selection-bg);
+  }
+  /* The count, More and Clear on top; the actions on a row of their own. */
+  .contact-bulk-bar > p[role="status"] {
+    flex: 1 0 auto;
+    margin: 0;
+    font-size: .875rem;
+    font-weight: 600;
+  }
+  .contact-bulk-bar > .contact-bulk-button {
+    order: 1;
+  }
+  .contact-bulk-bar > .contact-bulk-note, .contact-bulk-bar > [role="alert"] {
+    order: 2;
+  }
+  .contact-bulk-break {
+    order: 1;
+    flex-basis: 100%;
+  }
+  .contacts-surface .contact-bulk-button {
+    display: inline-flex;
+    align-items: center;
+    gap: .375rem;
+    min-height: 2rem;
+    padding-inline: .5rem;
+    border-radius: 999px;
+    font-size: .8125rem;
+    white-space: nowrap;
+  }
+  .contacts-surface .contact-bulk-button[data-tone="danger"] {
+    color: var(--status-err);
+  }
+  .contact-bulk-note {
+    flex-basis: 100%;
+    margin: 0;
+    font-size: .8125rem;
+    color: var(--text-muted);
+  }
+}

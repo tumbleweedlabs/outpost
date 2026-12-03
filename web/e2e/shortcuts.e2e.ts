@@ -22,10 +22,10 @@ test.describe('per-pillar keyboard shortcuts', () => {
     const shellSidebar = shellGroup.getByLabel('Toggle sidebar', { exact: true });
 
     await expect(driveDetails).toHaveValue('i');
-    await expect(calendarNewEvent).toHaveValue('c');
+    await expect(calendarNewEvent).toHaveValue('n');
 
     // Same-pillar conflict is rejected.
-    await calendarToday.fill('c');
+    await calendarToday.fill('n');
     await expect(calendarToday).toHaveAttribute('aria-invalid', 'true');
     await expect(calendarToday).toHaveAccessibleDescription(/Conflicts with “New event”/);
     await expect(saveButton).toBeDisabled();
@@ -33,7 +33,7 @@ test.describe('per-pillar keyboard shortcuts', () => {
     await expect(calendarToday).toHaveValue('t');
 
     // Shell shortcuts still conflict with pillar shortcuts.
-    await shellSidebar.fill('c');
+    await shellSidebar.fill('n');
     await expect(shellSidebar).toHaveAttribute('aria-invalid', 'true');
     await expect(shellSidebar).toHaveAccessibleDescription(/Conflicts with “New event”/);
     await expect(saveButton).toBeDisabled();
@@ -51,8 +51,8 @@ test.describe('per-pillar keyboard shortcuts', () => {
     await expect(driveDetails).toHaveAccessibleDescription(/Conflicts with/);
     await expect(saveButton).toBeDisabled();
 
-    // Two different pillars can share the same single-key shortcut (`c`).
-    await driveDetails.fill('c');
+    // Two different pillars can share the same single-key shortcut (`n`).
+    await driveDetails.fill('n');
     await expect(driveDetails).toHaveAttribute('aria-invalid', 'false');
     await expect(calendarNewEvent).toHaveAttribute('aria-invalid', 'false');
     await expect(saveButton).toBeEnabled();
@@ -60,10 +60,10 @@ test.describe('per-pillar keyboard shortcuts', () => {
     await expect(settings.getByRole('status')).toHaveText('Shortcuts saved.');
 
     await page.reload();
-    await expect(driveDetails).toHaveValue('c');
-    await expect(calendarNewEvent).toHaveValue('c');
+    await expect(driveDetails).toHaveValue('n');
+    await expect(calendarNewEvent).toHaveValue('n');
 
-    // In Drive, pressing `c` triggers Drive's Toggle Details (not Calendar's New event),
+    // In Drive, pressing `n` triggers Drive's Toggle Details (not Calendar's New event),
     // existing Drive shortcuts keep working, and Navigation chord `g c` still takes precedence.
     await page.goto('/drive');
     await page.getByRole('table', { name: 'All files list' }).getByRole('link', { name: 'Files', exact: true }).click();
@@ -74,11 +74,11 @@ test.describe('per-pillar keyboard shortcuts', () => {
 
     const details = page.getByRole('complementary', { name: 'Details', exact: true });
     await expect(details).toHaveCount(0);
-    await page.keyboard.press('c');
+    await page.keyboard.press('n');
     await expect(details.getByRole('heading', { name: 'Details' })).toBeVisible();
     await expect(details.getByText('/Files/Reports/Budget [draft].txt', { exact: true })).toBeVisible();
     await expect(page.getByRole('dialog', { name: 'New event' })).toHaveCount(0);
-    await page.keyboard.press('c');
+    await page.keyboard.press('n');
     await expect(details).toHaveCount(0);
 
     await expect(reports.getByRole('cell', { name: '.hidden.txt', exact: true })).toHaveCount(0);
@@ -89,9 +89,9 @@ test.describe('per-pillar keyboard shortcuts', () => {
     await page.keyboard.press('c');
     await expect(page).toHaveURL(/\/calendar/);
 
-    // In Calendar, pressing `c` opens New event and existing view shortcuts keep working.
+    // In Calendar, pressing `n` opens New event and existing view shortcuts keep working.
     await expect(page.getByRole('button', { name: 'New event', exact: true })).toBeEnabled();
-    await page.keyboard.press('c');
+    await page.keyboard.press('n');
     const newEventDialog = page.getByRole('dialog', { name: 'New event' });
     await expect(newEventDialog).toBeVisible();
     await newEventDialog.getByRole('button', { name: 'Cancel', exact: true }).click();
@@ -102,12 +102,12 @@ test.describe('per-pillar keyboard shortcuts', () => {
     await page.keyboard.press('d');
     await expect(page).toHaveURL(/view=day/);
 
-    // In Email (`/mail`), Calendar and Drive shortcuts (`c`, `a`) do not fire,
+    // In Email (`/mail`), Calendar and Drive shortcuts (`n`, `a`) do not fire,
     // while Global and Navigation shortcuts keep working.
     await page.keyboard.press('g');
     await page.keyboard.press('e');
     await expect(page).toHaveURL(/\/mail$/);
-    await page.keyboard.press('c');
+    await page.keyboard.press('n');
     await page.keyboard.press('a');
     await expect(page).toHaveURL(/\/mail$/);
     await expect(page.getByRole('dialog', { name: 'New event' })).toHaveCount(0);
