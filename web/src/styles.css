@@ -14,7 +14,7 @@
  * (drive/drive.css, notes/notes.css, ...), are imported by that module, and
  * start with `@reference "../styles.css"` so `@apply` works there.
  */
-@layer components.shared, components.ui, components.mail, components.notes, components.drive, components.calendar, components.calendar-invitations, components.settings, components.shares, components.admin-system, components.admin-jobs, components.admin-audit, components.admin-backups, components.admin-smtp;
+@layer components.shared, components.ui, components.mail, components.notes, components.drive, components.calendar, components.calendar-invitations, components.settings, components.shares, components.admin-system, components.admin-jobs, components.admin-audit, components.admin-backups, components.admin-smtp, components.admin-notices;
 
 @theme {
   --font-sans: "Inter Variable", system-ui, sans-serif;

@@ -57,6 +57,8 @@ async function dragBy(page: Page, from: { x: number; y: number }, to: { x: numbe
 
 async function openWeek(page: Page, date: string) {
   await page.setViewportSize({ width: 1280, height: 850 });
+  // The grid opens an hour before now: at 9 AM it shows 8 AM to past 6 PM.
+  await page.clock.setFixedTime(new Date(date + 'T09:00:00'));
   await page.goto('/calendar?view=week&date=' + date);
   await expect(page.getByRole('region', { name: 'Timed events' })).toBeVisible();
 }
@@ -102,6 +104,7 @@ test('drags to create, move and resize Calendar events in 15-minute steps', asyn
   expect(writes).toEqual([]);
 
   // Drag across an empty slot from 14:07 to 15:20: the editor opens with 14:00–15:30.
+  await page.locator('.calendar-time-scroll').evaluate((element, top) => { element.scrollTop = top; }, 13 * 60 * minute);
   const day = (await wednesday.boundingBox())!;
   const x = day.x + day.width / 2;
   await dragBy(page, { x, y: day.y + (14 * 60 + 7) * minute }, { x, y: day.y + (15 * 60 + 20) * minute });
@@ -227,7 +230,8 @@ test('refuses a drag against an event that changed elsewhere', async ({ page, co
 
   async function dragSync(minutes: number) {
     const event = wednesday.getByRole('button', { name: 'Sync' });
-    await event.scrollIntoViewIfNeeded();
+    // Centre it, so the drag target below it is inside the grid too.
+    await event.evaluate((element) => element.scrollIntoView({ block: 'center' }));
     const box = (await event.boundingBox())!;
     const grab = { x: box.x + box.width / 2, y: box.y + 10 };
     await dragBy(page, grab, { x: grab.x, y: grab.y + minutes * minute });

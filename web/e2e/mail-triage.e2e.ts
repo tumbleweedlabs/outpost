@@ -49,6 +49,7 @@ test('triages with the keyboard, row checkboxes and the bulk bar', async ({ page
   const rows = listPane.locator('.mail-message-row');
 
   await expect(rows).toHaveCount(5);
+  await row('Alder report').click();
   await expect(openRow).toContainText('Alder report');
 
   // Shortcuts stay quiet while typing in Search Email.
@@ -166,6 +167,7 @@ test('marks spam and not spam from the reader, and offers Delete forever only in
   const accountNav = page.getByTestId('mail-sidebar').getByRole('navigation', { name: 'Mail Accounts' });
 
   await expect(rows).toHaveCount(2);
+  await rows.filter({ hasText: 'You won a canoe' }).click();
   await expect(openRow).toContainText('You won a canoe');
   const actions = readingPane.getByLabel('Message actions');
   await expect(actions.getByRole('button', { name: 'Delete forever' })).toHaveCount(0);

@@ -66,12 +66,19 @@ test.describe('Resumable Drive uploads', () => {
     }
     expect((await readdir(destination)).sort()).toEqual(['A', 'B', 'C']);
     expect(staged).toBe(true);
+    // Clearing the last result hides the pill; the profile menu still opens it.
     await tray.getByRole('button', { name: 'Clear finished', exact: true }).click();
+    await expect(tray).toHaveCount(0);
+    await expect(page.locator('#workspace-main')).toBeFocused();
+    await page.getByTestId('profile-menu').click();
+    await page.getByRole('menuitem', { name: 'Activity & uploads' }).click();
     const trayToggle = tray.getByRole('button', { name: 'Activity & Uploads', exact: true });
-    await expect(trayToggle).toHaveAttribute('aria-expanded', 'false');
+    await expect(trayToggle).toHaveAttribute('aria-expanded', 'true');
     await expect(trayToggle).toBeFocused();
-    await trayToggle.click();
     await expect(tray.getByText('No upload activity.', { exact: true })).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(tray).toHaveCount(0);
+    await expect(page.getByTestId('profile-menu')).toBeFocused();
 
     await pickFolder();
     const conflict = tray.getByRole('listitem').filter({ has: page.getByRole('button', { name: 'Skip', exact: true }) });
@@ -107,6 +114,54 @@ test.describe('Resumable Drive uploads', () => {
     for (const { folder, bytes } of examples) {
       await expect(row(`Project/${folder}/Report.txt`).getByText('Uploaded', { exact: true })).toBeVisible();
       expect(await readFile(join(destination, folder, 'Report.txt'))).toEqual(Buffer.concat([bytes, Buffer.from(' revised')]));
+    }
+  });
+
+  test('the Activity pill shows only while an upload runs and covers no control', async ({ page, context, origin }) => {
+    await page.clock.install();
+    await post(context, origin, '/auth/login', { identifier: admin.email, password: admin.password });
+    const tray = page.getByRole('complementary', { name: 'Activity and uploads' });
+    const tabBar = page.getByRole('navigation', { name: 'Workspace navigation' });
+    for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 }]) {
+      await page.setViewportSize(viewport);
+      await page.goto('/drive');
+      await page.getByRole('table', { name: 'Drive list' }).getByRole('link', { name: 'Files', exact: true }).dblclick();
+      await expect(page.getByRole('table', { name: 'Files list' })).toBeVisible();
+      await expect(tray).toHaveCount(0);
+
+      // Hold the upload so the running state can be measured.
+      let release!: () => void;
+      const held = new Promise<void>((resolve) => { release = resolve; });
+      let arrived!: () => void;
+      const started = new Promise<void>((resolve) => { arrived = resolve; });
+      await page.route((url) => url.pathname === '/api/v1/drive/items/upload', async (route) => {
+        arrived();
+        await held;
+        await route.continue();
+      }, { times: 1 });
+      const name = `Pill ${viewport.width}.txt`;
+      await page.getByLabel('Files to upload').setInputFiles({ name, mimeType: 'text/plain', buffer: Buffer.from('pill') });
+      await started;
+      const toggle = tray.getByRole('button', { name: 'Activity & Uploads', exact: true });
+      await expect(toggle).toContainText('Uploading');
+      await toggle.click();
+      await expect(toggle).toHaveAttribute('aria-expanded', 'false');
+      const pill = (await toggle.boundingBox())!;
+      expect(pill.x).toBeGreaterThanOrEqual(0);
+      expect(pill.x + pill.width).toBeLessThanOrEqual(viewport.width);
+      if (viewport.width < 768) {
+        const bar = (await tabBar.boundingBox())!;
+        expect(pill.y + pill.height).toBeLessThanOrEqual(bar.y);
+      } else {
+        expect(pill.y + pill.height).toBeLessThanOrEqual(viewport.height);
+      }
+
+      // Done: it says so, then goes away by itself once collapsed.
+      release();
+      await expect(toggle).toContainText('1 upload done');
+      await page.clock.fastForward(7_000);
+      await expect(tray).toHaveCount(0);
+      await page.unroute((url) => url.pathname === '/api/v1/drive/items/upload');
     }
   });
 
