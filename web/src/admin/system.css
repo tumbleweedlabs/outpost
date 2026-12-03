@@ -1,0 +1,333 @@
+@reference "../styles.css";
+
+@layer components.admin-system {
+  .admin-system {
+    @apply grid min-w-0 gap-5;
+    inline-size: 100%;
+    max-inline-size: 72rem;
+  }
+
+  .admin-system-panel {
+    @apply grid min-w-0 content-start gap-4;
+  }
+
+  :root[data-surface="inset"] .admin-system-panel {
+    @apply rounded-xl p-5;
+    background: var(--bg-subtle);
+    border: 1px solid var(--border-hairline);
+  }
+
+  .admin-system-header {
+    @apply flex flex-wrap items-center justify-between gap-2;
+  }
+
+  .admin-system-heading {
+    @apply flex flex-wrap items-center gap-2;
+  }
+
+  .admin-system-panel h2 {
+    @apply text-[1.15rem] font-semibold tracking-tight;
+  }
+
+  .admin-system-panel h3 {
+    @apply text-sm font-semibold tracking-tight;
+  }
+
+  .admin-system-badge {
+    @apply inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-xs font-medium;
+    background: var(--badge-bg);
+    color: var(--badge-text);
+    border: 1px solid var(--border-hairline);
+  }
+
+  .admin-system-badge[data-tone="ok"] {
+    color: var(--status-ok);
+    background: color-mix(in oklab, var(--status-ok) 12%, var(--bg-canvas));
+    border-color: color-mix(in oklab, var(--status-ok) 35%, var(--border-hairline));
+  }
+
+  .admin-system-badge[data-tone="warn"] {
+    color: var(--status-warn);
+    background: color-mix(in oklab, var(--status-warn) 12%, var(--bg-canvas));
+    border-color: color-mix(in oklab, var(--status-warn) 35%, var(--border-hairline));
+  }
+
+  .admin-system-badge[data-tone="err"] {
+    color: var(--status-err);
+    background: color-mix(in oklab, var(--status-err) 12%, var(--bg-canvas));
+    border-color: color-mix(in oklab, var(--status-err) 35%, var(--border-hairline));
+  }
+
+  .admin-system-notice {
+    @apply flex items-start gap-2 rounded-md px-3 py-2 text-xs leading-relaxed;
+    background: var(--bg-canvas);
+    border: 1px solid var(--border-hairline);
+    color: var(--text-secondary);
+  }
+
+  .admin-system-notice svg {
+    @apply mt-0.5 shrink-0;
+  }
+
+  .admin-system-cards {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(15.5rem, 100%), 1fr));
+    gap: 0.875rem;
+  }
+
+  .admin-system-card {
+    @apply grid min-w-0 content-start gap-2.5 rounded-lg p-3.5;
+    background: var(--bg-canvas);
+    border: 1px solid var(--border-hairline);
+  }
+
+  .admin-system-metrics {
+    @apply grid gap-1.5 text-sm;
+  }
+
+  .admin-system-metrics > div {
+    @apply flex items-baseline justify-between gap-2 py-1;
+    border-block-start: 1px solid var(--border-hairline);
+  }
+
+  .admin-system-metrics > div:first-child {
+    @apply pt-0;
+    border-block-start: 0;
+  }
+
+  .admin-system-metrics dt {
+    color: var(--text-secondary);
+  }
+
+  .admin-system-metrics dd {
+    @apply text-end font-medium tabular-nums;
+    overflow-wrap: anywhere;
+  }
+
+  .admin-system-status-list {
+    @apply grid gap-2 text-sm;
+  }
+
+  .admin-system-status-row {
+    @apply flex flex-wrap items-start justify-between gap-2 pt-2;
+    border-block-start: 1px solid var(--border-hairline);
+  }
+
+  .admin-system-status-row:first-child {
+    @apply pt-0;
+    border-block-start: 0;
+  }
+
+  .admin-system-status-meta {
+    @apply grid min-w-0 gap-0.5;
+  }
+
+  .admin-system-status-meta small {
+    color: var(--text-secondary);
+    overflow-wrap: anywhere;
+  }
+
+  .admin-system-charts {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(19rem, 100%), 1fr));
+    gap: 0.875rem;
+  }
+
+  .admin-system-chart-card {
+    @apply grid min-w-0 gap-2 rounded-lg p-3.5;
+    background: var(--bg-canvas);
+    border: 1px solid var(--border-hairline);
+  }
+
+  .admin-system-chart-header {
+    @apply flex flex-wrap items-baseline justify-between gap-2;
+  }
+
+  .admin-system-chart-header figcaption {
+    @apply text-sm font-semibold;
+  }
+
+  .admin-system-chart-value {
+    @apply font-mono text-xs font-medium tabular-nums;
+    color: var(--accent-text);
+  }
+
+  .admin-system-chart-svg {
+    display: block;
+    inline-size: 100%;
+    block-size: 5.5rem;
+    border-radius: 0.375rem;
+    background: var(--bg-subtle);
+  }
+
+  .admin-system-chart-axis {
+    @apply flex justify-between font-mono text-[0.7rem] tabular-nums;
+    color: var(--text-muted);
+  }
+
+  .admin-system-table-wrap {
+    overflow: auto;
+    max-inline-size: 100%;
+    border-radius: 0.5rem;
+    border: 1px solid var(--border-hairline);
+    background: var(--bg-canvas);
+    container-type: inline-size;
+  }
+
+  .admin-system-table {
+    inline-size: 100%;
+    border-collapse: separate;
+    border-spacing: 0;
+    font-size: 0.875rem;
+  }
+
+  .admin-system-table caption {
+    @apply sr-only;
+  }
+
+  .admin-system-table thead th {
+    position: sticky;
+    inset-block-start: 0;
+    z-index: 1;
+    background: var(--bg-elevated);
+    color: var(--text-secondary);
+    @apply px-3 py-2 text-start text-xs font-semibold;
+    border-block-end: 1px solid var(--border-hairline);
+    white-space: nowrap;
+  }
+
+  .admin-system-table tbody :is(th, td) {
+    @apply px-3 py-2 text-start align-middle tabular-nums;
+    border-block-end: 1px solid var(--border-hairline);
+  }
+
+  .admin-system-table tbody tr:last-child :is(th, td) {
+    border-block-end: 0;
+  }
+
+  .admin-system-table tbody th {
+    @apply font-medium;
+  }
+
+  @container (inline-size < 40rem) {
+    .admin-system-table,
+    .admin-system-table thead,
+    .admin-system-table tbody,
+    .admin-system-table tr,
+    .admin-system-table th,
+    .admin-system-table td {
+      display: block;
+    }
+
+    .admin-system-table thead {
+      display: none;
+    }
+
+    .admin-system-table tbody tr {
+      @apply p-3;
+      border-block-end: 1px solid var(--border-hairline);
+    }
+
+    .admin-system-table tbody tr:last-child {
+      border-block-end: 0;
+    }
+
+    .admin-system-table tbody th {
+      @apply p-0 pb-1.5 font-semibold;
+      border-block-end: 0;
+    }
+
+    .admin-system-table tbody td {
+      @apply flex items-baseline justify-between gap-2 px-0 py-1;
+      border-block-end: 0;
+    }
+
+    .admin-system-table tbody td::before {
+      content: attr(data-label);
+      color: var(--text-secondary);
+      @apply text-xs font-medium;
+    }
+  }
+
+  .admin-system-log-controls {
+    @apply flex flex-wrap items-end gap-2.5;
+  }
+
+  .admin-system-log-controls .account-field {
+    flex: 1 1 11rem;
+    max-inline-size: 15rem;
+  }
+
+  .admin-system-log-actions {
+    @apply flex flex-wrap items-center gap-2;
+    margin-inline-start: auto;
+  }
+
+  .admin-system-log-actions .secondary-button {
+    @apply inline-flex items-center gap-1.5;
+  }
+
+  .admin-system-log-actions .secondary-button[aria-pressed="true"] {
+    background: var(--selection-bg);
+    border-color: var(--accent-text);
+    color: var(--accent-text);
+  }
+
+  .admin-system-log-viewport {
+    @apply overflow-auto rounded-lg p-3 font-mono text-xs leading-relaxed;
+    max-block-size: 20rem;
+    background: var(--bg-code);
+    border: 1px solid var(--border-hairline);
+    scrollbar-gutter: stable;
+    overscroll-behavior: contain;
+  }
+
+  .admin-system-log-list {
+    @apply grid gap-1.5;
+  }
+
+  .admin-system-log-entry {
+    @apply flex flex-wrap items-baseline gap-x-2 gap-y-0.5;
+  }
+
+  .admin-system-log-time {
+    color: var(--text-muted);
+    @apply shrink-0 tabular-nums;
+  }
+
+  .admin-system-log-level {
+    @apply shrink-0 rounded px-1.5 py-0.5 text-[0.6875rem] font-semibold uppercase;
+    background: var(--badge-bg);
+    color: var(--badge-text);
+  }
+
+  .admin-system-log-level[data-level="error"] {
+    color: var(--status-err);
+    background: color-mix(in oklab, var(--status-err) 14%, var(--bg-code));
+  }
+
+  .admin-system-log-level[data-level="warn"] {
+    color: var(--status-warn);
+    background: color-mix(in oklab, var(--status-warn) 14%, var(--bg-code));
+  }
+
+  .admin-system-log-subsystem {
+    color: var(--accent-text);
+    @apply shrink-0;
+  }
+
+  .admin-system-log-message {
+    color: var(--text-primary);
+    overflow-wrap: anywhere;
+  }
+
+  @media (width < 768px) {
+    .admin-system-log-actions {
+      margin-inline-start: 0;
+    }
+
+    .admin-system-log-controls .account-field {
+      max-inline-size: none;
+    }
+  }
+}
