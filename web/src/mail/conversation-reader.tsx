@@ -8,7 +8,7 @@ import {
   type MailConversationMessage,
 } from './api';
 import { MailAttachments } from './attachments';
-import { InlineReply, MessageReplyButtons, ReplyShortcuts } from './compose/reply';
+import { InlineReply, MessageReplyButtons, ReplyShortcuts, useInlineHost, useInlineReplyFor } from './compose/reply';
 import { formatAddressDisplay, formatFullDate, formatShortDate, senderInitial } from './format';
 import { MailHTMLBody } from './html-body';
 import { MailInvitation } from './invitation';
@@ -74,6 +74,13 @@ export function ConversationReader({
   const conversation = conversationQuery.data ?? null;
   const messages = useMemo(() => conversation?.messages ?? [], [conversation]);
   const newest = messages[0] ?? null;
+
+  // A reply sits right below the message it answers, so both stay in view.
+  useInlineHost(threadID);
+  const replyFor = useInlineReplyFor(threadID);
+  const replyIndex = replyFor === null
+    ? -1
+    : messages.findIndex((m) => m.id === replyFor || (m.copy_ids ?? []).includes(replyFor));
 
   // Which messages are open. A message seen for the first time opens when it
   // is the newest or unread; after that only the User opens or closes it.
@@ -208,10 +215,10 @@ export function ConversationReader({
             )}
           </header>
 
-          <InlineReply userID={userID} threadID={threadID} />
+          {replyFor !== null && replyIndex < 0 && <InlineReply userID={userID} threadID={threadID} />}
 
           <ol className="mail-conversation" aria-label="Messages, newest first">
-            {messages.map((m) => (
+            {messages.map((m, index) => (
               <li key={m.id}>
                 <ConversationMessage
                   userID={userID}
@@ -220,6 +227,7 @@ export function ConversationReader({
                   open={!!openIDs[m.id]}
                   onToggle={(open) => setOpenIDs((prev) => (prev[m.id] === open ? prev : { ...prev, [m.id]: open }))}
                 />
+                {index === replyIndex && <InlineReply userID={userID} threadID={threadID} />}
               </li>
             ))}
           </ol>

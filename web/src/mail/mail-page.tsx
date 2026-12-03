@@ -989,8 +989,6 @@ export function MailPage({ userID, query: filter, onQueryChange: setFilter, open
                       />
                     </header>
 
-                    <InlineReply userID={userID} threadID={selectedSummary.id} />
-
                     {activeMessageQuery.isPending ? (
                       <div className="mail-reader-empty" role="status">
                         <p className="muted">Loading message…</p>
@@ -1077,6 +1075,7 @@ export function MailPage({ userID, query: filter, onQueryChange: setFilter, open
                           </div>
                         )}
                         <MailAttachments userID={userID} messageID={activeMessage.id} attachments={activeMessage.attachments} />
+                        <InlineReply userID={userID} threadID={selectedSummary.id} />
                       </div>
                     )}
                   </article>

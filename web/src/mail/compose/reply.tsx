@@ -21,8 +21,8 @@ const replyShortcuts: Partial<Record<ShortcutActionId, ReplyKind>> = {
 // with grouping off it is the open message.
 export type ReplySource = { id: string; is_draft?: boolean };
 
-// openReply opens a reply, reply all or forward inline at the top of the
-// conversation it answers, starting from what the server builds for it.
+// openReply opens a reply, reply all or forward inline below the message it
+// answers, starting from what the server builds for it.
 // When the User has left that conversation by the time the server answers
 // (stillHere is false), it opens docked instead of hidden.
 export async function openReply(message: ReplySource, kind: ReplyKind, threadID: string, stillHere = () => true) {
@@ -138,10 +138,30 @@ export function MessageReplyButtons({
   );
 }
 
-// The reply being written to this conversation, inline at its top.
-export function InlineReply({ userID, threadID }: { userID: string; threadID: string }) {
+// Marks this conversation as on screen, so a reply to it opens inline.
+export function useInlineHost(threadID: string) {
   useEffect(() => registerInlineHost(threadID), [threadID]);
+}
+
+// The message in this conversation a reply opened here answers, whether the
+// reply is inline or was docked when the User left. Null when there is none.
+export function useInlineReplyFor(threadID: string) {
+  return useCompose((s) => (threadID && s.session?.seed.reply?.threadID === threadID ? s.session.seed.reply.messageID : null));
+}
+
+// The reply being written to this conversation, inline below the message it
+// answers. A reply docked when the User left comes back here, with what was
+// typed meanwhile.
+export function InlineReply({ userID, threadID }: { userID: string; threadID: string }) {
+  const undock = useCompose((s) => s.undock);
   const session = useCompose((s) => s.session);
+  useEffect(() => {
+    // Children's effects run before their parent's, so this slot counts as a
+    // host itself before asking for the reply back.
+    const release = registerInlineHost(threadID);
+    undock(threadID);
+    return release;
+  }, [threadID, undock]);
   if (session?.placement !== 'inline' || session.seed.reply?.threadID !== threadID) return null;
   return <ComposeSheet key={session.key} userID={userID} session={session} mode="inline" />;
 }

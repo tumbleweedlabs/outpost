@@ -37,8 +37,8 @@ test('replies to everyone inline with A, quoting the original collapsed, and thr
   await page.keyboard.press('a');
   const sheet = reading.getByTestId('compose-sheet');
   await expect(sheet).toHaveAttribute('data-view', 'inline');
-  // Inline at the top of the conversation, from the account that received it.
-  await expect(reading.locator('.compose-sheet[data-view="inline"] ~ ol.mail-conversation')).toHaveCount(1);
+  // Inline right below the message it answers, from the account that received it.
+  await expect(reading.locator('details.mail-conversation-message[open] + .compose-sheet[data-view="inline"]')).toHaveCount(1);
   await expect(sheet.getByTestId('compose-from')).toHaveText(/<alice@example\.test>$/u);
   await expect(composeRecipients(page, 'To')).toContainText('samira@studio.example');
   await expect(composeRecipients(page, 'Cc')).toContainText('carol@example.test');
@@ -112,6 +112,14 @@ test('forwards with F, quotes inline, and keeps the reply when leaving the conve
   await expect(sheet.getByLabel('Subject', { exact: true })).toHaveValue('Fwd: Ridge trip plan');
   await expect(composeRecipients(page, 'To')).toContainText('frank@example.test');
 
+  // Coming back puts it inline again, as it was.
+  await page.getByTestId('mail-list-pane').getByRole('button', { name: /Ridge trip plan/ }).click();
+  await expect(reading.getByRole('heading', { name: 'Ridge trip plan', exact: true })).toBeVisible();
+  await expect(sheet).toHaveAttribute('data-view', 'inline');
+  await expect(sheet.getByLabel('Subject', { exact: true })).toHaveValue('Fwd: Ridge trip plan');
+  await expect(composeRecipients(page, 'To')).toContainText('frank@example.test');
+  await expect(sheet.getByTestId('compose-body')).toContainText('Shall we take the north ridge on Saturday?');
+
   await sheet.getByRole('button', { name: /^Send/ }).click();
   await expect(page.getByTestId('compose-notice')).toContainText('Message sent');
   await expect.poll(async () => (await fakeMail.smtpMessages()).length).toBe(1);
@@ -121,6 +129,74 @@ test('forwards with F, quotes inline, and keeps the reply when leaving the conve
   expect(sent!.data).toContain('Forwarded message');
   expect(sent!.data).toContain('Shall we take the north ridge on Saturday?');
   expect(sent!.data).not.toMatch(/^In-Reply-To:/mu);
+});
+
+test('opens a reply right below the message it answers, both in view, and keeps it when the User leaves and comes back', async ({ page, context, origin, fakeMail }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  const paragraphs = Array.from({ length: 12 }, (_, i) => `Day ${i + 1}: we walk the ridge and camp by the lake.`).join('\n\n');
+  await fakeMail.deliverMessage({
+    from: 'Samira Chen <samira@studio.example>',
+    to: [fakeMail.username],
+    subject: 'Ridge trip plan',
+    body: `Here is the whole route.\n\n${paragraphs}\n\nWhich day suits you?`,
+    headers: { 'Message-ID': '<ridge-1@studio.example>' },
+    date: hoursAgo(5),
+  });
+  await fakeMail.deliverMessage({
+    from: 'Samira Chen <samira@studio.example>',
+    to: [fakeMail.username],
+    subject: 'Re: Ridge trip plan',
+    body: 'Also: the north ridge needs crampons.',
+    headers: { 'Message-ID': '<ridge-2@studio.example>', 'In-Reply-To': '<ridge-1@studio.example>', References: '<ridge-1@studio.example>' },
+    date: hoursAgo(1),
+  });
+  await fakeMail.deliverMessage({
+    from: 'Gear Shop <orders@gear.example>',
+    to: [fakeMail.username],
+    subject: 'Your headlamp shipped',
+    body: 'Tracking number inside.',
+    headers: { 'Message-ID': '<order-1@gear.example>' },
+  });
+  await connectSendingAccount(context, origin, fakeMail);
+  const reading = await openPlans(page);
+  const older = reading.locator('details.mail-conversation-message').nth(1);
+  // Both are unread, so both start open.
+  await expect(older.getByText('Which day suits you?')).toBeVisible();
+
+  // Reply on the older message opens below it, with the end of what it says
+  // still on screen.
+  await older.getByRole('button', { name: 'Reply', exact: true }).click();
+  const sheet = reading.getByTestId('compose-sheet');
+  await expect(sheet).toHaveAttribute('data-view', 'inline');
+  await expect(reading.locator('details.mail-conversation-message').nth(1).locator('+ .compose-sheet')).toHaveCount(1);
+  await expect(sheet.getByTestId('compose-body')).toBeFocused();
+  await expect(sheet.getByTestId('compose-body')).toBeInViewport();
+  await expect(older.getByText('Which day suits you?')).toBeInViewport();
+  await page.keyboard.type('Day 3 suits me.');
+
+  // Leaving docks it with what was typed.
+  await page.getByTestId('mail-list-pane').getByRole('button', { name: /Your headlamp shipped/ }).click();
+  await expect(reading.getByRole('heading', { name: 'Your headlamp shipped', exact: true })).toBeVisible();
+  const docked = page.getByTestId('compose-sheet');
+  await expect(docked).not.toHaveAttribute('data-view', 'inline');
+  await expect(docked.getByTestId('compose-body')).toContainText('Day 3 suits me.');
+  await docked.getByTestId('compose-body').click();
+  await page.keyboard.press('End');
+  await page.keyboard.type(' Bring tea.');
+
+  // Coming back puts it inline below the same message, with everything typed.
+  await page.getByTestId('mail-list-pane').getByRole('button', { name: /Ridge trip plan/ }).click();
+  await expect(sheet).toHaveAttribute('data-view', 'inline');
+  await expect(reading.locator('details.mail-conversation-message').nth(1).locator('+ .compose-sheet')).toHaveCount(1);
+  await expect(sheet.getByTestId('compose-body')).toContainText('Day 3 suits me. Bring tea.');
+  await expect(page.getByTestId('compose-sheet')).toHaveCount(1);
+
+  await sheet.getByRole('button', { name: /^Send/ }).click();
+  await expect(page.getByTestId('compose-notice')).toContainText('Message sent');
+  await expect.poll(async () => (await fakeMail.smtpMessages()).length).toBe(1);
+  const [sent] = await fakeMail.smtpMessages();
+  expect(sent!.data).toMatch(/^In-Reply-To: <ridge-1@studio\.example>/mu);
+  expect(sent!.data).toContain('Day 3 suits me. Bring tea.');
 });
 
 test('replies inline with R when conversation grouping is off', async ({ page, context, origin, fakeMail }) => {
