@@ -36,7 +36,7 @@ test('System screen renders live overview, degraded backends, missing tools, liv
 
   await page.goto('/admin');
   const nav = page.getByRole('navigation', { name: 'Admin sections' });
-  await nav.getByRole('link', { name: 'System', exact: true }).click();
+  await nav.getByRole('link', { name: 'Overview', exact: true }).click();
   await expect(page).toHaveURL(origin + '/admin/system');
 
   const system = page.getByTestId('admin-system');
@@ -302,7 +302,7 @@ test('System screen shows failed scheduled backup warning, links to Backups, and
 
     // Return to System, wait for the live Admin stream and initial overview fetch to settle,
     // then trigger another real backup after switching to succeeded; the warning clears without a reload.
-    await page.getByRole('navigation', { name: 'Admin sections' }).getByRole('link', { name: 'System', exact: true }).click();
+    await page.getByRole('navigation', { name: 'Admin sections' }).getByRole('link', { name: 'Overview', exact: true }).click();
     await expect(page).toHaveURL(origin + '/admin/system');
     await expect(alert).toBeVisible();
     await expect(system.getByTestId('system-log-stream-badge')).toHaveText('Streaming');

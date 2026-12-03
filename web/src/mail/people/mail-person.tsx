@@ -3,7 +3,7 @@ import { Fragment, useState, type ReactNode } from 'react';
 import { Menu, MenuItem, MenuTrigger } from '../../components/ui/menu';
 import { openCompose } from '../compose/store';
 import { formatRecipient } from '../compose/recipient-suggestions';
-import { AddToContactsDialog } from './add-to-contacts-dialog';
+import { AddContactSheet } from '../../contacts/add-contact-sheet';
 import './people.css';
 
 export type MailPersonAddress = { name?: string | null; address?: string | null };
@@ -39,7 +39,7 @@ export function MailPerson({ userID, person, children }: {
           <BookUser size={15} aria-hidden="true" />Add to Contacts…
         </MenuItem>
       </Menu>
-      {adding && <AddToContactsDialog userID={userID} name={name} address={address} close={() => setAdding(false)} />}
+      {adding && <AddContactSheet userID={userID} name={name} address={address} close={() => setAdding(false)} />}
     </>
   );
 }

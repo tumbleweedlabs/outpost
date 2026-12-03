@@ -25,6 +25,7 @@ import { General } from '../admin/general';
 import { Invites } from '../admin/invites';
 import { AdminJobs } from '../admin/jobs';
 import { AdminLayout } from '../admin/layout';
+import { adminRedirects } from '../admin/sections';
 import { OIDC } from '../admin/oidc';
 import { AdminSMTP } from '../admin/smtp';
 import { UserStorageSettings } from '../settings/storage';
@@ -34,6 +35,7 @@ import { AdminSystem } from '../admin/system';
 import { Users } from '../admin/users';
 import { ProfileAndAppearance, SettingsLayout } from '../settings/layout';
 import { MailSettings } from '../settings/mail';
+import { MailAccountDetails } from '../settings/mail-account-details';
 import { Security } from '../settings/security';
 import { NotificationSettings } from '../settings/notifications';
 import { NotesSettings } from '../settings/notes';
@@ -246,6 +248,14 @@ const mailSettings = createRoute({
   component: () => <MailSettings userID={mailSettings.useRouteContext().user.id} />,
 });
 
+const mailAccountSettings = createRoute({
+  getParentRoute: () => settings,
+  path: '/mail/$accountId',
+  component: () => (
+    <MailAccountDetails userID={mailAccountSettings.useRouteContext().user.id} accountID={mailAccountSettings.useParams().accountId} />
+  ),
+});
+
 const notificationSettings = createRoute({
   getParentRoute: () => settings,
   path: '/notifications',
@@ -308,17 +318,36 @@ const admin = createRoute({
   component: AdminLayout,
 });
 
-const adminUsers = createRoute({
+function UsersAndInvites({ userID }: { userID: string }) {
+  return (
+    <>
+      <Users userID={userID} />
+      <Invites userID={userID} />
+    </>
+  );
+}
+
+// The list route: Users & invites beside the section list on desktop.
+const adminIndex = createRoute({
   getParentRoute: () => admin,
   path: '/',
-  component: () => <Users userID={adminUsers.useRouteContext().user.id} />,
+  component: () => <UsersAndInvites userID={adminIndex.useRouteContext().user.id} />,
 });
 
-const adminInvites = createRoute({
+const adminUsers = createRoute({
   getParentRoute: () => admin,
-  path: '/invites',
-  component: () => <Invites userID={adminInvites.useRouteContext().user.id} />,
+  path: '/users',
+  component: () => <UsersAndInvites userID={adminUsers.useRouteContext().user.id} />,
 });
+
+// Addresses from before Admin had grouped sections.
+const adminRedirectRoutes = Object.entries(adminRedirects).map(([from, to]) => createRoute({
+  getParentRoute: () => admin,
+  path: from.slice('/admin'.length),
+  beforeLoad: ({ location }) => {
+    throw redirect({ to, search: location.search, hash: location.hash, replace: true });
+  },
+}));
 
 const adminGeneral = createRoute({
   getParentRoute: () => admin,
@@ -340,10 +369,10 @@ const adminStorage = createRoute({
   },
 });
 
-const adminOIDC = createRoute({
+const adminSignIn = createRoute({
   getParentRoute: () => admin,
-  path: '/oidc',
-  component: () => <LoadingSettings><OIDC userID={adminOIDC.useRouteContext().user.id} /></LoadingSettings>,
+  path: '/sign-in',
+  component: () => <LoadingSettings><OIDC userID={adminSignIn.useRouteContext().user.id} /></LoadingSettings>,
 });
 
 const adminSystem = createRoute({
@@ -370,11 +399,11 @@ const adminBackups = createRoute({
   component: () => <AdminBackups userID={adminBackups.useRouteContext().user.id} />,
 });
 
-const adminSMTP = createRoute({
+const adminEmail = createRoute({
   getParentRoute: () => admin,
-  path: '/smtp',
+  path: '/email',
   component: () => {
-    const { user } = adminSMTP.useRouteContext();
+    const { user } = adminEmail.useRouteContext();
     return <AdminSMTP userID={user.id} adminEmail={user.email} />;
   },
 });
@@ -480,9 +509,9 @@ const uiKitSection = createRoute({
 const routeTree = root.addChildren([
   workspace.addChildren([
     home, mail, drive, calendar, contacts, notes.addChildren([notesIndex, noteDetail]),
-    settings.addChildren([appearance, profileSettings, storageSettings, mailSettings, notesSettings, notificationSettings, syncDAVRedirect, syncDAV, security, securityActivity, shortcutSettings]),
+    settings.addChildren([appearance, profileSettings, storageSettings, mailSettings, mailAccountSettings, notesSettings, notificationSettings, syncDAVRedirect, syncDAV, security, securityActivity, shortcutSettings]),
     uiKit.addChildren([uiKitSection]),
-    admin.addChildren([adminUsers, adminInvites, adminSystem, adminJobs, adminAudit, adminBackups, adminGeneral, adminStorage, adminOIDC, adminSMTP]),
+    admin.addChildren([adminIndex, adminUsers, ...adminRedirectRoutes, adminSystem, adminJobs, adminAudit, adminBackups, adminGeneral, adminSignIn, adminStorage, adminEmail]),
   ]),
   composeWindow, login, setup, registration, invite, ...resetRoutes, publicShareIndex, publicShare, publicShareCatchAll,
 ]);

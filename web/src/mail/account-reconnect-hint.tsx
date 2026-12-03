@@ -14,7 +14,7 @@ export function AccountReconnectHint({ account }: { account: MailAccount }) {
     <p className="mail-account-reconnect-hint" data-testid={`mail-account-reconnect-hint-${account.id}`}>
       <KeyRound size={13} aria-hidden="true" />
       <span>Sync paused: sign-in failed.</span>
-      <Link to="/settings/mail" hash={reconnectHash(account.id)} aria-label={`Reconnect ${account.name}`}>
+      <Link to="/settings/mail/$accountId" params={{ accountId: account.id }} hash={reconnectHash(account.id)} aria-label={`Reconnect ${account.name}`}>
         Reconnect
       </Link>
     </p>

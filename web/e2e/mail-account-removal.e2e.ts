@@ -18,7 +18,7 @@ test('removes a Mail Account from Outpost after saying what goes, and leaves the
   await expect(page.locator('.mail-row-subject', { hasText: 'Stays at the provider' })).toBeVisible();
   const flagsBefore = await fakeMail.messageFlags(uid);
 
-  await page.goto('/settings/mail');
+  await page.goto(`/settings/mail/${account.id}`);
   const card = page.getByTestId(`mail-account-${account.id}`);
   const previewDone = page.waitForResponse(
     (res) => res.url().endsWith(`/api/v1/mail/accounts/${account.id}/removal-preview`) && res.status() === 200,
@@ -41,8 +41,9 @@ test('removes a Mail Account from Outpost after saying what goes, and leaves the
   await dialog.getByRole('button', { name: 'Remove account' }).click();
   await expect(dialog).toBeHidden();
   await expect(card).toHaveCount(0);
-  await expect(page.getByRole('status').filter({ hasText: 'Removed Personal from Outpost.' })).toBeVisible();
-  await expect(page.getByText('No Mail Accounts connected yet.')).toBeVisible();
+  await expect(page.getByText('Removed Personal', { exact: true })).toBeVisible();
+  await expect(page).toHaveURL(origin + '/settings/mail');
+  await expect(page.getByTestId('mail-accounts-empty')).toBeVisible();
 
   await page.goto('/mail');
   await expect(page.locator('.mail-row-subject', { hasText: 'Stays at the provider' })).toHaveCount(0);
@@ -75,7 +76,7 @@ test('warns about upcoming organized events before removing a Mail Account', asy
     attendees: ['guest@example.org'],
   });
 
-  await page.goto('/settings/mail');
+  await page.goto(`/settings/mail/${account.id}`);
   const card = page.getByTestId(`mail-account-${account.id}`);
   await card.getByRole('button', { name: 'Remove account' }).click();
   const dialog = page.getByRole('dialog', { name: 'Remove Personal?' });

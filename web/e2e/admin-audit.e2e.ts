@@ -39,7 +39,7 @@ test('Audit Log screen filters real entries, exports JSON/CSV, works by keyboard
 
   await page.goto('/admin');
   const nav = page.getByRole('navigation', { name: 'Admin sections' });
-  await nav.getByRole('link', { name: 'Audit Log', exact: true }).click();
+  await nav.getByRole('link', { name: 'Audit log', exact: true }).click();
   await expect(page).toHaveURL(origin + '/admin/audit');
 
   const audit = page.getByTestId('admin-audit');
