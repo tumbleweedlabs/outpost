@@ -12,6 +12,12 @@
     border: 1px solid var(--border-hairline);
   }
 
+  .admin-smtp-badge--configured {
+    background: color-mix(in oklab, var(--status-ok) 14%, var(--bg-canvas));
+    border-color: color-mix(in oklab, var(--status-ok) 40%, var(--border-hairline));
+    color: var(--text-primary);
+  }
+
   .admin-smtp-host-port {
     @apply grid min-w-0 gap-3 sm:grid-cols-[minmax(0,1fr)_7.5rem];
   }
@@ -69,7 +75,20 @@
     color: var(--status-ok);
   }
 
-  .admin-smtp-test-result code {
+  .admin-smtp-test-copy {
+    @apply grid min-w-0 gap-1;
+  }
+
+  .admin-smtp-test-copy p {
+    @apply m-0;
+  }
+
+  .admin-smtp-test-copy code {
     @apply font-mono text-xs;
+    overflow-wrap: anywhere;
+  }
+
+  .admin-smtp-test-error {
+    @apply grid gap-1;
   }
 }

@@ -14,6 +14,10 @@ WHERE workspace_id = ?;
 DELETE FROM instance_settings
 WHERE key = 'auth.oidc.client_secret' AND value <> '';
 
+-- name: ClearStoredSMTPPassword :execrows
+DELETE FROM instance_settings
+WHERE key = 'smtp.password' AND value <> '';
+
 -- name: DeleteOIDCLogoutHints :exec
 DELETE FROM oidc_sessions;
 
