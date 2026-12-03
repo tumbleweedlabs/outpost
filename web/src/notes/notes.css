@@ -282,7 +282,8 @@
   }
 
   .notes-list-link {
-    @apply grid min-w-0 flex-1 gap-0.5 rounded-lg py-2 ps-3 pe-9 text-sm;
+    @apply grid min-w-0 flex-1 gap-0.5 rounded-lg py-2 ps-3 text-sm;
+    padding-inline-end: 4.5rem;
     color: var(--text-primary);
   }
 
@@ -339,12 +340,17 @@
     @apply shrink-0;
   }
 
-  .notes-list-row .notes-pin {
+  .notes-list-row .notes-pin,
+  .notes-list-row .notes-row-menu {
     position: absolute;
     inset-block-start: 0.375rem;
     inset-inline-end: 0.25rem;
     @apply size-8;
     color: var(--text-muted);
+  }
+
+  .notes-list-row .notes-pin {
+    inset-inline-end: 2.25rem;
   }
 
   .notes-pin[aria-pressed="true"] {
@@ -354,19 +360,22 @@
   /* With a mouse, an unpinned row's pin waits for hover or focus. Touch
      screens keep it visible, since they have no hover. */
   @media (hover: hover) {
-    .notes-pin[aria-pressed="false"] {
+    .notes-pin[aria-pressed="false"],
+    .notes-row-menu {
       opacity: 0;
       transition: opacity 120ms ease;
     }
 
-    .notes-list-row:hover .notes-pin,
-    .notes-list-row:focus-within .notes-pin {
+    .notes-list-row:hover :is(.notes-pin, .notes-row-menu),
+    .notes-list-row:focus-within :is(.notes-pin, .notes-row-menu),
+    .notes-row-menu[data-popup-open] {
       opacity: 1;
     }
   }
 
   @media (prefers-reduced-motion: reduce) {
-    .notes-pin {
+    .notes-pin,
+    .notes-row-menu {
       transition: none;
     }
   }

@@ -52,7 +52,8 @@ export function driveEntrySelectionProps(item: Item, { selected, select, openIte
     onClickCapture: (event: MouseEvent<HTMLElement>) => {
       if (event.detail === 0 || isRowControl(event)) return;
       const modified = event.shiftKey || event.metaKey || event.ctrlKey;
-      if (!modified && (event.target as Element).closest('.drive-item-name')) return;
+      // A plain click on the name, or another link in the row such as a search path, follows it.
+      if (!modified && (event.target as Element).closest('.drive-item-name, .drive-row-link')) return;
       event.preventDefault();
       event.stopPropagation();
       if (!modified && (event.nativeEvent as PointerEvent).pointerType === 'touch') {
@@ -64,7 +65,7 @@ export function driveEntrySelectionProps(item: Item, { selected, select, openIte
     },
     onDoubleClick: (event: MouseEvent<HTMLElement>) => {
       // The name's first click already opened it.
-      if (isRowControl(event) || (event.target as Element).closest('.drive-item-name') ||
+      if (isRowControl(event) || (event.target as Element).closest('.drive-item-name, .drive-row-link') ||
         event.shiftKey || event.metaKey || event.ctrlKey) return;
       openItem(item);
     },

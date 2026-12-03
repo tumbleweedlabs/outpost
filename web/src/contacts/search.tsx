@@ -1,6 +1,6 @@
 import { useInfiniteQuery, skipToken } from '@tanstack/react-query';
 import { X } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
 import { apiClient } from '../api/client';
 import { requireData } from '../api/result';
 import type { operations } from '../api/schema';
@@ -31,7 +31,7 @@ export function validateContactSearch({ contact, q }: Record<string, unknown>): 
  * without blanking, so typing never empties the pane. `onShowing` says when
  * results have taken the list's place.
  */
-export function ContactSearch({ userID, draft, setDraft, books, moreBooks, selected, disabled, onSelect, onShowing }: {
+export function ContactSearch({ userID, draft, setDraft, books, moreBooks, selected, disabled, onSelect, onShowing, leading, trailing, placeholder = 'Name, company, email or phone' }: {
   userID: string;
   draft: string;
   setDraft: (draft: string) => void;
@@ -41,6 +41,10 @@ export function ContactSearch({ userID, draft, setDraft, books, moreBooks, selec
   disabled: boolean;
   onSelect: (id: string, book: string) => void;
   onShowing: (showing: boolean) => void;
+  /** Buttons beside the box, as the phone header's Lists and +. */
+  leading?: ReactNode;
+  trailing?: ReactNode;
+  placeholder?: string;
 }) {
   const held = useHeldDeletes();
   const [bookID, setBookID] = useState('');
@@ -91,19 +95,25 @@ export function ContactSearch({ userID, draft, setDraft, books, moreBooks, selec
       <form onSubmit={(event) => { event.preventDefault(); setSettled(q); }}
         onKeyDown={(event) => {
           if (event.key !== 'Escape' || event.nativeEvent.isComposing || !draft) return;
+          // A menu beside the box renders elsewhere in the page; its Escape is its own.
+          if (!event.currentTarget.contains(event.target as Node)) return;
           event.preventDefault();
           clear();
         }}>
         <label htmlFor="pillar-filter" className="contacts-search-label">Search Contacts</label>
-        <div className="contacts-search-input">
-          <input type="search" id="pillar-filter" name="q" value={draft} maxLength={1024}
-            placeholder="Name, company, email or phone"
-            autoComplete="off" autoCorrect="off" autoCapitalize="none" spellCheck={false}
-            onChange={(event) => setDraft(event.currentTarget.value)} />
-          {draft && <IconButton icon={X} label="Clear search" size={15} className="contacts-search-clear" onClick={() => {
-            clear();
-            document.getElementById('pillar-filter')?.focus();
-          }} />}
+        <div className="contacts-search-row">
+          {leading}
+          <div className="contacts-search-input">
+            <input type="search" id="pillar-filter" name="q" value={draft} maxLength={1024}
+              placeholder={placeholder}
+              autoComplete="off" autoCorrect="off" autoCapitalize="none" spellCheck={false}
+              onChange={(event) => setDraft(event.currentTarget.value)} />
+            {draft && <IconButton icon={X} label="Clear search" size={15} className="contacts-search-clear" onClick={() => {
+              clear();
+              document.getElementById('pillar-filter')?.focus();
+            }} />}
+          </div>
+          {trailing}
         </div>
         {q && manyBooks && <div className="contacts-search-filters">
           <select aria-label="Address Book" value={bookID} onChange={(event) => {
