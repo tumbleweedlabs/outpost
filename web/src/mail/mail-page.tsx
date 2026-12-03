@@ -45,7 +45,7 @@ import { MailLayoutPicker, useMailLayout } from './reading-layout';
 import { configuredShortcuts, type ShortcutActionId } from '../shortcuts/registry';
 import { useShortcuts } from '../shortcuts/use-shortcuts';
 import { useShellState } from '../shell/state';
-import { availableActions, MailBulkBar, RowCheckbox, SelectAllCheckbox, useRowSelection } from './triage';
+import { availableActions, checkOnClick, keepTextOnShift, MailBulkBar, RowCheckbox, SelectAllCheckbox, useRowSelection } from './triage';
 import { MessageRecipients, MessageSender } from './message-header';
 import { MailThreadBar, printReader, type ShortcutBindings } from './thread-bar';
 import { movingActions, useMailAction, type MailMessageAction } from './triage-api';
@@ -732,7 +732,7 @@ export function MailPage({ userID, query: filter, onQueryChange: setFilter, open
             reading={isReading}
             list={
               <section className="mail-list-pane" aria-label="Message list" data-testid="mail-list-pane">
-                <header className="mail-list-header">
+                <header className="mail-list-header" data-selecting={checked.ids.size > 0 ? '' : undefined}>
                   <SelectAllCheckbox
                     selected={checked.ids.size}
                     total={visibleRows.length}
@@ -829,7 +829,7 @@ export function MailPage({ userID, query: filter, onQueryChange: setFilter, open
                   </div>
                 ) : (
                   <div className="mail-message-list-scroll">
-                    <ul className="mail-message-list" role="list">
+                    <ul className="mail-message-list" role="list" data-selecting={checked.ids.size > 0 ? '' : undefined}>
                       {visibleRows.map((row) => {
                         const isSelected = selectedSummary?.id === row.id;
                         const msgAccount = accountsByID.get(row.accountID);
@@ -854,6 +854,7 @@ export function MailPage({ userID, query: filter, onQueryChange: setFilter, open
                             <RowCheckbox
                               checked={checked.has(row.id)}
                               label={`Select ${row.subject || '(No subject)'}`}
+                              unread={!row.isRead}
                               onToggle={(range) => checked.toggle(row.id, range)}
                             />
                             <button
@@ -863,7 +864,10 @@ export function MailPage({ userID, query: filter, onQueryChange: setFilter, open
                               data-conversation-id={grouping ? row.id : undefined}
                               data-unread={row.isRead ? 'false' : 'true'}
                               aria-current={isSelected ? 'true' : undefined}
-                              onClick={() => handleSelectMessage(row.id)}
+                              onMouseDown={keepTextOnShift}
+                              onClick={(event) => {
+                                if (!checkOnClick(event, row.id, checked, selectedSummary?.id ?? null)) handleSelectMessage(row.id);
+                              }}
                             >
                               <span className="mail-row-top">
                                 <span className="mail-row-sender">
