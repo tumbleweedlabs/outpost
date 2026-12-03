@@ -1,19 +1,21 @@
 import { Menu as BaseMenu } from '@base-ui/react/menu';
 import type { ComponentProps, ReactNode } from 'react';
 
-export function Menu({ trigger, children, side = 'right', align = 'end', onOpenChange, label }: {
+export function Menu({ trigger, children, side = 'right', align = 'end', onOpenChange, label, finalFocus }: {
   trigger: ReactNode; children: ReactNode; side?: 'right' | 'bottom' | 'top'; align?: 'start' | 'center' | 'end';
   /** Runs as the menu opens or closes, before its items render. */
   onOpenChange?: (open: boolean) => void;
   /** The popup's accessible name, when the trigger's own name does not fit it. */
   label?: string;
+  /** Where focus goes as the menu closes, when not back to its trigger (Base UI's `finalFocus`). */
+  finalFocus?: ComponentProps<typeof BaseMenu.Popup>['finalFocus'];
 }) {
   return (
     <BaseMenu.Root onOpenChange={onOpenChange ? (open) => onOpenChange(open) : undefined}>
       {trigger}
       <BaseMenu.Portal>
         <BaseMenu.Positioner side={side} sideOffset={8} align={align} className="menu-positioner">
-          <BaseMenu.Popup className="menu-popup" aria-label={label}>{children}</BaseMenu.Popup>
+          <BaseMenu.Popup className="menu-popup" aria-label={label} finalFocus={finalFocus}>{children}</BaseMenu.Popup>
         </BaseMenu.Positioner>
       </BaseMenu.Portal>
     </BaseMenu.Root>

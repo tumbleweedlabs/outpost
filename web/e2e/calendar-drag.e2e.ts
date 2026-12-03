@@ -21,6 +21,9 @@ async function createEvent(context: BrowserContext, origin: string, calendar: st
   return post<EventDocument>(context, origin, '/calendar/events', { calendar_id: calendar, icalendar: icalendar(summary, start, end, extra) });
 }
 
+// Dialogs and popovers, but not the toasts that confirm a change.
+const openOverlays = 'dialog[open], [role="dialog"]:not([data-testid="toast"])';
+
 async function readEvent(context: BrowserContext, origin: string, id: string) {
   const response = await context.request.get(origin + '/api/v1/calendar/events/' + id);
   await expect(response).toBeOK();
@@ -157,7 +160,8 @@ test('drags to create, move and resize Calendar events in 15-minute steps', asyn
   const grab = { x: box.x + box.width / 2, y: box.y + 10 };
   await dragBy(page, grab, { x: target.x + target.width / 2, y: grab.y + 90 * minute });
   await expect(thursday.getByRole('button', { name: 'Standup' })).toBeVisible();
-  await expect(page.getByRole('dialog')).toHaveCount(0);
+  await expect(page.locator(openOverlays)).toHaveCount(0);
+  await expect(page.getByTestId('toast').filter({ hasText: 'Event moved' })).toBeVisible();
   let saved = await readEvent(context, origin, standup.id);
   expect([saved.start, saved.end]).toEqual(['2027-03-11T11:30:00', '2027-03-11T12:30:00']);
 
@@ -170,12 +174,17 @@ test('drags to create, move and resize Calendar events in 15-minute steps', asyn
   saved = await readEvent(context, origin, standup.id);
   expect(saved.start).toBe('2027-03-11T11:30:00');
 
+  // Undo takes the resize back on the same event.
+  await page.getByTestId('toast').filter({ hasText: 'Event resized' }).getByRole('button', { name: 'Undo' }).click();
+  await expect.poll(async () => (await readEvent(context, origin, standup.id)).end).toBe('2027-03-11T12:30:00');
+  expect((await readEvent(context, origin, standup.id)).start).toBe('2027-03-11T11:30:00');
+
   // A small, unsnapped nudge does not write anything.
   const writes: string[] = [];
   page.on('request', (request) => { if (request.method() === 'PATCH') writes.push(request.url()); });
   const nudge = (await moved.boundingBox())!;
   await dragBy(page, { x: nudge.x + nudge.width / 2, y: nudge.y + 10 }, { x: nudge.x + nudge.width / 2, y: nudge.y + 10 + 5 * minute });
-  await expect(page.getByRole('dialog')).toHaveCount(0);
+  await expect(page.locator(openOverlays)).toHaveCount(0);
   expect(writes).toEqual([]);
 
   // Drag across an empty slot from 14:07 to 15:20: the editor opens with 14:00–15:30.
@@ -208,7 +217,7 @@ test('drags to create, move and resize Calendar events in 15-minute steps', asyn
   await page.mouse.move(reviewBox.x + reviewBox.width / 2, reviewBox.y + 10 + 60 * minute, { steps: 4 });
   await page.keyboard.press('Escape');
   await page.mouse.up();
-  await expect(page.getByRole('dialog')).toHaveCount(0);
+  await expect(page.locator(openOverlays)).toHaveCount(0);
   expect(writes).toEqual([]);
 
   // Changing the week mid-drag removes the dragged event. Releasing later
@@ -220,7 +229,7 @@ test('drags to create, move and resize Calendar events in 15-minute steps', asyn
   await page.keyboard.press('ArrowRight');
   await expect(column(page, /Wednesday, March 17, 2027/)).toBeVisible();
   await page.mouse.up();
-  await expect(page.getByRole('dialog')).toHaveCount(0);
+  await expect(page.locator(openOverlays)).toHaveCount(0);
   expect(writes).toEqual([]);
   // The next drag starts fresh: only its own 15-minute move is saved.
   await page.keyboard.press('ArrowLeft');
@@ -384,7 +393,7 @@ test('keeps read-only Calendar events out of drag and edit actions', async ({ pa
   await details.getByRole('button', { name: 'Close', exact: true }).click();
 
   // The keyboard shortcut still creates events, only in writable Calendars.
-  await page.keyboard.press('c');
+  await page.keyboard.press('n');
   const quick = page.getByRole('dialog', { name: 'New event' });
   await expect(quick).toBeVisible();
   await expect(quick.getByRole('combobox', { name: 'Calendar' }).locator('option')).toHaveText(['Personal']);
@@ -400,8 +409,8 @@ test('keeps read-only Calendar events out of drag and edit actions', async ({ pa
   const day = (await wednesday.boundingBox())!;
   await dragBy(page, { x: day.x + day.width / 2, y: day.y + 15 * 60 * minute }, { x: day.x + day.width / 2, y: day.y + 16 * 60 * minute });
   await page.mouse.click(day.x + day.width / 2, day.y + 17 * 60 * minute);
-  await page.keyboard.press('c');
-  await expect(page.getByRole('dialog')).toHaveCount(0);
+  await page.keyboard.press('n');
+  await expect(page.locator(openOverlays)).toHaveCount(0);
   expect(writes).toEqual([]);
 });
 

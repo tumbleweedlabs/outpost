@@ -62,7 +62,7 @@ function subscribePhone(change: () => void) {
   media.addEventListener('change', change);
   return () => media.removeEventListener('change', change);
 }
-const usePhone = () => useSyncExternalStore(subscribePhone, () => matchMedia(phoneQuery).matches);
+export const usePhone = () => useSyncExternalStore(subscribePhone, () => matchMedia(phoneQuery).matches);
 
 const blank = (row: Row) => row.line < 0 && !row.value && !row.removed;
 

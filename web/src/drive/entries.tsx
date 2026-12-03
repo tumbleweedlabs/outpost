@@ -1,3 +1,4 @@
+import { nameEditorFocus } from './name-editor';
 import { ContextMenu } from '@base-ui/react/context-menu';
 import { ArrowDown, ArrowUp, Ellipsis, Star } from 'lucide-react';
 import { IconButton } from '../components/ui/icon-button';
@@ -27,6 +28,10 @@ type EntryProps = DriveEntrySelection & {
   renderName: (item: Item) => ReactNode;
   setSort: (sort: DriveSort, order: DriveOrder) => void;
   selectAll: (all: boolean) => void;
+  /** The item whose name is being edited in place; its row does not drag. */
+  editingID?: string;
+  /** A draft row (a new folder's name editor) shown first. */
+  draft?: ReactNode;
 };
 
 function isRowControl(event: MouseEvent<HTMLElement>) {
@@ -47,7 +52,8 @@ export function driveEntrySelectionProps(item: Item, { selected, select, openIte
     onClickCapture: (event: MouseEvent<HTMLElement>) => {
       if (event.detail === 0 || isRowControl(event)) return;
       const modified = event.shiftKey || event.metaKey || event.ctrlKey;
-      if (!modified && (event.target as Element).closest('.drive-item-name')) return;
+      // A plain click on the name, or another link in the row such as a search path, follows it.
+      if (!modified && (event.target as Element).closest('.drive-item-name, .drive-row-link')) return;
       event.preventDefault();
       event.stopPropagation();
       if (!modified && (event.nativeEvent as PointerEvent).pointerType === 'touch') {
@@ -59,7 +65,7 @@ export function driveEntrySelectionProps(item: Item, { selected, select, openIte
     },
     onDoubleClick: (event: MouseEvent<HTMLElement>) => {
       // The name's first click already opened it.
-      if (isRowControl(event) || (event.target as Element).closest('.drive-item-name') ||
+      if (isRowControl(event) || (event.target as Element).closest('.drive-item-name, .drive-row-link') ||
         event.shiftKey || event.metaKey || event.ctrlKey) return;
       openItem(item);
     },
@@ -71,7 +77,7 @@ export function DriveRowMenu({ item, selected, select, actions }: {
   item: Item; selected: DriveEntrySelection['selected']; select: DriveEntrySelection['select']; actions: ReactNode;
 }) {
   return (
-    <Menu side="bottom" label={'Actions for ' + item.name}
+    <Menu side="bottom" label={'Actions for ' + item.name} finalFocus={nameEditorFocus}
       onOpenChange={(open) => { if (open && !selected.has(item.id)) select(item.id, 'replace'); }}
       trigger={<MenuTrigger render={<IconButton icon={Ellipsis} label="More actions" aria-label={'Actions for ' + item.name}
         className="drive-row-menu" />} />}>
@@ -94,7 +100,7 @@ export function DriveEntryCheckbox({ item, selected, select }: {
 
 export function DriveEntries({
   items, label, layout, sort, order, selected, select, openItem, contextActions, toggleStar, starsPending,
-  startDrag, endDrag, dropTarget, ancestors, readOnly = false, renderName, setSort, selectAll,
+  startDrag, endDrag, dropTarget, ancestors, readOnly = false, renderName, setSort, selectAll, editingID, draft,
 }: EntryProps) {
   function rejectDrop(event: DragEvent) {
     // A drop over an unwritable folder must not fall through to the containing folder.
@@ -109,7 +115,7 @@ export function DriveEntries({
       : {};
     return {
       ...folderTarget,
-      draggable: !readOnly && !item.hidden,
+      draggable: !readOnly && !item.hidden && item.id !== editingID,
       ...driveEntrySelectionProps(item, { selected, select, openItem }),
       ...(readOnly ? {} : {
         onDragStart: (event: DragEvent) => startDrag(event, item),
@@ -131,6 +137,7 @@ export function DriveEntries({
     if (layout === 'grid') {
       return (
         <ul className="drive-grid" aria-label={label + ' grid'}>
+          {draft && <li className="drive-card drive-draft">{draft}</li>}
           {items.map((item) => (
             <li key={item.id} className="drive-card" {...entryProps(item)}>
               <div className="drive-card-actions">
@@ -187,6 +194,14 @@ export function DriveEntries({
             </tr>
           </thead>
           <tbody>
+            {draft && (
+              <tr className="drive-draft">
+                <td className="drive-check-cell" />
+                <td>{draft}</td>
+                <td className="drive-kind-cell">{fileKindLabel('folder')}</td>
+                <td /><td /><td />
+              </tr>
+            )}
             {items.map((item) => (
               <tr key={item.id} {...entryProps(item)}>
                 <td className="drive-check-cell"><DriveEntryCheckbox item={item} selected={selected} select={select} /></td>
@@ -229,7 +244,8 @@ export function DriveEntryContextMenu({ selected, select, actions, children }: {
       <ContextMenu.Trigger className="drive-entry-list">{children}</ContextMenu.Trigger>
       <ContextMenu.Portal>
         <ContextMenu.Positioner className="menu-positioner" sideOffset={4}>
-          <ContextMenu.Popup className="menu-popup" aria-label="Drive item actions" finalFocus={contextItem}>
+          <ContextMenu.Popup className="menu-popup" aria-label="Drive item actions"
+            finalFocus={() => document.querySelector<HTMLElement>('.drive-name-editor input') ?? contextItem.current ?? true}>
             {actions}
           </ContextMenu.Popup>
         </ContextMenu.Positioner>

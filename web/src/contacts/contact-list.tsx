@@ -1,4 +1,4 @@
-import { useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
+import { useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type Ref } from 'react';
 import type { components } from '../api/schema';
 import { ContactAvatar } from './contact-photo';
 import { groupSelectionLimit } from './contact-groups';
@@ -101,7 +101,10 @@ function firstAt(entries: Entry[], offset: number) {
   return low;
 }
 
-export function ContactList({ rows, sort, selected, disabled, selection, selecting, onToggle, onSelect }: {
+/** Lets a page shortcut step through the list as the arrow keys on a row do. */
+export type ContactListHandle = { step: (by: 1 | -1) => void; focus: (id: string) => void };
+
+export function ContactList({ rows, sort, selected, disabled, selection, selecting, onToggle, onSelect, handle, pageScroll = false }: {
   rows: Summary[];
   sort: ContactSort;
   selected: string;
@@ -111,8 +114,12 @@ export function ContactList({ rows, sort, selected, disabled, selection, selecti
   selecting: boolean;
   onToggle: (row: Summary) => void;
   onSelect: (id: string) => void;
+  handle?: Ref<ContactListHandle>;
+  /** On a phone the list scrolls with the page instead of in a box of its own. */
+  pageScroll?: boolean;
 }) {
   const viewport = useRef<HTMLDivElement>(null);
+  const list = useRef<HTMLUListElement>(null);
   const [bounds, setBounds] = useState({ offset: 0, height: 480 });
   const [focused, setFocused] = useState(-1);
   const focusNext = useRef<number | null>(null);
@@ -126,15 +133,31 @@ export function ContactList({ rows, sort, selected, disabled, selection, selecti
       row.focus();
     }
   });
+  // measure reads how much of the list is scrolled past and how much shows.
+  function measure() {
+    const node = viewport.current;
+    if (!node) return { offset: 0, height: 480 };
+    if (!pageScroll) return { offset: node.scrollTop, height: node.clientHeight };
+    return { offset: -(list.current?.getBoundingClientRect().top ?? 0), height: window.innerHeight };
+  }
+  const measured = useRef(measure);
+  measured.current = measure;
   useLayoutEffect(() => {
     const node = viewport.current;
     if (!node) return;
-    const observer = new ResizeObserver(() => {
-      setBounds({ offset: node.scrollTop, height: node.clientHeight });
-    });
+    const update = () => setBounds(measured.current());
+    update();
+    const observer = new ResizeObserver(update);
     observer.observe(node);
-    return () => observer.disconnect();
-  }, []);
+    if (!pageScroll) return () => observer.disconnect();
+    window.addEventListener('scroll', update, { passive: true });
+    window.addEventListener('resize', update);
+    return () => {
+      observer.disconnect();
+      window.removeEventListener('scroll', update);
+      window.removeEventListener('resize', update);
+    };
+  }, [pageScroll]);
   const start = firstAt(entries, bounds.offset - overscan);
   const end = firstAt(entries, bounds.offset + bounds.height + overscan);
   const visible = entries.slice(start, end + 1);
@@ -149,23 +172,54 @@ export function ContactList({ rows, sort, selected, disabled, selection, selecti
   const pinned = letters[current];
   const next = letters[current + 1];
   const push = next ? Math.min(0, next.top - bounds.offset - letterHeight) : 0;
+  // move focuses a row and, outside selection mode, opens it, so the card follows the arrow keys.
+  function move(target: number) {
+    const node = viewport.current;
+    if (target < 0 || target >= rows.length || !node || disabled) return;
+    focusNext.current = target;
+    if (pageScroll) {
+      // The row draws, then focus scrolls it into view (its scroll margins
+      // keep it clear of the pinned letter and the tab bar).
+      setFocused(target);
+    } else {
+      const top = rowTops[target] ?? 0;
+      // The pinned letter covers the top of the list.
+      if (top - letterHeight < node.scrollTop) scrollTo(Math.max(0, top - letterHeight));
+      else if (top + rowHeight > node.scrollTop + node.clientHeight) scrollTo(top + rowHeight - node.clientHeight);
+      else setBounds(measure());
+    }
+    if (!selecting) onSelect(rows[target]!.id);
+  }
+  useImperativeHandle(handle, () => ({
+    step: (by) => {
+      const from = focused >= 0 ? focused : rows.findIndex(({ id }) => id === selected);
+      move(from < 0 ? (by > 0 ? 0 : rows.length - 1) : from + by);
+    },
+    // focus draws the row if it is out of view, then focuses it.
+    focus: (id) => {
+      const index = rows.findIndex((row) => row.id === id);
+      if (index < 0) return;
+      focusNext.current = index;
+      setFocused(index);
+    },
+  }));
   function scrollTo(top: number) {
     const node = viewport.current;
     if (!node) return;
-    node.scrollTop = top;
-    setBounds({ offset: node.scrollTop, height: node.clientHeight });
+    if (pageScroll) window.scrollTo({ top: window.scrollY + (list.current?.getBoundingClientRect().top ?? 0) + top });
+    else node.scrollTop = top;
+    setBounds(measure());
   }
   return (
     <div className="contacts-list-frame">
-      <div className="contacts-list-scroll" ref={viewport} data-selecting={selecting || undefined} onScroll={(e) => {
-        setBounds({ offset: e.currentTarget.scrollTop, height: e.currentTarget.clientHeight });
-      }}>
+      <div className="contacts-list-scroll" ref={viewport} data-selecting={selecting || undefined}
+        data-page-scroll={pageScroll || undefined} onScroll={pageScroll ? undefined : () => setBounds(measure())}>
         {pinned && bounds.offset > 0 && (
           <div className="contacts-letter contacts-letter-pinned" aria-hidden="true" style={{ translate: `0 ${push}px` }}>
             {pinned.letter}
           </div>
         )}
-        <ul style={{ height }}>
+        <ul ref={list} style={{ height }}>
           {visible.map((entry) => entry.kind === 'letter'
             ? <li key={'letter-' + entry.top} className="contacts-letter" aria-hidden="true" style={{ top: entry.top, height: letterHeight }}>{entry.letter}</li>
             : <ContactRow key={entry.row.id} row={entry.row} index={entry.index} top={entry.top} count={rows.length}
@@ -173,17 +227,7 @@ export function ContactList({ rows, sort, selected, disabled, selection, selecti
               disabled={disabled} full={selection.length >= groupSelectionLimit}
               onFocus={() => setFocused(entry.index)} onBlur={() => setFocused(-1)}
               onToggle={() => onToggle(entry.row)} onSelect={() => onSelect(entry.row.id)}
-              onArrow={(step) => {
-                const target = entry.index + step;
-                const node = viewport.current;
-                if (target < 0 || target >= rows.length || !node) return;
-                focusNext.current = target;
-                const top = rowTops[target] ?? 0;
-                // The pinned letter covers the top of the list.
-                if (top - letterHeight < node.scrollTop) scrollTo(Math.max(0, top - letterHeight));
-                else if (top + rowHeight > node.scrollTop + node.clientHeight) scrollTo(top + rowHeight - node.clientHeight);
-                else setBounds({ offset: node.scrollTop, height: node.clientHeight });
-              }} />)}
+              onArrow={(step) => move(entry.index + step)} />)}
         </ul>
       </div>
       {letters.length > 1 && (

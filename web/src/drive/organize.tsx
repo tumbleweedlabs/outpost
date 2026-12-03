@@ -2,6 +2,7 @@ import { useId, useRef, useState, type FormEvent } from 'react';
 import { apiClient } from '../api/client';
 import { APIError, checkResponse, requireData } from '../api/result';
 import { Dialog } from '../components/ui/dialog';
+import { Sheet } from '../components/ui/sheet';
 import { formatLinkUpdates } from '../notes/link-updates';
 import { DriveFolderPicker } from './folder-picker';
 import type { Item } from './listing';
@@ -24,6 +25,8 @@ export interface DriveOutcome {
   toast?: boolean;
   /** Reverses the action. Resolves to a note worth showing, such as a new name; rejects with what failed. */
   undo?: () => Promise<string | void>;
+  /** The folder created or the item renamed, when it finished at once. */
+  item?: Item;
 }
 
 /** "Lease.txt" for one item, "3 items" for several. */
@@ -113,7 +116,8 @@ export async function runDriveAction(action: DriveAction, value?: string): Promi
       const item = requireData(await apiClient.POST('/api/v1/drive/items/folders', {
         body: { name: value!, parent_id: action.parent },
       }));
-      return { message: item.name.startsWith('.') ? 'Folder created and hidden in Drive.' : 'Folder created.' };
+      // The new row shows it; only a hidden folder needs saying.
+      return { message: item.name.startsWith('.') ? 'Folder created and hidden in Drive.' : '', item };
     }
     case 'rename': {
       const item = requireData(await apiClient.PATCH('/api/v1/drive/items/{id}', {
@@ -122,7 +126,7 @@ export async function runDriveAction(action: DriveAction, value?: string): Promi
       if ('job_id' in item) return { message: 'Rename queued in Activity & Uploads.' };
       // The new name shows in its row, so a plain rename says nothing.
       const message = [item.name.startsWith('.') ? 'Item renamed and hidden in Drive.' : '', formatLinkUpdates(item.link_updates)];
-      return { message: message.filter(Boolean).join(' ') };
+      return { message: message.filter(Boolean).join(' '), item };
     }
     case 'move':
     case 'copy': {
@@ -148,11 +152,13 @@ export async function runDriveAction(action: DriveAction, value?: string): Promi
   }
 }
 
-export function DriveOrganizeDialog({ userID, action, close, submit, refresh }: {
+export function DriveOrganizeDialog({ userID, action, close, submit, refresh, sheet = false }: {
   userID: string;
   action: OrganizeAction;
   close: () => void;
-  submit: (action: OrganizeAction, value?: string) => Promise<void>;
+  submit: (action: OrganizeAction, value?: string) => Promise<unknown>;
+  /** Show a name form as a small sheet (phone) instead of a dialog. */
+  sheet?: boolean;
   refresh: () => Promise<void>;
 }) {
   const [pending, setPending] = useState(false);
@@ -207,25 +213,40 @@ export function DriveOrganizeDialog({ userID, action, close, submit, refresh }: 
     const name = firstField.current?.value;
     if (name) void run(name + extension);
   }
-  return (
-    <Dialog title={title} testID="drive-name" variant="account"
-      initialFocus={firstField} close={() => { if (!pending) close(); }}>
-      <form className="account-form" onSubmit={submitName}>
+  const form = (
+      <form id={nameID + '-form'} className="account-form" onSubmit={submitName}>
         <div className={extension ? 'account-field grid-cols-[minmax(0,1fr)_fit-content(40%)] items-center gap-x-2' : 'account-field'}>
           <label className="col-span-full" htmlFor={nameID}>Name</label>
           <input ref={firstField} id={nameID} required autoComplete="off"
             aria-describedby={description}
             onChange={(event) => setHiddenName(event.target.value.startsWith('.'))}
+            onFocus={(event) => event.currentTarget.select()}
             defaultValue={basename} disabled={pending} />
           {extension && <span id={extensionID} className="muted min-w-0 wrap-anywhere" dir="auto">{extension}</span>}
         </div>
         {hiddenName && <p id={hiddenID} className="muted" role="status">This name starts with a dot and will be hidden in Drive.</p>}
         {error && <p className="drive-error" role="alert">{error}</p>}
-        <div className="account-actions">
+        {!sheet && <div className="account-actions">
           <button type="submit" className="primary-button" disabled={pending}>{action.kind === 'rename' ? 'Rename' : 'Create folder'}</button>
           <button type="button" className="secondary-button" disabled={pending} onClick={close}>Cancel</button>
-        </div>
+        </div>}
       </form>
+  );
+  if (sheet) {
+    return (
+      <Sheet title={title} testID="drive-name" width="narrow" initialFocus={firstField} close={() => { if (!pending) close(); }}
+        footer={<div className="account-actions">
+          <button type="submit" form={nameID + '-form'} className="primary-button" disabled={pending}>{action.kind === 'rename' ? 'Rename' : 'Create folder'}</button>
+          <button type="button" className="secondary-button" disabled={pending} onClick={close}>Cancel</button>
+        </div>}>
+        {form}
+      </Sheet>
+    );
+  }
+  return (
+    <Dialog title={title} testID="drive-name" variant="account"
+      initialFocus={firstField} close={() => { if (!pending) close(); }}>
+      {form}
     </Dialog>
   );
 }

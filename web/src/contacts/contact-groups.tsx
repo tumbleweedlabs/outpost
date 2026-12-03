@@ -283,6 +283,44 @@ export function GroupAssignment({ scope, contactIDs, existing, bulk, initialGrou
   );
 }
 
+/** "Add to group": one click opens the Groups, a second adds the selected Contacts. */
+export function AddToGroupMenu({ scope, contactIDs, disabled, complete }: {
+  scope: Scope;
+  contactIDs: string[];
+  disabled?: boolean;
+  complete: (assigned: string[]) => void;
+}) {
+  const { groups, query } = useBookGroups(scope);
+  const mutation = useGroupMutation(scope);
+  function add(group: Group) {
+    const ids = contactIDs;
+    mutation.mutate({ kind: 'edit', group, body: { add_contact_ids: ids } }, {
+      onSuccess: () => {
+        showToast({ message: `Added ${ids.length === 1 ? '1 contact' : ids.length + ' contacts'} to ${group.name}` });
+        complete(ids);
+      },
+      onError: (error) => showToast({
+        tone: 'error', message: `Could not add to ${group.name}`,
+        detail: groupChanged(error) ? 'The group changed somewhere else. Try again.' : error.message,
+      }),
+    });
+  }
+  return (
+    <Menu side="bottom" align="start" label="Add to group" trigger={
+      <MenuTrigger className="contact-bulk-button" disabled={disabled || mutation.isPending || !contactIDs.length}>
+        <Users size={15} aria-hidden="true" />Add to group
+      </MenuTrigger>}>
+      {groups.map((group) => (
+        <MenuItem key={group.id} className="menu-item" onClick={() => add(group)}>{group.name}</MenuItem>
+      ))}
+      {query.hasNextPage && <MenuItem className="menu-item" closeOnClick={false} disabled={query.isFetchingNextPage}
+        onClick={() => void query.fetchNextPage()}>More groups</MenuItem>}
+      {query.isSuccess && !groups.length && <MenuItem className="menu-item" disabled>No groups yet</MenuItem>}
+      {query.isError && <MenuItem className="menu-item" disabled>Could not load groups</MenuItem>}
+    </Menu>
+  );
+}
+
 export function ContactGroupChips({ scope, contactID, readOnly, assigning, doneAssigning, finalFocus }: {
   scope: Scope; contactID: string; readOnly?: boolean;
   /** Shows the dialog that adds the Contact to a Group. */

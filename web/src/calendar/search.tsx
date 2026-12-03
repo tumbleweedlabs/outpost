@@ -7,6 +7,7 @@ import type { components, operations } from '../api/schema';
 import { HighlightedTextView } from '../drive/search';
 import { addDays, formatDate, type CalendarResource, type CalendarSearch as CalendarLocation } from './dates';
 import { calendarColor } from './schedule';
+import { deletePending, usePendingDeletes } from './pending-deletes';
 
 type SearchQuery = NonNullable<operations['searchCalendar']['parameters']['query']>;
 export type CalendarSearchHit = components['schemas']['CalendarSearchHit'];
@@ -65,7 +66,9 @@ export function CalendarSearchPanel({ userID, timezone, calendars, initialQuery,
   }, [q]);
 
   const pages = ready ? results.data?.pages : undefined;
-  const hits = pages?.flatMap(({ items }) => items ?? []) ?? [];
+  // Events deleted a moment ago stay out while their Undo toasts are open.
+  const deletes = usePendingDeletes();
+  const hits = (pages?.flatMap(({ items }) => items ?? []) ?? []).filter((hit) => !deletePending(deletes, hit));
   return (
     <search aria-labelledby={title} className="calendar-search">
       <header>
