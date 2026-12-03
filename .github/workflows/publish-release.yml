@@ -8,7 +8,8 @@ name: Publish release
 # the Release and tested for it, to GHCR. Nothing is rebuilt. The deploy job
 # backs up the Instance's data on the VPS, asks Coolify to load the new
 # image, and passes only when the Instance reports the released version. It
-# is skipped until the VPS settings exist in the repository.
+# is skipped until the VPS settings exist in the repository, and checks all
+# of them before it touches the VPS.
 on:
   release:
     types: [published]
@@ -18,11 +19,6 @@ on:
         description: The release to publish, as its tag (for example v0.3.0-beta)
         required: true
         type: string
-
-# One release at a time reaches the VPS, in the order they were started.
-concurrency:
-  group: publish-release
-  cancel-in-progress: false
 
 permissions:
   contents: read
@@ -39,6 +35,11 @@ jobs:
   image:
     name: Push the release image
     runs-on: ubuntu-latest
+    # Per release, so every release gets its image even when several are
+    # published close together.
+    concurrency:
+      group: publish-release-image-${{ github.event.release.tag_name || inputs.tag }}
+      cancel-in-progress: false
     timeout-minutes: 15
     permissions:
       contents: read
@@ -93,6 +94,11 @@ jobs:
     # Set once the Coolify application exists (docs/release-checklist.md).
     if: vars.VPS_OUTPOST_URL != ''
     runs-on: ubuntu-latest
+    # One release at a time reaches the VPS. GitHub keeps only the newest
+    # waiting run, which is the one the VPS should end on.
+    concurrency:
+      group: publish-release-deploy
+      cancel-in-progress: false
     timeout-minutes: 30
     env:
       VPS_OUTPOST_URL: ${{ vars.VPS_OUTPOST_URL }}
@@ -101,10 +107,17 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
+      # Everything is checked before the backup stops the Instance, so a
+      # half-finished setup fails here with the Instance still running.
       - name: Check the settings
         env:
           VPS_SSH_HOST: ${{ vars.VPS_SSH_HOST }}
           VPS_SSH_USER: ${{ vars.VPS_SSH_USER }}
+          VPS_SSH_PORT: ${{ vars.VPS_SSH_PORT || '22' }}
+          VPS_SSH_KEY: ${{ secrets.VPS_SSH_KEY }}
+          VPS_SSH_KNOWN_HOSTS: ${{ secrets.VPS_SSH_KNOWN_HOSTS }}
+          COOLIFY_DEPLOY_URL: ${{ secrets.COOLIFY_DEPLOY_URL }}
+          COOLIFY_TOKEN: ${{ secrets.COOLIFY_TOKEN }}
         run: |
           # The volume name is passed to a shell on the VPS.
           if [[ ! $VPS_DATA_VOLUME =~ ^[A-Za-z0-9][A-Za-z0-9_.-]*$ ]]; then
@@ -115,8 +128,26 @@ jobs:
             echo "VPS_OUTPOST_URL must be an https:// address with no path" >&2
             exit 1
           fi
-          if [[ -z $VPS_SSH_HOST || -z $VPS_SSH_USER ]]; then
-            echo "VPS_SSH_HOST and VPS_SSH_USER must be set" >&2
+          # These three are written into the SSH configuration.
+          if [[ ! $VPS_SSH_HOST =~ ^[A-Za-z0-9][A-Za-z0-9.:-]*$ ]]; then
+            echo "VPS_SSH_HOST must be a host name or an IP address" >&2
+            exit 1
+          fi
+          if [[ ! $VPS_SSH_USER =~ ^[A-Za-z_][A-Za-z0-9_.-]*$ ]]; then
+            echo "VPS_SSH_USER must be a user name" >&2
+            exit 1
+          fi
+          if [[ ! $VPS_SSH_PORT =~ ^[0-9]{1,5}$ ]]; then
+            echo "VPS_SSH_PORT must be a port number" >&2
+            exit 1
+          fi
+          if [[ -z $VPS_SSH_KEY || -z $VPS_SSH_KNOWN_HOSTS ]]; then
+            echo "The secrets VPS_SSH_KEY and VPS_SSH_KNOWN_HOSTS must be set" >&2
+            exit 1
+          fi
+          # The token goes to this address, so it must be HTTPS.
+          if [[ $COOLIFY_DEPLOY_URL != https://* || -z $COOLIFY_TOKEN ]]; then
+            echo "The secrets COOLIFY_DEPLOY_URL (an https:// address) and COOLIFY_TOKEN must be set" >&2
             exit 1
           fi
       # The host key is pinned: the runner connects only to the VPS whose key
@@ -129,10 +160,6 @@ jobs:
           VPS_SSH_KEY: ${{ secrets.VPS_SSH_KEY }}
           VPS_SSH_KNOWN_HOSTS: ${{ secrets.VPS_SSH_KNOWN_HOSTS }}
         run: |
-          if [[ -z $VPS_SSH_KEY || -z $VPS_SSH_KNOWN_HOSTS ]]; then
-            echo "The secrets VPS_SSH_KEY and VPS_SSH_KNOWN_HOSTS must be set" >&2
-            exit 1
-          fi
           install -d -m 700 ~/.ssh
           (umask 077 && printf '%s\n' "$VPS_SSH_KEY" >~/.ssh/vps)
           printf '%s\n' "$VPS_SSH_KNOWN_HOSTS" >~/.ssh/vps_known_hosts
@@ -148,21 +175,19 @@ jobs:
             echo "  BatchMode yes"
             echo "  ConnectTimeout 20"
           } >~/.ssh/config
-      # Stops the Instance and archives its whole data volume. A failed
-      # backup starts the Instance again and ends the run here.
+      # Stops the Instance and archives its data volume. A failed backup
+      # starts the Instance again and ends the run here.
       - name: Back up the Instance
+        id: backup
         run: ssh vps bash -s -- backup "$VPS_DATA_VOLUME" "before-$TAG" <scripts/vps-backup
       - name: Ask Coolify to load the release
         env:
           COOLIFY_DEPLOY_URL: ${{ secrets.COOLIFY_DEPLOY_URL }}
           COOLIFY_TOKEN: ${{ secrets.COOLIFY_TOKEN }}
         run: |
-          if [[ -z $COOLIFY_DEPLOY_URL || -z $COOLIFY_TOKEN ]]; then
-            echo "The secrets COOLIFY_DEPLOY_URL and COOLIFY_TOKEN must be set" >&2
-            exit 1
-          fi
-          curl --fail-with-body --silent --show-error --max-time 60 \
-            --header "Authorization: Bearer $COOLIFY_TOKEN" "$COOLIFY_DEPLOY_URL"
+          # Coolify takes the deploy webhook as a POST and answers 405 to a GET.
+          curl --request POST --fail-with-body --silent --show-error --max-time 60 \
+            --proto '=https' --header "Authorization: Bearer $COOLIFY_TOKEN" "$COOLIFY_DEPLOY_URL"
       # Coolify answers before the new container is up, so the proof is the
       # version the Instance itself reports.
       - name: Wait for the Instance to report the release
@@ -179,8 +204,10 @@ jobs:
             got=$(curl --fail --silent --max-time 10 "$VPS_OUTPOST_URL/api/v1/meta" | jq -r '.server_version // empty' || true)
           done
           echo "$VPS_OUTPOST_URL reports $got"
-      # Nothing is started when a container, old or new, is already running
-      # on the data.
+      # Runs once the backup has stopped the Instance and a later step failed
+      # or the run was cancelled. Nothing is started when a container, old or
+      # new, is already running on the data, and the step fails when nothing
+      # is running afterwards.
       - name: Start the old container again
-        if: failure()
+        if: (failure() || cancelled()) && steps.backup.outcome == 'success'
         run: ssh vps bash -s -- restart "$VPS_DATA_VOLUME" <scripts/vps-backup
