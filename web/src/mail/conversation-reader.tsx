@@ -1,4 +1,4 @@
-import { ArrowLeft, ChevronsDownUp, ChevronsUpDown, Code2, MailCheck, MailOpen, Paperclip, Star } from 'lucide-react';
+import { ArrowLeft, ChevronsDownUp, ChevronsUpDown, Paperclip, Star } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react';
 import {
   useMailConversation,
@@ -8,17 +8,26 @@ import {
   type MailConversationMessage,
 } from './api';
 import { MailAttachments } from './attachments';
-import { InlineReply, ReplyActions } from './compose/reply';
+import { InlineReply, MessageReplyButtons, ReplyShortcuts } from './compose/reply';
 import { formatAddressDisplay, formatFullDate, formatShortDate, senderInitial } from './format';
 import { MailHTMLBody } from './html-body';
 import { MailInvitation } from './invitation';
 import { MailPeople } from './people/mail-person';
 import { MailSourceDialog } from './source-dialog';
+import { printReader } from './thread-bar';
 import './conversation-reader.css';
 
 const SHORT_PAUSE_READ_DELAY_MS = 1500;
 
 export type MarkReadDelay = 'short_pause' | 'immediate' | 'manual';
+
+export interface ConversationBarContext {
+  /** Some message in the conversation is unread. */
+  unread: boolean;
+  onToggleRead: () => void;
+  onViewSource: () => void;
+  onPrint: () => void;
+}
 
 interface ConversationReaderProps {
   userID: string;
@@ -32,8 +41,11 @@ interface ConversationReaderProps {
   readArmed: boolean;
   accountsByID: Map<string, MailAccount>;
   showAccount: boolean;
-  /** Archive, trash and the other triage buttons for this conversation. */
-  actions?: ReactNode;
+  /**
+   * The conversation's toolbar, given this reader's read state and toggle
+   * and a way to open the source.
+   */
+  bar?: (reader: ConversationBarContext) => ReactNode;
   /** Set to this reader's read toggle, so the U shortcut does what its button does. */
   toggleReadRef?: RefObject<(() => void) | null>;
   onBack: () => void;
@@ -52,7 +64,7 @@ export function ConversationReader({
   readArmed,
   accountsByID,
   showAccount,
-  actions,
+  bar,
   toggleReadRef,
   onBack,
 }: ConversationReaderProps) {
@@ -142,37 +154,13 @@ export function ConversationReader({
           <ArrowLeft size={15} aria-hidden="true" />
           <span>Back to list</span>
         </button>
-        <div className="mail-reader-actions" aria-label="Conversation actions">
-          {actions}
-          <ReplyActions userID={userID} threadID={threadID} messages={messages} />
-          <button
-            type="button"
-            className="secondary-button mail-toolbar-btn"
-            disabled={!newest || updateRead.isPending}
-            onClick={handleToggleRead}
-          >
-            {anyUnread || !newest ? (
-              <>
-                <MailCheck size={15} aria-hidden="true" />
-                <span>Mark read</span>
-              </>
-            ) : (
-              <>
-                <MailOpen size={15} aria-hidden="true" />
-                <span>Mark unread</span>
-              </>
-            )}
-          </button>
-          <button
-            type="button"
-            className="secondary-button mail-toolbar-btn"
-            disabled={!newest}
-            onClick={() => setSourceOpen(true)}
-          >
-            <Code2 size={15} aria-hidden="true" />
-            <span>View source</span>
-          </button>
-        </div>
+        {bar?.({
+          unread: anyUnread || !newest,
+          onToggleRead: handleToggleRead,
+          onViewSource: () => setSourceOpen(true),
+          onPrint: printReader,
+        })}
+        <ReplyShortcuts userID={userID} threadID={threadID} messages={messages} />
       </header>
 
       {conversationQuery.isPending ? (
@@ -227,6 +215,7 @@ export function ConversationReader({
               <li key={m.id}>
                 <ConversationMessage
                   userID={userID}
+                  threadID={threadID}
                   message={m}
                   open={!!openIDs[m.id]}
                   onToggle={(open) => setOpenIDs((prev) => (prev[m.id] === open ? prev : { ...prev, [m.id]: open }))}
@@ -250,11 +239,13 @@ export function ConversationReader({
 
 function ConversationMessage({
   userID,
+  threadID,
   message,
   open,
   onToggle,
 }: {
   userID: string;
+  threadID: string;
   message: MailConversationMessage;
   open: boolean;
   onToggle: (open: boolean) => void;
@@ -290,13 +281,19 @@ function ConversationMessage({
           </time>
         </span>
       </summary>
-      {open && <ConversationMessageBody userID={userID} messageID={message.id} />}
+      {open && (
+        <ConversationMessageBody
+          userID={userID}
+          messageID={message.id}
+          replies={<MessageReplyButtons userID={userID} threadID={threadID} message={message} />}
+        />
+      )}
     </details>
   );
 }
 
 /** A message's recipients, body and attachments, loaded once the User opens it. */
-function ConversationMessageBody({ userID, messageID }: { userID: string; messageID: string }) {
+function ConversationMessageBody({ userID, messageID, replies }: { userID: string; messageID: string; replies: ReactNode }) {
   const query = useMailMessage(userID, messageID);
   const message = query.data;
   if (query.isPending) {
@@ -316,6 +313,7 @@ function ConversationMessageBody({ userID, messageID }: { userID: string; messag
   const senders = message.from_list?.length ? message.from_list : message.from?.address ? [message.from] : [];
   return (
     <div className="mail-conversation-content">
+      <div className="mail-message-card-head">
       <div className="mail-recipient-line">
         {senders.length > 0 && <MailPeople userID={userID} label="From" people={senders} />}
         {(message.to?.length ?? 0) > 0 && (
@@ -340,6 +338,8 @@ function ConversationMessageBody({ userID, messageID }: { userID: string; messag
         <time dateTime={message.sent_at || message.received_at}>
           {formatFullDate(message.sent_at || message.received_at)}
         </time>
+      </div>
+      {replies}
       </div>
       <MailInvitation userID={userID} messageID={message.id} />
 
