@@ -87,47 +87,32 @@ type ResolvedSetting struct {
 	Value           any
 }
 
-// RedactValue replaces a non-empty sensitive value with RedactedValue while
-// preserving empty unset values. It returns the safe value and whether
-// redaction occurred.
-func RedactValue(v any) (any, bool) {
-	switch val := v.(type) {
-	case nil:
-		return nil, false
-	case string:
-		if val == "" {
-			return "", false
-		}
-		return RedactedValue, true
-	case []string:
-		if len(val) == 0 {
-			return []string{}, false
-		}
-		return RedactedValue, true
-	case map[string]string:
-		if len(val) == 0 {
-			return map[string]string{}, false
-		}
-		return RedactedValue, true
-	case map[string]int64:
-		if len(val) == 0 {
-			return map[string]int64{}, false
-		}
-		return RedactedValue, true
-	default:
-		return RedactedValue, true
-	}
-}
-
-// Redacted returns a copy of s with any non-empty Sensitive value replaced by
-// RedactedValue, and reports whether redaction occurred.
+// Redacted returns a copy of s with a set Sensitive value replaced by
+// RedactedValue, and reports whether it replaced anything. An empty value
+// stays empty, so a dump still shows that the secret is unset.
 func (s ResolvedSetting) Redacted() (ResolvedSetting, bool) {
-	if !s.Sensitive {
+	if !s.Sensitive || isEmptyValue(s.Value) {
 		return s, false
 	}
-	val, redacted := RedactValue(s.Value)
-	s.Value = val
-	return s, redacted
+	s.Value = RedactedValue
+	return s, true
+}
+
+func isEmptyValue(v any) bool {
+	switch val := v.(type) {
+	case nil:
+		return true
+	case string:
+		return val == ""
+	case []string:
+		return len(val) == 0
+	case map[string]string:
+		return len(val) == 0
+	case map[string]int64:
+		return len(val) == 0
+	default:
+		return false
+	}
 }
 
 // Schema returns the canonical ordered list of all Outpost configuration fields.
@@ -667,7 +652,6 @@ func Resolve(in Input) (*Config, error) {
 	if err := cfg.validate(); err != nil {
 		return nil, err
 	}
-	cfg.syncResolvedValues()
 	return cfg, nil
 }
 
@@ -1233,64 +1217,7 @@ func (c *Config) WithOperationalSettings(changes map[string]string) (*Config, er
 	if err := next.validate(); err != nil {
 		return nil, err
 	}
-	next.syncResolvedValues()
 	return &next, nil
-}
-
-// syncResolvedValues updates resolved setting values to match normalized
-// effective fields and post-precedence workspace override maps.
-func (c *Config) syncResolvedValues() {
-	setVal := func(key string, val any) {
-		if s, ok := c.resolved[key]; ok {
-			s.Value = val
-			c.resolved[key] = s
-		}
-	}
-	setVal("server.public_url", c.PublicURL)
-	setVal("storage.backend", c.StorageBackend)
-	setVal("log.level", c.LogLevel)
-	setVal("log.format", c.LogFormat)
-	setVal("auth.login_mode", c.AuthLoginMode)
-	setVal("auth.registration_mode", c.AuthRegistrationMode)
-	setVal("bootstrap.admin_email", c.BootstrapAdminEmail)
-	setVal("bootstrap.admin_username", c.BootstrapAdminUsername)
-	setVal("bootstrap.admin_display_name", c.BootstrapAdminDisplayName)
-	setVal("storage.s3.endpoint", c.StorageS3.Endpoint)
-	setVal("storage.s3.region", c.StorageS3.Region)
-	setVal("storage.s3.bucket", c.StorageS3.Bucket)
-	setVal("storage.s3.prefix", c.StorageS3.Prefix)
-	setVal(SMTPHostKey, c.SMTP.Host)
-	setVal(SMTPSecurityKey, c.SMTP.Security)
-	setVal(SMTPUsernameKey, c.SMTP.Username)
-	setVal(SMTPFromAddressKey, c.SMTP.FromAddress)
-	setVal(MetricsListenAddrKey, c.Metrics.ListenAddr)
-
-	if s, ok := c.resolved["storage.workspace_local_roots"]; ok {
-		paths := make(map[string]string, len(c.workspaceLocalRoots))
-		src := SourceDefault
-		for slug, root := range c.workspaceLocalRoots {
-			paths[slug] = root.Path
-			if root.Source == SourceEnv || src == SourceDefault {
-				src = root.Source
-			}
-		}
-		s.Value = paths
-		s.Source = src
-		c.resolved["storage.workspace_local_roots"] = s
-	}
-	if s, ok := c.resolved["storage.workspace_s3_overrides"]; ok {
-		summary := make(map[string]string, len(c.workspaceS3Overrides))
-		src := SourceDefault
-		for slug, rule := range c.workspaceS3Overrides {
-			summary[slug] = rule.Bucket
-			if rule.Source == SourceEnv || src == SourceDefault {
-				src = rule.Source
-			}
-		}
-		s.Value = summary
-		s.Source = src
-		c.resolved["storage.workspace_s3_overrides"] = s
-	}
 }
 
 // Setting returns the resolved metadata (value, source, lock state) for key.

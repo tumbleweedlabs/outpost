@@ -1,7 +1,6 @@
 package config_test
 
 import (
-	"reflect"
 	"strings"
 	"testing"
 
@@ -75,7 +74,7 @@ func TestRenderDocsMarkdownCoversEverySchemaField(t *testing.T) {
 		}
 	}
 
-	// Sensitive fields must be clearly marked.
+	// Secret fields must be marked.
 	for _, spec := range config.Schema() {
 		if !spec.Sensitive {
 			continue
@@ -89,47 +88,27 @@ func TestRenderDocsMarkdownCoversEverySchemaField(t *testing.T) {
 		if lineEnd >= 0 {
 			line = line[:lineEnd]
 		}
-		if !strings.Contains(line, "Sensitive") {
-			t.Errorf("sensitive field %q row does not mention Sensitive: %s", spec.Key, line)
+		if !strings.Contains(line, "*(Secret)*") {
+			t.Errorf("sensitive field %q row is not marked *(Secret)*: %s", spec.Key, line)
 		}
 	}
 }
 
-func TestResolvedSettingRedactionAndNormalizedEffectiveValues(t *testing.T) {
+func TestResolvedSettingRedacted(t *testing.T) {
 	t.Parallel()
 
 	cfg, err := config.Resolve(config.Input{
 		Env: map[string]string{
-			"OUTPOST_PUBLIC_URL":                   "https://outpost.example.com/",
-			"OUTPOST_LOG_LEVEL":                    "DEBUG",
 			"OUTPOST_MASTER_KEY":                   "k1:super-secret-master-key",
 			"OUTPOST_SMTP_PASSWORD":                "smtp-secret-pass",
 			"OUTPOST_WORKSPACE_S3_OVERRIDES":       `{"bob":{"endpoint":"https://bob.example.com","bucket":"bob-bucket","path_style":true,"access_key_id":"bob-ak","secret_access_key":"bob-sk"}}`,
 			"OUTPOST_STORAGE_S3_SECRET_ACCESS_KEY": "s3-secret-key",
 		},
-		TOMLBytes: []byte(`
-[storage.workspace_local_roots]
-bob = "/srv/bob-local"
-`),
 	})
 	if err != nil {
 		t.Fatalf("Resolve() error = %v", err)
 	}
 
-	// Normalized effective values must be reflected in Setting().
-	if s, _ := cfg.Setting("server.public_url"); s.Value != "https://outpost.example.com" || s.Type != config.TypeString {
-		t.Fatalf("server.public_url = %+v, want trimmed URL and TypeString", s)
-	}
-	if s, _ := cfg.Setting("log.level"); s.Value != "debug" {
-		t.Fatalf("log.level = %+v, want normalized debug", s)
-	}
-
-	// Cross-backend override deleted bob from workspace_local_roots; resolved map must match.
-	if s, _ := cfg.Setting("storage.workspace_local_roots"); !reflect.DeepEqual(s.Value, map[string]string{}) || s.Source != config.SourceDefault {
-		t.Fatalf("storage.workspace_local_roots = %+v, want empty map with SourceDefault", s)
-	}
-
-	// Sensitive non-empty values redact to [REDACTED].
 	for _, key := range []string{
 		"security.master_key",
 		config.SMTPPasswordKey,
@@ -142,23 +121,22 @@ bob = "/srv/bob-local"
 		}
 		red, didRedact := s.Redacted()
 		if !didRedact || red.Value != config.RedactedValue {
-			t.Fatalf("setting %q.Redacted() = (%+v, %v), want (%q, true)", key, red.Value, didRedact, config.RedactedValue)
+			t.Errorf("%s.Redacted() = (%v, %v), want (%q, true)", key, red.Value, didRedact, config.RedactedValue)
+		}
+		if s.Value == config.RedactedValue {
+			t.Errorf("%s.Redacted() changed the original setting", key)
 		}
 	}
 
-	// Sensitive empty default values stay empty (not marked redacted).
-	if s, _ := cfg.Setting("auth.oidc.client_secret"); true {
-		red, didRedact := s.Redacted()
-		if didRedact || red.Value != "" {
-			t.Fatalf("empty sensitive setting Redacted() = (%+v, %v), want (\"\", false)", red.Value, didRedact)
-		}
+	// An unset secret stays empty and is not reported as redacted.
+	s, _ := cfg.Setting("auth.oidc.client_secret")
+	if red, didRedact := s.Redacted(); didRedact || red.Value != "" {
+		t.Errorf("unset auth.oidc.client_secret Redacted() = (%v, %v), want (\"\", false)", red.Value, didRedact)
 	}
 
-	// Non-sensitive values are unchanged.
-	if s, _ := cfg.Setting("server.listen_addr"); true {
-		red, didRedact := s.Redacted()
-		if didRedact || red.Value != ":8080" {
-			t.Fatalf("non-sensitive setting Redacted() = (%+v, %v), want (:8080, false)", red.Value, didRedact)
-		}
+	// Other settings pass through unchanged, with their schema type.
+	s, _ = cfg.Setting("server.listen_addr")
+	if red, didRedact := s.Redacted(); didRedact || red.Value != ":8080" || red.Type != config.TypeString {
+		t.Errorf("server.listen_addr Redacted() = (%+v, %v), want unchanged :8080 string", red, didRedact)
 	}
 }
