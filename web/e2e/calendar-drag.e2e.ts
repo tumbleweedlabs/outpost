@@ -377,7 +377,10 @@ test('keeps read-only Calendar events out of drag and edit actions', async ({ pa
   await expect(details).toBeVisible();
   await expect(details.getByRole('button', { name: 'Edit event' })).toHaveCount(0);
   await expect(details.getByRole('button', { name: 'Delete event' })).toHaveCount(0);
-  await expect(details.getByRole('button', { name: 'Duplicate event' })).toHaveCount(0);
+  await details.getByRole('button', { name: 'More event actions' }).click();
+  await expect(page.getByRole('menuitem', { name: 'Copy to Calendar' })).toBeVisible();
+  await expect(page.getByRole('menuitem', { name: /^Move to/ })).toHaveCount(0);
+  await page.keyboard.press('Escape');
   await details.getByRole('button', { name: 'Close', exact: true }).click();
 
   // The keyboard shortcut still creates events, only in writable Calendars.
