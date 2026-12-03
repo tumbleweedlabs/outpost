@@ -3,7 +3,6 @@ package drive
 import (
 	"cmp"
 	"context"
-	"database/sql"
 	"errors"
 	"fmt"
 	"io"
@@ -21,10 +20,7 @@ import (
 
 	"golang.org/x/sys/unix"
 
-	"github.com/tumbleweedlabs/outpost/internal/clock"
 	"github.com/tumbleweedlabs/outpost/internal/config"
-	"github.com/tumbleweedlabs/outpost/internal/crypto"
-	"github.com/tumbleweedlabs/outpost/internal/db/sqlcgen"
 )
 
 const backendProbeTimeout = 5 * time.Second
@@ -210,241 +206,6 @@ func (s *Service) CheckStorageBackends(ctx context.Context, cfg *config.Config) 
 		}
 	}
 
-	return runBackendProbeJobs(ctx, jobs, s.newS3Client), nil
-}
-
-// ProbeStorageBackendsOptions configures standalone Storage Backend probing
-// without starting a full Drive service or mutating local directories.
-type ProbeStorageBackendsOptions struct {
-	Config       *config.Config
-	DB           *sql.DB
-	KeyRing      *crypto.KeyRing
-	S3HTTPClient *http.Client
-	Clock        clock.Clock
-}
-
-// ProbeStorageBackends probes the Instance default Storage Backend and every
-// configured per-Workspace Storage Backend override (both config-managed and
-// SQLite-backed when DB is non-nil) without creating directories or starting
-// background workers.
-func ProbeStorageBackends(ctx context.Context, opts ProbeStorageBackendsOptions) ([]StorageBackendProbe, error) {
-	if opts.Config == nil {
-		return nil, errors.New("drive: config is required")
-	}
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	cfg := opts.Config
-
-	httpClient := opts.S3HTTPClient
-	if httpClient == nil {
-		httpClient = defaultS3HTTPClient()
-	}
-	clk := opts.Clock
-	if clk == nil {
-		clk = clock.RealClock{}
-	}
-
-	var jobs []backendProbeJob
-
-	// 1. Instance default Storage Backend.
-	defaultBackend := cfg.StorageBackend
-	if defaultBackend == "" {
-		defaultBackend = StorageBackendLocal
-	}
-	if defaultBackend == StorageBackendS3 {
-		s3Cfg, err := resolveInstanceS3CredentialsReadOnly(ctx, cfg, opts.DB, opts.KeyRing)
-		if err == nil {
-			s3Cfg, err = config.ValidateS3Settings(s3Cfg, true)
-		}
-		target := formatS3BackendTarget(cfg.StorageS3.Endpoint, cfg.StorageS3.Bucket, cfg.StorageS3.Prefix)
-		if err != nil {
-			jobs = append(jobs, backendProbeJob{
-				id:     "default",
-				name:   "S3 default",
-				kind:   StorageBackendS3,
-				scope:  "default",
-				target: target,
-				s3Err:  "S3 configuration or credentials unavailable",
-			})
-		} else {
-			s3Copy := s3Cfg
-			jobs = append(jobs, backendProbeJob{
-				id:         "default",
-				name:       "S3 default",
-				kind:       StorageBackendS3,
-				scope:      "default",
-				target:     formatS3BackendTarget(s3Copy.Endpoint, s3Copy.Bucket, s3Copy.Prefix),
-				s3Cfg:      &s3Copy,
-				s3Prefix:   config.S3UsersPrefix(s3Copy.Prefix) + "/",
-				s3Writable: true,
-			})
-		}
-	} else {
-		localPath := cfg.LocalStorageRoot()
-		jobs = append(jobs, backendProbeJob{
-			id:        "default",
-			name:      "Local default",
-			kind:      StorageBackendLocal,
-			scope:     "default",
-			target:    localPath,
-			localPath: localPath,
-		})
-	}
-
-	managedStorage := cfg.WorkspaceLocalRoots()
-	managedS3 := cfg.WorkspaceS3Overrides()
-
-	// 2. Managed per-Workspace local overrides (env/toml).
-	for _, slug := range slices.Sorted(maps.Keys(managedStorage)) {
-		rule := managedStorage[slug]
-		if rule.Path == "" {
-			continue
-		}
-		jobs = append(jobs, backendProbeJob{
-			id:        "local:" + slug,
-			name:      "Local (" + slug + ")",
-			kind:      StorageBackendLocal,
-			scope:     "workspace",
-			target:    rule.Path,
-			localPath: rule.Path,
-		})
-	}
-
-	// 3. Managed per-Workspace S3 overrides (env/toml).
-	for _, slug := range slices.Sorted(maps.Keys(managedS3)) {
-		override := managedS3[slug]
-		s3Copy := override.S3Settings
-		listPrefix := ""
-		if s3Copy.Prefix != "" {
-			listPrefix = s3Copy.Prefix + "/"
-		}
-		jobs = append(jobs, backendProbeJob{
-			id:         "s3:" + slug,
-			name:       "S3 (" + slug + ")",
-			kind:       StorageBackendS3,
-			scope:      "workspace",
-			target:     formatS3BackendTarget(s3Copy.Endpoint, s3Copy.Bucket, s3Copy.Prefix),
-			s3Cfg:      &s3Copy,
-			s3Prefix:   listPrefix,
-			s3Writable: true,
-		})
-	}
-
-	// 4 & 5. SQLite-backed per-Workspace overrides when a readable DB is available.
-	if opts.DB != nil {
-		q := sqlcgen.New(opts.DB)
-		if localRows, err := q.ListWorkspaceStorageOverrides(ctx); err == nil {
-			for _, row := range localRows {
-				if row.LocalRootOverride == "" {
-					continue
-				}
-				if _, managed := managedStorage[row.StorageSlug]; managed {
-					continue
-				}
-				if _, managed := managedS3[row.StorageSlug]; managed {
-					continue
-				}
-				jobs = append(jobs, backendProbeJob{
-					id:        "local:" + row.StorageSlug,
-					name:      "Local (" + row.StorageSlug + ")",
-					kind:      StorageBackendLocal,
-					scope:     "workspace",
-					target:    row.LocalRootOverride,
-					localPath: row.LocalRootOverride,
-				})
-			}
-		}
-
-		if s3Rows, err := q.ListWorkspaceS3Overrides(ctx); err == nil {
-			for _, row := range s3Rows {
-				if _, managed := managedStorage[row.StorageSlug]; managed {
-					continue
-				}
-				if _, managed := managedS3[row.StorageSlug]; managed {
-					continue
-				}
-				targetStr := formatS3BackendTarget(row.Endpoint, row.Bucket, row.Prefix)
-				s3Cfg, err := decryptWorkspaceS3RowReadOnly(ctx, opts.DB, opts.KeyRing, row)
-				if err != nil {
-					jobs = append(jobs, backendProbeJob{
-						id:     "s3:" + row.StorageSlug,
-						name:   "S3 (" + row.StorageSlug + ")",
-						kind:   StorageBackendS3,
-						scope:  "workspace",
-						target: targetStr,
-						s3Err:  "S3 credentials unavailable",
-					})
-					continue
-				}
-				s3Copy := s3Cfg
-				listPrefix := ""
-				if s3Copy.Prefix != "" {
-					listPrefix = s3Copy.Prefix + "/"
-				}
-				jobs = append(jobs, backendProbeJob{
-					id:         "s3:" + row.StorageSlug,
-					name:       "S3 (" + row.StorageSlug + ")",
-					kind:       StorageBackendS3,
-					scope:      "workspace",
-					target:     targetStr,
-					s3Cfg:      &s3Copy,
-					s3Prefix:   listPrefix,
-					s3Writable: row.Permissions != s3Read,
-				})
-			}
-		}
-	}
-
-	return runBackendProbeJobs(ctx, jobs, func(c config.S3Settings) *s3Client {
-		return newS3Client(c, httpClient, clk)
-	}), nil
-}
-
-func resolveInstanceS3CredentialsReadOnly(ctx context.Context, cfg *config.Config, conn *sql.DB, ring *crypto.KeyRing) (config.S3Settings, error) {
-	s3cfg := cfg.StorageS3
-	if akSetting, ok := cfg.Setting(s3AccessKeySetting); ok && akSetting.Source == config.SourceDB && s3cfg.AccessKeyID != "" {
-		plain, err := crypto.DecryptEnvelopeFromDB(ctx, conn, ring, crypto.InstanceOwnerID, s3InstanceRecordID, s3AccessKeySetting, s3cfg.AccessKeyID)
-		if err != nil {
-			return config.S3Settings{}, err
-		}
-		s3cfg.AccessKeyID = string(plain)
-		clear(plain)
-	}
-	if skSetting, ok := cfg.Setting(s3SecretKeySetting); ok && skSetting.Source == config.SourceDB && s3cfg.SecretAccessKey != "" {
-		plain, err := crypto.DecryptEnvelopeFromDB(ctx, conn, ring, crypto.InstanceOwnerID, s3InstanceRecordID, s3SecretKeySetting, s3cfg.SecretAccessKey)
-		if err != nil {
-			return config.S3Settings{}, err
-		}
-		s3cfg.SecretAccessKey = string(plain)
-		clear(plain)
-	}
-	return s3cfg, nil
-}
-
-func decryptWorkspaceS3RowReadOnly(ctx context.Context, conn *sql.DB, ring *crypto.KeyRing, row sqlcgen.ListWorkspaceS3OverridesRow) (config.S3Settings, error) {
-	ak, err := crypto.DecryptEnvelopeFromDB(ctx, conn, ring, row.UserID, row.WorkspaceID, s3WorkspaceAKPurpose, row.AccessKeyIDEnc)
-	if err != nil {
-		return config.S3Settings{}, err
-	}
-	defer clear(ak)
-	sk, err := crypto.DecryptEnvelopeFromDB(ctx, conn, ring, row.UserID, row.WorkspaceID, s3WorkspaceSKPurpose, row.SecretAccessKeyEnc)
-	if err != nil {
-		return config.S3Settings{}, err
-	}
-	defer clear(sk)
-	return config.S3Settings{
-		Endpoint:        row.Endpoint,
-		Region:          row.Region,
-		Bucket:          row.Bucket,
-		Prefix:          row.Prefix,
-		PathStyle:       row.PathStyle != 0,
-		AccessKeyID:     string(ak),
-		SecretAccessKey: string(sk),
-	}, nil
-}
-
-func runBackendProbeJobs(ctx context.Context, jobs []backendProbeJob, newClient func(config.S3Settings) *s3Client) []StorageBackendProbe {
 	// Keep deterministic order: default first, then workspace overrides sorted by ID.
 	if len(jobs) > 1 {
 		slices.SortFunc(jobs[1:], func(a, b backendProbeJob) int {
@@ -469,11 +230,11 @@ func runBackendProbeJobs(ctx context.Context, jobs []backendProbeJob, newClient 
 			defer wg.Done()
 			sem <- struct{}{}
 			defer func() { <-sem }()
-			results[j.index] = probeS3BackendWithClient(ctx, j, newClient)
+			results[j.index] = s.probeS3Backend(ctx, j)
 		}(job)
 	}
 	wg.Wait()
-	return results
+	return results, nil
 }
 
 func probeLocalBackend(job backendProbeJob) StorageBackendProbe {
@@ -542,31 +303,11 @@ func probeLocalBackend(job backendProbeJob) StorageBackendProbe {
 	} else {
 		out.Writable = false
 		out.Detail = "Readable (read-only)"
-		return out
-	}
-
-	// For standalone probes of the default local root, also check the users/
-	// subdirectory when it already exists so a read-only users directory is caught.
-	if job.id == "default" && job.localDir == nil {
-		usersPath := filepath.Join(checkPath, "users")
-		if uinfo, uerr := os.Stat(usersPath); uerr == nil && uinfo.IsDir() {
-			if err := unix.Faccessat(unix.AT_FDCWD, usersPath, unix.R_OK|unix.X_OK, unix.AT_EACCESS); err != nil {
-				out.Reachable = false
-				out.Writable = false
-				out.Detail = "users directory is not readable"
-				return out
-			}
-			if err := unix.Faccessat(unix.AT_FDCWD, usersPath, unix.W_OK, unix.AT_EACCESS); err != nil {
-				out.Writable = false
-				out.Detail = "users directory is readable (read-only)"
-				return out
-			}
-		}
 	}
 	return out
 }
 
-func probeS3BackendWithClient(ctx context.Context, job backendProbeJob, newClient func(config.S3Settings) *s3Client) StorageBackendProbe {
+func (s *Service) probeS3Backend(ctx context.Context, job backendProbeJob) StorageBackendProbe {
 	start := time.Now()
 	out := StorageBackendProbe{
 		ID:     job.id,
@@ -590,7 +331,7 @@ func probeS3BackendWithClient(ctx context.Context, job backendProbeJob, newClien
 	probeCtx, cancel := context.WithTimeout(ctx, backendProbeTimeout)
 	defer cancel()
 
-	client := newClient(*job.s3Cfg)
+	client := s.newS3Client(*job.s3Cfg)
 	if err := client.probeAccessOnce(probeCtx, job.s3Prefix); err != nil {
 		out.Detail = sanitizeS3ProbeError(err)
 		return out

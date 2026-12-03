@@ -77,41 +77,6 @@ func LastScheduledRun(ctx context.Context, store *db.Store) (RunRecord, bool, er
 	return rec, true, nil
 }
 
-// LastScheduledRunFromDB reads the most recently recorded scheduled backup run
-// using a direct (typically read-only) SQLite connection. It returns
-// (RunRecord{}, false, nil) when no scheduled backup has run or when the
-// database predates the backup_runs table.
-func LastScheduledRunFromDB(ctx context.Context, conn *sql.DB) (RunRecord, bool, error) {
-	if conn == nil {
-		return RunRecord{}, false, nil
-	}
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	var exists int
-	err := conn.QueryRowContext(ctx,
-		"SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'backup_runs'",
-	).Scan(&exists)
-	if errors.Is(err, sql.ErrNoRows) {
-		return RunRecord{}, false, nil
-	}
-	if err != nil {
-		return RunRecord{}, false, fmt.Errorf("backup: check backup_runs table: %w", err)
-	}
-	row, err := sqlcgen.New(conn).GetLatestBackupRunByKind(ctx, string(KindScheduled))
-	if errors.Is(err, sql.ErrNoRows) {
-		return RunRecord{}, false, nil
-	}
-	if err != nil {
-		return RunRecord{}, false, fmt.Errorf("backup: query last scheduled run: %w", err)
-	}
-	rec, err := runRecordFromRow(row)
-	if err != nil {
-		return RunRecord{}, false, err
-	}
-	return rec, true, nil
-}
-
 // GetRun loads a single recorded backup run by its typed bak_... ID, returning
 // (RunRecord{}, false, nil) if no matching row exists or runID is invalid.
 func GetRun(ctx context.Context, store *db.Store, runID string) (RunRecord, bool, error) {
