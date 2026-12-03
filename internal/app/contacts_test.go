@@ -284,11 +284,18 @@ func TestContactListsSortAndPageByEitherName(t *testing.T) {
 	resp, body := doJSONReq(t, f.ti, "POST", addressBooksPath, map[string]string{"name": "Sort test"}, f.aliceCookie, headers)
 	assertAccountStatus(t, resp, body, 201, "")
 	path := addressBooksPath + "/" + decodeIsolation[struct{ ID string }](t, body).ID + "/contacts"
-	for _, contact := range []map[string]string{
-		{"first_name": "Ada", "last_name": "Zed"},
+	// A sort key skips a leading [tag] and punctuation, so "[UI test] Zed"
+	// sorts under Z and "#bea" under B.
+	for _, contact := range []map[string]any{
+		{"first_name": "Ada", "last_name": "Zed", "details": []map[string]any{
+			{"line": -1, "kind": "EMAIL", "label": "home", "value": "ada@example.test"},
+			{"line": -1, "kind": "TEL", "label": "cell", "value": "+15550100"},
+		}},
 		{"first_name": "ada", "last_name": "Able"},
 		{"first_name": "Zoe", "last_name": "Able"},
 		{"organization": "Solo"},
+		{"first_name": "[UI test] Zed"},
+		{"first_name": "#bea"},
 	} {
 		resp, body = doJSONReq(t, f.ti, "POST", path, contact, f.aliceCookie, headers)
 		assertAccountStatus(t, resp, body, 201, "")
@@ -297,8 +304,8 @@ func TestContactListsSortAndPageByEitherName(t *testing.T) {
 		sort string
 		want []string
 	}{
-		{"first", []string{"ada Able", "Ada Zed", "Solo", "Zoe Able"}},
-		{"last", []string{"ada Able", "Zoe Able", "Solo", "Ada Zed"}},
+		{"first", []string{"ada Able", "Ada Zed", "#bea", "Solo", "[UI test] Zed", "Zoe Able"}},
+		{"last", []string{"ada Able", "Zoe Able", "#bea", "Solo", "Ada Zed", "[UI test] Zed"}},
 	} {
 		t.Run(test.sort, func(t *testing.T) {
 			query := path + "?limit=1&sort=" + test.sort
@@ -310,6 +317,8 @@ func TestContactListsSortAndPageByEitherName(t *testing.T) {
 						FirstName    string `json:"first_name"`
 						LastName     string `json:"last_name"`
 						Organization string `json:"organization"`
+						Email        string `json:"email"`
+						Phone        string `json:"phone"`
 					}
 					Cursor *string `json:"next_cursor"`
 				}](t, body)
@@ -317,12 +326,16 @@ func TestContactListsSortAndPageByEitherName(t *testing.T) {
 					t.Fatalf("page %d: expected one Contact, got %s", i, body)
 				}
 				item := page.Items[0]
-				name := item.FirstName + " " + item.LastName
-				if name == " " {
+				name := strings.TrimSpace(item.FirstName + " " + item.LastName)
+				if name == "" {
 					name = item.Organization
 				}
 				if name != want {
 					t.Fatalf("page %d: expected %q, got %s", i, want, body)
+				}
+				// The list's second line falls back to email, then phone.
+				if name == "Ada Zed" && (item.Email != "ada@example.test" || item.Phone != "+15550100") {
+					t.Fatalf("list row lost its email or phone: %s", body)
 				}
 				if i < len(test.want)-1 {
 					if page.Cursor == nil {

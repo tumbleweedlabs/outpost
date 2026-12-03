@@ -18,6 +18,7 @@ SELECT * FROM contacts WHERE workspace_id = ? AND id = ?;
 -- List the leading bytes containing FN and the version of an embedded photo.
 -- name: ListContactsFirstName :many
 SELECT id, version, first_name, last_name, organization,
+CAST(coalesce(sort_first, '') AS TEXT) AS first_key, CAST(coalesce(sort_last, '') AS TEXT) AS last_key,
 CAST(substr(CAST(card AS BLOB), 1, 20480) AS TEXT) AS card_header,
 CASE WHEN card NOT GLOB '*[Pp][Hh][Oo][Tt][Oo]*' THEN 0
      WHEN outpost_contact_has_embedded_photo(card) THEN version ELSE 0 END AS photo_version
@@ -26,11 +27,12 @@ WHERE workspace_id = sqlc.arg(workspace_id) AND address_book_id = sqlc.arg(addre
 AND (sqlc.arg(group_id) = '' OR EXISTS (
     SELECT 1 FROM contact_group_members m WHERE m.group_id = sqlc.arg(group_id) AND m.member_uid = contacts.uid
 ))
-AND (coalesce(nullif(first_name, ''), nullif(last_name, ''), organization) COLLATE NOCASE, coalesce(nullif(last_name, ''), nullif(first_name, ''), organization) COLLATE NOCASE, id) > (sqlc.arg(first_cursor), sqlc.arg(last_cursor), sqlc.arg(id_cursor))
-ORDER BY coalesce(nullif(first_name, ''), nullif(last_name, ''), organization) COLLATE NOCASE, coalesce(nullif(last_name, ''), nullif(first_name, ''), organization) COLLATE NOCASE, id LIMIT sqlc.arg(page_limit);
+AND (sort_first, sort_last, id) > (CAST(sqlc.arg(first_cursor) AS TEXT), CAST(sqlc.arg(last_cursor) AS TEXT), CAST(sqlc.arg(id_cursor) AS TEXT))
+ORDER BY sort_first, sort_last, id LIMIT sqlc.arg(page_limit);
 
 -- name: ListContactsLastName :many
 SELECT id, version, first_name, last_name, organization,
+CAST(coalesce(sort_first, '') AS TEXT) AS first_key, CAST(coalesce(sort_last, '') AS TEXT) AS last_key,
 CAST(substr(CAST(card AS BLOB), 1, 20480) AS TEXT) AS card_header,
 CASE WHEN card NOT GLOB '*[Pp][Hh][Oo][Tt][Oo]*' THEN 0
      WHEN outpost_contact_has_embedded_photo(card) THEN version ELSE 0 END AS photo_version
@@ -39,8 +41,8 @@ WHERE workspace_id = sqlc.arg(workspace_id) AND address_book_id = sqlc.arg(addre
 AND (sqlc.arg(group_id) = '' OR EXISTS (
     SELECT 1 FROM contact_group_members m WHERE m.group_id = sqlc.arg(group_id) AND m.member_uid = contacts.uid
 ))
-AND (coalesce(nullif(last_name, ''), nullif(first_name, ''), organization) COLLATE NOCASE, coalesce(nullif(first_name, ''), nullif(last_name, ''), organization) COLLATE NOCASE, id) > (sqlc.arg(last_cursor), sqlc.arg(first_cursor), sqlc.arg(id_cursor))
-ORDER BY coalesce(nullif(last_name, ''), nullif(first_name, ''), organization) COLLATE NOCASE, coalesce(nullif(first_name, ''), nullif(last_name, ''), organization) COLLATE NOCASE, id LIMIT sqlc.arg(page_limit);
+AND (sort_last, sort_first, id) > (CAST(sqlc.arg(last_cursor) AS TEXT), CAST(sqlc.arg(first_cursor) AS TEXT), CAST(sqlc.arg(id_cursor) AS TEXT))
+ORDER BY sort_last, sort_first, id LIMIT sqlc.arg(page_limit);
 
 -- name: UpdateContact :one
 UPDATE contacts SET first_name = ?, last_name = ?, organization = ?, card = ?, version = version + 1
