@@ -1,5 +1,6 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { useState } from 'react';
+import { type RefObject, useState } from 'react';
+import { Dialog } from '../components/ui/dialog';
 import { apiClient } from '../api/client';
 import { checkResponse, requireData } from '../api/result';
 import type { components } from '../api/schema';
@@ -9,11 +10,59 @@ import { DateTime, ListStatus, useCursorList } from '../account/pagination';
 import { CopyValue } from '../account/secret';
 import { useStepUp } from '../account/step-up';
 
+export const appPasswordsKey = (userID: string) => ['settings', 'app-passwords', userID];
+
+/**
+ * Creates an App Password in a dialog and shows it once. Settings ->
+ * Calendar & contacts opens it from "Use on other devices".
+ */
+export function CreateAppPasswordDialog({ userID, close, finalFocus }: {
+  userID: string; close: () => void; finalFocus?: RefObject<HTMLElement | null>;
+}) {
+  const queryClient = useQueryClient();
+  const [secret, setSecret] = useState<{ label: string; password: string }>();
+  const action = useAction();
+  const stepUp = useStepUp();
+  return (
+    <Dialog title={secret ? 'App password created' : 'Create app password'} testID="create-app-password" variant="account"
+      close={() => { if (!action.pending) close(); }} finalFocus={finalFocus}>
+      {secret ? <div className="secret-result" data-testid="app-password-result">
+        <p>Enter this as the password for {secret.label}. It is shown only once.</p>
+        <CopyValue label="New App Password" value={secret.password} />
+        <div className="calendar-event-actions">
+          <button type="button" className="primary-button" onClick={close}>Done</button>
+        </div>
+      </div> : <form method="post" action="/api/v1/me/app-passwords" className="account-form" aria-label="Create App Password"
+        onSubmit={submit((form) => {
+          const access = value(form, 'access') === 'read_only' ? 'read_only' : 'read_write';
+          const label = value(form, 'label').trim();
+          void action.run(() => stepUp(async () => {
+            const created = requireData(await apiClient.POST('/api/v1/me/app-passwords', { body: { label, access } }));
+            setSecret({ label, password: created.password });
+            await queryClient.invalidateQueries({ queryKey: appPasswordsKey(userID) });
+          }));
+        })}>
+        <p className="muted">Each device gets its own password, so you can sign one out without the others.</p>
+        <Field name="label" label="Device name" placeholder="e.g. Jane's iPhone" maxLength={128} required autoFocus />
+        <SelectField label="Access" name="access">
+          <option value="read_write">Read and write</option>
+          <option value="read_only">Read only</option>
+        </SelectField>
+        <ActionError error={action.error} />
+        <div className="calendar-event-actions">
+          <button type="button" className="secondary-button" disabled={action.pending} onClick={close}>Cancel</button>
+          <SubmitButton pending={action.pending}>Create</SubmitButton>
+        </div>
+      </form>}
+    </Dialog>
+  );
+}
+
 type AppPassword = components['schemas']['AppPasswordRepresentation'];
 
 export function AppPasswords({ userID }: { userID: string }) {
   const queryClient = useQueryClient();
-  const queryKey = ['settings', 'app-passwords', userID];
+  const queryKey = appPasswordsKey(userID);
   const list = useCursorList(queryKey, async (cursor, signal) =>
     requireData(await apiClient.GET('/api/v1/me/app-passwords', { signal, params: { query: { cursor } } })));
   const setup = useQuery({

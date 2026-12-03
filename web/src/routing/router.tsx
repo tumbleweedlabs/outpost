@@ -40,7 +40,7 @@ import { NotificationSettings } from '../settings/notifications';
 import { NotesSettings } from '../settings/notes';
 import { SecurityActivity } from '../settings/activity';
 import { ShortcutSettings } from '../settings/shortcuts';
-import { SyncDAVSettings } from '../settings/sync-dav';
+import { SyncConnectionDetails, SyncDAVSettings } from '../settings/sync-dav';
 import { PublicSharePage, PublicShareUnavailable } from '../shares/public';
 import { validateNext } from './next';
 
@@ -285,6 +285,14 @@ const syncDAV = createRoute({
   },
 });
 
+const syncConnection = createRoute({
+  getParentRoute: () => settings,
+  path: '/calendar-contacts/$connectionId',
+  component: () => (
+    <SyncConnectionDetails userID={syncConnection.useRouteContext().user.id} connectionID={syncConnection.useParams().connectionId} />
+  ),
+});
+
 const security = createRoute({
   getParentRoute: () => settings,
   path: '/security',
@@ -506,7 +514,7 @@ const uiKitSection = createRoute({
 const routeTree = root.addChildren([
   workspace.addChildren([
     home, mail, drive, calendar, contacts, notes.addChildren([notesIndex, noteDetail]),
-    settings.addChildren([appearance, profileSettings, storageSettings, mailSettings, mailAccountSettings, notesSettings, notificationSettings, syncDAVRedirect, syncDAV, security, securityActivity, shortcutSettings]),
+    settings.addChildren([appearance, profileSettings, storageSettings, mailSettings, mailAccountSettings, notesSettings, notificationSettings, syncDAVRedirect, syncDAV, syncConnection, security, securityActivity, shortcutSettings]),
     uiKit.addChildren([uiKitSection]),
     admin.addChildren([adminIndex, adminUsers, adminUser, ...adminRedirectRoutes, adminSystem, adminJobs, adminAudit, adminBackups, adminGeneral, adminSignIn, adminStorage, adminEmail]),
   ]),
