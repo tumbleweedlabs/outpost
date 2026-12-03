@@ -135,6 +135,15 @@ func (s *Service) UpdateDefaultStorageThreshold(ctx context.Context, p *authctx.
 	if s.applyConfig == nil {
 		return DefaultStorageThreshold{}, errors.New("auth: runtime configuration updates are unavailable")
 	}
+	next, err := s.saveDefaultStorageThreshold(ctx, p, threshold, clientIP)
+	if err != nil {
+		return DefaultStorageThreshold{}, err
+	}
+	s.CheckAllStorageWarnings(context.WithoutCancel(ctx))
+	return StorageThreshold(next), nil
+}
+
+func (s *Service) saveDefaultStorageThreshold(ctx context.Context, p *authctx.Principal, threshold int64, clientIP string) (*config.Config, error) {
 	s.settingsMu.Lock()
 	defer s.settingsMu.Unlock()
 	value := strconv.FormatInt(threshold, 10)
@@ -163,10 +172,10 @@ func (s *Service) UpdateDefaultStorageThreshold(ctx context.Context, p *authctx.
 		})
 	})
 	if err != nil {
-		return DefaultStorageThreshold{}, err
+		return nil, err
 	}
 	s.applyConfig(next)
-	return StorageThreshold(next), nil
+	return next, nil
 }
 
 func (s *Service) UpdateUserStorageThreshold(ctx context.Context, p *authctx.Principal, userID string, threshold int64, clientIP string) (AdminStorageUsage, error) {
