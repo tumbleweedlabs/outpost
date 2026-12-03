@@ -16,6 +16,8 @@
  *   Only offer actions that the screen also offers some other way.
  * - `duration` is in milliseconds: 5 s by default, 8 s when there is an
  *   action, 0 to stay until closed. Hovering or focusing the stack pauses it.
+ * - `onClose` runs once the toast closes, however it closed; `acted` says
+ *   whether its action ran. A held change can be sent from it.
  * - Toasts are announced politely to screen readers (`priority: 'high'` for
  *   errors announces at once). F6 moves focus into the stack.
  * - The stack sits bottom-centre on desktop, clear of the Activity pill and the
@@ -49,6 +51,7 @@ export interface ToastOptions {
   priority?: 'low' | 'high';
   /** Reuse an id to update that toast in place. */
   id?: string;
+  onClose?: (result: { acted: boolean }) => void;
 }
 
 interface ToastData {
@@ -61,9 +64,11 @@ interface ToastData {
 const manager = Toast.createToastManager<ToastData>();
 let sequence = 0;
 
-export function showToast({ message, detail, action, duration, tone = 'neutral', priority, id }: ToastOptions): string {
+export function showToast({ message, detail, action, duration, tone = 'neutral', priority, id, onClose }: ToastOptions): string {
   const toastID = id ?? 'toast-' + (sequence + 1);
+  let acted = false;
   const run = action ? () => {
+    acted = true;
     manager.close(toastID);
     action.run();
   } : undefined;
@@ -76,6 +81,7 @@ export function showToast({ message, detail, action, duration, tone = 'neutral',
     priority: priority ?? (tone === 'error' ? 'high' : 'low'),
     actionProps: action && run ? { children: action.label, onClick: run } : undefined,
     data: { tone, undo, sequence: ++sequence },
+    onClose: onClose && (() => onClose({ acted })),
   });
 }
 
