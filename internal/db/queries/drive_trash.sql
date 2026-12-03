@@ -15,6 +15,7 @@ DELETE FROM drive_trash_items WHERE workspace_id = ? AND item_id = ?;
 SELECT item_id, original_path, kind, size_bytes, expires_at FROM drive_trash_items
 WHERE workspace_id = sqlc.arg(workspace) AND state = 'ready' AND expires_at > sqlc.arg(now)
 AND (expires_at, item_id) > (sqlc.arg(after_expiry), CAST(sqlc.arg(after_id) AS TEXT))
+AND (CAST(sqlc.arg(under_start) AS TEXT) = '' OR (original_path >= sqlc.arg(under_start) AND original_path < CAST(sqlc.arg(under_end) AS TEXT)))
 ORDER BY expires_at, item_id LIMIT sqlc.arg(page_size);
 
 -- name: ListDriveTrashMaintenance :many
