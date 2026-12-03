@@ -224,7 +224,7 @@ test.describe('Notes and standalone Drive Markdown', () => {
 
     // Undo puts it back in the same folder, still pinned, and opens it again.
     await toast.getByRole('button', { name: 'Undo' }).click();
-    await expect(list.getByRole('region', { name: 'Pinned' }).getByRole('link', { name: /^Bravo/ })).toBeVisible();
+    await expect(list.getByRole('region', { name: 'Pinned' }).getByRole('link', { name: /^Bravo/ })).toBeFocused();
     await expect(page.getByTestId('note-path')).toHaveText('Notes/Trashy/Bravo.md');
     expect(await readFile(join(folder, 'Bravo.md'), 'utf8')).toBe('Body of Bravo\n');
 
@@ -248,6 +248,15 @@ test.describe('Notes and standalone Drive Markdown', () => {
     await page.keyboard.press('Delete');
     await expect(list.getByRole('link')).toHaveCount(3);
     await expect(page.getByTestId('note-path')).toHaveText('Notes/Trashy/Bravo.md');
+
+    // Delete from a row's ⋯ menu also moves focus to the next row.
+    const menuRows = await titles();
+    const menuVictim = menuRows[menuRows.length - 2];
+    await list.getByRole('button', { name: `Actions for ${menuVictim}`, exact: true }).click();
+    await page.getByRole('menu', { name: `Actions for ${menuVictim}` }).getByRole('menuitem', { name: 'Delete' }).click();
+    await expect(list.getByRole('link', { name: new RegExp(`^${menuRows.at(-1)}`) })).toBeFocused();
+    await page.keyboard.press('ControlOrMeta+z');
+    await expect(list.getByRole('link', { name: new RegExp(`^${menuVictim}`) })).toBeFocused();
 
     // Right-click on a row offers the same actions; Duplicate opens the copy.
     await list.getByRole('link', { name: /^Charlie/ }).click({ button: 'right' });

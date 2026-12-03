@@ -170,9 +170,9 @@ export function NotesPage({ userID, search }: { userID: string; search: NoteSear
     return undefined;
   }
 
-  async function removeNote(note: { id: string; title: string }) {
+  /** `fromList`: the delete came from a list row, so focus moves on to the next row. */
+  async function removeNote(note: { id: string; title: string }, fromList: boolean) {
     const open = note.id === noteID;
-    const fromList = document.activeElement?.closest('[data-testid="notes-list"]') != null;
     if (open && editor.current && !(await editor.current.flush())) {
       showToast({ message: 'Finish saving the note before deleting it.', tone: 'error' });
       return;
@@ -208,7 +208,8 @@ export function NotesPage({ userID, search }: { userID: string; search: NoteSear
   }
 
   async function restoreNote(note: { id: string; title: string }, reopen: boolean) {
-    const fromList = document.activeElement?.closest('[data-testid="notes-list-pane"]') != null;
+    // Focus goes to the restored row, unless the user has moved on to typing in a note.
+    const typing = document.activeElement?.closest('[data-testid="note-editor-pane"]') != null;
     try {
       const result = requireData(await apiClient.POST('/api/v1/drive/trash/{id}/restore', { params: { path: { id: note.id } } }));
       if ('job_id' in result) {
@@ -221,7 +222,7 @@ export function NotesPage({ userID, search }: { userID: string; search: NoteSear
     }
     await refresh();
     if (reopen) void openNote(note.id);
-    if (fromList || reopen) setRowFocus(note.id);
+    if (!typing) setRowFocus(note.id);
   }
 
   const duplicate = useMutation({
@@ -239,7 +240,7 @@ export function NotesPage({ userID, search }: { userID: string; search: NoteSear
     },
   });
 
-  function menuFor(note: { id: string; title: string; parent_id?: string | null }, pinned: boolean): NoteMenuActions {
+  function menuFor(note: { id: string; title: string; parent_id?: string | null }, pinned: boolean, fromList: boolean): NoteMenuActions {
     const open = note.id === noteID;
     return {
       pinned,
@@ -257,7 +258,7 @@ export function NotesPage({ userID, search }: { userID: string; search: NoteSear
         else setMoving(listed(note.id));
       } : undefined,
       showInDrive: () => void navigate({ to: '/drive', search: { folder: note.parent_id || undefined } }),
-      remove: canDelete ? () => void removeNote(note) : undefined,
+      remove: canDelete ? () => void removeNote(note, fromList) : undefined,
     };
   }
 
@@ -372,7 +373,7 @@ export function NotesPage({ userID, search }: { userID: string; search: NoteSear
               event.dataTransfer.setData('text/plain', note.title);
             }}
             endDrag={() => { draggedNote.current = null; }}
-            actions={(note) => menuFor(note, note.pinned)} focusID={rowFocus} onFocused={() => setRowFocus(undefined)} />
+            actions={(note) => menuFor(note, note.pinned, true)} focusID={rowFocus} onFocused={() => setRowFocus(undefined)} />
         </nav>
       )}
     </section>
@@ -386,7 +387,7 @@ export function NotesPage({ userID, search }: { userID: string; search: NoteSear
         {noteID ? (
           <NoteEditorPane key={noteID} userID={userID} itemID={noteID} surface="notes" onOpen={revealNote} highlight={search.q}
             autoFocusTitle={focusTitleID === noteID} onTitleFocused={() => setFocusTitleID(null)} handleRef={editor}
-            menu={(doc) => menuFor(doc, listed(doc.id)?.pinned ?? false)} />
+            menu={(doc) => menuFor(doc, listed(doc.id)?.pinned ?? false, false)} />
         ) : (
           <section className="work-surface pillar-surface notes-empty-surface" aria-label="Notes">
             <EmptyState icon={BookOpen} message={empty ? 'Workspace Notes folder unavailable' : 'Select a note'}
