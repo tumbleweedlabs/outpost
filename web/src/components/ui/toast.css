@@ -21,6 +21,15 @@
 
   .toast-viewport:empty { display: none; }
 
+  /* With Activity on screen (its pill, or its open panel), the stack sits
+     just above it at every width. .upload-tray names itself --activity-tray. */
+  @supports (anchor-name: --a) {
+    :root:has(.upload-tray) .toast-viewport {
+      position-anchor: --activity-tray;
+      inset-block-end: calc(anchor(top) + 0.5rem);
+    }
+  }
+
   /* Stay clear of the docked compose sheet in the bottom-right corner. */
   :root:has(.compose-sheet:popover-open:not([data-view="minimized"], [data-view="expanded"])) .toast-viewport {
     --toast-end: calc(min(36rem, 100vw - 2rem) + 1rem);
