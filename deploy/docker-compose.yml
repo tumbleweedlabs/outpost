@@ -1,0 +1,67 @@
+# Reference Docker Compose stack for running Outpost behind Caddy with automatic HTTPS.
+# For building from source during development, use compose.yaml at the repository root.
+#
+# Quick start:
+#   1. Copy this file and Caddyfile (plus .env.example as .env) to your host.
+#   2. Set OUTPOST_DOMAIN in .env to the domain pointing at this host.
+#   3. Run: docker compose up -d
+#
+# The Outpost image runs as non-root UID/GID 10001:10001 and listens on port 8080
+# inside the private Compose network. Only Caddy publishes ports 80 and 443.
+# Keep the outpost-data volume across upgrades; back up the Master Key separately
+# (auto-generated at /var/lib/outpost/master.key unless OUTPOST_MASTER_KEY or
+# OUTPOST_MASTER_KEY_FILE is provided).
+
+services:
+  outpost:
+    image: "${OUTPOST_IMAGE:-ghcr.io/tumbleweedlabs/outpost:release}"
+    init: true
+    restart: unless-stopped
+    stop_grace_period: 15s
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    expose:
+      - "8080"
+    environment:
+      OUTPOST_DATA_DIR: "/var/lib/outpost"
+      OUTPOST_PUBLIC_URL: "${OUTPOST_PUBLIC_URL:-https://${OUTPOST_DOMAIN:-outpost.example.com}}"
+      # Outpost only listens on the private bridge network shared with Caddy.
+      # Docker allocates Compose bridge subnets from private ranges; narrow this
+      # to Caddy's exact subnet or IP if other containers join this network.
+      OUTPOST_TRUSTED_PROXIES: "${OUTPOST_TRUSTED_PROXIES:-172.16.0.0/12,192.168.0.0/16,10.0.0.0/8,fc00::/7}"
+      # Optional: supply a managed Master Key instead of auto-generating /var/lib/outpost/master.key.
+      # OUTPOST_MASTER_KEY: "${OUTPOST_MASTER_KEY:-}"
+      # OUTPOST_MASTER_KEY_FILE: "/run/secrets/outpost_master_key"
+    volumes:
+      - outpost-data:/var/lib/outpost
+    networks:
+      - outpost
+
+  caddy:
+    image: "${CADDY_IMAGE:-caddy:2-alpine}"
+    restart: unless-stopped
+    depends_on:
+      - outpost
+    ports:
+      - "${OUTPOST_HTTP_PORT:-80}:80"
+      - "${OUTPOST_HTTPS_PORT:-443}:443"
+      - "${OUTPOST_HTTPS_PORT:-443}:443/udp"
+    environment:
+      OUTPOST_DOMAIN: "${OUTPOST_DOMAIN:-outpost.example.com}"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+    networks:
+      - outpost
+
+volumes:
+  outpost-data:
+  caddy-data:
+  caddy-config:
+
+networks:
+  outpost:
+    driver: bridge
