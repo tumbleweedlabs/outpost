@@ -583,7 +583,13 @@ func TestPOP3TriageStaysLocal(t *testing.T) {
 	msg := h.messages()[0]
 	archive := h.folder(RoleArchive)
 
-	h.act(ActionArchive, "", msg.ID)
+	res, err := h.svc.ActOnMessages(t.Context(), h.ws, h.userID, MessageActionParams{Action: ActionArchive, MessageIDs: []string{msg.ID}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []MovedMessage{{MessageID: msg.ID, FromFolderID: msg.FolderID, WasUnread: true}}; !slices.Equal(res.Moved, want) {
+		t.Fatalf("moved = %+v, want %+v", res.Moved, want)
+	}
 	h.act(ActionMarkRead, "", msg.ID)
 	h.act(ActionFlag, "", msg.ID)
 	got, err := h.store.Queries().GetMailMessage(t.Context(), sqlcgen.GetMailMessageParams{WorkspaceID: h.ws, ID: msg.ID})

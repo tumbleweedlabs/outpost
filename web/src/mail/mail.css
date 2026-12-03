@@ -668,3 +668,46 @@
     }
   }
 }
+
+@layer components.mail {
+  /* Notices (a move's Undo, Undo send) sit at the bottom of the list column,
+     where the mail went from, clear of the reader, the compose window and the
+     Activity pill. Without the list on screen they keep their usual place. */
+  .mail-list-pane {
+    anchor-name: --mail-list;
+  }
+
+  @supports (anchor-name: --mail-list) {
+    @media (width >= 768px) {
+      /* With Activity on screen, the shared rule keeps the stack above it. */
+      :root:has(.mail-list-pane):not(:has(.upload-tray)) .toast-viewport {
+        --toast-gap: 0.75rem;
+        left: calc(anchor(--mail-list left, 0px) + var(--toast-gap));
+        right: max(calc(anchor(--mail-list right, 0px) + var(--toast-gap)), calc(1rem + var(--toast-end)));
+        /* Never below the window, when the column runs past it. */
+        bottom: max(var(--toast-bottom), calc(anchor(--mail-list bottom, 0px) + var(--toast-bottom)));
+        /* As wide as the room between left and right allows, up to 26rem. */
+        inline-size: auto;
+        max-inline-size: 26rem;
+      }
+
+      :root:has(.mail-list-pane) .compose-notice {
+        left: anchor(--mail-list center, 50%);
+        bottom: max(1rem, calc(anchor(--mail-list bottom, 0px) + 1rem));
+        max-inline-size: calc(anchor-size(--mail-list width, 100vw) - 1.5rem);
+      }
+
+      /* Both at once: the toast stacks above Undo send. */
+      :root:has(.mail-list-pane):has(.compose-notice) .toast-viewport {
+        --toast-bottom: 4rem;
+      }
+    }
+  }
+
+  /* On a phone the toast stacks above Undo send too. */
+  @media (width < 768px) {
+    :root:has(.compose-notice) .toast-viewport {
+      --toast-bottom: calc(8rem + env(safe-area-inset-bottom));
+    }
+  }
+}
