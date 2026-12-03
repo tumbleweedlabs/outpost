@@ -40,7 +40,7 @@ test.describe('Settings at desktop size', () => {
     for (const [path, heading] of [
       ['/settings/storage', 'Storage'], ['/settings/mail', 'Mail'], ['/settings/notes', 'Notes'],
       ['/settings/notifications', 'Notifications'], ['/settings/security', 'Security'], ['/settings/shortcuts', 'Keyboard shortcuts'],
-    ]) {
+    ] as const) {
       await page.goto(path);
       await expect(page.getByRole('heading', { level: 1, name: heading, exact: true })).toBeVisible();
     }
