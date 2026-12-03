@@ -1,6 +1,6 @@
 import { Link } from '@tanstack/react-router';
 import { ChevronRight, Folder, Pin } from 'lucide-react';
-import { lazy, Suspense, type DragEvent } from 'react';
+import { lazy, Suspense, useLayoutEffect, useRef, type DragEvent, type ReactNode } from 'react';
 import { RelativeTime } from '../components/ui/relative-time';
 import { isIndexing, useListing } from '../drive/listing';
 import { useNotesList, type ListedNote, type NoteFolder, type NotesSort } from './api';
@@ -86,46 +86,79 @@ export function NoteRows({ userID, sort, view, comfortable, noteID, linkIn, pin,
   const parentID = view.kind === 'folder' ? view.folder.id : undefined;
   const query = useNotesList(userID, sort, parentID, Boolean(parentID), true);
   const notes = query.data?.pages.flatMap((page) => page.items ?? []) ?? [];
+  const pinned = notes.filter((note) => note.pinned);
+  const others = notes.filter((note) => !note.pinned);
+  const groups = useRef<HTMLDivElement>(null);
+  // A row that moves into or out of Pinned is a new element, so focus is put
+  // back on its pin button once the list shows it in its new group.
+  const moving = useRef<{ id: string; pinned: boolean } | null>(null);
+  useLayoutEffect(() => {
+    const target = moving.current;
+    if (!target) return;
+    const note = notes.find((item) => item.id === target.id);
+    if (note && note.pinned !== target.pinned) return;
+    moving.current = null;
+    if (!note) return;
+    const button = groups.current?.querySelector<HTMLButtonElement>(`[data-note-id="${CSS.escape(target.id)}"] .notes-pin`);
+    if (button && button !== document.activeElement) button.focus();
+  });
   if (query.isPending) return <p className="notes-list-status">Loading notes…</p>;
   if (isIndexing(query.error)) return <p className="notes-list-status">Indexing notes…</p>;
   if (query.isError && !query.data) return (
     <button type="button" className="secondary-button" onClick={() => void query.refetch()}>Reload notes</button>
   );
+  const row = (note: ListedNote) => (
+    <li key={note.id} className="notes-list-row" data-pinned={note.pinned || undefined} data-note-id={note.id}>
+      <Link to="/notes/$noteId" params={{ noteId: note.id }} search={{ in: linkIn }} className="notes-list-link"
+        aria-labelledby={`note-row-${note.id}`} aria-describedby={`note-row-${note.id}-meta`}
+        activeProps={{ 'aria-current': 'page' }} draggable={note.id !== noteID}
+        onDragStart={(event) => startDrag(event, note)} onDragEnd={endDrag}>
+        <span className="notes-list-title" id={`note-row-${note.id}`}><bdi>{note.title}</bdi></span>
+        <span className="notes-list-meta" id={`note-row-${note.id}-meta`}>
+          <RelativeTime value={note.modified_at} className="notes-list-time" />
+          <Suspense fallback={null}>
+            <NotePreviewText markdown={note.preview_markdown ?? ''} />
+          </Suspense>
+        </span>
+        {view.kind === 'all' && <span className="notes-list-folder">
+          <Folder size={12} aria-hidden="true" /><bdi>{folderName(note.path)}</bdi>
+        </span>}
+      </Link>
+      <button type="button" className="icon-button notes-pin"
+        aria-label={note.pinned ? `Unpin ${note.title}` : `Pin ${note.title}`}
+        aria-pressed={note.pinned} aria-disabled={pinPending}
+        onClick={(event) => {
+          if (pinPending) return;
+          if (event.currentTarget === document.activeElement) moving.current = { id: note.id, pinned: !note.pinned };
+          pin(note);
+        }}>
+        <Pin size={15} aria-hidden="true" fill={note.pinned ? 'currentColor' : 'none'} />
+      </button>
+    </li>
+  );
   return (
     <>
       {notes.length > 0 && (
-        <ul className="notes-list" data-testid="notes-list" data-layout={comfortable ? 'comfortable' : 'compact'}>
-          {notes.map((note) => (
-            <li key={note.id} className="notes-list-row" data-pinned={note.pinned || undefined}>
-              <Link to="/notes/$noteId" params={{ noteId: note.id }} search={{ in: linkIn }} className="notes-list-link"
-                aria-labelledby={`note-row-${note.id}`} aria-describedby={`note-row-${note.id}-meta`}
-                activeProps={{ 'aria-current': 'page' }} draggable={note.id !== noteID}
-                onDragStart={(event) => startDrag(event, note)} onDragEnd={endDrag}>
-                <span className="notes-list-title" id={`note-row-${note.id}`}><bdi>{note.title}</bdi></span>
-                <span className="notes-list-meta" id={`note-row-${note.id}-meta`}>
-                  <RelativeTime value={note.modified_at} className="notes-list-time" />
-                  <Suspense fallback={null}>
-                    <NotePreviewText markdown={note.preview_markdown ?? ''} />
-                  </Suspense>
-                </span>
-                {view.kind === 'all' && <span className="notes-list-folder">
-                  <Folder size={12} aria-hidden="true" /><bdi>{folderName(note.path)}</bdi>
-                </span>}
-              </Link>
-              <button type="button" className="icon-button notes-pin"
-                aria-label={note.pinned ? `Unpin ${note.title}` : `Pin ${note.title}`}
-                aria-pressed={note.pinned} aria-disabled={pinPending}
-                onClick={() => { if (!pinPending) pin(note); }}>
-                <Pin size={15} aria-hidden="true" fill={note.pinned ? 'currentColor' : 'none'} />
-              </button>
-            </li>
-          ))}
-        </ul>
+        <div className="notes-list-groups" ref={groups} data-testid="notes-list" data-layout={comfortable ? 'comfortable' : 'compact'}>
+          {pinned.length > 0 ? <>
+            <NoteGroup id="notes-group-pinned" label="Pinned">{pinned.map(row)}</NoteGroup>
+            {others.length > 0 && <NoteGroup id="notes-group-others" label="Notes">{others.map(row)}</NoteGroup>}
+          </> : <ul className="notes-list">{others.map(row)}</ul>}
+        </div>
       )}
       {notes.length === 0 && <p className="notes-list-status">No notes in this folder</p>}
       {query.hasNextPage && <button type="button" className="secondary-button notes-list-more" disabled={query.isFetchingNextPage}
         onClick={() => void query.fetchNextPage()}>{query.isFetchingNextPage ? 'Loading…' : 'Load more notes'}</button>}
     </>
+  );
+}
+
+function NoteGroup({ id, label, children }: { id: string; label: string; children: ReactNode }) {
+  return (
+    <section className="notes-list-group" aria-labelledby={id}>
+      <h3 className="notes-list-group-heading" id={id}>{label}</h3>
+      <ul className="notes-list">{children}</ul>
+    </section>
   );
 }
 

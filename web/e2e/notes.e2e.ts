@@ -141,6 +141,45 @@ test.describe('Notes and standalone Drive Markdown', () => {
     await expect(list.getByRole('link', { name: /^Loose/ })).toBeVisible();
   });
 
+  test('pins a note under a Pinned header with one click and keeps keyboard focus on it', async ({ page, context, origin, dataDir }) => {
+    const folder = join(dataDir, 'storage', 'users', 'drive-smoke', 'Notes', 'Pins');
+    await mkdir(folder, { recursive: true });
+    await writeFile(join(folder, 'Alpha.md'), '# Alpha\n');
+    await writeFile(join(folder, 'Bravo.md'), '# Bravo\n');
+    await post(context, origin, '/auth/login', { identifier: admin.email, password: admin.password });
+    await post(context, origin, '/drive/rescan');
+
+    await page.goto('/notes');
+    await page.getByRole('navigation', { name: 'Note Folders' }).getByRole('button', { name: 'Pins', exact: true }).click();
+    const list = page.getByRole('navigation', { name: 'Notes list' });
+    await expect(list.getByRole('link', { name: /^Bravo/ })).toBeVisible();
+    // Nothing pinned: no Pinned header, and the pin waits for hover or focus.
+    await expect(list.getByRole('heading', { name: 'Pinned' })).toHaveCount(0);
+    const pinBravo = list.getByRole('button', { name: 'Pin Bravo', exact: true });
+    await page.mouse.move(0, 0);
+    await expect(pinBravo).toHaveCSS('opacity', '0');
+    await list.getByRole('link', { name: /^Bravo/ }).hover();
+    await expect(pinBravo).toHaveCSS('opacity', '1');
+
+    await pinBravo.focus();
+    await page.keyboard.press('Enter');
+    const pinnedGroup = list.getByRole('region', { name: 'Pinned' });
+    await expect(pinnedGroup.getByRole('link')).toHaveCount(1);
+    await expect(pinnedGroup.getByRole('link', { name: /^Bravo/ })).toBeVisible();
+    await expect(list.getByRole('region', { name: 'Notes' }).getByRole('link', { name: /^Alpha/ })).toBeVisible();
+    const unpinBravo = pinnedGroup.getByRole('button', { name: 'Unpin Bravo', exact: true });
+    await expect(unpinBravo).toBeFocused();
+    // A pinned note's pin stays visible without hover.
+    await page.mouse.move(0, 0);
+    await page.getByRole('navigation', { name: 'Note Folders' }).getByRole('button', { name: 'Pins', exact: true }).focus();
+    await expect(unpinBravo).toHaveCSS('opacity', '1');
+
+    await unpinBravo.focus();
+    await page.keyboard.press('Enter');
+    await expect(list.getByRole('heading', { name: 'Pinned' })).toHaveCount(0);
+    await expect(list.getByRole('button', { name: 'Pin Bravo', exact: true })).toBeFocused();
+  });
+
   test('shows one title, writes in a proportional reading column, and keeps a heading title byte-identical', async ({ page, context, origin, dataDir }) => {
     const root = join(dataDir, 'storage', 'users', 'drive-smoke', 'Notes');
     const sameSource = '# Same name\n\nFirst paragraph of the note.\n\n- [x] Packed the bag\n- [ ] Book the train\n';
@@ -678,6 +717,8 @@ test.describe('Notes and standalone Drive Markdown', () => {
     // The server can commit the first save while the browser loses its response.
     // Keep a later edit from the same buffer across revalidation.
     let rejectedResponse = false;
+    let responseLost!: () => void;
+    const lost = new Promise<void>((resolve) => { responseLost = resolve; });
     const lostResponse = async (route: import('@playwright/test').Route) => {
       if (route.request().method() !== 'PUT') return route.continue();
       if (!rejectedResponse) {
@@ -685,11 +726,14 @@ test.describe('Notes and standalone Drive Markdown', () => {
         await expect(await route.fetch()).toBeOK();
       }
       await route.abort('connectionreset');
+      responseLost();
     };
     await page.route('**/api/v1/notes/' + note.id, lostResponse);
     await editor.press('ControlOrMeta+End');
     await page.keyboard.insertText('Committed');
-    await expect(page.getByTestId('note-save-status')).toHaveText(/saved locally/i);
+    // "Saved locally" shows only until the page sees the server already has
+    // the save, which can be too brief to observe; wait on the lost response.
+    await lost;
     await expect.poll(() => readFile(moved, 'utf8')).toContain('Committed');
     await page.keyboard.insertText(' then edited again');
     await page.unroute('**/api/v1/notes/' + note.id, lostResponse);
