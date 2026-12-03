@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime/debug"
 	"sync"
 	"time"
 
@@ -322,6 +323,12 @@ func (s *Service) followWorkspace(ctx context.Context, workspace sqlcgen.ListDri
 		}
 		// Search rebuilds use the canonical index and can run after a scan failure.
 		s.ensureSearchIndexCurrent(ctx, workspace.WorkspaceID, startup)
+		if startup {
+			// The startup sweep reads the whole Drive index once. Return
+			// that scratch memory now instead of holding it until the
+			// runtime's two-minute forced collection.
+			debug.FreeOSMemory()
+		}
 		watch.finish(err)
 		retryAt = outcome.retryAt
 		checked := time.Now()

@@ -1,0 +1,12 @@
+{
+  "headroom": 1.5,
+  "min_headroom_ms": 10,
+  "runners": {
+    "local-darwin-arm64": {
+      "recorded_at": "2026-12-03T09:05:30Z",
+      "commit": "f1bf6371624a2fcede5ee11674ecf62855dd34c1",
+      "list_p95_ms": 85.77,
+      "search_p95_ms": 1047.58
+    }
+  }
+}
