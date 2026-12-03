@@ -1,0 +1,10 @@
+@reference "../styles.css";
+
+@layer components.admin {
+  /* Settings pages sit in a ~720px column; tables and dashboards use the full width. */
+  .admin-content { inline-size: 100%; min-inline-size: 0; }
+  .admin-content[data-width="narrow"] { max-inline-size: 45rem; }
+  @media (width >= 768px) {
+    [data-testid="admin-layout"] > .section-layout-content { @apply p-6; }
+  }
+}
