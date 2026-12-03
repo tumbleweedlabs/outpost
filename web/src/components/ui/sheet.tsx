@@ -15,6 +15,9 @@
  * Mount it while it is open, as with Dialog. The body scrolls; `footer` stays
  * pinned at the bottom. `width` sets the desktop width ('narrow' 24rem,
  * 'medium' 32rem by default, 'wide' 44rem).
+ *
+ * `leading` and `trailing` put actions in the header, as a phone form's
+ * Cancel and Save; `trailing` takes the close button's place.
  */
 import { Dialog as BaseDialog } from '@base-ui/react/dialog';
 import { X } from 'lucide-react';
@@ -32,9 +35,11 @@ interface SheetProps {
   width?: 'narrow' | 'medium' | 'wide';
   initialFocus?: RefObject<HTMLElement | null>;
   finalFocus?: RefObject<HTMLElement | null>;
+  leading?: ReactNode;
+  trailing?: ReactNode;
 }
 
-export function Sheet({ title, testID, close, children, footer, size = 'auto', width = 'medium', initialFocus, finalFocus }: SheetProps) {
+export function Sheet({ title, testID, close, children, footer, size = 'auto', width = 'medium', initialFocus, finalFocus, leading, trailing }: SheetProps) {
   return (
     <BaseDialog.Root open onOpenChange={(open) => { if (!open) close(); }}>
       <BaseDialog.Portal>
@@ -42,9 +47,10 @@ export function Sheet({ title, testID, close, children, footer, size = 'auto', w
         {/* .dialog keeps app shortcuts paused while the sheet is open. */}
         <BaseDialog.Popup className="dialog sheet" data-size={size} data-width={width} data-testid={testID}
           initialFocus={initialFocus} finalFocus={finalFocus}>
-          <div className="dialog-heading">
+          <div className="dialog-heading" data-actions={leading || trailing ? '' : undefined}>
+            {leading}
             <BaseDialog.Title>{title}</BaseDialog.Title>
-            <BaseDialog.Close className="icon-button" aria-label="Close"><X aria-hidden="true" size={17} /></BaseDialog.Close>
+            {trailing ?? <BaseDialog.Close className="icon-button" aria-label="Close"><X aria-hidden="true" size={17} /></BaseDialog.Close>}
           </div>
           <div className="sheet-body">{children}</div>
           {footer && <div className="sheet-footer">{footer}</div>}

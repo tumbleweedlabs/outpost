@@ -26,7 +26,7 @@ test('shows live read-only Birthdays and opens the source Contact', async ({ pag
       first_name: 'Ada', last_name: 'Lovelace',
       details: [{ kind: 'BDAY', line: -1, label: '', value: '--0314' }],
     });
-  const entry = page.getByRole('link', { name: 'Ada Lovelace’s birthday', exact: true });
+  const entry = page.getByRole('button', { name: 'Ada Lovelace’s birthday', exact: true });
   await expect(entry).toBeVisible();
   await expect(page.getByText('All day · Birthdays', { exact: true })).toBeVisible();
   await expect(page.getByRole('heading', { name: 'Sunday, March 14, 2027' })).toBeVisible();
@@ -41,7 +41,14 @@ test('shows live read-only Birthdays and opens the source Contact', async ({ pag
   await expect(visibility).toBeChecked();
   await expect(entry).toBeVisible();
 
+  // A birthday opens read-only details: the full name and a way to the Contact, nothing to edit.
   await entry.click();
+  const details = page.getByTestId('calendar-birthday-popover');
+  await expect(details.getByRole('heading', { name: 'Ada Lovelace’s birthday' })).toBeVisible();
+  await expect(details.getByText('Birthdays · Read only')).toBeVisible();
+  await expect(details.getByRole('button', { name: 'Edit event' })).toHaveCount(0);
+  await expect(details.getByRole('button', { name: 'Delete event' })).toHaveCount(0);
+  await details.getByRole('link', { name: 'View contact' }).click();
   await expect(page).toHaveURL(new RegExp('/contacts\\?contact=' + contact.id + '$'));
   await expect(page.getByRole('heading', { name: 'Ada Lovelace', exact: true })).toBeVisible();
   await expect(page.getByRole('button', { name: 'Work', exact: true })).toHaveAttribute('aria-current', 'true');
@@ -57,7 +64,7 @@ test('shows live read-only Birthdays and opens the source Contact', async ({ pag
     data: { first_name: 'Augusta', details: [{ ...contact.details[0], value: '--0315' }] },
   });
   await expect(changed).toBeOK();
-  const updatedEntry = page.getByRole('link', { name: 'Augusta Lovelace’s birthday', exact: true });
+  const updatedEntry = page.getByRole('button', { name: 'Augusta Lovelace’s birthday', exact: true });
   await expect(updatedEntry).toBeVisible();
   await expect(entry).toHaveCount(0);
   await expect(page.getByRole('heading', { name: 'Wednesday, March 15, 2028' })).toBeVisible();
@@ -105,7 +112,7 @@ test('coalesces Contact changes and refreshes Birthdays during the initial read'
       first_name,
       details: [{ kind: 'BDAY', line: -1, label: '', value: '--' + today }],
     })));
-    for (const name of names) await expect(page.getByRole('link', { name: name + '’s birthday' })).toBeVisible();
+    for (const name of names) await expect(page.getByRole('button', { name: name + '’s birthday' })).toBeVisible();
     expect(reads).toBe(2);
   } finally {
     release();

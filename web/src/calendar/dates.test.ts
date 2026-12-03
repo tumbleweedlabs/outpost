@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest';
-import { compactTimeRange, createCalendarClock, layoutDayStrips, layoutTimedEvents, scheduleEvents, visibleDays, type CalendarEvent, type CalendarResource } from './dates';
+import { compactTimeRange, eventRange, createCalendarClock, layoutDayStrips, layoutTimedEvents, scheduleEvents, visibleDays, type CalendarEvent, type CalendarResource } from './dates';
 
 const calendar: CalendarResource = {
   id: 'personal', name: 'Personal', slug: 'personal', color: '#3b82f6', hidden: false, dav_exposed: true, read_only: false, order: 0, etag: '1',
@@ -62,4 +62,14 @@ it('writes compact card times', () => {
   expect(compactTimeRange(720, 780, '12h')).toBe('12–1 PM');
   expect(compactTimeRange(690, 780, '12h')).toBe('11:30 AM–1 PM');
   expect(compactTimeRange(540, 630, '24h')).toBe('09:00–10:30');
+});
+
+it('writes an event range for its popover', () => {
+  expect(eventRange('2027-03-09T10:00:00', '2027-03-09T11:30:00', '12h')).toEqual({ day: 'Tuesday, March 9', time: '10:00 – 11:30 AM' });
+  expect(eventRange('2027-03-09T11:15:00', '2027-03-09T12:15:00', '12h')).toEqual({ day: 'Tuesday, March 9', time: '11:15 AM – 12:15 PM' });
+  expect(eventRange('2027-03-09T10:00:00', '2027-03-09T11:30:00', '24h').time).toBe('10:00 – 11:30');
+  expect(eventRange('2027-03-09T23:00:00', '2027-03-10T00:00:00', '12h').time).toBe('11:00 PM – 12:00 AM');
+  expect(eventRange('2027-03-09', '2027-03-10', '12h')).toEqual({ day: 'Tuesday, March 9', time: 'All day' });
+  expect(eventRange('2027-03-09', '2027-03-12', '12h').day).toBe('Tuesday, March 9 – Thursday, March 11');
+  expect(eventRange('2027-03-09T22:00:00', '2027-03-10T09:00:00', '12h').day).toBe('Mar 9, 10:00 PM – Mar 10, 9:00 AM');
 });

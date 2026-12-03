@@ -21,7 +21,11 @@ export function ContactAvatar({ src, size, label, initials, style }: {
   );
 }
 
-export function ContactPhotoEditor({ src, hasPhoto, onChange }: { src?: string; hasPhoto: boolean; onChange: (value: string) => void }) {
+// ContactPhotoEditor shows the avatar; clicking it picks a photo when the
+// Address Book takes photos.
+export function ContactPhotoEditor({ src, hasPhoto, editable, onChange, initials, style }: {
+  src?: string; hasPhoto: boolean; editable: boolean; onChange: (value: string) => void; initials?: string; style?: CSSProperties;
+}) {
   const inputID = useId();
   const errorID = useId();
   const [file, setFile] = useState<File>();
@@ -31,29 +35,30 @@ export function ContactPhotoEditor({ src, hasPhoto, onChange }: { src?: string; 
   const [pick, setPick] = useState(0);
   const [error, setError] = useState('');
   return (
-    <fieldset className="contact-photo-editor">
-      <legend>Photo</legend>
-      <ContactAvatar src={src} size={72} label="Contact photo" />
-      <label htmlFor={inputID}>{hasPhoto ? 'Replace photo' : 'Upload photo'}</label>
-      <input id={inputID} type="file" accept="image/jpeg,image/png,.jpg,.jpeg,.png"
-        aria-invalid={error ? true : undefined} aria-describedby={error ? errorID : undefined}
-        onChange={(event) => {
-          const input = event.currentTarget;
-          const selected = input.files?.[0];
-          // Allow re-selecting the same file after a canceled or failed crop.
-          input.value = '';
-          if (selected) {
-            setError('');
-            setFile(selected);
-            setPick((n) => n + 1);
-          }
-        }} />
+    <div className="contact-photo-editor">
+      {editable ? <label className="contact-photo-pick" htmlFor={inputID}>
+        <ContactAvatar src={src} size={88} label="Contact photo" initials={initials} style={style} />
+        <span>{hasPhoto ? 'Replace photo' : 'Add photo'}</span>
+        <input id={inputID} type="file" accept="image/jpeg,image/png,.jpg,.jpeg,.png"
+          aria-invalid={error ? true : undefined} aria-describedby={error ? errorID : undefined}
+          onChange={(event) => {
+            const input = event.currentTarget;
+            const selected = input.files?.[0];
+            // Allow re-selecting the same file after a canceled or failed crop.
+            input.value = '';
+            if (selected) {
+              setError('');
+              setFile(selected);
+              setPick((n) => n + 1);
+            }
+          }} />
+      </label> : <ContactAvatar src={src} size={88} label="Contact photo" initials={initials} style={style} />}
       {error && <p id={errorID} role="alert">{error}</p>}
-      {hasPhoto && <button type="button" onClick={() => { onChange(''); setError(''); }}>Remove photo</button>}
+      {editable && hasPhoto && <button type="button" onClick={() => { onChange(''); setError(''); }}>Remove photo</button>}
       {file && (
         <PhotoCrop key={pick} file={file} onClose={() => setFile(undefined)} onUse={onChange} onError={setError} />
       )}
-    </fieldset>
+    </div>
   );
 }
 

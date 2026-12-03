@@ -15,14 +15,16 @@ export type OrganizeAction = NameAction | TransferAction;
 export type DriveAction = OrganizeAction | { kind: 'trash'; items: Item[] };
 
 /**
- * What a finished action reports. A trash or move that finished at once
- * carries `undo`, and the browser shows it as a toast with an Undo button;
- * everything else is a notice above the list.
+ * What a finished action reports. Trash and move report in a toast, so the
+ * list stays where it is; one that finished at once also carries `undo`.
+ * Everything else is a notice above the list.
  */
 export interface DriveOutcome {
   message: string;
   detail?: string;
-  undo?: () => Promise<void>;
+  toast?: boolean;
+  /** Reverses the action. Resolves to a note worth showing, such as a new name; rejects with what failed. */
+  undo?: () => Promise<string | void>;
   /** The folder created or the item renamed, when it finished at once. */
   item?: Item;
 }
@@ -38,22 +40,64 @@ function parentName(path: string) {
   return parts.length > 1 ? parts.at(-2)! : 'All files';
 }
 
-/** Puts trashed items back where they were. Trash keeps each item's ID. */
-async function restoreItems(ids: string[]) {
-  for (const id of ids) {
-    requireData(await apiClient.POST('/api/v1/drive/trash/{id}/restore', { params: { path: { id } } }));
+/**
+ * The items Trash keeps an entry for: a selected item inside a selected
+ * folder goes to Trash with that folder and comes back with it.
+ */
+export function trashRoots<T extends Pick<Item, 'id' | 'path'>>(items: T[]): T[] {
+  return items.filter((item) => !items.some((other) => other !== item && item.path.startsWith(other.path + '/')));
+}
+
+/**
+ * Runs every step, even after one fails, so one blocked item does not strand
+ * the rest. Rejects with the failures, by name, once all have run.
+ */
+async function everyStep<T>(steps: { name: string; run: () => Promise<T> }[]) {
+  const results: T[] = [];
+  const failed: string[] = [];
+  let reason = '';
+  for (const step of steps) {
+    try {
+      results.push(await step.run());
+    } catch (error) {
+      failed.push(step.name);
+      reason ||= error instanceof Error ? error.message : '';
+    }
   }
+  if (failed.length) {
+    const what = failed.length === 1 ? failed[0] : `${failed.length} items`;
+    throw new Error(`Could not undo for ${what}.${reason ? ' ' + reason : ''}`);
+  }
+  return results;
+}
+
+/** Puts trashed items back where they were. Trash keeps each item's ID. */
+async function restoreItems(items: Pick<Item, 'id' | 'name' | 'path'>[]) {
+  const results = await everyStep(trashRoots(items).map((item) => ({
+    name: item.name,
+    run: async () => {
+      const result = requireData(await apiClient.POST('/api/v1/drive/trash/{id}/restore', { params: { path: { id: item.id } } }));
+      // A file that took the old name meanwhile leaves the restored one under a new name.
+      return 'path' in result && result.path !== item.path ? result.path : undefined;
+    },
+  })));
+  const renamed = results.filter((path): path is string => Boolean(path));
+  if (renamed.length === 1) return `Restored as ${renamed[0]}`;
+  if (renamed.length > 1) return `${renamed.length} items were restored under new names`;
 }
 
 /** Moves items back to the folders they came from, one request per folder. */
-async function moveBack(moves: { id: string; parent?: string }[]) {
-  const byParent = new Map<string, string[]>();
-  for (const { id, parent = '' } of moves) byParent.set(parent, [...byParent.get(parent) ?? [], id]);
-  for (const [parent, ids] of byParent) {
-    requireData(await apiClient.POST('/api/v1/drive/items/transfer', {
-      body: { item_ids: ids, operation: 'move', destination_id: parent || undefined },
-    }));
-  }
+async function moveBack(moves: { id: string; name: string; parent?: string }[]) {
+  const byParent = new Map<string, typeof moves>();
+  for (const move of moves) byParent.set(move.parent ?? '', [...byParent.get(move.parent ?? '') ?? [], move]);
+  await everyStep([...byParent].map(([parent, group]) => ({
+    name: group.length === 1 ? group[0]!.name : `${group.length} items`,
+    run: async () => {
+      requireData(await apiClient.POST('/api/v1/drive/items/transfer', {
+        body: { item_ids: group.map((move) => move.id), operation: 'move', destination_id: parent || undefined },
+      }));
+    },
+  })));
 }
 
 export async function runDriveAction(action: DriveAction, value?: string): Promise<DriveOutcome> {
@@ -63,9 +107,10 @@ export async function runDriveAction(action: DriveAction, value?: string): Promi
         body: { item_ids: action.items.map((item) => item.id) },
       });
       checkResponse(response);
-      if (response.response.status === 202) return { message: 'Trash operation queued in Activity & Uploads.' };
-      const ids = action.items.map((item) => item.id);
-      return { message: `${countLabel(action.items)} moved to Trash`, undo: () => restoreItems(ids) };
+      // Queued work (S3) has no Undo: it has not happened yet when this returns.
+      if (response.response.status === 202) return { message: 'Trash operation queued in Activity & Uploads.', toast: true };
+      const items = [...action.items];
+      return { message: `${countLabel(items)} moved to Trash`, toast: true, undo: () => restoreItems(items) };
     }
     case 'new-folder': {
       const item = requireData(await apiClient.POST('/api/v1/drive/items/folders', {
@@ -88,13 +133,14 @@ export async function runDriveAction(action: DriveAction, value?: string): Promi
       const result = requireData(await apiClient.POST('/api/v1/drive/items/transfer', {
         body: { item_ids: action.items.map((item) => item.id), operation: action.kind, destination_id: value },
       }));
-      if ('job_id' in result) return { message: 'Transfer queued in Activity & Uploads.' };
+      if ('job_id' in result) return { message: 'Transfer queued in Activity & Uploads.', toast: action.kind === 'move' };
       if (action.kind === 'move') {
         const moved = result.items ?? [];
         // Results come back in request order, so each pairs with where it came from.
-        const back = moved.map((item, index) => ({ id: item.id, parent: action.items[index]?.parent_id }));
+        const back = moved.map((item, index) => ({ id: item.id, name: item.name, parent: action.items[index]?.parent_id }));
         return {
           message: `${countLabel(moved)} moved to ${moved[0] ? parentName(moved[0].path) : 'the folder'}`,
+          toast: true,
           detail: formatLinkUpdates(result.link_updates) || undefined,
           undo: () => moveBack(back),
         };

@@ -701,20 +701,54 @@ test.describe('Drive', () => {
     await search.fill('');
     await page.keyboard.press('Escape');
     await expect(budget).toBeVisible();
+    // A slow machine may have run the search, which starts a new selection.
+    await reports.getByRole('checkbox', { name: 'Select Budget [draft].txt', exact: true }).check();
     await expect(selection.getByText('1 selected', { exact: true })).toBeVisible();
-    await (await driveMenuItem(page, 'More', 'Rename')).click();
+    // The listing can still be settling after the search closes and redraw
+    // the toolbar, which closes an open menu; open it again if so.
+    await expect(async () => {
+      const rename = page.getByRole('menuitem', { name: 'Rename', exact: true });
+      if (!await rename.isVisible()) await page.getByRole('button', { name: 'More', exact: true }).click();
+      await rename.click({ timeout: 1_000 });
+    }).toPass();
     const renameField = reports.getByRole('textbox', { name: 'Rename Budget [draft].txt' });
     await renameField.press('Home');
     await renameField.press('Delete');
     await expect(renameField).toHaveValue('udget [draft].txt');
     await page.keyboard.press('Escape');
     await expect(budget).toBeFocused();
+    // Delete on a control, such as another row's checkbox, trashes nothing.
+    await reports.getByRole('checkbox', { name: 'Select Summary.txt', exact: true }).focus();
+    await page.keyboard.press('Delete');
+    await expect(reports.getByRole('checkbox', { name: 'Select Summary.txt', exact: true })).not.toBeChecked();
+    await expect(budget).toBeVisible();
+    await expect(toast).toHaveCount(0);
+    await budget.focus();
     await page.keyboard.press('Delete');
     await expect(toast.filter({ hasText: 'Budget [draft].txt moved to Trash' })).toBeVisible();
     await expect(budget).toHaveCount(0);
+    // A newer trash replaces the toast, so Undo only ever reverses the newest change.
+    await reports.getByRole('checkbox', { name: 'Select Summary.txt', exact: true }).check();
+    await selection.getByRole('button', { name: 'Move to Trash', exact: true }).click();
+    await expect(toast.filter({ hasText: 'Summary.txt moved to Trash' })).toBeVisible();
+    await expect(toast).toHaveCount(1);
     // Z is the Undo shortcut for the newest toast.
     await page.keyboard.press('z');
-    await expect(budget).toBeVisible();
+    await expect(summary).toBeVisible();
+    await expect(budget).toHaveCount(0);
+
+    // In search, Delete on the Clear search button trashes nothing.
+    await search.fill('Summary');
+    const results = page.getByRole('table', { name: 'Drive search results' });
+    await results.getByRole('row').filter({ hasText: 'Summary.txt' }).getByRole('cell').nth(1).click();
+    await expect(selection.getByText('1 selected', { exact: true })).toBeVisible();
+    // Both Clear search buttons: in the search box and over the results.
+    for (const clear of await page.getByRole('button', { name: 'Clear search' }).all()) {
+      await clear.focus();
+      await page.keyboard.press('Delete');
+    }
+    await expect(results.getByRole('rowheader', { name: 'Summary.txt' })).toBeVisible();
+    await expect(toast).toHaveCount(0);
   });
 
   test.describe('toasts on a phone', () => {
@@ -725,10 +759,16 @@ test.describe('Drive', () => {
       await page.goto('/drive');
       await page.getByRole('table', { name: 'All files list' }).getByRole('link', { name: 'Files', exact: true }).tap();
       const files = page.getByRole('table', { name: 'Files list' });
-      // A finished upload keeps the Activity pill on screen.
+      // An upload held open keeps the Activity pill on screen for the whole test.
+      let releaseUpload!: () => void;
+      const held = new Promise<void>((resolve) => { releaseUpload = resolve; });
+      await page.route((url) => url.pathname === '/api/v1/drive/items/upload', async (route) => {
+        await held;
+        await route.continue();
+      }, { times: 1 });
       await page.getByLabel('Files to upload').setInputFiles({ name: 'Pill.txt', mimeType: 'text/plain', buffer: Buffer.from('pill') });
-      await expect(files.getByRole('link', { name: 'Pill.txt', exact: true })).toBeVisible();
       const pill = page.getByRole('complementary', { name: 'Activity and uploads' });
+      await expect(pill.getByText('Pill.txt')).toBeVisible();
       const toggle = pill.getByRole('button', { name: 'Activity & Uploads', exact: true });
       if (await toggle.getAttribute('aria-expanded') === 'true') await toggle.tap();
       await expect(toggle).toHaveAttribute('aria-expanded', 'false');
@@ -736,13 +776,24 @@ test.describe('Drive', () => {
       await page.getByRole('group', { name: 'Selection actions' }).getByRole('button', { name: 'Move to Trash', exact: true }).tap();
       const toast = page.getByTestId('toast').filter({ hasText: 'Reports moved to Trash' });
       await expect(toast).toBeVisible();
-      const box = (await toast.boundingBox())!;
-      const pillBox = (await pill.boundingBox())!;
-      const tabs = (await page.getByRole('navigation', { name: 'Workspace navigation' }).boundingBox())!;
-      expect(box.y + box.height).toBeLessThanOrEqual(pillBox.y);
-      expect(box.y + box.height).toBeLessThanOrEqual(tabs.y);
+      const clear = async () => {
+        const box = (await toast.boundingBox())!;
+        const pillBox = (await pill.boundingBox())!;
+        const tabs = (await page.getByRole('navigation', { name: 'Workspace navigation' }).boundingBox())!;
+        expect(box.y + box.height).toBeLessThanOrEqual(pillBox.y);
+        expect(box.y + box.height).toBeLessThanOrEqual(tabs.y);
+      };
+      await clear();
+      // Opening Activity raises the toast above its panel.
+      await toggle.tap();
+      await expect(toggle).toHaveAttribute('aria-expanded', 'true');
+      await expect.poll(async () => (await toast.boundingBox())!.y + (await toast.boundingBox())!.height)
+        .toBeLessThanOrEqual((await pill.boundingBox())!.y);
+      await clear();
       await toast.getByRole('button', { name: 'Undo' }).tap();
       await expect(files.getByRole('link', { name: 'Reports', exact: true })).toBeVisible();
+      releaseUpload();
+      await expect(files.getByRole('link', { name: 'Pill.txt', exact: true })).toBeVisible();
     });
   });
 
