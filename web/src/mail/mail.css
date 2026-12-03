@@ -409,9 +409,20 @@
     border-block-end: 1px solid var(--border-hairline);
   }
 
-  .mail-reader-actions {
-    @apply flex flex-wrap items-center gap-1.5;
+  /* Reply, Reply all and Forward on each message. Reply shows its name. */
+  .mail-message-reply {
+    @apply flex shrink-0 items-center gap-0.5;
     margin-inline-start: auto;
+  }
+  .mail-message-reply .mail-reply-labelled { padding-inline: 0.5rem; }
+  .mail-message-reply .mail-reply-labelled .ui-icon-button-label { display: inline; }
+
+  .mail-message-card-head {
+    @apply flex flex-wrap items-start gap-2;
+  }
+  .mail-message-card-head > .mail-recipient-line {
+    @apply min-w-0;
+    flex: 1 1 16rem;
   }
 
   .mail-toolbar-btn {
@@ -644,10 +655,9 @@
       display: inline-flex;
     }
 
-    /* The actions wrap onto several rows here. Keep Back to list on the
-       first row, where a short reading pane still shows it. */
-    .mail-reader-toolbar {
-      align-items: flex-start;
+    /* The back arrow alone, so the toolbar fits on one row. */
+    .mail-back-button > span {
+      @apply sr-only;
     }
   }
 }

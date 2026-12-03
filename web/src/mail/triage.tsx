@@ -1,5 +1,7 @@
-import { Archive, Flag, FlagOff, FolderInput, MailCheck, MailOpen, ShieldAlert, ShieldCheck, Trash2, X, XCircle } from 'lucide-react';
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { X } from 'lucide-react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ComponentProps } from 'react';
+import { IconButton } from '../components/ui/icon-button';
+import { MailThreadBar } from './thread-bar';
 import type { MailMessageAction } from './triage-api';
 import './triage.css';
 
@@ -138,140 +140,29 @@ export function SelectAllCheckbox({
   );
 }
 
-interface ActionButtonSpec {
-  action: MailMessageAction;
-  label: string;
-  icon: ReactNode;
-  danger?: boolean;
-}
-
-const moveButtons: readonly ActionButtonSpec[] = [
-  { action: 'archive', label: 'Archive', icon: <Archive size={15} aria-hidden="true" /> },
-  { action: 'not_spam', label: 'Not spam', icon: <ShieldCheck size={15} aria-hidden="true" /> },
-  { action: 'trash', label: 'Trash', icon: <Trash2 size={15} aria-hidden="true" /> },
-  { action: 'spam', label: 'Spam', icon: <ShieldAlert size={15} aria-hidden="true" /> },
-  { action: 'delete', label: 'Delete forever', icon: <XCircle size={15} aria-hidden="true" />, danger: true },
-];
-
 /**
- * The bar above the list while rows are checked: how many, and what to do with
- * them.
+ * The bar above the list while rows are checked: how many, the same toolbar
+ * the reader has, acting on all of them, and a way to clear the selection.
  */
 export function MailBulkBar({
   count,
-  available,
-  pending,
-  onAction,
   onClear,
-  onMove,
-  children,
+  ...bar
 }: {
   count: number;
-  available: ReadonlySet<MailMessageAction>;
-  pending: boolean;
-  onAction: (action: MailMessageAction) => void;
   onClear: () => void;
-  /** Opens the folder picker (V). */
-  onMove?: () => void;
-  /** More move controls, such as Snooze, after the move buttons. */
-  children?: ReactNode;
-}) {
+} & Omit<ComponentProps<typeof MailThreadBar>, 'label' | 'onToggleRead'>) {
   return (
-    <div className="mail-bulk-bar" role="toolbar" aria-label="Selected messages" data-testid="mail-bulk-bar">
+    <div className="mail-bulk-bar" data-testid="mail-bulk-bar">
       <span className="mail-bulk-count" aria-live="polite">
         {count} selected
       </span>
-      <div className="mail-bulk-actions" role="group" aria-label="Move">
-        {moveButtons
-          .filter((b) => available.has(b.action))
-          .map((b) => (
-            <button
-              key={b.action}
-              type="button"
-              className="icon-button mail-action-btn"
-              data-danger={b.danger ? 'true' : undefined}
-              aria-label={b.label}
-              title={b.label}
-              aria-disabled={pending || undefined}
-              onClick={() => !pending && onAction(b.action)}
-            >
-              {b.icon}
-            </button>
-          ))}
-        {onMove && (
-          <button
-            type="button"
-            className="icon-button mail-action-btn"
-            aria-label="Move to folder"
-            title="Move to folder (V)"
-            aria-disabled={pending || undefined}
-            onClick={() => !pending && onMove()}
-          >
-            <FolderInput size={15} aria-hidden="true" />
-          </button>
-        )}
-        {children}
-      </div>
-      <span className="mail-bulk-sep" role="separator" aria-orientation="vertical" />
-      <div className="mail-bulk-actions" role="group" aria-label="Mark">
-        <button type="button" className="icon-button mail-action-btn" aria-label="Mark read" title="Mark read" onClick={() => onAction('mark_read')}>
-          <MailCheck size={15} aria-hidden="true" />
-        </button>
-        <button type="button" className="icon-button mail-action-btn" aria-label="Mark unread" title="Mark unread" onClick={() => onAction('mark_unread')}>
-          <MailOpen size={15} aria-hidden="true" />
-        </button>
-        <button type="button" className="icon-button mail-action-btn" aria-label="Flag" title="Flag" onClick={() => onAction('flag')}>
-          <Flag size={15} aria-hidden="true" />
-        </button>
-        <button type="button" className="icon-button mail-action-btn" aria-label="Unflag" title="Unflag" onClick={() => onAction('unflag')}>
-          <FlagOff size={15} aria-hidden="true" />
-        </button>
-      </div>
-      <button type="button" className="icon-button mail-action-btn mail-bulk-clear" aria-label="Clear selection" title="Clear selection" onClick={onClear}>
-        <X size={15} aria-hidden="true" />
-      </button>
+      <MailThreadBar
+        {...bar}
+        label="Selected messages"
+        onToggleRead={() => bar.onAction(bar.unread ? 'mark_read' : 'mark_unread')}
+      />
+      <IconButton icon={X} label="Clear selection" className="mail-bulk-clear" onClick={onClear} />
     </div>
-  );
-}
-
-/** Archive, trash, spam, delete and flag buttons for the open message or conversation. */
-export function MailMessageActions({
-  available,
-  flagged,
-  pending,
-  onAction,
-}: {
-  available: ReadonlySet<MailMessageAction>;
-  flagged: boolean;
-  pending: boolean;
-  onAction: (action: MailMessageAction) => void;
-}) {
-  return (
-    <>
-      {moveButtons
-        .filter((b) => available.has(b.action))
-        .map((b) => (
-          <button
-            key={b.action}
-            type="button"
-            className="secondary-button mail-toolbar-btn"
-            data-danger={b.danger ? 'true' : undefined}
-            aria-disabled={pending || undefined}
-            onClick={() => !pending && onAction(b.action)}
-          >
-            {b.icon}
-            <span>{b.label}</span>
-          </button>
-        ))}
-      <button
-        type="button"
-        className="secondary-button mail-toolbar-btn"
-        aria-pressed={flagged}
-        onClick={() => onAction(flagged ? 'unflag' : 'flag')}
-      >
-        <Flag size={15} aria-hidden="true" />
-        <span>Flag</span>
-      </button>
-    </>
   );
 }
