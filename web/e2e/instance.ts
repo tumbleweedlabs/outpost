@@ -583,3 +583,16 @@ export function previewPDF(): Buffer {
   const size = objects.length + 1;
   return Buffer.from(pdf + `xref\n0 ${size}\n0000000000 65535 f \n${offsets.join('')}trailer\n<< /Size ${size} /Root 1 0 R >>\nstartxref\n${pdf.length}\n%%EOF\n`);
 }
+
+/** Opens a User's details sheet from Admin → Users & invites. */
+export async function openAdminUser(page: Page, email: string) {
+  if (!new URL(page.url()).pathname.startsWith('/admin')) await page.goto('/admin/users');
+  const sheet = page.getByTestId('admin-user-sheet');
+  if (await sheet.isVisible()) {
+    await sheet.getByRole('button', { name: 'Close' }).click();
+    await expect(sheet).toHaveCount(0);
+  }
+  await page.getByTestId('admin-user-row').filter({ hasText: email }).getByRole('link').click();
+  await expect(sheet).toContainText(email);
+  return sheet;
+}

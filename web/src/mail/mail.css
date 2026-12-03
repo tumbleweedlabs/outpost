@@ -674,11 +674,30 @@
 
     /* The name gives way before the search goes below 7rem. */
     .mail-list-header .mail-search {
-      flex: 1 0 7rem;
+      flex: 1 1 7rem;
     }
 
-    /* The select-all box comes with selecting, so nothing sits left of the name. */
-    .mail-list-header:not([data-selecting]) .mail-select-all,
+    /* Select all sits in the rows' checkbox column without taking room in
+       the row, and shows on hover or while selecting (see triage.css). The
+       name lines up with the senders below it. */
+    .mail-list-header {
+      position: relative;
+    }
+
+    .mail-list-header .mail-row-check.mail-select-all {
+      position: absolute;
+      inset-block: 0;
+      inset-inline-start: 0;
+      padding-inline-start: 0.625rem;
+    }
+
+    .mail-list-header:not([data-searching]) .mail-list-title {
+      flex: none;
+      max-inline-size: 45%;
+      padding-inline-start: 1.375rem;
+    }
+
+    .mail-list-header[data-searching]:not([data-selecting]) .mail-select-all,
     .mail-list-header[data-searching] :is(.mail-list-title, .mail-layout-picker, .mail-sync-button) {
       display: none;
     }
@@ -748,10 +767,23 @@
       margin: 0.25rem 0.5rem 0;
       border: 0;
       background: transparent;
+      /* "‹ Inbox": the list's name beside the arrow. */
+      @apply gap-0.5 text-base;
+      max-inline-size: 60%;
+      color: var(--accent-text);
     }
 
     .mail-back-button > span {
+      @apply min-w-0 truncate;
+    }
+
+    .mail-back-prefix {
       @apply sr-only;
+    }
+
+    /* The bottom bar has Reply, and Reply all and Forward under More. */
+    :is(.mail-sender-bar, .mail-conversation > li:first-child) .mail-message-reply {
+      display: none;
     }
 
     .mail-back-button > svg {

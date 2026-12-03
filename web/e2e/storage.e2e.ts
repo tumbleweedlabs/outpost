@@ -1,7 +1,7 @@
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { admin, blockExternalRequests, driveMenuItem, expect, post, regularUser, test } from './instance';
+import { admin, blockExternalRequests, driveMenuItem, expect, openAdminUser, post, regularUser, test } from './instance';
 import { FakeS3Fixture } from './s3-fixture';
 
 test.describe('Workspace storage', () => {
@@ -19,7 +19,7 @@ test.describe('Workspace storage', () => {
       await writeFile(join(attached, 'Reports', 'Private report.txt'), 'Existing file');
 
       await page.goto('/admin');
-      const locked = page.getByTestId('admin-user-row').filter({ hasText: admin.email });
+      const locked = await openAdminUser(page, admin.email);
       const lockedButton = locked.getByRole('button', { name: 'Workspace storage' });
       await lockedButton.click();
       const dialog = page.getByTestId('workspace-storage-dialog');
@@ -29,7 +29,7 @@ test.describe('Workspace storage', () => {
       await page.keyboard.press('Escape');
       await expect(lockedButton).toBeFocused();
 
-      const owner = page.getByTestId('admin-user-row').filter({ hasText: regularUser.email });
+      const owner = await openAdminUser(page, regularUser.email);
       await owner.getByRole('button', { name: 'Workspace storage' }).click();
       const path = dialog.getByLabel('Local directory override');
       const save = dialog.getByRole('button', { name: 'Save Workspace storage' });
@@ -72,8 +72,8 @@ test('updates storage warnings and shows private folder usage only to its owner'
   await defaults.getByRole('button', { name: 'Save threshold' }).click();
   await expect(defaults.getByRole('status')).toHaveText('Threshold saved.');
 
-  const owner = page.getByTestId('admin-user-row').filter({ hasText: regularUser.email });
   await page.goto('/admin');
+  const owner = await openAdminUser(page, regularUser.email);
   await owner.getByRole('button', { name: 'Storage usage', exact: true }).click();
   const dialog = page.getByRole('dialog', { name: /Storage usage for/ });
   await dialog.getByRole('checkbox', { name: 'Use Instance default' }).uncheck();
@@ -150,7 +150,7 @@ test.describe('S3-compatible storage', () => {
 
       // Attach regularUser to the in-process S3 bucket via Admin UI.
       await page.goto('/admin');
-      const owner = page.getByTestId('admin-user-row').filter({ hasText: regularUser.email });
+      const owner = await openAdminUser(page, regularUser.email);
       await owner.getByRole('button', { name: 'Workspace storage' }).click();
       const dialog = page.getByTestId('workspace-storage-dialog');
       await dialog.getByRole('radio', { name: 'S3-compatible storage' }).check();
