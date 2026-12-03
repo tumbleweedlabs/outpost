@@ -119,7 +119,7 @@ func registerAdminBackups(_ chi.Router, _, adminAPI, _ huma.API, deps Dependenci
 	listOp.Description = "Returns read-only backup schedule and retention settings, the last scheduled run outcome, and a keyset-paginated list of scheduled, manual, and pre-migration backups on server disk plus recorded failed runs. Never returns database bytes."
 	listOp.Errors = []int{http.StatusUnauthorized, http.StatusForbidden, http.StatusUnprocessableEntity, http.StatusServiceUnavailable}
 	huma.Register(adminAPI, listOp, func(ctx context.Context, input *listAdminBackupsInput) (*listAdminBackupsOutput, error) {
-		store, cfg, err := availableBackupDeps(deps)
+		store, cfg, err := availableBackupDeps(ctx, deps)
 		if err != nil {
 			return nil, err
 		}
@@ -188,7 +188,7 @@ func registerAdminBackups(_ chi.Router, _, adminAPI, _ huma.API, deps Dependenci
 	getOp.Description = "Returns metadata for one backup archive or recorded run by its typed bak_... identifier without returning database bytes."
 	getOp.Errors = []int{http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound, http.StatusServiceUnavailable}
 	huma.Register(adminAPI, getOp, func(ctx context.Context, input *resourceIDInput) (*getAdminBackupOutput, error) {
-		store, cfg, err := availableBackupDeps(deps)
+		store, cfg, err := availableBackupDeps(ctx, deps)
 		if err != nil {
 			return nil, err
 		}
@@ -276,7 +276,7 @@ func registerAdminBackups(_ chi.Router, _, adminAPI, _ huma.API, deps Dependenci
 	})
 }
 
-func availableBackupDeps(deps Dependencies) (*db.Store, *config.Config, error) {
+func availableBackupDeps(ctx context.Context, deps Dependencies) (*db.Store, *config.Config, error) {
 	var store *db.Store
 	if deps.Store != nil {
 		store = deps.Store()
@@ -286,7 +286,9 @@ func availableBackupDeps(deps Dependencies) (*db.Store, *config.Config, error) {
 		cfg = deps.Config()
 	}
 	if store == nil || cfg == nil {
-		return nil, nil, NewProblem(http.StatusServiceUnavailable, "service_unavailable", "backup service unavailable")
+		p := NewProblem(http.StatusServiceUnavailable, "service_unavailable", "backup service unavailable")
+		p.RequestID = logging.RequestIDFromContext(ctx)
+		return nil, nil, p
 	}
 	return store, cfg, nil
 }
