@@ -5,6 +5,7 @@ import { useEffect, useRef, type ReactNode, type Ref } from 'react';
 import { apiClient } from '../api/client';
 import { requireData } from '../api/result';
 import { IconButton } from '../components/ui/icon-button';
+import { RelativeTime } from '../components/ui/relative-time';
 import { Menu, MenuTrigger } from '../components/ui/menu';
 import type { DriveOrder, DriveSort, Item } from './listing';
 import { ShareLinkManager } from './shares';
@@ -14,8 +15,14 @@ import type { FolderLayout, Layout } from './view-state';
 const dateFormat = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' });
 const sizeFormat = new Intl.NumberFormat(undefined, { maximumFractionDigits: 1 });
 
+/** The full date and time, for Details and the preview. */
 export function modifiedTime(value?: string) {
-  return value ? <time dateTime={value}>{dateFormat.format(new Date(value))}</time> : '—';
+  return value ? <time dateTime={value}>{dateFormat.format(new Date(value))}</time> : null;
+}
+
+/** A list cell's date: "Today, 8:16 AM", "Yesterday" or a short date, with the full time on hover. */
+export function listTime(value?: string) {
+  return value ? <RelativeTime value={value} format="day" /> : null;
 }
 
 export function formatSize(bytes: number) {

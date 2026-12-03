@@ -6,6 +6,7 @@ import { APIError, requireData } from '../api/result';
 import type { components, operations } from '../api/schema';
 import { HighlightedTextView } from '../drive/search';
 import { addDays, formatDate, type CalendarResource, type CalendarSearch as CalendarLocation } from './dates';
+import { calendarColor } from './schedule';
 
 type SearchQuery = NonNullable<operations['searchCalendar']['parameters']['query']>;
 export type CalendarSearchHit = components['schemas']['CalendarSearchHit'];
@@ -106,7 +107,8 @@ export function CalendarSearchPanel({ userID, timezone, calendars, initialQuery,
           <li key={hit.id + '/' + (hit.recurrence_id ?? '')}>
             <Link to="/calendar" search={calendarResultLocation(hit, location)} onClick={onSelect}>
               <bdi>{hit.summary_highlight.text ? <HighlightedTextView value={hit.summary_highlight} /> : 'Untitled event'}</bdi>
-              <small><bdi>{hit.calendar}</bdi> · {formatDate(project(hit.start).slice(0, 10), { dateStyle: 'medium' })}</small>
+              <small><span className="calendar-swatch" style={calendarColor(calendars.find(({ id }) => id === hit.calendar_id)?.color ?? 'transparent')} aria-hidden="true" />
+                <bdi>{hit.calendar}</bdi> · {formatDate(project(hit.start).slice(0, 10), { dateStyle: 'medium' })}</small>
               {hit.snippet && <small><bdi><HighlightedTextView value={hit.snippet} /></bdi></small>}
             </Link>
           </li>

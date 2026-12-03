@@ -8,6 +8,11 @@
  *   <RelativeTime value={message.received_at} />
  *   <RelativeTime value={new Date()} className="muted" />
  *
+ * `format="day"` reads by calendar day instead, for lists of files: "Today,
+ * 8:16 AM", "Yesterday", then the same short date.
+ *
+ *   <RelativeTime value={item.modified_at} format="day" />
+ *
  * Every RelativeTime on the page shares one 30-second clock, so a long list
  * re-renders together and costs one timer. `formatRelativeTime(date, now)` is
  * the pure formatter, for text that is not shown as an element.
@@ -37,9 +42,22 @@ export function formatRelativeTime(date: Date, now: Date, locale?: string): stri
   if (days === 0) return capitalize(rtf.format(Math.trunc(diff / hour), 'hour'));
   if (Math.abs(days) === 1) return capitalize(rtf.format(days, 'day'));
   if (days < 0 && days > -7) return date.toLocaleDateString(locale, { weekday: 'long' });
+  return shortDate(date, now, locale);
+}
+
+function shortDate(date: Date, now: Date, locale?: string) {
   return date.toLocaleDateString(locale, date.getFullYear() === now.getFullYear()
     ? { month: 'short', day: 'numeric' }
     : { month: 'short', day: 'numeric', year: 'numeric' });
+}
+
+/** The calendar-day label for `date` as seen at `now`: "Today, 8:16 AM", "Yesterday" or "Mar 4". */
+export function formatDayTime(date: Date, now: Date, locale?: string): string {
+  const days = Math.round((startOfDay(date) - startOfDay(now)) / day);
+  const rtf = new Intl.RelativeTimeFormat(locale, { numeric: 'auto' });
+  if (days === 0) return capitalize(rtf.format(0, 'day')) + ', ' + date.toLocaleTimeString(locale, { hour: 'numeric', minute: '2-digit' });
+  if (Math.abs(days) === 1) return capitalize(rtf.format(days, 'day'));
+  return shortDate(date, now, locale);
 }
 
 /** The exact time, as shown in the tooltip: "Tuesday, March 4, 2026 at 14:05". */
@@ -73,7 +91,9 @@ function useNow() {
   return useSyncExternalStore(subscribe, () => now);
 }
 
-export function RelativeTime({ value, className }: { value: string | number | Date; className?: string }) {
+export function RelativeTime({ value, className, format = 'relative' }: {
+  value: string | number | Date; className?: string; format?: 'relative' | 'day';
+}) {
   const current = useNow();
   const date = value instanceof Date ? value : new Date(value);
   if (Number.isNaN(date.getTime())) return null;
@@ -82,7 +102,7 @@ export function RelativeTime({ value, className }: { value: string | number | Da
   const reference = new Date(Math.max(current, Math.min(Date.now(), date.getTime())));
   return (
     <time className={className} dateTime={date.toISOString()} title={formatExactTime(date)} data-testid="relative-time">
-      {formatRelativeTime(date, reference)}
+      {(format === 'day' ? formatDayTime : formatRelativeTime)(date, reference)}
     </time>
   );
 }
