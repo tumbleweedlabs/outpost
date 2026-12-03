@@ -52,6 +52,30 @@
     border-color: color-mix(in oklab, var(--status-err) 35%, var(--border-hairline));
   }
 
+  .admin-backups-alert {
+    @apply flex items-start gap-2 rounded-md px-3 py-2.5 text-sm leading-relaxed;
+    color: var(--status-err);
+    background: color-mix(in oklab, var(--status-err) 10%, var(--bg-canvas));
+    border: 1px solid color-mix(in oklab, var(--status-err) 35%, var(--border-hairline));
+  }
+
+  .admin-backups-alert svg {
+    @apply mt-0.5 shrink-0;
+  }
+
+  .admin-backups-last-run {
+    @apply flex flex-wrap items-center gap-2;
+  }
+
+  .admin-backups .profile-details div,
+  .admin-backups .profile-details dd {
+    min-inline-size: 0;
+  }
+
+  .admin-backups .profile-details code {
+    overflow-wrap: anywhere;
+  }
+
   .admin-backups-note {
     @apply flex items-start gap-2 rounded-md px-3 py-2 text-xs leading-relaxed;
     background: var(--bg-canvas);
