@@ -277,7 +277,7 @@
     background: var(--bg-code);
   }
 
-  .menu-positioner { z-index: 15; }
+  .menu-positioner { z-index: 30; } /* above a Popover, so a menu opens over the panel it came from */
   .menu-popup {
     @apply grid w-56 gap-1 rounded-lg p-1.5;
     background: var(--bg-elevated);
