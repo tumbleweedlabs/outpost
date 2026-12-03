@@ -1,6 +1,6 @@
 import { admin, connectLocalBridgeMailAccount, expect, post, setPreferences, test } from './instance';
 
-test('searches Email from the / field with filter chips and from the Command Palette', async ({ page, context, origin, fakeMail }) => {
+test('searches Email from the / field with filters and from the Command Palette', async ({ page, context, origin, fakeMail }) => {
   await post(context, origin, '/auth/setup', admin);
   // Mail is marked read by hand here, so a message that stays open while the
   // searches run is still unread when is:unread looks for it.
@@ -33,7 +33,7 @@ test('searches Email from the / field with filter chips and from the Command Pal
 
   // / focuses the Email search field.
   await page.keyboard.press('/');
-  const search = page.getByRole('searchbox', { name: 'Search Email' });
+  const search = page.getByRole('searchbox', { name: 'Search mail' });
   await expect(search).toBeFocused();
 
   // Subject and body both match; Trash stays out by default.
@@ -45,8 +45,10 @@ test('searches Email from the / field with filter chips and from the Command Pal
   await expect(results.getByRole('button', { name: /Old permit draft/ })).toHaveCount(0);
   await expect(results.getByRole('button', { name: /Quarterly permit renewal/ }).locator('mark').first()).toHaveText(/permit/i);
 
-  // Chips add and remove operators in the query text.
-  const chips = page.getByRole('group', { name: 'Search filters' });
+  // Filters add and remove operators in the query text.
+  const filterButton = listPane.getByRole('button', { name: 'Filter', exact: true });
+  const chips = page.getByTestId('mail-filter');
+  await filterButton.click();
   await chips.getByRole('checkbox', { name: 'Include Trash and Spam' }).check();
   await expect(search).toHaveValue('permit in:anywhere');
   await expect(results.getByRole('status')).toHaveText('3 matching messages');
@@ -56,6 +58,8 @@ test('searches Email from the / field with filter chips and from the Command Pal
   await expect(search).toHaveValue('permit is:flagged');
   await expect(results.getByRole('status')).toHaveText('1 matching message');
   await expect(results.getByRole('button', { name: /Workshop lunch/ })).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(chips).toBeHidden();
 
   // Operators typed by hand work too, and a result opens in the reading pane.
   await search.fill('from:samira hazelnut');
@@ -71,12 +75,15 @@ test('searches Email from the / field with filter chips and from the Command Pal
   await expect(listPane.getByRole('status')).toHaveText('No messages match this search.');
   await expect(readingPane.getByRole('heading', { name: 'Workshop lunch', exact: true })).toBeVisible();
 
-  // Chips leave quoted phrases alone.
+  // Filters leave quoted phrases alone.
   await search.fill('"is:flagged permit"');
+  await filterButton.click();
   await chips.getByRole('checkbox', { name: 'Flagged' }).check();
   await expect(search).toHaveValue('"is:flagged permit" is:flagged');
   await chips.getByRole('checkbox', { name: 'Flagged' }).uncheck();
   await expect(search).toHaveValue('"is:flagged permit"');
+  await page.keyboard.press('Escape');
+  await expect(chips).toBeHidden();
 
   await search.fill('');
   await expect(results).toHaveCount(0);
@@ -87,6 +94,8 @@ test('searches Email from the / field with filter chips and from the Command Pal
   const palette = page.getByRole('dialog', { name: 'Search and commands' });
   const command = palette.getByRole('combobox');
   const email = palette.getByRole('group', { name: 'Email', exact: true });
+  // Opened from Mail, it searches Mail until the scope is removed.
+  await palette.getByRole('button', { name: /Searching Mail only/ }).click();
   await command.fill('hazelnut');
   await expect(email.getByRole('option', { name: /Quarterly permit renewal/ })).toBeVisible();
   await command.fill('mail:permit');
@@ -130,7 +139,7 @@ test('searches older mail on the server and adds what it finds to the results', 
 
   // The word is only in the part of the body Outpost has not downloaded.
   await page.keyboard.press('/');
-  const search = page.getByRole('searchbox', { name: 'Search Email' });
+  const search = page.getByRole('searchbox', { name: 'Search mail' });
   await search.fill('lighthouse');
   const results = page.getByTestId('mail-search-results');
   await expect(results.getByText('No messages match this search.')).toBeVisible();
@@ -151,4 +160,110 @@ test('searches older mail on the server and adds what it finds to the results', 
   await expect(server.getByRole('button', { name: 'Search older mail on server' })).toBeEnabled();
   await expect(server.getByRole('status')).toBeHidden();
   await expect(server.getByRole('alert')).toHaveCount(0);
+});
+
+test('keeps search and filters in one row above the list, with Trash and Spam only while searching', async ({ page, context, origin, fakeMail }) => {
+  await post(context, origin, '/auth/setup', admin);
+  await setPreferences(context, origin, { mail_mark_read_delay: 'manual' });
+  await fakeMail.deliverMessage({
+    from: 'Northwind Billing <billing@northwind.example>',
+    subject: 'Your November invoice',
+    body: 'The invoice is ready.',
+  });
+  await fakeMail.deliverMessage({
+    from: 'Northwind Billing <billing@northwind.example>',
+    subject: 'Your October invoice',
+    body: 'Paid, thank you.',
+    flags: ['\\Seen'],
+  });
+  await fakeMail.deliverMessage({
+    mailbox: 'Trash',
+    from: 'Northwind Billing <billing@northwind.example>',
+    subject: 'Old invoice draft',
+    body: 'Discarded.',
+  });
+  await connectLocalBridgeMailAccount(context, origin, fakeMail, { name: 'Personal' });
+
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto('/mail');
+  const listPane = page.getByTestId('mail-list-pane');
+  await expect(listPane.getByRole('button', { name: /Your November invoice/ })).toBeVisible();
+
+  // With no filter set, search, Unread, Filter, the layouts and Sync share one row.
+  const search = listPane.getByRole('searchbox', { name: 'Search mail' });
+  await expect(search).toHaveAttribute('placeholder', 'Search mail');
+  const unread = listPane.getByRole('button', { name: 'Unread only' });
+  const filter = listPane.getByRole('button', { name: 'Filter', exact: true });
+  const sync = listPane.getByRole('button', { name: 'Sync now' });
+  const middle = async (locator: typeof search) => {
+    const box = await locator.boundingBox();
+    expect(box).not.toBeNull();
+    return Math.round(box!.y + box!.height / 2);
+  };
+  const row = await middle(search);
+  for (const control of [unread, filter, listPane.getByRole('button', { name: 'Reading layout' }), sync]) {
+    expect(Math.abs(await middle(control) - row)).toBeLessThanOrEqual(2);
+  }
+  await expect(listPane.getByRole('list', { name: 'Filters in use' })).toHaveCount(0);
+
+  // The layout button names itself on hover.
+  await listPane.getByRole('button', { name: 'Reading layout' }).hover();
+  await expect(page.locator('.ui-tooltip')).toHaveText('Reading layout');
+
+  // Outside a search, Filter offers no Trash and Spam.
+  await filter.click();
+  const filters = page.getByTestId('mail-filter');
+  await expect(filters.getByRole('checkbox', { name: 'Flagged' })).toBeVisible();
+  await expect(filters.getByRole('checkbox', { name: 'Has attachment' })).toBeVisible();
+  await expect(filters.getByRole('checkbox', { name: 'Include Trash and Spam' })).toHaveCount(0);
+  await page.keyboard.press('Escape');
+  await expect(filters).toBeHidden();
+
+  // Unread is one click, and the search has exactly one clear button.
+  await search.fill('invoice');
+  await unread.click();
+  await expect(unread).toHaveAttribute('aria-pressed', 'true');
+  await expect(search).toHaveValue('invoice is:unread');
+  const results = page.getByTestId('mail-search-results');
+  await expect(results.getByRole('status')).toHaveText('1 matching message');
+  await expect(results.getByRole('button', { name: /Your November invoice/ })).toBeVisible();
+  await expect(listPane.getByRole('button', { name: 'Clear search' })).toHaveCount(1);
+  await unread.click();
+  await expect(unread).toHaveAttribute('aria-pressed', 'false');
+
+  // While searching, Trash and Spam are a choice, and a set filter shows as a chip.
+  await filter.click();
+  await filters.getByRole('checkbox', { name: 'Include Trash and Spam' }).check();
+  await expect(results.getByRole('status')).toHaveText('3 matching messages');
+  await page.keyboard.press('Escape');
+  const inUse = listPane.getByRole('list', { name: 'Filters in use' });
+  await expect(inUse.getByRole('button')).toHaveText(['Include Trash and Spam']);
+  await inUse.getByRole('button', { name: 'Remove filter: Include Trash and Spam' }).click();
+  await expect(search).toHaveValue('invoice');
+  await expect(inUse).toHaveCount(0);
+  await expect(results.getByRole('status')).toHaveText('2 matching messages');
+
+  // Each hit's folder lines up with the subject above it.
+  const hit = results.locator('.mail-message-row').first();
+  const subjectX = (await hit.locator('.mail-row-subject').boundingBox())!.x;
+  expect(Math.abs((await hit.locator('.mail-search-folder').boundingBox())!.x - subjectX)).toBeLessThanOrEqual(1);
+
+  // One clear button empties the search and brings the list back.
+  await listPane.getByRole('button', { name: 'Clear search' }).click();
+  await expect(search).toHaveValue('');
+  await expect(results).toHaveCount(0);
+
+  // Ctrl+K from Mail starts out searching Mail; Backspace widens it.
+  await page.keyboard.press('ControlOrMeta+k');
+  const palette = page.getByRole('dialog', { name: 'Search and commands' });
+  const command = palette.getByRole('combobox');
+  const scope = palette.getByRole('button', { name: /Searching Mail only/ });
+  await expect(scope).toBeVisible();
+  await expect(command).toHaveAttribute('placeholder', 'Search mail, or type > for commands');
+  await command.fill('october');
+  await expect(palette.getByRole('group', { name: 'Email', exact: true }).getByRole('option', { name: /Your October invoice/ })).toBeVisible();
+  await command.fill('');
+  await command.press('Backspace');
+  await expect(scope).toHaveCount(0);
+  await expect(command).toHaveAttribute('placeholder', 'Search or type > for commands');
 });

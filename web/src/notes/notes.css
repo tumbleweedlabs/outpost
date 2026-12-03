@@ -254,6 +254,15 @@
     color: var(--text-muted);
   }
 
+  .notes-list-groups {
+    @apply grid min-w-0 content-start gap-3;
+  }
+
+  .notes-list-group-heading {
+    @apply px-3 pb-1 text-xs font-semibold;
+    color: var(--text-secondary);
+  }
+
   .notes-list-more {
     @apply mx-1 mt-2 justify-self-start;
   }
@@ -280,7 +289,7 @@
     color: var(--text-primary);
   }
 
-  .notes-list[data-layout="comfortable"] .notes-list-link {
+  .notes-list-groups[data-layout="comfortable"] .notes-list-link {
     @apply gap-1 py-3;
   }
 
@@ -307,12 +316,12 @@
     color: var(--text-muted);
   }
 
-  .notes-list[data-layout="comfortable"] .notes-list-meta {
+  .notes-list-groups[data-layout="comfortable"] .notes-list-meta {
     display: grid;
     gap: 0.125rem;
   }
 
-  .notes-list[data-layout="comfortable"] .notes-preview {
+  .notes-list-groups[data-layout="comfortable"] .notes-preview {
     display: -webkit-box;
     -webkit-box-orient: vertical;
     -webkit-line-clamp: 2;
@@ -343,6 +352,26 @@
 
   .notes-pin[aria-pressed="true"] {
     color: var(--accent-text);
+  }
+
+  /* With a mouse, an unpinned row's pin waits for hover or focus. Touch
+     screens keep it visible, since they have no hover. */
+  @media (hover: hover) {
+    .notes-pin[aria-pressed="false"] {
+      opacity: 0;
+      transition: opacity 120ms ease;
+    }
+
+    .notes-list-row:hover .notes-pin,
+    .notes-list-row:focus-within .notes-pin {
+      opacity: 1;
+    }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .notes-pin {
+      transition: none;
+    }
   }
 
   /* The shared .icon-button:hover colour no longer reaches a pinned note's

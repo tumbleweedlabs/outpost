@@ -204,14 +204,20 @@
   .drive-star[aria-disabled="true"] { cursor: wait; }
   .drive-grid { @apply grid w-full gap-3; grid-template-columns: repeat(auto-fill, minmax(min(100%, 10rem), 1fr)); }
   .drive-card {
-    @apply grid min-w-0 content-start gap-2 rounded-lg p-2;
+    @apply relative grid min-w-0 content-start gap-2 rounded-lg p-2;
     border: 1px solid var(--border-hairline);
     background: var(--bg-subtle);
   }
   .drive-card[data-selected] { background: var(--selection-bg); }
-  .drive-card-actions { @apply flex items-center justify-between; }
+  /* Checkbox, star and ⋯ float over the thumbnail until the card is hovered, focused or selected. */
+  .drive-card-actions {
+    @apply absolute inset-x-3 top-3 z-1 flex items-center gap-1 rounded-md px-1;
+    background: color-mix(in srgb, var(--bg-elevated) 85%, transparent);
+  }
+  .drive-card-actions .drive-checkbox { @apply me-auto; }
   .drive-card .drive-item-name { @apply min-w-0 flex-col items-center gap-3 rounded-md py-3 text-center; }
   .drive-card .drive-item-name svg { @apply size-9; }
+
   .drive-thumbnail {
     @apply grid w-full min-w-0 place-items-center overflow-hidden rounded-md;
     aspect-ratio: 4 / 3;
@@ -253,15 +259,28 @@
     color: var(--text-secondary);
   }
   .drive-picker-open { @apply shrink-0; }
-  .drive-item-name { @apply flex min-h-7 min-w-24 items-center gap-2; }
+  /* Every name reads the same at rest; the underline on hover says it opens. */
+  .drive-item-name { @apply flex min-h-7 min-w-24 items-center gap-2 rounded-sm text-start; color: var(--text-primary); }
+  .drive-item-name:hover bdi { text-decoration: underline; }
   .drive-item-name svg { color: var(--text-muted); }
-  a.drive-item-name { color: var(--accent-text); }
-  .drive-file-trigger {
-    @apply rounded-sm text-start;
-    color: var(--text-primary);
+  .drive-file-icon[data-kind="folder"] { color: light-dark(#2f6fd6, #6ea2f2); }
+  .drive-file-icon[data-kind="image"] { color: light-dark(#0f8a6a, #4cc9a6); }
+  .drive-file-icon[data-kind="video"] { color: light-dark(#7a3fd1, #ab86ef); }
+  .drive-file-icon[data-kind="audio"] { color: light-dark(#c2410c, #f39a65); }
+  .drive-file-icon[data-kind="pdf"] { color: light-dark(#c62828, #f07a7a); }
+  .drive-file-icon[data-kind="document"] { color: light-dark(#1d5fbf, #74a6ee); }
+  .drive-file-icon[data-kind="spreadsheet"] { color: light-dark(#18794e, #5ccf92); }
+  .drive-file-icon[data-kind="presentation"] { color: light-dark(#b45309, #f0b45a); }
+  .drive-file-icon[data-kind="archive"] { color: light-dark(#6b5a3a, #c9b48a); }
+  .drive-file-icon[data-kind="code"] { color: light-dark(#0e7490, #5cc6dc); }
+  .drive-card .drive-item-name { @apply w-full; }
+  /* The star and ⋯ show on hover, focus or selection; touch screens always show them. */
+  .drive-row-end { @apply flex items-center justify-end gap-1; }
+  @media (hover: hover) {
+    .drive-table tbody tr:not(:hover, :focus-within, [data-selected]) .drive-row-menu { opacity: 0; }
+    .drive-card:not(:hover, :focus-within, [data-selected]) .drive-card-actions { opacity: 0; }
   }
-  .drive-file-trigger:hover { color: var(--accent-text); text-decoration: underline; }
-  .drive-card .drive-file-trigger { @apply w-full; }
+  .drive-table tbody tr { cursor: default; }
 
   dialog.drive-lightbox {
     margin: auto;

@@ -128,7 +128,7 @@ test('names the Email controls in the sidebar, list, message and composer, and o
 
   // The sidebar is a named landmark, and the search field has a label.
   await expect(sidebar.getByRole('navigation', { name: 'Mail Accounts' })).toBeVisible();
-  const search = page.getByRole('searchbox', { name: 'Search Email' });
+  const search = page.getByRole('searchbox', { name: 'Search mail' });
   await expect(search).toBeVisible();
 
   // / focuses search, Tab reaches the message, and Enter opens it. The

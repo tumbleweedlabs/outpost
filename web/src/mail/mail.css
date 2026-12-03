@@ -231,8 +231,20 @@
   }
 
   .mail-list-header {
-    @apply flex min-h-12 shrink-0 items-center justify-between gap-2 px-3.5 py-2;
+    @apply flex min-h-12 shrink-0 items-center justify-between gap-1.5 px-3.5 py-2;
     border-block-end: 1px solid var(--border-hairline);
+  }
+
+  /* The list's top row is one line: search, Unread, Filter, layout, sync. */
+  .mail-list-header .ui-icon-button:not(.mail-layout-option) {
+    @apply min-h-7 min-w-7 px-1;
+  }
+
+  /* Drafts, Scheduled and Outbox keep their name, with the search at the end. */
+  .mail-list-search-slot {
+    @apply flex min-w-32 justify-end;
+    flex: 0 1 20rem;
+    margin-inline-start: auto;
   }
 
   .mail-list-title {
@@ -312,7 +324,8 @@
     @apply grid flex-1 place-items-center p-6;
   }
 
-  .mail-spin {
+  .mail-spin,
+  .mail-spinning svg {
     animation: mail-spin 0.9s linear infinite;
   }
 
