@@ -1,7 +1,8 @@
+import { Menu as BaseMenu } from '@base-ui/react/menu';
 import { skipToken, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link, useRouter } from '@tanstack/react-router';
-import { Clock, Download, Ellipsis, File, Folder, FolderInput, FolderPlus, FolderUp, Link2, Plus, Star, Trash2, Upload, X } from 'lucide-react';
-import { useEffect, useId, useRef, useState, type DragEvent, type ReactNode } from 'react';
+import { Clock, Download, Ellipsis, File, Folder, HardDrive, FolderInput, FolderPlus, FolderUp, Link2, Plus, Star, Trash2, Upload, X } from 'lucide-react';
+import { Fragment, useEffect, useId, useRef, useState, type DragEvent, type ReactNode, type Ref } from 'react';
 import { apiClient } from '../api/client';
 import { APIError, checkResponse, requireData } from '../api/result';
 import { IconButton, IconToolbar } from '../components/ui/icon-button';
@@ -35,11 +36,13 @@ export type DriveRouteView = DriveView | 'trash' | 'shared';
 
 const viewLabels = { recent: 'Recent', starred: 'Starred', shared: 'Shared' } as const;
 
-function FolderLink({ folder, view, className, children, dropTarget, ancestors }: {
+function FolderLink({ folder, view, className, children, dropTarget, ancestors, current }: {
   folder?: string; view?: DriveRouteView; className?: string; children: ReactNode; dropTarget?: DropTarget; ancestors?: readonly string[];
+  /** Marks the link as the page when the router's own match can't tell, as at the root. */
+  current?: boolean;
 }) {
   return (
-    <Link to="/drive" search={view ? { view } : { folder }} className={className}
+    <Link to="/drive" search={view ? { view } : { folder }} className={className} aria-current={current ? 'page' : undefined}
       draggable={false} {...dropTarget?.(folder, ancestors)}
       activeOptions={{ exact: true, includeSearch: true, explicitUndefined: true }}>
       {children}
@@ -51,18 +54,46 @@ function PageButton({ pending, onClick }: { pending: boolean; onClick: () => voi
   return <button type="button" className="secondary-button" disabled={pending} onClick={onClick}>{pending ? 'Loading…' : 'Load more'}</button>;
 }
 
-function Breadcrumbs({ crumbs, dropTarget }: { crumbs: Breadcrumb[]; dropTarget: DropTarget }) {
+/*
+ * The pane title for a folder: the path from All files to here, with the
+ * current folder as the heading. Ancestors are links and drop targets. A path
+ * deeper than four parts keeps All files and the last two, and puts the
+ * middle in a "…" menu.
+ */
+function DriveTitle({ crumbs, dropTarget, titleRef }: {
+  crumbs: Breadcrumb[]; dropTarget: DropTarget; titleRef: Ref<HTMLHeadingElement>;
+}) {
+  const parts = [{ id: undefined, name: 'All files', hidden: false }, ...crumbs.map((crumb) => ({ ...crumb, id: crumb.id as string | undefined }))];
+  const current = parts.at(-1)!;
+  const ancestors = parts.slice(0, -1);
+  const folded = ancestors.length > 3 ? ancestors.slice(1, -1) : [];
+  const shown = folded.length ? [ancestors[0]!, ancestors.at(-1)!] : ancestors;
+  const above = (id?: string) => crumbs.slice(0, Math.max(0, crumbs.findIndex((crumb) => crumb.id === id))).map((crumb) => crumb.id);
+  const link = (part: typeof current) => (
+    <FolderLink folder={part.id} dropTarget={part.hidden ? undefined : dropTarget} ancestors={above(part.id)}>
+      <bdi>{part.name}</bdi>
+    </FolderLink>
+  );
   return (
     <nav aria-label="Drive breadcrumbs" className="drive-breadcrumbs">
       <ol>
-        <li><FolderLink dropTarget={dropTarget}>Drive</FolderLink></li>
-        {crumbs.map((folder, index) => (
-          <li key={folder.id}>
-            <FolderLink folder={folder.id} dropTarget={folder.hidden ? undefined : dropTarget} ancestors={crumbs.slice(0, index).map((crumb) => crumb.id)}>
-              <bdi>{folder.name}</bdi>
-            </FolderLink>
-          </li>
-        ))}
+        {shown.map((part, index) => <Fragment key={part.id ?? 'root'}>
+          <li className="drive-crumb">{link(part)}</li>
+          {index === 0 && folded.length > 0 && <li className="drive-crumb-more">
+            <Menu side="bottom" trigger={<MenuTrigger render={<IconButton icon={Ellipsis} label="Show hidden path"
+              aria-label={'Show ' + folded.length + ' more folders in the path'} />} />}>
+              {folded.map((part) => (
+                <BaseMenu.LinkItem key={part.id} className="menu-item" closeOnClick
+                  render={<Link to="/drive" search={{ folder: part.id }} />}><bdi>{part.name}</bdi></BaseMenu.LinkItem>
+              ))}
+            </Menu>
+          </li>}
+        </Fragment>)}
+        <li className="drive-crumb-current">
+          <h2 id="drive-folder-title" ref={titleRef} tabIndex={-1}>
+            <FolderLink folder={current.id} current><bdi>{current.name}</bdi></FolderLink>
+          </h2>
+        </li>
       </ol>
     </nav>
   );
@@ -108,7 +139,7 @@ export function DriveBrowser({ userID, folder, view, file, preview, showHiddenPr
   const items = searchActive
     ? searchResults.hits.filter((hit) => !hit.in_trash)
     : showListing ? query.data?.pages.flatMap((page) => page.items ?? []) ?? [] : [];
-  const label = inTrash ? 'Trash' : view ? viewLabels[view] : crumbs.at(-1)?.name ?? (folder ? 'Folder' : 'Drive');
+  const label = inTrash ? 'Trash' : view ? viewLabels[view] : crumbs.at(-1)?.name ?? (folder ? 'Folder' : 'All files');
   const trail = new Set(crumbs.map((crumb) => crumb.id));
   const title = useRef<HTMLHeadingElement>(null);
   const filePicker = useRef<HTMLInputElement>(null);
@@ -452,6 +483,7 @@ export function DriveBrowser({ userID, folder, view, file, preview, showHiddenPr
   return (
     <PillarLayout pillar={drive} sidebar={
       <nav className="drive-sidebar" aria-label="Drive views">
+        <FolderLink className="drive-tree-link drive-tree-root" dropTarget={dropTarget} current={!view && !folder && !searchActive}><HardDrive size={18} aria-hidden="true" />All files</FolderLink>
         <FolderLink view="recent" className="drive-tree-link drive-tree-root"><Clock size={18} aria-hidden="true" />Recent</FolderLink>
         <FolderLink view="starred" className="drive-tree-link drive-tree-root"><Star size={18} aria-hidden="true" />Starred</FolderLink>
         <FolderLink view="shared" className="drive-tree-link drive-tree-root"><Link2 size={18} aria-hidden="true" />Shared</FolderLink>
@@ -463,9 +495,11 @@ export function DriveBrowser({ userID, folder, view, file, preview, showHiddenPr
         <NoteEditorPane key={editingMarkdown} userID={userID} itemID={editingMarkdown} surface="drive" backFolder={folder} />
       ) : <section className="work-surface drive-browser" aria-labelledby="drive-folder-title"
         {...(storageDestination && !searchActive ? dropTarget(folder, [...trail]) : undefined)}>
-        <h2 id="drive-folder-title" ref={title} tabIndex={-1} className={!location && !searchActive ? 'sr-only' : undefined}>
-          <bdi>{searchActive ? (inTrash ? 'Search Trash' : 'Search Drive') : label}</bdi>
-        </h2>
+        {!view && !searchActive ? <DriveTitle crumbs={crumbs} dropTarget={dropTarget} titleRef={title} /> : (
+          <h2 id="drive-folder-title" ref={title} tabIndex={-1}>
+            <bdi>{searchActive ? (inTrash ? 'Search Trash' : 'Search Drive') : label}</bdi>
+          </h2>
+        )}
         {previewFileID && !previewItem && (previewQuery.isPending || isIndexing(previewQuery.error)
           ? <p>Opening file…</p>
           : <p role="status">Could not open this file.</p>)}
@@ -600,9 +634,6 @@ export function DriveBrowser({ userID, folder, view, file, preview, showHiddenPr
         {pendingTrashWarning && <TrashRevokeWarningDialog items={pendingTrashWarning.items} impact={pendingTrashWarning.impact}
           busy={busy} close={() => setTrashWarning(undefined)}
           confirm={() => void commitMoveToTrash(pendingTrashWarning.items)} />}
-        {!view && <footer className="drive-footer">
-          <Breadcrumbs crumbs={crumbs} dropTarget={dropTarget} />
-        </footer>}
       </section>}
     </PillarLayout>
   );
