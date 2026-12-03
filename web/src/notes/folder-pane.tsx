@@ -1,5 +1,5 @@
 import { useMutation } from '@tanstack/react-query';
-import { CalendarDays, FolderPlus, Notebook } from 'lucide-react';
+import { CalendarDays, FolderPlus, Notebook, Trash2 } from 'lucide-react';
 import { useState, type ReactNode } from 'react';
 import { apiClient } from '../api/client';
 import { APIError, requireData } from '../api/result';
@@ -8,17 +8,20 @@ import { NoteFolderTree, type FolderNavigation } from './navigation';
 
 /**
  * The folders pane: All notes and Today, the folder tree with note counts,
- * then Tags and an inline New folder row. On narrow screens the same pane
+ * Recently deleted, then an inline New folder row and Tags. On narrow screens the same pane
  * opens from the folder picker at the top of the note list.
  */
 export function NotesFolderPane({
-  folders, nav, allSelected, totalCount, onAll, today, todayPending, newFolderParent, onFolderCreated, tags, status,
+  folders, nav, allSelected, totalCount, onAll, deletedSelected, onDeleted, today, todayPending, newFolderParent, onFolderCreated, tags, status,
 }: {
   folders: readonly NoteFolder[];
   nav: FolderNavigation;
   allSelected: boolean;
   totalCount: number;
   onAll: () => void;
+  deletedSelected: boolean;
+  /** Shows Recently deleted; omitted until the Notes folder is known. */
+  onDeleted?: () => void;
   today?: () => void;
   todayPending: boolean;
   /** Where New folder creates the folder; omitted when the Workspace is read-only. */
@@ -52,6 +55,15 @@ export function NotesFolderPane({
           <h2 className="notes-pane-heading">Folders</h2>
           <NoteFolderTree folders={folders} nav={nav} top />
         </>}
+        {onDeleted && <ul className="notes-tree notes-deleted-folder">
+          <li>
+            <div className="notes-folder-row" aria-current={deletedSelected || undefined}>
+              <button type="button" className="notes-folder-button notes-folder-top" aria-current={deletedSelected || undefined} onClick={onDeleted}>
+                <Trash2 size={15} aria-hidden="true" /><span>Recently deleted</span>
+              </button>
+            </div>
+          </li>
+        </ul>}
       </nav>
       {newFolderParent && <NewFolderRow parent={newFolderParent} onCreated={onFolderCreated} />}
       {tags}

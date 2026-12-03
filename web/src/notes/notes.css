@@ -328,6 +328,50 @@
     border-color: transparent;
   }
 
+  .notes-deleted-folder {
+    @apply mt-2 pt-2;
+    border-block-start: 1px solid var(--border-hairline);
+  }
+
+  .notes-deleted-hint {
+    @apply px-3 pb-2 text-xs;
+    color: var(--text-muted);
+  }
+
+  .notes-deleted-list {
+    @apply grid min-w-0 content-start;
+  }
+
+  .notes-deleted-row {
+    @apply items-center gap-1 py-2 ps-3 pe-1;
+  }
+
+  .notes-deleted-copy {
+    @apply grid min-w-0 flex-1 gap-0.5 text-sm;
+  }
+
+  .notes-deleted-copy .notes-list-title {
+    @apply flex min-w-0 items-center gap-1.5;
+  }
+
+  .notes-deleted-copy .notes-list-title svg {
+    @apply shrink-0;
+    color: var(--text-muted);
+  }
+
+  .notes-deleted-copy .notes-list-title bdi,
+  .notes-deleted-from {
+    @apply min-w-0 truncate;
+  }
+
+  .notes-deleted-from {
+    color: var(--text-muted);
+  }
+
+  .notes-deleted-actions {
+    @apply flex shrink-0 items-center;
+  }
+
   .notes-list-link {
     @apply grid min-w-0 flex-1 gap-0.5 rounded-lg py-2 ps-3 text-sm;
     padding-inline-end: 4.5rem;

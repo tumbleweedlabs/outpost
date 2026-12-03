@@ -26,7 +26,10 @@ const (
 	trashPurging   = "purging"
 )
 
-var ErrTrashItemMissing = errors.New("drive: trashed item is missing from storage")
+var (
+	ErrTrashItemMissing   = errors.New("drive: trashed item is missing from storage")
+	ErrInvalidTrashFolder = errors.New("drive: invalid Trash folder filter")
+)
 
 type TrashItem struct {
 	ID           string    `json:"id"`
@@ -46,7 +49,9 @@ type RestoreResult struct {
 	Path string `json:"path" doc:"Actual Workspace-relative path, including any collision suffix."`
 }
 
-func (s *Service) ListTrash(ctx context.Context, workspaceID, rawCursor string, limit int) (TrashListing, error) {
+// ListTrash lists recoverable items, soonest to expire first. A non-empty
+// under keeps only items that were inside that folder, such as "Notes".
+func (s *Service) ListTrash(ctx context.Context, workspaceID, under, rawCursor string, limit int) (TrashListing, error) {
 	var listing TrashListing
 	if err := s.workspaceStatus(workspaceID); err != nil {
 		return listing, err
@@ -57,7 +62,13 @@ func (s *Service) ListTrash(ctx context.Context, workspaceID, rawCursor string, 
 	}
 	now := s.clock.Now().Unix()
 	params := sqlcgen.ListDriveTrashParams{Workspace: workspaceID, Now: now, AfterExpiry: now, PageSize: int64(size + 1)}
-	scope := workspaceID + ":trash:"
+	if under != "" {
+		if under != path.Clean(under) || path.IsAbs(under) || under == "." || under == ".." || strings.HasPrefix(under, "../") {
+			return listing, ErrInvalidTrashFolder
+		}
+		params.UnderStart, params.UnderEnd = under+"/", under+"0"
+	}
+	scope := workspaceID + ":trash:" + params.UnderStart + ":"
 	if rawCursor != "" {
 		cursor, err := pagination.DecodeCursor(rawCursor)
 		if err != nil {
