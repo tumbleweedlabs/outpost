@@ -19,7 +19,7 @@ type ScheduleProps = {
   busy: boolean;
   /** Opens an event; `edit` opens it straight into editing, as a double-click does. */
   onEvent: (event: CalendarEvent, options?: { edit?: boolean }) => void;
-  /** The event last opened or created, shown highlighted. */
+  /** The event last opened or created, shown highlighted: an event ID, or ID/recurrence ID for one occurrence. */
   selected?: string;
 };
 
@@ -57,7 +57,7 @@ function EventButton({ item, format, busy, onEvent, selected, style, showTime = 
   const props = {
     className: 'calendar-event',
     'data-nested': nested || undefined,
-    'data-selected': !('contactID' in item) && item.event.id === selected || undefined,
+    'data-selected': !('contactID' in item) && (item.event.id === selected || occurrenceKey(item) === selected) || undefined,
     'data-occurrence': !('contactID' in item) && item.event.recurrence_id || undefined,
     style: { ...calendarColor(item.calendar.color), ...style },
     title: [name, description].join(' · '),
