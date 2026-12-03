@@ -39,7 +39,8 @@
   }
 
   /* With a mouse, a quiet list: no checkboxes until a row is hovered or has
-     keyboard focus, or some row is checked. Touch screens keep them. */
+     keyboard focus, or some row is checked. A row opened by a click keeps its
+     unread dot. Touch screens keep them. */
   @media (hover: hover) {
     .mail-row-item .mail-row-sender > .mail-unread-dot {
       display: none;
@@ -51,13 +52,13 @@
       padding-inline-start: 0;
     }
 
-    .mail-message-list:not([data-selecting]) > .mail-row-item:not(:hover, :focus-within) .mail-row-check input,
+    .mail-message-list:not([data-selecting]) > .mail-row-item:not(:hover, :has(:focus-visible)) .mail-row-check input,
     .mail-list-header:not([data-selecting], :hover, :focus-within) .mail-select-all input {
       opacity: 0;
     }
 
     .mail-message-list[data-selecting] .mail-gutter-dot,
-    .mail-row-item:is(:hover, :focus-within) .mail-gutter-dot {
+    .mail-row-item:is(:hover, :has(:focus-visible)) .mail-gutter-dot {
       opacity: 0;
     }
   }

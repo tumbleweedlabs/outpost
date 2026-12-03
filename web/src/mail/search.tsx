@@ -1,6 +1,6 @@
 import { skipToken, useInfiniteQuery } from '@tanstack/react-query';
-import { ListFilter, MailDot, Paperclip, Search, Star, X } from 'lucide-react';
-import { useEffect, useMemo, useState } from 'react';
+import { ListFilter, Paperclip, Search, Star, X } from 'lucide-react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { apiClient } from '../api/client';
 import { requireData } from '../api/result';
 import type { components, operations } from '../api/schema';
@@ -49,8 +49,8 @@ function browserTimezone(): string {
 }
 
 /** The filters. Each one adds or removes one search operator in the query text. */
-const unreadFilter = { operator: 'is:unread', label: 'Unread' } as const;
 const popoverFilters = [
+  { operator: 'is:unread', label: 'Unread' },
   { operator: 'is:flagged', label: 'Flagged' },
   { operator: 'has:attachment', label: 'Has attachment' },
 ] as const;
@@ -109,22 +109,26 @@ export type MailSearchState = ReturnType<typeof useMailSearch>;
 /**
  * The "Search mail" field at the top of the message list. `/` focuses it
  * through #pillar-filter. It has one clear button: the browser's own is hidden.
+ * Escape empties it, and a second Escape leaves it.
  */
 export function MailSearchBox({ value, onChange }: { value: string; onChange: (value: string) => void }) {
+  const input = useRef<HTMLInputElement>(null);
   return (
     <search aria-label="Search mail" className="mail-search">
       <form
         onSubmit={(event) => event.preventDefault()}
         onKeyDown={(event) => {
-          if (event.key !== 'Escape' || event.nativeEvent.isComposing || !value) return;
+          if (event.key !== 'Escape' || event.nativeEvent.isComposing) return;
           event.preventDefault();
-          onChange('');
+          if (value) onChange('');
+          else input.current?.blur();
         }}
       >
         <label htmlFor="pillar-filter" className="sr-only">Search mail</label>
         <div className="filter-field mail-search-field">
           <Search aria-hidden="true" size={15} />
           <input
+            ref={input}
             id="pillar-filter"
             data-testid="pillar-filter"
             type="search"
@@ -140,7 +144,15 @@ export function MailSearchBox({ value, onChange }: { value: string; onChange: (v
             onChange={(event) => onChange(event.currentTarget.value)}
           />
           {value && (
-            <button type="button" className="mail-search-clear" aria-label="Clear search" onClick={() => onChange('')}>
+            <button
+              type="button"
+              className="mail-search-clear"
+              aria-label="Clear search"
+              onClick={() => {
+                onChange('');
+                input.current?.focus();
+              }}
+            >
               <X size={14} aria-hidden="true" />
             </button>
           )}
@@ -151,47 +163,37 @@ export function MailSearchBox({ value, onChange }: { value: string; onChange: (v
 }
 
 /**
- * Unread, one click away, and the Filter button beside it: Flagged and Has
- * attachment, plus Include Trash and Spam while a search is running.
+ * The Filter button: Unread, Flagged and Has attachment, plus Include Trash
+ * and Spam while a search is running.
  */
-export function MailFilterButtons({ value, onChange }: { value: string; onChange: (value: string) => void }) {
+export function MailFilterButton({ value, onChange }: { value: string; onChange: (value: string) => void }) {
   const searching = value.trim() !== '';
-  const set = popoverFilters.filter(({ operator }) => hasOperator(value, operator)).length
-    + (hasOperator(value, anywhereFilter.operator) ? 1 : 0);
   const options = searching ? [...popoverFilters, anywhereFilter] : popoverFilters;
+  const set = options.filter(({ operator }) => hasOperator(value, operator)).length;
   return (
-    <div className="mail-filter-buttons">
-      <IconButton
-        icon={MailDot}
-        label="Unread only"
-        className="mail-filter-unread"
-        aria-pressed={hasOperator(value, unreadFilter.operator)}
-        onClick={() => onChange(toggleOperator(value, unreadFilter.operator))}
-      />
-      <Popover
-        label="Filter"
-        testID="mail-filter"
-        className="mail-filter-popover"
-        align="end"
-        trigger={<IconButton icon={ListFilter} label="Filter" className="mail-filter-trigger" data-active={set > 0 || undefined} />}
-      >
-        <fieldset className="mail-filter-options">
-          <legend className="sr-only">Search filters</legend>
-          {options.map(({ operator, label }) => (
-            <label key={operator} className="mail-filter-option">
-              <input
-                type="checkbox"
-                name="filter"
-                value={operator}
-                checked={hasOperator(value, operator)}
-                onChange={() => onChange(toggleOperator(value, operator))}
-              />
-              <span>{label}</span>
-            </label>
-          ))}
-        </fieldset>
-      </Popover>
-    </div>
+    <Popover
+      label="Filter"
+      testID="mail-filter"
+      className="mail-filter-popover"
+      align="end"
+      trigger={<IconButton icon={ListFilter} label="Filter" className="mail-filter-trigger" data-active={set > 0 || undefined} />}
+    >
+      <fieldset className="mail-filter-options">
+        <legend className="sr-only">Search filters</legend>
+        {options.map(({ operator, label }) => (
+          <label key={operator} className="mail-filter-option">
+            <input
+              type="checkbox"
+              name="filter"
+              value={operator}
+              checked={hasOperator(value, operator)}
+              onChange={() => onChange(toggleOperator(value, operator))}
+            />
+            <span>{label}</span>
+          </label>
+        ))}
+      </fieldset>
+    </Popover>
   );
 }
 

@@ -1,8 +1,7 @@
 @reference "../styles.css";
 
 @layer components.mail {
-  /* "Search mail" at the top of the message list, with Unread and Filter
-     beside it. The browser's own clear button is hidden: ours is the one. */
+  /* "Search mail" at the top of the message list, with Filter beside it. The browser's own clear button is hidden: ours is the one. */
   .mail-search {
     @apply min-w-0 flex-1;
   }
@@ -30,11 +29,6 @@
     background: var(--selection-bg);
   }
 
-  .mail-filter-buttons {
-    @apply flex flex-none items-center;
-  }
-
-  .mail-filter-unread[aria-pressed="true"],
   .mail-filter-trigger[data-active] {
     color: var(--accent-text);
     background: var(--selection-bg);
@@ -98,7 +92,6 @@
   }
 
   @media (forced-colors: active) {
-    .mail-filter-unread[aria-pressed="true"],
     .mail-filter-trigger[data-active],
     .mail-filter-chip {
       outline: 1px solid Highlight;
