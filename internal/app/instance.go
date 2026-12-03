@@ -18,6 +18,7 @@ import (
 	"github.com/tumbleweedlabs/outpost/internal/adminstream"
 	"github.com/tumbleweedlabs/outpost/internal/auth"
 	"github.com/tumbleweedlabs/outpost/internal/authctx"
+	"github.com/tumbleweedlabs/outpost/internal/backup"
 	"github.com/tumbleweedlabs/outpost/internal/clock"
 	"github.com/tumbleweedlabs/outpost/internal/config"
 	"github.com/tumbleweedlabs/outpost/internal/crypto"
@@ -446,6 +447,19 @@ func (i *Instance) Start(ctx context.Context) error {
 	if err := jobs.RegisterMaintenanceJobs(jobsMgr, store, syncSvc, i.clock, i.Config, i.logger); err != nil {
 		_ = i.Close()
 		return fmt.Errorf("app: register maintenance jobs: %w", err)
+	}
+	if err := backup.RegisterJobs(ctx, backup.SchedulerOptions{
+		Store:  store,
+		Jobs:   jobsMgr,
+		Clock:  i.clock,
+		Config: i.Config,
+		Logger: logging.WithSubsystem(i.logger, "backup"),
+		OnChange: func(ev backup.ChangeEvent) {
+			adminStream.Publish(backup.AdminStreamEventBackupUpdated, ev.RunID, ev)
+		},
+	}); err != nil {
+		_ = i.Close()
+		return fmt.Errorf("app: register backup jobs: %w", err)
 	}
 	if err := authSvc.RegisterStorageWarningJobs(jobsMgr); err != nil {
 		_ = i.Close()
