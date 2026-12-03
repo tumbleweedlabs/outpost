@@ -67,6 +67,10 @@
     border-block-end: 1px solid var(--border-hairline);
   }
 
+  .compose-field[hidden] {
+    display: none;
+  }
+
   .compose-field-label {
     @apply w-14 shrink-0 text-sm;
     color: var(--text-muted);
@@ -119,6 +123,14 @@
   }
 
   .compose-copy-toggles { @apply flex shrink-0 gap-1 py-2; }
+
+  /* On a phone the toggles stack, so the To chips keep their width. */
+  @media (width < 768px) {
+    .compose-copy-toggles {
+      @apply flex-wrap justify-end gap-y-1.5;
+      max-inline-size: 7.5rem;
+    }
+  }
 
   .compose-copy-toggle {
     @apply rounded px-1.5 text-sm;

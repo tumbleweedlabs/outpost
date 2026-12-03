@@ -156,6 +156,10 @@ export function ComposeSheet({
   const plainRef = useRef(plain);
   plainRef.current = plain;
   const needsAccountChoice = (cannotSend !== undefined || missingAccount) && sendable.length > 0;
+  // An inline reply keeps From and Subject behind a small toggle so the
+  // conversation stays in view; they show by themselves when From needs a choice.
+  const [showMeta, setShowMeta] = useState(mode !== 'inline');
+  const metaShown = showMeta || needsAccountChoice || cannotSend !== undefined || missingAccount;
   const accountNote = cannotSend
     ? cannotSend.has_smtp
       ? `${cannotSend.name} is paused until you reconnect it in Settings → Mail. Choose another address to send from.`
@@ -620,7 +624,7 @@ export function ComposeSheet({
 
   const form = (
     <div className="compose-form" hidden={minimized} {...drop.handlers}>
-      <div className="compose-field">
+      <div className="compose-field" hidden={!metaShown}>
         <label className="compose-field-label" htmlFor={`${titleID}-from`}>From</label>
         <FromPicker id={`${titleID}-from`} accounts={accounts ?? []} identities={identities} ownName={ownName}
           choice={{ accountID, identityID: fields.identityID }} cannotSend={cannotSend} missingAccount={missingAccount}
@@ -642,12 +646,13 @@ export function ComposeSheet({
           <span className="compose-copy-toggles">
             {!showCc && <button type="button" className="compose-copy-toggle" onClick={() => setShowCc(true)}>Cc</button>}
             {!showBcc && <button type="button" className="compose-copy-toggle" onClick={() => setShowBcc(true)}>Bcc</button>}
+            {!metaShown && <button type="button" className="compose-copy-toggle" onClick={() => setShowMeta(true)}>From / Subject</button>}
           </span>
         )}
       />
       {showCc && <RecipientField userID={userID} label="Cc" values={fields.cc} onChange={(cc) => update({ cc })} autoFocus={fields.cc.length === 0} />}
       {showBcc && <RecipientField userID={userID} label="Bcc" values={fields.bcc} onChange={(bcc) => update({ bcc })} autoFocus={fields.bcc.length === 0} />}
-      <div className="compose-field">
+      <div className="compose-field" hidden={!metaShown}>
         <label className="compose-field-label" htmlFor={`${titleID}-subject`}>Subject</label>
         <input id={`${titleID}-subject`} className="compose-subject" type="text" value={fields.subject}
           onChange={(event) => update({ subject: event.target.value })} />
