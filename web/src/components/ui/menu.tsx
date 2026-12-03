@@ -26,3 +26,7 @@ export function MenuLinkItem({ closeOnClick = true, ...props }: ComponentProps<t
 export const MenuCheckboxItem = BaseMenu.CheckboxItem;
 export const MenuCheckboxIndicator = BaseMenu.CheckboxItemIndicator;
 export const MenuSeparator = BaseMenu.Separator;
+/** One choice of several, such as a layout; pair each item with MenuRadioIndicator. */
+export const MenuRadioGroup = BaseMenu.RadioGroup;
+export const MenuRadioItem = BaseMenu.RadioItem;
+export const MenuRadioIndicator = BaseMenu.RadioItemIndicator;
