@@ -35,7 +35,7 @@ export function NoteFolderTree({ folders, nav, top = false }: { folders: readonl
 
 function NoteFolderBranch({ folder, nav, top }: { folder: NoteFolder; nav: FolderNavigation; top: boolean }) {
   const current = nav.selectedID === folder.id;
-  const expanded = nav.ancestors.has(folder.id) || (nav.open[folder.id] ?? top);
+  const expanded = nav.open[folder.id] ?? (top || nav.ancestors.has(folder.id));
   const query = useListing(nav.userID, folder.id, true, undefined, expanded);
   const children = (query.data?.pages.flatMap((page) => page.items ?? []) ?? [])
     .map((item) => ({ id: item.id, name: item.name, path: item.path }));
