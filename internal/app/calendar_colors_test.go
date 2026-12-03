@@ -41,18 +41,28 @@ func TestCalendarPaletteColorsForwardUpgradeHTTP(t *testing.T) {
 	dir := t.TempDir()
 	old := testutil.NewTestInstance(t, testutil.WithDataDir(dir), testutil.WithMigrationsFS(previous))
 	user, cookie := setupAdminHTTP(t, old, "calendar-colors@example.test", "colors", "long upgrade password")
-	calendars := []struct{ id, slug, color string }{
-		{"cal_00000000-0000-7000-8000-000000000001", "personal", ""},
-		{"cal_00000000-0000-7000-8000-000000000002", "work", ""},
-		{"cal_00000000-0000-7000-8000-000000000003", "family", ""},
-		{"cal_00000000-0000-7000-8000-000000000004", "chosen", "#123456"},
+	// Each row is id suffix, slug, colour (empty for the old default), CalDAV opacity, and the colour wanted after the upgrade.
+	calendars := []struct{ id, slug, color, alpha, want string }{
+		{"1", "personal", "", "", "#3b82f6"},
+		{"2", "work", "", "", "#ea580c"},   // green is taken, so orange comes first
+		{"3", "family", "", "", "#db2777"}, // then pink
+		{"4", "garden", "#16a34a", "", "#16a34a"},
+		{"5", "chosen", "#123456", "", "#123456"},
+		{"6", "tinted", "", "90", "#3b82f6"}, // a CalDAV client set its opacity
 	}
-	for _, cal := range calendars {
-		query, args := "INSERT INTO calendars (id, workspace_id, slug, name) VALUES (?, ?, ?, ?)", []any{cal.id, user.WorkspaceID, cal.slug, cal.slug}
-		if cal.color != "" {
-			query, args = "INSERT INTO calendars (id, workspace_id, slug, name, color) VALUES (?, ?, ?, ?, ?)", append(args, cal.color)
+	for i := range calendars {
+		cal := &calendars[i]
+		cal.id = "cal_00000000-0000-7000-8000-00000000000" + cal.id
+		color, alpha := cal.color, cal.alpha
+		if color == "" {
+			color = "#3b82f6"
 		}
-		if _, err := old.DB.Writer().ExecContext(t.Context(), query, args...); err != nil {
+		if alpha == "" {
+			alpha = "FF"
+		}
+		if _, err := old.DB.Writer().ExecContext(t.Context(),
+			"INSERT INTO calendars (id, workspace_id, slug, name, color, dav_color_alpha) VALUES (?, ?, ?, ?, ?, ?)",
+			cal.id, user.WorkspaceID, cal.slug, cal.slug, color, alpha); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -61,12 +71,21 @@ func TestCalendarPaletteColorsForwardUpgradeHTTP(t *testing.T) {
 	}
 
 	live := testutil.NewTestInstance(t, testutil.WithDataDir(dir))
-	want := []string{"#3b82f6", "#16a34a", "#ea580c", "#123456"}
-	for i, cal := range calendars {
+	for _, cal := range calendars {
 		resp, body := doJSONReq(t, live, http.MethodGet, calendarsPath+"/"+cal.id, nil, cookie, nil)
 		assertAccountStatus(t, resp, body, 200, "")
-		if got := decodeIsolation[httpapi.CalendarResource](t, body).Color; got != want[i] {
-			t.Fatalf("%s colour after upgrade = %q, want %q", cal.slug, got, want[i])
+		got := decodeIsolation[httpapi.CalendarResource](t, body)
+		if got.Color != cal.want {
+			t.Fatalf("%s colour after upgrade = %q, want %q", cal.slug, got.Color, cal.want)
+		}
+		var changes int
+		if err := live.DB.Reader().QueryRowContext(t.Context(),
+			"SELECT COUNT(*) FROM workspace_changes WHERE workspace_id = ? AND resource_type = 'calendar' AND resource_id = ? AND etag = ?",
+			user.WorkspaceID, cal.id, got.ETag).Scan(&changes); err != nil {
+			t.Fatal(err)
+		}
+		if recolored := cal.color == "" && cal.alpha == "" && cal.slug != "personal"; (changes == 1) != recolored {
+			t.Fatalf("%s has %d change-feed rows for ETag %s, want one only when recoloured", cal.slug, changes, got.ETag)
 		}
 	}
 }

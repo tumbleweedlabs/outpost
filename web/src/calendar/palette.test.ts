@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
-import { calendarPalette, eventTintShares, nextCalendarColor } from './palette';
+import { calendarPalette, nextCalendarColor } from './palette';
 
 type RGB = [number, number, number];
 
@@ -33,9 +33,23 @@ function fromOklab([L, a, b]: RGB): RGB {
   ].map((c) => Math.min(1, Math.max(0, fromLinear(c)))) as RGB;
 }
 
-// color-mix(in oklab, color share, base)
-function mix(color: string, share: number, base: string): RGB {
+const here = dirname(fileURLToPath(import.meta.url));
+const read = (path: string) => readFileSync(resolve(here, path), 'utf8');
+
+// The event card tint from calendar.css: the Calendar colour with its
+// lightness clamped, mixed into the canvas at rest and on hover.
+function cardTint() {
+  const css = read('calendar.css');
+  const clamp = css.match(/--calendar-tint: oklch\(from var\(--calendar-color\) clamp\(([\d.]+), l, ([\d.]+)\) c h\)/);
+  const shares = [...css.matchAll(/color-mix\(in oklab, var\(--calendar-tint\) (\d+)%, var\(--bg-canvas\)\)/g)].map((match) => Number(match[1]) / 100);
+  if (!clamp?.[1] || !clamp[2] || shares.length < 2) throw new Error('calendar.css no longer has the event tint this test reads');
+  return { low: Number(clamp[1]), high: Number(clamp[2]), shares };
+}
+
+// color-mix(in oklab, oklch(from color clamp(low, l, high) c h) share, base)
+function mix(color: string, share: number, base: string, low: number, high: number): RGB {
   const [c, k] = [toOklab(hex(color)), toOklab(hex(base))];
+  c[0] = Math.min(high, Math.max(low, c[0]));
   return fromOklab([0, 1, 2].map((i) => c[i]! * share + k[i]! * (1 - share)) as RGB);
 }
 
@@ -48,7 +62,7 @@ const contrast = (a: RGB, b: RGB) => {
 // Every theme in palettes.css, as light and dark token values.
 type Theme = { name: string; canvas: string; text: Record<'primary' | 'secondary', string> };
 function themes(): Theme[] {
-  const css = readFileSync(resolve(dirname(fileURLToPath(import.meta.url)), '../appearance/palettes.css'), 'utf8');
+  const css = read('../appearance/palettes.css');
   const blocks = [...css.matchAll(/([^{}]+)\{([^{}]*--bg-canvas[^{}]*)\}/g)];
   expect(blocks.length).toBeGreaterThan(1);
   return blocks.flatMap((block): Theme[] => {
@@ -78,14 +92,18 @@ describe('calendar palette', () => {
   });
 
   it('keeps event text readable on every tint in every theme', () => {
+    const { low, high, shares } = cardTint();
+    // The palette, plus custom colours at the extremes the picker allows.
+    const colors = [...calendarPalette, ...['#000000', '#ffffff', '#ffff00', '#00ffff', '#0000ff', '#ff00ff', '#808080']
+      .map((color) => ({ color, name: color }))];
     const failures: string[] = [];
     for (const theme of themes()) {
-      for (const { color, name } of calendarPalette) {
-        for (const share of eventTintShares) {
-          const background = mix(color, share, theme.canvas);
+      for (const { color, name } of colors) {
+        for (const share of shares) {
+          const background = mix(color, share, theme.canvas, low, high);
           for (const [role, text] of Object.entries(theme.text)) {
             const ratio = contrast(hex(text), background);
-            if (ratio < 4.5) failures.push(`${theme.name}: ${role} on ${name} ${share * 100}% is ${ratio.toFixed(2)}`);
+            if (ratio < 4.5) failures.push(`${theme.name}: ${role} on ${name} ${Math.round(share * 100)}% is ${ratio.toFixed(2)}`);
           }
         }
       }
