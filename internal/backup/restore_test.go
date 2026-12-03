@@ -243,7 +243,10 @@ func TestRestoreRefusalsLeaveExistingDatabaseUntouched(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	rawArchive[len(rawArchive)/2] ^= 0xff
+	// Corrupt both the compressed manifest stream and the 4-byte gzip CRC32
+	// trailer (bytes len-8..len-4) so corruption is guaranteed deterministic.
+	rawArchive[20] ^= 0x01
+	rawArchive[len(rawArchive)-5] ^= 0xff
 	if err := os.WriteFile(corruptArchive, rawArchive, 0o600); err != nil {
 		t.Fatal(err)
 	}

@@ -194,7 +194,10 @@ func TestRestoreCLIRefusalsInProcess(t *testing.T) {
 	}
 	corruptPath := filepath.Join(t.TempDir(), "corrupt.tar.gz")
 	corrupt := append([]byte(nil), goodBytes...)
-	corrupt[len(corrupt)/2] ^= 0xff
+	// Corrupt both the compressed manifest stream and the gzip CRC32 trailer
+	// (bytes len-8..len-4) so verification deterministically rejects the archive.
+	corrupt[20] ^= 0x01
+	corrupt[len(corrupt)-5] ^= 0xff
 	if err := os.WriteFile(corruptPath, corrupt, 0o600); err != nil {
 		t.Fatal(err)
 	}
