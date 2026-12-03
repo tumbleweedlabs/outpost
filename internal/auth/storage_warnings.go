@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/tumbleweedlabs/outpost/internal/config"
 	"github.com/tumbleweedlabs/outpost/internal/db"
 	"github.com/tumbleweedlabs/outpost/internal/db/sqlcgen"
 	"github.com/tumbleweedlabs/outpost/internal/jobs"
@@ -22,7 +23,7 @@ const (
 	// threshold crossing email to a Workspace owner and active Instance Admins.
 	JobKindStorageWarningEmail = "storage.send_warning_email"
 
-	storageWarningThreshold85  = 85
+	storageWarningThreshold85  = config.StorageWarningPercent
 	storageWarningThreshold100 = 100
 
 	storageWarningCheckTimeout = 5 * time.Second
@@ -93,7 +94,7 @@ func (s *Service) CheckAllStorageWarnings(ctx context.Context) {
 	}
 	cfg := s.cfgFn()
 	for _, row := range rows {
-		threshold, _ := resolveThreshold(cfg, row.StorageSlug, row.StorageThresholdBytes)
+		threshold, _ := cfg.EffectiveStorageThreshold(row.StorageSlug, row.StorageThresholdBytes.Int64, row.StorageThresholdBytes.Valid)
 		reached85, reached100 := storageThresholdsReached(row.TotalBytes, threshold)
 		if (row.Warned85 != 0) == reached85 && (row.Warned100 != 0) == reached100 {
 			continue
@@ -129,7 +130,7 @@ func (s *Service) CheckWorkspaceStorageWarnings(ctx context.Context, workspaceID
 	if err != nil {
 		return err
 	}
-	threshold, _ := resolveThreshold(s.cfgFn(), snap.StorageSlug, snap.StorageThresholdBytes)
+	threshold, _ := s.cfgFn().EffectiveStorageThreshold(snap.StorageSlug, snap.StorageThresholdBytes.Int64, snap.StorageThresholdBytes.Valid)
 	reached85, reached100 := storageThresholdsReached(snap.TotalBytes, threshold)
 	if (snap.Warned85 != 0) == reached85 && (snap.Warned100 != 0) == reached100 {
 		return nil
@@ -143,7 +144,7 @@ func (s *Service) CheckWorkspaceStorageWarnings(ctx context.Context, workspaceID
 		if err != nil {
 			return err
 		}
-		threshold, _ := resolveThreshold(s.cfgFn(), snap.StorageSlug, snap.StorageThresholdBytes)
+		threshold, _ := s.cfgFn().EffectiveStorageThreshold(snap.StorageSlug, snap.StorageThresholdBytes.Int64, snap.StorageThresholdBytes.Valid)
 		reached85, reached100 := storageThresholdsReached(snap.TotalBytes, threshold)
 		warned85 := snap.Warned85 != 0
 		warned100 := snap.Warned100 != 0
@@ -367,12 +368,9 @@ func isStorageWarningShutdownErr(err error) bool {
 }
 
 func storageThresholdsReached(total, threshold int64) (reached85, reached100 bool) {
-	if threshold <= 0 {
-		return false, false
-	}
-	reached100 = total >= threshold
-	reached85 = reached100 || total >= (threshold*85+99)/100
-	return reached85, reached100
+	status := config.StorageStatus(total, threshold)
+	reached100 = status == config.StorageExceeded
+	return reached100 || status == config.StorageWarning, reached100
 }
 
 func buildStorageWarningRecipients(owner sqlcgen.GetWorkspaceOwnerForWarningRow, adminEmails []string) []string {

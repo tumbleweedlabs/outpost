@@ -190,23 +190,6 @@ func TestInspectLocalStorageAndOverflowClamp(t *testing.T) {
 	}
 }
 
-func TestThresholdStatus(t *testing.T) {
-	t.Parallel()
-
-	if got := thresholdStatus(100, 0); got != "unlimited" {
-		t.Fatalf("unlimited = %q", got)
-	}
-	if got := thresholdStatus(84, 100); got != "normal" {
-		t.Fatalf("84/100 = %q, want normal", got)
-	}
-	if got := thresholdStatus(85, 100); got != "warning" {
-		t.Fatalf("85/100 = %q, want warning", got)
-	}
-	if got := thresholdStatus(100, 100); got != "exceeded" {
-		t.Fatalf("100/100 = %q, want exceeded", got)
-	}
-}
-
 func TestDetectMediaToolsWithDriveCapabilities(t *testing.T) {
 	t.Parallel()
 
