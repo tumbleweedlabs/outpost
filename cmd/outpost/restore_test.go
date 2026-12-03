@@ -521,3 +521,43 @@ func TestRestoreCLIOlderSchemaDoesNotMigrate(t *testing.T) {
 		t.Fatalf("restored schema version = %d, want %d", gotVer, oldVersion)
 	}
 }
+
+func TestRestoreUndoPutsTheSafetyCopyBack(t *testing.T) {
+	t.Parallel()
+	cli := newTestCLI(t)
+
+	if res := cli.run("restore", "--undo"); res.ExitCode != 1 || !strings.Contains(res.Stderr, "no interrupted restore") {
+		t.Fatalf("undo with nothing to undo: exit=%d stderr=%q", res.ExitCode, res.Stderr)
+	}
+	if res := cli.run("restore", "--undo", "a.tar.gz"); res.ExitCode != 1 || !strings.Contains(res.Stderr, "--undo takes no archive") {
+		t.Fatalf("undo with an archive: exit=%d stderr=%q", res.ExitCode, res.Stderr)
+	}
+
+	// The restore stopped after moving the database aside: no outpost.db.
+	safety := filepath.Join(cli.DataDir, "outpost-pre-restore-20261203T090000Z.db")
+	if err := os.WriteFile(safety, []byte("database from before the restore"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	intent, err := json.Marshal(backup.RestoreIntent{ArchivePath: "/backups/a.tar.gz", SafetyCopyPath: safety})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(backup.RestoreIntentPath(cli.DataDir), intent, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	res := cli.run("restore", "--undo")
+	if res.ExitCode != 0 {
+		t.Fatalf("restore --undo: exit=%d stderr=%q", res.ExitCode, res.Stderr)
+	}
+	if !strings.Contains(res.Stdout, safety) {
+		t.Fatalf("undo output %q does not name the safety copy", res.Stdout)
+	}
+	got, err := os.ReadFile(filepath.Join(cli.DataDir, "outpost.db"))
+	if err != nil || string(got) != "database from before the restore" {
+		t.Fatalf("outpost.db after undo = %q (%v)", got, err)
+	}
+	if err := backup.CheckNoInterruptedRestore(cli.DataDir); err != nil {
+		t.Fatalf("restore record still present after undo: %v", err)
+	}
+}

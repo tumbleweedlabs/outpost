@@ -31,17 +31,17 @@ import (
 // or aggregate totals only and never exposes private Workspace file names, mail
 // subjects, addresses, or note titles.
 type Overview struct {
-	Status          string                 `json:"status" enum:"healthy,degraded,unhealthy" doc:"Overall Instance health status."`
-	DatabaseOK      bool                   `json:"database_ok" doc:"True when SQLite reader and writer pools respond to ping."`
-	Version         string                 `json:"version" doc:"Running Outpost server version."`
-	StartedAt       time.Time              `json:"started_at" doc:"Timestamp when the Instance started (UTC RFC 3339)."`
-	UptimeSeconds   int64                  `json:"uptime_seconds" minimum:"0" doc:"Elapsed uptime in whole seconds since Instance startup."`
-	Goroutines      int                    `json:"goroutines" minimum:"0" doc:"Current number of live Go goroutines."`
-	HeapAllocBytes  int64                  `json:"heap_alloc_bytes" minimum:"0" doc:"Current allocated Go heap memory in bytes."`
-	DatabaseBytes   int64                  `json:"database_bytes" minimum:"0" doc:"Total on-disk size in bytes of the SQLite database including WAL and SHM files."`
-	BackupsBytes    int64                  `json:"backups_bytes" minimum:"0" doc:"Total on-disk size in bytes of files inside the configured backups directory (0 when absent)."`
-	LocalStorage    LocalStorageSpace      `json:"local_storage" doc:"Free and total space on the local filesystem holding Instance storage."`
-	MediaTools      []MediaToolStatus      `json:"media_tools" nullable:"false" doc:"Detection status of optional external media CLI tools (ffmpeg, libvips, poppler)."`
+	Status              string                 `json:"status" enum:"healthy,degraded,unhealthy" doc:"Overall Instance health status."`
+	DatabaseOK          bool                   `json:"database_ok" doc:"True when SQLite reader and writer pools respond to ping."`
+	Version             string                 `json:"version" doc:"Running Outpost server version."`
+	StartedAt           time.Time              `json:"started_at" doc:"Timestamp when the Instance started (UTC RFC 3339)."`
+	UptimeSeconds       int64                  `json:"uptime_seconds" minimum:"0" doc:"Elapsed uptime in whole seconds since Instance startup."`
+	Goroutines          int                    `json:"goroutines" minimum:"0" doc:"Current number of live Go goroutines."`
+	HeapAllocBytes      int64                  `json:"heap_alloc_bytes" minimum:"0" doc:"Current allocated Go heap memory in bytes."`
+	DatabaseBytes       int64                  `json:"database_bytes" minimum:"0" doc:"Total on-disk size in bytes of the SQLite database including WAL and SHM files."`
+	BackupsBytes        int64                  `json:"backups_bytes" minimum:"0" doc:"Total on-disk size in bytes of files inside the configured backups directory (0 when absent)."`
+	LocalStorage        LocalStorageSpace      `json:"local_storage" doc:"Free and total space on the local filesystem holding Instance storage."`
+	MediaTools          []MediaToolStatus      `json:"media_tools" nullable:"false" doc:"Detection status of optional external media CLI tools (ffmpeg, libvips, poppler)."`
 	StorageBackends     []StorageBackendStatus `json:"storage_backends" nullable:"false" doc:"Live reachability status for every configured Storage Backend."`
 	UserStorage         []UserStorageSummary   `json:"user_storage" nullable:"false" doc:"Per-User indexed storage totals broken down by standard category (totals only, never file or custom folder names)."`
 	LastScheduledBackup *ScheduledBackupStatus `json:"last_scheduled_backup,omitempty" doc:"Most recently recorded scheduled backup run when scheduled backups are enabled, omitted when scheduled backups are disabled or none has run yet."`
@@ -214,13 +214,6 @@ func (s *Service) SetStatFS(fn StatFSFunc) {
 	s.statFS = fn
 }
 
-// SetBackupsDir overrides the backups folder path inspected for backup-folder size.
-func (s *Service) SetBackupsDir(dir string) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.backupsDir = dir
-}
-
 // SetSampler attaches the Instance's in-memory monitoring Sampler to this Service.
 func (s *Service) SetSampler(sampler *Sampler) {
 	s.mu.Lock()
@@ -372,17 +365,17 @@ func (s *Service) Overview(ctx context.Context) (Overview, error) {
 	heapAlloc := int64(min(mem.HeapAlloc, uint64(math.MaxInt64)))
 
 	return Overview{
-		Status:          status,
-		DatabaseOK:      databaseOK,
-		Version:         ver,
-		StartedAt:       s.startedAt,
-		UptimeSeconds:   int64(uptime / time.Second),
-		Goroutines:      runtime.NumGoroutine(),
-		HeapAllocBytes:  heapAlloc,
-		DatabaseBytes:   dbBytes,
-		BackupsBytes:    backupsBytes,
-		LocalStorage:    localSpace,
-		MediaTools:      mediaTools,
+		Status:              status,
+		DatabaseOK:          databaseOK,
+		Version:             ver,
+		StartedAt:           s.startedAt,
+		UptimeSeconds:       int64(uptime / time.Second),
+		Goroutines:          runtime.NumGoroutine(),
+		HeapAllocBytes:      heapAlloc,
+		DatabaseBytes:       dbBytes,
+		BackupsBytes:        backupsBytes,
+		LocalStorage:        localSpace,
+		MediaTools:          mediaTools,
 		StorageBackends:     backends,
 		UserStorage:         userStorage,
 		LastScheduledBackup: lastScheduledBackup,
@@ -646,7 +639,7 @@ func listUserStorage(ctx context.Context, store *db.Store, cfg *config.Config) (
 		}
 		summary, exists := byUser[userID]
 		if !exists {
-			threshold := resolveUserThreshold(cfg, slug, override)
+			threshold, _ := cfg.EffectiveStorageThreshold(slug, override.Int64, override.Valid)
 			summary = &UserStorageSummary{
 				UserID:         userID,
 				DisplayName:    displayName,
@@ -686,7 +679,7 @@ func listUserStorage(ctx context.Context, store *db.Store, cfg *config.Config) (
 	out := make([]UserStorageSummary, 0, len(order))
 	for _, userID := range order {
 		s := byUser[userID]
-		s.Status = thresholdStatus(s.TotalBytes, s.ThresholdBytes)
+		s.Status = config.StorageStatus(s.TotalBytes, s.ThresholdBytes)
 		out = append(out, *s)
 	}
 
@@ -703,32 +696,4 @@ func listUserStorage(ctx context.Context, store *db.Store, cfg *config.Config) (
 		return cmp.Compare(a.UserID, b.UserID)
 	})
 	return out, nil
-}
-
-func resolveUserThreshold(cfg *config.Config, slug string, override sql.NullInt64) int64 {
-	if cfg != nil {
-		if managed, ok := cfg.WorkspaceStorageThreshold(slug); ok {
-			return managed.Bytes
-		}
-	}
-	if override.Valid {
-		return override.Int64
-	}
-	if cfg != nil {
-		return cfg.StorageThresholdBytes
-	}
-	return 0
-}
-
-func thresholdStatus(total, threshold int64) string {
-	switch {
-	case threshold == 0:
-		return "unlimited"
-	case total >= threshold:
-		return "exceeded"
-	case total >= (threshold*85+99)/100:
-		return "warning"
-	default:
-		return "normal"
-	}
 }

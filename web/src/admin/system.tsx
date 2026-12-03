@@ -705,7 +705,7 @@ export function AdminSystem({ userID }: { userID: string }) {
               <div>
                 <strong>Last scheduled backup failed</strong>{' '}
                 (<DateTime value={lastScheduledBackup.finished_at} />).{' '}
-                {lastScheduledBackup.error || 'Check the server logs for details.'}
+                {lastScheduledBackup.error || 'Check the Outpost logs for details.'}
               </div>
             </div>
             <Link to="/admin/backups" className="admin-system-alert-link">

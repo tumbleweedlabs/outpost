@@ -680,7 +680,7 @@ use the `interop` build tag, so plain `go test ./...` never builds them.
 leaves out releases from the last seven days.
 
 The `Protocol interop` workflow (`.github/workflows/interop.yml`) runs
-`make test-interop` on `v*` tags, and on a pull request from this repository
+`make test-interop` as a gate in every release build, and on a pull request from this repository
 when someone adds the `interop` label, and again on each push while the label
 stays. Nothing runs it on a schedule. A spec that touches sync, DAV server or
 mail code runs `make test-interop` locally before its PR opens, or adds the

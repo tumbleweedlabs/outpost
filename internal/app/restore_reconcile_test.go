@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/tumbleweedlabs/outpost/internal/app"
 	"github.com/tumbleweedlabs/outpost/internal/auth"
 	"github.com/tumbleweedlabs/outpost/internal/backup"
 	"github.com/tumbleweedlabs/outpost/internal/clock"
@@ -541,4 +542,45 @@ func TestRestoreReconcileKeepsMarkerAndRedactsErrorUntilRetrySucceeds(t *testing
 
 	bobCookie := loginAccount(t, restarted, "bob", isolationPassword)
 	driveItemNamed(t, listDrive(t, restarted, bobCookie, "").Items, "after-recovery.txt")
+}
+
+// A restore that stopped after moving the database aside leaves no
+// outpost.db. Starting then must not create an empty database in its place.
+func TestStartRefusesAnInterruptedRestore(t *testing.T) {
+	t.Parallel()
+	dataDir := t.TempDir()
+	safety := filepath.Join(dataDir, "outpost-pre-restore-20261203T090000Z.db")
+	archive := filepath.Join(dataDir, "backups", "manual", "outpost-backup-20261202T030000Z.tar.gz")
+	intent, err := json.Marshal(backup.RestoreIntent{StartedAt: time.Now(), ArchivePath: archive, SafetyCopyPath: safety})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(backup.RestoreIntentPath(dataDir), intent, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	inst, err := app.New(app.Options{
+		Env: map[string]string{
+			"OUTPOST_DATA_DIR":   dataDir,
+			"OUTPOST_PUBLIC_URL": "http://127.0.0.1:8080",
+		},
+		LogSink: io.Discard,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = inst.Close() }()
+
+	startErr := inst.Start(t.Context())
+	if !errors.Is(startErr, backup.ErrRestoreInterrupted) {
+		t.Fatalf("Start = %v, want ErrRestoreInterrupted", startErr)
+	}
+	for _, want := range []string{safety, "outpost restore " + archive, "outpost restore --undo"} {
+		if !strings.Contains(startErr.Error(), want) {
+			t.Errorf("Start error %q does not name %q", startErr, want)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(dataDir, "outpost.db")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("Start created outpost.db during an interrupted restore: %v", err)
+	}
 }

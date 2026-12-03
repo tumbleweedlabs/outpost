@@ -227,6 +227,23 @@ If restore says the Master Key cannot unlock the archive, the key in place is
 not the one in use when the archive was taken. Put the right key back and run
 it again. Nothing has changed yet.
 
+### If a restore is interrupted
+
+If restore stops part-way (the machine loses power, or the process is
+killed), Outpost will not start on that data directory, and `outpost doctor`
+fails its `database_integrity` check. Both say where the database from before
+the restore is (`outpost-pre-restore-<time>.db` in the data directory) and
+which archive was being restored. Nothing is lost. Choose one:
+
+- **Finish the restore:** run the same `outpost restore <archive>` again. It
+  checks the archive again and puts it in place.
+- **Go back:** run `outpost restore --undo`. It moves the database from before
+  the restore back to `outpost.db`.
+
+Either way, if the stopped restore had already put a database in place, it is
+kept as `outpost-interrupted-restore-<time>.db` rather than deleted. Delete it
+once Outpost is running again.
+
 ## Check it works
 
 Restore one archive onto a spare machine or a throwaway data directory now and
