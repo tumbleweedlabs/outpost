@@ -12,8 +12,11 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
+
+	"github.com/google/uuid"
 
 	"github.com/tumbleweedlabs/outpost/internal/adminstream"
 	"github.com/tumbleweedlabs/outpost/internal/httpapi"
@@ -27,6 +30,7 @@ const (
 	adminEventsPath         = "/api/v1/admin/events"
 	adminSystemLogsPath     = "/api/v1/admin/system/logs"
 	adminSystemOverviewPath = "/api/v1/admin/system/overview"
+	adminSystemReadingsPath = "/api/v1/admin/system/readings"
 )
 
 func init() {
@@ -56,6 +60,14 @@ func init() {
 		}
 		if !sawAliceBytes {
 			t.Fatalf("expected Alice (%s) in user_storage: %s", f.alice.ID, body)
+		}
+		return body
+	})
+	registerAdminContentCheck("admin_system_readings", func(t *testing.T, f adminContentFixture) []byte {
+		body := f.getAdmin(t, adminSystemReadingsPath)
+		parsed := decodeIsolation[httpapi.AdminSystemReadingsResponseBody](t, body)
+		if len(parsed.Readings) == 0 {
+			t.Fatalf("expected at least the start-up reading in readings buffer, got %s", body)
 		}
 		return body
 	})
@@ -668,5 +680,282 @@ func TestAdminSystemOverviewUnreachableBackends(t *testing.T) {
 	s3Override := byID["s3:bob"]
 	if s3Override.Reachable || !strings.Contains(s3Override.Detail, "403") {
 		t.Fatalf("expected s3:bob unreachable with 403 detail, got %+v", s3Override)
+	}
+}
+
+func waitForAdminSystemTickEvents(t *testing.T, br *bufio.Reader, wantSeq int64) (system.Reading, system.Overview) {
+	t.Helper()
+	var (
+		gotReading  bool
+		gotOverview bool
+		reading     system.Reading
+		overview    system.Overview
+	)
+	for !(gotReading && gotOverview) {
+		ev, err := readAdminSSEEvent(br)
+		if err != nil {
+			t.Fatalf("waiting for system.reading seq=%d and system.overview: %v", wantSeq, err)
+		}
+		switch ev.Event {
+		case adminstream.EventSystemReading:
+			var r system.Reading
+			if err := json.Unmarshal([]byte(ev.Data), &r); err != nil {
+				t.Fatalf("decode system.reading %q: %v", ev.Data, err)
+			}
+			if r.Seq == wantSeq {
+				reading = r
+				gotReading = true
+			}
+		case adminstream.EventSystemOverview:
+			var o system.Overview
+			if err := json.Unmarshal([]byte(ev.Data), &o); err != nil {
+				t.Fatalf("decode system.overview %q: %v", ev.Data, err)
+			}
+			overview = o
+			gotOverview = true
+		}
+	}
+	return reading, overview
+}
+
+func TestAdminSystemMonitoringSamplerAndStream(t *testing.T) {
+	t.Parallel()
+
+	// Real in-process iCal feed server so we verify genuine background sync throughput.
+	feedServer, _, feedOpt := testFeed(t, func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(gardenEvent))
+	})
+	f := newIsolationFixture(t, feedOpt)
+
+	// 1. Unauthenticated and non-Admin callers are rejected.
+	for _, tc := range []struct {
+		name       string
+		cookie     *http.Cookie
+		wantStatus int
+		wantCode   string
+	}{
+		{"unauth", nil, http.StatusUnauthorized, "unauthenticated"},
+		{"non-admin", f.bobCookie, http.StatusForbidden, "admin_required"},
+	} {
+		resp, body := doJSONReq(t, f.ti, http.MethodGet, adminSystemReadingsPath, nil, tc.cookie, nil)
+		assertAccountStatus(t, resp, body, tc.wantStatus, tc.wantCode)
+	}
+
+	// 2. Start-up reading (seq=1) is already present right after startup.
+	resp, body := doJSONReq(t, f.ti, http.MethodGet, adminSystemReadingsPath, nil, f.adminCookie, nil)
+	assertAccountStatus(t, resp, body, http.StatusOK, "")
+	if cc := resp.Header.Get("Cache-Control"); cc != "no-store" {
+		t.Fatalf("readings Cache-Control = %q, want no-store", cc)
+	}
+	initial := decodeIsolation[httpapi.AdminSystemReadingsResponseBody](t, body)
+	if initial.Capacity != system.DefaultSamplerCapacity || initial.IntervalSeconds != 60 {
+		t.Fatalf("unexpected buffer metadata: capacity=%d interval=%d", initial.Capacity, initial.IntervalSeconds)
+	}
+	if len(initial.Readings) != 1 || initial.Readings[0].Seq != 1 || initial.LatestSeq != 1 {
+		t.Fatalf("expected single start-up reading seq=1, got %+v", initial.Readings)
+	}
+	r1 := initial.Readings[0]
+	if r1.IntervalSeconds != 0 || r1.UptimeSeconds != 0 {
+		t.Fatalf("start-up reading timing = %+v, want interval=0 uptime=0", r1)
+	}
+	if r1.RSSBytes <= 0 || r1.HeapAllocBytes <= 0 || r1.Goroutines <= 0 || r1.DatabaseBytes <= 0 || !r1.LocalStorageAvailable {
+		t.Fatalf("expected positive runtime/disk gauges on start-up reading, got %+v", r1)
+	}
+
+	// 3. Inject deterministic process and disk readers for clock-driven ticks.
+	var procMu sync.Mutex
+	curCPU := 10 * time.Second
+	curRSS := int64(48 << 20)
+	f.ti.Instance.SystemSampler().SetProcessReader(func() (system.ProcessStats, error) {
+		procMu.Lock()
+		defer procMu.Unlock()
+		return system.ProcessStats{CPUTime: curCPU, RSSBytes: curRSS, NumCPU: 2}, nil
+	})
+	var diskMu sync.Mutex
+	curFree := int64(80 << 30)
+	curTotal := int64(100 << 30)
+	f.ti.Instance.System().SetStatFS(func(string) (int64, int64, error) {
+		diskMu.Lock()
+		defer diskMu.Unlock()
+		return curFree, curTotal, nil
+	})
+
+	// 4. Open Admin SSE stream and Bob's per-User SSE stream.
+	adminCtx, adminCancel := context.WithCancel(t.Context())
+	defer adminCancel()
+	adminResp, adminReader := openSSEWithCookie(t, f.ti, adminCtx, adminEventsPath, f.adminCookie)
+	defer adminResp.Body.Close()
+
+	bobCtx, bobCancel := context.WithCancel(t.Context())
+	defer bobCancel()
+	bobResp, bobReader := openSSEWithCookie(t, f.ti, bobCtx, "/api/v1/events", f.bobCookie)
+	defer bobResp.Body.Close()
+
+	// 5. Generate real HTTP traffic (2xx + 4xx + request/response bytes) and a real
+	// background Calendar feed sync before advancing the first minute.
+	notFoundResp, _ := doJSONReq(t, f.ti, http.MethodGet, "/api/v1/nonexistent-monitoring-probe", nil, f.adminCookie, nil)
+	if notFoundResp.StatusCode != http.StatusNotFound {
+		t.Fatalf("probe 404 status = %d, want 404", notFoundResp.StatusCode)
+	}
+	source := feedAddress(feedServer, "published.example.test") + "/calendar.ics"
+	feedJobID := submitSubscription(t, f, source, uuid.NewString())
+	doneFeedJob(t, f, feedJobID, "succeeded")
+
+	backupFile := filepath.Join(f.ti.DataDir, "backups", "manual", "sampler-probe.tar.gz")
+	if err := os.MkdirAll(filepath.Dir(backupFile), 0o750); err != nil {
+		t.Fatalf("mkdir backups: %v", err)
+	}
+	const backupSize = 2048
+	if err := os.WriteFile(backupFile, make([]byte, backupSize), 0o600); err != nil {
+		t.Fatalf("write backup probe: %v", err)
+	}
+
+	// Advance minute 1 -> wait for seq=2 reading + system.overview on Admin stream.
+	f.ti.Clock.Advance(time.Minute)
+	r2, ov2 := waitForAdminSystemTickEvents(t, adminReader, 2)
+	if r2.IntervalSeconds != 60 || r2.UptimeSeconds != 60 {
+		t.Fatalf("r2 timing = %+v, want interval=60 uptime=60", r2)
+	}
+	if r2.RSSBytes != 48<<20 || r2.BackupsBytes != backupSize || !r2.LocalStorageAvailable || r2.LocalFreeBytes != 80<<30 || r2.LocalTotalBytes != 100<<30 {
+		t.Fatalf("r2 gauges = %+v", r2)
+	}
+	if r2.Requests2xx <= 0 || r2.Requests4xx <= 0 || r2.RequestsPerMin <= 0 {
+		t.Fatalf("r2 request counts/rate = %+v, want > 0 for 2xx, 4xx, and rate", r2)
+	}
+	if r2.BytesIn <= 0 || r2.BytesOut <= 0 || r2.BytesInPerMin <= 0 || r2.BytesOutPerMin <= 0 {
+		t.Fatalf("r2 bandwidth = %+v, want > 0 bytes in/out and rates", r2)
+	}
+	if r2.SyncCalendarItems != 1 || r2.SyncItems != 1 || r2.SyncItemsPerMin != 1 {
+		t.Fatalf("r2 sync throughput = %+v, want 1 calendar sync item (1/min)", r2)
+	}
+	if ov2.Status != "healthy" || ov2.UptimeSeconds != 60 || ov2.BackupsBytes != backupSize {
+		t.Fatalf("streamed system.overview = %+v, want healthy / 60s / backups=%d", ov2, backupSize)
+	}
+
+	// 6. Advance minute 2 with +12s CPU across 2 CPUs (= 10% CPU) and updated RSS/free space.
+	procMu.Lock()
+	curCPU += 12 * time.Second
+	curRSS = 52 << 20
+	procMu.Unlock()
+	diskMu.Lock()
+	curFree = 75 << 30
+	diskMu.Unlock()
+
+	f.ti.Clock.Advance(time.Minute)
+	r3, ov3 := waitForAdminSystemTickEvents(t, adminReader, 3)
+	if r3.IntervalSeconds != 60 || r3.UptimeSeconds != 120 {
+		t.Fatalf("r3 timing = %+v, want interval=60 uptime=120", r3)
+	}
+	if r3.CPUPercent != 10 {
+		t.Fatalf("r3 CPUPercent = %v, want 10", r3.CPUPercent)
+	}
+	if r3.RSSBytes != 52<<20 || r3.LocalFreeBytes != 75<<30 {
+		t.Fatalf("r3 rss/free = %+v, want 52MiB / 75GiB", r3)
+	}
+	if ov3.UptimeSeconds != 120 || ov3.LocalStorage.FreeBytes != 75<<30 {
+		t.Fatalf("ov3 = %+v, want uptime=120 free=75GiB", ov3)
+	}
+
+	// 7. Advance minute 3 cleanly one minute at a time (seq=4, interval=60s, uptime=180s).
+	procMu.Lock()
+	curCPU += 24 * time.Second // 24s / (60s * 2 CPUs) = 20% CPU
+	procMu.Unlock()
+	f.ti.Clock.Advance(time.Minute)
+	r4, _ := waitForAdminSystemTickEvents(t, adminReader, 4)
+	if r4.IntervalSeconds != 60 || r4.UptimeSeconds != 180 || r4.CPUPercent != 20 {
+		t.Fatalf("minute 3 r4 = %+v, want interval=60 uptime=180 cpu=20", r4)
+	}
+
+	// 8. Verify REST returns all 4 readings chronologically and supports since_seq.
+	resp, body = doJSONReq(t, f.ti, http.MethodGet, adminSystemReadingsPath, nil, f.adminCookie, nil)
+	assertAccountStatus(t, resp, body, http.StatusOK, "")
+	all := decodeIsolation[httpapi.AdminSystemReadingsResponseBody](t, body)
+	if len(all.Readings) != 4 || all.LatestSeq != 4 {
+		t.Fatalf("REST readings len=%d latest_seq=%d, want 4/4", len(all.Readings), all.LatestSeq)
+	}
+	for i, wantSeq := range []int64{1, 2, 3, 4} {
+		if all.Readings[i].Seq != wantSeq {
+			t.Fatalf("REST readings[%d].Seq = %d, want %d", i, all.Readings[i].Seq, wantSeq)
+		}
+	}
+	if all.Totals.SyncCalendarItems != 1 || all.Totals.SyncItems != 1 || all.Totals.Requests2xx <= 0 || all.Totals.Requests4xx <= 0 {
+		t.Fatalf("unexpected running totals: %+v", all.Totals)
+	}
+
+	resp, body = doJSONReq(t, f.ti, http.MethodGet, adminSystemReadingsPath+"?since_seq=2", nil, f.adminCookie, nil)
+	assertAccountStatus(t, resp, body, http.StatusOK, "")
+	filtered := decodeIsolation[httpapi.AdminSystemReadingsResponseBody](t, body)
+	if len(filtered.Readings) != 2 || filtered.Readings[0].Seq != 3 || filtered.Readings[1].Seq != 4 {
+		t.Fatalf("since_seq=2 returned %+v, want [3, 4]", filtered.Readings)
+	}
+
+	// 9. Verify the per-User SSE stream never receives Admin system.reading or system.overview events.
+	folderResp, folderBody := doJSONReq(t, f.ti, http.MethodPost, driveItemsPath+"/folders", map[string]any{
+		"name": "bob-monitoring-fence",
+	}, f.bobCookie, sameOriginHeaders(f.ti))
+	assertAccountStatus(t, folderResp, folderBody, http.StatusCreated, "")
+	for {
+		ev, err := readAdminSSEEvent(bobReader)
+		if err != nil {
+			t.Fatalf("read bob user stream: %v", err)
+		}
+		if ev.Event == adminstream.EventSystemReading || ev.Event == adminstream.EventSystemOverview {
+			t.Fatalf("per-User stream leaked Admin event %q: %+v", ev.Event, ev)
+		}
+		if ev.Event == "item.changed" {
+			break
+		}
+	}
+
+	// 10. Verify nothing is written to SQLite: no monitoring table exists and
+	// restarting an Instance on the same data directory starts fresh with only
+	// its own start-up reading (seq=1), losing all prior in-memory history.
+	adminCancel()
+	_ = adminResp.Body.Close()
+
+	rows, err := f.ti.DB.Reader().QueryContext(t.Context(), "SELECT name FROM sqlite_master WHERE type='table'")
+	if err != nil {
+		t.Fatalf("query sqlite_master: %v", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			t.Fatalf("scan table name: %v", err)
+		}
+		lower := strings.ToLower(name)
+		for _, forbidden := range []string{"monitor", "metric", "reading", "sampler", "telemetry"} {
+			if strings.Contains(lower, forbidden) {
+				t.Fatalf("unexpected monitoring table %q in SQLite; readings must stay in memory only", name)
+			}
+		}
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("iterate sqlite_master: %v", err)
+	}
+	_ = rows.Close()
+
+	// Verify restart resets the in-memory readings buffer to a fresh start-up reading (seq=1).
+	dataDir := f.ti.DataDir
+	bobCancel()
+	_ = bobResp.Body.Close()
+	if hub := f.ti.Instance.SSE(); hub != nil {
+		hub.Shutdown()
+	}
+	if adminHub := f.ti.Instance.AdminStream(); adminHub != nil {
+		adminHub.Shutdown()
+	}
+	f.ti.Server.Close()
+	if err := f.ti.Instance.Close(); err != nil {
+		t.Fatalf("close initial instance: %v", err)
+	}
+
+	restarted := testutil.NewTestInstance(t, testutil.WithDataDir(dataDir))
+	restartedAdminCookie := loginAccount(t, restarted, "admin", isolationPassword)
+	restartResp, restartBody := doJSONReq(t, restarted, http.MethodGet, adminSystemReadingsPath, nil, restartedAdminCookie, nil)
+	assertAccountStatus(t, restartResp, restartBody, http.StatusOK, "")
+	afterRestart := decodeIsolation[httpapi.AdminSystemReadingsResponseBody](t, restartBody)
+	if len(afterRestart.Readings) != 1 || afterRestart.LatestSeq != 1 || afterRestart.Readings[0].Seq != 1 {
+		t.Fatalf("restarted instance readings = %+v (latest_seq=%d), want fresh start-up reading seq=1 only", afterRestart.Readings, afterRestart.LatestSeq)
 	}
 }

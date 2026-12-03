@@ -700,8 +700,10 @@ func (s *Service) applyFolderDelta(
 	var change wsync.Change
 	var changed bool
 	var heldBack bool
+	var applied int64
 	err := s.store.WriteTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
 		changed = false
+		applied = 0
 		// heldBack is set when a server flag state was not applied. The
 		// mod-sequence checkpoint then stays where it was, so the next sync
 		// asks for that message again instead of losing the change.
@@ -723,7 +725,10 @@ func (s *Service) applyFolderDelta(
 			if err != nil {
 				return err
 			}
-			changed = changed || n > 0
+			if n > 0 {
+				changed = true
+				applied += n
+			}
 		}
 		for uid, flags := range delta.flags {
 			row := local[uid]
@@ -752,7 +757,10 @@ func (s *Service) applyFolderDelta(
 			// No row means the User changed the message since it was read
 			// above; its write-back is queued, so hold the checkpoint.
 			heldBack = heldBack || n == 0
-			changed = changed || n > 0
+			if n > 0 {
+				changed = true
+				applied += n
+			}
 		}
 		if complete {
 			modSeq := int64(highestModSeq)
@@ -811,8 +819,13 @@ func (s *Service) applyFolderDelta(
 	if err != nil {
 		return false, false, err
 	}
-	if changed && s.syncSvc != nil {
-		s.syncSvc.NotifyChange(change)
+	if changed {
+		if applied > 0 {
+			s.recordSyncActivity(applied, 0)
+		}
+		if s.syncSvc != nil {
+			s.syncSvc.NotifyChange(change)
+		}
 	}
 	return changed, heldBack, nil
 }
