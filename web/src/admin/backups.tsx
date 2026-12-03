@@ -87,12 +87,12 @@ export function AdminBackups({ userID }: { userID: string }) {
             setJobFailure(null);
             setStatusMessage(
               payload.archive_name
-                ? `Manual backup ${payload.archive_name} written to server disk.`
-                : 'Manual backup written to server disk.',
+                ? `Manual backup ${payload.archive_name} written to the Instance's disk.`
+                : "Manual backup written to the Instance's disk.",
             );
           } else if (payload.status === 'failed') {
             setStatusMessage('');
-            setJobFailure(new Error(payload.error || 'Manual backup failed. Check the server logs.'));
+            setJobFailure(new Error(payload.error || 'Manual backup failed. Check the Outpost logs.'));
           }
         }
         void queryClient.invalidateQueries({ queryKey });
@@ -108,10 +108,10 @@ export function AdminBackups({ userID }: { userID: string }) {
     setPendingJobID(null);
     if (finished.status === 'succeeded') {
       setJobFailure(null);
-      setStatusMessage(`Manual backup ${finished.archive} written to server disk.`);
+      setStatusMessage(`Manual backup ${finished.archive} written to the Instance's disk.`);
     } else {
       setStatusMessage('');
-      setJobFailure(new Error(finished.detail || 'Manual backup failed. Check the server logs.'));
+      setJobFailure(new Error(finished.detail || 'Manual backup failed. Check the Outpost logs.'));
     }
   }, [items, pendingJobID]);
 
@@ -156,7 +156,7 @@ export function AdminBackups({ userID }: { userID: string }) {
             <div>
               <strong>Last scheduled backup failed</strong>{' '}
               (<DateTime value={lastScheduled.finished_at} />).{' '}
-              {lastScheduled.error || 'Check the server logs for details.'}
+              {lastScheduled.error || 'Check the Outpost logs for details.'}
             </div>
           </div>
         )}
@@ -166,7 +166,7 @@ export function AdminBackups({ userID }: { userID: string }) {
         <p className="admin-backups-note" role="note">
           <Info size={16} aria-hidden="true" />
           <span>
-            Archives contain a verified snapshot of the SQLite database and manifest on server disk. They leave out
+            Archives contain a verified snapshot of the SQLite database and manifest on the Instance's disk. They leave out
             the Master Key and Storage Backend files, and cannot be downloaded through the browser. Restore from the
             command line with <code>outpost restore &lt;archive&gt;</code>.
           </span>
@@ -231,7 +231,7 @@ export function AdminBackups({ userID }: { userID: string }) {
       <section className="admin-backups-panel" aria-labelledby="backups-list-title" data-testid="backups-archive-list">
         <div className="admin-backups-header">
           <h2 id="backups-list-title">Backup archives</h2>
-          <span className="muted">Stored on server disk only</span>
+          <span className="muted">Stored on the Instance's disk only</span>
         </div>
 
         {items.length > 0 && (
@@ -280,7 +280,7 @@ export function AdminBackups({ userID }: { userID: string }) {
 
         <ListStatus
           list={list}
-          empty="No backups on disk yet. Press Back up now to write a database archive to server disk."
+          empty="No backups on disk yet. Press Back up now to write a database archive to the Instance's disk."
         />
       </section>
     </div>

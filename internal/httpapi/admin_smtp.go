@@ -147,7 +147,7 @@ func registerAdminSMTP(_ chi.Router, _, adminAPI, adminStepUpAPI huma.API, deps 
 			if deps.Logger != nil {
 				logging.FromContext(ctx, deps.Logger).ErrorContext(ctx, "outbound SMTP test email failed unexpectedly", "error", sendErr)
 			}
-			result.Error = "Could not send the test email due to an internal error. Check the server logs."
+			result.Error = "Could not send the test email due to an internal error. Check the Outpost logs."
 		}
 		return &smtpTestEmailOutput{
 			CacheControl: "no-store",
