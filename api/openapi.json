@@ -706,6 +706,24 @@
         ],
         "type": "object"
       },
+      "AdminSearchReindexRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "pillar": {
+            "description": "Search pillar to rebuild (all, drive, notes, calendar, contacts, or mail). Omit or pass all to rebuild every pillar.",
+            "enum": [
+              "all",
+              "drive",
+              "notes",
+              "calendar",
+              "contacts",
+              "mail"
+            ],
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
       "AdminSettingsOutputBody": {
         "additionalProperties": false,
         "properties": {
@@ -16587,6 +16605,94 @@
           }
         ],
         "summary": "Get per-queue background job counts",
+        "tags": [
+          "Administration"
+        ]
+      }
+    },
+    "/api/v1/admin/jobs/search-reindex": {
+      "post": {
+        "description": "Enqueues a maintenance job to rebuild search indexes for one pillar or all pillars from canonical source rows, accepts an Idempotency-Key header, and writes an audit entry.",
+        "operationId": "reindexAdminSearch",
+        "parameters": [
+          {
+            "description": "Optional retry key in UUID format, retained for 24 hours.",
+            "in": "header",
+            "name": "Idempotency-Key",
+            "schema": {
+              "description": "Optional retry key in UUID format, retained for 24 hours.",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AdminSearchReindexRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminJob"
+                }
+              }
+            },
+            "description": "Accepted",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "A search index rebuild job is already queued or running"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Invalid pillar or invalid/conflicting Idempotency-Key"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "oauthBearer": []
+          }
+        ],
+        "summary": "Queue a search index rebuild",
         "tags": [
           "Administration"
         ]
