@@ -22,11 +22,11 @@
 # the archive into it (docs/release-checklist.md, "Publish to the VPS").
 #
 # OUTPOST_BACKUP_DIR   where the archives go (default ~/outpost-backups)
-# OUTPOST_BACKUP_KEEP  how many archives to keep (default 5)
+# OUTPOST_BACKUP_KEEP  how many archives to keep (default 3)
 set -euo pipefail
 
 backup_dir=${OUTPOST_BACKUP_DIR:-$HOME/outpost-backups}
-keep=${OUTPOST_BACKUP_KEEP:-5}
+keep=${OUTPOST_BACKUP_KEEP:-3}
 
 die() {
     echo "vps-backup: $*" >&2
