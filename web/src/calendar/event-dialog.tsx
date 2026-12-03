@@ -544,7 +544,8 @@ export function EventDialog({ selection, createTime, createDetails, timeChange, 
   const range = viewerRange();
   const when = range ? eventRange(range.start, range.end, format) : undefined;
   const sourceZone = shown && shown.start.length !== 10 ? shown.timezone ?? '' : '';
-  const otherZone = !!sourceZone && sourceZone !== timezone && !!shown?.wall_start;
+  // UTC is how many imported events are stored, not a zone anyone chose, so it gets no note.
+  const otherZone = !!sourceZone && sourceZone !== timezone && !['UTC', 'Etc/UTC'].includes(sourceZone) && !!shown?.wall_start;
   const zoneRange = otherZone && shown ? eventRange(shown.wall_start, shown.wall_end ?? '', format) : undefined;
   const calendar = calendars.find((item) => item.id === (shown?.calendar_id ?? (selection === 'new' ? '' : selection.calendar_id)));
   const moveTargets = writable.filter(({ id: value }) => value !== eventCalendarID);
