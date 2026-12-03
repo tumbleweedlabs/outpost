@@ -1,0 +1,245 @@
+#!/usr/bin/env bash
+# Builds Outpost's release binary archives, notices bundle and SHA256SUMS for
+# a release tag. Called by .github/workflows/release.yml and usable locally
+# (`make build-release TAG=v1.0.0-rc.1`).
+#
+# Usage:
+#   scripts/build-release --tag <tag> [--out <dir>] [--targets <os/arch,...>]
+#                         [--skip-web-build] [--skip-notices] [--skip-checksums]
+set -euo pipefail
+
+caller_pwd=$(pwd)
+root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
+
+tag=${OUTPOST_RELEASE_TAG:-}
+out_dir=""
+targets_csv="linux/amd64,linux/arm64,darwin/arm64"
+skip_web_build=0
+skip_notices=0
+skip_checksums=0
+staging=""
+
+cleanup() {
+    if [[ -n $staging ]]; then
+        rm -rf -- "$staging"
+    fi
+}
+trap cleanup EXIT
+
+die() {
+    echo "build-release: $*" >&2
+    exit 1
+}
+
+usage() {
+    cat <<'EOF'
+usage: build-release --tag <tag> [options]
+
+Options:
+  --tag <tag>              Release tag like v1.0.0 or v1.0.0-rc.1
+                           (or set OUTPOST_RELEASE_TAG).
+  --out <dir>              Output directory (default: bin/release/<tag>).
+  --targets <os/arch,...>  Comma-separated targets from:
+                           linux/amd64,linux/arm64,darwin/arm64
+                           (default: all three).
+  --skip-web-build         Reuse existing web/build instead of running npm.
+  --skip-notices           Do not create the standalone notices bundle.
+  --skip-checksums         Do not write or verify SHA256SUMS.
+  -h, --help               Show this help message.
+EOF
+}
+
+while (($# > 0)); do
+    case $1 in
+    --tag)
+        (($# >= 2)) && [[ -n $2 ]] || die "--tag requires a value"
+        tag=$2
+        shift 2
+        ;;
+    --out)
+        (($# >= 2)) && [[ -n $2 ]] || die "--out requires a directory"
+        out_dir=$2
+        shift 2
+        ;;
+    --targets)
+        (($# >= 2)) && [[ -n $2 ]] || die "--targets requires a list"
+        targets_csv=$2
+        shift 2
+        ;;
+    --skip-web-build)
+        skip_web_build=1
+        shift
+        ;;
+    --skip-notices)
+        skip_notices=1
+        shift
+        ;;
+    --skip-checksums)
+        skip_checksums=1
+        shift
+        ;;
+    -h | --help)
+        usage
+        exit 0
+        ;;
+    *)
+        echo "build-release: unknown argument: $1" >&2
+        usage >&2
+        exit 2
+        ;;
+    esac
+done
+
+[[ -n $tag ]] || die "missing --tag (for example --tag v1.0.0-rc.1)"
+if [[ ! $tag =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]]; then
+    die "'$tag' is not a release tag like v1.0.0 or v1.0.0-rc.1"
+fi
+version=${tag#v}
+
+if [[ -z $out_dir ]]; then
+    out_dir="$root/bin/release/$tag"
+elif [[ $out_dir != /* ]]; then
+    out_dir="$caller_pwd/$out_dir"
+fi
+
+# Parse and validate targets before doing any build work.
+IFS=',' read -r -a raw_targets <<<"$targets_csv"
+((${#raw_targets[@]} > 0)) || die "--targets must list at least one target"
+
+targets=()
+seen_targets=" "
+for target in "${raw_targets[@]}"; do
+    case $target in
+    linux/amd64 | linux/arm64 | darwin/arm64) ;;
+    *)
+        die "unsupported target '$target' (expected linux/amd64, linux/arm64 or darwin/arm64)"
+        ;;
+    esac
+    if [[ $seen_targets == *" $target "* ]]; then
+        die "duplicate target '$target'"
+    fi
+    seen_targets+="$target "
+    targets+=("$target")
+done
+
+cd -- "$root"
+
+# Verify license and generated notice inputs exist before building.
+required_notice_files=(
+    LICENSE
+    NOTICE
+    notices/dependencies.csv
+    notices/go-licenses.txt
+    notices/web-licenses.txt
+)
+for file in "${required_notice_files[@]}"; do
+    [[ -s $file ]] || die "missing or empty required file: $file (run 'make generate-notices')"
+done
+
+if ((skip_web_build)); then
+    [[ -d web/build ]] || die "web/build is missing; omit --skip-web-build or build the web app first"
+else
+    if [[ ! -d web/node_modules ]]; then
+        npm --prefix web ci
+    fi
+    npm --prefix web run build
+fi
+
+mkdir -p "$out_dir"
+staging=$(mktemp -d "${TMPDIR:-/tmp}/outpost-release-build.XXXXXX")
+
+copy_notices() {
+    local dest=$1
+    cp -- LICENSE NOTICE "$dest/"
+    cp -R -- notices "$dest/notices"
+}
+
+pack_dir() {
+    local name=$1 archive=$2
+    # Normalize archive ownership so builds do not leak the build host's user.
+    # Use GNU tar deterministic flags on Linux; fall back to BSD tar on macOS.
+    if tar --version 2>/dev/null | grep -qi 'gnu tar'; then
+        local mtime_args=()
+        if [[ -n ${SOURCE_DATE_EPOCH:-} ]]; then
+            mtime_args=(--mtime="@$SOURCE_DATE_EPOCH")
+        fi
+        tar --sort=name --owner=0 --group=0 --numeric-owner \
+            ${mtime_args[@]+"${mtime_args[@]}"} \
+            -cf - -C "$staging" "$name" | gzip -n >"$out_dir/$archive"
+    else
+        # COPYFILE_DISABLE avoids macOS ._* AppleDouble files in release tarballs.
+        COPYFILE_DISABLE=1 tar --uid 0 --gid 0 --uname '' --gname '' \
+            -cf - -C "$staging" "$name" | gzip -n >"$out_dir/$archive"
+    fi
+}
+
+sha256_line() {
+    local file=$1 sum
+    if command -v sha256sum >/dev/null 2>&1; then
+        sum=$(sha256sum -- "$file" | awk '{print $1}')
+    elif command -v shasum >/dev/null 2>&1; then
+        sum=$(shasum -a 256 -- "$file" | awk '{print $1}')
+    else
+        die "neither sha256sum nor shasum is installed"
+    fi
+    printf '%s  %s\n' "$sum" "$(basename -- "$file")"
+}
+
+verify_checksums() {
+    local dir=$1 file=$2
+    if command -v sha256sum >/dev/null 2>&1; then
+        (cd -- "$dir" && sha256sum --check --strict "$file")
+    elif command -v shasum >/dev/null 2>&1; then
+        (cd -- "$dir" && shasum -a 256 --check "$file")
+    else
+        die "neither sha256sum nor shasum is installed"
+    fi
+}
+
+archives=()
+
+for target in "${targets[@]}"; do
+    goos=${target%/*}
+    goarch=${target#*/}
+    name="outpost-$tag-$goos-$goarch"
+    archive="$name.tar.gz"
+    stage_dir="$staging/$name"
+    mkdir -p "$stage_dir"
+
+    echo "build-release: building $target (version $version)"
+    CGO_ENABLED=0 GOOS="$goos" GOARCH="$goarch" \
+        go build -trimpath -tags webui \
+        -ldflags "-X github.com/tumbleweedlabs/outpost/internal/version.ServerVersion=$version" \
+        -o "$stage_dir/outpost" ./cmd/outpost
+    chmod 0755 "$stage_dir/outpost"
+    copy_notices "$stage_dir"
+    pack_dir "$name" "$archive"
+    archives+=("$archive")
+done
+
+if ((skip_notices == 0)); then
+    notices_name="outpost-$tag-notices"
+    notices_archive="$notices_name.tar.gz"
+    notices_stage="$staging/$notices_name"
+    mkdir -p "$notices_stage"
+    copy_notices "$notices_stage"
+    pack_dir "$notices_name" "$notices_archive"
+    archives+=("$notices_archive")
+fi
+
+if ((skip_checksums == 0)); then
+    sorted_archives=()
+    while IFS= read -r archive; do
+        [[ -z $archive ]] || sorted_archives+=("$archive")
+    done < <(printf '%s\n' "${archives[@]}" | LC_ALL=C sort)
+
+    sums_tmp="$staging/SHA256SUMS"
+    : >"$sums_tmp"
+    for archive in "${sorted_archives[@]}"; do
+        sha256_line "$out_dir/$archive" >>"$sums_tmp"
+    done
+    mv -- "$sums_tmp" "$out_dir/SHA256SUMS"
+    verify_checksums "$out_dir" SHA256SUMS
+fi
+
+echo "build-release: wrote ${#archives[@]} archive(s) to $out_dir"
