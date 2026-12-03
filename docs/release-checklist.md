@@ -32,6 +32,10 @@ GitHub's machines. It runs when a `v*` tag is pushed, and by hand. Its jobs:
   with the baseline for GitHub's machine (see
   [The load-gate baseline](#the-load-gate-baseline)). Its measurements are
   saved as the `load-gate-results` artifact.
+- **Protocol interop** runs `make test-interop` from the Protocol interop
+  workflow (`.github/workflows/interop.yml`): the sync client against
+  Radicale, the DAV server against vdirsyncer, and the mail client against
+  Dovecot and Mailpit.
 - **Release** runs only when every job above passed. It points the `<tag>`
   image tag at the tested image and creates or updates a draft GitHub
   Release named "Outpost &lt;tag&gt;" with these files:
@@ -40,10 +44,9 @@ GitHub's machines. It runs when a `v*` tag is pushed, and by hand. Its jobs:
   `SHA256SUMS`. A tag with a `-` in it, such as `v1.0.0-rc.1`, is marked a
   prerelease.
 
-Two checks run elsewhere. The API-break check runs on every PR in the
-required `contract` check (README, "API contract"), so a release never finds
-a break for the first time. The **Protocol interop** workflow runs
-`make test-interop` on every `v*` tag.
+The API-break check runs elsewhere: on every PR, in the required `contract`
+check (README, "API contract"), so a release never finds a break for the
+first time.
 
 `make build-release TAG=v1.0.0` builds the same binary archives on your own
 machine, for a look before tagging. The release workflow's files are the ones
