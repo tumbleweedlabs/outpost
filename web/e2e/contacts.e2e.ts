@@ -544,8 +544,12 @@ test('merges selected Contacts only after choosing a survivor and confirming', a
   const merge = page.getByRole('menuitem', { name: 'Merge' });
   await page.getByRole('checkbox', { name: 'Select Ada Copy' }).check();
   await more.click();
+  // The menu is open (Select all shows) and has no Merge for one Contact.
+  const selectAll = page.getByRole('menuitem', { name: 'Select all' });
+  await expect(selectAll).toBeVisible();
   await expect(merge).toHaveCount(0);
   await page.keyboard.press('Escape');
+  await expect(selectAll).toHaveCount(0);
   await page.getByRole('checkbox', { name: 'Select Ada Lovelace' }).check();
   await more.click();
   await merge.click();
