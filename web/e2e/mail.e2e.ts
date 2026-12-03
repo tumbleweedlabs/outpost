@@ -34,7 +34,7 @@ test('renders Email screen in Right Split with synced Inbox, links to /settings/
   await page.getByTestId('mail-settings-link').click();
   await expect(page).toHaveURL(origin + '/settings/mail');
   await expect(page.getByTestId('mail-settings')).toBeVisible();
-  await expect(page.getByRole('heading', { name: 'Mail', level: 2, exact: true })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Mail', level: 1, exact: true })).toBeVisible();
 
   // Connect a real Local bridge Mail Account with two messages and verify Right Split on /mail.
   await fakeMail.deliverMessage({
