@@ -8,9 +8,11 @@ export function selectionLabel(count: number) {
   return count === 1 ? '1 Contact' : `${count} Contacts`;
 }
 
-export function BulkContactDialog({ action, count, synced, destinations, moreBooks, close, confirm }: {
+export function BulkContactDialog({ action, count, bookName, synced, destinations, moreBooks, close, confirm }: {
   action: BulkAction;
   count: number;
+  /** The Address Book the Contacts are in, named when deleting. */
+  bookName?: string;
   /** The source Address Book syncs with a provider, which a move or delete also changes. */
   synced?: boolean;
   destinations: AddressBook[];
@@ -35,11 +37,11 @@ export function BulkContactDialog({ action, count, synced, destinations, moreBoo
   return (
     <dialog ref={dialog} className="contact-bulk-dialog" aria-labelledby={headingID}
       aria-describedby={descriptionID} onClose={close}>
-      <h2 id={headingID}>{move ? `${verb} ${selectionLabel(count)}` : `Delete ${selectionLabel(count)}?`}</h2>
+      <h2 id={headingID}>{move ? `${verb} ${selectionLabel(count)}` : `Delete ${selectionLabel(count)}${bookName ? ' from ' + bookName : ''}?`}</h2>
       <p id={descriptionID}>{action === 'copy'
         ? 'Each copy is a new, editable Contact with the same details. Group memberships are not copied.'
         : move ? 'Moving removes the selected Contacts from their Groups in this Address Book.'
-          : 'The selected Contacts and their Group memberships will be permanently deleted.'}
+          : 'The selected Contacts and their Group memberships are deleted. You can undo it for a few seconds.'}
         {synced && action !== 'copy' && ' They will also be deleted from the provider account this Address Book syncs with.'}
         {move && destination?.sync_connection_id && ` They will be added to the provider account ${destination.name} syncs with.`}</p>
       <form aria-labelledby={headingID} onSubmit={(event) => {
