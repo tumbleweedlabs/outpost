@@ -39,17 +39,23 @@ type discoveryNet struct {
 	srv        map[string][]*net.SRV
 	autoconfig map[string]string // request host -> XML
 	fetched    []string
+	looked     []string // host names looked up, in order
 }
 
 // mailHosts are the names the fake mail server's certificate is valid for.
 var mailHosts = []string{
 	"imap.example.test", "smtp.example.test", "mail.example.test",
 	"imap.guess.test", "smtp.guess.test", "mail.lan.test",
+	"smtp.auto.test", "mail.srvbad.test",
 }
 
-func newDiscoveryNet(t *testing.T) *discoveryNet {
+func newDiscoveryNet(t *testing.T, options ...func(*fakemail.Options)) *discoveryNet {
 	t.Helper()
-	fake, err := fakemail.Start(fakemail.Options{Hostnames: mailHosts})
+	opts := fakemail.Options{Hostnames: mailHosts}
+	for _, option := range options {
+		option(&opts)
+	}
+	fake, err := fakemail.Start(opts)
 	if err != nil {
 		t.Fatalf("fakemail.Start: %v", err)
 	}
@@ -99,6 +105,7 @@ func (n *discoveryNet) policy() outbound.Policy {
 		LookupIP: func(_ context.Context, _, host string) ([]netip.Addr, error) {
 			n.mu.Lock()
 			defer n.mu.Unlock()
+			n.looked = append(n.looked, strings.TrimSuffix(strings.ToLower(host), "."))
 			if ip, ok := n.hosts[strings.TrimSuffix(strings.ToLower(host), ".")]; ok {
 				return []netip.Addr{netip.MustParseAddr(ip)}, nil
 			}
@@ -139,6 +146,12 @@ func (n *discoveryNet) addSRV(name string, records ...*net.SRV) {
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	n.srv[name] = records
+}
+
+func (n *discoveryNet) lookups() []string {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	return append([]string(nil), n.looked...)
 }
 
 func (n *discoveryNet) fetches() []string {
@@ -199,8 +212,8 @@ func TestDiscoverMailServersAutoconfig(t *testing.T) {
 			server("incoming", "imap", "imap.example.test", 993, "SSL", "%EMAILLOCALPART%"),
 		server("outgoing", "smtp", "smtp.%EMAILDOMAIN%", 587, "STARTTLS", "%EMAILADDRESS%"),
 	))
-	// The autoconfig points smtp at smtp.auto.test. Its STARTTLS probe only
-	// reads the plain greeting, so it needs no certificate of its own.
+	// The autoconfig points smtp at smtp.auto.test, which upgrades with
+	// STARTTLS to a certificate valid for that name.
 	n.resolve("smtp.auto.test", fakemail.DefaultPublicIP)
 
 	got, err := mail.DiscoverMailServers(t.Context(), n.policy(), "alice@auto.test")
@@ -242,6 +255,31 @@ func TestDiscoverMailServersWellKnownAutoconfig(t *testing.T) {
 	}
 }
 
+func TestDiscoverMailServersFallsBackToWellKnownAutoconfig(t *testing.T) {
+	n := newDiscoveryNet(t)
+	// The autoconfig host names a server that is gone; the well-known file
+	// on the domain itself names one that answers.
+	n.resolve("autoconfig.auto.test", fakemail.DefaultPublicIP)
+	n.serveAutoconfig("autoconfig.auto.test", autoconfigXML(
+		server("incoming", "imap", "old.auto.test", 993, "SSL", "%EMAILADDRESS%"), ""))
+	n.resolve("auto.test", fakemail.DefaultPublicIP)
+	n.serveAutoconfig("auto.test", autoconfigXML(
+		server("incoming", "imap", "imap.example.test", 993, "SSL", "%EMAILADDRESS%"),
+		server("outgoing", "smtp", "smtp.example.test", 465, "SSL", "%EMAILADDRESS%"),
+	))
+
+	got, err := mail.DiscoverMailServers(t.Context(), n.policy(), "kim@auto.test")
+	if err != nil {
+		t.Fatalf("DiscoverMailServers: %v", err)
+	}
+	wantServer(t, "incoming", got.Incoming, mail.DiscoveredMailServer{
+		Protocol: "imap", Host: "imap.example.test", Port: 993, Security: "tls", Username: "kim@auto.test", Source: "autoconfig",
+	})
+	wantServer(t, "outgoing", got.Outgoing, mail.DiscoveredMailServer{
+		Protocol: "smtp", Host: "smtp.example.test", Port: 465, Security: "tls", Username: "kim@auto.test", Source: "autoconfig",
+	})
+}
+
 func TestDiscoverMailServersSRV(t *testing.T) {
 	n := newDiscoveryNet(t)
 	// "." means the domain does not offer plain IMAP.
@@ -259,6 +297,58 @@ func TestDiscoverMailServersSRV(t *testing.T) {
 	wantServer(t, "outgoing", got.Outgoing, mail.DiscoveredMailServer{
 		Protocol: "smtp", Host: "smtp.example.test", Port: 587, Security: "starttls", Username: "carol@srv.test", Source: "srv",
 	})
+}
+
+func TestDiscoverMailServersSRVPriorityPicksPOP3(t *testing.T) {
+	n := newDiscoveryNet(t)
+	// RFC 6186: a lower priority number wins, across IMAP and POP3.
+	n.addSRV("_imaps._tcp.pop.test", &net.SRV{Target: "imap.example.test.", Port: 993, Priority: 20})
+	n.addSRV("_pop3s._tcp.pop.test", &net.SRV{Target: "imap.example.test.", Port: 995, Priority: 10})
+
+	got, err := mail.DiscoverMailServers(t.Context(), n.policy(), "lee@pop.test")
+	if err != nil {
+		t.Fatalf("DiscoverMailServers: %v", err)
+	}
+	wantServer(t, "incoming", got.Incoming, mail.DiscoveredMailServer{
+		Protocol: "pop3", Host: "imap.example.test", Port: 995, Security: "tls", Username: "lee@pop.test", Source: "srv",
+	})
+}
+
+func TestDiscoverMailServersRequiresSTARTTLSUpgrade(t *testing.T) {
+	// The POP3 server greets but refuses STLS, so it is not offered.
+	n := newDiscoveryNet(t, func(o *fakemail.Options) { o.POP3DisableSTLS = true })
+	n.addSRV("_pop3._tcp.stls.test", &net.SRV{Target: "imap.example.test.", Port: 110})
+
+	got, err := mail.DiscoverMailServers(t.Context(), n.policy(), "max@stls.test")
+	if err != nil {
+		t.Fatalf("DiscoverMailServers: %v", err)
+	}
+	if got.Incoming != nil {
+		t.Fatalf("Incoming = %+v, want a server that refuses STLS skipped", *got.Incoming)
+	}
+}
+
+func TestDiscoverMailServersLimitsCandidates(t *testing.T) {
+	n := newDiscoveryNet(t)
+	// A domain listing a hundred servers gets only the first few tried.
+	var records []*net.SRV
+	for i := range 100 {
+		records = append(records, &net.SRV{Target: fmt.Sprintf("h%d.many.test.", i), Port: 993, Priority: uint16(i)})
+	}
+	n.addSRV("_imaps._tcp.many.test", records...)
+
+	if _, err := mail.DiscoverMailServers(t.Context(), n.policy(), "ned@many.test"); err != nil {
+		t.Fatalf("DiscoverMailServers: %v", err)
+	}
+	var tried []string
+	for _, host := range n.lookups() {
+		if strings.HasSuffix(host, ".many.test") && strings.HasPrefix(host, "h") {
+			tried = append(tried, host)
+		}
+	}
+	if len(tried) == 0 || len(tried) > 8 {
+		t.Fatalf("looked up %d SRV targets (%v), want between 1 and 8", len(tried), tried)
+	}
 }
 
 func TestDiscoverMailServersGuess(t *testing.T) {
@@ -317,15 +407,16 @@ func TestDiscoverMailServersSkipsUnansweredCandidates(t *testing.T) {
 	n.resolve("wrong.srvbad.test", fakemail.DefaultPublicIP)
 	n.addSRV("_imaps._tcp.srvbad.test", &net.SRV{Target: "wrong.srvbad.test.", Port: 993})
 	n.resolve("imap.srvbad.test", fakemail.DefaultPublicIP)
+	n.resolve("mail.srvbad.test", fakemail.DefaultPublicIP)
 
 	got, err := mail.DiscoverMailServers(t.Context(), n.policy(), "gail@srvbad.test")
 	if err != nil {
 		t.Fatalf("DiscoverMailServers: %v", err)
 	}
-	// imap.srvbad.test has no certificate either, so only STARTTLS on 143
-	// (whose probe reads the plain greeting) answers.
+	// imap.srvbad.test has no certificate either, on 993 or after STARTTLS
+	// on 143, so the next guess, mail.srvbad.test, is used.
 	wantServer(t, "incoming", got.Incoming, mail.DiscoveredMailServer{
-		Protocol: "imap", Host: "imap.srvbad.test", Port: 143, Security: "starttls", Username: "gail@srvbad.test", Source: "guess",
+		Protocol: "imap", Host: "mail.srvbad.test", Port: 993, Security: "tls", Username: "gail@srvbad.test", Source: "guess",
 	})
 }
 
