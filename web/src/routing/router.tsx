@@ -19,13 +19,18 @@ import { ContactsPage } from '../contacts/contacts-page';
 import { validateContactSearch } from '../contacts/search';
 import { validateNoteSearch } from '../notes/search';
 import { pillars } from '../shell/pillars';
+import { AdminAudit } from '../admin/audit';
+import { AdminBackups } from '../admin/backups';
 import { General } from '../admin/general';
 import { Invites } from '../admin/invites';
+import { AdminJobs } from '../admin/jobs';
 import { AdminLayout } from '../admin/layout';
 import { OIDC } from '../admin/oidc';
+import { AdminSMTP } from '../admin/smtp';
 import { UserStorageSettings } from '../settings/storage';
 import { AdminStorageUsage } from '../admin/storage-usage';
 import { StorageSettings } from '../admin/storage';
+import { AdminSystem } from '../admin/system';
 import { Users } from '../admin/users';
 import { ProfileAndAppearance, SettingsLayout } from '../settings/layout';
 import { MailSettings } from '../settings/mail';
@@ -317,6 +322,39 @@ const adminOIDC = createRoute({
   component: () => <LoadingSettings><OIDC userID={adminOIDC.useRouteContext().user.id} /></LoadingSettings>,
 });
 
+const adminSystem = createRoute({
+  getParentRoute: () => admin,
+  path: '/system',
+  component: () => <AdminSystem userID={adminSystem.useRouteContext().user.id} />,
+});
+
+const adminJobs = createRoute({
+  getParentRoute: () => admin,
+  path: '/jobs',
+  component: () => <AdminJobs userID={adminJobs.useRouteContext().user.id} />,
+});
+
+const adminAudit = createRoute({
+  getParentRoute: () => admin,
+  path: '/audit',
+  component: () => <AdminAudit userID={adminAudit.useRouteContext().user.id} />,
+});
+
+const adminBackups = createRoute({
+  getParentRoute: () => admin,
+  path: '/backups',
+  component: () => <AdminBackups userID={adminBackups.useRouteContext().user.id} />,
+});
+
+const adminSMTP = createRoute({
+  getParentRoute: () => admin,
+  path: '/smtp',
+  component: () => {
+    const { user } = adminSMTP.useRouteContext();
+    return <AdminSMTP userID={user.id} adminEmail={user.email} />;
+  },
+});
+
 const validateAuthSearch = (search: Record<string, unknown>) => ({ next: validateNext(search.next) });
 
 const login = createRoute({
@@ -407,7 +445,7 @@ const routeTree = root.addChildren([
   workspace.addChildren([
     home, mail, drive, calendar, contacts, notes.addChildren([notesIndex, noteDetail]),
     settings.addChildren([appearance, storageSettings, mailSettings, notesSettings, notificationSettings, syncDAV, security, securityActivity, shortcutSettings]),
-    admin.addChildren([adminUsers, adminInvites, adminGeneral, adminStorage, adminOIDC]),
+    admin.addChildren([adminUsers, adminInvites, adminSystem, adminJobs, adminAudit, adminBackups, adminGeneral, adminStorage, adminOIDC, adminSMTP]),
   ]),
   composeWindow, login, setup, registration, invite, ...resetRoutes, publicShareIndex, publicShare, publicShareCatchAll,
 ]);
