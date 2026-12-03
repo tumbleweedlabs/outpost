@@ -467,7 +467,9 @@ export function EventDialog({ selection, createTime, createDetails, timeChange, 
       setMode(sendStep.from);
       return;
     }
-    if ((mode === 'delete' || mode === 'editScope') && !error && !timeChange) {
+    // A Delete key press never showed the event, so Cancel closes it.
+    if (mode === 'delete' && startAction === 'delete') onClose();
+    else if ((mode === 'delete' || mode === 'editScope') && !error && !timeChange) {
       cancelledAction.current = mode === 'delete' ? 'delete' : 'edit';
       setMode('details');
     } else onClose();

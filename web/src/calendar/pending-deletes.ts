@@ -9,7 +9,7 @@
 import { useSyncExternalStore } from 'react';
 import { apiClient } from '../api/client';
 import { checkResponse } from '../api/result';
-import { showToast } from '../components/ui/toast';
+import { closeToast, showToast } from '../components/ui/toast';
 import type { CalendarEvent } from './dates';
 import type { RecurrenceScope } from './event-mutation';
 
@@ -24,9 +24,14 @@ export type PendingDelete = {
 };
 
 let pending: PendingDelete[] = [];
-// Sent while the page unloaded; a page restored from the back-forward cache
-// must not send them again when their toasts close.
-const flushed = new WeakSet<PendingDelete>();
+// Deletes already on their way, so nothing sends one twice: the page that
+// unloads skips them, and a page restored from the back-forward cache knows
+// their Undo can no longer work.
+const sent = new WeakSet<PendingDelete>();
+// The open Undo toast of each waiting delete.
+const toasts = new Map<PendingDelete, string>();
+// The last delete sent for each event, so deletes of one series go in turn.
+const queues = new Map<string, Promise<boolean>>();
 const listeners = new Set<() => void>();
 
 function set(next: PendingDelete[]) {
@@ -63,10 +68,30 @@ function query({ scope, recurrenceID, sendFrom, sendTo }: PendingDelete) {
   };
 }
 
-async function send(item: PendingDelete) {
-  checkResponse(await apiClient.DELETE('/api/v1/calendar/events/{id}', {
-    params: { path: { id: item.id }, query: query(item), header: { 'If-Match': item.etag } },
-  }));
+/*
+ * Sends one delete. Two occurrences of one series deleted close together both
+ * hold the series version they saw; the second goes after the first and uses
+ * the version the first one left, so it is not refused as a conflicting edit.
+ */
+function send(item: PendingDelete): Promise<void> {
+  sent.add(item);
+  const before = queues.get(item.id);
+  const request = (async () => {
+    let etag = item.etag;
+    if (before && await before) {
+      const current = await apiClient.GET('/api/v1/calendar/events/{id}', { params: { path: { id: item.id } } });
+      if (current.data) etag = current.data.etag;
+    }
+    checkResponse(await apiClient.DELETE('/api/v1/calendar/events/{id}', {
+      params: { path: { id: item.id }, query: query(item), header: { 'If-Match': etag } },
+    }));
+  })();
+  const done = request.then(() => true, () => false);
+  queues.set(item.id, done);
+  void done.then(() => {
+    if (queues.get(item.id) === done) queues.delete(item.id);
+  });
+  return request;
 }
 
 const messages: Record<RecurrenceScope | 'event', string> = {
@@ -79,15 +104,17 @@ const messages: Record<RecurrenceScope | 'event', string> = {
  */
 export function deleteWithUndo(item: PendingDelete, settled: () => Promise<void> | void) {
   set([...pending, item]);
-  showToast({
+  toasts.set(item, showToast({
     message: messages[item.scope ?? 'event'],
     action: { label: 'Undo', run: () => {} },
     onClose: (undone) => {
-      if (undone) {
+      toasts.delete(item);
+      // A delete sent as the page unloaded is done; Undo can no longer bring it back.
+      if (undone && !sent.has(item)) {
         set(pending.filter((entry) => entry !== item));
         return;
       }
-      void (flushed.has(item) ? Promise.resolve() : send(item)).catch((failure: unknown) => {
+      void (sent.has(item) ? Promise.resolve() : send(item)).catch((failure: unknown) => {
         showToast({ message: 'Could not delete the event', detail: failure instanceof Error ? failure.message : undefined, tone: 'error' });
       }).then(async () => {
         // Reload before showing it again, so a deleted event never flashes back.
@@ -95,14 +122,25 @@ export function deleteWithUndo(item: PendingDelete, settled: () => Promise<void>
         set(pending.filter((entry) => entry !== item));
       });
     },
-  });
+  }));
+}
+
+/**
+ * Sends every waiting delete now, before signing out ends the session that
+ * could send them. Their toasts close as the workspace goes.
+ */
+export async function sendPendingDeletes() {
+  const waiting = pending.filter((item) => !sent.has(item));
+  await Promise.allSettled(waiting.map(send));
+  set([]);
 }
 
 // A page that unloads with an Undo toast still open finishes its deletes.
 if (typeof window !== 'undefined') {
   window.addEventListener('pagehide', () => {
     for (const item of pending) {
-      flushed.add(item);
+      if (sent.has(item)) continue;
+      sent.add(item);
       const search = new URLSearchParams();
       for (const [key, value] of Object.entries(query(item))) {
         for (const part of Array.isArray(value) ? value : [value]) search.append(key, part);
@@ -110,6 +148,15 @@ if (typeof window !== 'undefined') {
       void fetch('/api/v1/calendar/events/' + encodeURIComponent(item.id) + (search.size ? '?' + search : ''), {
         method: 'DELETE', keepalive: true, credentials: 'same-origin', headers: { 'If-Match': item.etag },
       }).catch(() => {});
+    }
+  });
+  // Back from the back-forward cache, the deletes sent on the way out are
+  // final: their toasts close and the Calendar reloads without them.
+  window.addEventListener('pageshow', (shown) => {
+    if (!shown.persisted) return;
+    for (const item of pending) {
+      const toast = toasts.get(item);
+      if (sent.has(item) && toast) closeToast(toast);
     }
   });
 }
