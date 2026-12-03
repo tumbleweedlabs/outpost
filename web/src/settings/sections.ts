@@ -66,7 +66,7 @@ export const settingsSections = settingsGroups.flatMap((group) => group.sections
 export const settingsControls: SettingsControl[] = [
   { id: 'appearance', label: 'Appearance', section: 'profile', hash: 'appearance', keywords: ['theme', 'dark mode', 'light mode', 'palette', 'color mode'] },
   { id: 'change-password', label: 'Change password', section: 'security', hash: 'change-password', keywords: ['password'] },
-  { id: 'two-factor', label: 'Two-factor authentication', section: 'security', hash: 'two-factor', keywords: ['2fa', 'totp', 'authenticator', 'recovery codes', 'two-step'] },
+  { id: 'two-factor', label: 'Two-step verification', section: 'security', hash: 'two-factor', keywords: ['2fa', 'two-factor', 'totp', 'authenticator', 'recovery codes', 'two-step'] },
   { id: 'sessions', label: 'Signed-in devices', section: 'security', hash: 'sessions', keywords: ['sessions', 'sign out', 'devices'] },
   { id: 'app-passwords', label: 'App passwords', section: 'security', hash: 'app-passwords', keywords: ['app password', 'dav password'] },
   { id: 'add-mail-account', label: 'Add a mail account', section: 'mail', hash: 'add-mail-account', keywords: ['imap', 'smtp', 'gmail', 'outlook', 'pop3'] },

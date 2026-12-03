@@ -1,5 +1,7 @@
 import { useId, useRef, useState, type FormEvent, type RefObject } from 'react';
 import { Popover } from '../components/ui/popover';
+import { Sheet } from '../components/ui/sheet';
+import { useNarrowScreen } from './narrow';
 import { formatDate, formatMinutes, type CalendarResource, type TimeFormat } from './dates';
 import { endSuggestions, parseClockTime, startSuggestions } from './quick-time';
 import { calendarColor } from './schedule';
@@ -123,8 +125,9 @@ export function QuickEventForm({ draft, calendars, format, pending, error, label
 }
 
 /**
- * The popover beside a draft on the time grid. Enter saves, Escape cancels,
- * and clicking away keeps a titled draft as an event and drops an untitled one.
+ * The popover beside a draft on the time grid, or a bottom sheet on a phone.
+ * Enter saves, Escape cancels, and clicking away keeps a titled draft as an
+ * event and drops an untitled one.
  */
 export function QuickCreate({ draft, calendars, format, pending, error, onChange, onSave, onCancel, onMore }: {
   draft: CreateDraft;
@@ -141,6 +144,7 @@ export function QuickCreate({ draft, calendars, format, pending, error, onChange
   // A saved draft hands focus to its new event; the page focuses it once it shows.
   const saved = useRef(false);
   const save = () => { saved.current = true; onSave(); };
+  const narrow = useNarrowScreen();
 
   function closed(open: boolean, reason?: string) {
     if (open || pending) return;
@@ -148,11 +152,16 @@ export function QuickCreate({ draft, calendars, format, pending, error, onChange
     else { saved.current = false; onCancel(); }
   }
 
+  const form = <QuickEventForm label="New event" titleRef={title} onSubmit={save}
+    {...{ draft, calendars, format, pending, error, onChange, onMore }} />;
+  if (narrow) return (
+    <Sheet title="New event" testID="calendar-quick-create" close={(reason) => closed(false, reason)}
+      initialFocus={title} finalFocus={() => !saved.current}>{form}</Sheet>
+  );
   return (
     <Popover label="New event" open anchor={() => document.querySelector('.calendar-draft')} side="right" align="start"
       initialFocus={title} finalFocus={() => !saved.current} onOpenChange={closed} className="calendar-quick-create" testID="calendar-quick-create">
-      <QuickEventForm label="New event" titleRef={title} onSubmit={save}
-        {...{ draft, calendars, format, pending, error, onChange, onMore }} />
+      {form}
     </Popover>
   );
 }

@@ -1,5 +1,5 @@
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { ChevronLeft, Ellipsis, FolderInput, Library, Plus, Trash2, UserRound, X } from 'lucide-react';
+import { ChevronLeft, Ellipsis, FolderInput, Library, Plus, Trash2, UserRound } from 'lucide-react';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useBlocker } from '@tanstack/react-router';
 import { apiClient } from '../api/client';
@@ -20,11 +20,11 @@ import { AddToGroupMenu, GroupAssignment, groupSelectionLimit, refreshContactGro
 import { ContactCard } from './contact-card';
 import { ContactForm, usePhone } from './contact-form';
 import { BulkContactDialog, selectionLabel, type AddressBook, type BulkAction } from './contact-bulk-dialog';
-import { ContactImport, ExportSelectedContacts, type ContactImportHandle } from './contact-transfer';
+import { ContactImport, useExportSelectedContacts, type ContactImportHandle } from './contact-transfer';
 import { ContactList, displayName, type ContactListHandle, type ContactSort } from './contact-list';
 import { ContactSearch } from './search';
 import { ContactMergeDialog, type MergeChoice } from './contact-merge-dialog';
-import { holdDelete, useHeldDeletes } from './held-deletes';
+import { holdDelete, useHeldCount, useHeldDeletes } from './held-deletes';
 import { showToast } from '../components/ui/toast';
 import './contacts.css';
 
@@ -213,6 +213,8 @@ export function ContactsPage({ userID, contactID, onSelectContact, query, onQuer
     const scope = { userID, bookID };
     holdDelete({
       ids,
+      // A delete from a Group's list also shrinks that Group.
+      lists: ['book:' + bookID, ...(groupID && bookID === activeBook ? ['group:' + groupID] : [])],
       message: only ? `Deleted ${only.name}` : `Deleted ${selectionLabel(contacts.length)}`,
       send: async () => only
         ? checkResponse(await apiClient.DELETE('/api/v1/contacts/{id}', {
@@ -223,15 +225,14 @@ export function ContactsPage({ userID, contactID, onSelectContact, query, onQuer
           params: { path: { id: bookID } }, keepalive: true,
           body: { action: 'delete', contacts: contacts.map(({ id, if_match }) => ({ id, if_match })) },
         })),
-      sent: () => {
+      sent: async () => {
         for (const id of ids) {
           cache.removeQueries({ queryKey: [...root, 'card', id] });
           cache.removeQueries({ queryKey: [...root, 'vcard', id] });
         }
         void cache.invalidateQueries({ queryKey: [...root, 'list', bookID] });
         void cache.invalidateQueries({ queryKey: [...root, 'search'] });
-        void refreshCounts();
-        void refreshContactGroups(cache, scope);
+        await Promise.all([refreshCounts(), refreshContactGroups(cache, scope)]);
       },
       failed: (failure) => {
         // The selection is not restored: the user may be elsewhere by now, and
@@ -324,7 +325,10 @@ export function ContactsPage({ userID, contactID, onSelectContact, query, onQuer
 
   const { groups } = useBookGroups(groupScope);
   const shownGroup = groupID ? groups.find(({ id }) => id === groupID) : undefined;
-  const shownCount = groupID ? shownGroup?.member_count : sourceBook?.contact_count;
+  const heldCount = useHeldCount();
+  const rawCount = groupID ? shownGroup?.member_count : sourceBook?.contact_count;
+  const shownCount = rawCount === undefined ? undefined
+    : Math.max(0, rawCount - heldCount(groupID ? 'group:' + groupID : 'book:' + activeBook));
   const detailShown = !!(contactID || mode);
   // Back on a phone returns to where the list was. The page scrolls, so its
   // position is noted while the list shows and put back when the card closes.
@@ -359,6 +363,16 @@ export function ContactsPage({ userID, contactID, onSelectContact, query, onQuer
     save.reset();
   }
   const listHandle = useRef<ContactListHandle>(null);
+  // Select mode, or rows checked from their own boxes, swaps the count row for the selection bar.
+  const inSelection = selecting || selection.length > 0;
+  const noDestination = !destinations.length && !books.hasNextPage;
+  const exportSelected = useExportSelectedContacts(selectedIDs);
+  function endSelection() {
+    bulk.reset();
+    merge.reset();
+    setSelection([]);
+    setSelecting(false);
+  }
   // Merge and Copy open from the bar's menu; their dialogs hand focus back to it.
   const moreForSelection = useRef<HTMLButtonElement>(null);
   function refocusMore() {
@@ -441,7 +455,7 @@ export function ContactsPage({ userID, contactID, onSelectContact, query, onQuer
                 onClick={newContact}>New contact</button>}
               {moreMenu}
             </div>}
-            <ContactSearch userID={userID} draft={query} books={addressBooks} setDraft={onQueryChange}
+            <ContactSearch userID={userID} activeBook={activeBook} draft={query} books={addressBooks} setDraft={onQueryChange}
               moreBooks={books.hasNextPage && !books.isFetchingNextPage ? () => void books.fetchNextPage() : undefined}
               selected={contactID} disabled={busy} onSelect={selectSearchHit} onShowing={setSearchShowing}
               placeholder={phone ? 'Search' : undefined}
@@ -457,16 +471,47 @@ export function ContactsPage({ userID, contactID, onSelectContact, query, onQuer
               {readOnlySource && <p>This Address Book is read only. {syncedSource
                 ? 'Its provider does not allow changes, or they are turned off in Settings.'
                 : ''} To change a Contact, select it and copy it to another Address Book.</p>}
-              <div className="contacts-list-meta">
-                {phone && listName && <span className="contacts-list-title">{listName}</span>}
-                <span role="status">{shownCount !== undefined && contactCount(shownCount)}</span>
-                <button type="button" className="contacts-select-toggle" aria-pressed={selecting} disabled={busy || (!selecting && rows.length === 0)}
-                  onClick={() => setSelecting((on) => !on)}>{selecting ? 'Done' : 'Select'}</button>
-                <select aria-label="Sort contacts" value={sort} disabled={busy}
-                  onChange={(e) => setSort(e.target.value === 'last' ? 'last' : 'first')}>
-                  <option value="first">By first name</option><option value="last">By last name</option>
-                </select>
-              </div>
+              {inSelection && !assignmentGroupID ? (
+                <div className="contact-bulk-bar" role="toolbar" aria-label="Selected contacts">
+                  <p role="status">{selection.length ? `${selection.length} selected` : 'Select contacts'}</p>
+                  {writableSource && <AddToGroupMenu scope={groupScope} contactIDs={selectedIDs} disabled={busy}
+                    complete={() => setSelection([])} />}
+                  {writableSource && <IconButton icon={FolderInput} aria-label="Move to address book"
+                    label={noDestination ? 'Create another Address Book to move or copy Contacts.' : 'Move to address book'}
+                    disabled={busy || !selection.length} aria-disabled={noDestination || undefined}
+                    onClick={() => {
+                      if (noDestination) return;
+                      bulk.reset();
+                      setBulkAction('move');
+                    }} />}
+                  {writableSource && <IconButton icon={Trash2} label="Delete" tone="danger" disabled={busy || !selection.length}
+                    onClick={() => { bulk.reset(); setBulkAction('delete'); }} />}
+                  <Menu side="bottom" trigger={<MenuTrigger render={<IconButton ref={moreForSelection} icon={Ellipsis}
+                    label="More for selected contacts" disabled={busy || !selection.length} />} />}>
+                    <MenuItem className="menu-item" disabled={exportSelected.isPending} onClick={() => exportSelected.mutate()}>
+                      Export vCard
+                    </MenuItem>
+                    <MenuItem className="menu-item" disabled={noDestination}
+                      onClick={() => { bulk.reset(); setBulkAction('copy'); }}>
+                      {noDestination ? 'Copy to address book (create another first)' : 'Copy to address book'}
+                    </MenuItem>
+                    {writableSource && selection.length >= 2 && <MenuItem className="menu-item" disabled={!!mode}
+                      onClick={() => { bulk.reset(); merge.reset(); setMergeOpen(true); }}>Merge</MenuItem>}
+                  </Menu>
+                  <button type="button" className="contact-bulk-done" disabled={busy} onClick={endSelection}>Done</button>
+                </div>
+              ) : (
+                <div className="contacts-list-meta">
+                  {phone && listName && <span className="contacts-list-title">{listName}</span>}
+                  <span role="status">{shownCount !== undefined && contactCount(shownCount)}</span>
+                  {!assignmentGroupID && <button type="button" className="contacts-select-toggle" disabled={busy || rows.length === 0}
+                    onClick={() => setSelecting(true)}>Select</button>}
+                  <select aria-label="Sort contacts" value={sort} disabled={busy}
+                    onChange={(e) => setSort(e.target.value === 'last' ? 'last' : 'first')}>
+                    <option value="first">By first name</option><option value="last">By last name</option>
+                  </select>
+                </div>
+              )}
               {assignmentGroupID && (
                 <div className="contact-bulk-assignment">
                   <p role="status">{selection.length ? `${selection.length} selected` : 'Select Contacts to add to the Group.'}</p>
@@ -479,39 +524,6 @@ export function ContactsPage({ userID, contactID, onSelectContact, query, onQuer
                     setSelection([]);
                     setAssignmentGroupID('');
                   }}>Cancel</button>
-                </div>
-              )}
-              {!assignmentGroupID && selection.length > 0 && (
-                <div className="contact-bulk-bar" role="toolbar" aria-label="Selected contacts">
-                  <p role="status">{selection.length} selected</p>
-                  <span className="contact-bulk-break" aria-hidden="true" />
-                  {writableSource && <AddToGroupMenu scope={groupScope} contactIDs={selectedIDs} disabled={busy}
-                    complete={() => setSelection([])} />}
-                  {writableSource && <button type="button" className="contact-bulk-button" aria-label="Move to address book"
-                    disabled={busy || (!destinations.length && !books.hasNextPage)}
-                    onClick={() => { bulk.reset(); setBulkAction('move'); }}>
-                    <FolderInput size={15} aria-hidden="true" />Move
-                  </button>}
-                  <ExportSelectedContacts ids={selectedIDs} disabled={busy} />
-                  {writableSource && <button type="button" className="contact-bulk-button" data-tone="danger" disabled={busy}
-                    onClick={() => { bulk.reset(); setBulkAction('delete'); }}>
-                    <Trash2 size={15} aria-hidden="true" />Delete
-                  </button>}
-                  <Menu side="bottom" trigger={<MenuTrigger ref={moreForSelection} className="ui-icon-button" aria-label="More for selected contacts">
-                    <Ellipsis size={17} aria-hidden="true" />
-                  </MenuTrigger>}>
-                    <MenuItem className="menu-item" disabled={busy || (!destinations.length && !books.hasNextPage)}
-                      onClick={() => { bulk.reset(); setBulkAction('copy'); }}>Copy to address book</MenuItem>
-                    {writableSource && selection.length >= 2 && <MenuItem className="menu-item" disabled={busy || !!mode}
-                      onClick={() => { bulk.reset(); merge.reset(); setMergeOpen(true); }}>Merge</MenuItem>}
-                  </Menu>
-                  <IconButton icon={X} label="Clear selection" disabled={busy} onClick={() => {
-                    bulk.reset();
-                    merge.reset();
-                    setSelection([]);
-                  }} />
-                  {!destinations.length && !books.hasNextPage &&
-                    <p className="contact-bulk-note">Create another Address Book to {writableSource ? 'move or copy' : 'copy'} Contacts.</p>}
                 </div>
               )}
               {list.isSuccess && rows.length === 0 && (groupID

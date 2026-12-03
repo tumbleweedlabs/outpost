@@ -45,41 +45,51 @@ test('searches Email from the / field with filters and from the Command Palette'
   await expect(results.getByRole('button', { name: /Old permit draft/ })).toHaveCount(0);
   await expect(results.getByRole('button', { name: /Quarterly permit renewal/ }).locator('mark').first()).toHaveText(/permit/i);
 
-  // Filters add and remove operators in the query text.
+  // Filters add and remove operators in the query, shown as chips rather
+  // than as text in the box.
   const filterButton = listPane.getByRole('button', { name: 'Filter', exact: true });
   const chips = page.getByTestId('mail-filter');
   await filterButton.click();
   await chips.getByRole('checkbox', { name: 'Include Trash and Spam' }).check();
-  await expect(search).toHaveValue('permit in:anywhere');
+  await expect(search).toHaveValue('permit');
+  await expect(page).toHaveURL((url) => url.searchParams.get('q') === 'permit in:anywhere');
+  await expect(listPane.getByRole('list', { name: 'Filters in use' }).getByRole('button')).toHaveText(['Include Trash and Spam']);
   await expect(results.getByRole('status')).toHaveText('3 matching messages');
   await expect(results.getByRole('button', { name: /Old permit draft/ })).toBeVisible();
   await chips.getByRole('checkbox', { name: 'Include Trash and Spam' }).uncheck();
   await chips.getByRole('checkbox', { name: 'Flagged' }).check();
-  await expect(search).toHaveValue('permit is:flagged');
+  await expect(search).toHaveValue('permit');
+  await expect(listPane.getByRole('list', { name: 'Filters in use' }).getByRole('button')).toHaveText(['Flagged']);
   await expect(results.getByRole('status')).toHaveText('1 matching message');
   await expect(results.getByRole('button', { name: /Workshop lunch/ })).toBeVisible();
   await page.keyboard.press('Escape');
   await expect(chips).toBeHidden();
 
   // Operators typed by hand work too, and a result opens in the reading pane.
+  await listPane.getByRole('button', { name: 'Remove filter: Flagged' }).click();
   await search.fill('from:samira hazelnut');
   await expect(results.getByRole('status')).toHaveText('1 matching message');
   await results.getByRole('button', { name: /Quarterly permit renewal/ }).click();
   await expect(readingPane.getByRole('heading', { name: 'Quarterly permit renewal', exact: true })).toBeVisible();
 
-  // An unread result stays open after reading it takes it out of is:unread.
+  // A filter typed by hand becomes a chip. An unread result stays open
+  // after reading it takes it out of is:unread.
   await search.fill('is:unread');
+  await expect(search).toHaveValue('');
+  await expect(listPane.getByRole('list', { name: 'Filters in use' }).getByRole('button')).toHaveText(['Unread']);
   await results.getByRole('button', { name: /Workshop lunch/ }).click();
   await expect(readingPane.getByRole('heading', { name: 'Workshop lunch', exact: true })).toBeVisible();
   await readingPane.getByRole('button', { name: 'Mark read', exact: true }).click();
-  await expect(listPane.getByRole('status')).toHaveText('No messages match this search.');
+  await expect(listPane.getByRole('status')).toHaveText('No messages here match these filters.');
   await expect(readingPane.getByRole('heading', { name: 'Workshop lunch', exact: true })).toBeVisible();
+  await listPane.getByRole('button', { name: 'Remove filter: Unread' }).click();
 
   // Filters leave quoted phrases alone.
   await search.fill('"is:flagged permit"');
   await filterButton.click();
   await chips.getByRole('checkbox', { name: 'Flagged' }).check();
-  await expect(search).toHaveValue('"is:flagged permit" is:flagged');
+  await expect(search).toHaveValue('"is:flagged permit"');
+  await expect(page).toHaveURL((url) => url.searchParams.get('q') === '"is:flagged permit" is:flagged');
   await chips.getByRole('checkbox', { name: 'Flagged' }).uncheck();
   await expect(search).toHaveValue('"is:flagged permit"');
   await page.keyboard.press('Escape');
@@ -193,7 +203,9 @@ test('keeps search and filters in one row above the list, with Trash and Spam on
   // Sync share one row, and nothing sits left of the name.
   const header = listPane.locator('.mail-list-header');
   const search = listPane.getByRole('searchbox', { name: 'Search mail' });
-  await expect(search).toHaveAttribute('placeholder', 'Search mail');
+  // At rest the box is narrow, so its placeholder is one short word.
+  await expect(search).toHaveAttribute('placeholder', 'Search');
+  expect(await search.evaluate((input: HTMLInputElement) => input.scrollWidth <= input.clientWidth)).toBe(true);
   const heading = listPane.getByRole('heading', { name: 'Inbox', exact: true });
   await expect(heading).toBeVisible();
   await expect(header.locator('.mail-list-count')).toHaveText('1 unread');
@@ -246,22 +258,31 @@ test('keeps search and filters in one row above the list, with Trash and Spam on
   await page.keyboard.press('Escape');
   await expect(filters).toBeHidden();
 
-  // Unread from Filter shows as a removable chip under the header, and the
-  // result count stays in view.
+  // Unread from Filter shows only as a removable chip under the header, the
+  // Filter button shows it is on, and the result count stays in view. The
+  // list stays the Inbox: its name and count stay, rows leave out their
+  // folder, and today's mail keeps its time.
+  await expect(filter).not.toHaveAttribute('data-active');
   await filter.click();
   await filters.getByRole('checkbox', { name: 'Unread' }).check();
   await page.keyboard.press('Escape');
-  await expect(search).toHaveValue('is:unread');
+  await expect(search).toHaveValue('');
+  await expect(filter).toHaveAttribute('data-active');
   const inUse = listPane.getByRole('list', { name: 'Filters in use' });
   await expect(inUse.getByRole('button')).toHaveText(['Unread']);
   const results = page.getByTestId('mail-search-results');
   await expect(results.getByRole('status')).toHaveText('1 matching message');
+  await expect(heading).toBeVisible();
+  await expect(header.locator('.mail-list-count')).toHaveText('1 unread');
+  await expect(results.locator('.mail-search-folder')).toHaveCount(0);
+  await expect(results.locator('.mail-message-row time').first()).toHaveText(/\d:\d\d/);
   await expect(results.getByRole('status')).toBeInViewport();
   expect((await inUse.boundingBox())!.y).toBeGreaterThanOrEqual(headerBox.y + headerBox.height - 1);
   await expect(results.getByRole('button', { name: /Your November invoice/ })).toBeVisible();
   await inUse.getByRole('button', { name: 'Remove filter: Unread' }).click();
   await expect(search).toHaveValue('');
   await expect(inUse).toHaveCount(0);
+  await expect(filter).not.toHaveAttribute('data-active');
   await expect(results).toHaveCount(0);
 
   // The search has exactly one clear button.
@@ -275,6 +296,7 @@ test('keeps search and filters in one row above the list, with Trash and Spam on
   await expect(results.getByRole('status')).toHaveText('3 matching messages');
   await page.keyboard.press('Escape');
   await expect(inUse.getByRole('button')).toHaveText(['Include Trash and Spam']);
+  await expect(search).toHaveValue('invoice');
   await inUse.getByRole('button', { name: 'Remove filter: Include Trash and Spam' }).click();
   await expect(search).toHaveValue('invoice');
   await expect(inUse).toHaveCount(0);
