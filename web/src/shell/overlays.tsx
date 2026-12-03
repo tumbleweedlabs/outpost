@@ -2,7 +2,7 @@ import { skipToken, useQuery } from '@tanstack/react-query';
 import { useNavigate } from '@tanstack/react-router';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Combobox } from '@base-ui/react/combobox';
-import { ArrowUpRight, BookOpen, CalendarDays, Command, ContactRound, File, Folder, Mail, Search } from 'lucide-react';
+import { ArrowUpRight, BookOpen, CalendarDays, Command, ContactRound, File, Folder, Mail, Search, X } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
 import { formatDate, preferredCalendarClock, validateCalendarSearch } from '../calendar/dates';
 import { calendarResultLocation, searchCalendarRequest } from '../calendar/search';
@@ -29,11 +29,15 @@ export interface PaletteEntry {
 
 const paletteLimit = 5;
 
-export function CommandPalette({ entries, userID, canSearchDrive, canSearchContacts, canSearchCalendar, canSearchMail, calendarTimezone, close }: {
+export function CommandPalette({ entries, userID, canSearchDrive, canSearchContacts, canSearchCalendar, canSearchMail, calendarTimezone, scope: openedIn, close }: {
   entries: PaletteEntry[]; userID: string; canSearchDrive: boolean; canSearchContacts: boolean; canSearchCalendar: boolean; canSearchMail: boolean;
-  calendarTimezone?: string; close: () => void;
+  calendarTimezone?: string;
+  /** Opened from Mail, it searches Mail until the User removes the scope. */
+  scope?: 'mail';
+  close: () => void;
 }) {
   const [search, setSearch] = useState('');
+  const [scope, setScope] = useState(openedIn === 'mail' && canSearchMail ? openedIn : undefined);
   const [settledQuery, setSettledQuery] = useState('');
   const input = useRef<HTMLInputElement>(null);
   const navigate = useNavigate();
@@ -47,9 +51,10 @@ export function CommandPalette({ entries, userID, canSearchDrive, canSearchConta
     ...(canSearchCalendar ? ['calendar'] : []),
   ];
   const candidate = term.match(/^(mail|drive|notes|contacts|calendar):/i)?.[1]?.toLowerCase();
-  const pillar = candidate && searchablePillars.includes(candidate) ? candidate : undefined;
-  const q = term.slice(commandsOnly ? 1 : pillar ? pillar.length + 1 : 0).trim();
-  const local = pillar ? [] : entries.filter(({ label, kind }) =>
+  const typedPillar = candidate && searchablePillars.includes(candidate) ? candidate : undefined;
+  const pillar = typedPillar ?? (commandsOnly ? undefined : scope);
+  const q = term.slice(commandsOnly ? 1 : typedPillar ? typedPillar.length + 1 : 0).trim();
+  const local = typedPillar || (pillar && q) ? [] : entries.filter(({ label, kind }) =>
     (!commandsOnly || kind === 'command') && label.toLowerCase().includes(q.toLowerCase()));
   const searching = canSearch && !commandsOnly && q !== '';
   const ready = searching && q === settledQuery;
@@ -191,7 +196,7 @@ export function CommandPalette({ entries, userID, canSearchDrive, canSearchConta
     calendarQ && calendar.isError ? 'Could not search Calendar.' : '',
     mailQ && mail.isError ? 'Could not search Email.' : '',
   ].filter(Boolean).join(' ');
-  const emptyText = pillar && !q ? 'Enter a search term' : 'No matches';
+  const emptyText = typedPillar && !q ? 'Enter a search term' : 'No matches';
 
   return (
     <Dialog title="Search and commands" testID="command-palette" close={close} initialFocus={input}>
@@ -205,13 +210,21 @@ export function CommandPalette({ entries, userID, canSearchDrive, canSearchConta
         }}>
         <div className="palette-field">
           <Search size={18} aria-hidden="true" />
+          {scope && !typedPillar && !commandsOnly && (
+            <button type="button" className="palette-scope" aria-label="Searching Mail only. Search everything instead"
+              onClick={() => { setScope(undefined); input.current?.focus(); }}>
+              Mail <X size={12} aria-hidden="true" />
+            </button>
+          )}
           <Combobox.Input ref={input} aria-label="Search and commands" data-testid="command-input" maxLength={1024}
-            placeholder="Search or type > for commands"
+            placeholder={scope ? 'Search mail, or type > for commands' : 'Search or type > for commands'}
             aria-description={canSearch
               ? `Use ${searchablePillars.map((name) => name + ':').join(', ')} to search one pillar. Type > for commands.`
               : 'Type > for commands.'}
             onKeyDown={(event) => {
               if (event.key === 'Enter' && event.nativeEvent.isComposing) event.preventBaseUIHandler();
+              // Backspace in an empty field drops the Mail scope.
+              if (event.key === 'Backspace' && scope && search === '') setScope(undefined);
             }} />
         </div>
         <div className="palette-empty" role="status">{errorText}</div>
