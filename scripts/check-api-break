@@ -1,0 +1,99 @@
+#!/usr/bin/env bash
+# Checks the OpenAPI contract for breaking changes using oasdiff.
+#
+# Before the v1.0.0 tag exists, reports changes against --base without failing
+# on breaking changes. Once refs/tags/v1.0.0 exists, compares against v1.0.0
+# and fails on any breaking change (--fail-on ERR). Run with `make oasdiff`.
+set -euo pipefail
+
+readonly oasdiff_version="v1.41.0"
+readonly lock_tag="v1.0.0"
+
+base="origin/master"
+spec="api/openapi.json"
+
+die() {
+    printf 'check-api-break: %s\n' "$*" >&2
+    exit 1
+}
+
+usage() {
+    cat >&2 <<'EOF'
+Usage: scripts/check-api-break [--base <git-ref>] [--spec <path>]
+
+Compares the working-tree OpenAPI contract against a git baseline:
+  - When tag v1.0.0 exists: compares against refs/tags/v1.0.0 and fails on
+    breaking changes (--fail-on ERR).
+  - Before tag v1.0.0 exists: reports changes against --base (default
+    origin/master) without failing on breaking changes.
+EOF
+}
+
+while (($# > 0)); do
+    case "$1" in
+        --base)
+            (($# >= 2)) || {
+                echo "check-api-break: --base requires a value" >&2
+                usage
+                exit 2
+            }
+            base=$2
+            shift 2
+            ;;
+        --spec)
+            (($# >= 2)) || {
+                echo "check-api-break: --spec requires a value" >&2
+                usage
+                exit 2
+            }
+            spec=$2
+            shift 2
+            ;;
+        -h | --help)
+            usage
+            exit 0
+            ;;
+        *)
+            printf 'check-api-break: unexpected argument: %s\n' "$1" >&2
+            usage
+            exit 2
+            ;;
+    esac
+done
+
+repo_root=$(git rev-parse --show-toplevel) || die "not inside a git repository"
+cd -- "$repo_root"
+
+[[ -f $spec ]] || die "missing OpenAPI contract: $spec"
+
+if git rev-parse --verify --quiet "refs/tags/${lock_tag}^{commit}" >/dev/null; then
+    if ! git cat-file -e "refs/tags/${lock_tag}:${spec}" 2>/dev/null; then
+        die "tag ${lock_tag} does not contain ${spec}"
+    fi
+    if [[ $base != "$lock_tag" && $base != "refs/tags/$lock_tag" ]]; then
+        printf 'API break gate: tag %s exists; failing on breaking changes against %s (ignoring --base %s)\n' "$lock_tag" "$lock_tag" "$base"
+    else
+        printf 'API break gate: tag %s exists; failing on breaking changes against %s\n' "$lock_tag" "$lock_tag"
+    fi
+    exec go run "github.com/oasdiff/oasdiff@${oasdiff_version}" breaking \
+        --allow-external-refs=false \
+        --fail-on ERR \
+        "refs/tags/${lock_tag}:${spec}" \
+        "$spec"
+fi
+
+git cat-file -e "${base}^{commit}" 2>/dev/null || die "unknown base ref: ${base}"
+if ! git cat-file -e "${base}:${spec}" 2>/dev/null; then
+    printf 'No OpenAPI contract at %s to compare\n' "$base"
+    exit 0
+fi
+
+printf 'API break gate: tag %s does not exist; reporting changes against %s (advisory)\n' "$lock_tag" "$base"
+status=0
+go run "github.com/oasdiff/oasdiff@${oasdiff_version}" breaking \
+    --allow-external-refs=false \
+    "${base}:${spec}" \
+    "$spec" || status=$?
+if ((status != 0)); then
+    printf 'API break gate (advisory): oasdiff exited %d; ignoring before tag %s\n' "$status" "$lock_tag" >&2
+fi
