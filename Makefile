@@ -220,6 +220,36 @@ test-check-api-break:
 test-release-upgrade:
 	python3 -I scripts/test-release-upgrade.test.py
 
+.PHONY: check-deploy test-check-deploy test-check-binary check-packaging
+
+# Validates deploy/docker-compose.yml and the systemd units, skipping a
+# validator this machine lacks (the release workflow passes --strict).
+check-deploy:
+	scripts/check-deploy
+
+# Lints scripts/check-deploy and runs it against stand-in validators, then
+# against deploy/ with whichever real validators are installed.
+test-check-deploy:
+	scripts/check-deploy.test.sh
+
+# Lints scripts/check-binary and scripts/test-docker.sh, and runs check-binary
+# against a stand-in outpost.
+test-check-binary:
+	scripts/check-binary.test.sh
+
+# The release packaging checks (release.yml, job `packaging`) for this
+# machine's own target: the static binary starts and passes `outpost doctor`,
+# the deploy files validate, and the image passes the Docker smoke with both
+# Compose files. Needs Docker Compose, curl and jq.
+check-packaging:
+	@out=$$(mktemp -d); trap 'rm -rf -- "$$out"' EXIT; \
+		target=$$(go env GOOS)/$$(go env GOARCH); \
+		scripts/build-release --tag v0.0.0-dev.local --out "$$out" --targets "$$target" --skip-notices --skip-checksums && \
+		scripts/check-binary --target "$$target" --version 0.0.0-dev.local "$$out/outpost-v0.0.0-dev.local-$${target%/*}-$${target#*/}.tar.gz" && \
+		scripts/check-deploy && \
+		bash scripts/test-docker.sh --compose dev && \
+		bash scripts/test-docker.sh --compose reference
+
 # Lints every GitHub Actions workflow under .github/workflows/.
 lint-workflows:
 	@command -v actionlint >/dev/null 2>&1 || { echo "actionlint is required (install with 'brew install actionlint')" >&2; exit 1; }
@@ -251,6 +281,8 @@ ci-contract-checks:
 	$(MAKE) test-check-vulns
 	$(MAKE) test-check-api-break
 	$(MAKE) test-release-upgrade
+	$(MAKE) test-check-deploy
+	$(MAKE) test-check-binary
 	$(MAKE) check-openapi
 	$(MAKE) check-config-docs
 	npm --prefix web test
