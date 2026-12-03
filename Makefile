@@ -45,6 +45,19 @@ build-release:
 	@test -n "$(TAG)" || { echo "Usage: make build-release TAG=v1.0.0-rc.1 [OUT=<dir>] [TARGETS=<os/arch,...>]" >&2; exit 2; }
 	scripts/build-release --tag "$(TAG)" $(if $(OUT),--out "$(OUT)") $(if $(TARGETS),--targets "$(TARGETS)")
 
+# Seeded-Workspace load gate (ADR-0017) against this machine's release binary.
+# Release candidates run it in release.yml; this runs it by hand. Pass flags
+# with LOADGATE_ARGS (for example LOADGATE_ARGS=-record).
+.PHONY: load-gate
+LOADGATE_TAG := v0.0.0-dev.loadgate
+LOADGATE_TARGET = $(shell go env GOOS)-$(shell go env GOARCH)
+load-gate:
+	scripts/build-release --tag $(LOADGATE_TAG) --targets $(subst -,/,$(LOADGATE_TARGET)) --skip-notices --skip-checksums --out bin/loadgate
+	tar -xzf bin/loadgate/outpost-$(LOADGATE_TAG)-$(LOADGATE_TARGET).tar.gz -C bin/loadgate
+	CGO_ENABLED=0 go build -trimpath -o bin/loadgate/ ./cmd/outpost-fakemail ./cmd/outpost-seed ./cmd/outpost-loadgate
+	bin/loadgate/outpost-loadgate -outpost bin/loadgate/outpost-$(LOADGATE_TAG)-$(LOADGATE_TARGET)/outpost \
+		-fakemail bin/loadgate/outpost-fakemail -seed bin/loadgate/outpost-seed $(LOADGATE_ARGS)
+
 test-smoke: build-binary
 	npm --prefix web run test:e2e
 
