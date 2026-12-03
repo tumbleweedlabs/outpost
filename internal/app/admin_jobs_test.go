@@ -1,0 +1,479 @@
+package app_test
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/tumbleweedlabs/outpost/internal/adminstream"
+	"github.com/tumbleweedlabs/outpost/internal/httpapi"
+	"github.com/tumbleweedlabs/outpost/internal/jobs"
+	"github.com/tumbleweedlabs/outpost/internal/testutil"
+)
+
+const (
+	adminJobsAPIPath       = "/api/v1/admin/jobs"
+	adminJobQueuesAPIPath  = "/api/v1/admin/jobs/queues"
+	adminAuditLogAPIPath   = "/api/v1/admin/audit-log"
+)
+
+func init() {
+	registerAdminContentCheck("admin_jobs", func(t *testing.T, f adminContentFixture) []byte {
+		// Plant a failed job in Alice's Workspace whose payload and raw error
+		// contain Alice's private Workspace markers, plus open the Admin stream
+		// and cancel a queued job so a live job.updated frame is scanned too.
+		payloadJSON, err := json.Marshal(map[string]string{
+			"folder":  f.markers.FolderName,
+			"file":    f.markers.FileName,
+			"account": f.markers.MailAccountName,
+			"host":    f.markers.MailHost,
+			"subject": f.markers.MailSubject,
+			"address": f.markers.Address,
+			"query":   f.markers.SearchQuery,
+		})
+		if err != nil {
+			t.Fatalf("marshal marker payload: %v", err)
+		}
+		// Seed realistic unquoted IMAP errors (matching mail/sync.go & draft_sync.go)
+		// alongside multi-marker errors so the privacy check proves bare folder/account
+		// names never leak into Admin job listings or streams.
+		rawErrors := []string{
+			fmt.Sprintf(
+				`dial tcp: lookup %s: open /var/lib/outpost/storage/users/alice/Files/%s for %s syncing folder "%s" subject "%s" account "%s" query "%s"`,
+				f.markers.MailHost,
+				f.markers.FileName,
+				f.markers.Address,
+				f.markers.FolderName,
+				f.markers.MailSubject,
+				f.markers.MailAccountName,
+				f.markers.SearchQuery,
+			),
+			fmt.Sprintf("examine %s: NO [NONEXISTENT] Unknown Mailbox", f.markers.FolderName),
+			fmt.Sprintf("uid search %s: i/o timeout", f.markers.MailSubject),
+			fmt.Sprintf("select %s: EOF", f.markers.MailAccountName),
+		}
+		for _, rawErr := range rawErrors {
+			failedJob, err := f.ti.Jobs.Enqueue(t.Context(), jobs.EnqueueInput{
+				WorkspaceID: f.alice.WorkspaceID,
+				Pool:        jobs.PoolIO,
+				Kind:        "mail.sync",
+				Payload:     payloadJSON,
+				RunAt:       f.ti.Clock.Now().Add(time.Hour),
+			})
+			if err != nil {
+				t.Fatalf("enqueue marker failed job: %v", err)
+			}
+			if _, err := f.ti.DB.Writer().ExecContext(
+				t.Context(),
+				`UPDATE jobs SET status = 'failed', attempts = 1, max_attempts = 1, last_error = ? WHERE id = ?`,
+				rawErr, failedJob.ID,
+			); err != nil {
+				t.Fatalf("seed failed marker job: %v", err)
+			}
+		}
+
+		// Subscribe to Admin stream, enqueue and cancel a queued job with
+		// marker payload, and collect the streamed job.updated frame.
+		streamCtx, cancelStream := context.WithCancel(t.Context())
+		defer cancelStream()
+		streamResp, reader := openSSEWithCookie(t, f.ti, streamCtx, adminEventsPath, f.adminCookie)
+		defer streamResp.Body.Close()
+
+		queuedJob, err := f.ti.Jobs.Enqueue(t.Context(), jobs.EnqueueInput{
+			WorkspaceID: f.alice.WorkspaceID,
+			Pool:        jobs.PoolMaintenance,
+			Kind:        "drive.search.extract",
+			Payload:     payloadJSON,
+			RunAt:       f.ti.Clock.Now().Add(2 * time.Hour),
+		})
+		if err != nil {
+			t.Fatalf("enqueue marker queued job: %v", err)
+		}
+		cancelResp, cancelBody := doJSONReq(
+			t, f.ti, http.MethodPost,
+			adminJobsAPIPath+"/"+queuedJob.ID+"/cancel",
+			nil, f.adminCookie, sameOriginHeaders(f.ti),
+		)
+		assertAccountStatus(t, cancelResp, cancelBody, http.StatusOK, "")
+
+		var out bytes.Buffer
+		out.Write(f.getAdmin(t, adminJobQueuesAPIPath))
+		out.WriteByte('\n')
+		out.Write(f.getAdmin(t, adminJobsAPIPath))
+		out.WriteByte('\n')
+		out.Write(f.getAdmin(t, adminJobsAPIPath+"?status=failed"))
+		out.WriteByte('\n')
+		out.Write(cancelBody)
+		out.WriteByte('\n')
+
+		for {
+			ev, err := readAdminSSEEvent(reader)
+			if err != nil {
+				t.Fatalf("read admin stream for jobs privacy check: %v", err)
+			}
+			out.WriteString(ev.Raw)
+			if ev.Event == adminstream.EventJobUpdated && strings.Contains(ev.Data, queuedJob.ID) && strings.Contains(ev.Data, `"cancelled"`) {
+				break
+			}
+		}
+		return out.Bytes()
+	})
+}
+
+func waitForAdminJobEvent(t *testing.T, br *bufio.Reader, jobID, wantStatus string) httpapi.AdminJobUpdatedEvent {
+	t.Helper()
+	for {
+		ev, err := readAdminSSEEvent(br)
+		if err != nil {
+			t.Fatalf("waiting for job.updated (%s -> %s): %v", jobID, wantStatus, err)
+		}
+		if ev.Event != adminstream.EventJobUpdated {
+			continue
+		}
+		var payload httpapi.AdminJobUpdatedEvent
+		if err := json.Unmarshal([]byte(ev.Data), &payload); err != nil {
+			t.Fatalf("decode job.updated %q: %v", ev.Data, err)
+		}
+		if payload.Job.ID == jobID && payload.Job.Status == wantStatus {
+			return payload
+		}
+	}
+}
+
+func TestAdminJobsCountsListRetryCancelAndAudit(t *testing.T) {
+	t.Parallel()
+
+	var failFlaky atomic.Bool
+	failFlaky.Store(true)
+	var flakyRuns atomic.Int32
+	runningStarted := make(chan struct{})
+	runningCheckpoint := make(chan struct{})
+
+	f := newIsolationFixture(t, testutil.WithJobRegistrar(func(m *jobs.Manager) error {
+		if err := m.Register("test.admin_flaky", jobs.PoolIO, func(_ context.Context, _ jobs.RunContext) error {
+			flakyRuns.Add(1)
+			if failFlaky.Load() {
+				return jobs.Permanent(errors.New(
+					`dial tcp: lookup imap.secret-host.invalid: auth failed password=top-secret-pw token=tok_secret999 for alice@secret-host.invalid on /var/lib/outpost/users/alice/Files/taxes.pdf`,
+				))
+			}
+			return nil
+		}); err != nil {
+			return err
+		}
+		if err := m.Register("test.admin_running", jobs.PoolIO, func(ctx context.Context, rc jobs.RunContext) error {
+			close(runningStarted)
+			<-runningCheckpoint
+			if rc.CancelRequested() {
+				return rc.UpdateProgress(ctx, []byte(`{"step":2}`))
+			}
+			return nil
+		}); err != nil {
+			return err
+		}
+		return m.Register("test.admin_maint_wait", jobs.PoolMaintenance, func(_ context.Context, _ jobs.RunContext) error {
+			return nil
+		})
+	}))
+
+	// Open dedicated Admin stream and Bob's per-User stream.
+	adminCtx, adminCancel := context.WithCancel(t.Context())
+	defer adminCancel()
+	adminResp, adminReader := openSSEWithCookie(t, f.ti, adminCtx, adminEventsPath, f.adminCookie)
+	defer adminResp.Body.Close()
+
+	bobCtx, bobCancel := context.WithCancel(t.Context())
+	defer bobCancel()
+	bobResp, bobReader := openSSEWithCookie(t, f.ti, bobCtx, "/api/v1/events", f.bobCookie)
+	defer bobResp.Body.Close()
+
+	// 1. Enqueue an Instance-wide job that fails with secrets and private paths in its error/payload.
+	failedJob, err := f.ti.Jobs.Enqueue(t.Context(), jobs.EnqueueInput{
+		Pool:        jobs.PoolIO,
+		Kind:        "test.admin_flaky",
+		Payload:     json.RawMessage(`{"secret_payload":"do-not-expose-payload-marker"}`),
+		MaxAttempts: 1,
+	})
+	if err != nil {
+		t.Fatalf("Enqueue failed job: %v", err)
+	}
+
+	failedEv := waitForAdminJobEvent(t, adminReader, failedJob.ID, "failed")
+	if failedEv.Job.Kind != "test.admin_flaky" || failedEv.Job.Queue != "io" || failedEv.Job.Attempts != 1 {
+		t.Fatalf("unexpected failed job event: %+v", failedEv.Job)
+	}
+	if failedEv.Job.ErrorSummary == nil || !strings.Contains(*failedEv.Job.ErrorSummary, "[REDACTED]") {
+		t.Fatalf("expected redacted error summary on stream, got %v", failedEv.Job.ErrorSummary)
+	}
+	rawEvBytes, _ := json.Marshal(failedEv)
+	for _, secret := range []string{"do-not-expose-payload-marker", "top-secret-pw", "tok_secret999", "imap.secret-host.invalid", "alice@secret-host.invalid", "taxes.pdf"} {
+		if strings.Contains(string(rawEvBytes), secret) {
+			t.Fatalf("Admin stream job.updated leaked %q: %s", secret, rawEvBytes)
+		}
+	}
+
+	// Verify per-queue counts via dedicated queues endpoint and main list endpoint.
+	resp, body := doJSONReq(t, f.ti, http.MethodGet, adminJobQueuesAPIPath, nil, f.adminCookie, nil)
+	assertAccountStatus(t, resp, body, http.StatusOK, "")
+	if cc := resp.Header.Get("Cache-Control"); cc != "no-store" {
+		t.Fatalf("queues Cache-Control = %q, want no-store", cc)
+	}
+	queuesResp := decodeIsolation[httpapi.AdminJobQueuesResponse](t, body)
+	findQueue := func(queues []httpapi.AdminJobQueueCounts, name string) httpapi.AdminJobQueueCounts {
+		t.Helper()
+		for _, q := range queues {
+			if q.Queue == name {
+				return q
+			}
+		}
+		t.Fatalf("queue %q not found in %+v", name, queues)
+		return httpapi.AdminJobQueueCounts{}
+	}
+	if ioQ := findQueue(queuesResp.Queues, "io"); ioQ.Failed != 1 {
+		t.Fatalf("io failed count = %d, want 1 (%+v)", ioQ.Failed, ioQ)
+	}
+
+	resp, body = doJSONReq(t, f.ti, http.MethodGet, adminJobsAPIPath+"?status=failed", nil, f.adminCookie, nil)
+	assertAccountStatus(t, resp, body, http.StatusOK, "")
+	if cc := resp.Header.Get("Cache-Control"); cc != "no-store" {
+		t.Fatalf("list Cache-Control = %q, want no-store", cc)
+	}
+	for _, forbidden := range []string{"do-not-expose-payload-marker", "top-secret-pw", "tok_secret999", "imap.secret-host.invalid", "taxes.pdf", `"payload"`, `"workspace_id"`} {
+		if strings.Contains(string(body), forbidden) {
+			t.Fatalf("GET %s leaked %q: %s", adminJobsAPIPath, forbidden, body)
+		}
+	}
+	listResp := decodeIsolation[httpapi.AdminJobsPage](t, body)
+	if len(listResp.Items) != 1 || listResp.Items[0].ID != failedJob.ID {
+		t.Fatalf("failed list = %+v, want [%s]", listResp.Items, failedJob.ID)
+	}
+	if listResp.Items[0].CreatedAt.IsZero() || listResp.Items[0].UpdatedAt.IsZero() || listResp.Items[0].RunAt.IsZero() {
+		t.Fatalf("expected populated timestamps on AdminJob: %+v", listResp.Items[0])
+	}
+
+	// 2. Retry validation and idempotency.
+	badHeaders := sameOriginHeaders(f.ti)
+	badHeaders["Idempotency-Key"] = "not-a-valid-uuid"
+	resp, body = doJSONReq(t, f.ti, http.MethodPost, adminJobsAPIPath+"/"+failedJob.ID+"/retry", nil, f.adminCookie, badHeaders)
+	assertAccountStatus(t, resp, body, http.StatusUnprocessableEntity, "invalid_idempotency_key")
+
+	// Allow the retried job to succeed and retry with a valid Idempotency-Key.
+	failFlaky.Store(false)
+	retryKey := uuid.NewString()
+	retryHeaders := sameOriginHeaders(f.ti)
+	retryHeaders["Idempotency-Key"] = retryKey
+	resp, body = doJSONReq(t, f.ti, http.MethodPost, adminJobsAPIPath+"/"+failedJob.ID+"/retry", nil, f.adminCookie, retryHeaders)
+	assertAccountStatus(t, resp, body, http.StatusOK, "")
+	retried := decodeIsolation[httpapi.AdminJob](t, body)
+	if retried.Status != "queued" || retried.ErrorSummary != nil {
+		t.Fatalf("retry response = %+v, want queued with nil error_summary", retried)
+	}
+
+	// Observe the retried job finish on the Admin stream without reloading.
+	succeededEv := waitForAdminJobEvent(t, adminReader, failedJob.ID, "succeeded")
+	if ioQ := findQueue(succeededEv.Queues, "io"); ioQ.Failed != 0 {
+		t.Fatalf("io failed count after retry = %d, want 0", ioQ.Failed)
+	}
+	if flakyRuns.Load() != 2 {
+		t.Fatalf("flakyRuns = %d, want 2", flakyRuns.Load())
+	}
+
+	// Replaying the exact same Idempotency-Key returns the cached 200 OK without re-running.
+	resp, replayBody := doJSONReq(t, f.ti, http.MethodPost, adminJobsAPIPath+"/"+failedJob.ID+"/retry", nil, f.adminCookie, retryHeaders)
+	assertAccountStatus(t, resp, replayBody, http.StatusOK, "")
+	if string(replayBody) != string(body) {
+		t.Fatalf("idempotent replay body = %s, want %s", replayBody, body)
+	}
+	if flakyRuns.Load() != 2 {
+		t.Fatalf("idempotent replay re-executed job: flakyRuns = %d", flakyRuns.Load())
+	}
+
+	// Reusing the same Idempotency-Key with a different body fails with 422.
+	resp, errBody := doJSONReq(t, f.ti, http.MethodPost, adminJobsAPIPath+"/"+failedJob.ID+"/retry", map[string]any{"extra": true}, f.adminCookie, retryHeaders)
+	assertAccountStatus(t, resp, errBody, http.StatusUnprocessableEntity, "idempotency_key_reused")
+
+	// Retrying the now-succeeded job with a fresh key fails with 409.
+	freshHeaders := sameOriginHeaders(f.ti)
+	freshHeaders["Idempotency-Key"] = uuid.NewString()
+	resp, errBody = doJSONReq(t, f.ti, http.MethodPost, adminJobsAPIPath+"/"+failedJob.ID+"/retry", nil, f.adminCookie, freshHeaders)
+	assertAccountStatus(t, resp, errBody, http.StatusConflict, "job_not_retryable")
+
+	// Unknown job ID returns 404.
+	resp, errBody = doJSONReq(t, f.ti, http.MethodPost, adminJobsAPIPath+"/job_00000000-0000-7000-8000-000000000000/retry", nil, f.adminCookie, sameOriginHeaders(f.ti))
+	assertAccountStatus(t, resp, errBody, http.StatusNotFound, "not_found")
+
+	// 3. Cancel a queued job.
+	queuedJob, err := f.ti.Jobs.Enqueue(t.Context(), jobs.EnqueueInput{
+		Pool:  jobs.PoolMaintenance,
+		Kind:  "test.admin_maint_wait",
+		RunAt: f.ti.Clock.Now().Add(time.Hour),
+	})
+	if err != nil {
+		t.Fatalf("Enqueue queuedJob: %v", err)
+	}
+	resp, body = doJSONReq(t, f.ti, http.MethodPost, adminJobsAPIPath+"/"+queuedJob.ID+"/cancel", nil, f.adminCookie, sameOriginHeaders(f.ti))
+	assertAccountStatus(t, resp, body, http.StatusOK, "")
+	cancelledQueued := decodeIsolation[httpapi.AdminJob](t, body)
+	if cancelledQueued.Status != "cancelled" {
+		t.Fatalf("cancel queued response status = %q, want cancelled", cancelledQueued.Status)
+	}
+	waitForAdminJobEvent(t, adminReader, queuedJob.ID, "cancelled")
+
+	// Cancelling an already-cancelled job returns 409.
+	resp, errBody = doJSONReq(t, f.ti, http.MethodPost, adminJobsAPIPath+"/"+queuedJob.ID+"/cancel", nil, f.adminCookie, sameOriginHeaders(f.ti))
+	assertAccountStatus(t, resp, errBody, http.StatusConflict, "job_not_cancellable")
+
+	// 4. Cancel a running job and verify it stops at its checkpoint and transitions to cancelled.
+	runningJob, err := f.ti.Jobs.Enqueue(t.Context(), jobs.EnqueueInput{
+		Pool:        jobs.PoolIO,
+		Kind:        "test.admin_running",
+		MaxAttempts: 1,
+	})
+	if err != nil {
+		t.Fatalf("Enqueue runningJob: %v", err)
+	}
+	<-runningStarted
+
+	resp, body = doJSONReq(t, f.ti, http.MethodPost, adminJobsAPIPath+"/"+runningJob.ID+"/cancel", nil, f.adminCookie, sameOriginHeaders(f.ti))
+	assertAccountStatus(t, resp, body, http.StatusOK, "")
+	cancelRunning := decodeIsolation[httpapi.AdminJob](t, body)
+	if !cancelRunning.CancelRequested || cancelRunning.CancelRequestedAt == nil {
+		t.Fatalf("expected cancel_requested=true on running job cancel response, got %+v", cancelRunning)
+	}
+	close(runningCheckpoint)
+	waitForAdminJobEvent(t, adminReader, runningJob.ID, "cancelled")
+
+	// 5. Verify Bob's per-User stream never received any Instance-wide job.updated event.
+	folderResp, folderBody := doJSONReq(t, f.ti, http.MethodPost, driveItemsPath+"/folders", map[string]any{
+		"name": "bob-jobs-stream-fence",
+	}, f.bobCookie, sameOriginHeaders(f.ti))
+	assertAccountStatus(t, folderResp, folderBody, http.StatusCreated, "")
+	for {
+		ev, err := readAdminSSEEvent(bobReader)
+		if err != nil {
+			t.Fatalf("read bob user stream: %v", err)
+		}
+		if ev.Event == adminstream.EventJobUpdated && (strings.Contains(ev.Data, failedJob.ID) || strings.Contains(ev.Data, queuedJob.ID) || strings.Contains(ev.Data, runningJob.ID)) {
+			t.Fatalf("per-User stream leaked Instance job.updated event: %+v", ev)
+		}
+		if ev.Event == "item.changed" {
+			break
+		}
+	}
+
+	// 6. Verify audit log entries for retry (exactly once despite idempotent replay) and both cancels.
+	resp, body = doJSONReq(t, f.ti, http.MethodGet, adminAuditLogAPIPath+"?action=admin.job_retried", nil, f.adminCookie, nil)
+	assertAccountStatus(t, resp, body, http.StatusOK, "")
+	retriedAudit := decodeIsolation[httpapi.AdminAuditLogPage](t, body)
+	if len(retriedAudit.Items) != 1 {
+		t.Fatalf("admin.job_retried audit count = %d, want 1 (%+v)", len(retriedAudit.Items), retriedAudit.Items)
+	}
+	if retriedAudit.Items[0].TargetType == nil || *retriedAudit.Items[0].TargetType != "job" ||
+		retriedAudit.Items[0].TargetID == nil || *retriedAudit.Items[0].TargetID != failedJob.ID {
+		t.Fatalf("unexpected retry audit entry: %+v", retriedAudit.Items[0])
+	}
+
+	resp, body = doJSONReq(t, f.ti, http.MethodGet, adminAuditLogAPIPath+"?action=admin.job_cancelled", nil, f.adminCookie, nil)
+	assertAccountStatus(t, resp, body, http.StatusOK, "")
+	cancelledAudit := decodeIsolation[httpapi.AdminAuditLogPage](t, body)
+	if len(cancelledAudit.Items) != 2 {
+		t.Fatalf("admin.job_cancelled audit count = %d, want 2 (%+v)", len(cancelledAudit.Items), cancelledAudit.Items)
+	}
+	seenCancelTargets := map[string]bool{}
+	for _, entry := range cancelledAudit.Items {
+		if entry.TargetID != nil {
+			seenCancelTargets[*entry.TargetID] = true
+		}
+	}
+	if !seenCancelTargets[queuedJob.ID] || !seenCancelTargets[runningJob.ID] {
+		t.Fatalf("missing cancel audit target(s): %+v", seenCancelTargets)
+	}
+}
+
+func TestAdminJobsKeysetPaginationAndValidation(t *testing.T) {
+	t.Parallel()
+
+	f := newIsolationFixture(t)
+
+	// Seed 5 failed io jobs at distinct timestamps.
+	var wantFailedIDs []string
+	for i := range 5 {
+		f.ti.Clock.Advance(time.Second)
+		j, err := f.ti.Jobs.Enqueue(t.Context(), jobs.EnqueueInput{
+			Pool:  jobs.PoolIO,
+			Kind:  fmt.Sprintf("test.page_failed_%d", i),
+			RunAt: f.ti.Clock.Now().Add(time.Hour),
+		})
+		if err != nil {
+			t.Fatalf("Enqueue failed[%d]: %v", i, err)
+		}
+		if _, err := f.ti.DB.Writer().ExecContext(
+			t.Context(),
+			`UPDATE jobs SET status = 'failed', attempts = 1, max_attempts = 1, last_error = 'page failure' WHERE id = ?`,
+			j.ID,
+		); err != nil {
+			t.Fatalf("mark failed[%d]: %v", i, err)
+		}
+		wantFailedIDs = append([]string{j.ID}, wantFailedIDs...) // newest first
+	}
+
+	// Page through failed io jobs with limit=2.
+	var gotIDs []string
+	cursor := ""
+	pages := 0
+	for {
+		pages++
+		path := adminJobsAPIPath + "?status=failed&queue=io&limit=2"
+		if cursor != "" {
+			path += "&cursor=" + cursor
+		}
+		resp, body := doJSONReq(t, f.ti, http.MethodGet, path, nil, f.adminCookie, nil)
+		assertAccountStatus(t, resp, body, http.StatusOK, "")
+		page := decodeIsolation[httpapi.AdminJobsPage](t, body)
+		for _, item := range page.Items {
+			if item.Status != "failed" || item.Queue != "io" {
+				t.Fatalf("unexpected filtered item: %+v", item)
+			}
+			gotIDs = append(gotIDs, item.ID)
+		}
+		if !page.HasMore {
+			if page.NextCursor != nil {
+				t.Fatalf("expected nil next_cursor on final page, got %q", *page.NextCursor)
+			}
+			break
+		}
+		if page.NextCursor == nil || *page.NextCursor == "" {
+			t.Fatalf("expected non-empty next_cursor when has_more=true")
+		}
+		cursor = *page.NextCursor
+	}
+	if pages != 3 {
+		t.Fatalf("failed pages = %d, want 3", pages)
+	}
+	if strings.Join(gotIDs, ",") != strings.Join(wantFailedIDs, ",") {
+		t.Fatalf("paginated failed IDs = %v, want %v", gotIDs, wantFailedIDs)
+	}
+
+	// Verify invalid cursor, invalid status, and invalid queue return 422.
+	for _, tc := range []struct {
+		query    string
+		wantCode string
+	}{
+		{"?cursor=not-valid-base64", "invalid_cursor"},
+		{"?status=bogus", ""},
+		{"?queue=unknown", ""},
+	} {
+		resp, body := doJSONReq(t, f.ti, http.MethodGet, adminJobsAPIPath+tc.query, nil, f.adminCookie, nil)
+		assertAccountStatus(t, resp, body, http.StatusUnprocessableEntity, tc.wantCode)
+	}
+}
