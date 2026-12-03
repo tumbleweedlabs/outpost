@@ -5,21 +5,28 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"log/slog"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/tumbleweedlabs/outpost/internal/adminstream"
 	"github.com/tumbleweedlabs/outpost/internal/httpapi"
 	"github.com/tumbleweedlabs/outpost/internal/logging"
+	"github.com/tumbleweedlabs/outpost/internal/system"
 	"github.com/tumbleweedlabs/outpost/internal/testutil"
+	"github.com/tumbleweedlabs/outpost/internal/version"
 )
 
 const (
-	adminEventsPath     = "/api/v1/admin/events"
-	adminSystemLogsPath = "/api/v1/admin/system/logs"
+	adminEventsPath         = "/api/v1/admin/events"
+	adminSystemLogsPath     = "/api/v1/admin/system/logs"
+	adminSystemOverviewPath = "/api/v1/admin/system/overview"
 )
 
 func init() {
@@ -28,6 +35,29 @@ func init() {
 	registerAdminAccessRoutes(adminAccessRoute{
 		method: http.MethodGet,
 		path:   adminEventsPath,
+	})
+	registerAdminContentCheck("admin_system_overview", func(t *testing.T, f adminContentFixture) []byte {
+		body := f.getAdmin(t, adminSystemOverviewPath)
+		parsed := decodeIsolation[system.Overview](t, body)
+		if len(parsed.MediaTools) != 3 {
+			t.Fatalf("expected 3 media tools in overview, got %+v", parsed.MediaTools)
+		}
+		if len(parsed.StorageBackends) == 0 {
+			t.Fatalf("expected at least 1 Storage Backend in overview, got %s", body)
+		}
+		var sawAliceBytes bool
+		for _, row := range parsed.UserStorage {
+			if row.UserID == f.alice.ID {
+				if row.TotalBytes == 0 || row.OtherBytes == 0 {
+					t.Fatalf("expected Alice's planted file in custom folder to be counted under OtherBytes, got %+v", row)
+				}
+				sawAliceBytes = true
+			}
+		}
+		if !sawAliceBytes {
+			t.Fatalf("expected Alice (%s) in user_storage: %s", f.alice.ID, body)
+		}
+		return body
 	})
 	registerAdminContentCheck("admin_log_tail", func(t *testing.T, f adminContentFixture) []byte {
 		body := f.getAdmin(t, adminSystemLogsPath)
@@ -382,4 +412,261 @@ func TestAdminStreamDisconnectsOnAdminRoleRevocation(t *testing.T) {
 	// Reopening the Admin stream with Alice's still-active User session must now fail with 403.
 	reopenResp, reopenBody := doJSONReq(t, f.ti, http.MethodGet, adminEventsPath, nil, f.aliceCookie, nil)
 	assertAccountStatus(t, reopenResp, reopenBody, http.StatusForbidden, "admin_required")
+}
+
+func TestAdminSystemOverviewHealthStorageToolsAndUsers(t *testing.T) {
+	t.Parallel()
+
+	f := newIsolationFixture(t)
+
+	// 1. Signed-out and non-Admin callers are rejected.
+	for _, tc := range []struct {
+		name       string
+		cookie     *http.Cookie
+		wantStatus int
+		wantCode   string
+	}{
+		{"unauth", nil, http.StatusUnauthorized, "unauthenticated"},
+		{"non-admin", f.bobCookie, http.StatusForbidden, "admin_required"},
+	} {
+		resp, body := doJSONReq(t, f.ti, http.MethodGet, adminSystemOverviewPath, nil, tc.cookie, nil)
+		assertAccountStatus(t, resp, body, tc.wantStatus, tc.wantCode)
+	}
+
+	// 2. Seed files across categories (Files, Photos, Notes, custom folder, Trash)
+	// for Alice and ensure private names never leak into the overview response.
+	filesFolder := driveCreateFolder(t, f, "", "Files", nil)
+	photosFolder := driveCreateFolder(t, f, "", "Photos", nil)
+	customFolder := driveCreateFolder(t, f, "", "PrivateClientVault", nil)
+
+	filesPayload := bytes.Repeat([]byte("a"), 1200)
+	photosPayload := bytes.Repeat([]byte("b"), 2400)
+	customPayload := bytes.Repeat([]byte("c"), 800)
+	trashPayload := bytes.Repeat([]byte("d"), 600)
+	noteBody := "# Private Note Heading\nBody text for note sizing."
+
+	successfulUpload(t, f, filesFolder.ID, "secret-contract.pdf", filesPayload, nil)
+	successfulUpload(t, f, photosFolder.ID, "private-scan.png", photosPayload, nil)
+	successfulUpload(t, f, customFolder.ID, "confidential-ledger.csv", customPayload, nil)
+	trashed := successfulUpload(t, f, filesFolder.ID, "discarded-draft.txt", trashPayload, nil)
+	trashResp, trashBody := doJSONReq(t, f.ti, http.MethodPost, "/api/v1/drive/trash", map[string]any{
+		"item_ids": []string{trashed.ID},
+	}, f.aliceCookie, sameOriginHeaders(f.ti))
+	assertAccountStatus(t, trashResp, trashBody, http.StatusNoContent, "")
+
+	noteResp, noteRespBody := doJSONReq(t, f.ti, http.MethodPost, "/api/v1/notes", map[string]any{
+		"name":    "SecretDiaryTitle.md",
+		"content": noteBody,
+	}, f.aliceCookie, sameOriginHeaders(f.ti))
+	assertAccountStatus(t, noteResp, noteRespBody, http.StatusCreated, "")
+
+	// 3. Configure deterministic media tools (two found, one missing) and advance uptime.
+	f.ti.Instance.System().SetGOOS("linux")
+	f.ti.Instance.System().SetLookPath(func(name string) (string, error) {
+		switch name {
+		case "prlimit", "ffmpeg", "ffprobe", "vips", "vipsheader":
+			return "/usr/bin/" + name, nil
+		default:
+			return "", errors.New("not found")
+		}
+	})
+	f.ti.Clock.Advance(2*time.Hour + 15*time.Minute + 7*time.Second)
+
+	// 4. Write a file in the backups folder and verify backups_bytes reflects it.
+	resp, body := doJSONReq(t, f.ti, http.MethodGet, adminSystemOverviewPath, nil, f.adminCookie, nil)
+	assertAccountStatus(t, resp, body, http.StatusOK, "")
+	if cc := resp.Header.Get("Cache-Control"); cc != "no-store" {
+		t.Fatalf("overview Cache-Control = %q, want no-store", cc)
+	}
+	baseOverview := decodeIsolation[system.Overview](t, body)
+
+	backupFile := filepath.Join(f.ti.DataDir, "backups", "manual", "snapshot.tar.gz")
+	if err := os.MkdirAll(filepath.Dir(backupFile), 0o750); err != nil {
+		t.Fatalf("mkdir backups/manual: %v", err)
+	}
+	const extraBackupBytes = 4096
+	if err := os.WriteFile(backupFile, make([]byte, extraBackupBytes), 0o600); err != nil {
+		t.Fatalf("write backup file: %v", err)
+	}
+
+	resp, body = doJSONReq(t, f.ti, http.MethodGet, adminSystemOverviewPath, nil, f.adminCookie, nil)
+	assertAccountStatus(t, resp, body, http.StatusOK, "")
+	overview := decodeIsolation[system.Overview](t, body)
+
+	if overview.Status != "healthy" || !overview.DatabaseOK {
+		t.Fatalf("health = %q / db_ok=%v, want healthy / true", overview.Status, overview.DatabaseOK)
+	}
+	if overview.Version != version.ServerVersion {
+		t.Fatalf("version = %q, want %q", overview.Version, version.ServerVersion)
+	}
+	wantUptime := int64((2*time.Hour + 15*time.Minute + 7*time.Second) / time.Second)
+	if overview.UptimeSeconds != wantUptime {
+		t.Fatalf("uptime_seconds = %d, want %d", overview.UptimeSeconds, wantUptime)
+	}
+	if overview.Goroutines <= 0 || overview.HeapAllocBytes <= 0 {
+		t.Fatalf("expected positive goroutines and heap, got %d / %d", overview.Goroutines, overview.HeapAllocBytes)
+	}
+	if overview.DatabaseBytes <= 0 {
+		t.Fatalf("database_bytes = %d, want > 0", overview.DatabaseBytes)
+	}
+	if overview.BackupsBytes != baseOverview.BackupsBytes+extraBackupBytes {
+		t.Fatalf("backups_bytes = %d, want %d", overview.BackupsBytes, baseOverview.BackupsBytes+extraBackupBytes)
+	}
+	if !overview.LocalStorage.Available || overview.LocalStorage.FreeBytes <= 0 || overview.LocalStorage.TotalBytes < overview.LocalStorage.FreeBytes {
+		t.Fatalf("unexpected local_storage = %+v", overview.LocalStorage)
+	}
+
+	// Verify media tools report found vs missing accurately.
+	toolByName := make(map[string]system.MediaToolStatus, len(overview.MediaTools))
+	for _, tool := range overview.MediaTools {
+		toolByName[tool.Name] = tool
+	}
+	if !toolByName["ffmpeg"].Found || !toolByName["ffmpeg"].Active {
+		t.Fatalf("ffmpeg = %+v, want found+active", toolByName["ffmpeg"])
+	}
+	if !toolByName["libvips"].Found || !toolByName["libvips"].Active {
+		t.Fatalf("libvips = %+v, want found+active", toolByName["libvips"])
+	}
+	if toolByName["poppler"].Found || toolByName["poppler"].Active {
+		t.Fatalf("poppler = %+v, want missing", toolByName["poppler"])
+	}
+
+	// Verify default local Storage Backend is reachable and writable.
+	if len(overview.StorageBackends) != 1 {
+		t.Fatalf("storage_backends = %+v, want 1 default backend", overview.StorageBackends)
+	}
+	def := overview.StorageBackends[0]
+	if def.ID != "default" || def.Kind != "local" || !def.Reachable || !def.Writable {
+		t.Fatalf("default backend = %+v, want reachable writable local default", def)
+	}
+
+	// Verify per-User category totals and ordering (heaviest User first), with zero private names leaked.
+	if len(overview.UserStorage) < 3 {
+		t.Fatalf("expected at least 3 users in user_storage, got %+v", overview.UserStorage)
+	}
+	if overview.UserStorage[0].UserID != f.alice.ID {
+		t.Fatalf("expected Alice first by total_bytes, got %+v", overview.UserStorage)
+	}
+	aliceRow := overview.UserStorage[0]
+	if aliceRow.FilesBytes != int64(len(filesPayload)) {
+		t.Fatalf("alice files_bytes = %d, want %d", aliceRow.FilesBytes, len(filesPayload))
+	}
+	if aliceRow.PhotosBytes != int64(len(photosPayload)) {
+		t.Fatalf("alice photos_bytes = %d, want %d", aliceRow.PhotosBytes, len(photosPayload))
+	}
+	if aliceRow.OtherBytes != int64(len(customPayload)) {
+		t.Fatalf("alice other_bytes = %d, want %d", aliceRow.OtherBytes, len(customPayload))
+	}
+	if aliceRow.TrashBytes != int64(len(trashPayload)) {
+		t.Fatalf("alice trash_bytes = %d, want %d", aliceRow.TrashBytes, len(trashPayload))
+	}
+	if aliceRow.NotesBytes <= 0 {
+		t.Fatalf("alice notes_bytes = %d, want > 0", aliceRow.NotesBytes)
+	}
+	wantTotal := aliceRow.FilesBytes + aliceRow.PhotosBytes + aliceRow.MusicBytes + aliceRow.VideosBytes + aliceRow.NotesBytes + aliceRow.OtherBytes + aliceRow.TrashBytes
+	if aliceRow.TotalBytes != wantTotal {
+		t.Fatalf("alice total_bytes = %d, want sum %d", aliceRow.TotalBytes, wantTotal)
+	}
+
+	raw := string(body)
+	for _, secret := range []string{
+		"PrivateClientVault",
+		"secret-contract.pdf",
+		"private-scan.png",
+		"confidential-ledger.csv",
+		"discarded-draft.txt",
+		"SecretDiaryTitle",
+	} {
+		if strings.Contains(raw, secret) {
+			t.Fatalf("overview leaked private Workspace string %q: %s", secret, raw)
+		}
+	}
+
+	// 5. Missing backups folder reports backups_bytes == 0.
+	if err := os.RemoveAll(filepath.Join(f.ti.DataDir, "backups")); err != nil {
+		t.Fatalf("remove backups dir: %v", err)
+	}
+	// Also exercise injected statfs failure without breaking the endpoint.
+	f.ti.Instance.System().SetStatFS(func(string) (int64, int64, error) {
+		return 0, 0, errors.New("statfs unavailable")
+	})
+
+	resp, body = doJSONReq(t, f.ti, http.MethodGet, adminSystemOverviewPath, nil, f.adminCookie, nil)
+	assertAccountStatus(t, resp, body, http.StatusOK, "")
+	afterMissing := decodeIsolation[system.Overview](t, body)
+	if afterMissing.BackupsBytes != 0 {
+		t.Fatalf("missing backups folder reported %d, want 0", afterMissing.BackupsBytes)
+	}
+	if afterMissing.LocalStorage.Available || afterMissing.LocalStorage.FreeBytes != 0 {
+		t.Fatalf("expected unavailable local_storage after statfs error, got %+v", afterMissing.LocalStorage)
+	}
+}
+
+func TestAdminSystemOverviewUnreachableBackends(t *testing.T) {
+	t.Parallel()
+
+	s3 := newFakeS3Server(t, s3TestAccessKey, s3TestSecretKey, s3TestRegion, "overview-bucket")
+	f := newIsolationFixture(t, testutil.WithS3HTTPClient(s3.Client()))
+	stepUpAccount(t, f.ti, f.adminCookie, isolationPassword)
+
+	// Attach a local override for Alice and an S3 override for Bob.
+	aliceLocalDir := t.TempDir()
+	putResp, putBody := doJSONReq(t, f.ti, http.MethodPut, adminUserPath+"/"+f.alice.ID+"/storage", map[string]any{
+		"backend":    "local",
+		"local_root": aliceLocalDir,
+	}, f.adminCookie, sameOriginHeaders(f.ti))
+	assertAccountStatus(t, putResp, putBody, http.StatusOK, "")
+
+	attachWorkspaceS3(t, f.ti, f.adminCookie, f.bob.ID, s3, "overview-bucket", "bob-data")
+
+	// All three backends (default local, Alice local override, Bob S3 override) are reachable.
+	resp, body := doJSONReq(t, f.ti, http.MethodGet, adminSystemOverviewPath, nil, f.adminCookie, nil)
+	assertAccountStatus(t, resp, body, http.StatusOK, "")
+	if strings.Contains(string(body), s3TestAccessKey) || strings.Contains(string(body), s3TestSecretKey) {
+		t.Fatalf("overview leaked S3 credentials: %s", body)
+	}
+	healthy := decodeIsolation[system.Overview](t, body)
+	if healthy.Status != "healthy" {
+		t.Fatalf("status = %q, want healthy (%+v)", healthy.Status, healthy.StorageBackends)
+	}
+	if len(healthy.StorageBackends) != 3 {
+		t.Fatalf("expected 3 backends, got %+v", healthy.StorageBackends)
+	}
+	for _, b := range healthy.StorageBackends {
+		if !b.Reachable {
+			t.Fatalf("expected backend %s reachable, got %+v", b.ID, b)
+		}
+	}
+
+	// Remove Alice's local directory and fail Bob's S3 bucket with 403.
+	if err := os.RemoveAll(aliceLocalDir); err != nil {
+		t.Fatalf("remove alice local dir: %v", err)
+	}
+	s3.SetListFail(http.StatusForbidden)
+
+	resp, body = doJSONReq(t, f.ti, http.MethodGet, adminSystemOverviewPath, nil, f.adminCookie, nil)
+	assertAccountStatus(t, resp, body, http.StatusOK, "")
+	if strings.Contains(string(body), s3TestAccessKey) || strings.Contains(string(body), s3TestSecretKey) {
+		t.Fatalf("degraded overview leaked S3 credentials: %s", body)
+	}
+	degraded := decodeIsolation[system.Overview](t, body)
+	if degraded.Status != "degraded" || !degraded.DatabaseOK {
+		t.Fatalf("status = %q / db_ok=%v, want degraded / true", degraded.Status, degraded.DatabaseOK)
+	}
+
+	byID := make(map[string]system.StorageBackendStatus, len(degraded.StorageBackends))
+	for _, b := range degraded.StorageBackends {
+		byID[b.ID] = b
+	}
+	if !byID["default"].Reachable {
+		t.Fatalf("expected default backend still reachable, got %+v", byID["default"])
+	}
+	localOverride := byID["local:alice"]
+	if localOverride.Reachable || localOverride.Detail == "" {
+		t.Fatalf("expected local:alice unreachable with detail, got %+v", localOverride)
+	}
+	s3Override := byID["s3:bob"]
+	if s3Override.Reachable || !strings.Contains(s3Override.Detail, "403") {
+		t.Fatalf("expected s3:bob unreachable with 403 detail, got %+v", s3Override)
+	}
 }
