@@ -457,7 +457,7 @@ test('searches Contacts in place and opens a card from the Command Palette', asy
   await expect(search).toHaveValue('4155556327');
   await expect(contactsSearch.getByRole('button', { name: /Áda Quartz/ })).toBeVisible();
 
-  await page.goto('/mail');
+  await page.goto('/settings');
   await expect(page.getByTestId('workspace-shell')).toBeVisible();
   await page.keyboard.press('ControlOrMeta+k');
   const palette = page.getByRole('dialog', { name: 'Search and commands' });
