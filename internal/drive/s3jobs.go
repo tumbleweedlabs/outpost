@@ -435,7 +435,8 @@ func s3TrashExpiry(s *Service) int64 {
 }
 
 func (s *Service) OnS3JobUpdated(job jobs.Job) {
-	if (job.Kind == s3MutationJobKind || job.Kind == s3SeedJobKind) && (job.Status == jobs.StatusSucceeded || job.Status == jobs.StatusFailed) {
+	if (job.Kind == s3MutationJobKind || job.Kind == s3SeedJobKind) &&
+		(job.Status == jobs.StatusSucceeded || job.Status == jobs.StatusFailed || job.Status == jobs.StatusCancelled) {
 		s.queueS3Scan(job.WorkspaceID)
 	}
 }

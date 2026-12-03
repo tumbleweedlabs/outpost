@@ -58,6 +58,45 @@
     border-color: color-mix(in oklab, var(--status-warn) 35%, var(--border-hairline));
   }
 
+  .admin-jobs-badge[data-state="cancelling"] {
+    color: var(--status-warn);
+    background: color-mix(in oklab, var(--status-warn) 12%, var(--bg-canvas));
+    border-color: color-mix(in oklab, var(--status-warn) 35%, var(--border-hairline));
+  }
+
+  .admin-jobs-badge[data-state="succeeded"] {
+    color: var(--status-ok);
+    background: color-mix(in oklab, var(--status-ok) 12%, var(--bg-canvas));
+    border-color: color-mix(in oklab, var(--status-ok) 35%, var(--border-hairline));
+  }
+
+  .admin-jobs-stream-status {
+    @apply inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-xs font-medium;
+    background: var(--badge-bg);
+    color: var(--text-secondary);
+    border: 1px solid var(--border-hairline);
+  }
+
+  .admin-jobs-stream-status[data-status="connected"] {
+    color: var(--status-ok);
+    background: color-mix(in oklab, var(--status-ok) 12%, var(--bg-canvas));
+    border-color: color-mix(in oklab, var(--status-ok) 35%, var(--border-hairline));
+  }
+
+  .admin-jobs-times {
+    @apply grid gap-0.5;
+  }
+
+  .admin-jobs-run-at {
+    @apply text-xs;
+    color: var(--text-secondary);
+  }
+
+  .admin-jobs-footer {
+    @apply flex flex-wrap items-center justify-between gap-3 text-xs;
+    color: var(--text-secondary);
+  }
+
   .admin-jobs-queues {
     display: grid;
     grid-template-columns: repeat(auto-fit, minmax(min(13.5rem, 100%), 1fr));
