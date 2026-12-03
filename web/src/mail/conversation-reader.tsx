@@ -1,4 +1,4 @@
-import { ArrowLeft, ChevronsDownUp, ChevronsUpDown, Code2, MailCheck, MailOpen, Paperclip, Star } from 'lucide-react';
+import { ArrowLeft, ChevronsDownUp, ChevronsUpDown, Paperclip, Star } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react';
 import {
   useMailConversation,
@@ -8,17 +8,26 @@ import {
   type MailConversationMessage,
 } from './api';
 import { MailAttachments } from './attachments';
-import { InlineReply, ReplyActions } from './compose/reply';
+import { InlineReply, MessageReplyButtons, ReplyShortcuts, useInlineHost, useInlineReplyFor } from './compose/reply';
 import { formatAddressDisplay, formatFullDate, formatShortDate, senderInitial } from './format';
 import { MailHTMLBody } from './html-body';
 import { MailInvitation } from './invitation';
 import { MailPeople } from './people/mail-person';
 import { MailSourceDialog } from './source-dialog';
+import { printReader } from './thread-bar';
 import './conversation-reader.css';
 
 const SHORT_PAUSE_READ_DELAY_MS = 1500;
 
 export type MarkReadDelay = 'short_pause' | 'immediate' | 'manual';
+
+export interface ConversationBarContext {
+  /** Some message in the conversation is unread. */
+  unread: boolean;
+  onToggleRead: () => void;
+  onViewSource: () => void;
+  onPrint: () => void;
+}
 
 interface ConversationReaderProps {
   userID: string;
@@ -28,10 +37,15 @@ interface ConversationReaderProps {
   /** Changes each time the User opens a conversation, so reopening one marks it read again. */
   selectionSeq: number;
   markReadDelay: MarkReadDelay;
+  /** False while the conversation was opened for the User (after Archive, or by j/k) and they have not acted on it yet. */
+  readArmed: boolean;
   accountsByID: Map<string, MailAccount>;
   showAccount: boolean;
-  /** Archive, trash and the other triage buttons for this conversation. */
-  actions?: ReactNode;
+  /**
+   * The conversation's toolbar, given this reader's read state and toggle
+   * and a way to open the source.
+   */
+  bar?: (reader: ConversationBarContext) => ReactNode;
   /** Set to this reader's read toggle, so the U shortcut does what its button does. */
   toggleReadRef?: RefObject<(() => void) | null>;
   onBack: () => void;
@@ -47,9 +61,10 @@ export function ConversationReader({
   includeTrash,
   selectionSeq,
   markReadDelay,
+  readArmed,
   accountsByID,
   showAccount,
-  actions,
+  bar,
   toggleReadRef,
   onBack,
 }: ConversationReaderProps) {
@@ -59,6 +74,13 @@ export function ConversationReader({
   const conversation = conversationQuery.data ?? null;
   const messages = useMemo(() => conversation?.messages ?? [], [conversation]);
   const newest = messages[0] ?? null;
+
+  // A reply sits right below the message it answers, so both stay in view.
+  useInlineHost(threadID);
+  const replyFor = useInlineReplyFor(threadID);
+  const replyIndex = replyFor === null
+    ? -1
+    : messages.findIndex((m) => m.id === replyFor || (m.copy_ids ?? []).includes(replyFor));
 
   // Which messages are open. A message seen for the first time opens when it
   // is the newest or unread; after that only the User opens or closes it.
@@ -89,7 +111,7 @@ export function ConversationReader({
   const markKey = `${threadID}:${selectionSeq}`;
   const mutateRead = updateRead.mutate;
   useEffect(() => {
-    if (!anyUnread || markReadDelay === 'manual') return;
+    if (!anyUnread || markReadDelay === 'manual' || !readArmed) return;
     if (manualUnreadKeyRef.current === markKey || autoMarkedKeyRef.current === markKey) return;
     const mark = () => {
       autoMarkedKeyRef.current = markKey;
@@ -103,7 +125,7 @@ export function ConversationReader({
       if (manualUnreadKeyRef.current !== markKey) mark();
     }, SHORT_PAUSE_READ_DELAY_MS);
     return () => window.clearTimeout(timer);
-  }, [anyUnread, markKey, markReadDelay, mutateRead, unreadCopyIDs]);
+  }, [anyUnread, markKey, markReadDelay, mutateRead, readArmed, unreadCopyIDs]);
 
   function handleToggleRead() {
     if (!newest) return;
@@ -139,37 +161,13 @@ export function ConversationReader({
           <ArrowLeft size={15} aria-hidden="true" />
           <span>Back to list</span>
         </button>
-        <div className="mail-reader-actions" aria-label="Conversation actions">
-          {actions}
-          <ReplyActions userID={userID} threadID={threadID} messages={messages} />
-          <button
-            type="button"
-            className="secondary-button mail-toolbar-btn"
-            disabled={!newest || updateRead.isPending}
-            onClick={handleToggleRead}
-          >
-            {anyUnread || !newest ? (
-              <>
-                <MailCheck size={15} aria-hidden="true" />
-                <span>Mark read</span>
-              </>
-            ) : (
-              <>
-                <MailOpen size={15} aria-hidden="true" />
-                <span>Mark unread</span>
-              </>
-            )}
-          </button>
-          <button
-            type="button"
-            className="secondary-button mail-toolbar-btn"
-            disabled={!newest}
-            onClick={() => setSourceOpen(true)}
-          >
-            <Code2 size={15} aria-hidden="true" />
-            <span>View source</span>
-          </button>
-        </div>
+        {bar?.({
+          unread: anyUnread || !newest,
+          onToggleRead: handleToggleRead,
+          onViewSource: () => setSourceOpen(true),
+          onPrint: printReader,
+        })}
+        <ReplyShortcuts userID={userID} threadID={threadID} messages={messages} />
       </header>
 
       {conversationQuery.isPending ? (
@@ -217,17 +215,19 @@ export function ConversationReader({
             )}
           </header>
 
-          <InlineReply userID={userID} threadID={threadID} />
+          {replyFor !== null && replyIndex < 0 && <InlineReply userID={userID} threadID={threadID} />}
 
           <ol className="mail-conversation" aria-label="Messages, newest first">
-            {messages.map((m) => (
+            {messages.map((m, index) => (
               <li key={m.id}>
                 <ConversationMessage
                   userID={userID}
+                  threadID={threadID}
                   message={m}
                   open={!!openIDs[m.id]}
                   onToggle={(open) => setOpenIDs((prev) => (prev[m.id] === open ? prev : { ...prev, [m.id]: open }))}
                 />
+                {index === replyIndex && <InlineReply userID={userID} threadID={threadID} />}
               </li>
             ))}
           </ol>
@@ -247,11 +247,13 @@ export function ConversationReader({
 
 function ConversationMessage({
   userID,
+  threadID,
   message,
   open,
   onToggle,
 }: {
   userID: string;
+  threadID: string;
   message: MailConversationMessage;
   open: boolean;
   onToggle: (open: boolean) => void;
@@ -287,13 +289,19 @@ function ConversationMessage({
           </time>
         </span>
       </summary>
-      {open && <ConversationMessageBody userID={userID} messageID={message.id} />}
+      {open && (
+        <ConversationMessageBody
+          userID={userID}
+          messageID={message.id}
+          replies={<MessageReplyButtons userID={userID} threadID={threadID} message={message} />}
+        />
+      )}
     </details>
   );
 }
 
 /** A message's recipients, body and attachments, loaded once the User opens it. */
-function ConversationMessageBody({ userID, messageID }: { userID: string; messageID: string }) {
+function ConversationMessageBody({ userID, messageID, replies }: { userID: string; messageID: string; replies: ReactNode }) {
   const query = useMailMessage(userID, messageID);
   const message = query.data;
   if (query.isPending) {
@@ -313,6 +321,7 @@ function ConversationMessageBody({ userID, messageID }: { userID: string; messag
   const senders = message.from_list?.length ? message.from_list : message.from?.address ? [message.from] : [];
   return (
     <div className="mail-conversation-content">
+      <div className="mail-message-card-head">
       <div className="mail-recipient-line">
         {senders.length > 0 && <MailPeople userID={userID} label="From" people={senders} />}
         {(message.to?.length ?? 0) > 0 && (
@@ -337,6 +346,8 @@ function ConversationMessageBody({ userID, messageID }: { userID: string; messag
         <time dateTime={message.sent_at || message.received_at}>
           {formatFullDate(message.sent_at || message.received_at)}
         </time>
+      </div>
+      {replies}
       </div>
       <MailInvitation userID={userID} messageID={message.id} />
 

@@ -14,7 +14,7 @@
  * (drive/drive.css, notes/notes.css, ...), are imported by that module, and
  * start with `@reference "../styles.css"` so `@apply` works there.
  */
-@layer components.shared, components.ui, components.mail, components.notes, components.drive, components.calendar, components.calendar-invitations, components.settings, components.shares, components.admin-system, components.admin-jobs, components.admin-audit, components.admin-backups, components.admin-smtp;
+@layer components.shared, components.ui, components.mail, components.notes, components.drive, components.calendar, components.calendar-invitations, components.settings, components.shares, components.admin-system, components.admin-jobs, components.admin-audit, components.admin-backups, components.admin-smtp, components.admin-notices;
 
 @theme {
   --font-sans: "Inter Variable", system-ui, sans-serif;
@@ -129,8 +129,9 @@
     display: flex;
     min-inline-size: 0;
     flex-direction: column;
-    padding-block-end: 3.75rem;
   }
+  /* Room for the Activity pill, only while it shows (drive.css). */
+  :root:has(.upload-tray) .workspace-main { padding-block-end: 3.75rem; }
 
   .workspace-heading {
     @apply flex min-h-14 shrink-0 items-center gap-3 px-4;
@@ -293,6 +294,8 @@
   .menu-item[data-highlighted] { background: var(--selection-bg); outline: 1px solid var(--accent-text); outline-offset: -1px; }
 
   @media (width < 768px) {
+    /* The bottom tab bar's height: its top border, padding and 3rem entries. */
+    :root { --tab-bar-size: calc(3.375rem + 1px + max(0.375rem, env(safe-area-inset-bottom))); }
     .workspace { grid-template: "tools" auto "main" 1fr "pillars" auto / minmax(0, 1fr); }
     .rail { display: contents; }
     .rail-brand { grid-area: tools; justify-self: start; margin: 0; padding: 0.5rem; }

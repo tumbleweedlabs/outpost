@@ -1,4 +1,4 @@
-import { admin, connectLocalBridgeMailAccount, expect, post, setPreferences, test } from './instance';
+import { admin, connectLocalBridgeMailAccount, expect, hoursAgo, post, setPreferences, test } from './instance';
 
 async function setMarkReadDelay(
   context: Parameters<typeof post>[0],
@@ -69,7 +69,8 @@ test('syncs INBOX, reads plain-text body and metadata, writes read state back to
   await expect.poll(async () => (await fakeMail.messageFlags(first.uid)).flags).not.toContain('\\Seen');
 
   // View original source and headers in the native <dialog>.
-  await readingPane.getByRole('button', { name: 'View source', exact: true }).click();
+  await readingPane.getByRole('button', { name: 'More actions' }).click();
+  await page.getByRole('menuitem', { name: 'View source' }).click();
   const dialog = page.getByTestId('mail-source-dialog');
   await expect(dialog).toBeVisible();
   await expect(dialog.getByTestId('mail-source-headers')).toContainText('X-Outpost-Probe');
@@ -95,6 +96,75 @@ test('syncs INBOX, reads plain-text body and metadata, writes read state back to
   await listPane.getByRole('button', { name: /Friday cabin plan/ }).click();
   await expect(listPane.getByRole('button', { name: /Friday cabin plan/ })).toHaveAttribute('data-unread', 'false');
   await expect.poll(async () => (await fakeMail.messageFlags(first.uid)).flags).toContain('\\Seen');
+});
+
+test('leaves mail unread until the User opens it: nothing opens on arrival, after Archive or on j/k', async ({ page, context, origin, fakeMail }) => {
+  await post(context, origin, '/auth/setup', admin);
+  const subjects = ['Alder report', 'Beech notes', 'Cedar invoice', 'Dogwood estimate', 'Elm schedule'];
+  for (const [index, subject] of subjects.entries()) {
+    await fakeMail.deliverMessage({
+      from: 'Rowan Park <rowan@grove.example>',
+      to: [fakeMail.username],
+      subject,
+      body: `About the ${subject.toLowerCase()}.`,
+      headers: { 'Message-ID': `<unread-${index}@grove.example>` },
+      date: hoursAgo(index + 1),
+    });
+  }
+  await setMarkReadDelay(context, origin, 'short_pause');
+  await connectLocalBridgeMailAccount(context, origin, fakeMail, { name: 'Personal' });
+
+  // The mark-read pause runs on a clock the test moves, so "nothing happened"
+  // is checked after the pause has passed, not after a sleep.
+  await page.clock.install();
+  await page.goto('/mail');
+  const listPane = page.getByTestId('mail-list-pane');
+  const readingPane = page.getByTestId('mail-reading-pane');
+  const row = (subject: string) => listPane.locator('.mail-message-row', { hasText: subject });
+  const openRow = listPane.locator('.mail-message-row[aria-current="true"]');
+  await expect(listPane.locator('.mail-message-row')).toHaveCount(5);
+
+  // Nothing opens on arrival.
+  await expect(readingPane.getByRole('heading', { name: 'Select a message' })).toBeVisible();
+  await expect(openRow).toHaveCount(0);
+
+  // A click opens a message on purpose: it is read after the pause.
+  await row('Alder report').click();
+  await expect(openRow).toContainText('Alder report');
+  await page.clock.fastForward(2_000);
+  await expect(row('Alder report')).toHaveAttribute('data-unread', 'false');
+
+  // Archiving three in a row opens each next message, but leaves it unread.
+  for (const next of ['Beech notes', 'Cedar invoice', 'Dogwood estimate']) {
+    await page.keyboard.press('e');
+    await expect(openRow).toContainText(next);
+    await expect(readingPane.getByRole('heading', { name: next })).toBeVisible();
+    await page.clock.fastForward(2_000);
+  }
+  await expect(listPane.locator('.mail-message-row')).toHaveCount(2);
+
+  // Skimming with j/k changes no read state.
+  await page.keyboard.press('j');
+  await expect(openRow).toContainText('Elm schedule');
+  await page.clock.fastForward(2_000);
+  await page.keyboard.press('k');
+  await expect(openRow).toContainText('Dogwood estimate');
+  await page.clock.fastForward(5_000);
+
+  // A message opened on purpose after all that is marked read, and the skimmed
+  // one still is not.
+  await row('Elm schedule').click();
+  await page.clock.fastForward(2_000);
+  await expect(row('Elm schedule')).toHaveAttribute('data-unread', 'false');
+  await expect(row('Dogwood estimate')).toHaveAttribute('data-unread', 'true');
+
+  // Acting on a message that opened by itself (a click inside the reader)
+  // starts the pause.
+  await page.keyboard.press('k');
+  await expect(openRow).toContainText('Dogwood estimate');
+  await readingPane.getByRole('heading', { name: 'Dogwood estimate' }).click();
+  await page.clock.fastForward(2_000);
+  await expect(row('Dogwood estimate')).toHaveAttribute('data-unread', 'false');
 });
 
 test('loads older Inbox mail on scroll without skipping or repeating rows when new mail arrives mid-load', async ({ page, context, origin, fakeMail }) => {

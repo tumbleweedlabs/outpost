@@ -49,6 +49,7 @@ test('triages with the keyboard, row checkboxes and the bulk bar', async ({ page
   const rows = listPane.locator('.mail-message-row');
 
   await expect(rows).toHaveCount(5);
+  await row('Alder report').click();
   await expect(openRow).toContainText('Alder report');
 
   // Shortcuts stay quiet while typing in Search Email.
@@ -166,20 +167,34 @@ test('marks spam and not spam from the reader, and offers Delete forever only in
   const accountNav = page.getByTestId('mail-sidebar').getByRole('navigation', { name: 'Mail Accounts' });
 
   await expect(rows).toHaveCount(2);
+  await rows.filter({ hasText: 'You won a canoe' }).click();
   await expect(openRow).toContainText('You won a canoe');
-  const actions = readingPane.getByLabel('Message actions');
+  const actions = readingPane.getByRole('toolbar', { name: 'Message actions' });
+  const more = actions.getByRole('button', { name: 'More actions' });
+  const menu = page.getByRole('menu');
+  // One row: Archive, Trash, Move | Snooze, Flag, Mark read | More.
+  await expect(actions.getByRole('button', { name: 'Archive' })).toBeVisible();
+  await expect(actions.getByRole('button', { name: 'Move to folder' })).toBeVisible();
   await expect(actions.getByRole('button', { name: 'Delete forever' })).toHaveCount(0);
   await expect(actions.getByRole('button', { name: 'Not spam' })).toHaveCount(0);
+  await more.click();
+  await expect(menu.getByRole('menuitem', { name: 'Delete forever' })).toHaveCount(0);
+  await expect(menu.getByRole('menuitem', { name: 'View source' })).toBeVisible();
+  await expect(menu.getByRole('menuitem', { name: 'Print' })).toBeVisible();
 
   // Spam from the reader moves it out and opens the next message.
-  await actions.getByRole('button', { name: 'Spam', exact: true }).click();
+  await menu.getByRole('menuitem', { name: 'Spam', exact: true }).click();
   await expect(listPane.locator('.mail-message-row', { hasText: 'You won a canoe' })).toHaveCount(0);
   await expect(openRow).toContainText('Trail map');
 
   await accountNav.getByRole('button', { name: /^(Junk|Spam)\b/ }).click();
   await expect(rows).toHaveCount(1);
   await rows.first().click();
-  await expect(actions.getByRole('button', { name: 'Delete forever' })).toBeVisible();
+  // In Spam, Not spam takes Archive's place and Delete forever is under More.
+  await expect(actions.getByRole('button', { name: 'Archive' })).toHaveCount(0);
+  await more.click();
+  await expect(menu.getByRole('menuitem', { name: 'Delete forever' })).toBeVisible();
+  await page.keyboard.press('Escape');
 
   // Not spam puts it back in the Inbox.
   await actions.getByRole('button', { name: 'Not spam' }).click();
@@ -260,4 +275,36 @@ test('U in an open conversation marks it unread and keeps it unread', async ({ p
   await expect.poll(async () => (await fakeMail.messageFlags(uids['Cedar invoice']!)).flags).toContain('\\Flagged');
   expect((await fakeMail.messageFlags(uids['Cedar invoice']!)).flags).not.toContain('\\Seen');
   await expect(row('Cedar invoice')).toHaveAttribute('data-unread', 'true');
+});
+
+test('keeps the thread toolbar on one row and offers Move without a shortcut', async ({ page, context, origin, fakeMail }) => {
+  await post(context, origin, '/auth/setup', admin);
+  await setPreferences(context, origin, { mail_mark_read_delay: 'manual' });
+  await fakeMail.createMailbox('Receipts');
+  await seedInbox(fakeMail);
+  await connectLocalBridgeMailAccount(context, origin, fakeMail, { name: 'Personal' });
+
+  const listPane = page.getByTestId('mail-list-pane');
+  const readingPane = page.getByTestId('mail-reading-pane');
+  const bar = readingPane.getByRole('toolbar', { name: 'Conversation actions' });
+
+  for (const width of [1440, 1024]) {
+    await page.setViewportSize({ width, height: 900 });
+    await page.goto('/mail');
+    await listPane.locator('.mail-message-row', { hasText: 'Alder report' }).click();
+    await expect(bar).toBeVisible();
+    // Every button sits on the same row, and none is cut off.
+    const boxes = await bar.getByRole('button').evaluateAll((buttons) =>
+      buttons.map((b) => { const r = b.getBoundingClientRect(); return { top: Math.round(r.top), right: r.right }; }));
+    const barBox = (await bar.boundingBox())!;
+    expect(boxes.length).toBeGreaterThanOrEqual(7);
+    expect(new Set(boxes.map((b) => b.top)).size).toBe(1);
+    for (const b of boxes) expect(b.right).toBeLessThanOrEqual(barBox.x + barBox.width + 1);
+  }
+
+  // Move is on the bar and opens the folder picker.
+  await bar.getByRole('button', { name: 'Move to folder' }).click();
+  const picker = page.getByTestId('mail-move-picker');
+  await picker.getByRole('option', { name: /Receipts/ }).click();
+  await expect(listPane.locator('.mail-message-row', { hasText: 'Alder report' })).toHaveCount(0);
 });
