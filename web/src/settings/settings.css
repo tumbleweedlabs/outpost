@@ -87,8 +87,8 @@
   .account-page .settings-group :is(p, dd, strong, code) { overflow-wrap: anywhere; }
 
   /* The Admin storage and Shortcut Settings fieldsets. */
-  .storage-fieldset, .shortcut-fieldset { @apply grid min-w-0 gap-3 rounded-md p-3; border: 1px solid var(--border-hairline); }
-  .storage-fieldset > legend, .shortcut-fieldset > legend { @apply px-1 text-sm font-medium; color: var(--text-secondary); }
+  .storage-fieldset { @apply grid min-w-0 gap-3 rounded-md p-3; border: 1px solid var(--border-hairline); }
+  .storage-fieldset > legend { @apply px-1 text-sm font-medium; color: var(--text-secondary); }
 
   /* Settings -> Mail account management, provider presets, and custom TLS onboarding. */
   .mail-settings-section { @apply grid gap-3; }
@@ -163,6 +163,25 @@
   .mail-provider-option-title { @apply flex flex-wrap items-center gap-1.5 font-medium; }
   .mail-provider-option-meta { @apply text-xs; color: var(--text-secondary); }
   .mail-add-back { @apply me-auto inline-flex items-center gap-1; }
+  .mail-provider-setup-manually { @apply inline-flex items-center gap-1.5 justify-self-start text-sm; }
+  .mail-lookup {
+    @apply flex items-start gap-2 rounded-md px-3 py-2 text-sm;
+    background: var(--bg-subtle);
+    border: 1px solid var(--border-hairline);
+    color: var(--text-primary);
+  }
+  .mail-lookup > svg { @apply mt-0.5 shrink-0; color: var(--text-secondary); }
+  .mail-lookup > p, .mail-lookup > span { @apply min-w-0 flex-1; overflow-wrap: anywhere; }
+  .mail-lookup > .text-button { @apply shrink-0; }
+  .mail-lookup[data-tone='found'] {
+    background: color-mix(in oklab, var(--status-ok, var(--accent)) 12%, var(--bg-canvas));
+  }
+  .mail-lookup[data-tone='found'] > svg { color: var(--status-ok, var(--accent)); }
+  .mail-lookup-spinner { animation: mail-lookup-spin 0.9s linear infinite; }
+  @media (prefers-reduced-motion: reduce) {
+    .mail-lookup-spinner { animation: none; }
+  }
+  @keyframes mail-lookup-spin { to { rotate: 360deg; } }
   .mail-account-details { @apply grid gap-1 text-sm; }
   .mail-account-details > div {
     @apply grid gap-0.5 sm:grid-cols-[9rem_minmax(0,1fr)];

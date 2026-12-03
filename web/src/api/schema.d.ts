@@ -1902,6 +1902,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/mail/accounts/discover": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Look up the incoming and outgoing mail servers for an email address */
+        post: operations["discoverMailServers"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/mail/accounts/test": {
         parameters: {
             query?: never;
@@ -5467,6 +5484,10 @@ export interface components {
             expected_events: number;
             keep_copies?: boolean;
         };
+        DiscoverMailServersInputBody: {
+            /** @description Email address whose domain is looked up. */
+            email: string;
+        };
         DiscoveredAddressBook: {
             href: string;
             name: string;
@@ -5476,6 +5497,32 @@ export interface components {
             href: string;
             name: string;
             writable?: boolean;
+        };
+        DiscoveredMailServer: {
+            /** @description Server host name. */
+            host: string;
+            /**
+             * Format: int64
+             * @description Server TCP port.
+             */
+            port: number;
+            /**
+             * @description imap or pop3 for incoming mail, smtp for outgoing.
+             * @enum {string}
+             */
+            protocol: "imap" | "pop3" | "smtp";
+            /**
+             * @description tls connects with TLS from the start; starttls upgrades a plain connection.
+             * @enum {string}
+             */
+            security: "tls" | "starttls";
+            /**
+             * @description autoconfig is the domain's published config file, srv its DNS SRV records (RFC 6186), guess a common host name that answered.
+             * @enum {string}
+             */
+            source: "autoconfig" | "srv" | "guess";
+            /** @description Login name the provider expects, usually the email address. */
+            username: string;
         };
         DraftAttachmentRef: {
             /** @description An uploaded file on this draft (att_...). */
@@ -6726,6 +6773,12 @@ export interface components {
              * @description Total matching messages in the authenticated Workspace.
              */
             total_count: number;
+        };
+        MailServerDiscovery: {
+            /** @description True when an incoming server was found. */
+            found: boolean;
+            incoming?: components["schemas"]["DiscoveredMailServer"];
+            outgoing?: components["schemas"]["DiscoveredMailServer"];
         };
         MailSnoozeCounts: {
             /**
@@ -20207,6 +20260,121 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["MailAccountResource"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Precondition Failed */
+            412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Too Many Requests */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    discoverMailServers: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DiscoverMailServersInputBody"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MailServerDiscovery"];
                 };
             };
             /** @description Bad Request */
