@@ -142,6 +142,13 @@
 [data-pillar="contacts"] .pillar-sidebar {
   overflow: auto;
 }
+/* On desktop Contacts fills the window: the page stops growing with its
+   content, and the sidebar, list and card each scroll inside it. */
+@media (width >= 768px) {
+  .workspace:has([data-pillar="contacts"]) { block-size: 100dvh; grid-template-rows: minmax(0, 1fr); }
+  .workspace-main:has([data-pillar="contacts"]) { min-block-size: 0; padding-block-end: 0; }
+  [data-pillar="contacts"], [data-pillar="contacts"] .pillar-panes { min-block-size: 0; }
+}
 .contacts-surface input, .contacts-surface textarea, .contacts-surface select {
   min-width: 0;
   width: 100%;
@@ -394,6 +401,8 @@
   color: var(--text-muted);
 }
 .contacts-nav-count {
+  /* Holds the visually hidden label, so it does not stretch the page. */
+  position: relative;
   flex: none;
   font-size: .75rem;
   font-variant-numeric: tabular-nums;

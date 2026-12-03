@@ -586,22 +586,32 @@ test('keeps Address Book actions in the sidebar menu and scrolls only the panes'
   for (let i = 0; i < 40; i++) {
     await post(context, origin, '/address-books/' + book.id + '/contacts', { first_name: 'Person', last_name: String(i).padStart(2, '0') });
   }
+  // Enough books and details that the sidebar and the card overflow too.
+  for (let i = 0; i < 25; i++) await post(context, origin, '/address-books', { name: 'Shelf ' + String(i).padStart(2, '0') });
+  const long = await post<{ id: string }>(context, origin, '/address-books/' + book.id + '/contacts', {
+    first_name: 'Aaron', last_name: 'Long',
+    details: Array.from({ length: 30 }, (_, i) => ({ line: -1, kind: 'EMAIL', label: '', value: `aaron${i}@example.test` })),
+  });
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.goto('/contacts');
   const friends = page.getByRole('button', { name: 'Friends', exact: true });
   await expect(friends).toHaveAttribute('aria-current', 'true');
-  await expect(friends).toHaveAccessibleDescription('40 contacts');
+  await expect(friends).toHaveAccessibleDescription('41 contacts');
   await expect(page.getByRole('button', { name: 'Old club', exact: true })).toHaveAccessibleDescription('0 contacts');
-  await expect(page.getByRole('region', { name: 'Contact list' }).getByText('40 contacts')).toBeVisible();
+  await expect(page.getByRole('region', { name: 'Contact list' }).getByText('41 contacts')).toBeVisible();
   // No form shows until asked for.
   await expect(page.getByRole('textbox', { name: 'Name' })).toHaveCount(0);
 
-  // Only the list scrolls; the page itself stays put.
+  // The sidebar, the list and the card each scroll; the page itself stays put.
+  await page.goto('/contacts?contact=' + long.id);
+  await expect(page.getByText('aaron29@example.test')).toBeAttached();
   const list = page.locator('.contacts-list-scroll');
   await expect(list.getByRole('button', { name: 'Person 00' })).toBeVisible();
   const page_ = await page.evaluate(() => ({ scroll: document.scrollingElement!.scrollHeight, view: innerHeight }));
   expect(page_.scroll).toBeLessThanOrEqual(page_.view);
-  expect(await list.evaluate((el) => el.scrollHeight > el.clientHeight)).toBe(true);
+  for (const pane of [list, page.getByTestId('pillar-sidebar'), page.getByRole('region', { name: 'Contact details' })]) {
+    expect(await pane.evaluate((el) => el.scrollHeight > el.clientHeight)).toBe(true);
+  }
 
   await page.getByRole('button', { name: 'More actions for Friends' }).click();
   await page.getByRole('menuitem', { name: 'Rename' }).click();
@@ -617,7 +627,7 @@ test('keeps Address Book actions in the sidebar menu and scrolls only the panes'
   await page.getByRole('button', { name: 'More actions for Old club' }).click();
   await page.getByRole('menuitem', { name: 'Delete' }).click();
   const confirm = page.getByRole('alertdialog', { name: 'Delete Old club?' });
-  await expect(confirm).toContainText('It is empty.');
+  await expect(confirm).toContainText('Every contact and group in it is deleted too');
   await confirm.getByRole('button', { name: 'Delete address book' }).click();
   await expect(page.getByRole('button', { name: 'Old club', exact: true })).toHaveCount(0);
   await expect(page.getByRole('button', { name: 'Close friends', exact: true })).toHaveAttribute('aria-current', 'true');

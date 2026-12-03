@@ -108,7 +108,9 @@ export function ContactsPage({ userID, contactID, onSelectContact, query, onQuer
     },
   });
   const card = detail.isSuccess ? detail.data.card : undefined;
-  const activeBook = card?.address_book_id || bookID ||
+  // A book deleted elsewhere drops out of the list; stop pointing at it.
+  const knownBook = bookID && (!books.isSuccess || books.hasNextPage || addressBooks.some(({ id }) => id === bookID)) ? bookID : '';
+  const activeBook = card?.address_book_id || knownBook ||
     (contactID && detail.isPending ? '' : addressBooks[0]?.id || '');
   const groupScope = { userID, bookID: activeBook };
   const sourceBook = addressBooks.find(({ id }) => id === activeBook);
