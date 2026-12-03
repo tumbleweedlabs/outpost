@@ -68,6 +68,31 @@ test('System screen renders live overview, degraded backends, missing tools, liv
 
   const charts = page.getByTestId('admin-system-charts');
   await expect(charts.getByRole('img')).toHaveCount(4);
+  await expect(charts).not.toContainText('Placeholder data');
+  await expect(charts.getByTestId('system-charts-badge')).toContainText(/Start-up reading|\d+ readings/);
+  await expect(charts.getByTestId('system-charts-notice')).toContainText('in memory only');
+  await expect(charts.getByTestId('system-chart-value-cpu-memory')).toContainText(/CPU · .+ RSS/);
+  await expect(charts.getByTestId('system-chart-value-requests-errors')).toContainText('req/min');
+  await expect(charts.getByTestId('system-chart-value-bandwidth')).toContainText('/min in');
+  await expect(charts.getByTestId('system-chart-value-sync-throughput')).toContainText('items/min');
+  await expect(charts.locator('svg[role="img"] circle')).toHaveCount(4);
+
+  // Verify the empty-after-restart state renders cleanly when the buffer is empty.
+  await page.route(origin + '/api/v1/admin/system/readings', async (route) => {
+    const upstream = await route.fetch();
+    const json = await upstream.json() as Record<string, unknown>;
+    await route.fulfill({
+      response: upstream,
+      json: { ...json, readings: [], latest_seq: 0 },
+    });
+  });
+  await system.getByRole('button', { name: 'Refresh' }).click();
+  await expect(charts.getByTestId('system-charts-badge')).toHaveText('Empty after restart');
+  await expect(charts.getByTestId('system-charts-notice')).toContainText('empty after a restart');
+  await expect(charts.getByTestId('system-chart-value-cpu-memory')).toHaveText('—');
+  await page.unroute(origin + '/api/v1/admin/system/readings');
+  await system.getByRole('button', { name: 'Refresh' }).click();
+  await expect(charts.getByTestId('system-chart-value-cpu-memory')).toContainText(/CPU · .+ RSS/);
 
   const storageTable = system.getByRole('table', { name: 'Per-User storage totals by category' });
   await expect(storageTable).toBeVisible();
@@ -192,6 +217,8 @@ test('System screen renders live overview, degraded backends, missing tools, liv
     expect(logsDenied.status()).toBe(403);
     const overviewDenied = await userContext.request.get(origin + '/api/v1/admin/system/overview');
     expect(overviewDenied.status()).toBe(403);
+    const readingsDenied = await userContext.request.get(origin + '/api/v1/admin/system/readings');
+    expect(readingsDenied.status()).toBe(403);
 
     const userPage = await userContext.newPage();
     await userPage.goto('/admin/system');
