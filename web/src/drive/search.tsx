@@ -10,7 +10,7 @@ import { IconButton } from '../components/ui/icon-button';
 import { Menu, MenuTrigger } from '../components/ui/menu';
 import { DriveEntryCheckbox, DriveEntryContextMenu, driveEntrySelectionProps, type DriveEntrySelection } from './entries';
 import { isIndexing } from './listing';
-import { formatSize, modifiedTime } from './views';
+import { formatSize, listTime } from './views';
 import './drive.css';
 
 export type SearchResults = components['schemas']['SearchResults'];
@@ -340,8 +340,8 @@ export function DriveSearchResults({ results, selection, contextActions, renderN
                 </th>
                 <td className="drive-search-path"><bdi><HighlightedTextView value={hit.path_highlight} /></bdi></td>
                 <td>{formatHitType(hit)}</td>
-                <td>{hit.kind === 'file' || hit.in_trash ? formatSize(hit.size_bytes) : '—'}</td>
-                <td>{hit.in_trash ? modifiedTime(hit.expires_at) : modifiedTime(hit.modified_at)}</td>
+                <td>{hit.kind === 'file' || hit.in_trash ? formatSize(hit.size_bytes) : null}</td>
+                <td>{listTime(hit.in_trash ? hit.expires_at : hit.modified_at)}</td>
               </tr>
             );
           })}

@@ -44,11 +44,11 @@ test.describe('Workspace storage', () => {
       await expect(dialog.getByText('Private report.txt')).toHaveCount(0);
       await page.keyboard.press('Escape');
       await page.goto('/drive');
-      await expect(page.getByRole('table', { name: 'Drive list' }).getByRole('link', { name: 'Files', exact: true })).toBeVisible();
+      await expect(page.getByRole('table', { name: 'All files list' }).getByRole('link', { name: 'Files', exact: true })).toBeVisible();
       await post(userContext, origin, '/auth/login', { identifier: regularUser.email, password: regularUser.password });
       const userPage = await userContext.newPage();
       await userPage.goto('/drive');
-      const reports = userPage.getByRole('table', { name: 'Drive list' }).getByRole('link', { name: 'Reports', exact: true });
+      const reports = userPage.getByRole('table', { name: 'All files list' }).getByRole('link', { name: 'Reports', exact: true });
       const folderLink = await reports.getAttribute('href');
       await reports.dblclick();
       await expect(userPage.getByRole('cell', { name: 'Private report.txt', exact: true })).toBeVisible();
@@ -195,7 +195,7 @@ test.describe('S3-compatible storage', () => {
       await driveControls.getByRole('button', { name: 'Details', exact: true }).click();
       await expect(storageSync).toHaveCount(0);
 
-      const rootTable = userPage.getByRole('table', { name: 'Drive list' });
+      const rootTable = userPage.getByRole('table', { name: 'All files list' });
       await expect(rootTable.getByRole('link', { name: 'EmptyDir', exact: true })).toBeVisible();
       await rootTable.getByRole('link', { name: 'Reports', exact: true }).dblclick();
       const reports = userPage.getByRole('table', { name: 'Reports list' });
@@ -226,7 +226,7 @@ test.describe('S3-compatible storage', () => {
       // External addition in S3 appears after manual Rescan.
       s3.put('ws/Reports/ExternalAdded.txt', 'added in s3');
       await userPage.getByTestId('nav-drive').click();
-      await userPage.getByRole('table', { name: 'Drive list' }).getByRole('link', { name: 'Reports', exact: true }).dblclick();
+      await userPage.getByRole('table', { name: 'All files list' }).getByRole('link', { name: 'Reports', exact: true }).dblclick();
       await driveControls.getByRole('button', { name: 'Details', exact: true }).click();
       await storageSync.getByRole('button', { name: 'Rescan', exact: true }).click();
       await expect(reports.getByRole('cell', { name: 'ExternalAdded.txt', exact: true })).toBeVisible();

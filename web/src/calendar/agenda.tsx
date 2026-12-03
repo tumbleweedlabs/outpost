@@ -22,8 +22,10 @@ import {
 import { EventDialog } from './event-dialog';
 import { changeEventTiming, getCalendarEvent } from './event-mutation';
 import type { GridCreateTime, GridTimeChange } from './event-timing';
+import { CalendarColorChoice } from './color-choice';
 import { CalendarImportDialog } from './import-dialog';
 import { MiniMonth } from './mini-month';
+import { nextCalendarColor } from './palette';
 import { AgendaList, calendarColor, MonthGrid, TimeGrid } from './schedule';
 import { CalendarSearchPanel } from './search';
 import './calendar.css';
@@ -341,13 +343,14 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
     event.preventDefault();
     if (calendarFieldsChanged) return;
     const data = new FormData(event.currentTarget);
-    const body = { name: String(data.get('name')).trim() };
+    const color = data.get('color');
+    const body = { name: String(data.get('name')).trim(), ...(typeof color === 'string' ? { color } : {}) };
     void save(async () => {
       if (!calendarForm || calendarForm === 'new') {
         requireData(await apiClient.POST('/api/v1/calendars', { body, params: { header: { 'Idempotency-Key': retryKey(body) } } }));
       } else {
         requireData(await apiClient.PATCH('/api/v1/calendars/{id}', {
-          body: { ...body, color: String(data.get('color')), dav_exposed: data.has('dav_exposed') },
+          body: { ...body, dav_exposed: data.has('dav_exposed') },
           params: { path: { id: calendarForm.id }, header: { 'If-Match': currentCalendar?.etag ?? calendarForm.etag } },
         }));
       }
@@ -561,7 +564,7 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
             <fieldset disabled={pending}>
               <legend>{calendarForm === 'new' ? 'New calendar' : 'Edit calendar'}</legend>
               <label>Calendar name<input name="name" required maxLength={128} autoFocus defaultValue={calendarForm === 'new' ? '' : calendarForm.name} /></label>
-              {calendarForm !== 'new' && <label>Calendar color<input type="color" name="color" defaultValue={calendarForm.color} /></label>}
+              <CalendarColorChoice suggested={calendarForm === 'new'} initial={calendarForm === 'new' ? nextCalendarColor((calendars.data ?? []).map(({ color }) => color)) : calendarForm.color} />
               {calendarForm !== 'new' && <label><input type="checkbox" role="switch" name="dav_exposed" defaultChecked={calendarForm.dav_exposed} /> Show to DAV clients</label>}
               {calendarFieldsChanged && <p role="status">The Calendar settings changed. Reload the Calendar before saving.</p>}
               {calendarFieldsChanged && currentCalendar && <button className="secondary-button" type="button" onClick={() => {
