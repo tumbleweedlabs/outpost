@@ -14,11 +14,10 @@
  *   any action with `undo: true`) is also what the global Undo shortcut (Z by
  *   default, `shell.undo` in the registry) runs, for the newest such toast.
  *   Only offer actions that the screen also offers some other way.
- * - `onClose` runs once when the toast closes, told whether its action ran.
- *   An action that holds work until the toast closes (a delete with Undo)
- *   does the work there.
  * - `duration` is in milliseconds: 5 s by default, 8 s when there is an
  *   action, 0 to stay until closed. Hovering or focusing the stack pauses it.
+ * - `onClose` runs once the toast closes, however it closed; `acted` says
+ *   whether its action ran. A held change can be sent from it.
  * - Toasts are announced politely to screen readers (`priority: 'high'` for
  *   errors announces at once). F6 moves focus into the stack.
  * - The stack sits bottom-centre on desktop, clear of the Activity pill and the
@@ -52,8 +51,7 @@ export interface ToastOptions {
   priority?: 'low' | 'high';
   /** Reuse an id to update that toast in place. */
   id?: string;
-  /** Runs once when the toast closes, by timeout, dismissal or its action. */
-  onClose?: (acted: boolean) => void;
+  onClose?: (result: { acted: boolean }) => void;
 }
 
 interface ToastData {
@@ -83,7 +81,7 @@ export function showToast({ message, detail, action, duration, tone = 'neutral',
     priority: priority ?? (tone === 'error' ? 'high' : 'low'),
     actionProps: action && run ? { children: action.label, onClick: run } : undefined,
     data: { tone, undo, sequence: ++sequence },
-    onClose: onClose && (() => onClose(acted)),
+    onClose: onClose && (() => onClose({ acted })),
   });
 }
 

@@ -5,6 +5,7 @@ import { requireData } from '../api/result';
 import type { operations } from '../api/schema';
 import { HighlightedTextView } from '../drive/search';
 import { useBookGroups } from './contact-groups';
+import { useHeldDeletes } from './held-deletes';
 
 type SearchQuery = NonNullable<operations['searchContacts']['parameters']['query']>;
 
@@ -30,6 +31,7 @@ export function ContactSearch({ userID, draft, setDraft, books, moreBooks, selec
   disabled: boolean;
   onSelect: (id: string, book: string) => void;
 }) {
+  const held = useHeldDeletes();
   const [bookID, setBookID] = useState('');
   const [groupID, setGroupID] = useState('');
   const q = draft.trim();
@@ -102,7 +104,7 @@ export function ContactSearch({ userID, draft, setDraft, books, moreBooks, selec
           : ready && results.isError ? '' : 'Searching Contacts…'}</p>
         {ready && results.isError && <p role="alert">Could not search Contacts.</p>}
         {page && page.total_count > 0 && <ul>
-          {results.data?.pages.flatMap(({ items }) => items ?? []).map((hit) => (
+          {results.data?.pages.flatMap(({ items }) => items ?? []).filter(({ id }) => !held.has(id)).map((hit) => (
             <li key={hit.id}>
               <button type="button" disabled={disabled} aria-current={selected === hit.id || undefined}
                 onClick={() => onSelect(hit.id, hit.address_book_id)}>

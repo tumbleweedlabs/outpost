@@ -107,7 +107,7 @@ export function deleteWithUndo(item: PendingDelete, settled: () => Promise<void>
   toasts.set(item, showToast({
     message: messages[item.scope ?? 'event'],
     action: { label: 'Undo', run: () => {} },
-    onClose: (undone) => {
+    onClose: ({ acted: undone }) => {
       toasts.delete(item);
       // A delete sent as the page unloaded is done; Undo can no longer bring it back.
       if (undone && !sent.has(item)) {

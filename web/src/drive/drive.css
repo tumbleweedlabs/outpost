@@ -7,6 +7,8 @@
      strip docked on the tab bar, and the page ends above it. */
   .upload-tray {
     --tray-end: 0px;
+    /* Toasts stack above it; see toast.css. */
+    anchor-name: --activity-tray;
     position: fixed;
     inset-inline-end: calc(0.75rem + var(--tray-end));
     inset-block-end: 0.75rem;
@@ -169,6 +171,8 @@
   .drive-checkbox input { @apply size-4; accent-color: var(--accent); }
   .drive-table tr[data-selected] { background: var(--selection-bg); }
   .drive-browser .drive-notice:empty { display: none; }
+  /* Only catches the Delete key for the search results; adds no box. */
+  .drive-search-list { display: contents; }
   .drive-error { color: var(--status-err); }
   [data-drive-drop="true"] {
     background: var(--selection-bg);
