@@ -1,4 +1,4 @@
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
 import {
   AlertTriangle,
@@ -50,6 +50,10 @@ import { availableActions, checkOnClick, keepTextOnShift, MailBulkBar, RowCheckb
 import { MessageRecipients, MessageSender } from './message-header';
 import { MailThreadBar, printReader, type ShortcutBindings } from './thread-bar';
 import { movingActions, useMailAction, type MailMessageAction } from './triage-api';
+import { claimMoves, movedNotice, stillUndoable, undoMoves, type MovedMessage } from './undo';
+import { closeToast, showToast } from '../components/ui/toast';
+import { ConfirmDialog } from '../components/ui/confirm-dialog';
+import { formatWakeAt } from './snooze/snooze-times';
 import { OutboxNavItem } from './outbox/outbox-nav';
 import { OutboxView } from './outbox/outbox-view';
 import { DraftsView } from './drafts/drafts-view';
@@ -113,6 +117,21 @@ function conversationRow(c: MailConversationSummary): ListRow {
     count: c.message_count,
     snoozedUntil: c.snoozed_until || undefined,
   };
+}
+
+/** What Undo puts back besides the mail: the open message and the checked rows. */
+interface UndoPoint {
+  scopeKey: string;
+  /** The open message, when the action took it away. */
+  open: string | null;
+  checked: string[];
+}
+
+/** What the rows are called in a notice. */
+function rowNoun(rows: ListRow[]): string {
+  const conversations = rows.filter((row) => row.id.startsWith('thr_')).length;
+  if (conversations === rows.length) return 'conversation';
+  return conversations === 0 ? 'message' : 'item';
 }
 
 function messageRow(m: MailMessageSummary): ListRow {
@@ -344,6 +363,12 @@ export function MailPage({ userID, query: filter, onQueryChange: setFilter, open
         : `${selection.kind}:${selection.id}:${grouping}`,
   );
   const mailAction = useMailAction(userID);
+  const queryClient = useQueryClient();
+  const [confirmDelete, setConfirmDelete] = useState<{ rows: ListRow[]; allowed: ReadonlySet<MailMessageAction> } | null>(null);
+  // The list on screen now, so an Undo that comes later restores the checks
+  // and the open message only to the list they were in.
+  const scopeKeyRef = useRef(checked.scopeKey);
+  scopeKeyRef.current = checked.scopeKey;
   const [folderDialog, setFolderDialog] = useState<FolderDialogState | null>(null);
   const [moveRows, setMoveRows] = useState<ListRow[] | null>(null);
   const [dragRows, setDragRows] = useState<ListRow[] | null>(null);
@@ -406,18 +431,90 @@ export function MailPage({ userID, query: filter, onQueryChange: setFilter, open
     rows: ListRow[] = actionTargets(),
     allowed: ReadonlySet<MailMessageAction> = checked.ids.size > 0 ? bulkActions : readerActions,
     destinationFolderID?: string,
+    confirmed = false,
   ) {
     // A move to a folder the User chose goes through the same action and job.
     if (rows.length === 0 || (action === 'move' ? !destinationFolderID : !allowed.has(action))) return;
+    // Deleting for good can't be undone, so it asks first.
+    if (action === 'delete' && !confirmed) {
+      setConfirmDelete({ rows, allowed });
+      return;
+    }
     const ids = rows.map((row) => row.id);
+    const before = undoPoint(ids);
     if (movingActions.has(action)) leaveRows(ids);
-    mailAction.mutate({
+    mailAction.mutateAsync({
       action,
       rowIDs: ids,
       folderID: !search.active && selection.kind === 'folder' ? selection.id : undefined,
       view: !search.active && selection.kind === 'unified' ? selection.id : undefined,
       destinationFolderID,
-    });
+    }).then((result) => {
+      if (action === 'delete' || !movingActions.has(action)) return;
+      const destination = action === 'move' ? folders.find((f) => f.id === destinationFolderID) : undefined;
+      offerUndo(rows, result.moved, before, (count, noun) =>
+        movedNotice(action, count, noun, destination ? folderLabel(destination) : undefined));
+    }, () => {});
+  }
+
+  function undoPoint(ids: string[]): UndoPoint {
+    return {
+      scopeKey: checked.scopeKey,
+      open: selectedMessageID && ids.includes(selectedMessageID) ? selectedMessageID : null,
+      checked: [...checked.ids],
+    };
+  }
+
+  /**
+   * "Archived 1 conversation · Undo". Undo also works with Z and Ctrl+Z.
+   * Conversations are counted as the User picked them; single messages as
+   * the ones that moved, since a search can pick mail already there.
+   */
+  function offerUndo(
+    rows: ListRow[],
+    moved: MovedMessage[],
+    before: UndoPoint,
+    notice: (count: number, noun: string) => string,
+    options: { snoozed?: boolean; undoable?: boolean } = {},
+  ) {
+    if (moved.length === 0) return;
+    const noun = rowNoun(rows);
+    const message = notice(noun === 'conversation' ? rows.length : moved.length, noun === 'conversation' ? noun : 'message');
+    const token = claimMoves(moved);
+    // Mail that left Snoozed can't be put back there by a move: its wake
+    // time is gone.
+    const fromSnoozed = moved.some((m) => folders.find((f) => f.id === m.from_folder_id)?.role === 'snoozed');
+    if (fromSnoozed || options.undoable === false) {
+      showToast({ message });
+      return;
+    }
+    showToast({ message, action: { label: 'Undo', run: () => void runUndo(token, moved, before, options.snoozed ?? false) } });
+  }
+
+  async function runUndo(token: number, all: MovedMessage[], before: UndoPoint, snoozed: boolean) {
+    const moved = stillUndoable(token, all);
+    if (moved.length === 0) {
+      showToast({ message: 'That mail has moved again since, so there’s nothing to undo' });
+      return;
+    }
+    // The undo may wait for the move to reach the mail server first.
+    const pending = showToast({ message: 'Undoing…', duration: 0 });
+    try {
+      await undoMoves(queryClient, userID, moved, snoozed);
+    } catch (error) {
+      showToast({ id: pending, message: 'Couldn’t undo that', detail: error instanceof Error ? error.message : undefined, tone: 'error' });
+      return;
+    }
+    closeToast(pending);
+    if (before.scopeKey !== scopeKeyRef.current) return;
+    checked.restore(before.scopeKey, before.checked);
+    // The message comes back open, but unread until the User reads it.
+    if (before.open && !isStackedViewport()) {
+      setSelectedMessageID(before.open);
+      setSelectionSeq((n) => n + 1);
+      setOpenedPassively(true);
+      setSourceOpen(false);
+    }
   }
 
   /**
@@ -455,13 +552,23 @@ export function MailPage({ userID, query: filter, onQueryChange: setFilter, open
     if (!canSnooze(rows)) return;
     const ids = rows.map((row) => row.id);
     // Mail already snoozed only gets a new time, so it stays in the list.
+    const before = undoPoint(ids);
     if (!rows.every((row) => (row.folderRole ?? actionScopeRole) === 'snoozed')) leaveRows(ids);
-    mailSnooze.mutate({
+    mailSnooze.mutateAsync({
       rowIDs: ids,
       wakeAt,
       folderID: !search.active && selection.kind === 'folder' ? selection.id : undefined,
       view: !search.active && selection.kind === 'unified' ? selection.id : undefined,
-    });
+    }).then((result) => {
+      // Waking a conversation wakes all of it, so Undo is offered only when
+      // none of it was snoozed already.
+      const moved = new Set(result.moved.map((m) => m.message_id));
+      const undoable = result.snoozed.every((id) => moved.has(id));
+      offerUndo(rows, result.moved, before, (count, noun) => movedNotice('snooze', count, noun, formatWakeAt(wakeAt, zone)), {
+        snoozed: true,
+        undoable,
+      });
+    }, () => {});
   }
   function runUnsnooze(rows: ListRow[]) {
     const ids = rows.map((row) => row.id);
@@ -1078,6 +1185,20 @@ export function MailPage({ userID, query: filter, onQueryChange: setFilter, open
           excludeFolderID={!search.active && selection.kind === 'folder' ? selection.id : undefined}
           onMove={(folder) => runAction('move', moveRows, undefined, folder.id)}
           onClose={() => setMoveRows(null)}
+        />
+      )}
+      {confirmDelete && (
+        <ConfirmDialog
+          title="Delete forever?"
+          message={`${confirmDelete.rows.length === 1 ? `This ${rowNoun(confirmDelete.rows)} is` : `These ${confirmDelete.rows.length} ${rowNoun(confirmDelete.rows)}s are`} deleted for good. You can’t undo this.`}
+          confirmLabel="Delete forever"
+          destructive
+          testID="mail-delete-confirm"
+          onConfirm={() => {
+            runAction('delete', confirmDelete.rows, confirmDelete.allowed, undefined, true);
+            setConfirmDelete(null);
+          }}
+          close={() => setConfirmDelete(null)}
         />
       )}
     </PillarLayout>
