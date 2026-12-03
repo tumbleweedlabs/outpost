@@ -28,6 +28,9 @@ const (
 	preRestoreFilenamePrefix = "outpost-pre-restore-"
 	preRestoreFilenameSuffix = ".db"
 
+	crashAfterDatabaseMoved  = "database_moved"
+	crashAfterSnapshotPlaced = "snapshot_placed"
+
 	dekWrapRecordID = "dek"
 	dekWrapPurpose  = "wrap_dek"
 )
@@ -37,6 +40,10 @@ var (
 	// than the migrations embedded in this Outpost binary.
 	ErrSchemaNewer = errors.New("backup schema version is newer than this Outpost binary supports")
 )
+
+// errRestoreCrashed is returned when a test's crash point stops restore as if
+// the process died there: nothing is rolled back or cleared.
+var errRestoreCrashed = errors.New("backup: restore stopped by test crash point")
 
 // RestoreOptions configures Restore.
 type RestoreOptions struct {
@@ -63,9 +70,13 @@ type RestoreOptions struct {
 
 // RestoreResult describes a completed Restore operation.
 type RestoreResult struct {
-	ArchivePath         string   `json:"archive_path"`
-	DBPath              string   `json:"database_path"`
-	SafetyCopyPath      string   `json:"safety_copy_path,omitempty"`
+	ArchivePath    string `json:"archive_path"`
+	DBPath         string `json:"database_path"`
+	SafetyCopyPath string `json:"safety_copy_path,omitempty"`
+	// SetAsidePath holds the database an interrupted earlier restore had
+	// already put in place, kept under its own name when this run finished
+	// that restore.
+	SetAsidePath        string   `json:"set_aside_path,omitempty"`
 	ReconcileMarkerPath string   `json:"reconcile_marker_path"`
 	Manifest            Manifest `json:"manifest"`
 	AuditRecorded       bool     `json:"audit_recorded"`
@@ -108,13 +119,23 @@ func MaxKnownSchemaVersion(migrationsFS fs.FS) (int64, error) {
 //  3. Refuse a schema version newer than this binary knows.
 //  4. Verify the configured Master Key unwraps every restored DEK, stopping
 //     with actionable guidance if not.
-//  5. Move the current database (and any -wal/-shm sidecars) to a dated safety copy.
+//  5. Record the restore in <DataDir>/restore_in_progress, then move the
+//     current database (and any -wal/-shm sidecars) to a dated safety copy.
+//     When an earlier restore was interrupted, its safety copy is kept as the
+//     one to report and whatever it left at outpost.db is moved aside.
 //  6. Atomically place the verified snapshot at <DataDir>/outpost.db.
 //  7. Record the restore_reconcile marker so the next start reconciles every
-//     Workspace's Storage Backend against the restored index.
+//     Workspace's Storage Backend against the restored index, then clear the
+//     restore record.
 //  8. Write a backup.restored audit_logs entry with "cli" as the actor (without
 //     migrating an older schema).
 func Restore(ctx context.Context, opts RestoreOptions) (RestoreResult, error) {
+	return restore(ctx, opts, "")
+}
+
+// restore is Restore with a crash point for tests: when crashAt names a
+// point, it returns errRestoreCrashed there.
+func restore(ctx context.Context, opts RestoreOptions, crashAt string) (RestoreResult, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -138,10 +159,21 @@ func Restore(ctx context.Context, opts RestoreOptions) (RestoreResult, error) {
 	}
 	defer func() { _ = lock.Close() }()
 
+	// An earlier restore that stopped part-way is finished by this one. Its
+	// safety copy, not whatever is at outpost.db now, holds the database from
+	// before that restore.
+	earlier, resuming, err := ReadRestoreIntent(dataDir)
+	if err != nil {
+		return RestoreResult{}, err
+	}
+	if err := removeStaleRestoreStaging(dataDir); err != nil {
+		return RestoreResult{}, err
+	}
+
 	// Step 2: Verify the archive and extract to a private staging path on the
 	// same filesystem as dataDir so placement is atomic and any refusal leaves
 	// the existing database untouched.
-	stageDir, err := os.MkdirTemp(dataDir, ".outpost-restore-*")
+	stageDir, err := os.MkdirTemp(dataDir, restoreStagingPattern)
 	if err != nil {
 		return RestoreResult{}, fmt.Errorf("backup: create restore staging directory: %w", err)
 	}
@@ -172,29 +204,81 @@ func Restore(ctx context.Context, opts RestoreOptions) (RestoreResult, error) {
 
 	now := clk.Now().UTC()
 	dbPath := filepath.Join(dataDir, "outpost.db")
-
-	// Step 5: Move the current database (and any -wal/-shm sidecars) to a dated safety copy.
-	safetyMove, err := moveCurrentDBToSafetyCopy(dataDir, dbPath, now)
+	absArchive, err := filepath.Abs(archivePath)
 	if err != nil {
-		return RestoreResult{}, err
+		absArchive = archivePath
+	}
+
+	// Step 5: Record the restore, then move the current database (and any
+	// -wal/-shm sidecars) to a dated safety copy. Until the restore record
+	// is cleared, serve refuses to start and doctor reports how to finish
+	// or undo the restore.
+	var (
+		safetyPath string
+		move       dbSafetyMove
+		asidePath  string
+	)
+	if resuming {
+		safetyPath = earlier.SafetyCopyPath
+		if err := writeRestoreIntent(dataDir, RestoreIntent{StartedAt: now, ArchivePath: absArchive, SafetyCopyPath: safetyPath}); err != nil {
+			return RestoreResult{}, err
+		}
+		if _, statErr := os.Lstat(dbPath); errors.Is(statErr, os.ErrNotExist) && safetyPath != "" {
+			if err := moveStraySidecars(dbPath, safetyPath); err != nil {
+				return RestoreResult{}, err
+			}
+		}
+		// What is at outpost.db now came from the interrupted restore. Keep
+		// it under its own name rather than deleting it.
+		if move, err = setAsideDatabase(dataDir, dbPath, now); err != nil {
+			return RestoreResult{}, err
+		}
+		asidePath = move.safetyPath
+	} else {
+		if safetyPath, err = planSafetyCopy(dataDir, dbPath, now); err != nil {
+			return RestoreResult{}, err
+		}
+		if err := writeRestoreIntent(dataDir, RestoreIntent{StartedAt: now, ArchivePath: absArchive, SafetyCopyPath: safetyPath}); err != nil {
+			return RestoreResult{}, err
+		}
+		if safetyPath != "" {
+			if move, err = moveDatabaseFiles(dbPath, safetyPath); err != nil {
+				_ = clearRestoreIntent(dataDir)
+				return RestoreResult{}, err
+			}
+		}
+	}
+	// undoMove puts back what step 5 moved after a refusal in step 6. A
+	// restore that was already interrupted stays recorded as interrupted.
+	undoMove := func() {
+		if move.rollback() == nil && !resuming {
+			_ = clearRestoreIntent(dataDir)
+		}
+	}
+	if crashAt == crashAfterDatabaseMoved {
+		return RestoreResult{}, errRestoreCrashed
 	}
 
 	// Step 6: Put the verified snapshot in place, ensuring no stale WAL/SHM sidecars remain.
 	if err := checkNoDestinationSidecars(dbPath); err != nil {
-		_ = safetyMove.rollback()
+		undoMove()
 		return RestoreResult{}, err
 	}
 	if err := os.Chmod(stagedDBPath, 0o600); err != nil {
-		_ = safetyMove.rollback()
+		undoMove()
 		return RestoreResult{}, fmt.Errorf("backup: chmod restored database: %w", err)
 	}
 	if err := os.Rename(stagedDBPath, dbPath); err != nil {
-		_ = safetyMove.rollback()
+		undoMove()
 		return RestoreResult{}, fmt.Errorf("backup: place restored database at %s: %w", dbPath, err)
 	}
 	syncDirBestEffort(dataDir)
+	if crashAt == crashAfterSnapshotPlaced {
+		return RestoreResult{}, errRestoreCrashed
+	}
 
-	// Step 7: Record the post-restore reconcile marker.
+	// Step 7: Record the post-restore reconcile marker, then clear the
+	// restore record: the restore is complete.
 	marker := ReconcileMarker{
 		RestoredAt:     now,
 		ArchiveName:    filepath.Base(archivePath),
@@ -205,15 +289,19 @@ func Restore(ctx context.Context, opts RestoreOptions) (RestoreResult, error) {
 	if err := WriteReconcileMarker(dataDir, marker); err != nil {
 		return RestoreResult{}, fmt.Errorf(
 			"backup: database restored to %s, but failed to record reconcile marker at %s: %w; "+
-				"re-run 'outpost restore' after fixing directory permissions, or start Outpost to run its normal startup Storage Backend scan",
-			dbPath, ReconcileMarkerPath(dataDir), err,
+				"re-run 'outpost restore %s' after fixing directory permissions",
+			dbPath, ReconcileMarkerPath(dataDir), err, absArchive,
 		)
+	}
+	if err := clearRestoreIntent(dataDir); err != nil {
+		return RestoreResult{}, fmt.Errorf("backup: database restored to %s, but %w", dbPath, err)
 	}
 
 	res := RestoreResult{
 		ArchivePath:         archivePath,
 		DBPath:              dbPath,
-		SafetyCopyPath:      safetyMove.safetyPath,
+		SafetyCopyPath:      safetyPath,
+		SetAsidePath:        asidePath,
 		ReconcileMarkerPath: ReconcileMarkerPath(dataDir),
 		Manifest:            manifest,
 	}
@@ -342,34 +430,35 @@ func (m *dbSafetyMove) rollback() error {
 	return firstErr
 }
 
-func moveCurrentDBToSafetyCopy(dataDir, dbPath string, now time.Time) (dbSafetyMove, error) {
+// planSafetyCopy returns the dated name the current database will move to,
+// or "" when there is no database to keep. With no database, it removes
+// orphaned -wal/-shm sidecars so stale frames can never replay onto the
+// restored database.
+func planSafetyCopy(dataDir, dbPath string, now time.Time) (string, error) {
 	info, err := os.Lstat(dbPath)
 	if errors.Is(err, os.ErrNotExist) {
-		// No existing database to preserve; remove any orphaned WAL/SHM sidecars
-		// so stale frames can never replay onto the restored database.
 		for _, suffix := range []string{"-wal", "-shm"} {
 			sidecar := dbPath + suffix
 			if rmErr := os.Remove(sidecar); rmErr != nil && !errors.Is(rmErr, os.ErrNotExist) {
-				return dbSafetyMove{}, fmt.Errorf("backup: remove orphaned sidecar %s: %w", sidecar, rmErr)
+				return "", fmt.Errorf("backup: remove orphaned sidecar %s: %w", sidecar, rmErr)
 			}
 		}
-		return dbSafetyMove{}, nil
+		return "", nil
 	}
 	if err != nil {
-		return dbSafetyMove{}, fmt.Errorf("backup: stat existing database %s: %w", dbPath, err)
+		return "", fmt.Errorf("backup: stat existing database %s: %w", dbPath, err)
 	}
 	if info.IsDir() {
-		return dbSafetyMove{}, fmt.Errorf("backup: existing database path %s is a directory", dbPath)
+		return "", fmt.Errorf("backup: existing database path %s is a directory", dbPath)
 	}
+	return allocateDatedDBPath(dataDir, preRestoreFilenamePrefix, now)
+}
 
-	safetyPath, err := allocateSafetyCopyPath(dataDir, now)
-	if err != nil {
-		return dbSafetyMove{}, err
-	}
-
-	res := dbSafetyMove{safetyPath: safetyPath}
-	// Move the main database file and any sibling -wal / -shm sidecars together
-	// so the safety copy remains intact and the destination has no sidecars.
+// moveDatabaseFiles moves the database file and any sibling -wal / -shm
+// sidecars to dest together, so the copy stays whole and dbPath is left with
+// no sidecars. A failure part-way moves back what already moved.
+func moveDatabaseFiles(dbPath, dest string) (dbSafetyMove, error) {
+	res := dbSafetyMove{safetyPath: dest}
 	for _, suffix := range []string{"", "-wal", "-shm"} {
 		src := dbPath + suffix
 		if suffix != "" {
@@ -380,24 +469,46 @@ func moveCurrentDBToSafetyCopy(dataDir, dbPath string, now time.Time) (dbSafetyM
 				return dbSafetyMove{}, fmt.Errorf("backup: stat sidecar %s: %w", src, statErr)
 			}
 		}
-		dst := safetyPath + suffix
+		dst := dest + suffix
 		if err := os.Rename(src, dst); err != nil {
 			_ = res.rollback()
-			return dbSafetyMove{}, fmt.Errorf("backup: move %s to safety copy %s: %w", src, dst, err)
+			return dbSafetyMove{}, fmt.Errorf("backup: move %s to %s: %w", src, dst, err)
 		}
 		res.moved = append(res.moved, movedFile{from: src, to: dst})
 	}
 	return res, nil
 }
 
-func allocateSafetyCopyPath(dataDir string, now time.Time) (string, error) {
+// moveStraySidecars moves -wal / -shm files left at dbPath to the safety
+// copy. A restore moves the database first and its sidecars after, so a stop
+// in between leaves them behind with no database beside them.
+func moveStraySidecars(dbPath, safetyPath string) error {
+	for _, suffix := range []string{"-wal", "-shm"} {
+		src := dbPath + suffix
+		if _, err := os.Lstat(src); errors.Is(err, os.ErrNotExist) {
+			continue
+		} else if err != nil {
+			return fmt.Errorf("backup: stat %s: %w", src, err)
+		}
+		dst := safetyPath + suffix
+		if _, err := os.Lstat(dst); err == nil {
+			return fmt.Errorf("backup: both %s and %s exist; move one away by hand before re-running 'outpost restore'", src, dst)
+		}
+		if err := os.Rename(src, dst); err != nil {
+			return fmt.Errorf("backup: move %s to safety copy %s: %w", src, dst, err)
+		}
+	}
+	return nil
+}
+
+func allocateDatedDBPath(dataDir, prefix string, now time.Time) (string, error) {
 	stamp := now.UTC().Format(archiveTimestampLayout)
 	for seq := 0; seq < 10000; seq++ {
 		var name string
 		if seq == 0 {
-			name = preRestoreFilenamePrefix + stamp + preRestoreFilenameSuffix
+			name = prefix + stamp + preRestoreFilenameSuffix
 		} else {
-			name = fmt.Sprintf("%s%s-%d%s", preRestoreFilenamePrefix, stamp, seq, preRestoreFilenameSuffix)
+			name = fmt.Sprintf("%s%s-%d%s", prefix, stamp, seq, preRestoreFilenameSuffix)
 		}
 		candidate := filepath.Join(dataDir, name)
 		occupied := false
@@ -406,14 +517,14 @@ func allocateSafetyCopyPath(dataDir string, now time.Time) (string, error) {
 				occupied = true
 				break
 			} else if !errors.Is(err, os.ErrNotExist) {
-				return "", fmt.Errorf("backup: check safety copy path %s: %w", candidate+suffix, err)
+				return "", fmt.Errorf("backup: check %s: %w", candidate+suffix, err)
 			}
 		}
 		if !occupied {
 			return candidate, nil
 		}
 	}
-	return "", fmt.Errorf("backup: exhausted unique safety copy names for timestamp %s", stamp)
+	return "", fmt.Errorf("backup: exhausted unique database copy names for timestamp %s", stamp)
 }
 
 func recordRestoreCLIAudit(ctx context.Context, dbPath string, clk clock.Clock, res RestoreResult) (bool, error) {

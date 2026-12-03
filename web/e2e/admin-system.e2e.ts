@@ -159,21 +159,24 @@ test('System screen renders live overview, degraded backends, missing tools, liv
   await expect(streamBadge).toHaveText('Streaming');
 
   // Trigger a fresh server log line while System is open and verify it arrives live without reloading.
-  const liveProbePath = '/api/v1/live-log-tail-probe-01';
-  const probeResp = await context.request.get(origin + liveProbePath);
+  // The tail never shows a raw request path, so each probe is found by its request ID.
+  const probeResp = await context.request.get(origin + '/api/v1/live-log-tail-probe-01');
   expect(probeResp.status()).toBe(404);
-  await expect(viewport).toContainText(liveProbePath);
+  const liveProbeID = probeResp.headers()['x-request-id'] ?? '';
+  expect(liveProbeID).toMatch(/^req_/);
+  await expect(viewport).toContainText(liveProbeID);
+  await expect(viewport).not.toContainText('live-log-tail-probe-01');
 
   // Filter by subsystem and level.
   await logs.getByLabel('Subsystem').selectOption('http');
-  await expect(viewport).toContainText(liveProbePath);
+  await expect(viewport).toContainText(liveProbeID);
 
   await logs.getByLabel('Level').selectOption('error');
-  await expect(viewport).not.toContainText(liveProbePath);
+  await expect(viewport).not.toContainText(liveProbeID);
 
   await logs.getByLabel('Level').selectOption('all');
   await logs.getByLabel('Subsystem').selectOption('all');
-  await expect(viewport).toContainText(liveProbePath);
+  await expect(viewport).toContainText(liveProbeID);
 
   // Keyboard: pause holds live log lines until resumed.
   const pauseButton = logs.getByRole('button', { name: 'Pause' });
@@ -182,18 +185,19 @@ test('System screen renders live overview, degraded backends, missing tools, liv
   await expect(logs.getByRole('button', { name: 'Resume' })).toHaveAttribute('aria-pressed', 'true');
   await expect(logs.getByRole('status')).toHaveText('Log tail paused.');
 
-  const pausedProbePath = '/api/v1/live-log-tail-paused-02';
-  const pausedResp = await context.request.get(origin + pausedProbePath);
+  const pausedResp = await context.request.get(origin + '/api/v1/live-log-tail-paused-02');
   expect(pausedResp.status()).toBe(404);
+  const pausedProbeID = pausedResp.headers()['x-request-id'] ?? '';
+  expect(pausedProbeID).toMatch(/^req_/);
   await expect(streamBadge).toContainText(/Paused · \d+ new/);
-  await expect(viewport).not.toContainText(pausedProbePath);
+  await expect(viewport).not.toContainText(pausedProbeID);
 
   // Keyboard: resume flushes queued live lines into the viewport.
   const resumeButton = logs.getByRole('button', { name: 'Resume' });
   await resumeButton.focus();
   await page.keyboard.press('Enter');
   await expect(streamBadge).toHaveText('Streaming');
-  await expect(viewport).toContainText(pausedProbePath);
+  await expect(viewport).toContainText(pausedProbeID);
 
   // Keyboard: copy lines announces result.
   await logs.getByRole('button', { name: 'Copy lines' }).focus();
@@ -203,7 +207,7 @@ test('System screen renders live overview, degraded backends, missing tools, liv
   // Narrow viewport (< 768px) stays free of horizontal overflow.
   await page.setViewportSize({ width: 390, height: 844 });
   await expect(system.getByRole('heading', { name: 'Live log tail' })).toBeVisible();
-  await expect(viewport).toContainText(pausedProbePath);
+  await expect(viewport).toContainText(pausedProbeID);
   const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
   expect(overflow).toBeLessThanOrEqual(1);
 

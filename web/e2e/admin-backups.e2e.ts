@@ -28,12 +28,12 @@ test('Backups screen shows read-only schedule, triggers real Back up now by keyb
   await expect(manualArchive.first()).toBeVisible();
   await expect(table.getByRole('cell', { name: 'Manual', exact: true }).first()).toBeVisible();
   await expect(table.getByRole('cell', { name: 'Succeeded', exact: true }).first()).toBeVisible();
-  await expect(backups.getByRole('status')).toContainText('written to server disk');
+  await expect(backups.getByRole('status')).toContainText("written to the Instance's disk");
 
   // No browser download link exists for database archives.
   await expect(table.getByRole('link')).toHaveCount(0);
 
-  // Reload to prove the archive is read from server disk rather than local state.
+  // Reload to prove the archive is read from the Instance's disk rather than local state.
   await page.reload();
   const reloadedTable = backups.getByRole('table', { name: 'Database backup archives and scheduled run results' });
   await expect(reloadedTable.getByRole('rowheader', { name: /^outpost-backup-\d{8}T\d{6}Z(?:-\d+)?\.tar\.gz$/ }).first()).toBeVisible();

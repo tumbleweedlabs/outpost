@@ -49,7 +49,3 @@ func readDarwinCurrentRSS(pid int) (int64, bool) {
 	}
 	return parsePSRSS(string(out))
 }
-
-func timevalToDuration(tv unix.Timeval) time.Duration {
-	return time.Duration(tv.Sec)*time.Second + time.Duration(tv.Usec)*time.Microsecond
-}

@@ -9,33 +9,32 @@ import (
 	"github.com/tumbleweedlabs/outpost/internal/db/sqlcgen"
 )
 
-func TestStorageThresholdsReachedMatchesStatus(t *testing.T) {
+func TestStorageThresholdsReached(t *testing.T) {
 	t.Parallel()
 
 	cases := []struct {
-		name       string
-		total      int64
-		threshold  int64
-		want85     bool
-		want100    bool
-		wantStatus string
+		name      string
+		total     int64
+		threshold int64
+		want85    bool
+		want100   bool
 	}{
-		{"unlimited", 1000, 0, false, false, "unlimited"},
-		{"negative threshold treated as unlimited", 1000, -1, false, false, "unlimited"},
-		{"20B at 16B (80%)", 16, 20, false, false, "normal"},
-		{"20B at 17B (85%)", 17, 20, true, false, "warning"},
-		{"20B at 19B (95%)", 19, 20, true, false, "warning"},
-		{"20B at 20B (100%)", 20, 20, true, true, "exceeded"},
-		{"20B at 25B (125%)", 25, 20, true, true, "exceeded"},
-		{"1B at 0B", 0, 1, false, false, "normal"},
-		{"1B at 1B hits both", 1, 1, true, true, "exceeded"},
-		{"100B at 84B", 84, 100, false, false, "normal"},
-		{"100B at 85B", 85, 100, true, false, "warning"},
-		{"100B at 99B", 99, 100, true, false, "warning"},
-		{"100B at 100B", 100, 100, true, true, "exceeded"},
-		{"max threshold below 85%", (config.MaxStorageThresholdBytes*85+99)/100 - 1, config.MaxStorageThresholdBytes, false, false, "normal"},
-		{"max threshold at 85%", (config.MaxStorageThresholdBytes*85 + 99) / 100, config.MaxStorageThresholdBytes, true, false, "warning"},
-		{"max threshold at 100%", config.MaxStorageThresholdBytes, config.MaxStorageThresholdBytes, true, true, "exceeded"},
+		{"unlimited", 1000, 0, false, false},
+		{"negative threshold treated as unlimited", 1000, -1, false, false},
+		{"20B at 16B (80%)", 16, 20, false, false},
+		{"20B at 17B (85%)", 17, 20, true, false},
+		{"20B at 19B (95%)", 19, 20, true, false},
+		{"20B at 20B (100%)", 20, 20, true, true},
+		{"20B at 25B (125%)", 25, 20, true, true},
+		{"1B at 0B", 0, 1, false, false},
+		{"1B at 1B hits both", 1, 1, true, true},
+		{"100B at 84B", 84, 100, false, false},
+		{"100B at 85B", 85, 100, true, false},
+		{"100B at 99B", 99, 100, true, false},
+		{"100B at 100B", 100, 100, true, true},
+		{"max threshold below 85%", (config.MaxStorageThresholdBytes*85+99)/100 - 1, config.MaxStorageThresholdBytes, false, false},
+		{"max threshold at 85%", (config.MaxStorageThresholdBytes*85 + 99) / 100, config.MaxStorageThresholdBytes, true, false},
+		{"max threshold at 100%", config.MaxStorageThresholdBytes, config.MaxStorageThresholdBytes, true, true},
 	}
 
 	for _, tc := range cases {
@@ -45,11 +44,6 @@ func TestStorageThresholdsReachedMatchesStatus(t *testing.T) {
 			if got85 != tc.want85 || got100 != tc.want100 {
 				t.Fatalf("storageThresholdsReached(%d, %d) = (%v, %v), want (%v, %v)",
 					tc.total, tc.threshold, got85, got100, tc.want85, tc.want100)
-			}
-			if tc.threshold >= 0 {
-				if status := thresholdStatus(tc.total, tc.threshold); status != tc.wantStatus {
-					t.Fatalf("thresholdStatus(%d, %d) = %q, want %q", tc.total, tc.threshold, status, tc.wantStatus)
-				}
 			}
 		})
 	}

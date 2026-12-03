@@ -256,7 +256,7 @@ func Run(ctx context.Context, opts Options) Report {
 	checks = append(checks, checkKeyFilePermissions(cfg, statFn, accessFn))
 
 	// 3. Database integrity and journal mode.
-	checks = append(checks, checkDatabaseIntegrity(ctx, dbPath, store, dbOpenErr))
+	checks = append(checks, checkDatabaseIntegrity(ctx, cfg.DataDir, dbPath, store, dbOpenErr))
 
 	// 4. Pending migrations. The checks below read tables a pending
 	// migration may add, so their fixes point at the migrations first.
@@ -543,8 +543,21 @@ func checkKeyFilePermissions(cfg *config.Config, statFn func(string) (fs.FileInf
 	}
 }
 
-func checkDatabaseIntegrity(ctx context.Context, dbPath string, store *db.Store, openErr error) Check {
+func checkDatabaseIntegrity(ctx context.Context, dataDir, dbPath string, store *db.Store, openErr error) Check {
 	const id = "database_integrity"
+	// Whatever is at outpost.db during an unfinished restore is not the
+	// Instance's database, and starting Outpost would not help.
+	var interrupted *backup.InterruptedRestoreError
+	if err := backup.CheckNoInterruptedRestore(dataDir); errors.As(err, &interrupted) {
+		return Check{ID: id, Status: StatusFail, Message: interrupted.Summary(), Fix: interrupted.Fix()}
+	} else if err != nil {
+		return Check{
+			ID:      id,
+			Status:  StatusFail,
+			Message: fmt.Sprintf("Cannot read the restore record: %s", oneLine(err.Error())),
+			Fix:     fmt.Sprintf("Check that %s is readable by the Outpost user.", backup.RestoreIntentPath(dataDir)),
+		}
+	}
 	if openErr != nil {
 		if errors.Is(openErr, os.ErrNotExist) {
 			return Check{

@@ -111,7 +111,7 @@ func registerAdminAuditLog(_ chi.Router, _ huma.API, adminAPI, _ huma.API, deps 
 		if err != nil {
 			return nil, err
 		}
-		cursor, limit, err := parseAuditCursor(ctx, input.Cursor, input.Limit)
+		cursor, limit, err := parseAdminCursor(ctx, input.Cursor, input.Limit, id.PrefixAuditLog)
 		if err != nil {
 			return nil, err
 		}
@@ -267,7 +267,9 @@ func availableAuditStore(ctx context.Context, deps Dependencies) (*db.Store, err
 	return nil, p
 }
 
-func parseAuditCursor(ctx context.Context, rawCursor string, limit int) (pagination.Cursor, int, error) {
+// parseAdminCursor reads the limit and keyset cursor of an Admin list ordered
+// by time and then ID. The cursor's ID must carry prefix.
+func parseAdminCursor(ctx context.Context, rawCursor string, limit int, prefix id.Prefix) (pagination.Cursor, int, error) {
 	normLimit, err := pagination.NormalizeLimit(limit)
 	if err != nil {
 		p := NewProblem(http.StatusUnprocessableEntity, "validation_failed", err.Error())
@@ -286,7 +288,7 @@ func parseAuditCursor(ctx context.Context, rawCursor string, limit int) (paginat
 		p.RequestID = logging.RequestIDFromContext(ctx)
 		return pagination.Cursor{}, 0, p
 	}
-	if _, err := time.Parse(time.RFC3339Nano, cur.Timestamp); err != nil || !id.IsValid(id.PrefixAuditLog, cur.ID) {
+	if _, err := time.Parse(time.RFC3339Nano, cur.Timestamp); err != nil || !id.IsValid(prefix, cur.ID) {
 		p := NewProblem(http.StatusUnprocessableEntity, "invalid_cursor", pagination.ErrInvalidCursor.Error())
 		p.Errors = []FieldError{{Location: "query.cursor", Message: pagination.ErrInvalidCursor.Error(), Code: "invalid_cursor"}}
 		p.RequestID = logging.RequestIDFromContext(ctx)
