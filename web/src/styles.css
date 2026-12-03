@@ -402,6 +402,8 @@
     @apply inline-flex min-h-10 w-fit items-center justify-center rounded-md px-3 py-2 text-center font-medium;
   }
   .primary-button { background: var(--accent); color: var(--accent-fg); }
+  /* A destructive confirm (delete, remove) is red wherever it appears. */
+  .primary-button[data-tone="danger"] { background: var(--status-err); color: var(--bg-canvas); }
   .primary-button:not(:disabled):hover { box-shadow: inset 0 0 0 1px currentColor; }
   :is(.primary-button, .secondary-button, .text-button):disabled { opacity: 0.55; }
   .text-button { @apply w-fit rounded-sm text-start; color: var(--accent-text); text-decoration: underline; }
