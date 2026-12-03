@@ -180,6 +180,94 @@ test.describe('Notes and standalone Drive Markdown', () => {
     await expect(list.getByRole('button', { name: 'Pin Bravo', exact: true })).toBeFocused();
   });
 
+  test('deletes a note from the toolbar or the Delete key, brings it back with Undo, and offers the same actions on right-click', async ({ page, context, origin, dataDir }) => {
+    const folder = join(dataDir, 'storage', 'users', 'drive-smoke', 'Notes', 'Trashy');
+    await mkdir(folder, { recursive: true });
+    for (const title of ['Alpha', 'Bravo', 'Charlie']) await writeFile(join(folder, `${title}.md`), `Body of ${title}\n`);
+    await post(context, origin, '/auth/login', { identifier: admin.email, password: admin.password });
+    await post(context, origin, '/drive/rescan');
+    await page.setViewportSize({ width: 1440, height: 900 });
+
+    await page.goto('/notes');
+    await page.getByRole('navigation', { name: 'Note Folders' }).getByRole('button', { name: 'Trashy', exact: true }).click();
+    const list = page.getByRole('navigation', { name: 'Notes list' });
+    const titles = () => list.locator('[data-note-id] .notes-list-title').allTextContents();
+    await expect(list.getByRole('link')).toHaveCount(3);
+
+    // The ⋯ menu works from the keyboard: it opens on Enter, arrows move, Escape returns to its button.
+    const bravoMenu = list.getByRole('button', { name: 'Actions for Bravo', exact: true });
+    await bravoMenu.focus();
+    await page.keyboard.press('Enter');
+    const menu = page.getByRole('menu', { name: 'Actions for Bravo' });
+    await expect(menu.getByRole('menuitem')).toHaveText(['Pin', 'Rename', 'Duplicate', 'Move…', 'Show in Drive', 'Delete']);
+    await page.keyboard.press('ArrowDown');
+    await expect(menu.getByRole('menuitem', { name: 'Rename' })).toBeFocused();
+    await page.keyboard.press('Escape');
+    await expect(menu).toBeHidden();
+    await expect(bravoMenu).toBeFocused();
+    await bravoMenu.click();
+    await menu.getByRole('menuitem', { name: 'Pin' }).click();
+    await expect(list.getByRole('region', { name: 'Pinned' }).getByRole('link', { name: /^Bravo/ })).toBeVisible();
+
+    // Deleting the open note is one click; the next note in the list opens.
+    await list.getByRole('link', { name: /^Bravo/ }).click();
+    const pane = page.getByTestId('note-editor-pane');
+    await expect(page.getByTestId('note-path')).toHaveText('Notes/Trashy/Bravo.md');
+    const order = await titles();
+    const afterBravo = order[order.indexOf('Bravo') + 1];
+    await pane.getByRole('button', { name: 'Delete note' }).click();
+    const toast = page.getByTestId('toast').filter({ hasText: 'Moved “Bravo” to Trash' });
+    await expect(toast).toBeVisible();
+    await expect(list.getByRole('link', { name: /^Bravo/ })).toHaveCount(0);
+    await expect(page.getByTestId('note-path')).toHaveText(`Notes/Trashy/${afterBravo}.md`);
+    await expect.poll(() => readdir(folder)).not.toContain('Bravo.md');
+
+    // Undo puts it back in the same folder, still pinned, and opens it again.
+    await toast.getByRole('button', { name: 'Undo' }).click();
+    await expect(list.getByRole('region', { name: 'Pinned' }).getByRole('link', { name: /^Bravo/ })).toBeVisible();
+    await expect(page.getByTestId('note-path')).toHaveText('Notes/Trashy/Bravo.md');
+    expect(await readFile(join(folder, 'Bravo.md'), 'utf8')).toBe('Body of Bravo\n');
+
+    // Delete on a focused row moves focus to the next row; Ctrl+Z brings the note back.
+    const rows = await titles();
+    const victim = rows.find((title) => title !== 'Bravo' && rows.indexOf(title) < rows.length - 1)!;
+    const next = rows[rows.indexOf(victim) + 1];
+    await list.getByRole('link', { name: new RegExp(`^${victim}`) }).focus();
+    await page.keyboard.press('Delete');
+    await expect(list.getByRole('link', { name: new RegExp(`^${victim}`) })).toHaveCount(0);
+    await expect(list.getByRole('link', { name: new RegExp(`^${next}`) })).toBeFocused();
+    await expect(page.getByTestId('toast').filter({ hasText: `Moved “${victim}” to Trash` })).toBeVisible();
+    await page.keyboard.press('ControlOrMeta+z');
+    await expect(list.getByRole('link', { name: new RegExp(`^${victim}`) })).toBeFocused();
+    await expect.poll(() => readdir(folder)).toContain(`${victim}.md`);
+
+    // Delete inside the editor edits text and never deletes the note.
+    const editor = page.getByRole('textbox', { name: 'Note editor' });
+    await editor.click();
+    await page.keyboard.press('Control+Home');
+    await page.keyboard.press('Delete');
+    await expect(list.getByRole('link')).toHaveCount(3);
+    await expect(page.getByTestId('note-path')).toHaveText('Notes/Trashy/Bravo.md');
+
+    // Right-click on a row offers the same actions; Duplicate opens the copy.
+    await list.getByRole('link', { name: /^Charlie/ }).click({ button: 'right' });
+    const contextMenu = page.getByRole('menu', { name: 'Actions for Charlie' });
+    await expect(contextMenu.getByRole('menuitem')).toHaveText(['Pin', 'Rename', 'Duplicate', 'Move…', 'Show in Drive', 'Delete']);
+    await contextMenu.getByRole('menuitem', { name: 'Duplicate' }).click();
+    await expect(page.getByTestId('note-path')).toHaveText('Notes/Trashy/Charlie copy.md');
+    await expect(list.getByRole('link')).toHaveCount(4);
+    expect(await readFile(join(folder, 'Charlie copy.md'), 'utf8')).toBe('Body of Charlie\n');
+
+    // Rename from a row's menu opens that note with its title selected.
+    await list.getByRole('button', { name: 'Actions for Alpha', exact: true }).click();
+    await page.getByRole('menu', { name: 'Actions for Alpha' }).getByRole('menuitem', { name: 'Rename' }).click();
+    const titleInput = page.getByTestId('note-title-input');
+    await expect(titleInput).toBeFocused();
+    await page.keyboard.type('Apple');
+    await page.keyboard.press('Enter');
+    await expect(page.getByTestId('note-path')).toHaveText('Notes/Trashy/Apple.md');
+  });
+
   test('shows one title, writes in a proportional reading column, and keeps a heading title byte-identical', async ({ page, context, origin, dataDir }) => {
     const root = join(dataDir, 'storage', 'users', 'drive-smoke', 'Notes');
     const sameSource = '# Same name\n\nFirst paragraph of the note.\n\n- [x] Packed the bag\n- [ ] Book the train\n';
