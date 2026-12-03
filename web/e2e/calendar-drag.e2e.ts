@@ -393,7 +393,7 @@ test('keeps read-only Calendar events out of drag and edit actions', async ({ pa
   await details.getByRole('button', { name: 'Close', exact: true }).click();
 
   // The keyboard shortcut still creates events, only in writable Calendars.
-  await page.keyboard.press('c');
+  await page.keyboard.press('n');
   const quick = page.getByRole('dialog', { name: 'New event' });
   await expect(quick).toBeVisible();
   await expect(quick.getByRole('combobox', { name: 'Calendar' }).locator('option')).toHaveText(['Personal']);
@@ -409,7 +409,7 @@ test('keeps read-only Calendar events out of drag and edit actions', async ({ pa
   const day = (await wednesday.boundingBox())!;
   await dragBy(page, { x: day.x + day.width / 2, y: day.y + 15 * 60 * minute }, { x: day.x + day.width / 2, y: day.y + 16 * 60 * minute });
   await page.mouse.click(day.x + day.width / 2, day.y + 17 * 60 * minute);
-  await page.keyboard.press('c');
+  await page.keyboard.press('n');
   await expect(page.locator(openOverlays)).toHaveCount(0);
   expect(writes).toEqual([]);
 });

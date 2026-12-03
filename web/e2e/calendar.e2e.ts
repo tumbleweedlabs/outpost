@@ -95,7 +95,7 @@ test('navigates Calendar views, lays out timed overlaps and falls back to Agenda
   await expect(page.getByRole('button', { name: 'First meeting' })).toBeVisible();
 
   await page.setViewportSize({ width: 390, height: 800 });
-  await expect(page.getByRole('heading', { name: 'Agenda', exact: true })).toBeVisible();
+  await expect(page.getByRole('heading', { name: /, Agenda$/ })).toBeVisible();
   await expect(page.getByRole('button', { name: 'First meeting' })).toBeVisible();
   await expect(page).toHaveURL(/view=month/);
   await page.setViewportSize({ width: 1280, height: 850 });
@@ -240,7 +240,7 @@ test('creates, renames and uses a local Calendar in Agenda', async ({ page, cont
   await page.getByRole('button', { name: 'Save calendar' }).click();
 
   await expect(page.getByRole('button', { name: 'New event', exact: true })).toBeEnabled();
-  await page.keyboard.press('c');
+  await page.keyboard.press('n');
   await page.getByLabel('Event title').fill('Garden day');
   await page.getByLabel('All day').check();
   await page.getByLabel('Start', { exact: true }).fill('2027-03-14');
@@ -998,4 +998,67 @@ test('searches Calendar immediately, opens a moved occurrence, and restores the 
   await paletteInput.fill('calendar:cafe');
   await expect(palette.getByRole('option', { name: /Café local session/ })).toBeVisible();
   await expect(palette.getByRole('option', { name: /Café private entry/ })).toHaveCount(0);
+});
+
+test('names the period in one toolbar row, flags another time zone, and moves around by key', async ({ browser, origin }) => {
+  const context = await browser.newContext({ timezoneId: 'America/Los_Angeles', viewport: { width: 1440, height: 900 } });
+  try {
+    await post(context, origin, '/auth/setup', admin);
+    await post(context, origin, '/calendars', { name: 'Personal' });
+    const page = await context.newPage();
+    await page.clock.setFixedTime(new Date('2026-12-01T18:00:00Z'));
+    await page.goto(origin + '/calendar?view=week&date=2026-12-01');
+    const toolbar = page.locator('.calendar-toolbar');
+    const title = toolbar.getByRole('heading', { level: 2 });
+
+    // A week across two months names both; the title shares its row with Today.
+    await expect(title).toHaveAccessibleName('Nov 29 – Dec 5, Week');
+    const [titleBox, todayBox] = await Promise.all([title.boundingBox(), toolbar.getByRole('button', { name: 'Today' }).boundingBox()]);
+    expect(titleBox!.y).toBeLessThan(todayBox!.y + todayBox!.height);
+    expect(todayBox!.y).toBeLessThan(titleBox!.y + titleBox!.height);
+    // The browser's own zone needs no badge.
+    await expect(page.locator('.calendar-zone-badge')).toHaveCount(0);
+
+    await page.keyboard.press('m');
+    await expect(title).toHaveAccessibleName('December 2026, Month');
+    await page.keyboard.press('ArrowRight');
+    await expect(title).toHaveAccessibleName('January 2027, Month');
+    await page.keyboard.press('d');
+    await expect(title).toHaveAccessibleName('January 1, 2027, Day');
+    await page.keyboard.press('t');
+    await expect(title).toHaveAccessibleName('December 1, 2026, Day');
+    await page.keyboard.press('ArrowLeft');
+    await expect(title).toHaveAccessibleName('November 30, 2026, Day');
+    await page.keyboard.press('w');
+    await expect(title).toHaveAccessibleName('Nov 29 – Dec 5, Week');
+
+    // N starts an event and / opens search.
+    await page.keyboard.press('n');
+    const create = page.getByRole('dialog', { name: 'New event' });
+    await expect(create).toBeVisible();
+    await create.getByRole('button', { name: 'Cancel', exact: true }).click();
+    await expect(create).toHaveCount(0);
+    await page.keyboard.press('/');
+    await expect(page.getByRole('searchbox', { name: 'Search events' })).toBeFocused();
+    await page.getByRole('button', { name: 'Close search' }).click();
+
+    // Every Calendar key is in the shortcuts help.
+    await page.keyboard.press('?');
+    const help = page.getByRole('dialog', { name: 'Keyboard shortcuts' });
+    for (const label of ['New event', 'Today', 'Previous period', 'Next period', 'Day view', 'Week view', 'Month view', 'Agenda view', 'Delete event', 'Focus filter']) {
+      await expect(help.getByText(label, { exact: true })).toBeVisible();
+    }
+    await page.keyboard.press('Escape');
+    await expect(help).toHaveCount(0);
+
+    // A Calendar zone other than the browser's shows as a small badge.
+    await page.getByText('Calendar preferences', { exact: true }).click();
+    await page.getByRole('combobox', { name: 'Time zone', exact: true }).selectOption('Asia/Tokyo');
+    await page.getByRole('button', { name: 'Save preferences' }).click();
+    const badge = toolbar.locator('.calendar-zone-badge');
+    await expect(badge).toHaveText(/GMT\+9/);
+    await expect(badge).toHaveAttribute('title', /Tokyo/);
+  } finally {
+    await context.close();
+  }
 });
