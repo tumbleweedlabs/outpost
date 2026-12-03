@@ -7,10 +7,11 @@
     white-space: nowrap;
   }
   .ui-icon-button > svg { flex: none; }
-  .ui-icon-button:not(:disabled):hover { background: var(--bg-hover); color: var(--text-primary); }
-  .ui-icon-button:disabled { opacity: 0.5; }
+  .ui-icon-button:not(:disabled, [aria-disabled="true"]):hover { background: var(--bg-hover); color: var(--text-primary); }
+  /* aria-disabled keeps the tooltip, for a button that says why it is off. */
+  .ui-icon-button:is(:disabled, [aria-disabled="true"]) { opacity: 0.5; }
   .ui-icon-button[aria-pressed="true"] { background: var(--selection-bg); color: var(--accent-text); }
-  .ui-icon-button[data-tone="danger"]:not(:disabled):hover { color: var(--status-err); }
+  .ui-icon-button[data-tone="danger"]:not(:disabled, [aria-disabled="true"]):hover { color: var(--status-err); }
   .ui-icon-button-label { display: none; }
 
   .ui-icon-toolbar {

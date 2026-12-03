@@ -1,9 +1,9 @@
 import { useInfiniteQuery, skipToken } from '@tanstack/react-query';
 import { X } from 'lucide-react';
-import { useEffect, useState, type ReactNode } from 'react';
+import { Fragment, useEffect, useState, type ReactNode } from 'react';
 import { apiClient } from '../api/client';
 import { requireData } from '../api/result';
-import type { operations } from '../api/schema';
+import type { components, operations } from '../api/schema';
 import { HighlightedTextView, splitHighlightedSegments } from '../drive/search';
 import { IconButton } from '../components/ui/icon-button';
 import { useBookGroups } from './contact-groups';
@@ -15,6 +15,43 @@ type SearchQuery = NonNullable<operations['searchContacts']['parameters']['query
 
 export async function searchContactsRequest(query: SearchQuery, signal: AbortSignal) {
   return requireData(await apiClient.GET('/api/v1/contacts/search', { params: { query }, signal }));
+}
+
+type Highlighted = components['schemas']['HighlightedText'];
+
+// splitWords cuts a highlighted snippet at its spaces, keeping each word's highlights.
+function splitWords(value: Highlighted): Highlighted[] {
+  const chars = Array.from(value.text);
+  const words: Highlighted[] = [];
+  let start = 0;
+  for (let i = 0; i <= chars.length; i++) {
+    if (i < chars.length && !/\s/.test(chars[i]!)) continue;
+    if (i > start) {
+      words.push({
+        text: chars.slice(start, i).join(''),
+        spans: (value.spans ?? []).filter((span) => span.start >= start && span.end <= i)
+          .map((span) => ({ start: span.start - start, end: span.end - start })),
+      });
+    }
+    start = i + 1;
+  }
+  return words;
+}
+
+// matchLine is a hit's second line: the matched field, or its first email
+// when only the name matched. Several matching addresses each get their own
+// place, the matching ones first, instead of running together.
+export function matchLine(snippet: Highlighted | undefined, emails: string[]): Highlighted[] {
+  if (!snippet || !splitHighlightedSegments(snippet).some(({ highlighted }) => highlighted)) {
+    return emails[0] ? [{ text: emails[0], spans: [] }] : [];
+  }
+  const words = splitWords(snippet);
+  const bare = (word: Highlighted) => word.text.replace(/^…|…$/g, '');
+  if (words.length > 1 && words.every((word) => bare(word) === '' || bare(word).includes('@'))) {
+    const matched = words.filter((word) => word.spans?.length);
+    return matched.length ? matched : [snippet];
+  }
+  return [snippet];
 }
 
 export function validateContactSearch({ contact, q }: Record<string, unknown>): { contact?: string; q?: string } {
@@ -31,8 +68,10 @@ export function validateContactSearch({ contact, q }: Record<string, unknown>): 
  * without blanking, so typing never empties the pane. `onShowing` says when
  * results have taken the list's place.
  */
-export function ContactSearch({ userID, draft, setDraft, books, moreBooks, selected, disabled, onSelect, onShowing, leading, trailing, placeholder = 'Name, company, email or phone' }: {
+export function ContactSearch({ userID, activeBook, draft, setDraft, books, moreBooks, selected, disabled, onSelect, onShowing, leading, trailing, placeholder = 'Name, company, email or phone' }: {
   userID: string;
+  /** The open Address Book, where a search starts. */
+  activeBook: string;
   draft: string;
   setDraft: (draft: string) => void;
   books: { id: string; name: string }[];
@@ -47,7 +86,9 @@ export function ContactSearch({ userID, draft, setDraft, books, moreBooks, selec
   placeholder?: string;
 }) {
   const held = useHeldDeletes();
-  const [bookID, setBookID] = useState('');
+  // The scope starts at the open Address Book; "All Address Books" widens it.
+  const [bookChoice, setBookChoice] = useState<string>();
+  const bookID = bookChoice ?? activeBook;
   const [groupID, setGroupID] = useState('');
   const q = draft.trim();
   const [settled, setSettled] = useState(q);
@@ -85,7 +126,7 @@ export function ContactSearch({ userID, draft, setDraft, books, moreBooks, selec
   function clear() {
     setDraft('');
     setShown(undefined);
-    setBookID('');
+    setBookChoice(undefined);
     setGroupID('');
   }
 
@@ -117,7 +158,7 @@ export function ContactSearch({ userID, draft, setDraft, books, moreBooks, selec
         </div>
         {q && manyBooks && <div className="contacts-search-filters">
           <select aria-label="Address Book" value={bookID} onChange={(event) => {
-            setBookID(event.currentTarget.value);
+            setBookChoice(event.currentTarget.value);
             setGroupID('');
           }}>
             <option value="">All Address Books</option>
@@ -138,7 +179,7 @@ export function ContactSearch({ userID, draft, setDraft, books, moreBooks, selec
       </form>
       {q && <>
         <p role="status" className="contacts-search-status">{page
-          ? page.total_count === 0 ? '' : `${page.total_count} matching Contact${page.total_count === 1 ? '' : 's'}`
+          ? page.total_count === 0 ? '' : `${page.total_count} matching contact${page.total_count === 1 ? '' : 's'}`
           : ''}</p>
         {ready && results.isError && <p role="alert">Could not search Contacts.</p>}
         {page && page.total_count === 0 && <div className="contacts-search-none">
@@ -148,7 +189,7 @@ export function ContactSearch({ userID, draft, setDraft, books, moreBooks, selec
         {page && page.total_count > 0 && <ul className="contacts-hits">
           {hits.map((hit) => {
             const name = splitHighlightedSegments(hit.name_highlight).map(({ text }) => text).join('');
-            const snippet = hit.snippet && splitHighlightedSegments(hit.snippet).length ? hit.snippet : undefined;
+            const line = matchLine(hit.snippet, hit.emails ?? []);
             return (
               <li key={hit.id}>
                 <button type="button" disabled={disabled} aria-current={selected === hit.id || undefined}
@@ -156,8 +197,11 @@ export function ContactSearch({ userID, draft, setDraft, books, moreBooks, selec
                   <ContactAvatar size={36} {...avatarLook(hit.id, name)} />
                   <span className="contact-list-text">
                     <bdi className="contact-list-name"><HighlightedTextView value={hit.name_highlight} /></bdi>
-                    {(snippet || hit.emails?.[0]) && <bdi className="contact-list-detail">
-                      {snippet ? <HighlightedTextView value={snippet} /> : hit.emails?.[0]}
+                    {line.length > 0 && <bdi className="contact-list-detail">
+                      {line.map((part, index) => <Fragment key={index}>
+                        {index > 0 && <span className="contacts-hit-separator" aria-hidden="true"> · </span>}
+                        <HighlightedTextView value={part} />
+                      </Fragment>)}
                     </bdi>}
                     {manyBooks && <bdi className="contact-list-detail contacts-hit-book">{hit.address_book}</bdi>}
                   </span>
