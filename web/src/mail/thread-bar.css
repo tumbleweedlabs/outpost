@@ -39,7 +39,7 @@
     fill: currentColor;
   }
 
-  @container mail-thread-bar (min-width: 24rem) {
+  @container mail-thread-bar (min-width: 28rem) {
     .mail-bar-labelled { padding-inline: 0.5rem; }
     .mail-bar-labelled .ui-icon-button-label { display: inline; }
   }

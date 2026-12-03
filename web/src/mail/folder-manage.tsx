@@ -193,6 +193,14 @@ function recentKey(userID: string) {
 }
 
 /** The folders the User moved mail to last, newest first. */
+// System folders (Inbox, Archive, ...) come before the User's own.
+const SYSTEM_ORDER = ['inbox', 'archive', 'sent', 'drafts', 'junk', 'spam', 'trash'];
+function systemRank(role?: string | null): number {
+  if (!role) return SYSTEM_ORDER.length + 1;
+  const i = SYSTEM_ORDER.indexOf(role);
+  return i < 0 ? SYSTEM_ORDER.length : i;
+}
+
 function readRecentFolders(userID: string): string[] {
   try {
     const value: unknown = JSON.parse(localStorage.getItem(recentKey(userID)) ?? '[]');
@@ -274,7 +282,9 @@ export function MoveFolderPicker({
     const recentSet = new Set(recent.map((o) => o.folder.id));
     const rest = matches
       .filter((o) => !recentSet.has(o.folder.id))
-      .sort((a, b) => a.path.localeCompare(b.path, undefined, { sensitivity: 'base', numeric: true }));
+      .sort((a, b) =>
+        systemRank(a.folder.role) - systemRank(b.folder.role)
+        || a.path.localeCompare(b.path, undefined, { sensitivity: 'base', numeric: true }));
     return [
       ...recent.map((o) => ({ kind: 'folder' as const, key: o.folder.id, ...o, recent: true })),
       ...rest.map((o) => ({ kind: 'folder' as const, key: o.folder.id, ...o, recent: false })),
@@ -406,7 +416,7 @@ export function MoveFolderPicker({
             {otherOptions.length > 0 && (
               <ul role="group" aria-labelledby={`${listID}-all`}>
                 {recentOptions.length > 0 && (
-                  <li role="presentation" id={`${listID}-all`} className="mail-move-picker-heading">All folders</li>
+                  <li role="presentation" id={`${listID}-all`} className="mail-move-picker-heading">Other folders</li>
                 )}
                 {otherOptions.map(renderOption)}
               </ul>
