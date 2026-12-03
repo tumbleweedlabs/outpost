@@ -9,7 +9,7 @@ import {
 } from './api';
 import { MailAttachments } from './attachments';
 import { MessageRecipients } from './message-header';
-import { InlineReply, MessageReplyButtons, ReplyShortcuts, useInlineHost, useInlineReplyFor } from './compose/reply';
+import { InlineReply, MessageReplyButtons, ReplyShortcuts, useInlineHost, useInlineReplyFor, type ReplySource } from './compose/reply';
 import { formatAddressDisplay, formatFullDate, formatShortDate, senderInitial } from './format';
 import { MailHTMLBody } from './html-body';
 import { MailInvitation } from './invitation';
@@ -22,6 +22,8 @@ const SHORT_PAUSE_READ_DELAY_MS = 1500;
 export type MarkReadDelay = 'short_pause' | 'immediate' | 'manual';
 
 export interface ConversationBarContext {
+  /** The conversation's messages, newest first: Reply answers the newest. */
+  messages: readonly ReplySource[];
   /** Some message in the conversation is unread. */
   unread: boolean;
   onToggleRead: () => void;
@@ -162,6 +164,7 @@ export function ConversationReader({
           <span>Back to list</span>
         </button>
         {bar?.({
+          messages,
           unread: anyUnread || !newest,
           onToggleRead: handleToggleRead,
           onViewSource: () => setSourceOpen(true),
