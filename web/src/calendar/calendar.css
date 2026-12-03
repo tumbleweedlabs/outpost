@@ -121,11 +121,14 @@
   .calendar-time-column[data-today] { background-color: color-mix(in oklab, var(--accent) 5%, transparent); }
   .calendar-event {
     @apply flex min-w-0 flex-col items-start gap-0.5 rounded px-1.5 py-1 text-start text-xs font-medium;
-    background: color-mix(in oklab, var(--calendar-color) 14%, var(--bg-canvas));
+    /* Very dark or light custom colours are tinted at a middle lightness so
+       event text stays readable (palette.test.ts checks these numbers). */
+    --calendar-tint: oklch(from var(--calendar-color) clamp(0.45, l, 0.75) c h);
+    background: color-mix(in oklab, var(--calendar-tint) 14%, var(--bg-canvas));
     border-inline-start: 3px solid var(--calendar-color);
     color: var(--text-primary);
   }
-  :is(button, a).calendar-event:hover { background: color-mix(in oklab, var(--calendar-color) 22%, var(--bg-canvas)); }
+  :is(button, a).calendar-event:hover { background: color-mix(in oklab, var(--calendar-tint) 22%, var(--bg-canvas)); }
   .calendar-event > span { @apply max-w-full truncate; }
   .calendar-event .calendar-event-time { color: var(--text-secondary); font-weight: 400; }
   .calendar-time-column > .calendar-event { position: absolute; overflow: clip; line-height: 1.1; gap: 0; padding-block: 0.125rem; }

@@ -195,29 +195,35 @@ test('gives each new Calendar its own colour and shows it everywhere', async ({ 
     await page.getByRole('button', { name: 'Save calendar' }).click();
     await expect(page.getByRole('checkbox', { name: 'Show ' + name })).toBeVisible();
   }
+  // The suggestion for a fourth would be Pink; picking Teal overrides it.
   await page.getByRole('button', { name: 'New calendar', exact: true }).click();
+  await expect(page.getByRole('radio', { name: 'Pink' })).toBeChecked();
   await page.getByLabel('Calendar name').fill('Clubs');
-  await page.getByRole('radio', { name: 'Pink' }).check();
+  await page.getByRole('radio', { name: 'Teal' }).check();
   await page.getByRole('button', { name: 'Save calendar' }).click();
   await expect(page.getByRole('checkbox', { name: 'Show Clubs' })).toBeVisible();
 
-  const calendars = await (await context.request.get(origin + '/api/v1/calendars')).json() as { items: { id: string; name: string; color: string }[] };
-  const colors = Object.fromEntries(calendars.items.map(({ name, color }) => [name, color]));
-  expect(colors).toEqual({ Personal: '#3b82f6', Work: '#16a34a', Family: '#ea580c', Clubs: '#db2777' });
-  for (const { id, name } of calendars.items) {
+  const listed = await (await context.request.get(origin + '/api/v1/calendars')).json() as { items: { id: string; name: string; color: string }[] };
+  const colors = Object.fromEntries(listed.items.map(({ name, color }) => [name, color]));
+  expect(colors).toEqual({ Personal: '#3b82f6', Work: '#16a34a', Family: '#ea580c', Clubs: '#0d9488' });
+  for (const { id, name } of listed.items) {
     const icalendar = ['BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//Test//EN', 'BEGIN:VEVENT',
       'UID:' + name + '@example.test', 'DTSTAMP:20260101T000000Z', 'DTSTART:20270316T090000', 'DTEND:20270316T100000',
       'SUMMARY:' + name + ' plans', 'END:VEVENT', 'END:VCALENDAR', ''].join('\r\n');
     await post(context, origin, '/calendar/events', { calendar_id: id, icalendar });
   }
+  const rgb = (hex: string) => `rgb(${[1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16)).join(', ')})`;
   const timed = page.getByRole('region', { name: 'Timed events' });
-  const borders = new Set<string>();
-  for (const name of ['Personal', 'Work', 'Family', 'Clubs']) {
-    const card = timed.getByRole('button', { name: name + ' plans' });
-    await expect(card).toBeVisible();
-    borders.add(await card.evaluate((element) => getComputedStyle(element).borderInlineStartColor));
+  for (const [name, color] of Object.entries(colors)) {
+    await expect(page.locator('.calendar-collection-row', { has: page.getByRole('checkbox', { name: 'Show ' + name }) })
+      .locator('.calendar-swatch')).toHaveCSS('background-color', rgb(color));
+    await expect(timed.getByRole('button', { name: name + ' plans' })).toHaveCSS('border-inline-start-color', rgb(color));
   }
-  expect(borders.size).toBe(4);
+  await page.getByRole('button', { name: 'Agenda', exact: true }).click();
+  await expect(page.getByRole('button', { name: 'Clubs plans' })).toHaveCSS('border-inline-start-color', rgb(colors.Clubs!));
+  await page.keyboard.press('/');
+  await page.getByRole('searchbox', { name: 'Search events' }).fill('clubs');
+  await expect(page.getByRole('link', { name: /Clubs plans/ }).locator('.calendar-swatch')).toHaveCSS('background-color', rgb(colors.Clubs!));
 });
 
 test('creates, renames and uses a local Calendar in Agenda', async ({ page, context, origin }) => {

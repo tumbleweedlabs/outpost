@@ -12,10 +12,6 @@ export const calendarPalette = [
   { color: '#64748b', name: 'Slate' },
 ] as const;
 
-// The share of the Calendar colour in an event card's background, at rest
-// and on hover. calendar.css mixes the same amounts into --bg-canvas.
-export const eventTintShares = [0.14, 0.22] as const;
-
 // nextCalendarColor returns the first palette colour no Calendar uses.
 export function nextCalendarColor(used: readonly string[]): string {
   const taken = new Set(used.map((color) => color.toLowerCase()));
