@@ -2,7 +2,7 @@ import { useDriveCapabilities } from '../drive/uploads';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link, useBlocker, useNavigate } from '@tanstack/react-router';
 import type { EditorView } from '@codemirror/view';
-import { AlertTriangle, ArrowLeft, Check, Copy, FolderInput, RotateCcw } from 'lucide-react';
+import { AlertTriangle, ArrowLeft, Check, Copy, Folder, RotateCcw } from 'lucide-react';
 import { lazy, Suspense, useCallback, useEffect, useEffectEvent, useId, useRef, useState, type FormEvent, type KeyboardEvent } from 'react';
 import { APIError } from '../api/result';
 import { preferencesQuery } from '../api/queries';
@@ -14,6 +14,9 @@ import type { EditorMode } from './editor-buffer';
 import { NoteTemplateDialog } from './templates';
 import '../drive/drive.css';
 import './notes.css';
+
+/** Names Outpost gives a note nobody has titled yet: the field shows them as an empty "Untitled". */
+const placeholderTitle = /^Untitled(?: \d+)?$/;
 
 const MarkdownEditor = lazy(() => import('./markdown-editor').then((m) => ({ default: m.MarkdownEditor })));
 
@@ -72,6 +75,19 @@ export function NoteEditorPane({
   }, []);
 
   const [titleValue, setTitleValue] = useState('');
+  const [infoSlot, setInfoSlot] = useState<HTMLSpanElement | null>(null);
+  // When the body opens with `# <note title>`, that heading is the title: the
+  // title field hides and editing the heading renames the file.
+  const [bodyTitle, setBodyTitle] = useState<{ id: string; heading: string | null }>();
+  const titleInBody = bodyTitle?.id === itemID && bodyTitle.heading !== null;
+  const onLeadingHeading = useCallback((heading: string | null) => {
+    setBodyTitle((previous) => {
+      if (previous?.id === itemID) return previous.heading === heading ? previous : { id: itemID, heading };
+      return heading !== null && heading === docTitleRef.current ? { id: itemID, heading } : previous;
+    });
+  }, [itemID]);
+  const docTitleRef = useRef<string | undefined>(undefined);
+  docTitleRef.current = doc?.title;
   const [renameError, setRenameError] = useState('');
   const [confirmation, setConfirmation] = useState<{ kind: 'reload' } | { kind: 'overwrite'; etag: string } | null>(null);
   const [confirmError, setConfirmError] = useState('');
@@ -88,12 +104,14 @@ export function NoteEditorPane({
   const stayButtonRef = useRef<HTMLButtonElement | null>(null);
 
   const titleID = useId();
+  const pathID = useId();
   const titleErrorID = useId();
   const confirmationTitleID = useId();
   const leaveDialogTitleID = useId();
 
+  const shownTitle = (title: string | undefined) => title === undefined || placeholderTitle.test(title) ? '' : title;
   useEffect(() => {
-    setTitleValue(doc?.title ?? '');
+    setTitleValue(shownTitle(doc?.title));
     setRenameError('');
   }, [doc?.title]);
 
@@ -156,13 +174,18 @@ export function NoteEditorPane({
 
   async function commitRename(focusBodyAfter = false) {
     if (!canDelete || !doc || problem || session.offline) return;
+    if (!titleValue.trim() && placeholderTitle.test(doc.title)) {
+      setRenameError('');
+      if (focusBodyAfter) editorViewRef.current?.focus();
+      return;
+    }
     const nextFileName = toMarkdownFilename(titleValue);
     if (!nextFileName) {
       setRenameError('Enter a note title.');
       return;
     }
     if (nextFileName === doc.name) {
-      setTitleValue(doc.title);
+      setTitleValue(shownTitle(doc.title));
       setRenameError('');
       if (focusBodyAfter) editorViewRef.current?.focus();
       return;
@@ -170,6 +193,19 @@ export function NoteEditorPane({
     setRenameError('');
     try {
       if (await session.rename(nextFileName) && focusBodyAfter) editorViewRef.current?.focus();
+    } catch (error) {
+      setRenameError(error instanceof APIError ? error.message : 'Could not rename this note.');
+    }
+  }
+
+  async function renameFromHeading() {
+    const heading = bodyTitle?.id === itemID ? bodyTitle.heading : null;
+    if (!heading?.trim() || !canDelete || !doc || problem || session.offline) return;
+    const nextFileName = toMarkdownFilename(heading);
+    if (!nextFileName || nextFileName === doc.name) return;
+    try {
+      await session.rename(nextFileName);
+      setRenameError('');
     } catch (error) {
       setRenameError(error instanceof APIError ? error.message : 'Could not rename this note.');
     }
@@ -183,7 +219,7 @@ export function NoteEditorPane({
   const handleTitleKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
     if (event.key === 'Escape') {
       event.preventDefault();
-      setTitleValue(doc?.title ?? '');
+      setTitleValue(shownTitle(doc?.title));
       setRenameError('');
       editorViewRef.current?.focus();
     }
@@ -307,7 +343,19 @@ export function NoteEditorPane({
               <ArrowLeft size={15} aria-hidden="true" />Back to folder
             </Link>
           )}
-          <span className="notes-editor-path" data-testid="note-path"><bdi>{doc.path}</bdi></span>
+          {surface === 'notes' && canDelete ? (
+            <button type="button" className="notes-folder-chip" aria-describedby={pathID}
+              aria-label={`Move note (in ${folderName(doc.path)})`}
+              disabled={working || Boolean(problem) || session.offline}
+              title="Move note" onClick={() => { setMoveNotice(''); setMoveOpen(true); }}>
+              <Folder size={14} aria-hidden="true" /><bdi>{folderName(doc.path)}</bdi>
+            </button>
+          ) : (
+            <span className="notes-folder-chip" aria-describedby={pathID}>
+              <Folder size={14} aria-hidden="true" /><bdi>{folderName(doc.path)}</bdi>
+            </span>
+          )}
+          <span id={pathID} className="sr-only" data-testid="note-path"><bdi>{doc.path}</bdi></span>
           <span className="notes-move-status" role="status">{moveNotice}</span>
         </div>
 
@@ -318,10 +366,7 @@ export function NoteEditorPane({
               : session.status === 'saving' ? 'Saving…' : session.notice || (session.status === 'saved' ? 'Saved' : '')}
           </span>
           <div role="toolbar" aria-label="Note editor controls" className="notes-toolbar">
-            {surface === 'notes' && canDelete && <button type="button" className="icon-button" aria-label="Move note" title="Move note"
-              disabled={working || Boolean(problem) || session.offline} onClick={() => { setMoveNotice(''); setMoveOpen(true); }}>
-              <FolderInput size={17} aria-hidden="true" />
-            </button>}
+            <span ref={setInfoSlot} className="notes-info-slot" />
             <div role="group" aria-label="Editor mode" className="notes-mode-group">
               <button
                 type="button"
@@ -410,8 +455,11 @@ export function NoteEditorPane({
         <p className="notes-error-banner" role="alert">This browser could not store a recovery draft. Keep this note open until it saves.</p>
       )}
 
-      <div className="notes-editor-column">
-        <form className="notes-title-form" onSubmit={handleTitleSubmit}>
+      <div className="notes-editor-column" data-title-in-body={titleInBody || undefined}
+        onBlur={(event) => {
+          if (titleInBody && !event.currentTarget.contains(event.relatedTarget)) void renameFromHeading();
+        }}>
+        <form className="notes-title-form" onSubmit={handleTitleSubmit} hidden={titleInBody}>
           <label htmlFor={titleID} className="sr-only">Note title</label>
           <input
             ref={titleInputRef}
@@ -433,12 +481,13 @@ export function NoteEditorPane({
             onBlur={() => void commitRename(false)}
             onKeyDown={handleTitleKeyDown}
           />
-          {renameError && (
+          {renameError && !titleInBody && (
             <p id={titleErrorID} className="notes-title-error" role="alert">
               {renameError}
             </p>
           )}
         </form>
+        {renameError && titleInBody && <p className="notes-title-error" role="alert">{renameError}</p>}
 
         <Suspense fallback={<p className="notes-editor-status" role="status">Loading editor…</p>}>
           <MarkdownEditor
@@ -452,6 +501,8 @@ export function NoteEditorPane({
             onToggleMode={toggleMode}
             editorViewRef={editorViewRef}
             openTemplate={prefs?.notes_templates_folder_id ? openTemplate : undefined}
+            infoSlot={infoSlot}
+            onLeadingHeading={onLeadingHeading}
           />
         </Suspense>
       </div>
@@ -519,4 +570,9 @@ export function NoteEditorPane({
       </dialog>
     </section>
   );
+}
+
+function folderName(path: string) {
+  const parent = path.slice(0, path.lastIndexOf('/'));
+  return parent.slice(parent.lastIndexOf('/') + 1) || parent;
 }
