@@ -1293,3 +1293,74 @@ func deliverReply(t *testing.T, acct *fakemail.Account, mailbox, subject, parent
 		t.Fatalf("deliver %q to %s: %v", subject, mailbox, err)
 	}
 }
+
+// actOnMailResultHTTP posts a triage action and returns the whole result.
+func actOnMailResultHTTP(t *testing.T, a triageAccount, body map[string]any) mail.MailMessageActionResult {
+	t.Helper()
+	resp, raw := doJSONReq(t, a.f.ti, http.MethodPost, mailActionsPath, body, a.f.aliceCookie, sameOriginHeaders(a.f.ti))
+	assertAccountStatus(t, resp, raw, http.StatusOK, "")
+	var out mail.MailMessageActionResult
+	if err := json.Unmarshal(raw, &out); err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
+
+// TestMailTriageUndoHTTP checks that an action reports where each message it
+// moved came from and whether it was unread, and that moving it back there
+// undoes the action under the same ID.
+func TestMailTriageUndoHTTP(t *testing.T) {
+	t.Parallel()
+	a := newTriageAccount(t, fakemail.Options{}, func(s *fakemail.Account) {
+		deliverSubject(t, s, "INBOX", "Unread one")
+		deliverSubject(t, s, "INBOX", "Read one", imap.FlagSeen)
+		deliverSubject(t, s, "Archive", "Already archived")
+	})
+	inbox := a.local(t, "INBOX")
+	unread, read := inbox["Unread one"], inbox["Read one"]
+	archived := a.local(t, "Archive")["Already archived"]
+
+	// Archive the two Inbox messages, naming the archived one too: it does
+	// not move, so it is not in the list.
+	got := actOnMailResultHTTP(t, a, map[string]any{
+		"action":      "archive",
+		"message_ids": []string{unread.ID, read.ID, archived.ID},
+	})
+	want := map[string]mail.MovedMessage{
+		unread.ID: {MessageID: unread.ID, FromFolderID: a.folders["INBOX"].ID, WasUnread: true},
+		read.ID:   {MessageID: read.ID, FromFolderID: a.folders["INBOX"].ID, WasUnread: false},
+	}
+	if len(got.Moved) != len(want) {
+		t.Fatalf("moved = %+v, want %+v", got.Moved, want)
+	}
+	for _, m := range got.Moved {
+		if want[m.MessageID] != m {
+			t.Fatalf("moved = %+v, want %+v", got.Moved, want)
+		}
+	}
+	a.stream.waitJob(t, "", mail.KindMoveMessages, "succeeded")
+
+	// Undo: move each back to the folder it came from.
+	back := actOnMailResultHTTP(t, a, map[string]any{
+		"action":                "move",
+		"message_ids":           []string{unread.ID, read.ID},
+		"destination_folder_id": a.folders["INBOX"].ID,
+	})
+	if len(back.Moved) != 2 {
+		t.Fatalf("moved back = %+v, want both", back.Moved)
+	}
+	inbox = a.local(t, "INBOX")
+	if inbox["Unread one"].ID != unread.ID || inbox["Read one"].ID != read.ID {
+		t.Fatalf("local Inbox after undo = %v, want both under their IDs", inbox)
+	}
+	a.stream.waitJob(t, "", mail.KindMoveMessages, "succeeded")
+	if got := serverSubjects(t, a.server, "INBOX"); !slices.Equal(got, []string{"Read one", "Unread one"}) {
+		t.Fatalf("server INBOX = %v, want both back", got)
+	}
+
+	// Actions that move nothing list nothing, never null.
+	flag := actOnMailResultHTTP(t, a, map[string]any{"action": "flag", "message_ids": []string{read.ID}})
+	if flag.Moved == nil || len(flag.Moved) != 0 {
+		t.Fatalf("flag moved = %#v, want an empty list", flag.Moved)
+	}
+}
