@@ -724,10 +724,12 @@ test.describe('Drive', () => {
       return transfer;
     });
     await hiddenFolder.dispatchEvent('drop', { dataTransfer: rejectedDrop });
-    const activity = page.getByRole('button', { name: 'Activity & Uploads', exact: true });
-    await activity.click();
+    await expect(page.getByRole('complementary', { name: 'Activity and uploads' })).toHaveCount(0);
+    await page.getByTestId('profile-menu').click();
+    await page.getByRole('menuitem', { name: 'Activity & uploads' }).click();
     await expect(page.getByText('No upload activity.', { exact: true })).toBeVisible();
-    await activity.click();
+    await page.getByRole('button', { name: 'Activity & Uploads', exact: true }).click();
+    await expect(page.getByRole('complementary', { name: 'Activity and uploads' })).toHaveCount(0);
     await hiddenFolder.dblclick();
     await expect(page.getByRole('table', { name: '.Project list' }).getByRole('cell', { name: 'draft.txt', exact: true })).toBeVisible();
     await page.keyboard.press('ControlOrMeta+.');

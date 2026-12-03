@@ -59,6 +59,8 @@
     /* Above the bottom tab bar (3rem entries plus padding and the safe area). */
     .toast-viewport { --toast-bottom: calc(4.5rem + env(safe-area-inset-bottom)); }
     :root:has(.compose-sheet:popover-open) .toast-viewport { --toast-end: 0px; }
+    /* Stack above the Activity pill rather than on it. */
+    :root:has(.upload-tray) .toast-viewport { --toast-bottom: calc(8rem + env(safe-area-inset-bottom)); }
   }
 
   @media (forced-colors: active) {
