@@ -285,7 +285,7 @@ func TestContactListsSortAndPageByEitherName(t *testing.T) {
 	assertAccountStatus(t, resp, body, 201, "")
 	path := addressBooksPath + "/" + decodeIsolation[struct{ ID string }](t, body).ID + "/contacts"
 	// A sort key skips a leading [tag] and punctuation, so "[UI test] Zed"
-	// sorts under Z and "#bea" under B.
+	// sorts under Z, "#bea" under B and "“Cy”" under C.
 	for _, contact := range []map[string]any{
 		{"first_name": "Ada", "last_name": "Zed", "details": []map[string]any{
 			{"line": -1, "kind": "EMAIL", "label": "home", "value": "ada@example.test"},
@@ -296,6 +296,7 @@ func TestContactListsSortAndPageByEitherName(t *testing.T) {
 		{"organization": "Solo"},
 		{"first_name": "[UI test] Zed"},
 		{"first_name": "#bea"},
+		{"first_name": "“Cy”"},
 	} {
 		resp, body = doJSONReq(t, f.ti, "POST", path, contact, f.aliceCookie, headers)
 		assertAccountStatus(t, resp, body, 201, "")
@@ -304,8 +305,8 @@ func TestContactListsSortAndPageByEitherName(t *testing.T) {
 		sort string
 		want []string
 	}{
-		{"first", []string{"ada Able", "Ada Zed", "#bea", "Solo", "[UI test] Zed", "Zoe Able"}},
-		{"last", []string{"ada Able", "Zoe Able", "#bea", "Solo", "Ada Zed", "[UI test] Zed"}},
+		{"first", []string{"ada Able", "Ada Zed", "#bea", "“Cy”", "Solo", "[UI test] Zed", "Zoe Able"}},
+		{"last", []string{"ada Able", "Zoe Able", "#bea", "“Cy”", "Solo", "Ada Zed", "[UI test] Zed"}},
 	} {
 		t.Run(test.sort, func(t *testing.T) {
 			query := path + "?limit=1&sort=" + test.sort
