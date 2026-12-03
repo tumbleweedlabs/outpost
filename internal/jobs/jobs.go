@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"math/rand/v2"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/tumbleweedlabs/outpost/internal/clock"
@@ -58,26 +59,39 @@ var (
 	// ErrLeaseLost is returned when a worker attempts to update a job whose lease
 	// has expired or been reclaimed by another worker.
 	ErrLeaseLost = errors.New("jobs: lease lost")
+	// ErrLeaseExpired is passed to an OnFailedFunc when a job reaches
+	// max_attempts through expired leases rather than a handler error.
+	ErrLeaseExpired = errors.New("jobs: lease expired after max attempts")
+	// ErrJobNotRetryable is returned when Admin retry is requested for a job
+	// that is not currently in StatusFailed.
+	ErrJobNotRetryable = errors.New("jobs: only failed jobs can be retried")
+	// ErrJobNotCancellable is returned when Admin cancel is requested for a job
+	// that is neither queued nor running.
+	ErrJobNotCancellable = errors.New("jobs: only queued or running jobs can be cancelled")
+	// ErrJobCancelled is returned to a running job at its next cooperative
+	// checkpoint after an Admin requests cancellation.
+	ErrJobCancelled = errors.New("jobs: cancelled")
 )
 
 // Job is the public representation of a row in the durable SQLite jobs table.
 type Job struct {
-	ID             string          `json:"id"`
-	WorkspaceID    string          `json:"-"`
-	Pool           Pool            `json:"pool"`
-	Kind           string          `json:"kind"`
-	DedupeKey      string          `json:"-"`
-	Payload        json.RawMessage `json:"-"`
-	Status         Status          `json:"status"`
-	Attempts       int64           `json:"attempts"`
-	MaxAttempts    int64           `json:"max_attempts"`
-	RunAt          time.Time       `json:"run_at"`
-	LeaseOwner     string          `json:"-"`
-	LeaseExpiresAt *time.Time      `json:"-"`
-	Progress       json.RawMessage `json:"progress,omitempty"`
-	LastError      *string         `json:"last_error,omitempty"`
-	CreatedAt      time.Time       `json:"created_at"`
-	UpdatedAt      time.Time       `json:"updated_at"`
+	ID                string          `json:"id"`
+	WorkspaceID       string          `json:"-"`
+	Pool              Pool            `json:"pool"`
+	Kind              string          `json:"kind"`
+	DedupeKey         string          `json:"-"`
+	Payload           json.RawMessage `json:"-"`
+	Status            Status          `json:"status"`
+	Attempts          int64           `json:"attempts"`
+	MaxAttempts       int64           `json:"max_attempts"`
+	RunAt             time.Time       `json:"run_at"`
+	LeaseOwner        string          `json:"-"`
+	LeaseExpiresAt    *time.Time      `json:"-"`
+	Progress          json.RawMessage `json:"progress,omitempty"`
+	LastError         *string         `json:"last_error,omitempty"`
+	CancelRequestedAt *time.Time      `json:"-"`
+	CreatedAt         time.Time       `json:"created_at"`
+	UpdatedAt         time.Time       `json:"updated_at"`
 }
 
 // EnqueueInput specifies parameters for creating a durable job.
@@ -100,6 +114,9 @@ type RunContext struct {
 	// CompleteTx marks the job succeeded and clears its input payload in the
 	// same Store.WriteTx that commits the operation. Call it last in that transaction.
 	CompleteTx func(ctx context.Context, q *sqlcgen.Queries, progress json.RawMessage) error
+	// CancelRequested reports whether an Admin has requested cancellation for
+	// this running attempt so cooperative handlers can stop at their next checkpoint.
+	CancelRequested func() bool
 }
 
 // Permanent marks a handler error that another automatic attempt cannot fix.
@@ -116,6 +133,20 @@ func (e permanentError) Unwrap() error { return e.error }
 
 // HandlerFunc executes a single claimed job attempt.
 type HandlerFunc func(ctx context.Context, rc RunContext) error
+
+// OnFailedFunc runs inside the same database write transaction that transitions
+// a job to StatusFailed — whether the handler returned a final or permanent
+// error, panicked, or ran out of attempts through expired leases (in which case
+// cause is ErrLeaseExpired). Callbacks must use q rather than starting a nested
+// Store.WriteTx, and may register db.AfterCommit callbacks for notifications.
+//
+// If the callback returns an error on a final-attempt failure (attempts >=
+// max_attempts) in finishFailed, the transaction rolls back so lease recovery
+// retries it once more. On lease recovery itself, or on a permanent failure
+// with attempts remaining, a non-cancellation error is logged and does not roll
+// back the job failure, so one broken hook never stalls the pool or turns a
+// permanent error into a retry.
+type OnFailedFunc func(ctx context.Context, q *sqlcgen.Queries, job Job, cause error) error
 
 // PeriodicSpec configures a clock-driven recurring job enqueued into a pool.
 type PeriodicSpec struct {
@@ -151,6 +182,11 @@ type poolState struct {
 	wakeCh      chan struct{}
 }
 
+type runningCancelFlag struct {
+	leaseOwner string
+	requested  atomic.Bool
+}
+
 // Manager owns the SQLite durable jobs queue, isolated worker pools, lease
 // recovery, retry backoff, and clock-driven periodic schedulers.
 type Manager struct {
@@ -162,13 +198,16 @@ type Manager struct {
 	maxBackoff    time.Duration
 	ownerPrefix   string
 
-	mu                sync.RWMutex
-	handlers          map[string]handlerEntry
-	periodics         []PeriodicSpec
-	periodicsByDedupe map[string]PeriodicSpec
-	onJobUpdated      func(Job)
-	started           bool
-	pools             map[Pool]*poolState
+	mu                 sync.RWMutex
+	handlers           map[string]handlerEntry
+	onFailed           map[string]OnFailedFunc
+	periodics          []PeriodicSpec
+	periodicsByDedupe  map[string]PeriodicSpec
+	onJobUpdated       func(Job)
+	onAdminJobUpdated  func(Job)
+	runningCancelFlags map[string]*runningCancelFlag
+	started            bool
+	pools              map[Pool]*poolState
 
 	stopClaimCh chan struct{}
 	execCtx     context.Context
@@ -226,7 +265,9 @@ func NewManager(opts Options) (*Manager, error) {
 		maxBackoff:        maxBackoff,
 		ownerPrefix:       ownerPrefix,
 		handlers:          make(map[string]handlerEntry),
-		periodicsByDedupe: make(map[string]PeriodicSpec),
+		onFailed:          make(map[string]OnFailedFunc),
+		periodicsByDedupe:  make(map[string]PeriodicSpec),
+		runningCancelFlags: make(map[string]*runningCancelFlag),
 		pools: map[Pool]*poolState{
 			PoolIO: {
 				pool:        PoolIO,
@@ -250,6 +291,15 @@ func (m *Manager) SetOnJobUpdated(fn func(Job)) {
 	m.mu.Unlock()
 }
 
+// SetOnAdminJobUpdated registers a callback invoked whenever any job (Workspace
+// or Instance-wide) changes lifecycle state (used to publish Admin stream
+// job.updated events).
+func (m *Manager) SetOnAdminJobUpdated(fn func(Job)) {
+	m.mu.Lock()
+	m.onAdminJobUpdated = fn
+	m.mu.Unlock()
+}
+
 // Register binds a job kind to its default worker pool and handler function.
 func (m *Manager) Register(kind string, pool Pool, fn HandlerFunc) error {
 	if kind == "" {
@@ -265,6 +315,29 @@ func (m *Manager) Register(kind string, pool Pool, fn HandlerFunc) error {
 	m.handlers[kind] = handlerEntry{pool: pool, fn: fn}
 	m.mu.Unlock()
 	return nil
+}
+
+// RegisterOnFailed binds a transactional callback invoked in the same write
+// transaction that marks a job of kind failed (after a final/permanent error,
+// panic, missing handler, or expired lease at max_attempts).
+func (m *Manager) RegisterOnFailed(kind string, fn OnFailedFunc) error {
+	if kind == "" {
+		return errors.New("jobs: kind is required")
+	}
+	if fn == nil {
+		return errors.New("jobs: on-failed callback is required")
+	}
+	m.mu.Lock()
+	m.onFailed[kind] = fn
+	m.mu.Unlock()
+	return nil
+}
+
+func (m *Manager) onFailedFor(kind string) OnFailedFunc {
+	m.mu.RLock()
+	fn := m.onFailed[kind]
+	m.mu.RUnlock()
+	return fn
 }
 
 // SchedulePeriodic registers a durable recurring job. On Start (and after each
@@ -718,11 +791,43 @@ func (m *Manager) claimNextJob(ctx context.Context, pool Pool) (Job, bool, error
 
 	var claimed Job
 	var found bool
+	var expiredCancelled []Job
 	var expiredFailed []Job
 	var expiredRequeued []Job
 
 	err = m.store.WriteTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
+		expiredCancelled = expiredCancelled[:0]
+		expiredFailed = expiredFailed[:0]
+		expiredRequeued = expiredRequeued[:0]
+
 		// 1. Recover any expired leases in this pool atomically before claiming.
+		// Jobs whose cancellation was requested while running transition straight
+		// to cancelled rather than failing or requeuing.
+		cancelledRows, err := q.CancelExpiredLeasedJobs(ctx, sqlcgen.CancelExpiredLeasedJobsParams{
+			UpdatedAt:      nowStr,
+			Pool:           string(pool),
+			LeaseExpiresAt: sql.NullString{String: nowStr, Valid: true},
+		})
+		if err != nil {
+			return fmt.Errorf("cancel expired leased jobs: %w", err)
+		}
+		for _, r := range cancelledRows {
+			j, perr := jobFromRow(r)
+			if perr != nil {
+				m.logger.Warn("parse expired cancelled job row failed", "job_id", r.ID, "kind", r.Kind, "error", perr)
+				continue
+			}
+			expiredCancelled = append(expiredCancelled, j)
+			if onFail := m.onFailedFor(j.Kind); onFail != nil {
+				if hookErr := onFail(ctx, q, j, ErrJobCancelled); hookErr != nil {
+					if ctx.Err() != nil {
+						return fmt.Errorf("on-failed hook for cancelled job %s (%s): %w", j.ID, j.Kind, hookErr)
+					}
+					m.logger.Error("on-failed hook failed during cancelled lease recovery", "job_id", j.ID, "kind", j.Kind, "error", hookErr)
+				}
+			}
+		}
+
 		failedRows, err := q.FailExpiredLeasedJobsAtMaxAttempts(ctx, sqlcgen.FailExpiredLeasedJobsAtMaxAttemptsParams{
 			UpdatedAt:      nowStr,
 			Pool:           string(pool),
@@ -732,8 +837,19 @@ func (m *Manager) claimNextJob(ctx context.Context, pool Pool) (Job, bool, error
 			return fmt.Errorf("fail expired max-attempt jobs: %w", err)
 		}
 		for _, r := range failedRows {
-			if j, perr := jobFromRow(r); perr == nil {
-				expiredFailed = append(expiredFailed, j)
+			j, perr := jobFromRow(r)
+			if perr != nil {
+				m.logger.Warn("parse expired failed job row failed", "job_id", r.ID, "kind", r.Kind, "error", perr)
+				continue
+			}
+			expiredFailed = append(expiredFailed, j)
+			if onFail := m.onFailedFor(j.Kind); onFail != nil {
+				if hookErr := onFail(ctx, q, j, ErrLeaseExpired); hookErr != nil {
+					if ctx.Err() != nil {
+						return fmt.Errorf("on-failed hook for job %s (%s): %w", j.ID, j.Kind, hookErr)
+					}
+					m.logger.Error("on-failed hook failed during lease recovery", "job_id", j.ID, "kind", j.Kind, "error", hookErr)
+				}
 			}
 		}
 
@@ -790,6 +906,10 @@ func (m *Manager) claimNextJob(ctx context.Context, pool Pool) (Job, bool, error
 		return Job{}, false, err
 	}
 
+	for _, j := range expiredCancelled {
+		m.notifyUpdated(j)
+		m.reschedulePeriodicIfRegistered(j)
+	}
 	for _, j := range expiredFailed {
 		m.notifyUpdated(j)
 		m.reschedulePeriodicIfRegistered(j)
@@ -843,6 +963,17 @@ func (m *Manager) executeJob(job Job) {
 		return
 	}
 
+	cancelFlag := m.registerRunningCancelFlag(job.ID, job.LeaseOwner)
+	defer m.unregisterRunningCancelFlag(job.ID, job.LeaseOwner)
+
+	// If an Admin requested cancellation between ClaimJob committing and this
+	// goroutine registering its flag, stop before invoking the handler.
+	if cancelFlag.requested.Load() || m.isJobCancelRequested(m.execCtx, m.store.Queries(), job) {
+		cancelFlag.requested.Store(true)
+		m.finishCancelled(job)
+		return
+	}
+
 	// Renew lease periodically while this job is actively executing.
 	hbDone := make(chan struct{})
 	var hbWG sync.WaitGroup
@@ -863,13 +994,20 @@ func (m *Manager) executeJob(job Job) {
 					if m.execCtx.Err() != nil {
 						return
 					}
+					if cancelFlag.requested.Load() {
+						return
+					}
 					now := m.clock.Now().UTC()
-					_, _ = m.store.WriteQueries().RenewJobLease(m.execCtx, sqlcgen.RenewJobLeaseParams{
+					affected, err := m.store.WriteQueries().RenewJobLease(m.execCtx, sqlcgen.RenewJobLeaseParams{
 						LeaseExpiresAt: sql.NullString{String: now.Add(m.leaseDuration).Format(TimestampFormat), Valid: true},
 						UpdatedAt:      now.Format(TimestampFormat),
 						ID:             job.ID,
 						LeaseOwner:     sql.NullString{String: job.LeaseOwner, Valid: true},
 					})
+					if err == nil && affected == 0 && m.isJobCancelRequested(m.execCtx, m.store.Queries(), job) {
+						cancelFlag.requested.Store(true)
+						return
+					}
 				}
 			}
 		}()
@@ -879,6 +1017,9 @@ func (m *Manager) executeJob(job Job) {
 	updateProgress := func(ctx context.Context, q *sqlcgen.Queries, progress json.RawMessage) (Job, error) {
 		if m.execCtx.Err() != nil {
 			return Job{}, m.execCtx.Err()
+		}
+		if cancelFlag.requested.Load() {
+			return Job{}, ErrJobCancelled
 		}
 		now := m.clock.Now().UTC()
 		affected, err := q.UpdateJobProgress(ctx, sqlcgen.UpdateJobProgressParams{
@@ -891,6 +1032,10 @@ func (m *Manager) executeJob(job Job) {
 			return Job{}, err
 		}
 		if affected == 0 {
+			if m.isJobCancelRequested(ctx, q, job) {
+				cancelFlag.requested.Store(true)
+				return Job{}, ErrJobCancelled
+			}
 			return Job{}, ErrLeaseLost
 		}
 		updated := job
@@ -899,22 +1044,26 @@ func (m *Manager) executeJob(job Job) {
 		return updated, nil
 	}
 	rc := RunContext{
-		Job: job,
+		Job:             job,
+		CancelRequested: cancelFlag.requested.Load,
 		UpdateProgress: func(ctx context.Context, progress json.RawMessage) error {
 			updated, err := updateProgress(ctx, m.store.WriteQueries(), progress)
 			if err == nil {
-				m.notifyUpdated(updated)
+				m.notifyProgress(updated)
 			}
 			return err
 		},
 		UpdateProgressTx: func(ctx context.Context, q *sqlcgen.Queries, progress json.RawMessage) error {
 			updated, err := updateProgress(ctx, q, progress)
 			if err == nil {
-				db.AfterCommit(ctx, func() { m.notifyUpdated(updated) })
+				db.AfterCommit(ctx, func() { m.notifyProgress(updated) })
 			}
 			return err
 		},
 		CompleteTx: func(ctx context.Context, q *sqlcgen.Queries, progress json.RawMessage) error {
+			if cancelFlag.requested.Load() {
+				return ErrJobCancelled
+			}
 			now := m.clock.Now().UTC()
 			affected, err := q.CompleteJobAndClearPayload(ctx, sqlcgen.CompleteJobAndClearPayloadParams{
 				UpdatedAt: db.FormatTime(now), ID: job.ID,
@@ -925,6 +1074,10 @@ func (m *Manager) executeJob(job Job) {
 				return err
 			}
 			if affected == 0 {
+				if m.isJobCancelRequested(ctx, q, job) {
+					cancelFlag.requested.Store(true)
+					return ErrJobCancelled
+				}
 				return ErrLeaseLost
 			}
 			db.AfterCommit(ctx, func() {
@@ -944,7 +1097,11 @@ func (m *Manager) executeJob(job Job) {
 		},
 	}
 
-	runErr := m.invokeHandlerSafely(entry.fn, rc)
+	// Pass m.execCtx rather than a per-job cancelled context so uninterruptible
+	// hand-offs (such as an active SMTP DATA transfer) finish safely while
+	// cooperative checkpoints (CancelRequested, UpdateProgress, CompleteTx, and
+	// attempt completion) honour cancellation cleanly.
+	runErr := m.invokeHandlerSafely(m.execCtx, entry.fn, rc)
 	close(hbDone)
 	hbWG.Wait()
 	if completedInTx {
@@ -954,6 +1111,16 @@ func (m *Manager) executeJob(job Job) {
 	// If the Manager was forcibly aborted (shutdown drain timed out / simulated
 	// crash), exit without updating the DB row so the lease remains for recovery.
 	if m.execCtx.Err() != nil {
+		return
+	}
+
+	// If an Admin requested cancellation for this running job, transition it to
+	// cancelled now instead of completing, retrying, or failing.
+	if cancelFlag.requested.Load() {
+		if m.finishCancelled(job) {
+			return
+		}
+		m.logger.Warn("job lease lost before cancel", "job_id", job.ID, "kind", job.Kind)
 		return
 	}
 
@@ -969,6 +1136,9 @@ func (m *Manager) executeJob(job Job) {
 			return
 		}
 		if affected == 0 {
+			if m.finishCancelled(job) {
+				return
+			}
 			m.logger.Warn("job lease lost before completion", "job_id", job.ID, "kind", job.Kind)
 			return
 		}
@@ -1000,6 +1170,9 @@ func (m *Manager) executeJob(job Job) {
 			return
 		}
 		if affected == 0 {
+			if m.finishCancelled(job) {
+				return
+			}
 			m.logger.Warn("job lease lost before retry", "job_id", job.ID, "kind", job.Kind)
 			return
 		}
@@ -1017,41 +1190,148 @@ func (m *Manager) executeJob(job Job) {
 	m.finishFailed(job, runErr)
 }
 
+func (m *Manager) finishCancelled(job Job) bool {
+	now := m.clock.Now().UTC()
+	onFail := m.onFailedFor(job.Kind)
+	var (
+		cancelled Job
+		found     bool
+	)
+	err := m.store.WriteTx(m.execCtx, func(ctx context.Context, q *sqlcgen.Queries) error {
+		row, err := q.FinishCancelledJob(ctx, sqlcgen.FinishCancelledJobParams{
+			UpdatedAt:  db.FormatTime(now),
+			ID:         job.ID,
+			LeaseOwner: sql.NullString{String: job.LeaseOwner, Valid: true},
+		})
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		j, err := jobFromRow(row)
+		if err != nil {
+			return err
+		}
+		cancelled = j
+		found = true
+		if onFail != nil {
+			if hookErr := onFail(ctx, q, cancelled, ErrJobCancelled); hookErr != nil {
+				if ctx.Err() != nil {
+					return hookErr
+				}
+				m.logger.Error("on-failed hook failed during job cancel", "job_id", cancelled.ID, "kind", cancelled.Kind, "error", hookErr)
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		m.logger.Error("finish cancelled job failed", "job_id", job.ID, "error", err)
+		return false
+	}
+	if !found {
+		return false
+	}
+	m.notifyUpdated(cancelled)
+	m.reschedulePeriodicIfRegistered(cancelled)
+	return true
+}
+
+func (m *Manager) isJobCancelRequested(ctx context.Context, q *sqlcgen.Queries, job Job) bool {
+	v, err := q.IsJobCancelRequested(ctx, sqlcgen.IsJobCancelRequestedParams{
+		ID:         job.ID,
+		LeaseOwner: sql.NullString{String: job.LeaseOwner, Valid: true},
+	})
+	return err == nil && v == 1
+}
+
+func (m *Manager) registerRunningCancelFlag(jobID, leaseOwner string) *runningCancelFlag {
+	flag := &runningCancelFlag{leaseOwner: leaseOwner}
+	m.mu.Lock()
+	m.runningCancelFlags[jobID] = flag
+	m.mu.Unlock()
+	return flag
+}
+
+func (m *Manager) unregisterRunningCancelFlag(jobID, leaseOwner string) {
+	m.mu.Lock()
+	if cur, ok := m.runningCancelFlags[jobID]; ok && cur.leaseOwner == leaseOwner {
+		delete(m.runningCancelFlags, jobID)
+	}
+	m.mu.Unlock()
+}
+
+func (m *Manager) markRunningCancelRequested(jobID string) {
+	m.mu.RLock()
+	cur, ok := m.runningCancelFlags[jobID]
+	m.mu.RUnlock()
+	if ok && cur != nil {
+		cur.requested.Store(true)
+	}
+}
+
 func (m *Manager) finishFailed(job Job, runErr error) {
 	now := m.clock.Now().UTC()
 	errMsg := runErr.Error()
-	// A failed job is otherwise only visible in the jobs table.
-	m.logger.Warn("job failed", "job_id", job.ID, "kind", job.Kind, "attempts", job.Attempts, "error", errMsg)
-	affected, err := m.store.WriteQueries().FailJob(m.execCtx, sqlcgen.FailJobParams{
-		LastError:  sql.NullString{String: errMsg, Valid: true},
-		UpdatedAt:  db.FormatTime(now),
-		ID:         job.ID,
-		LeaseOwner: sql.NullString{String: job.LeaseOwner, Valid: true},
+	// A failed job is otherwise only visible in the jobs table. Redact the
+	// logged summary so Admin log tails never receive secrets or Workspace content.
+	m.logger.Warn("job failed", "job_id", job.ID, "kind", job.Kind, "attempts", job.Attempts, "error", RedactErrorSummary(errMsg))
+
+	failedJob := job
+	failedJob.Status = StatusFailed
+	failedJob.LastError = &errMsg
+	failedJob.LeaseOwner = ""
+	failedJob.LeaseExpiresAt = nil
+	failedJob.UpdatedAt = now
+
+	onFail := m.onFailedFor(job.Kind)
+	var affected int64
+	err := m.store.WriteTx(m.execCtx, func(ctx context.Context, q *sqlcgen.Queries) error {
+		var err error
+		affected, err = q.FailJob(ctx, sqlcgen.FailJobParams{
+			LastError:  sql.NullString{String: errMsg, Valid: true},
+			UpdatedAt:  db.FormatTime(now),
+			ID:         job.ID,
+			LeaseOwner: sql.NullString{String: job.LeaseOwner, Valid: true},
+		})
+		if err != nil || affected == 0 {
+			return err
+		}
+		if onFail != nil {
+			if hookErr := onFail(ctx, q, failedJob, runErr); hookErr != nil {
+				// On a final-attempt failure (or context cancellation), roll back so
+				// lease recovery retries the failure transition. On a permanent error
+				// with attempts left, commit FailJob and log so the job is never requeued.
+				if ctx.Err() != nil || job.Attempts >= job.MaxAttempts {
+					return hookErr
+				}
+				m.logger.Error("on-failed hook failed on permanent error", "job_id", job.ID, "kind", job.Kind, "error", hookErr)
+			}
+		}
+		return nil
 	})
 	if err != nil {
 		m.logger.Error("fail job update failed", "job_id", job.ID, "error", err)
 		return
 	}
 	if affected == 0 {
+		if m.finishCancelled(job) {
+			return
+		}
 		m.logger.Warn("job lease lost before fail", "job_id", job.ID, "kind", job.Kind)
 		return
 	}
-	job.Status = StatusFailed
-	job.LastError = &errMsg
-	job.LeaseOwner = ""
-	job.LeaseExpiresAt = nil
-	job.UpdatedAt = now
-	m.notifyUpdated(job)
-	m.reschedulePeriodicIfRegistered(job)
+	m.notifyUpdated(failedJob)
+	m.reschedulePeriodicIfRegistered(failedJob)
 }
 
-func (m *Manager) invokeHandlerSafely(fn HandlerFunc, rc RunContext) (err error) {
+func (m *Manager) invokeHandlerSafely(ctx context.Context, fn HandlerFunc, rc RunContext) (err error) {
 	defer func() {
 		if rec := recover(); rec != nil {
 			err = fmt.Errorf("job handler panicked: %v", rec)
 		}
 	}()
-	return fn(m.execCtx, rc)
+	return fn(ctx, rc)
 }
 
 func (m *Manager) computeBackoff(attempt int64) time.Duration {
@@ -1078,14 +1358,27 @@ func (m *Manager) computeBackoff(attempt int64) time.Duration {
 }
 
 func (m *Manager) notifyUpdated(job Job) {
+	m.mu.RLock()
+	wsFn := m.onJobUpdated
+	adminFn := m.onAdminJobUpdated
+	m.mu.RUnlock()
+	if job.WorkspaceID != "" && wsFn != nil {
+		wsFn(job)
+	}
+	if adminFn != nil {
+		adminFn(job)
+	}
+}
+
+func (m *Manager) notifyProgress(job Job) {
 	if job.WorkspaceID == "" {
 		return
 	}
 	m.mu.RLock()
-	fn := m.onJobUpdated
+	wsFn := m.onJobUpdated
 	m.mu.RUnlock()
-	if fn != nil {
-		fn(job)
+	if wsFn != nil {
+		wsFn(job)
 	}
 }
 
@@ -1111,6 +1404,15 @@ func jobFromRow(r sqlcgen.Job) (Job, error) {
 		utc := ts.UTC()
 		leaseExp = &utc
 	}
+	var cancelReq *time.Time
+	if r.CancelRequestedAt.Valid && r.CancelRequestedAt.String != "" {
+		ts, err := time.Parse(time.RFC3339Nano, r.CancelRequestedAt.String)
+		if err != nil {
+			return Job{}, fmt.Errorf("jobs: parse cancel_requested_at %q: %w", r.CancelRequestedAt.String, err)
+		}
+		utc := ts.UTC()
+		cancelReq = &utc
+	}
 	var progress json.RawMessage
 	if r.ProgressJson.Valid && r.ProgressJson.String != "" {
 		progress = json.RawMessage(r.ProgressJson.String)
@@ -1121,22 +1423,23 @@ func jobFromRow(r sqlcgen.Job) (Job, error) {
 		lastErr = &s
 	}
 	return Job{
-		ID:             r.ID,
-		WorkspaceID:    r.WorkspaceID.String,
-		Pool:           Pool(r.Pool),
-		Kind:           r.Kind,
-		DedupeKey:      r.DedupeKey.String,
-		Payload:        json.RawMessage(r.PayloadJson),
-		Status:         Status(r.Status),
-		Attempts:       r.Attempts,
-		MaxAttempts:    r.MaxAttempts,
-		RunAt:          runAt.UTC(),
-		LeaseOwner:     r.LeaseOwner.String,
-		LeaseExpiresAt: leaseExp,
-		Progress:       progress,
-		LastError:      lastErr,
-		CreatedAt:      createdAt.UTC(),
-		UpdatedAt:      updatedAt.UTC(),
+		ID:                r.ID,
+		WorkspaceID:       r.WorkspaceID.String,
+		Pool:              Pool(r.Pool),
+		Kind:              r.Kind,
+		DedupeKey:         r.DedupeKey.String,
+		Payload:           json.RawMessage(r.PayloadJson),
+		Status:            Status(r.Status),
+		Attempts:          r.Attempts,
+		MaxAttempts:       r.MaxAttempts,
+		RunAt:             runAt.UTC(),
+		LeaseOwner:        r.LeaseOwner.String,
+		LeaseExpiresAt:    leaseExp,
+		Progress:          progress,
+		LastError:         lastErr,
+		CancelRequestedAt: cancelReq,
+		CreatedAt:         createdAt.UTC(),
+		UpdatedAt:         updatedAt.UTC(),
 	}, nil
 }
 

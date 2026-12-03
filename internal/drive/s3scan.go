@@ -48,13 +48,13 @@ func (s *Service) scanS3Workspace(ctx context.Context, workspace sqlcgen.ListDri
 	target, ok := s.resolveS3Target(workspaceID, workspace.StorageSlug)
 	if !ok {
 		unlock()
-		return scanOutcome{retryAt: s.clock.Now()}, nil
+		return scanOutcome{retryAt: s.clock.Now(), deferred: true}, nil
 	}
 	active, err := s.activeS3Job(ctx, s.store.Queries(), workspaceID)
 	if err != nil || active {
 		s.indexing.Delete(workspaceID)
 		unlock()
-		return scanOutcome{retryAt: s.clock.Now().Add(time.Second)}, err
+		return scanOutcome{retryAt: s.clock.Now().Add(time.Second), deferred: true}, err
 	}
 	seq, err := s.prepareS3Scan(ctx, workspaceID, target)
 	if err == nil {
@@ -73,7 +73,7 @@ func (s *Service) scanS3Workspace(ctx context.Context, workspace sqlcgen.ListDri
 	defer unlock()
 	current, ok := s.resolveS3Target(workspaceID, workspace.StorageSlug)
 	if !ok || current != target {
-		return scanOutcome{retryAt: s.clock.Now()}, nil
+		return scanOutcome{retryAt: s.clock.Now(), deferred: true}, nil
 	}
 	if previousPermissions != verifiedPermissions {
 		defer s.signalS3Capabilities(ctx, workspaceID)
@@ -88,7 +88,7 @@ func (s *Service) scanS3Workspace(ctx context.Context, workspace sqlcgen.ListDri
 	active, err = s.activeS3Job(ctx, q, workspaceID)
 	if err != nil || active {
 		s.indexing.Delete(workspaceID)
-		return scanOutcome{retryAt: s.clock.Now().Add(time.Second)}, err
+		return scanOutcome{retryAt: s.clock.Now().Add(time.Second), deferred: true}, err
 	}
 	latest, err := q.GetWorkspaceLatestSeq(ctx, workspaceID)
 	if err != nil {
@@ -97,7 +97,7 @@ func (s *Service) scanS3Workspace(ctx context.Context, workspace sqlcgen.ListDri
 	if latest != seq {
 		// A concurrent read-through or rebind may have observed newer
 		// storage state than this listing. Discard the snapshot and retry.
-		return scanOutcome{retryAt: s.clock.Now().Add(time.Second)}, nil
+		return scanOutcome{retryAt: s.clock.Now().Add(time.Second), deferred: true}, nil
 	}
 	seen = s.ensureS3Notes(ctx, workspaceID, target, seen, verifiedPermissions&s3VerifiedWrite != 0)
 	seen, err = s.reconcileFailedS3Copies(ctx, workspaceID, target, seen)

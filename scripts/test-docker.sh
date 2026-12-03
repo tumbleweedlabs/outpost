@@ -1,46 +1,143 @@
 #!/usr/bin/env bash
+# Builds or takes an Outpost image, starts it with Docker Compose and checks it
+# end to end: setup and sign-in across restarts, `outpost doctor`, the media
+# tools and real previews, PDF search, Calendar, Contacts, DAV and Mail.
+#
+# Usage: scripts/test-docker.sh [--compose dev|reference]
+#
+#   dev        compose.yaml at the repository root, built from source (default).
+#   reference  deploy/docker-compose.yml: Outpost behind Caddy over HTTPS with
+#              the reference trusted-proxy setting, as an operator runs it.
+#
+# OUTPOST_IMAGE runs the smoke on an image that is already built, such as a
+# release candidate pulled by digest, instead of building one. The image must
+# be for this machine's architecture, so emulation cannot pass for a native run.
+# OUTPOST_EXPECT_VERSION checks the version a release build reports.
+#
+# The commands run inside the container are single-quoted on purpose.
+# shellcheck disable=SC2016
 set -euo pipefail
 
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
-project="outpost-smoke-$(date +%s)-$$"
+mode=dev
+while (($# > 0)); do
+    case $1 in
+    --compose)
+        (($# >= 2)) || { echo "test-docker: --compose needs dev or reference" >&2; exit 2; }
+        mode=$2
+        shift 2
+        ;;
+    -h | --help)
+        echo "usage: scripts/test-docker.sh [--compose dev|reference]"
+        exit 0
+        ;;
+    *)
+        echo "test-docker: unknown argument: $1" >&2
+        exit 2
+        ;;
+    esac
+done
+
+project="outpost-smoke-$mode-$(date +%s)-$$"
+built_image=""
+case $mode in
+dev)
+    export OUTPOST_HOST_PORT=0
+    export OUTPOST_PUBLIC_URL=http://localhost:8080
+    export OUTPOST_TRUSTED_PROXIES=
+    compose=(docker compose --env-file /dev/null -f compose.yaml)
+    front=(outpost 8080)
+    ;;
+reference)
+    # Caddy serves "localhost" with its own internal certificate authority,
+    # on loopback ports Docker picks. Outpost keeps the reference file's
+    # default trusted proxies, so this checks that setting as shipped.
+    export OUTPOST_DOMAIN=localhost
+    export OUTPOST_PUBLIC_URL=https://localhost
+    export OUTPOST_HTTP_PORT=127.0.0.1:0
+    export OUTPOST_HTTPS_PORT=127.0.0.1:0
+    unset OUTPOST_TRUSTED_PROXIES CADDY_IMAGE
+    compose=(docker compose --env-file /dev/null -f deploy/docker-compose.yml)
+    front=(caddy 443)
+    if [[ -z ${OUTPOST_IMAGE:-} ]]; then
+        # The reference file has no build section, so the image is built
+        # below, once cleanup is in place to remove it.
+        built_image="outpost-smoke:$project"
+        OUTPOST_IMAGE=$built_image
+    fi
+    ;;
+*)
+    echo "test-docker: --compose must be dev or reference, not '$mode'" >&2
+    exit 2
+    ;;
+esac
+# The project name goes on first, so cleanup only ever touches this run.
+compose+=(-p "$project")
 scratch=$(mktemp -d)
-export OUTPOST_HOST_PORT=0
-export OUTPOST_PUBLIC_URL=http://localhost:8080
-export OUTPOST_TRUSTED_PROXIES=
-compose=(docker compose --env-file /dev/null -f compose.yaml)
+cleanup() {
+    local status=$?
+    if ((status != 0)); then
+        "${compose[@]}" logs --no-color || true
+    fi
+    "${compose[@]}" down --volumes --rmi local || true
+    if [[ -n $built_image ]]; then
+        docker image rm "$built_image" >/dev/null || true
+    fi
+    rm -rf -- "$scratch"
+}
+trap cleanup EXIT
 build=(--build)
-# OUTPOST_IMAGE runs the smoke on an image that is already built, such as a
-# release candidate loaded with `docker load`, instead of building one.
 if [[ -n ${OUTPOST_IMAGE:-} ]]; then
+    # pull_policy never keeps Compose from fetching a published image in its place.
     printf 'services:\n  outpost:\n    image: "%s"\n    pull_policy: never\n' "$OUTPOST_IMAGE" >"$scratch/image.yaml"
     compose+=(-f "$scratch/image.yaml")
     build=()
 fi
-compose+=(-p "$project")
+# The host and port the public URL names; requests are routed to the
+# published port with curl --connect-to.
+public_authority=${OUTPOST_PUBLIC_URL#*://}
+[[ $public_authority == *:* ]] || public_authority+=":443"
 
-cleanup() {
-    local status=$?
-    if ((status != 0)); then
-        "${compose[@]}" logs --no-color outpost || true
-    fi
-    "${compose[@]}" down --volumes --rmi local || true
-    rm -rf -- "$scratch"
-}
-trap cleanup EXIT
+if [[ -n $built_image ]]; then
+    docker build -t "$built_image" .
+fi
 if [[ -n ${OUTPOST_IMAGE:-} ]]; then
     docker image inspect -- "$OUTPOST_IMAGE" >/dev/null
+    image_arch=$(docker image inspect --format '{{.Architecture}}' -- "$OUTPOST_IMAGE")
+    server_arch=$(docker version --format '{{.Server.Arch}}')
+    if [[ $image_arch != "$server_arch" ]]; then
+        echo "$OUTPOST_IMAGE is for $image_arch but this Docker host is $server_arch: run the smoke on a matching machine" >&2
+        exit 1
+    fi
 fi
+echo "Running the Docker smoke with the $mode Compose file"
 
+tls_args=()
 request() {
     curl --fail --silent --show-error --max-time 10 --noproxy '*' \
-        --connect-to "localhost:8080:127.0.0.1:$port" \
+        --connect-to "$public_authority:127.0.0.1:$port" ${tls_args[@]+"${tls_args[@]}"} \
         -H "Origin: $OUTPOST_PUBLIC_URL" "$@"
 }
 
+# Each startup stage gets its own window, generous for a busy shared runner.
 wait_for_outpost() {
-    local published deadline=$((SECONDS + 45))
-    published=$("${compose[@]}" port outpost 8080)
+    local published deadline
+    published=$("${compose[@]}" port "${front[@]}")
     port=${published##*:}
+    if [[ $mode == reference && ${#tls_args[@]} -eq 0 ]]; then
+        deadline=$((SECONDS + 90))
+        # Trust Caddy's local authority, which it writes once it has started.
+        until "${compose[@]}" exec -T caddy cat /data/caddy/pki/authorities/local/root.crt >"$scratch/caddy-root.crt" 2>/dev/null &&
+            [[ -s $scratch/caddy-root.crt ]]; do
+            if ((SECONDS >= deadline)); then
+                echo "Caddy did not create its local certificate authority" >&2
+                return 1
+            fi
+            sleep 1
+        done
+        tls_args=(--cacert "$scratch/caddy-root.crt")
+    fi
+    deadline=$((SECONDS + 90))
     until request "$OUTPOST_PUBLIC_URL/readyz" >/dev/null 2>&1; do
         if ((SECONDS >= deadline)); then
             echo "Outpost did not become ready" >&2
@@ -59,8 +156,10 @@ asset=$(sed -n 's/.*src="\(\/assets\/[^"]*\.js\)".*/\1/p' "$scratch/setup.html")
 test -n "$asset"
 request "$OUTPOST_PUBLIC_URL$asset" -o "$scratch/app.js"
 test -s "$scratch/app.js"
+request "$OUTPOST_PUBLIC_URL/third-party-licenses.md" -o "$scratch/third-party-licenses.md"
+test -s "$scratch/third-party-licenses.md"
+grep -q "OFL-1.1" "$scratch/third-party-licenses.md"
 request "$OUTPOST_PUBLIC_URL/api/v1/meta" | jq -e '.initialized == false'
-# OUTPOST_EXPECT_VERSION checks the version a release build reports.
 if [[ -n ${OUTPOST_EXPECT_VERSION:-} ]]; then
     request "$OUTPOST_PUBLIC_URL/api/v1/meta" | jq -e --arg version "$OUTPOST_EXPECT_VERSION" '.server_version == $version'
 fi
@@ -68,6 +167,30 @@ user_id=$(request -H 'Content-Type: application/json' \
     -d '{"email":"docker-smoke@example.test","password":"test-only docker smoke password"}' \
     "$OUTPOST_PUBLIC_URL/api/v1/auth/setup" |
     jq -er '.user | select(.is_admin) | .id | select(startswith("usr_"))')
+
+if [[ $mode == reference ]]; then
+    echo "Checking Caddy redirects plain HTTP to HTTPS"
+    published=$("${compose[@]}" port caddy 80)
+    redirect=$(curl --silent --show-error --max-time 10 --noproxy '*' -o /dev/null -w '%{http_code} %{redirect_url}' \
+        --connect-to "localhost:80:127.0.0.1:${published##*:}" http://localhost/setup)
+    [[ $redirect == "308 https://localhost/setup" ]] || {
+        echo "Expected a 308 redirect to https://localhost/setup, got '$redirect'" >&2
+        exit 1
+    }
+fi
+
+echo "Checking outpost doctor passes in the container"
+doctor_status=0
+"${compose[@]}" exec -T outpost outpost doctor --json >"$scratch/doctor.json" || doctor_status=$?
+jq -r '.checks[] | "  [\(.status)] \(.id): \(.message)"' "$scratch/doctor.json" || true
+if ((doctor_status != 0)); then
+    echo "outpost doctor exited with status $doctor_status" >&2
+    exit 1
+fi
+# The image ships every media tool, so here they are a pass, not a warning.
+jq -e '.counts.fail == 0 and all(.checks[]; .status != "fail")
+    and any(.checks[]; .id == "media_tools" and .status == "pass")
+    and any(.checks[]; .id == "public_url_proxy" and .status == "pass")' "$scratch/doctor.json" >/dev/null
 
 echo "Checking the non-root runtime, media tools, and source attributions"
 "${compose[@]}" exec -T outpost sh -eu -c '
@@ -85,15 +208,24 @@ echo "Checking the non-root runtime, media tools, and source attributions"
     pdftotext -v
     test -s /usr/share/doc/outpost/LICENSE
     test -s /usr/share/doc/outpost/NOTICE
+    grep -q "^- github.com/go-chi/chi/v5 " /usr/share/doc/outpost/NOTICE
+    grep -q "^- react " /usr/share/doc/outpost/NOTICE
     grep -q "/package/ffmpeg/[^/]*%3A" /usr/share/doc/outpost/debian-sources.txt
     for package in ffmpeg libvips-tools poppler-utils libheif-plugin-libde265 libde265-0 util-linux; do
         source=$(dpkg-query -W -f="\${source:Package}" "$package")
         grep -q "/package/$source/" /usr/share/doc/outpost/debian-sources.txt
         test -s "/usr/share/doc/$package/copyright"
     done
-    test -s /usr/share/doc/outpost/go-notices/dependencies.csv
-    test -s /usr/share/doc/outpost/go-notices/github.com/go-chi/chi/v5/LICENSE
+    test -s /usr/share/doc/outpost/notices/dependencies.csv
+    grep -q "^go,github.com/go-chi/chi/v5," /usr/share/doc/outpost/notices/dependencies.csv
+    grep -q "^web,react," /usr/share/doc/outpost/notices/dependencies.csv
+    test -s /usr/share/doc/outpost/notices/go-licenses.txt
+    grep -q "^Go Standard Library (The Go Authors)$" /usr/share/doc/outpost/notices/go-licenses.txt
+    grep -q "^github.com/go-chi/chi/v5 (" /usr/share/doc/outpost/notices/go-licenses.txt
+    test -s /usr/share/doc/outpost/notices/web-licenses.txt
+    grep -q "^react (" /usr/share/doc/outpost/notices/web-licenses.txt
     test -s /usr/share/doc/outpost/go-toolchain/LICENSE
+    test -s /usr/share/doc/outpost/go-toolchain/PATENTS
 '
 master_key_checksum=$("${compose[@]}" exec -T outpost sha256sum /var/lib/outpost/master.key)
 

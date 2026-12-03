@@ -13,13 +13,13 @@ INSERT INTO jobs (
 RETURNING id, workspace_id, pool, kind, dedupe_key, payload_json,
     status, attempts, max_attempts, run_at,
     lease_owner, lease_expires_at, progress_json, last_error,
-    created_at, updated_at;
+    created_at, updated_at, cancel_requested_at;
 
 -- name: GetJobByID :one
 SELECT id, workspace_id, pool, kind, dedupe_key, payload_json,
     status, attempts, max_attempts, run_at,
     lease_owner, lease_expires_at, progress_json, last_error,
-    created_at, updated_at
+    created_at, updated_at, cancel_requested_at
 FROM jobs
 WHERE id = ?;
 
@@ -27,7 +27,7 @@ WHERE id = ?;
 SELECT id, workspace_id, pool, kind, dedupe_key, payload_json,
     status, attempts, max_attempts, run_at,
     lease_owner, lease_expires_at, progress_json, last_error,
-    created_at, updated_at
+    created_at, updated_at, cancel_requested_at
 FROM jobs
 WHERE id = ? AND workspace_id = ?;
 
@@ -35,10 +35,25 @@ WHERE id = ? AND workspace_id = ?;
 SELECT id, workspace_id, pool, kind, dedupe_key, payload_json,
     status, attempts, max_attempts, run_at,
     lease_owner, lease_expires_at, progress_json, last_error,
-    created_at, updated_at
+    created_at, updated_at, cancel_requested_at
 FROM jobs
 WHERE COALESCE(workspace_id, '') = CAST(? AS TEXT) AND dedupe_key = ? AND status IN ('queued', 'running')
 LIMIT 1;
+
+-- name: CancelExpiredLeasedJobs :many
+UPDATE jobs
+SET status = 'cancelled',
+    lease_owner = NULL,
+    lease_expires_at = NULL,
+    updated_at = ?
+WHERE pool = ?
+  AND status = 'running'
+  AND lease_expires_at <= ?
+  AND cancel_requested_at IS NOT NULL
+RETURNING id, workspace_id, pool, kind, dedupe_key, payload_json,
+    status, attempts, max_attempts, run_at,
+    lease_owner, lease_expires_at, progress_json, last_error,
+    created_at, updated_at, cancel_requested_at;
 
 -- name: FailExpiredLeasedJobsAtMaxAttempts :many
 UPDATE jobs
@@ -52,10 +67,11 @@ WHERE pool = ?
   AND status = 'running'
   AND lease_expires_at <= ?
   AND attempts >= max_attempts
+  AND cancel_requested_at IS NULL
 RETURNING id, workspace_id, pool, kind, dedupe_key, payload_json,
     status, attempts, max_attempts, run_at,
     lease_owner, lease_expires_at, progress_json, last_error,
-    created_at, updated_at;
+    created_at, updated_at, cancel_requested_at;
 
 -- name: RequeueExpiredLeasedJobs :many
 UPDATE jobs
@@ -68,16 +84,17 @@ WHERE pool = ?
   AND status = 'running'
   AND lease_expires_at <= ?
   AND attempts < max_attempts
+  AND cancel_requested_at IS NULL
 RETURNING id, workspace_id, pool, kind, dedupe_key, payload_json,
     status, attempts, max_attempts, run_at,
     lease_owner, lease_expires_at, progress_json, last_error,
-    created_at, updated_at;
+    created_at, updated_at, cancel_requested_at;
 
 -- name: FindNextClaimableJob :one
 SELECT id, workspace_id, pool, kind, dedupe_key, payload_json,
     status, attempts, max_attempts, run_at,
     lease_owner, lease_expires_at, progress_json, last_error,
-    created_at, updated_at
+    created_at, updated_at, cancel_requested_at
 FROM jobs
 WHERE pool = ? AND status = 'queued' AND run_at <= ?
 ORDER BY run_at ASC, created_at ASC, id ASC
@@ -94,13 +111,13 @@ WHERE id = ? AND status = 'queued'
 RETURNING id, workspace_id, pool, kind, dedupe_key, payload_json,
     status, attempts, max_attempts, run_at,
     lease_owner, lease_expires_at, progress_json, last_error,
-    created_at, updated_at;
+    created_at, updated_at, cancel_requested_at;
 
 -- name: RenewJobLease :execrows
 UPDATE jobs
 SET lease_expires_at = ?,
     updated_at = ?
-WHERE id = ? AND status = 'running' AND lease_owner = ?;
+WHERE id = ? AND status = 'running' AND lease_owner = ? AND cancel_requested_at IS NULL;
 
 -- name: CompleteJob :execrows
 UPDATE jobs
@@ -109,7 +126,7 @@ SET status = 'succeeded',
     lease_expires_at = NULL,
     last_error = NULL,
     updated_at = ?
-WHERE id = ? AND status = 'running' AND lease_owner = ?;
+WHERE id = ? AND status = 'running' AND lease_owner = ? AND cancel_requested_at IS NULL;
 
 -- name: CompleteJobAndClearPayload :execrows
 UPDATE jobs
@@ -120,7 +137,7 @@ SET status = 'succeeded',
     progress_json = ?,
     payload_json = '{}',
     updated_at = ?
-WHERE id = ? AND status = 'running' AND lease_owner = ?;
+WHERE id = ? AND status = 'running' AND lease_owner = ? AND cancel_requested_at IS NULL;
 
 -- name: RetryJob :execrows
 UPDATE jobs
@@ -130,7 +147,7 @@ SET status = 'queued',
     lease_expires_at = NULL,
     last_error = ?,
     updated_at = ?
-WHERE id = ? AND status = 'running' AND lease_owner = ?;
+WHERE id = ? AND status = 'running' AND lease_owner = ? AND cancel_requested_at IS NULL;
 
 -- name: FailJob :execrows
 UPDATE jobs
@@ -140,13 +157,30 @@ SET status = 'failed',
     lease_expires_at = NULL,
     last_error = ?,
     updated_at = ?
+WHERE id = ? AND status = 'running' AND lease_owner = ? AND cancel_requested_at IS NULL;
+
+-- name: FinishCancelledJob :one
+UPDATE jobs
+SET status = 'cancelled',
+    lease_owner = NULL,
+    lease_expires_at = NULL,
+    updated_at = ?
+WHERE id = ? AND status = 'running' AND lease_owner = ? AND cancel_requested_at IS NOT NULL
+RETURNING id, workspace_id, pool, kind, dedupe_key, payload_json,
+    status, attempts, max_attempts, run_at,
+    lease_owner, lease_expires_at, progress_json, last_error,
+    created_at, updated_at, cancel_requested_at;
+
+-- name: IsJobCancelRequested :one
+SELECT CASE WHEN cancel_requested_at IS NOT NULL THEN 1 ELSE 0 END AS cancel_requested
+FROM jobs
 WHERE id = ? AND status = 'running' AND lease_owner = ?;
 
 -- name: UpdateJobProgress :execrows
 UPDATE jobs
 SET progress_json = ?,
     updated_at = ?
-WHERE id = ? AND status = 'running' AND lease_owner = ?;
+WHERE id = ? AND status = 'running' AND lease_owner = ? AND cancel_requested_at IS NULL;
 
 -- name: GetNextQueuedRunAt :one
 SELECT CAST(COALESCE(MIN(run_at), '') AS TEXT) AS next_at
@@ -157,6 +191,96 @@ WHERE pool = ? AND status = 'queued';
 SELECT CAST(COALESCE(MIN(lease_expires_at), '') AS TEXT) AS next_at
 FROM jobs
 WHERE pool = ? AND status = 'running' AND lease_expires_at IS NOT NULL;
+
+-- name: CountAdminJobsByPoolAndStatus :many
+SELECT pool, status, COUNT(*) AS job_count
+FROM jobs
+GROUP BY pool, status
+ORDER BY pool ASC, status ASC;
+
+-- name: ListAdminJobs :many
+SELECT id, pool, kind, status, attempts, max_attempts, run_at,
+    last_error, cancel_requested_at, created_at, updated_at
+FROM jobs
+WHERE (updated_at, id) < (sqlc.arg(before_time), sqlc.arg(before_id))
+ORDER BY updated_at DESC, id DESC
+LIMIT sqlc.arg(page_size);
+
+-- name: ListAdminJobsByStatus :many
+SELECT id, pool, kind, status, attempts, max_attempts, run_at,
+    last_error, cancel_requested_at, created_at, updated_at
+FROM jobs
+WHERE status = sqlc.arg(status)
+  AND (updated_at, id) < (sqlc.arg(before_time), sqlc.arg(before_id))
+ORDER BY updated_at DESC, id DESC
+LIMIT sqlc.arg(page_size);
+
+-- name: ListAdminJobsByPool :many
+SELECT id, pool, kind, status, attempts, max_attempts, run_at,
+    last_error, cancel_requested_at, created_at, updated_at
+FROM jobs
+WHERE pool = sqlc.arg(pool)
+  AND (updated_at, id) < (sqlc.arg(before_time), sqlc.arg(before_id))
+ORDER BY updated_at DESC, id DESC
+LIMIT sqlc.arg(page_size);
+
+-- name: ListAdminJobsByPoolAndStatus :many
+SELECT id, pool, kind, status, attempts, max_attempts, run_at,
+    last_error, cancel_requested_at, created_at, updated_at
+FROM jobs
+WHERE pool = sqlc.arg(pool)
+  AND status = sqlc.arg(status)
+  AND (updated_at, id) < (sqlc.arg(before_time), sqlc.arg(before_id))
+ORDER BY updated_at DESC, id DESC
+LIMIT sqlc.arg(page_size);
+
+-- name: AdminRetryFailedJob :one
+UPDATE jobs
+SET status = 'queued',
+    max_attempts = CASE WHEN jobs.max_attempts > jobs.attempts THEN jobs.max_attempts ELSE jobs.attempts + 1 END,
+    run_at = sqlc.arg(run_at),
+    lease_owner = NULL,
+    lease_expires_at = NULL,
+    last_error = NULL,
+    cancel_requested_at = NULL,
+    updated_at = sqlc.arg(updated_at)
+WHERE jobs.id = sqlc.arg(id)
+  AND jobs.status = 'failed'
+  AND (
+    jobs.dedupe_key IS NULL
+    OR NOT EXISTS (
+      SELECT 1 FROM jobs AS active
+      WHERE COALESCE(active.workspace_id, '') = COALESCE(jobs.workspace_id, '')
+        AND active.dedupe_key = jobs.dedupe_key
+        AND active.status IN ('queued', 'running')
+    )
+  )
+RETURNING id, workspace_id, pool, kind, dedupe_key, payload_json,
+    status, attempts, max_attempts, run_at,
+    lease_owner, lease_expires_at, progress_json, last_error,
+    created_at, updated_at, cancel_requested_at;
+
+-- name: AdminCancelQueuedJob :one
+UPDATE jobs
+SET status = 'cancelled',
+    lease_owner = NULL,
+    lease_expires_at = NULL,
+    updated_at = sqlc.arg(updated_at)
+WHERE id = sqlc.arg(id) AND status = 'queued'
+RETURNING id, workspace_id, pool, kind, dedupe_key, payload_json,
+    status, attempts, max_attempts, run_at,
+    lease_owner, lease_expires_at, progress_json, last_error,
+    created_at, updated_at, cancel_requested_at;
+
+-- name: AdminRequestCancelRunningJob :one
+UPDATE jobs
+SET cancel_requested_at = COALESCE(cancel_requested_at, sqlc.arg(cancel_requested_at)),
+    updated_at = sqlc.arg(updated_at)
+WHERE id = sqlc.arg(id) AND status = 'running'
+RETURNING id, workspace_id, pool, kind, dedupe_key, payload_json,
+    status, attempts, max_attempts, run_at,
+    lease_owner, lease_expires_at, progress_json, last_error,
+    created_at, updated_at, cancel_requested_at;
 
 -- name: CheckpointDriveS3Job :execrows
 UPDATE jobs
@@ -175,7 +299,7 @@ LIMIT 25;
 
 -- name: RequeueFailedDriveS3Job :execrows
 UPDATE jobs
-SET status = 'queued', max_attempts = jobs.attempts + sqlc.arg(extra_attempts), run_at = sqlc.arg(run_at), updated_at = sqlc.arg(updated_at), last_error = NULL
+SET status = 'queued', max_attempts = jobs.attempts + sqlc.arg(extra_attempts), run_at = sqlc.arg(run_at), updated_at = sqlc.arg(updated_at), last_error = NULL, cancel_requested_at = NULL
 WHERE jobs.id = sqlc.arg(id) AND jobs.workspace_id = sqlc.arg(workspace_id) AND jobs.kind = 'drive.s3_mutation' AND jobs.status = 'failed'
   AND NOT EXISTS (
     SELECT 1 FROM jobs AS active
@@ -207,7 +331,7 @@ WHERE workspace_id = sqlc.arg(workspace_id) AND dedupe_key = sqlc.arg(dedupe_key
 RETURNING id, workspace_id, pool, kind, dedupe_key, payload_json,
     status, attempts, max_attempts, run_at,
     lease_owner, lease_expires_at, progress_json, last_error,
-    created_at, updated_at;
+    created_at, updated_at, cancel_requested_at;
 
 -- name: CancelQueuedJobsByDedupeKey :many
 UPDATE jobs
@@ -216,7 +340,7 @@ WHERE workspace_id = sqlc.arg(workspace_id) AND dedupe_key = sqlc.arg(dedupe_key
 RETURNING id, workspace_id, pool, kind, dedupe_key, payload_json,
     status, attempts, max_attempts, run_at,
     lease_owner, lease_expires_at, progress_json, last_error,
-    created_at, updated_at;
+    created_at, updated_at, cancel_requested_at;
 
 -- name: DelayQueuedJobByDedupeKey :many
 UPDATE jobs
@@ -228,7 +352,7 @@ WHERE workspace_id = sqlc.arg(workspace_id)
 RETURNING id, workspace_id, pool, kind, dedupe_key, payload_json,
     status, attempts, max_attempts, run_at,
     lease_owner, lease_expires_at, progress_json, last_error,
-    created_at, updated_at;
+    created_at, updated_at, cancel_requested_at;
 
 -- name: RescheduleQueuedJobByDedupeKey :many
 UPDATE jobs
@@ -239,4 +363,4 @@ WHERE workspace_id = sqlc.arg(workspace_id)
 RETURNING id, workspace_id, pool, kind, dedupe_key, payload_json,
     status, attempts, max_attempts, run_at,
     lease_owner, lease_expires_at, progress_json, last_error,
-    created_at, updated_at;
+    created_at, updated_at, cancel_requested_at;

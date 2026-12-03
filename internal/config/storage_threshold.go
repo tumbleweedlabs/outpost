@@ -49,3 +49,50 @@ func resolveWorkspaceThresholds(env string, table any) (map[string]WorkspaceThre
 	}
 	return out, nil
 }
+
+// StorageWarningPercent is how full a Workspace is, as a share of its storage
+// threshold, when Outpost starts warning about it.
+const StorageWarningPercent = 85
+
+// How a Workspace's storage compares to its threshold.
+const (
+	StorageUnlimited = "unlimited"
+	StorageNormal    = "normal"
+	StorageWarning   = "warning"
+	StorageExceeded  = "exceeded"
+)
+
+// StorageStatus compares total bytes with a storage threshold. A threshold of
+// zero or less is unlimited. Warning starts at StorageWarningPercent of the
+// threshold, rounded up to the next whole byte.
+func StorageStatus(total, threshold int64) string {
+	switch {
+	case threshold <= 0:
+		return StorageUnlimited
+	case total >= threshold:
+		return StorageExceeded
+	case total >= (threshold*StorageWarningPercent+99)/100:
+		return StorageWarning
+	default:
+		return StorageNormal
+	}
+}
+
+// EffectiveStorageThreshold returns a Workspace's storage threshold and where
+// it is set: a managed setting for its storage slug first, then the
+// Workspace's own override, then the Instance default. A nil Config has only
+// the override.
+func (c *Config) EffectiveStorageThreshold(slug string, override int64, hasOverride bool) (int64, Source) {
+	if c != nil {
+		if managed, ok := c.WorkspaceStorageThreshold(slug); ok {
+			return managed.Bytes, managed.Source
+		}
+	}
+	if hasOverride {
+		return override, SourceDB
+	}
+	if c != nil {
+		return c.StorageThresholdBytes, SourceDefault
+	}
+	return 0, SourceDefault
+}

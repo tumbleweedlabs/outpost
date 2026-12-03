@@ -2,7 +2,7 @@ OPENAPI := api/openapi.json
 BASE ?= origin/master
 GO_LICENSES := Apache-2.0,BSD-2-Clause,BSD-3-Clause,ISC,MIT,MPL-2.0
 
-.PHONY: generate-openapi check-openapi oasdiff
+.PHONY: generate-openapi check-openapi generate-config-docs check-config-docs oasdiff
 
 generate-openapi:
 	@tmp=$$(mktemp "$(OPENAPI).XXXXXX"); trap 'rm -f "$$tmp"' EXIT; \
@@ -15,14 +15,20 @@ check-openapi:
 	npm --prefix web run check:api
 	npm --prefix web run typecheck
 
-oasdiff:
-	@git cat-file -e "$(BASE)^{commit}" || exit 1; \
-		if ! git cat-file -e "$(BASE):$(OPENAPI)" 2>/dev/null; then \
-			echo "No OpenAPI contract at $(BASE) to compare"; exit 0; \
-		fi; \
-		go run github.com/oasdiff/oasdiff@v1.41.0 breaking --allow-external-refs=false "$(BASE):$(OPENAPI)" "$(OPENAPI)"
+# docs/configuration.md is generated from the settings schema in internal/config.
+generate-config-docs:
+	@tmp=$$(mktemp docs/configuration.md.XXXXXX); trap 'rm -f "$$tmp"' EXIT; \
+		go run ./cmd/outpost config docs > "$$tmp" && mv "$$tmp" docs/configuration.md
 
-.PHONY: build build-binary test-smoke check-licenses
+check-config-docs:
+	@tmp=$$(mktemp); trap 'rm -f "$$tmp"' EXIT; \
+		go run ./cmd/outpost config docs > "$$tmp" && diff -u docs/configuration.md "$$tmp" || \
+		{ echo "docs/configuration.md is out of date: run make generate-config-docs" >&2; exit 1; }
+
+oasdiff:
+	scripts/check-api-break --base "$(BASE)" --spec "$(OPENAPI)"
+
+.PHONY: build build-binary build-release test-smoke check-licenses
 
 build:
 	npm --prefix web ci
@@ -33,6 +39,25 @@ build-binary:
 	CGO_ENABLED=0 go build -tags webui -o outpost ./cmd/outpost
 	CGO_ENABLED=0 go build -o outpost-fakemail ./cmd/outpost-fakemail
 
+# Builds the three standalone static binaries, the notices bundle and SHA256SUMS.
+# Example: make build-release TAG=v1.0.0-rc.1 [OUT=bin/release/v1.0.0-rc.1] [TARGETS=linux/amd64]
+build-release:
+	@test -n "$(TAG)" || { echo "Usage: make build-release TAG=v1.0.0-rc.1 [OUT=<dir>] [TARGETS=<os/arch,...>]" >&2; exit 2; }
+	scripts/build-release --tag "$(TAG)" $(if $(OUT),--out "$(OUT)") $(if $(TARGETS),--targets "$(TARGETS)")
+
+# Seeded-Workspace load gate (ADR-0017) against this machine's release binary.
+# Release candidates run it in release.yml; this runs it by hand. Pass flags
+# with LOADGATE_ARGS (for example LOADGATE_ARGS=-record).
+.PHONY: load-gate
+LOADGATE_TAG := v0.0.0-dev.loadgate
+LOADGATE_TARGET = $(shell go env GOOS)-$(shell go env GOARCH)
+load-gate:
+	scripts/build-release --tag $(LOADGATE_TAG) --targets $(subst -,/,$(LOADGATE_TARGET)) --skip-notices --skip-checksums --out bin/loadgate
+	tar -xzf bin/loadgate/outpost-$(LOADGATE_TAG)-$(LOADGATE_TARGET).tar.gz -C bin/loadgate
+	CGO_ENABLED=0 go build -trimpath -o bin/loadgate/ ./cmd/outpost-fakemail ./cmd/outpost-seed ./cmd/outpost-loadgate
+	bin/loadgate/outpost-loadgate -outpost bin/loadgate/outpost-$(LOADGATE_TAG)-$(LOADGATE_TARGET)/outpost \
+		-fakemail bin/loadgate/outpost-fakemail -seed bin/loadgate/outpost-seed $(LOADGATE_ARGS)
+
 test-smoke: build-binary
 	npm --prefix web run test:e2e
 
@@ -40,6 +65,20 @@ test-smoke: build-binary
 check-licenses:
 	CGO_ENABLED=0 GOFLAGS=-tags=webui go run github.com/google/go-licenses/v2@v2.0.1 check --allowed_licenses=$(GO_LICENSES) ./cmd/outpost
 	npm --prefix web run check:licenses
+
+.PHONY: generate-notices check-notices check-vulns
+
+generate-notices:
+	npm --prefix web run build
+	go run ./cmd/outpost-notices generate
+
+check-notices:
+	@test -d web/build || npm --prefix web run build
+	go run ./cmd/outpost-notices check
+
+# Scans Go dependencies for reachable vulnerabilities and audits web production dependencies.
+check-vulns:
+	scripts/check-vulns
 
 .PHONY: dev dev-snapshot dev-restore dev-snapshots dev-install dev-uninstall dev-logs dev-address
 
@@ -73,7 +112,7 @@ dev-logs:
 dev-address:
 	@go run ./cmd/outpost-dev address
 
-.PHONY: preflight-setup ci-go ci-go-vet ci-go-rest ci-go-app ci-contract ci-contract-checks ci-e2e test-go-test-shard test-interop interop-setup check-land-group check-renumber-migrations check-interop-scripts check-new-tests test-check-new-tests test-loaded test-clean-worktrees test-vps-backup preflight
+.PHONY: preflight-setup ci-go ci-go-vet ci-go-rest ci-go-app ci-contract ci-contract-checks ci-e2e test-go-test-shard test-interop interop-setup check-land-group check-renumber-migrations check-interop-scripts check-new-tests test-check-new-tests test-loaded test-clean-worktrees test-vps-backup test-build-release test-ghcr-manifest test-check-vulns test-check-api-break test-release-upgrade lint-workflows preflight
 
 # Set PLAYWRIGHT_INSTALL_FLAGS=--with-deps on Linux hosts that need Chromium system libraries.
 preflight-setup:
@@ -174,6 +213,61 @@ test-clean-worktrees:
 test-vps-backup:
 	scripts/vps-backup.test.sh
 
+# Lints scripts/build-release and runs it against stand-in go and npm binaries.
+test-build-release:
+	scripts/build-release.test.sh
+
+# Lints scripts/ghcr-manifest and runs it against a local mock OCI registry.
+test-ghcr-manifest:
+	scripts/ghcr-manifest.test.sh
+
+# Lints scripts/check-vulns and runs it against stand-in go and npm binaries.
+test-check-vulns:
+	scripts/check-vulns.test.sh
+
+# Lints scripts/check-api-break and runs it against throwaway git repositories.
+test-check-api-break:
+	scripts/check-api-break.test.sh
+
+# Runs scripts/test-release-upgrade.py's unit and stand-in drill tests.
+test-release-upgrade:
+	python3 -I scripts/test-release-upgrade.test.py
+
+.PHONY: check-deploy test-check-deploy test-check-binary check-packaging
+
+# Validates deploy/docker-compose.yml and the systemd units, skipping a
+# validator this machine lacks (the release workflow passes --strict).
+check-deploy:
+	scripts/check-deploy
+
+# Lints scripts/check-deploy and runs it against stand-in validators, then
+# against deploy/ with whichever real validators are installed.
+test-check-deploy:
+	scripts/check-deploy.test.sh
+
+# Lints scripts/check-binary and scripts/test-docker.sh, and runs check-binary
+# against a stand-in outpost.
+test-check-binary:
+	scripts/check-binary.test.sh
+
+# The release packaging checks (release.yml, job `packaging`) for this
+# machine's own target: the static binary starts and passes `outpost doctor`,
+# the deploy files validate, and the image passes the Docker smoke with both
+# Compose files. Needs Docker Compose, curl and jq.
+check-packaging:
+	@out=$$(mktemp -d); trap 'rm -rf -- "$$out"' EXIT; \
+		target=$$(go env GOOS)/$$(go env GOARCH); \
+		scripts/build-release --tag v0.0.0-dev.local --out "$$out" --targets "$$target" --skip-notices --skip-checksums && \
+		scripts/check-binary --target "$$target" --version 0.0.0-dev.local "$$out/outpost-v0.0.0-dev.local-$${target%/*}-$${target#*/}.tar.gz" && \
+		scripts/check-deploy && \
+		bash scripts/test-docker.sh --compose dev && \
+		bash scripts/test-docker.sh --compose reference
+
+# Lints every GitHub Actions workflow under .github/workflows/.
+lint-workflows:
+	@command -v actionlint >/dev/null 2>&1 || { echo "actionlint is required (install with 'brew install actionlint')" >&2; exit 1; }
+	actionlint
+
 # Lints the interop scripts. CI requires shellcheck.
 check-interop-scripts:
 	@if command -v shellcheck >/dev/null 2>&1; then \
@@ -195,10 +289,19 @@ ci-contract-checks:
 	$(MAKE) check-interop-scripts
 	$(MAKE) test-go-test-shard
 	$(MAKE) test-vps-backup
+	$(MAKE) test-build-release
+	$(MAKE) test-ghcr-manifest
+	$(MAKE) test-check-vulns
+	$(MAKE) test-check-api-break
+	$(MAKE) test-release-upgrade
+	$(MAKE) test-check-deploy
+	$(MAKE) test-check-binary
 	$(MAKE) check-openapi
+	$(MAKE) check-config-docs
 	npm --prefix web test
 	$(MAKE) build-binary
 	$(MAKE) check-licenses
+	$(MAKE) check-notices
 
 # One slice of the Chromium scenarios: make ci-e2e SHARD=2/3. With no SHARD it
 # runs them all.

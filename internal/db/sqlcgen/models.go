@@ -58,6 +58,22 @@ type AuditLog struct {
 	CreatedAt    string         `json:"created_at"`
 }
 
+type BackupRun struct {
+	ID             string         `json:"id"`
+	Kind           string         `json:"kind"`
+	Status         string         `json:"status"`
+	JobID          sql.NullString `json:"job_id"`
+	ArchiveName    sql.NullString `json:"archive_name"`
+	SizeBytes      int64          `json:"size_bytes"`
+	OutpostVersion sql.NullString `json:"outpost_version"`
+	SchemaVersion  int64          `json:"schema_version"`
+	DatabaseSha256 sql.NullString `json:"database_sha256"`
+	ErrorMessage   sql.NullString `json:"error_message"`
+	PrunedCount    int64          `json:"pruned_count"`
+	StartedAt      string         `json:"started_at"`
+	FinishedAt     string         `json:"finished_at"`
+}
+
 type Calendar struct {
 	ID               string         `json:"id"`
 	WorkspaceID      string         `json:"workspace_id"`
@@ -486,22 +502,23 @@ type Invite struct {
 }
 
 type Job struct {
-	ID             string         `json:"id"`
-	WorkspaceID    sql.NullString `json:"workspace_id"`
-	Pool           string         `json:"pool"`
-	Kind           string         `json:"kind"`
-	DedupeKey      sql.NullString `json:"dedupe_key"`
-	PayloadJson    string         `json:"payload_json"`
-	Status         string         `json:"status"`
-	Attempts       int64          `json:"attempts"`
-	MaxAttempts    int64          `json:"max_attempts"`
-	RunAt          string         `json:"run_at"`
-	LeaseOwner     sql.NullString `json:"lease_owner"`
-	LeaseExpiresAt sql.NullString `json:"lease_expires_at"`
-	ProgressJson   sql.NullString `json:"progress_json"`
-	LastError      sql.NullString `json:"last_error"`
-	CreatedAt      string         `json:"created_at"`
-	UpdatedAt      string         `json:"updated_at"`
+	ID                string         `json:"id"`
+	WorkspaceID       sql.NullString `json:"workspace_id"`
+	Pool              string         `json:"pool"`
+	Kind              string         `json:"kind"`
+	DedupeKey         sql.NullString `json:"dedupe_key"`
+	PayloadJson       string         `json:"payload_json"`
+	Status            string         `json:"status"`
+	Attempts          int64          `json:"attempts"`
+	MaxAttempts       int64          `json:"max_attempts"`
+	RunAt             string         `json:"run_at"`
+	LeaseOwner        sql.NullString `json:"lease_owner"`
+	LeaseExpiresAt    sql.NullString `json:"lease_expires_at"`
+	ProgressJson      sql.NullString `json:"progress_json"`
+	LastError         sql.NullString `json:"last_error"`
+	CreatedAt         string         `json:"created_at"`
+	UpdatedAt         string         `json:"updated_at"`
+	CancelRequestedAt sql.NullString `json:"cancel_requested_at"`
 }
 
 type MailAccount struct {
@@ -747,6 +764,8 @@ type MailMessage struct {
 	Modseq            int64  `json:"modseq"`
 	ResurfacedAt      string `json:"resurfaced_at"`
 	SortAt            string `json:"sort_at"`
+	PreMoveModseq     int64  `json:"pre_move_modseq"`
+	MoveModseqJson    string `json:"move_modseq_json"`
 }
 
 type MailMessageRef struct {
@@ -1019,6 +1038,12 @@ type ShareLink struct {
 	CreatedAt          string         `json:"created_at"`
 	UpdatedAt          string         `json:"updated_at"`
 	PasswordCiphertext sql.NullString `json:"password_ciphertext"`
+}
+
+type StorageWarning struct {
+	WorkspaceID      string `json:"workspace_id"`
+	ThresholdPercent int64  `json:"threshold_percent"`
+	TriggeredAt      string `json:"triggered_at"`
 }
 
 type SyncConflict struct {

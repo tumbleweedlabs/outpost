@@ -1,0 +1,276 @@
+@reference "../styles.css";
+
+@layer components.admin-jobs {
+  .admin-jobs {
+    @apply grid min-w-0 gap-5;
+    inline-size: 100%;
+    max-inline-size: 72rem;
+  }
+
+  .admin-jobs-panel {
+    @apply grid min-w-0 content-start gap-4;
+  }
+
+  :root[data-surface="inset"] .admin-jobs-panel {
+    @apply rounded-xl p-5;
+    background: var(--bg-subtle);
+    border: 1px solid var(--border-hairline);
+  }
+
+  .admin-jobs-header {
+    @apply flex flex-wrap items-center justify-between gap-3;
+  }
+
+  .admin-jobs-header .secondary-button {
+    @apply inline-flex items-center gap-1.5;
+  }
+
+  .admin-jobs-heading {
+    @apply flex flex-wrap items-center gap-2;
+  }
+
+  .admin-jobs-panel h2 {
+    @apply text-[1.15rem] font-semibold tracking-tight;
+  }
+
+  .admin-jobs-badge {
+    @apply inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-xs font-medium;
+    background: var(--badge-bg);
+    color: var(--badge-text);
+    border: 1px solid var(--border-hairline);
+  }
+
+  .admin-jobs-badge[data-state="failed"] {
+    color: var(--status-err);
+    background: color-mix(in oklab, var(--status-err) 12%, var(--bg-canvas));
+    border-color: color-mix(in oklab, var(--status-err) 35%, var(--border-hairline));
+  }
+
+  .admin-jobs-badge[data-state="running"] {
+    color: var(--accent-text);
+    background: var(--accent-soft);
+    border-color: var(--selection-border);
+  }
+
+  .admin-jobs-badge[data-state="queued"] {
+    color: var(--status-warn);
+    background: color-mix(in oklab, var(--status-warn) 12%, var(--bg-canvas));
+    border-color: color-mix(in oklab, var(--status-warn) 35%, var(--border-hairline));
+  }
+
+  .admin-jobs-badge[data-state="cancelling"] {
+    color: var(--status-warn);
+    background: color-mix(in oklab, var(--status-warn) 12%, var(--bg-canvas));
+    border-color: color-mix(in oklab, var(--status-warn) 35%, var(--border-hairline));
+  }
+
+  .admin-jobs-badge[data-state="succeeded"] {
+    color: var(--status-ok);
+    background: color-mix(in oklab, var(--status-ok) 12%, var(--bg-canvas));
+    border-color: color-mix(in oklab, var(--status-ok) 35%, var(--border-hairline));
+  }
+
+  .admin-jobs-stream-status {
+    @apply inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-xs font-medium;
+    background: var(--badge-bg);
+    color: var(--text-secondary);
+    border: 1px solid var(--border-hairline);
+  }
+
+  .admin-jobs-stream-status[data-status="connected"] {
+    color: var(--status-ok);
+    background: color-mix(in oklab, var(--status-ok) 12%, var(--bg-canvas));
+    border-color: color-mix(in oklab, var(--status-ok) 35%, var(--border-hairline));
+  }
+
+  .admin-jobs-times {
+    @apply grid gap-0.5;
+  }
+
+  .admin-jobs-run-at {
+    @apply text-xs;
+    color: var(--text-secondary);
+  }
+
+  .admin-jobs-footer {
+    @apply flex flex-wrap items-center justify-between gap-3 text-xs;
+    color: var(--text-secondary);
+  }
+
+  .admin-jobs-queues {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(13.5rem, 100%), 1fr));
+    gap: 0.75rem;
+  }
+
+  .admin-jobs-queue-card {
+    @apply grid min-w-0 gap-2.5 rounded-lg p-3.5 text-start;
+    background: var(--bg-canvas);
+    border: 1px solid var(--border-hairline);
+  }
+
+  .admin-jobs-queue-card:hover {
+    background: var(--bg-hover);
+  }
+
+  .admin-jobs-queue-card[aria-pressed="true"] {
+    background: var(--selection-bg);
+    border-color: var(--accent-text);
+  }
+
+  .admin-jobs-queue-name {
+    @apply font-mono text-xs font-semibold;
+    color: var(--text-primary);
+  }
+
+  .admin-jobs-queue-counts {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 0.5rem;
+  }
+
+  .admin-jobs-queue-counts > div {
+    @apply grid gap-0.5;
+  }
+
+  .admin-jobs-queue-counts dt {
+    @apply text-[0.7rem];
+    color: var(--text-secondary);
+  }
+
+  .admin-jobs-queue-counts dd {
+    @apply text-base font-semibold tabular-nums;
+  }
+
+  .admin-jobs-queue-failed {
+    color: var(--status-err);
+  }
+
+  .admin-jobs-filters {
+    @apply flex flex-wrap items-end gap-2.5;
+  }
+
+  .admin-jobs-filters .account-field {
+    flex: 1 1 11rem;
+    max-inline-size: 15rem;
+  }
+
+  .admin-jobs-reindex-form {
+    @apply flex flex-wrap items-end gap-2.5;
+  }
+
+  .admin-jobs-reindex-form .account-field {
+    flex: 1 1 11rem;
+    max-inline-size: 15rem;
+  }
+
+  .admin-jobs-reindex-button {
+    @apply inline-flex items-center gap-1.5;
+  }
+
+  .admin-jobs-table-wrap {
+    overflow: auto;
+    max-inline-size: 100%;
+    border-radius: 0.5rem;
+    border: 1px solid var(--border-hairline);
+    background: var(--bg-canvas);
+    container-type: inline-size;
+  }
+
+  .admin-jobs-table {
+    inline-size: 100%;
+    border-collapse: separate;
+    border-spacing: 0;
+    font-size: 0.875rem;
+  }
+
+  .admin-jobs-table caption {
+    @apply sr-only;
+  }
+
+  .admin-jobs-table thead th {
+    position: sticky;
+    inset-block-start: 0;
+    z-index: 1;
+    background: var(--bg-elevated);
+    color: var(--text-secondary);
+    @apply px-3 py-2 text-start text-xs font-semibold;
+    border-block-end: 1px solid var(--border-hairline);
+    white-space: nowrap;
+  }
+
+  .admin-jobs-table tbody :is(th, td) {
+    @apply px-3 py-2.5 text-start align-top;
+    border-block-end: 1px solid var(--border-hairline);
+  }
+
+  .admin-jobs-table tbody tr:last-child :is(th, td) {
+    border-block-end: 0;
+  }
+
+  .admin-jobs-table tbody th {
+    @apply font-mono text-xs font-semibold;
+  }
+
+  .admin-jobs-summary {
+    color: var(--text-secondary);
+    overflow-wrap: anywhere;
+    max-inline-size: 24rem;
+  }
+
+  .admin-jobs-row-actions {
+    @apply flex flex-wrap items-center gap-1.5;
+  }
+
+  @container (inline-size < 44rem) {
+    .admin-jobs-table,
+    .admin-jobs-table thead,
+    .admin-jobs-table tbody,
+    .admin-jobs-table tr,
+    .admin-jobs-table th,
+    .admin-jobs-table td {
+      display: block;
+    }
+
+    .admin-jobs-table thead {
+      display: none;
+    }
+
+    .admin-jobs-table tbody tr {
+      @apply grid gap-1.5 p-3;
+      border-block-end: 1px solid var(--border-hairline);
+    }
+
+    .admin-jobs-table tbody tr:last-child {
+      border-block-end: 0;
+    }
+
+    .admin-jobs-table tbody th {
+      @apply p-0;
+      border-block-end: 0;
+    }
+
+    .admin-jobs-table tbody td {
+      @apply flex flex-wrap items-baseline justify-between gap-2 p-0;
+      border-block-end: 0;
+    }
+
+    .admin-jobs-table tbody td::before {
+      content: attr(data-label);
+      color: var(--text-secondary);
+      @apply text-xs font-medium;
+    }
+
+    .admin-jobs-summary {
+      max-inline-size: none;
+      text-align: end;
+    }
+  }
+
+  @media (width < 768px) {
+    .admin-jobs-filters .account-field,
+    .admin-jobs-reindex-form .account-field {
+      max-inline-size: none;
+    }
+  }
+}

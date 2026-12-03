@@ -1,4 +1,4 @@
-package main_test
+package main
 
 import (
 	"errors"
@@ -6,7 +6,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -20,7 +19,8 @@ import (
 func TestResetUnreadableRecoversLoginAfterMasterKeyLoss(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
-	dataDir := t.TempDir()
+	cli := newTestCLI(t)
+	dataDir := cli.DataDir
 	env := map[string]string{"OUTPOST_DATA_DIR": dataDir, "OUTPOST_PUBLIC_URL": "http://127.0.0.1:8080"}
 	newInstance := func() *app.Instance {
 		t.Helper()
@@ -90,19 +90,9 @@ func TestResetUnreadableRecoversLoginAfterMasterKeyLoss(t *testing.T) {
 	if err := os.Remove(keyPath); err != nil {
 		t.Fatal(err)
 	}
-	bin := filepath.Join(t.TempDir(), "outpost")
-	if out, err := exec.CommandContext(ctx, "go", "build", "-o", bin, ".").CombinedOutput(); err != nil {
-		t.Fatalf("build Outpost: %v\n%s", err, out)
-	}
-	run := func(args ...string) (string, error) {
-		cmd := exec.CommandContext(ctx, bin, args...)
-		cmd.Env = []string{"OUTPOST_DATA_DIR=" + dataDir}
-		out, err := cmd.CombinedOutput()
-		return string(out), err
-	}
 
-	if out, err := run("keys", "reset-unreadable"); err == nil || !strings.Contains(out, "--confirm") {
-		t.Fatalf("unconfirmed recovery: %v, output %q", err, out)
+	if res := cli.run("keys", "reset-unreadable"); res.ExitCode != 1 || !strings.Contains(res.Stderr, "--confirm") {
+		t.Fatalf("unconfirmed recovery: exit=%d stdout=%q stderr=%q", res.ExitCode, res.Stdout, res.Stderr)
 	}
 	if err := newInstance().Start(ctx); !errors.Is(err, crypto.ErrMissingMasterKey) {
 		t.Fatalf("expected startup to keep failing before confirmed recovery, got %v", err)
@@ -111,15 +101,16 @@ func TestResetUnreadableRecoversLoginAfterMasterKeyLoss(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	out, runErr := run("keys", "reset-unreadable", "--confirm")
+	lockedRes := cli.run("keys", "reset-unreadable", "--confirm")
 	lock.Close()
-	if runErr == nil || !strings.Contains(out, "data directory is in use") {
-		t.Fatalf("recovery against a locked Instance: %v, output %q", runErr, out)
+	if lockedRes.ExitCode != 1 || !strings.Contains(lockedRes.Stderr, "data directory is in use") {
+		t.Fatalf("recovery against a locked Instance: exit=%d stdout=%q stderr=%q", lockedRes.ExitCode, lockedRes.Stdout, lockedRes.Stderr)
 	}
-	if out, err := run("keys", "reset-unreadable", "--confirm"); err != nil ||
-		!strings.Contains(out, "Reset 2 unreadable DEKs") || !strings.Contains(out, "revoked 1 App Passwords") ||
-		!strings.Contains(out, "Removed the stored OIDC client secret") {
-		t.Fatalf("confirmed recovery: %v, output %q", err, out)
+	res := cli.run("keys", "reset-unreadable", "--confirm")
+	if res.ExitCode != 0 || res.Stderr != "" ||
+		!strings.Contains(res.Stdout, "Reset 2 unreadable DEKs") || !strings.Contains(res.Stdout, "revoked 1 App Passwords") ||
+		!strings.Contains(res.Stdout, "Removed the stored OIDC client secret") {
+		t.Fatalf("confirmed recovery: exit=%d stdout=%q stderr=%q", res.ExitCode, res.Stdout, res.Stderr)
 	}
 	if _, err := os.Stat(keyPath); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("recovery should leave key generation to startup, stat error %v", err)
@@ -160,5 +151,26 @@ func TestResetUnreadableRecoversLoginAfterMasterKeyLoss(t *testing.T) {
 		if !actions[want] {
 			t.Errorf("missing recovery event in User security activity: %s", want)
 		}
+	}
+}
+
+func TestKeysResetUnreadableHelpAndValidation(t *testing.T) {
+	t.Parallel()
+	cli := newTestCLI(t)
+
+	if res := cli.run("keys"); res.ExitCode != 1 || !strings.Contains(res.Stderr, "expected 'outpost keys reset-unreadable'") {
+		t.Fatalf("missing subcommand: exit=%d stderr=%q", res.ExitCode, res.Stderr)
+	}
+	if res := cli.run("keys", "unknown"); res.ExitCode != 1 || !strings.Contains(res.Stderr, "expected 'outpost keys reset-unreadable'") {
+		t.Fatalf("unknown subcommand: exit=%d stderr=%q", res.ExitCode, res.Stderr)
+	}
+	if res := cli.run("keys", "reset-unreadable", "--help"); res.ExitCode != 0 || !strings.Contains(res.Stderr, "--confirm") {
+		t.Fatalf("help: exit=%d stdout=%q stderr=%q", res.ExitCode, res.Stdout, res.Stderr)
+	}
+	if res := cli.run("keys", "reset-unreadable", "--confirm", "extra"); res.ExitCode != 1 || !strings.Contains(res.Stderr, "unexpected positional arguments") {
+		t.Fatalf("positional args: exit=%d stderr=%q", res.ExitCode, res.Stderr)
+	}
+	if res := cli.run("keys", "reset-unreadable", "--confirm"); res.ExitCode != 1 || !strings.Contains(res.Stderr, "open existing Outpost database") {
+		t.Fatalf("missing db: exit=%d stderr=%q", res.ExitCode, res.Stderr)
 	}
 }

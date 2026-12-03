@@ -132,6 +132,110 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/admin/audit-log": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Instance audit log entries
+         * @description Returns a keyset-paginated, read-only list of security and administration audit entries newest first, with optional action, actor, and date-range filters.
+         */
+        get: operations["listAdminAuditLog"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/audit-log/export": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Export filtered audit log entries as JSON or CSV
+         * @description Streams all audit log entries matching the supplied filters (newest first) as a JSON array or CSV attachment.
+         */
+        get: operations["exportAdminAuditLog"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/backups": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List database backups and scheduled backup status
+         * @description Returns read-only backup schedule and retention settings, the last scheduled run outcome, and a keyset-paginated list of scheduled, manual, and pre-migration backups on server disk plus recorded failed runs. Never returns database bytes.
+         */
+        get: operations["listAdminBackups"];
+        put?: never;
+        /**
+         * Trigger an immediate manual database backup
+         * @description Enqueues a background maintenance job that writes a verified manual database backup archive to server disk and records an audit entry. Accepts an optional UUID Idempotency-Key header for safe retries. Never returns database bytes.
+         */
+        post: operations["createAdminBackup"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/backups/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Inspect one database backup's metadata
+         * @description Returns metadata for one backup archive or recorded run by its typed bak_... identifier without returning database bytes.
+         */
+        get: operations["getAdminBackup"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/events": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Stream live Admin telemetry and log events via Server-Sent Events
+         * @description Dedicated Admin-only SSE stream separate from the per-User Workspace stream. Emits redacted log.entry records, 1-minute system.reading and system.overview snapshots, Instance job events, and backup.updated events plus ': ping' keepalives every 25s.
+         */
+        get: operations["streamAdminEvents"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/admin/invites": {
         parameters: {
             query?: never;
@@ -162,6 +266,106 @@ export interface paths {
         post?: never;
         /** Revoke a pending invite */
         delete: operations["revokeAdminInvite"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/jobs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List background jobs and per-queue counts
+         * @description Returns per-queue job counts by state and a keyset-paginated list of background jobs (newest updated first) with redacted error summaries and no payload or Workspace content.
+         */
+        get: operations["listAdminJobs"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/jobs/queues": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get per-queue background job counts
+         * @description Returns per-queue background job counts grouped by lifecycle state (queued, running, failed, cancelled, succeeded).
+         */
+        get: operations["getAdminJobQueues"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/jobs/search-reindex": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Queue a search index rebuild
+         * @description Enqueues a maintenance job to rebuild search indexes for one pillar or all pillars from canonical source rows, accepts an Idempotency-Key header, and writes an audit entry.
+         */
+        post: operations["reindexAdminSearch"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/jobs/{id}/cancel": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Cancel a queued or running background job
+         * @description Cancels a queued job immediately or marks a running job to stop at its next cooperative checkpoint, and writes an audit entry.
+         */
+        post: operations["cancelAdminJob"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/jobs/{id}/retry": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Retry a failed background job
+         * @description Re-queues a failed background job for immediate execution, accepts an Idempotency-Key header, and writes an audit entry.
+         */
+        post: operations["retryAdminJob"];
+        delete?: never;
         options?: never;
         head?: never;
         patch?: never;
@@ -253,6 +457,41 @@ export interface paths {
         head?: never;
         /** Update OIDC provider settings */
         patch: operations["patchOIDCSettings"];
+        trace?: never;
+    };
+    "/api/v1/admin/settings/smtp": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Outbound SMTP settings */
+        get: operations["getSMTPSettings"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /** Update Outbound SMTP settings */
+        patch: operations["patchSMTPSettings"];
+        trace?: never;
+    };
+    "/api/v1/admin/settings/smtp/test": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Send a test email to the signed-in Admin */
+        post: operations["sendSMTPTestEmail"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
         trace?: never;
     };
     "/api/v1/admin/settings/storage": {
@@ -357,6 +596,66 @@ export interface paths {
         post?: never;
         /** Remove a provider OAuth application */
         delete: operations["deleteSyncOAuthApplication"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/system/logs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read recent redacted Instance log tail
+         * @description Returns redacted log entries held in the 1,000-entry in-memory tail buffer, optionally filtered by level, subsystem, and sequence cursor.
+         */
+        get: operations["getAdminSystemLogs"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/system/overview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read live Instance health, storage, media tools, and Storage Backends
+         * @description Returns Instance health, version, uptime, database and backup-folder sizes, free local disk space, detected optional media tools, live Storage Backend reachability, the most recent scheduled backup status when enabled, and per-User storage totals by category without exposing any private Workspace names or content.
+         */
+        get: operations["getAdminSystemOverview"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/system/readings": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read 24-hour in-memory Instance monitoring readings
+         * @description Returns the 24-hour in-memory ring buffer of 1-minute monitoring readings (processor, resident and Go heap memory, goroutines, uptime, database and backup-folder size, free local space, HTTP request status classes, ingress/egress bytes, and background sync throughput) plus monotonic running totals. Totals only — never client addresses, paths with IDs, or per-User records.
+         */
+        get: operations["getAdminSystemReadings"];
+        put?: never;
+        post?: never;
+        delete?: never;
         options?: never;
         head?: never;
         patch?: never;
@@ -4067,6 +4366,311 @@ export interface components {
             /** @description Whether this Address Book accepts Contact mutations */
             writable: boolean;
         };
+        AdminAuditLogEntry: {
+            /** @description Audited security or administration action name. */
+            action: string;
+            /** @description Current email address of the acting User when actor_type is user and the account exists. */
+            actor_email?: string;
+            /** @description Actor identifier (User ID, cli, env, system component, or anonymous). */
+            actor_id: string;
+            /** @description Actor category (user, cli, env, system, anonymous). */
+            actor_type: string;
+            /** @description Current username of the acting User when actor_type is user and the account exists. */
+            actor_username?: string;
+            /** @description Trusted client IP observed when the event occurred. */
+            client_ip?: string;
+            /**
+             * Format: date-time
+             * @description Event timestamp (UTC RFC 3339).
+             */
+            created_at: string;
+            /** @description Type-prefixed UUIDv7 audit log identifier (aud_...). */
+            id: string;
+            /** @description Redacted structured event metadata. */
+            metadata: unknown;
+            /** @description Optional target resource identifier. */
+            target_id?: string;
+            /** @description Optional target resource kind. */
+            target_type?: string;
+        };
+        AdminAuditLogPage: {
+            /** @description Distinct audit action names currently recorded on the Instance, sorted alphabetically. Populated on the first page (when cursor is omitted). */
+            actions: string[] | null;
+            /** @description True when additional entries exist beyond this page. */
+            has_more: boolean;
+            /** @description Audit log entries in this page, newest first. */
+            items: components["schemas"]["AdminAuditLogEntry"][] | null;
+            /** @description Opaque cursor for fetching the next page, or null when no more entries exist. */
+            next_cursor: string | null;
+            /**
+             * Format: int64
+             * @description Configured retention period in days before old entries are pruned.
+             */
+            retention_days: number;
+        };
+        AdminAuthExpiredEvent: {
+            /** @description Reason the Admin stream closed due to credential expiration. */
+            reason: string;
+        };
+        AdminBackupItem: {
+            /** @description Archive filename on server disk, or run label for a failed run with no archive. */
+            archive: string;
+            /**
+             * Format: date-time
+             * @description Backup or run timestamp (UTC RFC 3339).
+             */
+            created_at: string;
+            /** @description SHA-256 hex digest of the database snapshot inside the archive. */
+            database_sha256?: string;
+            /** @description Failure summary or manifest error when status is failed. */
+            detail?: string;
+            /** @description Type-prefixed UUIDv7 backup identifier (bak_...). */
+            id: string;
+            /** @description Background job ID when produced by a scheduled or Admin-triggered job. */
+            job_id?: string;
+            /**
+             * @description Backup category.
+             * @enum {string}
+             */
+            kind: "scheduled" | "manual" | "pre-migration";
+            /** @description True when the archive file is currently present in the backups directory. */
+            on_disk: boolean;
+            /** @description Outpost version recorded in the archive manifest. */
+            outpost_version?: string;
+            /**
+             * Format: int64
+             * @description Database schema version recorded in the archive or pre-migration snapshot.
+             */
+            schema_version?: number;
+            /**
+             * Format: int64
+             * @description Archive size in bytes on disk (0 for failed runs without an archive).
+             */
+            size_bytes: number;
+            /**
+             * @description Whether the archive or backup run succeeded or failed.
+             * @enum {string}
+             */
+            status: "succeeded" | "failed";
+        };
+        AdminBackupSchedule: {
+            /** @description Server filesystem directory where backup archives are written. */
+            backup_dir: string;
+            /** @description True when automatic scheduled backups are enabled. */
+            enabled: boolean;
+            /**
+             * @description Configuration layer supplying backup.schedule_enabled.
+             * @enum {string}
+             */
+            enabled_source: "env" | "toml" | "default";
+            /**
+             * Format: int64
+             * @description Hours between automatic scheduled backups (default 24).
+             */
+            interval_hours: number;
+            /**
+             * @description Configuration layer supplying backup.schedule_interval_hours.
+             * @enum {string}
+             */
+            interval_hours_source: "env" | "toml" | "default";
+            /**
+             * Format: int64
+             * @description Newest pre-migration copies kept by automatic pruning (default 5).
+             */
+            keep_pre_migration: number;
+            /**
+             * @description Configuration layer supplying backup.keep_pre_migration.
+             * @enum {string}
+             */
+            keep_pre_migration_source: "env" | "toml" | "default";
+            /**
+             * Format: int64
+             * @description Newest scheduled backups kept by automatic pruning (default 7).
+             */
+            keep_scheduled: number;
+            /**
+             * @description Configuration layer supplying backup.keep_scheduled.
+             * @enum {string}
+             */
+            keep_scheduled_source: "env" | "toml" | "default";
+            /** @description Most recently recorded scheduled backup run result, omitted if none has run yet. */
+            last_scheduled_run?: components["schemas"]["AdminBackupScheduledRun"];
+            /**
+             * Format: date-time
+             * @description Next scheduled backup run timestamp (UTC RFC 3339) when scheduled backups are enabled.
+             */
+            next_run_at?: string;
+        };
+        AdminBackupScheduledRun: {
+            /** @description Archive filename written on server disk when the run succeeded. */
+            archive_name?: string;
+            /** @description Failure summary when status is failed. */
+            error?: string;
+            /**
+             * Format: date-time
+             * @description Timestamp when the run finished (UTC RFC 3339).
+             */
+            finished_at: string;
+            /** @description Type-prefixed UUIDv7 backup run identifier (bak_...). */
+            id: string;
+            /**
+             * Format: int64
+             * @description Number of older backups removed by pruning after this run.
+             */
+            pruned_count: number;
+            /**
+             * Format: int64
+             * @description Archive size in bytes (0 when failed).
+             */
+            size_bytes: number;
+            /**
+             * Format: date-time
+             * @description Timestamp when the run started (UTC RFC 3339).
+             */
+            started_at: string;
+            /**
+             * @description Outcome of the scheduled backup run.
+             * @enum {string}
+             */
+            status: "succeeded" | "failed";
+        };
+        AdminBackupTriggerResponse: {
+            /**
+             * Format: date-time
+             * @description Timestamp when the backup job was enqueued (UTC RFC 3339).
+             */
+            created_at: string;
+            /** @description Type-prefixed UUIDv7 identifier of the enqueued backup job (job_...). */
+            job_id: string;
+            /**
+             * @description Backup kind being created.
+             * @enum {string}
+             */
+            kind: "manual";
+            /**
+             * @description Current status of the backup job.
+             * @enum {string}
+             */
+            status: "queued" | "running" | "succeeded" | "failed" | "cancelled";
+        };
+        AdminBackupsListResponseBody: {
+            /** @description True when additional backup entries exist beyond this page. */
+            has_more: boolean;
+            /** @description Backup archives on disk and recorded failed runs, newest first. */
+            items: components["schemas"]["AdminBackupItem"][];
+            /** @description Opaque cursor for fetching the next page, or null when no more items exist. */
+            next_cursor: string | null;
+            /** @description Read-only infrastructure backup schedule, retention settings, and last scheduled run state. */
+            schedule: components["schemas"]["AdminBackupSchedule"];
+        };
+        /**
+         * AdminEventEnvelope
+         * @description Union of JSON event data payloads emitted on GET /api/v1/admin/events (event: log.entry, system.overview, system.reading, job.updated, backup.updated, auth.expired).
+         */
+        AdminEventEnvelope: components["schemas"]["LogEntry"] | components["schemas"]["SystemOverview"] | components["schemas"]["SystemReading"] | components["schemas"]["AdminAuthExpiredEvent"] | components["schemas"]["AdminJobUpdatedEvent"];
+        AdminJob: {
+            /**
+             * Format: int64
+             * @description Number of execution attempts made so far.
+             */
+            attempts: number;
+            /** @description True when a running job has been marked to stop at its next checkpoint. */
+            cancel_requested: boolean;
+            /**
+             * Format: date-time
+             * @description Timestamp when cancellation was requested for a running job (UTC RFC 3339).
+             */
+            cancel_requested_at?: string;
+            /**
+             * Format: date-time
+             * @description Creation timestamp (UTC RFC 3339).
+             */
+            created_at: string;
+            /** @description Redacted error summary when retrying or failed. Never contains secrets or Workspace content. */
+            error_summary?: string;
+            /** @description Type-prefixed UUIDv7 job identifier (job_...). */
+            id: string;
+            /** @description Background job kind (for example mail.sync or maintenance.prune_audit_logs). */
+            kind: string;
+            /**
+             * Format: int64
+             * @description Maximum attempts allowed for this job.
+             */
+            max_attempts: number;
+            /** @description Worker queue (pool) executing this job (io or maintenance). */
+            queue: string;
+            /**
+             * Format: date-time
+             * @description Next scheduled execution time (UTC RFC 3339).
+             */
+            run_at: string;
+            /**
+             * @description Current lifecycle state of the job.
+             * @enum {string}
+             */
+            status: "queued" | "running" | "succeeded" | "failed" | "cancelled";
+            /**
+             * Format: date-time
+             * @description Last state transition timestamp (UTC RFC 3339).
+             */
+            updated_at: string;
+        };
+        AdminJobQueueCounts: {
+            /**
+             * Format: int64
+             * @description Number of cancelled jobs.
+             */
+            cancelled: number;
+            /**
+             * Format: int64
+             * @description Number of failed jobs.
+             */
+            failed: number;
+            /** @description Worker queue (pool) name, such as io or maintenance. */
+            queue: string;
+            /**
+             * Format: int64
+             * @description Number of queued jobs waiting to run.
+             */
+            queued: number;
+            /**
+             * Format: int64
+             * @description Number of currently running jobs.
+             */
+            running: number;
+            /**
+             * Format: int64
+             * @description Number of succeeded jobs.
+             */
+            succeeded: number;
+        };
+        AdminJobQueuesResponse: {
+            /** @description Per-queue background job counts broken down by state. */
+            queues: components["schemas"]["AdminJobQueueCounts"][];
+        };
+        AdminJobUpdatedEvent: {
+            /** @description Updated privacy-safe job summary. */
+            job: components["schemas"]["AdminJob"];
+            /** @description Updated per-queue job counts across the Instance. */
+            queues?: components["schemas"]["AdminJobQueueCounts"][] | null;
+        };
+        AdminJobsPage: {
+            /** @description True when additional jobs exist beyond this page. */
+            has_more: boolean;
+            /** @description Background jobs matching the selected filters in this page, newest updated first. */
+            items: components["schemas"]["AdminJob"][];
+            /** @description Opaque keyset pagination cursor for the next page, or null when no more jobs exist. */
+            next_cursor: string | null;
+            /** @description Per-queue background job counts broken down by state. */
+            queues: components["schemas"]["AdminJobQueueCounts"][];
+        };
+        AdminSearchReindexRequest: {
+            /**
+             * @description Search pillar to rebuild (all, drive, notes, calendar, contacts, or mail). Omit or pass all to rebuild every pillar.
+             * @enum {string}
+             */
+            pillar?: "all" | "drive" | "notes" | "calendar" | "contacts" | "mail";
+        };
         AdminSettingsOutputBody: {
             etag: string;
             settings: components["schemas"]["GeneralSetting"][] | null;
@@ -4090,6 +4694,53 @@ export interface components {
             threshold_bytes: number;
             /** Format: int64 */
             total_bytes: number;
+        };
+        AdminSystemLogsResponseBody: {
+            /**
+             * Format: int64
+             * @description Maximum number of entries retained in the in-memory log tail buffer.
+             */
+            capacity: number;
+            /** @description Redacted log entries matching the filter in chronological order (oldest to newest). */
+            entries: components["schemas"]["LogEntry"][];
+            /**
+             * Format: int64
+             * @description Sequence number of the newest recorded log entry, or 0 when empty.
+             */
+            latest_seq: number;
+            /** @description Sorted list of subsystems currently present in the in-memory log tail buffer. */
+            subsystems: string[];
+            /**
+             * Format: int64
+             * @description Total number of entries currently held in the in-memory log tail buffer.
+             */
+            total_buffered: number;
+        };
+        AdminSystemReadingsResponseBody: {
+            /**
+             * Format: int64
+             * @description Maximum number of readings retained in the 24-hour in-memory ring buffer (1,440).
+             */
+            capacity: number;
+            /**
+             * Format: int64
+             * @description Sampling cadence in seconds (60).
+             */
+            interval_seconds: number;
+            /**
+             * Format: int64
+             * @description Sequence number of the newest recorded reading, or 0 when the buffer is empty.
+             */
+            latest_seq: number;
+            /** @description In-memory monitoring readings in chronological order (oldest to newest). History starts fresh after every restart. */
+            readings: components["schemas"]["SystemReading"][];
+            /**
+             * Format: date-time
+             * @description Timestamp when the monitoring sampler started (UTC RFC 3339).
+             */
+            started_at: string;
+            /** @description Monotonic running totals accumulated since start-up. */
+            totals: components["schemas"]["SystemTotals"];
         };
         AdminUserPatch: {
             is_admin?: boolean;
@@ -5237,6 +5888,47 @@ export interface components {
             /** @description Opaque cursor for fetching the next page, or null when no more items exist. */
             next_cursor: string | null;
         };
+        LocalStorageSpace: {
+            /** @description True when filesystem space statistics could be read. */
+            available: boolean;
+            /**
+             * Format: int64
+             * @description Bytes available to the Outpost process on the local filesystem.
+             */
+            free_bytes: number;
+            /** @description Local directory path inspected for filesystem space. */
+            path: string;
+            /**
+             * Format: int64
+             * @description Total capacity in bytes of the local filesystem.
+             */
+            total_bytes: number;
+        };
+        LogEntry: {
+            /** @description Structured attributes attached to the record, built from an allowlist: numbers, matched route patterns, Outpost IDs and a fixed set of Outpost-written values are shown; errors appear as an allowlisted summary; any other value is replaced with [REDACTED]. */
+            attrs?: {
+                [key: string]: string;
+            };
+            /**
+             * @description Normalized log severity level.
+             * @enum {string}
+             */
+            level: "debug" | "info" | "warn" | "error";
+            /** @description Log message. */
+            message: string;
+            /**
+             * Format: int64
+             * @description Monotonic sequence number assigned to this entry since process start.
+             */
+            seq: number;
+            /** @description Outpost subsystem that emitted the record. */
+            subsystem: string;
+            /**
+             * Format: date-time
+             * @description Timestamp when the log record was emitted (UTC RFC 3339).
+             */
+            time: string;
+        };
         LoginRequestBody: {
             /** @description Email address or username. */
             identifier: string;
@@ -6046,6 +6738,19 @@ export interface components {
             etag: string;
             key_file_path?: string;
             show_warning: boolean;
+        };
+        MediaToolStatus: {
+            /** @description True when Outpost can run this tool on the current platform. */
+            active: boolean;
+            /** @description Plain-language summary of what is enabled or unavailable. */
+            detail: string;
+            /** @description True when the required CLI binaries were found on PATH. */
+            found: boolean;
+            /**
+             * @description Optional media tool name.
+             * @enum {string}
+             */
+            name: "ffmpeg" | "libvips" | "poppler";
         };
         MergeContactSelection: {
             id: string;
@@ -7041,6 +7746,60 @@ export interface components {
             /** Format: int64 */
             total: number;
         };
+        SMTPSettingsPatch: {
+            /** @description Bare email address used as the envelope and header From address. */
+            from_address?: string;
+            /** @description Outbound SMTP hostname or IP address. Send an empty string to disable outbound SMTP. */
+            host?: string;
+            /** @description Optional SMTP authentication password. Send an empty string to clear a stored password. */
+            password?: string;
+            /**
+             * Format: int64
+             * @description Outbound SMTP TCP port (1 to 65535).
+             */
+            port?: number;
+            /**
+             * @description Connection security mode: tls, starttls, or local_bridge (loopback-only plain TCP).
+             * @enum {string}
+             */
+            security?: "tls" | "starttls" | "local_bridge";
+            /** @description Optional SMTP authentication username. Leave empty for unauthenticated relays. */
+            username?: string;
+        };
+        SMTPSettingsView: {
+            /** @description True when both host and from_address are set. */
+            configured: boolean;
+            /** @description Effective envelope and header From email address. */
+            from_address: string;
+            /** @description Effective outbound SMTP hostname or IP address. */
+            host: string;
+            /** @description Field names overridden by OUTPOST_SMTP_* environment variables or outpost.toml. */
+            managed_fields: string[] | null;
+            /** @description True when an SMTP password is configured. */
+            password_set: boolean;
+            /**
+             * Format: int64
+             * @description Effective outbound SMTP TCP port.
+             */
+            port: number;
+            /**
+             * @description Effective connection security mode.
+             * @enum {string}
+             */
+            security: "tls" | "starttls" | "local_bridge";
+            /** @description Effective SMTP authentication username. */
+            username: string;
+        };
+        SMTPTestEmailResult: {
+            /** @description Plain-English failure summary when ok is false. */
+            error?: string;
+            /** @description True when the SMTP server accepted the test email. */
+            ok: boolean;
+            /** @description Signed-in Admin email address the test email was sent to. */
+            recipient: string;
+            /** @description Reply reported by the mail server, including any refusal code and text. */
+            server_response?: string;
+        };
         SMTPTestResult: {
             /** Format: int64 */
             max_message_bytes: number;
@@ -7144,6 +7903,25 @@ export interface components {
         SaveToDriveResult: {
             /** @description The saved files, in the order of the message's attachments list. */
             items: components["schemas"]["Item"][];
+        };
+        ScheduledBackupStatus: {
+            /** @description Sanitized single-line failure summary when status is failed. */
+            error?: string;
+            /**
+             * Format: date-time
+             * @description Timestamp when the run finished (UTC RFC 3339).
+             */
+            finished_at: string;
+            /**
+             * Format: date-time
+             * @description Timestamp when the run started (UTC RFC 3339).
+             */
+            started_at: string;
+            /**
+             * @description Outcome of the most recent scheduled backup run.
+             * @enum {string}
+             */
+            status: "succeeded" | "failed";
         };
         SearchHit: {
             /** @description Plain-text excerpt and code point highlights when the file body matches. */
@@ -7434,6 +8212,35 @@ export interface components {
              * @description Timestamp when the 15-minute step-up window expires (UTC RFC 3339).
              */
             step_up_expires_at: string;
+        };
+        StorageBackendStatus: {
+            /** @description Plain-language status or redacted failure summary. */
+            detail: string;
+            /** @description Stable backend identifier (e.g. default, local:<slug>, s3:<slug>). */
+            id: string;
+            /**
+             * @description Storage Backend driver kind.
+             * @enum {string}
+             */
+            kind: "local" | "s3";
+            /**
+             * Format: int64
+             * @description Elapsed duration of the reachability check in milliseconds.
+             */
+            latency_ms: number;
+            /** @description Human-readable backend label. */
+            name: string;
+            /** @description True when the live reachability check succeeded. */
+            reachable: boolean;
+            /**
+             * @description Whether this is the Instance default or a per-Workspace override.
+             * @enum {string}
+             */
+            scope: "default" | "workspace";
+            /** @description Local directory path or S3 endpoint/bucket location (never credentials). */
+            target: string;
+            /** @description True when the backend appears writable. */
+            writable: boolean;
         };
         StorageCategory: {
             /** Format: int64 */
@@ -7814,6 +8621,268 @@ export interface components {
             /** @description True stops Outpost from changing the provider. Changes already saved still upload. */
             read_only: boolean;
         };
+        SystemOverview: {
+            /**
+             * Format: int64
+             * @description Total on-disk size in bytes of files inside the configured backups directory (0 when absent).
+             */
+            backups_bytes: number;
+            /**
+             * Format: int64
+             * @description Total on-disk size in bytes of the SQLite database including WAL and SHM files.
+             */
+            database_bytes: number;
+            /** @description True when SQLite reader and writer pools respond to ping. */
+            database_ok: boolean;
+            /**
+             * Format: int64
+             * @description Current number of live Go goroutines.
+             */
+            goroutines: number;
+            /**
+             * Format: int64
+             * @description Current allocated Go heap memory in bytes.
+             */
+            heap_alloc_bytes: number;
+            /** @description Most recently recorded scheduled backup run when scheduled backups are enabled, omitted when scheduled backups are disabled or none has run yet. */
+            last_scheduled_backup?: components["schemas"]["ScheduledBackupStatus"];
+            /** @description Free and total space on the local filesystem holding Instance storage. */
+            local_storage: components["schemas"]["LocalStorageSpace"];
+            /** @description Detection status of optional external media CLI tools (ffmpeg, libvips, poppler). */
+            media_tools: components["schemas"]["MediaToolStatus"][];
+            /**
+             * Format: date-time
+             * @description Timestamp when the Instance started (UTC RFC 3339).
+             */
+            started_at: string;
+            /**
+             * @description Overall Instance health status.
+             * @enum {string}
+             */
+            status: "healthy" | "degraded" | "unhealthy";
+            /** @description Live reachability status for every configured Storage Backend. */
+            storage_backends: components["schemas"]["StorageBackendStatus"][];
+            /**
+             * Format: int64
+             * @description Elapsed uptime in whole seconds since Instance startup.
+             */
+            uptime_seconds: number;
+            /** @description Per-User indexed storage totals broken down by standard category (totals only, never file or custom folder names). */
+            user_storage: components["schemas"]["UserStorageSummary"][];
+            /** @description Running Outpost server version. */
+            version: string;
+        };
+        SystemReading: {
+            /**
+             * Format: int64
+             * @description Total on-disk size in bytes of files inside the backups directory.
+             */
+            backups_bytes: number;
+            /**
+             * Format: int64
+             * @description HTTP request body bytes received during this interval.
+             */
+            bytes_in: number;
+            /**
+             * Format: double
+             * @description HTTP ingress rate in bytes per minute over this interval.
+             */
+            bytes_in_per_min: number;
+            /**
+             * Format: int64
+             * @description HTTP response body bytes sent during this interval.
+             */
+            bytes_out: number;
+            /**
+             * Format: double
+             * @description HTTP egress rate in bytes per minute over this interval.
+             */
+            bytes_out_per_min: number;
+            /**
+             * Format: double
+             * @description Average process processor utilization over the interval normalized to total logical CPUs (0–100%).
+             */
+            cpu_percent: number;
+            /**
+             * Format: int64
+             * @description On-disk size in bytes of the SQLite database including WAL and SHM files.
+             */
+            database_bytes: number;
+            /**
+             * Format: int64
+             * @description Live Go goroutine count.
+             */
+            goroutines: number;
+            /**
+             * Format: int64
+             * @description Allocated Go heap memory in bytes.
+             */
+            heap_alloc_bytes: number;
+            /**
+             * Format: double
+             * @description Elapsed wall-clock seconds since the previous reading (0 for the start-up reading).
+             */
+            interval_seconds: number;
+            /**
+             * Format: int64
+             * @description Free bytes available on local storage.
+             */
+            local_free_bytes: number;
+            /** @description True when local filesystem free-space stats could be read. */
+            local_storage_available: boolean;
+            /**
+             * Format: int64
+             * @description Total capacity in bytes of local storage.
+             */
+            local_total_bytes: number;
+            /**
+             * Format: date-time
+             * @description Timestamp when this reading was captured (UTC RFC 3339).
+             */
+            recorded_at: string;
+            /**
+             * Format: int64
+             * @description HTTP 2xx responses during this interval.
+             */
+            requests_2xx: number;
+            /**
+             * Format: int64
+             * @description HTTP 3xx responses during this interval.
+             */
+            requests_3xx: number;
+            /**
+             * Format: int64
+             * @description HTTP 4xx responses during this interval.
+             */
+            requests_4xx: number;
+            /**
+             * Format: int64
+             * @description HTTP 5xx responses during this interval.
+             */
+            requests_5xx: number;
+            /**
+             * Format: int64
+             * @description HTTP responses outside 2xx–5xx during this interval.
+             */
+            requests_other: number;
+            /**
+             * Format: double
+             * @description Total HTTP request rate in requests per minute over this interval.
+             */
+            requests_per_min: number;
+            /**
+             * Format: int64
+             * @description Process resident memory size in bytes.
+             */
+            rss_bytes: number;
+            /**
+             * Format: int64
+             * @description Monotonic in-memory reading sequence number since Instance start-up (starts at 1 for the start-up reading).
+             */
+            seq: number;
+            /**
+             * Format: int64
+             * @description Background Calendar sync items processed during this interval.
+             */
+            sync_calendar_items: number;
+            /**
+             * Format: int64
+             * @description Background Contacts sync items processed during this interval.
+             */
+            sync_contacts_items: number;
+            /**
+             * Format: int64
+             * @description Background sync errors recorded during this interval.
+             */
+            sync_errors: number;
+            /**
+             * Format: int64
+             * @description Total background sync items processed during this interval.
+             */
+            sync_items: number;
+            /**
+             * Format: double
+             * @description Background sync throughput in items per minute over this interval.
+             */
+            sync_items_per_min: number;
+            /**
+             * Format: int64
+             * @description Background Mail sync items processed during this interval.
+             */
+            sync_mail_items: number;
+            /**
+             * Format: int64
+             * @description Elapsed Instance uptime in whole seconds.
+             */
+            uptime_seconds: number;
+        };
+        SystemTotals: {
+            /**
+             * Format: int64
+             * @description Total HTTP request body bytes received since start-up.
+             */
+            bytes_in: number;
+            /**
+             * Format: int64
+             * @description Total HTTP response body bytes sent since start-up.
+             */
+            bytes_out: number;
+            /**
+             * Format: double
+             * @description Cumulative process CPU time (user + system) in seconds as of the latest reading.
+             */
+            cpu_time_seconds: number;
+            /**
+             * Format: int64
+             * @description Total HTTP 2xx responses since start-up.
+             */
+            requests_2xx: number;
+            /**
+             * Format: int64
+             * @description Total HTTP 3xx responses since start-up.
+             */
+            requests_3xx: number;
+            /**
+             * Format: int64
+             * @description Total HTTP 4xx responses since start-up.
+             */
+            requests_4xx: number;
+            /**
+             * Format: int64
+             * @description Total HTTP 5xx responses since start-up.
+             */
+            requests_5xx: number;
+            /**
+             * Format: int64
+             * @description Total HTTP responses outside 2xx–5xx since start-up.
+             */
+            requests_other: number;
+            /**
+             * Format: int64
+             * @description Total Calendar items processed by background sync since start-up.
+             */
+            sync_calendar_items: number;
+            /**
+             * Format: int64
+             * @description Total Contacts items processed by background sync since start-up.
+             */
+            sync_contacts_items: number;
+            /**
+             * Format: int64
+             * @description Total background sync errors recorded since start-up.
+             */
+            sync_errors: number;
+            /**
+             * Format: int64
+             * @description Total background sync items processed across Mail, Calendar, and Contacts since start-up.
+             */
+            sync_items: number;
+            /**
+             * Format: int64
+             * @description Total Mail items processed by background sync since start-up.
+             */
+            sync_mail_items: number;
+        };
         TestMailAccountInputBody: {
             /** @description IMAP server hostname or loopback address. */
             imap_host: string;
@@ -8039,6 +9108,64 @@ export interface components {
             username: string;
             /** @description Auth-derived Workspace identifier. */
             workspace_id: string;
+        };
+        UserStorageSummary: {
+            /** @description User display name. */
+            display_name: string;
+            /**
+             * Format: int64
+             * @description Bytes under Files.
+             */
+            files_bytes: number;
+            /**
+             * Format: int64
+             * @description Bytes under Music.
+             */
+            music_bytes: number;
+            /**
+             * Format: int64
+             * @description Bytes under Notes.
+             */
+            notes_bytes: number;
+            /**
+             * Format: int64
+             * @description Bytes at the Workspace root and in any other folders (aggregated without folder names).
+             */
+            other_bytes: number;
+            /**
+             * Format: int64
+             * @description Bytes under Photos.
+             */
+            photos_bytes: number;
+            /**
+             * @description Soft threshold state for this User.
+             * @enum {string}
+             */
+            status: "unlimited" | "normal" | "warning" | "exceeded";
+            /**
+             * Format: int64
+             * @description Effective soft storage threshold in bytes (0 means unlimited).
+             */
+            threshold_bytes: number;
+            /**
+             * Format: int64
+             * @description Total indexed bytes across all categories.
+             */
+            total_bytes: number;
+            /**
+             * Format: int64
+             * @description Bytes in Trash.
+             */
+            trash_bytes: number;
+            /** @description Type-prefixed User identifier. */
+            user_id: string;
+            /** @description User login handle. */
+            username: string;
+            /**
+             * Format: int64
+             * @description Bytes under Videos.
+             */
+            videos_bytes: number;
         };
         UserThresholdInputBody: {
             /**
@@ -9126,6 +10253,424 @@ export interface operations {
             };
         };
     };
+    listAdminAuditLog: {
+        parameters: {
+            query?: {
+                /** @description Opaque keyset pagination cursor from a previous response. */
+                cursor?: string;
+                /** @description Maximum number of entries to return (default 50, max 200). */
+                limit?: number;
+                /** @description Optional exact audit action filter (for example admin.user_created). */
+                action?: string;
+                /** @description Optional case-insensitive actor filter matching User email, username, display name, actor ID, or actor type (for example cli). */
+                actor?: string;
+                /** @description Optional inclusive start date (YYYY-MM-DD, interpreted in timezone) or RFC 3339 timestamp. */
+                from?: string;
+                /** @description Optional inclusive end date (YYYY-MM-DD, interpreted in timezone) or RFC 3339 timestamp. */
+                to?: string;
+                /** @description IANA time zone in which date-only from/to filters are interpreted. */
+                timezone?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AdminAuditLogPage"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    exportAdminAuditLog: {
+        parameters: {
+            query?: {
+                /** @description Export file format (json or csv). */
+                format?: "json" | "csv";
+                /** @description Optional exact audit action filter. */
+                action?: string;
+                /** @description Optional case-insensitive actor filter. */
+                actor?: string;
+                /** @description Optional inclusive start date (YYYY-MM-DD, interpreted in timezone) or RFC 3339 timestamp. */
+                from?: string;
+                /** @description Optional inclusive end date (YYYY-MM-DD, interpreted in timezone) or RFC 3339 timestamp. */
+                to?: string;
+                /** @description IANA time zone in which date-only from/to filters are interpreted. */
+                timezone?: string;
+                /** @description Validate filters and authorization, returning 204 without streaming the export. */
+                check?: boolean;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Streamed JSON or CSV export of matching audit log entries. */
+            200: {
+                headers: {
+                    /** @description Always no-store. */
+                    "Cache-Control"?: string;
+                    /** @description Attachment filename for the requested format. */
+                    "Content-Disposition"?: string;
+                    /** @description Always nosniff. */
+                    "X-Content-Type-Options"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AdminAuditLogEntry"][];
+                    "text/csv": string;
+                };
+            };
+            /** @description Export filter check succeeded (when check=true). No export body was streamed. */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    listAdminBackups: {
+        parameters: {
+            query?: {
+                /** @description Opaque keyset pagination cursor from a previous response. */
+                cursor?: string;
+                /** @description Maximum number of backup items to return (default 50, max 200). */
+                limit?: number;
+                /** @description Optional filter by backup kind. */
+                kind?: "scheduled" | "manual" | "pre-migration";
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AdminBackupsListResponseBody"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    createAdminBackup: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Optional UUID retry key, retained for 24 hours. */
+                "Idempotency-Key"?: string;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Accepted */
+            202: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AdminBackupTriggerResponse"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    getAdminBackup: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AdminBackupItem"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    streamAdminEvents: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Admin Server-Sent Events stream (text/event-stream). */
+            200: {
+                headers: {
+                    /** @description Always no-cache. */
+                    "Cache-Control"?: string;
+                    /** @description Always no to disable reverse-proxy buffering. */
+                    "X-Accel-Buffering"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "text/event-stream": components["schemas"]["AdminEventEnvelope"];
+                };
+            };
+            /** @description Authentication required (RFC 9457 Problem Details). */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Admin role required (RFC 9457 Problem Details). */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
     listAdminInvites: {
         parameters: {
             query?: {
@@ -9224,6 +10769,316 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    listAdminJobs: {
+        parameters: {
+            query?: {
+                /** @description Optional job state filter (for example failed or queued). Omit to include all states. */
+                status?: "queued" | "running" | "failed" | "cancelled" | "succeeded";
+                /** @description Optional worker queue (pool) filter. */
+                queue?: "io" | "maintenance";
+                /** @description Opaque keyset pagination cursor from a previous response. */
+                cursor?: string;
+                /** @description Maximum number of jobs to return (default 50, max 200). */
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AdminJobsPage"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    getAdminJobQueues: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AdminJobQueuesResponse"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    reindexAdminSearch: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Optional retry key in UUID format, retained for 24 hours. */
+                "Idempotency-Key"?: string;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AdminSearchReindexRequest"];
+            };
+        };
+        responses: {
+            /** @description Accepted */
+            202: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AdminJob"];
+                };
+            };
+            /** @description A search index rebuild job is already queued or running */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Invalid pillar or invalid/conflicting Idempotency-Key */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    cancelAdminJob: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Background job ID (job_...). */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AdminJob"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    retryAdminJob: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Optional retry key in UUID format, retained for 24 hours. */
+                "Idempotency-Key"?: string;
+            };
+            path: {
+                /** @description Background job ID (job_...). */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AdminJob"];
+                };
+            };
+            /** @description Job not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Job cannot be retried in its current state or has an active duplicate */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Invalid or conflicting Idempotency-Key */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
             };
             /** @description Error */
             default: {
@@ -9554,6 +11409,145 @@ export interface operations {
             };
             /** @description Bad Gateway */
             502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    getSMTPSettings: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SMTPSettingsView"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    patchSMTPSettings: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SMTPSettingsPatch"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SMTPSettingsView"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    sendSMTPTestEmail: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SMTPTestEmailResult"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Too Many Requests */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -10048,6 +12042,135 @@ export interface operations {
             };
             /** @description Internal Server Error */
             500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    getAdminSystemLogs: {
+        parameters: {
+            query?: {
+                /** @description Optional exact log level filter. */
+                level?: "debug" | "info" | "warn" | "error";
+                /** @description Optional case-insensitive subsystem filter (e.g. http, auth, drive, mail, sync). */
+                subsystem?: string;
+                /** @description Return only entries strictly after this sequence number. */
+                since_seq?: number;
+                /** @description Maximum number of newest matching entries to return (default 1000, max 1000). */
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AdminSystemLogsResponseBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    getAdminSystemOverview: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SystemOverview"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    getAdminSystemReadings: {
+        parameters: {
+            query?: {
+                /** @description Return only readings strictly after this sequence number. */
+                since_seq?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AdminSystemReadingsResponseBody"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };
