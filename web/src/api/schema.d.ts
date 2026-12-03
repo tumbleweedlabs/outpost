@@ -6857,9 +6857,20 @@ export interface components {
             /** @description Workspace-relative folder path. */
             path: string;
         };
+        NoteFolderCount: {
+            /**
+             * Format: int64
+             * @description Markdown notes directly inside the folder.
+             */
+            count: number;
+            /** @description Drive folder ID. */
+            folder_id: string;
+        };
         NoteFolderList: {
             former_folders?: string[] | null;
             items: components["schemas"]["NoteFolder"][] | null;
+            /** @description Notes directly inside each folder of the Notes tree. Folders with no notes are left out. */
+            note_counts: components["schemas"]["NoteFolderCount"][] | null;
             unavailable?: string;
         };
         NoteLinkTarget: {

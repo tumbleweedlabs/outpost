@@ -104,7 +104,7 @@ test.describe('Drive', () => {
     try {
       await expect(row.getByRole('progressbar', { name: 'Upload progress for Launch.txt' })).toBeVisible();
       await page.getByTestId('nav-notes').click();
-      await expect(page.getByRole('heading', { name: 'Notes', exact: true })).toBeVisible();
+      await expect(page.getByRole('heading', { level: 1, name: 'Notes', exact: true })).toBeVisible();
       await expect(row.getByRole('progressbar')).toBeVisible();
     } finally {
       releaseUpload();
