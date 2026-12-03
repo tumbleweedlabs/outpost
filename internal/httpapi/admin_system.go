@@ -191,7 +191,7 @@ func registerAdminStreamOpenAPISchemas(api huma.API) {
 
 	reg.Map()["AdminEventEnvelope"] = &huma.Schema{
 		Title:       "AdminEventEnvelope",
-		Description: "Union of JSON event data payloads emitted on GET /api/v1/admin/events (event: log.entry, system.overview, system.reading, auth.expired; extended by the Jobs ticket with job.updated).",
+		Description: "Union of JSON event data payloads emitted on GET /api/v1/admin/events (event: log.entry, system.overview, system.reading, job.updated, auth.expired).",
 		OneOf: []*huma.Schema{
 			logEntryRef,
 			overviewRef,

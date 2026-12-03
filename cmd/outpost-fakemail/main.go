@@ -38,6 +38,7 @@ type listeningEvent struct {
 	POP3Host   string `json:"pop3_host"`
 	POP3Port   int    `json:"pop3_port"`
 	ControlURL string `json:"control_url"`
+	Seeded     int    `json:"seeded,omitempty"`
 }
 
 func main() {
@@ -55,10 +56,29 @@ func run(parentCtx context.Context, args []string, stdout io.Writer) error {
 	controlAddr := fs.String("control-addr", "127.0.0.1:0", "loopback HTTP address for test seeding control API")
 	seedUser := fs.String("user", "alice@example.test", "initial seeded IMAP username (empty to skip)")
 	seedPass := fs.String("password", "test-app-password", "initial seeded IMAP password")
+	bulkSeedCount := fs.Int("bulk-seed", 0, "number of synthetic threaded messages to seed into -user before listening")
+	bulkSeedMailbox := fs.String("bulk-seed-mailbox", "", "optional single mailbox for -bulk-seed (empty distributes across standard folders)")
+	bulkSeedSeed := fs.Int64("bulk-seed-seed", 1, "deterministic PRNG seed for -bulk-seed")
+	bulkSeedSpanDays := fs.Int("bulk-seed-span-days", 365, "timestamp span in days for -bulk-seed")
+	bulkSeedNow := fs.String("bulk-seed-now", "", "optional RFC 3339 anchor timestamp for -bulk-seed (defaults to current time)")
 	smtpMax := fs.Int64("smtp-max-message-bytes", 0, "SIZE the SMTP server advertises and enforces (0 for 50 MB)")
 	smtpAllowNoAuth := fs.Bool("smtp-allow-no-auth", false, "accept SMTP mail without AUTH (unauthenticated relay)")
 	if err := fs.Parse(args); err != nil {
 		return err
+	}
+	if *bulkSeedCount < 0 {
+		return errors.New("-bulk-seed must be non-negative")
+	}
+	if *bulkSeedCount > 0 && strings.TrimSpace(*seedUser) == "" {
+		return errors.New("-bulk-seed requires a non-empty -user")
+	}
+	var parsedBulkNow time.Time
+	if strings.TrimSpace(*bulkSeedNow) != "" {
+		parsed, err := time.Parse(time.RFC3339, strings.TrimSpace(*bulkSeedNow))
+		if err != nil {
+			return fmt.Errorf("-bulk-seed-now: %w", err)
+		}
+		parsedBulkNow = parsed
 	}
 	if err := requireLoopbackListenAddr(*imapAddr); err != nil {
 		return fmt.Errorf("-imap-addr: %w", err)
@@ -89,6 +109,7 @@ func run(parentCtx context.Context, args []string, stdout io.Writer) error {
 	}
 	defer func() { _ = srv.Close() }()
 
+	seeded := 0
 	if strings.TrimSpace(*seedUser) != "" {
 		acct, err := srv.AddAccount(strings.TrimSpace(*seedUser), *seedPass)
 		if err != nil {
@@ -106,6 +127,19 @@ func run(parentCtx context.Context, args []string, stdout io.Writer) error {
 			if err := acct.CreateMailbox(box.name, box.attr); err != nil {
 				return err
 			}
+		}
+		if *bulkSeedCount > 0 {
+			res, err := acct.BulkSeed(fakemail.BulkSeedOptions{
+				Count:    *bulkSeedCount,
+				Mailbox:  strings.TrimSpace(*bulkSeedMailbox),
+				Seed:     *bulkSeedSeed,
+				SpanDays: *bulkSeedSpanDays,
+				Now:      parsedBulkNow,
+			})
+			if err != nil {
+				return fmt.Errorf("bulk seed: %w", err)
+			}
+			seeded = res.Count
 		}
 	}
 
@@ -150,6 +184,7 @@ func run(parentCtx context.Context, args []string, stdout io.Writer) error {
 		POP3Host:   pop3Host,
 		POP3Port:   pop3Port,
 		ControlURL: "http://" + controlLn.Addr().String(),
+		Seeded:     seeded,
 	}
 	if err := json.NewEncoder(stdout).Encode(ev); err != nil {
 		return err
@@ -351,6 +386,52 @@ func newControlHandler(srv *fakemail.Server) http.Handler {
 			out = append(out, smtpMessage{Username: m.Username, From: m.From, To: m.To, Data: string(m.Data)})
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"messages": out})
+	})
+	// POST /messages/bulk generates and delivers synthetic threaded messages in
+	// memory without per-message HTTP roundtrips.
+	mux.HandleFunc("POST /messages/bulk", func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Username string `json:"username"`
+			Count    int    `json:"count"`
+			Mailbox  string `json:"mailbox"`
+			Seed     int64  `json:"seed"`
+			SpanDays int    `json:"span_days"`
+			Now      string `json:"now"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			return
+		}
+		if body.Count < 0 {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "count must be non-negative"})
+			return
+		}
+		var now time.Time
+		if body.Now != "" {
+			parsed, err := time.Parse(time.RFC3339, body.Now)
+			if err != nil {
+				writeJSON(w, http.StatusBadRequest, map[string]string{"error": "now: " + err.Error()})
+				return
+			}
+			now = parsed
+		}
+		acct := srv.Account(strings.TrimSpace(body.Username))
+		if acct == nil {
+			writeJSON(w, http.StatusNotFound, map[string]string{"error": "account not found"})
+			return
+		}
+		res, err := acct.BulkSeed(fakemail.BulkSeedOptions{
+			Count:    body.Count,
+			Mailbox:  strings.TrimSpace(body.Mailbox),
+			Seed:     body.Seed,
+			SpanDays: body.SpanDays,
+			Now:      now,
+		})
+		if err != nil {
+			writeJSON(w, http.StatusUnprocessableEntity, map[string]string{"error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusCreated, res)
 	})
 	registerPOP3Control(mux, srv)
 	return mux

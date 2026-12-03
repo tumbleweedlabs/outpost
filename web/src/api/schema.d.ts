@@ -227,6 +227,86 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/admin/jobs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List background jobs and per-queue counts
+         * @description Returns per-queue job counts by state and a keyset-paginated list of background jobs (newest updated first) with redacted error summaries and no payload or Workspace content.
+         */
+        get: operations["listAdminJobs"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/jobs/queues": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get per-queue background job counts
+         * @description Returns per-queue background job counts grouped by lifecycle state (queued, running, failed, cancelled, succeeded).
+         */
+        get: operations["getAdminJobQueues"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/jobs/{id}/cancel": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Cancel a queued or running background job
+         * @description Cancels a queued job immediately or marks a running job to stop at its next cooperative checkpoint, and writes an audit entry.
+         */
+        post: operations["cancelAdminJob"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/jobs/{id}/retry": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Retry a failed background job
+         * @description Re-queues a failed background job for immediate execution, accepts an Idempotency-Key header, and writes an audit entry.
+         */
+        post: operations["retryAdminJob"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/admin/master-key/backup-notice": {
         parameters: {
             query?: never;
@@ -4270,9 +4350,105 @@ export interface components {
         };
         /**
          * AdminEventEnvelope
-         * @description Union of JSON event data payloads emitted on GET /api/v1/admin/events (event: log.entry, system.overview, system.reading, auth.expired; extended by the Jobs ticket with job.updated).
+         * @description Union of JSON event data payloads emitted on GET /api/v1/admin/events (event: log.entry, system.overview, system.reading, job.updated, auth.expired).
          */
-        AdminEventEnvelope: components["schemas"]["LogEntry"] | components["schemas"]["SystemOverview"] | components["schemas"]["SystemReading"] | components["schemas"]["AdminAuthExpiredEvent"];
+        AdminEventEnvelope: components["schemas"]["LogEntry"] | components["schemas"]["SystemOverview"] | components["schemas"]["SystemReading"] | components["schemas"]["AdminAuthExpiredEvent"] | components["schemas"]["AdminJobUpdatedEvent"];
+        AdminJob: {
+            /**
+             * Format: int64
+             * @description Number of execution attempts made so far.
+             */
+            attempts: number;
+            /** @description True when a running job has been marked to stop at its next checkpoint. */
+            cancel_requested: boolean;
+            /**
+             * Format: date-time
+             * @description Timestamp when cancellation was requested for a running job (UTC RFC 3339).
+             */
+            cancel_requested_at?: string;
+            /**
+             * Format: date-time
+             * @description Creation timestamp (UTC RFC 3339).
+             */
+            created_at: string;
+            /** @description Redacted error summary when retrying or failed. Never contains secrets or Workspace content. */
+            error_summary?: string;
+            /** @description Type-prefixed UUIDv7 job identifier (job_...). */
+            id: string;
+            /** @description Background job kind (for example mail.sync or maintenance.prune_audit_logs). */
+            kind: string;
+            /**
+             * Format: int64
+             * @description Maximum attempts allowed for this job.
+             */
+            max_attempts: number;
+            /** @description Worker queue (pool) executing this job (io or maintenance). */
+            queue: string;
+            /**
+             * Format: date-time
+             * @description Next scheduled execution time (UTC RFC 3339).
+             */
+            run_at: string;
+            /**
+             * @description Current lifecycle state of the job.
+             * @enum {string}
+             */
+            status: "queued" | "running" | "succeeded" | "failed" | "cancelled";
+            /**
+             * Format: date-time
+             * @description Last state transition timestamp (UTC RFC 3339).
+             */
+            updated_at: string;
+        };
+        AdminJobQueueCounts: {
+            /**
+             * Format: int64
+             * @description Number of cancelled jobs.
+             */
+            cancelled: number;
+            /**
+             * Format: int64
+             * @description Number of failed jobs.
+             */
+            failed: number;
+            /** @description Worker queue (pool) name, such as io or maintenance. */
+            queue: string;
+            /**
+             * Format: int64
+             * @description Number of queued jobs waiting to run.
+             */
+            queued: number;
+            /**
+             * Format: int64
+             * @description Number of currently running jobs.
+             */
+            running: number;
+            /**
+             * Format: int64
+             * @description Number of succeeded jobs.
+             */
+            succeeded: number;
+        };
+        AdminJobQueuesResponse: {
+            /** @description Per-queue background job counts broken down by state. */
+            queues: components["schemas"]["AdminJobQueueCounts"][];
+        };
+        AdminJobUpdatedEvent: {
+            /** @description Updated privacy-safe job summary. */
+            job: components["schemas"]["AdminJob"];
+            /** @description Updated per-queue job counts across the Instance. */
+            queues?: components["schemas"]["AdminJobQueueCounts"][] | null;
+        };
+        AdminJobsPage: {
+            /** @description True when additional jobs exist beyond this page. */
+            has_more: boolean;
+            /** @description Background jobs matching the selected filters in this page, newest updated first. */
+            items: components["schemas"]["AdminJob"][];
+            /** @description Opaque keyset pagination cursor for the next page, or null when no more jobs exist. */
+            next_cursor: string | null;
+            /** @description Per-queue background job counts broken down by state. */
+            queues: components["schemas"]["AdminJobQueueCounts"][];
+        };
         AdminSettingsOutputBody: {
             etag: string;
             settings: components["schemas"]["GeneralSetting"][] | null;
@@ -10131,6 +10307,261 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    listAdminJobs: {
+        parameters: {
+            query?: {
+                /** @description Optional job state filter (for example failed or queued). Omit to include all states. */
+                status?: "queued" | "running" | "failed" | "cancelled" | "succeeded";
+                /** @description Optional worker queue (pool) filter. */
+                queue?: "io" | "maintenance";
+                /** @description Opaque keyset pagination cursor from a previous response. */
+                cursor?: string;
+                /** @description Maximum number of jobs to return (default 50, max 200). */
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AdminJobsPage"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    getAdminJobQueues: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AdminJobQueuesResponse"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    cancelAdminJob: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Background job ID (job_...). */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AdminJob"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    retryAdminJob: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Optional retry key in UUID format, retained for 24 hours. */
+                "Idempotency-Key"?: string;
+            };
+            path: {
+                /** @description Background job ID (job_...). */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AdminJob"];
+                };
+            };
+            /** @description Job not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Job cannot be retried in its current state or has an active duplicate */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Invalid or conflicting Idempotency-Key */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
             };
             /** @description Error */
             default: {
