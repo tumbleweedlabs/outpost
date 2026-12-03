@@ -1,0 +1,186 @@
+name: Publish release
+
+# Puts a release on the VPS Instance (docs/release-checklist.md, "Publish to
+# the VPS"). It runs when a GitHub Release is published, and by hand for a
+# release that already exists. It never runs on a PR or a push.
+#
+# The image job pushes the release's own Docker image, the one attached to
+# the Release and tested for it, to GHCR. Nothing is rebuilt. The deploy job
+# backs up the Instance's data on the VPS, asks Coolify to load the new
+# image, and passes only when the Instance reports the released version. It
+# is skipped until the VPS settings exist in the repository.
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: The release to publish, as its tag (for example v0.3.0-beta)
+        required: true
+        type: string
+
+# One release at a time reaches the VPS, in the order they were started.
+concurrency:
+  group: publish-release
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  TAG: ${{ github.event.release.tag_name || inputs.tag }}
+  IMAGE: ghcr.io/${{ github.repository }}
+
+jobs:
+  image:
+    name: Push the release image
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - name: Check the tag
+        run: |
+          if [[ ! $TAG =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]]; then
+            echo "'$TAG' is not a release tag like v0.4.0 or v0.4.0-beta" >&2
+            exit 1
+          fi
+      # The archive must be the one SHA256SUMS in the same Release lists.
+      - name: Download the release's image
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          archive="outpost-$TAG-linux-amd64.docker.tar.gz"
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --dir "$RUNNER_TEMP/release" \
+            --pattern "$archive" --pattern SHA256SUMS
+          cd "$RUNNER_TEMP/release"
+          grep -F "  $archive" SHA256SUMS | sort -u >expected
+          test "$(wc -l <expected)" -eq 1
+          sha256sum --check --strict expected
+      - name: Load it
+        run: |
+          loaded=$(docker load --input "$RUNNER_TEMP/release/outpost-$TAG-linux-amd64.docker.tar.gz")
+          echo "$loaded"
+          if [[ $loaded != *"Loaded image: outpost:$TAG"* ]]; then
+            echo "The archive does not hold an image tagged outpost:$TAG" >&2
+            exit 1
+          fi
+          platform=$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "outpost:$TAG")
+          if [[ $platform != linux/amd64 ]]; then
+            echo "outpost:$TAG is $platform, not linux/amd64" >&2
+            exit 1
+          fi
+      # The version tag first: `release` is what the VPS follows, so it moves
+      # only once the version it points at is in the registry.
+      - name: Push it to GHCR
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          echo "$GITHUB_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+          docker tag "outpost:$TAG" "$IMAGE:$TAG"
+          docker tag "outpost:$TAG" "$IMAGE:release"
+          docker push "$IMAGE:$TAG"
+          docker push "$IMAGE:release"
+
+  deploy:
+    name: Load it on the VPS
+    needs: image
+    # Set once the Coolify application exists (docs/release-checklist.md).
+    if: vars.VPS_OUTPOST_URL != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      VPS_OUTPOST_URL: ${{ vars.VPS_OUTPOST_URL }}
+      VPS_DATA_VOLUME: ${{ vars.VPS_DATA_VOLUME }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Check the settings
+        env:
+          VPS_SSH_HOST: ${{ vars.VPS_SSH_HOST }}
+          VPS_SSH_USER: ${{ vars.VPS_SSH_USER }}
+        run: |
+          # The volume name is passed to a shell on the VPS.
+          if [[ ! $VPS_DATA_VOLUME =~ ^[A-Za-z0-9][A-Za-z0-9_.-]*$ ]]; then
+            echo "VPS_DATA_VOLUME is not a Docker volume name" >&2
+            exit 1
+          fi
+          if [[ ! $VPS_OUTPOST_URL =~ ^https://[A-Za-z0-9.-]+(:[0-9]+)?$ ]]; then
+            echo "VPS_OUTPOST_URL must be an https:// address with no path" >&2
+            exit 1
+          fi
+          if [[ -z $VPS_SSH_HOST || -z $VPS_SSH_USER ]]; then
+            echo "VPS_SSH_HOST and VPS_SSH_USER must be set" >&2
+            exit 1
+          fi
+      # The host key is pinned: the runner connects only to the VPS whose key
+      # is in VPS_SSH_KNOWN_HOSTS.
+      - name: Set up SSH
+        env:
+          VPS_SSH_HOST: ${{ vars.VPS_SSH_HOST }}
+          VPS_SSH_USER: ${{ vars.VPS_SSH_USER }}
+          VPS_SSH_PORT: ${{ vars.VPS_SSH_PORT || '22' }}
+          VPS_SSH_KEY: ${{ secrets.VPS_SSH_KEY }}
+          VPS_SSH_KNOWN_HOSTS: ${{ secrets.VPS_SSH_KNOWN_HOSTS }}
+        run: |
+          if [[ -z $VPS_SSH_KEY || -z $VPS_SSH_KNOWN_HOSTS ]]; then
+            echo "The secrets VPS_SSH_KEY and VPS_SSH_KNOWN_HOSTS must be set" >&2
+            exit 1
+          fi
+          install -d -m 700 ~/.ssh
+          (umask 077 && printf '%s\n' "$VPS_SSH_KEY" >~/.ssh/vps)
+          printf '%s\n' "$VPS_SSH_KNOWN_HOSTS" >~/.ssh/vps_known_hosts
+          {
+            echo "Host vps"
+            echo "  HostName $VPS_SSH_HOST"
+            echo "  User $VPS_SSH_USER"
+            echo "  Port $VPS_SSH_PORT"
+            echo "  IdentityFile ~/.ssh/vps"
+            echo "  IdentitiesOnly yes"
+            echo "  UserKnownHostsFile ~/.ssh/vps_known_hosts"
+            echo "  StrictHostKeyChecking yes"
+            echo "  BatchMode yes"
+            echo "  ConnectTimeout 20"
+          } >~/.ssh/config
+      # Stops the Instance and archives its whole data volume. A failed
+      # backup starts the Instance again and ends the run here.
+      - name: Back up the Instance
+        run: ssh vps bash -s -- backup "$VPS_DATA_VOLUME" "before-$TAG" <scripts/vps-backup
+      - name: Ask Coolify to load the release
+        env:
+          COOLIFY_DEPLOY_URL: ${{ secrets.COOLIFY_DEPLOY_URL }}
+          COOLIFY_TOKEN: ${{ secrets.COOLIFY_TOKEN }}
+        run: |
+          if [[ -z $COOLIFY_DEPLOY_URL || -z $COOLIFY_TOKEN ]]; then
+            echo "The secrets COOLIFY_DEPLOY_URL and COOLIFY_TOKEN must be set" >&2
+            exit 1
+          fi
+          curl --fail-with-body --silent --show-error --max-time 60 \
+            --header "Authorization: Bearer $COOLIFY_TOKEN" "$COOLIFY_DEPLOY_URL"
+      # Coolify answers before the new container is up, so the proof is the
+      # version the Instance itself reports.
+      - name: Wait for the Instance to report the release
+        run: |
+          want=${TAG#v}
+          deadline=$((SECONDS + 900))
+          got=""
+          until [[ $got == "$want" ]]; do
+            if ((SECONDS >= deadline)); then
+              echo "$VPS_OUTPOST_URL reports '${got:-nothing}', not $want" >&2
+              exit 1
+            fi
+            sleep 5
+            got=$(curl --fail --silent --max-time 10 "$VPS_OUTPOST_URL/api/v1/meta" | jq -r '.server_version // empty' || true)
+          done
+          echo "$VPS_OUTPOST_URL reports $got"
+      # Nothing is started when a container, old or new, is already running
+      # on the data.
+      - name: Start the old container again
+        if: failure()
+        run: ssh vps bash -s -- restart "$VPS_DATA_VOLUME" <scripts/vps-backup

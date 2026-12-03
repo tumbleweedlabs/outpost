@@ -37,6 +37,113 @@ Day-to-day work and review run from source with `make dev`, so nothing
 before the release builds the image. Both scripts also run locally, but a
 run on this Mac does not exercise the x86-64 build.
 
+## Publish to the VPS
+
+One Instance on the VPS always runs the newest release. It is a beta
+environment that real devices can reach, and it keeps its data from one
+release to the next, so each release upgrades data that earlier releases
+wrote. Day-to-day review stays on the Mac's live Instance.
+
+Publishing the GitHub Release starts the **Publish release** workflow
+(`.github/workflows/publish-release.yml`). It needs the Release to carry
+`outpost-<tag>-linux-amd64.docker.tar.gz`, holding the image tagged
+`outpost:<tag>`, and a `SHA256SUMS` that lists it. The workflow:
+
+1. Pushes that image to `ghcr.io/tumbleweedlabs/outpost` as `<tag>` and as
+   `release`. It rebuilds nothing.
+2. Stops the Instance on the VPS and archives its whole data volume to
+   `~/outpost-backups/outpost-<UTC time>-before-<tag>.tar.gz`
+   (`scripts/vps-backup`). The newest five archives are kept. A failed backup
+   starts the Instance again and ends the run.
+3. Calls Coolify's deploy webhook, which pulls `release` and starts it on the
+   same volume. Outpost saves its own copy of the database before it applies
+   a new migration (README, "Upgrading").
+4. Waits until `/api/v1/meta` at the Instance's address reports the released
+   version. When it does not within 15 minutes, the run fails and the old
+   container is started again, unless a container is already running on the
+   data.
+
+After each release:
+
+- [ ] The **Publish release** run for the tag is green.
+- [ ] The Instance opens and you can sign in with the account you already
+      had. Data from before the release is still there.
+
+To publish a release that already exists, or to put an older one back, start
+the run by hand. GitHub only offers that once the workflow file is on
+`master`:
+
+```sh
+gh workflow run publish-release.yml -f tag=v0.3.0-beta
+```
+
+Putting an older release back loads its image on the current data. Outpost
+does not undo migrations, so restore the backup taken before the newer
+release first.
+
+### One-time setup
+
+Menu names move between Coolify versions; follow the closest match.
+
+In Coolify:
+
+1. Add a registry login for `ghcr.io` on the server, with a GitHub token
+   that has the `read:packages` scope. The image is private.
+2. Create an application from a Docker image, `ghcr.io/tumbleweedlabs/outpost`
+   with the tag `release`, listening on port 8080.
+3. Give it the Instance's domain with `https://`, so Coolify's proxy gets the
+   certificate.
+4. Add one persistent volume mounted at `/var/lib/outpost`. It holds the
+   database, the Master Key and the Drive files. Never remove it or mount a
+   new one in its place: that is a fresh Instance.
+5. Set `OUTPOST_PUBLIC_URL` to the same `https://` address. Set
+   `OUTPOST_TRUSTED_PROXIES` to the proxy's address as the container sees it
+   (README, "Docker").
+6. Turn off any option that starts the new container before the old one
+   stops. Outpost locks its data folder, so a second container on the same
+   volume fails to start.
+7. Create an API token that may deploy, and copy the application's deploy
+   webhook address.
+
+On the VPS, as a user that may run `docker`: add an SSH key made for this
+workflow to `~/.ssh/authorized_keys`, and find the volume's real name with
+`docker volume ls` once the application has been deployed the first time.
+Coolify adds its own prefix to the name you gave.
+
+In the GitHub repository, under **Settings → Secrets and variables →
+Actions**:
+
+| Kind     | Name                  | Value                                                         |
+| -------- | --------------------- | ------------------------------------------------------------- |
+| Variable | `VPS_OUTPOST_URL`     | The Instance's address, such as `https://cloud.example.com`   |
+| Variable | `VPS_DATA_VOLUME`     | The Docker volume's name on the VPS                           |
+| Variable | `VPS_SSH_HOST`        | The VPS's host name or IP address                             |
+| Variable | `VPS_SSH_USER`        | The user to connect as                                        |
+| Variable | `VPS_SSH_PORT`        | The SSH port, when it is not 22                               |
+| Secret   | `VPS_SSH_KEY`         | The private half of the workflow's SSH key                    |
+| Secret   | `VPS_SSH_KNOWN_HOSTS` | The VPS's host key lines, from `ssh-keyscan <host>`           |
+| Secret   | `COOLIFY_DEPLOY_URL`  | The application's deploy webhook address                      |
+| Secret   | `COOLIFY_TOKEN`       | The Coolify API token                                         |
+
+Until `VPS_OUTPOST_URL` is set, the workflow pushes the image and skips the
+VPS.
+
+### Restore a backup
+
+On the VPS, with the Instance's container stopped in Coolify:
+
+```sh
+docker run --rm --user 0:0 --entrypoint sh \
+  -v <volume>:/data -v ~/outpost-backups:/backup:ro \
+  ghcr.io/tumbleweedlabs/outpost:<tag the backup was taken before> \
+  -c 'find /data -mindepth 1 -delete && tar -xzf /backup/<archive> -C /data'
+```
+
+Then set the application's image tag in Coolify to the release that wrote
+that data and deploy it. The archive holds everything in the volume except
+`cache/previews`, which Outpost rebuilds. The backups sit on the VPS's own
+disk: they undo a bad upgrade, and they do not survive losing the VPS.
+
 ## Calendar and contacts apps (CalDAV and CardDAV)
 
 `make test-interop` (README, "DAV interop") already runs Radicale and

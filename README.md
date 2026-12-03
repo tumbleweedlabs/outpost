@@ -578,6 +578,8 @@ For one job, use `make ci-go` (race-enabled Go suite) or `make ci-contract`
 repository and lints it with `shellcheck` when installed; CI requires it.
 `make check-renumber-migrations` does the same for `scripts/renumber-migrations`.
 `make check-interop-scripts` lints the interop scripts the same way.
+`make test-vps-backup` tests `scripts/vps-backup`, which backs up the release
+VPS before an upgrade, against a stand-in for Docker.
 `make check-new-tests BASE=origin/master` reruns the Go tests a branch adds or
 changes with `-race -count=5 -shuffle=on`, and its changed Chromium files with
 `--repeat-each=3`, to catch flaky tests before handoff. What passes runs once

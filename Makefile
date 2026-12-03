@@ -73,7 +73,7 @@ dev-logs:
 dev-address:
 	@go run ./cmd/outpost-dev address
 
-.PHONY: preflight-setup ci-go ci-go-vet ci-go-rest ci-go-app ci-contract ci-contract-checks ci-e2e test-go-test-shard test-interop interop-setup check-land-group check-renumber-migrations check-interop-scripts check-new-tests test-check-new-tests test-loaded test-clean-worktrees preflight
+.PHONY: preflight-setup ci-go ci-go-vet ci-go-rest ci-go-app ci-contract ci-contract-checks ci-e2e test-go-test-shard test-interop interop-setup check-land-group check-renumber-migrations check-interop-scripts check-new-tests test-check-new-tests test-loaded test-clean-worktrees test-vps-backup preflight
 
 # Set PLAYWRIGHT_INSTALL_FLAGS=--with-deps on Linux hosts that need Chromium system libraries.
 preflight-setup:
@@ -170,6 +170,10 @@ test-loaded: build-binary
 test-clean-worktrees:
 	scripts/clean-worktrees.test.sh
 
+# Lints scripts/vps-backup and runs it against a stand-in for Docker.
+test-vps-backup:
+	scripts/vps-backup.test.sh
+
 # Lints the interop scripts. CI requires shellcheck.
 check-interop-scripts:
 	@if command -v shellcheck >/dev/null 2>&1; then \
@@ -190,6 +194,7 @@ ci-contract-checks:
 	$(MAKE) check-renumber-migrations
 	$(MAKE) check-interop-scripts
 	$(MAKE) test-go-test-shard
+	$(MAKE) test-vps-backup
 	$(MAKE) check-openapi
 	npm --prefix web test
 	$(MAKE) build-binary
