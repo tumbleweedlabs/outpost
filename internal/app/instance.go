@@ -27,6 +27,7 @@ import (
 	"github.com/tumbleweedlabs/outpost/internal/jobs"
 	"github.com/tumbleweedlabs/outpost/internal/logging"
 	"github.com/tumbleweedlabs/outpost/internal/mail"
+	"github.com/tumbleweedlabs/outpost/internal/mailer"
 	"github.com/tumbleweedlabs/outpost/internal/outbound"
 	"github.com/tumbleweedlabs/outpost/internal/shares"
 	"github.com/tumbleweedlabs/outpost/internal/sse"
@@ -377,6 +378,14 @@ func (i *Instance) Start(ctx context.Context) error {
 		sseHub.PublishSyncStatus(workspaceID, sse.SyncStatusEvent{Pillar: "drive", State: state})
 	})
 
+	mailerSvc := mailer.New(mailer.Options{
+		Config:          i.Config,
+		Store:           store,
+		Crypto:          cryptoSvc,
+		Clock:           i.clock,
+		Logger:          logging.WithSubsystem(i.logger, "mailer"),
+		ProviderNetwork: i.opts.ProviderNetwork,
+	})
 	authSvc, err := auth.NewService(auth.Options{
 		Store:          store,
 		Crypto:         cryptoSvc,
@@ -408,6 +417,7 @@ func (i *Instance) Start(ctx context.Context) error {
 		},
 		OnAdminRevoked:    adminStream.DisconnectWorkspace,
 		OnWorkspaceChange: syncSvc.NotifyChange,
+		Mailer:            mailerSvc,
 	})
 	if err != nil {
 		_ = i.Close()
@@ -434,6 +444,14 @@ func (i *Instance) Start(ctx context.Context) error {
 		_ = i.Close()
 		return fmt.Errorf("app: register maintenance jobs: %w", err)
 	}
+	if err := authSvc.RegisterStorageWarningJobs(jobsMgr); err != nil {
+		_ = i.Close()
+		return fmt.Errorf("app: register storage warning jobs: %w", err)
+	}
+	syncSvc.SetOnChange(func(ch wsync.Change) {
+		sseHub.PublishChange(ch)
+		authSvc.OnWorkspaceChange(ch)
+	})
 	if err := httpapi.RegisterContactImportJob(jobsMgr, store, httpapi.Dependencies{
 		Clock: i.clock,
 		Sync:  func() *wsync.Service { return syncSvc },
@@ -582,6 +600,7 @@ func (i *Instance) Start(ctx context.Context) error {
 		_ = i.Close()
 		return fmt.Errorf("app: start jobs manager: %w", err)
 	}
+	authSvc.CheckAllStorageWarnings(ctx)
 	if err := mailSvc.Start(ctx); err != nil {
 		_ = i.Close()
 		return fmt.Errorf("app: start mail service: %w", err)
