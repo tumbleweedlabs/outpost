@@ -468,6 +468,7 @@ func (s *Service) commitPOP3Message(ctx context.Context, bs *BlobStore, acct sql
 		}
 		return sqlcgen.MailPop3Seen{}, err
 	}
+	s.recordSyncActivity(1, 0)
 	if s.syncSvc != nil {
 		s.syncSvc.NotifyChange(change)
 	}

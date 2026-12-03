@@ -195,10 +195,16 @@
         "type": "object"
       },
       "AdminEventEnvelope": {
-        "description": "Union of JSON event data payloads emitted on GET /api/v1/admin/events (event: log.entry, auth.expired; extended by later System and Jobs tickets with system.overview, system.reading, and job.updated).",
+        "description": "Union of JSON event data payloads emitted on GET /api/v1/admin/events (event: log.entry, system.overview, system.reading, auth.expired; extended by the Jobs ticket with job.updated).",
         "oneOf": [
           {
             "$ref": "#/components/schemas/LogEntry"
+          },
+          {
+            "$ref": "#/components/schemas/SystemOverview"
+          },
+          {
+            "$ref": "#/components/schemas/SystemReading"
           },
           {
             "$ref": "#/components/schemas/AdminAuthExpiredEvent"
@@ -331,6 +337,54 @@
           "capacity",
           "total_buffered",
           "latest_seq"
+        ],
+        "type": "object"
+      },
+      "AdminSystemReadingsResponseBody": {
+        "additionalProperties": false,
+        "properties": {
+          "capacity": {
+            "description": "Maximum number of readings retained in the 24-hour in-memory ring buffer (1,440).",
+            "format": "int64",
+            "minimum": 1,
+            "type": "integer"
+          },
+          "interval_seconds": {
+            "description": "Sampling cadence in seconds (60).",
+            "format": "int64",
+            "minimum": 1,
+            "type": "integer"
+          },
+          "latest_seq": {
+            "description": "Sequence number of the newest recorded reading, or 0 when the buffer is empty.",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "readings": {
+            "description": "In-memory monitoring readings in chronological order (oldest to newest). History starts fresh after every restart.",
+            "items": {
+              "$ref": "#/components/schemas/SystemReading"
+            },
+            "type": "array"
+          },
+          "started_at": {
+            "description": "Timestamp when the monitoring sampler started (UTC RFC 3339).",
+            "format": "date-time",
+            "type": "string"
+          },
+          "totals": {
+            "$ref": "#/components/schemas/SystemTotals",
+            "description": "Monotonic running totals accumulated since start-up."
+          }
+        },
+        "required": [
+          "readings",
+          "capacity",
+          "interval_seconds",
+          "started_at",
+          "latest_seq",
+          "totals"
         ],
         "type": "object"
       },
@@ -12172,6 +12226,314 @@
         ],
         "type": "object"
       },
+      "SystemReading": {
+        "additionalProperties": false,
+        "properties": {
+          "backups_bytes": {
+            "description": "Total on-disk size in bytes of files inside the backups directory.",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "bytes_in": {
+            "description": "HTTP request body bytes received during this interval.",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "bytes_in_per_min": {
+            "description": "HTTP ingress rate in bytes per minute over this interval.",
+            "format": "double",
+            "minimum": 0,
+            "type": "number"
+          },
+          "bytes_out": {
+            "description": "HTTP response body bytes sent during this interval.",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "bytes_out_per_min": {
+            "description": "HTTP egress rate in bytes per minute over this interval.",
+            "format": "double",
+            "minimum": 0,
+            "type": "number"
+          },
+          "cpu_percent": {
+            "description": "Average process processor utilization over the interval normalized to total logical CPUs (0–100%).",
+            "format": "double",
+            "maximum": 100,
+            "minimum": 0,
+            "type": "number"
+          },
+          "database_bytes": {
+            "description": "On-disk size in bytes of the SQLite database including WAL and SHM files.",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "goroutines": {
+            "description": "Live Go goroutine count.",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "heap_alloc_bytes": {
+            "description": "Allocated Go heap memory in bytes.",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "interval_seconds": {
+            "description": "Elapsed wall-clock seconds since the previous reading (0 for the start-up reading).",
+            "format": "double",
+            "minimum": 0,
+            "type": "number"
+          },
+          "local_free_bytes": {
+            "description": "Free bytes available on local storage.",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "local_storage_available": {
+            "description": "True when local filesystem free-space stats could be read.",
+            "type": "boolean"
+          },
+          "local_total_bytes": {
+            "description": "Total capacity in bytes of local storage.",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "recorded_at": {
+            "description": "Timestamp when this reading was captured (UTC RFC 3339).",
+            "format": "date-time",
+            "type": "string"
+          },
+          "requests_2xx": {
+            "description": "HTTP 2xx responses during this interval.",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "requests_3xx": {
+            "description": "HTTP 3xx responses during this interval.",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "requests_4xx": {
+            "description": "HTTP 4xx responses during this interval.",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "requests_5xx": {
+            "description": "HTTP 5xx responses during this interval.",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "requests_other": {
+            "description": "HTTP responses outside 2xx–5xx during this interval.",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "requests_per_min": {
+            "description": "Total HTTP request rate in requests per minute over this interval.",
+            "format": "double",
+            "minimum": 0,
+            "type": "number"
+          },
+          "rss_bytes": {
+            "description": "Process resident memory size in bytes.",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "seq": {
+            "description": "Monotonic in-memory reading sequence number since Instance start-up (starts at 1 for the start-up reading).",
+            "format": "int64",
+            "minimum": 1,
+            "type": "integer"
+          },
+          "sync_calendar_items": {
+            "description": "Background Calendar sync items processed during this interval.",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "sync_contacts_items": {
+            "description": "Background Contacts sync items processed during this interval.",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "sync_errors": {
+            "description": "Background sync errors recorded during this interval.",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "sync_items": {
+            "description": "Total background sync items processed during this interval.",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "sync_items_per_min": {
+            "description": "Background sync throughput in items per minute over this interval.",
+            "format": "double",
+            "minimum": 0,
+            "type": "number"
+          },
+          "sync_mail_items": {
+            "description": "Background Mail sync items processed during this interval.",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "uptime_seconds": {
+            "description": "Elapsed Instance uptime in whole seconds.",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "seq",
+          "recorded_at",
+          "interval_seconds",
+          "uptime_seconds",
+          "cpu_percent",
+          "rss_bytes",
+          "heap_alloc_bytes",
+          "goroutines",
+          "database_bytes",
+          "backups_bytes",
+          "local_storage_available",
+          "local_free_bytes",
+          "local_total_bytes",
+          "bytes_in",
+          "bytes_out",
+          "bytes_in_per_min",
+          "bytes_out_per_min",
+          "requests_2xx",
+          "requests_3xx",
+          "requests_4xx",
+          "requests_5xx",
+          "requests_other",
+          "requests_per_min",
+          "sync_mail_items",
+          "sync_calendar_items",
+          "sync_contacts_items",
+          "sync_items",
+          "sync_errors",
+          "sync_items_per_min"
+        ],
+        "type": "object"
+      },
+      "SystemTotals": {
+        "additionalProperties": false,
+        "properties": {
+          "bytes_in": {
+            "description": "Total HTTP request body bytes received since start-up.",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "bytes_out": {
+            "description": "Total HTTP response body bytes sent since start-up.",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "cpu_time_seconds": {
+            "description": "Cumulative process CPU time (user + system) in seconds as of the latest reading.",
+            "format": "double",
+            "minimum": 0,
+            "type": "number"
+          },
+          "requests_2xx": {
+            "description": "Total HTTP 2xx responses since start-up.",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "requests_3xx": {
+            "description": "Total HTTP 3xx responses since start-up.",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "requests_4xx": {
+            "description": "Total HTTP 4xx responses since start-up.",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "requests_5xx": {
+            "description": "Total HTTP 5xx responses since start-up.",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "requests_other": {
+            "description": "Total HTTP responses outside 2xx–5xx since start-up.",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "sync_calendar_items": {
+            "description": "Total Calendar items processed by background sync since start-up.",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "sync_contacts_items": {
+            "description": "Total Contacts items processed by background sync since start-up.",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "sync_errors": {
+            "description": "Total background sync errors recorded since start-up.",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "sync_items": {
+            "description": "Total background sync items processed across Mail, Calendar, and Contacts since start-up.",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "sync_mail_items": {
+            "description": "Total Mail items processed by background sync since start-up.",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "requests_2xx",
+          "requests_3xx",
+          "requests_4xx",
+          "requests_5xx",
+          "requests_other",
+          "bytes_in",
+          "bytes_out",
+          "sync_mail_items",
+          "sync_calendar_items",
+          "sync_contacts_items",
+          "sync_items",
+          "sync_errors",
+          "cpu_time_seconds"
+        ],
+        "type": "object"
+      },
       "TestMailAccountInputBody": {
         "additionalProperties": false,
         "properties": {
@@ -14918,7 +15280,7 @@
     },
     "/api/v1/admin/events": {
       "get": {
-        "description": "Dedicated Admin-only SSE stream separate from the per-User Workspace stream. Emits redacted log.entry records (and Instance telemetry/job events) plus ': ping' keepalives every 25s.",
+        "description": "Dedicated Admin-only SSE stream separate from the per-User Workspace stream. Emits redacted log.entry records, 1-minute system.reading and system.overview snapshots, and Instance job events plus ': ping' keepalives every 25s.",
         "operationId": "streamAdminEvents",
         "responses": {
           "200": {
@@ -16709,6 +17071,87 @@
           }
         ],
         "summary": "Read live Instance health, storage, media tools, and Storage Backends",
+        "tags": [
+          "Administration"
+        ]
+      }
+    },
+    "/api/v1/admin/system/readings": {
+      "get": {
+        "description": "Returns the 24-hour in-memory ring buffer of 1-minute monitoring readings (processor, resident and Go heap memory, goroutines, uptime, database and backup-folder size, free local space, HTTP request status classes, ingress/egress bytes, and background sync throughput) plus monotonic running totals. Totals only — never client addresses, paths with IDs, or per-User records.",
+        "operationId": "getAdminSystemReadings",
+        "parameters": [
+          {
+            "description": "Return only readings strictly after this sequence number.",
+            "explode": false,
+            "in": "query",
+            "name": "since_seq",
+            "schema": {
+              "description": "Return only readings strictly after this sequence number.",
+              "format": "int64",
+              "minimum": 0,
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminSystemReadingsResponseBody"
+                }
+              }
+            },
+            "description": "OK",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "oauthBearer": []
+          }
+        ],
+        "summary": "Read 24-hour in-memory Instance monitoring readings",
         "tags": [
           "Administration"
         ]
