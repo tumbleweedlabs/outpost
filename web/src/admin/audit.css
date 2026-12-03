@@ -29,13 +29,6 @@
     @apply text-[1.15rem] font-semibold tracking-tight;
   }
 
-  .admin-audit-badge {
-    @apply inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-xs font-medium;
-    background: var(--badge-bg);
-    color: var(--badge-text);
-    border: 1px solid var(--border-hairline);
-  }
-
   .admin-audit-export {
     @apply flex flex-wrap items-center gap-2;
   }
@@ -101,6 +94,11 @@
     @apply font-normal whitespace-nowrap tabular-nums;
   }
 
+  .admin-audit-actor,
+  .admin-audit-target {
+    overflow-wrap: anywhere;
+  }
+
   .admin-audit-action {
     @apply font-mono text-xs;
     overflow-wrap: anywhere;
@@ -115,6 +113,7 @@
   .admin-audit-ip {
     @apply font-mono text-xs;
     color: var(--text-secondary);
+    overflow-wrap: anywhere;
   }
 
   .admin-audit-footer {
