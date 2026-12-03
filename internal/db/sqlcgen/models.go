@@ -747,6 +747,8 @@ type MailMessage struct {
 	Modseq            int64  `json:"modseq"`
 	ResurfacedAt      string `json:"resurfaced_at"`
 	SortAt            string `json:"sort_at"`
+	PreMoveModseq     int64  `json:"pre_move_modseq"`
+	MoveModseqJson    string `json:"move_modseq_json"`
 }
 
 type MailMessageRef struct {
