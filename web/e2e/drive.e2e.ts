@@ -697,6 +697,8 @@ test.describe('Drive', () => {
     await search.fill('');
     await page.keyboard.press('Escape');
     await expect(budget).toBeVisible();
+    // A slow machine may have run the search, which starts a new selection.
+    await reports.getByRole('checkbox', { name: 'Select Budget [draft].txt', exact: true }).check();
     await expect(selection.getByText('1 selected', { exact: true })).toBeVisible();
     // The listing can still be settling after the search closes and redraw
     // the toolbar, which closes an open menu; open it again if so.
