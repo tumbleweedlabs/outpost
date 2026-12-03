@@ -698,7 +698,13 @@ test.describe('Drive', () => {
     await page.keyboard.press('Escape');
     await expect(budget).toBeVisible();
     await expect(selection.getByText('1 selected', { exact: true })).toBeVisible();
-    await (await driveMenuItem(page, 'More', 'Rename')).click();
+    // The listing can still be settling after the search closes and redraw
+    // the toolbar, which closes an open menu; open it again if so.
+    await expect(async () => {
+      const rename = page.getByRole('menuitem', { name: 'Rename', exact: true });
+      if (!await rename.isVisible()) await page.getByRole('button', { name: 'More', exact: true }).click();
+      await rename.click({ timeout: 1_000 });
+    }).toPass();
     const renameField = page.getByRole('dialog', { name: 'Rename item' }).getByRole('textbox', { name: 'Name' });
     await renameField.press('Home');
     await renameField.press('Delete');
