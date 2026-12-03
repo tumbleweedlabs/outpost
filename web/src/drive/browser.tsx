@@ -106,8 +106,11 @@ function DriveTitle({ crumbs, dropTarget, titleRef }: {
   );
 }
 
-export function DriveBrowser({ userID, folder, view, file, preview, showHiddenPreview, search: requestedSearch = {} }: {
-  userID: string; folder?: string; view?: DriveRouteView; file?: string; preview?: string; showHiddenPreview?: boolean; search?: DriveSearchParams;
+export function DriveBrowser({ userID, folder, view, file, preview, select: selectRequest, showHiddenPreview, search: requestedSearch = {} }: {
+  userID: string; folder?: string; view?: DriveRouteView; file?: string; preview?: string;
+  /** An item to select and focus once the folder lists it (a search result's path). */
+  select?: string;
+  showHiddenPreview?: boolean; search?: DriveSearchParams;
 }) {
   const inTrash = view === 'trash';
   const inShared = view === 'shared';
@@ -321,6 +324,18 @@ export function DriveBrowser({ userID, folder, view, file, preview, showHiddenPr
     void moveSelectionToTrash();
   }
 
+  /** Escape in the results, with nothing selected, clears the search and returns to the box. */
+  function onSearchListKeyDown(event: KeyboardEvent<HTMLElement>) {
+    if (event.key === 'Escape' && selectedItems.length === 0
+      && !(event.target as HTMLElement).closest('input:not([type="checkbox"]), select, textarea, [role="menu"], dialog')) {
+      event.preventDefault();
+      clearSearch();
+      document.getElementById('pillar-filter')?.focus();
+      return;
+    }
+    if (selectableSearch) onListKeyDown(event);
+  }
+
   function startRename(item: Item) {
     setNotice('');
     if (phone || searchActive) open({ kind: 'rename', item });
@@ -329,7 +344,7 @@ export function DriveBrowser({ userID, folder, view, file, preview, showHiddenPr
 
   function startNewFolder() {
     setNotice('');
-    if (phone) open({ kind: 'new-folder', parent: folder });
+    if (phone || searchActive) open({ kind: 'new-folder', parent: folder });
     else setEditing({ location: selectionLocation });
   }
 
@@ -503,6 +518,20 @@ export function DriveBrowser({ userID, folder, view, file, preview, showHiddenPr
   useEffect(() => {
     setSelection({ location: selectionLocation, ids: new Set() });
   }, [selectionLocation]);
+  // A search result's path lands here: select and focus its item once the
+  // folder lists it, then drop the request from the address so a reload
+  // doesn't repeat it.
+  const handledSelect = useRef<string>(undefined);
+  useEffect(() => {
+    if (!selectRequest || searchActive || !showListing || handledSelect.current === selectRequest) return;
+    handledSelect.current = selectRequest;
+    const item = items.find(({ id }) => id === selectRequest);
+    if (item) {
+      setSelection({ location: selectionLocation, ids: new Set([item.id]), anchor: item.id });
+      requestAnimationFrame(() => focusItem(item.id));
+    }
+    void router.navigate({ to: '/drive', search: folder ? { folder } : {}, replace: true });
+  }, [selectRequest, searchActive, showListing, items, selectionLocation, folder, router]);
   useEffect(() => {
     if (location !== previousLocation.current && (inTrash || inShared || !query.isPending)) {
       previousLocation.current = location;
@@ -619,7 +648,7 @@ export function DriveBrowser({ userID, folder, view, file, preview, showHiddenPr
         {...(storageDestination && !searchActive ? dropTarget(folder, [...trail]) : undefined)}>
         {!view && !searchActive ? <DriveTitle crumbs={crumbs} dropTarget={dropTarget} titleRef={title} /> : (
           <h2 id="drive-folder-title" ref={title} tabIndex={-1}>
-            <bdi>{searchActive ? (inTrash ? 'Search Trash' : 'Search Drive') : label}</bdi>
+            <bdi>{searchActive ? 'Search results' : label}</bdi>
           </h2>
         )}
         {previewFileID && !previewItem && (previewQuery.isPending || isIndexing(previewQuery.error)
@@ -655,7 +684,7 @@ export function DriveBrowser({ userID, folder, view, file, preview, showHiddenPr
                   onClick={() => void moveSelectionToTrash()}>Move to Trash</MenuItem>}
               </Menu>
             </IconToolbar>
-          ) : !inTrash && !searchActive && (
+          ) : !inTrash && (
             <div className="drive-create">
               {canUpload && <>
                 <input ref={filePicker} type="file" multiple hidden aria-label="Files to upload" onChange={(event) => {
@@ -683,9 +712,9 @@ export function DriveBrowser({ userID, folder, view, file, preview, showHiddenPr
               </Menu>}
             </div>
           )}
-          {!inTrash && !searchActive && <div className="drive-toolbar-end">
-            {!selectionBar && layout === 'grid' && <DriveSortMenu sort={sort} order={order} setSort={changeSort} />}
-            {!selectionBar && <DriveViewMenu layout={layout} folderLayout={view || !showListing ? undefined : folderLayout}
+          {!inTrash && <div className="drive-toolbar-end">
+            {!selectionBar && !searchActive && layout === 'grid' && <DriveSortMenu sort={sort} order={order} setSort={changeSort} />}
+            {!selectionBar && !searchActive && <DriveViewMenu layout={layout} folderLayout={view || !showListing ? undefined : folderLayout}
               effectiveLayout={fallbackLayout} fallback={prefs.fallback} showHidden={prefs.showHidden} disabled={!prefs.canSave}
               setFolderLayout={prefs.setFolderLayout} setFallback={prefs.setFallback} setHidden={setHidden} />}
             <DetailsButton detailsID={detailsID} detailsOpen={detailsOpen} toggleDetails={toggleDetails} detailsButton={detailsButton} />
@@ -695,8 +724,8 @@ export function DriveBrowser({ userID, folder, view, file, preview, showHiddenPr
                 onClick={() => void download.start(downloadItemURL(folder))}>Download this folder</MenuItem>}
             </Menu>}
           </div>}
-          <DriveSearchBar key={location ?? 'root'} params={search} folder={folder} inTrash={inTrash} allowTrash={canDelete}
-            folderLabel={folder ? crumbs.at(-1)?.name : undefined} onChange={updateSearch} onClear={clearSearch} />
+          <DriveSearchBar key={location ?? 'root'} params={search} inTrash={inTrash} allowTrash={canDelete}
+            onChange={updateSearch} onClear={clearSearch} />
         </div>}
         {!inTrash && !inShared && <>
         {selectedItems.length > 100 && <p role="status">Select up to 100 items for a bulk action.</p>}
@@ -704,9 +733,14 @@ export function DriveBrowser({ userID, folder, view, file, preview, showHiddenPr
         <p className="drive-notice" role="status">{notice}</p>
         </>}
         {searchActive ? (
-          <div className="drive-search-list" onKeyDown={selectableSearch ? onListKeyDown : undefined}>
+          <div className="drive-search-list" onKeyDown={onSearchListKeyDown}>
             <DriveSearchResults results={searchResults} selection={selectableSearch ? { selected, select, openItem } : undefined}
-              contextActions={itemActions} renderName={(item, name) => renderItemName(item, name, <FileIcon item={item} size={16} />)} onSortChange={updateSearchSort} onClear={clearSearch} />
+              contextActions={itemActions} renderName={(item, name) => renderItemName(item, name, <FileIcon item={item} size={16} />)} onSortChange={updateSearchSort}
+              scope={folder && !inTrash && search.scope !== 'trash' ? {
+                folderLabel: crumbs.at(-1)?.name ?? 'This folder',
+                inFolder: search.scope === 'folder',
+                set: (inFolder) => updateSearch({ ...search, scope: inFolder ? 'folder' : undefined }),
+              } : undefined} />
           </div>
         ) : inShared ? <ShareLinkList userID={userID} /> : inTrash ? <DriveTrash userID={userID} title={title} /> : <>
         <div className="drive-status-row">

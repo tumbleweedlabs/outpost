@@ -290,8 +290,8 @@ test.describe('Drive', () => {
     const results = page.getByRole('table', { name: 'Drive search results' });
     const first = results.getByRole('rowheader', { name: 'search-selection-first.txt' });
     const second = results.getByRole('rowheader', { name: 'search-selection-second.txt' });
-    // The path cell is outside the name, so a click there selects.
-    await results.getByRole('row').filter({ hasText: 'search-selection-first.txt' }).getByRole('cell').nth(1).click();
+    // The type cell is outside the name and path links, so a click there selects.
+    await results.getByRole('row').filter({ hasText: 'search-selection-first.txt' }).getByRole('cell').nth(2).click();
     await second.click({ modifiers: ['Shift'] });
     const selection = page.getByRole('group', { name: 'Selection actions' });
     await expect(selection.getByText('2 selected')).toBeVisible();
@@ -649,6 +649,65 @@ test.describe('Drive', () => {
     }
   });
 
+  test('searches all of Drive from a folder, keeps the toolbar, and opens a result or its folder', async ({ page, context, origin }) => {
+    await post(context, origin, '/auth/login', { identifier: admin.email, password: admin.password });
+    await page.goto('/drive');
+    await page.getByRole('table', { name: 'All files list' }).getByRole('link', { name: 'Music', exact: true }).click();
+    await expect(page.getByRole('heading', { name: 'Music', exact: true })).toBeVisible();
+    const search = page.getByRole('searchbox', { name: 'Search Drive', exact: true });
+    await search.fill('Summary');
+
+    // From inside Music, search still covers all of Drive, under its own title, with the toolbar in place.
+    const results = page.getByRole('table', { name: 'Drive search results' });
+    const hit = results.getByRole('rowheader', { name: 'Summary.txt' });
+    await expect(hit).toBeVisible();
+    await expect(page.getByRole('heading', { name: 'Search results', exact: true })).toBeVisible();
+    const controls = page.getByRole('group', { name: 'Drive controls' });
+    for (const name of ['Upload', 'New', 'Details', 'More']) await expect(controls.getByRole('button', { name, exact: true })).toBeVisible();
+
+    // One clear control (the browser's own × is hidden in CSS).
+    await expect(page.getByRole('button', { name: 'Clear search' })).toHaveCount(1);
+
+    // The scope chip narrows to Music in one click, and back.
+    const scope = page.getByRole('group', { name: 'Search in' });
+    const everywhere = scope.getByRole('button', { name: 'All of Drive', exact: true });
+    const music = scope.getByRole('button', { name: 'Music', exact: true });
+    await expect(everywhere).toHaveAttribute('aria-pressed', 'true');
+    await music.click();
+    await expect(music).toHaveAttribute('aria-pressed', 'true');
+    await expect(page.getByText('No matching items found.', { exact: true })).toBeVisible();
+    await everywhere.click();
+    await expect(hit).toBeVisible();
+
+    // The name previews the file, and closing the preview returns to the same results.
+    await results.getByRole('link', { name: 'Summary.txt', exact: true }).click();
+    const lightbox = page.getByTestId('drive-lightbox');
+    await expect(lightbox.getByRole('heading', { name: 'Summary.txt', exact: true })).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(lightbox).toBeHidden();
+    await expect(hit).toBeVisible();
+    await expect(search).toHaveValue('Summary');
+
+    // The path opens the file's folder with the file selected and focused.
+    await results.getByRole('link', { name: 'Go to folder Files/Reports', exact: true }).click();
+    const reports = page.getByRole('table', { name: 'Reports list' });
+    await expect(reports).toBeVisible();
+    await expect(reports.getByRole('checkbox', { name: 'Select Summary.txt', exact: true })).toBeChecked();
+    await expect(page.getByRole('group', { name: 'Selection actions' }).getByText('1 selected', { exact: true })).toBeVisible();
+    await expect(reports.getByRole('link', { name: 'Summary.txt', exact: true })).toBeFocused();
+    await expect(page).not.toHaveURL(/select=/);
+
+    // Escape in the results clears the search and returns to the box.
+    await page.getByRole('button', { name: 'Clear selection' }).click();
+    await search.fill('Budget');
+    await expect(results.getByRole('rowheader', { name: 'Budget [draft].txt' })).toBeVisible();
+    await page.getByRole('region', { name: 'Drive search results' }).focus();
+    await page.keyboard.press('Escape');
+    await expect(search).toHaveValue('');
+    await expect(search).toBeFocused();
+    await expect(reports).toBeVisible();
+  });
+
   test('undoes a trash and a move from the toast and trashes with Delete only from the list', async ({ page, context, origin }) => {
     await post(context, origin, '/auth/login', { identifier: admin.email, password: admin.password });
     await page.setViewportSize({ width: 1440, height: 900 });
@@ -740,13 +799,10 @@ test.describe('Drive', () => {
     // In search, Delete on the Clear search button trashes nothing.
     await search.fill('Summary');
     const results = page.getByRole('table', { name: 'Drive search results' });
-    await results.getByRole('row').filter({ hasText: 'Summary.txt' }).getByRole('cell').nth(1).click();
+    await results.getByRole('row').filter({ hasText: 'Summary.txt' }).getByRole('cell').nth(2).click();
     await expect(selection.getByText('1 selected', { exact: true })).toBeVisible();
-    // Both Clear search buttons: in the search box and over the results.
-    for (const clear of await page.getByRole('button', { name: 'Clear search' }).all()) {
-      await clear.focus();
-      await page.keyboard.press('Delete');
-    }
+    await page.getByRole('button', { name: 'Clear search' }).focus();
+    await page.keyboard.press('Delete');
     await expect(results.getByRole('rowheader', { name: 'Summary.txt' })).toBeVisible();
     await expect(toast).toHaveCount(0);
   });
@@ -1423,7 +1479,7 @@ test.describe('Drive', () => {
     await page.evaluate(() => document.querySelector('[data-testid="active-editor-probe"]')?.remove());
 
     // Focus search via / again and run accent-insensitive + safe highlight search.
-    await page.getByRole('heading', { name: 'Search Drive', exact: true }).focus();
+    await page.getByRole('heading', { name: 'Search results', exact: true }).focus();
     await page.keyboard.press('/');
     await expect(searchBox).toBeFocused();
     await searchBox.fill('cafe');

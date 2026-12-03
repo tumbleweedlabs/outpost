@@ -264,7 +264,7 @@ function PaletteOption({ entry }: { entry: PaletteEntry }) {
 }
 
 export function ShortcutGuide({ close, shortcuts }: { close: () => void; shortcuts: readonly ShortcutDefinition[] }) {
-  const groups = ['Global', 'Shell', 'Navigation', 'Drive', 'Contacts'] as const;
+  const groups = ['Global', 'Shell', 'Navigation', 'Drive', 'Calendar', 'Contacts'] as const;
   // Keys a focused row handles itself, so they are not in the registry.
   const fixed: Partial<Record<(typeof groups)[number], { label: string; key: string }[]>> = {
     Contacts: [{ label: 'Open the focused contact', key: 'Enter' }],
