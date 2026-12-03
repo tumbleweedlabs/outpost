@@ -21,7 +21,7 @@ import { validateNoteSearch } from '../notes/search';
 import { pillars } from '../shell/pillars';
 import { AdminAudit } from '../admin/audit';
 import { AdminBackups } from '../admin/backups';
-import { General } from '../admin/general';
+import { General, SignInSettings } from '../admin/general';
 import { AdminJobs } from '../admin/jobs';
 import { AdminLayout } from '../admin/layout';
 import { adminRedirects } from '../admin/sections';
@@ -369,7 +369,15 @@ const adminStorage = createRoute({
 const adminSignIn = createRoute({
   getParentRoute: () => admin,
   path: '/sign-in',
-  component: () => <LoadingSettings><OIDC userID={adminSignIn.useRouteContext().user.id} /></LoadingSettings>,
+  component: () => {
+    const { user } = adminSignIn.useRouteContext();
+    return (
+      <LoadingSettings>
+        <SignInSettings userID={user.id} />
+        <OIDC userID={user.id} />
+      </LoadingSettings>
+    );
+  },
 });
 
 const adminSystem = createRoute({

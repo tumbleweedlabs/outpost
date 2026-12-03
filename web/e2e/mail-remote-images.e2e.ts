@@ -135,7 +135,6 @@ test('loads remote images straight from the sender with no referrer when the Adm
 
     await page.goto('/admin/general');
     await page.getByTestId('mail_remote_image_proxy').selectOption('direct');
-    await page.getByRole('button', { name: 'Save general settings' }).click();
     await expect.poll(async () => {
       const response = await context.request.get(origin + '/api/v1/admin/settings');
       const body = (await response.json()) as { settings?: { key: string; value: unknown }[] };
