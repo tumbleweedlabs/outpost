@@ -37,7 +37,7 @@ const returnParam = 'sso';
 /** Added by the server when a test sign-in fails, with a short reason. */
 const failedParam = 'sso_error';
 const failures: Record<string, string> = {
-  denied: 'Your provider account isn’t in a group that’s allowed to sign in. Check “Who can sign in”.',
+  denied: 'Your provider account isn’t in a group that’s allowed to sign in, or isn’t in an Admin group while Admin groups are synced. Check “Who can sign in”.',
   conflict: 'That provider account is already linked to someone else in Outpost, or yours is linked to another provider account.',
   provider: 'Outpost couldn’t check the sign-in with your provider. Check the issuer URL, client ID and client secret.',
   failed: 'The sign-in didn’t finish. Try again.',

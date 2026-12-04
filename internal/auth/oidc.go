@@ -70,7 +70,15 @@ func (s *Service) BeginOIDC(ctx context.Context, purpose OIDCPurpose, p *authctx
 		if p == nil || p.AuthKind != authctx.AuthKindSession {
 			return OIDCStart{}, authctx.ErrUnauthenticated
 		}
-		if err := s.AuthorizeMutation(ctx, s.store.Queries(), p, true, true); err != nil {
+		// A first link needs recent verification, as linking does. An Admin
+		// already linked to this issuer can only prove the same account
+		// again, and may have no password to verify with while the untested
+		// provider is hidden.
+		_, err := s.store.Queries().FindOIDCIdentityForUser(ctx, sqlcgen.FindOIDCIdentityForUserParams{Issuer: cfg.OIDC.Issuer, UserID: p.UserID})
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return OIDCStart{}, err
+		}
+		if err := s.AuthorizeMutation(ctx, s.store.Queries(), p, true, err != nil); err != nil {
 			return OIDCStart{}, err
 		}
 	case OIDCLink, OIDCStepUp, OIDCMasterKeyDownload:
@@ -127,7 +135,7 @@ func (s *Service) BeginOIDC(ctx context.Context, purpose OIDCPurpose, p *authctx
 	}
 	client := provider.client(cfg, "")
 	options := []oauth2.AuthCodeOption{oidc.Nonce(nonce), oauth2.S256ChallengeOption(verifier)}
-	if purpose == OIDCStepUp || purpose == OIDCMasterKeyDownload {
+	if purpose == OIDCStepUp || purpose == OIDCMasterKeyDownload || purpose == OIDCTest {
 		options = append(options, oauth2.SetAuthURLParam("prompt", "login"), oauth2.SetAuthURLParam("max_age", "0"))
 	}
 	return OIDCStart{URL: client.AuthCodeURL(state, options...), State: state, BrowserToken: browserToken, ExpiresAt: expires}, nil
@@ -214,7 +222,7 @@ func (s *Service) finishOIDCFlow(ctx context.Context, input OIDCCallback, flow s
 		return OIDCResult{}, ErrOIDCFlow
 	}
 	if purpose == OIDCTest {
-		return result, s.finishOIDCTest(ctx, p, token, input.ClientIP, now)
+		return result, s.finishOIDCTest(ctx, p, token, claims, input.ClientIP, now)
 	}
 	var adminRevokedWorkspace string
 	err = s.store.WriteTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
@@ -567,8 +575,13 @@ func oidcAvailableFor(cfg *config.Config, purpose OIDCPurpose) bool {
 // finishOIDCTest links the Admin's provider account, deletes the awaiting-test
 // record and, when single sign-on was off, turns it on alongside passwords.
 // The caller holds settingsMu.
-func (s *Service) finishOIDCTest(ctx context.Context, p *authctx.Principal, token *oidc.IDToken, clientIP string, now time.Time) error {
+func (s *Service) finishOIDCTest(ctx context.Context, p *authctx.Principal, token *oidc.IDToken, claims oidcClaims, clientIP string, now time.Time) error {
 	current := s.cfgFn()
+	// With Admin groups synced, a real sign-in outside them would take the
+	// Admin's role away, so the test fails instead of passing.
+	if current.OIDC.SyncAdminGroups && !oidcGroupsMatch(current.OIDC.AdminGroups, claims.Groups) {
+		return ErrOIDCDisallowed
+	}
 	changes := map[string]string{}
 	if mode, _ := current.Setting("auth.login_mode"); current.AuthLoginMode == "built_in" && !mode.Locked {
 		changes["auth.login_mode"] = "hybrid"

@@ -488,7 +488,7 @@ export interface paths {
         put?: never;
         /**
          * Start an Admin test sign-in with the OIDC provider
-         * @description Works once an issuer and client ID are saved, before anyone else can sign in with the provider. Success links the Admin's provider account, clears awaiting_test and, when login_mode is built_in, turns on hybrid. A failed test returns to next with an sso_error reason: denied, conflict, provider or failed.
+         * @description Works once an issuer and client ID are saved, before anyone else can sign in with the provider. Success links the Admin's provider account, clears awaiting_test and, when login_mode is built_in, turns on hybrid. Needs recent verification unless the Admin is already linked to the configured issuer. A failed test returns to next with an sso_error reason: denied, conflict, provider or failed.
          */
         post: operations["startOIDCTest"];
         delete?: never;
