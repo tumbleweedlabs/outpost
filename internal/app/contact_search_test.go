@@ -23,7 +23,7 @@ const contactSearchPath = "/api/v1/contacts/search"
 
 type contactSearchHit struct {
 	ID            string
-	AddressBookID string                `json:"address_book_id"`
+	AddressBookID string `json:"address_book_id"`
 	Organization  string
 	NameHighlight drive.HighlightedText `json:"name_highlight"`
 	Snippet       *drive.HighlightedText
