@@ -3461,6 +3461,11 @@
             "description": "Stable type-prefixed Drive item ID.",
             "type": "string"
           },
+          "item_count": {
+            "description": "Number of items directly inside a folder, counted with the listing's hidden-file setting. Present on folders in Drive listings only.",
+            "format": "int64",
+            "type": "integer"
+          },
           "kind": {
             "enum": [
               "folder",
@@ -3469,6 +3474,7 @@
             "type": "string"
           },
           "modified_at": {
+            "description": "File modification time. On folders in Drive listings, the newest time among the items directly inside.",
             "format": "date-time",
             "type": "string"
           },
@@ -4334,6 +4340,11 @@
             "description": "Stable type-prefixed Drive item ID.",
             "type": "string"
           },
+          "item_count": {
+            "description": "Number of items directly inside a folder, counted with the listing's hidden-file setting. Present on folders in Drive listings only.",
+            "format": "int64",
+            "type": "integer"
+          },
           "kind": {
             "enum": [
               "folder",
@@ -4342,6 +4353,7 @@
             "type": "string"
           },
           "modified_at": {
+            "description": "File modification time. On folders in Drive listings, the newest time among the items directly inside.",
             "format": "date-time",
             "type": "string"
           },
@@ -7596,6 +7608,11 @@
             "description": "Stable type-prefixed Drive item ID.",
             "type": "string"
           },
+          "item_count": {
+            "description": "Number of items directly inside a folder, counted with the listing's hidden-file setting. Present on folders in Drive listings only.",
+            "format": "int64",
+            "type": "integer"
+          },
           "kind": {
             "enum": [
               "folder",
@@ -7604,6 +7621,7 @@
             "type": "string"
           },
           "modified_at": {
+            "description": "File modification time. On folders in Drive listings, the newest time among the items directly inside.",
             "format": "date-time",
             "type": "string"
           },
@@ -10304,6 +10322,11 @@
             "description": "Stable type-prefixed Drive item ID.",
             "type": "string"
           },
+          "item_count": {
+            "description": "Number of items directly inside a folder, counted with the listing's hidden-file setting. Present on folders in Drive listings only.",
+            "format": "int64",
+            "type": "integer"
+          },
           "kind": {
             "enum": [
               "folder",
@@ -10315,6 +10338,7 @@
             "$ref": "#/components/schemas/LinkUpdateSummary"
           },
           "modified_at": {
+            "description": "File modification time. On folders in Drive listings, the newest time among the items directly inside.",
             "format": "date-time",
             "type": "string"
           },
