@@ -45,7 +45,9 @@ const narrowQuery = '(width < 1100px)';
 const phoneQuery = '(width < 768px)';
 
 export function NotesPage({ userID, search }: { userID: string; search: NoteSearchParams }) {
-  const { noteId: noteID } = useParams({ strict: false });
+  const { noteId: routeNoteID } = useParams({ strict: false });
+  // Recently deleted never shows a note beside it, even from a link that names one.
+  const noteID = search.in === 'deleted' ? undefined : routeNoteID;
   const navigate = useNavigate();
   const router = useRouter();
   const queryClient = useQueryClient();
@@ -147,8 +149,8 @@ export function NotesPage({ userID, search }: { userID: string; search: NoteSear
 
   // A link that opens a note inside Recently deleted shows the list alone.
   useEffect(() => {
-    if (deletedView && noteID) void navigate({ to: '/notes', search: { in: 'deleted' }, replace: true });
-  }, [deletedView, noteID, navigate]);
+    if (deletedView && routeNoteID) void navigate({ to: '/notes', search: { in: 'deleted' }, replace: true });
+  }, [deletedView, routeNoteID, navigate]);
 
   // The phone's screens are history entries, so the back buttons, the
   // browser's Back and the back gesture all return to the screen before.

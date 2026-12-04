@@ -339,6 +339,7 @@ test.describe('Notes and standalone Drive Markdown', () => {
     await page.goto('/notes?in=all');
     await page.getByRole('navigation', { name: 'Notes list' }).getByRole('link', { name: /^Keep/ }).click();
     await expect(page.getByTestId('note-path')).toHaveText('Notes/Keep.md');
+    const keepPath = new URL(page.url()).pathname;
     const opener = page.getByTestId('notes-folders-pane').getByRole('button', { name: 'Recently deleted' });
     await opener.click();
     await expect(page).toHaveURL(/\/notes\?in=deleted$/);
@@ -346,6 +347,11 @@ test.describe('Notes and standalone Drive Markdown', () => {
     await expect(page.getByTestId('note-editor-pane')).toHaveCount(0);
     await expect(page.locator('.notes-empty-surface').getByText('No note open')).toBeVisible();
     await expect(opener).toHaveAttribute('aria-current', 'true');
+    // So does a link that names a note inside Recently deleted.
+    await page.goto(`${keepPath}?in=deleted`);
+    await expect(page).toHaveURL(/\/notes\?in=deleted$/);
+    await expect(page.locator('.notes-empty-surface').getByText('No note open')).toBeVisible();
+    await expect(page.getByTestId('note-editor-pane')).toHaveCount(0);
     // New folder stays in reach; view options don't apply here.
     await expect(page.getByTestId('notes-folders-pane').getByRole('button', { name: /^New folder/ })).toBeVisible();
     await expect(page.getByRole('button', { name: 'View options' })).toHaveCount(0);
