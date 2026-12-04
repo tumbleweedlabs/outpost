@@ -1,4 +1,4 @@
-import { expect, openAddCalendarAccount, openCalendarConnection, openSyncInstanceSettings, post, test } from './instance';
+import { expect, openAddCalendarAccount, openCalendarConnection, openProviderCard, post, setUpProvider, test } from './instance';
 
 // The smoke Instance and the browser must never reach Google. The real
 // backend starts each sign-in; a page route reads the Google address it chose
@@ -26,27 +26,30 @@ test('sets up Google sign-in, handles a cancelled sign-in, and connects Google C
   const dialog = await openAddCalendarAccount(page);
   const accounts = dialog.getByRole('form', { name: 'Connect an account' });
   await accounts.getByRole('radio', { name: 'Google', exact: true }).check();
-  await expect(accounts.getByText('Google sign-in is not set up yet.')).toBeVisible();
+  await expect(accounts.getByText('Google sign-in is not set up yet. Ask an admin to set it up under Admin → Connected accounts & sync.')).toBeVisible();
   await expect(accounts.getByRole('button', { name: 'Continue to sign-in' })).toBeDisabled();
   await expect(accounts.getByLabel('App password')).toHaveCount(0);
   await dialog.getByRole('button', { name: 'Close' }).click();
 
   // Admin: Google's endpoints, the Calendar scope and the Contacts scope are filled in.
   const scopes = 'https://www.googleapis.com/auth/calendar https://www.googleapis.com/auth/contacts';
-  await openSyncInstanceSettings(page);
-  const oauth = page.getByRole('region', { name: 'Provider sign-in (OAuth)' });
-  await oauth.getByRole('button', { name: 'Add OAuth application' }).click();
-  await oauth.getByRole('radio', { name: 'Google' }).check();
-  await expect(oauth.getByLabel('Name shown to Users')).toHaveValue('Google');
-  await expect(oauth.getByLabel('Authorization URL')).toHaveValue('https://accounts.google.com/o/oauth2/v2/auth');
-  await expect(oauth.getByLabel('Token URL')).toHaveValue('https://oauth2.googleapis.com/token');
-  await expect(oauth.getByLabel('Scopes')).toHaveValue(scopes);
-  await expect(oauth.getByText('Keep contacts to offer Google Contacts', { exact: false })).toBeVisible();
-  await oauth.getByLabel('Client ID').fill('outpost-google.apps.googleusercontent.com');
-  await oauth.getByLabel('Client secret').fill('google smoke secret');
-  await oauth.getByRole('button', { name: 'Save OAuth application' }).click();
-  await expect(oauth.getByRole('list', { name: 'OAuth applications' })).toContainText('Google · Google · Client secret saved');
+  const { card, dialog: setup } = await setUpProvider(page, 'Google');
+  // Only the client ID and secret are needed; the rest waits under More options.
+  await expect(setup.getByLabel('Scopes')).toBeHidden();
+  await setup.getByText('More options').click();
+  await expect(setup.getByLabel('Name people see')).toHaveValue('Google');
+  await expect(setup.getByLabel('Authorization URL')).toHaveValue('https://accounts.google.com/o/oauth2/v2/auth');
+  await expect(setup.getByLabel('Token URL')).toHaveValue('https://oauth2.googleapis.com/token');
+  await expect(setup.getByLabel('Scopes')).toHaveValue(scopes);
+  await expect(setup.getByText('Keep contacts to offer Google Contacts', { exact: false })).toBeVisible();
+  await setup.getByLabel('Client ID').fill('outpost-google.apps.googleusercontent.com');
+  await setup.getByLabel('Client secret').fill('google smoke secret');
+  await setup.getByRole('button', { name: 'Save and turn on' }).click();
+  await expect(setup).toHaveCount(0);
+  await expect(card.getByTestId('provider-status')).toContainText('Sign in with Google is on');
+  await expect(card.getByTestId('provider-status')).toContainText('Client ID outpost-google.apps.googleusercontent.com');
   await expect(page.getByText('google smoke secret')).toHaveCount(0);
+  await page.goto('/settings/calendar-contacts');
 
   // A cancelled sign-in comes back through the real callback.
   await openAddCalendarAccount(page);
@@ -223,9 +226,7 @@ test('explains when Google webhooks are unavailable and shows their status on th
     email: 'google-webhooks@example.test',
     password: 'outpost Google webhooks password',
   });
-  await page.goto('/settings/sync-dav');
-  const settings = (await openSyncInstanceSettings(page)).getByRole('form', { name: 'Instance sync settings' });
-  const toggle = settings.getByRole('checkbox', { name: 'Instant updates from Google Calendar' });
+  const toggle = (await openProviderCard(page, 'Google')).getByRole('switch', { name: 'Instant updates from Google Calendar' });
   await expect(toggle).toBeDisabled();
   await expect(toggle).not.toBeChecked();
   await expect(toggle).toHaveAccessibleDescription(/Can't be turned on: OUTPOST_PUBLIC_URL must use HTTPS\./);
@@ -260,12 +261,11 @@ test('explains when Google webhooks are unavailable and shows their status on th
     }] } });
   });
   await page.reload();
-  await openSyncInstanceSettings(page);
   await expect(toggle).toBeEnabled();
-  await expect(toggle).toHaveAccessibleDescription(`Google tells Outpost when a Calendar changes, at ${address}. Outpost still checks on the polling schedule above.`);
+  await expect(toggle).toHaveAccessibleDescription(`Google tells Outpost when a calendar changes, at ${address}. Outpost still checks on its regular schedule too.`);
+  // The switch saves at once.
   await toggle.check();
-  await settings.getByRole('button', { name: 'Save sync settings' }).click();
-  await expect(settings.getByText('Sync settings saved.')).toBeVisible();
+  await expect(page.getByTestId('toast').filter({ hasText: 'Instant updates are on' })).toBeVisible();
   await expect(toggle).toBeChecked();
 
   const card = await openCalendarConnection(page, 'Google · jane@example.test');
