@@ -222,6 +222,9 @@ func (s *Service) finishOIDCFlow(ctx context.Context, input OIDCCallback, flow s
 		return OIDCResult{}, ErrOIDCFlow
 	}
 	if purpose == OIDCTest {
+		if err := oidcFreshAuthentication(flow, claims, now); err != nil {
+			return OIDCResult{}, err
+		}
 		return result, s.finishOIDCTest(ctx, p, token, claims, input.ClientIP, now)
 	}
 	var adminRevokedWorkspace string
@@ -299,14 +302,8 @@ func (s *Service) oidcFlowConfigHash(cfg *config.Config, purpose OIDCPurpose) st
 func (s *Service) finishOIDCStepUp(ctx context.Context, q *sqlcgen.Queries, cfg *config.Config, p *authctx.Principal,
 	flow sqlcgen.OidcFlow, token *oidc.IDToken, claims oidcClaims, clientIP string) (bool, error) {
 	now := s.clock.Now()
-	expires, err := parseTimestamp(flow.ExpiresAt)
-	if err != nil {
+	if err := oidcFreshAuthentication(flow, claims, now); err != nil {
 		return false, err
-	}
-	authenticatedAt := time.Unix(claims.AuthTime, 0)
-	if authenticatedAt.Before(expires.Add(-oidcFlowLifetime).Truncate(time.Second)) || authenticatedAt.After(now.Add(10*time.Second)) ||
-		now.Sub(authenticatedAt) >= StepUpWindow {
-		return false, ErrOIDCIdentity
 	}
 	if err := s.AuthorizeMutation(ctx, q, p, false, false); err != nil {
 		return false, err
@@ -326,6 +323,7 @@ func (s *Service) finishOIDCStepUp(ctx context.Context, q *sqlcgen.Queries, cfg 
 	if err != nil {
 		return false, err
 	}
+	authenticatedAt := time.Unix(claims.AuthTime, 0)
 	if authenticatedAt.After(now) {
 		authenticatedAt = now
 	}
@@ -621,6 +619,22 @@ func (s *Service) finishOIDCTest(ctx context.Context, p *authctx.Principal, toke
 	return nil
 }
 
+// oidcFreshAuthentication checks that the provider signed the person in
+// during this flow (auth_time), not from an older provider session that
+// ignored prompt=login and max_age=0.
+func oidcFreshAuthentication(flow sqlcgen.OidcFlow, claims oidcClaims, now time.Time) error {
+	expires, err := parseTimestamp(flow.ExpiresAt)
+	if err != nil {
+		return err
+	}
+	authenticatedAt := time.Unix(claims.AuthTime, 0)
+	if authenticatedAt.Before(expires.Add(-oidcFlowLifetime).Truncate(time.Second)) || authenticatedAt.After(now.Add(10*time.Second)) ||
+		now.Sub(authenticatedAt) >= StepUpWindow {
+		return ErrOIDCIdentity
+	}
+	return nil
+}
+
 // oidcTestFailure is where a failed Admin test sign-in returns: its own
 // return address with a short reason the Admin screen explains.
 func oidcTestFailure(next string, err error) string {
@@ -638,6 +652,10 @@ func oidcTestFailure(next string, err error) string {
 		u = &url.URL{Path: "/admin/sign-in"}
 	}
 	query := u.Query()
+	if query.Get("sso") == "" {
+		// The Admin screen explains a result only when sso names the step.
+		query.Set("sso", "tested")
+	}
 	query.Set(OIDCTestFailedParam, reason)
 	u.RawQuery = query.Encode()
 	return u.String()

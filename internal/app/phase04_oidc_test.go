@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"maps"
 	"math/big"
 	"net/http"
 	"net/http/httptest"
@@ -487,6 +488,12 @@ func TestOIDCButtonWaitsForAdminTestSignIn(t *testing.T) {
 	const back = "/admin/sign-in?sso=setup"
 	testPath := oidcAdminTest + "?" + url.Values{"next": {back}}.Encode()
 	claims := map[string]any{"sub": "owner", "email": owner.Email, "email_verified": true, "groups": []string{"members"}}
+	// fresh stamps a sign-in the provider did just now (auth_time), which
+	// every test sign-in needs.
+	fresh := func(c map[string]any) map[string]any {
+		c["auth_time"] = ti.Clock.Now().Unix()
+		return c
+	}
 
 	updateOIDC(t, ti, admin, map[string]any{"issuer": idp.server.URL, "client_id": "outpost",
 		"client_secret": oidcClientSecret, "display_name": "Example ID", "allowed_groups": []string{"members"}})
@@ -517,7 +524,7 @@ func TestOIDCButtonWaitsForAdminTestSignIn(t *testing.T) {
 	stepUpAccount(t, ti, admin, password)
 
 	// A passing test links the Admin and turns single sign-on on beside passwords.
-	resp, body = idp.finish(t, ti, idp.start(t, ti, testPath, admin), admin, claims)
+	resp, body = idp.finish(t, ti, idp.start(t, ti, testPath, admin), admin, fresh(claims))
 	assertAccountStatus(t, resp, body, http.StatusFound, "")
 	if got := resp.Header.Get("Location"); got != back {
 		t.Fatalf("passing test returned to %q", got)
@@ -549,7 +556,18 @@ func TestOIDCButtonWaitsForAdminTestSignIn(t *testing.T) {
 	if retest.url.Query().Get("prompt") != "login" || retest.url.Query().Get("max_age") != "0" {
 		t.Fatalf("test sign-in did not ask the provider for a fresh sign-in: %s", retest.url.RawQuery)
 	}
-	resp, body = idp.finish(t, ti, retest, admin, claims)
+	// A provider session from before the test does not pass it, even when the
+	// provider ignored prompt=login.
+	stale := maps.Clone(claims)
+	stale["auth_time"] = ti.Clock.Now().Add(-time.Hour).Unix()
+	resp, body = idp.finish(t, ti, retest, admin, stale)
+	assertAccountStatus(t, resp, body, http.StatusFound, "")
+	if got := resp.Header.Get("Location"); got != back+"&sso_error=provider" {
+		t.Fatalf("test with an old provider sign-in returned to %q", got)
+	}
+	assertOIDCOffered(t, ti, false)
+	retest = idp.start(t, ti, testPath, admin)
+	resp, body = idp.finish(t, ti, retest, admin, fresh(claims))
 	assertAccountStatus(t, resp, body, http.StatusFound, "")
 	assertOIDCOffered(t, ti, true)
 	stepUpAccount(t, ti, admin, password)
@@ -557,14 +575,14 @@ func TestOIDCButtonWaitsForAdminTestSignIn(t *testing.T) {
 	// With Admin groups synced, a test outside them fails: a real sign-in would
 	// take the Admin role away.
 	updateOIDC(t, ti, admin, map[string]any{"client_secret": oidcClientSecret, "sync_admin_groups": true, "admin_groups": []string{"admins"}})
-	resp, body = idp.finish(t, ti, idp.start(t, ti, testPath, admin), admin, claims)
+	resp, body = idp.finish(t, ti, idp.start(t, ti, testPath, admin), admin, fresh(claims))
 	assertAccountStatus(t, resp, body, http.StatusFound, "")
 	if got := resp.Header.Get("Location"); got != back+"&sso_error=denied" {
 		t.Fatalf("test outside the Admin groups returned to %q", got)
 	}
 	assertOIDCOffered(t, ti, false)
 	claims["groups"] = []string{"members", "admins"}
-	resp, body = idp.finish(t, ti, idp.start(t, ti, testPath, admin), admin, claims)
+	resp, body = idp.finish(t, ti, idp.start(t, ti, testPath, admin), admin, fresh(claims))
 	assertAccountStatus(t, resp, body, http.StatusFound, "")
 	assertOIDCOffered(t, ti, true)
 
@@ -572,10 +590,24 @@ func TestOIDCButtonWaitsForAdminTestSignIn(t *testing.T) {
 	updateOIDC(t, ti, admin, map[string]any{"login_mode": "built_in"})
 	updateOIDC(t, ti, admin, map[string]any{"login_mode": "hybrid"})
 	assertOIDCOffered(t, ti, false)
-	resp, body = idp.finish(t, ti, idp.start(t, ti, testPath, admin), admin, claims)
+	resp, body = idp.finish(t, ti, idp.start(t, ti, testPath, admin), admin, fresh(claims))
 	assertAccountStatus(t, resp, body, http.StatusFound, "")
 	assertOIDCOffered(t, ti, true)
 	updateOIDC(t, ti, admin, map[string]any{"login_mode": "oidc_only"})
+
+	// Untested with passwords off, the button stays; turning passwords back on
+	// would hide it from people with no password, so that waits for a test.
+	updateOIDC(t, ti, admin, map[string]any{"client_secret": oidcClientSecret})
+	assertOIDCOffered(t, ti, true)
+	resp, body = doJSONReq(t, ti, http.MethodPatch, oidcSettings, map[string]any{"login_mode": "hybrid"}, admin, sameOriginHeaders(ti))
+	assertAccountStatus(t, resp, body, http.StatusUnprocessableEntity, "validation_failed")
+
+	// A failed test started without a return address still tells Admin why.
+	resp, body = idp.finish(t, ti, idp.start(t, ti, oidcAdminTest, admin), admin, map[string]any{"sub": "someone-else", "email": "other@example.test"})
+	assertAccountStatus(t, resp, body, http.StatusFound, "")
+	if got := resp.Header.Get("Location"); got != "/admin/sign-in?sso=tested&sso_error=denied" {
+		t.Fatalf("failed test with no return address went to %q", got)
+	}
 }
 
 // assertOIDCOffered checks the sign-in page's view of single sign-on.
