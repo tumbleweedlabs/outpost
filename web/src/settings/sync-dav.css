@@ -54,8 +54,6 @@
   .sync-devices-actions { @apply flex flex-wrap items-center gap-x-4 gap-y-2; }
   .sync-devices-actions > button { @apply inline-flex items-center gap-1.5; }
 
-  .sync-admin > summary { @apply cursor-pointer font-semibold; }
-  .sync-admin[open] { @apply grid gap-3; }
 
   /* The Add account dialog. */
   .sync-connect-form[hidden] { display: none; }
