@@ -18,8 +18,29 @@
     color: var(--text-primary);
   }
 
+  /* Port sits beside Mail server at every size, so the step stays short on a phone. */
   .admin-smtp-host-port {
-    @apply grid min-w-0 gap-3 sm:grid-cols-[minmax(0,1fr)_7.5rem];
+    @apply grid min-w-0 grid-cols-[minmax(0,1fr)_5.5rem] gap-3 sm:grid-cols-[minmax(0,1fr)_7.5rem];
+  }
+
+  /* Mail server's hint must not stretch Port's input: labels at the top, inputs on one line at the bottom. */
+  .admin-smtp-host-port > .account-field {
+    align-content: space-between;
+  }
+
+  /* Phone, step 2: the main action full width with Back under it. The X closes the dialog. */
+  @media (width < 640px) {
+    .admin-dialog-footer[data-step="sender"] {
+      @apply flex-col-reverse flex-nowrap;
+    }
+
+    .admin-dialog-footer[data-step="sender"] > button {
+      @apply w-full;
+    }
+
+    .admin-dialog-footer[data-step="sender"] > .admin-dialog-cancel {
+      display: none;
+    }
   }
 
   .admin-smtp-login {
