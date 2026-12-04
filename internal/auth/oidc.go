@@ -34,7 +34,15 @@ const (
 	OIDCLink              OIDCPurpose = "link"
 	OIDCStepUp            OIDCPurpose = "step_up"
 	OIDCMasterKeyDownload OIDCPurpose = "master_key_download"
+	// OIDCTest is an Admin's test sign-in. It works before anyone else can
+	// use the provider, links the Admin's provider account, and on success
+	// clears the awaiting-test record and turns single sign-on on.
+	OIDCTest OIDCPurpose = "admin_test"
 )
+
+// OIDCTestFailedParam is added to an Admin test sign-in's return address when
+// the test fails, with a short reason: denied, conflict, provider or failed.
+const OIDCTestFailedParam = "sso_error"
 
 type OIDCStart struct {
 	URL, State, BrowserToken string
@@ -53,11 +61,18 @@ type OIDCResult struct {
 
 func (s *Service) BeginOIDC(ctx context.Context, purpose OIDCPurpose, p *authctx.Principal, next string) (OIDCStart, error) {
 	cfg := s.cfgFn()
-	if !cfg.OIDCEnabled() || !s.IsInitialized(ctx) {
+	if !oidcAvailableFor(cfg, purpose) || !s.IsInitialized(ctx) {
 		return OIDCStart{}, ErrOIDCDisabled
 	}
 	switch purpose {
 	case OIDCLogin:
+	case OIDCTest:
+		if p == nil || p.AuthKind != authctx.AuthKindSession {
+			return OIDCStart{}, authctx.ErrUnauthenticated
+		}
+		if err := s.AuthorizeMutation(ctx, s.store.Queries(), p, true, true); err != nil {
+			return OIDCStart{}, err
+		}
 	case OIDCLink, OIDCStepUp, OIDCMasterKeyDownload:
 		if p == nil || p.AuthKind != authctx.AuthKindSession {
 			return OIDCStart{}, authctx.ErrUnauthenticated
@@ -118,23 +133,42 @@ func (s *Service) BeginOIDC(ctx context.Context, purpose OIDCPurpose, p *authctx
 	return OIDCStart{URL: client.AuthCodeURL(state, options...), State: state, BrowserToken: browserToken, ExpiresAt: expires}, nil
 }
 
+// FinishOIDC completes a provider round trip. A failed Admin test sign-in
+// still returns a RedirectTo, back to the Admin screen with the reason, so the
+// Admin is not left on an error page.
 func (s *Service) FinishOIDC(ctx context.Context, input OIDCCallback) (OIDCResult, error) {
+	result, purpose, next, err := s.finishOIDC(ctx, input)
+	switch {
+	case err != nil && purpose == OIDCTest:
+		return OIDCResult{RedirectTo: oidcTestFailure(next, err)}, err
+	case err != nil:
+		return OIDCResult{}, err
+	}
+	return result, nil
+}
+
+func (s *Service) finishOIDC(ctx context.Context, input OIDCCallback) (OIDCResult, OIDCPurpose, string, error) {
 	if !ValidOpaqueToken(input.State) || !ValidOpaqueToken(input.BrowserToken) {
-		return OIDCResult{}, ErrOIDCFlow
+		return OIDCResult{}, "", "", ErrOIDCFlow
 	}
 	flow, err := s.store.WriteQueries().TakeOIDCFlow(ctx, sqlcgen.TakeOIDCFlowParams{
 		StateHash: hashOpaqueToken("oidc.state", input.State), BrowserHash: hashOpaqueToken("oidc.browser", input.BrowserToken),
 		Now: db.FormatTime(s.clock.Now()),
 	})
 	if errors.Is(err, sql.ErrNoRows) {
-		return OIDCResult{}, ErrOIDCFlow
+		return OIDCResult{}, "", "", ErrOIDCFlow
 	}
 	if err != nil {
-		return OIDCResult{}, err
+		return OIDCResult{}, "", "", err
 	}
+	result, err := s.finishOIDCFlow(ctx, input, flow)
+	return result, OIDCPurpose(flow.Purpose), flow.NextUrl, err
+}
+
+func (s *Service) finishOIDCFlow(ctx context.Context, input OIDCCallback, flow sqlcgen.OidcFlow) (OIDCResult, error) {
 	cfg := s.cfgFn()
 	purpose := OIDCPurpose(flow.Purpose)
-	if input.Code == "" || !cfg.OIDCEnabled() || flow.ConfigHash != s.oidcFlowConfigHash(cfg, purpose) {
+	if input.Code == "" || !oidcAvailableFor(cfg, purpose) || flow.ConfigHash != s.oidcFlowConfigHash(cfg, purpose) {
 		return OIDCResult{}, ErrOIDCFlow
 	}
 	p := input.Principal
@@ -178,6 +212,9 @@ func (s *Service) FinishOIDC(ctx context.Context, input OIDCCallback) (OIDCResul
 	defer s.settingsMu.Unlock()
 	if flow.ConfigHash != s.oidcFlowConfigHash(s.cfgFn(), purpose) {
 		return OIDCResult{}, ErrOIDCFlow
+	}
+	if purpose == OIDCTest {
+		return result, s.finishOIDCTest(ctx, p, token, input.ClientIP, now)
 	}
 	var adminRevokedWorkspace string
 	err = s.store.WriteTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
@@ -516,6 +553,81 @@ func (s *Service) OIDCLogoutURL(ctx context.Context, sessionID string) string {
 	query.Set("post_logout_redirect_uri", cfg.PublicURL+"/login")
 	destination.RawQuery = query.Encode()
 	return destination.String()
+}
+
+// oidcAvailableFor reports whether a flow for purpose may run: an Admin test
+// needs only a named provider, everything else needs single sign-on on.
+func oidcAvailableFor(cfg *config.Config, purpose OIDCPurpose) bool {
+	if purpose == OIDCTest {
+		return cfg.OIDCConfigured()
+	}
+	return cfg.OIDCEnabled()
+}
+
+// finishOIDCTest links the Admin's provider account, deletes the awaiting-test
+// record and, when single sign-on was off, turns it on alongside passwords.
+// The caller holds settingsMu.
+func (s *Service) finishOIDCTest(ctx context.Context, p *authctx.Principal, token *oidc.IDToken, clientIP string, now time.Time) error {
+	current := s.cfgFn()
+	changes := map[string]string{}
+	if mode, _ := current.Setting("auth.login_mode"); current.AuthLoginMode == "built_in" && !mode.Locked {
+		changes["auth.login_mode"] = "hybrid"
+	}
+	next, err := current.WithOperationalSettings(changes)
+	if err != nil {
+		return err
+	}
+	next = next.WithOIDCAwaitingTest(false)
+	err = s.store.WriteTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
+		if err := s.AuthorizeMutation(ctx, q, p, true, false); err != nil {
+			return err
+		}
+		if err := bindOIDCIdentity(ctx, q, p.UserID, p.WorkspaceID, token.Issuer, token.Subject, clientIP, now); err != nil {
+			return err
+		}
+		nowStr := db.FormatTime(now)
+		if err := q.DeleteSetting(ctx, config.OIDCAwaitingTestKey); err != nil {
+			return err
+		}
+		for key, value := range changes {
+			if err := q.UpsertSetting(ctx, sqlcgen.UpsertSettingParams{Key: key, Value: value, UpdatedAt: nowStr}); err != nil {
+				return err
+			}
+		}
+		return insertAuditLog(ctx, q, nowStr, auditEntry{
+			WorkspaceID: p.WorkspaceID, ActorType: "user", ActorID: p.UserID, ClientIP: clientIP,
+			Action: "admin.oidc_tested", TargetType: "instance", Metadata: map[string]any{"turned_on": len(changes) > 0},
+		})
+	})
+	if err != nil {
+		return err
+	}
+	if s.applyConfig != nil {
+		s.applyConfig(next)
+	}
+	return nil
+}
+
+// oidcTestFailure is where a failed Admin test sign-in returns: its own
+// return address with a short reason the Admin screen explains.
+func oidcTestFailure(next string, err error) string {
+	reason := "failed"
+	switch {
+	case errors.Is(err, ErrOIDCDisallowed):
+		reason = "denied"
+	case errors.Is(err, ErrOIDCConflict):
+		reason = "conflict"
+	case errors.Is(err, ErrOIDCProvider), errors.Is(err, ErrOIDCIdentity):
+		reason = "provider"
+	}
+	u, parseErr := url.Parse(next)
+	if parseErr != nil || next == "" {
+		u = &url.URL{Path: "/admin/sign-in"}
+	}
+	query := u.Query()
+	query.Set(OIDCTestFailedParam, reason)
+	u.RawQuery = query.Encode()
+	return u.String()
 }
 
 func oidcProviderHash(cfg *config.Config) string {

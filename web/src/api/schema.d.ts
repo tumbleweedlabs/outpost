@@ -477,6 +477,26 @@ export interface paths {
         patch: operations["patchOIDCSettings"];
         trace?: never;
     };
+    "/api/v1/admin/settings/oidc/test": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Start an Admin test sign-in with the OIDC provider
+         * @description Works once an issuer and client ID are saved, before anyone else can sign in with the provider. Success links the Admin's provider account, clears awaiting_test and, when login_mode is built_in, turns on hybrid. A failed test returns to next with an sso_error reason: denied, conflict, provider or failed.
+         */
+        post: operations["startOIDCTest"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/admin/settings/smtp": {
         parameters: {
             query?: never;
@@ -7184,6 +7204,8 @@ export interface components {
             admin_groups: string[] | null;
             allowed_groups: string[] | null;
             auto_link_email: boolean;
+            /** @description The provider changed in Admin since the last successful Admin test sign-in. Until a test passes, the sign-in page shows no single sign-on button, unless passwords are off (oidc_only). */
+            awaiting_test: boolean;
             client_id: string;
             client_secret_set: boolean;
             display_name: string;
@@ -11768,6 +11790,40 @@ export interface operations {
             };
             /** @description Bad Gateway */
             502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    startOIDCTest: {
+        parameters: {
+            query?: {
+                /** @description Same-origin path to return to after OIDC authentication. */
+                next?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    "Set-Cookie"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OidcStartOutputBody"];
+                };
+            };
+            /** @description Error */
+            default: {
                 headers: {
                     [name: string]: unknown;
                 };

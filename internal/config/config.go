@@ -554,6 +554,7 @@ type Config struct {
 	BootstrapAdminDisplayName  string
 
 	parsedPublicURL      *url.URL
+	oidcAwaitingTest     bool
 	trustedProxyPrefixes []netip.Prefix
 	resolved             map[string]ResolvedSetting
 	order                []string
@@ -666,6 +667,8 @@ func Resolve(in Input) (*Config, error) {
 			delete(cfg.workspaceLocalRoots, slug)
 		}
 	}
+
+	cfg.oidcAwaitingTest = in.DBSettings[OIDCAwaitingTestKey] == "true"
 
 	if err := cfg.validate(); err != nil {
 		return nil, err
