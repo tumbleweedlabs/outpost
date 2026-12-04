@@ -26,6 +26,23 @@
     @apply grid min-w-0 items-start gap-3 sm:grid-cols-2;
   }
 
+  .admin-smtp-signin {
+    @apply grid min-w-0 gap-3 rounded-md p-3;
+    border: 1px solid var(--border-hairline);
+  }
+
+  .admin-smtp-signin-switch {
+    @apply flex cursor-pointer items-center justify-between gap-3;
+  }
+
+  .admin-smtp-signin-switch > span:first-child {
+    @apply grid min-w-0 gap-0.5;
+  }
+
+  .admin-smtp-signin-label {
+    @apply text-sm font-medium;
+  }
+
   .admin-smtp-fieldset {
     @apply grid min-w-0 gap-2.5 rounded-md p-3;
     border: 1px solid var(--border-hairline);

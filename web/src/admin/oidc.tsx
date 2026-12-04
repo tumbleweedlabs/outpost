@@ -216,7 +216,7 @@ function SetupDialog({ settings, step, setStep, linked, locked, save, startTest,
           <div className="admin-step-body">
             <p>In your provider, create an app (it may be called a client or an application) for Outpost, and paste this
               address as its callback or redirect URL.</p>
-            <CopyValue label="Callback URL" value={settings.redirect_uri} />
+            <div className="admin-copy-inline"><CopyValue label="Callback URL" value={settings.redirect_uri} /></div>
           </div>
         )}
         {step === 'details' && (

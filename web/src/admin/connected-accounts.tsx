@@ -320,7 +320,7 @@ function AppDialog({ info, app, redirect, saved, close }: {
         {step === 'register' && (
           <div className="admin-step-body">
             <p>{info.register}</p>
-            <CopyValue label="Redirect URL" value={app?.redirect_uri ?? redirect} />
+            <div className="admin-copy-inline"><CopyValue label="Redirect URL" value={app?.redirect_uri ?? redirect} /></div>
           </div>
         )}
         {/* Kept in the form on both steps so Back keeps what was typed. */}
