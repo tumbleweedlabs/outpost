@@ -162,9 +162,16 @@ test('asks read-only Google accounts to reauthorize and creates Calendars on wri
 
   needsWriteAccess = false;
   await page.reload();
-  await expect(card.getByRole('list', { name: 'Calendars in Google' }).getByRole('listitem').filter({ hasText: 'Jane' })).toContainText('Following · Two-way sync');
+  await expect(card.getByRole('list', { name: 'Calendars in Google' }).getByRole('listitem').filter({ hasText: 'Jane' })
+    .getByText('Following', { exact: true })).toBeVisible();
   await expect(card.getByRole('switch', { name: 'Read only: Jane' })).toBeVisible();
   await expect(card.getByText('was signed in with read-only access')).toHaveCount(0);
+  // With nothing to fix, Reauthorize waits in the account's More menu.
+  await expect(card.getByRole('button', { name: 'Reauthorize' })).toHaveCount(0);
+  await card.getByRole('button', { name: 'More for Google' }).click();
+  await page.getByRole('menuitem', { name: 'Reauthorize' }).click();
+  await expect(card.getByRole('form', { name: 'Reauthorize Google' })).toBeVisible();
+  await card.getByRole('form', { name: 'Reauthorize Google' }).getByRole('button', { name: 'Cancel' }).click();
   let created: unknown;
   await page.route('**/api/v1/sync/connections/syc_google/calendars', async (route) => {
     created = route.request().postDataJSON();
