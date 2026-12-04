@@ -13,7 +13,7 @@ import { isIndexing } from './listing';
 import { folderPath, formatSize, listTime } from './views';
 import { ItemName } from './item-name';
 import { FileIcon } from './file-icon';
-import { fileKind, fileKindLabel } from './file-kind';
+import { fileKind, fileKindLabel, isFileKind } from './file-kind';
 import './drive.css';
 
 export type SearchResults = components['schemas']['SearchResults'];
@@ -98,6 +98,16 @@ export function HighlightedTextView({ value }: { value: HighlightedText }) {
         : <Fragment key={index}>{segment.text}</Fragment>)}
     </>
   );
+}
+
+/**
+ * A hit's kind as the file list words it. For a name the list cannot place,
+ * the search's own category, so the row agrees with the type filter.
+ */
+function hitKindLabel(hit: SearchHit) {
+  const kind = fileKind(hit);
+  if (kind !== 'other') return fileKindLabel(kind);
+  return isFileKind(hit.media_category) ? fileKindLabel(hit.media_category) : fileKindLabel('other');
 }
 
 /**
@@ -394,7 +404,7 @@ export function DriveSearchResults({ results, selection, contextActions, renderN
                   )}
                 </th>
                 <td className="drive-search-path">{pathLink(hit)}</td>
-                <td>{fileKindLabel(fileKind(hit))}</td>
+                <td>{hitKindLabel(hit)}</td>
                 <td>{hit.kind === 'file' || hit.in_trash ? formatSize(hit.size_bytes) : null}</td>
                 <td>{listTime(hit.in_trash ? hit.expires_at : hit.modified_at)}</td>
               </tr>
