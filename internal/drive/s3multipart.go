@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/xml"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/url"
@@ -149,8 +150,11 @@ func (c *s3Client) readMultipartResponse(ctx context.Context, op string, attempt
 		return uncertain, err
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode == http.StatusPreconditionFailed || resp.StatusCode == http.StatusConflict {
+	switch resp.StatusCode {
+	case http.StatusPreconditionFailed:
 		return uncertain, errS3Condition
+	case http.StatusConflict:
+		return uncertain, errS3Conflict
 	}
 	if resp.StatusCode != http.StatusOK {
 		return uncertain, parseS3Error(resp)
@@ -163,8 +167,13 @@ func (c *s3Client) readMultipartResponse(ctx context.Context, op string, attempt
 	return uncertain, nil
 }
 
+// errS3ConditionIgnored reports a provider that completed a multipart upload
+// its condition should have refused.
+var errS3ConditionIgnored = fmt.Errorf("%w: the S3 provider ignored a condition on multipart completion", ErrUnavailable)
+
 // Compatible services can honor object PUT conditions while ignoring them
 // on CompleteMultipartUpload. Verify both forms against a private probe key.
+// A provider that completes either upload returns errS3ConditionIgnored.
 func (c *s3Client) verifyMultipartConditions(ctx context.Context, key string, cleanupEnabled bool) error {
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
@@ -182,7 +191,11 @@ func (c *s3Client) verifyMultipartConditions(ctx context.Context, key string, cl
 	}
 	data := bytes.NewReader([]byte("outpost"))
 	for _, match := range []string{"", "outpost-condition-probe-nonexistent"} {
-		if err := c.putMultipart(ctx, key, data, data.Size(), match, nil); !errors.Is(err, errS3Condition) {
+		err := c.putMultipart(ctx, key, data, data.Size(), match, nil)
+		if err == nil {
+			return errS3ConditionIgnored
+		}
+		if !errors.Is(err, errS3Condition) {
 			return errors.Join(ErrUnavailable, err)
 		}
 	}

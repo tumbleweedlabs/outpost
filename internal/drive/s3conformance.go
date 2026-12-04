@@ -22,11 +22,42 @@ type s3WriteCheck struct {
 const (
 	s3VerifiedWrite uint32 = 1 << iota
 	s3VerifiedDelete
-	// s3NoConditionalWrites records that the provider refused If-Match or
-	// If-None-Match with 501 NotImplemented and passed the check without
-	// them. Writes then use the locked HeadObject compare (ADR-0006).
+	// s3NoConditionalWrites records that the write check found a provider
+	// that gets If-Match or If-None-Match wrong on a write (it answered 501
+	// NotImplemented, refused a write that named the current version, or
+	// carried out a write its condition should have refused) and that the
+	// provider passed the check without them. Writes then use the locked
+	// HeadObject compare (ADR-0006).
 	s3NoConditionalWrites
+	// s3NoMultipartConditions records that an upload found the provider
+	// completing a multipart upload its condition should have refused. It
+	// puts writes on the locked compare as s3NoConditionalWrites does. The
+	// write check does not test multipart completion, so a later check keeps
+	// this bit.
+	s3NoMultipartConditions
 )
+
+// s3LockedCompare holds the bits that put writes on the locked compare.
+const s3LockedCompare = s3NoConditionalWrites | s3NoMultipartConditions
+
+// store saves a write check's result and returns what is now held. It keeps
+// what an upload found. A check that did not verify writes says nothing about
+// conditions, so it also keeps the locked compare an earlier check found: a
+// write already under way must not go back to conditions the provider gets
+// wrong.
+func (c *s3WriteCheck) store(verified uint32) uint32 {
+	keep := s3NoMultipartConditions
+	if verified&s3VerifiedWrite == 0 {
+		keep = s3LockedCompare
+	}
+	for {
+		old := c.verified.Load()
+		kept := verified | old&keep
+		if c.verified.CompareAndSwap(old, kept) {
+			return kept
+		}
+	}
+}
 
 func (s *Service) s3Writable(ctx context.Context, target s3WorkspaceTarget) bool {
 	return s.s3VerifiedPermissions(ctx, target)&s3VerifiedWrite != 0
@@ -76,10 +107,12 @@ func (s *Service) s3VerifiedPermissions(ctx context.Context, target s3WorkspaceT
 	case target.permissions == s3Delete && errors.As(err, &failure) && failure.step.delete:
 		verified = s3VerifiedWrite
 	}
-	if verified != 0 && noConditions {
+	// A check that found a condition wrong and then failed still knows the
+	// provider gets conditions wrong.
+	if noConditions {
 		verified |= s3NoConditionalWrites
 	}
-	check.verified.Store(verified)
+	verified = check.store(verified)
 	check.expires = now.Add(time.Hour)
 	if err != nil {
 		check.expires = now.Add(5 * time.Minute)
@@ -146,13 +179,13 @@ func (s *Service) verifyS3Assignment(ctx context.Context, target s3WorkspaceTarg
 	if noConditions {
 		verified |= s3NoConditionalWrites
 	}
-	check.verified.Store(verified)
+	check.store(verified)
 	return nil
 }
 
 // probeS3Writes runs the write check with conditional requests. When the
-// provider refuses a condition with 501 NotImplemented, it runs the same check
-// again with the locked compare and reports noConditions.
+// provider gets a condition wrong, it runs the same check again with the
+// locked compare and reports noConditions.
 func (s *Service) probeS3Writes(ctx context.Context, target s3WorkspaceTarget) (noConditions bool, err error) {
 	deleteEnabled := target.permissions != s3Write
 	key := target.objectKey(".outpost/conditional-write")
@@ -161,11 +194,12 @@ func (s *Service) probeS3Writes(ctx context.Context, target s3WorkspaceTarget) (
 	}
 	client := s.newS3Client(target.cfg)
 	client.locks = &s.s3Locks
-	refused, err := checkS3Writes(ctx, client, key, deleteEnabled)
-	noConditions = refused != nil
+	wrong, err := checkS3Writes(ctx, client, key, deleteEnabled)
+	noConditions = wrong != nil
 	attrs := []any{"endpoint", target.cfg.Endpoint, "bucket", target.cfg.Bucket, "prefix", target.prefix}
-	if refused != nil {
-		attrs = append(attrs, "refused_step", refused.step.name, "refused_status", refused.status, "refused_code", refused.code)
+	if wrong != nil {
+		attrs = append(attrs, "condition_step", wrong.step.name, "condition_problem", wrong.conditionProblem(),
+			"condition_status", wrong.status, "condition_code", wrong.code)
 	}
 	var failure *s3CheckFailure
 	switch {
@@ -176,17 +210,19 @@ func (s *Service) probeS3Writes(ctx context.Context, target s3WorkspaceTarget) (
 	case err != nil:
 		s.logger.WarnContext(ctx, "S3 write check failed", append(attrs, "attempts", s3Attempts(err), "error", err)...)
 	case noConditions:
-		s.logger.InfoContext(ctx, "S3 provider refuses conditional writes; using locked compare-and-write", attrs...)
+		s.logger.InfoContext(ctx, "S3 provider gets conditional writes wrong; using locked compare-and-write", attrs...)
 	}
 	return noConditions, err
 }
 
-// checkS3Writes returns the conditional step the provider refused with 501
-// when it ran the check again with the locked compare, or nil.
+// checkS3Writes runs the write check. When the provider gets a condition
+// wrong, it runs the whole check again with the locked compare and returns
+// the step that showed it, with that second run's result. A provider that
+// handles conditions correctly returns nil and the first run's result.
 func checkS3Writes(ctx context.Context, client *s3Client, key string, deleteEnabled bool) (*s3CheckFailure, error) {
 	err := runS3WriteCheck(ctx, client, key, deleteEnabled)
 	var failure *s3CheckFailure
-	if !errors.As(err, &failure) || failure.problem != s3CheckUnsupported || !failure.step.conditional {
+	if !errors.As(err, &failure) || failure.conditionProblem() == "" || client.fallbackWrites() {
 		return nil, err
 	}
 	fallback := *client
@@ -232,6 +268,7 @@ const (
 	s3CheckUnsupported                       // 501 or NotImplemented
 	s3CheckIgnored                           // the provider accepted a request its condition should have refused
 	s3CheckMetadata                          // the object or its x-amz-meta header did not read back
+	s3CheckRefused                           // the provider refused a request that named the object's current version
 )
 
 // s3CheckFailure names the write-check step that failed and why. Its Admin
@@ -253,6 +290,23 @@ func (f *s3CheckFailure) check() string {
 	return "write"
 }
 
+// conditionProblem names how the provider got a conditional request wrong, the
+// case the locked compare exists for. It is empty for every other failure.
+func (f *s3CheckFailure) conditionProblem() string {
+	if !f.step.conditional {
+		return ""
+	}
+	switch f.problem {
+	case s3CheckUnsupported:
+		return "unsupported"
+	case s3CheckIgnored:
+		return "ignored"
+	case s3CheckRefused:
+		return "refused_current_version"
+	}
+	return ""
+}
+
 func (f *s3CheckFailure) adminMessage() string {
 	prefix := "Write check failed"
 	if f.step.delete {
@@ -266,8 +320,13 @@ func (f *s3CheckFailure) adminMessage() string {
 		return fmt.Sprintf("%s: the provider does not support the request (%s) Outpost sent to %s. Use a provider that supports PutObject, HeadObject and DeleteObject with x-amz-meta headers.",
 			prefix, f.httpStatus(), f.step.doing)
 	case s3CheckIgnored:
-		return fmt.Sprintf("%s: the provider %s. Use a provider that honors conditional writes or rejects them with HTTP 501 NotImplemented.",
+		// An Admin sees this only from the run with the locked compare: Outpost
+		// read the object before the write and the read missed it.
+		return fmt.Sprintf("%s: the provider %s, and reading the object first did not show Outpost the version it holds. Use a provider that returns an object's current version right after a write.",
 			prefix, f.step.ignored)
+	case s3CheckRefused:
+		return fmt.Sprintf("%s: the provider returned %s when Outpost tried to %s, although the request named the object's current version.",
+			prefix, f.httpStatus(), f.step.doing)
 	case s3CheckMetadata:
 		return fmt.Sprintf("%s: the provider did not return the object or its x-amz-meta-outpost-mutation header when Outpost tried to %s. Use a provider that keeps user metadata on objects.",
 			prefix, f.step.doing)
@@ -285,7 +344,7 @@ func (f *s3CheckFailure) httpStatus() string {
 	return fmt.Sprintf("HTTP %d %s", f.status, f.code)
 }
 
-func s3CheckError(step s3CheckStep, err error) error {
+func s3CheckError(step s3CheckStep, err error) *s3CheckFailure {
 	failure := &s3CheckFailure{step: step, cause: err}
 	var status *s3StatusError
 	switch {
@@ -299,6 +358,8 @@ func s3CheckError(step s3CheckStep, err error) error {
 		}
 	case errors.Is(err, errS3MutationMismatch), errors.Is(err, ErrNotFound):
 		failure.problem = s3CheckMetadata
+	case errors.Is(err, errS3Conflict):
+		failure.status = http.StatusConflict
 	case errors.Is(err, errS3Condition):
 		failure.status, failure.code = http.StatusPreconditionFailed, "PreconditionFailed"
 	}
@@ -316,9 +377,29 @@ func expectS3Refusal(step s3CheckStep, err error) error {
 		return nil
 	}
 	if err == nil {
-		return s3CheckMismatch(step, s3CheckIgnored, "request succeeded")
+		failure := &s3CheckFailure{step: step, problem: s3CheckIgnored, status: http.StatusOK, cause: errors.New("request succeeded")}
+		if step.delete {
+			failure.status = http.StatusNoContent
+		}
+		return failure
 	}
 	return s3CheckError(step, err)
+}
+
+// s3CheckWriteError explains a failed write that named etag as the object's
+// current version. A 412 is the provider's mistake when the key still serves
+// that version, and another writer's change when it does not. A 409 names
+// another operation on the key, which is no mistake. With the locked compare
+// Outpost made the comparison itself, so a refusal is never the provider's.
+func s3CheckWriteError(ctx context.Context, client *s3Client, step s3CheckStep, key, etag string, err error) error {
+	failure := s3CheckError(step, err)
+	if !errors.Is(err, errS3Condition) || errors.Is(err, errS3Conflict) || client.fallbackWrites() {
+		return failure
+	}
+	if meta, headErr := client.HeadObject(ctx, key); headErr == nil && meta.ETag == etag {
+		failure.problem = s3CheckRefused
+	}
+	return failure
 }
 
 func runS3WriteCheck(ctx context.Context, client *s3Client, key string, deleteEnabled bool) error {
@@ -336,8 +417,11 @@ func runS3WriteCheck(ctx context.Context, client *s3Client, key string, deleteEn
 	if err != nil {
 		return s3CheckError(s3StepRead, err)
 	}
-	if meta.ETag == "" || meta.Mutation == "" {
-		return s3CheckMismatch(s3StepRead, s3CheckMetadata, "ETag or mutation token missing")
+	// An object left by an earlier check may carry no mutation token: a
+	// provider that ignored a condition let a probe overwrite it. The replace
+	// below writes a token and reads it back, so the ETag is enough here.
+	if meta.ETag == "" {
+		return s3CheckMismatch(s3StepRead, s3CheckMetadata, "ETag missing")
 	}
 	cleanupETag := meta.ETag
 	if deleteEnabled {
@@ -361,7 +445,7 @@ func runS3WriteCheck(ctx context.Context, client *s3Client, key string, deleteEn
 	// to tell its own stored try from the object it replaces.
 	replaced := uuid.NewString()
 	if err := client.putObject(ctx, key, strings.NewReader(replaced), int64(len(replaced)), meta.ETag, replaced, ""); err != nil {
-		return s3CheckError(s3StepReplace, err)
+		return s3CheckWriteError(ctx, client, s3StepReplace, key, meta.ETag, err)
 	}
 	fresh, err := client.HeadObject(ctx, key)
 	if err != nil {
@@ -376,7 +460,7 @@ func runS3WriteCheck(ctx context.Context, client *s3Client, key string, deleteEn
 			return err
 		}
 		if err := client.deleteObject(ctx, key, fresh.ETag); err != nil {
-			return s3CheckError(s3StepDelete, err)
+			return s3CheckWriteError(ctx, client, s3StepDelete, key, fresh.ETag, err)
 		}
 		cleanupETag = ""
 	}

@@ -1266,7 +1266,9 @@ func TestDriveS3CopyTrashRestorePurgeAndRetention(t *testing.T) {
 	})
 }
 
-func TestDriveS3RequiresConditionalWriteConformance(t *testing.T) {
+// A provider that carries out a write whatever its condition says is not
+// refused: Outpost compares the object itself before each write (#458).
+func TestDriveS3IgnoredWriteConditionsUseTheLockedCompare(t *testing.T) {
 	t.Parallel()
 	const bucket = "ignore-conditions"
 	s3 := newFakeS3Server(t, s3TestAccessKey, s3TestSecretKey, s3TestRegion, bucket)
@@ -1301,13 +1303,31 @@ func TestDriveS3RequiresConditionalWriteConformance(t *testing.T) {
 	if err := json.Unmarshal(raw, &capabilities); err != nil {
 		t.Fatal(err)
 	}
-	if !capabilities.Drive.ReadOnly || capabilities.Features.DriveWrite || capabilities.Features.Uploads {
-		t.Fatalf("endpoint ignored conditions and was advertised as writable: %s", raw)
+	if capabilities.Drive.ReadOnly || !capabilities.Features.DriveWrite || !capabilities.Features.Uploads {
+		t.Fatalf("endpoint that ignores conditions was not made writable through the locked compare: %s", raw)
 	}
-	res, raw = uploadBytes(t, f.ti, uploadURL("", "Existing.md", ""), []byte("replace"), f.aliceCookie, sameOriginHeaders(f.ti))
-	assertAccountStatus(t, res, raw, http.StatusForbidden, "storage_read_only")
+	if logs := f.ti.Logs.String(); !strings.Contains(logs, "S3 provider gets conditional writes wrong") ||
+		!strings.Contains(logs, `"condition_step":"refuse_create_over_existing"`) || !strings.Contains(logs, `"condition_problem":"ignored"`) ||
+		!strings.Contains(logs, `"condition_status":200`) {
+		t.Fatalf("server log does not record the step that put writes on the locked compare:\n%s", logs)
+	}
 	if data, _ := s3.Object(bucket, "ws/Existing.md"); string(data) != "keep" {
-		t.Fatalf("probe or upload touched original bytes: %q", data)
+		t.Fatalf("probe touched original bytes: %q", data)
+	}
+
+	headers := sameOriginHeaders(f.ti)
+	upload := uploadURL("", "draft.md", "")
+	res, raw = uploadBytes(t, f.ti, upload, []byte("first"), f.aliceCookie, headers)
+	assertAccountStatus(t, res, raw, http.StatusCreated, "")
+	first := decodeIsolation[drive.UploadResult](t, raw)
+	// The provider would carry these out. Outpost refuses them before sending.
+	res, raw = uploadBytes(t, f.ti, upload, []byte("again"), f.aliceCookie, headers)
+	assertAccountStatus(t, res, raw, http.StatusConflict, "")
+	s3.Put(bucket, "ws/draft.md", []byte("external edit"), time.Time{})
+	res, raw = uploadBytes(t, f.ti, upload, []byte("stale"), f.aliceCookie, map[string]string{"Origin": f.ti.URL, "If-Match": first.ETag})
+	assertAccountStatus(t, res, raw, http.StatusPreconditionFailed, "version_conflict")
+	if data, _ := s3.Object(bucket, "ws/draft.md"); string(data) != "external edit" {
+		t.Fatalf("a stale upload replaced the object: %q", data)
 	}
 }
 
