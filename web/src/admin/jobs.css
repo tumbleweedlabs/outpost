@@ -237,7 +237,7 @@
   .admin-jobs-kind-code {
     @apply font-mono text-xs font-normal;
     color: var(--text-muted);
-    overflow-wrap: anywhere;
+    white-space: nowrap;
   }
 
   .admin-jobs-summary {
