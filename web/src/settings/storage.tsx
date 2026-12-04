@@ -151,8 +151,8 @@ export function UserStorageSettings({ userID }: { userID: string }) {
       <ActionError error={query.error} />
       {usage && (
         <>
-          <p className="storage-total"><strong>{formatSize(usage.total_bytes)}</strong> used
-            {usage.threshold_bytes > 0 && <span className="muted"> of {formatSize(usage.threshold_bytes)}</span>}</p>
+          <p className="storage-total" data-testid="storage-total"><strong>{formatSize(usage.total_bytes)}</strong> used
+            <span className="muted">{usage.threshold_bytes > 0 ? ` of ${formatSize(usage.threshold_bytes)}` : ' · Unlimited'}</span></p>
           <UsageBar usage={usage} showHidden={preferences?.show_hidden_files} />
           {usage.status === 'warning' && <p className="storage-warning">You’re close to your storage limit. You can keep uploading.</p>}
           {usage.status === 'exceeded' && <p className="storage-warning">You’ve reached your storage limit. You can keep uploading.</p>}
