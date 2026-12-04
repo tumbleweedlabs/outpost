@@ -815,7 +815,7 @@ test.describe('Notes and standalone Drive Markdown', () => {
     await search.pressSequentially('zebra');
     const results = page.getByRole('region', { name: 'Notes search results' });
     await expect(results.getByRole('link', { name: 'Target', exact: true })).toBeVisible();
-    await expect(page.getByTestId('notes-list-pane').getByRole('heading', { level: 2 })).PLACEHOLDER
+    await expect(page.locator('#notes-list-heading')).toHaveText('Search');
     await expect(list).toBeHidden();
     await expect(page.getByTestId('note-path')).toHaveText('Notes/Many/Note 01.md');
     expect(page.url().split('?')[0]).toBe(noteURL);
