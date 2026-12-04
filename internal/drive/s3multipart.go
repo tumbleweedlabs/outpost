@@ -150,8 +150,11 @@ func (c *s3Client) readMultipartResponse(ctx context.Context, op string, attempt
 		return uncertain, err
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode == http.StatusPreconditionFailed || resp.StatusCode == http.StatusConflict {
+	switch resp.StatusCode {
+	case http.StatusPreconditionFailed:
 		return uncertain, errS3Condition
+	case http.StatusConflict:
+		return uncertain, errS3Conflict
 	}
 	if resp.StatusCode != http.StatusOK {
 		return uncertain, parseS3Error(resp)

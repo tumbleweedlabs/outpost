@@ -20,9 +20,11 @@ A provider can get a conditional request wrong in three ways:
 
 In each case Outpost reruns the whole check with the compare-and-write fallback from ADR-0006, and uses that fallback for the assignment when the rerun passes. The rerun's result is the check's result, so a provider that also fails without conditions is still refused. The server log records the step that showed the problem, which of the three it was, and the provider's HTTP status and error code.
 
-A 412 is the provider's mistake only while the object still has the version the request named. Outpost reads the object again before deciding. When the version changed, another writer got there first, the refusal was right, and the check fails without the rerun. A 501 on a plain request also fails the check.
+A 412 is the provider's mistake only while the object still has the version the request named. Outpost reads the object again before deciding. When the version changed, another writer got there first, the refusal was right, and the check fails without the rerun. HTTP 409 means the provider saw another operation on the key, which is no mistake either, so it fails the check the same way. A 501 on a plain request also fails the check.
 
-The write check does not test multipart completion. Outpost tests that before an upload too large for one `PutObject` (5 GiB), against a reserved object under `.outpost/`. A provider that completes a multipart upload its condition should have refused (iDrive e2 does) moves the assignment to the same fallback. That finding is kept in memory beside the write check's result and lasts until Outpost restarts.
+A check that fails has not shown that conditions work. When an earlier check moved the assignment to the fallback, a failed one leaves it there, so a write already under way still compares versions itself.
+
+The write check does not test multipart completion. Outpost tests that before an upload too large for one `PutObject` (5 GiB), against a reserved object under `.outpost/`. A provider that completes a multipart upload its condition should have refused (iDrive e2 does) moves the assignment to the same fallback. That finding is kept in memory beside the write check's result and lasts until Outpost restarts. An upload that starts on the fallback completes on it, whatever a write check finds while its parts are sent.
 
 ## Tried and dropped
 
