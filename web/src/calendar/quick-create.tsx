@@ -98,7 +98,13 @@ export function QuickEventForm({ draft, calendars, format, pending, error, label
             onChange={(event) => update({ summary: event.currentTarget.value })} />
         </label>
         {pickDay ? <label>Date
-          <input type="date" required value={draft.day} onChange={(event) => { if (event.currentTarget.value) update({ day: event.currentTarget.value }); }} />
+          {/* Reads "Thu, Dec 3"; a tap opens the native picker. The real field shows when focused from the keyboard. */}
+          <span className="calendar-quick-date">
+            <span aria-hidden="true">{formatDate(draft.day, { weekday: 'short', month: 'short', day: 'numeric' })}</span>
+            <input type="date" required value={draft.day}
+              onClick={(event) => { try { event.currentTarget.showPicker(); } catch { /* the field still takes typing */ } }}
+              onChange={(event) => { if (event.currentTarget.value) update({ day: event.currentTarget.value }); }} />
+          </span>
         </label> : <p className="calendar-quick-day">{formatDate(draft.day, { weekday: 'long', month: 'long', day: 'numeric' })}</p>}
         {!draft.allDay && <div className="calendar-quick-times">
           <TimeField label="Start" minutes={draft.start} format={format} options={startSuggestions(format)} onChange={setStart} />

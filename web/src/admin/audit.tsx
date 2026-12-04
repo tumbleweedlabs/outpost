@@ -11,6 +11,7 @@ import { APIError, checkResponse, requireData } from '../api/result';
 import type { components } from '../api/schema';
 import { ActionError, Field, SelectField } from '../account/controls';
 import { DateTime } from '../account/pagination';
+import { useInvites } from './users';
 import './audit.css';
 
 type AuditEntry = components['schemas']['AdminAuditLogEntry'];
@@ -86,8 +87,13 @@ export function actorName(entry: AuditEntry) {
 }
 
 /** What it was done to, in words, or nothing when that adds no information. */
-export function targetName(entry: AuditEntry) {
+/** Who or what an entry was done to. Invites are named by the address they went to, when it is known. */
+export function targetName(entry: AuditEntry, inviteEmails?: ReadonlyMap<string, string>) {
   if (!entry.target_type) return entry.target_id ? 'Unknown' : '';
+  if (entry.target_type === 'invite' && entry.target_id) {
+    const email = inviteEmails?.get(entry.target_id);
+    if (email) return 'Invite for ' + email;
+  }
   if (entry.target_type === 'user' || entry.target_type === 'workspace') {
     return entry.target_name ?? (entry.target_id ? 'Deleted user' : '');
   }
@@ -137,6 +143,8 @@ export function AdminAudit({ userID }: { userID: string }) {
     setExportError(null);
   }, [action, actor, range.from, range.to]);
 
+  const invites = useInvites(userID);
+  const inviteEmails = useMemo(() => new Map((invites.data ?? []).map((invite) => [invite.id, invite.email])), [invites.data]);
   const query = useInfiniteQuery({
     queryKey: ['admin', 'audit-log', userID, timezone, filters],
     enabled: !rangeError,
@@ -220,16 +228,6 @@ export function AdminAudit({ userID }: { userID: string }) {
       <section className="admin-audit-panel" aria-labelledby="audit-title">
         <div className="admin-audit-header">
           <h2 id="audit-title">Audit log</h2>
-          <div className="admin-audit-export">
-            {(['csv', 'json'] as const).map((format) => (
-              <button key={format} type="button" className="secondary-button"
-                disabled={exportingFormat !== null || rangeError !== null || actorPending}
-                onClick={() => void exportEntries(format)}>
-                <Download size={14} aria-hidden="true" />
-                {exportingFormat === format ? `Exporting ${format.toUpperCase()}…` : `Export ${format.toUpperCase()}`}
-              </button>
-            ))}
-          </div>
         </div>
 
         <p className="muted">
@@ -270,6 +268,18 @@ export function AdminAudit({ userID }: { userID: string }) {
           </form>
         </search>
 
+        {/* Export sits under the filters: it exports what they show. */}
+        <div className="admin-audit-export">
+          {(['csv', 'json'] as const).map((format) => (
+            <button key={format} type="button" className="secondary-button"
+              disabled={exportingFormat !== null || rangeError !== null || actorPending}
+              onClick={() => void exportEntries(format)}>
+              <Download size={14} aria-hidden="true" />
+              {exportingFormat === format ? `Exporting ${format.toUpperCase()}…` : `Export ${format.toUpperCase()}`}
+            </button>
+          ))}
+        </div>
+
         <ActionError error={rangeError} />
         <ActionError error={query.error} />
         <ActionError error={exportError} />
@@ -285,7 +295,7 @@ export function AdminAudit({ userID }: { userID: string }) {
           <p className="admin-audit-empty muted">{filtered ? 'Nothing matches these filters.' : 'Nothing has been recorded yet.'}</p>
         ) : (
           <ol className="admin-audit-list" aria-label="Audit log entries" aria-busy={query.isFetching || undefined}>
-            {items.map((entry) => <AuditRow key={entry.id} entry={entry} />)}
+            {items.map((entry) => <AuditRow key={entry.id} entry={entry} inviteEmails={inviteEmails} />)}
           </ol>
         )}
 
@@ -305,9 +315,9 @@ export function AdminAudit({ userID }: { userID: string }) {
   );
 }
 
-function AuditRow({ entry }: { entry: AuditEntry }) {
+function AuditRow({ entry, inviteEmails }: { entry: AuditEntry; inviteEmails: ReadonlyMap<string, string> }) {
   const who = actorName(entry);
-  const target = targetName(entry);
+  const target = targetName(entry, inviteEmails);
   const showTarget = target && entry.target_type !== 'instance' && entry.target_id !== entry.actor_id;
   const metadata = entry.metadata && typeof entry.metadata === 'object' ? Object.entries(entry.metadata) : [];
   return (

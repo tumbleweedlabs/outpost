@@ -14,7 +14,8 @@
   }
   /* Search: a field in the toolbar, its results in a panel that floats over
      the grid. The grid keeps its size; when a picked event is under the
-     panel, the panel moves to the other side. */
+     panel, the panel moves to the other side. Nothing else moves it: as it
+     grows, it stops above the picked event and scrolls inside. */
   .calendar-workspace { position: relative; }
   .calendar-search-field {
     @apply relative flex min-w-0 items-center;
@@ -38,6 +39,7 @@
     transition: inset-inline-start 0.2s ease, inset-inline-end 0.2s ease;
     max-block-size: min(40rem, calc(100dvh - 9rem));
     overflow-y: auto;
+    overscroll-behavior: contain;
     background: var(--bg-elevated);
     border: 1px solid var(--border-hairline);
     box-shadow: var(--shadow-overlay);
@@ -74,7 +76,7 @@
   .calendar-search-series ul .calendar-search-pick[aria-current] { background: var(--selection-bg); }
   .calendar-search-pick:hover .calendar-search-title { text-decoration: underline; }
   .calendar-search-title { @apply font-medium; }
-  .calendar-search-repeat { @apply font-normal; color: var(--text-secondary); }
+  .calendar-search-next { white-space: nowrap; }
   .calendar-search-when { @apply text-xs tabular-nums; color: var(--text-primary); }
   .calendar-search-meta { @apply text-xs; color: var(--text-secondary); overflow-wrap: anywhere; }
   .calendar-search-meta .calendar-swatch { @apply me-1.5 inline-block align-baseline; }
@@ -108,8 +110,19 @@
   .calendar-date-button { @apply min-h-7 min-w-7 rounded-sm text-xs; }
   .calendar-mini .calendar-date-button { @apply w-full; }
   .calendar-date-button[data-outside], .calendar-month-day[data-outside] > button { color: var(--text-secondary); }
-  .calendar-mini [aria-selected="true"] > button { background: var(--accent); color: var(--accent-fg); }
-  .calendar-date-button[aria-current="date"] { font-weight: 700; text-decoration: underline; text-underline-offset: 0.25em; }
+  /* One meaning everywhere: a filled circle is today, a ring is the picked day. */
+  .calendar-date-button[aria-current="date"] { background: var(--accent); color: var(--accent-fg); font-weight: 700; }
+  .calendar-date-button[aria-current="date"]:hover { background: var(--accent); }
+  .calendar-mini [aria-selected="true"] > button, .calendar-month-day[data-picked] > .calendar-date-button {
+    box-shadow: inset 0 0 0 2px var(--accent);
+    font-weight: 700;
+  }
+  .calendar-mini [aria-selected="true"] > button:not([aria-current="date"]),
+  .calendar-month-day[data-picked] > .calendar-date-button:not([aria-current="date"]) { color: var(--accent-text); }
+  .calendar-mini [aria-selected="true"] > button[aria-current="date"],
+  .calendar-month-day[data-picked] > .calendar-date-button[aria-current="date"] {
+    box-shadow: 0 0 0 2px var(--bg-elevated), 0 0 0 4px var(--accent);
+  }
   .calendar-collection-row, .calendar-collection-row label { @apply flex min-w-0 items-center gap-2; }
   .calendar-collection-row { @apply justify-between; }
   .calendar-collection-row label { @apply min-h-7 cursor-pointer text-sm; }
@@ -144,7 +157,8 @@
   .calendar-editor label:has(input[type="checkbox"]) { @apply flex items-center gap-2; }
   .calendar-editor input[name="name"] { @apply w-full py-1.5; }
   .calendar-editor label:has(input[type="checkbox"]) { @apply min-h-8; }
-  .calendar-color-choice { @apply flex basis-full flex-wrap items-center gap-2.5; }
+  /* Room for the selection ring on every side, clear of a sheet's footer. */
+  .calendar-color-choice { @apply flex basis-full flex-wrap items-center gap-2.5; padding: 0.25rem 0.25rem 0.5rem; }
   .calendar-editor .calendar-color-choice legend { @apply mb-1.5 px-0 text-sm font-normal; }
   .calendar-color-swatch, .calendar-color-custom {
     @apply relative grid size-7 cursor-pointer place-items-center rounded-full;
@@ -273,9 +287,29 @@
   .calendar-event-popover .calendar-event-details { @apply text-sm; }
   .calendar-event-popover .calendar-event-details:empty { display: none; }
   .menu-item .calendar-swatch { flex: none; }
-  .calendar-zone-field { @apply grid min-w-0 gap-1; }
+  .calendar-zone-field { @apply relative grid min-w-0 gap-1; }
+  /* The matches float over the fields below instead of pushing them down. */
+  .calendar-zone-field > .calendar-zone-suggestions {
+    position: absolute;
+    inset-block-start: calc(100% + 0.25rem);
+    inset-inline: 0;
+    z-index: 3;
+    background: var(--bg-elevated);
+    box-shadow: var(--shadow-overlay);
+  }
   .calendar-quick-create { inline-size: min(22rem, calc(100vw - 1rem)); }
   .calendar-quick-create .calendar-quick-day { @apply text-sm; color: var(--text-secondary); margin-block: -0.25rem 0; }
+  .calendar-quick-date { @apply relative grid; }
+  .calendar-quick-date > span {
+    @apply flex items-center rounded px-2 py-1.5;
+    grid-area: 1 / 1;
+    border: 1px solid var(--border-hairline);
+    background: var(--bg-subtle);
+    pointer-events: none;
+  }
+  .calendar-event-fields .calendar-quick-date > input { grid-area: 1 / 1; opacity: 0; cursor: pointer; }
+  .calendar-quick-date:has(> input:focus-visible) > span { visibility: hidden; }
+  .calendar-event-fields .calendar-quick-date > input:focus-visible { opacity: 1; }
   .calendar-quick-times { @apply flex items-end gap-2; }
   .calendar-quick-times > label { flex: 1; }
   .calendar-quick-times > span { padding-block-end: 0.5rem; color: var(--text-secondary); }
@@ -335,7 +369,16 @@
   .calendar-month-day > .calendar-date-button { @apply justify-self-start; }
   .calendar-month-day[data-outside] { background: var(--bg-subtle); }
   .calendar-month-day[data-picked] { background: var(--selection-bg); }
-  .calendar-month-day[data-picked] > .calendar-date-button { background: var(--accent); color: var(--accent-fg); }
+  .calendar-month-day > .calendar-date-button { @apply rounded-full; }
+  .calendar-month-marks { @apply grid gap-0.5; }
+  .calendar-month-mark { @apply block h-1 rounded-full; background: var(--calendar-color); }
+  .calendar-month-more { @apply text-[0.625rem] leading-none font-medium tabular-nums; color: var(--text-secondary); }
+  .calendar-month-agenda { scroll-margin-block: 1rem calc(var(--tab-bar-size, 0px) + 5.5rem); }
+  @media (width < 768px) {
+    /* Bars instead of titles, so a week row needs only the date and three bars. */
+    .calendar-month-day { @apply min-h-14 gap-1 px-1 pt-1 pb-1.5; }
+    .calendar-month-day > .calendar-date-button { @apply min-h-6 min-w-6 justify-self-center; }
+  }
   .calendar-agenda { @apply space-y-4; }
   .calendar-agenda h3 { @apply flex items-baseline gap-2 py-2 text-sm font-semibold; border-block-end: 1px solid var(--border-hairline); }
   .calendar-agenda h3[aria-current="date"] { color: var(--accent-text); }
@@ -440,7 +483,14 @@
     .workspace:has(.calendar-time-scroll) { grid-template-rows: auto minmax(0, 1fr) auto; }
     /* The grid runs to the tab bar and the New event button floats over it. */
     .calendar-workspace.work-surface:has(> .calendar-time-scroll) { padding-block-end: 0; }
-    .calendar-workspace > .calendar-time-scroll { border-radius: 0; border-inline: 0; border-block-end: 0; margin-inline: -0.75rem; }
+    .calendar-workspace > .calendar-time-scroll {
+      border-radius: 0; border-inline: 0; border-block-end: 0; margin-inline: -0.75rem;
+      /* The last hour scrolls clear of the floating New event button. */
+      padding-block-end: 5.5rem;
+      /* Touch scrolling needs no bar, and its gutter left a blank strip on the right. */
+      scrollbar-gutter: auto;
+      scrollbar-width: none;
+    }
   }
 
   /* The phone layout: one header row, the calendars in a sheet, a floating

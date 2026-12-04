@@ -538,8 +538,8 @@ export function AdminSystem({ userID }: { userID: string }) {
               <div><dt>Uptime</dt><dd>{overview ? formatUptime(overview.uptime_seconds) : '—'}</dd></div>
               <div><dt>Processor</dt><dd>{latestReading ? formatPercent(latestReading.cpu_percent) : '—'}</dd></div>
               <div><dt>Resident memory</dt><dd>{latestReading ? formatSize(latestReading.rss_bytes) : '—'}</dd></div>
-              <div><dt>Go heap</dt><dd>{overview ? formatSize(overview.heap_alloc_bytes) : '—'}</dd></div>
-              <div><dt>Goroutines</dt><dd>{overview ? overview.goroutines.toLocaleString() : '—'}</dd></div>
+              <div><dt title="Go heap: memory the server's code is using right now">Memory in use</dt><dd>{overview ? formatSize(overview.heap_alloc_bytes) : '—'}</dd></div>
+              <div><dt title="Goroutines: tasks the server is running at once">Background tasks</dt><dd>{overview ? overview.goroutines.toLocaleString() : '—'}</dd></div>
             </dl>
           </article>
 
