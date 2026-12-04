@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Outlet, useNavigate, useParams, useRouter } from '@tanstack/react-router';
-import { BookOpen, ChevronDown, LayoutTemplate, SquarePen } from 'lucide-react';
+import { BookOpen, ChevronDown, ChevronLeft, LayoutTemplate, SquarePen } from 'lucide-react';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { apiClient } from '../api/client';
 import { preferencesQuery } from '../api/queries';
@@ -41,6 +41,8 @@ const notesPillar = pillars.find((pillar) => pillar.path === '/notes')!;
 
 /** Below this width the folders pane folds into a picker at the top of the note list. */
 const narrowQuery = '(width < 1100px)';
+/** Below this width Notes shows one screen at a time: folders, the list, or the note. */
+const phoneQuery = '(width < 768px)';
 
 export function NotesPage({ userID, search }: { userID: string; search: NoteSearchParams }) {
   const { noteId: noteID } = useParams({ strict: false });
@@ -49,6 +51,8 @@ export function NotesPage({ userID, search }: { userID: string; search: NoteSear
   const queryClient = useQueryClient();
   const { canWrite, canDelete, readOnly } = useDriveUploads();
   const narrow = useMediaQuery(narrowQuery);
+  const phone = useMediaQuery(phoneQuery);
+  const foldersScreen = phone && search.view === 'folders' && !noteID;
   // A note whose title gets focus once it opens: a new note, or one picked to rename.
   const [focusTitleID, setFocusTitleID] = useState<string | null>(null);
   const [rowFocus, setRowFocus] = useState<string>();
@@ -123,14 +127,64 @@ export function NotesPage({ userID, search }: { userID: string; search: NoteSear
 
   function showView(next: string | undefined) {
     setPickerOpen(false);
+    // A folder picked on the phone's folders screen opens its list, and Back
+    // from that list returns to the folders.
+    if (foldersScreen) fromFolders.current = true;
     void navigate({
       to: noteID ? '/notes/$noteId' : '/notes', params: noteID ? { noteId: noteID } : undefined,
       // A search scoped to "This folder" follows the newly chosen folder.
       // Recently deleted has no search, so it leaves any search behind.
       search: next === 'deleted' ? { in: next }
-        : { ...search, in: next, folder: search.folder && next !== 'all' ? next ?? root?.id : undefined },
+        : { ...search, view: undefined, in: next, folder: search.folder && next !== 'all' ? next ?? root?.id : undefined },
     });
   }
+
+  // The phone's screens are history entries, so the back buttons, the
+  // browser's Back and the back gesture all return to the screen before.
+  const fromFolders = useRef(false);
+  useEffect(() => {
+    if (foldersScreen) fromFolders.current = false;
+  }, [foldersScreen]);
+  function showFolders() {
+    if (fromFolders.current) router.history.back();
+    else void navigate({ to: '/notes', search: { ...search, view: 'folders' } });
+  }
+  // A note opened from the list goes back to it; one reached another way
+  // (a link, a reload) goes to its list.
+  const fromList = useRef(false);
+  const shownNote = useRef(noteID);
+  useEffect(() => {
+    if (noteID !== shownNote.current) fromList.current = !shownNote.current && Boolean(noteID);
+    shownNote.current = noteID;
+  }, [noteID]);
+  function backToList() {
+    if (fromList.current) router.history.back();
+    else void navigate({ to: '/notes', search });
+  }
+  // On a phone the page itself scrolls. The list keeps its place while a note
+  // or the folders are on screen, and those open at the top.
+  const phoneScreen = !phone ? undefined : noteID ? 'note' : foldersScreen ? 'folders' : 'list';
+  const listScrollY = useRef(0);
+  const shownScreen = useRef(phoneScreen);
+  useEffect(() => {
+    if (phoneScreen !== 'list') return;
+    const remember = () => {
+      if (shownScreen.current === 'list') listScrollY.current = window.scrollY;
+    };
+    window.addEventListener('scroll', remember, { passive: true });
+    return () => window.removeEventListener('scroll', remember);
+  }, [phoneScreen]);
+  useLayoutEffect(() => {
+    const was = shownScreen.current;
+    shownScreen.current = phoneScreen;
+    if (!was || was === phoneScreen) return;
+    const top = phoneScreen === 'list' ? listScrollY.current : 0;
+    window.scrollTo(0, top);
+    // The router puts the page at the top after each history step; put it
+    // back once that is done.
+    const frame = requestAnimationFrame(() => window.scrollTo(0, top));
+    return () => cancelAnimationFrame(frame);
+  }, [phoneScreen]);
 
   async function refresh() {
     await Promise.all([
@@ -450,7 +504,12 @@ export function NotesPage({ userID, search }: { userID: string; search: NoteSear
   const listPane = (
     <section className="notes-list-pane" aria-labelledby="notes-list-heading" data-testid="notes-list-pane">
       <header className="notes-list-header">
-        {narrow ? (
+        {phone ? <>
+          <button type="button" className="notes-phone-back" onClick={showFolders}>
+            <ChevronLeft size={20} aria-hidden="true" /><span>Folders</span>
+          </button>
+          <h2 id="notes-list-heading" className="notes-list-heading"><bdi>{title}</bdi></h2>
+        </> : narrow ? (
           <Popover label="Note folders" side="bottom" align="start" open={pickerOpen} onOpenChange={setPickerOpen}
             className="notes-folder-picker" testID="notes-folder-picker" trigger={
               <button type="button" className="notes-list-picker" aria-label={`Folders: ${title || 'Notes'}`}>
@@ -507,10 +566,18 @@ export function NotesPage({ userID, search }: { userID: string; search: NoteSear
   const noNotes = Boolean(root) && foldersQuery.isSuccess && totalCount === 0;
   return (
     <PillarLayout pillar={notesPillar} sidebar={narrow ? undefined : folderPane}>
-      <div className="notes-workspace" data-note-open={noteID ? true : undefined}>
-        {listPane}
+      <div className="notes-workspace" data-note-open={noteID ? true : undefined} data-phone-screen={phoneScreen}>
+        {foldersScreen ? (
+          <section className="notes-phone-folders" aria-labelledby="notes-folders-heading">
+            <header className="notes-list-header">
+              <h2 id="notes-folders-heading" className="notes-list-heading">Notes</h2>
+            </header>
+            {folderPane}
+          </section>
+        ) : listPane}
         {noteID ? (
           <NoteEditorPane key={noteID} userID={userID} itemID={noteID} surface="notes" onOpen={revealNote} highlight={search.q}
+            back={phone ? { label: deletedView ? 'Recently deleted' : searching ? 'Search' : title || 'Notes', onBack: backToList } : undefined}
             autoFocusTitle={focusTitleID === noteID} onTitleFocused={() => setFocusTitleID(null)} handleRef={editor}
             menu={(doc) => menuFor(doc, listed(doc.id)?.pinned ?? false, false)} />
         ) : (
