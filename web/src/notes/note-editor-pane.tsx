@@ -2,18 +2,27 @@ import { useDriveCapabilities } from '../drive/uploads';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link, useBlocker, useNavigate } from '@tanstack/react-router';
 import type { EditorView } from '@codemirror/view';
-import { AlertTriangle, ArrowLeft, Check, Copy, FolderInput, RotateCcw } from 'lucide-react';
-import { lazy, Suspense, useCallback, useEffect, useEffectEvent, useId, useRef, useState, type FormEvent, type KeyboardEvent } from 'react';
+import { AlertTriangle, ArrowLeft, Check, ChevronLeft, Copy, Folder, RotateCcw, Trash2 } from 'lucide-react';
+import {
+  lazy, Suspense, useCallback, useEffect, useEffectEvent, useId, useImperativeHandle, useRef, useState,
+  type FormEvent, type KeyboardEvent, type RefObject,
+} from 'react';
 import { APIError } from '../api/result';
+import { IconButton } from '../components/ui/icon-button';
 import { preferencesQuery } from '../api/queries';
-import { DriveOrganizeDialog, runDriveAction } from '../drive/organize';
 import { toMarkdownFilename, type NoteDocument } from './api';
 import { useNoteSession } from './use-note-session';
 import { NoteConflictDiff } from './note-conflict-diff';
+import { leadingHeading, leadingHeadingRange } from './frontmatter';
+import { NoteMenuButton, type NoteMenuActions } from './note-actions';
+import { moveNoteWithUndo, NoteMoveDialog } from './move-dialog';
 import type { EditorMode } from './editor-buffer';
 import { NoteTemplateDialog } from './templates';
 import '../drive/drive.css';
 import './notes.css';
+
+/** Names Outpost gives a note nobody has titled yet: the field shows them as an empty "Untitled". */
+const placeholderTitle = /^Untitled(?: \d+)?$/;
 
 const MarkdownEditor = lazy(() => import('./markdown-editor').then((m) => ({ default: m.MarkdownEditor })));
 
@@ -37,14 +46,30 @@ function legacyCopyText(text: string): boolean {
   }
 }
 
+/** What the Notes page can ask of the open note. */
+export interface NoteEditorHandle {
+  /** Saves pending edits; false when they could not be saved. */
+  flush: () => Promise<boolean>;
+  /** Puts the cursor in the title (or the heading that is the title), selected, to rename it. */
+  focusTitle: () => void;
+  openMove: () => void;
+}
+
 export interface NoteEditorPaneProps {
   userID: string;
   itemID: string;
   surface: 'notes' | 'drive';
   backFolder?: string;
+  /** On a phone, the way back to the list, named for it. */
+  back?: { label: string; onBack: () => void };
   autoFocusTitle?: boolean;
   onTitleFocused?: () => void;
   onOpen?: (note: NoteDocument) => void;
+  /** A Notes search to mark in the note's text. */
+  highlight?: string;
+  /** The note's ⋯ menu and the toolbar's Delete button, read each time the menu opens. */
+  menu?: (doc: NoteDocument) => NoteMenuActions;
+  handleRef?: RefObject<NoteEditorHandle | null>;
 }
 
 export function NoteEditorPane({
@@ -52,9 +77,13 @@ export function NoteEditorPane({
   itemID,
   surface,
   backFolder,
+  back,
   autoFocusTitle = false,
   onTitleFocused,
   onOpen,
+  highlight,
+  menu,
+  handleRef,
 }: NoteEditorPaneProps) {
   const queryClient = useQueryClient();
   const navigate = useNavigate();
@@ -64,7 +93,6 @@ export function NoteEditorPane({
   const { doc, problem, working } = session;
   const [mode, setMode] = useState<EditorMode>('styled');
   const [moveOpen, setMoveOpen] = useState(false);
-  const [moveNotice, setMoveNotice] = useState('');
   const { data: prefs } = useQuery(preferencesQuery(userID));
   const [insertTemplate, setInsertTemplate] = useState<(source: string) => void>();
   const openTemplate = useCallback((insert: (source: string) => void) => {
@@ -72,6 +100,25 @@ export function NoteEditorPane({
   }, []);
 
   const [titleValue, setTitleValue] = useState('');
+  const [infoSlot, setInfoSlot] = useState<HTMLSpanElement | null>(null);
+  const [formatSlot, setFormatSlot] = useState<HTMLDivElement | null>(null);
+  // When the body opens with `# <note title>`, that heading is the title: the
+  // title field hides and editing the heading renames the file.
+  // `synced` is the heading text the file name last matched; only an edit away from it renames.
+  const [bodyTitle, setBodyTitle] = useState<{ id: string; heading: string | null; synced: string }>();
+  const titleInBody = bodyTitle?.id === itemID && bodyTitle.heading !== null;
+  // The editor reports its leading heading once it has loaded, so this also says the body is ready.
+  const [editorReady, setEditorReady] = useState(false);
+  const [menuActions, setMenuActions] = useState<NoteMenuActions>();
+  const onLeadingHeading = useCallback((heading: string | null) => {
+    setEditorReady(true);
+    setBodyTitle((previous) => {
+      if (previous?.id === itemID) return previous.heading === heading ? previous : { ...previous, heading };
+      return heading !== null && heading === docTitleRef.current ? { id: itemID, heading, synced: heading } : previous;
+    });
+  }, [itemID]);
+  const docTitleRef = useRef<string | undefined>(undefined);
+  docTitleRef.current = doc?.title;
   const [renameError, setRenameError] = useState('');
   const [confirmation, setConfirmation] = useState<{ kind: 'reload' } | { kind: 'overwrite'; etag: string } | null>(null);
   const [confirmError, setConfirmError] = useState('');
@@ -88,12 +135,14 @@ export function NoteEditorPane({
   const stayButtonRef = useRef<HTMLButtonElement | null>(null);
 
   const titleID = useId();
+  const pathID = useId();
   const titleErrorID = useId();
   const confirmationTitleID = useId();
   const leaveDialogTitleID = useId();
 
+  const shownTitle = (title: string | undefined) => title === undefined || placeholderTitle.test(title) ? '' : title;
   useEffect(() => {
-    setTitleValue(doc?.title ?? '');
+    setTitleValue(shownTitle(doc?.title));
     setRenameError('');
   }, [doc?.title]);
 
@@ -122,12 +171,34 @@ export function NoteEditorPane({
     }
   }, [doc, surface, backFolder, problem, working]);
 
-  useEffect(() => {
-    if (!autoFocusTitle || !doc) return;
+  function focusTitle() {
+    const view = editorViewRef.current;
+    // The heading that is the title: select its text, without the `#` marks.
+    const heading = titleInBody && view ? leadingHeadingRange(view.state.doc.toString()) : null;
+    if (view && heading) {
+      view.dispatch({ selection: { anchor: heading.from, head: heading.to }, scrollIntoView: true });
+      view.focus();
+      return;
+    }
     titleInputRef.current?.focus();
     titleInputRef.current?.select();
+  }
+
+  useImperativeHandle(handleRef, () => ({
+    flush: async () => {
+      await session.flushSave();
+      return !session.pending() && !session.dirty();
+    },
+    focusTitle,
+    openMove: () => setMoveOpen(true),
+  }));
+
+  useEffect(() => {
+    // Wait for the body, so a title that lives in the body's heading is the one focused.
+    if (!autoFocusTitle || !doc || !editorReady) return;
+    focusTitle();
     onTitleFocused?.();
-  }, [autoFocusTitle, doc, onTitleFocused]);
+  }, [autoFocusTitle, doc, editorReady, onTitleFocused]);
 
   useEffect(() => () => clearTimeout(copyTimerRef.current), []);
 
@@ -156,13 +227,18 @@ export function NoteEditorPane({
 
   async function commitRename(focusBodyAfter = false) {
     if (!canDelete || !doc || problem || session.offline) return;
+    if (!titleValue.trim() && placeholderTitle.test(doc.title)) {
+      setRenameError('');
+      if (focusBodyAfter) editorViewRef.current?.focus();
+      return;
+    }
     const nextFileName = toMarkdownFilename(titleValue);
     if (!nextFileName) {
       setRenameError('Enter a note title.');
       return;
     }
     if (nextFileName === doc.name) {
-      setTitleValue(doc.title);
+      setTitleValue(shownTitle(doc.title));
       setRenameError('');
       if (focusBodyAfter) editorViewRef.current?.focus();
       return;
@@ -170,6 +246,29 @@ export function NoteEditorPane({
     setRenameError('');
     try {
       if (await session.rename(nextFileName) && focusBodyAfter) editorViewRef.current?.focus();
+    } catch (error) {
+      setRenameError(error instanceof APIError ? error.message : 'Could not rename this note.');
+    }
+  }
+
+  async function renameFromHeading() {
+    if (bodyTitle?.id !== itemID) return;
+    const { synced } = bodyTitle;
+    // Read the heading from the editor itself: the reported one can lag the last keystroke.
+    const view = editorViewRef.current;
+    const heading = view ? leadingHeading(view.state.doc.toString()) : bodyTitle.heading;
+    // Only a heading the user edited renames, so a rename made elsewhere (Drive) is never undone.
+    if (!heading?.trim() || heading === synced || !canDelete || !doc || problem || session.offline) return;
+    const nextFileName = toMarkdownFilename(heading);
+    if (!nextFileName || nextFileName === doc.name) return;
+    try {
+      // Save the body first, so a rename that rewrites links in this note doesn't collide with an unsaved draft.
+      await session.flushSave();
+      if (session.dirty() || session.pending()) return;
+      if (await session.rename(nextFileName)) {
+        setBodyTitle((previous) => previous?.id === itemID ? { ...previous, synced: heading } : previous);
+      }
+      setRenameError('');
     } catch (error) {
       setRenameError(error instanceof APIError ? error.message : 'Could not rename this note.');
     }
@@ -183,7 +282,7 @@ export function NoteEditorPane({
   const handleTitleKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
     if (event.key === 'Escape') {
       event.preventDefault();
-      setTitleValue(doc?.title ?? '');
+      setTitleValue(shownTitle(doc?.title));
       setRenameError('');
       editorViewRef.current?.focus();
     }
@@ -258,13 +357,18 @@ export function NoteEditorPane({
     ]);
   }
 
-  async function moveNote(destination?: string) {
+  async function moveNote(destination: string | undefined, destinationName?: string) {
     if (!doc) return;
     await session.flushSave();
     if (session.pending() || session.dirty() || problem) throw new Error('Finish saving the note before moving it.');
-    setMoveNotice(await runDriveAction({ kind: 'move', items: [doc] }, destination));
-    session.refresh();
-    void refreshLocations();
+    // The note stays open: its new path shows once the session reloads it.
+    await moveNoteWithUndo({
+      note: doc, destination, destinationName,
+      after: () => {
+        session.refresh();
+        void refreshLocations();
+      },
+    });
   }
 
   const backTarget = doc?.parent_id || undefined;
@@ -276,6 +380,13 @@ export function NoteEditorPane({
   if (!doc || (missing && !recovering)) {
     return (
       <section className="work-surface notes-editor-surface" aria-label="Markdown editor">
+        {back && (
+          <div className="notes-drive-bar">
+            <button type="button" className="notes-phone-back" onClick={back.onBack}>
+              <ChevronLeft size={20} aria-hidden="true" /><span><span className="sr-only">Back to </span><bdi>{back.label}</bdi></span>
+            </button>
+          </div>
+        )}
         {surface === 'drive' && (
           <div className="notes-drive-bar">
             <Link to="/drive" search={{ folder: backFolder }} className="drive-back">
@@ -302,26 +413,42 @@ export function NoteEditorPane({
     <section className="work-surface notes-editor-surface" aria-label={doc.title} data-testid="note-editor-pane">
       <header className="notes-editor-header">
         <div className="notes-editor-meta">
+          {back && (
+            <button type="button" className="notes-phone-back" onClick={back.onBack}>
+              <ChevronLeft size={20} aria-hidden="true" /><span><span className="sr-only">Back to </span><bdi>{back.label}</bdi></span>
+            </button>
+          )}
           {surface === 'drive' && (
             <Link to="/drive" search={{ folder: backTarget }} className="notes-back-link">
               <ArrowLeft size={15} aria-hidden="true" />Back to folder
             </Link>
           )}
-          <span className="notes-editor-path" data-testid="note-path"><bdi>{doc.path}</bdi></span>
-          <span className="notes-move-status" role="status">{moveNotice}</span>
+          {surface === 'notes' && canDelete ? (
+            <button type="button" className="notes-folder-chip" aria-describedby={pathID}
+              aria-label={`Move note (in ${folderName(doc.path)})`}
+              disabled={working || Boolean(problem) || session.offline}
+              title="Move note" onClick={() => setMoveOpen(true)}>
+              <Folder size={14} aria-hidden="true" /><bdi>{folderName(doc.path)}</bdi>
+            </button>
+          ) : (
+            <span className="notes-folder-chip" aria-describedby={pathID}>
+              <Folder size={14} aria-hidden="true" /><bdi>{folderName(doc.path)}</bdi>
+            </span>
+          )}
+          <span id={pathID} className="sr-only" data-testid="note-path"><bdi>{doc.path}</bdi></span>
         </div>
 
+        <div ref={setFormatSlot} className="notes-format-slot" />
+
         <div className="notes-editor-controls">
-          <span className="notes-save-status" role="status" data-testid="note-save-status">
+          <span className="notes-save-status" role="status" data-testid="note-save-status"
+            data-alert={problem || session.offline ? true : undefined}>
             {problem ? 'Autosave paused' : session.offline
               ? session.dirty() && session.local === 'stored' ? 'Offline · saved locally' : 'Offline'
               : session.status === 'saving' ? 'Saving…' : session.notice || (session.status === 'saved' ? 'Saved' : '')}
           </span>
           <div role="toolbar" aria-label="Note editor controls" className="notes-toolbar">
-            {surface === 'notes' && canDelete && <button type="button" className="icon-button" aria-label="Move note" title="Move note"
-              disabled={working || Boolean(problem) || session.offline} onClick={() => { setMoveNotice(''); setMoveOpen(true); }}>
-              <FolderInput size={17} aria-hidden="true" />
-            </button>}
+            <span ref={setInfoSlot} className="notes-info-slot" />
             <div role="group" aria-label="Editor mode" className="notes-mode-group">
               <button
                 type="button"
@@ -342,12 +469,18 @@ export function NoteEditorPane({
                 Raw
               </button>
             </div>
+            {menu && <>
+              {canDelete && menu(doc).remove && <IconButton icon={Trash2} label="Delete note" className="notes-delete-button"
+                disabled={working || session.offline} onClick={() => menu(doc).remove?.()} />}
+              <NoteMenuButton title={doc.title} className="notes-editor-menu"
+                actions={{ ...(menuActions ?? menu(doc)), ...(back ? { mode: { value: mode, set: setMode } } : {}) }}
+                onOpenChange={(open) => { if (open) setMenuActions(menu(doc)); }} />
+            </>}
           </div>
         </div>
       </header>
 
-      {moveOpen && <DriveOrganizeDialog userID={userID} action={{ kind: 'move', items: [doc] }}
-        close={() => setMoveOpen(false)} refresh={refreshLocations} submit={async (_, destination) => moveNote(destination)} />}
+      {moveOpen && <NoteMoveDialog userID={userID} note={doc} close={() => setMoveOpen(false)} move={moveNote} />}
 
       {problem && (
         <div className="notes-conflict-banner" data-testid={conflict ? 'note-conflict-banner' : 'note-deleted-banner'}>
@@ -410,8 +543,11 @@ export function NoteEditorPane({
         <p className="notes-error-banner" role="alert">This browser could not store a recovery draft. Keep this note open until it saves.</p>
       )}
 
-      <div className="notes-editor-column">
-        <form className="notes-title-form" onSubmit={handleTitleSubmit}>
+      <div className="notes-editor-column" data-title-in-body={titleInBody || undefined}
+        onBlur={(event) => {
+          if (titleInBody && !event.currentTarget.contains(event.relatedTarget)) void renameFromHeading();
+        }}>
+        <form className="notes-title-form" onSubmit={handleTitleSubmit} hidden={titleInBody}>
           <label htmlFor={titleID} className="sr-only">Note title</label>
           <input
             ref={titleInputRef}
@@ -433,12 +569,13 @@ export function NoteEditorPane({
             onBlur={() => void commitRename(false)}
             onKeyDown={handleTitleKeyDown}
           />
-          {renameError && (
+          {renameError && !titleInBody && (
             <p id={titleErrorID} className="notes-title-error" role="alert">
               {renameError}
             </p>
           )}
         </form>
+        {renameError && titleInBody && <p className="notes-title-error" role="alert">{renameError}</p>}
 
         <Suspense fallback={<p className="notes-editor-status" role="status">Loading editor…</p>}>
           <MarkdownEditor
@@ -452,6 +589,10 @@ export function NoteEditorPane({
             onToggleMode={toggleMode}
             editorViewRef={editorViewRef}
             openTemplate={prefs?.notes_templates_folder_id ? openTemplate : undefined}
+            infoSlot={infoSlot}
+            formatSlot={formatSlot}
+            onLeadingHeading={onLeadingHeading}
+            highlight={highlight}
           />
         </Suspense>
       </div>
@@ -519,4 +660,11 @@ export function NoteEditorPane({
       </dialog>
     </section>
   );
+}
+
+function folderName(path: string) {
+  const slash = path.lastIndexOf('/');
+  if (slash < 0) return 'Drive';
+  const parent = path.slice(0, slash);
+  return parent.slice(parent.lastIndexOf('/') + 1);
 }

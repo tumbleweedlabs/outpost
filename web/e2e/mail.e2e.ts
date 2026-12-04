@@ -34,7 +34,7 @@ test('renders Email screen in Right Split with synced Inbox, links to /settings/
   await page.getByTestId('mail-settings-link').click();
   await expect(page).toHaveURL(origin + '/settings/mail');
   await expect(page.getByTestId('mail-settings')).toBeVisible();
-  await expect(page.getByRole('heading', { name: 'Mail', level: 2, exact: true })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Mail', level: 1, exact: true })).toBeVisible();
 
   // Connect a real Local bridge Mail Account with two messages and verify Right Split on /mail.
   await fakeMail.deliverMessage({
@@ -103,7 +103,7 @@ test('stacks Email list and reading pane below 768px', async ({ page, context, o
   await expect(readingPane.getByRole('heading', { name: 'Weekend cabin checklist & arrival times', exact: true })).toBeVisible();
 
   // Back button returns to the message list.
-  await readingPane.getByRole('button', { name: 'Back to list', exact: true }).click();
+  await readingPane.getByRole('button', { name: /^Back to / }).click();
   await expect(listPane).toBeVisible();
   await expect(readingPane).toBeHidden();
 });
@@ -128,7 +128,7 @@ test('names the Email controls in the sidebar, list, message and composer, and o
 
   // The sidebar is a named landmark, and the search field has a label.
   await expect(sidebar.getByRole('navigation', { name: 'Mail Accounts' })).toBeVisible();
-  const search = page.getByRole('searchbox', { name: 'Search Email' });
+  const search = page.getByRole('searchbox', { name: 'Search mail' });
   await expect(search).toBeVisible();
 
   // / focuses search, Tab reaches the message, and Enter opens it. The

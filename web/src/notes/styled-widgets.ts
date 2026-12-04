@@ -158,3 +158,21 @@ export class CalloutLabel extends WidgetType {
     return false;
   }
 }
+
+/** A list marker in Styled mode: a bullet glyph, or the item's number. */
+export class ListMarkWidget extends WidgetType {
+  constructor(readonly text: string) {
+    super();
+  }
+
+  eq(other: ListMarkWidget) {
+    return this.text === other.text;
+  }
+
+  toDOM(view: EditorView) {
+    const mark = view.dom.ownerDocument.createElement('span');
+    mark.className = this.text === '•' ? 'cm-styled-list-mark cm-styled-bullet' : 'cm-styled-list-mark cm-styled-number';
+    mark.textContent = this.text;
+    return mark;
+  }
+}

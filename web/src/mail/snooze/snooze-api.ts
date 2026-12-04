@@ -2,6 +2,7 @@ import { keepPreviousData, useMutation, useQuery, useQueryClient, type QueryClie
 import { apiClient } from '../../api/client';
 import { requireData } from '../../api/result';
 import { mailFoldersKey, type MailFolder, type MailView } from '../api';
+import type { MovedMessage } from '../undo';
 
 /** Folder roles whose mail can be snoozed: not Sent, Drafts, Trash or Spam. */
 export function snoozeAllowed(folderRole: string | undefined): boolean {
@@ -47,8 +48,10 @@ export function useMailSnooze(userID: string) {
   const queryClient = useQueryClient();
   return useMutation({
     mutationFn: async (req: SnoozeRequest) => {
+      const moved: MovedMessage[] = [];
+      const snoozed: string[] = [];
       for (const batch of batches(req.rowIDs)) {
-        requireData(
+        const result = requireData(
           await apiClient.POST('/api/v1/mail/snoozes', {
             body: {
               ...splitRows(batch),
@@ -58,7 +61,10 @@ export function useMailSnooze(userID: string) {
             },
           }),
         );
+        moved.push(...(result.moved ?? []));
+        snoozed.push(...(result.message_ids ?? []));
       }
+      return { moved, snoozed };
     },
     onSettled: () => refreshMail(queryClient, userID),
   });

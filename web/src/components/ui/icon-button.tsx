@@ -1,0 +1,109 @@
+/*
+ * IconButton: an icon button whose tooltip shows its label and shortcut.
+ *
+ *   <IconButton icon={Archive} label="Archive" shortcut="e" onClick={archive} />
+ *   <IconButton icon={Trash2} label="Delete" tone="danger" onClick={remove} />
+ *
+ * The label is always the button's accessible name. Inside an
+ * `<IconToolbar>`, the label also shows beside the icon whenever the toolbar
+ * is wide enough (a container query, `labels="auto"`), and hides again when
+ * it is not; it never wraps under the icon. `labels="always"` or "never"
+ * fixes it. Outside a toolbar the label shows in the tooltip only.
+ *
+ *   <IconToolbar label="Message actions">
+ *     <IconButton icon={Reply} label="Reply" shortcut="r" onClick={reply} />
+ *     ...
+ *   </IconToolbar>
+ *
+ * The toolbar fills the free space of its row (it is a size container, so it
+ * cannot size itself from its buttons): put it in a flex or grid row.
+ *
+ * `shortcut` takes a registry binding (see KeyChips) and is shown, not
+ * bound: register the key itself with useShortcuts. Other button props
+ * (`disabled`, `aria-pressed`, `data-testid`, a ref) pass through. To open a
+ * Menu or Popover from one, pass the IconButton as that component's trigger.
+ */
+import { Tooltip } from '@base-ui/react/tooltip';
+import type { LucideIcon } from 'lucide-react';
+import type { ComponentPropsWithRef, ReactElement, ReactNode } from 'react';
+import { KeyChips } from './key-chips';
+import './icon-button.css';
+
+interface IconButtonProps extends Omit<ComponentPropsWithRef<'button'>, 'children'> {
+  icon: LucideIcon;
+  label: string;
+  shortcut?: string;
+  tone?: 'default' | 'danger';
+  /** Icon size in pixels. */
+  size?: number;
+}
+
+export function IconButton({ icon: Icon, label, shortcut, tone = 'default', size = 17, className, type = 'button', disabled, ...props }: IconButtonProps) {
+  return (
+    <Tooltip.Root>
+      <Tooltip.Trigger
+        // The trigger's own `disabled` only turns the tooltip off, so the
+        // button gets it directly.
+        render={<button type={type} disabled={disabled} />}
+        {...props}
+        className={'ui-icon-button' + (className ? ' ' + className : '')}
+        data-tone={tone}
+        aria-label={props['aria-label'] ?? label}>
+        <Icon size={size} aria-hidden="true" />
+        <span className="ui-icon-button-label" aria-hidden="true">{label}</span>
+      </Tooltip.Trigger>
+      <Tooltip.Portal>
+        <Tooltip.Positioner sideOffset={6} className="ui-tooltip-positioner">
+          <Tooltip.Popup className="ui-tooltip">
+            <span>{label}</span>
+            {shortcut && <KeyChips binding={shortcut} />}
+          </Tooltip.Popup>
+        </Tooltip.Positioner>
+      </Tooltip.Portal>
+    </Tooltip.Root>
+  );
+}
+
+/** A row of IconButtons that shows their labels when it has room. */
+export function IconToolbar({ label, labels = 'auto', className, children }: {
+  label: string;
+  labels?: 'auto' | 'always' | 'never';
+  className?: string;
+  children: ReactNode;
+}) {
+  return (
+    <div role="group" aria-label={label} className={'ui-icon-toolbar' + (className ? ' ' + className : '')} data-labels={labels}>
+      {children}
+    </div>
+  );
+}
+
+/** Shares one hover delay between neighbouring tooltips; mount once near the root. */
+export const TooltipProvider = Tooltip.Provider;
+
+/**
+ * The same tooltip around any one focusable element, such as a link:
+ *   <Tip label="Mail" shortcut="g m" side="right"><Link ... /></Tip>
+ * `disabled` turns it off, for example while a visible label says the same.
+ */
+export function Tip({ label, shortcut, side = 'top', disabled = false, children }: {
+  label: string;
+  shortcut?: string;
+  side?: 'top' | 'right' | 'bottom' | 'left';
+  disabled?: boolean;
+  children: ReactElement;
+}) {
+  return (
+    <Tooltip.Root disabled={disabled}>
+      <Tooltip.Trigger render={children} />
+      <Tooltip.Portal>
+        <Tooltip.Positioner side={side} sideOffset={side === 'top' || side === 'bottom' ? 6 : 8} className="ui-tooltip-positioner">
+          <Tooltip.Popup className="ui-tooltip">
+            <span>{label}</span>
+            {shortcut && <KeyChips binding={shortcut} />}
+          </Tooltip.Popup>
+        </Tooltip.Positioner>
+      </Tooltip.Portal>
+    </Tooltip.Root>
+  );
+}

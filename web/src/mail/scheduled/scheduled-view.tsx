@@ -1,6 +1,6 @@
 import { useQueryClient } from '@tanstack/react-query';
 import { CalendarClock, FileEdit, Send } from 'lucide-react';
-import { useState } from 'react';
+import { useState, type ReactNode } from 'react';
 import type { MailAccount } from '../api';
 import { outboxKey, sendNow, undoAndReopen } from '../outbox/outbox';
 import { formatScheduledTime } from '../time-presets';
@@ -108,10 +108,16 @@ export function ScheduledView({
   userID,
   accounts,
   zone,
+  search,
+  mailboxes,
 }: {
   userID: string;
   accounts: MailAccount[];
   zone: string;
+  /** The Search mail field, at the end of the header. */
+  search?: ReactNode;
+  /** On a phone, the way back to the mailboxes, at the start of the header. */
+  mailboxes?: ReactNode;
 }) {
   const query = useScheduledMessages(userID);
   const pages = query.data?.pages ?? [];
@@ -122,12 +128,14 @@ export function ScheduledView({
   return (
     <section className="mail-list-pane scheduled-pane" aria-label="Scheduled" data-testid="mail-scheduled-view">
       <header className="mail-list-header">
+        {mailboxes}
         <div className="mail-list-title">
           <h2>Scheduled</h2>
           <span className="mail-list-count" data-testid="mail-scheduled-count">
             {total ?? ''}
           </span>
         </div>
+        {search && <div className="mail-list-search-slot">{search}</div>}
       </header>
       <div className="scheduled-scroll">
         {query.isPending ? (

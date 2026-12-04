@@ -1,0 +1,18 @@
+@reference "../styles.css";
+
+/* Settings -> Notes: selects side by side, and each folder as a row with its buttons. */
+@layer components.settings {
+  .notes-settings-fields { @apply flex flex-wrap gap-3; }
+  .notes-settings-fields > .account-field { flex: 1 1 13rem; min-inline-size: 0; }
+  .notes-settings-fields .setting-name, .notes-folder-rows + .account-form .setting-name { @apply text-sm; }
+
+  .notes-folder-rows { @apply grid; }
+  .notes-folder-row {
+    @apply flex flex-wrap items-center justify-between gap-x-4 gap-y-2 py-2.5;
+  }
+  .notes-folder-row + .notes-folder-row { border-block-start: 1px solid var(--border-hairline); }
+  .notes-folder-row-text { @apply grid min-w-0 gap-0.5 text-sm; flex: 1 1 14rem; }
+  .notes-folder-row-text .setting-name { @apply font-medium; }
+  .notes-folder-row-text bdi { overflow-wrap: anywhere; }
+  .notes-folder-row-actions { @apply flex shrink-0 gap-2; }
+}

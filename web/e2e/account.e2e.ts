@@ -1,24 +1,4 @@
-import { createHmac } from 'node:crypto';
-import { admin, blockExternalRequests, expect, post, profile, regularUser, test } from './instance';
-
-// Outpost accepts the adjacent time steps. Use the next step for login so the
-// enrollment code isn't reused and the smoke never has to wait for a rollover.
-const timeStep = () => Math.floor(Date.now() / 30_000);
-
-function totp(secret: string, step: number) {
-  const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
-  const bits = Array.from(secret, (char) => {
-    const digit = alphabet.indexOf(char);
-    if (digit < 0) throw new Error('Expected an unpadded base32 enrollment secret');
-    return digit.toString(2).padStart(5, '0');
-  }).join('');
-  const key = Buffer.from((bits.match(/.{8}/g) ?? []).map((byte) => parseInt(byte, 2)));
-  const counter = Buffer.alloc(8);
-  counter.writeBigUInt64BE(BigInt(step));
-  const digest = createHmac('sha1', key).update(counter).digest();
-  const offset = digest.readUInt8(digest.length - 1) & 15;
-  return ((digest.readUInt32BE(offset) & 0x7fff_ffff) % 1_000_000).toString().padStart(6, '0');
-}
+import { admin, blockExternalRequests, expect, post, profile, regularUser, test, timeStep, totp } from './instance';
 
 test('first-run setup and TOTP sign-in through the embedded SPA', async ({ page, context, origin }) => {
   await page.goto('/setup');
@@ -50,7 +30,7 @@ test('first-run setup and TOTP sign-in through the embedded SPA', async ({ page,
   await codeField.fill(totp(enrollment.secret, loginStep));
   await page.getByRole('button', { name: 'Verify code', exact: true }).click();
   await expect(page).toHaveURL(origin + '/notes');
-  await expect(page.getByRole('heading', { name: 'Notes', exact: true })).toBeVisible();
+  await expect(page.getByRole('heading', { level: 1, name: 'Notes', exact: true })).toBeVisible();
   expect(await profile(page)).toMatchObject({ email: admin.email, totp_enabled: true });
 });
 
@@ -68,14 +48,14 @@ test('isolated Workspaces and shell behavior on deep-link reload', async ({ page
     await expect(page.getByTestId('admin-nav')).toBeVisible();
     const appearance = { theme: 'cobalt', mode: 'dark', surface: 'flat' };
     for (const [key, value] of Object.entries(appearance)) {
-      await page.getByTestId('appearance-' + key).selectOption(value);
+      await page.getByTestId('appearance-' + key).locator(`input[value="${value}"]`).check();
       await expect(page.locator('html')).toHaveAttribute('data-' + key, value);
     }
 
     const adminProfile = await profile(page);
     const userPage = await userContext.newPage();
     await userPage.goto('/settings');
-    await expect(userPage.getByTestId('appearance-theme')).toHaveValue('graphite');
+    await expect(userPage.getByTestId('appearance-theme').getByRole('radio', { name: 'Graphite' })).toBeChecked();
     await expect(userPage.getByTestId('admin-nav')).toHaveCount(0);
     const otherUser = await profile(userPage);
     expect(adminProfile).toMatchObject({ email: admin.email, is_admin: true });
@@ -102,7 +82,7 @@ test('isolated Workspaces and shell behavior on deep-link reload', async ({ page
     expect(await preferences.json()).toMatchObject({ theme: 'graphite', mode: 'system', surface: 'inset' });
 
     await page.goto('/notes');
-    await expect(page.getByRole('heading', { name: 'Notes', exact: true })).toBeVisible();
+    await expect(page.getByRole('heading', { level: 1, name: 'Notes', exact: true })).toBeVisible();
     await page.keyboard.press('ControlOrMeta+k');
     await expect(page.getByTestId('command-palette')).toBeVisible();
     await expect(page.getByTestId('command-input')).toBeFocused();
@@ -120,7 +100,7 @@ test('isolated Workspaces and shell behavior on deep-link reload', async ({ page
     expect(documentResponse?.headers()['content-type']).toContain('text/html');
     expect(await page.evaluate(() => Reflect.get(window, 'appearanceAtDOMContentLoaded'))).toEqual(appearance);
     await expect(page).toHaveURL(origin + '/notes');
-    await expect(page.getByRole('heading', { name: 'Notes', exact: true })).toBeVisible();
+    await expect(page.getByRole('heading', { level: 1, name: 'Notes', exact: true })).toBeVisible();
     const adminPreferences = await page.request.get('/api/v1/me/preferences');
     await expect(adminPreferences).toBeOK();
     expect(await adminPreferences.json()).toMatchObject(appearance);
@@ -134,10 +114,10 @@ test('DAV settings provide copyable credentials for live discovery', async ({ pa
   await post(context, origin, '/auth/setup', admin);
   const credential = await post<{ password: string }>(context, origin, '/me/app-passwords', { label: 'Calendar client' });
 
-  await page.goto('/settings/security');
-  const settings = page.getByRole('region', { name: 'App Passwords' });
-  const urlField = settings.getByRole('textbox', { name: 'DAV server URL' });
-  const usernameField = settings.getByRole('textbox', { name: 'DAV username' });
+  await page.goto('/settings/calendar-contacts');
+  const settings = page.getByRole('region', { name: 'Use on other devices' });
+  const urlField = settings.getByRole('textbox', { name: 'Server URL' });
+  const usernameField = settings.getByRole('textbox', { name: 'Username' });
   await expect(urlField).toHaveValue(/^http:\/\/127\.0\.0\.1\/dav\/admin-[a-f0-9]{12}\/$/);
   const serverURL = new URL(await urlField.inputValue());
   const username = await usernameField.inputValue();

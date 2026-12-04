@@ -23,7 +23,8 @@ const contactSearchPath = "/api/v1/contacts/search"
 
 type contactSearchHit struct {
 	ID            string
-	AddressBookID string                `json:"address_book_id"`
+	AddressBookID string `json:"address_book_id"`
+	Organization  string
 	NameHighlight drive.HighlightedText `json:"name_highlight"`
 	Snippet       *drive.HighlightedText
 }
@@ -80,6 +81,9 @@ func TestContactSearchLiveCard(t *testing.T) {
 		if page.TotalCount != 1 || len(page.Items) != 1 || page.Items[0].ID != card.ID {
 			t.Fatalf("%q did not find the new Contact: %+v", term, page)
 		}
+	}
+	if hit := searchContactsHTTP(t, f, url.Values{"q": {"elodi"}}).Items[0]; hit.Organization != "Aster Labs" {
+		t.Fatalf("hit company: %+v", hit)
 	}
 	name := searchContactsHTTP(t, f, url.Values{"q": {"elodi"}}).Items[0].NameHighlight
 	if name.Text != "Élodie Example" || len(name.Spans) != 1 || name.Spans[0] != (drive.HighlightSpan{Start: 0, End: 6}) {

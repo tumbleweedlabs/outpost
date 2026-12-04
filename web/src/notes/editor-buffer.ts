@@ -109,6 +109,7 @@ const protectHiddenFrontmatter = EditorState.changeFilter.of((transaction) => {
 
 export function createStyledExtension(openTemplate?: OpenTemplatePicker): Extension {
   return [
+    styledTheme,
     styledMarkdown,
     styledActions(openTemplate),
     attachmentWidgets,
@@ -119,8 +120,20 @@ export function createStyledExtension(openTemplate?: OpenTemplatePicker): Extens
   ];
 }
 
+// CodeMirror's own base theme sets a monospace font outside our CSS layers, so
+// the font for each mode is set here, where it outranks that default.
+const styledTheme = EditorView.theme({
+  '.cm-scroller': { fontFamily: 'var(--font-sans)', fontSize: '0.96875rem', lineHeight: '1.7' },
+  // Writing, not code: no bar behind the line the cursor is on.
+  '.cm-activeLine': { backgroundColor: 'transparent' },
+});
+const rawTheme = EditorView.theme({
+  '.cm-scroller': { fontFamily: 'var(--font-mono)', fontSize: '0.875rem', lineHeight: '1.65' },
+});
+
 export function createRawExtension(): Extension {
   return [
+    rawTheme,
     lineNumbers(),
     autocompletion({ override: [completeWikilink], interactionDelay: 0 }),
     EditorView.editorAttributes.of({ class: 'outpost-cm-raw' }),
@@ -198,6 +211,9 @@ export function createMarkdownEditorState({
 
   const text = Text.of(doc.split(lineSeparator));
   const yamlEnd = mode === 'styled' ? findFrontmatterEndLine(text) : 0;
-  const anchor = yamlEnd > 0 && yamlEnd < text.lines ? text.line(yamlEnd + 1).from : 0;
+  let first = yamlEnd > 0 && yamlEnd < text.lines ? yamlEnd + 1 : 1;
+  // A leading `# Title` is the note's title: start below it, so its marker stays hidden.
+  if (mode === 'styled' && first < text.lines && /^ {0,3}#[ \t]/.test(text.line(first).text)) first++;
+  const anchor = text.line(first).from;
   return EditorState.create({ doc: text, selection: { anchor }, extensions });
 }

@@ -67,6 +67,10 @@
     border-block-end: 1px solid var(--border-hairline);
   }
 
+  .compose-field[hidden] {
+    display: none;
+  }
+
   .compose-field-label {
     @apply w-14 shrink-0 text-sm;
     color: var(--text-muted);
@@ -119,6 +123,14 @@
   }
 
   .compose-copy-toggles { @apply flex shrink-0 gap-1 py-2; }
+
+  /* On a phone the toggles stack, so the To chips keep their width. */
+  @media (width < 768px) {
+    .compose-copy-toggles {
+      @apply flex-wrap justify-end gap-y-1.5;
+      max-inline-size: 7.5rem;
+    }
+  }
 
   .compose-copy-toggle {
     @apply rounded px-1.5 text-sm;
@@ -218,6 +230,27 @@
   }
 
   .compose-status[data-error] { color: var(--status-err); }
+
+  /* Phones and touch screens: the Send shortcut hint goes, the formatting
+     row scrolls sideways in one line (the cut-off button at its edge shows
+     there is more), and the footer tightens, wrapping before it would cut
+     off Plain text. */
+  @media (hover: none), (width < 768px) {
+    .compose-kbd { display: none; }
+
+    .compose-toolbar {
+      flex-wrap: nowrap;
+      overflow-x: auto;
+      overscroll-behavior-inline: contain;
+      scrollbar-width: thin;
+    }
+
+    .compose-toolbar > :not(.compose-link-form) { flex: none; }
+
+    .compose-footer {
+      @apply flex-wrap gap-x-1 gap-y-1 px-2;
+    }
+  }
 
   /* A save that lost to a newer copy: the sheet stops autosaving and asks. */
   .compose-conflict {
@@ -392,3 +425,4 @@
   .compose-quote-actions { @apply flex flex-wrap gap-1.5 px-3 pb-1; }
   .compose-quote-actions .secondary-button { @apply inline-flex items-center gap-1.5 text-xs; }
 }
+

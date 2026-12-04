@@ -20,7 +20,7 @@ describe('Drive search helpers', () => {
     ]);
   });
 
-  it('ignores out-of-bounds and overlapping highlight spans safely', () => {
+  it('ignores out-of-bounds spans and joins overlapping ones', () => {
     const segments = splitHighlightedSegments({
       text: 'Budget.pdf',
       spans: [
@@ -31,8 +31,16 @@ describe('Drive search helpers', () => {
       ],
     });
     expect(segments).toEqual([
-      { text: 'Budget', highlighted: true },
-      { text: '.pdf', highlighted: false },
+      { text: 'Budget.p', highlighted: true },
+      { text: 'df', highlighted: false },
+    ]);
+  });
+
+  it('draws spans that touch as one match', () => {
+    const segments = splitHighlightedSegments({ text: 'summary.txt', spans: [{ start: 0, end: 3 }, { start: 3, end: 7 }] });
+    expect(segments).toEqual([
+      { text: 'summary', highlighted: true },
+      { text: '.txt', highlighted: false },
     ]);
   });
 

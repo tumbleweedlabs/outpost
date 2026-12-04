@@ -15,7 +15,8 @@ import {
 } from './preview-parsers';
 import { fetchBoundedText } from './preview-text';
 import { derivedImageURL, useDerivedImage } from './thumbnails';
-import { formatSize, modifiedTime } from './views';
+import { fileKind, fileKindLabel } from './file-kind';
+import { folderPath, formatSize, modifiedTime } from './views';
 
 type PreviewMetadata = components['schemas']['PreviewDetails'] & { path?: string };
 
@@ -132,6 +133,7 @@ export function DriveLightbox({ userID, items, active, onSelect, close, source: 
   const queryClient = useQueryClient();
 
   const [metadataOpen, setMetadataOpen] = useState(false);
+  const detailsButtonRef = useRef<HTMLButtonElement>(null);
   const [tableModeByItem, setTableModeByItem] = useState<{ id: string; mode: 'table' | 'raw' }>({ id: active.id, mode: 'table' });
   const [downloadNotice, setDownloadNotice] = useState('');
   const [imageErrorFor, setImageErrorFor] = useState<string>();
@@ -285,6 +287,9 @@ export function DriveLightbox({ userID, items, active, onSelect, close, source: 
       reload={() => void metaQuery.refetch()}
     />
   );
+  // Plain prose reads as a document; only code gets line numbers.
+  const numbered = meta?.category === 'code';
+  const typeLabel = meta ? previewTypeLabel(active.name, meta) : '';
   const displayWidth = meta?.width ?? meta?.video?.width ?? (naturalSize?.id === active.id ? naturalSize.width : undefined);
   const displayHeight = meta?.height ?? meta?.video?.height ?? (naturalSize?.id === active.id ? naturalSize.height : undefined);
 
@@ -355,13 +360,14 @@ export function DriveLightbox({ userID, items, active, onSelect, close, source: 
           <button
             type="button"
             className="secondary-button"
+            ref={detailsButtonRef}
             aria-expanded={metadataOpen}
             aria-controls={metadataOpen ? metadataID : undefined}
             onClick={() => setMetadataOpen((open) => !open)}
           >
-            <Info size={16} aria-hidden="true" />Metadata
+            <Info size={16} aria-hidden="true" />Details
           </button>
-          <DriveDownloadButton href={downloadHref} label="Download original" setNotice={setDownloadNotice} />
+          <DriveDownloadButton href={downloadHref} label="Download" setNotice={setDownloadNotice} />
           <button
             ref={closeButtonRef}
             type="button"
@@ -384,7 +390,7 @@ export function DriveLightbox({ userID, items, active, onSelect, close, source: 
               <p role="alert">{metaQuery.error instanceof APIError ? metaQuery.error.message : 'Could not inspect this file.'}</p>
               <div className="drive-lightbox-fallback-actions">
                 <button type="button" className="secondary-button" onClick={() => void metaQuery.refetch()}>Try again</button>
-                <DriveDownloadButton href={downloadHref} label="Download original" setNotice={setDownloadNotice} />
+                <DriveDownloadButton href={downloadHref} label="Download" setNotice={setDownloadNotice} />
               </div>
             </div>
           )}
@@ -395,7 +401,7 @@ export function DriveLightbox({ userID, items, active, onSelect, close, source: 
               {imageErrorFor === active.id + meta.etag ? (
                 <div className="drive-lightbox-fallback">
                   <p role="alert">Could not display this image in the browser.</p>
-                  <DriveDownloadButton href={downloadHref} label="Download original" setNotice={setDownloadNotice} />
+                  <DriveDownloadButton href={downloadHref} label="Download" setNotice={setDownloadNotice} />
                 </div>
               ) : (
                 <figure className="drive-lightbox-figure">
@@ -433,7 +439,7 @@ export function DriveLightbox({ userID, items, active, onSelect, close, source: 
                   <p role="alert">{textQuery.error instanceof APIError ? textQuery.error.message : 'Could not load file contents.'}</p>
                   <div className="drive-lightbox-fallback-actions">
                     <button type="button" className="secondary-button" onClick={() => void textQuery.refetch()}>Try again</button>
-                    <DriveDownloadButton href={downloadHref} label="Download original" setNotice={setDownloadNotice} />
+                    <DriveDownloadButton href={downloadHref} label="Download" setNotice={setDownloadNotice} />
                   </div>
                 </div>
               )}
@@ -445,7 +451,7 @@ export function DriveLightbox({ userID, items, active, onSelect, close, source: 
                         Truncated preview: showing first {formatSize(textQuery.data.loadedBytes)} of {formatSize(textQuery.data.totalBytes)}.
                         Download the original file to view the full contents.
                       </span>
-                      <DriveDownloadButton href={downloadHref} label="Download original" setNotice={setDownloadNotice} />
+                      <DriveDownloadButton href={downloadHref} label="Download" setNotice={setDownloadNotice} />
                     </div>
                   )}
                   {textQuery.data.text.length === 0 ? (
@@ -457,11 +463,11 @@ export function DriveLightbox({ userID, items, active, onSelect, close, source: 
                       aria-label={active.name + ' source'}
                       tabIndex={0}
                     >
-                      <pre className="drive-preview-code" data-language={meta.language || 'plain'}>
+                      <pre className="drive-preview-code" data-language={meta.language || 'plain'} data-prose={!numbered || undefined}>
                         <code>
                           {tokenizedLines ? tokenizedLines.map((tokens, lineIndex) => (
                             <span key={lineIndex} className="drive-code-line">
-                              <span className="drive-code-gutter" aria-hidden="true">{lineIndex + 1}</span>
+                              {numbered && <span className="drive-code-gutter" aria-hidden="true">{lineIndex + 1}</span>}
                               <span className="drive-code-text">
                                 {tokens.map((token, tokenIndex) =>
                                   token.kind === 'plain'
@@ -488,7 +494,7 @@ export function DriveLightbox({ userID, items, active, onSelect, close, source: 
                   <p role="alert">{textQuery.error instanceof APIError ? textQuery.error.message : 'Could not load tabular data.'}</p>
                   <div className="drive-lightbox-fallback-actions">
                     <button type="button" className="secondary-button" onClick={() => void textQuery.refetch()}>Try again</button>
-                    <DriveDownloadButton href={downloadHref} label="Download original" setNotice={setDownloadNotice} />
+                    <DriveDownloadButton href={downloadHref} label="Download" setNotice={setDownloadNotice} />
                   </div>
                 </div>
               )}
@@ -503,7 +509,7 @@ export function DriveLightbox({ userID, items, active, onSelect, close, source: 
                             ? `Truncated preview: showing first ${parsedTable.shownRows.toLocaleString()} rows. Download the original file for all rows.`
                             : `Truncated preview: showing first ${formatSize(textQuery.data.loadedBytes)} of ${formatSize(textQuery.data.totalBytes)}. Download the original file for all rows.`}
                       </span>
-                      <DriveDownloadButton href={downloadHref} label="Download original" setNotice={setDownloadNotice} />
+                      <DriveDownloadButton href={downloadHref} label="Download" setNotice={setDownloadNotice} />
                     </div>
                   )}
                   {textQuery.data.text.length === 0 ? (
@@ -573,17 +579,22 @@ export function DriveLightbox({ userID, items, active, onSelect, close, source: 
         </div>
 
         {metadataOpen && (
-          <aside id={metadataID} className="drive-lightbox-meta" aria-label="File metadata">
+          <aside id={metadataID} className="drive-lightbox-meta" aria-label="File details">
             <header>
-              <h2>Metadata</h2>
-              <button type="button" className="icon-button" aria-label="Close metadata" onClick={() => setMetadataOpen(false)}>
+              <h2>Details</h2>
+              <button type="button" className="icon-button" aria-label="Close details" onClick={() => {
+                setMetadataOpen(false);
+                // The panel's button leaves with it; keep focus in the preview so its keys still work.
+                detailsButtonRef.current?.focus();
+              }}>
                 <X size={16} aria-hidden="true" />
               </button>
             </header>
             <dl>
               <div><dt>Name</dt><dd><bdi>{meta?.name ?? active.name}</bdi></dd></div>
-              {(meta?.path ?? active.path) !== undefined && <div><dt>Path</dt><dd><bdi>/{meta?.path ?? active.path}</bdi></dd></div>}
-              <div><dt>Detected type</dt><dd>{meta?.media_type ?? 'Inspecting…'}</dd></div>
+              {(meta?.path ?? active.path) !== undefined && <div><dt>Location</dt><dd><bdi>{folderPath((meta?.path ?? active.path)!)}</bdi></dd></div>}
+              <div><dt>Kind</dt><dd>{fileKindLabel(fileKind({ kind: 'file', name: active.name }))}</dd></div>
+              {meta && fileKind({ kind: 'file', name: active.name }) === 'other' && <div><dt>Format</dt><dd>{meta.media_type}</dd></div>}
               <div><dt>Size</dt><dd>{formatSize(meta?.size_bytes ?? active.size_bytes)}</dd></div>
               {(meta?.modified_at ?? active.modified_at) && <div><dt>Modified</dt><dd>{modifiedTime(meta?.modified_at ?? active.modified_at)}</dd></div>}
               {displayWidth !== undefined && displayHeight !== undefined && (
@@ -601,7 +612,7 @@ export function DriveLightbox({ userID, items, active, onSelect, close, source: 
       </div>
 
       <footer className="drive-lightbox-footer">
-        <span>{meta?.media_type ?? 'Inspecting…'}</span>
+        <span>{meta ? typeLabel : 'Inspecting…'}</span>
         <span>{formatSize(meta?.size_bytes ?? active.size_bytes)}</span>
         {displayWidth !== undefined && displayHeight !== undefined && (
           <span>{displayWidth} × {displayHeight}</span>
@@ -663,8 +674,9 @@ function PreviewFallback({ meta, href, setNotice, versionCheckURL, reload }: {
       <p>{changed ? 'Reload the preview to open the latest version.' : copy.detail}</p>
       <dl className="drive-lightbox-fallback-meta">
         <div><dt>File</dt><dd><bdi>{meta.name}</bdi></dd></div>
-        {meta.path !== undefined && <div><dt>Path</dt><dd><bdi>/{meta.path}</bdi></dd></div>}
-        <div><dt>Type</dt><dd>{meta.media_type}</dd></div>
+        {meta.path !== undefined && <div><dt>Location</dt><dd><bdi>{folderPath(meta.path)}</bdi></dd></div>}
+        <div><dt>Kind</dt><dd>{fileKindLabel(fileKind({ kind: 'file', name: meta.name }))}</dd></div>
+        <div><dt>Format</dt><dd>{meta.media_type}</dd></div>
         <div><dt>Size</dt><dd>{formatSize(meta.size_bytes)}</dd></div>
         <div><dt>Modified</dt><dd>{modifiedTime(meta.modified_at)}</dd></div>
         <AudioTagRows audio={meta.audio} />
@@ -673,8 +685,14 @@ function PreviewFallback({ meta, href, setNotice, versionCheckURL, reload }: {
       </dl>
       <div className="drive-lightbox-fallback-actions">
         {changed && <button type="button" className="secondary-button" onClick={reload}>Reload preview</button>}
-        <DriveDownloadButton href={href} label="Download original" setNotice={setNotice} />
+        <DriveDownloadButton href={href} label="Download" setNotice={setNotice} />
       </div>
     </div>
   );
+}
+
+/** A file's type in words ("Plain text", "Code"), with the media type only when the name says nothing. */
+function previewTypeLabel(name: string, meta: PreviewMetadata) {
+  const kind = fileKind({ kind: 'file', name });
+  return kind === 'other' ? meta.media_type : fileKindLabel(kind);
 }

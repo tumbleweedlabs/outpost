@@ -1,8 +1,9 @@
 @reference "../styles.css";
 
 @layer components.settings {
+  /* Lines up with the cards above it. */
   .mail-remove {
-    @apply flex justify-end;
+    @apply flex max-w-[43rem] justify-end;
   }
   .mail-remove-open {
     @apply inline-flex items-center gap-1.5;

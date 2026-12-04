@@ -42,20 +42,34 @@ test('adds a sender to Contacts and suggests Contacts before recent corresponden
   await page.goto('/mail');
   await page.getByTestId('mail-list-pane').getByRole('button', { name: /Trail map/ }).click();
   const reading = page.getByTestId('mail-reading-pane');
-  await reading.getByRole('button', { name: 'Quinn Harper <quinn@harper.example>', exact: true }).click();
+  // The message details list everyone; the sender's menu opens the New
+  // contact form, filled from the message.
+  await reading.getByRole('button', { name: /^to me/ }).click();
+  await page.getByTestId('mail-message-details').getByRole('button', { name: 'Quinn Harper <quinn@harper.example>', exact: true }).click();
   await page.getByRole('menuitem', { name: 'Add to Contacts…' }).click();
-  const dialog = page.getByTestId('add-to-contacts-dialog');
-  await expect(dialog.getByLabel('Email')).toHaveValue('quinn@harper.example');
-  await expect(dialog.getByLabel('First name')).toHaveValue('Quinn');
-  await expect(dialog.getByLabel('Last name')).toHaveValue('Harper');
-  await dialog.getByLabel('Address Book').selectOption({ label: 'Work' });
-  await dialog.getByRole('button', { name: 'Add to Contacts' }).click();
-  await expect(dialog.getByRole('status')).toHaveText('quinn@harper.example is in Work now.');
-  await dialog.getByRole('button', { name: 'Done' }).click();
-  await expect(dialog).toHaveCount(0);
+  const form = page.getByRole('form', { name: 'New contact' });
+  await expect(form.getByLabel('First name')).toHaveValue('Quinn');
+  // The details panel and the menu close, so nothing floats over the form.
+  await expect(page.getByTestId('mail-message-details')).toHaveCount(0);
+  await expect(page.getByRole('menu')).toHaveCount(0);
+  await expect(form.getByLabel('Last name')).toHaveValue('Harper');
+  await expect(form.getByLabel('Email', { exact: true }).first()).toHaveValue('quinn@harper.example');
+  // Labels start from a default, and blank rows say what they are for.
+  await expect(form.getByLabel('Email label').first()).toHaveValue('Home');
+  await expect(form.getByLabel('Phone', { exact: true }).first()).toHaveAttribute('placeholder', 'Phone');
+  await expect(form.getByLabel('Phone label').first()).toHaveValue('Mobile');
+  await form.getByLabel('Company').fill('Harper Maps');
+  await form.getByLabel('Address Book').selectOption({ label: 'Work' });
+  await page.getByRole('button', { name: 'Save', exact: true }).click();
+  await expect(form).toHaveCount(0);
+  const added = page.getByTestId('toast').filter({ hasText: 'Added Quinn Harper to Contacts' }).last();
+  await expect(added).toBeVisible();
+  // Mail stays on the message.
+  await expect(reading).toContainText('Trail map');
 
-  // A recipient is written to from the reader's menu.
-  await reading.getByRole('button', { name: 'Quinn Harper <quinn@harper.example>', exact: true }).click();
+  // The same menu writes to the sender.
+  await reading.getByRole('button', { name: /^to me/ }).click();
+  await page.getByTestId('mail-message-details').getByRole('button', { name: 'Quinn Harper <quinn@harper.example>', exact: true }).click();
   await page.getByRole('menuitem', { name: 'Write email' }).click();
   await expect(composeRecipients(page, 'To')).toContainText('quinn@harper.example');
   await discardCompose(page);
@@ -107,8 +121,8 @@ test('emails a Contact, a Contact Group in Bcc, and Calendar attendees from the 
   await expect(composeRecipients(page, 'To')).toContainText('ada@example.test');
   await discardCompose(page);
 
-  await page.getByRole('button', { name: /Neighbors/ }).first().click();
-  await page.getByRole('button', { name: 'Email group' }).click();
+  await page.getByRole('button', { name: 'More actions for Neighbors' }).click();
+  await page.getByRole('menuitem', { name: 'Email group' }).click();
   await expect(composeRecipients(page, 'Bcc')).toContainText('ada@example.test');
   await expect(composeRecipients(page, 'Bcc')).toContainText('grace@example.test');
   await expect(composeRecipients(page, 'To').getByRole('button', { name: /^Remove / })).toHaveCount(0);
@@ -142,4 +156,58 @@ test('emails a Contact, a Contact Group in Bcc, and Calendar attendees from the 
   await expect(details).toBeHidden();
   await expect(composeRecipients(page, 'To')).toContainText('lee@example.test');
   await discardCompose(page);
+});
+
+test('shows recent mail with a Contact on the card, each opening in Mail', async ({ page, context, origin, fakeMail }) => {
+  await post(context, origin, '/auth/setup', admin);
+  const friends = await post<Item>(context, origin, '/address-books', { name: 'Friends' });
+  // A second, malformed email is left out of the search rather than
+  // searched as words.
+  const quinn = await post<Item>(context, origin, `/address-books/${friends.id}/contacts`, {
+    first_name: 'Quinn', last_name: 'Harper',
+    details: [
+      { line: -1, kind: 'EMAIL', label: '', value: 'Quinn@Harper.example' },
+      { line: -1, kind: 'EMAIL', label: '', value: 'map' },
+    ],
+  });
+  await addContact(context, origin, friends.id, 'Nobody', 'Writes', 'nobody@quiet.example');
+  for (const [from, to, subject, date, cc] of [
+    ['Quinn Harper <quinn@harper.example>', 'alice@example.test', 'Trail map', '2026-11-20T09:00:00Z'],
+    ['Alice <alice@example.test>', 'quinn@harper.example', 'Re: Trail map', '2026-11-21T09:00:00Z'],
+    ['Quinn Harper <quinn@harper.example>', 'alice@example.test', 'Picnic Saturday', '2026-11-22T09:00:00Z'],
+    // Only mentions the address, so it is not mail with Quinn.
+    ['Dana Reed <dana@corp.example>', 'alice@example.test', 'Forwarding quinn@harper.example', '2026-11-23T09:00:00Z'],
+    // Quinn is only copied, which still counts.
+    ['Dana Reed <dana@corp.example>', 'alice@example.test', 'Garden committee', '2026-11-24T09:00:00Z', 'Quinn Harper <quinn@harper.example>'],
+  ] as const) {
+    await fakeMail.deliverMessage({ from, to: [to], subject, body: 'Hello.', date, headers: cc ? { Cc: cc } : undefined });
+  }
+  await connectLocalBridgeMailAccount(context, origin, fakeMail, {
+    name: 'Personal', smtp_host: fakeMail.smtpHost, smtp_port: fakeMail.smtpPort, smtp_security: 'local_bridge',
+  });
+  // Wait for the mailbox to sync before opening the card.
+  await page.goto('/mail');
+  await expect(page.getByTestId('mail-list-pane').getByRole('button', { name: /Garden committee/ })).toBeVisible();
+
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto('/contacts?contact=' + quinn.id);
+  const recent = page.getByRole('region', { name: 'Recent mail' });
+  await expect(recent.getByRole('link').filter({ hasNotText: 'Show all in Mail' }))
+    .toHaveText([/^Garden committee/, /^Picnic Saturday/, /^Re: Trail map/, /^Trail map/]);
+  await recent.getByRole('link', { name: /^Re: Trail map/ }).click();
+  await expect(page).toHaveURL(/\/mail/);
+  await expect(page.getByTestId('mail-reading-pane')).toContainText('Re: Trail map');
+
+  await page.goto('/contacts?contact=' + quinn.id);
+  await recent.getByRole('link', { name: 'Show all in Mail' }).click();
+  await expect(page).toHaveURL(/\/mail\?q=/);
+  await expect(page.getByRole('searchbox').first()).toHaveValue('with:"Quinn@Harper.example"');
+  // Mail lists the same messages as the card.
+  await expect(page.getByTestId('mail-list-pane').getByRole('button', { name: /Garden committee/ })).toBeVisible();
+  await expect(page.getByTestId('mail-list-pane').getByRole('button', { name: /Forwarding quinn/ })).toHaveCount(0);
+
+  // Someone with no mail says so.
+  await page.goto('/contacts');
+  await page.locator('.contacts-list-scroll').getByRole('button', { name: 'Nobody Writes' }).click();
+  await expect(page.getByRole('region', { name: 'Recent mail' })).toContainText('No mail with Nobody Writes yet.');
 });

@@ -234,7 +234,7 @@ func registerCalendarSubscriptionSetup(api huma.API, deps Dependencies) {
 		if err != nil {
 			return nil, calendarError(ctx, deps, err)
 		}
-		if _, err := createCalendar(ctx, q, p.WorkspaceID, calendarID, name); err != nil {
+		if _, err := createCalendar(ctx, q, p.WorkspaceID, calendarID, name, ""); err != nil {
 			return nil, calendarError(ctx, deps, err)
 		}
 		row, err := q.LinkSubscriptionCalendar(ctx, sqlcgen.LinkSubscriptionCalendarParams{

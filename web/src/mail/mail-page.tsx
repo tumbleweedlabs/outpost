@@ -1,25 +1,24 @@
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
 import {
   AlertTriangle,
-  ArrowLeft,
   ChevronDown,
+  ChevronLeft,
   ChevronRight,
-  Code2,
   Mail,
-  MailCheck,
-  MailOpen,
   Paperclip,
   RefreshCw,
+  Search,
   Settings,
+  SquarePen,
   Star,
 } from 'lucide-react';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { preferencesQuery } from '../api/queries';
 import { useMailAccounts } from '../settings/mail';
 import { AccountReconnectHint } from './account-reconnect-hint';
 import { ComposeButton } from './compose/compose-button';
-import { openDraft, setComposeAccount } from './compose/store';
+import { openCompose, openDraft, setComposeAccount, useCompose } from './compose/store';
 import { cannotSendReason } from './identities';
 import { PillarLayout } from '../shell/pillar-frame';
 import { pillars } from '../shell/pillars';
@@ -36,27 +35,46 @@ import {
   type MailMessageSummary,
 } from './api';
 import { ConversationReader } from './conversation-reader';
-import { formatAddressDisplay, formatFullDate, formatShortDate, senderInitial } from './format';
+import { formatAddressDisplay, formatShortDate, senderInitial } from './format';
 import { MailFolderTree, folderLabel } from './folder-tree';
 import { FolderDialog, MAIL_ROWS_DRAG_TYPE, MoveFolderPicker, type FolderDialogState } from './folder-manage';
 import { MailAttachments } from './attachments';
 import { MailListEnd } from './list-end';
 import { MailHTMLBody } from './html-body';
-import { MailPeople, MailPerson } from './people/mail-person';
 import { MailSourceDialog } from './source-dialog';
-import { MailSearchBox, MailSearchResults, useMailSearch, type MailSearchLink } from './search';
+import { IconButton } from '../components/ui/icon-button';
+import {
+  MailActiveFilters,
+  MailFilterButton,
+  MailSearchBox,
+  MailSearchResults,
+  isFilterOnlyQuery,
+  mailListScope,
+  splitMailQuery,
+  useMailSearch,
+  type MailPhoneScreen,
+  type MailSearchLink,
+} from './search';
 import { MailLayoutPicker, useMailLayout } from './reading-layout';
 import { configuredShortcuts, type ShortcutActionId } from '../shortcuts/registry';
 import { useShortcuts } from '../shortcuts/use-shortcuts';
 import { useShellState } from '../shell/state';
-import { availableActions, MailBulkBar, MailMessageActions, RowCheckbox, SelectAllCheckbox, useRowSelection } from './triage';
+import { availableActions, checkOnClick, keepTextOnShift, MailBulkBar, RowCheckbox, SelectAllCheckbox, useRowSelection } from './triage';
+import { MailBackButton } from './back-button';
+import { MessageRecipients, MessageSender } from './message-header';
+import { MailThreadBar, printReader, type ShortcutBindings } from './thread-bar';
 import { movingActions, useMailAction, type MailMessageAction } from './triage-api';
+import { claimMoves, movedNotice, stillUndoable, undoMoves, type MovedMessage } from './undo';
+import { closeToast, showToast } from '../components/ui/toast';
+import { ConfirmDialog } from '../components/ui/confirm-dialog';
+import { formatWakeAt } from './snooze/snooze-times';
 import { OutboxNavItem } from './outbox/outbox-nav';
 import { OutboxView } from './outbox/outbox-view';
 import { DraftsView } from './drafts/drafts-view';
 import { useDraftsView } from './drafts/drafts';
-import { isStackedViewport, MailReadingSplit } from './reading-split';
-import { InlineReply, ReplyActions } from './compose/reply';
+import { isStackedViewport, MailReadingSplit, useStackedViewport } from './reading-split';
+import { useRowGestures } from './row-gestures';
+import { InlineReply, MessageReplyButtons, ReplyShortcuts, type ReplySource } from './compose/reply';
 import {
   allInboxesUnread as countAllInboxesUnread,
   defaultMailSelection,
@@ -97,6 +115,12 @@ interface ListRow {
   snoozedUntil?: string;
 }
 
+/** The role of the folder every row is in, when they share one. */
+function sharedFolderRole(rows: ListRow[]): string | undefined {
+  const role = rows[0]?.folderRole;
+  return role && rows.every((row) => row.folderRole === role) ? role : undefined;
+}
+
 function conversationRow(c: MailConversationSummary): ListRow {
   const people = c.participants?.length ? c.participants : c.from ? [c.from] : [];
   return {
@@ -114,6 +138,21 @@ function conversationRow(c: MailConversationSummary): ListRow {
     count: c.message_count,
     snoozedUntil: c.snoozed_until || undefined,
   };
+}
+
+/** What Undo puts back besides the mail: the open message and the checked rows. */
+interface UndoPoint {
+  scopeKey: string;
+  /** The open message, when the action took it away. */
+  open: string | null;
+  checked: string[];
+}
+
+/** What the rows are called in a notice. */
+function rowNoun(rows: ListRow[]): string {
+  const conversations = rows.filter((row) => row.id.startsWith('thr_')).length;
+  if (conversations === rows.length) return 'conversation';
+  return conversations === 0 ? 'message' : 'item';
 }
 
 function messageRow(m: MailMessageSummary): ListRow {
@@ -134,7 +173,26 @@ function messageRow(m: MailMessageSummary): ListRow {
   };
 }
 
-export function MailPage({ userID, query: filter, onQueryChange: setFilter, openMessageID, onMessageOpened }: { userID: string } & MailSearchLink) {
+export function MailPage({
+  userID,
+  query: filter,
+  onQueryChange: setFilter,
+  openMessageID,
+  onMessageOpened,
+  phoneScreen,
+  onPhoneScreen,
+}: {
+  userID: string;
+  /** The screen a phone shows over the list, from the address. */
+  phoneScreen?: MailPhoneScreen;
+  /** Shows a phone screen as a new history entry, or leaves one. */
+  onPhoneScreen: (screen: MailPhoneScreen | undefined, how: 'push' | 'replace' | 'back') => void;
+} & MailSearchLink) {
+  // Below 768px Mail shows one screen at a time: mailboxes, list, message.
+  const phone = useStackedViewport();
+  // The search opens over the list header: on a phone from its button, on a
+  // wider screen when the field takes focus. It stays open while it holds a query.
+  const [searchOpen, setSearchOpen] = useState(() => filter.trim() !== '');
   // null until the User picks a view, so Mail opens on the default one.
   const [pickedSelection, setSelection] = useState<MailSelection | null>(null);
   const [selectedMessageID, setSelectedMessageID] = useState<string | null>(null);
@@ -142,6 +200,9 @@ export function MailPage({ userID, query: filter, onQueryChange: setFilter, open
   // results, as when reading it takes it out of is:unread.
   const [pinnedMessageID, setPinnedMessageID] = useState<string | null>(null);
   const [selectionSeq, setSelectionSeq] = useState(0);
+  // A message the User did not pick (the next one after Archive, or one
+  // reached with j/k) stays unread until they act on it in the reader.
+  const [openedPassively, setOpenedPassively] = useState(false);
   const [collapsedAccounts, setCollapsedAccounts] = useState<Record<string, boolean>>({});
   const [sourceOpen, setSourceOpen] = useState(false);
   const [outboxOpen, setOutboxOpen] = useState(false);
@@ -236,7 +297,12 @@ export function MailPage({ userID, query: filter, onQueryChange: setFilter, open
   }, [grouping, messagesQuery.data, conversationsQuery.data]);
 
   // Search results are single messages, whether or not grouping is on.
-  const search = useMailSearch(userID, filter);
+  // Filters alone narrow the list on screen; typing searches all mail.
+  const filterOnly = isFilterOnlyQuery(filter);
+  const listScope = filterOnly ? mailListScope(selection, accounts) : null;
+  const filtersOnList = listScope !== null;
+  const searchText = splitMailQuery(filter).text.trim();
+  const search = useMailSearch(userID, listScope ? `${filter} ${listScope}` : filter);
   const searchRows = useMemo(
     () => search.hits.map((hit) => ({ ...messageRow(hit), folderRole: hit.folder_role || undefined })),
     [search.hits],
@@ -249,22 +315,13 @@ export function MailPage({ userID, query: filter, onQueryChange: setFilter, open
     setSelectedMessageID(openMessageID);
     setPinnedMessageID(openMessageID);
     setSelectionSeq((n) => n + 1);
+    setOpenedPassively(false);
     setSourceOpen(false);
     onMessageOpened();
   }, [openMessageID, onMessageOpened]);
 
-  // In the split layouts on desktop, select the first message once messages load if nothing is selected.
-  // Full-width List and narrow screens open on the list instead.
-  const splitShowsReader = readingLayout.ready && readingLayout.layout !== 'list';
-  useEffect(() => {
-    if (selectedMessageID !== null) return;
-    if (!splitShowsReader || isStackedViewport()) return;
-    const first = visibleRows[0];
-    if (first) {
-      setSelectedMessageID(first.id);
-      setSelectionSeq((n) => n + 1);
-    }
-  }, [selectedMessageID, splitShowsReader, visibleRows]);
+  // Nothing opens on arrival: the reader says "Select a message" until the
+  // User picks one, so landing in Mail never marks anything read.
 
   // If the selected message disappears from the current view (e.g., switched folders), clear or reselect.
   const selectedSummary: Pick<ListRow, 'id'> | null = useMemo(
@@ -286,9 +343,13 @@ export function MailPage({ userID, query: filter, onQueryChange: setFilter, open
   const activeMessageIsRead = activeMessage?.is_read ?? true;
   const updateReadMutate = updateRead.mutate;
 
+  // Replying to or forwarding the open message counts as acting on it.
+  const replyThreadID = useCompose((s) => s.session?.seed.reply?.threadID ?? null);
+  const readArmed = !openedPassively || (selectedSummary !== null && replyThreadID === selectedSummary.id);
+
   useEffect(() => {
     if (!activeMessageID || activeMessageIsRead) return;
-    if (markReadDelay === 'manual') return;
+    if (markReadDelay === 'manual' || !readArmed) return;
 
     const key = `${activeMessageID}:${selectionSeq}`;
     if (manualUnreadKeyRef.current === key || autoMarkedKeyRef.current === key) return;
@@ -305,7 +366,7 @@ export function MailPage({ userID, query: filter, onQueryChange: setFilter, open
       updateReadMutate({ id: activeMessageID, isRead: true });
     }, SHORT_PAUSE_READ_DELAY_MS);
     return () => window.clearTimeout(timer);
-  }, [activeMessageID, activeMessageIsRead, markReadDelay, selectionSeq, updateReadMutate]);
+  }, [activeMessageID, activeMessageIsRead, markReadDelay, readArmed, selectionSeq, updateReadMutate]);
 
   const headingLabel = useMemo(() => {
     if (selection.kind === 'scheduled') return 'Scheduled';
@@ -313,6 +374,13 @@ export function MailPage({ userID, query: filter, onQueryChange: setFilter, open
     const folder = folders.find((f) => f.id === selection.id);
     return folder ? folderLabel(folder) : 'Folder';
   }, [selection, folders]);
+  // Where Back from a message goes, by name.
+  const listTitle = search.active && !filtersOnList ? 'Search results' : headingLabel;
+  const backTo = listTitle;
+  // The unread count beside the list's name, as the sidebar shows it.
+  const headingUnread = selection.kind === 'folder'
+    ? folders.find((f) => f.id === selection.id)?.unread_count ?? 0
+    : selection.kind === 'unified' && selection.id === 'all_inboxes' ? allInboxesUnread : 0;
 
   // Trash and Spam show the messages there; other places leave them out of conversations.
   const selectedFolderRole =
@@ -347,6 +415,12 @@ export function MailPage({ userID, query: filter, onQueryChange: setFilter, open
         : `${selection.kind}:${selection.id}:${grouping}`,
   );
   const mailAction = useMailAction(userID);
+  const queryClient = useQueryClient();
+  const [confirmDelete, setConfirmDelete] = useState<{ rows: ListRow[]; allowed: ReadonlySet<MailMessageAction> } | null>(null);
+  // The list on screen now, so an Undo that comes later restores the checks
+  // and the open message only to the list they were in.
+  const scopeKeyRef = useRef(checked.scopeKey);
+  scopeKeyRef.current = checked.scopeKey;
   const [folderDialog, setFolderDialog] = useState<FolderDialogState | null>(null);
   const [moveRows, setMoveRows] = useState<ListRow[] | null>(null);
   const [dragRows, setDragRows] = useState<ListRow[] | null>(null);
@@ -409,31 +483,109 @@ export function MailPage({ userID, query: filter, onQueryChange: setFilter, open
     rows: ListRow[] = actionTargets(),
     allowed: ReadonlySet<MailMessageAction> = checked.ids.size > 0 ? bulkActions : readerActions,
     destinationFolderID?: string,
+    confirmed = false,
   ) {
     // A move to a folder the User chose goes through the same action and job.
     if (rows.length === 0 || (action === 'move' ? !destinationFolderID : !allowed.has(action))) return;
+    // Deleting for good can't be undone, so it asks first.
+    if (action === 'delete' && !confirmed) {
+      setConfirmDelete({ rows, allowed });
+      return;
+    }
     const ids = rows.map((row) => row.id);
+    const before = undoPoint(ids);
     if (movingActions.has(action)) leaveRows(ids);
-    mailAction.mutate({
+    mailAction.mutateAsync({
       action,
       rowIDs: ids,
       folderID: !search.active && selection.kind === 'folder' ? selection.id : undefined,
       view: !search.active && selection.kind === 'unified' ? selection.id : undefined,
       destinationFolderID,
-    });
+    }).then((result) => {
+      if (action === 'delete' || !movingActions.has(action)) return;
+      const destination = action === 'move' ? folders.find((f) => f.id === destinationFolderID) : undefined;
+      offerUndo(rows, result.moved, before, (count, noun) =>
+        movedNotice(action, count, noun, destination ? folderLabel(destination) : undefined));
+    }, () => {});
   }
 
-  /** Archive, trash, snooze and the other moves open the next message in the list. */
+  function undoPoint(ids: string[]): UndoPoint {
+    return {
+      scopeKey: checked.scopeKey,
+      open: selectedMessageID && ids.includes(selectedMessageID) ? selectedMessageID : null,
+      checked: [...checked.ids],
+    };
+  }
+
+  /**
+   * "Archived 1 conversation · Undo". Undo also works with Z and Ctrl+Z.
+   * Conversations are counted as the User picked them; single messages as
+   * the ones that moved, since a search can pick mail already there.
+   */
+  function offerUndo(
+    rows: ListRow[],
+    moved: MovedMessage[],
+    before: UndoPoint,
+    notice: (count: number, noun: string) => string,
+    options: { snoozed?: boolean; undoable?: boolean } = {},
+  ) {
+    if (moved.length === 0) return;
+    const noun = rowNoun(rows);
+    const message = notice(noun === 'conversation' ? rows.length : moved.length, noun === 'conversation' ? noun : 'message');
+    const token = claimMoves(moved);
+    // Mail that left Snoozed can't be put back there by a move: its wake
+    // time is gone.
+    const fromSnoozed = moved.some((m) => folders.find((f) => f.id === m.from_folder_id)?.role === 'snoozed');
+    if (fromSnoozed || options.undoable === false) {
+      showToast({ message });
+      return;
+    }
+    showToast({ message, action: { label: 'Undo', run: () => void runUndo(token, moved, before, options.snoozed ?? false) } });
+  }
+
+  async function runUndo(token: number, all: MovedMessage[], before: UndoPoint, snoozed: boolean) {
+    const moved = stillUndoable(token, all);
+    if (moved.length === 0) {
+      showToast({ message: 'That mail has moved again since, so there’s nothing to undo' });
+      return;
+    }
+    // The undo may wait for the move to reach the mail server first.
+    const pending = showToast({ message: 'Undoing…', duration: 0 });
+    try {
+      await undoMoves(queryClient, userID, moved, snoozed);
+    } catch (error) {
+      showToast({ id: pending, message: 'Couldn’t undo that', detail: error instanceof Error ? error.message : undefined, tone: 'error' });
+      return;
+    }
+    closeToast(pending);
+    if (before.scopeKey !== scopeKeyRef.current) return;
+    checked.restore(before.scopeKey, before.checked);
+    // The message comes back open, but unread until the User reads it.
+    if (before.open && !isStackedViewport()) {
+      setSelectedMessageID(before.open);
+      setSelectionSeq((n) => n + 1);
+      setOpenedPassively(true);
+      setSourceOpen(false);
+    }
+  }
+
+  /**
+   * Archive, trash, snooze and the other moves open the next message in the
+   * list, unread until the User acts on it. On a phone they go back to the
+   * list instead: nothing opens there by itself.
+   */
   function leaveRows(ids: string[]) {
     if (selectedMessageID && ids.includes(selectedMessageID)) {
       const gone = new Set(ids);
       const index = visibleRows.findIndex((row) => row.id === selectedMessageID);
-      const next =
-        visibleRows.slice(index + 1).find((row) => !gone.has(row.id)) ??
-        visibleRows.slice(0, Math.max(index, 0)).reverse().find((row) => !gone.has(row.id));
+      const next = isStackedViewport()
+        ? undefined
+        : visibleRows.slice(index + 1).find((row) => !gone.has(row.id)) ??
+          visibleRows.slice(0, Math.max(index, 0)).reverse().find((row) => !gone.has(row.id));
       setSelectedMessageID(next?.id ?? null);
       if (pinnedMessageID && gone.has(pinnedMessageID)) setPinnedMessageID(null);
       setSelectionSeq((n) => n + 1);
+      setOpenedPassively(true);
       setSourceOpen(false);
     }
   }
@@ -452,13 +604,23 @@ export function MailPage({ userID, query: filter, onQueryChange: setFilter, open
     if (!canSnooze(rows)) return;
     const ids = rows.map((row) => row.id);
     // Mail already snoozed only gets a new time, so it stays in the list.
+    const before = undoPoint(ids);
     if (!rows.every((row) => (row.folderRole ?? actionScopeRole) === 'snoozed')) leaveRows(ids);
-    mailSnooze.mutate({
+    mailSnooze.mutateAsync({
       rowIDs: ids,
       wakeAt,
       folderID: !search.active && selection.kind === 'folder' ? selection.id : undefined,
       view: !search.active && selection.kind === 'unified' ? selection.id : undefined,
-    });
+    }).then((result) => {
+      // Waking a conversation wakes all of it, so Undo is offered only when
+      // none of it was snoozed already.
+      const moved = new Set(result.moved.map((m) => m.message_id));
+      const undoable = result.snoozed.every((id) => moved.has(id));
+      offerUndo(rows, result.moved, before, (count, noun) => movedNotice('snooze', count, noun, formatWakeAt(wakeAt, zone)), {
+        snoozed: true,
+        undoable,
+      });
+    }, () => {});
   }
   function runUnsnooze(rows: ListRow[]) {
     const ids = rows.map((row) => row.id);
@@ -491,7 +653,7 @@ export function MailPage({ userID, query: filter, onQueryChange: setFilter, open
     const index = visibleRows.findIndex((row) => row.id === selectedMessageID);
     const target = index < 0 ? visibleRows[0] : visibleRows[index + step];
     if (!target) return;
-    handleSelectMessage(target.id);
+    handleSelectMessage(target.id, true);
     requestAnimationFrame(() =>
       document.querySelector(`[data-row-id="${CSS.escape(target.id)}"]`)?.scrollIntoView({ block: 'nearest' }),
     );
@@ -501,6 +663,10 @@ export function MailPage({ userID, query: filter, onQueryChange: setFilter, open
   const triageShortcutIDs = useMemo(
     () => new Set<ShortcutActionId>(['mail.next', 'mail.previous', 'mail.archive', 'mail.trash', 'mail.flag', 'mail.toggleRead', 'mail.select', 'mail.move', 'mail.snooze']),
     [],
+  );
+  const shortcutBindings = useMemo<ShortcutBindings>(
+    () => Object.fromEntries(configuredShortcuts(prefsQuery.data?.shortcuts).map(({ id, binding }) => [id, binding])),
+    [prefsQuery.data?.shortcuts],
   );
   const emailShortcuts = useMemo(
     () => configuredShortcuts(prefsQuery.data?.shortcuts).filter(({ id }) => triageShortcutIDs.has(id)),
@@ -526,6 +692,7 @@ export function MailPage({ userID, query: filter, onQueryChange: setFilter, open
   }, overlay !== null || outboxOpen || scheduledOpen || folderDialog !== null || moveRows !== null, emailShortcuts);
 
   function selectView(next: MailSelection) {
+    leavePhoneScreen('mailboxes');
     setOutboxOpen(false);
     setSelection(next);
     setSelectedMessageID(null);
@@ -533,10 +700,17 @@ export function MailPage({ userID, query: filter, onQueryChange: setFilter, open
     setSourceOpen(false);
   }
 
-  function handleSelectMessage(id: string) {
+  /** Opens a message. A passive open (j/k) leaves it unread until the User acts on it. */
+  function handleSelectMessage(id: string, passive = false) {
     setSelectedMessageID(id);
     setSelectionSeq((n) => n + 1);
+    setOpenedPassively(passive);
     setSourceOpen(false);
+  }
+
+  /** A click, tap or scroll inside the reader means the User is reading. */
+  function armRead() {
+    if (openedPassively) setOpenedPassively(false);
   }
 
   function handleToggleRead() {
@@ -580,6 +754,98 @@ export function MailPage({ userID, query: filter, onQueryChange: setFilter, open
   const showMultipleAccounts = accounts.length > 1;
   const activeAccount = activeMessage ? accountsByID.get(activeMessage.account_id) : undefined;
   const isReading = selectedSummary !== null;
+  const searchBox = <MailSearchBox value={filter} onChange={setFilter} />;
+
+  // Each phone screen over the list is a history entry, so the header arrow,
+  // the browser's Back and the back gesture all return to the list as it was.
+  const pushedScreen = useRef<MailPhoneScreen | null>(null);
+  const lastPhoneScreen = useRef(phoneScreen);
+  function showPhoneScreen(screen: MailPhoneScreen) {
+    pushedScreen.current = screen;
+    onPhoneScreen(screen, phoneScreen ? 'replace' : 'push');
+  }
+  /** Leaves `screen` when it is showing: back, when Mail added it to history. */
+  function leavePhoneScreen(screen: MailPhoneScreen) {
+    if (phoneScreen !== screen) return;
+    if (pushedScreen.current === screen) onPhoneScreen(undefined, 'back');
+    else onPhoneScreen(undefined, 'replace');
+    pushedScreen.current = null;
+  }
+  useEffect(() => {
+    const last = lastPhoneScreen.current;
+    lastPhoneScreen.current = phoneScreen;
+    if (!phone) {
+      if (phoneScreen) onPhoneScreen(undefined, 'replace');
+      pushedScreen.current = null;
+      return;
+    }
+    if (last === 'message' && phoneScreen !== 'message' && isReading) {
+      // Back from the message.
+      setSelectedMessageID(null);
+      setSourceOpen(false);
+    } else if (phoneScreen === 'message' && !isReading) {
+      // The message closed in Mail: Back to list, Archive, Trash.
+      leavePhoneScreen('message');
+    } else if (isReading && phoneScreen !== 'message' && last !== 'message') {
+      showPhoneScreen('message');
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [phone, phoneScreen, isReading]);
+  const screen = !phone ? undefined : phoneScreen === 'mailboxes' ? 'mailboxes' : isReading ? 'message' : 'list';
+  // On a phone the page itself scrolls. The list keeps its place while a
+  // message or the mailboxes are on screen, and those open at the top.
+  const listScrollY = useRef(0);
+  const shownScreen = useRef(screen);
+  useEffect(() => {
+    if (screen !== 'list') return;
+    // Hiding the list scrolls the page to the top; that is not the list's place.
+    const remember = () => {
+      if (shownScreen.current === 'list') listScrollY.current = window.scrollY;
+    };
+    window.addEventListener('scroll', remember, { passive: true });
+    return () => window.removeEventListener('scroll', remember);
+  }, [screen]);
+  const shownStep = useRef(phoneScreen);
+  useLayoutEffect(() => {
+    const was = shownScreen.current;
+    const step = shownStep.current;
+    shownScreen.current = screen;
+    shownStep.current = phoneScreen;
+    // The screen changed, or the history step that goes with it landed.
+    if (!was || (was === screen && step === phoneScreen)) return;
+    const top = screen === 'list' ? listScrollY.current : 0;
+    window.scrollTo(0, top);
+    // The router puts the page at the top after each history step; put it
+    // back once that is done.
+    const frame = requestAnimationFrame(() => window.scrollTo(0, top));
+    return () => cancelAnimationFrame(frame);
+  }, [screen, phoneScreen]);
+
+  // The mailboxes screen is the sidebar, so it shows even when the sidebar
+  // was hidden on a wider screen.
+  const sidebarOpen = useShellState((s) => s.sidebarOpen);
+  const setSidebarOpen = useShellState((s) => s.setSidebarOpen);
+  useEffect(() => {
+    if (screen === 'mailboxes' && !sidebarOpen) setSidebarOpen(true);
+  }, [screen, sidebarOpen, setSidebarOpen]);
+  const mailboxesButton = (
+    <button type="button" className="mail-mailboxes-button" onClick={() => showPhoneScreen('mailboxes')}>
+      <ChevronLeft size={20} aria-hidden="true" />
+      <span>Mailboxes</span>
+    </button>
+  );
+
+  // On a phone, a swipe archives a row and a long press starts selecting.
+  const rowGestures = useRowGestures({
+    enabled: phone,
+    onSwipe: (id) => {
+      const row = visibleRows.find((r) => r.id === id);
+      if (row) runAction('archive', [row], availableActions(row.folderRole ?? actionScopeRole));
+    },
+    onLongPress: (id) => checked.toggle(id, false),
+  });
+  const phoneBar = (messages: readonly ReplySource[]) =>
+    phone && selectedSummary ? { userID, threadID: selectedSummary.id, messages } : undefined;
 
   return (
     <PillarLayout
@@ -587,7 +853,6 @@ export function MailPage({ userID, query: filter, onQueryChange: setFilter, open
       sidebar={
         <div className="mail-sidebar" data-testid="mail-sidebar">
           <ComposeButton />
-          <MailSearchBox value={filter} onChange={setFilter} />
 
           <MailUnifiedNav
             selected={
@@ -681,7 +946,10 @@ export function MailPage({ userID, query: filter, onQueryChange: setFilter, open
             </nav>
           )}
 
-          <OutboxNavItem userID={userID} active={outboxOpen} onSelect={() => setOutboxOpen(true)} />
+          <OutboxNavItem userID={userID} active={outboxOpen} onSelect={() => {
+            leavePhoneScreen('mailboxes');
+            setOutboxOpen(true);
+          }} />
 
           <div className="mail-sidebar-footer">
             <Link to="/settings/mail" className="mail-settings-link" data-testid="mail-settings-link">
@@ -692,7 +960,7 @@ export function MailPage({ userID, query: filter, onQueryChange: setFilter, open
         </div>
       }
     >
-      <div className="work-surface mail-surface" data-testid="mail-surface">
+      <div className="work-surface mail-surface" data-testid="mail-surface" data-mail-screen={screen}>
         {accountsQuery.isSuccess && accounts.length === 0 ? (
           <div className="mail-empty-onboarding" data-testid="mail-no-accounts">
             <div className="empty-state">
@@ -706,12 +974,12 @@ export function MailPage({ userID, query: filter, onQueryChange: setFilter, open
               </Link>
             </div>
           </div>
-        ) : outboxOpen ? (
-          <OutboxView userID={userID} />
+        ) : outboxOpen && !search.active ? (
+          <OutboxView userID={userID} search={searchBox} mailboxes={mailboxesButton} />
         ) : scheduledOpen ? (
-          <ScheduledView userID={userID} accounts={accounts} zone={zone} />
+          <ScheduledView userID={userID} accounts={accounts} zone={zone} search={searchBox} mailboxes={mailboxesButton} />
         ) : draftsOpen ? (
-          <DraftsView userID={userID} accounts={accounts} title={headingLabel}
+          <DraftsView userID={userID} accounts={accounts} title={headingLabel} search={searchBox} mailboxes={mailboxesButton}
             accountID={selection.kind === 'folder' ? folders.find((f) => f.id === selection.id)?.account_id : undefined} />
         ) : (
           <MailReadingSplit
@@ -719,7 +987,23 @@ export function MailPage({ userID, query: filter, onQueryChange: setFilter, open
             reading={isReading}
             list={
               <section className="mail-list-pane" aria-label="Message list" data-testid="mail-list-pane">
-                <header className="mail-list-header">
+                <header
+                  className="mail-list-header"
+                  data-selecting={checked.ids.size > 0 ? '' : undefined}
+                  data-searching={searchOpen || searchText !== '' ? '' : undefined}
+                  onFocus={(event) => {
+                    if (event.target.id === 'pillar-filter') setSearchOpen(true);
+                  }}
+                  onBlur={(event) => {
+                    // On a wider screen an empty search folds away once focus
+                    // leaves the header and its Filter menu.
+                    const next = event.relatedTarget;
+                    if (phone || searchText !== '') return;
+                    if (next instanceof Node && (event.currentTarget.contains(next) || (next instanceof Element && next.closest('.mail-filter-popover')))) return;
+                    setSearchOpen(false);
+                  }}
+                >
+                  {mailboxesButton}
                   <SelectAllCheckbox
                     selected={checked.ids.size}
                     total={visibleRows.length}
@@ -727,9 +1011,33 @@ export function MailPage({ userID, query: filter, onQueryChange: setFilter, open
                     onClear={checked.clear}
                   />
                   <div className="mail-list-title">
-                    <h2>{search.active ? 'Search results' : headingLabel}</h2>
-                    <span className="mail-list-count">{search.active ? search.total ?? '' : visibleRows.length}</span>
+                    <h2 className="mail-list-heading">{listTitle}</h2>
+                    {(!search.active || filtersOnList) && headingUnread > 0 && (
+                      <span className="mail-list-count">{headingUnread}<span className="sr-only"> unread</span></span>
+                    )}
                   </div>
+                  {searchBox}
+                  <button
+                    type="button"
+                    className="mail-search-cancel"
+                    onClick={() => {
+                      setFilter('');
+                      setSearchOpen(false);
+                    }}
+                  >
+                    Cancel
+                  </button>
+                  <IconButton
+                    icon={Search}
+                    label="Search mail"
+                    size={18}
+                    className="mail-search-open"
+                    onClick={() => {
+                      setSearchOpen(true);
+                      requestAnimationFrame(() => document.getElementById('pillar-filter')?.focus());
+                    }}
+                  />
+                  <MailFilterButton value={filter} onChange={setFilter} />
                   <MailLayoutPicker
                     prefs={readingLayout}
                     onChange={(next) => {
@@ -740,29 +1048,37 @@ export function MailPage({ userID, query: filter, onQueryChange: setFilter, open
                       }
                     }}
                   />
-                  <button
-                    type="button"
-                    className="icon-button"
-                    title="Sync now"
-                    aria-label="Sync now"
+                  <IconButton
+                    icon={RefreshCw}
+                    label="Sync now"
+                    size={15}
+                    className={syncAccount.isPending ? 'mail-sync-button mail-spinning' : 'mail-sync-button'}
                     disabled={syncAccount.isPending || accounts.length === 0}
                     onClick={handleSyncAll}
-                  >
-                    <RefreshCw size={15} className={syncAccount.isPending ? 'mail-spin' : undefined} aria-hidden="true" />
-                  </button>
+                  />
+                  <IconButton
+                    icon={SquarePen}
+                    label="Compose"
+                    size={18}
+                    className="mail-compose-icon"
+                    onClick={() => void openCompose()}
+                  />
                 </header>
+                <MailActiveFilters value={filter} onChange={setFilter} />
 
                 {checked.ids.size > 0 && (
                   <MailBulkBar
                     count={checked.ids.size}
                     available={bulkActions}
+                    flagged={checkedRows.every((row) => row.isFlagged)}
+                    unread={checkedRows.some((row) => !row.isRead)}
                     pending={mailAction.isPending}
+                    shortcuts={shortcutBindings}
                     onAction={(action) => runAction(action, actionTargets(), bulkActions)}
                     onClear={checked.clear}
                     onMove={openMovePicker}
-                  >
-                    {snoozeMenu('icon', actionTargets())}
-                  </MailBulkBar>
+                    snooze={snoozeMenu('icon', actionTargets())}
+                  />
                 )}
 
                 {(mailAction.error ?? mailSnooze.error ?? mailUnsnooze.error) && (
@@ -785,6 +1101,7 @@ export function MailPage({ userID, query: filter, onQueryChange: setFilter, open
                 {search.active ? (
                   <MailSearchResults
                     search={search}
+                    scope={filtersOnList ? 'list' : filterOnly ? 'all mail' : 'all'}
                     selectedID={selectedSummary?.id ?? null}
                     checked={checked}
                     onSelect={(id) => {
@@ -814,7 +1131,7 @@ export function MailPage({ userID, query: filter, onQueryChange: setFilter, open
                   </div>
                 ) : (
                   <div className="mail-message-list-scroll">
-                    <ul className="mail-message-list" role="list">
+                    <ul className="mail-message-list" role="list" data-selecting={checked.ids.size > 0 ? '' : undefined}>
                       {visibleRows.map((row) => {
                         const isSelected = selectedSummary?.id === row.id;
                         const msgAccount = accountsByID.get(row.accountID);
@@ -824,7 +1141,8 @@ export function MailPage({ userID, query: filter, onQueryChange: setFilter, open
                             className="mail-row-item"
                             data-row-id={row.id}
                             data-selected={checked.has(row.id) ? 'true' : undefined}
-                            draggable
+                            {...rowGestures(row.id, availableActions(row.folderRole ?? actionScopeRole).has('archive'))}
+                            draggable={!phone}
                             onDragStart={(e) => {
                               // The row item is what drags: Chromium starts no drag from a
                               // button. Dragging a checked row moves every checked row.
@@ -839,6 +1157,7 @@ export function MailPage({ userID, query: filter, onQueryChange: setFilter, open
                             <RowCheckbox
                               checked={checked.has(row.id)}
                               label={`Select ${row.subject || '(No subject)'}`}
+                              unread={!row.isRead}
                               onToggle={(range) => checked.toggle(row.id, range)}
                             />
                             <button
@@ -848,7 +1167,13 @@ export function MailPage({ userID, query: filter, onQueryChange: setFilter, open
                               data-conversation-id={grouping ? row.id : undefined}
                               data-unread={row.isRead ? 'false' : 'true'}
                               aria-current={isSelected ? 'true' : undefined}
-                              onClick={() => handleSelectMessage(row.id)}
+                              onMouseDown={keepTextOnShift}
+                              onClick={(event) => {
+                                if (checkOnClick(event, row.id, checked, selectedSummary?.id ?? null)) return;
+                                // While selecting on a phone, a tap checks the row.
+                                if (phone && checked.ids.size > 0) checked.toggle(row.id, false);
+                                else handleSelectMessage(row.id);
+                              }}
                             >
                               <span className="mail-row-top">
                                 <span className="mail-row-sender">
@@ -892,7 +1217,14 @@ export function MailPage({ userID, query: filter, onQueryChange: setFilter, open
               </section>
             }
             reader={
-              <section className="mail-reading-pane" aria-label="Reading pane" data-testid="mail-reading-pane">
+              <section
+                className="mail-reading-pane"
+                aria-label="Reading pane"
+                data-testid="mail-reading-pane"
+                onPointerDown={armRead}
+                onWheel={armRead}
+                onScrollCapture={armRead}
+              >
                 {selectedSummary && readingConversation ? (
                   <ConversationReader
                     key={selectedSummary.id}
@@ -901,21 +1233,27 @@ export function MailPage({ userID, query: filter, onQueryChange: setFilter, open
                     includeTrash={includeTrash}
                     selectionSeq={selectionSeq}
                     markReadDelay={markReadDelay}
+                    readArmed={readArmed}
                     accountsByID={accountsByID}
                     showAccount={showMultipleAccounts}
-                    actions={
-                      selectedRow ? (
-                        <>
-                          <MailMessageActions
-                            available={readerActions}
-                            flagged={selectedRow.isFlagged}
-                            pending={mailAction.isPending}
-                            onAction={(action) => runAction(action, [selectedRow], readerActions)}
-                          />
-                          {snoozeMenu('toolbar', [selectedRow])}
-                        </>
-                      ) : undefined
-                    }
+                    backTo={backTo}
+                    bar={(reader) => (
+                      <MailThreadBar
+                        phone={phoneBar(reader.messages)}
+                        label="Conversation actions"
+                        available={selectedRow ? readerActions : new Set()}
+                        flagged={selectedRow?.isFlagged ?? false}
+                        unread={reader.unread}
+                        pending={mailAction.isPending}
+                        shortcuts={shortcutBindings}
+                        onAction={(action) => selectedRow && runAction(action, [selectedRow], readerActions)}
+                        onToggleRead={reader.onToggleRead}
+                        onMove={selectedRow ? () => setMoveRows([selectedRow]) : undefined}
+                        snooze={selectedRow ? snoozeMenu('toolbar', [selectedRow]) : undefined}
+                        onViewSource={reader.onViewSource}
+                        onPrint={reader.onPrint}
+                      />
+                    )}
                     toggleReadRef={conversationToggleReadRef}
                     onBack={() => {
                       setSelectedMessageID(null);
@@ -925,66 +1263,40 @@ export function MailPage({ userID, query: filter, onQueryChange: setFilter, open
                 ) : selectedSummary ? (
                   <article className="mail-reader">
                     <header className="mail-reader-toolbar">
-                      <button
-                        type="button"
-                        className="secondary-button mail-back-button"
+                      <MailBackButton
+                        to={backTo}
                         onClick={() => {
                           setSelectedMessageID(null);
                           setSourceOpen(false);
                         }}
-                      >
-                        <ArrowLeft size={15} aria-hidden="true" />
-                        <span>Back to list</span>
-                      </button>
-                      <div className="mail-reader-actions" aria-label="Message actions">
-                        {(selectedRow || activeMessage) && (
-                          <MailMessageActions
-                            available={readerActions}
-                            flagged={activeMessage?.is_flagged ?? selectedRow?.isFlagged ?? false}
-                            pending={mailAction.isPending}
-                            onAction={(action) => {
-                              const target = selectedRow ?? (activeMessage ? messageRow(activeMessage) : null);
-                              if (target) runAction(action, [target], readerActions);
-                            }}
-                          />
-                        )}
-                        {snoozeMenu('toolbar', selectedRow ? [selectedRow] : activeMessage ? [messageRow(activeMessage)] : [])}
-                        <ReplyActions
-                          userID={userID}
-                          threadID={selectedSummary.id}
-                          messages={activeMessage ? [activeMessage] : []}
-                        />
-                        <button
-                          type="button"
-                          className="secondary-button mail-toolbar-btn"
-                          disabled={!activeMessage || updateRead.isPending}
-                          onClick={handleToggleRead}
-                        >
-                          {activeMessage?.is_read ? (
-                            <>
-                              <MailOpen size={15} aria-hidden="true" />
-                              <span>Mark unread</span>
-                            </>
-                          ) : (
-                            <>
-                              <MailCheck size={15} aria-hidden="true" />
-                              <span>Mark read</span>
-                            </>
-                          )}
-                        </button>
-                        <button
-                          type="button"
-                          className="secondary-button mail-toolbar-btn"
-                          disabled={!activeMessage}
-                          onClick={() => setSourceOpen(true)}
-                        >
-                          <Code2 size={15} aria-hidden="true" />
-                          <span>View source</span>
-                        </button>
-                      </div>
+                      />
+                      <MailThreadBar
+                        phone={phoneBar(activeMessage ? [activeMessage] : [])}
+                        label="Message actions"
+                        available={selectedRow || activeMessage ? readerActions : new Set()}
+                        flagged={activeMessage?.is_flagged ?? selectedRow?.isFlagged ?? false}
+                        unread={activeMessage ? !activeMessage.is_read : false}
+                        pending={mailAction.isPending || updateRead.isPending}
+                        shortcuts={shortcutBindings}
+                        onAction={(action) => {
+                          const target = selectedRow ?? (activeMessage ? messageRow(activeMessage) : null);
+                          if (target) runAction(action, [target], readerActions);
+                        }}
+                        onToggleRead={handleToggleRead}
+                        onMove={() => {
+                          const target = selectedRow ?? (activeMessage ? messageRow(activeMessage) : null);
+                          if (target) setMoveRows([target]);
+                        }}
+                        snooze={snoozeMenu('toolbar', selectedRow ? [selectedRow] : activeMessage ? [messageRow(activeMessage)] : [])}
+                        onViewSource={activeMessage ? () => setSourceOpen(true) : undefined}
+                        onPrint={activeMessage ? printReader : undefined}
+                      />
+                      <ReplyShortcuts
+                        userID={userID}
+                        threadID={selectedSummary.id}
+                        messages={activeMessage ? [activeMessage] : []}
+                      />
                     </header>
-
-                    <InlineReply userID={userID} threadID={selectedSummary.id} />
 
                     {activeMessageQuery.isPending ? (
                       <div className="mail-reader-empty" role="status">
@@ -997,60 +1309,20 @@ export function MailPage({ userID, query: filter, onQueryChange: setFilter, open
                     ) : (
                       <div className="mail-reader-body">
                         <header className="mail-message-header">
-                          <div className="mail-subject-row">
-                            <h2 className="mail-message-subject">{activeMessage.subject || '(No subject)'}</h2>
-                            {showMultipleAccounts && activeAccount && (
-                              <span className="mail-account-pill">
-                                <span
-                                  className="mail-account-dot"
-                                  style={{ background: activeAccount.color }}
-                                  aria-hidden="true"
-                                />
-                                <span>{activeAccount.name}</span>
-                              </span>
-                            )}
-                          </div>
+                          <h2 className="mail-message-subject">{activeMessage.subject || '(No subject)'}</h2>
                           <div className="mail-sender-bar">
                             <span className="mail-sender-avatar" aria-hidden="true">
                               {senderInitial(activeMessage.from)}
                             </span>
                             <div className="mail-sender-details">
-                              <div className="mail-sender-line">
-                                {(activeMessage.from_list?.length ?? 0) > 1 ? (
-                                  <MailPeople userID={userID} label="From" people={activeMessage.from_list} />
-                                ) : (
-                                  <>
-                                    <strong>
-                                      <MailPerson userID={userID} person={activeMessage.from ?? {}}>
-                                        {formatAddressDisplay(activeMessage.from)}
-                                      </MailPerson>
-                                    </strong>
-                                    {activeMessage.from?.address && (
-                                      <span className="mail-sender-address">&lt;{activeMessage.from.address}&gt;</span>
-                                    )}
-                                  </>
-                                )}
-                              </div>
-                              <div className="mail-recipient-line">
-                                <MailPeople userID={userID} label="To" people={activeMessage.to} />
-                                {(activeMessage.cc?.length ?? 0) > 0 && (
-                                  <>
-                                    <span aria-hidden="true">·</span>
-                                    <MailPeople userID={userID} label="Cc" people={activeMessage.cc} />
-                                  </>
-                                )}
-                                {(activeMessage.bcc?.length ?? 0) > 0 && (
-                                  <>
-                                    <span aria-hidden="true">·</span>
-                                    <MailPeople userID={userID} label="Bcc" people={activeMessage.bcc} />
-                                  </>
-                                )}
-                                <span aria-hidden="true">·</span>
-                                <time dateTime={activeMessage.sent_at || activeMessage.received_at}>
-                                  {formatFullDate(activeMessage.sent_at || activeMessage.received_at)}
-                                </time>
-                              </div>
+                              <MessageSender userID={userID} message={activeMessage} />
+                              <MessageRecipients
+                                userID={userID}
+                                message={activeMessage}
+                                account={showMultipleAccounts ? activeAccount : null}
+                              />
                             </div>
+                            <MessageReplyButtons userID={userID} threadID={selectedSummary.id} message={activeMessage} />
                           </div>
                         </header>
 
@@ -1071,6 +1343,7 @@ export function MailPage({ userID, query: filter, onQueryChange: setFilter, open
                           </div>
                         )}
                         <MailAttachments userID={userID} messageID={activeMessage.id} attachments={activeMessage.attachments} />
+                        <InlineReply userID={userID} threadID={selectedSummary.id} />
                       </div>
                     )}
                   </article>
@@ -1103,12 +1376,28 @@ export function MailPage({ userID, query: filter, onQueryChange: setFilter, open
       {folderDialog && <FolderDialog userID={userID} state={folderDialog} onClose={() => setFolderDialog(null)} />}
       {moveRows && (
         <MoveFolderPicker
+          userID={userID}
           folders={folders}
           accountIDs={[...new Set(moveRows.map((row) => row.accountID))]}
           count={moveRows.length}
           excludeFolderID={!search.active && selection.kind === 'folder' ? selection.id : undefined}
+          excludeRole={sharedFolderRole(moveRows)}
           onMove={(folder) => runAction('move', moveRows, undefined, folder.id)}
           onClose={() => setMoveRows(null)}
+        />
+      )}
+      {confirmDelete && (
+        <ConfirmDialog
+          title="Delete forever?"
+          message={`${confirmDelete.rows.length === 1 ? `This ${rowNoun(confirmDelete.rows)} is` : `These ${confirmDelete.rows.length} ${rowNoun(confirmDelete.rows)}s are`} deleted for good. You can’t undo this.`}
+          confirmLabel="Delete forever"
+          destructive
+          testID="mail-delete-confirm"
+          onConfirm={() => {
+            runAction('delete', confirmDelete.rows, confirmDelete.allowed, undefined, true);
+            setConfirmDelete(null);
+          }}
+          close={() => setConfirmDelete(null)}
         />
       )}
     </PillarLayout>

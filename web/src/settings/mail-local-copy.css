@@ -11,5 +11,6 @@
   }
   .mail-local-copy-choice { @apply flex min-w-0 items-center gap-2 text-sm; }
   .mail-local-copy-choice > input { accent-color: var(--accent, currentColor); }
-  .mail-local-copy-actions { @apply flex items-center gap-3; }
+  /* Empty until a save, so it adds no gap. */
+  .mail-local-copy-body > .saved-mark:empty { position: absolute; }
 }

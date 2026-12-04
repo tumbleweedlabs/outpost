@@ -48,9 +48,12 @@ func (s *Service) prepareAccount(input NewAccount) (preparedAccount, error) {
 			return prepared, err
 		}
 	}
-	prepared.displayName = strings.TrimSpace(input.DisplayName)
-	if len(prepared.displayName) > 128 {
-		return prepared, fmt.Errorf("%w: display name is too long", ErrValidation)
+	// A blank display name falls back to the username later; any other name
+	// follows the same rule as a User changing their own.
+	if strings.TrimSpace(input.DisplayName) != "" {
+		if prepared.displayName, err = NormalizeDisplayName(input.DisplayName); err != nil {
+			return prepared, err
+		}
 	}
 	if err := ValidatePassword(input.Password); err != nil {
 		return prepared, err

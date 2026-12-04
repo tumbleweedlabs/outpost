@@ -1,25 +1,28 @@
 import { useMutation } from '@tanstack/react-query';
-import { useRef, useState } from 'react';
+import { useId, useRef, useState } from 'react';
 import { Dialog } from '../components/ui/dialog';
+import { SettingName } from '../components/ui/switch-row';
 import { useListing } from '../drive/listing';
 import { createNoteRequest, isMarkdownFile, newIdempotencyKey, renderNoteTemplate, toMarkdownFilename, type NoteDocument } from './api';
 
-export function TemplateSelect({ userID, folderID, label, value, onChange, emptyLabel, disabled }: {
+export function TemplateSelect({ userID, folderID, label, value, onChange, emptyLabel, disabled, saved }: {
   userID: string; folderID: string; label: string; value: string;
-  onChange: (id: string) => void; emptyLabel: string; disabled?: boolean;
+  onChange: (id: string) => void; emptyLabel: string; disabled?: boolean; saved?: number;
 }) {
+  const id = useId();
   const query = useListing(userID, folderID, false);
   const items = query.data?.pages.flatMap((page) => (page.items ?? []).filter((item) => item.kind === 'file' && isMarkdownFile(item.name))) ?? [];
   const missingSelection = value && !items.some((item) => item.id === value);
   return (
     <>
-      <label className="account-field">{label}
-        <select value={value} disabled={disabled || query.isPending} onChange={(event) => onChange(event.currentTarget.value)}>
+      <div className="account-field">
+        <SettingName htmlFor={id} saved={saved}>{label}</SettingName>
+        <select id={id} value={value} disabled={disabled || query.isPending} onChange={(event) => onChange(event.currentTarget.value)}>
           <option value="">{emptyLabel}</option>
           {missingSelection && <option value={value} disabled>{query.hasNextPage ? 'Selected template on another page' : 'Selected template unavailable'}</option>}
           {items.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}
         </select>
-      </label>
+      </div>
       {query.isPending && <p role="status">Loading templates…</p>}
       {query.isSuccess && !items.length && !query.hasNextPage && <p className="muted">Add a Markdown file to this folder in Drive.</p>}
       {query.isError && <p className="drive-error" role="alert">{query.error.message}</p>}

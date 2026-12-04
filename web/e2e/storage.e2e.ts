@@ -1,8 +1,9 @@
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { admin, blockExternalRequests, driveMenuItem, expect, post, regularUser, test } from './instance';
+import { admin, blockExternalRequests, driveMenuItem, expect, openAdminUser, post, regularUser, test } from './instance';
 import { FakeS3Fixture } from './s3-fixture';
+import type { components } from '../src/api/schema';
 
 test.describe('Workspace storage', () => {
   test.use({ driveSeed: admin, managedStorageSlug: 'drive-smoke' });
@@ -19,20 +20,20 @@ test.describe('Workspace storage', () => {
       await writeFile(join(attached, 'Reports', 'Private report.txt'), 'Existing file');
 
       await page.goto('/admin');
-      const locked = page.getByTestId('admin-user-row').filter({ hasText: admin.email });
-      const lockedButton = locked.getByRole('button', { name: 'Workspace storage' });
+      const locked = await openAdminUser(page, admin.email);
+      const lockedButton = locked.getByRole('button', { name: 'Storage location' });
       await lockedButton.click();
       const dialog = page.getByTestId('workspace-storage-dialog');
       await expect(dialog.getByText('Managed by config · Environment')).toBeVisible();
       await expect(dialog.getByLabel('Local directory override')).not.toBeEditable();
-      await expect(dialog.getByRole('button', { name: 'Save Workspace storage' })).toHaveCount(0);
+      await expect(dialog.getByRole('button', { name: 'Save storage location' })).toHaveCount(0);
       await page.keyboard.press('Escape');
       await expect(lockedButton).toBeFocused();
 
-      const owner = page.getByTestId('admin-user-row').filter({ hasText: regularUser.email });
-      await owner.getByRole('button', { name: 'Workspace storage' }).click();
+      const owner = await openAdminUser(page, regularUser.email);
+      await owner.getByRole('button', { name: 'Storage location' }).click();
       const path = dialog.getByLabel('Local directory override');
-      const save = dialog.getByRole('button', { name: 'Save Workspace storage' });
+      const save = dialog.getByRole('button', { name: 'Save storage location' });
       await path.fill('relative');
       await save.click();
       await expect(path).toBeFocused();
@@ -40,17 +41,17 @@ test.describe('Workspace storage', () => {
       await expect(path).toHaveAccessibleDescription(/enter an absolute path to an existing directory/i);
       await path.fill(attached);
       await save.click();
-      await expect(dialog.getByRole('status')).toHaveText(/Workspace storage saved/);
+      await expect(dialog.getByRole('status')).toHaveText(/Storage location saved/);
       await expect(dialog.getByText('Private report.txt')).toHaveCount(0);
       await page.keyboard.press('Escape');
       await page.goto('/drive');
-      await expect(page.getByRole('table', { name: 'Drive list' }).getByRole('link', { name: 'Files', exact: true })).toBeVisible();
+      await expect(page.getByRole('table', { name: 'All files list' }).getByRole('link', { name: 'Files', exact: true })).toBeVisible();
       await post(userContext, origin, '/auth/login', { identifier: regularUser.email, password: regularUser.password });
       const userPage = await userContext.newPage();
       await userPage.goto('/drive');
-      const reports = userPage.getByRole('table', { name: 'Drive list' }).getByRole('link', { name: 'Reports', exact: true });
+      const reports = userPage.getByRole('table', { name: 'All files list' }).getByRole('link', { name: 'Reports', exact: true });
       const folderLink = await reports.getAttribute('href');
-      await reports.dblclick();
+      await reports.click();
       await expect(userPage.getByRole('cell', { name: 'Private report.txt', exact: true })).toBeVisible();
       await expect(userPage.getByTestId('admin-nav')).toHaveCount(0);
       await page.goto(folderLink!);
@@ -67,17 +68,26 @@ test('updates storage warnings and shows private folder usage only to its owner'
   await post(context, origin, '/auth/setup', admin);
   const user = await post<{ username: string }>(context, origin, '/admin/users', regularUser);
   await page.goto('/admin/storage');
-  const defaults = page.getByRole('form', { name: 'Default storage threshold' });
-  await defaults.getByLabel('Soft storage threshold (bytes)').fill('20');
-  await defaults.getByRole('button', { name: 'Save threshold' }).click();
-  await expect(defaults.getByRole('status')).toHaveText('Threshold saved.');
+  // Sizes are typed in MB or GB, never bytes.
+  await page.getByRole('button', { name: 'Edit default storage warning' }).click();
+  const defaults = page.getByTestId('default-threshold-dialog');
+  await defaults.getByRole('checkbox', { name: 'No limit' }).setChecked(false);
+  await defaults.getByLabel('Amount').fill('2');
+  await defaults.getByLabel('Unit').selectOption('MB');
+  await expect(defaults).toContainText('Warnings begin at 1.7 MB.');
+  await defaults.getByRole('button', { name: 'Save' }).click();
+  await expect(defaults).toHaveCount(0);
+  await expect(page.getByTestId('default-storage-threshold')).toContainText('2 MB');
 
-  const owner = page.getByTestId('admin-user-row').filter({ hasText: regularUser.email });
   await page.goto('/admin');
-  await owner.getByRole('button', { name: 'Storage usage', exact: true }).click();
-  const dialog = page.getByRole('dialog', { name: /Storage usage for/ });
-  await dialog.getByRole('checkbox', { name: 'Use Instance default' }).uncheck();
-  await dialog.getByLabel('Soft storage threshold (bytes)').fill('10');
+  const owner = await openAdminUser(page, regularUser.email);
+  await owner.getByRole('button', { name: 'Space used', exact: true }).click();
+  const dialog = page.getByRole('dialog', { name: /Space used by/ });
+  await dialog.getByRole('checkbox', { name: 'Use the server default' }).uncheck();
+  // The size starts from the server default in effect.
+  await expect(dialog.getByLabel('Amount')).toHaveValue('2');
+  await dialog.getByLabel('Amount').fill('1');
+  await dialog.getByLabel('Unit').selectOption('MB');
   await dialog.getByRole('button', { name: 'Save threshold' }).click();
   await expect(dialog.getByText('Threshold saved.')).toBeVisible();
   await page.keyboard.press('Escape');
@@ -89,7 +99,7 @@ test('updates storage warnings and shows private folder usage only to its owner'
     const userPage = await userContext.newPage();
     await userPage.goto('/drive');
     const storage = userPage.getByTestId('drive-storage-usage');
-    await expect(storage.getByRole('meter')).toHaveAttribute('max', '10');
+    await expect(storage.getByRole('meter')).toHaveAttribute('max', '1000000');
 
     const privateFolder = 'Private Ledger';
     const hiddenFolder = '.Hidden Ledger';
@@ -97,7 +107,8 @@ test('updates storage warnings and shows private folder usage only to its owner'
     const source = join(root, privateFolder);
     await mkdir(source);
     await mkdir(join(root, hiddenFolder));
-    await writeFile(join(source, 'budget.txt'), '12345678');
+    // 0.9 MB of a 1 MB threshold is past the 85% warning line.
+    await writeFile(join(source, 'budget.txt'), Buffer.alloc(900_000, 'a'));
     await writeFile(join(root, hiddenFolder, 'hidden.txt'), 'x');
     await expect(userPage.getByTestId('workspace-storage-notice')).toContainText('approaching your storage threshold');
     await expect(page.getByTestId('admin-storage-notice')).toContainText('1 approaching', { timeout: 10_000 });
@@ -112,10 +123,10 @@ test('updates storage warnings and shows private folder usage only to its owner'
     await expect(userPage.getByText(privateFolder, { exact: true })).toBeVisible();
     await expect(userPage.getByText(hiddenFolder, { exact: true })).toBeVisible();
 
-    await writeFile(join(source, 'budget.txt'), '123456789');
+    await writeFile(join(source, 'budget.txt'), Buffer.alloc(1_000_000, 'a'));
     await expect(userPage.getByTestId('workspace-storage-notice')).toContainText('reached your storage threshold');
     await expect(page.getByTestId('admin-storage-notice')).toContainText('1 reached', { timeout: 10_000 });
-    await owner.getByRole('button', { name: 'Storage usage', exact: true }).click();
+    await owner.getByRole('button', { name: 'Space used', exact: true }).click();
     await expect(dialog.getByText('Other folders', { exact: true })).toBeVisible();
     await expect(dialog.getByText(privateFolder, { exact: true })).toHaveCount(0);
     await expect(dialog.getByText(hiddenFolder, { exact: true })).toHaveCount(0);
@@ -145,13 +156,17 @@ test.describe('S3-compatible storage', () => {
       // Verify Admin Storage settings page renders.
       await page.goto('/admin/storage');
       await expect(page.getByTestId('admin-storage')).toBeVisible();
-      await expect(page.getByRole('radio', { name: 'Local directory' })).toBeChecked();
-      await expect(page.getByRole('radio', { name: 'S3-compatible storage' })).toBeVisible();
+      await expect(page.getByTestId('storage-backend-row')).toContainText('Local directory');
+      await page.getByRole('button', { name: 'Edit storage location' }).click();
+      const location = page.getByTestId('storage-settings-dialog');
+      await expect(location.getByRole('radio', { name: 'Local directory' })).toBeChecked();
+      await expect(location.getByRole('radio', { name: 'S3-compatible storage' })).toBeVisible();
+      await location.getByRole('button', { name: 'Cancel' }).click();
 
       // Attach regularUser to the in-process S3 bucket via Admin UI.
       await page.goto('/admin');
-      const owner = page.getByTestId('admin-user-row').filter({ hasText: regularUser.email });
-      await owner.getByRole('button', { name: 'Workspace storage' }).click();
+      const owner = await openAdminUser(page, regularUser.email);
+      await owner.getByRole('button', { name: 'Storage location' }).click();
       const dialog = page.getByTestId('workspace-storage-dialog');
       await dialog.getByRole('radio', { name: 'S3-compatible storage' }).check();
       await dialog.getByLabel('Endpoint URL').fill(s3.endpoint);
@@ -170,29 +185,34 @@ test.describe('S3-compatible storage', () => {
       await dialog.getByRole('checkbox', { name: 'Use path-style bucket URLs' }).check();
       await dialog.getByLabel('Access key ID').fill(s3.accessKey);
       await dialog.getByLabel('Secret access key').fill(s3.secretKey);
-      const saveStorage = dialog.getByRole('button', { name: 'Save Workspace storage' });
+      const saveStorage = dialog.getByRole('button', { name: 'Save storage location' });
       await saveStorage.click();
-      await expect(dialog.getByRole('status')).toHaveText(/Workspace storage saved/);
+      await expect(dialog.getByRole('status')).toHaveText(/Storage location saved/);
       await expect(write).not.toBeChecked();
       await write.check();
       await saveStorage.click();
-      await expect(dialog.getByRole('status')).toHaveText(/Workspace storage saved/);
+      await expect(dialog.getByRole('status')).toHaveText(/Storage location saved/);
       await expect(remove).not.toBeChecked();
       await remove.check();
       await saveStorage.click();
-      await expect(dialog.getByRole('status')).toHaveText(/Workspace storage saved/);
+      await expect(dialog.getByRole('status')).toHaveText(/Storage location saved/);
 
       await post(userContext, origin, '/auth/login', { identifier: regularUser.email, password: regularUser.password });
       const userPage = await userContext.newPage();
       await userPage.goto('/drive');
 
-      await expect(userPage.getByText('Polling for changes', { exact: true })).toBeVisible();
-      await expect(userPage.getByRole('button', { name: 'Upload', exact: true })).toBeVisible();
-      await expect(userPage.getByRole('button', { name: 'New folder' })).toBeVisible();
+      const driveControls = userPage.getByRole('group', { name: 'Drive controls' });
+      await expect(driveControls.getByRole('button', { name: 'Upload', exact: true })).toBeVisible();
+      await expect(driveControls.getByRole('button', { name: 'New', exact: true })).toBeVisible();
+      await driveControls.getByRole('button', { name: 'Details', exact: true }).click();
+      const storageSync = userPage.getByRole('region', { name: 'Storage sync' });
+      await expect(storageSync.getByText('Polling for changes', { exact: true })).toBeVisible();
+      await driveControls.getByRole('button', { name: 'Details', exact: true }).click();
+      await expect(storageSync).toHaveCount(0);
 
-      const rootTable = userPage.getByRole('table', { name: 'Drive list' });
+      const rootTable = userPage.getByRole('table', { name: 'All files list' });
       await expect(rootTable.getByRole('link', { name: 'EmptyDir', exact: true })).toBeVisible();
-      await rootTable.getByRole('link', { name: 'Reports', exact: true }).dblclick();
+      await rootTable.getByRole('link', { name: 'Reports', exact: true }).click();
       const reports = userPage.getByRole('table', { name: 'Reports list' });
       await expect(reports.getByRole('cell', { name: 'Quarterly.txt', exact: true })).toBeVisible();
       await expect(reports.getByRole('cell', { name: '.hidden.txt', exact: true })).toHaveCount(0);
@@ -200,7 +220,7 @@ test.describe('S3-compatible storage', () => {
       const search = userPage.getByRole('searchbox', { name: 'Search Drive' });
       await search.fill('Quarterly');
       await expect(userPage.getByRole('table', { name: 'Drive search results' })
-        .getByRole('button', { name: 'Quarterly.txt', exact: true })).toBeVisible();
+        .getByRole('link', { name: 'Quarterly.txt', exact: true })).toBeVisible();
       await search.press('Escape');
 
       await reports.getByRole('checkbox', { name: 'Select Quarterly.txt', exact: true }).check();
@@ -221,8 +241,9 @@ test.describe('S3-compatible storage', () => {
       // External addition in S3 appears after manual Rescan.
       s3.put('ws/Reports/ExternalAdded.txt', 'added in s3');
       await userPage.getByTestId('nav-drive').click();
-      await userPage.getByRole('table', { name: 'Drive list' }).getByRole('link', { name: 'Reports', exact: true }).dblclick();
-      await userPage.getByRole('button', { name: 'Rescan', exact: true }).click();
+      await userPage.getByRole('table', { name: 'All files list' }).getByRole('link', { name: 'Reports', exact: true }).click();
+      await driveControls.getByRole('button', { name: 'Details', exact: true }).click();
+      await storageSync.getByRole('button', { name: 'Rescan', exact: true }).click();
       await expect(reports.getByRole('cell', { name: 'ExternalAdded.txt', exact: true })).toBeVisible();
 
       await expect(reports.getByRole('link', { name: 'Readme.md', exact: true })).toBeVisible();
@@ -235,7 +256,7 @@ test.describe('S3-compatible storage', () => {
 
       await userPage.getByTestId('nav-drive').click();
       await rootTable.getByRole('checkbox', { name: 'Select Reports', exact: true }).check();
-      await (await driveMenuItem(userPage, 'More', 'Move to…')).click();
+      await userPage.getByRole('group', { name: 'Selection actions' }).getByRole('button', { name: 'Move to…', exact: true }).click();
       const picker = userPage.getByRole('dialog', { name: 'Move to folder' });
       await picker.getByRole('button', { name: 'EmptyDir', exact: true }).click();
       await picker.getByRole('button', { name: 'Move here', exact: true }).click();
@@ -247,7 +268,7 @@ test.describe('S3-compatible storage', () => {
       await expect(tray.getByRole('button', { name: 'Activity & Uploads', exact: true })).toHaveAttribute('aria-expanded', 'true');
       await expect(jobs.getByText('Complete', { exact: true })).toBeVisible();
       await expect(rootTable.getByRole('link', { name: 'Reports', exact: true })).toHaveCount(0);
-      await rootTable.getByRole('link', { name: 'EmptyDir', exact: true }).dblclick();
+      await rootTable.getByRole('link', { name: 'EmptyDir', exact: true }).click();
       await expect(userPage.getByRole('table', { name: 'EmptyDir list' }).getByRole('link', { name: 'Reports', exact: true })).toBeVisible();
       expect(s3.get('ws/EmptyDir/Reports/Attachment.bin')).toEqual(Buffer.from([0, 9, 255, 128]));
       expect(s3.get('ws/Reports/Attachment.bin')).toBeUndefined();
@@ -257,5 +278,50 @@ test.describe('S3-compatible storage', () => {
       await userContext.close();
       await s3.close();
     }
+  });
+});
+
+test.describe('Storage settings', () => {
+  test.use({ driveSeed: admin });
+
+  test('lists usage biggest first, hides empty rows and opens Trash', async ({ page, context, origin, dataDir }) => {
+    const root = join(dataDir, 'storage', 'users', 'drive-smoke');
+    await writeFile(join(root, 'Photos', 'Big photo.bin'), Buffer.alloc(60_000, 'p'));
+    await writeFile(join(root, 'Files', 'Medium file.bin'), Buffer.alloc(30_000, 'f'));
+    await writeFile(join(root, 'Loose.bin'), Buffer.alloc(10_000, 'r'));
+    await post(context, origin, '/auth/login', { identifier: admin.email, password: admin.password });
+
+    const top = await page.request.get('/api/v1/drive/items');
+    await expect(top).toBeOK();
+    const videos = (await top.json() as components['schemas']['Listing']).items?.find((item) => item.name === 'Videos');
+    const inside = await page.request.get('/api/v1/drive/items', { params: { parent_id: videos!.id } });
+    const video = (await inside.json() as components['schemas']['Listing']).items?.find((item) => item.name === 'Video.txt');
+    await expect(await page.request.post('/api/v1/drive/trash', { headers: { Origin: origin }, data: { item_ids: [video!.id] } })).toBeOK();
+
+    await page.goto('/settings/storage');
+    const storage = page.getByTestId('storage-settings');
+    const names = storage.locator('.storage-categories dt');
+    await expect(names).toHaveText(['Photos', 'Files', 'Files outside folders', 'Trash']);
+    // With no limit set the total says so, and the bar and list fill the card.
+    await expect(storage.getByTestId('storage-total')).toHaveText(/^[\d.]+ (B|KB|MB) used · Unlimited$/);
+    const cardWidth = (await storage.boundingBox())!.width;
+    for (const part of [storage.getByRole('img'), storage.locator('.storage-categories')]) {
+      expect((await part.boundingBox())!.width).toBeGreaterThan(cardWidth * 0.8);
+    }
+    await expect(storage.getByText('At the Workspace root')).toHaveCount(0);
+    await expect(storage.getByRole('img')).toHaveAccessibleName(/^Photos .*, Files .*, Files outside folders .*, Trash /);
+
+    // Empty categories such as Music and the emptied Videos wait behind "Show all".
+    await storage.getByRole('button', { name: /^Show all \(\d+ empty\)$/ }).click();
+    await expect(storage.getByRole('button', { name: 'Hide empty' })).toHaveAttribute('aria-expanded', 'true');
+    await expect(names.nth(4)).toBeVisible();
+    await expect(names.filter({ hasText: /^Music$/ })).toHaveCount(1);
+    await expect(names.filter({ hasText: /^Videos$/ })).toHaveCount(1);
+    await storage.getByRole('button', { name: 'Hide empty' }).click();
+    await expect(names).toHaveCount(4);
+
+    await storage.getByRole('link', { name: 'Open Trash' }).click();
+    await expect(page).toHaveURL(/\/drive\?view=trash$/);
+    await expect(page.getByRole('rowheader', { name: /Videos\/Video.txt$/ })).toBeVisible();
   });
 });

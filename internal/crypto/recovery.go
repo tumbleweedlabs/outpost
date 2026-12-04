@@ -9,6 +9,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/tumbleweedlabs/outpost/internal/config"
 	"github.com/tumbleweedlabs/outpost/internal/db"
 	"github.com/tumbleweedlabs/outpost/internal/db/sqlcgen"
 	"github.com/tumbleweedlabs/outpost/internal/id"
@@ -57,6 +58,13 @@ func ResetUnreadableOffline(ctx context.Context, store *db.Store, ring *KeyRing)
 					return err
 				}
 				result.OIDCClientSecret = removed > 0
+				if removed > 0 {
+					// The provider no longer works, so its sign-in button
+					// waits for the Admin's next passing test sign-in.
+					if err := q.UpsertSetting(ctx, sqlcgen.UpsertSettingParams{Key: config.OIDCAwaitingTestKey, Value: "true", UpdatedAt: now}); err != nil {
+						return err
+					}
+				}
 				smtpRemoved, err := q.ClearStoredSMTPPassword(ctx)
 				if err != nil {
 					return err

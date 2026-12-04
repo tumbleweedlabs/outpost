@@ -87,6 +87,8 @@ type MailRemoteSearchResult struct {
 type remoteSearchQuery struct {
 	criteria imap.SearchCriteria
 	terms    int
+	// with holds the addresses of with: operators, sent as one OR at the end.
+	with []string
 	// scope holds only the account:, folder: and in: operators, which pick
 	// the folders to search.
 	scope mailSearchQuery
@@ -132,6 +134,12 @@ func parseRemoteSearch(raw string, loc *time.Location) (remoteSearchQuery, error
 			add(c, lex.Negated)
 		}
 	}
+	if len(q.with) > 0 {
+		add(remoteWith(q.with), false)
+		// Each address is its own filter on the server, so each counts
+		// toward the limit.
+		q.terms += len(q.with) - 1
+	}
 	if q.terms == 0 {
 		return q, fmt.Errorf("%w: add words, a sender, a recipient, a flag or a date to search the server", ErrInvalidSearch)
 	}
@@ -160,6 +168,16 @@ func remoteOperator(q *remoteSearchQuery, key, value string, quoted, negated boo
 			{Header: []imap.SearchCriteriaHeaderField{{Key: "To", Value: v}}},
 			{Header: []imap.SearchCriteriaHeaderField{{Key: "Cc", Value: v}}},
 		}}}, true
+	case "with":
+		v := cleanSearchText(value)
+		if !strings.Contains(v, "@") || len(fts.Tokenize(v)) == 0 {
+			return nil, false
+		}
+		// A negated with: is applied by local search, like -from:.
+		if !negated {
+			q.with = append(q.with, v)
+		}
+		return nil, true
 	case "has":
 		// IMAP has no attachment key; local search applies it.
 		return nil, lower == "attachment" || lower == "attachments"
@@ -232,6 +250,26 @@ func cleanSearchText(s string) string {
 		return r
 	}, s)
 	return strings.Join(strings.Fields(s), " ")
+}
+
+// remoteWith matches mail from, to or copied to any of the addresses.
+func remoteWith(addresses []string) imap.SearchCriteria {
+	var out imap.SearchCriteria
+	for i, address := range addresses {
+		header := func(key string) imap.SearchCriteria {
+			return imap.SearchCriteria{Header: []imap.SearchCriteriaHeaderField{{Key: key, Value: address}}}
+		}
+		one := imap.SearchCriteria{Or: [][2]imap.SearchCriteria{{
+			header("From"),
+			{Or: [][2]imap.SearchCriteria{{header("To"), header("Cc")}}},
+		}}}
+		if i == 0 {
+			out = one
+		} else {
+			out = imap.SearchCriteria{Or: [][2]imap.SearchCriteria{{out, one}}}
+		}
+	}
+	return out
 }
 
 func mergeSearchCriteria(dst *imap.SearchCriteria, c imap.SearchCriteria) {
@@ -358,7 +396,7 @@ FROM mail_folders f
 JOIN mail_accounts a ON a.id = f.mail_account_id AND a.workspace_id = f.workspace_id
 WHERE f.workspace_id = ? AND f.selectable = 1 AND a.protocol = ?`
 	args := []any{workspaceID, protocolIMAP}
-	for _, p := range scope.conditions() {
+	for _, p := range scope.conditions(fts.WorkspaceToken(workspaceID)) {
 		sqlText += " AND " + p.sql
 		args = append(args, p.args...)
 	}

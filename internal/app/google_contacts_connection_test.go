@@ -182,7 +182,7 @@ func TestGoogleContactsConnectionHTTP(t *testing.T) {
 	if hits := decodeIsolation[contactSearchPage](t, body).Items; len(hits) != 0 {
 		t.Fatalf("another User found Alice's Google contact: %+v", hits)
 	}
-	for _, path := range []string{addressBooksPath + "/" + bookID, contactsPath + "/" + ada.ID, contactsPath + "/" + ada.ID + "/vcard"} {
+	for _, path := range []string{addressBooksPath + "/" + bookID + "/contacts", contactsPath + "/" + ada.ID, contactsPath + "/" + ada.ID + "/vcard"} {
 		resp, body = doJSONReq(t, f.ti, http.MethodGet, path, nil, f.bobCookie, nil)
 		assertAccountStatus(t, resp, body, 404, "not_found")
 	}

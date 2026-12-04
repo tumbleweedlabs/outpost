@@ -1,137 +1,673 @@
 @reference "../styles.css";
 
 @layer components.notes {
-  .notes-sidebar {
+  /* Three panes: folders (the pillar sidebar) | note list | editor. From
+     768px up the frame fills the window and each pane scrolls by itself. */
+  @media (width >= 768px) {
+    [data-pillar="notes"].pillar-frame {
+      /* The shell's flex: 1 has a zero basis, which would size the frame to
+         its content and let a long list grow the page instead of scrolling. */
+      flex: none;
+      block-size: calc(100dvh - 3.75rem);
+      min-block-size: 24rem;
+    }
+
+    [data-pillar="notes"] .pillar-panes {
+      grid-template-columns: 14rem minmax(0, 1fr);
+      grid-template-rows: minmax(0, 1fr);
+      min-block-size: 0;
+    }
+
+    [data-pillar="notes"] .pillar-panes[data-sidebar="closed"] {
+      grid-template-columns: minmax(0, 1fr);
+    }
+
+    [data-pillar="notes"] .pillar-sidebar {
+      overflow-y: auto;
+      overscroll-behavior: contain;
+    }
+
+    .notes-workspace {
+      grid-template-columns: minmax(15rem, 20rem) minmax(0, 1fr);
+      grid-template-rows: minmax(0, 1fr);
+    }
+
+    .notes-list-pane {
+      border-inline-end: 1px solid var(--border-hairline);
+    }
+
+    .notes-list-nav {
+      overflow-y: auto;
+      overscroll-behavior: contain;
+    }
+  }
+
+  .notes-workspace {
+    display: grid;
+    min-block-size: 0;
+    min-inline-size: 0;
+  }
+
+  /* Back to the folders, or from a note to its list: "‹ Work". */
+  .notes-phone-back {
+    @apply inline-flex shrink-0 items-center gap-0.5 rounded-md text-base;
+    min-block-size: 2.75rem;
+    min-inline-size: 2.75rem;
+    max-inline-size: 60%;
+    margin-inline-start: -0.5rem;
+    padding-inline: 0.25rem 0.5rem;
+    color: var(--accent-text);
+  }
+
+  .notes-phone-back > span {
+    @apply min-w-0 truncate;
+  }
+
+  @media (hover: hover) {
+    .notes-phone-back:hover {
+      background: var(--bg-hover);
+    }
+  }
+
+  .notes-phone-folders {
+    @apply grid content-start gap-2 pb-3;
+  }
+
+  .notes-phone-folders > .notes-folders-pane {
+    @apply px-2;
+  }
+
+  /* A phone shows one screen at a time: the folders, the list, or the note. */
+  @media (width < 768px) {
+    /* The list's header names the folder, so the page heading goes. */
+    [data-pillar="notes"] .workspace-heading {
+      display: none;
+    }
+
+    .notes-workspace {
+      grid-template-columns: minmax(0, 1fr);
+    }
+
+    .notes-workspace[data-phone-screen="note"] > .notes-list-pane,
+    .notes-workspace:not([data-phone-screen="note"]) > .notes-empty-surface {
+      display: none;
+    }
+
+    /* A note gets the whole screen: no tab bar, no top row. */
+    :root:has(.notes-workspace[data-phone-screen="note"]) :is(.rail-brand, .rail-search, .rail-account, .rail-pillars) {
+      display: none;
+    }
+
+    :root:has(.notes-workspace[data-phone-screen="note"]) .workspace-main {
+      border-block-start: 0;
+    }
+
+    /* The page scrolls the note, and the header stays at the top of what is
+       visible, keyboard open or not. */
+    .notes-workspace[data-phone-screen="note"] > .notes-editor-surface {
+      overflow: visible;
+      border-inline-start: 0;
+    }
+
+    .notes-workspace[data-phone-screen="note"] .notes-editor-header {
+      position: sticky;
+      inset-block-start: 0;
+      z-index: 2;
+      display: grid;
+      /* Back and the note's controls on top, formatting below, so every
+         button is a full 44px touch target and Back keeps its label. */
+      grid-template-columns: minmax(0, 1fr) auto;
+      grid-template-areas: "back controls" "format format" "status status";
+      align-items: center;
+      gap: 0 0.25rem;
+      padding: 0.25rem 0.75rem 0.375rem;
+      background: var(--bg-canvas);
+    }
+
+    .notes-workspace[data-phone-screen="note"] :is(.notes-editor-meta, .notes-editor-controls) {
+      display: contents;
+    }
+
+    /* Move… is in the note's ⋯ menu. */
+    .notes-workspace[data-phone-screen="note"] .notes-folder-chip {
+      display: none;
+    }
+
+    .notes-workspace[data-phone-screen="note"] .notes-editor-header > .notes-editor-meta > .notes-phone-back {
+      grid-area: back;
+      justify-self: start;
+      max-inline-size: 100%;
+    }
+
+    .notes-workspace[data-phone-screen="note"] .notes-toolbar { grid-area: controls; }
+    .notes-workspace[data-phone-screen="note"] .notes-format-slot { grid-area: format; }
+    .notes-workspace[data-phone-screen="note"] .notes-save-status { grid-area: status; }
+
+    /* One row on a phone: Styled/Raw and Delete are in the note's ⋯ menu, and
+       the save status shows only when something needs attention. */
+    .notes-workspace[data-phone-screen="note"] :is(.notes-mode-group, .notes-delete-button) {
+      display: none;
+    }
+
+    .notes-workspace[data-phone-screen="note"] .notes-save-status:not([data-alert]) {
+      position: absolute;
+      inline-size: 1px;
+      block-size: 1px;
+      overflow: hidden;
+      clip-path: inset(50%);
+      white-space: nowrap;
+    }
+
+    /* Every button in a phone note's header is a 44px touch target. */
+    .notes-workspace[data-phone-screen="note"] .notes-editor-header .ui-icon-button {
+      min-block-size: 2.75rem;
+      min-inline-size: 2.75rem;
+    }
+
+    .notes-workspace[data-phone-screen="note"] .notes-format-slot {
+      min-inline-size: 0;
+      overflow-x: auto;
+      scrollbar-width: none;
+    }
+
+    .notes-workspace[data-phone-screen="note"] .notes-editor-host {
+      min-block-size: 50dvh;
+      max-block-size: none;
+    }
+
+    .notes-workspace[data-phone-screen="note"] .notes-editor-host :is(.cm-editor, .cm-scroller) {
+      height: auto;
+    }
+  }
+
+  .notes-folders-pane {
     @apply grid content-start gap-3;
   }
 
-  .notes-capture-actions,
-  .notes-row-actions {
-    @apply flex items-center gap-1;
-  }
-
-  .notes-new-button {
-    @apply flex-1 gap-1.5;
-  }
-
-  .notes-template-actions {
-    @apply flex flex-wrap gap-1;
-  }
-
-  .notes-template-actions .secondary-button {
-    @apply inline-flex items-center gap-1.5;
-  }
-
-  .notes-sidebar summary {
-    @apply min-h-7 cursor-pointer text-sm font-medium;
-  }
-
-  .notes-folder-manager {
-    @apply grid justify-items-start gap-2 py-2 text-sm;
-  }
-
-  .notes-registrations {
-    @apply grid w-full gap-1;
-  }
-
-  .notes-registrations li {
-    @apply flex flex-wrap items-center justify-between gap-1 rounded-md px-1.5 py-0.5;
-    background: var(--bg-subtle);
+  .notes-pane-note {
+    @apply grid gap-1 text-sm;
+    color: var(--text-secondary);
     overflow-wrap: anywhere;
   }
 
-  .notes-row-actions .icon-button[aria-disabled="true"] {
+  .notes-pane-heading {
+    @apply mt-3 mb-1 px-1.5 text-xs font-semibold;
     color: var(--text-muted);
-    opacity: 0.5;
-    cursor: default;
   }
 
-  .notes-view-controls {
-    @apply flex flex-wrap gap-2;
-  }
-
-  .notes-view-controls label {
-    @apply grid min-w-0 flex-1 gap-1 text-xs;
-    color: var(--text-secondary);
-  }
-
-  .notes-view-controls select {
-    @apply min-h-8 w-full rounded-md px-1.5 text-sm;
-    background: var(--bg-canvas);
-    border: 1px solid var(--border-hairline);
-    color: var(--text-primary);
-  }
-
-  .notes-browser,
-  .notes-list-nav,
+  .notes-folders-nav,
   .notes-tree,
   .notes-list {
-    @apply grid min-w-0 content-start gap-1;
+    @apply grid min-w-0 content-start;
+  }
+
+  .notes-tree {
+    gap: 1px;
   }
 
   .notes-branch {
-    @apply ml-2 grid gap-1 border-s pl-1;
-    border-color: var(--border-hairline);
+    margin-inline-start: 0.75rem;
   }
 
-  .notes-folder-toggle,
-  .notes-list-link {
-    @apply flex min-h-8 min-w-0 items-center gap-1.5 rounded-md px-1.5 py-1 text-start text-sm;
+  .notes-folder-row {
+    @apply relative flex min-w-0 items-center rounded-md;
     color: var(--text-secondary);
   }
 
-  .notes-folder-toggle {
-    @apply w-full;
-    overflow-wrap: anywhere;
+  .notes-folder-row[aria-current="true"] {
+    background: var(--selection-bg);
+    color: var(--accent-text);
   }
 
-  .notes-folder-toggle svg,
-  .notes-list-link svg {
+  /* The ⋯ sits over the count, so every level's count lines up in one column. */
+  .notes-folder-menu {
+    @apply absolute size-7;
+    inset-inline-end: 0;
+    color: var(--text-muted);
+  }
+
+  /* With a mouse, a folder's ⋯ waits for hover or focus and then covers the
+     count. Touch and phones keep it visible, and every row keeps room for it. */
+  @media (hover: hover) and (width >= 768px) {
+    .notes-folder-row:not(:hover, :focus-within) .notes-folder-menu:not([data-popup-open]) {
+      opacity: 0;
+    }
+
+    .notes-folder-row[data-menu]:is(:hover, :focus-within, :has([data-popup-open])) .notes-count {
+      visibility: hidden;
+    }
+  }
+
+  @media (hover: none), (width < 768px) {
+    .notes-folder-row .notes-folder-button {
+      padding-inline-end: 1.875rem;
+    }
+  }
+
+  .notes-rename-folder {
+    @apply flex-1 px-0;
+  }
+
+  .notes-folder-disclosure {
+    @apply grid size-6 shrink-0 place-items-center rounded;
+    color: var(--text-muted);
+  }
+
+  .notes-folder-disclosure[aria-expanded="true"] svg {
+    transform: rotate(90deg);
+  }
+
+  .notes-folder-disclosure[data-empty] svg {
+    visibility: hidden;
+  }
+
+  .notes-folder-button,
+  .notes-new-folder {
+    @apply flex min-h-8 min-w-0 flex-1 items-center gap-1.5 rounded-md py-1 pe-1.5 text-start text-sm;
+    color: inherit;
+  }
+
+  .notes-folder-top {
+    padding-inline-start: 0.375rem;
+  }
+
+  .notes-folder-button bdi,
+  .notes-folder-button > span:not(.notes-count) {
+    @apply min-w-0 flex-1 truncate;
+  }
+
+  .notes-folder-button[aria-current="true"] {
+    font-weight: 600;
+  }
+
+  .notes-folder-button svg,
+  .notes-new-folder svg {
     @apply shrink-0;
     color: var(--text-muted);
   }
 
-  .notes-folder-toggle[aria-expanded="true"] .notes-disclosure {
-    transform: rotate(90deg);
+  .notes-folder-row[aria-current="true"] svg {
+    color: currentColor;
   }
 
-  .notes-list-row {
-    @apply flex min-w-0 items-start gap-0.5 rounded-md;
+  .notes-count {
+    @apply text-xs;
+    color: var(--text-muted);
+    font-variant-numeric: tabular-nums;
   }
 
-  .notes-list-link {
-    @apply flex-1 items-start;
+  @media (hover: hover) {
+    .notes-folder-row:not([aria-current="true"]):hover,
+    .notes-new-folder:hover {
+      background: var(--bg-hover);
+      color: var(--text-primary);
+    }
+
+    .notes-folder-disclosure:hover {
+      color: var(--text-primary);
+    }
   }
 
-  .notes-list-link svg {
-    @apply mt-0.5;
-  }
-
-  .notes-list-text {
-    @apply grid min-w-0 flex-1;
-    overflow-wrap: anywhere;
-  }
-
-  .notes-preview {
-    display: -webkit-box;
-    -webkit-box-orient: vertical;
-    -webkit-line-clamp: 2;
-    overflow: hidden;
+  .notes-new-folder {
+    @apply w-full px-1.5;
     color: var(--text-secondary);
-    font-size: 0.75rem;
   }
 
-  .notes-list-text :is(small, time) {
-    @apply truncate text-xs;
+  .notes-new-folder-form {
+    @apply grid items-center gap-x-1.5 gap-y-1 px-1.5 text-sm;
+    grid-template-columns: auto minmax(0, 1fr);
+  }
+
+  .notes-new-folder-form svg {
     color: var(--text-muted);
   }
 
-  .notes-list-row .notes-pin {
-    @apply min-h-8 min-w-8;
+  .notes-new-folder-form input {
+    @apply min-h-8 w-full min-w-0 rounded-md px-2;
+    background: var(--bg-canvas);
+    border: 1px solid var(--accent-text);
+    color: var(--text-primary);
+  }
+
+  .notes-new-folder-form input[aria-invalid="true"] {
+    border-color: var(--status-err);
+  }
+
+  .notes-new-folder-error {
+    @apply text-xs;
+    grid-column: 2;
+    color: var(--status-err);
+  }
+
+  /* The Move dialog: the Notes folder tree as one radio group. */
+  .notes-move-what {
+    @apply text-sm;
+    color: var(--text-secondary);
+    overflow-wrap: anywhere;
+  }
+
+  .notes-move-tree {
+    @apply grid content-start overflow-y-auto rounded-lg p-1;
+    max-block-size: min(20rem, 45dvh);
+    border: 1px solid var(--border-hairline);
+  }
+
+  .notes-move-row .notes-folder-button {
+    cursor: default;
+  }
+
+  .notes-move-radio {
+    @apply sr-only;
+  }
+
+  .notes-move-row:has(.notes-move-radio:checked) {
+    background: var(--selection-bg);
+    color: var(--accent-text);
+    font-weight: 600;
+  }
+
+  .notes-move-row:has(.notes-move-radio:checked) svg {
+    color: currentColor;
+  }
+
+  .notes-move-row:has(.notes-move-radio:focus-visible) {
+    outline: 2px solid var(--accent-text);
+    outline-offset: -2px;
+  }
+
+  .notes-move-row[data-current] .notes-folder-button {
+    color: var(--text-muted);
+  }
+
+  .notes-move-actions .notes-move-other {
+    @apply me-auto min-h-8 rounded-md text-sm;
+    color: var(--accent-text);
+    text-decoration: underline;
+    text-underline-offset: 2px;
+  }
+
+  /* The note list. */
+  .notes-list-pane {
+    @apply flex min-h-0 min-w-0 flex-col gap-2 pt-2;
+    background: var(--bg-sidebar);
+  }
+
+  .notes-list-header {
+    @apply flex min-h-10 shrink-0 items-center gap-2 px-3;
+  }
+
+  .notes-list-heading,
+  .notes-list-picker {
+    @apply min-w-0 truncate text-[0.975rem] font-semibold tracking-tight;
+  }
+
+  .notes-list-picker {
+    @apply inline-flex items-center gap-1 rounded-md px-1.5 py-1;
+    margin-inline-start: -0.375rem;
+  }
+
+  .notes-list-picker > span {
+    @apply min-w-0 truncate;
+  }
+
+  @media (hover: hover) {
+    .notes-list-picker:hover {
+      background: var(--bg-hover);
+    }
+  }
+
+  .notes-list-count {
+    @apply text-xs;
+    color: var(--text-muted);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .notes-list-actions {
+    @apply ms-auto flex shrink-0 items-center gap-0.5;
+  }
+
+  .notes-list-pane > .drive-search,
+  .notes-list-pane > .drive-error {
+    @apply mx-3;
+    /* Drive's later layer sets a full width; cap it inside the margins. */
+    inline-size: auto;
+    max-inline-size: calc(100% - 1.5rem);
+  }
+
+  .notes-list-pane > .drive-search {
+    grid-template-columns: minmax(0, 1fr);
+    min-inline-size: 0;
+  }
+
+  .notes-list-pane .drive-search-form {
+    flex-wrap: nowrap;
+    min-inline-size: 0;
+  }
+
+  .notes-list-nav {
+    @apply grid min-h-0 flex-1 content-start px-2 pb-3;
+  }
+
+  .notes-folder-picker {
+    inline-size: min(18rem, calc(100vw - 2rem));
+    max-block-size: min(32rem, calc(100dvh - 8rem));
+    overflow-y: auto;
+  }
+
+  .notes-list-status {
+    @apply px-2 py-3 text-sm;
+    color: var(--text-muted);
+  }
+
+  .notes-list-groups {
+    @apply grid min-w-0 content-start gap-3;
+  }
+
+  .notes-list-group-heading {
+    @apply px-3 pb-1 text-xs font-semibold;
+    color: var(--text-secondary);
+  }
+
+  .notes-list-more {
+    @apply mx-1 mt-2 justify-self-start;
+  }
+
+  .notes-list-row {
+    @apply relative flex min-w-0 items-start rounded-lg;
+  }
+
+  .notes-list-row + .notes-list-row::before {
+    content: "";
+    position: absolute;
+    inset-block-start: 0;
+    inset-inline: 0.75rem;
+    border-block-start: 1px solid var(--border-hairline);
+  }
+
+  .notes-list-row:has([aria-current="page"])::before,
+  .notes-list-row:has([aria-current="page"]) + .notes-list-row::before {
+    border-color: transparent;
+  }
+
+  .notes-deleted-folder {
+    @apply mt-2 pt-2;
+    border-block-start: 1px solid var(--border-hairline);
+  }
+
+  .notes-deleted-hint {
+    @apply px-3 pb-2 text-xs;
+    color: var(--text-muted);
+  }
+
+  .notes-deleted-list {
+    @apply grid min-w-0 content-start;
+  }
+
+  .notes-deleted-row {
+    @apply items-center gap-1 py-2 ps-3 pe-1;
+  }
+
+  .notes-deleted-copy {
+    @apply grid min-w-0 flex-1 gap-0.5 text-sm;
+  }
+
+  .notes-deleted-copy .notes-list-title {
+    @apply flex min-w-0 items-center gap-1.5;
+  }
+
+  .notes-deleted-copy .notes-list-title svg {
+    @apply shrink-0;
+    color: var(--text-muted);
+  }
+
+  .notes-deleted-copy .notes-list-title bdi,
+  .notes-deleted-from {
+    @apply min-w-0 truncate;
+  }
+
+  .notes-deleted-from {
+    color: var(--text-muted);
+  }
+
+  .notes-deleted-actions {
+    @apply flex shrink-0 items-center gap-2;
+  }
+
+  /* Restore and Delete permanently are 44px targets with room between them. */
+  @media (width < 768px), (pointer: coarse) {
+    .notes-deleted-actions {
+      gap: 1rem;
+    }
+
+    .notes-deleted-actions .ui-icon-button {
+      min-block-size: 2.75rem;
+      min-inline-size: 2.75rem;
+    }
+  }
+
+  .notes-list-link {
+    @apply grid min-w-0 flex-1 gap-0.5 rounded-lg py-2 px-3 text-sm;
+    color: var(--text-primary);
+  }
+
+  /* Title and preview use the whole row. When the pin and ⋯ show, the text
+     under them fades out instead of the row reserving room for them. */
+  .notes-list-row :is(.notes-list-title, .notes-list-meta, .notes-list-folder) {
+    --notes-row-fade: linear-gradient(to left, transparent 3.75rem, #000 5.5rem);
+  }
+
+  .notes-list-row[data-pinned] :is(.notes-list-title, .notes-list-meta, .notes-list-folder),
+  .notes-list-row:is(:hover, :focus-within, [data-menu-target]) :is(.notes-list-title, .notes-list-meta, .notes-list-folder) {
+    mask-image: var(--notes-row-fade);
+  }
+
+  @media (hover: none), (width < 768px) {
+    .notes-list-row :is(.notes-list-title, .notes-list-meta, .notes-list-folder) {
+      mask-image: var(--notes-row-fade);
+    }
+  }
+
+  /* At rest on a wide screen a pinned row shows only its pin, at the row's
+     end, so the text runs up to it. */
+  @media (hover: hover) and (width >= 768px) {
+    .notes-list-row[data-pinned]:not(:hover, :focus-within, [data-menu-target], :has(.notes-row-menu[data-popup-open]))
+      :is(.notes-list-title, .notes-list-meta, .notes-list-folder) {
+      --notes-row-fade: linear-gradient(to left, transparent 1.25rem, #000 2.5rem);
+    }
+  }
+
+  .notes-list-groups[data-layout="comfortable"] .notes-list-link {
+    @apply gap-1 py-3;
+  }
+
+  .notes-list-title {
+    @apply truncate font-semibold;
+  }
+
+  .notes-list-meta {
+    @apply flex min-w-0 items-baseline gap-2 text-xs;
+    color: var(--text-secondary);
+  }
+
+  .notes-list-time {
+    @apply shrink-0;
+    color: var(--text-primary);
+  }
+
+  .notes-preview {
+    @apply min-w-0 truncate;
+    color: var(--text-secondary);
+  }
+
+  .notes-preview[data-empty] {
+    color: var(--text-muted);
+  }
+
+  .notes-list-groups[data-layout="comfortable"] .notes-list-meta {
+    display: grid;
+    gap: 0.125rem;
+  }
+
+  .notes-list-groups[data-layout="comfortable"] .notes-preview {
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    white-space: normal;
+    overflow: hidden;
+  }
+
+  .notes-list-folder {
+    @apply flex min-w-0 items-center gap-1 text-xs;
+    color: var(--text-muted);
+  }
+
+  .notes-list-folder bdi {
+    @apply truncate;
+  }
+
+  .notes-list-folder svg {
+    @apply shrink-0;
+  }
+
+  .notes-list-row .notes-pin,
+  .notes-list-row .notes-row-menu {
+    position: absolute;
+    inset-block-start: 0.375rem;
+    inset-inline-end: 0.25rem;
+    @apply size-8;
+    color: var(--text-muted);
+  }
+
+  /* The pin keeps the row's end, so a pinned row's ⋯ shows beside it without moving it. */
+  .notes-list-row .notes-row-menu {
+    inset-inline-end: 2.25rem;
   }
 
   .notes-pin[aria-pressed="true"] {
     color: var(--accent-text);
+  }
+
+  /* With a mouse, an unpinned row's pin and every row's ⋯ wait for hover or
+     focus. Touch screens and phones keep them visible. */
+  @media (hover: hover) and (width >= 768px) {
+    .notes-pin[aria-pressed="false"],
+    .notes-row-menu {
+      opacity: 0;
+      transition: opacity 120ms ease;
+    }
+
+    .notes-list-row:hover :is(.notes-pin, .notes-row-menu),
+    .notes-list-row:focus-within :is(.notes-pin, .notes-row-menu),
+    .notes-row-menu[data-popup-open] {
+      opacity: 1;
+    }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .notes-pin,
+    .notes-row-menu {
+      transition: none;
+    }
   }
 
   /* The shared .icon-button:hover colour no longer reaches a pinned note's
@@ -140,50 +676,68 @@
     color: var(--text-primary);
   }
 
+  /* Hover is a light wash; the open note is a clearly stronger tint. */
   @media (hover: hover) {
-    .notes-folder-toggle:hover,
     .notes-list-link:hover {
-      background: var(--bg-hover);
-      color: var(--text-primary);
+      background: color-mix(in srgb, var(--bg-hover), transparent 40%);
     }
   }
 
   .notes-list-link[aria-current="page"],
-  .notes-folder-toggle[aria-current="true"] {
-    background: var(--selection-bg);
+  .notes-list-link[aria-current="page"]:hover {
+    background: color-mix(in srgb, var(--accent) 13%, transparent);
+  }
+
+  /* The row a ⋯ or right-click menu acts on stays marked while the menu is
+     open, so Delete can't be mistaken for the open note. */
+  .notes-list-row:is([data-menu-target], :has(.notes-row-menu[data-popup-open])) .notes-list-link {
+    outline: 2px solid var(--accent-text);
+    outline-offset: -2px;
+  }
+
+  .notes-list-row:is([data-menu-target], :has(.notes-row-menu[data-popup-open])) :is(.notes-pin, .notes-row-menu) {
+    opacity: 1;
+  }
+
+  .notes-menu-heading {
+    @apply truncate px-2 pt-1 pb-1.5 text-xs;
+    color: var(--text-muted);
+    border-block-end: 1px solid var(--border-hairline);
+    margin-block-end: 0.125rem;
+  }
+
+  .notes-list-link[aria-current="page"] .notes-list-title {
     color: var(--accent-text);
-    font-weight: 600;
   }
 
-  .notes-browser[data-layout="comfortable"] .notes-list-row {
-    background: var(--bg-subtle);
-    border: 1px solid var(--border-hairline);
+  .notes-search-help {
+    @apply size-7;
   }
 
-  .notes-browser[data-layout="comfortable"] .notes-list-link {
-    @apply px-2 py-2.5;
+  .notes-search-tip {
+    @apply max-w-[16rem] text-sm;
+    color: var(--text-secondary);
   }
 
-  @media (width >= 768px) {
-    .pillar-panes[data-sidebar="open"]:has(.notes-browser[data-layout="comfortable"]) {
-      grid-template-columns: clamp(23rem, 38vw, 29rem) minmax(0, 1fr);
-    }
+  .notes-search-tip + .notes-search-tip {
+    @apply mt-1.5;
   }
 
-  @media (width >= 600px) {
-    .notes-browser[data-layout="comfortable"] {
-      grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
-      gap: 0.5rem;
-    }
-
-    .notes-browser[data-layout="comfortable"] .notes-list-nav {
-      border-inline-start: 1px solid var(--border-hairline);
-      padding-inline-start: 0.5rem;
-    }
+  .notes-empty-surface {
+    @apply min-h-0;
   }
 
   .notes-editor-surface {
     @apply flex min-h-0 flex-col overflow-hidden;
+  }
+
+  /* In Notes the editor is the page itself, not a card inside it; so is the
+     empty state shown before a note opens. */
+  .notes-workspace > :is(.notes-editor-surface, .notes-empty-surface) {
+    margin: 0;
+    border-radius: 0;
+    box-shadow: none;
+    border-inline-start: 1px solid var(--border-hairline);
   }
 
   .notes-drive-bar {
@@ -218,10 +772,37 @@
     }
   }
 
-  .notes-editor-path {
-    @apply text-xs;
-    color: var(--text-muted);
-    overflow-wrap: anywhere;
+  .notes-folder-chip {
+    @apply inline-flex min-h-7 max-w-64 items-center gap-1.5 rounded-full px-2.5 text-xs font-medium;
+    background: var(--bg-subtle);
+    color: var(--text-secondary);
+  }
+
+  .notes-folder-chip bdi {
+    @apply truncate;
+  }
+
+  @media (hover: hover) {
+    button.notes-folder-chip:hover:not(:disabled) {
+      background: var(--bg-hover);
+      color: var(--text-primary);
+    }
+  }
+
+  button.notes-folder-chip:focus-visible {
+    outline: 2px solid var(--accent-text);
+    outline-offset: 2px;
+  }
+
+  .notes-info-slot {
+    display: contents;
+  }
+
+  .notes-info-popover {
+    @apply grid gap-1 p-2;
+    inline-size: min(24rem, calc(100vw - 2rem));
+    max-block-size: min(32rem, 70dvh);
+    overflow: auto;
   }
 
   .notes-editor-controls {
@@ -233,15 +814,6 @@
     color: var(--text-muted);
     min-inline-size: 3.5rem;
     text-align: end;
-  }
-
-  .notes-move-status {
-    @apply text-xs;
-    color: var(--text-muted);
-  }
-
-  .notes-move-status:empty {
-    position: absolute;
   }
 
   .notes-toolbar {
@@ -356,8 +928,11 @@
     color: var(--status-err);
   }
 
+  /* A reading column of about 70 characters of body text. */
   .notes-editor-column {
-    @apply mx-auto flex min-h-0 w-full max-w-[48rem] flex-1 flex-col px-5 pt-5 pb-6;
+    @apply mx-auto flex min-h-0 w-full flex-1 flex-col px-5 pt-6 pb-6;
+    font-size: 0.96875rem;
+    max-inline-size: calc(70ch + 2.5rem);
   }
 
   .notes-title-form {
@@ -387,6 +962,33 @@
   .notes-title-error {
     @apply px-1 text-xs;
     color: var(--status-err);
+  }
+
+  /* Tags opens with the same chevron as a folder. */
+  .notes-tag-browser > summary {
+    @apply flex min-h-8 cursor-pointer items-center rounded-md pe-1.5 text-sm;
+    list-style: none;
+    color: var(--text-secondary);
+  }
+
+  .notes-tag-browser > summary::-webkit-details-marker {
+    display: none;
+  }
+
+  .notes-tag-chevron {
+    @apply grid size-6 shrink-0 place-items-center;
+    color: var(--text-muted);
+  }
+
+  .notes-tag-browser[open] .notes-tag-chevron svg {
+    transform: rotate(90deg);
+  }
+
+  @media (hover: hover) {
+    .notes-tag-browser > summary:hover {
+      background: var(--bg-hover);
+      color: var(--text-primary);
+    }
   }
 
   .notes-tag-tree {
@@ -419,36 +1021,155 @@
     color: var(--text-secondary);
   }
 
+  /* Search results take the list's place in the list pane. Each result is
+     one click target: the title link stretches over the whole row. */
   .notes-search-results {
-    @apply grid min-h-0 content-start justify-items-start gap-3 overflow-auto p-4 sm:p-6;
+    @apply grid min-h-0 flex-1 content-start gap-1 px-2 pb-3;
+    overflow-y: auto;
+    overscroll-behavior: contain;
   }
 
-  .notes-search-results h2 {
-    @apply text-lg font-semibold;
+  .notes-search-results[data-stale] .notes-search-hits {
+    opacity: 0.6;
+  }
+
+  .notes-search-bar {
+    @apply flex min-h-8 items-center justify-between gap-2 px-1;
+  }
+
+  .notes-search-summary {
+    @apply text-xs;
+    color: var(--text-secondary);
+  }
+
+  .notes-search-sort {
+    @apply min-h-7 rounded-md px-1.5 text-xs;
+    background: transparent;
+    color: var(--text-secondary);
+  }
+
+  @media (hover: hover) {
+    .notes-search-sort:hover {
+      background: var(--bg-hover);
+    }
   }
 
   .notes-search-hits {
-    @apply grid w-full gap-2;
+    @apply grid min-w-0;
   }
 
-  .notes-search-hits li {
-    @apply grid min-w-0 gap-1 rounded-md border p-2;
-    border-color: var(--border-hairline);
+  .notes-search-hit {
+    @apply relative grid min-w-0 gap-0.5 rounded-lg px-3 py-2;
     overflow-wrap: anywhere;
   }
 
-  .notes-search-hits .notes-list-link {
-    @apply w-fit font-medium;
+  .notes-search-hit + .notes-search-hit::before {
+    content: "";
+    position: absolute;
+    inset-block-start: 0;
+    inset-inline: 0.75rem;
+    border-block-start: 1px solid var(--border-hairline);
+  }
+
+  .notes-search-title {
+    @apply text-sm font-semibold;
+    color: var(--text-primary);
+    outline: none;
+  }
+
+  .notes-search-title::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    border-radius: inherit;
+  }
+
+  .notes-search-hit:has(.notes-search-title:focus-visible) {
+    outline: 2px solid var(--accent-text);
+    outline-offset: -2px;
+  }
+
+  @media (hover: hover) {
+    .notes-search-hit:hover {
+      background: var(--bg-hover);
+    }
+  }
+
+  .notes-search-hit:has([aria-current="page"]) {
+    background: var(--selection-bg);
+  }
+
+  .notes-search-hit:has([aria-current="page"]) .notes-search-title {
+    color: var(--accent-text);
   }
 
   .notes-search-path,
   .notes-search-snippet {
-    @apply px-1.5 text-sm;
+    @apply text-xs;
     color: var(--text-secondary);
   }
 
   .notes-search-path {
-    @apply text-xs;
+    color: var(--text-muted);
+  }
+
+  .notes-search-snippet {
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    overflow: hidden;
+  }
+
+  /* One clear button: the browser's own is hidden. */
+  .notes-search input::-webkit-search-cancel-button {
+    appearance: none;
+    display: none;
+  }
+
+  .notes-search-scope {
+    @apply mt-1.5;
+  }
+
+  .notes-scope-switch {
+    @apply inline-flex rounded-md p-0.5 text-xs font-medium;
+    background: var(--bg-subtle);
+    border: 1px solid var(--border-hairline);
+  }
+
+  .notes-scope-switch button {
+    @apply min-h-6 rounded px-2.5;
+    color: var(--text-secondary);
+  }
+
+  .notes-scope-switch button[aria-pressed="true"] {
+    background: var(--bg-elevated);
+    color: var(--text-primary);
+    box-shadow: 0 1px 2px rgb(0 0 0 / 0.08);
+  }
+
+  .notes-scope-switch button:disabled {
+    opacity: 0.5;
+  }
+
+  /* Search words, marked in the open note and the results with a tint, not
+     an underline that reads as a link. */
+  .cm-search-term,
+  .notes-search-mark {
+    background: color-mix(in srgb, var(--status-warn) 28%, transparent);
+    color: inherit;
+    border-radius: 0.2em;
+  }
+
+  .notes-search-mark {
+    padding-inline: 0.1em;
+  }
+
+  @media (forced-colors: active) {
+    .cm-search-term,
+    .notes-search-mark {
+      background: Mark;
+      color: MarkText;
+    }
   }
 
   .notes-editor-column {
@@ -456,10 +1177,35 @@
   }
 
   .notes-document-editing {
-    @apply grid min-h-0 flex-1 gap-x-3;
-    grid-template-columns: minmax(0, 1fr) auto;
-    grid-template-rows: auto minmax(0, 1fr);
+    @apply flex min-h-0 flex-1 flex-col;
   }
+
+  /* The slim formatting bar above the note. */
+  .notes-format-slot {
+    @apply flex min-w-0 flex-1;
+  }
+
+  .notes-format-bar {
+    @apply flex items-center gap-0.5;
+  }
+
+  /* Without a header slot (Drive's Markdown view), the bar sits above the text. */
+  .notes-document-editing > .notes-format-bar {
+    margin-block-end: 0.25rem;
+    border-block-end: 1px solid var(--border-hairline);
+  }
+
+  .notes-format-separator {
+    inline-size: 1px;
+    block-size: 1.25rem;
+    margin-inline: 0.25rem;
+    border-inline-start: 1px solid var(--border-hairline);
+  }
+
+  .notes-style-item[data-style="title"] { @apply text-lg font-semibold; }
+  .notes-style-item[data-style="heading"] { @apply text-base font-semibold; }
+  .notes-style-item[data-style="subheading"] { @apply font-semibold; }
+  .notes-style-item[data-style="code"] { font-family: var(--font-mono); }
 
   .notes-properties,
   .notes-outline {
@@ -472,18 +1218,7 @@
     @apply min-h-8 cursor-pointer rounded-md px-2 py-1 font-medium;
   }
 
-  .notes-outline {
-    grid-column: 2;
-    grid-row: 1 / span 2;
-  }
 
-  .notes-outline[open] {
-    inline-size: 12rem;
-    max-block-size: 100%;
-    overflow: auto;
-    border-inline-start: 1px solid var(--border-hairline);
-    padding-inline-start: 0.4rem;
-  }
 
   .notes-outline h2 {
     @apply mt-3 mb-1 font-medium;
@@ -554,22 +1289,6 @@
     border: 1px solid var(--border-hairline);
   }
 
-  @container (inline-size < 33rem) {
-    .notes-document-editing {
-      grid-template-columns: minmax(0, 1fr);
-      grid-template-rows: auto auto minmax(0, 1fr);
-    }
-
-    .notes-outline,
-    .notes-outline[open] {
-      grid-column: auto;
-      grid-row: auto;
-      inline-size: auto;
-      max-block-size: 25dvh;
-      padding-inline-start: 0;
-      border-inline-start: 0;
-    }
-  }
 
   .notes-editor-host {
     @apply flex min-h-0 flex-1 flex-col;
@@ -645,6 +1364,11 @@
   .notes-editor-host .cm-styled-h6 {
     font-size: 1em;
     font-weight: 650;
+  }
+
+  .notes-editor-host .cm-styled-task-done {
+    color: var(--text-muted);
+    text-decoration: line-through;
   }
 
   .notes-editor-host .cm-styled-bold {
@@ -723,6 +1447,23 @@
     vertical-align: -0.125em;
     accent-color: var(--accent);
     cursor: pointer;
+  }
+
+  .notes-editor-host .cm-styled-list-mark {
+    display: inline-block;
+    min-inline-size: 1.25em;
+    padding-inline-end: 0.35em;
+    color: var(--text-secondary);
+    text-align: end;
+  }
+
+  .notes-editor-host .cm-styled-bullet {
+    text-align: center;
+    font-weight: 700;
+  }
+
+  .notes-editor-host .cm-styled-number {
+    font-variant-numeric: tabular-nums;
   }
 
   .notes-editor-host .cm-styled-callout {
@@ -895,6 +1636,12 @@
   }
 }
 
+/* CodeMirror's own styles sit outside the layers, so its dotted focus outline
+   would win over the layered rule; the caret already shows where you type. */
+.notes-editor-host .cm-editor.cm-focused {
+  outline: none;
+}
+
 /* Match the editor's floating controls to the shell theme in both color schemes. */
 .notes-editor-host .cm-editor .cm-tooltip {
   border: 1px solid var(--border-strong);
@@ -1004,13 +1751,4 @@
 
 .cm-note-file-edit {
   font-size: 0.8em;
-}
-
-.notes-attachment-destination {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 0.75rem;
-  margin-block-start: 0.75rem;
-  overflow-wrap: anywhere;
 }

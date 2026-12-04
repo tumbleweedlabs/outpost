@@ -77,7 +77,7 @@ type Status = { text: string; error?: boolean } | null;
 // The composer. Docked, it is a non-modal popover dialog in the bottom-right
 // corner of the workspace shell, so the rest of the app stays usable beside
 // it and it stays open when the user switches pillars. Inline, a reply sits
-// at the top of the conversation it answers. Popped out, the same form fills
+// below the message it answers. Popped out, the same form fills
 // its own browser window.
 export function ComposeSheet({
   userID, session, mode = 'docked', onDone,
@@ -93,6 +93,7 @@ export function ComposeSheet({
   const setFlush = useCompose((s) => s.setFlush);
   const setSending = useCompose((s) => s.setSending);
   const dock = useCompose((s) => s.dock);
+  const setCapture = useCompose((s) => s.setCapture);
   const view = mode === 'docked' ? storedView : mode;
   const done = useCallback(() => (onDone ? onDone() : closeSession(session.key)), [onDone, closeSession, session.key]);
   const dialogRef = useRef<HTMLDialogElement>(null);
@@ -155,6 +156,10 @@ export function ComposeSheet({
   const plainRef = useRef(plain);
   plainRef.current = plain;
   const needsAccountChoice = (cannotSend !== undefined || missingAccount) && sendable.length > 0;
+  // An inline reply keeps From and Subject behind a small toggle so the
+  // conversation stays in view; they show by themselves when From needs a choice.
+  const [showMeta, setShowMeta] = useState(mode !== 'inline');
+  const metaShown = showMeta || needsAccountChoice || cannotSend !== undefined || missingAccount;
   const accountNote = cannotSend
     ? cannotSend.has_smtp
       ? `${cannotSend.name} is paused until you reconnect it in Settings → Mail. Choose another address to send from.`
@@ -208,6 +213,24 @@ export function ComposeSheet({
       });
     };
   }, [dock, mode, session]);
+
+  // Inline, the reply scrolls into view below the message it answers,
+  // keeping as much of that message on screen as fits.
+  const inlineRef = useRef<HTMLElement>(null);
+  useEffect(() => {
+    if (mode === 'inline') inlineRef.current?.scrollIntoView({ block: 'nearest' });
+  }, [mode]);
+
+  // Docked, the sheet hands over what was typed if its reply goes back
+  // inline when the user returns to the conversation.
+  useEffect(() => {
+    if (mode !== 'docked') return undefined;
+    const capture = () => seedFromFields(latest.current, session);
+    setCapture(capture);
+    return () => {
+      if (useCompose.getState().capture === capture) setCapture(null);
+    };
+  }, [mode, session, setCapture]);
 
   useEffect(() => {
     const onHide = () => {
@@ -601,7 +624,7 @@ export function ComposeSheet({
 
   const form = (
     <div className="compose-form" hidden={minimized} {...drop.handlers}>
-      <div className="compose-field">
+      <div className="compose-field" hidden={!metaShown}>
         <label className="compose-field-label" htmlFor={`${titleID}-from`}>From</label>
         <FromPicker id={`${titleID}-from`} accounts={accounts ?? []} identities={identities} ownName={ownName}
           choice={{ accountID, identityID: fields.identityID }} cannotSend={cannotSend} missingAccount={missingAccount}
@@ -623,12 +646,13 @@ export function ComposeSheet({
           <span className="compose-copy-toggles">
             {!showCc && <button type="button" className="compose-copy-toggle" onClick={() => setShowCc(true)}>Cc</button>}
             {!showBcc && <button type="button" className="compose-copy-toggle" onClick={() => setShowBcc(true)}>Bcc</button>}
+            {!metaShown && <button type="button" className="compose-copy-toggle" onClick={() => setShowMeta(true)}>From / Subject</button>}
           </span>
         )}
       />
       {showCc && <RecipientField userID={userID} label="Cc" values={fields.cc} onChange={(cc) => update({ cc })} autoFocus={fields.cc.length === 0} />}
       {showBcc && <RecipientField userID={userID} label="Bcc" values={fields.bcc} onChange={(bcc) => update({ bcc })} autoFocus={fields.bcc.length === 0} />}
-      <div className="compose-field">
+      <div className="compose-field" hidden={!metaShown}>
         <label className="compose-field-label" htmlFor={`${titleID}-subject`}>Subject</label>
         <input id={`${titleID}-subject`} className="compose-subject" type="text" value={fields.subject}
           onChange={(event) => update({ subject: event.target.value })} />
@@ -719,7 +743,7 @@ export function ComposeSheet({
   }
   if (mode === 'inline') {
     return (
-      <section className="compose-sheet" data-view="inline" data-testid="compose-sheet" data-dropping={drop.over ? '' : undefined} aria-labelledby={titleID} onKeyDown={onKeyDown}>
+      <section ref={inlineRef} className="compose-sheet" data-view="inline" data-testid="compose-sheet" data-dropping={drop.over ? '' : undefined} aria-labelledby={titleID} onKeyDown={onKeyDown}>
         {header}
         {form}
       </section>

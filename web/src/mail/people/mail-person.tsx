@@ -1,12 +1,37 @@
 import { BookUser, Copy, PenSquare } from 'lucide-react';
-import { Fragment, useState, type ReactNode } from 'react';
+import { createContext, Fragment, useContext, useState, type ReactNode } from 'react';
 import { Menu, MenuItem, MenuTrigger } from '../../components/ui/menu';
 import { openCompose } from '../compose/store';
 import { formatRecipient } from '../compose/recipient-suggestions';
-import { AddToContactsDialog } from './add-to-contacts-dialog';
+import { AddContactSheet } from '../../contacts/add-contact-sheet';
 import './people.css';
 
 export type MailPersonAddress = { name?: string | null; address?: string | null };
+
+type Person = { name: string; address: string };
+const AddContact = createContext<((person: Person) => void) | null>(null);
+
+// MailPersonScope opens the New contact form for the MailPerson buttons inside
+// it, from outside them. A panel that lists people (the message details) wraps
+// itself in one, so the form outlives the panel: onAdd closes the panel first,
+// and nothing floats above the form's backdrop.
+export function MailPersonScope({ userID, onAdd, children }: {
+  userID: string;
+  onAdd?: () => void;
+  children: ReactNode;
+}) {
+  const [adding, setAdding] = useState<Person>();
+  const add = (person: Person) => {
+    onAdd?.();
+    setAdding(person);
+  };
+  return (
+    <AddContact.Provider value={add}>
+      {children}
+      {adding && <AddContactSheet userID={userID} name={adding.name} address={adding.address} close={() => setAdding(undefined)} />}
+    </AddContact.Provider>
+  );
+}
 
 // MailPerson shows one sender or recipient as a button. Its menu writes to
 // them, copies the address, or saves them as a Contact.
@@ -15,6 +40,7 @@ export function MailPerson({ userID, person, children }: {
   person: MailPersonAddress;
   children?: ReactNode;
 }) {
+  const scoped = useContext(AddContact);
   const [adding, setAdding] = useState(false);
   const address = person.address?.trim() ?? '';
   const name = person.name?.trim() ?? '';
@@ -35,11 +61,11 @@ export function MailPerson({ userID, person, children }: {
         <MenuItem className="menu-item" onClick={() => void navigator.clipboard.writeText(address)}>
           <Copy size={15} aria-hidden="true" />Copy address
         </MenuItem>
-        <MenuItem className="menu-item" onClick={() => setAdding(true)}>
+        <MenuItem className="menu-item" onClick={() => scoped ? scoped({ name, address }) : setAdding(true)}>
           <BookUser size={15} aria-hidden="true" />Add to Contacts…
         </MenuItem>
       </Menu>
-      {adding && <AddToContactsDialog userID={userID} name={name} address={address} close={() => setAdding(false)} />}
+      {adding && <AddContactSheet userID={userID} name={name} address={address} close={() => setAdding(false)} />}
     </>
   );
 }

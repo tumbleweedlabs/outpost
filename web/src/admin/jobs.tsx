@@ -1,5 +1,5 @@
 import { type InfiniteData, useInfiniteQuery, useQueryClient } from '@tanstack/react-query';
-import { RefreshCw } from 'lucide-react';
+import { ChevronRight, RefreshCw } from 'lucide-react';
 import { type FormEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ActionError, SelectField } from '../account/controls';
 import { DateTime } from '../account/pagination';
@@ -8,6 +8,7 @@ import { APIError, requireData } from '../api/result';
 import type { components } from '../api/schema';
 import type { ConnectionStatus } from '../realtime/events';
 import { startAdminEventStream } from './events';
+import { isRecurringJob, jobName } from './job-names';
 import './jobs.css';
 
 type AdminJob = components['schemas']['AdminJob'];
@@ -16,20 +17,33 @@ type AdminJobsPage = components['schemas']['AdminJobsPage'];
 type AdminJobUpdatedEvent = components['schemas']['AdminJobUpdatedEvent'];
 type StateFilter = 'failed' | 'queued' | 'running' | 'cancelled' | 'succeeded' | 'all';
 type QueueFilter = 'all' | 'io' | 'maintenance';
-type ReindexPillar = 'all' | 'drive' | 'notes' | 'calendar' | 'contacts' | 'mail';
+type CountState = 'queued' | 'running' | 'failed';
+type ReindexApp = 'all' | 'mail' | 'calendar' | 'contacts' | 'drive' | 'notes';
 
-const REINDEX_PILLAR_OPTIONS: { value: ReindexPillar; label: string }[] = [
-  { value: 'all', label: 'All pillars' },
-  { value: 'drive', label: 'Drive' },
-  { value: 'notes', label: 'Notes' },
+const REINDEX_APP_OPTIONS: { value: ReindexApp; label: string }[] = [
+  { value: 'all', label: 'All apps' },
+  { value: 'mail', label: 'Mail' },
   { value: 'calendar', label: 'Calendar' },
   { value: 'contacts', label: 'Contacts' },
-  { value: 'mail', label: 'Email' },
+  { value: 'drive', label: 'Drive' },
+  { value: 'notes', label: 'Notes' },
 ];
 
-function reindexPillarLabel(pillar: ReindexPillar): string {
-  return REINDEX_PILLAR_OPTIONS.find((opt) => opt.value === pillar)?.label ?? pillar;
+function reindexAppLabel(app: ReindexApp): string {
+  return REINDEX_APP_OPTIONS.find((opt) => opt.value === app)?.label ?? app;
 }
+
+const QUEUE_NAMES: Record<string, string> = {
+  io: 'File work',
+  maintenance: 'Maintenance',
+};
+
+/** A queue's plain name; an unknown queue shows its raw name. */
+export function queueName(queue: string): string {
+  return QUEUE_NAMES[queue] ?? queue;
+}
+
+const COUNT_STATES: CountState[] = ['queued', 'running', 'failed'];
 
 const DEFAULT_QUEUES: AdminJobQueueCounts[] = [
   { queue: 'io', queued: 0, running: 0, failed: 0, cancelled: 0, succeeded: 0 },
@@ -108,7 +122,8 @@ export function AdminJobs({ userID }: { userID: string }) {
   const [queueFilter, setQueueFilter] = useState<QueueFilter>('all');
   const [streamStatus, setStreamStatus] = useState<ConnectionStatus>('connecting');
   const [pendingJobs, setPendingJobs] = useState<Record<string, 'retry' | 'cancel'>>({});
-  const [reindexPillar, setReindexPillar] = useState<ReindexPillar>('all');
+  const [reindexApp, setReindexApp] = useState<ReindexApp>('all');
+  const listRef = useRef<HTMLElement>(null);
   const [reindexing, setReindexing] = useState(false);
   const [reindexError, setReindexError] = useState<Error | null>(null);
   const reindexKeyRef = useRef<string | null>(null);
@@ -199,6 +214,14 @@ export function AdminJobs({ userID }: { userID: string }) {
 
   const queueOptions = useMemo(() => queues.map((q) => q.queue), [queues]);
 
+  /** A count opens the jobs it counts; choosing the same count again shows every job. */
+  function showCount(queue: string, state: CountState) {
+    const selected = queueFilter === queue && stateFilter === state;
+    setQueueFilter(selected ? 'all' : queue as QueueFilter);
+    setStateFilter(selected ? 'all' : state);
+    listRef.current?.scrollIntoView({ block: 'nearest' });
+  }
+
   async function retryJob(job: AdminJob) {
     if (pendingJobs[job.id]) return;
     setActionError(null);
@@ -216,7 +239,7 @@ export function AdminJobs({ userID }: { userID: string }) {
         (current) => applyJobUpdateToPages(current, updated, undefined, stateFilter, queueFilter),
       );
       void queryClient.invalidateQueries({ queryKey: ['admin', 'jobs', userID] });
-      announceStatus(`Queued ${job.kind} (${job.id}) for retry.`);
+      announceStatus(`Queued ${jobName(job.kind)} (${job.id}) for retry.`);
     } catch (error) {
       setActionError(error instanceof Error ? error : new Error('Could not retry the job.'));
     } finally {
@@ -245,8 +268,8 @@ export function AdminJobs({ userID }: { userID: string }) {
       void queryClient.invalidateQueries({ queryKey: ['admin', 'jobs', userID] });
       announceStatus(
         updated.status === 'cancelled'
-          ? `Cancelled ${job.kind} (${job.id}).`
-          : `Requested cancellation for ${job.kind} (${job.id}).`,
+          ? `Cancelled ${jobName(job.kind)} (${job.id}).`
+          : `Requested cancellation for ${jobName(job.kind)} (${job.id}).`,
       );
     } catch (error) {
       setActionError(error instanceof Error ? error : new Error('Could not cancel the job.'));
@@ -264,7 +287,7 @@ export function AdminJobs({ userID }: { userID: string }) {
     if (reindexing) return;
     setReindexError(null);
     setReindexing(true);
-    const chosenPillar = reindexPillar;
+    const chosenApp = reindexApp;
     const idempotencyKey = (reindexKeyRef.current ??= crypto.randomUUID());
     try {
       const queued = requireData(await apiClient.POST('/api/v1/admin/jobs/search-reindex', {
@@ -272,7 +295,7 @@ export function AdminJobs({ userID }: { userID: string }) {
           header: { 'Idempotency-Key': idempotencyKey },
         },
         body: {
-          pillar: chosenPillar,
+          pillar: chosenApp,
         },
       }));
       reindexKeyRef.current = null;
@@ -286,12 +309,12 @@ export function AdminJobs({ userID }: { userID: string }) {
         (current) => applyJobUpdateToPages(current, queued, undefined, nextStateFilter, nextQueueFilter),
       );
       void queryClient.invalidateQueries({ queryKey: ['admin', 'jobs', userID] });
-      announceStatus(`Queued search index rebuild (${reindexPillarLabel(chosenPillar)}, ${queued.id}).`);
+      announceStatus(`Queued a search rebuild for ${reindexAppLabel(chosenApp)}.`);
     } catch (error) {
       if (error instanceof APIError && error.status >= 400 && error.status < 500) {
         reindexKeyRef.current = null;
       }
-      setReindexError(error instanceof Error ? error : new Error('Could not queue search index rebuild.'));
+      setReindexError(error instanceof Error ? error : new Error('Could not queue the search rebuild.'));
     } finally {
       setReindexing(false);
     }
@@ -310,49 +333,50 @@ export function AdminJobs({ userID }: { userID: string }) {
         </div>
 
         <p className="muted">
-          Per-queue depth across background workers. Job payloads and Workspace contents are never shown.
+          Work Outpost does in the background. Choose a count to see those jobs. What a job contains is never shown.
         </p>
 
         <div className="admin-jobs-queues" data-testid="admin-jobs-queues">
-          {queues.map((summary) => {
-            const queueValue = summary.queue as QueueFilter;
-            const selected = queueFilter === queueValue;
-            return (
-              <button
-                key={summary.queue}
-                type="button"
-                className="admin-jobs-queue-card"
-                aria-pressed={selected}
-                onClick={() => setQueueFilter(selected ? 'all' : queueValue)}
-              >
-                <span className="admin-jobs-queue-name">{summary.queue}</span>
-                <dl className="admin-jobs-queue-counts">
-                  <div>
-                    <dt>Queued</dt>
-                    <dd>{summary.queued}</dd>
-                  </div>
-                  <div>
-                    <dt>Running</dt>
-                    <dd>{summary.running}</dd>
-                  </div>
-                  <div>
-                    <dt>Failed</dt>
-                    <dd className={summary.failed > 0 ? 'admin-jobs-queue-failed' : undefined}>{summary.failed}</dd>
-                  </div>
-                </dl>
-              </button>
-            );
-          })}
+          {queues.map((summary) => (
+            <article key={summary.queue} className="admin-jobs-queue-card" aria-labelledby={`jobs-queue-${summary.queue}`}>
+              <h3 id={`jobs-queue-${summary.queue}`} className="admin-jobs-queue-name">
+                {queueName(summary.queue)}
+                {queueName(summary.queue) !== summary.queue && (
+                  <small className="admin-jobs-queue-code">{summary.queue}</small>
+                )}
+              </h3>
+              <div className="admin-jobs-queue-counts">
+                {COUNT_STATES.map((state) => {
+                  const count = summary[state];
+                  return (
+                    <button
+                      key={state}
+                      type="button"
+                      className="admin-jobs-count"
+                      data-state={state}
+                      data-alert={state === 'failed' && count > 0 ? 'true' : undefined}
+                      aria-pressed={queueFilter === summary.queue && stateFilter === state}
+                      aria-label={`${count} ${state} in ${queueName(summary.queue)}`}
+                      onClick={() => showCount(summary.queue, state)}
+                    >
+                      <span className="admin-jobs-count-value">{count}</span>
+                      <span className="admin-jobs-count-label">{state}<ChevronRight size={12} aria-hidden="true" /></span>
+                    </button>
+                  );
+                })}
+              </div>
+            </article>
+          ))}
         </div>
       </section>
 
       <section className="admin-jobs-panel" aria-labelledby="jobs-reindex-title" data-testid="admin-jobs-reindex">
         <div className="admin-jobs-header">
-          <h2 id="jobs-reindex-title">Search index</h2>
+          <h2 id="jobs-reindex-title">Search</h2>
         </div>
 
         <p className="muted">
-          Rebuild search indexes from stored data without touching Workspace files or messages.
+          Rebuild search from what is already stored. Files and messages are not changed.
         </p>
 
         <form
@@ -361,16 +385,16 @@ export function AdminJobs({ userID }: { userID: string }) {
           onSubmit={(event) => void rebuildSearchIndex(event)}
         >
           <SelectField
-            label="Pillar"
-            name="reindex_pillar"
-            value={reindexPillar}
+            label="App"
+            name="reindex_app"
+            value={reindexApp}
             disabled={reindexing}
             onChange={(event) => {
               reindexKeyRef.current = null;
-              setReindexPillar(event.currentTarget.value as ReindexPillar);
+              setReindexApp(event.currentTarget.value as ReindexApp);
             }}
           >
-            {REINDEX_PILLAR_OPTIONS.map((option) => (
+            {REINDEX_APP_OPTIONS.map((option) => (
               <option key={option.value} value={option.value}>{option.label}</option>
             ))}
           </SelectField>
@@ -380,17 +404,17 @@ export function AdminJobs({ userID }: { userID: string }) {
             disabled={reindexing}
           >
             <RefreshCw size={14} aria-hidden="true" />
-            {reindexing ? 'Queuing…' : 'Rebuild search index'}
+            {reindexing ? 'Queuing…' : 'Rebuild search'}
           </button>
         </form>
 
         <ActionError error={reindexError} />
       </section>
 
-      <section className="admin-jobs-panel" aria-labelledby="jobs-list-title" data-testid="admin-jobs-list">
+      <section ref={listRef} className="admin-jobs-panel" aria-labelledby="jobs-list-title" data-testid="admin-jobs-list">
         <div className="admin-jobs-header">
-          <h2 id="jobs-list-title">Failed &amp; queued jobs</h2>
-          <span className="muted">Updates automatically over Admin stream</span>
+          <h2 id="jobs-list-title">Jobs</h2>
+          <span className="muted">Updates as jobs change</span>
         </div>
 
         <search aria-label="Filter jobs">
@@ -401,12 +425,12 @@ export function AdminJobs({ userID }: { userID: string }) {
               value={stateFilter}
               onChange={(event) => setStateFilter(event.currentTarget.value as StateFilter)}
             >
-              <option value="failed">Failed</option>
+              <option value="all">All states</option>
               <option value="queued">Queued</option>
               <option value="running">Running</option>
+              <option value="failed">Failed</option>
               <option value="cancelled">Cancelled</option>
               <option value="succeeded">Succeeded</option>
-              <option value="all">All states</option>
             </SelectField>
             <SelectField
               label="Queue"
@@ -415,7 +439,7 @@ export function AdminJobs({ userID }: { userID: string }) {
               onChange={(event) => setQueueFilter(event.currentTarget.value as QueueFilter)}
             >
               <option value="all">All queues</option>
-              {queueOptions.map((queue) => <option key={queue} value={queue}>{queue}</option>)}
+              {queueOptions.map((queue) => <option key={queue} value={queue}>{queueName(queue)}</option>)}
             </SelectField>
           </div>
         </search>
@@ -445,7 +469,7 @@ export function AdminJobs({ userID }: { userID: string }) {
                 <th scope="col">State</th>
                 <th scope="col">Attempts</th>
                 <th scope="col">Updated</th>
-                <th scope="col">Error summary</th>
+                <th scope="col">What went wrong</th>
                 <th scope="col">Actions</th>
               </tr>
             </thead>
@@ -461,10 +485,16 @@ export function AdminJobs({ userID }: { userID: string }) {
               ) : items.map((job) => {
                 const pending = pendingJobs[job.id];
                 const cancelling = job.status === 'running' && job.cancel_requested;
+                const canRetry = job.status === 'failed';
+                const canCancel = (job.status === 'queued' || job.status === 'running') && !isRecurringJob(job.kind);
+                const name = jobName(job.kind);
                 return (
                   <tr key={job.id}>
-                    <th scope="row">{job.kind}</th>
-                    <td data-label="Queue">{job.queue}</td>
+                    <th scope="row">
+                      <span className="admin-jobs-kind">{name}</span>
+                      {name !== job.kind && <code className="admin-jobs-kind-code">{job.kind}</code>}
+                    </th>
+                    <td data-label="Queue">{queueName(job.queue)}</td>
                     <td data-label="State">
                       <span className="admin-jobs-badge" data-state={cancelling ? 'cancelling' : job.status}>
                         {cancelling ? 'cancelling' : job.status}
@@ -479,28 +509,28 @@ export function AdminJobs({ userID }: { userID: string }) {
                         </span>
                       )}
                     </td>
-                    <td data-label="Error summary" className="admin-jobs-summary">
+                    <td data-label="What went wrong" className="admin-jobs-summary" data-empty={job.error_summary ? undefined : ''}>
                       {job.error_summary || '—'}
                     </td>
-                    <td data-label="Actions">
+                    <td data-label="Actions" data-empty={canRetry || canCancel ? undefined : ''}>
                       <div className="admin-jobs-row-actions">
-                        {job.status === 'failed' && (
+                        {canRetry && (
                           <button
                             type="button"
                             className="secondary-button"
                             disabled={pending !== undefined}
-                            aria-label={`Retry ${job.kind} ${job.id}`}
+                            aria-label={`Retry ${name} ${job.id}`}
                             onClick={() => void retryJob(job)}
                           >
                             {pending === 'retry' ? 'Retrying…' : 'Retry'}
                           </button>
                         )}
-                        {(job.status === 'queued' || job.status === 'running') && (
+                        {canCancel && (
                           <button
                             type="button"
                             className="secondary-button"
                             disabled={pending !== undefined || cancelling}
-                            aria-label={`Cancel ${job.kind} ${job.id}`}
+                            aria-label={`Cancel ${name} ${job.id}`}
                             onClick={() => void cancelJob(job)}
                           >
                             {cancelling || pending === 'cancel' ? 'Cancelling…' : 'Cancel'}

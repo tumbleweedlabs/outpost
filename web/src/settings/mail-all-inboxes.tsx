@@ -1,6 +1,7 @@
 import { useQueryClient } from '@tanstack/react-query';
-import { useId, useState } from 'react';
+import { useState } from 'react';
 import { ActionError, useAction } from '../account/controls';
+import { SwitchRow } from '../components/ui/switch-row';
 import { apiClient } from '../api/client';
 import { requireData } from '../api/result';
 import { type MailAccount, mailConversationsKey, mailMessagesKey } from '../mail/api';
@@ -13,7 +14,6 @@ import './mail-all-inboxes.css';
  * Inbox and the other unified views. It saves as soon as it changes.
  */
 export function MailAllInboxesSwitch({ userID, account }: { userID: string; account: MailAccount }) {
-  const helpID = useId();
   const client = useQueryClient();
   const action = useAction();
   // The switch shows the new position while it saves, then the saved one.
@@ -44,21 +44,16 @@ export function MailAllInboxesSwitch({ userID, account }: { userID: string; acco
 
   return (
     <div className="mail-all-inboxes">
-      <label className="check-field">
-        <input
-          type="checkbox"
-          role="switch"
-          checked={saving ?? account.include_in_all_inboxes}
-          disabled={action.pending}
-          aria-describedby={helpID}
-          onChange={(event) => save(event.currentTarget.checked)}
-        />
-        <span>Include in All Inboxes</span>
-      </label>
-      <p id={helpID} className="muted">
-        When this is off, mail from this account stays out of All Inboxes and its unread count. It still shows in the
-        account&rsquo;s own Inbox and in Flagged, Drafts, Sent and All Mail.
-      </p>
+      <SwitchRow
+        label="Include in All Inboxes"
+        description={<>
+          When this is off, mail from this account stays out of All Inboxes and its unread count. It still shows in the
+          account&rsquo;s own Inbox and in Flagged, Drafts, Sent and All Mail.
+        </>}
+        checked={saving ?? account.include_in_all_inboxes}
+        busy={action.pending}
+        onChange={save}
+      />
       <ActionError error={action.error} />
     </div>
   );

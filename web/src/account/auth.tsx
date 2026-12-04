@@ -8,8 +8,10 @@ import { validateNext } from '../routing/next';
 import { oidcLoginURL } from './auth-links';
 import { AccountFields, ActionError, Field, newAccount, PasswordField, submit, SubmitButton, useAction, value, VerificationField } from './controls';
 import { Standalone } from './standalone';
+import { forgetHiddenNotices } from '../admin/hidden-notices';
 
 function finishSignIn(destination: string) {
+  forgetHiddenNotices();
   // A document navigation also handles server routes such as OAuth authorization.
   window.location.replace(validateNext(destination));
 }

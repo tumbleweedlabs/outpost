@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type MouseEvent, type PointerEvent } from 'react';
-import { addDays, wallMinutes, type ScheduledEvent } from './dates';
+import { wallMinutes, type ScheduledEvent } from './dates';
+import { wallTime } from './quick-time';
 import type { GridCreateTime, GridTimeChange } from './event-timing';
 
 const dayMinutes = 1440;
@@ -7,13 +8,11 @@ const slotMinutes = 15;
 const clamp = (minutes: number, min: number, max: number) => Math.max(min, Math.min(max, minutes));
 const snap = (minutes: number) => Math.round(minutes / slotMinutes) * slotMinutes;
 const floorSlot = (minutes: number) => clamp(Math.floor(minutes / slotMinutes) * slotMinutes, 0, dayMinutes - slotMinutes);
+// On a touch screen a tap on an empty slot does nothing, so scrolling and
+// stray taps never create; holding a finger still on it does.
+const longPressDelay = 500;
+const longPressSlop = 8;
 
-function wallTime(day: string, minutes: number) {
-  if (minutes === dayMinutes) return addDays(day, 1) + 'T00:00:00';
-  const hh = String(Math.floor(minutes / 60)).padStart(2, '0');
-  const mm = String(minutes % 60).padStart(2, '0');
-  return `${day}T${hh}:${mm}:00`;
-}
 
 type Position = { day: string; minute: number };
 type ItemDrag = { kind: GridTimeChange['kind']; item: ScheduledEvent };
@@ -63,8 +62,15 @@ export function useTimeGridDrag({ enabled, canCreate, onCreate, onChange }: {
 }) {
   const active = useRef<Drag | null>(null);
   const suppressClick = useRef(false);
-  const touchSlot = useRef<HTMLElement | null>(null);
+  const press = useRef<{ pointer: number; x: number; y: number; timer: number } | null>(null);
   const [preview, setPreview] = useState<Preview>();
+
+  function endPress() {
+    if (press.current) window.clearTimeout(press.current.timer);
+    press.current = null;
+  }
+
+  useEffect(() => endPress, []);
 
   function finish(suppress: boolean) {
     active.current = null;
@@ -96,7 +102,16 @@ export function useTimeGridDrag({ enabled, canCreate, onCreate, onChange }: {
   function start(event: PointerEvent<HTMLElement>, action: Drag['action']) {
     if (!enabled || active.current || !event.isPrimary || event.button !== 0) return;
     if (event.pointerType === 'touch') {
-      if (action.kind === 'create') touchSlot.current = event.currentTarget;
+      if (action.kind !== 'create' || !canCreate || event.target !== event.currentTarget) return;
+      const slot = gridPosition(event.currentTarget, event.clientY);
+      if (!slot) return;
+      endPress();
+      const timer = window.setTimeout(() => {
+        press.current = null;
+        suppressClick.current = true;
+        onCreate({ start: wallTime(slot.day, floorSlot(slot.minute)) });
+      }, longPressDelay);
+      press.current = { pointer: event.pointerId, x: event.clientX, y: event.clientY, timer };
       return;
     }
     const origin = gridPosition(event.currentTarget, event.clientY);
@@ -114,29 +129,21 @@ export function useTimeGridDrag({ enabled, canCreate, onCreate, onChange }: {
     return { drag, position };
   }
 
-  function clickSlot(event: MouseEvent<HTMLElement>) {
-    // Touch taps use the normal click path so scrolling the grid still works.
-    if (!enabled || !canCreate || touchSlot.current !== event.currentTarget || event.target !== event.currentTarget) return;
-    touchSlot.current = null;
-    const slot = gridPosition(event.currentTarget, event.clientY);
-    if (slot) onCreate({ start: wallTime(slot.day, floorSlot(slot.minute)) });
-  }
-
   return {
-    preview, start, clickSlot,
+    preview, start,
     handlers: {
       onPointerDownCapture(event: PointerEvent<HTMLElement>) {
-        if (event.isPrimary && event.button === 0 && !active.current) {
-          suppressClick.current = false;
-          touchSlot.current = null;
-        }
+        if (event.isPrimary && event.button === 0 && !active.current) suppressClick.current = false;
       },
       onPointerMove(event: PointerEvent<HTMLElement>) {
+        const held = press.current;
+        if (held?.pointer === event.pointerId && Math.hypot(event.clientX - held.x, event.clientY - held.y) > longPressSlop) endPress();
         const current = update(event);
         if (!current?.drag.moved) return;
         setPreview(current.position ? proposedTime(current.drag, current.position) : undefined);
       },
       onPointerUp(event: PointerEvent<HTMLElement>) {
+        if (press.current?.pointer === event.pointerId) endPress();
         const current = update(event);
         if (!current) return;
         const { drag, position } = current;
@@ -159,10 +166,15 @@ export function useTimeGridDrag({ enabled, canCreate, onCreate, onChange }: {
         }
       },
       onPointerCancel(event: PointerEvent<HTMLElement>) {
+        if (press.current?.pointer === event.pointerId) endPress();
         if (active.current?.pointer === event.pointerId) finish(true);
       },
       onLostPointerCapture(event: PointerEvent<HTMLElement>) {
         if (active.current?.pointer === event.pointerId) finish(true);
+      },
+      // A held finger would otherwise open the browser's own menu.
+      onContextMenu(event: MouseEvent<HTMLElement>) {
+        if (suppressClick.current || press.current) event.preventDefault();
       },
       onClickCapture(event: MouseEvent<HTMLElement>) {
         if (event.detail === 0 || !suppressClick.current) return;
