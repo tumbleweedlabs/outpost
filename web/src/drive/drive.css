@@ -89,7 +89,7 @@
   .drive-tree-link svg, .drive-item-name svg { flex: none; }
   .drive-tree-link bdi, .drive-item-name bdi, .drive-browser h2 { overflow-wrap: anywhere; }
   .drive-tree-link:hover { background: var(--bg-hover); color: var(--text-primary); }
-  .drive-tree-link[aria-current="page"] { background: var(--selection-bg); color: var(--accent-text); font-weight: 600; }
+  .drive-tree-link:is([aria-current="page"], [aria-current="location"]) { background: var(--selection-bg); color: var(--accent-text); font-weight: 600; }
   .drive-tree-status { @apply px-2 py-1 text-xs; color: var(--text-muted); }
   .drive-sidebar .secondary-button { @apply justify-self-start; }
   .drive-storage-usage {
@@ -112,7 +112,7 @@
     @apply inline-block min-h-7 truncate rounded-md px-1 text-base leading-7;
     max-inline-size: 12rem;
   }
-  .drive-crumb a:hover, .drive-crumb a:focus-visible { color: var(--text-primary); text-decoration: underline; }
+  .drive-crumb a:focus-visible { color: var(--text-primary); text-decoration: underline; }
   .drive-crumb a[data-drive-drop] { background: var(--selection-bg); color: var(--accent-text); }
   .drive-crumb-more .icon-button { @apply size-7; }
   .drive-crumb-current { flex: 0 1 auto; }
@@ -122,7 +122,15 @@
     .drive-crumb a { max-inline-size: 7rem; }
   }
   .drive-back { @apply inline-flex min-h-6 items-center; text-decoration: underline; }
-  a.drive-item-name:hover { text-decoration: underline; }
+  /* Underlines say "this opens" to a pointer that hovers or a keyboard that focuses. A tap leaves
+     :hover stuck on whatever lands under the finger, so touch screens never get them from hover. */
+  @media (hover: hover) {
+    a.drive-item-name:hover bdi, .drive-crumb a:hover, .drive-search-path .drive-row-link:hover { color: var(--text-primary); text-decoration: underline; }
+  }
+  a.drive-item-name:focus-visible bdi, .drive-search-path .drive-row-link:focus-visible { text-decoration: underline; }
+  /* The pane title takes focus when the place changes, so screen readers announce it. A tap or click
+     there needs no ring; after a key press the ring stays so keyboard users can see where they are. */
+  #drive-folder-title:focus:not(:focus-visible) { outline: none; }
   /* relative: screen-reader-only labels in the header stay inside the scroller, so they cannot widen the page. */
   .drive-table-scroll { @apply relative w-full overflow-x-auto; }
   .drive-table { @apply w-full border-collapse text-start text-sm; }
@@ -148,6 +156,8 @@
   .drive-toolbar .drive-search { @apply flex min-w-0 items-center gap-1; flex: 0 1 18rem; min-inline-size: 9rem; }
   .drive-toolbar[data-mode] .drive-search { margin-inline-start: auto; }
   .drive-selection ~ .drive-search, .drive-selection ~ .drive-toolbar-end ~ .drive-search { flex-basis: 14rem; }
+  /* Filters change what the search finds, not the selection: they step aside while something is selected. */
+  .drive-selection ~ .drive-search .drive-search-filters, .drive-selection ~ .drive-toolbar-end ~ .drive-search .drive-search-filters { display: none; }
   .drive-entry-list { @apply w-full min-w-0; }
   @container (max-width: 34rem) {
     .drive-toolbar { flex-wrap: wrap; }
@@ -266,7 +276,6 @@
   .drive-picker-open { @apply shrink-0; }
   /* Every name reads the same at rest; the underline on hover says it opens. */
   .drive-item-name { @apply flex min-h-7 min-w-24 items-center gap-2 rounded-sm text-start; color: var(--text-primary); }
-  .drive-item-name:hover bdi { text-decoration: underline; }
   .drive-item-name svg { color: var(--text-muted); }
   .drive-file-icon[data-kind="folder"] { color: light-dark(#2f6fd6, #6ea2f2); }
   .drive-file-icon[data-kind="image"] { color: light-dark(#0f8a6a, #4cc9a6); }
@@ -560,8 +569,9 @@
   .drive-search-input-wrap input::-webkit-search-cancel-button { appearance: none; display: none; }
   .drive-search-scope { @apply flex flex-wrap items-center gap-1.5; }
   .drive-search-scope .drive-chip svg { flex: none; }
+  /* Same height as the sort control beside them. */
+  .drive-search-scope .drive-chip { @apply min-h-9 px-3 text-sm; }
   .drive-search-path .drive-row-link { color: inherit; text-decoration: none; border-radius: 0.25rem; }
-  .drive-search-path .drive-row-link:hover { color: var(--text-primary); text-decoration: underline; }
   .drive-search-chips { @apply flex flex-wrap items-center gap-1.5; }
   .drive-search-filter[data-checked], .drive-search [data-active] { color: var(--accent-text); background: var(--selection-bg); }
   .drive-chip {
@@ -689,12 +699,19 @@
       font-size: 0.9375rem;
       font-weight: 500;
     }
-    .drive-compact-cell .drive-item-name bdi {
+    /* A long name is cut in the middle: the head shrinks behind an ellipsis, the extension stays. */
+    .drive-compact-cell .drive-name {
+      display: flex;
+      min-inline-size: 0;
+      white-space: nowrap;
+    }
+    .drive-compact-cell .drive-name-head {
       min-inline-size: 0;
       overflow: hidden;
       text-overflow: ellipsis;
-      white-space: nowrap;
     }
+    .drive-compact-cell .drive-search-hit-name { flex-wrap: nowrap; min-inline-size: 0; }
+    .drive-compact-cell .drive-search-hit-name .drive-item-name { flex: 0 1 auto; }
     /* The icon spans both lines, centred on the row. */
     .drive-compact-cell .drive-item-name > svg {
       position: absolute;

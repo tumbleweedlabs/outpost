@@ -1,4 +1,4 @@
-import { Archive, Gauge, HardDrive, ListChecks, Mail, ScrollText, Settings2, ShieldCheck, UsersRound, type LucideIcon } from 'lucide-react';
+import { Archive, Gauge, HardDrive, ListChecks, Logs, Mail, ScrollText, Settings2, ShieldCheck, UsersRound, type LucideIcon } from 'lucide-react';
 
 /*
  * The Admin sections, in the order the section list shows them. `wide` pages
@@ -10,6 +10,7 @@ export type AdminPath =
   | '/admin/users'
   | '/admin/system'
   | '/admin/jobs'
+  | '/admin/logs'
   | '/admin/backups'
   | '/admin/audit'
   | '/admin/general'
@@ -37,6 +38,7 @@ export const adminGroups: { label: string; sections: AdminSection[] }[] = [
     sections: [
       { id: 'system', label: 'Overview', icon: Gauge, to: '/admin/system', wide: true },
       { id: 'jobs', label: 'Background jobs', icon: ListChecks, to: '/admin/jobs', wide: true },
+      { id: 'logs', label: 'Logs', icon: Logs, to: '/admin/logs', wide: true },
       { id: 'backups', label: 'Backups', icon: Archive, to: '/admin/backups', wide: true },
       { id: 'audit', label: 'Audit log', icon: ScrollText, to: '/admin/audit', wide: true },
     ],

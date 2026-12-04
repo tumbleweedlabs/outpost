@@ -1,7 +1,7 @@
 import { Menu as BaseMenu } from '@base-ui/react/menu';
 import { skipToken, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link, useRouter } from '@tanstack/react-router';
-import { ChevronLeft, Clock, Download, Ellipsis, HardDrive, FolderInput, FolderPlus, FolderUp, Link2, PanelLeft, Plus, Search, Star, Trash2, Upload, X } from 'lucide-react';
+import { ChevronLeft, Clock, Download, Ellipsis, FileSearch, HardDrive, FolderInput, FolderPlus, FolderUp, Library, Link2, Plus, Star, Trash2, Upload, X } from 'lucide-react';
 import { Fragment, useEffect, useId, useRef, useState, type DragEvent, type KeyboardEvent, type ReactNode, type Ref } from 'react';
 import { apiClient } from '../api/client';
 import { APIError, checkResponse, requireData } from '../api/result';
@@ -30,6 +30,7 @@ import { droppedUploads, pickedUploads } from './upload-folders';
 import { useDriveUploads } from './uploads';
 import { inheritedLayout, useDrivePreferences } from './view-state';
 import { DriveThumbnail } from './thumbnails';
+import { ItemName } from './item-name';
 import { DetailsButton, DetailsInspector, DriveSortChoices, DriveSortMenu, DriveViewChoices, DriveViewMenu } from './views';
 import { DriveWatchAlert, DriveWatchDetails } from './watch';
 import { DriveTrash } from './trash';
@@ -45,13 +46,18 @@ export type DriveRouteView = DriveView | 'trash' | 'shared';
 
 const viewLabels = { recent: 'Recent', starred: 'Starred', shared: 'Shared' } as const;
 
-function FolderLink({ folder, view, className, children, dropTarget, ancestors, current }: {
+function FolderLink({ folder, view, className, children, dropTarget, ancestors, current, label }: {
   folder?: string; view?: DriveRouteView; className?: string; children: ReactNode; dropTarget?: DropTarget; ancestors?: readonly string[];
-  /** Marks the link as the page when the router's own match can't tell, as at the root. */
-  current?: boolean;
+  /** The link's name, when its content is drawn in parts (see ItemName). */
+  label?: string;
+  /**
+   * Marks the link as where you are when the router's own match can't tell:
+   * 'page' at the root, 'location' inside a folder under it.
+   */
+  current?: 'page' | 'location';
 }) {
   return (
-    <Link to="/drive" search={view ? { view } : { folder }} className={className} aria-current={current ? 'page' : undefined}
+    <Link to="/drive" search={view ? { view } : { folder }} className={className} aria-current={current} aria-label={label}
       draggable={false} {...dropTarget?.(folder, ancestors)}
       activeOptions={{ exact: true, includeSearch: true, explicitUndefined: true }}>
       {children}
@@ -100,7 +106,7 @@ function DriveTitle({ crumbs, dropTarget, titleRef }: {
         </Fragment>)}
         <li className="drive-crumb-current">
           <h2 id="drive-folder-title" ref={titleRef} tabIndex={-1}>
-            <FolderLink folder={current.id} current><bdi>{current.name}</bdi></FolderLink>
+            <FolderLink folder={current.id} current="page"><bdi>{current.name}</bdi></FolderLink>
           </h2>
         </li>
       </ol>
@@ -673,16 +679,16 @@ export function DriveBrowser({ userID, folder, view, file, preview, select: sele
     }
     const content = <>{icon}{name}</>;
     if (item.kind === 'folder') {
-      return <FolderLink folder={item.id} className="drive-item-name">{content}</FolderLink>;
+      return <FolderLink folder={item.id} className="drive-item-name" label={item.name}>{content}</FolderLink>;
     }
     if (editMarkdown(item)) {
       return isPathInNoteFolders(item.path, noteFolders)
-        ? <Link to="/notes/$noteId" params={{ noteId: item.id }} className="drive-item-name">{content}</Link>
-        : <Link to="/drive" search={{ folder: item.parent_id || undefined, file: item.id }} className="drive-item-name">{content}</Link>;
+        ? <Link to="/notes/$noteId" params={{ noteId: item.id }} className="drive-item-name" aria-label={item.name}>{content}</Link>
+        : <Link to="/drive" search={{ folder: item.parent_id || undefined, file: item.id }} className="drive-item-name" aria-label={item.name}>{content}</Link>;
     }
     return (
       <Link to="/drive" search={{ folder: item.parent_id || undefined, preview: item.id, hidden: item.hidden || undefined }}
-        className="drive-item-name" draggable={false} onClick={(event) => {
+        className="drive-item-name" aria-label={item.name} draggable={false} onClick={(event) => {
           if (event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
           event.preventDefault();
           openItem(item);
@@ -733,7 +739,7 @@ export function DriveBrowser({ userID, folder, view, file, preview, select: sele
 
   const viewsNav = (
     <nav className="drive-sidebar" aria-label="Drive views">
-      <FolderLink className="drive-tree-link drive-tree-root" dropTarget={dropTarget} current={!view && !folder && !searchActive}><HardDrive size={18} aria-hidden="true" />All files</FolderLink>
+      <FolderLink className="drive-tree-link drive-tree-root" dropTarget={dropTarget} current={view || searchActive ? undefined : folder ? 'location' : 'page'}><HardDrive size={18} aria-hidden="true" />All files</FolderLink>
       <FolderLink view="recent" className="drive-tree-link drive-tree-root"><Clock size={18} aria-hidden="true" />Recent</FolderLink>
       <FolderLink view="starred" className="drive-tree-link drive-tree-root"><Star size={18} aria-hidden="true" />Starred</FolderLink>
       <FolderLink view="shared" className="drive-tree-link drive-tree-root"><Link2 size={18} aria-hidden="true" />Shared</FolderLink>
@@ -766,11 +772,11 @@ export function DriveBrowser({ userID, folder, view, file, preview, select: sele
               <Link to="/drive" search={{ folder: backTo.id }} className="icon-button drive-phone-back" aria-label={'Back to ' + backTo.name}>
                 <ChevronLeft size={22} aria-hidden="true" />
               </Link>
-            ) : <IconButton icon={PanelLeft} label="Drive views" aria-haspopup="dialog" onClick={() => setViewsOpen(true)} />}
+            ) : <IconButton icon={Library} label="Drive views" aria-haspopup="dialog" onClick={() => setViewsOpen(true)} />}
             <h2 id="drive-folder-title" ref={title} tabIndex={-1}>
               <bdi>{searchActive ? 'Search results' : label}</bdi>
             </h2>
-            {!inShared && <IconButton icon={searchShown ? X : Search} label={searchShown ? 'Close search' : inTrash ? 'Search Trash' : 'Search Drive'}
+            {!inShared && <IconButton icon={searchShown ? X : FileSearch} label={searchShown ? 'Close search' : inTrash ? 'Search Trash' : 'Search Drive'}
               aria-expanded={searchShown} onClick={toggleSearch} />}
             {canCreate && !inTrash && !searchActive && <Menu side="bottom" finalFocus={nameEditorFocus}
               trigger={<MenuTrigger render={<IconButton icon={Plus} label="New" />} />}>
@@ -890,6 +896,7 @@ export function DriveBrowser({ userID, folder, view, file, preview, select: sele
           <div className="drive-search-list" onKeyDown={onSearchListKeyDown}>
             <DriveSearchResults results={searchResults} selection={selectableSearch ? { selected, select, openItem } : undefined}
               contextActions={itemActions} renderName={(item, name) => renderItemName(item, name, <FileIcon item={item} size={16} />)} onSortChange={updateSearchSort}
+              compact={phone} releaseAfterMenu={phone ? releaseAfterMenu : undefined}
               scope={folder && !inTrash && search.scope !== 'trash' ? {
                 folderLabel: crumbs.at(-1)?.name ?? 'This folder',
                 inFolder: search.scope === 'folder',
@@ -921,7 +928,7 @@ export function DriveBrowser({ userID, folder, view, file, preview, select: sele
               <DriveEntries items={items} label={label} layout={layout} sort={sort} order={order}
                 selected={selected} select={select} openItem={openItem} contextActions={itemActions} startDrag={startDrag} endDrag={endDrag} readOnly={readOnly}
                 starsPending={stars.isPending} toggleStar={(item) => stars.mutate({ items: [item], starred: !item.starred })}
-                dropTarget={dropTarget} ancestors={[...trail]} renderName={(item) => renderItemName(item, <bdi>{item.name}</bdi>, entryIcon(item))}
+                dropTarget={dropTarget} ancestors={[...trail]} renderName={(item) => renderItemName(item, <ItemName name={item.name} kind={item.kind} />, entryIcon(item))}
                 setSort={changeSort} selectAll={selectAll} editingID={editingID}
                 compact={phone} releaseAfterMenu={phone ? releaseAfterMenu : undefined}
                 draft={draftFolder ? (

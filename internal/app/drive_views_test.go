@@ -286,3 +286,71 @@ func TestDriveViewsUpgradeFromReconciliation(t *testing.T) {
 	}
 	assertDriveBytes(t, path, original)
 }
+
+func TestDriveListingFolderItemCountsAndTimes(t *testing.T) {
+	t.Parallel()
+	f := newIsolationFixture(t)
+	root := f.ti.WorkspaceStoragePath(t, f.alice.WorkspaceID)
+	for _, file := range []string{"Files/Reports/a.txt", "Files/Reports/b.txt", "Files/Reports/.hidden.txt", "Files/Reports/Sub/c.txt", "Files/Notes.txt"} {
+		driveFixtureFile(t, filepath.Join(root, file), []byte("x"))
+	}
+	if err := os.Mkdir(filepath.Join(root, "Files", "Empty"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// A folder's time is the newest time among the items directly inside it.
+	reportsTime := time.Date(2026, 11, 2, 9, 30, 0, 0, time.UTC)
+	for name, modified := range map[string]time.Time{"a.txt": reportsTime.Add(-time.Hour), "b.txt": reportsTime, ".hidden.txt": reportsTime.Add(time.Hour)} {
+		if err := os.Chtimes(filepath.Join(root, "Files", "Reports", name), modified, modified); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := f.ti.Instance.Drive().ScanExisting(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+
+	count := func(item drive.Item) int64 {
+		t.Helper()
+		if item.ItemCount == nil {
+			t.Fatalf("folder %q has no item_count", item.Name)
+		}
+		return *item.ItemCount
+	}
+	files := driveItemNamed(t, listDrive(t, f.ti, f.aliceCookie, "").Items, "Files")
+	if got := count(files); got != 3 {
+		t.Fatalf("Files item_count = %d, want 3 (Reports, Empty, Notes.txt)", got)
+	}
+	parent := "?parent_id=" + files.ID
+	for _, query := range []string{parent, parent + "&sort=size&order=desc"} {
+		items := listDrive(t, f.ti, f.aliceCookie, query).Items
+		reports := driveItemNamed(t, items, "Reports")
+		if got := count(reports); got != 3 {
+			t.Fatalf("%s: Reports item_count = %d, want 3 without the hidden file", query, got)
+		}
+		if reports.ModifiedAt == nil || !reports.ModifiedAt.Equal(reportsTime) {
+			t.Fatalf("%s: Reports modified_at = %v, want %v", query, reports.ModifiedAt, reportsTime)
+		}
+		if empty := driveItemNamed(t, items, "Empty"); count(empty) != 0 || empty.ModifiedAt != nil {
+			t.Fatalf("%s: Empty item_count = %d, modified_at = %v; want 0 and none", query, count(empty), empty.ModifiedAt)
+		}
+		if notes := driveItemNamed(t, items, "Notes.txt"); notes.ItemCount != nil {
+			t.Fatalf("%s: file has item_count %d", query, *notes.ItemCount)
+		}
+	}
+	// Folders sort by the count and time they show, so newest or largest first
+	// puts Reports ahead of Empty, which comes first by name.
+	for _, query := range []string{parent + "&sort=size&order=desc", parent + "&sort=modified&order=desc"} {
+		var folders []string
+		for _, item := range listDrive(t, f.ti, f.aliceCookie, query).Items {
+			if item.Kind == "folder" {
+				folders = append(folders, item.Name)
+			}
+		}
+		if !slices.Equal(folders, []string{"Reports", "Empty"}) {
+			t.Fatalf("%s: folder order = %v, want [Reports Empty]", query, folders)
+		}
+	}
+	hidden := listDrive(t, f.ti, f.aliceCookie, parent+"&show_hidden=true").Items
+	if reports := driveItemNamed(t, hidden, "Reports"); count(reports) != 4 || reports.ModifiedAt == nil || !reports.ModifiedAt.Equal(reportsTime.Add(time.Hour)) {
+		t.Fatalf("show_hidden Reports item_count = %d, modified_at = %v; want 4 and the hidden file's time", count(reports), reports.ModifiedAt)
+	}
+}

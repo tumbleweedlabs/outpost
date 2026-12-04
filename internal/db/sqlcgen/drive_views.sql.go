@@ -137,29 +137,50 @@ WITH candidates AS (
     UNION ALL
     SELECT item_id FROM drive_stars
     WHERE drive_stars.workspace_id = ?6 AND CAST(?8 AS TEXT) = 'starred'
-), ranked AS (
-    SELECT i.id, CAST(?9 AS INTEGER) AS sort_desc,
-        CASE i.kind WHEN 'folder' THEN 0 ELSE 1 END AS folder_rank,
-        CAST(substr(i.sort_key, 2) AS TEXT) AS sort_name,
-        CAST(CASE CAST(?10 AS TEXT)
-            -- A sign digit followed by the lower 63 bits preserves signed integer ordering as text.
-            WHEN 'modified' THEN printf('%d%019d', i.modified_ns >= 0, i.modified_ns & 9223372036854775807)
-            WHEN 'size' THEN printf('%019d', i.size_bytes)
-            -- Trim the non-dot characters from the right to locate the final extension.
-            WHEN 'type' THEN CASE
-                WHEN i.kind = 'file' AND length(rtrim(i.name, replace(i.name, '.', ''))) > 1
-                THEN lower(substr(i.name, length(rtrim(i.name, replace(i.name, '.', ''))) + 1))
-                ELSE '' END
-            ELSE substr(i.sort_key, 2)
-        END AS TEXT) AS sort_value
+), child_summary AS (
+    -- A folder sorts and shows by its direct children (see withFolderSummary):
+    -- the index keeps no folder size or time of its own. The grouping runs once
+    -- per listing rather than once per place a value is used.
+    SELECT child.parent_id, COUNT(*) AS child_count, MAX(child.modified_ns) AS child_modified_ns
+    FROM candidates JOIN drive_items AS child
+        ON child.workspace_id = ?6 AND child.parent_id = candidates.id
+    WHERE child.missing_since = 0 AND (child.classification = 'visible' OR
+        (CAST(?9 AS INTEGER) = 1 AND child.classification IN ('hidden', 'external_tool')))
+    GROUP BY child.parent_id
+), summarized AS (
+    SELECT i.id, i.kind, i.name, i.sort_key, i.size_bytes, i.modified_ns,
+        CAST(CASE i.kind WHEN 'folder' THEN COALESCE(cs.child_count, 0) ELSE 0 END AS INTEGER) AS child_count,
+        CAST(CASE i.kind WHEN 'folder' THEN COALESCE(cs.child_modified_ns, 0) ELSE 0 END AS INTEGER) AS child_modified_ns
     FROM drive_items AS i JOIN candidates ON candidates.id = i.id
+    LEFT JOIN child_summary AS cs ON cs.parent_id = i.id
     WHERE i.missing_since = 0 AND (i.rel_path < '.trash/' OR i.rel_path >= '.trash0')
     AND (i.classification = 'visible' OR
-        (CAST(?11 AS INTEGER) = 1 AND i.classification IN ('hidden', 'external_tool')))
-    AND (CAST(?12 AS INTEGER) = 0 OR i.kind = 'folder')
+        (CAST(?9 AS INTEGER) = 1 AND i.classification IN ('hidden', 'external_tool')))
+    AND (CAST(?10 AS INTEGER) = 0 OR i.kind = 'folder')
+), ranked AS (
+    SELECT s.id, CAST(?11 AS INTEGER) AS sort_desc,
+        CASE s.kind WHEN 'folder' THEN 0 ELSE 1 END AS folder_rank,
+        CAST(substr(s.sort_key, 2) AS TEXT) AS sort_name,
+        s.child_count, s.child_modified_ns,
+        CAST(CASE CAST(?12 AS TEXT)
+            -- A sign digit followed by the lower 63 bits preserves signed integer ordering as text.
+            WHEN 'modified' THEN printf('%d%019d',
+                (CASE s.kind WHEN 'folder' THEN s.child_modified_ns ELSE s.modified_ns END) >= 0,
+                (CASE s.kind WHEN 'folder' THEN s.child_modified_ns ELSE s.modified_ns END) & 9223372036854775807)
+            WHEN 'size' THEN printf('%019d', CASE s.kind WHEN 'folder' THEN s.child_count ELSE s.size_bytes END)
+            -- Trim the non-dot characters from the right to locate the final extension.
+            WHEN 'type' THEN CASE
+                WHEN s.kind = 'file' AND length(rtrim(s.name, replace(s.name, '.', ''))) > 1
+                THEN lower(substr(s.name, length(rtrim(s.name, replace(s.name, '.', ''))) + 1))
+                ELSE '' END
+            ELSE substr(s.sort_key, 2)
+        END AS TEXT) AS sort_value
+    FROM summarized AS s
 )
 SELECT drive_items.id, drive_items.workspace_id, drive_items.rel_path, drive_items.parent_id, drive_items.name, drive_items.kind, drive_items.size_bytes, drive_items.modified_ns, drive_items.classification, drive_items.scan_generation, drive_items.self_write, drive_items.sort_key, drive_items.local_identity, drive_items.local_version, drive_items.content_hash, drive_items.missing_since, ranked.folder_rank, ranked.sort_value, ranked.sort_name,
-    EXISTS (SELECT 1 FROM drive_stars WHERE workspace_id = drive_items.workspace_id AND item_id = drive_items.id) AS starred
+    EXISTS (SELECT 1 FROM drive_stars WHERE workspace_id = drive_items.workspace_id AND item_id = drive_items.id) AS starred,
+    CAST(ranked.child_count AS INTEGER) AS child_count,
+    CAST(ranked.child_modified_ns AS INTEGER) AS child_modified_ns
 FROM ranked JOIN drive_items ON drive_items.id = ranked.id
 WHERE ranked.folder_rank > CAST(?1 AS INTEGER)
 OR (ranked.folder_rank = CAST(?1 AS INTEGER) AND (
@@ -184,18 +205,20 @@ type ListDriveViewItemsParams struct {
 	Workspace   string `json:"workspace"`
 	Parent      string `json:"parent"`
 	ViewName    string `json:"view_name"`
-	Descending  int64  `json:"descending"`
-	SortBy      string `json:"sort_by"`
 	ShowHidden  int64  `json:"show_hidden"`
 	FoldersOnly int64  `json:"folders_only"`
+	Descending  int64  `json:"descending"`
+	SortBy      string `json:"sort_by"`
 }
 
 type ListDriveViewItemsRow struct {
-	DriveItem  DriveItem `json:"drive_item"`
-	FolderRank int64     `json:"folder_rank"`
-	SortValue  string    `json:"sort_value"`
-	SortName   string    `json:"sort_name"`
-	Starred    bool      `json:"starred"`
+	DriveItem       DriveItem `json:"drive_item"`
+	FolderRank      int64     `json:"folder_rank"`
+	SortValue       string    `json:"sort_value"`
+	SortName        string    `json:"sort_name"`
+	Starred         bool      `json:"starred"`
+	ChildCount      int64     `json:"child_count"`
+	ChildModifiedNs int64     `json:"child_modified_ns"`
 }
 
 func (q *Queries) ListDriveViewItems(ctx context.Context, arg ListDriveViewItemsParams) ([]ListDriveViewItemsRow, error) {
@@ -208,10 +231,10 @@ func (q *Queries) ListDriveViewItems(ctx context.Context, arg ListDriveViewItems
 		arg.Workspace,
 		arg.Parent,
 		arg.ViewName,
-		arg.Descending,
-		arg.SortBy,
 		arg.ShowHidden,
 		arg.FoldersOnly,
+		arg.Descending,
+		arg.SortBy,
 	)
 	if err != nil {
 		return nil, err
@@ -241,6 +264,8 @@ func (q *Queries) ListDriveViewItems(ctx context.Context, arg ListDriveViewItems
 			&i.SortValue,
 			&i.SortName,
 			&i.Starred,
+			&i.ChildCount,
+			&i.ChildModifiedNs,
 		); err != nil {
 			return nil, err
 		}
@@ -257,12 +282,22 @@ func (q *Queries) ListDriveViewItems(ctx context.Context, arg ListDriveViewItems
 
 const listVisibleDriveViewChildren = `-- name: ListVisibleDriveViewChildren :many
 SELECT drive_items.id, drive_items.workspace_id, drive_items.rel_path, drive_items.parent_id, drive_items.name, drive_items.kind, drive_items.size_bytes, drive_items.modified_ns, drive_items.classification, drive_items.scan_generation, drive_items.self_write, drive_items.sort_key, drive_items.local_identity, drive_items.local_version, drive_items.content_hash, drive_items.missing_since,
-    EXISTS (SELECT 1 FROM drive_stars WHERE workspace_id = drive_items.workspace_id AND item_id = drive_items.id) AS starred
+    EXISTS (SELECT 1 FROM drive_stars WHERE workspace_id = drive_items.workspace_id AND item_id = drive_items.id) AS starred,
+    CAST(CASE drive_items.kind WHEN 'folder' THEN (
+        SELECT COUNT(*) FROM drive_items AS child
+        WHERE child.workspace_id = drive_items.workspace_id AND child.parent_id = drive_items.id
+        AND child.classification = 'visible' AND child.missing_since = 0
+    ) ELSE 0 END AS INTEGER) AS child_count,
+    CAST(CASE drive_items.kind WHEN 'folder' THEN COALESCE((
+        SELECT MAX(child.modified_ns) FROM drive_items AS child
+        WHERE child.workspace_id = drive_items.workspace_id AND child.parent_id = drive_items.id
+        AND child.classification = 'visible' AND child.missing_since = 0
+    ), 0) ELSE 0 END AS INTEGER) AS child_modified_ns
 FROM drive_items
-WHERE drive_items.workspace_id = ? AND parent_id = ? AND classification = 'visible' AND missing_since = 0
-AND (?3 = 0 OR sort_key < '1')
-AND (sort_key, id) > (?4, ?5)
-ORDER BY sort_key, id LIMIT ?6
+WHERE drive_items.workspace_id = ? AND drive_items.parent_id = ? AND drive_items.classification = 'visible' AND drive_items.missing_since = 0
+AND (?3 = 0 OR drive_items.sort_key < '1')
+AND (drive_items.sort_key, drive_items.id) > (?4, ?5)
+ORDER BY drive_items.sort_key, drive_items.id LIMIT ?6
 `
 
 type ListVisibleDriveViewChildrenParams struct {
@@ -275,8 +310,10 @@ type ListVisibleDriveViewChildrenParams struct {
 }
 
 type ListVisibleDriveViewChildrenRow struct {
-	DriveItem DriveItem `json:"drive_item"`
-	Starred   bool      `json:"starred"`
+	DriveItem       DriveItem `json:"drive_item"`
+	Starred         bool      `json:"starred"`
+	ChildCount      int64     `json:"child_count"`
+	ChildModifiedNs int64     `json:"child_modified_ns"`
 }
 
 func (q *Queries) ListVisibleDriveViewChildren(ctx context.Context, arg ListVisibleDriveViewChildrenParams) ([]ListVisibleDriveViewChildrenRow, error) {
@@ -313,6 +350,8 @@ func (q *Queries) ListVisibleDriveViewChildren(ctx context.Context, arg ListVisi
 			&i.DriveItem.ContentHash,
 			&i.DriveItem.MissingSince,
 			&i.Starred,
+			&i.ChildCount,
+			&i.ChildModifiedNs,
 		); err != nil {
 			return nil, err
 		}
