@@ -16,9 +16,14 @@ describe('deviceName', () => {
 });
 
 describe('placeName', () => {
-  it('names the loopback address', () => {
-    expect(placeName('::1')).toBe('This computer');
-    expect(placeName('127.0.0.1')).toBe('This computer');
+  it('names private networks and leaves out the server itself', () => {
+    expect(placeName('::1')).toBe('');
+    expect(placeName('127.0.0.1')).toBe('');
+    expect(placeName('192.168.1.20')).toBe('Local network');
+    expect(placeName('::ffff:10.0.0.4')).toBe('Local network');
+    expect(placeName('172.20.1.1')).toBe('Local network');
+    expect(placeName('172.32.1.1')).toBe('172.32.1.1');
+    expect(placeName('fd12:3456::1')).toBe('Local network');
     expect(placeName('203.0.113.7')).toBe('203.0.113.7');
     expect(placeName(undefined)).toBe('');
   });
