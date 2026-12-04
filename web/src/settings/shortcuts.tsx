@@ -1,5 +1,5 @@
 import { useQueryClient, useSuspenseQuery } from '@tanstack/react-query';
-import { RotateCcw, Search } from 'lucide-react';
+import { Keyboard, RotateCcw, Search } from 'lucide-react';
 import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react';
 import { apiClient } from '../api/client';
 import { preferencesQuery } from '../api/queries';
@@ -138,6 +138,9 @@ export function ShortcutSettings({ userID }: { userID: string }) {
       </div>
       <p className="muted">Click a shortcut, then press the new keys. Each app can reuse a key that another app uses,
         because a shortcut only works while its app is open.</p>
+      <p className="shortcut-keyboard-note" data-testid="shortcut-keyboard-note">
+        <Keyboard size={16} aria-hidden="true" />Changing a shortcut needs a keyboard. Connect one, then tap a shortcut and press the new keys.
+      </p>
       <label className="shortcut-filter">
         <Search size={15} aria-hidden="true" />
         <input type="search" value={filter} onChange={(event) => setFilter(event.currentTarget.value)}
@@ -172,8 +175,8 @@ export function ShortcutSettings({ userID }: { userID: string }) {
                     onKeyDown={(event) => { if (listening) record(entry, event); }}>
                     {listening
                       ? recording.first
-                        ? <><KeyChips binding={recording.first} /><span className="shortcut-listening">then… (Enter for one key)</span></>
-                        : <span className="shortcut-listening">Press keys…</span>
+                        ? <><KeyChips binding={recording.first} /><span className="shortcut-listening">then… · Enter for one key</span></>
+                        : <span className="shortcut-listening">Press keys · Esc to cancel</span>
                       : <KeyChips binding={entry.binding} />}
                   </button>
                 </td>
