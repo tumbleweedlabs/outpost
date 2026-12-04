@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -152,18 +153,29 @@ func failing(op string, status, times int) []s3Fault {
 
 type memS3Object struct{ body, etag, mutation string }
 
+// memS3Quirks are ways a provider gets conditional writes wrong (#458).
+type memS3Quirks struct {
+	refuseIfMatchPut bool // a PUT carrying If-Match gets 412, whatever version it names
+	ignorePut        bool // a PUT is carried out whatever its condition says
+	ignoreDelete     bool // so is a DELETE
+	ignoreComplete   bool // so is a multipart completion
+	deleteMarkers    bool // HEAD for a deleted key answers 405 with x-amz-delete-marker
+}
+
 // memS3 is a provider that honors If-Match and If-None-Match on writes,
-// deletes and multipart completion.
+// deletes and multipart completion, except where its quirks say otherwise.
 type memS3 struct {
 	mu      sync.Mutex
 	version int
 	objects map[string]memS3Object
 	uploads map[string]map[string]string // upload ID -> part number -> bytes
 	starts  map[string]string            // upload ID -> mutation header
+	quirks  memS3Quirks
+	deleted map[string]bool // keys whose current version is a delete marker
 }
 
 func newMemS3() *memS3 {
-	return &memS3{objects: map[string]memS3Object{}, uploads: map[string]map[string]string{}, starts: map[string]string{}}
+	return &memS3{objects: map[string]memS3Object{}, uploads: map[string]map[string]string{}, starts: map[string]string{}, deleted: map[string]bool{}}
 }
 
 func (m *memS3) object(key string) (memS3Object, bool) {
@@ -178,6 +190,14 @@ func (m *memS3) set(key, body, mutation string) {
 	defer m.mu.Unlock()
 	m.version++
 	m.objects[key] = memS3Object{body: body, etag: fmt.Sprintf("v%d", m.version), mutation: mutation}
+	delete(m.deleted, key)
+}
+
+// keys returns the stored object keys and the number of open uploads.
+func (m *memS3) keys() ([]string, int) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return slices.Sorted(maps.Keys(m.objects)), len(m.uploads)
 }
 
 // refused reports whether a write's condition fails against the key's state.
@@ -210,6 +230,11 @@ func (m *memS3) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		_, _ = io.WriteString(w, "</ListBucketResult>")
 	case "head", "get":
 		if !exists {
+			if m.deleted[key] && r.Method == http.MethodHead {
+				w.Header().Set("X-Amz-Delete-Marker", "true")
+				w.WriteHeader(http.StatusMethodNotAllowed)
+				return
+			}
 			w.WriteHeader(http.StatusNotFound)
 			return
 		}
@@ -218,20 +243,24 @@ func (m *memS3) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Length", fmt.Sprint(len(obj.body)))
 		_, _ = io.WriteString(w, obj.body)
 	case "put":
-		if m.refused(r, key) {
+		wronglyRefused := m.quirks.refuseIfMatchPut && r.Header.Get("If-Match") != ""
+		if wronglyRefused || !m.quirks.ignorePut && m.refused(r, key) {
 			w.WriteHeader(http.StatusPreconditionFailed)
 			return
 		}
 		m.version++
 		m.objects[key] = memS3Object{body: string(raw), etag: fmt.Sprintf("v%d", m.version), mutation: r.Header.Get("X-Amz-Meta-Outpost-Mutation")}
+		delete(m.deleted, key)
 	case "delete":
 		switch {
-		case !exists:
-			w.WriteHeader(http.StatusNotFound)
-		case m.refused(r, key):
+		case exists && !m.quirks.ignoreDelete && m.refused(r, key):
 			w.WriteHeader(http.StatusPreconditionFailed)
+		case !exists && !m.quirks.deleteMarkers:
+			w.WriteHeader(http.StatusNotFound)
 		default:
+			// A versioned bucket adds a delete marker, to a missing key too.
 			delete(m.objects, key)
+			m.deleted[key] = m.quirks.deleteMarkers
 			w.WriteHeader(http.StatusNoContent)
 		}
 	case "start":
@@ -255,7 +284,7 @@ func (m *memS3) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			_, _ = io.WriteString(w, "<Error><Code>NoSuchUpload</Code></Error>")
 			return
 		}
-		if m.refused(r, key) {
+		if !m.quirks.ignoreComplete && m.refused(r, key) {
 			w.WriteHeader(http.StatusPreconditionFailed)
 			return
 		}
@@ -265,6 +294,7 @@ func (m *memS3) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		m.version++
 		m.objects[key] = memS3Object{body: body.String(), etag: fmt.Sprintf("v%d", m.version), mutation: m.starts[id]}
+		delete(m.deleted, key)
 		delete(m.uploads, id)
 		_, _ = fmt.Fprintf(w, "<CompleteMultipartUploadResult><ETag>v%d</ETag></CompleteMultipartUploadResult>", m.version)
 	case "abort":

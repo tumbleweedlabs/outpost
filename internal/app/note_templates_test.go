@@ -231,8 +231,8 @@ func TestS3DailyNoteUsesConditionalCreateAndPlainTemplates(t *testing.T) {
 		t.Fatalf("unexpected S3 template insertion: %q", got)
 	}
 
-	// A provider that stops honoring write conditions may still serve Notes.
-	s3.IgnoreWriteConditions()
+	// A provider that stops accepting writes may still serve Notes.
+	s3.FailWrite(http.MethodPut, "*", http.StatusForbidden)
 	f.ti.Clock.Advance(2 * time.Hour)
 	resp, body = doJSONReq(t, f.ti, http.MethodPost, "/api/v1/drive/rescan", nil, f.aliceCookie, sameOriginHeaders(f.ti))
 	assertAccountStatus(t, resp, body, http.StatusAccepted, "")

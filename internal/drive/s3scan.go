@@ -75,7 +75,8 @@ func (s *Service) scanS3Workspace(ctx context.Context, workspace sqlcgen.ListDri
 	if !ok || current != target {
 		return scanOutcome{retryAt: s.clock.Now(), deferred: true}, nil
 	}
-	if previousPermissions != verifiedPermissions {
+	// The other bits say how Outpost writes, which no client needs to hear.
+	if (previousPermissions^verifiedPermissions)&(s3VerifiedWrite|s3VerifiedDelete) != 0 {
 		defer s.signalS3Capabilities(ctx, workspaceID)
 	}
 	if listErr != nil {

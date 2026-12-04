@@ -10,4 +10,22 @@ S3 Trash moves depend on making a recovery copy and removing the original. Requi
 
 An assignment becomes active after the destination verifies Read and the permissions the Admin enabled. A failed check leaves the current assignment active and reports which operation failed. This lets an Admin deliberately choose a narrower assignment and know what will work before Drive and Notes switch to it.
 
-The write check runs one step at a time, and a failure names the step: create, read back, refuse a create over an existing object, refuse a stale replace, replace, refuse a stale delete, or delete. HTTP 401 and 403 mean the credentials lack a permission, so the message names the action to grant. HTTP 501 or `NotImplemented` on a conditional request means the provider doesn't support conditional writes. Outpost then reruns the check with the compare-and-write fallback from ADR-0006 and uses that fallback for the assignment when the check passes. A 501 on a plain request, or a provider that accepts a write it should have refused, still fails the check. The server log records the failing step with the provider's HTTP status and error code.
+The write check runs one step at a time, and a failure names the step: create, read back, refuse a create over an existing object, refuse a stale replace, replace, refuse a stale delete, or delete. HTTP 401 and 403 mean the credentials lack a permission, so the message names the action to grant. The server log records the failing step with the provider's HTTP status and error code.
+
+A provider can get a conditional request wrong in three ways:
+
+- It answers HTTP 501 or `NotImplemented`. Backblaze B2 does.
+- It refuses a replace or a delete with HTTP 412 although the request named the object's current version. iDrive e2 does this to every replace of an object stored in a bucket with default encryption.
+- It carries out a create, replace or delete that its condition should have refused. iDrive e2 does this to deletes.
+
+In each case Outpost reruns the whole check with the compare-and-write fallback from ADR-0006, and uses that fallback for the assignment when the rerun passes. The rerun's result is the check's result, so a provider that also fails without conditions is still refused. The server log records the step that showed the problem, which of the three it was, and the provider's HTTP status and error code.
+
+A 412 is the provider's mistake only while the object still has the version the request named. Outpost reads the object again before deciding. When the version changed, another writer got there first, the refusal was right, and the check fails without the rerun. HTTP 409 means the provider saw another operation on the key, which is no mistake either, so it fails the check the same way. A 501 on a plain request also fails the check.
+
+A check that fails has not shown that conditions work. When an earlier check moved the assignment to the fallback, a failed one leaves it there, so a write already under way still compares versions itself.
+
+The write check does not test multipart completion. Outpost tests that before an upload too large for one `PutObject` (5 GiB), against a reserved object under `.outpost/`. A provider that completes a multipart upload its condition should have refused (iDrive e2 does) moves the assignment to the same fallback. That finding is kept in memory beside the write check's result and lasts until Outpost restarts. An upload that starts on the fallback completes on it, whatever a write check finds while its parts are sent.
+
+## Tried and dropped
+
+- **Refusing a provider that carried out a write its condition should have stopped.** The check used to fail there, because such a provider can't be trusted with conditions. The fallback sends none, so it is as safe on that provider as on one that answers 501, and refusing it only kept usable storage out of reach (#458).

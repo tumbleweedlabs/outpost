@@ -532,6 +532,13 @@ from Drive, but B2 only hides it behind a delete marker and keeps its old
 versions until the bucket's lifecycle rules remove them. Providers that
 support conditional writes keep using them.
 
+iDrive e2 works for Read, Write and Delete as well. It answers some
+conditional writes wrongly: a bucket with default encryption refuses to
+replace an object even when the request names its current version, and a
+delete goes through whatever version it names. Outpost finds this during the
+write check and uses the same locked check as on B2, with the same limits.
+Nothing needs to be set for it.
+
 The Workspace storage API accepts optional `s3.write` and `s3.delete` flags.
 New overrides with both flags omitted are Read-only. Omitting both on an
 existing override keeps its policy. Existing overrides keep an omitted flag
