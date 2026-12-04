@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { admin, blockExternalRequests, driveMenuItem, expect, openAdminUser, post, regularUser, test } from './instance';
 import { FakeS3Fixture } from './s3-fixture';
+import type { components } from '../src/api/schema';
 
 test.describe('Workspace storage', () => {
   test.use({ driveSeed: admin, managedStorageSlug: 'drive-smoke' });
@@ -67,17 +68,26 @@ test('updates storage warnings and shows private folder usage only to its owner'
   await post(context, origin, '/auth/setup', admin);
   const user = await post<{ username: string }>(context, origin, '/admin/users', regularUser);
   await page.goto('/admin/storage');
-  const defaults = page.getByRole('form', { name: 'Default storage threshold' });
-  await defaults.getByLabel('Soft storage threshold (bytes)').fill('20');
-  await defaults.getByRole('button', { name: 'Save threshold' }).click();
-  await expect(defaults.getByRole('status')).toHaveText('Threshold saved.');
+  // Sizes are typed in MB or GB, never bytes.
+  await page.getByRole('button', { name: 'Edit default storage warning' }).click();
+  const defaults = page.getByTestId('default-threshold-dialog');
+  await defaults.getByRole('checkbox', { name: 'No limit' }).setChecked(false);
+  await defaults.getByLabel('Amount').fill('2');
+  await defaults.getByLabel('Unit').selectOption('MB');
+  await expect(defaults).toContainText('Warnings begin at 1.7 MB.');
+  await defaults.getByRole('button', { name: 'Save' }).click();
+  await expect(defaults).toHaveCount(0);
+  await expect(page.getByTestId('default-storage-threshold')).toContainText('2 MB');
 
   await page.goto('/admin');
   const owner = await openAdminUser(page, regularUser.email);
   await owner.getByRole('button', { name: 'Storage usage', exact: true }).click();
   const dialog = page.getByRole('dialog', { name: /Storage usage for/ });
-  await dialog.getByRole('checkbox', { name: 'Use Instance default' }).uncheck();
-  await dialog.getByLabel('Soft storage threshold (bytes)').fill('10');
+  await dialog.getByRole('checkbox', { name: 'Use the server default' }).uncheck();
+  // The size starts from the server default in effect.
+  await expect(dialog.getByLabel('Amount')).toHaveValue('2');
+  await dialog.getByLabel('Amount').fill('1');
+  await dialog.getByLabel('Unit').selectOption('MB');
   await dialog.getByRole('button', { name: 'Save threshold' }).click();
   await expect(dialog.getByText('Threshold saved.')).toBeVisible();
   await page.keyboard.press('Escape');
@@ -89,7 +99,7 @@ test('updates storage warnings and shows private folder usage only to its owner'
     const userPage = await userContext.newPage();
     await userPage.goto('/drive');
     const storage = userPage.getByTestId('drive-storage-usage');
-    await expect(storage.getByRole('meter')).toHaveAttribute('max', '10');
+    await expect(storage.getByRole('meter')).toHaveAttribute('max', '1000000');
 
     const privateFolder = 'Private Ledger';
     const hiddenFolder = '.Hidden Ledger';
@@ -97,7 +107,8 @@ test('updates storage warnings and shows private folder usage only to its owner'
     const source = join(root, privateFolder);
     await mkdir(source);
     await mkdir(join(root, hiddenFolder));
-    await writeFile(join(source, 'budget.txt'), '12345678');
+    // 0.9 MB of a 1 MB threshold is past the 85% warning line.
+    await writeFile(join(source, 'budget.txt'), Buffer.alloc(900_000, 'a'));
     await writeFile(join(root, hiddenFolder, 'hidden.txt'), 'x');
     await expect(userPage.getByTestId('workspace-storage-notice')).toContainText('approaching your storage threshold');
     await expect(page.getByTestId('admin-storage-notice')).toContainText('1 approaching', { timeout: 10_000 });
@@ -112,7 +123,7 @@ test('updates storage warnings and shows private folder usage only to its owner'
     await expect(userPage.getByText(privateFolder, { exact: true })).toBeVisible();
     await expect(userPage.getByText(hiddenFolder, { exact: true })).toBeVisible();
 
-    await writeFile(join(source, 'budget.txt'), '123456789');
+    await writeFile(join(source, 'budget.txt'), Buffer.alloc(1_000_000, 'a'));
     await expect(userPage.getByTestId('workspace-storage-notice')).toContainText('reached your storage threshold');
     await expect(page.getByTestId('admin-storage-notice')).toContainText('1 reached', { timeout: 10_000 });
     await owner.getByRole('button', { name: 'Storage usage', exact: true }).click();
@@ -145,8 +156,12 @@ test.describe('S3-compatible storage', () => {
       // Verify Admin Storage settings page renders.
       await page.goto('/admin/storage');
       await expect(page.getByTestId('admin-storage')).toBeVisible();
-      await expect(page.getByRole('radio', { name: 'Local directory' })).toBeChecked();
-      await expect(page.getByRole('radio', { name: 'S3-compatible storage' })).toBeVisible();
+      await expect(page.getByTestId('storage-backend-row')).toContainText('Local directory');
+      await page.getByRole('button', { name: 'Edit storage location' }).click();
+      const location = page.getByTestId('storage-settings-dialog');
+      await expect(location.getByRole('radio', { name: 'Local directory' })).toBeChecked();
+      await expect(location.getByRole('radio', { name: 'S3-compatible storage' })).toBeVisible();
+      await location.getByRole('button', { name: 'Cancel' }).click();
 
       // Attach regularUser to the in-process S3 bucket via Admin UI.
       await page.goto('/admin');
@@ -263,5 +278,44 @@ test.describe('S3-compatible storage', () => {
       await userContext.close();
       await s3.close();
     }
+  });
+});
+
+test.describe('Storage settings', () => {
+  test.use({ driveSeed: admin });
+
+  test('lists usage biggest first, hides empty rows and opens Trash', async ({ page, context, origin, dataDir }) => {
+    const root = join(dataDir, 'storage', 'users', 'drive-smoke');
+    await writeFile(join(root, 'Photos', 'Big photo.bin'), Buffer.alloc(60_000, 'p'));
+    await writeFile(join(root, 'Files', 'Medium file.bin'), Buffer.alloc(30_000, 'f'));
+    await writeFile(join(root, 'Loose.bin'), Buffer.alloc(10_000, 'r'));
+    await post(context, origin, '/auth/login', { identifier: admin.email, password: admin.password });
+
+    const top = await page.request.get('/api/v1/drive/items');
+    await expect(top).toBeOK();
+    const videos = (await top.json() as components['schemas']['Listing']).items?.find((item) => item.name === 'Videos');
+    const inside = await page.request.get('/api/v1/drive/items', { params: { parent_id: videos!.id } });
+    const video = (await inside.json() as components['schemas']['Listing']).items?.find((item) => item.name === 'Video.txt');
+    await expect(await page.request.post('/api/v1/drive/trash', { headers: { Origin: origin }, data: { item_ids: [video!.id] } })).toBeOK();
+
+    await page.goto('/settings/storage');
+    const storage = page.getByTestId('storage-settings');
+    const names = storage.locator('.storage-categories dt');
+    await expect(names).toHaveText(['Photos', 'Files', 'Files outside folders', 'Trash']);
+    await expect(storage.getByText('At the Workspace root')).toHaveCount(0);
+    await expect(storage.getByRole('img')).toHaveAccessibleName(/^Photos .*, Files .*, Files outside folders .*, Trash /);
+
+    // Empty categories such as Music and the emptied Videos wait behind "Show all".
+    await storage.getByRole('button', { name: /^Show all \(\d+ empty\)$/ }).click();
+    await expect(storage.getByRole('button', { name: 'Hide empty' })).toHaveAttribute('aria-expanded', 'true');
+    await expect(names.nth(4)).toBeVisible();
+    await expect(names.filter({ hasText: /^Music$/ })).toHaveCount(1);
+    await expect(names.filter({ hasText: /^Videos$/ })).toHaveCount(1);
+    await storage.getByRole('button', { name: 'Hide empty' }).click();
+    await expect(names).toHaveCount(4);
+
+    await storage.getByRole('link', { name: 'Open Trash' }).click();
+    await expect(page).toHaveURL(/\/drive\?view=trash$/);
+    await expect(page.getByRole('rowheader', { name: /Videos\/Video.txt$/ })).toBeVisible();
   });
 });

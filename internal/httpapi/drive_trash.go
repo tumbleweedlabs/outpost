@@ -12,7 +12,8 @@ import (
 const driveTrashPath = "/api/v1/drive/trash"
 
 type listDriveTrashInput struct {
-	Cursor string `query:"cursor" maxLength:"4096" doc:"Opaque cursor returned by this listing."`
+	Under  string `query:"under" maxLength:"4096" doc:"Only items that were inside this Workspace-relative folder, such as Notes."`
+	Cursor string `query:"cursor" maxLength:"4096" doc:"Opaque cursor returned by this listing, with the same under."`
 	Limit  int    `query:"limit" default:"50" minimum:"1" maximum:"200"`
 }
 
@@ -39,7 +40,7 @@ func registerDriveTrash(api huma.API, deps Dependencies) {
 		if err != nil {
 			return nil, err
 		}
-		listing, err := svc.ListTrash(ctx, principal.WorkspaceID, input.Cursor, input.Limit)
+		listing, err := svc.ListTrash(ctx, principal.WorkspaceID, input.Under, input.Cursor, input.Limit)
 		if err != nil {
 			return nil, mapDriveError(ctx, deps, err)
 		}

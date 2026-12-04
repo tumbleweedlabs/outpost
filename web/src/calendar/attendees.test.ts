@@ -2,7 +2,7 @@ import { expect, it } from 'vitest';
 import { addAttendees, attendeeOptions, splitAddresses } from './attendees';
 
 const hit = (id: string, name: string, emails: string[]) => ({
-  id, address_book_id: 'book', address_book: 'Personal', emails,
+  id, address_book_id: 'book', address_book: 'Personal', organization: '', emails,
   name_highlight: { text: name, spans: [] },
 });
 

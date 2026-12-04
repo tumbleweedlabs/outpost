@@ -103,7 +103,7 @@ function repeatLabel(days: string[]) {
   return 'Repeats';
 }
 
-export function CalendarSearchPanel({ userID, timezone, calendars, query, format, today, project, picked, close, onPick }: {
+export function CalendarSearchPanel({ userID, timezone, calendars, query, format, today, project, picked, side = 'end', close, onPick }: {
   userID: string;
   timezone: string;
   calendars: CalendarResource[];
@@ -113,6 +113,8 @@ export function CalendarSearchPanel({ userID, timezone, calendars, query, format
   project: (start: string) => string;
   /** The key of the result last picked. */
   picked?: string;
+  /** Which edge of the grid the panel floats over; it moves when the picked event is under it. */
+  side?: 'start' | 'end';
   close: () => void;
   onPick: (hit: CalendarSearchHit) => void;
 }) {
@@ -191,7 +193,7 @@ export function CalendarSearchPanel({ userID, timezone, calendars, query, format
   }
 
   return (
-    <section id="calendar-search-results" className="calendar-search-panel" aria-labelledby={title}>
+    <section id="calendar-search-results" className="calendar-search-panel" data-side={side} aria-labelledby={title}>
       <header>
         <h2 id={title}>Matching events</h2>
         <button type="button" className={'icon-button calendar-search-filter-button'} aria-expanded={filtersOpen}
@@ -202,7 +204,6 @@ export function CalendarSearchPanel({ userID, timezone, calendars, query, format
           <X size={16} aria-hidden="true" />
         </button>
       </header>
-      <p className="calendar-search-note">Events only, with their dates. Ctrl+K searches everything.</p>
       {filtersOpen && <div className="calendar-search-filters">
         <label>Calendar
           <select value={calendarID} onChange={(event) => setCalendarID(event.currentTarget.value)}>
@@ -240,20 +241,17 @@ export function CalendarSearchPanel({ userID, timezone, calendars, query, format
             <span className="calendar-search-repeat"> · {repeatLabel(series.map(day))}{times.size === 1 ? ' ' + time(next) : ''} · next</span>
           </span>;
           return <li key={id} className="calendar-search-series">
-            <div className="calendar-search-series-row">
-              {pick(next, summary, times.size > 1)}
-              <button type="button" className="icon-button calendar-search-expand" aria-expanded={open}
-                aria-label={(open ? 'Hide' : 'Show') + ` all ${series.length} dates`} title={`${series.length} dates`}
-                onClick={() => setExpanded((current) => {
-                  const updated = new Set(current);
-                  if (open) updated.delete(id);
-                  else updated.add(id);
-                  return updated;
-                })}>
-                <span aria-hidden="true">{series.length}</span><ChevronDown size={14} aria-hidden="true" />
-              </button>
-            </div>
+            {pick(next, summary, times.size > 1)}
             {meta(next, false)}
+            <button type="button" className="calendar-search-expand" aria-expanded={open}
+              onClick={() => setExpanded((current) => {
+                const updated = new Set(current);
+                if (open) updated.delete(id);
+                else updated.add(id);
+                return updated;
+              })}>
+              {open ? 'Hide dates' : `Show all ${series.length} dates`}<ChevronDown size={14} aria-hidden="true" />
+            </button>
             {open && <ul aria-label={'Dates of ' + (next.summary_highlight.text || 'Untitled event')}>
               {series.map((hit) => <li key={hitKey(hit)}>{pick(hit)}</li>)}
             </ul>}
