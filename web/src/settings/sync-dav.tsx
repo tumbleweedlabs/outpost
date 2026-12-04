@@ -250,9 +250,7 @@ export function SyncConnectionDetails({ userID, connectionID }: { userID: string
           <ConnectionStatus connection={connection} />
           {!isSyncing(connection) && connection.detail && <span className="sync-connection-detail">{connection.detail}</span>}
         </p>
-        {connection.last_success_at && <p className="muted">Last successful sync <time dateTime={connection.last_success_at}>
-          {new Date(connection.last_success_at).toLocaleString()}
-        </time></p>}
+        {connection.last_success_at && <p className="muted">Last synced <RelativeTime value={connection.last_success_at} midSentence /></p>}
       </section>
       {accountKinds.includes(connection.kind) && <section className="settings-group sync-account-details" aria-label="Calendars and address books">
         <AccountDetails {...{ connection, userID }} />
