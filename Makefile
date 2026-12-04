@@ -281,8 +281,8 @@ check-interop-scripts:
 ci-contract: ci-contract-checks
 	npm --prefix web run test:e2e
 
-# GitHub runs the contract job's two halves side by side: these checks, and
-# the Chromium scenarios in slices (ci-e2e).
+# The contract check's two halves, run side by side: these checks, and the
+# Chromium scenarios (ci-e2e).
 ci-contract-checks:
 	$(MAKE) check-land-group
 	$(MAKE) check-renumber-migrations
@@ -296,6 +296,8 @@ ci-contract-checks:
 	$(MAKE) test-release-upgrade
 	$(MAKE) test-check-deploy
 	$(MAKE) test-check-binary
+	$(MAKE) test-check-new-tests
+	$(MAKE) test-clean-worktrees
 	$(MAKE) check-openapi
 	$(MAKE) check-config-docs
 	npm --prefix web test
@@ -308,4 +310,10 @@ ci-contract-checks:
 ci-e2e: build-binary
 	npm --prefix web run test:e2e -- $(if $(SHARD),--shard=$(SHARD))
 
-preflight: ci-go ci-contract test-check-new-tests test-clean-worktrees
+# Runs the go and contract checks for a pushed commit in a Linux container
+# and posts them on GitHub (docs/agents/landing.md). COMMIT defaults to HEAD.
+.PHONY: ci-local
+ci-local:
+	scripts/ci-local $(COMMIT)
+
+preflight: ci-go ci-contract
