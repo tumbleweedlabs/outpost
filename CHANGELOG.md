@@ -1,6 +1,9 @@
 # Changelog
 
-## Unreleased
+## v1.0.0-rc.2.1
+
+A patch to the second release candidate. See the
+[v1.0.0-rc.2.1 release verification](docs/releases/v1.0.0-rc.2.1.md).
 
 - Fixed: an iDrive e2 bucket can be connected as Workspace storage.
   Connecting one with default encryption failed with `Write check failed: the
