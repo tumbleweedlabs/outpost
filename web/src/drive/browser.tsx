@@ -1,16 +1,24 @@
+import { Menu as BaseMenu } from '@base-ui/react/menu';
 import { skipToken, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link, useRouter } from '@tanstack/react-router';
-import { Clock, Download, Ellipsis, File, Folder, FolderPlus, Link2, Star, Trash2, Upload } from 'lucide-react';
-import { useEffect, useId, useRef, useState, type DragEvent, type ReactNode } from 'react';
+import { ChevronLeft, Clock, Download, Ellipsis, FileSearch, HardDrive, FolderInput, FolderPlus, FolderUp, Library, Link2, Plus, Star, Trash2, Upload, X } from 'lucide-react';
+import { Fragment, useEffect, useId, useRef, useState, type DragEvent, type KeyboardEvent, type ReactNode, type Ref } from 'react';
 import { apiClient } from '../api/client';
 import { APIError, checkResponse, requireData } from '../api/result';
+import { IconButton, IconToolbar } from '../components/ui/icon-button';
 import { Menu, MenuItem, MenuTrigger } from '../components/ui/menu';
+import { Sheet } from '../components/ui/sheet';
+import { showToast } from '../components/ui/toast';
+
+/** Drive's trash and move toasts share one id, so the newest replaces the last. */
+const driveUndoToast = 'drive-undo';
 import { PillarLayout } from '../shell/pillar-frame';
 import { pillars } from '../shell/pillars';
 import { useShellState } from '../shell/state';
 import { useShortcuts } from '../shortcuts/use-shortcuts';
 import { downloadItemURL, downloadSelectionURL, useDriveDownload } from './download';
 import { DriveEntries, type DropTarget } from './entries';
+import { arrowDirections, nearestInDirection } from './list-keys';
 import { DriveLightbox } from './lightbox';
 import { DriveStorageUsage } from '../settings/storage';
 import { isIndexing, useListing, type Breadcrumb, type DriveOrder, type DriveSort, type DriveView, type Item } from './listing';
@@ -22,9 +30,13 @@ import { droppedUploads, pickedUploads } from './upload-folders';
 import { useDriveUploads } from './uploads';
 import { inheritedLayout, useDrivePreferences } from './view-state';
 import { DriveThumbnail } from './thumbnails';
-import { DetailsInspector, DisplayControls } from './views';
-import { DriveWatch } from './watch';
+import { ItemName } from './item-name';
+import { DetailsButton, DetailsInspector, DriveSortChoices, DriveSortMenu, DriveViewChoices, DriveViewMenu } from './views';
+import { DriveWatchAlert, DriveWatchDetails } from './watch';
 import { DriveTrash } from './trash';
+import { FileIcon } from './file-icon';
+import { DriveNameEditor, nameEditorFocus } from './name-editor';
+import { useMediaQuery } from '../notes/use-media-query';
 import { isMarkdownFile, isPathInNoteFolders, useNoteFolders } from '../notes/api';
 import { NoteEditorPane } from '../notes/note-editor-pane';
 import './drive.css';
@@ -34,11 +46,18 @@ export type DriveRouteView = DriveView | 'trash' | 'shared';
 
 const viewLabels = { recent: 'Recent', starred: 'Starred', shared: 'Shared' } as const;
 
-function FolderLink({ folder, view, className, children, dropTarget, ancestors }: {
+function FolderLink({ folder, view, className, children, dropTarget, ancestors, current, label }: {
   folder?: string; view?: DriveRouteView; className?: string; children: ReactNode; dropTarget?: DropTarget; ancestors?: readonly string[];
+  /** The link's name, when its content is drawn in parts (see ItemName). */
+  label?: string;
+  /**
+   * Marks the link as where you are when the router's own match can't tell:
+   * 'page' at the root, 'location' inside a folder under it.
+   */
+  current?: 'page' | 'location';
 }) {
   return (
-    <Link to="/drive" search={view ? { view } : { folder }} className={className}
+    <Link to="/drive" search={view ? { view } : { folder }} className={className} aria-current={current} aria-label={label}
       draggable={false} {...dropTarget?.(folder, ancestors)}
       activeOptions={{ exact: true, includeSearch: true, explicitUndefined: true }}>
       {children}
@@ -50,25 +69,56 @@ function PageButton({ pending, onClick }: { pending: boolean; onClick: () => voi
   return <button type="button" className="secondary-button" disabled={pending} onClick={onClick}>{pending ? 'Loading…' : 'Load more'}</button>;
 }
 
-function Breadcrumbs({ crumbs, dropTarget }: { crumbs: Breadcrumb[]; dropTarget: DropTarget }) {
+/*
+ * The pane title for a folder: the path from All files to here, with the
+ * current folder as the heading. Ancestors are links and drop targets. A path
+ * deeper than four parts keeps All files and the last two, and puts the
+ * middle in a "…" menu.
+ */
+function DriveTitle({ crumbs, dropTarget, titleRef }: {
+  crumbs: Breadcrumb[]; dropTarget: DropTarget; titleRef: Ref<HTMLHeadingElement>;
+}) {
+  const parts = [{ id: undefined, name: 'All files', hidden: false }, ...crumbs.map((crumb) => ({ ...crumb, id: crumb.id as string | undefined }))];
+  const current = parts.at(-1)!;
+  const ancestors = parts.slice(0, -1);
+  const folded = ancestors.length > 3 ? ancestors.slice(1, -1) : [];
+  const shown = folded.length ? [ancestors[0]!, ancestors.at(-1)!] : ancestors;
+  const above = (id?: string) => crumbs.slice(0, Math.max(0, crumbs.findIndex((crumb) => crumb.id === id))).map((crumb) => crumb.id);
+  const link = (part: typeof current) => (
+    <FolderLink folder={part.id} dropTarget={part.hidden ? undefined : dropTarget} ancestors={above(part.id)}>
+      <bdi>{part.name}</bdi>
+    </FolderLink>
+  );
   return (
     <nav aria-label="Drive breadcrumbs" className="drive-breadcrumbs">
       <ol>
-        <li><FolderLink dropTarget={dropTarget}>Drive</FolderLink></li>
-        {crumbs.map((folder, index) => (
-          <li key={folder.id}>
-            <FolderLink folder={folder.id} dropTarget={folder.hidden ? undefined : dropTarget} ancestors={crumbs.slice(0, index).map((crumb) => crumb.id)}>
-              <bdi>{folder.name}</bdi>
-            </FolderLink>
-          </li>
-        ))}
+        {shown.map((part, index) => <Fragment key={part.id ?? 'root'}>
+          <li className="drive-crumb">{link(part)}</li>
+          {index === 0 && folded.length > 0 && <li className="drive-crumb-more">
+            <Menu side="bottom" trigger={<MenuTrigger render={<IconButton icon={Ellipsis} label="Show hidden path"
+              aria-label={'Show ' + folded.length + ' more folders in the path'} />} />}>
+              {folded.map((part) => (
+                <BaseMenu.LinkItem key={part.id} className="menu-item" closeOnClick
+                  render={<Link to="/drive" search={{ folder: part.id }} />}><bdi>{part.name}</bdi></BaseMenu.LinkItem>
+              ))}
+            </Menu>
+          </li>}
+        </Fragment>)}
+        <li className="drive-crumb-current">
+          <h2 id="drive-folder-title" ref={titleRef} tabIndex={-1}>
+            <FolderLink folder={current.id} current="page"><bdi>{current.name}</bdi></FolderLink>
+          </h2>
+        </li>
       </ol>
     </nav>
   );
 }
 
-export function DriveBrowser({ userID, folder, view, file, preview, showHiddenPreview, search: requestedSearch = {} }: {
-  userID: string; folder?: string; view?: DriveRouteView; file?: string; preview?: string; showHiddenPreview?: boolean; search?: DriveSearchParams;
+export function DriveBrowser({ userID, folder, view, file, preview, select: selectRequest, showHiddenPreview, search: requestedSearch = {} }: {
+  userID: string; folder?: string; view?: DriveRouteView; file?: string; preview?: string;
+  /** An item to select and focus once the folder lists it (a search result's path). */
+  select?: string;
+  showHiddenPreview?: boolean; search?: DriveSearchParams;
 }) {
   const inTrash = view === 'trash';
   const inShared = view === 'shared';
@@ -91,6 +141,7 @@ export function DriveBrowser({ userID, folder, view, file, preview, showHiddenPr
   const location = view ?? folder;
   const searchResults = useDriveSearchResults(userID, search, folder, inTrash, searchActive && !editingMarkdown);
   const selectableSearch = searchActive && !inTrash && search.scope !== 'trash';
+  const selectableList = !searchActive || selectableSearch;
   const selectionLocation = searchActive ? JSON.stringify([location, searchResults.selectionKey]) : location;
   const router = useRouter();
   const noteFoldersQuery = useNoteFolders(userID);
@@ -107,7 +158,7 @@ export function DriveBrowser({ userID, folder, view, file, preview, showHiddenPr
   const items = searchActive
     ? searchResults.hits.filter((hit) => !hit.in_trash)
     : showListing ? query.data?.pages.flatMap((page) => page.items ?? []) ?? [] : [];
-  const label = inTrash ? 'Trash' : view ? viewLabels[view] : crumbs.at(-1)?.name ?? (folder ? 'Folder' : 'Drive');
+  const label = inTrash ? 'Trash' : view ? viewLabels[view] : crumbs.at(-1)?.name ?? (folder ? 'Folder' : 'All files');
   const trail = new Set(crumbs.map((crumb) => crumb.id));
   const title = useRef<HTMLHeadingElement>(null);
   const filePicker = useRef<HTMLInputElement>(null);
@@ -126,9 +177,20 @@ export function DriveBrowser({ userID, folder, view, file, preview, showHiddenPr
   const dragItems = useRef<Item[]>([]);
   const [dropHighlight, setDropHighlight] = useState<string>();
   const dialogAction = dialog && dialog.location === selectionLocation ? dialog.action : undefined;
+  // Names are edited in their row on desktop; a phone gets a small sheet instead.
+  const [editing, setEditing] = useState<{ location?: string; id?: string }>();
+  const phone = useMediaQuery('(width < 768px)');
+  const editingID = editing && editing.location === selectionLocation && !searchActive ? editing.id : undefined;
+  const draftFolder = editing && editing.location === selectionLocation && !searchActive && !editing.id;
   const shareDialogItem = shareDialog && shareDialog.location === selectionLocation ? shareDialog.item : undefined;
   const pendingTrashWarning = trashWarning && trashWarning.location === selectionLocation ? trashWarning : undefined;
   const [detailsOpen, setDetailsOpen] = useState(false);
+  // Phone only: the Drive views sheet, and the search row (desktop always shows it).
+  const [viewsOpen, setViewsOpen] = useState(false);
+  const [searchOpen, setSearchOpen] = useState(false);
+  const searchShown = !phone || searchOpen || searchActive;
+  // Set by a row menu's Select, so closing that menu keeps the row selected.
+  const keepRowSelection = useRef(false);
   const [previewID, setPreviewID] = useState<string>();
   const previewFiles = items.filter((item) => item.kind === 'file');
   if (openedFile && !previewFiles.some((item) => item.id === openedFile.id)) previewFiles.push(openedFile);
@@ -154,14 +216,15 @@ export function DriveBrowser({ userID, folder, view, file, preview, showHiddenPr
   });
 
   function entryIcon(item: Item) {
-    const Icon = item.kind === 'folder' ? Folder : File;
-    const icon = <Icon size={18} aria-hidden="true" />;
-    return layout === 'grid' ? <DriveThumbnail userID={userID} item={item} fallback={icon} /> : icon;
+    return layout === 'grid'
+      ? <DriveThumbnail userID={userID} item={item} fallback={<FileIcon item={item} size={36} />} />
+      : <FileIcon item={item} />;
   }
 
   function closeDetails() {
     setDetailsOpen(false);
-    detailsButton.current?.focus();
+    // A phone opens Details from a menu, so its button is gone.
+    (detailsButton.current ?? title.current)?.focus();
   }
 
   function toggleDetails() {
@@ -222,11 +285,153 @@ export function DriveBrowser({ userID, folder, view, file, preview, showHiddenPr
   }
 
   async function submit(action: DriveAction, value?: string) {
-    const message = await runDriveAction(action, value);
+    const outcome = await runDriveAction(action, value);
     await queryClient.invalidateQueries({ queryKey: ['drive', userID] });
     if (action.kind === 'trash') await queryClient.invalidateQueries({ queryKey: ['shares', userID] });
     if (action.kind === 'move' || action.kind === 'trash') setSelection({ location: selectionLocation, ids: new Set() });
-    setNotice(message);
+    // A toast leaves the list where it is. Each one replaces the last, so an
+    // older Undo can never reverse a newer change to the same items.
+    if (outcome.toast) {
+      setNotice('');
+      const undo = outcome.undo;
+      showToast({
+        id: driveUndoToast, message: outcome.message, detail: outcome.detail,
+        action: undo && { label: 'Undo', run: () => void runUndo(undo) },
+      });
+    } else {
+      setNotice(outcome.message);
+    }
+    return outcome;
+  }
+
+  async function runUndo(run: () => Promise<string | void>) {
+    try {
+      const note = await run();
+      if (note) showToast({ id: driveUndoToast, message: note });
+    } catch (error) {
+      showToast({ id: driveUndoToast, tone: 'error', message: error instanceof Error ? error.message : 'Could not undo that change.' });
+    } finally {
+      await queryClient.invalidateQueries({ queryKey: ['drive', userID] });
+    }
+  }
+
+  /**
+   * Keys for the file list itself, from a row's name or checkbox or from the
+   * list's scroll area: never from a text field, a toolbar button or a menu.
+   * Arrows move to the next row or card on screen and select it (Shift
+   * extends the selection), Space previews a file, Enter on a checkbox opens
+   * its item (on a name the link opens it), and Ctrl+A selects everything.
+   * Delete moves the selection to Trash and F2 renames it; both need focus on
+   * a selected row or on the list.
+   */
+  function onListKeyDown(event: KeyboardEvent<HTMLElement>) {
+    if (event.defaultPrevented || event.nativeEvent.isComposing) return;
+    const target = event.target as HTMLElement;
+    const row = target.closest<HTMLElement>('[data-drive-item]');
+    const onList = target.matches('.drive-table-scroll, .drive-entry-list');
+    const onRow = !!row && target.matches('.drive-item-name, input[type="checkbox"]');
+    if (!onList && !onRow) return;
+    const rowItem = row ? items.find(({ id }) => id === row.dataset.driveItem) : undefined;
+    const direction = arrowDirections[event.key];
+    if (direction && !event.altKey && !event.ctrlKey && !event.metaKey) {
+      const rows = [...event.currentTarget.querySelectorAll<HTMLElement>('[data-drive-item]')].filter((each) => each.checkVisibility());
+      let next: HTMLElement | undefined;
+      if (row) {
+        next = rows[nearestInDirection(row.getBoundingClientRect(), rows.map((each) => each.getBoundingClientRect()), direction)];
+      } else if (direction === 'down' || direction === 'right') {
+        next = rows.find((each) => selected.has(each.dataset.driveItem ?? '')) ?? rows[0];
+      }
+      const id = next?.dataset.driveItem;
+      // Nothing that way: leave the key to the browser, which scrolls.
+      if (!next || !id) return;
+      event.preventDefault();
+      const name = next.querySelector<HTMLElement>('.drive-item-name');
+      name?.focus({ preventScroll: true });
+      next.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+      if (selectableList) select(id, event.shiftKey ? 'range' : 'replace');
+      return;
+    }
+    if (event.altKey || event.metaKey || event.ctrlKey || event.shiftKey) {
+      if (event.key.toLowerCase() === 'a' && (event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey && selectableList) {
+        event.preventDefault();
+        selectAll(true);
+      }
+      return;
+    }
+    if (event.key === ' ' && rowItem && !target.matches('input')) {
+      // A checkbox keeps Space for checking itself.
+      event.preventDefault();
+      if (rowItem.kind === 'file') setPreviewID(rowItem.id);
+      return;
+    }
+    if (event.key === 'Enter' && rowItem && target.matches('input')) {
+      event.preventDefault();
+      openItem(rowItem);
+      return;
+    }
+    if (event.key !== 'Delete' && event.key !== 'F2') return;
+    if (!onList && !(row && selected.has(row.dataset.driveItem ?? ''))) return;
+    if (event.key === 'F2') {
+      if (!canDelete || busy || !singleItem || !canMutateSelection) return;
+      event.preventDefault();
+      startRename(singleItem);
+      return;
+    }
+    if (!canDelete || busy || selectedItems.length === 0 || !canMutateSelection) return;
+    event.preventDefault();
+    void moveSelectionToTrash();
+  }
+
+  /** Escape in the results, with nothing selected, clears the search and returns to the box. */
+  function onSearchListKeyDown(event: KeyboardEvent<HTMLElement>) {
+    if (event.key === 'Escape' && selectedItems.length === 0
+      && !(event.target as HTMLElement).closest('input:not([type="checkbox"]), select, textarea, [role="menu"], dialog')) {
+      event.preventDefault();
+      clearSearch();
+      document.getElementById('pillar-filter')?.focus();
+      return;
+    }
+    onListKeyDown(event);
+  }
+
+  function startRename(item: Item) {
+    setNotice('');
+    if (phone || searchActive) open({ kind: 'rename', item });
+    else setEditing({ location: selectionLocation, id: item.id });
+  }
+
+  function startNewFolder() {
+    setNotice('');
+    if (phone || searchActive) open({ kind: 'new-folder', parent: folder });
+    else setEditing({ location: selectionLocation });
+  }
+
+  /** Saves an inline edit. A failure throws, so the editor stays open with it. */
+  async function saveName(action: Extract<DriveAction, { kind: 'rename' | 'new-folder' }>, name: string) {
+    let outcome: Awaited<ReturnType<typeof submit>>;
+    try {
+      outcome = await submit(action, name);
+    } catch (error) {
+      if (error instanceof APIError && error.code === 'drive_partial_mutation') {
+        await queryClient.invalidateQueries({ queryKey: ['drive', userID] });
+      }
+      throw error;
+    }
+    setEditing(undefined);
+    const id = outcome.item?.id;
+    if (id) {
+      if (action.kind === 'new-folder') setSelection({ location: selectionLocation, ids: new Set([id]), anchor: id });
+      // The row's name link takes focus back once the list shows the saved name.
+      requestAnimationFrame(() => focusItem(id));
+    }
+  }
+
+  function focusItem(id: string, attempts = 20, keepScroll = false) {
+    const link = document.querySelector<HTMLElement>(`[data-drive-item="${CSS.escape(id)}"] .drive-item-name`);
+    if (link) {
+      link.focus({ preventScroll: keepScroll });
+      if (keepScroll) link.scrollIntoView({ block: 'nearest' });
+    } else if (attempts > 0) setTimeout(() => focusItem(id, attempts - 1, keepScroll), 50);
   }
 
   async function commitMoveToTrash(targetItems: Item[]) {
@@ -373,11 +578,54 @@ export function DriveBrowser({ userID, folder, view, file, preview, showHiddenPr
   useEffect(() => {
     setSelection({ location: selectionLocation, ids: new Set() });
   }, [selectionLocation]);
+  // A search result's path lands here: select and focus its item once the
+  // folder lists it, then drop the request from the address so a reload
+  // doesn't repeat it.
+  const handledSelect = useRef<string>(undefined);
+  useEffect(() => {
+    if (!selectRequest || searchActive || !showListing || handledSelect.current === selectRequest) return;
+    handledSelect.current = selectRequest;
+    const item = items.find(({ id }) => id === selectRequest);
+    if (item) {
+      setSelection({ location: selectionLocation, ids: new Set([item.id]), anchor: item.id });
+      requestAnimationFrame(() => focusItem(item.id));
+    }
+    void router.navigate({ to: '/drive', search: folder ? { folder } : {}, replace: true });
+  }, [selectRequest, searchActive, showListing, items, selectionLocation, folder, router]);
+  // Where each place was scrolled to, so going back up lands where it was.
+  const scrollPositions = useRef(new Map<string, number>());
+  const placeKey = location ?? '';
+  useEffect(() => {
+    const scroller = scrollParent(title.current);
+    // Note the place at the tap or key that leaves the folder: by the time a scroll event
+    // comes, the router has already put the page at the top.
+    const save = () => scrollPositions.current.set(placeKey, scroller.scrollTop);
+    document.addEventListener('pointerdown', save, { capture: true, passive: true });
+    document.addEventListener('keydown', save, { capture: true, passive: true });
+    return () => {
+      document.removeEventListener('pointerdown', save, { capture: true });
+      document.removeEventListener('keydown', save, { capture: true });
+    };
+  }, [placeKey]);
   useEffect(() => {
     if (location !== previousLocation.current && (inTrash || inShared || !query.isPending)) {
+      const left = previousLocation.current;
       previousLocation.current = location;
+      // Back up a level: the folder just left gets focus, at the scroll it had. Not a
+      // hidden folder: hiding hidden files is what sends Drive up from one.
+      if (left && !searchActive && items.some((item) => item.id === left && !item.hidden)) {
+        const scroller = scrollParent(title.current);
+        const top = scrollPositions.current.get(placeKey) ?? 0;
+        scroller.scrollTop = top;
+        focusItem(left, 20, true);
+        // The router puts the page at the top after each step; put it back once that is done.
+        const frame = requestAnimationFrame(() => { scroller.scrollTop = top; });
+        return () => cancelAnimationFrame(frame);
+      }
       title.current?.focus();
     }
+    // Runs when the place changes or finishes loading; the listing is read once then.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [location, inTrash, inShared, query.isPending]);
 
   function updateSearch(next: DriveSearchParams) {
@@ -400,18 +648,52 @@ export function DriveBrowser({ userID, folder, view, file, preview, showHiddenPr
   const canMutateSelection = canDownload && !selectedItems.some((item) => item.kind === 'folder' && item.path === 'Notes');
   const downloadLabel = selectedItems.length > 1 ? 'Download ZIP' : singleItem?.kind === 'folder' ? 'Download folder' : 'Download';
   const canDownloadFolder = !searchActive && !!folder && crumbs.at(-1)?.id === folder && !currentFolderHidden;
+  const canCreate = canWrite && !!showListing && storageDestination;
+  const canUpload = canCreate && !!limit;
+  const selectionBar = selectedItems.length > 0 && (!inTrash && !searchActive || selectableSearch);
+  function changeSort(nextSort: DriveSort, nextOrder: DriveOrder) {
+    setSorting({ location, sort: nextSort, order: nextOrder });
+  }
+  function selectAll(all: boolean) {
+    setSelection({ location: selectionLocation, ids: all ? new Set(items.map((item) => item.id)) : new Set() });
+  }
+  function clearSelection() {
+    title.current?.focus();
+    setSelection({ location: selectionLocation, ids: new Set() });
+  }
+  /*
+   * Every name is a link to the item, so it can open in a new tab. A plain
+   * click on a file opens the preview in place instead of navigating.
+   */
   function renderItemName(item: Item, name: ReactNode, icon: ReactNode) {
+    if (item.id === editingID) {
+      return (
+        <div className="drive-item-edit">{icon}
+          <DriveNameEditor name={item.name} kind={item.kind} label={'Rename ' + item.name}
+            save={(value) => saveName({ kind: 'rename', item }, value)} cancel={() => {
+              setEditing(undefined);
+              requestAnimationFrame(() => focusItem(item.id));
+            }} />
+        </div>
+      );
+    }
     const content = <>{icon}{name}</>;
     if (item.kind === 'folder') {
-      return <FolderLink folder={item.id} className="drive-item-name">{content}</FolderLink>;
+      return <FolderLink folder={item.id} className="drive-item-name" label={item.name}>{content}</FolderLink>;
     }
     if (editMarkdown(item)) {
       return isPathInNoteFolders(item.path, noteFolders)
-        ? <Link to="/notes/$noteId" params={{ noteId: item.id }} className="drive-item-name">{content}</Link>
-        : <Link to="/drive" search={{ folder: item.parent_id || undefined, file: item.id }} className="drive-item-name">{content}</Link>;
+        ? <Link to="/notes/$noteId" params={{ noteId: item.id }} className="drive-item-name" aria-label={item.name}>{content}</Link>
+        : <Link to="/drive" search={{ folder: item.parent_id || undefined, file: item.id }} className="drive-item-name" aria-label={item.name}>{content}</Link>;
     }
-    return <button type="button" className="drive-item-name drive-file-trigger" draggable={false}
-      onClick={() => openItem(item)}>{content}</button>;
+    return (
+      <Link to="/drive" search={{ folder: item.parent_id || undefined, preview: item.id, hidden: item.hidden || undefined }}
+        className="drive-item-name" aria-label={item.name} draggable={false} onClick={(event) => {
+          if (event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+          event.preventDefault();
+          openItem(item);
+        }}>{content}</Link>
+    );
   }
 
   function shareSelection() {
@@ -425,94 +707,185 @@ export function DriveBrowser({ userID, folder, view, file, preview, showHiddenPr
   }
   const itemActions = <>
     {singleItem && <MenuItem className="menu-item" onClick={() => openItem(singleItem)}>Open</MenuItem>}
+    {phone && selectableList && <MenuItem className="menu-item" onClick={() => { keepRowSelection.current = true; }}>Select</MenuItem>}
+    {phone && singleItem && <MenuItem className="menu-item" disabled={stars.isPending}
+      onClick={() => stars.mutate({ items: [singleItem], starred: !singleItem.starred })}>{singleItem.starred ? 'Unstar' : 'Star'}</MenuItem>}
     {canDelete && <MenuItem className="menu-item" disabled={busy || !singleItem || !canMutateSelection}
-      onClick={() => singleItem && open({ kind: 'rename', item: singleItem })}>Rename</MenuItem>}
+      onClick={() => singleItem && startRename(singleItem)}>Rename</MenuItem>}
     {canDelete && <MenuItem className="menu-item" disabled={busy || !canMutateSelection}
       onClick={() => open({ kind: 'move', items: selectedItems })}>Move to…</MenuItem>}
     <MenuItem className="menu-item" disabled={!canDownload || download.checking} onClick={downloadSelection}>{downloadLabel}</MenuItem>
     <MenuItem className="menu-item" disabled={busy || !canShare} onClick={shareSelection}>Share</MenuItem>
-    {canDelete && <MenuItem className="menu-item" disabled={busy || !canMutateSelection}
-      onClick={() => void moveSelectionToTrash()}>Move to Trash</MenuItem>}
+    {canDelete && <>
+      <BaseMenu.Separator className="drive-menu-separator" />
+      <MenuItem className="menu-item drive-menu-danger" disabled={busy || !canMutateSelection}
+        onClick={() => void moveSelectionToTrash()}>Move to Trash</MenuItem>
+    </>}
   </>;
 
+  /** A row its ⋯ menu selected goes back to unselected, unless the menu's Select kept it. */
+  function releaseAfterMenu(id: string) {
+    if (keepRowSelection.current) {
+      keepRowSelection.current = false;
+      return;
+    }
+    setSelection((current) => {
+      if (!current.ids.has(id)) return current;
+      const ids = new Set(current.ids);
+      ids.delete(id);
+      return { ...current, ids };
+    });
+  }
+
+  const viewsNav = (
+    <nav className="drive-sidebar" aria-label="Drive views">
+      <FolderLink className="drive-tree-link drive-tree-root" dropTarget={dropTarget} current={view || searchActive ? undefined : folder ? 'location' : 'page'}><HardDrive size={18} aria-hidden="true" />All files</FolderLink>
+      <FolderLink view="recent" className="drive-tree-link drive-tree-root"><Clock size={18} aria-hidden="true" />Recent</FolderLink>
+      <FolderLink view="starred" className="drive-tree-link drive-tree-root"><Star size={18} aria-hidden="true" />Starred</FolderLink>
+      <FolderLink view="shared" className="drive-tree-link drive-tree-root"><Link2 size={18} aria-hidden="true" />Shared</FolderLink>
+      {canDelete && <FolderLink view="trash" className="drive-tree-link drive-tree-root"><Trash2 size={18} aria-hidden="true" />Trash</FolderLink>}
+      <DriveStorageUsage userID={userID} showHidden={prefs.showHidden} />
+    </nav>
+  );
+  const parentCrumb = crumbs.length > 1 ? crumbs.at(-2) : undefined;
+  const backTo = phone && folder && !view && !searchActive ? { id: parentCrumb?.id, name: parentCrumb?.name ?? 'All files' } : undefined;
+  function toggleSearch() {
+    if (searchActive) {
+      clearSearch();
+      setSearchOpen(false);
+      return;
+    }
+    setSearchOpen((open) => !open);
+    if (!searchOpen) requestAnimationFrame(() => document.getElementById('pillar-filter')?.focus());
+  }
+
   return (
-    <PillarLayout pillar={drive} sidebar={
-      <nav className="drive-sidebar" aria-label="Drive views">
-        <FolderLink view="recent" className="drive-tree-link drive-tree-root"><Clock size={18} aria-hidden="true" />Recent</FolderLink>
-        <FolderLink view="starred" className="drive-tree-link drive-tree-root"><Star size={18} aria-hidden="true" />Starred</FolderLink>
-        <FolderLink view="shared" className="drive-tree-link drive-tree-root"><Link2 size={18} aria-hidden="true" />Shared</FolderLink>
-        {canDelete && <FolderLink view="trash" className="drive-tree-link drive-tree-root"><Trash2 size={18} aria-hidden="true" />Trash</FolderLink>}
-        <DriveStorageUsage userID={userID} showHidden={prefs.showHidden} />
-      </nav>
-    }>
+    <PillarLayout pillar={drive} sidebar={phone ? undefined : viewsNav}>
       {inTrash && !canDelete ? <DriveTrash userID={userID} title={title} readOnly /> : editingMarkdown ? (
         <NoteEditorPane key={editingMarkdown} userID={userID} itemID={editingMarkdown} surface="drive" backFolder={folder} />
       ) : <section className="work-surface drive-browser" aria-labelledby="drive-folder-title"
         {...(storageDestination && !searchActive ? dropTarget(folder, [...trail]) : undefined)}>
-        <h2 id="drive-folder-title" ref={title} tabIndex={-1} className={!location && !searchActive ? 'sr-only' : undefined}>
-          <bdi>{searchActive ? (inTrash ? 'Search Trash' : 'Search Drive') : label}</bdi>
-        </h2>
+        {phone ? (
+          // One row on a phone: back (or the Drive views), the place's name, search, add and one menu.
+          <div className="drive-phone-header">
+            {backTo ? (
+              <Link to="/drive" search={{ folder: backTo.id }} className="icon-button drive-phone-back" aria-label={'Back to ' + backTo.name}>
+                <ChevronLeft size={22} aria-hidden="true" />
+              </Link>
+            ) : <IconButton icon={Library} label="Drive views" aria-haspopup="dialog" onClick={() => setViewsOpen(true)} />}
+            <h2 id="drive-folder-title" ref={title} tabIndex={-1}>
+              <bdi>{searchActive ? 'Search results' : label}</bdi>
+            </h2>
+            {!inShared && <IconButton icon={searchShown ? X : FileSearch} label={searchShown ? 'Close search' : inTrash ? 'Search Trash' : 'Search Drive'}
+              aria-expanded={searchShown} onClick={toggleSearch} />}
+            {canCreate && !inTrash && !searchActive && <Menu side="bottom" finalFocus={nameEditorFocus}
+              trigger={<MenuTrigger render={<IconButton icon={Plus} label="New" />} />}>
+              <MenuItem className="menu-item" disabled={busy} onClick={startNewFolder}>
+                <FolderPlus size={16} aria-hidden="true" />New folder
+              </MenuItem>
+              {canUpload && <MenuItem className="menu-item" onClick={() => filePicker.current?.click()}>
+                <Upload size={16} aria-hidden="true" />Upload files
+              </MenuItem>}
+              {canUpload && <MenuItem className="menu-item" onClick={() => folderPicker.current?.click()}>
+                <FolderUp size={16} aria-hidden="true" />Upload folder
+              </MenuItem>}
+            </Menu>}
+            {!inTrash && !inShared && !searchActive && <Menu side="bottom" label="Folder options"
+              trigger={<MenuTrigger render={<IconButton icon={Ellipsis} label="Folder options" />} />}>
+              <DriveSortChoices sort={sort} order={order} setSort={changeSort} />
+              <BaseMenu.Separator className="drive-menu-separator" />
+              <DriveViewChoices layout={layout} folderLayout={view || !showListing ? undefined : folderLayout}
+                effectiveLayout={fallbackLayout} fallback={prefs.fallback} showHidden={prefs.showHidden} disabled={!prefs.canSave}
+                setFolderLayout={prefs.setFolderLayout} setFallback={prefs.setFallback} setHidden={setHidden} />
+              <BaseMenu.Separator className="drive-menu-separator" />
+              <MenuItem className="menu-item" disabled={items.length === 0} onClick={() => selectAll(true)}>Select all</MenuItem>
+              {canDownloadFolder && <MenuItem className="menu-item" disabled={download.checking}
+                onClick={() => void download.start(downloadItemURL(folder))}>Download this folder</MenuItem>}
+              <MenuItem className="menu-item" onClick={toggleDetails}>{detailsOpen ? 'Hide details' : 'Details'}</MenuItem>
+            </Menu>}
+          </div>
+        ) : !view && !searchActive ? <DriveTitle crumbs={crumbs} dropTarget={dropTarget} titleRef={title} /> : (
+          <h2 id="drive-folder-title" ref={title} tabIndex={-1}>
+            <bdi>{searchActive ? 'Search results' : label}</bdi>
+          </h2>
+        )}
+        {canUpload && !inTrash && <>
+          <input ref={filePicker} type="file" multiple hidden aria-label="Files to upload" onChange={(event) => {
+            enqueue(pickedUploads(event.currentTarget.files), folder);
+            event.currentTarget.value = '';
+          }} />
+          <input ref={folderPicker} type="file" webkitdirectory="" hidden aria-label="Folder to upload" onChange={(event) => {
+            enqueue(pickedUploads(event.currentTarget.files), folder);
+            event.currentTarget.value = '';
+          }} />
+        </>}
         {previewFileID && !previewItem && (previewQuery.isPending || isIndexing(previewQuery.error)
           ? <p>Opening file…</p>
           : <p role="status">Could not open this file.</p>)}
-        {!inShared && <div className="drive-toolbar" data-mode={selectableSearch ? 'results' : inTrash || searchActive ? 'search' : undefined} role="group" aria-label="Drive controls">
-          {!inTrash && !searchActive && <>
-            <DisplayControls sort={sort} order={order}
-              setSort={(next) => setSorting({ location, sort: next, order: next === 'modified' ? 'desc' : 'asc' })}
-              setOrder={() => setSorting({ location, sort, order: order === 'asc' ? 'desc' : 'asc' })}
-              folderLayout={view || !showListing ? undefined : folderLayout} effectiveLayout={fallbackLayout} fallback={prefs.fallback}
-              showHidden={prefs.showHidden} disabled={!prefs.canSave}
-              setFolderLayout={prefs.setFolderLayout} setFallback={prefs.setFallback} setHidden={setHidden}
-              detailsID={detailsID} detailsOpen={detailsOpen} toggleDetails={toggleDetails} detailsButton={detailsButton} />
-            <div className="drive-create">
-              {canWrite && showListing && storageDestination && limit && <>
-                <input ref={filePicker} type="file" multiple hidden aria-label="Files to upload" onChange={(event) => {
-                  enqueue(pickedUploads(event.currentTarget.files), folder);
-                  event.currentTarget.value = '';
-                }} />
-                <input ref={folderPicker} type="file" webkitdirectory="" hidden aria-label="Folder to upload" onChange={(event) => {
-                  enqueue(pickedUploads(event.currentTarget.files), folder);
-                  event.currentTarget.value = '';
-                }} />
-                <Menu side="bottom" trigger={<MenuTrigger className="secondary-button"><Upload size={16} aria-hidden="true" />Upload</MenuTrigger>}>
-                  <MenuItem className="menu-item" onClick={() => filePicker.current?.click()}>Upload files</MenuItem>
-                  <MenuItem className="menu-item" onClick={() => folderPicker.current?.click()}>Upload folder</MenuItem>
-                </Menu>
-              </>}
-              {canWrite && showListing && storageDestination && <button type="button" className="secondary-button" disabled={busy}
-                onClick={() => open({ kind: 'new-folder', parent: folder })}><FolderPlus size={16} aria-hidden="true" />New folder</button>}
-            </div>
-          </>}
-          {(!inTrash && !searchActive || selectableSearch) && (
-            <div className="drive-selection" role="group" aria-label="Selection actions">
-              {selectedItems.length > 0 && <>
-                <span role="status">{selectedItems.length} selected</span>
-                <button type="button" className="icon-button" aria-label={downloadLabel} title={downloadLabel}
-                  disabled={!canDownload || download.checking} onClick={downloadSelection}><Download size={16} aria-hidden="true" /></button>
-                {canShare && <button type="button" className="icon-button" aria-label="Share" title="Share"
-                  disabled={busy} onClick={shareSelection}><Link2 size={16} aria-hidden="true" /></button>}
-              </>}
-              {(selectedItems.length > 0 || canDownloadFolder) && <Menu side="bottom" trigger={<MenuTrigger className="icon-button" aria-label="More" title="More"><Ellipsis size={18} aria-hidden="true" /></MenuTrigger>}>
-                {selectedItems.length > 0 && <>
-                  {itemActions}
-                  {canWrite && <MenuItem className="menu-item" disabled={busy || !canOrganize || !withinBulkLimit}
-                    onClick={() => open({ kind: 'copy', items: selectedItems })}>Copy to…</MenuItem>}
-                  <MenuItem className="menu-item" disabled={stars.isPending || !withinBulkLimit}
-                    onClick={() => stars.mutate({ items: selectedItems, starred: !selectedItems.every((item) => item.starred) })}>
-                    {selectedItems.every((item) => item.starred) ? 'Unstar selection' : 'Star selection'}
-                  </MenuItem>
-                  <MenuItem className="menu-item" disabled={busy} onClick={() => {
-                    title.current?.focus();
-                    setSelection({ location: selectionLocation, ids: new Set() });
-                  }}>Clear selection</MenuItem>
-                </>}
+        {!inShared && (!phone || selectionBar || searchShown) && <div className="drive-toolbar" data-mode={inTrash ? 'trash' : searchActive ? 'search' : undefined} role="group" aria-label="Drive controls">
+          {selectionBar ? (
+            <IconToolbar label="Selection actions" className="drive-selection">
+              <IconButton icon={X} label="Clear selection" onClick={clearSelection} />
+              <span role="status" className="drive-selection-count">{selectedItems.length} selected</span>
+              <IconButton icon={Download} label={downloadLabel} disabled={!canDownload || download.checking} onClick={downloadSelection} />
+              {canShare && <IconButton icon={Link2} label="Share" disabled={busy} onClick={shareSelection} />}
+              {canDelete && !searchActive && <IconButton icon={FolderInput} label="Move" aria-label="Move to…" disabled={busy || !canMutateSelection}
+                onClick={() => open({ kind: 'move', items: selectedItems })} />}
+              {canDelete && !searchActive && <IconButton icon={Trash2} label="Move to Trash" tone="danger" disabled={busy || !canMutateSelection}
+                onClick={() => void moveSelectionToTrash()} />}
+              <Menu side="bottom" finalFocus={nameEditorFocus} trigger={<MenuTrigger render={<IconButton icon={Ellipsis} label="More" />} />}>
+                {singleItem && <MenuItem className="menu-item" onClick={() => openItem(singleItem)}>Open</MenuItem>}
+                {canDelete && <MenuItem className="menu-item" disabled={busy || !singleItem || !canMutateSelection}
+                  onClick={() => singleItem && startRename(singleItem)}>Rename</MenuItem>}
+                {canDelete && searchActive && <MenuItem className="menu-item" disabled={busy || !canMutateSelection}
+                  onClick={() => open({ kind: 'move', items: selectedItems })}>Move to…</MenuItem>}
+                {canWrite && <MenuItem className="menu-item" disabled={busy || !canOrganize || !withinBulkLimit}
+                  onClick={() => open({ kind: 'copy', items: selectedItems })}>Copy to…</MenuItem>}
+                <MenuItem className="menu-item" disabled={stars.isPending || !withinBulkLimit}
+                  onClick={() => stars.mutate({ items: selectedItems, starred: !selectedItems.every((item) => item.starred) })}>
+                  {selectedItems.every((item) => item.starred) ? 'Unstar selection' : 'Star selection'}
+                </MenuItem>
+                {items.length > selectedItems.length && <MenuItem className="menu-item" onClick={() => selectAll(true)}>Select all</MenuItem>}
                 {canDownloadFolder && <MenuItem className="menu-item" disabled={download.checking}
                   onClick={() => void download.start(downloadItemURL(folder))}>Download this folder</MenuItem>}
+                {canDelete && searchActive && <MenuItem className="menu-item drive-menu-danger" disabled={busy || !canMutateSelection}
+                  onClick={() => void moveSelectionToTrash()}>Move to Trash</MenuItem>}
+              </Menu>
+            </IconToolbar>
+          ) : !inTrash && !phone && (
+            <div className="drive-create">
+              {canUpload && <>
+                <button type="button" className="primary-button drive-upload" onClick={() => filePicker.current?.click()}>
+                  <Upload size={16} aria-hidden="true" />Upload
+                </button>
+              </>}
+              {canCreate && <Menu side="bottom" finalFocus={nameEditorFocus} trigger={<MenuTrigger className="secondary-button drive-new"><Plus size={16} aria-hidden="true" />New</MenuTrigger>}>
+                <MenuItem className="menu-item" disabled={busy} onClick={startNewFolder}>
+                  <FolderPlus size={16} aria-hidden="true" />Folder
+                </MenuItem>
+                {canUpload && <MenuItem className="menu-item" onClick={() => filePicker.current?.click()}>
+                  <Upload size={16} aria-hidden="true" />Upload files
+                </MenuItem>}
+                {canUpload && <MenuItem className="menu-item" onClick={() => folderPicker.current?.click()}>
+                  <FolderUp size={16} aria-hidden="true" />Upload folder
+                </MenuItem>}
               </Menu>}
             </div>
           )}
-          <DriveSearchBar key={location ?? 'root'} params={search} folder={folder} inTrash={inTrash} allowTrash={canDelete}
-            folderLabel={folder ? crumbs.at(-1)?.name : undefined} onChange={updateSearch} onClear={clearSearch} />
+          {!inTrash && !phone && <div className="drive-toolbar-end">
+            {!selectionBar && !searchActive && layout === 'grid' && <DriveSortMenu sort={sort} order={order} setSort={changeSort} />}
+            {!selectionBar && <DriveViewMenu layout={layout} folderLayout={view || searchActive || !showListing ? undefined : folderLayout}
+              effectiveLayout={fallbackLayout} fallback={prefs.fallback} showHidden={prefs.showHidden} disabled={!prefs.canSave}
+              setFolderLayout={prefs.setFolderLayout} setFallback={prefs.setFallback} setHidden={setHidden} />}
+            <DetailsButton detailsID={detailsID} detailsOpen={detailsOpen} toggleDetails={toggleDetails} detailsButton={detailsButton} />
+            {!selectionBar && <Menu side="bottom" trigger={<MenuTrigger render={<IconButton icon={Ellipsis} label="More" />} />}>
+              <MenuItem className="menu-item" disabled={items.length === 0} onClick={() => selectAll(true)}>Select all</MenuItem>
+              {canDownloadFolder && <MenuItem className="menu-item" disabled={download.checking}
+                onClick={() => void download.start(downloadItemURL(folder))}>Download this folder</MenuItem>}
+            </Menu>}
+          </div>}
+          {searchShown && <DriveSearchBar key={location ?? 'root'} params={search} inTrash={inTrash} allowTrash={canDelete}
+            onChange={updateSearch} onClear={clearSearch} />}
         </div>}
         {!inTrash && !inShared && <>
         {selectedItems.length > 100 && <p role="status">Select up to 100 items for a bulk action.</p>}
@@ -520,14 +893,19 @@ export function DriveBrowser({ userID, folder, view, file, preview, showHiddenPr
         <p className="drive-notice" role="status">{notice}</p>
         </>}
         {searchActive ? (
-          <DriveSearchResults results={searchResults} selection={selectableSearch ? { selected, select, openItem } : undefined}
-            contextActions={itemActions} renderName={(item, name) => {
-              const Icon = item.kind === 'folder' ? Folder : File;
-              return renderItemName(item, name, <Icon size={16} aria-hidden="true" />);
-            }} onSortChange={updateSearchSort} onClear={clearSearch} />
+          <div className="drive-search-list" onKeyDown={onSearchListKeyDown}>
+            <DriveSearchResults results={searchResults} selection={selectableSearch ? { selected, select, openItem } : undefined}
+              contextActions={itemActions} renderName={(item, name) => renderItemName(item, name, <FileIcon item={item} size={16} />)} onSortChange={updateSearchSort}
+              compact={phone} releaseAfterMenu={phone ? releaseAfterMenu : undefined}
+              scope={folder && !inTrash && search.scope !== 'trash' ? {
+                folderLabel: crumbs.at(-1)?.name ?? 'This folder',
+                inFolder: search.scope === 'folder',
+                set: (inFolder) => updateSearch({ ...search, scope: inFolder ? 'folder' : undefined }),
+              } : undefined} />
+          </div>
         ) : inShared ? <ShareLinkList userID={userID} /> : inTrash ? <DriveTrash userID={userID} title={title} /> : <>
         <div className="drive-status-row">
-          <DriveWatch userID={userID} />
+          <DriveWatchAlert userID={userID} />
           {readOnly && (
             <span className="drive-readonly" data-testid="drive-readonly">
               {backend === 's3' ? 'Read-only S3 storage' : 'Read-only storage'}
@@ -545,36 +923,58 @@ export function DriveBrowser({ userID, folder, view, file, preview, showHiddenPr
           </>
         )}
         <div className="drive-content" data-inspector={detailsOpen || undefined}>
-          <div className="drive-entries">
-            {showListing && (items.length > 0 ? (
+          <div className="drive-entries" onKeyDown={onListKeyDown}>
+            {showListing && (items.length > 0 || draftFolder ? (
               <DriveEntries items={items} label={label} layout={layout} sort={sort} order={order}
                 selected={selected} select={select} openItem={openItem} contextActions={itemActions} startDrag={startDrag} endDrag={endDrag} readOnly={readOnly}
                 starsPending={stars.isPending} toggleStar={(item) => stars.mutate({ items: [item], starred: !item.starred })}
-                dropTarget={dropTarget} ancestors={[...trail]} renderName={(item) => renderItemName(item, <bdi>{item.name}</bdi>, entryIcon(item))} />
+                dropTarget={dropTarget} ancestors={[...trail]} renderName={(item) => renderItemName(item, <ItemName name={item.name} kind={item.kind} />, entryIcon(item))}
+                setSort={changeSort} selectAll={selectAll} editingID={editingID}
+                compact={phone} releaseAfterMenu={phone ? releaseAfterMenu : undefined}
+                draft={draftFolder ? (
+                  <div className="drive-item-edit"><FileIcon item={{ kind: 'folder', name: '' }} size={layout === 'grid' ? 36 : 18} />
+                    <DriveNameEditor kind="folder" label="New folder name"
+                      save={(value) => saveName({ kind: 'new-folder', parent: folder }, value)}
+                      cancel={() => setEditing(undefined)} />
+                  </div>
+                ) : undefined} />
             ) : <p>{view === 'starred' ? 'No starred items yet.' : view === 'recent' ? 'No recent files yet.' : 'This folder is empty.'}</p>)}
             {showListing && query.isFetchNextPageError && <p role="status">Could not load more files.</p>}
             {showListing && query.hasNextPage && <PageButton pending={query.isFetchingNextPage} onClick={() => void query.fetchNextPage()} />}
           </div>
           {detailsOpen && <DetailsInspector id={detailsID} userID={userID} item={singleItem} close={closeDetails}
-            onShare={(item) => setShareDialog({ location: selectionLocation, item })} />}
+            onShare={(item) => setShareDialog({ location: selectionLocation, item })} footer={<DriveWatchDetails userID={userID} />} />}
         </div>
         </>}
         {previewItem && !uploadsLoading && <DriveLightbox userID={userID} items={previewFiles} active={previewItem}
           onSelect={setPreviewID} close={() => {
+            const id = previewItem.id;
             setPreviewID(undefined);
+            // Back to the row of the file shown last, which may not be the one opened.
+            requestAnimationFrame(() => focusItem(id));
             if (previewFileID) void router.navigate({ to: '/drive', search: { folder, view }, replace: true });
           }} />}
         {dialogAction && <DriveOrganizeDialog userID={userID} action={dialogAction}
-          close={() => setDialog(undefined)} submit={submit}
+          close={() => setDialog(undefined)} submit={submit} sheet={phone}
           refresh={() => queryClient.invalidateQueries({ queryKey: ['drive', userID] })} />}
+        {phone && viewsOpen && <Sheet title="Drive" testID="drive-views" close={() => setViewsOpen(false)}>
+          {/* Choosing a place closes the sheet. */}
+          <div onClick={(event) => { if ((event.target as Element).closest('a')) setViewsOpen(false); }}>{viewsNav}</div>
+        </Sheet>}
         {shareDialogItem && <DriveShareDialog userID={userID} item={shareDialogItem} close={() => setShareDialog(undefined)} />}
         {pendingTrashWarning && <TrashRevokeWarningDialog items={pendingTrashWarning.items} impact={pendingTrashWarning.impact}
           busy={busy} close={() => setTrashWarning(undefined)}
           confirm={() => void commitMoveToTrash(pendingTrashWarning.items)} />}
-        {!view && <footer className="drive-footer">
-          <Breadcrumbs crumbs={crumbs} dropTarget={dropTarget} />
-        </footer>}
       </section>}
     </PillarLayout>
   );
+}
+
+/** The element that scrolls the Drive page: the nearest scrolling ancestor, or the document. */
+function scrollParent(from: Element | null): Element {
+  for (let node = from?.parentElement; node; node = node.parentElement) {
+    const { overflowY } = getComputedStyle(node);
+    if (overflowY === 'auto' || overflowY === 'scroll') return node;
+  }
+  return document.scrollingElement ?? document.documentElement;
 }

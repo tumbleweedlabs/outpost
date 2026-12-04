@@ -1,0 +1,51 @@
+@reference "../../styles.css";
+
+@layer components.ui {
+  /* Restates .dialog's box for the end edge; .dialog still supplies the
+     colours, border and z-index. */
+  .dialog.sheet {
+    inset: 0 0 0 auto;
+    translate: none;
+    inline-size: min(32rem, 100vw);
+    max-block-size: none;
+    block-size: 100dvh;
+    border-radius: 0.75rem 0 0 0.75rem;
+    border-inline-end: 0;
+    transition: translate 0.22s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.22s;
+  }
+  .dialog.sheet[data-width="narrow"] { inline-size: min(24rem, 100vw); }
+  .dialog.sheet[data-width="wide"] { inline-size: min(44rem, 100vw); }
+  .dialog.sheet[data-starting-style], .dialog.sheet[data-ending-style] { translate: 2rem 0; opacity: 0; }
+  .sheet-backdrop { transition: opacity 0.22s; }
+  .sheet-backdrop[data-starting-style], .sheet-backdrop[data-ending-style] { opacity: 0; }
+
+  .sheet .dialog-heading[data-actions] { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 0.75rem; }
+  .sheet .dialog-heading[data-actions] > h2 { text-align: center; }
+  .sheet .dialog-heading[data-actions] > h2:first-child { grid-column: 1 / 3; text-align: start; }
+  .sheet-body { @apply grid min-h-0 flex-1 content-start gap-3 overflow-y-auto p-4; overscroll-behavior: contain; }
+  .sheet-footer {
+    @apply flex shrink-0 flex-wrap items-center justify-end gap-2 px-4 py-3;
+    border-block-start: 1px solid var(--border-hairline);
+    padding-block-end: max(0.75rem, env(safe-area-inset-bottom));
+  }
+
+  @media (width < 768px) {
+    .dialog.sheet, .dialog.sheet:is([data-width="narrow"], [data-width="wide"]) {
+      inset: auto 0 0 0;
+      inline-size: 100%;
+      block-size: auto;
+      max-block-size: calc(100dvh - 2.5rem);
+      border-radius: 0.75rem 0.75rem 0 0;
+      border-inline-end: 1px solid var(--border-hairline);
+      border-block-end: 0;
+    }
+    .dialog.sheet[data-size="full"] { block-size: 100dvh; max-block-size: none; border-radius: 0; }
+    .dialog.sheet[data-starting-style], .dialog.sheet[data-ending-style] { translate: 0 2rem; }
+    .sheet-body { padding-block-end: max(1rem, env(safe-area-inset-bottom)); }
+    .sheet-footer + .sheet-body, .sheet-body:has(+ .sheet-footer) { padding-block-end: 1rem; }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .dialog.sheet, .sheet-backdrop { transition: none; }
+  }
+}

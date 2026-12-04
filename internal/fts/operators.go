@@ -32,6 +32,17 @@ func MatchColumns(wsToken string, positive, excluded []ColumnTerm) string {
 	return "(" + base + ") NOT (" + strings.Join(excl, " OR ") + ")"
 }
 
+// MatchAnyPhrase matches documents in the Workspace where any one of the
+// phrases appears in columns, such as "{sender recipients}". Each phrase is
+// matched whole, with no prefix.
+func MatchAnyPhrase(wsToken, columns string, phrases [][]string) string {
+	parts := make([]string, len(phrases))
+	for i, tokens := range phrases {
+		parts[i] = formatTerm(columns, Term{Tokens: tokens, Phrase: true}, false)
+	}
+	return "ws_token : " + wsToken + " AND (" + strings.Join(parts, " OR ") + ")"
+}
+
 // SplitOperator splits an unquoted lexeme such as from:samira or
 // folder:"Project notes" into a lowercase key and its unquoted value. It
 // reports false when the lexeme has no key or no value, so the caller can

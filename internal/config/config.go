@@ -554,6 +554,7 @@ type Config struct {
 	BootstrapAdminDisplayName  string
 
 	parsedPublicURL      *url.URL
+	oidcAwaitingTest     bool
 	trustedProxyPrefixes []netip.Prefix
 	resolved             map[string]ResolvedSetting
 	order                []string
@@ -666,6 +667,10 @@ func Resolve(in Input) (*Config, error) {
 			delete(cfg.workspaceLocalRoots, slug)
 		}
 	}
+
+	// Only a provider Admin saved can wait for a test. One set wholly in env
+	// or TOML ignores a record left from an earlier Admin-saved provider.
+	cfg.oidcAwaitingTest = in.DBSettings[OIDCAwaitingTestKey] == "true" && cfg.oidcProviderSavedInAdmin()
 
 	if err := cfg.validate(); err != nil {
 		return nil, err

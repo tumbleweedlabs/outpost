@@ -1,0 +1,49 @@
+@reference "../../styles.css";
+
+@layer components.ui {
+  /* The text on the left, the switch on the right, centred on the label. */
+  .switch-row {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    column-gap: 1rem;
+    row-gap: 0.125rem;
+    align-items: center;
+    padding-block: 0.625rem;
+  }
+  .switch-row + .switch-row { border-block-start: 1px solid var(--border-hairline); }
+  .switch-row-label { grid-column: 1; @apply text-sm font-medium; color: var(--text-primary); }
+  .switch-row-label > label { cursor: pointer; }
+  .switch-row-description, .switch-row-note { grid-column: 1; @apply text-sm; color: var(--text-secondary); }
+  .switch-row-note { color: var(--status-warn); }
+  .switch-row > .ui-switch { grid-column: 2; grid-row: 1 / span 3; }
+  .switch-row[data-disabled] .switch-row-label > label { cursor: default; }
+  .setting-name { @apply inline-flex flex-wrap items-center gap-x-2.5; }
+
+  /* On/off switch: a styled checkbox with role="switch". */
+  .ui-switch {
+    @apply relative m-0 h-6 w-11 shrink-0 cursor-pointer appearance-none rounded-full transition-colors;
+    background: var(--text-muted);
+  }
+  .ui-switch::before {
+    @apply absolute top-0.5 left-0.5 size-5 rounded-full transition-transform content-[''];
+    background: var(--bg-elevated);
+  }
+  .ui-switch:checked { background: var(--accent); }
+  .ui-switch:checked::before { transform: translateX(1.25rem); }
+  .ui-switch:dir(rtl):checked::before { transform: translateX(-1.25rem); }
+  .ui-switch:focus-visible { outline: 2px solid var(--accent-text); outline-offset: 3px; }
+  .ui-switch:disabled { @apply cursor-not-allowed opacity-50; }
+  /* Saving keeps the colour, so every on switch is the same accent. */
+  .ui-switch[aria-busy="true"] { @apply cursor-wait; }
+
+  .saved-mark { @apply inline-flex min-h-5 items-center text-sm font-normal; color: var(--status-ok); }
+  .saved-mark-text { @apply inline-flex items-center gap-1; animation: saved-mark-fade 2.4s ease-in forwards; }
+  @keyframes saved-mark-fade {
+    0%, 70% { opacity: 1; }
+    100% { opacity: 0; }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .ui-switch, .ui-switch::before { transition: none; }
+    .saved-mark-text { animation-timing-function: steps(1, end); }
+  }
+}

@@ -84,6 +84,17 @@ type testMailAccountInput struct {
 	}
 }
 
+type discoverMailServersInput struct {
+	Body struct {
+		Email string `json:"email" minLength:"3" maxLength:"320" doc:"Email address whose domain is looked up."`
+	}
+}
+
+type discoverMailServersOutput struct {
+	CacheControl string `header:"Cache-Control"`
+	Body         MailServerDiscovery
+}
+
 type createMailAccountInput struct {
 	IdempotencyKey string `header:"Idempotency-Key" required:"false" doc:"Optional UUID retry key cached for 24 hours."`
 	Body           struct {
@@ -203,6 +214,35 @@ func RegisterRoutes(deps RouteDeps) {
 			CacheControl: privateNoStore,
 			Body:         res,
 		}, nil
+	})
+
+	huma.Register(deps.AuthedAPI, mailOperation(
+		"discoverMailServers",
+		http.MethodPost,
+		mailAccountsPath+"/discover",
+		"Look up the incoming and outgoing mail servers for an email address",
+	), func(ctx context.Context, in *discoverMailServersInput) (*discoverMailServersOutput, error) {
+		svc, principal, err := requireMailService(ctx, deps)
+		if err != nil {
+			return nil, err
+		}
+		if _, busy := svc.discoverInFlight.LoadOrStore(principal.UserID, struct{}{}); busy {
+			return nil, newProblem(ctx, http.StatusTooManyRequests, "mail_discover_busy", "Already looking up servers. Try again when it finishes.")
+		}
+		defer svc.discoverInFlight.Delete(principal.UserID)
+
+		policy, err := svc.OutboundPolicy(ctx)
+		if err != nil {
+			return nil, mapMailError(ctx, deps.Logger, err)
+		}
+		res, err := DiscoverMailServers(ctx, policy, in.Body.Email)
+		if errors.Is(err, ErrDiscoveryEmail) {
+			return nil, newProblem(ctx, http.StatusUnprocessableEntity, "invalid_email", err.Error())
+		}
+		if err != nil {
+			return nil, mapMailError(ctx, deps.Logger, err)
+		}
+		return &discoverMailServersOutput{CacheControl: privateNoStore, Body: res}, nil
 	})
 
 	huma.Register(deps.AuthedAPI, mailOperation(

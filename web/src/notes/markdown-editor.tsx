@@ -2,12 +2,17 @@ import { Compartment, EditorSelection } from '@codemirror/state';
 import { EditorView } from '@codemirror/view';
 import { useQueryClient } from '@tanstack/react-query';
 import { useNavigate, useSearch } from '@tanstack/react-router';
-import { lazy, Suspense, useCallback, useDeferredValue, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { Info } from 'lucide-react';
+import { lazy, Suspense, useCallback, useDeferredValue, useEffect, useEffectEvent, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
+import { IconButton } from '../components/ui/icon-button';
+import { Popover } from '../components/ui/popover';
 import { useDriveUploads } from '../drive/uploads';
 import { RelatedNotes } from './related-notes';
 import { wikilinkScope } from './wikilink-editor';
-import { frontmatterRange } from './frontmatter';
+import { frontmatterRange, leadingHeading } from './frontmatter';
 import { NoteOutline } from './note-outline';
+import { searchHighlight, searchTerms } from './search-highlight';
 import type { SourcePatch } from './note-properties';
 import type { NoteDocument } from './api';
 import { AttachmentPicker } from './attachment-picker';
@@ -21,6 +26,7 @@ import {
   type EditorMode,
 } from './editor-buffer';
 import type { OpenTemplatePicker } from './styled-actions';
+import { emptyFormatState, FormatBar, readFormatState, sameFormatState, type FormatState } from './format-bar';
 
 const NoteProperties = lazy(() => import('./note-properties').then((module) => ({ default: module.NoteProperties })));
 
@@ -43,7 +49,16 @@ export interface MarkdownEditorProps {
   onToggleMode: () => void;
   editorViewRef?: React.MutableRefObject<EditorView | null>;
   openTemplate?: OpenTemplatePicker;
+  /** Where the Note info button (Properties, Outline & links) goes, in the editor toolbar. */
+  infoSlot?: HTMLElement | null;
+  /** Where the formatting bar goes, in the editor header. Without one it sits above the text. */
+  formatSlot?: HTMLElement | null;
+  /** Reports the note's leading `# Heading`, or null when the body does not start with one. */
+  onLeadingHeading?: (heading: string | null) => void;
+  /** A Notes search whose words are marked in the text. */
+  highlight?: string;
 }
+
 
 export function MarkdownEditor({
   docKey,
@@ -56,9 +71,14 @@ export function MarkdownEditor({
   onToggleMode,
   editorViewRef,
   openTemplate,
+  infoSlot,
+  formatSlot,
+  onLeadingHeading,
+  highlight,
 }: MarkdownEditorProps) {
   const [source, setSource] = useState(initialContent);
   const [linkNotice, setLinkNotice] = useState('');
+  const [formatState, setFormatState] = useState<FormatState>(emptyFormatState);
   const queryClient = useQueryClient();
   const navigate = useNavigate();
   const { canWrite } = useDriveUploads();
@@ -94,6 +114,11 @@ export function MarkdownEditor({
     }) : [],
   ], [attachments.scope, canWrite, note.id, note.in_note_folder, note.path, openLink, queryClient, userID]);
   const scopeCompartment = useRef(new Compartment());
+  const highlightKey = searchTerms(highlight).join('\u0000');
+  const highlightExtension = useMemo(() => searchHighlight(highlightKey ? highlightKey.split('\u0000') : []), [highlightKey]);
+  const highlightCompartment = useRef(new Compartment());
+  const highlightRef = useRef(highlightExtension);
+  highlightRef.current = highlightExtension;
   const scopeRef = useRef(scopes);
   scopeRef.current = scopes;
 
@@ -108,7 +133,16 @@ export function MarkdownEditor({
       doc,
       mode,
       modeCompartment: compartment,
-      resourceExtensions: [attachments.extensions, scopeCompartment.current.of(scopeRef.current)],
+      resourceExtensions: [
+        attachments.extensions,
+        scopeCompartment.current.of(scopeRef.current),
+        highlightCompartment.current.of(highlightRef.current),
+        EditorView.updateListener.of((update) => {
+          if (!update.docChanged && !update.selectionSet && !update.focusChanged) return;
+          const next = readFormatState(update.state);
+          setFormatState((current) => sameFormatState(current, next) ? current : next);
+        }),
+      ],
       openTemplate: openTemplateRef.current,
       onToggleMode: () => onToggleModeRef.current(),
       onDocChange(nextDoc) {
@@ -176,11 +210,19 @@ export function MarkdownEditor({
   }, [scopes]);
 
   useEffect(() => {
+    viewRef.current?.dispatch({ effects: highlightCompartment.current.reconfigure(highlightExtension) });
+  }, [highlightExtension]);
+
+  useEffect(() => {
     const view = viewRef.current;
     if (view && openingLine && openingLine <= view.state.doc.lines) {
       revealPosition(view, view.state.doc.line(openingLine).from);
     }
   }, [note.id, openingLine]);
+
+  const heading = leadingHeading(source);
+  const reportHeading = useEffectEvent((value: string | null) => onLeadingHeading?.(value));
+  useEffect(() => reportHeading(heading), [heading]);
 
   const frontmatter = frontmatterRange(source);
   const yaml = frontmatter ? source.slice(frontmatter.from, frontmatter.to) : '';
@@ -230,21 +272,29 @@ export function MarkdownEditor({
 
   return (
     <div className="notes-document-editing">
-      <Suspense fallback={<p className="notes-properties" role="status">Loading properties…</p>}>
-        <NoteProperties userID={userID} inNotesTree={note.in_note_folder} yaml={yaml} hasFrontmatter={Boolean(frontmatter) || incomplete} incomplete={incomplete}
-          disabled={propertiesDisabled} lineBreak={viewRef.current?.state.lineBreak ?? '\n'} summaryID={propertiesID}
-          onRaw={openRaw} onApply={applyProperties} />
-      </Suspense>
-      <details className="notes-outline" onToggle={(event) => setOutlineOpen(event.currentTarget.open)}>
-        <summary>{note.in_note_folder ? 'Outline & links' : 'Outline'}</summary>
-        {outlineOpen && <>
-          {note.in_note_folder && <h2>Outline</h2>}
-          <NoteOutline source={outlineSource} onJump={jumpToHeading} />
-          {note.in_note_folder && <RelatedNotes noteID={note.id} userID={userID} open={openLink} />}
-        </>}
-      </details>
+      {infoSlot && createPortal(
+        <Popover label="Note info" side="bottom" align="end" className="notes-info-popover" testID="note-info"
+          trigger={<IconButton icon={Info} label="Note info" />}>
+          <Suspense fallback={<p className="notes-properties" role="status">Loading properties…</p>}>
+            <NoteProperties userID={userID} inNotesTree={note.in_note_folder} yaml={yaml} hasFrontmatter={Boolean(frontmatter) || incomplete} incomplete={incomplete}
+              disabled={propertiesDisabled} lineBreak={viewRef.current?.state.lineBreak ?? '\n'} summaryID={propertiesID}
+              onRaw={openRaw} onApply={applyProperties} />
+          </Suspense>
+          <details className="notes-outline" onToggle={(event) => setOutlineOpen(event.currentTarget.open)}>
+            <summary>{note.in_note_folder ? 'Outline & links' : 'Outline'}</summary>
+            {outlineOpen && <>
+              {note.in_note_folder && <h2>Outline</h2>}
+              <NoteOutline source={outlineSource} onJump={jumpToHeading} />
+              {note.in_note_folder && <RelatedNotes noteID={note.id} userID={userID} open={openLink} />}
+            </>}
+          </details>
+        </Popover>,
+        infoSlot,
+      )}
       {linkNotice && <p className="notes-editor-status drive-error" role="status">{linkNotice}</p>}
       {attachments.notice && <p className="notes-editor-status drive-error" role="status">{attachments.notice}</p>}
+      {formatSlot ? createPortal(<FormatBar viewRef={viewRef} active={formatState} />, formatSlot)
+        : <FormatBar viewRef={viewRef} active={formatState} />}
       <div ref={hostRef} className="notes-editor-host" data-testid="markdown-editor" data-mode={mode} />
       {attachments.picker && (
         <AttachmentPicker userID={userID} initialQuery={attachments.picker.query}

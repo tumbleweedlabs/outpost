@@ -1,8 +1,9 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { useEffect, useId, useRef, useState, type FormEvent } from 'react';
+import { useEffect, useId, useImperativeHandle, useRef, useState, type FormEvent, type Ref } from 'react';
 import { apiClient } from '../api/client';
 import { checkResponse, requireData } from '../api/result';
 import type { components } from '../api/schema';
+import { showToast } from '../components/ui/toast';
 import { newIdempotencyKey } from '../notes/api';
 
 type AddressBook = components['schemas']['AddressBook'];
@@ -25,11 +26,23 @@ function count(n: number, singular: string, plural = singular + 's') {
   return n + ' ' + (n === 1 ? singular : plural);
 }
 
-export function ContactImport({ userID, books, activeBook, disabled, loadBooks, imported }: {
+export type ContactImportHandle = { open: () => void; running: boolean };
+
+// importSummary is the one line a finished import leaves behind.
+export function importSummary(progress?: Progress) {
+  if (!progress) return 'Import complete';
+  const imported = (progress.created ?? 0) + (progress.updated ?? 0);
+  const skipped = (progress.skipped ?? 0) + (progress.malformed ?? 0);
+  return `${imported} imported, ${skipped} skipped`;
+}
+
+// ContactImport is the import dialog. Something else opens it through
+// `handle`, such as the list's ⋯ menu.
+export function ContactImport({ handle, userID, books, activeBook, loadBooks, imported }: {
+  handle: Ref<ContactImportHandle>;
   userID: string;
   books: AddressBook[];
   activeBook: string;
-  disabled: boolean;
   loadBooks?: () => void;
   imported: (bookID: string) => void;
 }) {
@@ -87,7 +100,10 @@ export function ContactImport({ userID, books, activeBook, disabled, loadBooks, 
   const error = preview.error || start.error || job.error;
 
   useEffect(() => {
-    if (succeeded) void cache.invalidateQueries({ queryKey: ['contacts', userID] });
+    if (!succeeded) return;
+    void cache.invalidateQueries({ queryKey: ['contacts', userID] });
+    showToast({ message: importSummary(progress) });
+    // The toast is for the moment the job finishes, not every progress tick.
   }, [cache, succeeded, userID]);
 
   function resetPreview() {
@@ -106,6 +122,8 @@ export function ContactImport({ userID, books, activeBook, disabled, loadBooks, 
     setIsOpen(true);
   }
 
+  useImperativeHandle(handle, () => ({ open, running: !!jobID }));
+
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (preview.data) start.mutate(preview.data.source);
@@ -119,7 +137,6 @@ export function ContactImport({ userID, books, activeBook, disabled, loadBooks, 
   }
 
   return <>
-    <button type="button" disabled={disabled} onClick={open}>{jobID ? 'View vCard import' : 'Import vCard'}</button>
     <dialog className="contact-vcard-dialog contact-import-dialog" ref={dialog} aria-labelledby={title}
       onCancel={(event) => { if (start.isPending) event.preventDefault(); }} onClose={onClose}>
       <div className="contact-vcard-heading">
@@ -181,7 +198,7 @@ export function ContactImport({ userID, books, activeBook, disabled, loadBooks, 
         </>}
         {succeeded && <p role="status">
           {progress
-            ? `${progress.created} created · ${progress.updated} updated · ${progress.skipped} skipped · ${progress.malformed} malformed`
+            ? `${importSummary(progress)} · ${progress.created} new · ${progress.updated} updated · ${progress.malformed} unreadable`
             : 'Import complete.'}
         </p>}
         {!!progress?.type_conflicts && <p>{count(progress.type_conflicts, 'UID matched a different card type', 'UIDs matched a different card type')}.</p>}
@@ -192,8 +209,9 @@ export function ContactImport({ userID, books, activeBook, disabled, loadBooks, 
   </>;
 }
 
-export function ExportSelectedContacts({ ids, disabled }: { ids: string[]; disabled: boolean }) {
-  const download = useMutation({
+/** Downloads the chosen Contacts as one vCard file; a failure shows as a toast. */
+export function useExportSelectedContacts(ids: string[]) {
+  return useMutation({
     mutationFn: async () => {
       const result = await apiClient.POST('/api/v1/contacts/export', { body: { contact_ids: ids }, parseAs: 'blob' });
       checkResponse(result);
@@ -205,9 +223,6 @@ export function ExportSelectedContacts({ ids, disabled }: { ids: string[]; disab
       link.click();
       setTimeout(() => URL.revokeObjectURL(url), 1000);
     },
+    onError: (error) => showToast({ tone: 'error', message: 'Could not export the contacts', detail: error.message }),
   });
-  return <>
-    <button type="button" disabled={disabled || download.isPending} onClick={() => download.mutate()}>Export selected Contacts</button>
-    {download.error && <p role="alert">{download.error.message}</p>}
-  </>;
 }

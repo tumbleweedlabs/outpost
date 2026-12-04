@@ -1,0 +1,134 @@
+@reference "../styles.css";
+
+@layer components.mail {
+  /* One row, never wrapping. It is a size container so Archive and Move can
+     show their names when the reader is wide enough. */
+  .mail-thread-bar {
+    container: mail-thread-bar / inline-size;
+    display: flex;
+    flex: 1 1 0;
+    min-inline-size: 0;
+    align-items: center;
+    gap: 0.125rem;
+    overflow: hidden;
+  }
+
+  .mail-thread-bar-group {
+    display: flex;
+    align-items: center;
+    gap: 0.125rem;
+  }
+
+  .mail-thread-bar-sep {
+    @apply mx-1 self-stretch;
+    border-inline-start: 1px solid var(--border-hairline);
+    margin-block: 0.375rem;
+  }
+
+  .mail-thread-bar .ui-icon-button[aria-disabled="true"] {
+    opacity: 0.4;
+    cursor: default;
+  }
+  .mail-thread-bar .ui-icon-button[aria-disabled="true"]:hover {
+    background: transparent;
+    color: var(--text-secondary);
+  }
+
+  .mail-thread-bar .mail-bar-flag[aria-pressed="true"] svg {
+    color: var(--status-warn);
+    fill: currentColor;
+  }
+
+  @container mail-thread-bar (min-width: 28rem) {
+    .mail-bar-labelled { padding-inline: 0.5rem; }
+    .mail-bar-labelled .ui-icon-button-label { display: inline; }
+  }
+
+  @media (pointer: coarse) {
+    .mail-thread-bar .ui-icon-button {
+      min-inline-size: 2.75rem;
+      min-block-size: 2.75rem;
+    }
+  }
+
+  /* On a phone the actions sit along the bottom, like the tab bar they
+     replace: Archive, Trash, Snooze, Reply, and More for the rest. */
+  .mail-phone-bar {
+    order: 1;
+    position: sticky;
+    inset-block-end: 0;
+    z-index: 2;
+    display: grid;
+    grid-auto-flow: column;
+    grid-auto-columns: minmax(0, 1fr);
+    gap: 0.25rem;
+    flex: none;
+    padding: 0.375rem 0.375rem max(0.375rem, env(safe-area-inset-bottom));
+    background: var(--bg-rail);
+    border-block-start: 1px solid var(--border-hairline);
+  }
+
+  .mail-phone-snooze {
+    display: grid;
+  }
+
+  .mail-phone-action,
+  .mail-phone-snooze .ui-icon-button {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 0.2rem;
+    inline-size: 100%;
+    min-block-size: 3rem;
+    padding: 0.15rem;
+    border-radius: 0.5rem;
+    color: var(--text-secondary);
+    font-size: 0.6875rem;
+    font-weight: 500;
+  }
+
+  .mail-phone-snooze .ui-icon-button-label {
+    display: inline;
+  }
+
+  .mail-phone-snooze .ui-icon-button svg {
+    inline-size: 1.25rem;
+    block-size: 1.25rem;
+  }
+
+  .mail-phone-action:active,
+  .mail-phone-action[data-popup-open] {
+    background: var(--bg-hover);
+    color: var(--text-primary);
+  }
+
+  .mail-phone-action:focus-visible {
+    outline: 2px solid var(--accent-text);
+    outline-offset: -2px;
+  }
+
+  .mail-phone-action[aria-disabled="true"] {
+    opacity: 0.4;
+  }
+
+  .menu-item[data-danger="true"] {
+    color: var(--status-err);
+  }
+
+  /* Print shows the open message or conversation alone. */
+  @media print {
+    html.mail-printing body * {
+      visibility: hidden;
+    }
+    html.mail-printing .mail-reader-body,
+    html.mail-printing .mail-reader-body * {
+      visibility: visible;
+    }
+    html.mail-printing .mail-reader-body {
+      position: absolute;
+      inset: 0;
+      overflow: visible;
+    }
+  }
+}

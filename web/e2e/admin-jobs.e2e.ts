@@ -1,6 +1,28 @@
-import { admin, connectLocalBridgeMailAccount, expect, post, test } from './instance';
+import type { BrowserContext } from '@playwright/test';
+import { admin, connectLocalBridgeMailAccount, expect, post, test, type FakeMailServer } from './instance';
 
-test('Jobs screen shows live queue counts, retries a failed job via keyboard, cancels a queued job, and fits narrow screens', async ({ page, context, origin, fakeMail }) => {
+/**
+ * Breaks the account's password at the fake server and asks for a sync, so a
+ * real mail.sync job fails. Another connection (IDLE, say) can meet the new
+ * password first and pause the account, which refuses the sync with 422: then
+ * reconnect with the good password and try again.
+ */
+async function failMailSync(context: BrowserContext, origin: string, fakeMail: FakeMailServer, accountID: string, badPassword: string) {
+  await expect(async () => {
+    await fakeMail.setPassword(fakeMail.username, badPassword);
+    const response = await context.request.post(`${origin}/api/v1/mail/accounts/${accountID}/sync`, {
+      data: {},
+      headers: { Origin: origin },
+    });
+    if (response.status() === 422) {
+      await fakeMail.setPassword(fakeMail.username, fakeMail.password);
+      await post(context, origin, `/mail/accounts/${accountID}/reconnect`, { imap_password: fakeMail.password });
+    }
+    expect(response.status()).toBe(202);
+  }).toPass();
+}
+
+test('Jobs screen shows live queue counts, retries a failed job via keyboard, offers no Cancel on recurring jobs, and fits narrow screens', async ({ page, context, origin, fakeMail }) => {
   await post(context, origin, '/auth/setup', admin);
   const account = await connectLocalBridgeMailAccount(context, origin, fakeMail, {
     name: 'Personal',
@@ -18,61 +40,76 @@ test('Jobs screen shows live queue counts, retries a failed job via keyboard, ca
 
   await page.goto('/admin');
   const nav = page.getByRole('navigation', { name: 'Admin sections' });
-  await nav.getByRole('link', { name: 'Jobs', exact: true }).click();
+  await nav.getByRole('link', { name: 'Background jobs', exact: true }).click();
   await expect(page).toHaveURL(origin + '/admin/jobs');
 
   const jobs = page.getByTestId('admin-jobs');
   await expect(jobs.getByRole('heading', { name: 'Background jobs' })).toBeVisible();
   await expect(jobs.getByText('Live updates active')).toBeVisible();
-  await expect(jobs.getByTestId('admin-jobs-queues').getByRole('button')).toHaveCount(2);
+  // Queues read in plain words, with the raw name as small text, and every count is a button.
+  const queues = jobs.getByTestId('admin-jobs-queues');
+  await expect(queues.getByRole('heading', { name: /File work/ })).toContainText('io');
+  await expect(queues.getByRole('heading', { name: /Maintenance/ })).toContainText('maintenance');
+  await expect(queues.getByRole('button')).toHaveCount(6);
+  await expect(page.getByText(/pillar/i)).toHaveCount(0);
 
-  // Break the mail account password on the fake server and trigger a sync so a
-  // real mail.sync job fails permanently and arrives live over the Admin stream.
-  await fakeMail.setPassword(fakeMail.username, 'rotated-invalid-password');
-  await post(context, origin, `/mail/accounts/${account.id}/sync`, {});
+  // A real mail.sync job fails permanently and arrives live over the Admin stream.
+  await failMailSync(context, origin, fakeMail, account.id, 'rotated-invalid-password');
 
   const list = page.getByTestId('admin-jobs-list');
-  const ioQueue = jobs.getByTestId('admin-jobs-queues').getByRole('button', { name: /^io\b/i });
-  await expect(ioQueue).toContainText(/Failed\s*1/);
-  await expect(list.getByRole('rowheader', { name: 'mail.sync' })).toBeVisible();
+  const ioFailed = queues.getByRole('button', { name: /failed in File work$/ });
+  await expect(ioFailed).toHaveAccessibleName('1 failed in File work');
+  // The list opens on what needs attention, so the failed job is already there,
+  // under a plain name with its code as small text.
+  await expect(list.getByLabel('State', { exact: true })).toHaveValue('failed');
+  await expect(list.getByRole('row', { name: /^Sync .* mail\.sync\S* File work failed/ })).toBeVisible();
+  await expect(list.locator('tbody')).toContainText('File work');
   // Workspace address and password must never appear in the Admin Jobs screen.
   await expect(list).not.toContainText(fakeMail.username);
   await expect(list).not.toContainText('rotated-invalid-password');
 
-  // Keyboard-select the io queue card to filter the list.
-  await ioQueue.focus();
+  // Choosing the failed count by keyboard shows just those jobs.
+  await ioFailed.focus();
   await page.keyboard.press('Enter');
-  await expect(ioQueue).toHaveAttribute('aria-pressed', 'true');
+  await expect(ioFailed).toHaveAttribute('aria-pressed', 'true');
+  await expect(list.getByLabel('State', { exact: true })).toHaveValue('failed');
+  await expect(list.getByLabel('Queue', { exact: true })).toHaveValue('io');
+  await expect(list.locator('tbody tr')).toHaveCount(1);
 
   // Restore the fake mail server password, then retry the failed job via keyboard
   // and verify the screen updates live without reloading.
   await fakeMail.setPassword(fakeMail.username, fakeMail.password);
-  const retryButton = list.getByRole('button', { name: /Retry mail\.sync/ });
+  const retryButton = list.getByRole('button', { name: /^Retry Sync / });
   await retryButton.focus();
   await page.keyboard.press('Enter');
-  await expect(list.getByRole('status')).toContainText('Queued mail.sync');
+  await expect(list.getByRole('status')).toContainText('Queued Sync');
 
   // The retried job succeeds and disappears from the failed view live.
-  await expect(ioQueue).toContainText(/Failed\s*0/);
+  await expect(ioFailed).toHaveAccessibleName('0 failed in File work');
   await expect(list.getByRole('rowheader', { name: 'mail.sync' })).toHaveCount(0);
 
-  // Switch to queued jobs on the maintenance queue and cancel one periodic job.
-  await list.getByLabel('Queue', { exact: true }).selectOption('maintenance');
-  await list.getByLabel('State', { exact: true }).selectOption('queued');
-  const cancelButton = list.getByRole('button', { name: /^Cancel maintenance\./ }).first();
-  await expect(cancelButton).toBeVisible();
-  const targetLabel = await cancelButton.getAttribute('aria-label');
-  await cancelButton.click();
-  await expect(list.getByRole('status')).toContainText('Cancelled maintenance.');
-  if (targetLabel) {
-    await expect(list.getByRole('button', { name: targetLabel })).toHaveCount(0);
-  }
+  // The queued count on Maintenance shows exactly that many jobs. They are
+  // Outpost's own recurring checks, which come back on their own, so none offers Cancel.
+  const maintenanceQueued = queues.getByRole('button', { name: /queued in Maintenance$/ });
+  const queuedCount = Number((await maintenanceQueued.textContent())?.match(/\d+/)?.[0]);
+  expect(queuedCount).toBeGreaterThan(0);
+  await maintenanceQueued.click();
+  await expect(maintenanceQueued).toHaveAttribute('aria-pressed', 'true');
+  await expect(ioFailed).toHaveAttribute('aria-pressed', 'false');
+  await expect(list.locator('tbody tr')).toHaveCount(queuedCount);
+  await expect(list.getByRole('rowheader').first()).toHaveAccessibleName(/^[A-Z][a-z].* maintenance\.\S+$/);
+  await expect(list.getByRole('button', { name: /^Cancel / })).toHaveCount(0);
 
   // Narrow viewport (< 768px) stays free of horizontal overflow.
   await page.setViewportSize({ width: 390, height: 844 });
   await expect(jobs.getByRole('heading', { name: 'Background jobs' })).toBeVisible();
   const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
   expect(overflow).toBeLessThanOrEqual(1);
+
+  // Choosing the same count again shows every job.
+  await maintenanceQueued.click();
+  await expect(maintenanceQueued).toHaveAttribute('aria-pressed', 'false');
+  await expect(list.getByLabel('State', { exact: true })).toHaveValue('all');
 });
 
 test('retries a failed job on a narrow screen without horizontal overflow', async ({ page, context, origin, fakeMail }) => {
@@ -97,13 +134,13 @@ test('retries a failed job on a narrow screen without horizontal overflow', asyn
   await expect(jobs.getByText('Live updates active')).toBeVisible();
 
   // Trigger a real failed mail.sync job while already on the narrow viewport.
-  await fakeMail.setPassword(fakeMail.username, 'narrow-screen-invalid-password');
-  await post(context, origin, `/mail/accounts/${account.id}/sync`, {});
+  await failMailSync(context, origin, fakeMail, account.id, 'narrow-screen-invalid-password');
 
   const list = page.getByTestId('admin-jobs-list');
-  const ioQueue = jobs.getByTestId('admin-jobs-queues').getByRole('button', { name: /^io\b/i });
-  await expect(ioQueue).toContainText(/Failed\s*1/);
-  const retryButton = list.getByRole('button', { name: /Retry mail\.sync/ });
+  const ioFailed = jobs.getByTestId('admin-jobs-queues').getByRole('button', { name: /failed in File work$/ });
+  await expect(ioFailed).toHaveAccessibleName('1 failed in File work');
+  await ioFailed.click();
+  const retryButton = list.getByRole('button', { name: /^Retry Sync / });
   await expect(retryButton).toBeVisible();
 
   const beforeOverflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
@@ -111,15 +148,15 @@ test('retries a failed job on a narrow screen without horizontal overflow', asyn
 
   await fakeMail.setPassword(fakeMail.username, fakeMail.password);
   await retryButton.click();
-  await expect(list.getByRole('status')).toContainText('Queued mail.sync');
-  await expect(ioQueue).toContainText(/Failed\s*0/);
+  await expect(list.getByRole('status')).toContainText('Queued Sync');
+  await expect(ioFailed).toHaveAccessibleName('0 failed in File work');
   await expect(list.getByRole('rowheader', { name: 'mail.sync' })).toHaveCount(0);
 
   const afterOverflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
   expect(afterOverflow).toBeLessThanOrEqual(1);
 });
 
-test('Rebuild search index queues a maintenance job for the chosen pillar, updates live, writes an audit entry, and fits narrow screens', async ({ page, context, origin }) => {
+test('Rebuild search queues a maintenance job for the chosen app, updates live, writes an audit entry, and fits narrow screens', async ({ page, context, origin }) => {
   await post(context, origin, '/auth/setup', admin);
   const calendar = await post(context, origin, '/calendars', { name: 'Reindex E2E' }) as { id: string };
   const event = await post(context, origin, '/calendar/events', {
@@ -135,15 +172,17 @@ test('Rebuild search index queues a maintenance job for the chosen pillar, updat
 
   await expect(jobs.getByRole('heading', { name: 'Background jobs' })).toBeVisible();
   await expect(jobs.getByText('Live updates active')).toBeVisible();
-  await expect(reindexPanel.getByRole('heading', { name: 'Search index' })).toBeVisible();
+  await expect(reindexPanel.getByRole('heading', { name: 'Search' })).toBeVisible();
 
-  await reindexPanel.getByLabel('Pillar', { exact: true }).selectOption('calendar');
-  await reindexPanel.getByRole('button', { name: 'Rebuild search index' }).click();
+  const app = reindexPanel.getByLabel('App', { exact: true });
+  await expect(app.locator('option')).toHaveText(['All apps', 'Mail', 'Calendar', 'Contacts', 'Drive', 'Notes']);
+  await app.selectOption({ label: 'Calendar' });
+  await reindexPanel.getByRole('button', { name: 'Rebuild search' }).click();
 
-  await expect(list.getByRole('status')).toContainText('Queued search index rebuild (Calendar, job_');
+  await expect(list.getByRole('status')).toContainText('Queued a search rebuild for Calendar.');
   const row = list.locator('tbody tr').filter({ has: page.getByRole('rowheader', { name: 'search.reindex' }) }).first();
   await expect(row).toBeVisible();
-  await expect(row).toContainText('maintenance');
+  await expect(row).toContainText('Maintenance');
   await expect(row).toContainText('succeeded');
 
   // Verify the audit entry was written for the queued search reindex job.
@@ -165,9 +204,9 @@ test('Rebuild search index queues a maintenance job for the chosen pillar, updat
   };
   expect(searchBody.calendar.some((hit) => hit.id === event.id && hit.summary_highlight.text === 'ChromiumReindexEvent4201')).toBe(true);
 
-  // Verify narrow screen has no horizontal overflow with the Search index controls.
+  // Verify narrow screen has no horizontal overflow with the Search controls.
   await page.setViewportSize({ width: 390, height: 844 });
-  await expect(reindexPanel.getByRole('button', { name: 'Rebuild search index' })).toBeVisible();
+  await expect(reindexPanel.getByRole('button', { name: 'Rebuild search' })).toBeVisible();
   const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
   expect(overflow).toBeLessThanOrEqual(1);
 });

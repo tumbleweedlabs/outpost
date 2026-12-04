@@ -1,23 +1,31 @@
 import { UserRound } from 'lucide-react';
-import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
+import { useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties } from 'react';
 
 const cropSize = 384;
 const invalidPhoto = 'Choose a valid JPEG or PNG image.';
 const maxSourceBytes = 10 * 1024 * 1024;
 const pngSignature = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
 
-export function ContactAvatar({ src, size, label }: { src?: string; size: number; label?: string }) {
+export function ContactAvatar({ src, size, label, initials, style }: {
+  src?: string; size: number; label?: string; initials?: string; style?: CSSProperties;
+}) {
   const [failed, setFailed] = useState('');
+  const photo = src && failed !== src;
   return (
-    <span className="contact-avatar" style={{ inlineSize: size, blockSize: size }}>
-      {src && failed !== src
+    <span className="contact-avatar" data-initials={!photo && initials ? '' : undefined}
+      style={{ ...style, inlineSize: size, blockSize: size, fontSize: size * .4 }}>
+      {photo
         ? <img key={src} src={src} alt={label ?? ''} width={size} height={size} onError={() => setFailed(src)} />
-        : <UserRound size={size / 2} aria-hidden="true" />}
+        : initials ? <span aria-hidden="true">{initials}</span> : <UserRound size={size / 2} aria-hidden="true" />}
     </span>
   );
 }
 
-export function ContactPhotoEditor({ src, hasPhoto, onChange }: { src?: string; hasPhoto: boolean; onChange: (value: string) => void }) {
+// ContactPhotoEditor shows the avatar; clicking it picks a photo when the
+// Address Book takes photos.
+export function ContactPhotoEditor({ src, hasPhoto, editable, onChange, initials, style }: {
+  src?: string; hasPhoto: boolean; editable: boolean; onChange: (value: string) => void; initials?: string; style?: CSSProperties;
+}) {
   const inputID = useId();
   const errorID = useId();
   const [file, setFile] = useState<File>();
@@ -27,29 +35,30 @@ export function ContactPhotoEditor({ src, hasPhoto, onChange }: { src?: string; 
   const [pick, setPick] = useState(0);
   const [error, setError] = useState('');
   return (
-    <fieldset className="contact-photo-editor">
-      <legend>Photo</legend>
-      <ContactAvatar src={src} size={72} label="Contact photo" />
-      <label htmlFor={inputID}>{hasPhoto ? 'Replace photo' : 'Upload photo'}</label>
-      <input id={inputID} type="file" accept="image/jpeg,image/png,.jpg,.jpeg,.png"
-        aria-invalid={error ? true : undefined} aria-describedby={error ? errorID : undefined}
-        onChange={(event) => {
-          const input = event.currentTarget;
-          const selected = input.files?.[0];
-          // Allow re-selecting the same file after a canceled or failed crop.
-          input.value = '';
-          if (selected) {
-            setError('');
-            setFile(selected);
-            setPick((n) => n + 1);
-          }
-        }} />
+    <div className="contact-photo-editor">
+      {editable ? <label className="contact-photo-pick" htmlFor={inputID}>
+        <ContactAvatar src={src} size={88} label="Contact photo" initials={initials} style={style} />
+        <span>{hasPhoto ? 'Replace photo' : 'Add photo'}</span>
+        <input id={inputID} type="file" accept="image/jpeg,image/png,.jpg,.jpeg,.png"
+          aria-invalid={error ? true : undefined} aria-describedby={error ? errorID : undefined}
+          onChange={(event) => {
+            const input = event.currentTarget;
+            const selected = input.files?.[0];
+            // Allow re-selecting the same file after a canceled or failed crop.
+            input.value = '';
+            if (selected) {
+              setError('');
+              setFile(selected);
+              setPick((n) => n + 1);
+            }
+          }} />
+      </label> : <ContactAvatar src={src} size={88} label="Contact photo" initials={initials} style={style} />}
       {error && <p id={errorID} role="alert">{error}</p>}
-      {hasPhoto && <button type="button" onClick={() => { onChange(''); setError(''); }}>Remove photo</button>}
+      {editable && hasPhoto && <button type="button" onClick={() => { onChange(''); setError(''); }}>Remove photo</button>}
       {file && (
         <PhotoCrop key={pick} file={file} onClose={() => setFile(undefined)} onUse={onChange} onError={setError} />
       )}
-    </fieldset>
+    </div>
   );
 }
 

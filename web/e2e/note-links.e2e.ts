@@ -18,13 +18,14 @@ test('completes, follows and creates wikilinks, then opens indexed backlinks', a
   await writeFile(join(other, 'Leaf.md'), '# Other leaf\n');
   await post(context, origin, '/auth/login', { identifier: account.email, password: account.password });
   await post(context, origin, '/drive/rescan');
-  await page.goto('/notes');
+  await page.goto('/notes?in=all');
   await page.getByRole('link', { name: 'Plan', exact: true }).click();
 
   const editor = page.getByRole('textbox', { name: 'Note editor' });
   await editor.getByRole('link', { name: 'Read more' }).press('Enter');
   await expect(page.getByTestId('note-title-input')).toHaveValue('Leaf');
   await expect(editor.locator('.cm-activeLine')).toContainText('Growth');
+  await page.getByRole('button', { name: 'Note info' }).click();
   await page.getByText('Outline & links', { exact: true }).click();
   const backlinks = page.getByRole('region', { name: 'Linked Backlinks' });
   await expect(backlinks).toContainText('Read [[Projects/Leaf#Growth|Read more]]');
@@ -56,6 +57,7 @@ test('completes, follows and creates wikilinks, then opens indexed backlinks', a
   expect(await readFile(join(notes, 'Future Note.md'), 'utf8')).toBe('');
 
   await page.getByRole('link', { name: 'Plan', exact: true }).click();
+  await page.getByRole('button', { name: 'Note info' }).click();
   await page.getByText('Outline & links', { exact: true }).click();
   const outgoing = page.getByRole('region', { name: 'Outgoing links' });
   await expect(outgoing.getByRole('link', { name: 'Future Note' })).toBeVisible();
@@ -81,18 +83,17 @@ test('updates incoming links on rename and move and honors the Notes preference'
   await expect.poll(() => readFile(sourcePath, 'utf8')).toBe(renamed);
 
   await page.getByRole('button', { name: 'Move note' }).click();
-  const move = page.getByRole('dialog', { name: 'Move to folder' });
-  await move.getByRole('button', { name: 'Notes', exact: true }).click();
-  await move.getByRole('button', { name: 'Archive', exact: true }).click();
-  await move.getByRole('button', { name: 'Move here' }).click();
-  await expect(page.getByRole('status').filter({ hasText: 'Updated 1 link.' })).toBeVisible();
+  const move = page.getByRole('dialog', { name: 'Move note' });
+  await move.getByRole('radiogroup').getByText('Archive', { exact: true }).click();
+  await move.getByRole('button', { name: 'Move', exact: true }).click();
+  await expect(page.getByTestId('toast').filter({ hasText: 'Updated 1 link.' })).toBeVisible();
   await expect(page.getByTestId('note-path')).toContainText('Archive/Renamed.md');
   const updated = renamed.replace('Renamed.md', 'Archive/Renamed.md');
   await expect.poll(() => readFile(sourcePath, 'utf8')).toBe(updated);
   const noteURL = page.url();
 
   await page.goto('/settings/notes');
-  const toggle = page.getByRole('checkbox', { name: 'Auto-update internal links on rename/move' });
+  const toggle = page.getByRole('switch', { name: 'Update links when a note moves' });
   await expect(toggle).toBeChecked();
   await toggle.click();
   await expect(toggle).not.toBeChecked();

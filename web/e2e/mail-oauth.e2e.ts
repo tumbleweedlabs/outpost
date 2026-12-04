@@ -1,4 +1,4 @@
-import { admin, connectLocalBridgeMailAccount, expect, post, test } from './instance';
+import { admin, connectLocalBridgeMailAccount, expect, post, setUpProvider, test } from './instance';
 
 // The smoke Instance and the browser must never reach Microsoft. The real
 // backend starts each sign-in; a page route reads the Microsoft address it
@@ -22,33 +22,35 @@ test('sets up Microsoft 365 sign-in, handles a cancelled sign-in, and adds a Mai
 
   // Without an OAuth application, Microsoft 365 says who can set it up.
   await page.goto('/settings/mail');
-  const form = page.getByRole('form', { name: 'Add a Mail Account' });
-  await form.getByTestId('mail-provider-picker').getByRole('radio', { name: /^Microsoft 365/ }).check();
+  const form = page.getByRole('dialog', { name: 'Add a mail account' });
+  const pickMicrosoft = async () => {
+    await page.getByRole('button', { name: 'Add account' }).click();
+    await form.getByTestId('mail-provider-picker').getByRole('button', { name: /^Microsoft 365/ }).click();
+  };
+  await pickMicrosoft();
   await expect(form.getByTestId('mail-oauth-unavailable')).toContainText('Sign in with Microsoft is not set up on this Instance yet.');
 
   // Admin: Microsoft's endpoints and the IMAP and SMTP scopes are filled in.
   const scopes = 'https://outlook.office.com/IMAP.AccessAsUser.All https://outlook.office.com/SMTP.Send offline_access';
-  await page.goto('/settings/sync-dav');
-  const oauth = page.getByRole('region', { name: 'Provider sign-in (OAuth)' });
-  await oauth.getByRole('button', { name: 'Add OAuth application' }).click();
-  await oauth.getByRole('radio', { name: 'Microsoft 365' }).check();
-  await expect(oauth.getByLabel('Name shown to Users')).toHaveValue('Microsoft 365');
-  await expect(oauth.getByLabel('Authorization URL')).toHaveValue('https://login.microsoftonline.com/common/oauth2/v2.0/authorize');
-  await expect(oauth.getByLabel('Token URL')).toHaveValue('https://login.microsoftonline.com/common/oauth2/v2.0/token');
-  await expect(oauth.getByLabel('Scopes')).toHaveValue(scopes);
-  await oauth.getByLabel('Client ID').fill('outpost-microsoft-client');
-  await oauth.getByLabel('Client secret').fill('microsoft smoke secret');
-  await oauth.getByRole('button', { name: 'Save OAuth application' }).click();
-  await expect(oauth.getByRole('list', { name: 'OAuth applications' }))
-    .toContainText('Microsoft 365 · Microsoft 365 · Client secret saved');
+  const { card, dialog: setup } = await setUpProvider(page, 'Microsoft 365');
+  await setup.getByText('More options').click();
+  await expect(setup.getByLabel('Name people see')).toHaveValue('Microsoft 365');
+  await expect(setup.getByLabel('Authorization URL')).toHaveValue('https://login.microsoftonline.com/common/oauth2/v2.0/authorize');
+  await expect(setup.getByLabel('Token URL')).toHaveValue('https://login.microsoftonline.com/common/oauth2/v2.0/token');
+  await expect(setup.getByLabel('Scopes')).toHaveValue(scopes);
+  await setup.getByLabel('Client ID').fill('outpost-microsoft-client');
+  await setup.getByLabel('Client secret').fill('microsoft smoke secret');
+  await setup.getByRole('button', { name: 'Save and turn on' }).click();
+  await expect(setup).toHaveCount(0);
+  await expect(card.getByTestId('provider-status')).toContainText('Sign in with Microsoft 365 is on');
   await expect(page.getByText('microsoft smoke secret')).toHaveCount(0);
 
   // Microsoft 365 now signs in on Microsoft's page: no password fields.
   await page.goto('/settings/mail');
-  await form.getByTestId('mail-provider-picker').getByRole('radio', { name: /^Microsoft 365/ }).check();
+  await pickMicrosoft();
   await expect(form.getByRole('radio', { name: 'Sign in with Microsoft', exact: true })).toBeChecked();
   await expect(form.getByRole('radio', { name: 'App password', exact: true })).toHaveCount(0);
-  await expect(form.getByLabel('IMAP password or app password')).toHaveCount(0);
+  await expect(form.getByLabel('Password', { exact: true })).toHaveCount(0);
   await expect(form.getByRole('button', { name: 'Test connection' })).toHaveCount(0);
   await form.getByLabel('Account name').fill('Work');
   await form.getByLabel('Email address').fill('jane@contoso.example');
@@ -74,7 +76,7 @@ test('sets up Microsoft 365 sign-in, handles a cancelled sign-in, and adds a Mai
     await route.fulfill({ status: 201, json: { id: 'mac_work', name: 'Work', email: 'jane@contoso.example' } });
   });
   signIn = 'grant';
-  await form.getByTestId('mail-provider-picker').getByRole('radio', { name: /^Microsoft 365/ }).check();
+  await pickMicrosoft();
   await form.getByLabel('Account name').fill('Work');
   await form.getByLabel('Email address').fill('jane@contoso.example');
   await form.getByRole('button', { name: 'Continue to Microsoft sign-in' }).click();
@@ -111,7 +113,7 @@ test('asks a paused Microsoft 365 account to sign in again and confirms when it 
     await route.fulfill({ status: 201, json: { authorization_url: `${origin}/settings/mail?reconnected=${account.id}` } });
   });
 
-  await page.goto('/settings/mail');
+  await page.goto(`/settings/mail/${account.id}`);
   const warning = page.getByTestId(`mail-reconnect-${account.id}`);
   await expect(warning.getByRole('heading', { name: 'Reconnect required' })).toBeVisible();
   await expect(warning).toContainText('Microsoft no longer accepts Outpost');
@@ -119,4 +121,7 @@ test('asks a paused Microsoft 365 account to sign in again and confirms when it 
   await warning.getByRole('button', { name: 'Sign in with Microsoft' }).click();
   await expect(page.getByText('Signed in again. Sync is starting.')).toBeVisible();
   expect(started).toEqual({ account_id: account.id, login_hint: account.email });
+  // The page keeps refetching the account list; let a fetch still in flight
+  // when the test ends finish quietly.
+  await page.unrouteAll({ behavior: 'ignoreErrors' });
 });

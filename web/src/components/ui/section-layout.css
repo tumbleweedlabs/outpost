@@ -1,0 +1,54 @@
+@reference "../../styles.css";
+
+@layer components.ui {
+  .section-layout {
+    display: grid;
+    grid-template-columns: 15rem minmax(0, 1fr);
+    flex: 1;
+    min-block-size: 0;
+  }
+  .section-layout-nav {
+    @apply p-3;
+    border-inline-end: 1px solid var(--border-hairline);
+    background: var(--bg-sidebar);
+  }
+  /* The list stays in view while a tall section scrolls the page. */
+  .section-layout-nav-list {
+    @apply sticky top-3 grid content-start gap-4 overflow-y-auto;
+    max-block-size: calc(100dvh - 1.5rem);
+    overscroll-behavior: contain;
+  }
+  .section-layout-group ul { @apply grid gap-0.5; }
+  .section-layout-group-label { @apply px-2.5 pb-1 text-xs font-semibold; color: var(--text-muted); }
+  .section-layout-link {
+    @apply flex min-h-9 items-center gap-2.5 rounded-md px-2.5 font-medium;
+    color: var(--text-secondary);
+  }
+  .section-layout-link > svg { flex: none; }
+  .section-layout-link:hover { background: var(--bg-hover); color: var(--text-primary); }
+  .section-layout-link:is([aria-current="page"], [data-fallback]) { background: var(--selection-bg); color: var(--accent-text); }
+  .section-layout-link-text { @apply grid min-w-0 flex-1 py-1; }
+  .section-layout-link-text small { @apply truncate text-xs font-normal; color: var(--text-muted); }
+  .section-layout-chevron { display: none; color: var(--text-muted); }
+  .section-layout-content { @apply grid min-w-0 content-start gap-4 p-4; }
+  .section-layout-back { display: none; }
+
+  @media (width < 768px) {
+    .section-layout { grid-template-columns: minmax(0, 1fr); }
+    .section-layout[data-view="list"] .section-layout-content,
+    .section-layout[data-view="section"] .section-layout-nav { display: none; }
+    .section-layout-nav { border-inline-end: 0; background: transparent; }
+    .section-layout-nav-list { position: static; max-block-size: none; overflow: visible; }
+    .section-layout-link { min-block-size: 3rem; }
+    .section-layout-chevron { display: block; }
+    .section-layout-link[data-fallback] { background: none; color: var(--text-secondary); }
+    .section-layout-back {
+      @apply -ms-1 inline-flex min-h-10 items-center gap-1 justify-self-start rounded-md pe-2 font-medium;
+      color: var(--accent-text);
+    }
+  }
+
+  @media (forced-colors: active) {
+    .section-layout-link[aria-current="page"] { color: LinkText; }
+  }
+}

@@ -167,7 +167,7 @@ WHERE d.workspace_id = ?`
 		draftFrom += " AND mail_fts MATCH ?"
 		draftWhereArgs = append(draftWhereArgs, matchExpr)
 	}
-	for _, p := range query.conditions() {
+	for _, p := range query.conditions(fts.WorkspaceToken(workspaceID)) {
 		msgFrom += " AND " + p.sql
 		msgWhereArgs = append(msgWhereArgs, p.args...)
 		draftFrom += " AND " + p.forDraft()
