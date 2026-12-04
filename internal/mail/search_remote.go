@@ -136,6 +136,9 @@ func parseRemoteSearch(raw string, loc *time.Location) (remoteSearchQuery, error
 	}
 	if len(q.with) > 0 {
 		add(remoteWith(q.with), false)
+		// Each address is its own filter on the server, so each counts
+		// toward the limit.
+		q.terms += len(q.with) - 1
 	}
 	if q.terms == 0 {
 		return q, fmt.Errorf("%w: add words, a sender, a recipient, a flag or a date to search the server", ErrInvalidSearch)
