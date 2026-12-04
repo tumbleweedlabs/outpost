@@ -13,6 +13,7 @@ import { isIndexing } from './listing';
 import { folderPath, formatSize, listTime } from './views';
 import { ItemName } from './item-name';
 import { FileIcon } from './file-icon';
+import { fileKind, fileKindLabel } from './file-kind';
 import './drive.css';
 
 export type SearchResults = components['schemas']['SearchResults'];
@@ -47,22 +48,6 @@ const typeChips: readonly { value: string; label: string }[] = [
   { value: 'code', label: 'Code' },
 ];
 
-const categoryLabels: Record<string, string> = {
-  folder: 'Folder',
-  pdf: 'PDF',
-  image: 'Image',
-  video: 'Video',
-  audio: 'Audio',
-  markdown: 'Markdown',
-  document: 'Document',
-  spreadsheet: 'Spreadsheet',
-  presentation: 'Presentation',
-  text: 'Text',
-  code: 'Code',
-  archive: 'Archive',
-  other: 'File',
-};
-
 export function isDriveSearchActive(params: DriveSearchParams): boolean {
   return Boolean(
     params.q?.trim() ||
@@ -82,10 +67,16 @@ export function splitHighlightedSegments(value: HighlightedText): Array<{ text: 
     return value.text ? [{ text: value.text, highlighted: false }] : [];
   }
 
+  // Spans that touch or overlap are one match, so they draw as one mark.
+  const merged: Array<{ start: number; end: number }> = [];
+  for (const span of validSpans) {
+    const last = merged.at(-1);
+    if (last && span.start <= last.end) last.end = Math.max(last.end, span.end);
+    else merged.push({ start: span.start, end: span.end });
+  }
   const segments: Array<{ text: string; highlighted: boolean }> = [];
   let cursor = 0;
-  for (const span of validSpans) {
-    if (span.start < cursor) continue;
+  for (const span of merged) {
     if (span.start > cursor) {
       segments.push({ text: chars.slice(cursor, span.start).join(''), highlighted: false });
     }
@@ -110,8 +101,8 @@ export function HighlightedTextView({ value }: { value: HighlightedText }) {
 }
 
 /**
- * A hit's folder, written as folderPath writes it ("Files › Reports"), keeping
- * any match highlighted in the folder names.
+ * A hit's folder, written as folderPath writes it ("All files › Documents ›
+ * Reports"), keeping any match highlighted in the folder names.
  */
 function HitFolderPath({ hit }: { hit: SearchHit }) {
   const chars = Array.from(hit.path_highlight.text);
@@ -127,6 +118,7 @@ function HitFolderPath({ hit }: { hit: SearchHit }) {
     }, { at: 0, segments: [] }).segments;
   return (
     <>
+      All files ›{' '}
       {folders.map((segment, index) => {
         const text = segment.text.replaceAll('/', ' › ');
         return segment.highlighted
@@ -135,13 +127,6 @@ function HitFolderPath({ hit }: { hit: SearchHit }) {
       })}
     </>
   );
-}
-
-function formatHitType(hit: SearchHit): string {
-  const base = categoryLabels[hit.media_category] ?? hit.media_category;
-  if (hit.kind === 'folder' || !hit.extension) return base;
-  if (hit.media_category === 'pdf' && hit.extension === 'pdf') return 'PDF';
-  return `${base} · ${hit.extension}`;
 }
 
 export function DriveSearchBar({
@@ -391,7 +376,7 @@ export function DriveSearchResults({ results, selection, contextActions, renderN
             {selection && <th scope="col"><span className="sr-only">Select</span></th>}
             <th scope="col">Name</th>
             <th scope="col">Folder</th>
-            <th scope="col">Type</th>
+            <th scope="col">Kind</th>
             <th scope="col">Size</th>
             <th scope="col">{hits[0]?.in_trash ? 'Expires' : 'Modified'}</th>
           </tr>
@@ -409,7 +394,7 @@ export function DriveSearchResults({ results, selection, contextActions, renderN
                   )}
                 </th>
                 <td className="drive-search-path">{pathLink(hit)}</td>
-                <td>{formatHitType(hit)}</td>
+                <td>{fileKindLabel(fileKind(hit))}</td>
                 <td>{hit.kind === 'file' || hit.in_trash ? formatSize(hit.size_bytes) : null}</td>
                 <td>{listTime(hit.in_trash ? hit.expires_at : hit.modified_at)}</td>
               </tr>

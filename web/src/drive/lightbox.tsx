@@ -593,7 +593,8 @@ export function DriveLightbox({ userID, items, active, onSelect, close, source: 
             <dl>
               <div><dt>Name</dt><dd><bdi>{meta?.name ?? active.name}</bdi></dd></div>
               {(meta?.path ?? active.path) !== undefined && <div><dt>Location</dt><dd><bdi>{folderPath((meta?.path ?? active.path)!)}</bdi></dd></div>}
-              <div><dt>Type</dt><dd>{meta ? typeLabel : 'Inspecting…'}</dd></div>
+              <div><dt>Kind</dt><dd>{fileKindLabel(fileKind({ kind: 'file', name: active.name }))}</dd></div>
+              {meta && fileKind({ kind: 'file', name: active.name }) === 'other' && <div><dt>Format</dt><dd>{meta.media_type}</dd></div>}
               <div><dt>Size</dt><dd>{formatSize(meta?.size_bytes ?? active.size_bytes)}</dd></div>
               {(meta?.modified_at ?? active.modified_at) && <div><dt>Modified</dt><dd>{modifiedTime(meta?.modified_at ?? active.modified_at)}</dd></div>}
               {displayWidth !== undefined && displayHeight !== undefined && (
@@ -674,7 +675,8 @@ function PreviewFallback({ meta, href, setNotice, versionCheckURL, reload }: {
       <dl className="drive-lightbox-fallback-meta">
         <div><dt>File</dt><dd><bdi>{meta.name}</bdi></dd></div>
         {meta.path !== undefined && <div><dt>Location</dt><dd><bdi>{folderPath(meta.path)}</bdi></dd></div>}
-        <div><dt>Type</dt><dd>{meta.media_type}</dd></div>
+        <div><dt>Kind</dt><dd>{fileKindLabel(fileKind({ kind: 'file', name: meta.name }))}</dd></div>
+        <div><dt>Format</dt><dd>{meta.media_type}</dd></div>
         <div><dt>Size</dt><dd>{formatSize(meta.size_bytes)}</dd></div>
         <div><dt>Modified</dt><dd>{modifiedTime(meta.modified_at)}</dd></div>
         <AudioTagRows audio={meta.audio} />
