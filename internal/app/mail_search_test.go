@@ -307,6 +307,61 @@ func TestMailSearchOperatorsHTTP(t *testing.T) {
 	}
 }
 
+// with: finds mail with a person: the address is the sender, a To
+// recipient or only copied in Cc. A message that merely mentions the address,
+// a longer address that contains it, and a Bcc do not count. Repeated with:
+// operators find mail with any of the addresses, newest first, so a Contact
+// card asks once for all its addresses.
+func TestMailSearchWithOperatorHTTP(t *testing.T) {
+	t.Parallel()
+	fake, fakeAcct := seedFolderAccount(t, fakemail.Options{})
+	day := func(d int) time.Time { return time.Date(2026, 11, d, 9, 0, 0, 0, time.UTC) }
+	for _, seed := range []struct {
+		mailbox string
+		msg     fakemail.SeedMessage
+	}{
+		{"INBOX", fakemail.SeedMessage{From: "Quinn Harper <quinn@harper.example>", Subject: "Trail map", Date: day(20)}},
+		{"INBOX", fakemail.SeedMessage{From: "Alice <alice@example.test>", To: []string{"Quinn Harper <Quinn@Harper.example>"}, Subject: "Re: Trail map", Date: day(21)}},
+		{"INBOX", fakemail.SeedMessage{From: "Dana Reed <dana@corp.example>", Subject: "Budget review", Date: day(22),
+			Headers: map[string]string{"Cc": "Quinn Harper <quinn@harper.example>"}}},
+		{"INBOX", fakemail.SeedMessage{From: "Dana Reed <dana@corp.example>", Subject: "Forwarding quinn@harper.example", Body: "Write to quinn@harper.example.", Date: day(23)}},
+		{"INBOX", fakemail.SeedMessage{From: "Quinn Junior <quinn@harper.example.org>", Subject: "Junior news", Date: day(24)}},
+		{"INBOX", fakemail.SeedMessage{From: "Dana Reed <dana@corp.example>", Subject: "Quiet copy", Date: day(25),
+			Headers: map[string]string{"Bcc": "quinn@harper.example"}}},
+		{"INBOX", fakemail.SeedMessage{From: "Pat Lee <pat@parks.example>", Subject: "Permit", Date: day(26)}},
+		{"Trash", fakemail.SeedMessage{From: "Quinn Harper <quinn@harper.example>", Subject: "Old trail note", Date: day(27)}},
+	} {
+		deliverSeed(t, fakeAcct, seed.mailbox, seed.msg)
+	}
+
+	f := newIsolationFixture(t, testutil.WithProviderNetwork(fake.ProviderNetwork(true, "imap.example.test")))
+	stream := openMailSSE(t, f, f.aliceCookie)
+	acct := createLocalCopyAccount(t, f)
+	triggerMailSyncAndWaitSSE(t, f, stream, f.aliceCookie, acct.ID, "succeeded")
+
+	for _, tc := range []struct {
+		q    string
+		want []string
+	}{
+		// Newest first, with the Cc-only message among them.
+		{"with:quinn@harper.example", []string{"Budget review", "Re: Trail map", "Trail map"}},
+		{`with:"QUINN@harper.EXAMPLE"`, []string{"Budget review", "Re: Trail map", "Trail map"}},
+		{"with:quinn@harper.example with:pat@parks.example", []string{"Permit", "Budget review", "Re: Trail map", "Trail map"}},
+		{"with:quinn@harper.example budget", []string{"Budget review"}},
+		{"with:quinn@harper.example -with:dana@corp.example", []string{"Re: Trail map", "Trail map"}},
+		{"with:quinn@harper.example in:trash", []string{"Old trail note"}},
+		{"with:nobody@quiet.example", []string{}},
+	} {
+		res := searchMailHTTP(t, f, f.aliceCookie, tc.q)
+		if got := hitSubjects(res); !slices.Equal(got, tc.want) {
+			t.Fatalf("search %q = %q, want %q", tc.q, got, tc.want)
+		}
+		if res.TotalCount != len(tc.want) {
+			t.Fatalf("search %q total_count = %d, want %d", tc.q, res.TotalCount, len(tc.want))
+		}
+	}
+}
+
 // mailSearchRows counts a Workspace's search documents, so a test can tell
 // that nothing outlives the message it describes.
 func mailSearchRows(t *testing.T, f isolationFixture, workspaceID string) (docs, messages int) {
