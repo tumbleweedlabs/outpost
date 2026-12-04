@@ -2,7 +2,7 @@ import { Link } from '@tanstack/react-router';
 import { useLayoutEffect, useRef, type CSSProperties, type PointerEvent, type RefObject } from 'react';
 import { Popover } from '../components/ui/popover';
 import {
-  addDays, eventCardTime, eventRange, eventDayLabel, eventTimeLabel, formatDate, formatMinutes, layoutDayStrips, layoutTimedEvents, wallMinutes,
+  addDays, compactTimeRange, eventCardTime, eventRange, eventDayLabel, eventTimeLabel, formatDate, formatMinutes, layoutDayStrips, layoutTimedEvents, wallMinutes,
   type CalendarEvent, type ScheduledEvent, type ScheduleItem, type TimeFormat,
 } from './dates';
 import type { GridCreateTime, GridTimeChange } from './event-timing';
@@ -86,6 +86,11 @@ function EventButton({ item, format, busy, onEvent, selected, style, showTime = 
   </button>;
 }
 
+// "9 AM" on a 12-hour clock, "09:00" on a 24-hour one.
+function hourLabel(hour: number, format: TimeFormat) {
+  return format === '12h' ? compactTimeRange(hour * 60, hour * 60, format) : formatMinutes(hour * 60, format);
+}
+
 // The grid opens an hour before now, kept between 7 AM and 6 PM.
 function openingHour(now: string) {
   return Math.min(18, Math.max(7, Math.floor(wallMinutes(now) / 60) - 1));
@@ -156,7 +161,7 @@ export function TimeGrid({ days, events, today, format, busy, onEvent, selected,
       </div>
       <section className="calendar-grid-tracks calendar-timed" aria-label="Timed events" ref={grid} {...handlers}>
         <div aria-hidden="true" className="calendar-hours">
-          {Array.from({ length: 24 }, (_, hour) => <div key={hour} className="calendar-hour-label">{formatMinutes(hour * 60, format)}</div>)}
+          {Array.from({ length: 24 }, (_, hour) => <div key={hour} className="calendar-hour-label">{hourLabel(hour, format)}</div>)}
         </div>
         {days.map((day) => {
           const blocks = layoutTimedEvents(events.filter((item) => item.firstDay === day && item.lastDay === day && !item.allDay));
@@ -201,9 +206,11 @@ export function TimeGrid({ days, events, today, format, busy, onEvent, selected,
   );
 }
 
-export function MonthGrid({ days, events, today, format, busy, onEvent, selected, date, onDay }: ScheduleProps & {
+export function MonthGrid({ days, events, today, format, busy, onEvent, selected, date, onDay, picked }: ScheduleProps & {
   date: string;
   onDay: (date: string) => void;
+  /** On a phone, the day whose events show under the month. */
+  picked?: string;
 }) {
   return (
     <div className="calendar-month-grid">
@@ -212,9 +219,14 @@ export function MonthGrid({ days, events, today, format, busy, onEvent, selected
       ))}
       {days.map((day) => (
         <div className="calendar-month-day" key={day} role="group" aria-label={formatDate(day, { dateStyle: 'full' })}
-          data-outside={day.slice(0, 7) !== date.slice(0, 7) || undefined}>
+          data-outside={day.slice(0, 7) !== date.slice(0, 7) || undefined} data-picked={day === picked || undefined}
+          onClick={picked === undefined ? undefined : (event) => {
+            // On a phone a tap anywhere in the day picks it, as its date button does.
+            if (!(event.target instanceof Element && event.target.closest('button'))) onDay(day);
+          }}>
           <button className="calendar-date-button" type="button" aria-label={formatDate(day, { dateStyle: 'full' })}
-            aria-current={day === today ? 'date' : undefined} onClick={() => onDay(day)}>{Number(day.slice(-2))}</button>
+            aria-current={day === today ? 'date' : undefined} aria-pressed={picked === undefined ? undefined : day === picked}
+            onClick={() => onDay(day)}>{Number(day.slice(-2))}</button>
           {events.filter((item) => item.firstDay <= day && item.lastDay >= day).map((item) => (
             <EventButton key={occurrenceKey(item)} {...{ item, format, busy, onEvent, selected }} />
           ))}
@@ -224,7 +236,17 @@ export function MonthGrid({ days, events, today, format, busy, onEvent, selected
   );
 }
 
-export function AgendaList({ days, events, format, busy, onEvent, selected, loading }: ScheduleProps & { loading?: boolean }) {
+// An agenda day heading: "Thursday, December 3", with the year only when it
+// is not this year's.
+function agendaDay(day: string, today: string) {
+  return formatDate(day, { weekday: 'long', month: 'long', day: 'numeric', ...(day.slice(0, 4) !== today.slice(0, 4) && { year: 'numeric' }) });
+}
+
+export function AgendaList({ days, events, today, format, busy, onEvent, selected, loading, empty = 'No events in this period.' }: ScheduleProps & {
+  loading?: boolean;
+  /** What shows when the period has no events. */
+  empty?: string;
+}) {
   const from = days[0]!;
   const to = days.at(-1)!;
   const entries = new Map<string, ScheduleItem[]>();
@@ -235,16 +257,19 @@ export function AgendaList({ days, events, format, busy, onEvent, selected, load
     if (group) group.push(item);
     else entries.set(day, [item]);
   }
-  if (!entries.size) return loading ? null : <p className="calendar-empty">No events in this period.</p>;
+  if (!entries.size) return loading ? null : <p className="calendar-empty">{empty}</p>;
   return (
     <div className="calendar-agenda">
       {[...entries].map(([day, items]) => (
         <div key={day}>
-          <h3><time dateTime={day}>{formatDate(day, { dateStyle: 'full' })}</time></h3>
+          <h3 aria-current={day === today ? 'date' : undefined}>
+            {day === today && <span className="calendar-agenda-today">Today</span>}
+            <time dateTime={day}>{agendaDay(day, today)}</time>
+          </h3>
           <ul className="agenda-events">
             {items.map((item) => (
               <li key={occurrenceKey(item)} style={calendarColor(item.calendar.color)}>
-                {!item.allDay && <time dateTime={item.event.start}>{eventTimeLabel(item, format)}</time>}
+                {!item.allDay && <time dateTime={item.event.start}>{eventCardTime(item, format)}</time>}
                 <EventButton {...{ item, format, busy, onEvent, selected }} />
                 <span>{item.allDay ? 'All day · ' : ''}{item.calendar.name}</span>
                 {(item.event.start_zone || item.event.end_zone) && <span>{item.event.start_zone || item.event.end_zone}</span>}
