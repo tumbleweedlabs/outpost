@@ -26,24 +26,40 @@ test.describe('Profile & Appearance', () => {
     await expect(profile).toContainText(name);
     await expect(profile.getByRole('button', { name: 'Change display name' })).toBeFocused();
 
-    // Cancel does too.
+    // There is no Save or Cancel button: Enter or leaving the field saves.
     await profile.getByRole('button', { name: 'Change display name' }).click();
-    await field.fill('Still not saved');
-    await profile.getByRole('button', { name: 'Cancel' }).click();
+    await expect(profile.getByRole('button', { name: /^(Save|Cancel)$/ })).toHaveCount(0);
+    await expect(profile.getByText('Enter to save · Esc to cancel')).toBeVisible();
+
+    // An empty name is never saved: leaving the field puts the old name back.
+    await field.fill('   ');
+    await field.blur();
+    await expect(field).toHaveCount(0);
     await expect(profile).toContainText(name);
 
-    // An empty name can't be saved.
-    await profile.getByRole('button', { name: 'Change display name' }).click();
-    await field.fill('   ');
-    await expect(profile.getByRole('button', { name: 'Save' })).toBeDisabled();
-
     // Enter saves, and the account menu shows the new name without a reload.
+    await profile.getByRole('button', { name: 'Change display name' }).click();
     await field.fill('  Avery Quinn  ');
     await page.keyboard.press('Enter');
     await expect(field).toHaveCount(0);
     await expect(page.getByTestId('toast').filter({ hasText: 'Display name saved' })).toBeVisible();
     await expect(profile).toContainText('Avery Quinn');
     await expect(menu).toContainText('Avery Quinn');
+    await expect(profile.getByRole('button', { name: 'Change display name' })).toBeFocused();
+
+    // Leaving the field saves too.
+    await profile.getByRole('button', { name: 'Change display name' }).click();
+    await field.fill('Avery Q');
+    await field.blur();
+    await expect(field).toHaveCount(0);
+    await expect(profile).toContainText('Avery Q');
+    await expect(menu).toContainText('Avery Q');
+    await expect.poll(async () => (await (await page.request.get('/api/v1/me')).json()).display_name).toBe('Avery Q');
+
+    await profile.getByRole('button', { name: 'Change display name' }).click();
+    await field.fill('Avery Quinn');
+    await page.keyboard.press('Enter');
+    await expect(profile.locator('#display-name .profile-value > span')).toHaveText('Avery Quinn');
 
     await page.reload();
     await expect(page.getByTestId('profile-settings')).toContainText('Avery Quinn');

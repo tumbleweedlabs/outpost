@@ -26,7 +26,7 @@
     border: 1px solid var(--text-muted);
     color: var(--text-primary);
   }
-  .profile-edit-actions { @apply flex gap-2; }
+  .profile-edit-hint { @apply text-xs; }
   .profile-edit .inline-error { @apply mt-0; }
 
   @container (max-width: 30rem) {
