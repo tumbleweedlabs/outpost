@@ -1,5 +1,5 @@
 import { type InfiniteData, useInfiniteQuery, useQueryClient } from '@tanstack/react-query';
-import { RefreshCw } from 'lucide-react';
+import { ChevronRight, RefreshCw } from 'lucide-react';
 import { type FormEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ActionError, SelectField } from '../account/controls';
 import { DateTime } from '../account/pagination';
@@ -8,6 +8,7 @@ import { APIError, requireData } from '../api/result';
 import type { components } from '../api/schema';
 import type { ConnectionStatus } from '../realtime/events';
 import { startAdminEventStream } from './events';
+import { isRecurringJob, jobName } from './job-names';
 import './jobs.css';
 
 type AdminJob = components['schemas']['AdminJob'];
@@ -117,7 +118,7 @@ function streamStatusLabel(status: ConnectionStatus): string {
 
 export function AdminJobs({ userID }: { userID: string }) {
   const queryClient = useQueryClient();
-  const [stateFilter, setStateFilter] = useState<StateFilter>('all');
+  const [stateFilter, setStateFilter] = useState<StateFilter>('failed');
   const [queueFilter, setQueueFilter] = useState<QueueFilter>('all');
   const [streamStatus, setStreamStatus] = useState<ConnectionStatus>('connecting');
   const [pendingJobs, setPendingJobs] = useState<Record<string, 'retry' | 'cancel'>>({});
@@ -238,7 +239,7 @@ export function AdminJobs({ userID }: { userID: string }) {
         (current) => applyJobUpdateToPages(current, updated, undefined, stateFilter, queueFilter),
       );
       void queryClient.invalidateQueries({ queryKey: ['admin', 'jobs', userID] });
-      announceStatus(`Queued ${job.kind} (${job.id}) for retry.`);
+      announceStatus(`Queued ${jobName(job.kind)} (${job.id}) for retry.`);
     } catch (error) {
       setActionError(error instanceof Error ? error : new Error('Could not retry the job.'));
     } finally {
@@ -267,8 +268,8 @@ export function AdminJobs({ userID }: { userID: string }) {
       void queryClient.invalidateQueries({ queryKey: ['admin', 'jobs', userID] });
       announceStatus(
         updated.status === 'cancelled'
-          ? `Cancelled ${job.kind} (${job.id}).`
-          : `Requested cancellation for ${job.kind} (${job.id}).`,
+          ? `Cancelled ${jobName(job.kind)} (${job.id}).`
+          : `Requested cancellation for ${jobName(job.kind)} (${job.id}).`,
       );
     } catch (error) {
       setActionError(error instanceof Error ? error : new Error('Could not cancel the job.'));
@@ -359,7 +360,7 @@ export function AdminJobs({ userID }: { userID: string }) {
                       onClick={() => showCount(summary.queue, state)}
                     >
                       <span className="admin-jobs-count-value">{count}</span>
-                      <span className="admin-jobs-count-label">{state}</span>
+                      <span className="admin-jobs-count-label">{state}<ChevronRight size={12} aria-hidden="true" /></span>
                     </button>
                   );
                 })}
@@ -484,9 +485,15 @@ export function AdminJobs({ userID }: { userID: string }) {
               ) : items.map((job) => {
                 const pending = pendingJobs[job.id];
                 const cancelling = job.status === 'running' && job.cancel_requested;
+                const canRetry = job.status === 'failed';
+                const canCancel = (job.status === 'queued' || job.status === 'running') && !isRecurringJob(job.kind);
+                const name = jobName(job.kind);
                 return (
                   <tr key={job.id}>
-                    <th scope="row">{job.kind}</th>
+                    <th scope="row">
+                      <span className="admin-jobs-kind">{name}</span>
+                      {name !== job.kind && <code className="admin-jobs-kind-code">{job.kind}</code>}
+                    </th>
                     <td data-label="Queue">{queueName(job.queue)}</td>
                     <td data-label="State">
                       <span className="admin-jobs-badge" data-state={cancelling ? 'cancelling' : job.status}>
@@ -502,28 +509,28 @@ export function AdminJobs({ userID }: { userID: string }) {
                         </span>
                       )}
                     </td>
-                    <td data-label="What went wrong" className="admin-jobs-summary">
+                    <td data-label="What went wrong" className="admin-jobs-summary" data-empty={job.error_summary ? undefined : ''}>
                       {job.error_summary || '—'}
                     </td>
-                    <td data-label="Actions">
+                    <td data-label="Actions" data-empty={canRetry || canCancel ? undefined : ''}>
                       <div className="admin-jobs-row-actions">
-                        {job.status === 'failed' && (
+                        {canRetry && (
                           <button
                             type="button"
                             className="secondary-button"
                             disabled={pending !== undefined}
-                            aria-label={`Retry ${job.kind} ${job.id}`}
+                            aria-label={`Retry ${name} ${job.id}`}
                             onClick={() => void retryJob(job)}
                           >
                             {pending === 'retry' ? 'Retrying…' : 'Retry'}
                           </button>
                         )}
-                        {(job.status === 'queued' || job.status === 'running') && (
+                        {canCancel && (
                           <button
                             type="button"
                             className="secondary-button"
                             disabled={pending !== undefined || cancelling}
-                            aria-label={`Cancel ${job.kind} ${job.id}`}
+                            aria-label={`Cancel ${name} ${job.id}`}
                             onClick={() => void cancelJob(job)}
                           >
                             {cancelling || pending === 'cancel' ? 'Cancelling…' : 'Cancel'}
