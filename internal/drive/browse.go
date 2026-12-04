@@ -18,7 +18,7 @@ type Item struct {
 	Name       string     `json:"name"`
 	Kind       string     `json:"kind" enum:"folder,file"`
 	SizeBytes  int64      `json:"size_bytes"`
-	ModifiedAt *time.Time `json:"modified_at,omitempty" doc:"File modification time. On folders in Drive listings, the newest time among the items directly inside."`
+	ModifiedAt *time.Time `json:"modified_at,omitempty" doc:"File modification time. On folders in Drive listings, the newest time among the items anywhere inside, counted with the listing's hidden-file setting; absent when nothing inside has a time."`
 	Path       string     `json:"path" doc:"Workspace-relative item path."`
 	Starred    bool       `json:"starred"`
 	Hidden     bool       `json:"hidden" doc:"Item is shown only when hidden files are included."`

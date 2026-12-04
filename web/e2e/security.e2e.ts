@@ -18,12 +18,18 @@ test('Security fits on one screen, with every change in a dialog', async ({ page
     await expect(page.getByRole('textbox')).toHaveCount(0);
     expect(await page.evaluate(() => document.querySelector('.settings-content')!.getBoundingClientRect().height)).toBeLessThan(1300);
 
-    // Sessions read as devices, and the loopback address as this computer.
+    // Sessions read as devices. Only the current one says "This device", and
+    // it comes first; the server's own address names no place.
     const sessions = page.getByRole('region', { name: 'Signed-in devices' });
     const rows = sessions.getByTestId('session-row');
     await expect(rows).toHaveCount(2);
-    await expect(rows.filter({ hasText: 'This device' })).toContainText(/Chrome on Linux.*This device · Active now · This computer/);
-    await expect(rows.filter({ hasText: 'Safari on iPhone' })).toContainText('Last active just now · This computer');
+    await expect(rows.first().getByRole('strong')).toHaveText('Chrome on Linux');
+    await expect(rows.first().locator('p')).toHaveText('This device · Active now');
+    await expect(rows.first().getByRole('button', { name: 'Sign out of this device' })).toBeVisible();
+    await expect(rows.filter({ hasText: 'Safari on iPhone' }).locator('p')).toHaveText('Last active just now');
+    await expect(rows.filter({ hasText: 'Safari on iPhone' }).getByRole('button', { name: 'Sign out', exact: true })).toBeVisible();
+    await expect(sessions.getByText('This device', { exact: true })).toHaveCount(1);
+    await expect(sessions).not.toContainText('This computer');
     await expect(sessions).not.toContainText('::1');
     await sessions.getByRole('button', { name: 'Sign out of other sessions' }).click();
     await page.getByRole('dialog', { name: 'Sign out of other sessions?' }).getByRole('button', { name: 'Sign out of other sessions' }).click();

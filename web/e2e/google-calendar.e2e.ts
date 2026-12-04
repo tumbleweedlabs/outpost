@@ -1,4 +1,4 @@
-import { expect, openAddCalendarAccount, openCalendarConnection, openProviderCard, post, setUpProvider, test } from './instance';
+import { expect, openAddCalendarAccount, openCalendarConnection, openProviderCard, pickCalendarProvider, post, setUpProvider, test } from './instance';
 
 // The smoke Instance and the browser must never reach Google. The real
 // backend starts each sign-in; a page route reads the Google address it chose
@@ -25,7 +25,7 @@ test('sets up Google sign-in, handles a cancelled sign-in, and connects Google C
   // Without an OAuth application, Google explains who can set it up.
   const dialog = await openAddCalendarAccount(page);
   const accounts = dialog.getByRole('form', { name: 'Connect an account' });
-  await accounts.getByRole('radio', { name: 'Google', exact: true }).check();
+  await pickCalendarProvider(page, 'Google');
   await expect(accounts.getByText('Google sign-in is not set up yet. Ask an admin to set it up under Admin → Connected accounts & sync.')).toBeVisible();
   await expect(accounts.getByRole('button', { name: 'Continue to sign-in' })).toBeDisabled();
   await expect(accounts.getByLabel('App password')).toHaveCount(0);
@@ -53,7 +53,7 @@ test('sets up Google sign-in, handles a cancelled sign-in, and connects Google C
 
   // A cancelled sign-in comes back through the real callback.
   await openAddCalendarAccount(page);
-  await accounts.getByRole('radio', { name: 'Google', exact: true }).check();
+  await pickCalendarProvider(page, 'Google');
   await expect(accounts.getByRole('radio', { name: 'Sign in with Google' })).toBeChecked();
   await accounts.getByRole('button', { name: 'Continue to sign-in' }).click();
   await expect(page.getByText('The provider sign-in was cancelled.')).toBeVisible();
@@ -96,11 +96,14 @@ test('sets up Google sign-in, handles a cancelled sign-in, and connects Google C
   });
   signIn = 'grant';
   await page.reload();
+  // Cards name the account and how it syncs, never the provider's API host.
+  await expect(page.getByTestId('sync-card-conn_old')).toContainText('Read only');
+  await expect(page.getByTestId('sync-card-conn_old')).not.toContainText('googleapis');
   await expect(await openCalendarConnection(page, 'Old Google'))
     .toContainText('Choose Reauthorize, sign in, and allow Outpost to see your contacts.');
   await page.getByTestId('sync-back').click();
   await openAddCalendarAccount(page);
-  await accounts.getByRole('radio', { name: 'Google', exact: true }).check();
+  await pickCalendarProvider(page, 'Google');
   await accounts.getByRole('button', { name: 'Continue to sign-in' }).click();
   // The User unticked contacts on Google's screen: Calendars only, and how to
   // add contacts.
@@ -111,7 +114,7 @@ test('sets up Google sign-in, handles a cancelled sign-in, and connects Google C
   await calendarsOnly.getByRole('button', { name: 'Back' }).click();
   await page.goto('/settings/sync-dav');
   await openAddCalendarAccount(page);
-  await accounts.getByRole('radio', { name: 'Google', exact: true }).check();
+  await pickCalendarProvider(page, 'Google');
   await accounts.getByRole('button', { name: 'Continue to sign-in' }).click();
   const picker = page.getByRole('form', { name: 'Found 2 calendars and 1 address book' });
   await expect(picker.getByRole('heading', { name: 'Found 2 calendars and 1 address book' })).toBeFocused();
@@ -150,16 +153,16 @@ test('asks read-only Google accounts to reauthorize and creates Calendars on wri
   await page.route('**/api/v1/sync/connections', (route) => route.fulfill({ json: { items: [google(needsWriteAccess)] } }));
   await page.goto('/settings/sync-dav');
   const card = await openCalendarConnection(page, 'Google');
-  await expect(card.getByRole('list', { name: 'Calendars in Google' })).toContainText('Jane · Following · Read only until you reauthorize');
+  await expect(card.getByRole('list', { name: 'Calendars in Google' }).getByRole('listitem').filter({ hasText: 'Jane' })).toContainText('Following · Read only until you reauthorize');
   await expect(card.getByRole('button', { name: 'Reauthorize' })).toHaveAccessibleDescription(/reauthorize and allow Outpost to see, edit/);
   await expect(card.getByRole('switch', { name: /^Read only/ })).toHaveCount(0);
   // A read-only Calendar can still be shown to DAV clients, read only there too.
-  await expect(card.getByRole('switch', { name: 'Show Jane to DAV clients' })).not.toBeChecked();
-  await expect(card.getByRole('form', { name: 'New Calendar in Google' })).toHaveCount(0);
+  await expect(card.getByRole('switch', { name: 'Show Jane on other devices' })).not.toBeChecked();
+  await expect(card.getByRole('button', { name: 'New calendar' })).toHaveCount(0);
 
   needsWriteAccess = false;
   await page.reload();
-  await expect(card.getByRole('list', { name: 'Calendars in Google' })).toContainText('Jane · Following · Two-way sync');
+  await expect(card.getByRole('list', { name: 'Calendars in Google' }).getByRole('listitem').filter({ hasText: 'Jane' })).toContainText('Following · Two-way sync');
   await expect(card.getByRole('switch', { name: 'Read only: Jane' })).toBeVisible();
   await expect(card.getByText('was signed in with read-only access')).toHaveCount(0);
   let created: unknown;
@@ -170,9 +173,11 @@ test('asks read-only Google accounts to reauthorize and creates Calendars on wri
     } });
   });
   const form = card.getByRole('form', { name: 'New Calendar in Google' });
+  await expect(form).toHaveCount(0);
+  await card.getByRole('button', { name: 'New calendar' }).click();
   await form.getByLabel('Calendar name').fill('Trips');
   await form.getByRole('button', { name: 'Create on Google' }).click();
-  await expect(form.getByLabel('Calendar name')).toHaveValue('');
+  await expect(form).toHaveCount(0);
   expect(created).toEqual({ name: 'Trips' });
 });
 
