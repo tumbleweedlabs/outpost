@@ -1,4 +1,4 @@
-import { expect, openAddCalendarAccount, pickCalendarProvider, openCalendarConnection, openSyncInstanceSettings, post, test } from './instance';
+import { expect, openAddCalendarAccount, openCalendarConnection, pickCalendarProvider, post, setUpProvider, test } from './instance';
 
 // The smoke Instance cannot reach a real CalDAV provider, so discovery is
 // answered by a page route. Connecting, listing, the sidebar and Safe
@@ -11,18 +11,19 @@ test('connects a CalDAV account from Settings, shows its calendars, and disconne
   await page.goto('/settings/sync-dav');
   await expect(page).toHaveURL(/\/settings\/calendar-contacts$/);
 
-  // Admin: a provider OAuth application keeps its client secret server-side.
-  await openSyncInstanceSettings(page);
-  const oauth = page.getByRole('region', { name: 'Provider sign-in (OAuth)' });
-  await oauth.getByRole('button', { name: 'Add OAuth application' }).click();
-  await oauth.getByLabel('Authorization URL').fill('https://login.fastmail.example/authorize');
-  await oauth.getByLabel('Token URL').fill('https://login.fastmail.example/token');
-  await oauth.getByLabel('Client ID').fill('outpost-smoke');
-  await oauth.getByLabel('Client secret').fill('smoke client secret');
-  await oauth.getByLabel('Scopes').fill('caldav');
-  await oauth.getByRole('button', { name: 'Save OAuth application' }).click();
-  await expect(oauth.getByRole('list', { name: 'OAuth applications' })).toContainText('Fastmail · Fastmail · Client secret saved');
+  // Admin: a provider app keeps its client secret server-side.
+  const { card: fastmail, dialog: setup } = await setUpProvider(page, 'Fastmail');
+  await setup.getByLabel('Authorization URL').fill('https://login.fastmail.example/authorize');
+  await setup.getByLabel('Token URL').fill('https://login.fastmail.example/token');
+  await setup.getByLabel('Client ID').fill('outpost-smoke');
+  await setup.getByLabel('Client secret').fill('smoke client secret');
+  await setup.getByLabel('Scopes').fill('caldav');
+  await setup.getByRole('button', { name: 'Save and turn on' }).click();
+  await expect(setup).toHaveCount(0);
+  await expect(fastmail.getByTestId('provider-status')).toContainText('Sign in with Fastmail is on');
+  await expect(fastmail.getByTestId('provider-status')).toContainText('Client secret saved');
   await expect(page.getByText('smoke client secret')).toHaveCount(0);
+  await page.goto('/settings/calendar-contacts');
 
   const dialog = await openAddCalendarAccount(page);
   const accounts = dialog.getByRole('form', { name: 'Connect an account' });

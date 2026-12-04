@@ -3,7 +3,6 @@ import { Fragment, useEffect, useId, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { ChevronRight, Ellipsis, Plus } from 'lucide-react';
 import { ActionError, Field, submit, useAction, value } from '../account/controls';
-import { useStepUp } from '../account/step-up';
 import { apiClient } from '../api/client';
 import { APIError, checkResponse, requireData } from '../api/result';
 import type { components } from '../api/schema';
@@ -23,14 +22,12 @@ type ConflictPolicyName = components['schemas']['SetSyncConflictPolicyRequest'][
 type Calendar = components['schemas']['CalendarResource'];
 type AddressBook = components['schemas']['AddressBook'];
 type DiscoveredBook = components['schemas']['DiscoveredAddressBook'];
-type OAuthApp = components['schemas']['SyncOAuthApplication'];
 type Provider = 'icloud' | 'google' | 'fastmail' | 'generic';
 
 const discoverPath = '/api/v1/sync/connections/caldav/discover' as const;
 const connectPath = '/api/v1/sync/connections/caldav' as const;
 const googleDiscoverPath = '/api/v1/sync/connections/google/discover' as const;
 const googleConnectPath = '/api/v1/sync/connections/google' as const;
-const oauthAppsPath = '/api/v1/admin/sync/oauth-applications' as const;
 
 const providers: { id: Provider; name: string; summary: string; guide: string }[] = [
   {
@@ -194,7 +191,7 @@ export function ConnectAccountForm({ userID, grant, grantProvider, connected }: 
       </div>
       <p id={guideID} className="muted">{guide.guide}</p>
       {google && choices.isSuccess && oauthChoices.length === 0 &&
-        <p role="status">Google sign-in is not set up yet. Ask an Admin to add it under Provider sign-in (OAuth).</p>}
+        <p role="status">Google sign-in is not set up yet. Ask an admin to set it up under Admin → Connected accounts & sync.</p>}
       {oauthChoices.length > 0 && <fieldset disabled={action.pending}>
         <legend>Sign-in method</legend>
         {!google && <label><input type="radio" name="method" value="password" checked={method === 'password'}
@@ -907,131 +904,4 @@ function UnfollowDialog({ collection, userID, close }: { collection: Collection;
       </div>
     </form>
   </dialog>;
-}
-
-/** Admin configuration for provider OAuth applications. */
-export function OAuthApplications({ userID }: { userID: string }) {
-  const queryKey = ['admin', 'sync-oauth', userID];
-  const apps = useQuery({
-    queryKey,
-    queryFn: async ({ signal }) => requireData(await apiClient.GET(oauthAppsPath, { signal })).items ?? [],
-  });
-  const [editing, setEditing] = useState<OAuthApp | 'new'>();
-  return <section className="settings-group" aria-labelledby="oauth-apps-title">
-    <h3 id="oauth-apps-title">Provider sign-in (OAuth)</h3>
-    <p>Register Outpost with Google, Microsoft 365, or a CalDAV provider that supports OAuth, then enter its details here.
-      Users can then sign in instead of creating an app password. Google calendars and Microsoft 365 mail can only connect this way.</p>
-    {apps.isError && <p role="alert">Could not load OAuth applications.</p>}
-    <ul aria-label="OAuth applications">
-      {apps.data?.map((app) => <li key={app.id}>
-        <strong>{app.name}</strong> · {providerName(app.provider)} · {app.client_secret_set ? 'Client secret saved' : 'No client secret'}
-        <button type="button" className="text-button" onClick={() => setEditing(app)}>Edit {app.name}</button>
-      </li>)}
-    </ul>
-    {editing ? <OAuthApplicationForm app={editing === 'new' ? undefined : editing} queryKey={queryKey} close={() => setEditing(undefined)} /> :
-      <button type="button" className="secondary-button" onClick={() => setEditing('new')}>Add OAuth application</button>}
-  </section>;
-}
-
-// Google publishes fixed sign-in endpoints, so a new Google application only
-// needs the client ID and secret from Google Cloud.
-const googleDefaults = {
-  name: 'Google', authorization_url: 'https://accounts.google.com/o/oauth2/v2/auth',
-  token_url: 'https://oauth2.googleapis.com/token',
-  scopes: 'https://www.googleapis.com/auth/calendar https://www.googleapis.com/auth/contacts',
-};
-
-// Microsoft's "common" endpoints accept work, school and personal accounts.
-// Mail Accounts ask for IMAP and SMTP access when Users sign in.
-const microsoftDefaults = {
-  name: 'Microsoft 365', authorization_url: 'https://login.microsoftonline.com/common/oauth2/v2.0/authorize',
-  token_url: 'https://login.microsoftonline.com/common/oauth2/v2.0/token',
-  scopes: 'https://outlook.office.com/IMAP.AccessAsUser.All https://outlook.office.com/SMTP.Send offline_access',
-};
-
-function OAuthApplicationForm({ app, queryKey, close }: { app?: OAuthApp; queryKey: string[]; close: () => void }) {
-  const client = useQueryClient();
-  const action = useAction();
-  const stepUp = useStepUp();
-  const titleID = useId();
-  const [provider, setProvider] = useState(app?.provider ?? 'fastmail');
-  const defaults: Partial<typeof googleDefaults> = app ?? (provider === 'google' ? googleDefaults :
-    provider === 'microsoft365' ? microsoftDefaults : { name: provider === 'fastmail' ? 'Fastmail' : '' });
-  return <form className="account-form" method="post" action={oauthAppsPath} aria-labelledby={titleID}
-    onSubmit={submit((data) => void action.run(() => stepUp(async () => {
-      const secret = value(data, 'client_secret');
-      const body = {
-        provider, name: value(data, 'name').trim(), authorization_url: value(data, 'authorization_url').trim(),
-        token_url: value(data, 'token_url').trim(), client_id: value(data, 'client_id').trim(),
-        scopes: value(data, 'scopes').trim(),
-        server_url: provider === 'generic' || provider === 'google' ? value(data, 'server_url').trim() : undefined,
-        client_secret: secret || undefined,
-      };
-      if (app) {
-        requireData(await apiClient.PUT('/api/v1/admin/sync/oauth-applications/{id}', {
-          params: { path: { id: app.id }, header: { 'If-Match': app.etag } }, body,
-        }));
-      } else {
-        requireData(await apiClient.POST(oauthAppsPath, { body }));
-      }
-      await client.invalidateQueries({ queryKey });
-      await client.invalidateQueries({ queryKey: ['sync-oauth-choices'] });
-      close();
-    })))}>
-    <h4 id={titleID}>{app ? 'Edit ' + app.name : 'Add OAuth application'}</h4>
-    <fieldset className="account-form" disabled={action.pending}>
-      <legend className="sr-only">OAuth application</legend>
-      {!app && <fieldset>
-        <legend>Provider</legend>
-        <label><input type="radio" name="provider" value="google" checked={provider === 'google'}
-          onChange={() => setProvider('google')} /> Google</label>
-        <label><input type="radio" name="provider" value="microsoft365" checked={provider === 'microsoft365'}
-          onChange={() => setProvider('microsoft365')} /> Microsoft 365</label>
-        <label><input type="radio" name="provider" value="fastmail" checked={provider === 'fastmail'}
-          onChange={() => setProvider('fastmail')} /> Fastmail</label>
-        <label><input type="radio" name="provider" value="generic" checked={provider === 'generic'}
-          onChange={() => setProvider('generic')} /> Other CalDAV server</label>
-      </fieldset>}
-      {/* Switching provider on a new application refills its defaults. */}
-      <Fragment key={app ? app.id : provider}>
-      {provider === 'google' && <p>In Google Cloud, enable the Google Calendar API and the People API, then create an OAuth
-        client of type Web application and add the callback URL below. Paste its client ID and secret here. Gmail accounts
-        sign in through the same application: add the https://mail.google.com/ scope to its consent screen.</p>}
-      {provider === 'microsoft365' && <p>In Microsoft Entra, register an application for accounts in any organization and
-        personal Microsoft accounts, add the callback URL below as a Web redirect URI, and create a client secret. Under API
-        permissions, add IMAP.AccessAsUser.All, SMTP.Send and offline_access. Paste the application (client) ID and secret here.</p>}
-      <Field label="Name shown to Users" name="name" required maxLength={64} defaultValue={defaults.name} />
-      <Field label="Authorization URL" name="authorization_url" type="url" required maxLength={2048} defaultValue={defaults.authorization_url}
-        autoComplete="off" autoCapitalize="none" spellCheck={false} hint="From the provider's developer documentation. Must use HTTPS." />
-      <Field label="Token URL" name="token_url" type="url" required maxLength={2048} defaultValue={defaults.token_url}
-        autoComplete="off" autoCapitalize="none" spellCheck={false} />
-      <Field label="Client ID" name="client_id" required maxLength={512} defaultValue={app?.client_id}
-        autoComplete="off" autoCapitalize="none" spellCheck={false} />
-      <Field label="Client secret" name="client_secret" type="password" maxLength={2048} autoComplete="off"
-        hint={app?.client_secret_set ? 'Saved. Leave empty to keep it.' : 'Leave empty for a public client.'} />
-      <Field label="Scopes" name="scopes" maxLength={1024} defaultValue={defaults.scopes}
-        autoComplete="off" autoCapitalize="none" spellCheck={false}
-        hint={provider === 'google' ? 'Separate scopes with spaces. Keep contacts to offer Google Contacts, or use contacts.readonly ' +
-          'to keep them read-only. Users who connected before choose Reauthorize to add or edit their contacts.' : 'Separate scopes with spaces.'} />
-      {provider === 'generic' && <Field label="CalDAV server URL" name="server_url" type="url" required maxLength={2048}
-        defaultValue={app?.server_url} autoComplete="off" autoCapitalize="none" spellCheck={false} />}
-      {provider === 'google' && <Field label="Calendar API address" name="server_url" type="url" maxLength={2048}
-        defaultValue={app?.server_url} autoComplete="off" autoCapitalize="none" spellCheck={false}
-        hint="Leave empty to use Google. Only change this to point Outpost at a test server." />}
-      </Fragment>
-      <p>Register this callback URL with the provider:{' '}
-        <code>{app?.redirect_uri ?? window.location.origin + '/api/v1/sync/oauth/callback'}</code></p>
-    </fieldset>
-    <ActionError error={action.error} />
-    <div className="calendar-event-actions">
-      <button className="secondary-button" type="button" disabled={action.pending} onClick={close}>Cancel</button>
-      {app && <button className="secondary-button" type="button" disabled={action.pending}
-        onClick={() => void action.run(() => stepUp(async () => {
-          checkResponse(await apiClient.DELETE('/api/v1/admin/sync/oauth-applications/{id}', { params: { path: { id: app.id } } }));
-          await client.invalidateQueries({ queryKey });
-          close();
-        }))}>Remove {app.name}</button>}
-      <button className="primary-button" type="submit" disabled={action.pending}>Save OAuth application</button>
-    </div>
-  </form>;
 }

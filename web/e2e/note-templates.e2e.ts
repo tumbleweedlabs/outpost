@@ -28,6 +28,8 @@ test('configures Markdown templates, creates and inserts them, and opens Today f
   await page.getByLabel('Daily Note starter').selectOption({ label: 'Starter.md' });
   await expect(page.getByLabel('Daily Note starter')).toHaveValue(/^itm_/);
   await notesLink.click();
+  // Notes opens on the most recent note's folder; this note goes in the top folder.
+  await page.getByRole('navigation', { name: 'Note Folders' }).getByRole('button', { name: 'Notes', exact: true }).click();
 
   await page.getByRole('button', { name: 'New from Template' }).click();
   const create = page.getByRole('dialog', { name: 'New from Template' });

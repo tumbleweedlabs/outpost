@@ -373,6 +373,129 @@ test.describe('Notes and standalone Drive Markdown', () => {
     expect(left.map((item) => item.original_path)).toEqual(['Outside.md']);
   });
 
+  test('picks up where you left off, makes new notes in the selected folder, drops an empty one, and works from the keyboard', async ({ page, context, origin, dataDir }) => {
+    const notes = join(dataDir, 'storage', 'users', 'drive-smoke', 'Notes');
+    const work = join(notes, 'Work');
+    await mkdir(work, { recursive: true });
+    const files: [string, string, number][] = [[join(work, 'Alpha.md'), 'Alpha body\n', 3], [join(work, 'Beta.md'), 'Beta body\n', 2], [join(notes, 'Recent.md'), 'Recent body\n', 0]];
+    for (const [path, body, hours] of files) {
+      await writeFile(path, body);
+      const time = new Date(Date.now() - hours * 3600_000);
+      await utimes(path, time, time);
+    }
+    await post(context, origin, '/auth/login', { identifier: admin.email, password: admin.password });
+    await post(context, origin, '/drive/rescan');
+    await page.setViewportSize({ width: 1440, height: 900 });
+
+    // First visit: the most recently edited note opens.
+    await page.goto('/notes');
+    await expect(page.getByTestId('note-path')).toHaveText('Notes/Recent.md');
+
+    // Reloading returns to the same folder and note.
+    const folders = page.getByRole('navigation', { name: 'Note Folders' });
+    await folders.getByRole('button', { name: 'Work', exact: true }).click();
+    const list = page.getByRole('navigation', { name: 'Notes list' });
+    await list.getByRole('link', { name: /^Alpha/ }).click();
+    await expect(page.getByTestId('note-path')).toHaveText('Notes/Work/Alpha.md');
+    await page.goto('/notes');
+    await expect(page.getByTestId('note-path')).toHaveText('Notes/Work/Alpha.md');
+    await expect(folders.getByRole('button', { name: 'Work', exact: true })).toHaveAttribute('aria-current', 'true');
+
+    // The list works from the keyboard: arrows move, Enter opens.
+    // Newest first: Beta, then Alpha.
+    await list.getByRole('link', { name: /^Beta/ }).focus();
+    await page.keyboard.press('ArrowDown');
+    await expect(list.getByRole('link', { name: /^Alpha/ })).toBeFocused();
+    await page.keyboard.press('ArrowUp');
+    await expect(list.getByRole('link', { name: /^Beta/ })).toBeFocused();
+    await page.keyboard.press('End');
+    await expect(list.getByRole('link', { name: /^Alpha/ })).toBeFocused();
+    await page.keyboard.press('Home');
+    await expect(list.getByRole('link', { name: /^Beta/ })).toBeFocused();
+    await page.keyboard.press('Enter');
+    await expect(page.getByTestId('note-path')).toHaveText('Notes/Work/Beta.md');
+
+    // New note goes into the selected folder; left empty, it goes to Trash.
+    await page.getByRole('button', { name: 'New note', exact: true }).click();
+    await expect(page.getByTestId('note-path')).toHaveText('Notes/Work/Untitled.md');
+    await expect.poll(() => readdir(work)).toContain('Untitled.md');
+    await list.getByRole('link', { name: /^Alpha/ }).click();
+    await expect(page.getByTestId('note-path')).toHaveText('Notes/Work/Alpha.md');
+    await expect.poll(() => readdir(work)).toEqual(['Alpha.md', 'Beta.md']);
+    await expect.poll(async () => {
+      const trash = await context.request.get(`${origin}/api/v1/drive/trash`);
+      return ((await trash.json() as components['schemas']['TrashListing']).items ?? []).map((item) => item.original_path);
+    }).toEqual(['Notes/Work/Untitled.md']);
+
+    // N makes a note from the list too, and one with writing in it stays.
+    await list.getByRole('link', { name: /^Alpha/ }).focus();
+    await page.keyboard.press('n');
+    await expect(page.getByTestId('note-path')).toHaveText('Notes/Work/Untitled.md');
+    const editor = page.getByRole('textbox', { name: 'Note editor' });
+    await editor.click();
+    await page.keyboard.type('Keep me');
+    // Leaving at once still saves the text first, so the note is kept.
+    await list.getByRole('link', { name: /^Beta/ }).click();
+    await expect(page.getByTestId('note-path')).toHaveText('Notes/Work/Beta.md');
+    await expect(list.getByRole('link', { name: /^Untitled/ })).toBeVisible();
+    await expect.poll(() => readFile(join(work, 'Untitled.md'), 'utf8').catch(() => '')).toContain('Keep me');
+
+    // The shortcut is listed with the others.
+    await page.goto('/settings/shortcuts');
+    await expect(page.getByText('New note', { exact: true })).toBeVisible();
+  });
+
+  test('offers New note when there are no notes, and renames and deletes a folder from its ⋯ menu with Undo', async ({ page, context, origin, dataDir }) => {
+    await post(context, origin, '/auth/login', { identifier: admin.email, password: admin.password });
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto('/notes');
+    const editorPane = page.locator('.notes-empty-surface');
+    await expect(editorPane.getByText('No notes yet')).toBeVisible();
+    await editorPane.getByRole('button', { name: 'New note' }).click();
+    await expect(page.getByTestId('note-path')).toHaveText('Notes/Untitled.md');
+
+    const notes = join(dataDir, 'storage', 'users', 'drive-smoke', 'Notes');
+    await mkdir(join(notes, 'Old name'), { recursive: true });
+    await writeFile(join(notes, 'Old name', 'Inside.md'), 'Inside body\n');
+    await post(context, origin, '/drive/rescan');
+    await page.goto('/notes?in=all');
+    const folders = page.getByRole('navigation', { name: 'Note Folders' });
+    // The top Notes folder has no menu; the folders inside it do.
+    await expect(folders.getByRole('button', { name: 'Actions for folder Notes', exact: true })).toHaveCount(0);
+
+    await folders.getByRole('button', { name: 'Actions for folder Old name' }).click();
+    await page.getByRole('menuitem', { name: 'Rename' }).click();
+    const field = folders.getByRole('textbox', { name: 'Rename folder Old name' });
+    await expect(field).toBeFocused();
+    await field.fill('New name');
+    await field.press('Enter');
+    await expect(folders.getByRole('button', { name: 'New name', exact: true })).toBeVisible();
+    await expect.poll(() => readdir(notes)).toContain('New name');
+
+    // A note open from the folder closes with it, even while the list shows All notes.
+    await folders.getByRole('button', { name: 'New name', exact: true }).click();
+    await page.getByRole('navigation', { name: 'Notes list' }).getByRole('link', { name: /^Inside/ }).click();
+    await expect(page.getByTestId('note-path')).toHaveText('Notes/New name/Inside.md');
+    await page.getByTestId('notes-folders-pane').getByRole('button', { name: /^All notes/ }).click();
+    await expect(page.getByTestId('note-path')).toHaveText('Notes/New name/Inside.md');
+    await folders.getByRole('button', { name: 'Actions for folder New name' }).click();
+    await page.getByRole('menuitem', { name: 'Delete' }).click();
+    const toast = page.getByTestId('toast').filter({ hasText: 'Moved “New name” to Trash' });
+    await expect(toast).toBeVisible();
+    await expect(folders.getByRole('button', { name: 'New name', exact: true })).toHaveCount(0);
+    await expect.poll(() => readdir(notes)).not.toContain('New name');
+    await expect(page.getByTestId('note-path')).toHaveCount(0);
+    await toast.getByRole('button', { name: 'Undo' }).click();
+    await expect(folders.getByRole('button', { name: 'New name', exact: true })).toBeVisible();
+    expect(await readFile(join(notes, 'New name', 'Inside.md'), 'utf8')).toBe('Inside body\n');
+
+    // On a phone the folder list and its menus fit the screen.
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.goto('/notes?in=all');
+    await expect(page.getByRole('heading', { name: 'Notes', exact: true }).first()).toBeVisible();
+    expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBeLessThanOrEqual(0);
+  });
+
   test('moves a note in two clicks from the Notes folders, undoes it, and makes a folder inside the dialog', async ({ page, context, origin, dataDir }) => {
     const root = join(dataDir, 'storage', 'users', 'drive-smoke', 'Notes');
     await mkdir(join(root, 'Work', 'Old'), { recursive: true });
