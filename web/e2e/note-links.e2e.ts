@@ -18,7 +18,7 @@ test('completes, follows and creates wikilinks, then opens indexed backlinks', a
   await writeFile(join(other, 'Leaf.md'), '# Other leaf\n');
   await post(context, origin, '/auth/login', { identifier: account.email, password: account.password });
   await post(context, origin, '/drive/rescan');
-  await page.goto('/notes');
+  await page.goto('/notes?in=all');
   await page.getByRole('link', { name: 'Plan', exact: true }).click();
 
   const editor = page.getByRole('textbox', { name: 'Note editor' });
@@ -93,7 +93,7 @@ test('updates incoming links on rename and move and honors the Notes preference'
   const noteURL = page.url();
 
   await page.goto('/settings/notes');
-  const toggle = page.getByRole('checkbox', { name: 'Auto-update internal links on rename/move' });
+  const toggle = page.getByRole('switch', { name: 'Update links when a note moves' });
   await expect(toggle).toBeChecked();
   await toggle.click();
   await expect(toggle).not.toBeChecked();

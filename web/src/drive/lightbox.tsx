@@ -16,7 +16,7 @@ import {
 import { fetchBoundedText } from './preview-text';
 import { derivedImageURL, useDerivedImage } from './thumbnails';
 import { fileKind, fileKindLabel } from './file-kind';
-import { formatSize, modifiedTime } from './views';
+import { folderPath, formatSize, modifiedTime } from './views';
 
 type PreviewMetadata = components['schemas']['PreviewDetails'] & { path?: string };
 
@@ -592,7 +592,7 @@ export function DriveLightbox({ userID, items, active, onSelect, close, source: 
             </header>
             <dl>
               <div><dt>Name</dt><dd><bdi>{meta?.name ?? active.name}</bdi></dd></div>
-              {(meta?.path ?? active.path) !== undefined && <div><dt>Path</dt><dd><bdi>/{meta?.path ?? active.path}</bdi></dd></div>}
+              {(meta?.path ?? active.path) !== undefined && <div><dt>Location</dt><dd><bdi>{folderPath((meta?.path ?? active.path)!)}</bdi></dd></div>}
               <div><dt>Type</dt><dd>{meta ? typeLabel : 'Inspecting…'}</dd></div>
               <div><dt>Size</dt><dd>{formatSize(meta?.size_bytes ?? active.size_bytes)}</dd></div>
               {(meta?.modified_at ?? active.modified_at) && <div><dt>Modified</dt><dd>{modifiedTime(meta?.modified_at ?? active.modified_at)}</dd></div>}
@@ -673,7 +673,7 @@ function PreviewFallback({ meta, href, setNotice, versionCheckURL, reload }: {
       <p>{changed ? 'Reload the preview to open the latest version.' : copy.detail}</p>
       <dl className="drive-lightbox-fallback-meta">
         <div><dt>File</dt><dd><bdi>{meta.name}</bdi></dd></div>
-        {meta.path !== undefined && <div><dt>Path</dt><dd><bdi>/{meta.path}</bdi></dd></div>}
+        {meta.path !== undefined && <div><dt>Location</dt><dd><bdi>{folderPath(meta.path)}</bdi></dd></div>}
         <div><dt>Type</dt><dd>{meta.media_type}</dd></div>
         <div><dt>Size</dt><dd>{formatSize(meta.size_bytes)}</dd></div>
         <div><dt>Modified</dt><dd>{modifiedTime(meta.modified_at)}</dd></div>

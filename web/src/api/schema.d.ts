@@ -5592,9 +5592,17 @@ export interface components {
             hidden: boolean;
             /** @description Stable type-prefixed Drive item ID. */
             id: string;
+            /**
+             * Format: int64
+             * @description Number of items directly inside a folder, counted with the listing's hidden-file setting. Present on folders in Drive listings only.
+             */
+            item_count?: number;
             /** @enum {string} */
             kind: "folder" | "file";
-            /** Format: date-time */
+            /**
+             * Format: date-time
+             * @description File modification time. On folders in Drive listings, the newest time among the items directly inside.
+             */
             modified_at?: string;
             name: string;
             /** @description Parent folder ID. Omitted for items at the root. */
@@ -5859,9 +5867,17 @@ export interface components {
             hidden: boolean;
             /** @description Stable type-prefixed Drive item ID. */
             id: string;
+            /**
+             * Format: int64
+             * @description Number of items directly inside a folder, counted with the listing's hidden-file setting. Present on folders in Drive listings only.
+             */
+            item_count?: number;
             /** @enum {string} */
             kind: "folder" | "file";
-            /** Format: date-time */
+            /**
+             * Format: date-time
+             * @description File modification time. On folders in Drive listings, the newest time among the items directly inside.
+             */
             modified_at?: string;
             name: string;
             /** @description Parent folder ID. Omitted for items at the root. */
@@ -6928,9 +6944,17 @@ export interface components {
             hidden: boolean;
             /** @description Stable type-prefixed Drive item ID. */
             id: string;
+            /**
+             * Format: int64
+             * @description Number of items directly inside a folder, counted with the listing's hidden-file setting. Present on folders in Drive listings only.
+             */
+            item_count?: number;
             /** @enum {string} */
             kind: "folder" | "file";
-            /** Format: date-time */
+            /**
+             * Format: date-time
+             * @description File modification time. On folders in Drive listings, the newest time among the items directly inside.
+             */
             modified_at?: string;
             name: string;
             /** @description Parent folder ID. Omitted for items at the root. */
@@ -7803,10 +7827,18 @@ export interface components {
             hidden: boolean;
             /** @description Stable type-prefixed Drive item ID. */
             id: string;
+            /**
+             * Format: int64
+             * @description Number of items directly inside a folder, counted with the listing's hidden-file setting. Present on folders in Drive listings only.
+             */
+            item_count?: number;
             /** @enum {string} */
             kind: "folder" | "file";
             link_updates?: components["schemas"]["LinkUpdateSummary"];
-            /** Format: date-time */
+            /**
+             * Format: date-time
+             * @description File modification time. On folders in Drive listings, the newest time among the items directly inside.
+             */
             modified_at?: string;
             name: string;
             /** @description Parent folder ID. Omitted for items at the root. */

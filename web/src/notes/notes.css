@@ -87,6 +87,22 @@
     color: var(--accent-text);
   }
 
+  .notes-folder-menu {
+    @apply size-7 shrink-0;
+    color: var(--text-muted);
+  }
+
+  /* With a mouse, a folder's ⋯ waits for hover or focus. Touch keeps it visible. */
+  @media (hover: hover) {
+    .notes-folder-row:not(:hover, :focus-within) .notes-folder-menu:not([data-popup-open]) {
+      opacity: 0;
+    }
+  }
+
+  .notes-rename-folder {
+    @apply flex-1 px-0;
+  }
+
   .notes-folder-disclosure {
     @apply grid size-6 shrink-0 place-items-center rounded;
     color: var(--text-muted);
@@ -508,8 +524,10 @@
     @apply flex flex-wrap gap-2;
   }
 
+  /* Each choice takes a full row when two would cut off their options. */
   .notes-view-controls label {
-    @apply grid min-w-0 flex-1 gap-1 text-xs;
+    @apply grid min-w-0 gap-1 text-xs;
+    flex: 1 1 13rem;
     color: var(--text-secondary);
   }
 

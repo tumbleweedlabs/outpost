@@ -1,6 +1,9 @@
 import { Link } from '@tanstack/react-router';
-import { ChevronRight, Folder, Pin } from 'lucide-react';
-import { lazy, Suspense, useLayoutEffect, useRef, type DragEvent, type ReactNode } from 'react';
+import { ChevronRight, Ellipsis, Folder, Pin } from 'lucide-react';
+import { lazy, Suspense, useLayoutEffect, useRef, useState, type DragEvent, type ReactNode } from 'react';
+import { APIError } from '../api/result';
+import { IconButton } from '../components/ui/icon-button';
+import { Menu, MenuItem, MenuSeparator, MenuTrigger } from '../components/ui/menu';
 import { RelativeTime } from '../components/ui/relative-time';
 import { isIndexing, useListing } from '../drive/listing';
 import { useNotesList, type ListedNote, type NoteFolder, type NotesSort } from './api';
@@ -23,6 +26,10 @@ export interface FolderNavigation {
   toggle: (folder: NoteFolder, expanded: boolean) => void;
   dragOver: (event: DragEvent, folder: NoteFolder) => void;
   drop: (event: DragEvent, folder: NoteFolder) => void;
+  /** Renames a folder; omitted when the Workspace is read-only. Rejects with the reason. */
+  rename?: (folder: NoteFolder, name: string) => Promise<void>;
+  /** Moves a folder to Trash, with Undo; omitted when the Workspace is read-only. */
+  remove?: (folder: NoteFolder) => void;
 }
 
 /** `top` marks the registered Note Folders, which start open. */
@@ -42,20 +49,34 @@ function NoteFolderBranch({ folder, nav, top }: { folder: NoteFolder; nav: Folde
     .map((item) => ({ id: item.id, name: item.name, path: item.path }));
   const empty = expanded && query.isSuccess && children.length === 0 && !query.hasNextPage;
   const count = nav.counts.get(folder.id) ?? 0;
+  const [renaming, setRenaming] = useState(false);
+  // The registered Note Folders stay put; folders inside them can be renamed and deleted.
+  const { rename, remove } = top ? {} : nav;
   return (
     <li>
-      <div className="notes-folder-row" aria-current={current || undefined}
+      <div className="notes-folder-row" aria-current={current || undefined} data-menu={rename || remove ? true : undefined}
         onDragOver={(event) => nav.dragOver(event, folder)} onDrop={(event) => nav.drop(event, folder)}>
         <button type="button" className="notes-folder-disclosure" aria-expanded={expanded}
           aria-label={(expanded ? 'Collapse ' : 'Expand ') + folder.name} data-empty={empty || undefined}
           onClick={() => nav.toggle(folder, !expanded)}>
           <ChevronRight size={14} aria-hidden="true" />
         </button>
-        <button type="button" className="notes-folder-button" aria-current={current || undefined}
-          aria-description={count === 1 ? '1 note' : `${count} notes`} onClick={() => nav.select(folder)}>
-          <Folder size={15} aria-hidden="true" /><bdi>{folder.name}</bdi>
-          {count > 0 && <span className="notes-count" aria-hidden="true">{count}</span>}
-        </button>
+        {renaming && rename ? <RenameFolder folder={folder} rename={rename} done={() => setRenaming(false)} /> : <>
+          <button type="button" className="notes-folder-button" aria-current={current || undefined}
+            aria-description={count === 1 ? '1 note' : `${count} notes`} onClick={() => nav.select(folder)}>
+            <Folder size={15} aria-hidden="true" /><bdi>{folder.name}</bdi>
+            {count > 0 && <span className="notes-count" aria-hidden="true">{count}</span>}
+          </button>
+          {(rename || remove) && <Menu side="bottom" align="start" label={`Actions for folder ${folder.name}`}
+            trigger={<MenuTrigger render={<IconButton icon={Ellipsis} label="More actions" size={15}
+              aria-label={`Actions for folder ${folder.name}`} className="notes-folder-menu" />} />}>
+            {rename && <MenuItem className="menu-item" onClick={() => setRenaming(true)}>Rename</MenuItem>}
+            {remove && <>
+              <MenuSeparator className="menu-separator" />
+              <MenuItem className="menu-item" data-tone="danger" onClick={() => remove(folder)}>Delete</MenuItem>
+            </>}
+          </Menu>}
+        </>}
       </div>
       {expanded && <div className="notes-branch">
         {query.isError && !query.data && <button type="button" className="secondary-button" onClick={() => void query.refetch()}>
@@ -161,6 +182,18 @@ export function NoteRows({
         }}>
           <div className="notes-list-groups" ref={groups} data-testid="notes-list" data-layout={comfortable ? 'comfortable' : 'compact'}
             onKeyDown={(event) => {
+              // ↑ and ↓ move between notes, Home and End to the first and last;
+              // Enter opens the focused one, as any link does.
+              const step = { ArrowDown: 1, ArrowUp: -1, Home: -Infinity, End: Infinity }[event.key];
+              if (step !== undefined && !event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey
+                && event.target instanceof HTMLElement && event.target.matches('.notes-list-link')) {
+                const links = [...event.currentTarget.querySelectorAll<HTMLElement>('.notes-list-link')];
+                const index = links.indexOf(event.target);
+                const next = links[Math.max(0, Math.min(links.length - 1, Number.isFinite(step) ? index + step : step < 0 ? 0 : links.length - 1))];
+                event.preventDefault();
+                next?.focus();
+                return;
+              }
               // Delete removes the focused row's note; on a Mac keyboard, ⌘⌫ does.
               if (event.key !== 'Delete' && !(event.key === 'Backspace' && event.metaKey)) return;
               // A held key would go on to delete the row that gets focus next.
@@ -198,4 +231,44 @@ function NoteGroup({ id, label, children }: { id: string; label: string; childre
 function folderName(path: string) {
   const parent = path.slice(0, path.lastIndexOf('/'));
   return parent.slice(parent.lastIndexOf('/') + 1);
+}
+
+/** The folder's name as a field, in place, until Enter saves it or Escape puts it back. */
+function RenameFolder({ folder, rename, done }: {
+  folder: NoteFolder; rename: (folder: NoteFolder, name: string) => Promise<void>; done: () => void;
+}) {
+  const [name, setName] = useState(folder.name);
+  const [pending, setPending] = useState(false);
+  const [error, setError] = useState<string>();
+  const cancelled = useRef(false);
+  async function save() {
+    const next = name.trim();
+    if (pending || cancelled.current) return;
+    if (!next || next === folder.name) return done();
+    setPending(true);
+    try {
+      await rename(folder, next);
+      done();
+    } catch (reason) {
+      setError(reason instanceof APIError ? reason.message : 'Could not rename the folder.');
+      setPending(false);
+    }
+  }
+  return (
+    <form className="notes-new-folder-form notes-rename-folder" onSubmit={(event) => { event.preventDefault(); void save(); }}>
+      <Folder size={15} aria-hidden="true" />
+      <input autoFocus aria-label={`Rename folder ${folder.name}`} value={name} maxLength={255} disabled={pending}
+        aria-invalid={error ? true : undefined}
+        onFocus={(event) => event.currentTarget.select()}
+        onChange={(event) => { setName(event.currentTarget.value); setError(undefined); }}
+        onBlur={() => { if (!error) void save(); }}
+        onKeyDown={(event) => {
+          if (event.key !== 'Escape') return;
+          event.preventDefault();
+          cancelled.current = true;
+          done();
+        }} />
+      {error && <p className="notes-new-folder-error" role="alert">{error}</p>}
+    </form>
+  );
 }

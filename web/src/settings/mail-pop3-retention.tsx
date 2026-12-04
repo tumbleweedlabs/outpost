@@ -1,8 +1,9 @@
 import { useQueryClient } from '@tanstack/react-query';
 import { useId, useState } from 'react';
-import { ActionError, SubmitButton, submit, useAction } from '../account/controls';
+import { ActionError, useAction } from '../account/controls';
 import { apiClient } from '../api/client';
 import { APIError, requireData } from '../api/result';
+import { SavedMark } from '../components/ui/switch-row';
 import type { MailAccount } from '../mail/api';
 import { mailAccountsKey } from './mail';
 import './mail-pop3-retention.css';
@@ -25,18 +26,26 @@ export function MailPOP3Retention({ userID, account }: { userID: string; account
   const [pickedRetention, setRetention] = useState<Retention | null>(null);
   const [pickedDays, setDays] = useState<string | null>(null);
   const [pickedTrash, setDeleteOnEmptyTrash] = useState<boolean | null>(null);
-  const [saved, setSaved] = useState(false);
+  const [saves, setSaves] = useState(0);
   const retention = pickedRetention ?? savedRetention;
   const days = pickedDays ?? String(savedDays);
   const deleteOnEmptyTrash = pickedTrash ?? savedDeleteOnEmptyTrash;
-  const unchanged =
-    retention === savedRetention && Number(days) === savedDays && deleteOnEmptyTrash === savedDeleteOnEmptyTrash;
 
-  const save = () => {
-    const parsedDays = Number(days);
-    setSaved(false);
+  /** Saves the choices at once. A day count saves when it is valid and the box loses focus or Enter is pressed. */
+  const save = (next: { retention?: Retention; days?: string; deleteOnEmptyTrash?: boolean }) => {
+    const body = {
+      retention: next.retention ?? retention,
+      days: next.days ?? days,
+      deleteOnEmptyTrash: next.deleteOnEmptyTrash ?? deleteOnEmptyTrash,
+    };
+    const parsedDays = Number(body.days);
+    const validDays = Number.isInteger(parsedDays) && parsedDays >= 1 && parsedDays <= 3650;
+    if (body.retention === savedRetention && body.deleteOnEmptyTrash === savedDeleteOnEmptyTrash &&
+      (body.retention !== 'days' || parsedDays === savedDays)) {
+      return;
+    }
     void action.run(async () => {
-      if (retention === 'days' && !(Number.isInteger(parsedDays) && parsedDays >= 1 && parsedDays <= 3650)) {
+      if (body.retention === 'days' && !validDays) {
         throw new Error('Enter a number of days from 1 to 3650.');
       }
       try {
@@ -44,13 +53,15 @@ export function MailPOP3Retention({ userID, account }: { userID: string; account
           await apiClient.PATCH('/api/v1/mail/accounts/{id}/pop3', {
             params: { path: { id: account.id }, header: { 'If-Match': account.etag } },
             body: {
-              retention,
-              retention_days: retention === 'days' ? parsedDays : savedDays,
-              delete_on_empty_trash: deleteOnEmptyTrash,
+              retention: body.retention,
+              retention_days: body.retention === 'days' ? parsedDays : savedDays,
+              delete_on_empty_trash: body.deleteOnEmptyTrash,
             },
           }),
         );
       } catch (error) {
+        setRetention(null);
+        setDeleteOnEmptyTrash(null);
         if (error instanceof APIError && error.status === 412) {
           await client.invalidateQueries({ queryKey: mailAccountsKey(userID) });
         }
@@ -60,35 +71,28 @@ export function MailPOP3Retention({ userID, account }: { userID: string; account
       setRetention(null);
       setDays(null);
       setDeleteOnEmptyTrash(null);
-      setSaved(true);
+      setSaves((count) => count + 1);
     });
   };
+  const choose = (next: Retention) => {
+    setRetention(next);
+    save({ retention: next });
+  };
+  const name = `pop3_retention-${account.id}`;
 
   return (
     <details className="mail-advanced-disclosure mail-pop3-retention" data-account={account.id}>
       <summary id={headingID}>Mail left on the server</summary>
-      <form className="mail-pop3-retention-body" aria-labelledby={headingID} onSubmit={submit(save)}>
+      <div className="mail-pop3-retention-body" role="group" aria-labelledby={headingID}>
         <fieldset className="mail-pop3-retention-choices" disabled={action.pending} aria-describedby={`${headingID}-help`}>
           <legend className="sr-only">After Outpost downloads a message</legend>
           <label className="mail-pop3-retention-choice">
-            <input
-              type="radio"
-              name="pop3_retention"
-              value="keep"
-              checked={retention === 'keep'}
-              onChange={() => setRetention('keep')}
-            />
+            <input type="radio" name={name} value="keep" checked={retention === 'keep'} onChange={() => choose('keep')} />
             <span>Leave it on the server</span>
           </label>
           <div className="mail-pop3-retention-choice">
-            <input
-              type="radio"
-              id={`${daysID}-radio`}
-              name="pop3_retention"
-              value="days"
-              checked={retention === 'days'}
-              onChange={() => setRetention('days')}
-            />
+            <input type="radio" id={`${daysID}-radio`} name={name} value="days" checked={retention === 'days'}
+              onChange={() => choose('days')} />
             <label htmlFor={`${daysID}-radio`}>Delete it from the server after</label>
             <input
               id={daysID}
@@ -97,22 +101,22 @@ export function MailPOP3Retention({ userID, account }: { userID: string; account
               type="text"
               inputMode="numeric"
               pattern="[0-9]{1,4}"
-              required={retention === 'days'}
               aria-label="Days to keep mail on the server"
               value={days}
-              onChange={(e) => setDays(e.currentTarget.value)}
-              onFocus={() => setRetention('days')}
+              onChange={(e) => { setDays(e.currentTarget.value); setRetention('days'); }}
+              onBlur={() => { if (retention === 'days') save({}); }}
+              onKeyDown={(e) => {
+                if (e.key !== 'Enter') return;
+                e.preventDefault();
+                setRetention('days');
+                save({ retention: 'days' });
+              }}
             />
             <span>days</span>
           </div>
           <label className="mail-pop3-retention-choice">
-            <input
-              type="radio"
-              name="pop3_retention"
-              value="immediate"
-              checked={retention === 'immediate'}
-              onChange={() => setRetention('immediate')}
-            />
+            <input type="radio" name={name} value="immediate" checked={retention === 'immediate'}
+              onChange={() => choose('immediate')} />
             <span>Delete it from the server once downloaded</span>
           </label>
         </fieldset>
@@ -122,7 +126,11 @@ export function MailPOP3Retention({ userID, account }: { userID: string; account
             name="pop3_delete_on_empty_trash"
             checked={deleteOnEmptyTrash}
             disabled={action.pending}
-            onChange={(e) => setDeleteOnEmptyTrash(e.currentTarget.checked)}
+            onChange={(e) => {
+              const next = e.currentTarget.checked;
+              setDeleteOnEmptyTrash(next);
+              save({ deleteOnEmptyTrash: next });
+            }}
           />
           <span>Also delete it from the server when I empty Trash</span>
         </label>
@@ -130,18 +138,9 @@ export function MailPOP3Retention({ userID, account }: { userID: string; account
           Outpost keeps its own copy of every message either way. Leaving mail on the server lets another mail app
           download it too.
         </p>
-        <div className="mail-pop3-retention-actions">
-          <SubmitButton pending={action.pending} disabled={unchanged}>
-            Save
-          </SubmitButton>
-          {saved && unchanged && (
-            <span className="muted" role="status">
-              Saved
-            </span>
-          )}
-        </div>
+        <SavedMark count={saves} />
         <ActionError error={action.error} />
-      </form>
+      </div>
     </details>
   );
 }
