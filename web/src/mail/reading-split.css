@@ -29,7 +29,7 @@
   }
 
   .mail-split[data-layout="right_split"] {
-    grid-template-columns: clamp(16rem, var(--mail-split-size, 23rem), calc(100% - 22rem)) 1px minmax(0, 1fr);
+    grid-template-columns: clamp(16rem, var(--mail-split-size, 20rem), calc(100% - 22rem)) 1px minmax(0, 1fr);
     grid-template-rows: minmax(0, 1fr);
   }
 
@@ -127,14 +127,33 @@
     margin-inline-start: auto;
   }
 
+  /* The list header is a size container: below 26rem the three layout
+     buttons fold into one Layout menu, so the search keeps its room. */
+  .mail-list-pane {
+    container: mail-list / inline-size;
+  }
+
+  .mail-layout-menu {
+    display: none;
+  }
+
+  @container mail-list (width < 26rem) {
+    .mail-layout-picker .mail-layout-options {
+      display: none;
+    }
+
+    .mail-layout-picker .mail-layout-menu {
+      display: inline-flex;
+    }
+  }
+
   .mail-layout-options {
     @apply flex items-center gap-0 rounded-md p-0.5;
     border: 1px solid var(--border-hairline);
   }
 
-  .mail-layout-option {
-    @apply inline-flex size-7 items-center justify-center rounded-sm;
-    color: var(--text-secondary);
+  .mail-layout-option.ui-icon-button {
+    @apply size-6 min-h-6 min-w-6 rounded-sm p-0;
   }
 
   .mail-layout-option:hover {

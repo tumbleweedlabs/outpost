@@ -20,9 +20,15 @@ test('previews a Calendar import, resolves matching UIDs and downloads raw iCale
       ...begin, ...event, 'BEGIN:VEVENT', 'UID:missing-start', 'END:VEVENT', 'END:VCALENDAR', '',
     ].join('\r\n')),
   };
-  const open = page.getByRole('button', { name: 'Import events', exact: true });
+  const open = page.getByRole('button', { name: 'Manage calendars', exact: true });
   const dialog = page.getByRole('dialog', { name: 'Import calendar events' });
+  const openImport = async () => {
+    await open.click();
+    await page.getByRole('menuitem', { name: 'Import events', exact: true }).click();
+  };
   await open.press('Enter');
+  await expect(page.getByRole('menuitem', { name: 'Import events', exact: true })).toBeFocused();
+  await page.keyboard.press('Enter');
   await expect(dialog.getByLabel('iCalendar file')).toBeFocused();
   await dialog.getByLabel('iCalendar file').setInputFiles(file);
   await dialog.getByLabel('New calendar name').fill('Workshops');
@@ -39,33 +45,35 @@ test('previews a Calendar import, resolves matching UIDs and downloads raw iCale
 
   const imported = page.getByRole('button', { name: 'Imported workshop', exact: true });
   await expect(imported).toHaveCount(2);
+  await page.getByRole('button', { name: 'Options for Workshops', exact: true }).click();
   const [calendar] = await Promise.all([
     page.waitForEvent('download'),
-    page.getByRole('link', { name: 'Export Workshops', exact: true }).click(),
+    page.getByRole('menuitem', { name: 'Export events', exact: true }).click(),
   ]);
   expect(calendar.suggestedFilename()).toBe('calendar.ics');
   expect(await readFile((await calendar.path())!, 'utf8')).toBe(calendarBytes);
 
   await imported.first().click();
+  await page.getByRole('button', { name: 'More event actions' }).click();
   const [series] = await Promise.all([
     page.waitForEvent('download'),
-    page.getByRole('link', { name: 'Export series' }).click(),
+    page.getByRole('menuitem', { name: 'Export series' }).click(),
   ]);
   expect(series.suggestedFilename()).toBe('event.ics');
   expect(await readFile((await series.path())!, 'utf8')).toBe(calendarBytes);
   await page.keyboard.press('Escape');
 
-  await open.click();
+  await openImport();
   await expect(dialog.getByLabel('iCalendar file')).toBeFocused();
   await page.keyboard.press('Escape');
   await expect(dialog).toBeHidden();
   await expect(open).toBeFocused();
-  await open.click();
+  await openImport();
   await dialog.getByRole('button', { name: 'Cancel' }).click();
   await expect(dialog).toBeHidden();
   await expect(open).toBeFocused();
 
-  await open.click();
+  await openImport();
   await dialog.getByLabel('iCalendar file').setInputFiles(file);
   await dialog.getByLabel('Destination calendar').selectOption({ label: 'Workshops' });
   await dialog.getByRole('button', { name: 'Preview import' }).click();
@@ -77,7 +85,7 @@ test('previews a Calendar import, resolves matching UIDs and downloads raw iCale
   await expect(open).toBeFocused();
   await expect(imported).toHaveCount(2);
 
-  await open.click();
+  await openImport();
   await dialog.getByLabel('iCalendar file').setInputFiles({
     ...file, buffer: Buffer.from(calendarBytes.replace('Imported workshop', 'Updated workshop')),
   });
@@ -90,7 +98,7 @@ test('previews a Calendar import, resolves matching UIDs and downloads raw iCale
   await expect(imported).toHaveCount(0);
   await expect(page.getByRole('button', { name: 'Updated workshop', exact: true })).toHaveCount(2);
 
-  await open.click();
+  await openImport();
   await dialog.getByLabel('iCalendar file').setInputFiles(file);
   await dialog.getByRole('button', { name: 'Preview import' }).click();
   await dialog.getByLabel('Matching events').selectOption({ label: 'Import as duplicates' });

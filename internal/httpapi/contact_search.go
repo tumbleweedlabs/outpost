@@ -32,6 +32,7 @@ type contactSearchHit struct {
 	ID            string               `json:"id"`
 	AddressBookID string               `json:"address_book_id"`
 	AddressBook   string               `json:"address_book"`
+	Organization  string               `json:"organization" doc:"The Contact's company, or empty, so a hit can show it as the Contact list does."`
 	NameHighlight fts.HighlightedText  `json:"name_highlight"`
 	Snippet       *fts.HighlightedText `json:"snippet,omitempty"`
 	Emails        []string             `json:"emails" nullable:"false" doc:"The Contact's usable email addresses in card order, without duplicates."`
@@ -139,7 +140,7 @@ WHERE contacts_fts MATCH ? AND c.workspace_id = ?`
 		// Target user fields explicitly. Automatic snippet selection can
 		// pick the Workspace token because it is also part of MATCH.
 		query := `WITH matched AS (
-SELECT c.id, b.id AS book_id, b.name AS book_name, contacts_fts.display_name, contacts_fts.emails AS email_list,
+SELECT c.id, b.id AS book_id, b.name AS book_name, c.organization, contacts_fts.display_name, contacts_fts.emails AS email_list,
     CASE WHEN ?1 THEN bm25(contacts_fts, 0, 0, 12, 5, 5, 4, 4, 3, 3, 1) ELSE 0 END AS score,
     highlight(contacts_fts, 2, ?2, ?3) AS name_marked,
     CASE WHEN ?1 THEN snippet(contacts_fts, 3, ?2, ?3, '…', 20) ELSE '' END AS aliases,
@@ -151,7 +152,7 @@ SELECT c.id, b.id AS book_id, b.name AS book_name, contacts_fts.display_name, co
     CASE WHEN ?1 THEN snippet(contacts_fts, 9, ?2, ?3, '…', 20) ELSE '' END AS notes
 ` + fromWhere + `
 )
-SELECT id, book_id, book_name, display_name, email_list, score, name_marked, aliases, emails, phones, org_title, groups, categories, notes FROM matched`
+SELECT id, book_id, book_name, organization, display_name, email_list, score, name_marked, aliases, emails, phones, org_title, groups, categories, notes FROM matched`
 		hasTerms := len(positive) != 0
 		args = append([]any{hasTerms, fts.HighlightStart, fts.HighlightEnd}, args...)
 		if in.Cursor != "" {
@@ -168,7 +169,7 @@ SELECT id, book_id, book_name, display_name, email_list, score, name_marked, ali
 		for rows.Next() {
 			var row rankedHit
 			var name, emailList, marked, aliases, emails, phones, orgTitle, groups, categories, notes string
-			if err := rows.Scan(&row.hit.ID, &row.hit.AddressBookID, &row.hit.AddressBook, &name, &emailList, &row.rank, &marked, &aliases, &emails, &phones, &orgTitle, &groups, &categories, &notes); err != nil {
+			if err := rows.Scan(&row.hit.ID, &row.hit.AddressBookID, &row.hit.AddressBook, &row.hit.Organization, &name, &emailList, &row.rank, &marked, &aliases, &emails, &phones, &orgTitle, &groups, &categories, &notes); err != nil {
 				return err
 			}
 			row.hit.NameHighlight = fts.Highlights(marked, name)

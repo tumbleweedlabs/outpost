@@ -4,9 +4,12 @@ import (
 	"errors"
 	"path/filepath"
 	"testing"
+	"time"
 
+	"github.com/tumbleweedlabs/outpost/internal/config"
 	"github.com/tumbleweedlabs/outpost/internal/crypto"
 	"github.com/tumbleweedlabs/outpost/internal/db"
+	"github.com/tumbleweedlabs/outpost/internal/db/sqlcgen"
 )
 
 func TestResetUnreadableKeepsDEKsWrappedBySurvivingKeys(t *testing.T) {
@@ -72,5 +75,54 @@ func TestResetUnreadableKeepsDEKsWrappedBySurvivingKeys(t *testing.T) {
 	result, err = crypto.ResetUnreadableOffline(ctx, store, recovered.Ring())
 	if err != nil || result != (crypto.RecoveryResult{}) {
 		t.Fatalf("repeat recovery should be a no-op, got %+v, err %v", result, err)
+	}
+}
+
+// TestResetUnreadableHoldsBackOIDCUntilTested: recovery deletes an OIDC client
+// secret it can no longer read, so the sign-in button waits for the Admin's
+// next passing test sign-in.
+func TestResetUnreadableHoldsBackOIDCUntilTested(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	store := openTestDB(t)
+	lock, err := db.LockDataDir(filepath.Dir(store.DBPath()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lock.Close()
+	newService := func(keyRing string) *crypto.Service {
+		t.Helper()
+		ring, err := crypto.ParseKeyRing(keyRing)
+		if err != nil {
+			t.Fatal(err)
+		}
+		svc, err := crypto.NewService(store, ring, nil)
+		if err != nil {
+			ring.Zeroize()
+			t.Fatal(err)
+		}
+		t.Cleanup(svc.Close)
+		return svc
+	}
+
+	old := newService("lost:" + randomKeyBase64(t))
+	secret, err := old.EncryptForInstance(ctx, "oidc_provider", "auth.oidc.client_secret", []byte("example secret"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := db.FormatTime(time.Now())
+	for key, value := range map[string]string{"auth.oidc.issuer": "https://id.example.test", "auth.oidc.client_secret": secret} {
+		if err := store.WriteQueries().UpsertSetting(ctx, sqlcgen.UpsertSettingParams{Key: key, Value: value, UpdatedAt: now}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	recovered := newService("lost:" + randomKeyBase64(t))
+	result, err := crypto.ResetUnreadableOffline(ctx, store, recovered.Ring())
+	if err != nil || !result.OIDCClientSecret {
+		t.Fatalf("recovery cleared the OIDC secret %v: %v", result.OIDCClientSecret, err)
+	}
+	awaiting, err := store.Queries().GetSetting(ctx, config.OIDCAwaitingTestKey)
+	if err != nil || awaiting.Value != "true" {
+		t.Fatalf("awaiting-test record after recovery: %+v, %v", awaiting, err)
 	}
 }

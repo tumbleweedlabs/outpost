@@ -97,15 +97,17 @@ function OutboxRow({ userID, entry }: { userID: string; entry: OutboxEntry }) {
 
 // The Outbox fills the work surface with the messages still waiting to
 // leave. A failed one stays here until the User retries, edits or discards it.
-export function OutboxView({ userID }: { userID: string }) {
+export function OutboxView({ userID, search, mailboxes }: { userID: string; search?: ReactNode; mailboxes?: ReactNode }) {
   const entries = useOutbox(userID).data ?? [];
   return (
     <section className="mail-list-pane outbox-pane" aria-label="Outbox" data-testid="mail-outbox">
       <header className="mail-list-header">
+        {mailboxes}
         <div className="mail-list-title">
           <h2>Outbox</h2>
           <span className="mail-list-count">{entries.length}</span>
         </div>
+        {search && <div className="mail-list-search-slot">{search}</div>}
       </header>
       <div className="outbox-scroll">
         {entries.length === 0 ? (

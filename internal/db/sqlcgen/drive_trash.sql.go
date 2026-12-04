@@ -103,7 +103,8 @@ const listDriveTrash = `-- name: ListDriveTrash :many
 SELECT item_id, original_path, kind, size_bytes, expires_at FROM drive_trash_items
 WHERE workspace_id = ?1 AND state = 'ready' AND expires_at > ?2
 AND (expires_at, item_id) > (?3, CAST(?4 AS TEXT))
-ORDER BY expires_at, item_id LIMIT ?5
+AND (CAST(?5 AS TEXT) = '' OR (original_path >= ?5 AND original_path < CAST(?6 AS TEXT)))
+ORDER BY expires_at, item_id LIMIT ?7
 `
 
 type ListDriveTrashParams struct {
@@ -111,6 +112,8 @@ type ListDriveTrashParams struct {
 	Now         int64  `json:"now"`
 	AfterExpiry int64  `json:"after_expiry"`
 	AfterID     string `json:"after_id"`
+	UnderStart  string `json:"under_start"`
+	UnderEnd    string `json:"under_end"`
 	PageSize    int64  `json:"page_size"`
 }
 
@@ -128,6 +131,8 @@ func (q *Queries) ListDriveTrash(ctx context.Context, arg ListDriveTrashParams) 
 		arg.Now,
 		arg.AfterExpiry,
 		arg.AfterID,
+		arg.UnderStart,
+		arg.UnderEnd,
 		arg.PageSize,
 	)
 	if err != nil {

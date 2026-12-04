@@ -1,3 +1,4 @@
+import { createHmac } from 'node:crypto';
 import { execFile, spawn } from 'node:child_process';
 import { request } from 'node:http';
 import { createServer } from 'node:https';
@@ -11,6 +12,7 @@ import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { expect, test as base, type BrowserContext, type Locator, type Page } from '@playwright/test';
 import type { components } from '../src/api/schema';
+import { startFakeOIDC, type FakeOIDCProvider } from './fake-oidc';
 
 const binary = fileURLToPath(new URL('../../outpost', import.meta.url));
 const fakeMailBinary = fileURLToPath(new URL('../../outpost-fakemail', import.meta.url));
@@ -73,8 +75,11 @@ export const test = base.extend<{
   driveArchiveMaxEntries: number | null; managedStorageSlug: string | null;
   driveMaxSimpleUploadBytes: number | null; driveTUSChunkBytes: number | null;
   fakeMailSMTPMaxMessageBytes: number | null; fakeMailSMTPAllowNoAuth: boolean; fakeMail: FakeMailServer;
+  oidcProvider: boolean; idp: FakeOIDCProvider | null;
 }>({
   httpsProxy: [false, { option: true }],
+  /** Starts a fake OpenID provider, `idp`, that the Instance trusts. */
+  oidcProvider: [false, { option: true }],
   driveSeed: [null, { option: true }],
   driveArchiveMaxEntries: [null, { option: true }],
   managedStorageSlug: [null, { option: true }],
@@ -90,7 +95,16 @@ export const test = base.extend<{
       await rm(dataDir, { force: true, recursive: true });
     }
   },
-  origin: async ({ httpsProxy, dataDir, driveSeed, driveArchiveMaxEntries, managedStorageSlug, driveMaxSimpleUploadBytes, driveTUSChunkBytes }, use, testInfo) => {
+  idp: async ({ oidcProvider, dataDir }, use) => {
+    if (!oidcProvider) return use(null);
+    const provider = await startFakeOIDC(dataDir);
+    try {
+      await use(provider);
+    } finally {
+      await provider.close();
+    }
+  },
+  origin: async ({ httpsProxy, dataDir, driveSeed, driveArchiveMaxEntries, managedStorageSlug, driveMaxSimpleUploadBytes, driveTUSChunkBytes, idp }, use, testInfo) => {
     const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith('OUTPOST_')));
     const instanceEnv = {
       ...env,
@@ -132,6 +146,8 @@ export const test = base.extend<{
         ...(managedStorageSlug ? { OUTPOST_WORKSPACE_LOCAL_ROOTS: JSON.stringify({ [managedStorageSlug]: '' }) } : {}),
         ...(driveMaxSimpleUploadBytes === null ? {} : { OUTPOST_DRIVE_MAX_SIMPLE_UPLOAD_BYTES: String(driveMaxSimpleUploadBytes) }),
         ...(driveTUSChunkBytes === null ? {} : { OUTPOST_DRIVE_TUS_CHUNK_BYTES: String(driveTUSChunkBytes) }),
+        // Go on Linux reads trusted roots from here, so the Instance trusts the fake provider.
+        ...(idp ? { SSL_CERT_FILE: idp.certPath } : {}),
       },
       stdio: ['ignore', 'pipe', 'pipe'],
     });
@@ -582,4 +598,106 @@ export function previewPDF(): Buffer {
   });
   const size = objects.length + 1;
   return Buffer.from(pdf + `xref\n0 ${size}\n0000000000 65535 f \n${offsets.join('')}trailer\n<< /Size ${size} /Root 1 0 R >>\nstartxref\n${pdf.length}\n%%EOF\n`);
+}
+
+/** Opens a User's details sheet from Admin → Users & invites. */
+export async function openAdminUser(page: Page, email: string) {
+  if (!new URL(page.url()).pathname.startsWith('/admin')) await page.goto('/admin/users');
+  const sheet = page.getByTestId('admin-user-sheet');
+  if (await sheet.isVisible()) {
+    await sheet.getByRole('button', { name: 'Close' }).click();
+    await expect(sheet).toHaveCount(0);
+  }
+  await page.getByTestId('admin-user-row').filter({ hasText: email }).getByRole('link').click();
+  await expect(sheet).toContainText(email);
+  return sheet;
+}
+
+/**
+ * Opens Settings -> Calendar & contacts and its Add account dialog (from the
+ * empty state or the Add menu).
+ */
+export async function openAddCalendarAccount(page: Page) {
+  await openSyncAdd(page, 'Account…', 'Add account');
+  return page.getByRole('dialog', { name: 'Add account' });
+}
+
+/** Picks a provider tile in the Add account dialog, from the tiles or after "Change provider". */
+export async function pickCalendarProvider(page: Page, name: string) {
+  const dialog = page.getByRole('dialog', { name: 'Add account' });
+  const change = dialog.getByRole('button', { name: 'Change provider' });
+  if (await change.isVisible()) await change.click();
+  await dialog.getByTestId('sync-provider-picker').getByRole('button', { name: new RegExp('^' + name + ' ') }).click();
+  await expect(dialog.getByRole('heading', { name, exact: true })).toBeVisible();
+}
+
+/** Opens Settings -> Calendar & contacts' Subscribe to a calendar dialog. */
+export async function openSubscribeToCalendar(page: Page) {
+  await openSyncAdd(page, 'Calendar subscription…', 'Subscribe to a calendar');
+  return page.getByRole('dialog', { name: 'Subscribe to a calendar' });
+}
+
+async function openSyncAdd(page: Page, menuItem: string, emptyButton: string) {
+  if (!new URL(page.url()).pathname.endsWith('/settings/calendar-contacts')) await page.goto('/settings/calendar-contacts');
+  const menu = page.getByTestId('sync-add');
+  const empty = page.getByTestId('sync-empty').getByRole('button', { name: emptyButton });
+  await expect(menu.or(empty)).toBeVisible();
+  if (await menu.isVisible()) {
+    await menu.click();
+    await page.getByRole('menuitem', { name: menuItem }).click();
+  } else {
+    await empty.click();
+  }
+}
+
+/** Opens one account or subscription's page under Settings -> Calendar & contacts. */
+export async function openCalendarConnection(page: Page, name: string) {
+  if (!new URL(page.url()).pathname.endsWith('/settings/calendar-contacts')) await page.goto('/settings/calendar-contacts');
+  await page.getByRole('link', { name, exact: true }).click();
+  const article = page.getByRole('article', { name, exact: true });
+  await expect(article).toBeVisible();
+  return article;
+}
+
+/** Opens one provider's card on Admin -> Connected accounts. */
+export async function openProviderCard(page: Page, title: string) {
+  await page.goto('/admin/connected-accounts');
+  const card = page.getByRole('article', { name: title, exact: true });
+  await expect(card).toBeVisible();
+  return card;
+}
+
+/**
+ * Starts setting up a provider's sign-in from its card: checks the redirect
+ * URL step, goes on to the details step and returns the dialog.
+ */
+export async function setUpProvider(page: Page, title: string) {
+  const card = await openProviderCard(page, title);
+  await card.getByRole('button', { name: 'Set up ' + title }).click();
+  const dialog = page.getByTestId('provider-setup-dialog');
+  await expect(dialog.getByText('Step 1 of 2')).toBeVisible();
+  await expect(dialog.getByLabel('Redirect URL')).toHaveValue(/\/api\/v1\/sync\/oauth\/callback$/);
+  await dialog.getByRole('button', { name: 'Next' }).click();
+  await expect(dialog.getByText('Step 2 of 2')).toBeVisible();
+  return { card, dialog };
+}
+
+// Outpost accepts the adjacent time steps. Use the next step for login so the
+// enrollment code isn't reused and the smoke never has to wait for a rollover.
+export const timeStep = () => Math.floor(Date.now() / 30_000);
+
+/** A TOTP code for an unpadded base32 secret at a 30-second step. */
+export function totp(secret: string, step: number) {
+  const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
+  const bits = Array.from(secret, (char) => {
+    const digit = alphabet.indexOf(char);
+    if (digit < 0) throw new Error('Expected an unpadded base32 enrollment secret');
+    return digit.toString(2).padStart(5, '0');
+  }).join('');
+  const key = Buffer.from((bits.match(/.{8}/g) ?? []).map((byte) => parseInt(byte, 2)));
+  const counter = Buffer.alloc(8);
+  counter.writeBigUInt64BE(BigInt(step));
+  const digest = createHmac('sha1', key).update(counter).digest();
+  const offset = digest.readUInt8(digest.length - 1) & 15;
+  return ((digest.readUInt32BE(offset) & 0x7fff_ffff) % 1_000_000).toString().padStart(6, '0');
 }

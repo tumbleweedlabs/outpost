@@ -1,0 +1,184 @@
+import { useMutation, useQueryClient } from '@tanstack/react-query';
+import { BookUser, Check, Ellipsis, Plus } from 'lucide-react';
+import { useId, useRef, useState, type FormEvent } from 'react';
+import { apiClient } from '../api/client';
+import { checkResponse, requireData } from '../api/result';
+import { ConfirmDialog } from '../components/ui/confirm-dialog';
+import { Dialog } from '../components/ui/dialog';
+import { IconButton } from '../components/ui/icon-button';
+import { Menu, MenuCheckboxIndicator, MenuCheckboxItem, MenuItem, MenuLinkItem, MenuSeparator, MenuTrigger } from '../components/ui/menu';
+import { showToast } from '../components/ui/toast';
+import { newIdempotencyKey } from '../notes/api';
+import type { AddressBook } from './contact-bulk-dialog';
+import { ContactGroupSidebar } from './contact-groups';
+import { useHeldCount } from './held-deletes';
+
+type BookDialog = { kind: 'create' } | { kind: 'rename' | 'delete'; book: AddressBook };
+
+export function contactCount(n: number) {
+  return n === 1 ? '1 contact' : `${n} contacts`;
+}
+
+// AddressBookSidebar lists the Address Books with their counts. The open
+// book shows its Groups under it. Each book's ⋯ menu holds the actions that
+// used to sit open in the sidebar: rename, DAV visibility, export, delete.
+export function AddressBookSidebar({ userID, books, activeBook, groupID, busy, moreBooks, select, addMembers, created, deleted }: {
+  userID: string;
+  books: AddressBook[];
+  activeBook: string;
+  groupID: string;
+  busy: boolean;
+  moreBooks?: { load: () => void; pending: boolean };
+  /** Opens a book, or one of its Groups. */
+  select: (groupID: string, bookID: string) => void;
+  addMembers: (groupID: string) => void;
+  created: (bookID: string) => void;
+  deleted: (bookID: string) => void;
+}) {
+  const cache = useQueryClient();
+  const root = ['contacts', userID];
+  const [dialog, setDialog] = useState<BookDialog>();
+  // The checkbox shows the requested state until the list refreshes.
+  const [exposing, setExposing] = useState<{ id: string; exposed: boolean }>();
+  const exposure = useMutation({
+    mutationFn: async ({ id, exposed }: { id: string; exposed: boolean }) => requireData(await apiClient.POST('/api/v1/address-books/{id}/dav-exposure', {
+      params: { path: { id } }, body: { dav_exposed: exposed },
+    })),
+    onSuccess: (book) => {
+      showToast({ message: book.dav_exposed ? `${book.name} is shown to DAV clients` : `${book.name} is hidden from DAV clients` });
+      return Promise.all([
+        cache.invalidateQueries({ queryKey: [...root, 'books'] }),
+        cache.invalidateQueries({ queryKey: ['calendar', userID, 'sync-connections'] }),
+      ]);
+    },
+    onError: (error) => showToast({ message: 'Could not change DAV visibility', detail: error.message, tone: 'error' }),
+    onSettled: () => setExposing(undefined),
+  });
+  const remove = useMutation({
+    mutationFn: async (book: AddressBook) => checkResponse(await apiClient.DELETE('/api/v1/address-books/{id}', {
+      params: { path: { id: book.id } },
+    })),
+    onSuccess: async (_, book) => {
+      setDialog(undefined);
+      deleted(book.id);
+      showToast({ message: `Deleted ${book.name}` });
+      await cache.invalidateQueries({ queryKey: root });
+    },
+  });
+  const headingID = useId();
+  const listID = useId();
+  const heldCount = useHeldCount();
+  return (
+    <div className="contacts-books">
+      <div className="contacts-nav-heading">
+        <h2 id={headingID}>Address Books</h2>
+        <IconButton icon={Plus} label="New address book" disabled={busy} onClick={() => setDialog({ kind: 'create' })} />
+      </div>
+      <nav aria-labelledby={headingID}>
+        <ul className="contacts-nav-list">
+          {books.map((book) => {
+            const open = book.id === activeBook;
+            const local = !book.sync_connection_id;
+            const exposed = exposing?.id === book.id ? exposing.exposed : book.dav_exposed;
+            const count = Math.max(0, book.contact_count - heldCount('book:' + book.id));
+            return (
+              <li key={book.id}>
+                <div className="contacts-nav-row">
+                  <button type="button" className="contacts-nav-item"
+                    aria-current={open && !groupID ? 'true' : undefined} aria-expanded={open} disabled={busy}
+                    aria-describedby={`${listID}-${book.id}`} onClick={() => select('', book.id)}>
+                    <BookUser size={16} aria-hidden="true" />
+                    <span className="contacts-nav-label">{book.name}{!book.writable && <small> · Read only</small>}</span>
+                    {/* Read as the button's description, so its name stays the book's name. */}
+                    <span className="contacts-nav-count" aria-hidden="true">
+                      <span className="sr-only" id={`${listID}-${book.id}`}>{contactCount(count)}</span>
+                      {count}
+                    </span>
+                  </button>
+                  <Menu side="bottom" trigger={<MenuTrigger className="ui-icon-button contacts-nav-more" aria-label={'More actions for ' + book.name}>
+                    <Ellipsis size={16} aria-hidden="true" />
+                  </MenuTrigger>}>
+                    {local && <MenuItem className="menu-item" disabled={busy} onClick={() => setDialog({ kind: 'rename', book })}>Rename…</MenuItem>}
+                    <MenuCheckboxItem className="menu-item" checked={exposed} disabled={busy || exposure.isPending}
+                      onCheckedChange={(checked) => {
+                        const next = { id: book.id, exposed: checked };
+                        setExposing(next);
+                        exposure.mutate(next);
+                      }}>
+                      <span className="menu-check"><MenuCheckboxIndicator><Check size={15} aria-hidden="true" /></MenuCheckboxIndicator></span>
+                      Show {book.name} to DAV clients
+                    </MenuCheckboxItem>
+                    <MenuLinkItem className="menu-item" href={`/api/v1/address-books/${book.id}/export`} download>
+                      Export as vCard
+                    </MenuLinkItem>
+                    {local && <>
+                      <MenuSeparator className="menu-separator" />
+                      <MenuItem className="menu-item" data-tone="danger" disabled={busy}
+                        onClick={() => { remove.reset(); setDialog({ kind: 'delete', book }); }}>Delete…</MenuItem>
+                    </>}
+                  </Menu>
+                </div>
+                {open && <ContactGroupSidebar scope={{ userID, bookID: book.id }} groupID={groupID} disabled={busy} readOnly={!book.writable}
+                  synced={!!book.sync_connection_id} select={(id) => select(id, book.id)} addMembers={addMembers} />}
+              </li>
+            );
+          })}
+        </ul>
+      </nav>
+      {moreBooks && <button type="button" className="secondary-button" disabled={moreBooks.pending} onClick={moreBooks.load}>More Address Books</button>}
+      {dialog && dialog.kind !== 'delete' && <BookNameDialog userID={userID} book={dialog.kind === 'rename' ? dialog.book : undefined}
+        close={() => setDialog(undefined)} saved={(book) => {
+          setDialog(undefined);
+          if (dialog.kind === 'create') created(book.id);
+        }} />}
+      {dialog?.kind === 'delete' && <ConfirmDialog title={`Delete ${dialog.book.name}?`} confirmLabel="Delete address book" destructive
+        message="Every contact and group in it is deleted too, here and on every device that syncs it."
+        onConfirm={() => remove.mutate(dialog.book)} pending={remove.isPending} error={remove.error?.message}
+        close={() => setDialog(undefined)} testID="delete-address-book" />}
+    </div>
+  );
+}
+
+function BookNameDialog({ userID, book, close, saved }: {
+  userID: string; book?: AddressBook; close: () => void; saved: (book: AddressBook) => void;
+}) {
+  const cache = useQueryClient();
+  const field = useRef<HTMLInputElement>(null);
+  const key = useRef<{ name: string; key: string }>(undefined);
+  const fieldID = useId();
+  const save = useMutation({
+    mutationFn: async (name: string) => {
+      if (book) {
+        return requireData(await apiClient.PATCH('/api/v1/address-books/{id}', { params: { path: { id: book.id } }, body: { name } }));
+      }
+      if (key.current?.name !== name) key.current = { name, key: newIdempotencyKey() };
+      return requireData(await apiClient.POST('/api/v1/address-books', { body: { name }, headers: { 'Idempotency-Key': key.current.key } }));
+    },
+    onSuccess: async (result) => {
+      saved(result);
+      await cache.invalidateQueries({ queryKey: ['contacts', userID, 'books'] });
+    },
+  });
+  function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const name = field.current?.value.trim() ?? '';
+    if (name && !save.isPending) save.mutate(name);
+  }
+  return (
+    <Dialog title={book ? 'Rename address book' : 'New address book'} testID="address-book-dialog" variant="account"
+      initialFocus={field} close={() => { if (!save.isPending) close(); }}>
+      <form className="account-form" onSubmit={submit}>
+        <div className="account-field">
+          <label htmlFor={fieldID}>Name</label>
+          <input id={fieldID} ref={field} required maxLength={128} autoComplete="off" defaultValue={book?.name}
+            disabled={save.isPending} />
+        </div>
+        {save.error && <p role="alert">{save.error.message}</p>}
+        <div className="account-actions">
+          <button type="button" className="secondary-button" disabled={save.isPending} onClick={close}>Cancel</button>
+          <button type="submit" className="primary-button" disabled={save.isPending}>{book ? 'Save name' : 'Create address book'}</button>
+        </div>
+      </form>
+    </Dialog>
+  );
+}

@@ -7,30 +7,28 @@ test('creates, reads, edits and deletes a local Contact', async ({ page }) => {
   await page.getByRole('button', { name: 'Create admin', exact: true }).click();
   await expect(page.getByTestId('workspace-shell')).toBeVisible();
   await page.goto('/contacts');
-  await page.getByLabel('Address Book name').fill('Friends');
-  await page.getByRole('button', { name: 'Create Address Book' }).click();
-  await page.getByRole('button', { name: 'New Contact' }).click();
+  await page.getByRole('button', { name: 'New address book' }).click();
+  await page.getByRole('dialog', { name: 'New address book' }).getByLabel('Name').fill('Friends');
+  await page.getByRole('button', { name: 'Create address book' }).click();
+  await page.getByRole('button', { name: 'New contact' }).first().click();
   await page.getByLabel('First name').fill('Ada');
   await page.getByLabel('Last name').fill('Lovelace');
-  await page.getByRole('button', { name: 'Add detail' }).click();
-  await page.getByLabel('Label', { exact: true }).fill('Personal');
-  await page.getByLabel('Email', { exact: true }).fill('ada&friends@example.test');
-  await page.getByLabel('Detail type').selectOption('ADR');
-  await page.getByRole('button', { name: 'Add detail' }).click();
+  await page.getByLabel('Email label').first().fill('Personal');
+  await page.getByLabel('Email', { exact: true }).first().fill('ada&friends@example.test');
+  await page.getByRole('button', { name: 'Add address' }).click();
   await page.getByLabel('Street address').fill('1 Main St\nSuite 2');
   await page.getByLabel('City').fill('Springfield');
-  await page.getByLabel('Detail type').selectOption('NOTE');
-  await page.getByRole('button', { name: 'Add detail' }).click();
+  await page.getByRole('button', { name: 'Add note' }).click();
   await page.getByLabel('Note', { exact: true }).fill('Literal <strong>text</strong>');
-  await page.getByRole('button', { name: 'Save Contact' }).click();
+  await page.getByRole('button', { name: 'Save', exact: true }).click();
   await expect(page.getByRole('heading', { name: 'Ada Lovelace' })).toBeVisible();
   await page.reload();
   await page.getByRole('button', { name: 'Ada Lovelace' }).click();
   await page.setViewportSize({ width: 640, height: 900 });
   await expect(page.getByRole('button', { name: 'Back to Contacts' })).toBeVisible();
-  await page.getByRole('button', { name: 'Edit Contact' }).click();
+  await page.getByRole('button', { name: 'Edit', exact: true }).click();
   await page.getByLabel('First name').fill('Augusta Ada');
-  await page.getByRole('button', { name: 'Save Contact' }).click();
+  await page.getByRole('button', { name: 'Save', exact: true }).click();
   await expect(page.getByRole('heading', { name: 'Augusta Ada Lovelace' })).toBeVisible();
   await expect(page.getByText('Email · Personal')).toBeVisible();
   // The address opens Outpost's composer, not another mail app.
@@ -40,8 +38,9 @@ test('creates, reads, edits and deletes a local Contact', async ({ page }) => {
   await compose.getByRole('button', { name: 'Discard draft' }).click();
   await expect(compose).toHaveCount(0);
   await expect(page.getByText('1 Main St Suite 2 Springfield')).toBeVisible();
-  const viewVCard = page.getByRole('button', { name: 'View raw vCard' });
-  await viewVCard.click();
+  const more = page.getByRole('button', { name: 'Actions for this contact' });
+  await more.click();
+  await page.getByRole('menuitem', { name: 'View raw vCard' }).click();
   const vCardDialog = page.getByRole('dialog', { name: 'Raw vCard' });
   const source = vCardDialog.getByRole('region', { name: 'vCard source' });
   await expect(source).toContainText('FN:Augusta Ada Lovelace');
@@ -50,9 +49,14 @@ test('creates, reads, edits and deletes a local Contact', async ({ page }) => {
   await expect(source.locator('strong')).toHaveCount(0);
   await page.keyboard.press('Escape');
   await expect(vCardDialog).toBeHidden();
-  await expect(viewVCard).toBeFocused();
-  await page.getByRole('button', { name: 'Delete Contact' }).click();
-  await page.getByRole('button', { name: 'Confirm deletion' }).click();
+  await expect(more).toBeFocused();
+  await more.click();
+  await page.getByRole('menuitem', { name: 'Delete' }).click();
+  await expect(page.getByText('No contacts in this Address Book')).toBeVisible();
+  const deleted = page.waitForResponse((response) => response.request().method() === 'DELETE');
+  await page.getByTestId('toast').filter({ hasText: 'Deleted Augusta Ada Lovelace' }).getByRole('button', { name: 'Dismiss notice' }).click();
+  expect((await deleted).ok()).toBe(true);
+  await page.reload();
   await expect(page.getByText('No contacts in this Address Book')).toBeVisible();
 });
 
@@ -94,15 +98,15 @@ test('crops, replaces, and removes a Contact photo', async ({ page, context, ori
     }).toBe(true);
   };
 
-  await page.getByRole('button', { name: 'New Contact' }).click();
+  await page.getByRole('button', { name: 'New Contact' }).first().click();
   await detail.getByLabel('First name').fill('Ada');
   await detail.getByLabel('Last name').fill('Lovelace');
-  await detail.getByLabel('Upload photo').setInputFiles(await imageFile('#ff0000', '#0000ff'));
+  await detail.getByLabel('Add photo').setInputFiles(await imageFile('#ff0000', '#0000ff'));
   await expect(crop).toBeVisible();
   await crop.getByLabel('Horizontal position').press('End');
   await crop.getByLabel('Zoom').press('ArrowRight');
   await crop.getByRole('button', { name: 'Use crop' }).click();
-  await detail.getByRole('button', { name: 'Save Contact' }).click();
+  await detail.getByRole('button', { name: 'Save', exact: true }).click();
   await expect(detail.getByRole('heading', { name: 'Ada Lovelace' })).toBeVisible();
   const row = list.getByRole('button', { name: 'Ada Lovelace' });
   await checkPixel(portrait, [0, 0, 255]);
@@ -114,7 +118,7 @@ test('crops, replaces, and removes a Contact photo', async ({ page, context, ori
   await page.reload();
   await row.click();
   await checkPixel(portrait, [0, 0, 255]);
-  await detail.getByRole('button', { name: 'Edit Contact' }).click();
+  await detail.getByRole('button', { name: 'Edit', exact: true }).click();
   await detail.getByLabel('Replace photo').setInputFiles({
     name: 'broken.png', mimeType: 'image/png', buffer: Buffer.from('invalid image data'),
   });
@@ -126,12 +130,12 @@ test('crops, replaces, and removes a Contact photo', async ({ page, context, ori
   await detail.getByLabel('Replace photo').setInputFiles(oversized);
   await expect(detail.getByRole('alert')).toContainText('40 megapixels');
   await checkPixel(portrait, [0, 0, 255]);
-  await detail.getByLabel('Organization').fill('Analytical Engine');
-  await detail.getByRole('button', { name: 'Save Contact' }).click();
+  await detail.getByLabel('Company').fill('Analytical Engine');
+  await detail.getByRole('button', { name: 'Save', exact: true }).click();
   await expect(detail.getByText('Analytical Engine')).toBeVisible();
   await checkPixel(portrait, [0, 0, 255]);
 
-  await detail.getByRole('button', { name: 'Edit Contact' }).click();
+  await detail.getByRole('button', { name: 'Edit', exact: true }).click();
   const newPhoto = await imageFile('#00ff00', '#ffff00', 'image/jpeg');
   await detail.getByLabel('Replace photo').setInputFiles(newPhoto);
   await expect(crop).toBeVisible();
@@ -147,17 +151,18 @@ test('crops, replaces, and removes a Contact photo', async ({ page, context, ori
   await detail.getByLabel('Replace photo').setInputFiles(newPhoto);
   await crop.getByLabel('Horizontal position').press('Home');
   await crop.getByRole('button', { name: 'Use crop' }).click();
-  await detail.getByRole('button', { name: 'Save Contact' }).click();
+  await detail.getByRole('button', { name: 'Save', exact: true }).click();
   await checkPixel(portrait, [0, 255, 0]);
   await checkPixel(row.locator('img'), [0, 255, 0]);
 
-  await detail.getByRole('button', { name: 'Edit Contact' }).click();
+  await detail.getByRole('button', { name: 'Edit', exact: true }).click();
   await detail.getByRole('button', { name: 'Remove photo' }).click();
   await detail.getByRole('button', { name: 'Cancel', exact: true }).click();
+  await page.getByRole('alertdialog', { name: 'Discard your changes?' }).getByRole('button', { name: 'Discard changes' }).click();
   await checkPixel(portrait, [0, 255, 0]);
-  await detail.getByRole('button', { name: 'Edit Contact' }).click();
+  await detail.getByRole('button', { name: 'Edit', exact: true }).click();
   await detail.getByRole('button', { name: 'Remove photo' }).click();
-  await detail.getByRole('button', { name: 'Save Contact' }).click();
+  await detail.getByRole('button', { name: 'Save', exact: true }).click();
   await expect(portrait).toHaveCount(0);
   await expect(row.locator('img')).toHaveCount(0);
 });
@@ -182,55 +187,58 @@ test('reloads a stale Contact before saving or deleting it', async ({ page, cont
     });
     await expect(update).toBeOK();
   };
-  await page.getByRole('button', { name: 'Edit Contact' }).click();
+  await page.getByRole('button', { name: 'Edit', exact: true }).click();
   await page.getByLabel('First name').fill('Draft');
   await updateElsewhere('Augusta');
-  await page.getByRole('button', { name: 'Save Contact' }).click();
+  await page.getByRole('button', { name: 'Save', exact: true }).click();
   await expect(page.getByRole('alert')).toContainText('changed');
   await expect(page.getByLabel('First name')).toHaveValue('Draft');
-  await expect(page.getByRole('button', { name: 'Save Contact' })).toBeDisabled();
+  await expect(page.getByRole('button', { name: 'Save', exact: true })).toBeDisabled();
   await page.getByRole('button', { name: 'Reload Contact' }).click();
   await expect(page.getByLabel('First name')).toHaveValue('Augusta');
   await page.getByLabel('Last name').fill('Byron');
-  await page.getByRole('button', { name: 'Save Contact' }).click();
+  await page.getByRole('button', { name: 'Save', exact: true }).click();
   await expect(page.getByRole('heading', { name: 'Augusta Byron' })).toBeVisible();
 
-  await page.getByRole('button', { name: 'Delete Contact' }).click();
-  await updateElsewhere('Ada Augusta');
-  await page.getByRole('button', { name: 'Confirm deletion' }).click();
-  await expect(page.getByRole('button', { name: 'Confirm deletion' })).toBeDisabled();
-  await page.getByRole('button', { name: 'Reload Contact' }).click();
-  await expect(page.getByText('Delete Ada Augusta Byron from this Address Book?')).toBeVisible();
-  await page.getByRole('button', { name: 'Confirm deletion' }).click();
+  await page.getByRole('button', { name: 'Actions for this contact' }).click();
+  await page.getByRole('menuitem', { name: 'Delete' }).click();
   await expect(page.getByText('No contacts in this Address Book')).toBeVisible();
+  // A delete that is stale by the time it is sent is refused, and the Contact comes back.
+  await updateElsewhere('Ada Augusta');
+  await page.getByTestId('toast').filter({ hasText: 'Deleted Augusta Byron' }).getByRole('button', { name: 'Dismiss notice' }).click();
+  await expect(page.getByTestId('toast').filter({ hasText: 'Augusta Byron was not deleted' })).toContainText('changed');
+  await page.getByRole('button', { name: 'Ada Augusta Byron' }).click();
+  await page.getByRole('button', { name: 'Actions for this contact' }).click();
+  await page.getByRole('menuitem', { name: 'Delete' }).click();
+  await page.getByTestId('toast').filter({ hasText: 'Deleted Ada Augusta Byron' }).getByRole('button', { name: 'Dismiss notice' }).click();
+  await expect.poll(async () => (await page.request.get(path)).status()).toBe(404);
 });
 
 test('creates nickname-only and company-only Contacts with labeled dates', async ({ page, context, origin }) => {
   await post(context, origin, '/auth/setup', admin);
   await post(context, origin, '/address-books', { name: 'Friends' });
   await page.goto('/contacts');
-  const newContact = page.getByRole('button', { name: 'New Contact' });
-  const saveContact = page.getByRole('button', { name: 'Save Contact' });
-  const detailType = page.getByLabel('Detail type');
-  const addDetail = page.getByRole('button', { name: 'Add detail' });
+  const newContact = page.getByRole('button', { name: 'New Contact' }).first();
+  const saveContact = page.getByRole('button', { name: 'Save', exact: true });
+  const moreFields = page.getByRole('button', { name: 'More fields' });
   await newContact.click();
-  await detailType.selectOption('NICKNAME');
-  await addDetail.click();
+  await moreFields.click();
+  await page.getByRole('menuitem', { name: 'Nickname' }).click();
   await page.getByLabel('Nickname', { exact: true }).fill('Augusta');
   await saveContact.click();
   await expect(page.getByRole('heading', { name: 'Augusta' })).toBeVisible();
   await expect(page.getByRole('button', { name: 'Augusta' })).toBeVisible();
 
   await newContact.click();
-  await page.getByLabel('Organization').fill('Analytical Engine');
-  await detailType.selectOption('X-ABDATE');
-  await addDetail.click();
-  await page.getByLabel('Label', { exact: true }).fill('Founding date');
+  await page.getByLabel('Company').fill('Analytical Engine');
+  await moreFields.click();
+  await page.getByRole('menuitem', { name: 'Other important date' }).click();
+  await page.getByLabel('Other important date label').fill('Founding date');
   await page.getByLabel('Other important date', { exact: true }).fill('2000-01-01');
   await saveContact.click();
   await expect(page.getByRole('heading', { name: 'Analytical Engine' })).toBeVisible();
   await expect(page.getByText('Other important date · Founding date')).toBeVisible();
-  await expect(page.getByText('2000-01-01')).toBeVisible();
+  await expect(page.getByText('January 1, 2000')).toBeVisible();
 });
 
 test('manages Contact Groups from the sidebar and Contact card', async ({ page, context, origin }) => {
@@ -250,7 +258,8 @@ test('manages Contact Groups from the sidebar and Contact card', async ({ page, 
   await page.getByRole('button', { name: 'Neighbors', exact: true }).click();
   await expect(page.getByText('No Contacts in this Group')).toBeVisible();
 
-  await page.getByRole('button', { name: 'Add members', exact: true }).click();
+  await page.getByRole('button', { name: 'More actions for Neighbors' }).click();
+  await page.getByRole('menuitem', { name: 'Add members' }).click();
   await expect(page.getByText('Select Contacts to add to the Group.')).toBeVisible();
   await expect(page.getByLabel('Group for selected Contacts').locator('option:checked')).toHaveText('Neighbors');
   await page.getByRole('checkbox', { name: 'Select Ada' }).check();
@@ -261,7 +270,9 @@ test('manages Contact Groups from the sidebar and Contact card', async ({ page, 
   await expect(page.getByRole('button', { name: 'Lin', exact: true })).toBeVisible();
   await expect(page.getByRole('button', { name: 'Grace', exact: true })).toHaveCount(0);
 
-  await page.getByRole('button', { name: 'Rename Group' }).click();
+  await expect(page.getByRole('button', { name: 'Neighbors', exact: true })).toHaveAccessibleDescription('2 members');
+  await page.getByRole('button', { name: 'More actions for Neighbors' }).click();
+  await page.getByRole('menuitem', { name: 'Rename' }).click();
   await page.getByLabel('Group name').fill('Friends');
   await page.getByRole('button', { name: 'Save name' }).click();
   await expect(page.getByRole('button', { name: 'Friends', exact: true })).toBeVisible();
@@ -273,8 +284,12 @@ test('manages Contact Groups from the sidebar and Contact card', async ({ page, 
   await expect(detail.getByRole('button', { name: 'Remove from Friends' })).toHaveCount(0);
   await expect(page.getByRole('button', { name: 'Ada', exact: true })).toHaveCount(0);
 
-  await detail.getByLabel('Group for this Contact').selectOption({ label: 'Friends' });
-  await detail.getByRole('button', { name: 'Add to Group' }).click();
+  await detail.getByRole('button', { name: 'Actions for this contact' }).click();
+  await page.getByRole('menuitem', { name: 'Add to group' }).click();
+  const groupDialog = page.getByRole('dialog', { name: 'Add to group' });
+  await groupDialog.getByLabel('Group for this Contact').selectOption({ label: 'Friends' });
+  await groupDialog.getByRole('button', { name: 'Add to Group' }).click();
+  await expect(groupDialog).toHaveCount(0);
   await expect(detail.getByRole('button', { name: 'Remove from Friends' })).toBeVisible();
 
   await page.getByRole('button', { name: 'Work', exact: true }).click();
@@ -282,8 +297,9 @@ test('manages Contact Groups from the sidebar and Contact card', async ({ page, 
   await expect(page.getByRole('button', { name: 'Friends', exact: true })).toHaveCount(0);
   await page.getByRole('button', { name: 'Personal', exact: true }).click();
   await page.getByRole('button', { name: 'Friends', exact: true }).click();
-  await page.getByRole('button', { name: 'Delete Group' }).click();
-  await page.getByRole('button', { name: 'Confirm Group deletion' }).click();
+  await page.getByRole('button', { name: 'More actions for Friends' }).click();
+  await page.getByRole('menuitem', { name: 'Delete' }).click();
+  await page.getByRole('button', { name: 'Delete group' }).click();
   await expect(page.getByRole('button', { name: 'Friends', exact: true })).toHaveCount(0);
   await expect(page.getByRole('button', { name: 'Ada', exact: true })).toBeVisible();
   await expect(page.getByRole('button', { name: 'Lin', exact: true })).toBeVisible();
@@ -303,7 +319,7 @@ test('moves and deletes selected Contacts with conditional writes', async ({ pag
   await page.getByRole('checkbox', { name: 'Select Ada' }).check();
   await page.getByRole('checkbox', { name: 'Select Lin' }).check();
   await expect(page.getByRole('status').filter({ hasText: '2 selected' })).toBeVisible();
-  await page.getByRole('button', { name: 'Move selected Contacts', exact: true }).click();
+  await page.getByRole('toolbar', { name: 'Selected contacts' }).getByRole('button', { name: 'Move to address book' }).click();
   const move = page.getByRole('dialog', { name: 'Move 2 Contacts' });
   const destination = move.getByLabel('Destination Address Book');
   await expect(destination.locator('option')).toHaveText(['Choose an Address Book', 'Work']);
@@ -316,9 +332,9 @@ test('moves and deletes selected Contacts with conditional writes', async ({ pag
   await page.getByRole('button', { name: 'Work', exact: true }).click();
   await page.getByRole('checkbox', { name: 'Select Ada' }).check();
   await page.getByRole('checkbox', { name: 'Select Lin' }).check();
-  const deleteSelection = page.getByRole('button', { name: 'Delete selected Contacts', exact: true });
+  const deleteSelection = page.getByRole('toolbar', { name: 'Selected contacts' }).getByRole('button', { name: 'Delete', exact: true });
   await deleteSelection.click();
-  const confirm = page.getByRole('dialog', { name: 'Delete 2 Contacts?' });
+  const confirm = page.getByRole('dialog', { name: 'Delete 2 Contacts from Work?' });
   await expect(confirm.getByRole('button', { name: 'Cancel' })).toBeFocused();
   await page.keyboard.press('Escape');
   await expect(confirm).toHaveCount(0);
@@ -333,28 +349,31 @@ test('moves and deletes selected Contacts with conditional writes', async ({ pag
   })).toBeOK();
   await deleteSelection.click();
   await confirm.getByRole('button', { name: 'Delete Contacts', exact: true }).click();
-  await expect(page.getByRole('alert').filter({ hasText: 'Ada: The Contact has changed' })).toBeVisible();
-  await expect(page.getByRole('checkbox', { name: 'Select Lin' })).toBeChecked();
-  await expect(page.getByRole('checkbox', { name: 'Select Ada Updated' })).toBeChecked();
+  await page.getByTestId('toast').filter({ hasText: 'Deleted 2 Contacts' }).getByRole('button', { name: 'Dismiss notice' }).click();
+  await expect(page.getByTestId('toast').filter({ hasText: 'No contacts were deleted' })).toContainText('changed');
+  // Both come back unselected, with the list reloaded to pick them again.
+  await expect(page.getByRole('checkbox', { name: 'Select Ada Updated' })).not.toBeChecked();
+  await expect(page.getByRole('checkbox', { name: 'Select Lin' })).not.toBeChecked();
 
-  await page.getByRole('button', { name: 'Clear selection' }).click();
   await page.getByRole('checkbox', { name: 'Select Lin' }).check();
   await page.getByRole('checkbox', { name: 'Select Ada Updated' }).check();
   await page.getByRole('button', { name: 'Ada Updated', exact: true }).click();
-  await page.getByRole('button', { name: 'Edit Contact' }).click();
+  await page.getByRole('button', { name: 'Edit', exact: true }).click();
   await page.getByLabel('First name').fill('Ada Lovelace');
-  await page.getByRole('button', { name: 'Save Contact' }).click();
+  await page.getByRole('button', { name: 'Save', exact: true }).click();
   await expect(page.getByRole('checkbox', { name: 'Select Ada Lovelace' })).toBeChecked();
   await deleteSelection.click();
   await confirm.getByRole('button', { name: 'Delete Contacts', exact: true }).click();
-  await expect(page.getByRole('status').filter({ hasText: 'Deleted 2 Contacts.' })).toBeVisible();
   await expect(page.getByText('No contacts in this Address Book')).toBeVisible();
+  await page.getByTestId('toast').filter({ hasText: 'Deleted 2 Contacts' }).getByRole('button', { name: 'Dismiss notice' }).click();
+  await expect.poll(async () => (await context.request.get(contactURL)).status()).toBe(404);
 });
 
 test('previews and imports vCards into a new Address Book and exports Contacts', async ({ page, context, origin }) => {
   await post(context, origin, '/auth/setup', admin);
   await page.goto('/contacts');
-  await page.getByRole('button', { name: 'Import vCard' }).click();
+  await page.getByRole('button', { name: 'More contact actions' }).click();
+  await page.getByRole('menuitem', { name: 'Import vCard' }).click();
   const dialog = page.getByRole('dialog', { name: 'Import vCard' });
   await dialog.getByLabel('New Address Book name').fill('Imported Friends');
   const card = 'BEGIN:VCARD\r\nVERSION:3.0\r\nFN:Ada Lovelace\r\nN:Lovelace;Ada;;;\r\nUID:ada\r\nitem1.EMAIL:ada@example.test\r\nitem1.X-ABLABEL:Personal\r\nEND:VCARD\r\n';
@@ -369,10 +388,11 @@ test('previews and imports vCards into a new Address Book and exports Contacts',
   await expect(dialog.getByText('Expected a single VERSION of 3.0 or 4.0.')).toBeVisible();
   await expect(dialog.getByLabel('Duplicate policy')).toHaveValue('skip');
   await dialog.getByRole('button', { name: 'Import cards' }).click();
-  await expect(dialog.getByText('2 created · 0 updated · 0 skipped · 1 malformed')).toBeVisible();
+  await expect(dialog.getByText('2 imported, 1 skipped · 2 new · 0 updated · 1 unreadable')).toBeVisible();
+  await expect(page.getByTestId('toast').filter({ hasText: '2 imported, 1 skipped' })).toBeVisible();
   await page.keyboard.press('Escape');
   await expect(dialog).not.toBeVisible();
-  await expect(page.getByRole('button', { name: 'Imported Friends' })).toHaveAttribute('aria-current', 'true');
+  await expect(page.getByRole('button', { name: 'Imported Friends', exact: true })).toHaveAttribute('aria-current', 'true');
   await page.getByRole('button', { name: 'Ada Lovelace' }).click();
   await expect(page.getByText('Email · Personal')).toBeVisible();
   await expect(page.getByRole('button', { name: 'Remove from Friends' })).toBeVisible();
@@ -385,11 +405,15 @@ test('previews and imports vCards into a new Address Book and exports Contacts',
     for await (const chunk of stream) chunks.push(Buffer.from(chunk));
     expect(Buffer.concat(chunks).toString()).toBe(card);
   }
-  await download(() => page.getByRole('link', { name: 'Export Contact', exact: true }).click(), 'contact.vcf');
+  await page.getByRole('button', { name: 'Actions for this contact' }).click();
+  await download(() => page.getByRole('menuitem', { name: 'Export vCard' }).click(), 'contact.vcf');
   await page.getByRole('checkbox', { name: 'Select Ada Lovelace' }).check();
-  await download(() => page.getByRole('button', { name: 'Export selected Contacts' }).click(), 'contacts.vcf');
+  await page.getByRole('toolbar', { name: 'Selected contacts' }).getByRole('button', { name: 'More for selected contacts' }).click();
+  await download(() => page.getByRole('menuitem', { name: 'Export vCard' }).click(), 'contacts.vcf');
+  await page.getByRole('toolbar', { name: 'Selected contacts' }).getByRole('button', { name: 'Done' }).click();
 
-  await page.getByRole('button', { name: 'Import vCard' }).click();
+  await page.getByRole('button', { name: 'More contact actions' }).click();
+  await page.getByRole('menuitem', { name: 'Import vCard' }).click();
   await expect(dialog.getByLabel('Import into Address Book').locator('option:checked')).toHaveText('Imported Friends');
   await dialog.getByLabel('vCard file').setInputFiles({
     name: 'contacts.vcf', mimeType: 'text/vcard', buffer: Buffer.from(group + card),
@@ -398,7 +422,7 @@ test('previews and imports vCards into a new Address Book and exports Contacts',
   await expect(dialog.getByText('1 Contact · 1 Group · 0 malformed · 2 UID collisions')).toBeVisible();
   await dialog.getByLabel('Duplicate policy').selectOption('duplicate');
   await dialog.getByRole('button', { name: 'Import cards' }).click();
-  await expect(dialog.getByText('2 created · 0 updated · 0 skipped · 0 malformed')).toBeVisible();
+  await expect(dialog.getByText('2 imported, 0 skipped · 2 new · 0 updated · 0 unreadable')).toBeVisible();
   await dialog.getByRole('button', { name: 'Close', exact: true }).click();
   await expect(dialog).not.toBeVisible();
   await expect(page.getByRole('button', { name: 'Ada Lovelace', exact: true })).toHaveCount(2);
@@ -409,7 +433,7 @@ test('searches Contacts in place and opens a card from the Command Palette', asy
   const home = await post<{ id: string }>(context, origin, '/address-books', { name: 'Personal' });
   const work = await post<{ id: string }>(context, origin, '/address-books', { name: 'Work' });
   const ada = await post<{ id: string }>(context, origin, '/address-books/' + home.id + '/contacts', {
-    first_name: 'Áda', last_name: 'Quartz',
+    first_name: 'Áda', last_name: 'Quartz', organization: 'Analytical Engines',
     details: [
       { line: -1, kind: 'NOTE', label: '', value: 'Literal <strong>ridge</strong> notes' },
       { line: -1, kind: 'TEL', label: '', value: '+1 (415) 555-6327' },
@@ -430,14 +454,29 @@ test('searches Contacts in place and opens a card from the Command Palette', asy
   await expect(search).toBeFocused();
   await search.fill('quar');
   const contactsSearch = page.getByRole('search', { name: 'Search Contacts' });
-  await expect(contactsSearch.getByRole('status')).toHaveText('3 matching Contacts');
+  // A search starts in the open Address Book.
+  await expect(contactsSearch.getByLabel('Address Book').locator('option:checked')).toHaveText('Personal');
+  await expect(contactsSearch.getByRole('status')).toHaveText('2 matching contacts');
+  // A hit keeps the list's second line, the company, and names its Address Book only across all of them.
+  const quartz = contactsSearch.getByRole('button', { name: /Áda Quartz/ });
+  await expect(quartz.locator('.contact-list-detail')).toHaveText(['Analytical Engines']);
+  await contactsSearch.getByLabel('Address Book').selectOption({ label: 'All Address Books' });
+  await expect(contactsSearch.getByRole('status')).toHaveText('3 matching contacts');
+  await expect(quartz.locator('.contact-list-detail')).toHaveText(['Analytical Engines', 'Personal']);
+  await expect(contactsSearch.getByLabel('Contact Group')).toHaveCount(0);
   await contactsSearch.getByLabel('Address Book').selectOption({ label: 'Personal' });
-  await expect(contactsSearch.getByRole('status')).toHaveText('2 matching Contacts');
+  // The group filter reads "All groups" and is as wide as its choice.
+  await expect(contactsSearch.getByLabel('Contact Group').locator('option:checked')).toHaveText('All groups');
+  for (const filter of await contactsSearch.locator('select').all()) {
+    expect(await filter.evaluate((node) => node.scrollWidth <= node.clientWidth)).toBe(true);
+  }
+  await expect(contactsSearch.getByRole('status')).toHaveText('2 matching contacts');
   await contactsSearch.getByLabel('Contact Group').selectOption({ label: 'Neighbors' });
-  await expect(contactsSearch.getByRole('status')).toHaveText('1 matching Contact');
+  await expect(contactsSearch.getByRole('status')).toHaveText('1 matching contact');
   await search.fill('ridge');
   const hit = contactsSearch.getByRole('button', { name: /Áda Quartz/ });
-  await expect(hit).toContainText('Literal <strong>ridge</strong> notes');
+  // The matched field follows the company.
+  await expect(hit.locator('.contact-list-detail')).toHaveText('Analytical Engines · Literal <strong>ridge</strong> notes');
   await expect(hit.locator('mark')).toHaveText('ridge');
   await expect(hit.locator('strong')).toHaveCount(0);
   await hit.click();
@@ -449,7 +488,7 @@ test('searches Contacts in place and opens a card from the Command Palette', asy
   await expect(search).toHaveValue('4155556327');
   await expect(contactsSearch.getByRole('button', { name: /Áda Quartz/ })).toBeVisible();
 
-  await page.goto('/mail');
+  await page.goto('/settings');
   await expect(page.getByTestId('workspace-shell')).toBeVisible();
   await page.keyboard.press('ControlOrMeta+k');
   const palette = page.getByRole('dialog', { name: 'Search and commands' });
@@ -462,9 +501,12 @@ test('searches Contacts in place and opens a card from the Command Palette', asy
   await expect(palette.getByRole('group', { name: /^(Notes|Drive)$/ })).toHaveCount(0);
   await contacts.getByRole('option', { name: 'See all in Contacts' }).click();
   await expect(search).toHaveValue('ridge');
-  await expect(contactsSearch.getByRole('status')).toHaveText('1 matching Contact');
+  // "See all" searches every Address Book, as the palette did.
+  await expect(contactsSearch.getByLabel('Address Book').locator('option:checked')).toHaveText('All Address Books');
+  await expect(page).toHaveURL((url) => url.searchParams.get('q') === 'ridge' && !url.searchParams.has('books'));
+  await expect(contactsSearch.getByRole('status')).toHaveText('1 matching contact');
   await hit.click();
-  await page.getByRole('button', { name: 'Edit Contact' }).click();
+  await page.getByRole('button', { name: 'Edit', exact: true }).click();
   await page.getByLabel('First name').fill('Draft name');
   await search.fill('');
   await search.pressSequentially('quartz');
@@ -473,6 +515,7 @@ test('searches Contacts in place and opens a card from the Command Palette', asy
   await expect(page).toHaveURL((url) => !url.searchParams.has('q') && url.searchParams.get('contact') === ada.id);
   await expect(page.getByLabel('First name')).toHaveValue('Draft name');
   await page.getByRole('button', { name: 'Cancel', exact: true }).click();
+  await page.getByRole('alertdialog', { name: 'Discard your changes?' }).getByRole('button', { name: 'Discard changes' }).click();
 
   await page.keyboard.press('ControlOrMeta+k');
   await command.fill('contacts:ridge');
@@ -497,10 +540,18 @@ test('merges selected Contacts only after choosing a survivor and confirming', a
   });
 
   await page.goto('/contacts');
-  const merge = page.getByRole('button', { name: 'Merge selected Contacts' });
+  const more = page.getByRole('button', { name: 'More for selected contacts' });
+  const merge = page.getByRole('menuitem', { name: 'Merge' });
   await page.getByRole('checkbox', { name: 'Select Ada Copy' }).check();
+  await more.click();
+  // The menu is open (Select all shows) and has no Merge for one Contact.
+  const selectAll = page.getByRole('menuitem', { name: 'Select all' });
+  await expect(selectAll).toBeVisible();
   await expect(merge).toHaveCount(0);
+  await page.keyboard.press('Escape');
+  await expect(selectAll).toHaveCount(0);
   await page.getByRole('checkbox', { name: 'Select Ada Lovelace' }).check();
+  await more.click();
   await merge.click();
   const dialog = page.getByRole('dialog', { name: 'Merge Contacts' });
   const confirm = dialog.getByRole('button', { name: 'Confirm merge' });
@@ -510,7 +561,7 @@ test('merges selected Contacts only after choosing a survivor and confirming', a
   await expect(dialog.getByText('ada@home.test')).toBeVisible();
   await page.keyboard.press('Escape');
   await expect(dialog).toBeHidden();
-  await expect(merge).toBeFocused();
+  await expect(more).toBeFocused();
   await expect(page.getByRole('button', { name: 'Ada Copy', exact: true })).toBeVisible();
 
   async function addDetail(id: string, kind: 'NOTE' | 'TEL', value: string) {
@@ -525,6 +576,7 @@ test('merges selected Contacts only after choosing a survivor and confirming', a
     })).toBeOK();
   }
   await addDetail(survivor.id, 'NOTE', 'Updated elsewhere');
+  await more.click();
   await merge.click();
   await dialog.getByLabel('Contact to keep').selectOption({ label: 'Ada Lovelace' });
   await expect(dialog.getByText('This Contact changed.', { exact: false })).toBeVisible();
@@ -537,6 +589,7 @@ test('merges selected Contacts only after choosing a survivor and confirming', a
   await selectSurvivor.check();
 
   await addDetail(copy.id, 'TEL', '+15550100');
+  await more.click();
   await merge.click();
   await dialog.getByLabel('Contact to keep').selectOption({ label: 'Ada Lovelace' });
   await confirm.click();
@@ -545,6 +598,7 @@ test('merges selected Contacts only after choosing a survivor and confirming', a
   await page.getByRole('checkbox', { name: 'Select Ada Copy' }).check();
   await page.getByRole('checkbox', { name: 'Select Ada Lovelace' }).check();
 
+  await more.click();
   await merge.click();
   await expect(confirm).toBeDisabled();
   await dialog.getByLabel('Contact to keep').selectOption({ label: 'Ada Lovelace' });
@@ -554,9 +608,9 @@ test('merges selected Contacts only after choosing a survivor and confirming', a
   await expect(page.getByRole('button', { name: 'ada@work.test', exact: true })).toBeVisible();
   await expect(page.getByText('+15550100')).toBeVisible();
   await expect(page.getByRole('button', { name: 'Ada Copy', exact: true })).toHaveCount(0);
-  await page.getByRole('button', { name: 'Edit Contact' }).click();
+  await page.getByRole('button', { name: 'Edit', exact: true }).click();
   await page.getByLabel('First name').fill('Augusta');
-  await page.getByRole('button', { name: 'Save Contact' }).click();
+  await page.getByRole('button', { name: 'Save', exact: true }).click();
   await expect(page.getByRole('heading', { name: 'Augusta Lovelace' })).toBeVisible();
   await expect(await page.request.get('/api/v1/contacts/' + survivor.id)).toBeOK();
   expect((await page.request.get('/api/v1/contacts/' + copy.id)).status()).toBe(404);
@@ -565,8 +619,622 @@ test('merges selected Contacts only after choosing a survivor and confirming', a
   const search = page.getByRole('searchbox', { name: 'Search Contacts' });
   const status = page.getByRole('search', { name: 'Search Contacts' }).getByRole('status');
   await search.fill('15550100');
-  await expect(status).toHaveText('1 matching Contact');
+  await expect(status).toHaveText('1 matching contact');
   await expect(page.getByRole('search', { name: 'Search Contacts' }).getByRole('button', { name: /Augusta Lovelace/ })).toBeVisible();
   await search.fill('copy');
-  await expect(status).toHaveText('No matching Contacts');
+  await expect(page.getByRole('search', { name: 'Search Contacts' }).getByText('No contacts match')).toBeVisible();
+});
+
+test('keeps Address Book actions in the sidebar menu and scrolls only the panes', async ({ page, context, origin }) => {
+  await post(context, origin, '/auth/setup', admin);
+  const book = await post<{ id: string }>(context, origin, '/address-books', { name: 'Friends' });
+  await post(context, origin, '/address-books', { name: 'Old club' });
+  for (let i = 0; i < 40; i++) {
+    await post(context, origin, '/address-books/' + book.id + '/contacts', { first_name: 'Person', last_name: String(i).padStart(2, '0') });
+  }
+  // Enough books and details that the sidebar and the card overflow too.
+  for (let i = 0; i < 25; i++) await post(context, origin, '/address-books', { name: 'Shelf ' + String(i).padStart(2, '0') });
+  const long = await post<{ id: string }>(context, origin, '/address-books/' + book.id + '/contacts', {
+    first_name: 'Aaron', last_name: 'Long',
+    details: Array.from({ length: 30 }, (_, i) => ({ line: -1, kind: 'EMAIL', label: '', value: `aaron${i}@example.test` })),
+  });
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto('/contacts');
+  const friends = page.getByRole('button', { name: 'Friends', exact: true });
+  await expect(friends).toHaveAttribute('aria-current', 'true');
+  await expect(friends).toHaveAccessibleDescription('41 contacts');
+  await expect(page.getByRole('button', { name: 'Old club', exact: true })).toHaveAccessibleDescription('0 contacts');
+  await expect(page.getByRole('region', { name: 'Contact list' }).getByText('41 contacts')).toBeVisible();
+  // No form shows until asked for.
+  await expect(page.getByRole('textbox', { name: 'Name' })).toHaveCount(0);
+
+  // The sidebar, the list and the card each scroll; the page itself stays put.
+  await page.goto('/contacts?contact=' + long.id);
+  await expect(page.getByText('aaron29@example.test')).toBeAttached();
+  const list = page.locator('.contacts-list-scroll');
+  await expect(list.getByRole('button', { name: 'Person 00' })).toBeVisible();
+  const page_ = await page.evaluate(() => ({ scroll: document.scrollingElement!.scrollHeight, view: innerHeight }));
+  expect(page_.scroll).toBeLessThanOrEqual(page_.view);
+  for (const pane of [list, page.getByTestId('pillar-sidebar'), page.getByRole('region', { name: 'Contact details' })]) {
+    expect(await pane.evaluate((el) => el.scrollHeight > el.clientHeight)).toBe(true);
+  }
+
+  await page.getByRole('button', { name: 'More actions for Friends' }).click();
+  await page.getByRole('menuitem', { name: 'Rename' }).click();
+  await page.getByRole('dialog', { name: 'Rename address book' }).getByLabel('Name').fill('Close friends');
+  await page.getByRole('button', { name: 'Save name' }).click();
+  await expect(page.getByRole('button', { name: 'Close friends', exact: true })).toBeVisible();
+
+  // The menu exports the book as a vCard file.
+  await page.getByRole('button', { name: 'More actions for Close friends' }).click();
+  const [file] = await Promise.all([page.waitForEvent('download'), page.getByRole('menuitem', { name: 'Export as vCard' }).click()]);
+  expect(file.suggestedFilename()).toMatch(/\.vcf$/);
+
+  await page.getByRole('button', { name: 'More actions for Old club' }).click();
+  await page.getByRole('menuitem', { name: 'Delete' }).click();
+  const confirm = page.getByRole('alertdialog', { name: 'Delete Old club?' });
+  await expect(confirm).toContainText('Every contact and group in it is deleted too');
+  await confirm.getByRole('button', { name: 'Delete address book' }).click();
+  await expect(page.getByRole('button', { name: 'Old club', exact: true })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Close friends', exact: true })).toHaveAttribute('aria-current', 'true');
+});
+
+test('lists Contacts with a second line, letter headers and checkboxes only when wanted', async ({ page, context, origin }) => {
+  await post(context, origin, '/auth/setup', admin);
+  const book = await post<{ id: string }>(context, origin, '/address-books', { name: 'Friends' });
+  const add = (body: object) => post(context, origin, '/address-books/' + book.id + '/contacts', body);
+  await add({ first_name: 'Sam', last_name: 'Lee', organization: 'Acme' });
+  await add({ first_name: 'Sam', last_name: 'Lee', details: [{ line: -1, kind: 'EMAIL', label: '', value: 'sam@example.test' }] });
+  await add({ first_name: 'Yuri', last_name: 'Gold' });
+  await add({ first_name: '[UI test] Zed' });
+  await add({ first_name: 'ada', last_name: 'Byron' });
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto('/contacts');
+  const list = page.locator('.contacts-list-scroll');
+
+  // Two people with the same name show different second lines.
+  const sams = list.getByRole('button', { name: 'Sam Lee', exact: true });
+  await expect(sams).toHaveCount(2);
+  await expect(sams.nth(0)).toHaveAccessibleDescription('Acme');
+  await expect(sams.nth(1)).toHaveAccessibleDescription('sam@example.test');
+  await expect(page.getByRole('checkbox', { name: 'Select Sam Lee' }).nth(0)).toHaveAccessibleDescription('Acme');
+
+  // "[UI test] Zed" sorts under Z, after Yuri, and letter headers follow the sort.
+  const order = async () => list.locator('li').evaluateAll((items) => items
+    .sort((a, b) => parseFloat((a as HTMLElement).style.top) - parseFloat((b as HTMLElement).style.top))
+    .map((item) => item.classList.contains('contacts-letter') ? '#' + item.textContent : item.querySelector('.contact-list-name')!.textContent));
+  await expect.poll(order).toEqual(['#A', 'ada Byron', '#S', 'Sam Lee', 'Sam Lee', '#Y', 'Yuri Gold', '#Z', '[UI test] Zed']);
+  await page.getByRole('combobox', { name: 'Sort contacts' }).selectOption('last');
+  await expect.poll(order).toEqual(['#B', 'ada Byron', '#G', 'Yuri Gold', '#L', 'Sam Lee', 'Sam Lee', '#Z', '[UI test] Zed']);
+  // The letter index is only for phones.
+  await expect(page.getByRole('navigation', { name: 'Jump to letter' })).toBeHidden();
+
+  // No checkboxes at rest on desktop; hovering a row shows its own.
+  const box = (name: string) => list.locator('label.contact-checkbox', { has: page.getByRole('checkbox', { name: 'Select ' + name }) });
+  await page.mouse.move(1400, 880);
+  await expect(box('Yuri Gold')).toHaveCSS('opacity', '0');
+  await list.getByRole('button', { name: 'Yuri Gold' }).hover();
+  await expect(box('Yuri Gold')).toHaveCSS('opacity', '1');
+  await expect(box('ada Byron')).toHaveCSS('opacity', '0');
+
+  // Select mode shows every checkbox, and a click on a row selects it.
+  await page.getByRole('button', { name: 'Select', exact: true }).click();
+  await page.mouse.move(1400, 880);
+  await expect(box('ada Byron')).toHaveCSS('opacity', '1');
+  await list.getByRole('button', { name: 'ada Byron' }).click();
+  await expect(page.getByRole('checkbox', { name: 'Select ada Byron' })).toBeChecked();
+  await expect(page.getByText('1 selected')).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'ada Byron' })).toHaveCount(0);
+  await page.getByRole('button', { name: 'Done', exact: true }).click();
+  await list.getByRole('button', { name: 'Yuri Gold' }).click();
+  await expect(page.getByRole('heading', { name: 'Yuri Gold' })).toBeVisible();
+  await expect(list.getByRole('button', { name: 'Yuri Gold' })).toHaveAttribute('aria-current', 'true');
+  // The open row keeps its initials once the pointer leaves, though a click left focus on it.
+  await page.mouse.move(1400, 880);
+  await expect(box('Yuri Gold')).toHaveCSS('opacity', '0');
+  await expect(list.locator('li', { has: page.getByRole('button', { name: 'Yuri Gold' }) }).locator('.contact-avatar')).toBeVisible();
+
+  // Checking one box shows every row's box, ⋯ selects them all, and the bar is the count row's height.
+  const countRow = await page.locator('.contacts-list-meta').boundingBox();
+  await page.getByRole('checkbox', { name: 'Select ada Byron' }).check();
+  await page.mouse.move(1400, 880);
+  await expect(box('Sam Lee').first()).toHaveCSS('opacity', '1');
+  const bar = page.getByRole('toolbar', { name: 'Selected contacts' });
+  expect((await bar.boundingBox())!.height).toBe(countRow!.height);
+  await bar.getByRole('button', { name: 'More for selected contacts' }).click();
+  await page.getByRole('menuitem', { name: 'Select all' }).click();
+  await expect(bar.getByRole('status')).toHaveText('5 selected');
+  await bar.getByRole('button', { name: 'Done', exact: true }).click();
+
+  // On a phone the letter index jumps to a section.
+  for (let i = 0; i < 15; i++) {
+    await add({ first_name: 'Bea', last_name: String(i).padStart(2, '0') });
+    await add({ first_name: 'Zoe', last_name: String(i).padStart(2, '0') });
+  }
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto('/contacts');
+  const index = page.getByRole('navigation', { name: 'Jump to letter' });
+  await expect(index.getByRole('button')).toHaveText(['A', 'B', 'S', 'Y', 'Z']);
+  await index.getByRole('button', { name: 'S', exact: true }).click();
+  await expect(page.locator('.contacts-letter-pinned')).toHaveText('S');
+  await expect(list.getByRole('button', { name: 'Sam Lee' }).first()).toBeInViewport();
+  await expect(list.getByRole('button', { name: 'Sam Lee' }).first()).toBeFocused();
+  expect(await page.evaluate(() => document.scrollingElement!.scrollWidth <= innerWidth)).toBe(true);
+});
+
+test('shows a Contact card with quick actions, links and copy buttons', async ({ page, context, origin }) => {
+  await post(context, origin, '/auth/setup', admin);
+  const book = await post<{ id: string }>(context, origin, '/address-books', { name: 'Friends' });
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto('/contacts');
+  // An empty book offers both ways in.
+  await expect(page.getByText('No contacts in this Address Book')).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Import vCard…' }).first()).toBeVisible();
+
+  await post(context, origin, '/address-books/' + book.id + '/contacts', {
+    first_name: 'Grace', last_name: 'Hopper', organization: 'Navy',
+    details: [
+      { line: -1, kind: 'EMAIL', label: 'Work', value: 'grace@example.test' },
+      { line: -1, kind: 'EMAIL', label: 'Home', value: 'hopper@example.test' },
+      { line: -1, kind: 'TEL', label: '', value: '+1 555 0100' },
+      { line: -1, kind: 'URL', label: '', value: 'example.test/grace' },
+      { line: -1, kind: 'BDAY', label: '', value: '1906-12-09' },
+      { line: -1, kind: 'NOTE', label: '', value: 'Found the first bug.' },
+    ],
+  });
+  await page.reload();
+  await expect(page.getByText('Select a contact')).toBeVisible();
+  await page.locator('.contacts-list-scroll').getByRole('button', { name: 'Grace Hopper' }).click();
+
+  const card = page.getByRole('article', { name: 'Grace Hopper' });
+  await expect(card.getByText('Navy', { exact: true })).toBeVisible();
+  // One number calls straight away; two addresses ask which.
+  await expect(card.getByRole('link', { name: 'Call' })).toHaveAttribute('href', 'tel:+15550100');
+  await card.getByRole('button', { name: 'Email', exact: true }).click();
+  await expect(page.getByRole('menuitem', { name: 'hopper@example.test · Home' })).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(card.getByRole('link', { name: '+1 555 0100' })).toHaveAttribute('href', 'tel:+15550100');
+  await expect(card.getByRole('link', { name: 'example.test/grace' })).toHaveAttribute('href', 'https://example.test/grace');
+  await expect(card.getByText('December 9, 1906')).toBeVisible();
+  await expect(card.getByRole('region', { name: 'Notes' })).toContainText('Found the first bug.');
+
+  // Copy buttons show on hover, and copy the value.
+  await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+  const phone = card.locator('.contact-field', { hasText: '+1 555 0100' });
+  await page.mouse.move(1, 1);
+  await expect(phone.getByRole('button', { name: 'Copy phone' })).toHaveCSS('opacity', '0');
+  await phone.hover();
+  await expect(phone.getByRole('button', { name: 'Copy phone' })).toHaveCSS('opacity', '1');
+  await phone.getByRole('button', { name: 'Copy phone' }).click();
+  await expect(page.getByText('Copied phone')).toBeVisible();
+  await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe('+1 555 0100');
+
+  // Delete sits in the menu, away from Edit.
+  await expect(card.getByRole('button', { name: 'Delete' })).toHaveCount(0);
+  await card.getByRole('button', { name: 'Actions for this contact' }).click();
+  await expect(page.getByRole('menuitem', { name: 'Delete', exact: true })).toBeVisible();
+});
+
+test('adds a Contact with a short form that grows as you type', async ({ page, context, origin }) => {
+  await post(context, origin, '/auth/setup', admin);
+  const book = await post<{ id: string }>(context, origin, '/address-books', { name: 'Friends' });
+  await post(context, origin, '/address-books/' + book.id + '/contacts', { first_name: 'Ada', last_name: 'Lovelace' });
+  for (const [width, height] of [[1440, 900], [390, 844]] as const) {
+    await page.setViewportSize({ width, height });
+    await page.goto('/contacts');
+    await page.getByRole('button', { name: 'New contact' }).first().click();
+    const form = page.getByRole('form', { name: 'New contact' });
+    const save = page.getByRole('button', { name: 'Save', exact: true });
+    await expect(save).toBeInViewport();
+    // Only the common fields show; the rest are one click away.
+    await expect(form.getByLabel('Name prefix')).toBeHidden();
+    await expect(form.getByLabel('Email', { exact: true })).toHaveCount(1);
+    await expect(form.getByLabel('Phone', { exact: true })).toHaveCount(1);
+    await expect(form.getByLabel('First name')).toBeFocused();
+    await form.getByLabel('First name').fill('Grace' + width);
+    await form.getByLabel('Last name').fill('Hopper');
+    await form.getByLabel('Email', { exact: true }).fill('grace@example.test');
+    // Typing in the last row adds an empty one below it, with the next label not yet used.
+    await expect(form.getByLabel('Email', { exact: true })).toHaveCount(2);
+    await expect(form.getByLabel('Email label').first()).toHaveValue('Home');
+    await expect(form.getByLabel('Email label').nth(1)).toHaveValue('Work');
+    // The empty row's label follows a relabel above it.
+    await form.getByLabel('Email label').first().fill('Work');
+    await expect(form.getByLabel('Email label').nth(1)).toHaveValue('Home');
+    // The remove × sits on its field's middle.
+    const middle = async (box: { y: number; height: number } | null) => box!.y + box!.height / 2;
+    expect(Math.abs(await middle(await form.getByRole('button', { name: 'Remove email' }).boundingBox())
+      - await middle(await form.getByLabel('Email', { exact: true }).first().boundingBox()))).toBeLessThanOrEqual(1);
+    await form.getByLabel('Phone', { exact: true }).first().fill('+1 555 0100');
+    await expect(form.getByLabel('Phone', { exact: true })).toHaveCount(2);
+    await form.getByRole('button', { name: 'Add address' }).click();
+    await form.getByRole('button', { name: 'Add note' }).click();
+    await form.getByLabel('Note', { exact: true }).fill('Admiral');
+    await expect(save).toBeInViewport();
+    // Ctrl+Enter saves, and empty rows are left out.
+    await form.getByLabel('Note', { exact: true }).press('Control+Enter');
+    const card = page.getByRole('article', { name: 'Grace' + width + ' Hopper' });
+    await expect(card).toBeVisible();
+    await expect(card.locator('.contact-field')).toHaveCount(2);
+    await expect(card.getByRole('region', { name: 'Notes' })).toContainText('Admiral');
+    await expect(card.getByRole('heading', { name: 'Grace' + width + ' Hopper' })).toBeInViewport();
+    if (width === 1440) {
+      await expect(page.locator('.contacts-list-scroll').getByRole('button', { name: 'Grace1440 Hopper' })).toHaveAttribute('aria-current', 'true');
+    }
+  }
+
+  // The same form edits, and leaving with changes asks first.
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.locator('.contacts-list-scroll').getByRole('button', { name: 'Grace1440 Hopper' }).click();
+  await page.getByRole('button', { name: 'Edit', exact: true }).click();
+  const form = page.getByRole('form', { name: 'Edit contact' });
+  await expect(form.getByLabel('Email', { exact: true }).first()).toHaveValue('grace@example.test');
+  await form.getByLabel('Last name').fill('Murray');
+  await page.locator('.contacts-list-scroll').getByRole('button', { name: 'Ada Lovelace' }).click();
+  const discard = page.getByRole('alertdialog', { name: 'Discard your changes?' });
+  await discard.getByRole('button', { name: 'Keep editing' }).click();
+  await expect(form.getByLabel('Last name')).toHaveValue('Murray');
+  await page.getByRole('link', { name: 'Calendar' }).first().click();
+  await discard.getByRole('button', { name: 'Discard changes' }).click();
+  await expect(page).toHaveURL(/\/calendar/);
+});
+
+test('deletes a Contact at once and Undo brings it back untouched', async ({ page, context, origin }) => {
+  await post(context, origin, '/auth/setup', admin);
+  const book = await post<{ id: string }>(context, origin, '/address-books', { name: 'Friends' });
+  const ada = await post<{ id: string }>(context, origin, '/address-books/' + book.id + '/contacts', { first_name: 'Ada', last_name: 'Lovelace' });
+  await post(context, origin, '/address-books/' + book.id + '/contacts', { first_name: 'Grace', last_name: 'Hopper' });
+  const group = await post<{ id: string; etag: string }>(context, origin, '/address-books/' + book.id + '/groups', { name: 'Neighbors' });
+  await expect(await context.request.patch(origin + '/api/v1/contact-groups/' + group.id, {
+    headers: { Origin: origin, 'If-Match': group.etag }, data: { add_contact_ids: [ada.id] },
+  })).toBeOK();
+  const contactURL = origin + '/api/v1/contacts/' + ada.id;
+  const before = (await context.request.get(contactURL)).headers().etag;
+  const deletes: string[] = [];
+  const missing: string[] = [];
+  page.on('request', (request) => { if (request.method() === 'DELETE' || request.url().endsWith('/contacts/bulk')) deletes.push(request.url()); });
+  page.on('response', (response) => { if (response.status() === 404) missing.push(response.url()); });
+
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto('/contacts');
+  const list = page.locator('.contacts-list-scroll');
+  const bookCount = page.getByRole('button', { name: 'Friends', exact: true });
+  const listCount = page.locator('.contacts-list-meta [role="status"]');
+  await expect(bookCount).toHaveAccessibleDescription('2 contacts');
+  await expect(listCount).toHaveText('2 contacts');
+  await list.getByRole('button', { name: 'Ada Lovelace' }).click();
+  await page.getByRole('button', { name: 'Actions for this contact' }).click();
+  await page.getByRole('menuitem', { name: 'Delete' }).click();
+  // Gone at once, with no question asked, and the counts drop with it.
+  await expect(list.getByRole('button', { name: 'Ada Lovelace' })).toHaveCount(0);
+  await expect(page.getByText('Select a contact')).toBeVisible();
+  await expect(bookCount).toHaveAccessibleDescription('1 contact');
+  await expect(listCount).toHaveText('1 contact');
+  const toast = page.getByTestId('toast').filter({ hasText: 'Deleted Ada Lovelace' });
+  // The toast settles fully opaque over the card pane, clear of the list.
+  await expect(toast).toHaveCSS('opacity', '1');
+  expect((await toast.boundingBox())!.x).toBeGreaterThanOrEqual((await page.locator('.contacts-detail').boundingBox())!.x);
+  await toast.getByRole('button', { name: 'Undo' }).click();
+  await expect(list.getByRole('button', { name: 'Ada Lovelace' })).toBeVisible();
+  await expect(bookCount).toHaveAccessibleDescription('2 contacts');
+  await expect(listCount).toHaveText('2 contacts');
+
+  // Nothing was sent, so the Contact keeps its ID, version and groups.
+  expect(deletes).toEqual([]);
+  expect((await context.request.get(contactURL)).headers().etag).toBe(before);
+  await list.getByRole('button', { name: 'Ada Lovelace' }).click();
+  await expect(page.getByRole('article', { name: 'Ada Lovelace' }).getByRole('list', { name: 'Contact Groups' })).toContainText('Neighbors');
+
+  // Deleting the Contact being edited asks first, and "Keep editing" deletes nothing.
+  await page.getByRole('button', { name: 'Edit', exact: true }).click();
+  await page.getByLabel('Company').fill('Analytical Engines');
+  await page.getByRole('checkbox', { name: 'Select Ada Lovelace' }).check();
+  await page.getByRole('toolbar', { name: 'Selected contacts' }).getByRole('button', { name: 'Delete', exact: true }).click();
+  await page.getByRole('dialog', { name: 'Delete 1 Contact from Friends?' }).getByRole('button', { name: 'Delete Contacts', exact: true }).click();
+  const discard = page.getByRole('alertdialog', { name: 'Discard your changes?' });
+  await discard.getByRole('button', { name: 'Keep editing' }).click();
+  await expect(page.getByLabel('Company')).toHaveValue('Analytical Engines');
+  await expect(list.getByRole('button', { name: 'Ada Lovelace' })).toBeVisible();
+  await expect(page.getByTestId('toast').filter({ hasText: 'Deleted' })).toHaveCount(0);
+  // Discarding goes ahead, and Undo works for a delete from the selection too.
+  await page.getByRole('toolbar', { name: 'Selected contacts' }).getByRole('button', { name: 'Delete', exact: true }).click();
+  await page.getByRole('dialog', { name: 'Delete 1 Contact from Friends?' }).getByRole('button', { name: 'Delete Contacts', exact: true }).click();
+  await discard.getByRole('button', { name: 'Discard changes' }).click();
+  await expect(list.getByRole('button', { name: 'Ada Lovelace' })).toHaveCount(0);
+  await toast.last().getByRole('button', { name: 'Undo' }).click();
+  await expect(list.getByRole('button', { name: 'Ada Lovelace' })).toBeVisible();
+  expect(deletes).toEqual([]);
+  await list.getByRole('button', { name: 'Ada Lovelace' }).click();
+
+  // Without Undo the delete is sent when the notice closes, and nothing asks for the deleted card.
+  await page.getByRole('button', { name: 'Actions for this contact' }).click();
+  await page.getByRole('menuitem', { name: 'Delete' }).click();
+  await toast.last().getByRole('button', { name: 'Dismiss notice' }).click();
+  await expect.poll(() => deletes.length).toBe(1);
+  await expect.poll(async () => (await context.request.get(contactURL)).status()).toBe(404);
+  await expect(page.getByRole('button', { name: 'Neighbors', exact: true })).toHaveAccessibleDescription('0 members');
+  await expect(bookCount).toHaveAccessibleDescription('1 contact');
+  await expect(listCount).toHaveText('1 contact');
+  expect(missing).toEqual([]);
+});
+
+test('filters the Contact list in place as you type, without blanking it', async ({ page, context, origin }) => {
+  await post(context, origin, '/auth/setup', admin);
+  const book = await post<{ id: string }>(context, origin, '/address-books', { name: 'Friends' });
+  await post(context, origin, '/address-books/' + book.id + '/contacts', {
+    first_name: 'Hedy', last_name: 'Lamarr',
+    details: [{ line: -1, kind: 'TEL', label: 'mobile', value: '+1 (212) 555-0147' }],
+  });
+  await post(context, origin, '/address-books/' + book.id + '/contacts', { first_name: 'Ada', last_name: 'Lovelace', organization: 'Analytical Engines' });
+
+  // Each search answer waits until the test lets it through.
+  const held: Array<() => Promise<void>> = [];
+  await page.route('**/api/v1/contacts/search?*', (route) => {
+    held.push(() => route.continue());
+  });
+  await page.goto('/contacts');
+  const list = page.getByRole('region', { name: 'Contact list' });
+  const search = list.getByRole('searchbox', { name: 'Search Contacts' });
+  const box = list.getByRole('search', { name: 'Search Contacts' });
+  await expect(list.getByRole('button', { name: /Hedy Lamarr/ })).toBeVisible();
+  // One Address Book: no book filter.
+  await search.fill('2125550147');
+  await expect(box.getByRole('combobox', { name: 'Address Book' })).toHaveCount(0);
+
+  // The list stays while the answer is on its way, and typing keeps focus.
+  await expect.poll(() => held.length).toBeGreaterThan(0);
+  await expect(list.getByRole('button', { name: /Ada Lovelace/ })).toBeVisible();
+  await expect(search).toBeFocused();
+  await held.shift()!();
+  const hit = box.getByRole('button', { name: /Hedy Lamarr/ });
+  await expect(hit).toBeVisible();
+  await expect(hit.locator('mark')).not.toHaveCount(0);
+  await expect(box.getByRole('status')).toHaveText('1 matching contact');
+  await expect(list.getByRole('button', { name: /Ada Lovelace/ })).toHaveCount(0);
+
+  // The next query keeps the old results up until its own arrive.
+  await search.fill('analytical');
+  await expect.poll(() => held.length).toBeGreaterThan(0);
+  await expect(hit).toBeVisible();
+  await held.shift()!();
+  await expect(box.getByRole('button', { name: /Ada Lovelace/ })).toBeVisible();
+  await expect(hit).toHaveCount(0);
+
+  // One clear button, and Escape clears too.
+  await expect(box.getByRole('button', { name: 'Clear search' })).toHaveCount(1);
+  await box.getByRole('button', { name: 'Clear search' }).click();
+  await expect(search).toHaveValue('');
+  await expect(search).toBeFocused();
+  await expect(list.getByRole('button', { name: /Hedy Lamarr/ })).toBeVisible();
+
+  await page.unroute('**/api/v1/contacts/search?*');
+  for (const release of held.splice(0)) await release();
+  await search.fill('nobody-here');
+  await expect(box.getByText('No contacts match')).toBeVisible();
+  await box.getByRole('button', { name: 'Clear search' }).last().click();
+  await expect(search).toHaveValue('');
+  await search.fill('lamarr');
+  await expect(box.getByRole('button', { name: /Hedy Lamarr/ })).toBeVisible();
+  await search.press('Escape');
+  await expect(search).toHaveValue('');
+  await expect(list.getByRole('button', { name: /Ada Lovelace/ })).toBeVisible();
+});
+
+test('tidies many Contacts from the selection bar and the keyboard', async ({ page, context, origin }) => {
+  await post(context, origin, '/auth/setup', admin);
+  const book = await post<{ id: string }>(context, origin, '/address-books', { name: 'Friends' });
+  for (const [first_name, last_name] of [['Ada', 'Lovelace'], ['Alan', 'Turing'], ['Grace', 'Hopper'], ['Hedy', 'Lamarr'], ['Katherine', 'Johnson'], ['Linus', 'Torvalds']]) {
+    await post(context, origin, '/address-books/' + book.id + '/contacts', { first_name, last_name });
+  }
+  await post(context, origin, '/address-books/' + book.id + '/groups', { name: 'Neighbors' });
+
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto('/contacts');
+  for (const name of ['Ada Lovelace', 'Alan Turing', 'Grace Hopper', 'Hedy Lamarr', 'Katherine Johnson']) {
+    await page.getByRole('checkbox', { name: 'Select ' + name }).check();
+  }
+  const bar = page.getByRole('toolbar', { name: 'Selected contacts' });
+  await expect(bar.getByRole('status')).toHaveText('5 selected');
+  for (const name of ['Add to group', 'Move to address book', 'Delete', 'More for selected contacts', 'Done']) {
+    await expect(bar.getByRole('button', { name, exact: true })).toBeVisible();
+  }
+  // One row: the count, the icons, ⋯ and Done share a line, and Select is gone while it shows.
+  const tops = await bar.locator(':scope > *').evaluateAll((items) => items.map((item) => Math.round(item.getBoundingClientRect().top + item.getBoundingClientRect().height / 2)));
+  expect(Math.max(...tops) - Math.min(...tops)).toBeLessThanOrEqual(2);
+  await expect(page.getByRole('button', { name: 'Select', exact: true })).toHaveCount(0);
+  await expect(page.getByRole('combobox', { name: 'Sort contacts' })).toHaveCount(0);
+  // Two clicks put five Contacts in a Group.
+  await bar.getByRole('button', { name: 'Add to group' }).click();
+  await page.getByRole('menuitem', { name: 'Neighbors' }).click();
+  await expect(page.getByTestId('toast').filter({ hasText: 'Added 5 contacts to Neighbors' })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Neighbors', exact: true })).toHaveAccessibleDescription('5 members');
+  await expect(bar).toHaveCount(0);
+
+  // Select all takes the whole list, not just the page that has loaded.
+  for (let i = 0; i < 50; i++) {
+    await post(context, origin, '/address-books/' + book.id + '/contacts', { first_name: 'Zoe', last_name: String(i).padStart(2, '0') });
+  }
+  await page.reload();
+  await page.getByRole('checkbox', { name: 'Select Ada Lovelace' }).check();
+  await bar.getByRole('button', { name: 'More for selected contacts' }).click();
+  await page.getByRole('menuitem', { name: 'Select all' }).click();
+  await expect(bar.getByRole('status')).toHaveText('56 selected');
+  await bar.getByRole('button', { name: 'Done', exact: true }).click();
+
+  // The arrow keys walk the list and the card follows.
+  await page.locator('body').click({ position: { x: 5, y: 5 } });
+  await page.keyboard.press('ArrowDown');
+  await expect(page.getByRole('heading', { name: 'Ada Lovelace' })).toBeVisible();
+  await page.keyboard.press('ArrowDown');
+  await expect(page.getByRole('heading', { name: 'Alan Turing' })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Alan Turing' })).toBeFocused();
+  await page.keyboard.press('ArrowUp');
+  await expect(page.getByRole('heading', { name: 'Ada Lovelace' })).toBeVisible();
+  await page.keyboard.press('e');
+  await expect(page.getByRole('form', { name: 'Edit contact' })).toBeVisible();
+  await page.getByRole('button', { name: 'Cancel', exact: true }).click();
+  await page.keyboard.press('n');
+  await expect(page.getByRole('form', { name: 'New contact' })).toBeVisible();
+  await page.getByRole('button', { name: 'Cancel', exact: true }).click();
+  await page.keyboard.press('/');
+  await expect(page.getByRole('searchbox', { name: 'Search Contacts' })).toBeFocused();
+  await page.keyboard.press('Escape');
+  await page.locator('body').click({ position: { x: 5, y: 5 } });
+
+  // Every Contacts shortcut is in the guide.
+  await page.keyboard.press('?');
+  const guide = page.getByTestId('shortcut-guide');
+  const contacts = guide.locator('section').filter({ has: page.getByRole('heading', { name: 'Contacts' }) });
+  for (const label of ['Next contact', 'Previous contact', 'New contact', 'Edit contact', 'Open the focused contact']) {
+    await expect(contacts.getByText(label, { exact: true })).toBeVisible();
+  }
+});
+
+test('fills a phone with the Contact list and opens each card full screen', async ({ page, context, origin }) => {
+  await post(context, origin, '/auth/setup', admin);
+  const book = await post<{ id: string }>(context, origin, '/address-books', { name: 'Friends' });
+  await post(context, origin, '/address-books', { name: 'Work' });
+  await post(context, origin, '/address-books/' + book.id + '/contacts', {
+    first_name: 'Aaron', last_name: 'Quick', details: [
+      { line: -1, kind: 'EMAIL', label: '', value: 'aaron@example.test' },
+      { line: -1, kind: 'TEL', label: '', value: '+1 555 0100' },
+    ],
+  });
+  for (let i = 0; i < 40; i++) {
+    await post(context, origin, '/address-books/' + book.id + '/contacts', { first_name: 'Person', last_name: String(i).padStart(2, '0') });
+  }
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto('/contacts');
+  const list = page.locator('.contacts-list-scroll');
+  await expect(list.getByRole('button', { name: 'Aaron Quick' })).toBeVisible();
+  await expect(page.getByText('Friends', { exact: true })).toBeVisible();
+
+  // The list starts near the top, so at least eight Contacts show above the tab bar.
+  const tabBar = page.locator('.rail-pillars');
+  const shown = async () => {
+    const edge = (await tabBar.boundingBox())!.y;
+    return list.locator('[data-contact-index]').evaluateAll((rows, edge) => rows.filter((row) => {
+      const box = row.getBoundingClientRect();
+      return box.top >= 0 && box.bottom <= edge;
+    }).length, edge);
+  };
+  expect(await shown()).toBeGreaterThanOrEqual(8);
+  // The page scrolls, not a box inside it, and never sideways.
+  expect(await list.evaluate((el) => getComputedStyle(el).overflowY)).toBe('visible');
+  expect(await page.evaluate(() => document.scrollingElement!.scrollHeight > innerHeight)).toBe(true);
+  expect(await page.evaluate(() => document.scrollingElement!.scrollWidth <= innerWidth)).toBe(true);
+
+  // The letter index spans the list's visible part: from the list's top to the tab bar, with every letter showing.
+  const index = page.getByRole('navigation', { name: 'Jump to letter' });
+  const fits = async () => {
+    const box = (await index.boundingBox())!;
+    const frame = (await page.locator('.contacts-list-frame').boundingBox())!;
+    const edge = (await tabBar.boundingBox())!.y;
+    const letters = await index.getByRole('button').evaluateAll((buttons) => buttons.map((button) => button.getBoundingClientRect().bottom));
+    return Math.abs(box.y - Math.max(0, frame.y)) <= 2 && Math.abs(box.y + box.height - edge) <= 2 && Math.max(...letters) <= edge;
+  };
+  await expect.poll(fits).toBe(true);
+  await page.evaluate(() => window.scrollTo({ top: 600 }));
+  await expect.poll(fits).toBe(true);
+  await page.evaluate(() => window.scrollTo({ top: 0 }));
+
+  // Selecting swaps the count row for a one-row bar of the same height; Done is the one way out.
+  const countRow = await page.locator('.contacts-list-meta').boundingBox();
+  await page.getByRole('button', { name: 'Select', exact: true }).click();
+  await list.getByRole('button', { name: 'Aaron Quick' }).click();
+  const bar = page.getByRole('toolbar', { name: 'Selected contacts' });
+  await expect(bar.getByRole('status')).toHaveText('1 selected');
+  expect((await bar.boundingBox())!.height).toBe(countRow!.height);
+  // Its icons are full 44px touch targets.
+  for (const button of await bar.locator('.ui-icon-button').all()) {
+    const size = (await button.boundingBox())!;
+    expect(Math.min(size.width, size.height)).toBeGreaterThanOrEqual(44);
+  }
+  await expect(bar.getByRole('button', { name: 'Clear selection' })).toHaveCount(0);
+  await bar.getByRole('button', { name: 'Done', exact: true }).click();
+  await expect(bar).toHaveCount(0);
+  await expect(page.getByRole('checkbox', { name: 'Select Aaron Quick' })).not.toBeChecked();
+
+  // The last Contact scrolls clear of the tab bar.
+  await page.evaluate(() => window.scrollTo({ top: document.scrollingElement!.scrollHeight }));
+  const last = list.getByRole('button', { name: 'Person 39' });
+  await expect(last).toBeVisible();
+  expect((await last.boundingBox())!.y + (await last.boundingBox())!.height).toBeLessThanOrEqual((await tabBar.boundingBox())!.y);
+
+  // Address Books and Groups open in a sheet, which closes on a choice.
+  await page.getByRole('button', { name: 'Lists' }).click();
+  const lists = page.getByRole('dialog', { name: 'Lists' });
+  await lists.getByRole('button', { name: 'Work', exact: true }).click();
+  await expect(lists).toHaveCount(0);
+  await expect(page.getByText('No contacts in this Address Book')).toBeVisible();
+  await page.getByRole('button', { name: 'Lists' }).click();
+  await lists.getByRole('button', { name: 'Friends', exact: true }).click();
+  await expect(lists).toHaveCount(0);
+
+  // A card opens full screen, and Back returns to the same place in the list.
+  await page.evaluate(() => window.scrollTo({ top: 900 }));
+  const row = list.getByRole('button', { name: 'Person 20' });
+  await expect(row).toBeInViewport();
+  const before = await page.evaluate(() => window.scrollY);
+  await row.click();
+  await expect(page.getByRole('heading', { name: 'Person 20' })).toBeInViewport();
+  await expect(page.getByRole('region', { name: 'Contact list' })).toBeHidden();
+  await page.getByRole('button', { name: 'Back to Contacts' }).click();
+  await expect(row).toBeFocused();
+  await expect.poll(() => page.evaluate(() => window.scrollY)).toBe(before);
+  // Book and Group rows show their ⋯ on a phone, where there is no hover.
+  await page.getByRole('button', { name: 'Lists' }).click();
+  await expect(lists.getByRole('button', { name: 'More actions for Friends' })).toHaveCSS('opacity', '1');
+  await lists.getByRole('button', { name: 'Close' }).click();
+  await expect(lists).toHaveCount(0);
+
+  // Quick actions are big enough to tap.
+  await page.evaluate(() => window.scrollTo({ top: 0 }));
+  await list.getByRole('button', { name: 'Aaron Quick' }).click();
+  const call = page.locator('.contact-quick-action').first();
+  await expect(call).toBeVisible();
+  expect((await call.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+  // Back is a full-size tap target, with Edit and ⋯ on its row.
+  const backBox = (await page.getByRole('button', { name: 'Back to Contacts' }).boundingBox())!;
+  expect(Math.min(backBox.width, backBox.height)).toBeGreaterThanOrEqual(44);
+  const editBox = (await page.getByRole('button', { name: 'Edit', exact: true }).boundingBox())!;
+  expect(Math.abs(editBox.y + editBox.height / 2 - (backBox.y + backBox.height / 2))).toBeLessThanOrEqual(4);
+  expect(await page.evaluate(() => document.scrollingElement!.scrollWidth <= innerWidth)).toBe(true);
+  await page.getByRole('button', { name: 'Back to Contacts' }).click();
+
+  // Back keeps the search too.
+  await page.getByRole('searchbox', { name: 'Search Contacts' }).fill('Person 3');
+  const hit = page.locator('.contacts-hits').getByRole('button', { name: /Person 3/ }).first();
+  await hit.click();
+  await expect(page.getByRole('heading', { name: /Person 3/ })).toBeVisible();
+  await page.getByRole('button', { name: 'Back to Contacts' }).click();
+  await expect(page.getByRole('searchbox', { name: 'Search Contacts' })).toHaveValue('Person 3');
+  await expect(hit).toBeVisible();
+});
+
+test('groups card fields by type and keeps matching addresses apart in search', async ({ page, context, origin }) => {
+  await post(context, origin, '/auth/setup', admin);
+  const book = await post<{ id: string }>(context, origin, '/address-books', { name: 'Friends' });
+  await post(context, origin, '/address-books/' + book.id + '/contacts', {
+    first_name: 'Ada', last_name: 'Lovelace', details: [
+      { line: -1, kind: 'EMAIL', label: 'Home', value: 'ada@home.test' },
+      { line: -1, kind: 'TEL', label: 'Mobile', value: '+1 555 0100' },
+      { line: -1, kind: 'EMAIL', label: 'Work', value: 'ada@engines.test' },
+      { line: -1, kind: 'URL', label: '', value: 'https://example.test/ada' },
+      { line: -1, kind: 'TEL', label: 'Work', value: '+1 555 0199' },
+    ],
+  });
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto('/contacts');
+  await page.getByRole('button', { name: 'Ada Lovelace' }).click();
+  // Every email, then every phone, then the website.
+  await expect(page.locator('.contact-field dt')).toHaveText(['Email · Home', 'Email · Work', 'Phone · Mobile', 'Phone · Work', 'Website']);
+
+  // Two matching addresses each get their own place on the second line.
+  await page.getByRole('searchbox', { name: 'Search Contacts' }).fill('ada');
+  const hit = page.locator('.contacts-hits').getByRole('button', { name: /Ada Lovelace/ });
+  await expect(hit).toBeVisible();
+  await page.getByRole('searchbox', { name: 'Search Contacts' }).fill('test');
+  await expect(hit.locator('.contacts-hit-separator')).toHaveCount(1);
+  await expect(hit.locator('.contact-list-detail').first()).toHaveText('ada@home.test · ada@engines.test');
 });

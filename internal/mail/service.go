@@ -67,11 +67,13 @@ type Service struct {
 	imageSlots     chan struct{}
 	onSyncActivity func(items, errs int64)
 
-	mu            sync.Mutex
-	closed        bool
-	blobs         *BlobStore
-	testInFlight  sync.Map
-	flagSyncLocks sync.Map
+	mu           sync.Mutex
+	closed       bool
+	blobs        *BlobStore
+	testInFlight sync.Map
+	// discoverInFlight allows one server discovery per User at a time.
+	discoverInFlight sync.Map
+	flagSyncLocks    sync.Map
 	// commandSlots holds each Mail Account's one command connection slot
 	// (connslot.go).
 	commandSlots sync.Map

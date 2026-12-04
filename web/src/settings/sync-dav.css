@@ -1,0 +1,141 @@
+@reference "../styles.css";
+
+/* Settings -> Calendar & contacts: account and subscription cards, the
+   "Use on other devices" card, and one account's own page. */
+@layer components.settings {
+  .sync-section { @apply grid gap-3; }
+  .sync-subheading { @apply pt-1 text-sm font-medium; color: var(--text-secondary); }
+  .sync-empty-actions { @apply flex flex-wrap justify-center gap-2; }
+  .sync-empty-actions > button, .sync-section .settings-group-header button { @apply inline-flex items-center gap-1.5; }
+
+  .sync-cards { @apply grid gap-2; container-type: inline-size; }
+  /* The link covers the whole card; Fix sits above it, left of the chevron. */
+  .sync-card {
+    @apply relative grid items-center gap-x-2 rounded-lg pe-3;
+    grid-template-columns: minmax(0, 1fr) auto auto;
+    grid-template-areas: "link fix chevron";
+    background: var(--bg-elevated);
+    border: 1px solid var(--border-hairline);
+  }
+  .sync-card:has(.sync-card-link:hover) { background: var(--bg-hover); }
+  .sync-card-link {
+    @apply flex min-h-16 min-w-0 items-center gap-3 rounded-lg py-2.5 ps-3.5;
+    grid-area: link;
+    color: var(--text-primary);
+  }
+  .sync-card-link::after { @apply absolute inset-0 rounded-lg content-['']; }
+  .sync-card-link:focus-visible { outline: none; }
+  .sync-card:has(.sync-card-link:focus-visible) { outline: 2px solid var(--accent-text); outline-offset: 2px; }
+  .sync-card-icon {
+    @apply grid size-8 shrink-0 place-items-center rounded-md;
+    background: var(--bg-hover);
+    color: var(--text-secondary);
+  }
+  .sync-card-text { @apply grid min-w-0 flex-1 gap-0.5; }
+  .sync-card-text > * { overflow-wrap: anywhere; }
+  .sync-card-text .muted { @apply text-sm; }
+  .sync-card-chevron { grid-area: chevron; @apply shrink-0 pointer-events-none; color: var(--text-muted); }
+  .sync-card-fix { grid-area: fix; @apply relative z-1 inline-flex shrink-0 items-center; }
+  /* On a narrow list the fix button drops under the text, so the name and status keep the full width. */
+  @container (width < 30rem) {
+    .sync-card { grid-template-columns: minmax(0, 1fr) auto; grid-template-areas: "link chevron" "fix ."; }
+    .sync-card-fix { @apply mb-3 justify-self-start; margin-inline-start: calc(var(--spacing) * 14.5); }
+  }
+  .sync-card-status { @apply inline-flex min-w-0 items-center gap-1.5 text-xs; color: var(--text-secondary); }
+  .sync-card-status[data-tone="error"] { color: var(--status-err); }
+  .sync-card-status svg { @apply shrink-0; }
+
+  /* Use on other devices: label, value and Copy on one row. */
+  .sync-devices { @apply grid gap-3; }
+  .sync-devices:focus { outline: none; }
+  .sync-copy-rows { @apply grid gap-2; }
+  .sync-copy-rows .copy-value {
+    @apply grid max-w-none items-center gap-x-2 gap-y-1;
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+  .sync-copy-rows .copy-value > label { grid-column: 1 / -1; @apply text-sm; color: var(--text-secondary); }
+  .sync-copy-rows .copy-value > .account-actions { @apply flex-nowrap; }
+  .sync-collection-urls > summary { @apply cursor-pointer text-sm font-medium; color: var(--accent-text); }
+  .sync-collection-urls[open] { @apply grid gap-2; }
+  .sync-devices-actions { @apply flex flex-wrap items-center gap-x-4 gap-y-2; }
+  .sync-devices-actions > button { @apply inline-flex items-center gap-1.5; }
+
+
+  /* The Add account dialog. */
+  .sync-connect-form[hidden] { display: none; }
+  .sync-provider-choices { @apply grid gap-1.5 sm:grid-cols-2; }
+  .sync-provider-choices > legend { @apply mb-1 text-sm font-medium; }
+  .sync-provider-choices > label {
+    @apply flex min-h-11 cursor-pointer items-center gap-2 rounded-md px-3;
+    border: 1px solid var(--border-hairline);
+  }
+  .sync-provider-choices > label:has(:checked) { border-color: var(--accent); background: var(--bg-hover); }
+  .sync-provider-picked { @apply flex flex-wrap items-baseline justify-between gap-x-3; }
+  .sync-provider-picked > h3 { @apply text-base font-semibold; }
+
+  /* One account's own page. */
+  .section-layout-content:has(.sync-connection-page) > .section-layout-back { display: none; }
+  .sync-connection-page { @apply grid min-w-0 gap-5; }
+  .sync-connection-summary { @apply grid gap-2; }
+  .sync-connection-heading { @apply flex flex-wrap items-start gap-3; }
+  .sync-connection-title { @apply grid min-w-0 gap-0.5; flex: 1 1 16rem; overflow-wrap: anywhere; }
+  .sync-connection-title > .muted { @apply text-sm; }
+  .sync-connection-heading h2 { @apply text-[1.15rem] font-semibold tracking-tight; }
+  .sync-connection-changes, .sync-connection-note { @apply text-sm; color: var(--text-secondary); }
+  .sync-connection-actions { @apply flex flex-wrap gap-2; }
+  .sync-connection-buttons { @apply flex flex-wrap items-center gap-2; }
+
+  /* Calendars and address books: one row each, name and status on the
+     left, the switches and the row menu on the right. */
+  .sync-collections { @apply grid min-w-0 gap-2; container-type: inline-size; }
+  .sync-collections .settings-group-header button { @apply inline-flex items-center gap-1.5; }
+  .sync-collections h3 { @apply text-base font-semibold tracking-tight; }
+  .sync-collections-hint { @apply text-sm; }
+  .sync-collections-account { border-block-end: 1px solid var(--border-hairline); }
+  .sync-collection-rows { @apply grid; }
+  .sync-collection-row {
+    @apply grid items-center gap-x-4 gap-y-2 py-3;
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+  .sync-collection-row + .sync-collection-row { border-block-start: 1px solid var(--border-hairline); }
+  .sync-collection-text { @apply grid min-w-0 gap-0.5; overflow-wrap: anywhere; }
+  .sync-collection-status, .sync-collection-detail { @apply text-sm; color: var(--text-secondary); }
+  .sync-collection-status[data-tone="error"] { color: var(--status-err); }
+  .sync-collection-controls { @apply flex flex-wrap items-center justify-end gap-x-5 gap-y-1; }
+  .sync-collection-controls .switch-row { @apply gap-x-2 py-0; border: 0; }
+  .sync-collection-controls .switch-row-label { @apply text-sm font-normal; color: var(--text-secondary); white-space: nowrap; }
+  .sync-collection-controls .secondary-button { @apply inline-flex items-center; }
+  /* Narrow: the switches drop under the name and line up in one column. */
+  @container (width < 36rem) {
+    .sync-collection-row { grid-template-columns: minmax(0, 1fr) auto; grid-template-areas: "text menu" "controls controls"; }
+    .sync-collection-text { grid-area: text; }
+    .sync-collection-controls { display: contents; }
+    .sync-collection-controls > .sync-collection-menu { grid-area: menu; }
+    .sync-collection-controls > :not(.sync-collection-menu) { grid-column: 1 / -1; justify-self: stretch; }
+    .sync-collection-controls .switch-row { grid-template-columns: minmax(0, 1fr) auto; }
+    .sync-collection-controls > .secondary-button { justify-self: start; }
+  }
+
+  /* When edits conflict: one row that opens the three choices. */
+  .sync-conflict-row > summary { @apply flex cursor-pointer list-none items-center gap-3; }
+  :root[data-surface="inset"] .sync-conflict-row:not([open]) { @apply py-3.5; }
+  .sync-conflict-row > summary::-webkit-details-marker { display: none; }
+  .sync-conflict-row > summary:focus-visible { outline: 2px solid var(--accent-text); outline-offset: 4px; }
+  .sync-conflict-row-title { @apply flex-1 font-medium; }
+  .sync-conflict-row-value { @apply text-sm; color: var(--text-secondary); }
+  .sync-conflict-row-chevron { @apply shrink-0 transition-transform; color: var(--text-muted); }
+  .sync-conflict-row[open] .sync-conflict-row-chevron { transform: rotate(90deg); }
+  .sync-conflict-row .sync-conflict-policy { @apply mt-3 grid gap-3; }
+  .sync-conflict-choice { @apply flex cursor-pointer items-start gap-2.5; }
+  .sync-conflict-choice > input { @apply mt-1 shrink-0; }
+  .sync-conflict-choice > span { @apply grid gap-0.5; }
+  .sync-conflict-choice small { @apply block text-sm; padding-inline-start: 0; color: var(--text-secondary); }
+  .sync-conflict-row .muted { @apply text-sm; }
+  @media (prefers-reduced-motion: reduce) { .sync-conflict-row-chevron { transition: none; } }
+  .sync-connection-status { @apply mt-1 grid gap-1; }
+  .sync-connection-status .sync-card-status { @apply text-sm; }
+  .sync-connection-detail { @apply text-sm; color: var(--text-secondary); overflow-wrap: anywhere; }
+  .sync-account-details { @apply grid min-w-0 gap-3; overflow-wrap: anywhere; }
+  .sync-disconnect { @apply flex max-w-[43rem] justify-end; }
+  .sync-disconnect > button { @apply inline-flex items-center gap-1.5; color: var(--status-err); }
+}

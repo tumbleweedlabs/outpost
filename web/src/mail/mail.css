@@ -28,16 +28,39 @@
     background: var(--status-warn);
   }
 
+  /* Icons-only rail: a solid 16px pill at the entry's top corner, clear of
+     the icon, ringed in the rail's colour so it reads on the active highlight. */
   .rail[data-expanded="false"] .mail-rail-slot {
     position: absolute;
-    inset-block-start: 0.2rem;
-    inset-inline-end: 0.25rem;
+    inset-block-start: -0.25rem;
+    inset-inline-end: -0.375rem;
     margin-inline-start: 0;
   }
 
   .rail[data-expanded="false"] .mail-rail-count {
-    @apply min-w-4 px-1 text-[0.625rem];
+    @apply min-w-4 px-1 text-[0.6875rem] font-bold leading-none;
     block-size: 1rem;
+    background: var(--accent);
+    color: var(--accent-fg);
+    box-shadow: 0 0 0 2px var(--bg-rail);
+  }
+
+  /* Phone tab bar, in every app: the same pill beside the top of the centred
+     icon (as specific as the rule above, so it wins). */
+  @media (width < 768px) {
+    .rail .rail-pillars .mail-rail-slot {
+      position: absolute;
+      inset-block-start: 0.125rem;
+      inset-inline: calc(50% + 0.75rem) auto;
+      margin-inline-start: 0;
+    }
+    .rail .rail-pillars .mail-rail-count {
+      @apply min-w-4 px-1 text-[0.6875rem] font-bold leading-none;
+      block-size: 1rem;
+      background: var(--accent);
+      color: var(--accent-fg);
+      box-shadow: 0 0 0 2px var(--bg-rail);
+    }
   }
 
   .mail-composer-mount {
@@ -208,8 +231,22 @@
   }
 
   .mail-list-header {
-    @apply flex min-h-12 shrink-0 items-center justify-between gap-2 px-3.5 py-2;
+    @apply flex min-h-12 shrink-0 items-center justify-between gap-1.5 px-3.5 py-2;
     border-block-end: 1px solid var(--border-hairline);
+  }
+
+  /* The list's top row is one line: the folder's name and unread count, the
+     search, Filter, layout and sync. Clicking into the search widens it over
+     the name, layout and sync; it stays wide while it holds a query. */
+  .mail-list-header .ui-icon-button:not(.mail-layout-option) {
+    @apply min-h-7 min-w-7 px-1;
+  }
+
+  /* Drafts, Scheduled and Outbox keep their name, with the search at the end. */
+  .mail-list-search-slot {
+    @apply flex min-w-32 justify-end;
+    flex: 0 1 20rem;
+    margin-inline-start: auto;
   }
 
   .mail-list-title {
@@ -289,7 +326,8 @@
     @apply grid flex-1 place-items-center p-6;
   }
 
-  .mail-spin {
+  .mail-spin,
+  .mail-spinning svg {
     animation: mail-spin 0.9s linear infinite;
   }
 
@@ -386,9 +424,19 @@
     border-block-end: 1px solid var(--border-hairline);
   }
 
-  .mail-reader-actions {
-    @apply flex flex-wrap items-center gap-1.5;
+  /* Reply, Reply all and Forward on each message. Reply shows its name. */
+  .mail-message-reply {
+    @apply flex shrink-0 items-center gap-0.5;
     margin-inline-start: auto;
+  }
+  .mail-message-reply .mail-reply-labelled { padding-inline: 0.5rem; }
+  .mail-message-reply .mail-reply-labelled .ui-icon-button-label { display: inline; }
+
+  .mail-message-card-head {
+    @apply flex flex-wrap items-center gap-2;
+  }
+  .mail-message-card-head > .mail-header-recipients {
+    flex: 1 1 12rem;
   }
 
   .mail-toolbar-btn {
@@ -439,13 +487,8 @@
     @apply grid min-w-0 flex-1 gap-0.5;
   }
 
-  .mail-sender-line {
-    @apply flex flex-wrap items-baseline gap-x-1.5 text-sm;
-  }
-
-  .mail-sender-address,
-  .mail-recipient-line {
-    @apply flex flex-wrap items-center gap-x-1.5 text-xs;
+  .mail-sender-address {
+    @apply text-xs;
     color: var(--text-muted);
     overflow-wrap: anywhere;
   }
@@ -601,37 +644,286 @@
     @apply grid flex-1 place-items-center p-6;
   }
 
-  /* Stacked List -> Message flow below 768px. */
-  @media (width < 768px) {
-    .rail-pillars .mail-rail-slot {
-      position: absolute;
-      inset-block-start: 0.2rem;
-      inset-inline-end: 0.45rem;
-      margin-inline-start: 0;
+  /* Phone-only controls stay out of the wider layouts. */
+  .mail-mailboxes-button,
+  .mail-search-cancel {
+    @apply hidden items-center gap-0.5 rounded-md px-1.5 text-sm font-medium;
+    min-block-size: 2.75rem;
+    color: var(--accent-text);
+    white-space: nowrap;
+  }
+
+  .mail-list-header .mail-list-title {
+    flex: 0 1 auto;
+    padding-inline-start: 0.25rem;
+  }
+
+  .mail-list-heading {
+    @apply truncate text-sm font-semibold;
+  }
+
+  .mail-list-count {
+    white-space: nowrap;
+  }
+
+  @media (width >= 768px) {
+    .mail-search-open,
+    .mail-compose-icon {
+      display: none;
     }
 
+    /* The name gives way before the search goes below 7rem. */
+    .mail-list-header .mail-search {
+      flex: 1 1 7rem;
+    }
+
+    /* Select all sits in the rows' checkbox column without taking room in
+       the row, and shows on hover or while selecting (see triage.css). The
+       name lines up with the senders below it. */
+    .mail-list-header {
+      position: relative;
+    }
+
+    .mail-list-header .mail-row-check.mail-select-all {
+      position: absolute;
+      inset-block: 0;
+      inset-inline-start: 0;
+      padding-inline-start: 0.625rem;
+    }
+
+    .mail-list-header:not([data-searching]) .mail-list-title {
+      flex: none;
+      max-inline-size: 45%;
+      padding-inline-start: 1.375rem;
+    }
+
+    .mail-list-header[data-searching]:not([data-selecting]) .mail-select-all,
+    .mail-list-header[data-searching] :is(.mail-list-title, .mail-layout-picker, .mail-sync-button) {
+      display: none;
+    }
+  }
+
+  /* Stacked List -> Message flow below 768px. */
+  @media (width < 768px) {
     .mail-composer-mount {
-      inset-block-end: 4.25rem;
       inset-inline-end: 0.5rem;
       max-inline-size: calc(100% - 1rem);
     }
 
-    [data-pillar="mail"] .pillar-panes[data-sidebar="open"] {
-      grid-template-rows: auto minmax(0, 1fr);
+    /* One screen at a time: the mailboxes, the list, or a message. The
+       list's header names the folder, so the page heading goes. */
+    [data-pillar="mail"] .workspace-heading {
+      display: none;
+    }
+
+    [data-pillar="mail"] .pillar-panes,
+    [data-pillar="mail"] .pillar-panes[data-sidebar] {
+      grid-template-rows: minmax(0, 1fr);
     }
 
     [data-pillar="mail"] .pillar-sidebar {
-      max-block-size: 38dvh;
+      border-block-end: 0;
+    }
+
+    [data-pillar="mail"]:has(.mail-surface:not([data-mail-screen="mailboxes"])) .pillar-sidebar,
+    .mail-surface[data-mail-screen="mailboxes"] {
+      display: none;
+    }
+
+    /* The list has its own search, so the top row's goes. */
+    :root:has(.mail-surface[data-mail-screen="list"]) .rail-search {
+      display: none;
+    }
+
+    /* A message gets the whole screen: no tab bar, no top row. */
+    :root:has(.mail-surface[data-mail-screen="message"]) :is(.rail-brand, .rail-search, .rail-account, .rail-pillars) {
+      display: none;
+    }
+
+    :root:has(.mail-surface[data-mail-screen="message"]) .workspace-main {
+      border-block-start: 0;
+    }
+
+    /* The action bar meets the bottom edge, where the tab bar was. */
+    .mail-surface[data-mail-screen="message"] {
+      margin-block-end: 0;
+      border-end-start-radius: 0;
+      border-end-end-radius: 0;
+    }
+
+    /* The back arrow on its own row at the top, the actions along the
+       bottom where a thumb reaches them, the message between. */
+    .mail-reader-toolbar {
+      display: contents;
     }
 
     .mail-back-button {
       display: inline-flex;
+      order: -1;
+      align-self: flex-start;
+      justify-content: center;
+      min-inline-size: 2.75rem;
+      min-block-size: 2.75rem;
+      margin: 0.25rem 0.5rem 0;
+      border: 0;
+      background: transparent;
+      /* "‹ Inbox": the list's name beside the arrow. */
+      @apply gap-0.5 text-base;
+      max-inline-size: 60%;
+      color: var(--accent-text);
     }
 
-    /* The actions wrap onto several rows here. Keep Back to list on the
-       first row, where a short reading pane still shows it. */
-    .mail-reader-toolbar {
-      align-items: flex-start;
+    .mail-back-button > span {
+      @apply min-w-0 truncate;
+    }
+
+    .mail-back-prefix {
+      @apply sr-only;
+    }
+
+    /* The bottom bar has Reply, and Reply all and Forward under More. */
+    :is(.mail-sender-bar, .mail-conversation > li:first-child) .mail-message-reply {
+      display: none;
+    }
+
+    .mail-back-button > svg {
+      inline-size: 1.25rem;
+      block-size: 1.25rem;
+    }
+
+    .mail-reader-body {
+      @apply gap-4 px-4 pt-2 pb-5;
+    }
+
+    /* The list header: Mailboxes, the folder's name, then Search, Filter,
+       Sync and Compose. Search opens over the row, with Unread beside it. */
+    .mail-list-header {
+      @apply gap-1 px-1.5;
+    }
+
+    .mail-mailboxes-button {
+      display: inline-flex;
+    }
+
+    .mail-list-header .mail-list-title {
+      @apply min-w-0 flex-1;
+      padding-inline-start: 0;
+    }
+
+    .mail-list-heading {
+      @apply text-base;
+    }
+
+    /* No room for the count beside Mailboxes and the buttons. */
+    .mail-list-header .mail-list-count {
+      display: none;
+    }
+
+    .mail-list-header .ui-icon-button:not(.mail-layout-option) {
+      @apply min-h-11 min-w-11;
+    }
+
+    .mail-list-header:not([data-selecting]) .mail-select-all,
+    .mail-list-header:not([data-searching]) .mail-search,
+    .mail-list-header .mail-layout-picker,
+    .mail-list-header[data-searching] :is(.mail-mailboxes-button, .mail-list-title, .mail-search-open, .mail-sync-button, .mail-compose-icon),
+    .mail-list-header[data-selecting] :is(.mail-mailboxes-button, .mail-search-open) {
+      display: none;
+    }
+
+    .mail-list-header[data-searching] .mail-search-cancel {
+      display: inline-flex;
+    }
+
+    /* Drafts, Scheduled and Outbox: Mailboxes, name, search. */
+    .mail-list-search-slot {
+      @apply min-w-0 flex-1;
+    }
+
+    /* The compose window rides above the tab bar. */
+    .mail-composer-mount {
+      inset-block-end: var(--tab-bar-size, 4.25rem);
+    }
+
+    /* A row follows the finger as it is swiped left; behind it, Archive. */
+    .mail-message-list > li.mail-row-item {
+      position: relative;
+      touch-action: pan-y;
+      -webkit-touch-callout: none;
+      user-select: none;
+    }
+
+    .mail-row-item[data-swipe] {
+      overflow: clip;
+      background: var(--accent);
+    }
+
+    .mail-row-item[data-swipe]::after {
+      content: "Archive";
+      position: absolute;
+      inset-block: 0;
+      inset-inline-end: 0;
+      display: grid;
+      place-items: center;
+      padding-inline: 1.25rem;
+      color: var(--accent-fg);
+      font-size: 0.875rem;
+      font-weight: 600;
+      opacity: 0.6;
+    }
+
+    .mail-row-item[data-swipe="armed"]::after {
+      opacity: 1;
+    }
+
+    .mail-row-item[data-swipe] > * {
+      position: relative;
+      z-index: 1;
+      background: var(--bg-canvas);
+      transform: translateX(var(--mail-swipe, 0));
+    }
+  }
+}
+
+@layer components.mail {
+  /* Notices (a move's Undo, Undo send) sit at the bottom of the list column,
+     where the mail went from, clear of the reader, the compose window and the
+     Activity pill. Without the list on screen they keep their usual place. */
+  .mail-list-pane {
+    anchor-name: --mail-list;
+  }
+
+  @supports (anchor-name: --mail-list) {
+    @media (width >= 768px) {
+      /* With Activity on screen, the shared rule keeps the stack above it. */
+      :root:has(.mail-list-pane):not(:has(.upload-tray)) .toast-viewport {
+        --toast-gap: 0.75rem;
+        left: calc(anchor(--mail-list left, 0px) + var(--toast-gap));
+        right: max(calc(anchor(--mail-list right, 0px) + var(--toast-gap)), calc(1rem + var(--toast-end)));
+        /* Never below the window, when the column runs past it. */
+        bottom: max(var(--toast-bottom), calc(anchor(--mail-list bottom, 0px) + var(--toast-bottom)));
+        /* As wide as the room between left and right allows, up to 26rem. */
+        inline-size: auto;
+        max-inline-size: 26rem;
+      }
+
+      :root:has(.mail-list-pane) .compose-notice {
+        left: anchor(--mail-list center, 50%);
+        bottom: max(1rem, calc(anchor(--mail-list bottom, 0px) + 1rem));
+        max-inline-size: calc(anchor-size(--mail-list width, 100vw) - 1.5rem);
+      }
+
+      /* Both at once: the toast stacks above Undo send. */
+      :root:has(.mail-list-pane):has(.compose-notice) .toast-viewport {
+        --toast-bottom: 4rem;
+      }
+    }
+  }
+
+  /* On a phone the toast stacks above Undo send too. */
+  @media (width < 768px) {
+    :root:has(.compose-notice) .toast-viewport {
+      --toast-bottom: calc(8rem + env(safe-area-inset-bottom));
     }
   }
 }

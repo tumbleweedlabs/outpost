@@ -244,7 +244,7 @@ func runCalendarImport(ctx context.Context, deps Dependencies, run jobs.RunConte
 					if err != nil {
 						return err
 					}
-					row, err := createCalendar(ctx, q, workspace, entityID, strings.TrimSpace(input.Request.NewCalendarName))
+					row, err := createCalendar(ctx, q, workspace, entityID, strings.TrimSpace(input.Request.NewCalendarName), "")
 					if err != nil {
 						return err
 					}

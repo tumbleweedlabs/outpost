@@ -301,7 +301,7 @@ func TestNotesSearchDualWorkspaceIsolation(t *testing.T) {
 
 func TestNotesSearchUpgradeBackfillsCurrentMetadata(t *testing.T) {
 	t.Parallel()
-	for _, next := range []string{"notes_search", "note_properties"} {
+	for _, next := range []string{"notes_search", "note_properties", "notes_search_excerpts"} {
 		t.Run(next, func(t *testing.T) { testNotesSearchUpgrade(t, next) })
 	}
 }
@@ -321,6 +321,20 @@ func testNotesSearchUpgrade(t *testing.T, next string) {
 	doc := createNoteHTTP(t, isolationFixture{ti: older, aliceCookie: cookie}, map[string]any{"name": "Existing.md", "content": source}, nil)
 	resp, body := doJSONReq(t, older, http.MethodGet, notesBasePath+"/"+doc.ID+"/metadata", nil, cookie, nil)
 	assertAccountStatus(t, resp, body, http.StatusOK, "")
+	if next == "notes_search_excerpts" {
+		// Leave the index row an older parser wrote; only a fresh parse finds the body again.
+		eventuallyDrive(t, "indexed Note body", func() bool {
+			result, err := older.DB.Writer().ExecContext(t.Context(), "UPDATE notes_fts SET body_text = 'stale' WHERE item_id = ?", doc.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			n, err := result.RowsAffected()
+			if err != nil {
+				t.Fatal(err)
+			}
+			return n == 1
+		})
+	}
 	if err := older.Instance.Close(); err != nil {
 		t.Fatal(err)
 	}

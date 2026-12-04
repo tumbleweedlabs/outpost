@@ -97,6 +97,12 @@ func registerOIDCRoutes(root chi.Router, authedAPI, stepUpAPI, adminAPI, adminSt
 		result, err := svc.FinishOIDC(r.Context(), auth.OIDCCallback{
 			State: state, BrowserToken: cookie.Value, Code: code, Principal: p, ClientIP: ci.IP, UserAgent: ci.UserAgent,
 		})
+		if err != nil && result.RedirectTo != "" {
+			// A failed Admin test sign-in goes back to the Admin screen, which explains it.
+			_ = mapAuthError(r.Context(), deps.Logger, err)
+			http.Redirect(w, r, result.RedirectTo, http.StatusFound)
+			return
+		}
 		if err != nil {
 			WriteProblem(w, r, mapAuthError(r.Context(), deps.Logger, err))
 			return
@@ -124,6 +130,16 @@ func registerOIDCRoutes(root chi.Router, authedAPI, stepUpAPI, adminAPI, adminSt
 		}
 		return &oidcSettingsOutput{Body: view}, nil
 	})
+
+	testOp := oidcSessionOperation("startOIDCTest", http.MethodPost, oidcSettingsPath+"/test", "Start an Admin test sign-in with the OIDC provider")
+	testOp.Tags = []string{adminTag}
+	testOp.Description = "Works once an issuer and client ID are saved, before anyone else can sign in with the provider. " +
+		"Success links the Admin's provider account, clears awaiting_test and, when login_mode is built_in, turns on hybrid. " +
+		"Needs recent verification unless the Admin is already linked to the configured issuer. " +
+		"A failed test returns to next with an sso_error reason: denied, conflict, provider or failed."
+	// Not on adminStepUpAPI: BeginOIDC asks for recent verification only when
+	// the test would link a new account (see auth.Service.BeginOIDC).
+	huma.Register(adminAPI, testOp, oidcStartHandler(deps, auth.OIDCTest, "/admin/sign-in"))
 
 	huma.Register(authedAPI, oidcSessionOperation("listOIDCIdentities", http.MethodGet, oidcIdentityPath, "List linked OIDC identities"),
 		func(ctx context.Context, _ *struct{}) (*oidcIdentitiesOutput, error) {

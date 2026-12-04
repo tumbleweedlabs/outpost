@@ -1,5 +1,5 @@
 import { useEffect, useId, useMemo, useRef, useState, type FormEvent, type KeyboardEvent } from 'react';
-import { Folder } from 'lucide-react';
+import { Folder, FolderPlus } from 'lucide-react';
 import type { MailFolder } from './api';
 import { folderIcon, folderLabel } from './folder-tree';
 import { newFolderRetryKey, useCreateMailFolder, useDeleteMailFolder, useRenameMailFolder } from './folder-manage-api';
@@ -182,24 +182,72 @@ function DeleteFolderDialog({ userID, folder, onClose }: { userID: string; folde
   );
 }
 
+/** Folders mail can't be moved into by hand: Drafts and Sent hold the User's own mail, and Snoozed takes mail only through Snooze, which sets when it comes back. */
+const NOT_MOVE_TARGETS = new Set(['drafts', 'sent', 'snoozed']);
+
+/** How many recently used folders lead the list. */
+const RECENT_LIMIT = 4;
+
+function recentKey(userID: string) {
+  return `outpost.mail.recent-move-folders.${userID}`;
+}
+
+/** The folders the User moved mail to last, newest first. */
+// System folders (Inbox, Archive, ...) come before the User's own.
+const SYSTEM_ORDER = ['inbox', 'archive', 'sent', 'drafts', 'junk', 'spam', 'trash'];
+function systemRank(role?: string | null): number {
+  if (!role) return SYSTEM_ORDER.length + 1;
+  const i = SYSTEM_ORDER.indexOf(role);
+  return i < 0 ? SYSTEM_ORDER.length : i;
+}
+
+function readRecentFolders(userID: string): string[] {
+  try {
+    const value: unknown = JSON.parse(localStorage.getItem(recentKey(userID)) ?? '[]');
+    return Array.isArray(value) ? value.filter((id): id is string => typeof id === 'string') : [];
+  } catch {
+    return [];
+  }
+}
+
+function rememberRecentFolder(userID: string, folderID: string) {
+  try {
+    const ids = [folderID, ...readRecentFolders(userID).filter((id) => id !== folderID)].slice(0, 20);
+    localStorage.setItem(recentKey(userID), JSON.stringify(ids));
+  } catch {
+    // Browser storage is a convenience; the picker still works without it.
+  }
+}
+
+type PickerOption =
+  | { kind: 'folder'; key: string; folder: MailFolder; path: string; recent: boolean }
+  | { kind: 'new'; key: string };
+
 /**
  * The V picker: type to filter the account's folders, arrow keys to choose,
- * Enter to move. Messages only move within their own account.
+ * Enter to move. The folders used last come first; New folder… at the bottom
+ * makes a folder and moves the mail into it. Messages only move within their
+ * own account.
  */
 export function MoveFolderPicker({
+  userID,
   folders,
   accountIDs,
   count,
   excludeFolderID,
+  excludeRole,
   onMove,
   onClose,
 }: {
+  userID: string;
   folders: MailFolder[];
   /** The accounts the messages being moved belong to. */
   accountIDs: string[];
   count: number;
   /** The folder the messages are in now. */
   excludeFolderID?: string;
+  /** The role of the folder every message is in now, as in All Inboxes. */
+  excludeRole?: string;
   onMove: (folder: MailFolder) => void;
   onClose: () => void;
 }) {
@@ -208,25 +256,58 @@ export function MoveFolderPicker({
   const listID = useId();
   const [query, setQuery] = useState('');
   const [active, setActive] = useState(0);
+  const [naming, setNaming] = useState<string | null>(null);
   const oneAccount = accountIDs.length === 1 ? accountIDs[0] : undefined;
+  const recentIDs = useMemo(() => readRecentFolders(userID), [userID]);
 
-  const options = useMemo(() => {
+  const options = useMemo((): PickerOption[] => {
     const byID = new Map(folders.map((f) => [f.id, f]));
     const q = query.trim().toLocaleLowerCase();
-    return folders
-      // Snoozed takes mail only through Snooze, which sets when it comes back.
-      .filter((f) => f.account_id === oneAccount && f.selectable && f.id !== excludeFolderID && f.role !== 'snoozed')
+    const rank = (id: string) => {
+      const i = recentIDs.indexOf(id);
+      return i < 0 ? Infinity : i;
+    };
+    const matches = folders
+      .filter((f) =>
+        f.account_id === oneAccount &&
+        f.selectable &&
+        f.id !== excludeFolderID &&
+        !(f.role && (NOT_MOVE_TARGETS.has(f.role) || f.role === excludeRole)))
       .map((f) => ({ folder: f, path: folderPath(f, byID) }))
-      .filter((o) => !q || o.path.toLocaleLowerCase().includes(q))
-      .sort((a, b) => a.path.localeCompare(b.path, undefined, { sensitivity: 'base', numeric: true }));
-  }, [folders, oneAccount, excludeFolderID, query]);
+      .filter((o) => !q || o.path.toLocaleLowerCase().includes(q));
+    const recent = matches
+      .filter((o) => rank(o.folder.id) < Infinity)
+      .sort((a, b) => rank(a.folder.id) - rank(b.folder.id))
+      .slice(0, RECENT_LIMIT);
+    const recentSet = new Set(recent.map((o) => o.folder.id));
+    const rest = matches
+      .filter((o) => !recentSet.has(o.folder.id))
+      .sort((a, b) =>
+        systemRank(a.folder.role) - systemRank(b.folder.role)
+        || a.path.localeCompare(b.path, undefined, { sensitivity: 'base', numeric: true }));
+    return [
+      ...recent.map((o) => ({ kind: 'folder' as const, key: o.folder.id, ...o, recent: true })),
+      ...rest.map((o) => ({ kind: 'folder' as const, key: o.folder.id, ...o, recent: false })),
+      { kind: 'new' as const, key: 'new' },
+    ];
+  }, [folders, oneAccount, excludeFolderID, excludeRole, query, recentIDs]);
 
-  const activeIndex = Math.min(active, Math.max(options.length - 1, 0));
+  const activeIndex = Math.min(active, options.length - 1);
   const activeOption = options[activeIndex];
+  const optionID = (o: PickerOption) => `${listID}-${o.key}`;
+  const recentOptions = options.filter((o) => o.kind === 'folder' && o.recent);
+  const otherOptions = options.filter((o) => o.kind === 'folder' && !o.recent);
+  const folderMatches = recentOptions.length + otherOptions.length;
 
   function choose(folder: MailFolder) {
+    rememberRecentFolder(userID, folder.id);
     modal.ref.current?.close();
     onMove(folder);
+  }
+
+  function pick(option: PickerOption) {
+    if (option.kind === 'new') setNaming(query.trim());
+    else choose(option.folder);
   }
 
   function onKeyDown(event: KeyboardEvent<HTMLInputElement>) {
@@ -244,20 +325,41 @@ export function MoveFolderPicker({
       setActive(options.length - 1);
     } else if (event.key === 'Enter') {
       event.preventDefault();
-      if (activeOption) choose(activeOption.folder);
+      if (activeOption) pick(activeOption);
     }
   }
 
   useEffect(() => {
-    if (!activeOption) return;
-    document.getElementById(`${listID}-${activeOption.folder.id}`)?.scrollIntoView({ block: 'nearest' });
-  }, [activeOption, listID]);
+    if (!activeOption || naming !== null) return;
+    document.getElementById(optionID(activeOption))?.scrollIntoView({ block: 'nearest' });
+  });
+
+  function renderOption(o: PickerOption) {
+    const index = options.indexOf(o);
+    const Icon = o.kind === 'new' ? FolderPlus : o.folder.role ? folderIcon(o.folder.role) : Folder;
+    return (
+      <li
+        key={o.key}
+        id={optionID(o)}
+        role="option"
+        aria-selected={index === activeIndex}
+        data-new-folder={o.kind === 'new' || undefined}
+        onMouseMove={() => setActive(index)}
+        onClick={() => pick(o)}
+      >
+        <Icon size={15} aria-hidden="true" />
+        <span>{o.kind === 'new' ? (query.trim() ? `New folder “${query.trim()}”…` : 'New folder…') : o.path}</span>
+      </li>
+    );
+  }
+
+  const title = count === 1 ? 'Move to folder' : `Move ${count} selected to folder`;
 
   return (
     <dialog {...modal} className="mail-folder-dialog mail-move-picker" aria-labelledby={titleID} data-testid="mail-move-picker">
-      <h1 id={titleID}>{count === 1 ? 'Move to folder' : `Move ${count} selected to folder`}</h1>
       {!oneAccount ? (
         <>
+          <h1 id={titleID}>{title}</h1>
           <p role="alert">
             These messages are in different Mail Accounts. Messages move only within their own account, so select
             messages from one account.
@@ -268,8 +370,19 @@ export function MoveFolderPicker({
             </button>
           </div>
         </>
+      ) : naming !== null ? (
+        <NewFolderAndMove
+          userID={userID}
+          accountID={oneAccount}
+          titleID={titleID}
+          count={count}
+          initialName={naming}
+          onBack={() => setNaming(null)}
+          onCreated={choose}
+        />
       ) : (
         <>
+          <h1 id={titleID}>{title}</h1>
           <input
             type="text"
             className="mail-move-picker-input"
@@ -278,7 +391,7 @@ export function MoveFolderPicker({
             aria-expanded="true"
             aria-controls={listID}
             aria-autocomplete="list"
-            aria-activedescendant={activeOption ? `${listID}-${activeOption.folder.id}` : undefined}
+            aria-activedescendant={activeOption ? optionID(activeOption) : undefined}
             placeholder="Type a folder name"
             autoFocus
             value={query}
@@ -288,31 +401,101 @@ export function MoveFolderPicker({
             }}
             onKeyDown={onKeyDown}
           />
-          <ul id={listID} role="listbox" aria-label="Folders" className="mail-move-picker-list">
-            {options.map((o, i) => {
-              const Icon = o.folder.role ? folderIcon(o.folder.role) : Folder;
-              return (
-                <li
-                  key={o.folder.id}
-                  id={`${listID}-${o.folder.id}`}
-                  role="option"
-                  aria-selected={i === activeIndex}
-                  onMouseMove={() => setActive(i)}
-                  onClick={() => choose(o.folder)}
-                >
-                  <Icon size={15} aria-hidden="true" />
-                  <span>{o.path}</span>
-                </li>
-              );
-            })}
-          </ul>
-          {options.length === 0 && (
+          {folderMatches === 0 && (
             <p className="mail-move-picker-empty" role="status">
               No folder matches.
             </p>
           )}
+          <div id={listID} role="listbox" aria-label="Folders" className="mail-move-picker-list">
+            {recentOptions.length > 0 && (
+              <ul role="group" aria-labelledby={`${listID}-recent`}>
+                <li role="presentation" id={`${listID}-recent`} className="mail-move-picker-heading">Recent</li>
+                {recentOptions.map(renderOption)}
+              </ul>
+            )}
+            {otherOptions.length > 0 && (
+              <ul role="group" aria-labelledby={`${listID}-all`}>
+                {recentOptions.length > 0 && (
+                  <li role="presentation" id={`${listID}-all`} className="mail-move-picker-heading">Other folders</li>
+                )}
+                {otherOptions.map(renderOption)}
+              </ul>
+            )}
+            <ul role="group" aria-label="New folder" className="mail-move-picker-new">
+              {renderOption(options[options.length - 1]!)}
+            </ul>
+          </div>
         </>
       )}
     </dialog>
+  );
+}
+
+/** New folder… in the picker: name it, and the mail moves there once it exists. */
+function NewFolderAndMove({
+  userID,
+  accountID,
+  titleID,
+  count,
+  initialName,
+  onBack,
+  onCreated,
+}: {
+  userID: string;
+  accountID: string;
+  titleID: string;
+  count: number;
+  initialName: string;
+  onBack: () => void;
+  onCreated: (folder: MailFolder) => void;
+}) {
+  const errorID = useId();
+  const create = useCreateMailFolder(userID);
+  const retryKey = useRef(newFolderRetryKey());
+  const [name, setName] = useState(initialName);
+
+  function submit(event: FormEvent) {
+    event.preventDefault();
+    const trimmed = name.trim();
+    if (!trimmed || create.isPending) return;
+    create.mutate({ accountID, name: trimmed, retryKey: retryKey.current }, { onSuccess: onCreated });
+  }
+
+  return (
+    <form onSubmit={submit}>
+      <h1 id={titleID}>{count === 1 ? 'Move to a new folder' : `Move ${count} selected to a new folder`}</h1>
+      <label className="mail-folder-dialog-field">
+        <span>Folder name</span>
+        <input
+          type="text"
+          value={name}
+          autoFocus
+          required
+          maxLength={200}
+          readOnly={create.isPending}
+          aria-invalid={create.isError || undefined}
+          aria-describedby={create.isError ? errorID : undefined}
+          onChange={(e) => {
+            if (create.isPending) return;
+            setName(e.target.value);
+            retryKey.current = newFolderRetryKey();
+            create.reset();
+          }}
+        />
+      </label>
+      {create.isError && (
+        <p id={errorID} className="mail-folder-dialog-error" role="alert">
+          {create.error.message}
+        </p>
+      )}
+      <div className="mail-folder-dialog-actions">
+        <button type="button" className="secondary-button" disabled={create.isPending} onClick={onBack}>
+          Back
+        </button>
+        <button type="submit" className="primary-button" disabled={!name.trim() || create.isPending}>
+          {create.isPending ? 'Creating…' : 'Create and move'}
+        </button>
+      </div>
+    </form>
   );
 }

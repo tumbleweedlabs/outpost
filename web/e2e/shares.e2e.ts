@@ -1,7 +1,7 @@
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { admin, blockExternalRequests, driveMenuItem, expect, post, previewPDF, regularUser, test } from './instance';
+import { admin, blockExternalRequests, expect, openAdminUser, post, previewPDF, regularUser, test } from './instance';
 import type { components } from '../src/api/schema';
 
 test.describe('Read-only Share Links', () => {
@@ -11,11 +11,13 @@ test.describe('Read-only Share Links', () => {
     await post(context, origin, '/auth/login', { identifier: admin.email, password: admin.password });
     await post(context, origin, '/admin/users', regularUser);
     await page.goto('/admin/general');
-    const hours = page.getByLabel('Maximum Share Link lifetime (hours)', { exact: true });
-    await expect(hours).toBeVisible();
-    await hours.fill('2');
-    await page.getByRole('button', { name: 'Save general settings' }).click();
-    await expect(page.getByText('General settings saved.')).toBeVisible();
+    await page.getByRole('button', { name: 'Edit share link expiry' }).click();
+    const lifetime = page.getByTestId('share-lifetime-dialog');
+    await lifetime.getByRole('radio', { name: 'Custom' }).check();
+    await lifetime.getByLabel('Amount').fill('2');
+    await lifetime.getByLabel('Unit').selectOption('hours');
+    await lifetime.getByRole('button', { name: 'Save' }).click();
+    await expect(page.getByTestId('share-lifetime-row')).toContainText('2 hours');
 
     const ownerContext = await browser.newContext({ baseURL: origin, serviceWorkers: 'block' });
     try {
@@ -27,7 +29,7 @@ test.describe('Read-only Share Links', () => {
         mimeType: 'text/markdown',
         buffer: Buffer.from('# Private governance title\n\nPrivate governance contents'),
       });
-      const list = owner.getByRole('table', { name: 'Drive list' });
+      const list = owner.getByRole('table', { name: 'All files list' });
       await list.getByRole('checkbox', { name: 'Select Private governance note.md', exact: true }).check();
       await owner.getByRole('button', { name: 'Share', exact: true }).click();
       const shareDialog = owner.getByTestId('drive-share-dialog');
@@ -42,12 +44,12 @@ test.describe('Read-only Share Links', () => {
       expect((await page.request.get(download)).status()).toBe(200);
 
       await page.goto('/admin');
-      const user = page.getByTestId('admin-user-row').filter({ hasText: regularUser.email });
+      const user = await openAdminUser(page, regularUser.email);
       await user.getByRole('button', { name: 'Revoke all Share Links', exact: true }).click();
-      const confirmation = page.getByRole('dialog', { name: 'Revoke all Share Links?' });
+      const confirmation = page.getByRole('alertdialog', { name: /^Revoke all Share Links for / });
       await expect(confirmation.getByRole('button', { name: 'Cancel', exact: true })).toBeFocused();
       await confirmation.getByRole('button', { name: 'Revoke all Share Links', exact: true }).click();
-      await expect(user.getByRole('status')).toHaveText('Share Links revoked.');
+      await expect(page.getByText('Share Links revoked')).toBeVisible();
       expect((await page.request.get(download)).status()).toBe(404);
       await expect(shareRow).toContainText('Revoked');
       await expect(page.locator('main')).not.toContainText(/Private governance|Owner-only link label/);
@@ -294,7 +296,7 @@ test.describe('Read-only Share Links', () => {
   test('unnamed Share Links follow renames and expire into the read-only Archive', async ({ page, context, browser, origin }) => {
     await post(context, origin, '/auth/login', { identifier: admin.email, password: admin.password });
     await page.goto('/drive');
-    await page.getByRole('table', { name: 'Drive list' }).getByRole('link', { name: 'Files', exact: true }).dblclick();
+    await page.getByRole('table', { name: 'All files list' }).getByRole('link', { name: 'Files', exact: true }).click();
     await page.getByLabel('Files to upload').setInputFiles({
       name: 'Original.txt',
       mimeType: 'text/plain',
@@ -360,8 +362,8 @@ test.describe('Read-only Share Links', () => {
 
     await context.grantPermissions(['clipboard-read', 'clipboard-write'], { origin });
     await page.goto('/drive');
-    const filesTable = page.getByRole('table', { name: 'Drive list' });
-    await filesTable.getByRole('link', { name: 'Files', exact: true }).dblclick();
+    const filesTable = page.getByRole('table', { name: 'All files list' });
+    await filesTable.getByRole('link', { name: 'Files', exact: true }).click();
     await page.getByLabel('Files to upload').setInputFiles({
       name: 'Release notes.txt',
       mimeType: 'text/plain',
@@ -498,26 +500,25 @@ test.describe('Read-only Share Links', () => {
 
       // Admin pauses sharing Instance-wide via General settings; recipient sees generic 404.
       await page.goto('/admin/general');
-      const adminGeneral = page.getByTestId('admin-general');
-      await adminGeneral.getByLabel('Share Links').selectOption('paused');
-      await adminGeneral.getByRole('button', { name: 'Save general settings' }).click();
-      await expect(adminGeneral.getByRole('status')).toHaveText(/General settings saved/);
+      const sharing = page.getByRole('switch', { name: 'Share links' });
+      await sharing.click();
+      await page.getByRole('alertdialog', { name: 'Pause all share links?' }).getByRole('button', { name: 'Pause share links' }).click();
+      await expect(sharing).not.toBeChecked();
       const pausedResponse = await recipientPage.goto(secondPath);
       expect(pausedResponse?.status()).toBe(404);
       await expect(recipientPage.getByRole('heading', { name: 'This link is no longer available' })).toBeVisible();
 
       // Admin resumes sharing; second link serves again.
-      await adminGeneral.getByLabel('Share Links').selectOption('enabled');
-      await adminGeneral.getByRole('button', { name: 'Save general settings' }).click();
-      await expect(adminGeneral.getByRole('status')).toHaveText(/General settings saved/);
+      await sharing.click();
+      await expect(sharing).toBeChecked();
       const resumedResponse = await recipientPage.goto(secondPath);
       expect(resumedResponse?.status()).toBe(200);
 
       // Owner moves file to Trash -> sees Share Link revocation warning -> confirms -> link revoked permanently.
       await page.goto('/drive');
-      await page.getByRole('table', { name: 'Drive list' }).getByRole('link', { name: 'Files', exact: true }).dblclick();
+      await page.getByRole('table', { name: 'All files list' }).getByRole('link', { name: 'Files', exact: true }).click();
       await list.getByRole('checkbox', { name: 'Select Release notes.txt', exact: true }).check();
-      await (await driveMenuItem(page, 'More', 'Move to Trash')).click();
+      await page.getByRole('group', { name: 'Selection actions' }).getByRole('button', { name: 'Move to Trash', exact: true }).click();
       const warning = page.getByTestId('drive-trash-share-warning');
       await expect(warning).toBeVisible();
       await expect(warning).toContainText(/permanently revoke 1 active Share Link/i);

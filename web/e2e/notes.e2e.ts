@@ -1,4 +1,4 @@
-import { mkdir, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, readdir, rename, rm, utimes, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { Frame } from '@playwright/test';
 import { admin, expect, post, regularUser, test } from './instance';
@@ -21,57 +21,812 @@ test.describe('Notes and standalone Drive Markdown', () => {
 
     await page.goto('/notes');
     const tree = page.getByRole('navigation', { name: 'Note Folders' });
+    const list = page.getByRole('navigation', { name: 'Notes list' });
+    const heading = page.getByTestId('notes-list-pane').getByRole('heading', { level: 2 });
     await tree.getByRole('button', { name: 'Projects', exact: true }).click();
     await tree.getByRole('button', { name: 'Ideas', exact: true }).click();
-    await expect(tree.getByRole('link', { name: 'Alpha', exact: true })).toBeVisible();
-    await expect(tree.getByText('Ignored')).toHaveCount(0);
+    await expect(heading).toHaveText('Ideas');
+    await expect(list.getByRole('link', { name: /^Alpha/ })).toBeVisible();
+    await expect(tree.getByRole('button', { name: 'Ideas', exact: true }).locator('.notes-count')).toHaveText('2');
+    await expect(page.getByText('Ignored')).toHaveCount(0);
+    // Folders hold folders only; notes are in the list.
+    await expect(tree.getByRole('link')).toHaveCount(0);
 
-    await page.getByLabel('Sort notes').selectOption('name');
-    await tree.getByRole('button', { name: 'Pin Zulu', exact: true }).click();
-    await expect(tree.getByRole('link')).toHaveText(['Zulu', 'Alpha']);
-    await page.getByLabel('Notes layout').selectOption('comfortable');
-    await expect(page.getByRole('navigation', { name: 'Notes list' })).toBeVisible();
+    await page.getByRole('button', { name: 'View options' }).click();
+    await page.getByRole('menuitemradio', { name: 'Title' }).click();
+    await list.getByRole('button', { name: 'Pin Zulu', exact: true }).click();
+    await expect(list.locator('.notes-list-title')).toHaveText(['Zulu', 'Alpha']);
+    await page.getByRole('button', { name: 'View options' }).click();
+    await page.getByRole('menuitemradio', { name: 'Comfortable' }).click();
+    await expect(page.getByTestId('notes-list')).toHaveAttribute('data-layout', 'comfortable');
     await page.reload();
-    await expect(page.getByLabel('Notes layout')).toHaveValue('comfortable');
-    await expect(page.getByLabel('Sort notes')).toHaveValue('name');
-    if (await tree.getByRole('button', { name: 'Projects', exact: true }).getAttribute('aria-expanded') === 'false') {
-      await tree.getByRole('button', { name: 'Projects', exact: true }).click();
-    }
-    await tree.getByRole('button', { name: 'Ideas', exact: true }).click();
-    const list = page.getByRole('navigation', { name: 'Notes list' });
+    await expect(heading).toHaveText('Ideas');
+    await page.getByRole('button', { name: 'View options' }).click();
+    await expect(page.getByRole('menuitemradio', { name: 'Comfortable' })).toBeChecked();
+    await expect(page.getByRole('menuitemradio', { name: 'Title' })).toBeChecked();
+    await page.keyboard.press('Escape');
     await expect(list.getByRole('button', { name: 'Unpin Zulu', exact: true })).toBeVisible();
     await expect(list.getByText('An ordinary note preview.')).toBeVisible();
     await expect(list.getByText('private: frontmatter')).toHaveCount(0);
-    await list.getByRole('link', { name: 'Zulu', exact: false }).click();
+    await list.getByRole('link', { name: /^Zulu/ }).click();
     await expect(page.getByTestId('note-path')).toHaveText('Notes/Projects/Ideas/Zulu.md');
 
-    await page.getByRole('button', { name: 'Move note', exact: true }).click();
-    const move = page.getByRole('dialog', { name: 'Move to folder' });
-    await move.getByRole('button', { name: 'Notes', exact: true }).click();
-    await move.getByRole('button', { name: 'Projects', exact: true }).click();
-    await move.getByRole('button', { name: 'Move here', exact: true }).click();
+    await page.getByRole('button', { name: /^Move note/ }).click();
+    const move = page.getByRole('dialog', { name: 'Move note' });
+    await move.getByRole('radiogroup').getByText('Projects', { exact: true }).click();
+    await move.getByRole('button', { name: 'Move', exact: true }).click();
     await expect(page.getByTestId('note-path')).toHaveText('Notes/Projects/Zulu.md');
-    const noteURL = page.url();
+    const notePath = new URL(page.url()).pathname;
     expect(await readFile(join(vault, 'Zulu.md'), 'utf8')).toBe(zuluContent);
 
-    await page.getByRole('button', { name: 'New subfolder' }).click();
-    const newFolder = page.getByRole('dialog', { name: 'New folder' });
-    await newFolder.getByLabel('Name').fill('Drafts');
-    await newFolder.getByRole('button', { name: 'Create folder' }).click();
+    // New folder is named in place, in the selected folder, and opens.
+    await page.getByRole('button', { name: 'New folder', exact: true }).click();
+    await page.getByRole('textbox', { name: 'New folder name in Ideas' }).fill('Drafts');
+    await page.keyboard.press('Enter');
     const drafts = tree.getByRole('button', { name: 'Drafts', exact: true });
-    await expect(drafts).toBeVisible();
+    await expect(drafts).toHaveAttribute('aria-current', 'true');
+    await expect(heading).toHaveText('Drafts');
     await tree.getByRole('button', { name: 'Ideas', exact: true }).click();
     await list.getByRole('link', { name: /^Alpha/ }).dragTo(drafts);
     await drafts.click();
     await expect(list.getByRole('link', { name: /^Alpha/ })).toBeVisible();
-    expect(await readFile(join(vault, 'Drafts', 'Alpha.md'), 'utf8')).toBe('# Alpha\n');
+    expect(await readFile(join(vault, 'Ideas', 'Drafts', 'Alpha.md'), 'utf8')).toBe('# Alpha\n');
 
     await page.goto('/drive');
-    await page.getByRole('table', { name: 'Drive list' }).getByRole('link', { name: 'Notes', exact: true }).dblclick();
-    await page.getByRole('table', { name: 'Notes list' }).getByRole('link', { name: 'Projects', exact: true }).dblclick();
-    await page.getByRole('table', { name: 'Projects list' }).getByRole('link', { name: 'Zulu.md', exact: true }).dblclick();
-    await expect(page).toHaveURL(noteURL);
+    await page.getByRole('table', { name: 'All files list' }).getByRole('link', { name: 'Notes', exact: true }).click();
+    await page.getByRole('table', { name: 'Notes list' }).getByRole('link', { name: 'Projects', exact: true }).click();
+    await page.getByRole('table', { name: 'Projects list' }).getByRole('link', { name: 'Zulu.md', exact: true }).click();
+    await expect.poll(() => new URL(page.url()).pathname).toBe(notePath);
+    // Opened from Drive, the list shows the note's own folder.
+    await expect(heading).toHaveText('Projects');
+  });
 
+  test('shows three panes with dated previews, keeps the folder on reload and Back, and folds the folders pane when narrow', async ({ page, context, origin, dataDir }) => {
+    const root = join(dataDir, 'storage', 'users', 'drive-smoke', 'Notes');
+    await mkdir(join(root, 'Work'), { recursive: true });
+    await writeFile(join(root, 'Work', 'Plan.md'), '# Plan\n\nShip the onboarding by Friday.\n');
+    const edited = new Date('2026-01-15T12:00:00Z');
+    await utimes(join(root, 'Work', 'Plan.md'), edited, edited);
+    await writeFile(join(root, 'Work', 'Budget.md'), 'Numbers for next year.\n');
+    await writeFile(join(root, 'Loose.md'), 'A note at the top.\n');
+    await post(context, origin, '/auth/login', { identifier: admin.email, password: admin.password });
+    await post(context, origin, '/drive/rescan');
+
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto('/notes');
+    const tree = page.getByRole('navigation', { name: 'Note Folders' });
+    const list = page.getByRole('navigation', { name: 'Notes list' });
+    const heading = page.getByTestId('notes-list-pane').getByRole('heading', { level: 2 });
+    await expect(heading).toHaveText('Notes');
+    await tree.getByRole('button', { name: 'All notes' }).click();
+    await expect(heading).toHaveText('All notes');
+    await expect(list.locator('.notes-list-title')).toHaveCount(3);
+    await tree.getByRole('button', { name: 'Work', exact: true }).click();
+    await expect(heading).toHaveText('Work');
+    const plan = list.getByRole('listitem').filter({ hasText: 'Plan' });
+    await expect(plan.getByTestId('relative-time')).toHaveAttribute('datetime', edited.toISOString());
+    await expect(plan.getByTestId('relative-time')).not.toBeEmpty();
+    await expect(plan.locator('.notes-preview')).toHaveText('Ship the onboarding by Friday.');
+    await plan.getByRole('link').click();
+    await expect(page.getByTestId('note-editor-pane')).toBeVisible();
+    const sizes = await page.evaluate(() => ({
+      scroll: document.documentElement.scrollWidth,
+      client: document.documentElement.clientWidth,
+      editor: document.querySelector('[data-testid="note-editor-pane"]')!.getBoundingClientRect().width,
+    }));
+    expect(sizes.scroll).toBe(sizes.client);
+    expect(sizes.editor).toBeGreaterThanOrEqual(640);
+    await expect(page.getByTestId('pillar-sidebar')).toBeVisible();
+    const pane = (await page.getByTestId('notes-list-pane').boundingBox())!;
+    const search = (await page.getByRole('searchbox', { name: 'Search Notes', exact: true }).boundingBox())!;
+    expect(search.x + search.width).toBeLessThanOrEqual(pane.x + pane.width);
+
+    await page.reload();
+    await expect(heading).toHaveText('Work');
+    await expect(list.getByRole('link', { name: /^Plan/ })).toHaveAttribute('aria-current', 'page');
+    await tree.getByRole('button', { name: 'All notes' }).click();
+    await expect(heading).toHaveText('All notes');
+    await page.goBack();
+    await expect(heading).toHaveText('Work');
+    await expect(page.getByTestId('note-editor-pane')).toBeVisible();
+
+    await page.setViewportSize({ width: 1024, height: 768 });
+    await expect(page.getByTestId('pillar-sidebar')).toHaveCount(0);
+    await page.getByRole('button', { name: 'Folders: Work' }).click();
+    const picker = page.getByTestId('notes-folder-picker');
+    await picker.getByRole('button', { name: 'Notes', exact: true }).click();
+    await expect(picker).toHaveCount(0);
+    await expect(page.getByRole('button', { name: 'Folders: Notes' })).toBeVisible();
+    await expect(list.getByRole('link', { name: /^Loose/ })).toBeVisible();
+  });
+
+  test('pins a note under a Pinned header with one click and keeps keyboard focus on it', async ({ page, context, origin, dataDir }) => {
+    const folder = join(dataDir, 'storage', 'users', 'drive-smoke', 'Notes', 'Pins');
+    await mkdir(folder, { recursive: true });
+    await writeFile(join(folder, 'Alpha.md'), '# Alpha\n');
+    await writeFile(join(folder, 'Bravo.md'), '# Bravo\n');
+    await post(context, origin, '/auth/login', { identifier: admin.email, password: admin.password });
+    await post(context, origin, '/drive/rescan');
+
+    await page.goto('/notes');
+    await page.getByRole('navigation', { name: 'Note Folders' }).getByRole('button', { name: 'Pins', exact: true }).click();
+    const list = page.getByRole('navigation', { name: 'Notes list' });
+    await expect(list.getByRole('link', { name: /^Bravo/ })).toBeVisible();
+    // Nothing pinned: no Pinned header, and the pin waits for hover or focus.
+    await expect(list.getByRole('heading', { name: 'Pinned' })).toHaveCount(0);
+    const pinBravo = list.getByRole('button', { name: 'Pin Bravo', exact: true });
+    await page.mouse.move(0, 0);
+    await expect(pinBravo).toHaveCSS('opacity', '0');
+    await list.getByRole('link', { name: /^Bravo/ }).hover();
+    await expect(pinBravo).toHaveCSS('opacity', '1');
+
+    await pinBravo.focus();
+    await page.keyboard.press('Enter');
+    const pinnedGroup = list.getByRole('region', { name: 'Pinned' });
+    await expect(pinnedGroup.getByRole('link')).toHaveCount(1);
+    await expect(pinnedGroup.getByRole('link', { name: /^Bravo/ })).toBeVisible();
+    await expect(list.getByRole('region', { name: 'Notes' }).getByRole('link', { name: /^Alpha/ })).toBeVisible();
+    const unpinBravo = pinnedGroup.getByRole('button', { name: 'Unpin Bravo', exact: true });
+    await expect(unpinBravo).toBeFocused();
+    // A pinned note's pin stays visible without hover.
+    await page.mouse.move(0, 0);
+    await page.getByRole('navigation', { name: 'Note Folders' }).getByRole('button', { name: 'Pins', exact: true }).focus();
+    await expect(unpinBravo).toHaveCSS('opacity', '1');
+    // At rest the pin keeps the row's end, so the text runs up to it with no gap for a hidden ⋯.
+    const bravoRow = pinnedGroup.locator('.notes-list-row');
+    const [rowBox, pinBox] = [await bravoRow.boundingBox(), await unpinBravo.boundingBox()];
+    expect(rowBox!.x + rowBox!.width - (pinBox!.x + pinBox!.width)).toBeLessThanOrEqual(8);
+
+    await unpinBravo.focus();
+    await page.keyboard.press('Enter');
+    await expect(list.getByRole('heading', { name: 'Pinned' })).toHaveCount(0);
+    await expect(list.getByRole('button', { name: 'Pin Bravo', exact: true })).toBeFocused();
+  });
+
+  test('deletes a note from the toolbar or the Delete key, brings it back with Undo, and offers the same actions on right-click', async ({ page, context, origin, dataDir }) => {
+    const folder = join(dataDir, 'storage', 'users', 'drive-smoke', 'Notes', 'Trashy');
+    await mkdir(folder, { recursive: true });
+    for (const title of ['Alpha', 'Bravo', 'Charlie']) await writeFile(join(folder, `${title}.md`), `Body of ${title}\n`);
+    await post(context, origin, '/auth/login', { identifier: admin.email, password: admin.password });
+    await post(context, origin, '/drive/rescan');
+    await page.setViewportSize({ width: 1440, height: 900 });
+
+    await page.goto('/notes');
+    await page.getByRole('navigation', { name: 'Note Folders' }).getByRole('button', { name: 'Trashy', exact: true }).click();
+    const list = page.getByRole('navigation', { name: 'Notes list' });
+    const titles = () => list.locator('[data-note-id] .notes-list-title').allTextContents();
+    await expect(list.getByRole('link')).toHaveCount(3);
+
+    // The ⋯ menu works from the keyboard: it opens on Enter, arrows move, Escape returns to its button.
+    const bravoMenu = list.getByRole('button', { name: 'Actions for Bravo', exact: true });
+    await bravoMenu.focus();
+    await page.keyboard.press('Enter');
+    const menu = page.getByRole('menu', { name: 'Actions for Bravo' });
+    await expect(menu.getByRole('menuitem')).toHaveText(['Pin', 'Rename', 'Duplicate', 'Move…', 'Show in Drive', 'Delete']);
+    // The menu names its note, and the note's row stays marked while it is open.
+    await expect(menu.locator('.notes-menu-heading')).toHaveText('Bravo');
+    // CSS locators: an open menu hides the rest of the page from role queries.
+    const outline = (title: string) => page.locator('.notes-list-row', { has: page.locator('.notes-list-title', { hasText: new RegExp(`^${title}$`) }) })
+      .locator('.notes-list-link').evaluate((link) => getComputedStyle(link).outlineStyle);
+    await expect.poll(() => outline('Bravo')).toBe('solid');
+    await expect.poll(() => outline('Alpha')).toBe('none');
+    // It opens below the row, leaving the row's outline in view.
+    const bravoRowBox = await page.locator('.notes-list-row', { has: page.locator('.notes-list-title', { hasText: /^Bravo$/ }) }).boundingBox();
+    const menuBox = await menu.boundingBox();
+    expect(menuBox!.y).toBeGreaterThanOrEqual(bravoRowBox!.y + bravoRowBox!.height + 3);
+    await page.keyboard.press('ArrowDown');
+    await expect(menu.getByRole('menuitem', { name: 'Rename' })).toBeFocused();
+    await page.keyboard.press('Escape');
+    await expect(menu).toBeHidden();
+    await expect(bravoMenu).toBeFocused();
+    await bravoMenu.click();
+    await menu.getByRole('menuitem', { name: 'Pin' }).click();
+    await expect(list.getByRole('region', { name: 'Pinned' }).getByRole('link', { name: /^Bravo/ })).toBeVisible();
+
+    // Deleting the open note is one click; the next note in the list opens.
+    await list.getByRole('link', { name: /^Bravo/ }).click();
+    const pane = page.getByTestId('note-editor-pane');
+    await expect(page.getByTestId('note-path')).toHaveText('Notes/Trashy/Bravo.md');
+    const order = await titles();
+    const afterBravo = order[order.indexOf('Bravo') + 1];
+    await pane.getByRole('button', { name: 'Delete note' }).click();
+    const toast = page.getByTestId('toast').filter({ hasText: 'Moved “Bravo” to Trash' });
+    await expect(toast).toBeVisible();
+    await expect(list.getByRole('link', { name: /^Bravo/ })).toHaveCount(0);
+    await expect(page.getByTestId('note-path')).toHaveText(`Notes/Trashy/${afterBravo}.md`);
+    await expect.poll(() => readdir(folder)).not.toContain('Bravo.md');
+
+    // Undo puts it back in the same folder, still pinned, and opens it again.
+    await toast.getByRole('button', { name: 'Undo' }).click();
+    await expect(list.getByRole('region', { name: 'Pinned' }).getByRole('link', { name: /^Bravo/ })).toBeFocused();
+    await expect(page.getByTestId('note-path')).toHaveText('Notes/Trashy/Bravo.md');
+    expect(await readFile(join(folder, 'Bravo.md'), 'utf8')).toBe('Body of Bravo\n');
+
+    // Delete on a focused row moves focus to the next row; Ctrl+Z brings the note back.
+    const rows = await titles();
+    const victim = rows.find((title) => title !== 'Bravo' && rows.indexOf(title) < rows.length - 1)!;
+    const next = rows[rows.indexOf(victim) + 1];
+    await list.getByRole('link', { name: new RegExp(`^${victim}`) }).focus();
+    await page.keyboard.press('Delete');
+    await expect(list.getByRole('link', { name: new RegExp(`^${victim}`) })).toHaveCount(0);
+    await expect(list.getByRole('link', { name: new RegExp(`^${next}`) })).toBeFocused();
+    await expect(page.getByTestId('toast').filter({ hasText: `Moved “${victim}” to Trash` })).toBeVisible();
+    await page.keyboard.press('ControlOrMeta+z');
+    await expect(list.getByRole('link', { name: new RegExp(`^${victim}`) })).toBeFocused();
+    await expect.poll(() => readdir(folder)).toContain(`${victim}.md`);
+
+    // Delete inside the editor edits text and never deletes the note.
+    const editor = page.getByRole('textbox', { name: 'Note editor' });
+    await editor.click();
+    await page.keyboard.press('Control+Home');
+    await page.keyboard.press('Delete');
+    await expect(list.getByRole('link')).toHaveCount(3);
+    await expect(page.getByTestId('note-path')).toHaveText('Notes/Trashy/Bravo.md');
+
+    // Delete from a row's ⋯ menu also moves focus to the next row.
+    const menuRows = await titles();
+    const menuVictim = menuRows[menuRows.length - 2];
+    await list.getByRole('button', { name: `Actions for ${menuVictim}`, exact: true }).click();
+    await page.getByRole('menu', { name: `Actions for ${menuVictim}` }).getByRole('menuitem', { name: 'Delete' }).click();
+    await expect(list.getByRole('link', { name: new RegExp(`^${menuRows.at(-1)}`) })).toBeFocused();
+    await page.keyboard.press('ControlOrMeta+z');
+    await expect(list.getByRole('link', { name: new RegExp(`^${menuVictim}`) })).toBeFocused();
+
+    // Right-click on a row offers the same actions; Duplicate opens the copy.
+    await list.getByRole('link', { name: /^Charlie/ }).click({ button: 'right' });
+    const contextMenu = page.getByRole('menu', { name: 'Actions for Charlie' });
+    await expect(contextMenu.getByRole('menuitem')).toHaveText(['Pin', 'Rename', 'Duplicate', 'Move…', 'Show in Drive', 'Delete']);
+    await expect(contextMenu.locator('.notes-menu-heading')).toHaveText('Charlie');
+    await expect.poll(() => outline('Charlie')).toBe('solid');
+    await contextMenu.getByRole('menuitem', { name: 'Duplicate' }).click();
+    await expect(page.getByTestId('note-path')).toHaveText('Notes/Trashy/Charlie copy.md');
+    await expect(list.getByRole('link')).toHaveCount(4);
+    expect(await readFile(join(folder, 'Charlie copy.md'), 'utf8')).toBe('Body of Charlie\n');
+
+    // Rename from a row's menu opens that note with its title selected.
+    await list.getByRole('button', { name: 'Actions for Alpha', exact: true }).click();
+    await page.getByRole('menu', { name: 'Actions for Alpha' }).getByRole('menuitem', { name: 'Rename' }).click();
+    const titleInput = page.getByTestId('note-title-input');
+    await expect(titleInput).toBeFocused();
+    await page.keyboard.type('Apple');
+    await page.keyboard.press('Enter');
+    await expect(page.getByTestId('note-path')).toHaveText('Notes/Trashy/Apple.md');
+
+    // When the title is the body's heading, Rename selects the heading's text.
+    await mkdir(join(folder, '..', 'Titled'), { recursive: true });
+    await writeFile(join(folder, '..', 'Titled', 'Delta.md'), '  # Delta #\n\nBody\n');
+    await post(context, origin, '/drive/rescan');
+    await page.getByRole('navigation', { name: 'Note Folders' }).getByRole('button', { name: 'Titled', exact: true }).click();
+    await list.getByRole('link', { name: /^Delta/ }).click();
+    await expect(titleInput).toBeHidden();
+    await pane.getByRole('button', { name: 'Actions for Delta', exact: true }).click();
+    await page.getByRole('menu', { name: 'Actions for Delta' }).getByRole('menuitem', { name: 'Rename' }).click();
+    await expect(editor).toBeFocused();
+    await expect.poll(() => page.evaluate(() => getSelection()?.toString())).toBe('Delta');
+    await page.keyboard.type('Echo');
+    await list.getByRole('link', { name: /^Delta/ }).focus();
+    await expect(page.getByTestId('note-path')).toHaveText('Notes/Titled/Echo.md');
+  });
+
+  test('lists notes deleted from Notes under Recently deleted, restores one to its folder, and deletes one for good', async ({ page, context, origin, dataDir }) => {
+    const home = join(dataDir, 'storage', 'users', 'drive-smoke');
+    await mkdir(join(home, 'Notes', 'Work'), { recursive: true });
+    await writeFile(join(home, 'Notes', 'Work', 'Gone.md'), 'Gone body\n');
+    await writeFile(join(home, 'Notes', 'Old.md'), 'Old body\n');
+    await writeFile(join(home, 'Notes', 'Keep.md'), 'Keep body\n');
+    await writeFile(join(home, 'Outside.md'), 'Not a note\n');
+    await post(context, origin, '/auth/login', { identifier: admin.email, password: admin.password });
+    await post(context, origin, '/drive/rescan');
+
+    type Listing = components['schemas']['Listing'];
+    async function itemAt(path: string) {
+      let parent: string | undefined;
+      let id = '';
+      for (const name of path.split('/')) {
+        const response = await context.request.get(`${origin}/api/v1/drive/items${parent ? `?parent_id=${parent}` : ''}`);
+        await expect(response).toBeOK();
+        const listing = await response.json() as Listing;
+        id = listing.items!.find((item) => item.name === name)!.id;
+        parent = id;
+      }
+      return id;
+    }
+    const ids = await Promise.all(['Notes/Work/Gone.md', 'Notes/Old.md', 'Outside.md'].map(itemAt));
+    await expect(await context.request.post(`${origin}/api/v1/drive/trash`, { data: { item_ids: ids }, headers: { Origin: origin } })).toBeOK();
+
+    // Desktop: the row below the folders and tags opens the list.
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto('/notes?in=all');
+    await page.getByRole('navigation', { name: 'Notes list' }).getByRole('link', { name: /^Keep/ }).click();
+    await expect(page.getByTestId('note-path')).toHaveText('Notes/Keep.md');
+    const keepPath = new URL(page.url()).pathname;
+    const opener = page.getByTestId('notes-folders-pane').getByRole('button', { name: 'Recently deleted' });
+    await opener.click();
+    await expect(page).toHaveURL(/\/notes\?in=deleted$/);
+    // The open note closes, so nothing live sits beside the deleted notes.
+    await expect(page.getByTestId('note-editor-pane')).toHaveCount(0);
+    await expect(page.locator('.notes-empty-surface').getByText('No note open')).toBeVisible();
+    await expect(opener).toHaveAttribute('aria-current', 'true');
+    // So does a link that names a note inside Recently deleted.
+    await page.goto(`${keepPath}?in=deleted`);
+    await expect(page).toHaveURL(/\/notes\?in=deleted$/);
+    await expect(page.locator('.notes-empty-surface').getByText('No note open')).toBeVisible();
+    await expect(page.getByTestId('note-editor-pane')).toHaveCount(0);
+    // New folder stays in reach; view options don't apply here.
+    await expect(page.getByTestId('notes-folders-pane').getByRole('button', { name: /^New folder/ })).toBeVisible();
+    await expect(page.getByRole('button', { name: 'View options' })).toHaveCount(0);
+    const deleted = page.getByTestId('notes-deleted-list');
+    // Both went in one go, so their order is not fixed.
+    await expect(deleted.locator('.notes-list-title')).toHaveCount(2);
+    await expect(deleted.locator('.notes-list-title').filter({ hasText: 'Old' })).toBeVisible();
+    await expect(deleted.locator('.notes-list-title').filter({ hasText: 'Gone' })).toBeVisible();
+    await expect(deleted).not.toContainText('Outside');
+    await expect(deleted.getByText('from Work')).toBeVisible();
+    await expect(deleted.getByText(/^\d+ days left$/).first()).toBeVisible();
+    await expect(page.getByText(/Deleted notes stay here for \d+ days/)).toBeVisible();
+
+    // Phone: delete a note in Notes, find it through the folders screen, and restore it to its folder.
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.goto('/notes');
+    const list = page.getByRole('navigation', { name: 'Notes list' });
+    await list.getByRole('link', { name: /^Keep/ }).focus();
+    await page.keyboard.press('Delete');
+    await expect(page.getByTestId('toast').filter({ hasText: 'Moved “Keep” to Trash' })).toBeVisible();
+    await page.getByRole('button', { name: 'Folders', exact: true }).click();
+    await page.getByTestId('notes-folders-pane').getByRole('button', { name: 'Recently deleted' }).click();
+    await expect(deleted.locator('.notes-list-title')).toHaveCount(3);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+    // Restore and Delete permanently are full-size targets, apart from each other.
+    const restoreBox = (await deleted.getByRole('button', { name: 'Restore Keep' }).boundingBox())!;
+    const purgeBox = (await deleted.getByRole('button', { name: 'Delete Keep permanently' }).boundingBox())!;
+    for (const box of [restoreBox, purgeBox]) expect(Math.min(box.width, box.height)).toBeGreaterThanOrEqual(44);
+    expect(purgeBox.x - (restoreBox.x + restoreBox.width)).toBeGreaterThanOrEqual(12);
+    await deleted.getByRole('button', { name: 'Restore Keep' }).click();
+    await expect(page.getByTestId('toast').filter({ hasText: 'Restored “Keep” to Notes' })).toBeVisible();
+    await expect(deleted.locator('.notes-list-title')).toHaveCount(2);
+    expect(await readFile(join(home, 'Notes', 'Keep.md'), 'utf8')).toBe('Keep body\n');
+
+    // Desktop again: Restore puts it back in its own folder and offers to open it.
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto('/notes?in=deleted');
+    await deleted.getByRole('button', { name: 'Restore Gone' }).click();
+    const toast = page.getByTestId('toast').filter({ hasText: 'Restored “Gone” to Work' });
+    await expect(toast).toBeVisible();
+    await expect(deleted.locator('.notes-list-title')).toHaveText(['Old']);
+    expect(await readFile(join(home, 'Notes', 'Work', 'Gone.md'), 'utf8')).toBe('Gone body\n');
+    await toast.getByRole('button', { name: 'Open' }).click();
+    await expect(page.getByTestId('note-path')).toHaveText('Notes/Work/Gone.md');
+
+    // Delete permanently asks first.
+    await page.goto('/notes?in=deleted');
+    await page.getByRole('button', { name: 'Delete Old permanently' }).click();
+    const dialog = page.getByRole('alertdialog');
+    await expect(dialog).toContainText('Delete “Old” permanently?');
+    await dialog.getByRole('button', { name: 'Delete permanently' }).click();
+    await expect(page.getByText('No recently deleted notes')).toBeVisible();
+    const trash = await context.request.get(`${origin}/api/v1/drive/trash`);
+    const left = (await trash.json() as components['schemas']['TrashListing']).items ?? [];
+    expect(left.map((item) => item.original_path)).toEqual(['Outside.md']);
+  });
+
+  test('picks up where you left off, makes new notes in the selected folder, drops an empty one, and works from the keyboard', async ({ page, context, origin, dataDir }) => {
+    const notes = join(dataDir, 'storage', 'users', 'drive-smoke', 'Notes');
+    const work = join(notes, 'Work');
+    await mkdir(work, { recursive: true });
+    const files: [string, string, number][] = [[join(work, 'Alpha.md'), 'Alpha body\n', 3], [join(work, 'Beta.md'), 'Beta body\n', 2], [join(notes, 'Recent.md'), 'Recent body\n', 0]];
+    for (const [path, body, hours] of files) {
+      await writeFile(path, body);
+      const time = new Date(Date.now() - hours * 3600_000);
+      await utimes(path, time, time);
+    }
+    await post(context, origin, '/auth/login', { identifier: admin.email, password: admin.password });
+    await post(context, origin, '/drive/rescan');
+    await page.setViewportSize({ width: 1440, height: 900 });
+
+    // First visit: the most recently edited note opens.
+    await page.goto('/notes');
+    await expect(page.getByTestId('note-path')).toHaveText('Notes/Recent.md');
+
+    // Reloading returns to the same folder and note.
+    const folders = page.getByRole('navigation', { name: 'Note Folders' });
+    await folders.getByRole('button', { name: 'Work', exact: true }).click();
+    const list = page.getByRole('navigation', { name: 'Notes list' });
+    await list.getByRole('link', { name: /^Alpha/ }).click();
+    await expect(page.getByTestId('note-path')).toHaveText('Notes/Work/Alpha.md');
+    await page.goto('/notes');
+    await expect(page.getByTestId('note-path')).toHaveText('Notes/Work/Alpha.md');
+    await expect(folders.getByRole('button', { name: 'Work', exact: true })).toHaveAttribute('aria-current', 'true');
+
+    // The list works from the keyboard: arrows move, Enter opens.
+    // Newest first: Beta, then Alpha.
+    await list.getByRole('link', { name: /^Beta/ }).focus();
+    await page.keyboard.press('ArrowDown');
+    await expect(list.getByRole('link', { name: /^Alpha/ })).toBeFocused();
+    await page.keyboard.press('ArrowUp');
+    await expect(list.getByRole('link', { name: /^Beta/ })).toBeFocused();
+    await page.keyboard.press('End');
+    await expect(list.getByRole('link', { name: /^Alpha/ })).toBeFocused();
+    await page.keyboard.press('Home');
+    await expect(list.getByRole('link', { name: /^Beta/ })).toBeFocused();
+    await page.keyboard.press('Enter');
+    await expect(page.getByTestId('note-path')).toHaveText('Notes/Work/Beta.md');
+
+    // New note goes into the selected folder; left empty, it goes to Trash.
+    await page.getByRole('button', { name: 'New note', exact: true }).click();
+    await expect(page.getByTestId('note-path')).toHaveText('Notes/Work/Untitled.md');
+    await expect.poll(() => readdir(work)).toContain('Untitled.md');
+    await list.getByRole('link', { name: /^Alpha/ }).click();
+    await expect(page.getByTestId('note-path')).toHaveText('Notes/Work/Alpha.md');
+    await expect.poll(() => readdir(work)).toEqual(['Alpha.md', 'Beta.md']);
+    await expect.poll(async () => {
+      const trash = await context.request.get(`${origin}/api/v1/drive/trash`);
+      return ((await trash.json() as components['schemas']['TrashListing']).items ?? []).map((item) => item.original_path);
+    }).toEqual(['Notes/Work/Untitled.md']);
+
+    // N makes a note from the list too, and one with writing in it stays.
+    await list.getByRole('link', { name: /^Alpha/ }).focus();
+    await page.keyboard.press('n');
+    await expect(page.getByTestId('note-path')).toHaveText('Notes/Work/Untitled.md');
+    const editor = page.getByRole('textbox', { name: 'Note editor' });
+    await editor.click();
+    await page.keyboard.type('Keep me');
+    // Leaving at once still saves the text first, so the note is kept.
+    await list.getByRole('link', { name: /^Beta/ }).click();
+    await expect(page.getByTestId('note-path')).toHaveText('Notes/Work/Beta.md');
+    await expect(list.getByRole('link', { name: /^Untitled/ })).toBeVisible();
+    await expect.poll(() => readFile(join(work, 'Untitled.md'), 'utf8').catch(() => '')).toContain('Keep me');
+
+    // The shortcut is listed with the others.
+    await page.goto('/settings/shortcuts');
+    await expect(page.getByText('New note', { exact: true })).toBeVisible();
+  });
+
+  test('offers New note when there are no notes, and renames and deletes a folder from its ⋯ menu with Undo', async ({ page, context, origin, dataDir }) => {
+    await post(context, origin, '/auth/login', { identifier: admin.email, password: admin.password });
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto('/notes');
+    const editorPane = page.locator('.notes-empty-surface');
+    await expect(editorPane.getByText('No notes yet')).toBeVisible();
+    await editorPane.getByRole('button', { name: 'New note' }).click();
+    await expect(page.getByTestId('note-path')).toHaveText('Notes/Untitled.md');
+
+    const notes = join(dataDir, 'storage', 'users', 'drive-smoke', 'Notes');
+    await mkdir(join(notes, 'Old name'), { recursive: true });
+    await writeFile(join(notes, 'Old name', 'Inside.md'), 'Inside body\n');
+    await post(context, origin, '/drive/rescan');
+    await page.goto('/notes?in=all');
+    const folders = page.getByRole('navigation', { name: 'Note Folders' });
+    // The top Notes folder has no menu; the folders inside it do.
+    await expect(folders.getByRole('button', { name: 'Actions for folder Notes', exact: true })).toHaveCount(0);
+
+    await folders.getByRole('button', { name: 'Actions for folder Old name' }).click();
+    await page.getByRole('menuitem', { name: 'Rename' }).click();
+    const field = folders.getByRole('textbox', { name: 'Rename folder Old name' });
+    await expect(field).toBeFocused();
+    await field.fill('New name');
+    await field.press('Enter');
+    await expect(folders.getByRole('button', { name: 'New name', exact: true })).toBeVisible();
+    await expect.poll(() => readdir(notes)).toContain('New name');
+
+    // A note open from the folder closes with it, even while the list shows All notes.
+    await folders.getByRole('button', { name: 'New name', exact: true }).click();
+    await page.getByRole('navigation', { name: 'Notes list' }).getByRole('link', { name: /^Inside/ }).click();
+    await expect(page.getByTestId('note-path')).toHaveText('Notes/New name/Inside.md');
+    await page.getByTestId('notes-folders-pane').getByRole('button', { name: /^All notes/ }).click();
+    await expect(page.getByTestId('note-path')).toHaveText('Notes/New name/Inside.md');
+    await folders.getByRole('button', { name: 'Actions for folder New name' }).click();
+    await page.getByRole('menuitem', { name: 'Delete' }).click();
+    const toast = page.getByTestId('toast').filter({ hasText: 'Moved “New name” to Trash' });
+    await expect(toast).toBeVisible();
+    await expect(folders.getByRole('button', { name: 'New name', exact: true })).toHaveCount(0);
+    await expect.poll(() => readdir(notes)).not.toContain('New name');
+    await expect(page.getByTestId('note-path')).toHaveCount(0);
+    await toast.getByRole('button', { name: 'Undo' }).click();
+    await expect(folders.getByRole('button', { name: 'New name', exact: true })).toBeVisible();
+    expect(await readFile(join(notes, 'New name', 'Inside.md'), 'utf8')).toBe('Inside body\n');
+
+    // On a phone the folder list and its menus fit the screen.
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.goto('/notes?in=all');
+    await expect(page.getByRole('navigation', { name: 'Notes list' })).toBeVisible();
+    expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBeLessThanOrEqual(0);
+  });
+
+  test('on a phone, goes folders → list → full-screen note and Back returns to the same place', async ({ page, context, origin, dataDir }) => {
+    const work = join(dataDir, 'storage', 'users', 'drive-smoke', 'Notes', 'Work');
+    await mkdir(work, { recursive: true });
+    for (let i = 0; i < 30; i++) {
+      const path = join(work, `Note ${String(i).padStart(2, '0')}.md`);
+      await writeFile(path, `Body of note ${i}.\n`);
+      const time = new Date(Date.now() - i * 3600_000);
+      await utimes(path, time, time);
+    }
+    await post(context, origin, '/auth/login', { identifier: admin.email, password: admin.password });
+    await post(context, origin, '/drive/rescan');
+    await page.setViewportSize({ width: 390, height: 844 });
+    const fits = () => page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+    const tabBar = page.getByRole('navigation', { name: 'Workspace navigation' });
+    // Nothing sits on top of the tab bar's Notes tab.
+    const tabBarClear = () => tabBar.getByRole('link', { name: 'Notes' }).evaluate((tab) => {
+      const box = tab.getBoundingClientRect();
+      return tab.contains(document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2));
+    });
+
+    await page.goto('/notes');
+    await page.getByRole('button', { name: 'Folders', exact: true }).click();
+    const folders = page.getByRole('navigation', { name: 'Note Folders' });
+    await expect(folders).toBeVisible();
+    await expect(page.getByRole('navigation', { name: 'Notes list' })).toHaveCount(0);
+    expect(await fits()).toBe(0);
+    expect(await tabBarClear()).toBe(true);
+    await folders.getByRole('button', { name: 'Work', exact: true }).click();
+
+    // The list, scrolled down; one tap opens a note over the whole screen.
+    const list = page.getByRole('navigation', { name: 'Notes list' });
+    const row = list.getByRole('link', { name: /^Note 20/ });
+    await row.scrollIntoViewIfNeeded();
+    await expect.poll(() => page.evaluate(() => window.scrollY)).toBeGreaterThan(0);
+    const listY = await page.evaluate(() => window.scrollY);
+    expect(await fits()).toBe(0);
+    expect(await tabBarClear()).toBe(true);
+    await row.click();
+    await expect(page.getByTestId('note-path')).toHaveText('Notes/Work/Note 20.md');
+    await expect(list).toBeHidden();
+    await expect(tabBar).toBeHidden();
+    expect(await fits()).toBe(0);
+
+    // Back, by the button and by the browser, returns to the list where it was, then to the folders.
+    await page.getByRole('button', { name: 'Back to Work' }).click();
+    await expect(row).toBeVisible();
+    await expect.poll(() => page.evaluate(() => window.scrollY)).toBe(listY);
+    await row.click();
+    await expect(page.getByTestId('note-path')).toHaveText('Notes/Work/Note 20.md');
+    await page.goBack();
+    await expect(row).toBeVisible();
+    await expect.poll(() => page.evaluate(() => window.scrollY)).toBe(listY);
+    // Folders steps back to the folders screen this list was opened from.
+    await page.getByRole('button', { name: 'Folders', exact: true }).click();
+    await expect(folders.getByRole('button', { name: 'Work', exact: true })).toBeVisible();
+    await page.goForward();
+    await expect(row).toBeVisible();
+
+    // A search survives a trip into a note and back.
+    await page.getByRole('searchbox', { name: 'Search Notes', exact: true }).fill('note 7');
+    const hits = page.getByRole('region', { name: 'Notes search results' });
+    await hits.getByRole('link', { name: /Note 07/ }).click();
+    await expect(page.getByTestId('note-path')).toHaveText('Notes/Work/Note 07.md');
+    await page.getByRole('button', { name: 'Back to Search' }).click();
+    await expect(page.getByRole('searchbox', { name: 'Search Notes', exact: true })).toHaveValue('note 7');
+    await expect(hits.getByRole('link', { name: /Note 07/ })).toBeVisible();
+
+    // With the keyboard up (a shorter screen), the header and the line being typed stay in view.
+    await hits.getByRole('link', { name: /Note 07/ }).click();
+    await expect(page.getByTestId('note-path')).toHaveText('Notes/Work/Note 07.md');
+    await page.setViewportSize({ width: 390, height: 420 });
+    await page.locator('.cm-line', { hasText: 'Body of note 7.' }).click();
+    await page.keyboard.press('End');
+    for (let i = 0; i < 25; i++) await page.keyboard.press('Enter');
+    await page.keyboard.type('Last line');
+    const inView = (box: { y: number; height: number } | null) => box !== null && box.y >= 0 && box.y + box.height <= 420;
+    await expect.poll(async () => inView(await page.locator('.cm-line', { hasText: 'Last line' }).boundingBox())).toBe(true);
+    expect(inView(await page.getByRole('button', { name: 'Back to Search' }).boundingBox())).toBe(true);
+    expect(inView(await page.getByRole('toolbar', { name: 'Formatting', exact: true }).boundingBox())).toBe(true);
+    expect(await fits()).toBe(0);
+  });
+
+  test('on a phone, shows row and folder menus without hover, pins from a row menu, and keeps no folder marked', async ({ page, context, origin, dataDir }) => {
+    const notes = join(dataDir, 'storage', 'users', 'drive-smoke', 'Notes');
+    await mkdir(join(notes, 'Trip'), { recursive: true });
+    await mkdir(join(notes, 'Empty'), { recursive: true });
+    for (const title of ['Alpha', 'Bravo']) await writeFile(join(notes, 'Trip', `${title}.md`), `Body of ${title}\n`);
+    await post(context, origin, '/auth/login', { identifier: admin.email, password: admin.password });
+    await post(context, origin, '/drive/rescan');
+
+    // Desktop: an empty folder shows no count, in the header or the folders pane.
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto('/notes?in=all');
+    const folders = page.getByRole('navigation', { name: 'Note Folders' });
+    const emptyFolder = folders.getByRole('button', { name: 'Empty', exact: true });
+    await emptyFolder.click();
+    await expect(page.locator('#notes-list-heading')).toHaveText('Empty');
+    await expect(page.getByText('No notes in this folder')).toBeVisible();
+    await expect(page.locator('.notes-list-count')).toHaveCount(0);
+    await expect(emptyFolder.locator('.notes-count')).toHaveCount(0);
+
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.goto('/notes?in=all');
+    await page.getByRole('button', { name: 'Folders', exact: true }).click();
+    await expect(folders).toBeVisible();
+    // The folders screen is a list of places to go; none shows as chosen.
+    await expect(page.getByTestId('notes-folders-pane').locator('[aria-current]')).toHaveCount(0);
+    // A folder's ⋯ shows without hover.
+    await page.mouse.move(0, 0);
+    await expect(folders.getByRole('button', { name: 'Actions for folder Trip' })).toHaveCSS('opacity', '1');
+    await folders.getByRole('button', { name: 'Trip', exact: true }).click();
+
+    // A row's ⋯ shows without hover, and Pin is in its menu.
+    const list = page.getByRole('navigation', { name: 'Notes list' });
+    const alphaMenu = list.getByRole('button', { name: 'Actions for Alpha', exact: true });
+    await expect(alphaMenu).toHaveCSS('opacity', '1');
+    await alphaMenu.click();
+    await page.getByRole('menu', { name: 'Actions for Alpha' }).getByRole('menuitem', { name: 'Pin' }).click();
+    await expect(list.getByRole('region', { name: 'Pinned' }).getByRole('link', { name: /^Alpha/ })).toBeVisible();
+
+    // A phone note's header buttons are full-size touch targets.
+    await list.getByRole('link', { name: /^Bravo/ }).click();
+    await expect(page.getByTestId('note-path')).toHaveText('Notes/Trip/Bravo.md');
+    await expect(page.getByRole('toolbar', { name: 'Formatting', exact: true })).toBeVisible();
+    const sizes = await page.locator('.notes-editor-header .ui-icon-button').evaluateAll((buttons) => buttons
+      .filter((button) => button.checkVisibility())
+      .map((button) => { const box = button.getBoundingClientRect(); return Math.min(box.width, box.height); }));
+    expect(sizes.length).toBeGreaterThan(3);
+    for (const size of sizes) expect(size).toBeGreaterThanOrEqual(44);
+  });
+
+  test('moves a note in two clicks from the Notes folders, undoes it, and makes a folder inside the dialog', async ({ page, context, origin, dataDir }) => {
+    const root = join(dataDir, 'storage', 'users', 'drive-smoke', 'Notes');
+    await mkdir(join(root, 'Work', 'Old'), { recursive: true });
+    await mkdir(join(root, 'Home'), { recursive: true });
+    await writeFile(join(root, 'Work', 'Plan.md'), '# Plan\n\nShip it.\n');
+    await writeFile(join(root, 'Home', 'Groceries.md'), '# Groceries\n');
+    await post(context, origin, '/auth/login', { identifier: admin.email, password: admin.password });
+    await post(context, origin, '/drive/rescan');
+
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto('/notes');
+    await page.getByRole('navigation', { name: 'Note Folders' }).getByRole('button', { name: 'Work', exact: true }).click();
+    await page.getByRole('navigation', { name: 'Notes list' }).getByRole('link', { name: /^Plan/ }).click();
+    const path = page.getByTestId('note-path');
+    await expect(path).toHaveText('Notes/Work/Plan.md');
+    const noteURL = page.url();
+    const toasts = page.getByTestId('toast');
+
+    // The dialog opens on the Notes folders, with the note's folder marked.
+    await page.getByRole('button', { name: /^Move note/ }).click();
+    const move = page.getByRole('dialog', { name: 'Move note' });
+    const folders = move.getByRole('radiogroup', { name: 'Note folders' });
+    await expect(folders.getByRole('radio', { name: /^Work/ })).toBeDisabled();
+    await expect(folders.getByRole('radio', { name: 'Old', exact: true })).toBeEnabled();
+    await expect(move.getByRole('button', { name: 'Move', exact: true })).toBeDisabled();
+    // Nothing is picked yet, so Enter on a folder picks it and the second Enter moves.
+    await expect(folders.getByRole('radio', { checked: true })).toHaveCount(0);
+    await folders.getByRole('radio', { name: 'Old', exact: true }).focus();
+    await page.keyboard.press('Enter');
+    await expect(folders.getByRole('radio', { name: 'Old', exact: true })).toBeChecked();
+    await expect(move).toBeVisible();
+    await expect(path).toHaveText('Notes/Work/Plan.md');
+    // Two clicks: the folder, then Move.
+    await folders.getByText('Home', { exact: true }).click();
+    await move.getByRole('button', { name: 'Move', exact: true }).click();
+    await expect(move).toBeHidden();
+    await expect(path).toHaveText('Notes/Home/Plan.md');
+    await expect(toasts).toHaveCount(1);
+    await expect(toasts).toContainText('Moved “Plan” to Home');
+    await expect.poll(() => readFile(join(root, 'Home', 'Plan.md'), 'utf8')).toBe('# Plan\n\nShip it.\n');
+    expect(page.url()).toBe(noteURL);
+    await expect(page.getByTestId('note-title-input')).toHaveValue('Plan');
+
+    // Undo puts it back, and the note stays open.
+    await toasts.getByRole('button', { name: 'Undo' }).click();
+    await expect(path).toHaveText('Notes/Work/Plan.md');
+    await expect(toasts).toContainText('Moved “Plan” back');
+    await expect.poll(() => readdir(join(root, 'Work'))).toContain('Plan.md');
+    expect(page.url()).toBe(noteURL);
+
+    // A double-click moves at once.
+    await page.getByRole('button', { name: /^Move note/ }).click();
+    await folders.getByText('Old', { exact: true }).dblclick();
+    await expect(path).toHaveText('Notes/Work/Old/Plan.md');
+
+    // A new folder is made in the dialog, selected, and Enter moves the note there.
+    await page.getByRole('button', { name: /^Move note/ }).click();
+    await expect(folders.getByRole('radio', { name: /^Old/ })).toBeDisabled();
+    await folders.getByText('Home', { exact: true }).click();
+    await move.getByRole('button', { name: 'New folder in Home' }).click();
+    await move.getByRole('textbox', { name: 'New folder name in Home' }).fill('Later');
+    await page.keyboard.press('Enter');
+    const later = folders.getByRole('radio', { name: 'Later', exact: true });
+    await expect(later).toBeChecked();
+    await expect(later).toBeFocused();
+    await page.keyboard.press('Enter');
+    await expect(move).toBeHidden();
+    await expect(path).toHaveText('Notes/Home/Later/Plan.md');
+    await expect(toasts.filter({ hasText: 'Moved “Plan” to Later' })).toBeVisible();
+
+    // A note that is not open moves the same way from its row menu; the open note stays open.
+    await page.getByRole('navigation', { name: 'Note Folders' }).getByRole('button', { name: 'Home', exact: true }).click();
+    await page.getByRole('navigation', { name: 'Notes list' }).getByRole('button', { name: 'Actions for Groceries' }).click();
+    await page.getByRole('menuitem', { name: 'Move…' }).click();
+    await expect(folders.getByRole('radio', { name: /^Home/ })).toBeDisabled();
+    await folders.getByText('Work', { exact: true }).click();
+    await move.getByRole('button', { name: 'Move', exact: true }).click();
+    await expect(toasts.filter({ hasText: 'Moved “Groceries” to Work' })).toBeVisible();
+    await expect.poll(() => readdir(join(root, 'Work'))).toContain('Groceries.md');
+    await expect(path).toHaveText('Notes/Home/Later/Plan.md');
+
+    // The rest of Drive is one step away, and only there.
+    await page.getByRole('button', { name: /^Move note/ }).click();
+    await move.getByRole('button', { name: 'Other location in Drive…' }).click();
+    const drive = page.getByRole('dialog', { name: 'Move to a Drive folder' });
+    await expect(drive.getByRole('button', { name: 'Move here' })).toBeVisible();
+    await drive.getByRole('button', { name: 'Cancel' }).click();
+    await expect(drive).toBeHidden();
+    await expect(path).toHaveText('Notes/Home/Later/Plan.md');
+  });
+
+  test('shows one title, writes in a proportional reading column, and keeps a heading title byte-identical', async ({ page, context, origin, dataDir }) => {
+    const root = join(dataDir, 'storage', 'users', 'drive-smoke', 'Notes');
+    const sameSource = '# Same name\n\nFirst paragraph of the note.\n\n- [x] Packed the bag\n- [ ] Book the train\n';
+    const samePath = join(root, 'Same name.md');
+    await writeFile(samePath, sameSource);
+    await post(context, origin, '/auth/login', { identifier: admin.email, password: admin.password });
+    await post(context, origin, '/drive/rescan');
+    await page.setViewportSize({ width: 1440, height: 900 });
+
+    // A new note: typing a title replaces the empty "Untitled", and it shows once.
+    await page.goto('/notes');
+    await page.getByTestId('new-note-button').click();
+    const titleInput = page.getByTestId('note-title-input');
+    const editor = page.getByRole('textbox', { name: 'Note editor' });
+    await expect(titleInput).toBeFocused();
+    await expect(editor).toBeVisible();
+    await page.keyboard.type('Groceries');
+    await page.keyboard.press('Enter');
+    await expect(page.getByTestId('note-path')).toHaveText('Notes/Groceries.md');
+    await expect(titleInput).toHaveValue('Groceries');
+    await expect(editor).toBeFocused();
+    await page.keyboard.type('- milk');
+    await expect(page.getByTestId('note-save-status')).toHaveText('Saved');
+    await expect(page.getByTestId('note-editor-pane').getByText('Groceries', { exact: true })).toHaveCount(0);
+    await expect(editor.locator('.cm-styled-h1')).toHaveCount(0);
+
+    // Nothing between the title and the body; Properties and Outline wait in Note info.
+    await expect(page.getByText(/^Properties/)).toHaveCount(0);
+    await expect(page.getByText('Outline & links', { exact: true })).toHaveCount(0);
+    const gap = await page.evaluate(() => {
+      const title = document.querySelector('.notes-title-form')!.getBoundingClientRect();
+      const body = document.querySelector('.cm-content')!.getBoundingClientRect();
+      return body.top - title.bottom;
+    });
+    expect(gap).toBeLessThan(32);
+
+    // Styled text is proportional and no wider than about 75 characters.
+    const metrics = await editor.evaluate((content) => {
+      const line = content.querySelector('.cm-line')!;
+      const probe = document.createElement('span');
+      probe.textContent = '0'.repeat(10);
+      line.append(probe);
+      const ch = probe.getBoundingClientRect().width / 10;
+      probe.remove();
+      return { font: getComputedStyle(line).fontFamily, chars: content.getBoundingClientRect().width / ch };
+    });
+    expect(metrics.font).not.toMatch(/mono/i);
+    expect(metrics.chars).toBeLessThanOrEqual(75);
+
+    // An existing note that opens with `# Same name` shows that heading as its only title.
+    await page.getByRole('navigation', { name: 'Notes list' }).getByRole('link', { name: /^Same name/ }).click();
+    await expect(page.getByTestId('note-path')).toHaveText('Notes/Same name.md');
+    await expect(titleInput).toBeHidden();
+    await expect(editor.locator('.cm-styled-h1')).toHaveText('Same name');
+    await expect(page.getByTestId('note-editor-pane').getByText('Same name', { exact: true })).toHaveCount(1);
+    // A done item's strike covers its text, not the checkbox or the gap before it.
+    await expect(editor.locator('.cm-styled-task-done')).toHaveText('Packed the bag');
+    await expect(editor.locator('.cm-line', { hasText: 'Packed the bag' })).toHaveCSS('text-decoration-line', 'none');
+    await expect(editor.locator('.cm-styled-task-done .cm-styled-task')).toHaveCount(0);
+    await editor.locator('.cm-line', { hasText: 'First paragraph' }).click();
+    await page.keyboard.press('End');
+    await page.keyboard.type('!');
+    await expect(page.getByTestId('note-save-status')).toHaveText('Saved');
+    await page.keyboard.press('Backspace');
+    await expect.poll(() => readFile(samePath, 'utf8')).toBe(sameSource);
+
+    // Editing that heading renames the file and keeps the Markdown line.
+    await editor.locator('.cm-styled-h1').click();
+    await page.keyboard.press('End');
+    await page.keyboard.type(' again');
+    await page.getByRole('navigation', { name: 'Notes list' }).click({ position: { x: 5, y: 5 } });
+    await expect(page.getByTestId('note-path')).toHaveText('Notes/Same name again.md');
+    await expect.poll(() => readFile(join(root, 'Same name again.md'), 'utf8')).toBe(sameSource.replace('# Same name', '# Same name again'));
   });
 
   test('searches registered Notes, filters by a tag, and reopens a matched note', async ({ page, context, origin, dataDir }) => {
@@ -103,10 +858,73 @@ test.describe('Notes and standalone Drive Markdown', () => {
     await expect(page).toHaveURL(/sort=newest/);
     await map.getByRole('link').click();
     await expect(page.getByTestId('note-path')).toHaveText('Notes/Map.md');
-    await page.getByRole('link', { name: 'Back to search results' }).click();
+    // The results stay in the list pane beside the opened note.
     await expect(map).toBeVisible();
     await page.getByRole('button', { name: 'Remove tag #field/wood' }).click();
     await expect(results.getByRole('status')).toHaveText('2 results');
+  });
+
+  test('searches as you type in the list pane, keeps the open note, and returns to the same list on Escape', async ({ page, context, origin, dataDir }) => {
+    const root = join(dataDir, 'storage', 'users', 'drive-smoke', 'Notes');
+    await mkdir(join(root, 'Many'), { recursive: true });
+    await mkdir(join(root, 'Other'), { recursive: true });
+    for (let index = 1; index <= 30; index++) {
+      await writeFile(join(root, 'Many', `Note ${String(index).padStart(2, '0')}.md`), `Plain note number ${index}.\n`);
+    }
+    await writeFile(join(root, 'Other', 'Target.md'), 'A zebrafish swims here. Zebras do not.\n');
+    await post(context, origin, '/auth/login', { identifier: admin.email, password: admin.password });
+    await post(context, origin, '/drive/rescan');
+
+    await page.goto('/notes');
+    const tree = page.getByRole('navigation', { name: 'Note Folders' });
+    const list = page.getByRole('navigation', { name: 'Notes list' });
+    await tree.getByRole('button', { name: 'Many', exact: true }).click();
+    await list.getByRole('link', { name: /^Note 01/ }).click();
+    await expect(page.getByTestId('note-path')).toHaveText('Notes/Many/Note 01.md');
+    const noteURL = page.url().split('?')[0];
+    await list.evaluate((element) => { element.scrollTop = 240; });
+    await expect.poll(() => list.evaluate((element) => element.scrollTop)).toBeGreaterThan(0);
+    const scrolled = await list.evaluate((element) => element.scrollTop);
+
+    // Results come in as you type, with no Enter, and the open note stays.
+    const search = page.getByRole('searchbox', { name: 'Search Notes', exact: true });
+    await search.pressSequentially('zebra');
+    const results = page.getByRole('region', { name: 'Notes search results' });
+    await expect(results.getByRole('link', { name: 'Target', exact: true })).toBeVisible();
+    await expect(page.locator('#notes-list-heading')).toHaveText('Search');
+    await expect(list).toBeHidden();
+    await expect(page.getByTestId('note-path')).toHaveText('Notes/Many/Note 01.md');
+    expect(page.url().split('?')[0]).toBe(noteURL);
+    await expect(tree.getByRole('button', { name: 'Many', exact: true })).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Search', exact: true })).toHaveCount(0);
+    await expect(page.getByRole('button', { name: 'Clear search' })).toHaveCount(1);
+
+    // The scope switch narrows the search to the folder the list shows.
+    const scope = page.getByRole('group', { name: 'Search in' });
+    await expect(scope.getByRole('button', { name: 'All notes' })).toHaveAttribute('aria-pressed', 'true');
+    await scope.getByRole('button', { name: 'This folder' }).click();
+    await expect(results.getByRole('status')).toHaveText('No matching notes.');
+    await scope.getByRole('button', { name: 'All notes' }).click();
+    await expect(results.getByRole('status')).toHaveText('1 result');
+
+    // The arrow keys move into the results and Enter opens one; nothing opens while typing.
+    await search.focus();
+    await page.keyboard.press('ArrowDown');
+    await expect(results.getByRole('link', { name: 'Target', exact: true })).toBeFocused();
+    await page.keyboard.press('Enter');
+    await expect(page.getByTestId('note-path')).toHaveText('Notes/Other/Target.md');
+    await expect(page.locator('.cm-search-term')).toHaveText(['zebra', 'Zebra']);
+    await expect(results.getByRole('link', { name: 'Target', exact: true })).toHaveAttribute('aria-current', 'page');
+
+    // Escape clears the search and returns to the list as it was.
+    await search.focus();
+    await page.keyboard.press('Escape');
+    await expect(search).toHaveValue('');
+    await expect(results).toHaveCount(0);
+    await expect(list.getByRole('link', { name: /^Note 30/ })).toBeAttached();
+    await expect.poll(() => list.evaluate((element) => element.scrollTop)).toBe(scrolled);
+    await expect(page.locator('.cm-search-term')).toHaveCount(0);
+    await expect(search).toBeFocused();
   });
 
   test('opens grouped Command Palette results in Notes and Drive', async ({ page, context, origin, dataDir }) => {
@@ -115,7 +933,7 @@ test.describe('Notes and standalone Drive Markdown', () => {
     await writeFile(join(root, 'Files', 'Reports', 'Ridgeline.txt'), 'Ridgeline file contents');
     await post(context, origin, '/auth/login', { identifier: admin.email, password: admin.password });
     await post(context, origin, '/drive/rescan');
-    await page.goto('/mail');
+    await page.goto('/settings');
     await expect(page.getByTestId('workspace-shell')).toBeVisible();
 
     const palette = page.getByRole('dialog', { name: 'Search and commands' });
@@ -145,7 +963,7 @@ test.describe('Notes and standalone Drive Markdown', () => {
     await expect(drive.getByRole('option', { name: /Ridgeline\.txt/ })).toBeVisible();
     await drive.getByRole('option', { name: 'See all in Drive' }).click();
     await expect(page.getByRole('searchbox', { name: 'Search Drive', exact: true })).toHaveValue('file contents');
-    await expect(page.getByRole('table', { name: 'Drive search results' }).getByRole('button', { name: 'Ridgeline.txt' })).toBeVisible();
+    await expect(page.getByRole('table', { name: 'Drive search results' }).getByRole('link', { name: 'Ridgeline.txt' })).toBeVisible();
 
     await page.keyboard.press('ControlOrMeta+k');
     await input.fill('drive: ridgeline');
@@ -167,7 +985,7 @@ test.describe('Notes and standalone Drive Markdown', () => {
     await post(context, origin, '/admin/users', regularUser);
     await post(context, origin, '/notes', { name: 'Private Observatory.md', content: 'Admin note body' });
     await post(context, origin, '/drive/rescan');
-    await page.goto('/mail');
+    await page.goto('/settings');
     await expect(page.getByTestId('workspace-shell')).toBeVisible();
 
     const palette = page.getByRole('dialog', { name: 'Search and commands' });
@@ -231,7 +1049,12 @@ test.describe('Notes and standalone Drive Markdown', () => {
 
     const editor = page.getByRole('textbox', { name: 'Note editor' });
     await editor.focus();
+    // The note opens below its `# Start` title; Backspace at the body's first character keeps the hidden properties.
+    await editor.press('ArrowUp');
+    await editor.press('Home');
     await editor.press('Backspace');
+
+    await page.getByRole('button', { name: 'Note info' }).click();
 
     await page.getByText('Properties (6)', { exact: true }).click();
     await page.getByLabel('title', { exact: true }).fill('Revised: field notes');
@@ -270,7 +1093,8 @@ test.describe('Notes and standalone Drive Markdown', () => {
     await post(context, origin, '/drive/rescan');
 
     await page.goto('/notes');
-    await page.getByRole('link', { name: 'Target', exact: true }).click();
+    await page.getByRole('link', { name: /^Target/ }).click();
+    await page.getByRole('button', { name: 'Note info' }).click();
     await page.getByText('Properties (1)', { exact: true }).click();
     const name = page.getByLabel('Property name');
     const value = page.getByLabel('Property value');
@@ -326,7 +1150,10 @@ test.describe('Notes and standalone Drive Markdown', () => {
 
     await page.getByTestId('new-note-button').click();
     const titleInput = page.getByTestId('note-title-input');
-    await expect(titleInput).toHaveValue('Untitled');
+    // A new note's title is empty, so typing replaces the "Untitled" placeholder.
+    await expect(page.getByTestId('note-path')).toHaveText('Notes/Untitled.md');
+    await expect(titleInput).toHaveValue('');
+    await expect(titleInput).toHaveAttribute('placeholder', 'Untitled');
     await expect(titleInput).toBeFocused();
     await expect(page).toHaveURL(/\/notes\/itm_/);
 
@@ -337,10 +1164,11 @@ test.describe('Notes and standalone Drive Markdown', () => {
     await expect(notesList.getByRole('link', { name: 'Quick Capture' })).toBeVisible();
 
     await page.getByTestId('new-note-button').click();
-    await expect(titleInput).toHaveValue('Untitled');
+    await expect(page.getByTestId('note-path')).toHaveText('Notes/Untitled.md');
+    await expect(titleInput).toHaveValue('');
     await page.getByTestId('new-note-button').click();
-    await expect(titleInput).toHaveValue('Untitled 2');
     await expect(page.getByTestId('note-path')).toHaveText('Notes/Untitled 2.md');
+    await expect(titleInput).toHaveValue('');
 
     // 2. Global single-key shortcuts stay out of CodeMirror input while editing.
     const editorContent = page.locator('.cm-content');
@@ -429,20 +1257,20 @@ test.describe('Notes and standalone Drive Markdown', () => {
 
     // 5. Drive routes Notes/ Markdown to /notes/<id> and standalone Files/README.md in-place in Drive.
     await page.goto('/drive');
-    const allFiles = page.getByRole('table', { name: 'Drive list' });
-    await allFiles.getByRole('link', { name: 'Notes', exact: true }).dblclick();
+    const allFiles = page.getByRole('table', { name: 'All files list' });
+    await allFiles.getByRole('link', { name: 'Notes', exact: true }).click();
     const notesTable = page.getByRole('table', { name: 'Notes list' });
     const fixtureLink = notesTable.getByRole('link', { name: 'Fixture.md', exact: true });
     const fixtureHref = await fixtureLink.getAttribute('href');
     expect(fixtureHref).toMatch(/^\/notes\/itm_/);
-    await fixtureLink.dblclick();
-    await expect(page).toHaveURL(origin + fixtureHref!);
+    await fixtureLink.click();
+    await expect.poll(() => new URL(page.url()).pathname).toBe(fixtureHref);
     await expect(page.getByTestId('note-path')).toHaveText('Notes/Fixture.md');
 
     await page.goto('/drive');
-    await page.getByRole('table', { name: 'Drive list' }).getByRole('link', { name: 'Files', exact: true }).dblclick();
+    await page.getByRole('table', { name: 'All files list' }).getByRole('link', { name: 'Files', exact: true }).click();
     const filesTable = page.getByRole('table', { name: 'Files list' });
-    await filesTable.getByRole('link', { name: 'README.md', exact: true }).dblclick();
+    await filesTable.getByRole('link', { name: 'README.md', exact: true }).click();
     await expect(page).toHaveURL(/\/drive\?.*file=itm_/);
     await expect(page.getByTestId('note-path')).toHaveText('Files/README.md');
     await expect(editorContent).toContainText('Standalone Drive Doc');
@@ -529,6 +1357,8 @@ test.describe('Notes and standalone Drive Markdown', () => {
     // The server can commit the first save while the browser loses its response.
     // Keep a later edit from the same buffer across revalidation.
     let rejectedResponse = false;
+    let responseLost!: () => void;
+    const lost = new Promise<void>((resolve) => { responseLost = resolve; });
     const lostResponse = async (route: import('@playwright/test').Route) => {
       if (route.request().method() !== 'PUT') return route.continue();
       if (!rejectedResponse) {
@@ -536,11 +1366,14 @@ test.describe('Notes and standalone Drive Markdown', () => {
         await expect(await route.fetch()).toBeOK();
       }
       await route.abort('connectionreset');
+      responseLost();
     };
     await page.route('**/api/v1/notes/' + note.id, lostResponse);
     await editor.press('ControlOrMeta+End');
     await page.keyboard.insertText('Committed');
-    await expect(page.getByTestId('note-save-status')).toHaveText(/saved locally/i);
+    // "Saved locally" shows only until the page sees the server already has
+    // the save, which can be too brief to observe; wait on the lost response.
+    await lost;
     await expect.poll(() => readFile(moved, 'utf8')).toContain('Committed');
     await page.keyboard.insertText(' then edited again');
     await page.unroute('**/api/v1/notes/' + note.id, lostResponse);

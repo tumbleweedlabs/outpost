@@ -152,6 +152,40 @@ func FormattedName(card string) string {
 	return ""
 }
 
+// ListLine holds what the Contacts list shows for a card: its formatted
+// name and the first email address and phone number.
+type ListLine struct {
+	Name, Email, Phone string
+}
+
+// ReadListLine reads a ListLine from the start of a card. It stops at the
+// first incomplete line, so a truncated card header gives what it holds.
+func ReadListLine(card string) ListLine {
+	var out ListLine
+	for line := range cardLines(card) {
+		if !strings.HasSuffix(line, "\n") {
+			break
+		}
+		_, _, kind, value := property(line)
+		if value == "" {
+			continue
+		}
+		switch {
+		case kind == "FN" && out.Name == "":
+			out.Name = unescape.Replace(value)
+		case kind == "EMAIL" && out.Email == "":
+			out.Email = unescape.Replace(value)
+		case kind == "TEL" && out.Phone == "":
+			phone := unescape.Replace(value)
+			if len(phone) >= len("tel:") && strings.EqualFold(phone[:len("tel:")], "tel:") {
+				phone = phone[len("tel:"):]
+			}
+			out.Phone = phone
+		}
+	}
+	return out
+}
+
 func Project(card string) (Fields, []Detail) {
 	var fields Fields
 	details := []Detail{}

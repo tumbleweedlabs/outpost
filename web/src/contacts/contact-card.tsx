@@ -1,0 +1,262 @@
+import { useQuery } from '@tanstack/react-query';
+import { Copy, Ellipsis, Mail, Phone } from 'lucide-react';
+import { useRef, useState, type ReactNode, type RefObject } from 'react';
+import { apiClient } from '../api/client';
+import { requireData } from '../api/result';
+import type { components } from '../api/schema';
+import { Dialog } from '../components/ui/dialog';
+import { IconButton } from '../components/ui/icon-button';
+import { Menu, MenuItem, MenuLinkItem, MenuSeparator, MenuTrigger } from '../components/ui/menu';
+import { showToast } from '../components/ui/toast';
+import { formatRecipient } from '../mail/compose/recipient-suggestions';
+import { openCompose } from '../mail/compose/store';
+import { ContactGroupChips } from './contact-groups';
+import { RecentMail } from './contact-mail';
+import { avatarLook, displayName } from './contact-list';
+import { ContactAvatar } from './contact-photo';
+
+type Card = components['schemas']['ContactOutputBody'];
+type Detail = components['schemas']['Detail'];
+type DetailChoice = Detail['kind'] | 'X-ABDATE';
+
+export const detailNames: Record<DetailChoice, string> = {
+  EMAIL: 'Email', TEL: 'Phone', ADR: 'Address', URL: 'Website', BDAY: 'Birthday',
+  ANNIVERSARY: 'Anniversary', 'X-ABDATE': 'Other important date', IMPP: 'Instant messaging', 'X-SOCIALPROFILE': 'Social profile',
+  NOTE: 'Note', TITLE: 'Job title', NICKNAME: 'Nickname',
+};
+
+const fieldOrder: Detail['kind'][] = ['EMAIL', 'TEL', 'ADR', 'URL'];
+
+export function detailName(detail: Detail) {
+  return detailNames[detail.other_date ? 'X-ABDATE' : detail.kind];
+}
+
+export const addressFields = [
+  ['street', 'Street address'],
+  ['extended', 'Apartment or suite'],
+  ['po_box', 'PO box'],
+  ['locality', 'City'],
+  ['region', 'State or region'],
+  ['postal_code', 'Postal code'],
+  ['country', 'Country'],
+] as const;
+
+function addressText(detail: Detail) {
+  return addressFields.map(([field]) => detail.address?.[field]).filter(Boolean).join('\n');
+}
+
+function validAddress(value: string) {
+  const address = value.trim();
+  return address.includes('@') && !/[\u0000-\u001f\u007f]/.test(address) ? address : '';
+}
+
+function phoneHref(value: string) {
+  const number = value.replace(/^tel:/i, '').replace(/[^\d+*#,;a-z]/gi, '');
+  return number ? 'tel:' + number : '';
+}
+
+function webHref(value: string) {
+  try {
+    const url = new URL(/^[a-z][a-z\d+.-]*:/i.test(value) ? value : 'https://' + value);
+    return url.protocol === 'http:' || url.protocol === 'https:' ? url.href : '';
+  } catch {
+    return '';
+  }
+}
+
+// Dates come as 1815-12-10, 18151210 or --1210 (no year).
+function dateText(value: string) {
+  const match = /^(\d{4}|--)-?(\d{2})-?(\d{2})$/.exec(value.trim());
+  if (!match) return value;
+  const [, year, month, day] = match;
+  const date = new Date(Date.UTC(year === '--' ? 2000 : Number(year), Number(month) - 1, Number(day)));
+  if (Number.isNaN(date.getTime())) return value;
+  return date.toLocaleDateString(undefined, year === '--'
+    ? { month: 'long', day: 'numeric', timeZone: 'UTC' }
+    : { year: 'numeric', month: 'long', day: 'numeric', timeZone: 'UTC' });
+}
+
+function compose(address: string, name: string) {
+  openCompose({ to: [formatRecipient({ name, address })] });
+}
+
+// What a field shows, and what its copy button copies.
+function fieldValue(detail: Detail, name: string): { node: ReactNode; text: string } {
+  if (detail.address) {
+    const text = addressText(detail);
+    return {
+      text,
+      node: <a className="contact-link" href={'https://www.openstreetmap.org/search?query=' + encodeURIComponent(text.replaceAll('\n', ', '))}
+        target="_blank" rel="noreferrer">{text}</a>,
+    };
+  }
+  const text = detail.value;
+  switch (detail.kind) {
+    case 'EMAIL': {
+      const address = validAddress(text);
+      return {
+        text,
+        node: address
+          ? <button type="button" className="contact-link" title={'Write to ' + address} onClick={() => compose(address, name)}>{text}</button>
+          : text,
+      };
+    }
+    case 'TEL': {
+      const display = text.replace(/^tel:/i, '');
+      const href = phoneHref(text);
+      return { text: display, node: href ? <a className="contact-link" href={href}>{display}</a> : display };
+    }
+    case 'URL':
+    case 'X-SOCIALPROFILE': {
+      const href = webHref(text);
+      return { text, node: href ? <a className="contact-link" href={href} target="_blank" rel="noreferrer">{text}</a> : text };
+    }
+    case 'BDAY':
+    case 'ANNIVERSARY':
+      return { text, node: dateText(text) };
+    default:
+      return { text, node: text };
+  }
+}
+
+async function copy(text: string, what: string) {
+  try {
+    await navigator.clipboard.writeText(text);
+    showToast({ message: `Copied ${what.toLowerCase()}` });
+  } catch {
+    showToast({ message: 'Could not copy', detail: 'The browser did not allow it.', tone: 'error' });
+  }
+}
+
+// QuickAction reaches a person in one click. With several addresses or
+// numbers it asks which.
+function QuickAction({ icon: Icon, label, choices, act }: {
+  icon: typeof Mail; label: string;
+  choices: { label: string; value: string; href?: string }[];
+  act: (value: string) => void;
+}) {
+  const content = <><Icon size={16} aria-hidden="true" /><span>{label}</span></>;
+  const only = choices.length === 1 ? choices[0] : undefined;
+  if (only) {
+    return only.href
+      ? <a className="contact-quick-action" href={only.href} title={only.value}>{content}</a>
+      : <button type="button" className="contact-quick-action" title={only.value} onClick={() => act(only.value)}>{content}</button>;
+  }
+  return (
+    <Menu side="bottom" align="start" trigger={<MenuTrigger className="contact-quick-action">{content}</MenuTrigger>}>
+      {choices.map((choice, index) => choice.href
+        ? <MenuLinkItem key={index} className="menu-item" href={choice.href}>{choice.label}</MenuLinkItem>
+        : <MenuItem key={index} className="menu-item" onClick={() => act(choice.value)}>{choice.label}</MenuItem>)}
+    </Menu>
+  );
+}
+
+export function ContactCard({ userID, card, readOnly, busy, edit, remove, move }: {
+  userID: string;
+  card: Card;
+  readOnly: boolean;
+  busy: boolean;
+  edit: () => void;
+  remove: () => void;
+  /** Moves the Contact to another Address Book; absent when there is none. */
+  move?: () => void;
+}) {
+  const name = displayName(card);
+  const more = useRef<HTMLButtonElement>(null);
+  const [dialog, setDialog] = useState<'vcard' | 'groups'>();
+  const details = card.details ?? [];
+  const choice = (detail: Detail, value: string) => detail.label ? `${value} · ${detail.label}` : value;
+  const emails = details.flatMap((detail) => {
+    const address = detail.kind === 'EMAIL' ? validAddress(detail.value) : '';
+    return address ? [{ label: choice(detail, address), value: address }] : [];
+  });
+  const phones = details.flatMap((detail) => {
+    const href = detail.kind === 'TEL' ? phoneHref(detail.value) : '';
+    const display = detail.value.replace(/^tel:/i, '');
+    return href ? [{ label: choice(detail, display), value: display, href }] : [];
+  });
+  // Fields group by type: every email, then phones, addresses and websites, then the rest as entered.
+  const fields = details.filter(({ kind }) => kind !== 'NOTE')
+    .map((detail, index) => ({ detail, index, rank: fieldOrder.indexOf(detail.kind) }))
+    .sort((a, b) => (a.rank < 0 ? fieldOrder.length : a.rank) - (b.rank < 0 ? fieldOrder.length : b.rank) || a.index - b.index)
+    .map(({ detail }) => detail);
+  const notes = details.filter(({ kind, value }) => kind === 'NOTE' && value);
+  const subtitle = [card.organization !== name && card.organization, card.department].filter(Boolean).join(' · ');
+  return (
+    <article className="contact-card" aria-labelledby="contact-card-name">
+      <header className="contact-card-head">
+        <ContactAvatar src={card.photo_url} size={88} label="Contact photo" {...avatarLook(card.id, name)} />
+        <div className="contact-card-title">
+          <h2 id="contact-card-name">{name}</h2>
+          {subtitle && <p>{subtitle}</p>}
+        </div>
+        <div className="contact-card-tools">
+          {!readOnly && <button type="button" className="secondary-button" disabled={busy} onClick={edit}>Edit</button>}
+          <Menu side="bottom" trigger={<MenuTrigger ref={more} className="ui-icon-button" aria-label="Actions for this contact">
+            <Ellipsis size={17} aria-hidden="true" />
+          </MenuTrigger>}>
+            <MenuLinkItem className="menu-item" href={`/api/v1/contacts/${card.id}/export`} download>Export vCard</MenuLinkItem>
+            <MenuItem className="menu-item" onClick={() => setDialog('vcard')}>View raw vCard</MenuItem>
+            {!readOnly && <MenuItem className="menu-item" disabled={busy} onClick={() => setDialog('groups')}>Add to group…</MenuItem>}
+            {move && <MenuItem className="menu-item" disabled={busy} onClick={move}>Move to address book…</MenuItem>}
+            {!readOnly && <>
+              <MenuSeparator className="menu-separator" />
+              <MenuItem className="menu-item" data-tone="danger" disabled={busy} onClick={remove}>Delete</MenuItem>
+            </>}
+          </Menu>
+        </div>
+      </header>
+      {(emails.length > 0 || phones.length > 0) && (
+        <div className="contact-quick-actions">
+          {emails.length > 0 && <QuickAction icon={Mail} label="Email" choices={emails} act={(address) => compose(address, name)} />}
+          {phones.length > 0 && <QuickAction icon={Phone} label="Call" choices={phones} act={() => undefined} />}
+        </div>
+      )}
+      <ContactGroupChips key={card.id} scope={{ userID, bookID: card.address_book_id }} contactID={card.id} readOnly={readOnly}
+        assigning={dialog === 'groups'} doneAssigning={() => setDialog(undefined)} finalFocus={more} />
+      {fields.length > 0 && <dl className="contact-fields">{fields.map((detail) => {
+        const label = detailName(detail);
+        const { node, text } = fieldValue(detail, name);
+        return (
+          <div key={detail.line} className="contact-field">
+            <dt>{label}{detail.label && <span> · {detail.label}</span>}</dt>
+            <dd>
+              <span className="contact-field-value">{node}</span>
+              <IconButton icon={Copy} size={15} className="contact-copy" label={'Copy ' + label.toLowerCase()} onClick={() => void copy(text, label)} />
+            </dd>
+          </div>
+        );
+      })}</dl>}
+      {notes.length > 0 && (
+        <section className="contact-notes" aria-label="Notes">
+          <h3>Notes</h3>
+          {notes.map((note) => <p key={note.line}>{note.value}</p>)}
+        </section>
+      )}
+      <RecentMail key={'mail:' + card.id} userID={userID} name={name}
+        emails={details.flatMap(({ kind, value }) => kind === 'EMAIL' ? [value.replace(/^mailto:/i, '')] : [])} />
+      {dialog === 'vcard' && <RawVCardDialog userID={userID} contactID={card.id} finalFocus={more} close={() => setDialog(undefined)} />}
+    </article>
+  );
+}
+
+function RawVCardDialog({ userID, contactID, finalFocus, close }: {
+  userID: string; contactID: string; finalFocus: RefObject<HTMLButtonElement | null>; close: () => void;
+}) {
+  const source = useQuery({
+    queryKey: ['contacts', userID, 'vcard', contactID],
+    queryFn: async ({ signal }) => requireData(await apiClient.GET('/api/v1/contacts/{id}/vcard', {
+      params: { path: { id: contactID } }, signal,
+    })),
+    gcTime: 0,
+  });
+  return (
+    <Dialog title="Raw vCard" testID="contact-vcard-dialog" finalFocus={finalFocus} close={close}>
+      <div className="contact-vcard-body">
+        {source.isPending && <p role="status">Loading vCard…</p>}
+        {source.isError && <p role="alert">{source.error.message}</p>}
+        {source.isSuccess && <pre role="region" aria-label="vCard source" tabIndex={0}><code>{source.data.vcard}</code></pre>}
+      </div>
+    </Dialog>
+  );
+}

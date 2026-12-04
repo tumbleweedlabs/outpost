@@ -52,10 +52,10 @@ describe('workspace shortcuts', () => {
   it('keeps valid swaps and falls back for conflicting saved bindings', () => {
     const definitions = configuredShortcuts({
       'nav.drive': 'g e', 'nav.email': 'g d',
-      'nav.notes': 'z', 'nav.contacts': 'z', 'nav.settings': 'y s',
+      'nav.notes': 'q', 'nav.contacts': 'q', 'nav.settings': 'y s',
     });
     const matcher = createShortcutMatcher(definitions);
-    expect(matcher.press('z', 0)).toBeNull();
+    expect(matcher.press('q', 0)).toBeNull();
     matcher.press('g', 100);
     expect(matcher.press('d', 200)).toEqual({ action: 'nav.email' });
     matcher.press('g', 300);
@@ -77,7 +77,7 @@ describe('workspace shortcuts', () => {
     expect(matcher.press('g', 0)).toEqual({ pending: true });
     expect(matcher.press('n', 250)).toEqual({ action: 'nav.notes' });
     matcher.press('g', 300);
-    expect(matcher.press('c', 1500)).toEqual({ action: 'calendar.newEvent' });
+    expect(matcher.press('n', 1500)).toEqual({ action: 'calendar.newEvent' });
   });
 
   it('cancels an unfinished chord when input editing begins', () => {
@@ -103,9 +103,10 @@ describe('workspace shortcuts', () => {
       expect(scopesConflict(shared, 'Shell')).toBe(true);
     }
 
-    // Calendar and Email can share C and A; Drive can also share C.
+    // Calendar and Email can share A; Drive can share Email's C and Calendar's N.
     expect(validateBindings({}, shortcutsWithEmail)).toEqual({});
     expect(validateBindings({ 'drive.details': 'c' }, shortcutsWithEmail)).toEqual({});
+    expect(validateBindings({ 'drive.details': 'n' }, shortcutsWithEmail)).toEqual({});
 
     // Same-pillar conflicts are still rejected.
     const samePillar = validateBindings({ 'email.replyAll': 'c' }, shortcutsWithEmail);
@@ -116,8 +117,8 @@ describe('workspace shortcuts', () => {
     // Shell and Navigation still conflict with every pillar.
     const shellConflict = validateBindings({ 'shell.toggleSidebar': 'c' }, shortcutsWithEmail);
     expect(shellConflict['shell.toggleSidebar']).toMatch(/conflicts with/i);
-    expect(shellConflict['calendar.newEvent']).toMatch(/conflicts with/i);
     expect(shellConflict['email.compose']).toMatch(/conflicts with/i);
+    expect(validateBindings({ 'shell.toggleSidebar': 'n' }, shortcutsWithEmail)['calendar.newEvent']).toMatch(/conflicts with/i);
 
     const navConflict = validateBindings({ 'nav.notes': 'a' }, shortcutsWithEmail);
     expect(navConflict['nav.notes']).toMatch(/conflicts with/i);
@@ -133,14 +134,14 @@ describe('workspace shortcuts', () => {
   it('keeps cross-pillar overrides in configuredShortcuts and falls back on same-pillar or shared collisions', () => {
     const definitions = configuredShortcuts({
       'drive.details': 'c',
-      'email.compose': 'z',
-      'calendar.newEvent': 'z',
+      'email.compose': 'q',
+      'calendar.newEvent': 'q',
       'email.replyAll': 'g',
     }, shortcutsWithEmail);
     const byId = new Map(definitions.map((d) => [d.id, d.binding]));
     expect(byId.get('drive.details')).toBe('c');
-    expect(byId.get('email.compose')).toBe('z');
-    expect(byId.get('calendar.newEvent')).toBe('z');
+    expect(byId.get('email.compose')).toBe('q');
+    expect(byId.get('calendar.newEvent')).toBe('q');
     // Collides with Navigation chord prefix `g *` -> falls back to default `a`.
     expect(byId.get('email.replyAll')).toBe('a');
   });
@@ -162,7 +163,7 @@ describe('workspace shortcuts', () => {
 
   it('fires Calendar and Email overlapping keys only while that pillar is open', () => {
     const calendarMatcher = createShortcutMatcher(shortcutsWithEmail, 'Calendar');
-    expect(calendarMatcher.press('c', 0)).toEqual({ action: 'calendar.newEvent' });
+    expect(calendarMatcher.press('n', 0)).toEqual({ action: 'calendar.newEvent' });
     expect(calendarMatcher.press('a', 100)).toEqual({ action: 'calendar.agenda' });
     expect(calendarMatcher.press('i', 200)).toBeNull();
     expect(calendarMatcher.press('g', 300)).toEqual({ pending: true });

@@ -1,7 +1,10 @@
 import type { components } from '../api/schema';
 
-export const calendarViews = ['day', 'week', 'month', 'agenda'] as const;
+export const calendarViews = ['day', 'week', 'month', 'agenda', '3day'] as const;
 export type CalendarView = typeof calendarViews[number];
+/** The views each screen size offers: a phone shows three days where a desktop shows a week. */
+export const desktopViews = ['day', 'week', 'month', 'agenda'] as const satisfies readonly CalendarView[];
+export const phoneViews = ['agenda', 'day', '3day', 'month'] as const satisfies readonly CalendarView[];
 export type CalendarSearch = {
   date?: string;
   view?: CalendarView;
@@ -93,13 +96,14 @@ export function monthDays(date: string, weekStart: WeekStart) {
 export function visibleDays(date: string, view: CalendarView, weekStart: WeekStart) {
   if (view === 'day') return [date];
   if (view === 'month') return monthDays(date, weekStart);
+  if (view === '3day') return [date, addDays(date, 1), addDays(date, 2)];
   const first = view === 'week' ? firstOfWeek(date, weekStart) : date;
   return [...new Set(Array.from({ length: 7 }, (_, index) => addDays(first, index)))];
 }
 
 export function stepDate(date: string, view: CalendarView, direction: -1 | 1) {
   if (view === 'month') return addMonths(date, direction);
-  return addDays(date, view === 'day' ? direction : direction * 7);
+  return addDays(date, direction * (view === 'day' ? 1 : view === '3day' ? 3 : 7));
 }
 
 export function preferredCalendarClock(preferred: string | undefined, browserZone: string) {
@@ -198,33 +202,70 @@ export function eventTimeLabel(item: ScheduleItem, format: TimeFormat) {
   return `${formatDate(item.firstDay, options)}, ${start} – ${formatDate(item.end.slice(0, 10), options)}, ${end}`;
 }
 
+function timeParts(minutes: number, format: TimeFormat) {
+  const clock = new Date(0);
+  clock.setUTCMinutes(minutes);
+  const parts = new Intl.DateTimeFormat(undefined, {
+    hour: 'numeric', minute: '2-digit', hourCycle: format === '24h' ? 'h23' : 'h12', timeZone: 'UTC',
+  }).formatToParts(clock);
+  const period = parts.find(({ type }) => type === 'dayPeriod')?.value ?? '';
+  const onTheHour = minutes % 60 === 0 && format === '12h';
+  const time = parts.filter(({ type }, index) => type !== 'dayPeriod' && !(onTheHour && (type === 'minute' || parts[index + 1]?.type === 'minute')))
+    .map(({ value }) => value).join('').trim();
+  return { time, period };
+}
+
+/** A short range for event cards: "10–11:30 AM", "11:30 AM–1 PM", "09:00–10:30". */
+export function compactTimeRange(startMinutes: number, endMinutes: number, format: TimeFormat) {
+  const start = timeParts(startMinutes, format);
+  if (endMinutes === startMinutes) return [start.time, start.period].filter(Boolean).join(' ');
+  const end = timeParts(endMinutes % minutesPerDay, format);
+  const tail = end.period ? ' ' + end.period : '';
+  if (start.period === end.period) return start.time + '–' + end.time + tail;
+  return start.time + ' ' + start.period + '–' + end.time + tail;
+}
+
+/** The card label for a timed event that starts and ends on one day; the full label otherwise. */
+export function eventCardTime(item: ScheduleItem, format: TimeFormat) {
+  if (item.allDay || item.firstDay !== item.end.slice(0, 10)) return eventTimeLabel(item, format);
+  return compactTimeRange(wallMinutes(item.start), wallMinutes(item.end), format);
+}
+
 export function eventDayLabel(item: ScheduleItem) {
   const options = { month: 'short', day: 'numeric' } as const;
   const first = formatDate(item.firstDay, options);
   return item.firstDay === item.lastDay ? first : first + ' – ' + formatDate(item.lastDay, options);
 }
 
+// Events that start within this many minutes of each other sit side by side.
+// A later event nests over the earlier one instead, so both titles stay readable.
+const sideBySideMinutes = 30;
+
 export function layoutTimedEvents<T extends ScheduleItem>(events: T[]) {
+  type Group = { columns: number };
   const blocks = events.map((item) => {
     const start = wallMinutes(item.start);
     const end = item.firstDay === item.end.slice(0, 10) ? wallMinutes(item.end) : minutesPerDay;
     // A minimum card height keeps short and zero-duration events legible.
-    return { item, start, end: Math.min(minutesPerDay, Math.max(start + 30, end)), column: 0, columns: 1 };
+    return { item, start, end: Math.min(minutesPerDay, Math.max(start + 30, end)), column: 0, columns: 1, indent: 0, group: { columns: 1 } as Group };
   });
-  let groupStart = 0;
-  let columnEnds: number[] = [];
   for (const [index, block] of blocks.entries()) {
-    if (columnEnds.every((end) => end <= block.start)) {
-      for (const prior of blocks.slice(groupStart, index)) prior.columns = columnEnds.length;
-      groupStart = index;
-      columnEnds = [];
+    const active = blocks.slice(0, index).filter((prior) => prior.end > block.start);
+    const close = active.filter((prior) => block.start - prior.start < sideBySideMinutes);
+    if (close.length) {
+      const { group, indent } = close[0]!;
+      const taken = new Set(active.filter((prior) => prior.group === group).map(({ column }) => column));
+      let column = 0;
+      while (taken.has(column)) column++;
+      block.group = group;
+      block.indent = indent;
+      block.column = column;
+      group.columns = Math.max(group.columns, column + 1);
+    } else if (active.length) {
+      block.indent = Math.max(...active.map(({ indent }) => indent)) + 1;
     }
-    const available = columnEnds.findIndex((end) => end <= block.start);
-    block.column = available === -1 ? columnEnds.length : available;
-    columnEnds[block.column] = block.end;
   }
-  for (const block of blocks.slice(groupStart)) block.columns = columnEnds.length;
-  return blocks;
+  return blocks.map(({ group, ...block }) => ({ ...block, columns: group.columns }));
 }
 
 export function layoutDayStrips(events: ScheduleItem[], days: string[]) {
@@ -239,4 +280,40 @@ export function layoutDayStrips(events: ScheduleItem[], days: string[]) {
     rowEnds[row] = end;
     return [{ item, start, end, row }];
   });
+}
+
+function wallDate(wall: string) {
+  return new Date(wall.length === 10 ? wall + 'T00:00:00Z' : wall.slice(0, 19) + 'Z');
+}
+
+/**
+ * An event's range for its popover, in two lines: the day and the times.
+ * "Tuesday, March 9" and "10:00 – 11:30 AM"; a range over several days
+ * names both ends on one line.
+ */
+export function eventRange(start: string, end: string, format: TimeFormat) {
+  const { day, time } = rangeParts(start, end, format);
+  // Intl spaces its ranges with thin and narrow spaces; plain ones read the same and search simply.
+  const plain = (text: string) => text.replace(/[\u2009\u202f\u00a0]/g, ' ');
+  return { day: plain(day), time: plain(time) };
+}
+
+function rangeParts(start: string, end: string, format: TimeFormat) {
+  const day = { weekday: 'long', month: 'long', day: 'numeric' } as const;
+  const clock = { hour: format === '24h' ? '2-digit' : 'numeric', minute: '2-digit', hourCycle: format === '24h' ? 'h23' : 'h12' } as const;
+  const utc = { timeZone: 'UTC' } as const;
+  if (start.length === 10) {
+    const last = end.length === 10 && end > addDays(start, 1) ? addDays(end, -1) : start;
+    if (last === start) return { day: formatDate(start, day), time: 'All day' };
+    return { day: new Intl.DateTimeFormat(undefined, { ...day, ...utc }).formatRange(wallDate(start), wallDate(last)), time: 'All day' };
+  }
+  const endsNextMidnight = end.slice(0, 10) === addDays(start.slice(0, 10), 1) && end.slice(11, 19) === '00:00:00';
+  if (!end || end.slice(0, 10) === start.slice(0, 10) || endsNextMidnight) {
+    const times = new Intl.DateTimeFormat(undefined, { ...clock, ...utc });
+    const time = !end || end === start ? times.format(wallDate(start))
+      : endsNextMidnight ? times.format(wallDate(start)) + ' – ' + formatMinutes(0, format)
+        : times.formatRange(wallDate(start), wallDate(end));
+    return { day: formatDate(start.slice(0, 10), day), time };
+  }
+  return { day: new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric', ...clock, ...utc }).formatRange(wallDate(start), wallDate(end)), time: '' };
 }

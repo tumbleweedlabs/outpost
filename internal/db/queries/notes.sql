@@ -127,3 +127,17 @@ DELETE FROM note_links WHERE workspace_id = ? AND item_id = ?;
 
 -- name: DeleteNoteTagPaths :exec
 DELETE FROM note_tag_paths WHERE workspace_id = ? AND item_id = ?;
+
+-- name: CountNotesByParent :many
+SELECT CAST(i.parent_id AS TEXT) AS parent_id, COUNT(*) AS note_count
+FROM drive_items AS i
+WHERE i.workspace_id = ?
+  AND i.kind = 'file' AND i.classification = 'visible' AND i.missing_since = 0
+  AND (i.rel_path < '.trash/' OR i.rel_path >= '.trash0')
+  AND length(i.name) > 3 AND lower(i.name) LIKE '%.md'
+  AND EXISTS (
+      SELECT 1 FROM active_note_folders AS folder
+      WHERE folder.workspace_id = i.workspace_id
+        AND i.rel_path >= folder.rel_path || '/' AND i.rel_path < folder.rel_path || '0'
+  )
+GROUP BY i.parent_id;

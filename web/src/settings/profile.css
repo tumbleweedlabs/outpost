@@ -1,0 +1,37 @@
+@reference "../styles.css";
+
+/* Settings -> Profile: the display name edits in place; username and email are read-only. */
+@layer components.settings {
+  .profile-card { @apply flex items-start gap-4; }
+  .profile-avatar {
+    @apply grid size-12 shrink-0 place-items-center rounded-full text-lg font-semibold;
+    background: var(--accent-soft);
+    color: var(--accent-text);
+  }
+  .profile-rows { @apply grid min-w-0 flex-1; }
+  .profile-row {
+    @apply grid gap-1 py-2.5;
+    grid-template-columns: minmax(7rem, 9rem) minmax(0, 1fr);
+    align-items: center;
+  }
+  .profile-row + .profile-row { border-block-start: 1px solid var(--border-hairline); }
+  .profile-label { @apply text-sm; color: var(--text-secondary); }
+  .profile-value { @apply flex min-w-0 flex-wrap items-center justify-between gap-x-3 gap-y-1; }
+  .profile-value > span { overflow-wrap: anywhere; }
+  .profile-value > button { @apply inline-flex items-center gap-1.5; }
+  .profile-edit { @apply grid min-w-0 gap-2; }
+  .profile-edit input {
+    @apply min-h-9 w-full min-w-0 rounded-md px-2.5;
+    background: var(--bg-elevated);
+    border: 1px solid var(--text-muted);
+    color: var(--text-primary);
+  }
+  .profile-edit-hint { @apply text-xs; }
+  .profile-edit .inline-error { @apply mt-0; }
+
+  @container (max-width: 30rem) {
+    .profile-avatar { display: none; }
+    .profile-row { grid-template-columns: minmax(0, 1fr); }
+  }
+  .profile-settings { container-type: inline-size; }
+}

@@ -89,6 +89,7 @@
 
   .admin-jobs-run-at {
     @apply text-xs;
+    white-space: nowrap;
     color: var(--text-secondary);
   }
 
@@ -104,46 +105,67 @@
   }
 
   .admin-jobs-queue-card {
-    @apply grid min-w-0 gap-2.5 rounded-lg p-3.5 text-start;
+    @apply grid min-w-0 gap-2.5 rounded-lg p-3.5;
     background: var(--bg-canvas);
     border: 1px solid var(--border-hairline);
   }
 
-  .admin-jobs-queue-card:hover {
-    background: var(--bg-hover);
-  }
-
-  .admin-jobs-queue-card[aria-pressed="true"] {
-    background: var(--selection-bg);
-    border-color: var(--accent-text);
-  }
-
   .admin-jobs-queue-name {
-    @apply font-mono text-xs font-semibold;
+    @apply m-0 flex flex-wrap items-baseline gap-x-2 text-sm font-semibold;
     color: var(--text-primary);
   }
 
+  .admin-jobs-queue-code {
+    @apply font-mono text-xs font-normal;
+    color: var(--text-muted);
+  }
+
+  /* Each count is a button that shows the jobs it counts. */
   .admin-jobs-queue-counts {
     display: grid;
     grid-template-columns: repeat(3, minmax(0, 1fr));
     gap: 0.5rem;
   }
 
-  .admin-jobs-queue-counts > div {
-    @apply grid gap-0.5;
+  .admin-jobs-count {
+    @apply grid min-w-0 cursor-pointer justify-items-start gap-0.5 rounded-md px-2.5 py-2 text-start;
+    min-block-size: 2.75rem;
+    color: var(--text-primary);
+    background: transparent;
+    border: 1px solid var(--border-hairline);
   }
 
-  .admin-jobs-queue-counts dt {
-    @apply text-[0.7rem];
-    color: var(--text-secondary);
+  .admin-jobs-count:hover {
+    background: var(--bg-hover);
+    border-color: var(--text-muted);
   }
 
-  .admin-jobs-queue-counts dd {
+  .admin-jobs-count:hover .admin-jobs-count-label {
+    color: var(--accent-text);
+    text-decoration: underline;
+  }
+
+  .admin-jobs-count:focus-visible {
+    outline: 2px solid var(--accent-text);
+    outline-offset: 2px;
+  }
+
+  .admin-jobs-count[aria-pressed="true"] {
+    background: var(--selection-bg);
+    border-color: var(--accent-text);
+  }
+
+  .admin-jobs-count-value {
     @apply text-base font-semibold tabular-nums;
   }
 
-  .admin-jobs-queue-failed {
+  .admin-jobs-count[data-alert="true"] .admin-jobs-count-value {
     color: var(--status-err);
+  }
+
+  .admin-jobs-count-label {
+    @apply inline-flex items-center gap-0.5 text-xs;
+    color: var(--text-secondary);
   }
 
   .admin-jobs-filters {
@@ -209,7 +231,13 @@
   }
 
   .admin-jobs-table tbody th {
-    @apply font-mono text-xs font-semibold;
+    @apply grid gap-0.5 font-medium;
+  }
+
+  .admin-jobs-kind-code {
+    @apply font-mono text-xs font-normal;
+    color: var(--text-muted);
+    white-space: nowrap;
   }
 
   .admin-jobs-summary {
@@ -264,6 +292,11 @@
     .admin-jobs-summary {
       max-inline-size: none;
       text-align: end;
+    }
+
+    /* A card leaves out rows with nothing in them. */
+    .admin-jobs-table tbody td[data-empty] {
+      display: none;
     }
   }
 

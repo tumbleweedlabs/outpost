@@ -1,5 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useId, useState } from 'react';
+import { SavedMark, SwitchRow, useSavedMarks } from '../components/ui/switch-row';
 import { apiClient } from '../api/client';
 import { preferencesQuery } from '../api/queries';
 import type { components } from '../api/schema';
@@ -12,10 +13,11 @@ import './notifications.css';
 type PreferencesPatch = components['schemas']['PreferencePatch'];
 
 /** Saves one change to the User's preferences with the current ETag. */
-function usePreferencePatch(userID: string) {
+function usePreferencePatch(userID: string, onSaved: (key: string) => void) {
   const client = useQueryClient();
   const { data: prefs } = useQuery(preferencesQuery(userID));
   return useMutation({
+    onSuccess: (_data, body) => onSaved(Object.keys(body)[0] ?? ''),
     mutationFn: async (body: PreferencesPatch) => {
       const current = client.getQueryData(preferencesQuery(userID).queryKey) ?? prefs;
       if (!current) return;
@@ -72,31 +74,51 @@ export function NotificationSettings({ userID }: { userID: string }) {
   );
 }
 
+/**
+ * A desktop-notification switch. It is on only when the setting is on and the
+ * browser allows it; turning it on asks the browser first. When the browser
+ * blocks notifications the switch is off and says how to allow them.
+ */
+function DesktopNotificationSwitch({ label, description, enabled, notifPermission, pending, saved, save }: {
+  label: string; description: string; enabled: boolean; notifPermission: NotificationPermissionState;
+  pending: boolean; saved: number; save: (on: boolean) => void;
+}) {
+  const { supported, permission, requesting, failed, request } = notifPermission;
+  const unavailable = !supported || failed;
+  const blocked = !unavailable && permission === 'denied';
+  const note = unavailable ? 'This browser or connection can’t show desktop notifications.'
+    : blocked ? 'Blocked by the browser. To allow it, set Notifications to Allow in the site settings next to the address bar.'
+    : enabled && permission !== 'granted' ? 'On for your account, but this browser hasn’t allowed it yet. Turn it on to allow it here.'
+    : undefined;
+  return (
+    <SwitchRow label={label} description={description} note={note}
+      checked={enabled && permission === 'granted'} disabled={unavailable || blocked} busy={requesting || pending} saved={saved}
+      onChange={(on) => {
+        if (!on) save(false);
+        else void request().then((granted) => { if (granted) save(true); });
+      }} />
+  );
+}
+
 function CalendarNotificationSettings({ userID, notifPermission }: { userID: string; notifPermission: NotificationPermissionState }) {
   const { data: prefs, isError } = useQuery(preferencesQuery(userID));
-  const { supported, permission, requesting, failed, request } = notifPermission;
-  const change = usePreferencePatch(userID);
-
-  const enabled = prefs?.calendar_desktop_notifications === true;
+  const marks = useSavedMarks();
+  const change = usePreferencePatch(userID, marks.saved);
+  // Show a change while it saves, so the switch moves as soon as it is pressed.
+  const [draft, setDraft] = useState<boolean | null>(null);
   return (
-    <section className="settings-group" aria-labelledby="calendar-notifications-title">
-      <h2 id="calendar-notifications-title">Calendar reminders</h2>
-      <p>Outpost shows reminders in the app while a tab is open. You can also receive desktop notifications.</p>
-      <p role="status">
-        {isError ? 'Could not load notification settings.'
-          : !supported || failed ? 'Desktop notifications are unavailable in this browser or connection.'
-          : permission === 'denied' ? 'Desktop notifications are blocked in your browser’s site settings.'
-          : enabled && permission === 'granted' ? 'Desktop notifications are on.'
-          : 'Desktop notifications are off.'}
-      </p>
-      {prefs && <div className="calendar-event-actions">
-        {supported && permission !== 'denied' && (!enabled || permission !== 'granted') &&
-          <button type="button" className="secondary-button" disabled={requesting || change.isPending}
-            onClick={() => void request().then((granted) => granted && change.mutate({ calendar_desktop_notifications: true }))}>
-            Enable desktop notifications</button>}
-        {enabled && <button type="button" className="secondary-button" disabled={requesting || change.isPending}
-          onClick={() => change.mutate({ calendar_desktop_notifications: false })}>Disable desktop notifications</button>}
-      </div>}
+    <section id="calendar-reminders" className="settings-group notification-settings" aria-labelledby="calendar-notifications-title">
+      <h2 id="calendar-notifications-title">Calendar</h2>
+      <p className="muted">Reminders always show inside Outpost while a tab is open.</p>
+      {isError && <p role="alert">Could not load notification settings.</p>}
+      {prefs && <DesktopNotificationSwitch label="Desktop notifications"
+        description="Also show reminders on your desktop, outside the browser."
+        enabled={draft ?? prefs.calendar_desktop_notifications === true}
+        notifPermission={notifPermission} pending={change.isPending} saved={marks.count('calendar_desktop_notifications')}
+        save={(on) => {
+          setDraft(on);
+          change.mutate({ calendar_desktop_notifications: on }, { onSettled: () => setDraft(null) });
+        }} />}
       {change.error && <p role="alert">{change.error.message}</p>}
     </section>
   );
@@ -110,60 +132,47 @@ const badgeChoices: { value: MailBadgeMode; label: string }[] = [
 
 function MailNotificationSettings({ userID, notifPermission }: { userID: string; notifPermission: NotificationPermissionState }) {
   const { data: prefs } = useQuery(preferencesQuery(userID));
-  const { supported, permission, requesting, failed, request } = notifPermission;
-  const change = usePreferencePatch(userID);
+  const marks = useSavedMarks();
+  const change = usePreferencePatch(userID, marks.saved);
   const badgeHelp = useId();
-  const titleHelp = useId();
-
-  const enabled = prefs?.mail_desktop_notifications === true;
-  const busy = requesting || change.isPending;
   // Show a change while it saves, so the control moves as soon as it is pressed.
   const [draft, setDraft] = useState<PreferencesPatch | null>(null);
-  const badgeMode = draft?.mail_badge_mode ?? prefs?.mail_badge_mode;
-  const titleCount = draft?.mail_tab_title_count ?? prefs?.mail_tab_title_count;
-  const saveDisplay = (body: PreferencesPatch) => {
+  const save = (body: PreferencesPatch) => {
     setDraft(body);
     change.mutate(body, { onSettled: () => setDraft(null) });
   };
+  const badgeMode = draft?.mail_badge_mode ?? prefs?.mail_badge_mode;
+  const titleCount = draft?.mail_tab_title_count ?? prefs?.mail_tab_title_count;
+  const desktop = draft?.mail_desktop_notifications ?? prefs?.mail_desktop_notifications;
   return (
-    <section className="settings-group mail-notification-settings" aria-labelledby="mail-notifications-title">
-      <h2 id="mail-notifications-title">Email</h2>
+    <section id="mail-notifications" className="settings-group notification-settings mail-notification-settings" aria-labelledby="mail-notifications-title">
+      <h2 id="mail-notifications-title">Mail</h2>
       {prefs && <>
+        <DesktopNotificationSwitch label="New mail notifications"
+          description="Show a desktop notification when new mail reaches All Inboxes while an Outpost tab is open."
+          enabled={desktop === true} notifPermission={notifPermission} pending={change.isPending}
+          saved={marks.count('mail_desktop_notifications')}
+          save={(on) => save({ mail_desktop_notifications: on })} />
+        <SwitchRow label="Unread count in the tab title"
+          description="The browser tab reads “(3) Mail | Outpost” while you have unread mail."
+          checked={titleCount === true} busy={change.isPending} saved={marks.count('mail_tab_title_count')}
+          onChange={(on) => save({ mail_tab_title_count: on })} />
         <fieldset className="mail-badge-choices" disabled={change.isPending} aria-describedby={badgeHelp}>
-          <legend>Unread badge on the Email icon</legend>
-          {badgeChoices.map((choice) => (
-            <label key={choice.value} className="mail-badge-choice">
-              <input type="radio" name="mail_badge_mode" value={choice.value}
-                checked={badgeMode === choice.value}
-                onChange={() => saveDisplay({ mail_badge_mode: choice.value })} />
-              <span>{choice.label}</span>
-            </label>
-          ))}
+          <legend>Unread badge on the Mail icon</legend>
+          {/* Beside the legend, not in it, so the group's name stays the same. */}
+          <SavedMark count={marks.count('mail_badge_mode')} />
+          <div className="mail-badge-options">
+            {badgeChoices.map((choice) => (
+              <label key={choice.value} className="mail-badge-choice">
+                <input type="radio" name="mail_badge_mode" value={choice.value}
+                  checked={badgeMode === choice.value}
+                  onChange={() => save({ mail_badge_mode: choice.value })} />
+                <span>{choice.label}</span>
+              </label>
+            ))}
+          </div>
+          <p id={badgeHelp} className="muted">Counts unread mail in All Inboxes.</p>
         </fieldset>
-        <p id={badgeHelp} className="muted">Counts unread mail in All Inboxes.</p>
-        <label className="check-field">
-          <input type="checkbox" role="switch" checked={titleCount === true} disabled={change.isPending}
-            aria-describedby={titleHelp}
-            onChange={(event) => saveDisplay({ mail_tab_title_count: event.currentTarget.checked })} />
-          <span>Show the unread count in the tab title</span>
-        </label>
-        <p id={titleHelp} className="muted">The browser tab reads “(3) Mail | Outpost” while you have unread mail.</p>
-        <h3>New mail notifications</h3>
-        <p>Outpost can show a desktop notification when new mail reaches All Inboxes while an Outpost tab is open.</p>
-        <p role="status">
-          {!supported || failed ? 'New mail notifications are unavailable in this browser or connection.'
-            : permission === 'denied' ? 'New mail notifications are blocked in your browser’s site settings.'
-            : enabled && permission === 'granted' ? 'New mail notifications are on.'
-            : 'New mail notifications are off.'}
-        </p>
-        <div className="calendar-event-actions">
-          {supported && permission !== 'denied' && (!enabled || permission !== 'granted') &&
-            <button type="button" className="secondary-button" disabled={busy}
-              onClick={() => void request().then((granted) => granted && change.mutate({ mail_desktop_notifications: true }))}>
-              Turn on new mail notifications</button>}
-          {enabled && <button type="button" className="secondary-button" disabled={busy}
-            onClick={() => change.mutate({ mail_desktop_notifications: false })}>Turn off new mail notifications</button>}
-        </div>
       </>}
       {change.error && <p role="alert">{change.error.message}</p>}
     </section>

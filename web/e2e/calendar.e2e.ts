@@ -1,9 +1,23 @@
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { admin, expect, post, profile, regularUser, test } from './instance';
+import { admin, expect, openCalendarConnection, openSubscribeToCalendar, post, profile, regularUser, test } from './instance';
 import type { components } from '../src/api/schema';
+import type { Page } from '@playwright/test';
 
-test('navigates Calendar views, lays out timed overlaps and falls back to Agenda', async ({ page, context, origin }) => {
+// Calendar preferences sit under Manage calendars.
+async function openPreferences(page: Page) {
+  await page.getByRole('button', { name: 'Manage calendars', exact: true }).click();
+  await page.getByRole('menuitem', { name: 'Calendar preferences', exact: true }).click();
+  return page.getByRole('dialog', { name: 'Calendar preferences' });
+}
+
+// A calendar's own actions sit in the menu on its row.
+async function calendarAction(page: Page, calendar: string, action: string) {
+  await page.getByRole('button', { name: 'Options for ' + calendar, exact: true }).click();
+  await page.getByRole('menuitem', { name: action, exact: true }).click();
+}
+
+test('navigates Calendar views, lays out timed overlaps and keeps the view on a phone', async ({ page, context, origin }) => {
   await post(context, origin, '/auth/setup', admin);
   const calendar = await post<{ id: string }>(context, origin, '/calendars', { name: 'Personal' });
   for (const [summary, times] of [
@@ -26,12 +40,13 @@ test('navigates Calendar views, lays out timed overlaps and falls back to Agenda
   const strip = page.getByRole('region', { name: 'All-day and multi-day events' });
   await expect(strip.getByRole('button', { name: 'Trip' })).toBeVisible();
   await expect(strip.getByRole('button', { name: 'Trip' })).toHaveCSS('grid-column', '2 / 4');
-  await page.getByText('Calendar preferences', { exact: true }).click();
-  await page.getByRole('combobox', { name: 'Time zone', exact: true }).selectOption('America/New_York');
-  await page.getByRole('combobox', { name: 'Time format', exact: true }).selectOption('24h');
-  await page.getByRole('combobox', { name: 'Week starts on', exact: true }).selectOption('monday');
-  await page.getByRole('button', { name: 'Save preferences' }).click();
-  await expect(page.getByRole('button', { name: 'Save preferences' })).toBeEnabled();
+  const preferences = await openPreferences(page);
+  await preferences.getByRole('combobox', { name: 'Time zone', exact: true }).selectOption('America/New_York');
+  await preferences.getByRole('combobox', { name: 'Time format', exact: true }).selectOption('24h');
+  await preferences.getByRole('combobox', { name: 'Week starts on', exact: true }).selectOption('monday');
+  await preferences.getByRole('button', { name: 'Save preferences' }).click();
+  await expect(preferences).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Manage calendars', exact: true })).toBeFocused();
   await page.keyboard.press('d');
   await expect(page).toHaveURL(/view=day/);
   const timed = page.getByRole('region', { name: 'Timed events' });
@@ -40,15 +55,18 @@ test('navigates Calendar views, lays out timed overlaps and falls back to Agenda
   await expect(first).toContainText('11:00');
   await expect(overlap).toContainText('12:00');
   await expect(timed.getByRole('button', { name: 'Checkpoint' })).toHaveAccessibleDescription(/12:30/);
-  const [left, right] = await Promise.all([first.boundingBox(), overlap.boundingBox()]);
+  // An event that starts an hour later nests over the first, below its title and time.
+  const [left, right, firstTime] = await Promise.all([first.boundingBox(), overlap.boundingBox(),
+    first.locator('.calendar-event-time').boundingBox()]);
   expect(left).not.toBeNull();
   expect(right).not.toBeNull();
-  expect(right!.x).toBeGreaterThanOrEqual(left!.x + left!.width);
+  expect(right!.x).toBeGreaterThan(left!.x);
+  expect(right!.y).toBeGreaterThanOrEqual(firstTime!.y + firstTime!.height);
   expect(right!.y).toBeLessThan(left!.y + left!.height);
   await expect(strip.getByRole('button', { name: 'Trip' })).toBeVisible();
   await expect(strip.getByRole('button', { name: 'Overnight' })).toBeVisible();
   await expect(timed.getByText('Current time', { exact: true })).toBeAttached();
-  await first.click();
+  await first.click({ position: { x: 12, y: 8 } });
   const firstDetails = page.getByRole('dialog', { name: 'First meeting' });
   await expect(firstDetails).toBeVisible();
   await firstDetails.getByRole('button', { name: 'Close', exact: true }).click();
@@ -85,26 +103,29 @@ test('navigates Calendar views, lays out timed overlaps and falls back to Agenda
   await expect(page.getByRole('button', { name: 'First meeting' })).toHaveCount(0);
   await page.reload();
   await expect(visible).not.toBeChecked();
-  await page.getByText('Calendar preferences', { exact: true }).click();
-  await expect(page.getByRole('combobox', { name: 'Week starts on' })).toHaveValue('monday');
-  await expect(page.getByRole('combobox', { name: 'Time zone' })).toHaveValue('America/New_York');
+  const saved = await openPreferences(page);
+  await expect(saved.getByRole('combobox', { name: 'Week starts on' })).toHaveValue('monday');
+  await expect(saved.getByRole('combobox', { name: 'Time zone' })).toHaveValue('America/New_York');
+  await page.keyboard.press('Escape');
+  await expect(saved).toHaveCount(0);
   await visible.click();
   await expect(page.getByRole('button', { name: 'First meeting' })).toBeVisible();
 
   await page.setViewportSize({ width: 390, height: 800 });
-  await expect(page.getByRole('heading', { name: 'Agenda', exact: true })).toBeVisible();
-  await expect(page.getByRole('button', { name: 'First meeting' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: /, Month$/ })).toBeAttached();
+  await expect(page.getByRole('button', { name: 'View: Month' })).toBeVisible();
+  await expect(page.getByRole('region', { name: /^Events on / }).getByRole('button', { name: 'First meeting' })).toBeVisible();
   await expect(page).toHaveURL(/view=month/);
   await page.setViewportSize({ width: 1280, height: 850 });
   await expect(page.getByRole('button', { name: 'Month', exact: true })).toHaveAttribute('aria-pressed', 'true');
-  await page.getByRole('button', { name: 'Edit Personal', exact: true }).click();
-  await page.getByLabel('Calendar name').fill('Home Calendar');
   await visible.click();
   await expect(visible).not.toBeChecked();
+  await calendarAction(page, 'Personal', 'Edit calendar');
+  await page.getByLabel('Calendar name').fill('Home Calendar');
   await page.getByRole('button', { name: 'Save calendar' }).click();
   await expect(page.getByRole('checkbox', { name: 'Show Home Calendar' })).not.toBeChecked();
 
-  await page.getByRole('button', { name: 'Edit Home Calendar', exact: true }).click();
+  await calendarAction(page, 'Home Calendar', 'Edit calendar');
   await page.getByLabel('Calendar name').fill('Draft Calendar name');
   const endpoint = origin + '/api/v1/calendars/' + calendar.id;
   const latestCalendar = await context.request.get(endpoint);
@@ -119,10 +140,109 @@ test('navigates Calendar views, lays out timed overlaps and falls back to Agenda
   await page.getByRole('button', { name: 'Reload Calendar' }).click();
   await expect(page.getByLabel('Calendar name')).toHaveValue('Renamed elsewhere');
   await page.getByRole('button', { name: 'Cancel', exact: true }).click();
-  await expect(page.getByRole('button', { name: 'Edit Renamed elsewhere', exact: true })).toBeFocused();
+  await expect(page.getByRole('button', { name: 'Options for Renamed elsewhere', exact: true })).toBeFocused();
   await page.keyboard.press('g');
   await page.keyboard.press('d');
   await expect(page).toHaveURL(/\/drive$/);
+});
+
+test('fills the window with a 24-hour week grid and keeps every card readable', async ({ page, context, origin }) => {
+  await post(context, origin, '/auth/setup', admin);
+  const calendar = await post<{ id: string }>(context, origin, '/calendars', { name: 'Work' });
+  for (const [summary, times] of [
+    ['Design review', ['DTSTART:20270316T100000', 'DTEND:20270316T113000']],
+    ['Sam one to one', ['DTSTART:20270316T100000', 'DTEND:20270316T110000']],
+    ['Quick call', ['DTSTART:20270317T110000', 'DTEND:20270317T111500']],
+    ['Late dinner', ['DTSTART:20270318T203000', 'DTEND:20270318T220000']],
+    ['Grandma\'s birthday party', ['DTSTART;VALUE=DATE:20270319', 'DTEND;VALUE=DATE:20270320']],
+  ] as const) {
+    const icalendar = ['BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//Test//EN', 'BEGIN:VEVENT',
+      'UID:' + summary.replace(/\W/g, '-') + '@example.test', 'DTSTAMP:20260101T000000Z', ...times,
+      'SUMMARY:' + summary, 'END:VEVENT', 'END:VCALENDAR', ''].join('\r\n');
+    await post(context, origin, '/calendar/events', { calendar_id: calendar.id, icalendar });
+  }
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.clock.setFixedTime(new Date('2027-03-16T12:00:00'));
+  await page.goto('/calendar?view=week&date=2027-03-16');
+  const timed = page.getByRole('region', { name: 'Timed events' });
+  const review = timed.getByRole('button', { name: 'Design review' });
+  await expect(review).toBeVisible();
+
+  const scroller = page.locator('.calendar-time-scroll');
+  const box = await scroller.boundingBox();
+  expect(box!.y + box!.height).toBeGreaterThan(900 - 40);
+  expect(await page.evaluate(() => document.scrollingElement!.scrollHeight)).toBeLessThanOrEqual(900);
+
+  // Two events at the same time sit side by side, and neither cuts off its time.
+  const one = timed.getByRole('button', { name: 'Sam one to one' });
+  const [reviewBox, oneBox] = await Promise.all([review.boundingBox(), one.boundingBox()]);
+  expect(Math.abs(reviewBox!.x - oneBox!.x)).toBeGreaterThan(20);
+  await expect(review).toContainText('10–11:30 AM');
+  await expect(one).toContainText('10–11 AM');
+  for (const time of await timed.locator('.calendar-event-time').all()) {
+    expect(await time.evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(true);
+  }
+  const quick = timed.getByRole('button', { name: 'Quick call' });
+  const [quickBox, quickTitle] = await Promise.all([quick.boundingBox(), quick.getByText('Quick call').boundingBox()]);
+  expect(quickTitle!.y + quickTitle!.height).toBeLessThanOrEqual(quickBox!.y + quickBox!.height + 1);
+
+  const party = page.getByRole('region', { name: 'All-day and multi-day events' }).getByRole('button', { name: 'Grandma\'s birthday party' });
+  expect(await party.locator('.calendar-event-title').evaluate((element) => element.scrollHeight <= element.clientHeight)).toBe(true);
+  await expect(page.locator('.calendar-day-headings').getByRole('button', { name: 'Tuesday, March 16, 2027' })).toHaveAttribute('aria-current', 'date');
+
+  const dinner = timed.getByRole('button', { name: 'Late dinner' });
+  await scroller.evaluate((element) => { element.scrollTop = element.scrollHeight; });
+  await expect(dinner).toBeInViewport();
+  // Paging to the next week keeps the hours that were in view.
+  await scroller.evaluate((element) => { element.scrollTop = 400; });
+  await page.getByRole('button', { name: 'Next period' }).click();
+  await expect(page).toHaveURL(/date=2027-03-23/);
+  await expect(page.getByRole('region', { name: 'Timed events' })).toBeVisible();
+  await expect.poll(() => scroller.evaluate((element) => element.scrollTop)).toBe(400);
+});
+
+test('gives each new Calendar its own colour and shows it everywhere', async ({ page, context, origin }) => {
+  await post(context, origin, '/auth/setup', admin);
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.clock.setFixedTime(new Date('2027-03-16T08:00:00'));
+  await page.goto('/calendar?view=week&date=2027-03-16');
+  for (const [name, swatch] of [['Personal', 'Blue'], ['Work', 'Green'], ['Family', 'Orange']] as const) {
+    await page.getByRole('button', { name: 'New calendar', exact: true }).click();
+    await expect(page.getByRole('radio', { name: swatch })).toBeChecked();
+    await page.getByLabel('Calendar name').fill(name);
+    await page.getByRole('button', { name: 'Save calendar' }).click();
+    await expect(page.getByRole('checkbox', { name: 'Show ' + name })).toBeVisible();
+  }
+  // The suggestion for a fourth would be Pink; picking Teal overrides it.
+  await page.getByRole('button', { name: 'New calendar', exact: true }).click();
+  await expect(page.getByRole('radio', { name: 'Pink' })).toBeChecked();
+  await page.getByLabel('Calendar name').fill('Clubs');
+  await page.getByRole('radio', { name: 'Teal' }).check();
+  await page.getByRole('button', { name: 'Save calendar' }).click();
+  await expect(page.getByRole('checkbox', { name: 'Show Clubs' })).toBeVisible();
+
+  const listed = await (await context.request.get(origin + '/api/v1/calendars')).json() as { items: { id: string; name: string; color: string }[] };
+  const colors = Object.fromEntries(listed.items.map(({ name, color }) => [name, color]));
+  expect(colors).toEqual({ Personal: '#3b82f6', Work: '#16a34a', Family: '#ea580c', Clubs: '#0d9488' });
+  for (const { id, name } of listed.items) {
+    const icalendar = ['BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//Test//EN', 'BEGIN:VEVENT',
+      'UID:' + name + '@example.test', 'DTSTAMP:20260101T000000Z', 'DTSTART:20270316T090000', 'DTEND:20270316T100000',
+      'SUMMARY:' + name + ' plans', 'END:VEVENT', 'END:VCALENDAR', ''].join('\r\n');
+    await post(context, origin, '/calendar/events', { calendar_id: id, icalendar });
+  }
+  const rgb = (hex: string) => `rgb(${[1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16)).join(', ')})`;
+  const timed = page.getByRole('region', { name: 'Timed events' });
+  for (const [name, color] of Object.entries(colors)) {
+    await expect(page.locator('.calendar-collection-row', { has: page.getByRole('checkbox', { name: 'Show ' + name }) })
+      .locator('.calendar-swatch')).toHaveCSS('background-color', rgb(color));
+    await expect(timed.getByRole('button', { name: name + ' plans' })).toHaveCSS('border-inline-start-color', rgb(color));
+  }
+  await page.getByRole('button', { name: 'Agenda', exact: true }).click();
+  await expect(page.getByRole('button', { name: 'Clubs plans' })).toHaveCSS('border-inline-start-color', rgb(colors.Clubs!));
+  await page.keyboard.press('/');
+  await page.getByRole('searchbox', { name: 'Search events' }).fill('clubs');
+  await expect(page.getByRole('region', { name: 'Matching events' }).getByRole('listitem').filter({ hasText: 'Clubs plans' })
+    .locator('.calendar-swatch')).toHaveCSS('background-color', rgb(colors.Clubs!));
 });
 
 test('creates, renames and uses a local Calendar in Agenda', async ({ page, context, origin }) => {
@@ -133,13 +253,13 @@ test('creates, renames and uses a local Calendar in Agenda', async ({ page, cont
   await page.getByRole('button', { name: 'Create calendar', exact: true }).click();
   await page.getByLabel('Calendar name').fill('Personal');
   await page.getByRole('button', { name: 'Save calendar' }).click();
-  await page.getByRole('button', { name: 'Edit Personal' }).click();
+  await calendarAction(page, 'Personal', 'Edit calendar');
   await page.getByLabel('Calendar name').fill('Home');
-  await page.getByLabel('Calendar color').fill('#a21caf');
+  await page.getByLabel('Custom color').fill('#a21caf');
   await page.getByRole('button', { name: 'Save calendar' }).click();
 
   await expect(page.getByRole('button', { name: 'New event', exact: true })).toBeEnabled();
-  await page.keyboard.press('c');
+  await page.keyboard.press('n');
   await page.getByLabel('Event title').fill('Garden day');
   await page.getByLabel('All day').check();
   await page.getByLabel('Start', { exact: true }).fill('2027-03-14');
@@ -151,15 +271,15 @@ test('creates, renames and uses a local Calendar in Agenda', async ({ page, cont
   await page.getByRole('button', { name: 'Garden day' }).click();
   await page.getByRole('button', { name: 'Edit event' }).click();
   await page.getByLabel('Event title').fill('Plant seedlings');
-  await page.getByRole('button', { name: 'Save event' }).click();
+  await page.getByRole('button', { name: 'Save', exact: true }).click();
   await page.getByRole('button', { name: 'Plant seedlings' }).click();
   await page.getByRole('button', { name: 'Delete event' }).click();
-  const confirmation = page.getByRole('dialog', { name: 'Delete event?' });
-  await expect(confirmation.getByRole('button', { name: 'Cancel' })).toBeFocused();
-  await page.keyboard.press('Escape');
-  await expect(confirmation).toBeHidden();
+  await expect(page.getByText('No events in this period.')).toBeVisible();
+  await expect(page.locator('dialog[open]')).toHaveCount(0);
+  await page.getByTestId('toast').filter({ hasText: 'Event deleted' }).getByRole('button', { name: 'Undo' }).click();
+  await expect(page.getByRole('button', { name: 'Plant seedlings' })).toBeVisible();
+  await page.getByRole('button', { name: 'Plant seedlings' }).click();
   await page.getByRole('button', { name: 'Delete event' }).click();
-  await confirmation.getByRole('button', { name: 'Delete event' }).click();
   await expect(page.getByText('No events in this period.')).toBeVisible();
 });
 
@@ -185,7 +305,10 @@ test('opens, edits and duplicates Calendar event details with the keyboard', asy
   await page.getByRole('button', { name: 'Convert me', exact: true }).press('Enter');
   await page.getByRole('dialog', { name: 'Convert me' }).getByRole('button', { name: 'Edit event' }).press('Enter');
   await editor.getByLabel('All day').uncheck();
-  await expect(editor.getByRole('combobox', { name: 'Event time zone' })).toHaveValue('America/Los_Angeles');
+  await editor.getByRole('button', { name: 'More options' }).press('Enter');
+  const zone = editor.getByRole('combobox', { name: 'Event time zone' });
+  await expect(zone).toHaveValue('Pacific Time — Los Angeles');
+  await expect(zone).toHaveAttribute('aria-description', 'America/Los_Angeles');
   await editor.getByRole('button', { name: 'Save event' }).press('Enter');
   await expect(editor).toBeHidden();
   const converted = await context.request.get(origin + '/api/v1/calendar/events/' + allDay.id);
@@ -219,7 +342,13 @@ test('opens, edits and duplicates Calendar event details with the keyboard', asy
   await full.getByLabel('All day').uncheck();
   await expect(end).toHaveValue('2027-03-15T10:00');
   await end.fill('2027-03-14T10:00');
-  await full.getByRole('combobox', { name: 'Event time zone' }).selectOption('America/New_York');
+  // The matching zones float over the form; the fields below stay where they were.
+  const location = full.getByLabel('Location');
+  const locationY = (await location.boundingBox())!.y;
+  await full.getByRole('combobox', { name: 'Event time zone' }).fill('new york');
+  await expect(full.getByRole('option', { name: /Eastern Time — New York/ })).toBeVisible();
+  expect((await location.boundingBox())!.y).toBe(locationY);
+  await full.getByRole('option', { name: /Eastern Time — New York/ }).click();
   await full.getByLabel('Meeting URL').fill('https://meet.example.test/team');
   await full.getByLabel('Description').fill('Read the brief');
   await full.getByRole('combobox', { name: 'Availability' }).selectOption('free');
@@ -239,7 +368,9 @@ test('opens, edits and duplicates Calendar event details with the keyboard', asy
   await details.getByRole('button', { name: 'Edit event' }).press('Enter');
 
   await expect(editor.getByLabel('Event title')).toBeFocused();
-  await expect(editor.getByRole('combobox', { name: 'Event time zone' })).toHaveValue('America/New_York');
+  await editor.getByRole('button', { name: 'More options' }).press('Enter');
+  await expect(editor.getByLabel('Event title')).toBeFocused();
+  await expect(editor.getByRole('combobox', { name: 'Event time zone' })).toHaveValue('Eastern Time — New York');
   await expect(editor.getByLabel('Start', { exact: true })).toHaveValue('2027-03-14T09:00');
   await editor.getByRole('combobox', { name: 'Calendar', exact: true }).selectOption(work.id);
   await editor.getByLabel('End', { exact: true }).fill('2027-03-14T10:30');
@@ -248,7 +379,8 @@ test('opens, edits and duplicates Calendar event details with the keyboard', asy
   const workEntry = page.getByRole('listitem').filter({ hasText: 'Work' }).filter({ has: event });
   await workEntry.getByRole('button', { name: 'Planning' }).press('Enter');
 
-  await details.getByRole('button', { name: 'Duplicate event' }).press('Enter');
+  await details.getByRole('button', { name: 'More event actions' }).press('Enter');
+  await page.getByRole('menuitem', { name: 'Duplicate event' }).press('Enter');
   const duplicate = page.getByRole('dialog', { name: 'Duplicate event' });
   await expect(duplicate.getByRole('combobox', { name: 'Calendar', exact: true })).toBeFocused();
   await duplicate.getByRole('combobox', { name: 'Calendar', exact: true }).selectOption(personal.id);
@@ -267,9 +399,202 @@ test('opens, edits and duplicates Calendar event details with the keyboard', asy
     data: { location: 'Changed elsewhere' },
   })).toBeOK();
   await editor.getByLabel('Event title').fill('My draft title');
-  await editor.getByRole('button', { name: 'Save event' }).press('Enter');
+  await editor.getByLabel('Event title').press('Enter');
   await expect(editor.getByRole('alert')).toContainText('This item changed');
   await expect(editor.getByLabel('Event title')).toHaveValue('My draft title');
+});
+
+test('reads, edits and moves one event in a popover beside it', async ({ page, context, origin }) => {
+  await post(context, origin, '/auth/setup', admin);
+  const preferencesURL = origin + '/api/v1/me/preferences';
+  const preferences = await context.request.get(preferencesURL);
+  await expect(await context.request.patch(preferencesURL, {
+    headers: { Origin: origin, 'If-Match': preferences.headers().etag! },
+    data: { calendar_timezone: 'UTC' },
+  })).toBeOK();
+  const personal = await post<{ id: string }>(context, origin, '/calendars', { name: 'Personal' });
+  const work = await post<{ id: string }>(context, origin, '/calendars', { name: 'Work' });
+  const review = await post<{ id: string }>(context, origin, '/calendar/events', {
+    calendar_id: personal.id, summary: 'Design review', start: '2027-03-16T10:00:00', end: '2027-03-16T11:30:00', timezone: 'UTC',
+    location: 'Room 4', url: 'https://meet.example.test/review', description: 'Bring the sketches',
+  });
+  await post(context, origin, '/calendar/events', {
+    calendar_id: personal.id, summary: 'Tokyo sync', start: '2027-03-17T09:00:00', end: '2027-03-17T10:00:00', timezone: 'Asia/Tokyo',
+  });
+  const readEvent = async (id: string) => {
+    const response = await context.request.get(origin + '/api/v1/calendar/events/' + id);
+    await expect(response).toBeOK();
+    return await response.json() as components['schemas']['CalendarEventResource'];
+  };
+  await page.goto('/calendar?view=week&date=2027-03-15');
+  const event = page.getByRole('button', { name: 'Design review', exact: true });
+  const popover = page.getByTestId('calendar-event-popover');
+
+  // The read view sits beside the event: range, calendar, place, link and notes.
+  await event.click();
+  await expect(popover.getByRole('heading', { name: 'Design review' })).toBeFocused();
+  await expect(popover.getByText('10:00 – 11:30 AM', { exact: true })).toBeVisible();
+  await expect(popover.getByText('Personal', { exact: true })).toBeVisible();
+  await expect(popover.getByText('Room 4')).toBeVisible();
+  await expect(popover.getByRole('link', { name: 'Join meeting' })).toHaveAttribute('href', 'https://meet.example.test/review');
+  await expect(popover.getByText('Bring the sketches')).toBeVisible();
+  await expect(page.locator('dialog[open]')).toHaveCount(0);
+
+  // Renaming in place keeps the 90 minutes.
+  await popover.getByRole('button', { name: 'Edit event' }).click();
+  await expect(popover.getByLabel('Start', { exact: true })).toHaveValue('10:00 AM');
+  await expect(popover.getByLabel('End', { exact: true })).toHaveValue('11:30 AM');
+  await expect(page.locator('dialog[open]')).toHaveCount(0);
+  await popover.getByLabel('Event title').fill('Design critique');
+  await popover.getByLabel('Event title').press('Enter');
+  const renamed = page.getByRole('button', { name: 'Design critique', exact: true });
+  await expect(renamed).toBeVisible();
+  expect(await readEvent(review.id)).toMatchObject({
+    summary: 'Design critique', start: '2027-03-16T10:00:00Z', end: '2027-03-16T11:30:00Z',
+  });
+
+  // A double-click edits straight away; Escape steps back to reading, then closes.
+  await renamed.dblclick();
+  await expect(popover.getByLabel('Event title')).toBeFocused();
+  await expect(page.locator('dialog[open]')).toHaveCount(0);
+  await page.keyboard.press('Escape');
+  await expect(popover.getByRole('heading', { name: 'Design critique' })).toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(popover).toBeHidden();
+  await expect(renamed).toBeFocused();
+
+  // The full editor finds a zone by city, and Enter in the notes adds a line.
+  await renamed.click();
+  await popover.getByRole('button', { name: 'Edit event' }).click();
+  await popover.getByRole('button', { name: 'More options' }).click();
+  const editor = page.getByRole('dialog', { name: 'Edit event' });
+  await expect(popover).toBeHidden();
+  const zone = editor.getByRole('combobox', { name: 'Event time zone' });
+  await zone.fill('tok');
+  await expect(editor.getByRole('option', { name: /Japan Standard Time — Tokyo/ })).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(zone).toHaveValue('Coordinated Universal Time — UTC');
+  const notes = editor.getByLabel('Description');
+  await notes.fill('Bring the sketches');
+  await notes.press('End');
+  await notes.press('Enter');
+  await notes.pressSequentially('and the samples');
+  await expect(notes).toHaveValue('Bring the sketches\nand the samples');
+  await expect(editor).toBeVisible();
+  await editor.getByRole('button', { name: 'Cancel' }).click();
+  await expect(editor).toBeHidden();
+
+  // An event kept in another zone shows that zone beside its time.
+  await page.getByRole('button', { name: 'Tokyo sync', exact: true }).click();
+  await expect(popover.getByText('9:00 – 10:00 AM · Japan Standard Time — Tokyo')).toBeVisible();
+  await page.keyboard.press('Escape');
+
+  // Move to another calendar from the ⋯ menu.
+  await renamed.click();
+  await popover.getByRole('button', { name: 'More event actions' }).click();
+  await page.getByRole('menuitem', { name: 'Move to Work' }).click();
+  await expect.poll(async () => (await readEvent(review.id)).calendar_id).toBe(work.id);
+});
+
+const openOverlays = 'dialog[open], [role="dialog"]:not([data-testid="toast"])';
+
+test('deletes at once with Undo that brings back the same event, and never asks for it again', async ({ page, context, origin }) => {
+  await post(context, origin, '/auth/setup', admin);
+  const calendar = await post<{ id: string }>(context, origin, '/calendars', { name: 'Personal' });
+  const dentist = await post<{ id: string }>(context, origin, '/calendar/events', {
+    calendar_id: calendar.id, summary: 'Dentist', start: '2027-03-16T10:00:00', end: '2027-03-16T11:00:00', timezone: 'UTC',
+  });
+  const series = await post<{ id: string }>(context, origin, '/calendar/events', {
+    calendar_id: calendar.id, summary: 'Workout', start: '2027-03-15', recurrence: { frequency: 'daily', count: 3 },
+  });
+  const deletes: string[] = [];
+  const missing: string[] = [];
+  page.on('request', (request) => { if (request.method() === 'DELETE') deletes.push(request.url()); });
+  page.on('response', (response) => { if (response.status() === 404) missing.push(response.url()); });
+  const eventStatus = async (id: string) => (await context.request.get(origin + '/api/v1/calendar/events/' + id)).status();
+  const toast = (text: string) => page.getByTestId('toast').filter({ hasText: text });
+
+  const original = await (await context.request.get(origin + '/api/v1/calendar/events/' + dentist.id)).json() as { etag: string; icalendar: string };
+  expect(original.icalendar).toContain('UID:');
+  await page.goto('/calendar?view=week&date=2027-03-15');
+  const event = page.getByRole('button', { name: 'Dentist', exact: true });
+
+  // The Delete key in the open popover deletes at once; Undo restores it untouched,
+  // with the same ID, UID and ETag, so a CalDAV client sees no change.
+  await event.click();
+  await expect(page.getByRole('heading', { name: 'Dentist' })).toBeFocused();
+  await page.keyboard.press('Delete');
+  await expect(event).toHaveCount(0);
+  await expect(page.locator('dialog[open]')).toHaveCount(0);
+  await toast('Event deleted').getByRole('button', { name: 'Undo' }).click();
+  await expect(event).toBeVisible();
+  await expect(toast('Event deleted')).toHaveCount(0);
+  expect(deletes).toEqual([]);
+  const restored = await context.request.get(origin + '/api/v1/calendar/events/' + dentist.id);
+  expect(await restored.json()).toMatchObject({ id: dentist.id, etag: original.etag, icalendar: original.icalendar });
+
+  // Backspace on the selected event deletes it; the delete is sent when the toast closes.
+  await event.click();
+  await page.keyboard.press('Escape');
+  await expect(event).toBeFocused();
+  await page.keyboard.press('Backspace');
+  await expect(event).toHaveCount(0);
+  await toast('Event deleted').getByRole('button', { name: 'Dismiss notice' }).click();
+  await expect.poll(() => eventStatus(dentist.id)).toBe(404);
+  expect(deletes).toHaveLength(1);
+
+  // A repeating event asks how much to delete, with a red button, and Undo brings the series back.
+  const workout = page.getByRole('button', { name: 'Workout', exact: true });
+  await expect(workout).toHaveCount(3);
+  await workout.nth(1).click();
+  await page.getByRole('button', { name: 'Delete event' }).click();
+  const confirm = page.getByRole('dialog', { name: 'Delete recurring event?' });
+  await confirm.getByRole('radio', { name: 'Entire series' }).check();
+  const remove = confirm.getByRole('button', { name: 'Delete series', exact: true });
+  await expect(remove).toHaveAttribute('data-tone', 'danger');
+  await remove.click();
+  await expect(workout).toHaveCount(0);
+  // The Z key is Undo too.
+  await page.keyboard.press('z');
+  await expect(workout).toHaveCount(3);
+  await expect(toast('Series deleted')).toHaveCount(0);
+  expect(await eventStatus(series.id)).toBe(200);
+  expect(deletes).toHaveLength(1);
+
+  // Backspace deletes the occurrence that has focus, not the one opened last;
+  // Cancel on its question closes everything and the keys still work.
+  await workout.nth(2).click();
+  await page.keyboard.press('Escape');
+  await workout.nth(0).focus();
+  await page.keyboard.press('Backspace');
+  await expect(confirm).toBeVisible();
+  await confirm.getByRole('button', { name: 'Cancel' }).click();
+  await expect(page.locator(openOverlays)).toHaveCount(0);
+  await workout.nth(0).focus();
+  await page.keyboard.press('Backspace');
+  await confirm.locator('input[value="occurrence"]').check();
+  await confirm.getByRole('button', { name: 'Delete event', exact: true }).click();
+  await expect(workout).toHaveCount(2);
+  await expect(page.locator('.calendar-event[data-occurrence^="2027-03-15"]')).toHaveCount(0);
+  await page.keyboard.press('z');
+  await expect(workout).toHaveCount(3);
+  await expect(toast('Event deleted')).toHaveCount(0);
+
+  // The Delete key does nothing once the selected event is out of view.
+  await workout.nth(0).click();
+  await page.keyboard.press('Escape');
+  await page.getByRole('button', { name: 'Next period' }).click();
+  await expect(workout).toHaveCount(0);
+  await page.keyboard.press('Delete');
+  await expect(page.locator(openOverlays)).toHaveCount(0);
+  await expect(page.getByTestId('toast')).toHaveCount(0);
+  await page.getByRole('button', { name: 'Previous period' }).click();
+  expect(deletes).toHaveLength(1);
+
+  // Nothing asked for the deleted event again.
+  await page.reload();
+  await expect(workout).toHaveCount(3);
+  expect(missing).toEqual([]);
 });
 
 test('suggests Contact addresses when adding event attendees', async ({ page, context, origin }) => {
@@ -290,6 +615,7 @@ test('suggests Contact addresses when adding event attendees', async ({ page, co
   await page.getByRole('button', { name: 'Standup', exact: true }).press('Enter');
   await page.getByRole('dialog', { name: 'Standup' }).getByRole('button', { name: 'Edit event' }).press('Enter');
   const editor = page.getByRole('dialog', { name: 'Edit event' });
+  await editor.getByRole('button', { name: 'More options' }).press('Enter');
   const input = editor.getByRole('combobox', { name: 'Add attendee' });
   const attendees = editor.getByRole('list', { name: 'Attendees' });
 
@@ -329,6 +655,7 @@ test('suggests Contact addresses when adding event attendees', async ({ page, co
   const details = page.getByRole('dialog', { name: 'Standup' });
   await expect(details.getByText('alex.r@home.test, sam@example.test, lee@example.test')).toBeVisible();
   await details.getByRole('button', { name: 'Edit event' }).press('Enter');
+  await editor.getByRole('button', { name: 'More options' }).press('Enter');
   await expect(attendees.getByRole('listitem')).toHaveText(['alex.r@home.test', 'sam@example.test', 'lee@example.test']);
 });
 
@@ -345,7 +672,10 @@ test('preserves imported recurrence when editing details and hides unsafe meetin
   const details = page.getByRole('dialog', { name: 'Weekly' });
   await expect(details.getByText('Advanced recurrence · weekly · 2 occurrences', { exact: true })).toBeVisible();
   await expect(details.getByRole('link', { name: 'Join meeting' })).toHaveCount(0);
-  await expect(details.getByRole('button', { name: 'Duplicate series' })).toBeEnabled();
+  await details.getByRole('button', { name: 'More event actions' }).click();
+  await expect(page.getByRole('menuitem', { name: 'Duplicate series' })).toBeEnabled();
+  await page.keyboard.press('Escape');
+  await expect(page.getByRole('menuitem', { name: 'Duplicate series' })).toBeHidden();
   await page.keyboard.press('Escape');
   await expect(opener).toBeFocused();
 
@@ -386,13 +716,13 @@ test('Agenda shows and sorts zoned events in the browser timezone', async ({ bro
     await page.goto(origin + '/calendar?view=agenda&date=2027-03-14');
     const events = page.locator('.agenda-events li');
     await expect(events.first().getByRole('button', { name: 'Zoned' })).toBeVisible();
-    await expect(events.first().locator('time')).toHaveText('7:00 AM');
+    await expect(events.first().locator('time')).toHaveText('7 AM');
     await expect(events.nth(1).getByRole('button', { name: 'Floating' })).toBeVisible();
     await events.first().getByRole('button', { name: 'Zoned' }).click();
     await page.getByRole('button', { name: 'Edit event' }).click();
-    await expect(page.getByLabel('Start', { exact: true })).toHaveValue('2027-03-14T14:00');
+    await expect(page.getByLabel('Start', { exact: true })).toHaveValue('7:00 AM');
     await page.getByLabel('Event title').fill('Zoned meeting');
-    await page.getByRole('button', { name: 'Save event' }).click();
+    await page.getByRole('button', { name: 'Save', exact: true }).click();
     await expect(events.first().getByRole('button', { name: 'Zoned meeting' })).toBeVisible();
   } finally {
     await context.close();
@@ -531,22 +861,27 @@ test('manages a read-only Calendar subscription from Sync & DAV', async ({ page,
   await expect(details.getByText('Published schedule · Read only')).toBeVisible();
   await expect(details.getByRole('button', { name: 'Edit event' })).toHaveCount(0);
   await expect(details.getByRole('button', { name: 'Delete event' })).toHaveCount(0);
-  await details.getByRole('button', { name: 'Copy to Calendar' }).click();
+  await details.getByRole('button', { name: 'More event actions' }).click();
+  await page.getByRole('menuitem', { name: 'Copy to Calendar' }).click();
   const copy = page.getByRole('dialog', { name: 'Copy to Calendar' });
   await expect(copy.getByRole('combobox', { name: 'Calendar' })).toHaveValue(local.id);
   await expect(copy.getByRole('option')).toHaveText('Personal');
   await copy.getByRole('button', { name: 'Copy to Calendar' }).click();
   await expect(eventButton).toHaveCount(2);
 
-  await page.getByRole('link', { name: 'Manage connections' }).click();
-  await expect(page.getByRole('heading', { name: 'Sync & DAV' })).toBeVisible();
-  await expect(page.getByRole('link', { name: 'Manage App Passwords in Security' })).toBeVisible();
+  await page.getByRole('button', { name: 'Manage calendars', exact: true }).click();
+  await page.getByRole('menuitem', { name: 'Subscriptions and sync' }).click();
+  await expect(page.getByRole('heading', { name: 'Calendar & Contacts' })).toBeVisible();
+  await expect(page.getByRole('link', { name: 'See your app passwords' })).toBeVisible();
   await expect(page.getByText('Server URL', { exact: true })).toBeVisible();
-  await page.getByLabel('iCalendar feed URL').fill(origin + '/fixture.ics');
-  await page.getByRole('button', { name: 'Test URL' }).click();
-  await expect(page.getByRole('alert')).toContainText('blocked by the Instance outbound policy');
+  await expect(page.getByRole('list', { name: 'Calendar subscriptions' }).getByRole('link', { name: 'Published schedule' })).toBeVisible();
+  const subscribe = await openSubscribeToCalendar(page);
+  await subscribe.getByLabel('iCalendar feed URL').fill(origin + '/fixture.ics');
+  await subscribe.getByRole('button', { name: 'Test URL' }).click();
+  await expect(subscribe.getByRole('alert')).toContainText('blocked by the Instance outbound policy');
+  await subscribe.getByRole('button', { name: 'Close' }).click();
 
-  const saved = page.getByRole('article', { name: 'Published schedule' });
+  const saved = await openCalendarConnection(page, 'Published schedule');
   await expect(saved.getByText('Up to date')).toBeVisible();
   // The seeded subscription has no readable feed URL, as after Master Key recovery.
   await expect(saved.getByRole('button', { name: 'Sync now for Published schedule' })).toHaveCount(0);
@@ -567,9 +902,10 @@ test('manages a read-only Calendar subscription from Sync & DAV', async ({ page,
   await confirmation.getByRole('radio', { name: 'Keep as a local Calendar' }).check();
   await confirmation.getByRole('button', { name: 'Disconnect', exact: true }).click();
   await expect(saved).toHaveCount(0);
-  // The invoker is gone, so focus lands on the list heading with an announcement.
-  await expect(page.getByRole('heading', { name: 'Calendar subscriptions' })).toBeFocused();
-  await expect(page.getByRole('status').filter({ hasText: 'Disconnected Published schedule. Kept 1 event as a local Calendar.' })).toBeVisible();
+  // The page is gone, so the list comes back with a toast.
+  await expect(page).toHaveURL(/\/settings\/calendar-contacts$/);
+  await expect(page.getByTestId('toast').filter({ hasText: 'Disconnected Published schedule. Kept 1 event as a local Calendar.' })).toBeVisible();
+  await expect(page.getByTestId('sync-empty')).toBeVisible();
   await page.goto('/calendar?view=agenda&date=2027-03-14');
   const response = await context.request.get(origin + '/api/v1/calendar/events/' + event.id);
   await expect(response).toBeOK();
@@ -607,17 +943,22 @@ test('searches Calendar immediately, opens a moved occurrence, and restores the 
   await quick.getByRole('button', { name: 'Save event' }).click();
   await expect(quick).toHaveCount(0);
   await page.keyboard.press('/');
-  const search = page.getByRole('search', { name: 'Search Calendar Agenda' });
-  const input = search.getByRole('searchbox', { name: 'Search events' });
+  const input = page.getByRole('searchbox', { name: 'Search events' });
   await expect(input).toBeFocused();
   await input.fill('cafe');
-  const live = search.getByRole('link', { name: /Café local session/ });
+  const search = page.getByRole('region', { name: 'Matching events' });
+  const live = search.getByRole('button', { name: /Café local session/ });
   await expect(live.locator('mark')).toHaveText('Café');
-  await expect(search.getByRole('link', { name: /Café private entry/ })).toHaveCount(0);
+  await expect(search.getByRole('button', { name: /Café private entry/ })).toHaveCount(0);
 
-  await search.getByRole('combobox', { name: 'Calendar', exact: true }).selectOption(otherCalendar.id);
+  // Filters sit behind a button and show as chips once set.
+  const calendarFilter = search.getByRole('combobox', { name: 'Calendar', exact: true });
+  await expect(calendarFilter).toHaveCount(0);
+  await search.getByRole('button', { name: 'Filter' }).click();
+  await calendarFilter.selectOption(otherCalendar.id);
   await expect(search.getByText('No matching events')).toBeVisible();
-  await search.getByRole('combobox', { name: 'Calendar', exact: true }).selectOption(calendar.id);
+  await expect(search.getByRole('button', { name: 'Remove filter: Personal' })).toBeVisible();
+  await calendarFilter.selectOption(calendar.id);
   await expect(live).toBeVisible();
 
   const icalendar = [
@@ -632,28 +973,39 @@ test('searches Calendar immediately, opens a moved occurrence, and restores the 
   await input.fill('studio booking');
   await search.getByLabel('From', { exact: true }).fill('2027-03-22');
   await search.getByLabel('Through', { exact: true }).fill('2027-03-22');
-  await expect(search.getByRole('list', { name: 'Matching events' }).getByRole('link')).toHaveCount(1);
+  await expect(search.getByRole('button', { name: 'Remove filter: Mon, Mar 22' })).toBeVisible();
+  await expect(search.getByRole('list', { name: 'Matching events' }).getByRole('listitem')).toHaveCount(1);
+  await search.getByRole('button', { name: 'Remove filter: Mon, Mar 22' }).click();
+  await search.getByRole('button', { name: 'Remove filter: Studio' }).click();
+  await expect(search.getByRole('button', { name: 'Remove filter: Studio' })).toHaveCount(0);
   await input.fill('hazelnut');
-  const result = search.getByRole('link', { name: /Moved studio booking/ });
-  await expect(result.locator('mark')).toHaveText('Hazelnut');
-  await expect(result.locator('strong')).toHaveCount(0);
-  await expect(result).toContainText('<strong>Hazelnut</strong>');
+  const row = search.getByRole('listitem').filter({ hasText: 'Moved studio booking' });
+  await expect(row.locator('mark')).toHaveText('Hazelnut');
+  await expect(row.locator('strong')).toHaveCount(0);
+  await expect(row).toContainText('<strong>Hazelnut</strong>');
+  // Every result shows its weekday, date and time.
+  const result = row.getByRole('button', { name: /Moved studio booking/ });
+  await expect(result).toContainText(/Mon, Mar 22(, 2027)? · All day/);
+
+  // Picking a result moves the grid to it and selects it; the results stay.
   await result.click();
+  const card = page.locator('.calendar-event[data-selected]');
+  await expect(card).toHaveCount(1);
+  await expect(card).toContainText('Moved studio booking');
+  await expect(result).toHaveAttribute('aria-current', 'true');
+  await expect(result).toBeFocused();
+  await expect(page).toHaveURL((url) => url.searchParams.get('date') === '2027-03-22');
+  await card.click();
   const details = page.getByRole('dialog', { name: 'Moved studio booking' });
   await expect(details.getByText('Print shop')).toBeVisible();
   await expect(details.locator('time').first()).toHaveAttribute('datetime', '2027-03-22');
-  await expect(page).toHaveURL((url) => url.searchParams.get('event') === event.id &&
-    url.searchParams.get('occurrence') === '2027-03-21');
-  const deepLink = page.url();
   await page.keyboard.press('Escape');
   await expect(details).toHaveCount(0);
-  await expect(result).toBeFocused();
+  await expect(search).toBeVisible();
   await page.keyboard.press('Escape');
   await expect(search).toHaveCount(0);
+  await expect(input).toHaveValue('hazelnut');
   await expect(page.getByRole('button', { name: 'Month', exact: true })).toHaveAttribute('aria-pressed', 'true');
-  await expect(page).toHaveURL((url) => url.searchParams.get('date') === '2027-03-15');
-  await page.goto(deepLink);
-  await expect(details.getByText('Print shop')).toBeVisible();
 
   await page.goto('/notes');
   const openPalette = () => page.getByRole('button', { name: 'Search and commands' }).click();
@@ -691,4 +1043,478 @@ test('searches Calendar immediately, opens a moved occurrence, and restores the 
   await paletteInput.fill('calendar:cafe');
   await expect(palette.getByRole('option', { name: /Café local session/ })).toBeVisible();
   await expect(palette.getByRole('option', { name: /Café private entry/ })).toHaveCount(0);
+});
+
+test('names the period in one toolbar row, flags another time zone, and moves around by key', async ({ browser, origin }) => {
+  const context = await browser.newContext({ timezoneId: 'America/Los_Angeles', viewport: { width: 1440, height: 900 } });
+  try {
+    await post(context, origin, '/auth/setup', admin);
+    await post(context, origin, '/calendars', { name: 'Personal' });
+    const page = await context.newPage();
+    await page.clock.setFixedTime(new Date('2026-12-01T18:00:00Z'));
+    await page.goto(origin + '/calendar?view=week&date=2026-12-01');
+    const toolbar = page.locator('.calendar-toolbar');
+    const title = toolbar.getByRole('heading', { level: 2 });
+
+    // A week across two months names both; the title shares its row with Today.
+    await expect(title).toHaveAccessibleName('Nov 29 – Dec 5, Week');
+    const [titleBox, todayBox] = await Promise.all([title.boundingBox(), toolbar.getByRole('button', { name: 'Today' }).boundingBox()]);
+    expect(titleBox!.y).toBeLessThan(todayBox!.y + todayBox!.height);
+    expect(todayBox!.y).toBeLessThan(titleBox!.y + titleBox!.height);
+    // The browser's own zone needs no badge.
+    await expect(page.locator('.calendar-zone-badge')).toHaveCount(0);
+
+    await page.keyboard.press('m');
+    await expect(title).toHaveAccessibleName('December 2026, Month');
+    await page.keyboard.press('ArrowRight');
+    await expect(title).toHaveAccessibleName('January 2027, Month');
+    await page.keyboard.press('d');
+    await expect(title).toHaveAccessibleName('January 1, 2027, Day');
+    await page.keyboard.press('t');
+    await expect(title).toHaveAccessibleName('December 1, 2026, Day');
+    await page.keyboard.press('ArrowLeft');
+    await expect(title).toHaveAccessibleName('November 30, 2026, Day');
+    await page.keyboard.press('w');
+    await expect(title).toHaveAccessibleName('Nov 29 – Dec 5, Week');
+
+    // N starts an event and / opens search.
+    await page.keyboard.press('n');
+    const create = page.getByRole('dialog', { name: 'New event' });
+    await expect(create).toBeVisible();
+    await create.getByRole('button', { name: 'Cancel', exact: true }).click();
+    await expect(create).toHaveCount(0);
+    await page.keyboard.press('/');
+    await expect(page.getByRole('searchbox', { name: 'Search events' })).toBeFocused();
+    await page.keyboard.press('Escape');
+    await expect(page.getByRole('searchbox', { name: 'Search events' })).not.toBeFocused();
+
+    // Every Calendar key is in the shortcuts help.
+    await page.keyboard.press('?');
+    const help = page.getByRole('dialog', { name: 'Keyboard shortcuts' });
+    for (const label of ['New event', 'Today', 'Previous period', 'Next period', 'Day view', 'Week view', 'Month view', 'Agenda view', 'Delete event', 'Focus filter']) {
+      await expect(help.getByText(label, { exact: true })).toBeVisible();
+    }
+    await page.keyboard.press('Escape');
+    await expect(help).toHaveCount(0);
+
+    // A Calendar zone other than the browser's shows as a small badge.
+    const preferences = await openPreferences(page);
+    await preferences.getByRole('combobox', { name: 'Time zone', exact: true }).selectOption('Asia/Tokyo');
+    await preferences.getByRole('button', { name: 'Save preferences' }).click();
+    const badge = toolbar.locator('.calendar-zone-badge');
+    await expect(badge).toHaveText(/GMT\+9/);
+    await expect(badge).toHaveAttribute('title', /Tokyo/);
+  } finally {
+    await context.close();
+  }
+});
+
+test('keeps calendar rows quiet until hovered, with every action two clicks away', async ({ browser, page, context, origin }) => {
+  await post(context, origin, '/auth/setup', admin);
+  const calendar = await post<{ id: string; color: string }>(context, origin, '/calendars', { name: 'Personal' });
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto('/calendar?view=week&date=2027-03-14');
+  const row = page.locator('.calendar-collection-row').filter({ hasText: 'Personal' });
+  const options = page.getByRole('button', { name: 'Options for Personal', exact: true });
+
+  // At rest the row shows its checkbox, colour and name, and no icons.
+  await page.mouse.move(900, 600);
+  await expect(options).toHaveCSS('opacity', '0');
+  await row.hover();
+  await expect(options).toHaveCSS('opacity', '1');
+  await page.mouse.move(900, 600);
+  await expect(options).toHaveCSS('opacity', '0');
+  // Keyboard focus shows it too.
+  await page.getByRole('checkbox', { name: 'Show Personal' }).focus();
+  await expect(options).toHaveCSS('opacity', '1');
+  await expect(page.getByRole('button', { name: 'New calendar', exact: true })).toBeVisible();
+
+  // Colour is one pick in the menu.
+  await options.click();
+  const menu = page.getByRole('menu');
+  await expect(menu.getByRole('menuitem', { name: 'Edit calendar' })).toBeVisible();
+  await expect(menu.getByRole('menuitem', { name: 'Export events' })).toHaveAttribute('href', '/api/v1/calendars/' + calendar.id + '/export');
+  await menu.getByRole('menuitemradio', { name: 'Teal' }).click();
+  await expect(menu).toHaveCount(0);
+  await expect.poll(async () => (await (await context.request.get(origin + '/api/v1/calendars/' + calendar.id)).json() as { color: string }).color).toBe('#0d9488');
+  await expect(row.locator('.calendar-swatch')).toHaveCSS('--calendar-color', '#0d9488');
+  await options.click();
+  await expect(page.getByRole('menuitemradio', { name: 'Teal' })).toBeChecked();
+  await page.keyboard.press('Escape');
+  await expect(options).toBeFocused();
+
+  // Import, sync and preferences share one entry.
+  const manage = page.getByRole('button', { name: 'Manage calendars', exact: true });
+  await manage.click();
+  await expect(page.getByRole('menu').getByRole('menuitem')).toHaveText(['Import events', 'Subscriptions and sync', 'Calendar preferences']);
+  await page.getByRole('menuitem', { name: 'Import events' }).click();
+  const importing = page.getByRole('dialog', { name: 'Import calendar events' });
+  await expect(importing).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(importing).toHaveCount(0);
+  await expect(manage).toBeFocused();
+
+  // On a touch screen, with no hover, the menu button always shows.
+  const touch = await browser.newContext({ hasTouch: true, viewport: { width: 1440, height: 900 }, storageState: await context.storageState() });
+  try {
+    const touchPage = await touch.newPage();
+    await touchPage.goto(origin + '/calendar?view=week&date=2027-03-14');
+    await expect(touchPage.getByRole('button', { name: 'Options for Personal', exact: true })).toHaveCSS('opacity', '1');
+  } finally {
+    await touch.close();
+  }
+});
+
+// Seeds a Work calendar with a standup entered once a day, a weekly series and
+// a one-off match, all in UTC.
+async function seedStandups(context: Parameters<typeof post>[0], origin: string) {
+  await post(context, origin, '/auth/setup', admin);
+  const preferencesURL = origin + '/api/v1/me/preferences';
+  const preferences = await context.request.get(preferencesURL);
+  await expect(await context.request.patch(preferencesURL, {
+    headers: { Origin: origin, 'If-Match': preferences.headers().etag! },
+    data: { calendar_timezone: 'UTC' },
+  })).toBeOK();
+  const work = await post<{ id: string }>(context, origin, '/calendars', { name: 'Work' });
+  for (const day of ['04', '05', '06', '07', '08']) {
+    await post(context, origin, '/calendar/events', {
+      calendar_id: work.id, summary: 'Team standup', start: `2027-01-${day}T09:00:00`, end: `2027-01-${day}T09:15:00`, timezone: 'UTC',
+    });
+  }
+  await post(context, origin, '/calendar/events', {
+    calendar_id: work.id, summary: 'Standup retro', start: '2027-01-06T15:00:00', end: '2027-01-06T16:00:00', timezone: 'UTC',
+  });
+}
+
+test('finds an event from the toolbar and keeps the results open beside the week', async ({ page, context, origin }) => {
+  await seedStandups(context, origin);
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto('/calendar?view=week&date=2026-12-06');
+  await expect(page.getByRole('button', { name: 'Week', exact: true })).toHaveAttribute('aria-pressed', 'true');
+  await page.keyboard.press('/');
+  const input = page.getByRole('searchbox', { name: 'Search events' });
+  await expect(input).toBeFocused();
+  await input.fill('standup');
+  const results = page.getByRole('region', { name: 'Matching events' });
+  const list = results.getByRole('list', { name: 'Matching events' });
+
+  // Five standups collapse into one row that opens to their dates.
+  await expect(list.locator(':scope > li')).toHaveCount(2);
+  const series = list.locator(':scope > li').filter({ hasText: 'Team standup' });
+  await expect(series).toContainText(/Weekdays 9\sAM · next \w{3}, Jan \d/);
+  const expand = series.getByRole('button', { name: 'Show all 5 dates' });
+  await expect(expand).toBeVisible();
+  // The panel floats over the grid: opening it leaves the week as wide as before.
+  const grid = page.locator('.calendar-time-scroll');
+  const gridBox = await grid.boundingBox();
+  await page.keyboard.press('Escape');
+  await expect(results).toHaveCount(0);
+  await expect.poll(async () => (await grid.boundingBox())?.width).toBe(gridBox!.width);
+  await input.press('Enter');
+  await expect(results).toBeVisible();
+  await expand.click();
+  await expect(series.getByRole('button', { name: 'Hide dates' })).toHaveAttribute('aria-expanded', 'true');
+  const dates = series.getByRole('list', { name: 'Dates of Team standup' }).getByRole('button');
+  await expect(dates).toHaveCount(5);
+  // Every row shows a time.
+  for (const row of await dates.all()) await expect(row).toContainText(/9\sAM/);
+  await expect(list.getByRole('button', { name: /Standup retro/ })).toContainText(/Wed, Jan 6, 2027 · 3\sPM/);
+
+  // Picking one moves the week to it and selects it; the results stay open.
+  const wednesday = dates.filter({ hasText: 'Jan 6' });
+  await wednesday.click();
+  await expect(page).toHaveURL((url) => url.searchParams.get('date') === '2027-01-06' && url.searchParams.get('view') === 'week');
+  const selected = page.getByRole('region', { name: 'Timed events' }).locator('.calendar-event[data-selected]');
+  await expect(selected).toHaveCount(1);
+  await expect(selected).toContainText('Team standup');
+  await expect(selected).toHaveAttribute('aria-description', /Wednesday|Jan 6|6 Jan/);
+  await expect(results).toBeVisible();
+  await expect(wednesday).toHaveAttribute('aria-current', 'true');
+  await expect(wednesday).toBeFocused();
+  // The selected card is in full view and not under the panel, which floats on
+  // whichever side leaves it clear.
+  await expect(selected).toBeInViewport({ ratio: 1 });
+  // Titles wrap at spaces only, never inside a word.
+  await expect(selected.locator('.calendar-event-title')).toHaveCSS('overflow-wrap', 'normal');
+  await expect(selected.locator('.calendar-event-title')).toHaveCSS('word-break', 'normal');
+  await expect.poll(async () => {
+    const card = (await selected.boundingBox())!;
+    const panel = (await results.boundingBox())!;
+    return card.x + card.width <= panel.x || card.x >= panel.x + panel.width;
+  }).toBe(true);
+
+  // The next match is one key away.
+  await page.keyboard.press('ArrowDown');
+  const thursday = dates.filter({ hasText: 'Jan 7' });
+  await expect(thursday).toBeFocused();
+  await page.keyboard.press('Enter');
+  await expect(thursday).toHaveAttribute('aria-current', 'true');
+  await expect(selected).toHaveCount(1);
+  await expect(selected).toHaveAttribute('aria-description', /Thursday|Jan 7|7 Jan/);
+
+  // Escape closes the results and keeps the text and the week.
+  await page.keyboard.press('Escape');
+  await expect(results).toHaveCount(0);
+  await expect(input).toHaveValue('standup');
+  await expect(input).toBeFocused();
+  await expect(page).toHaveURL((url) => url.searchParams.get('date') === '2027-01-07');
+  await page.keyboard.press('Enter');
+  await expect(results).toBeVisible();
+
+  // Showing the dates leaves the panel where it is, clear of the picked event:
+  // it stops above it and scrolls inside.
+  const panelX = (await results.boundingBox())!.x;
+  await series.getByRole('button', { name: 'Show all 5 dates' }).click();
+  await expect(dates).toHaveCount(5);
+  await expect.poll(async () => (await results.boundingBox())!.x).toBe(panelX);
+  await expect.poll(async () => {
+    const card = (await selected.boundingBox())!;
+    const panel = (await results.boundingBox())!;
+    return card.x + card.width <= panel.x || card.x >= panel.x + panel.width || card.y >= panel.y + panel.height;
+  }).toBe(true);
+});
+
+test('searches events on a phone without covering the tab bar', async ({ page, context, origin }) => {
+  await seedStandups(context, origin);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto('/calendar?date=2026-12-06');
+  // The field shows once the search button is tapped.
+  await expect(page.getByRole('searchbox', { name: 'Search events' })).toHaveCount(0);
+  await page.getByRole('button', { name: 'Search events' }).click();
+  const input = page.getByRole('searchbox', { name: 'Search events' });
+  await expect(input).toBeFocused();
+  await input.fill('retro');
+  const results = page.getByRole('region', { name: 'Matching events' });
+  const retro = results.getByRole('button', { name: /Standup retro/ });
+  await expect(retro).toContainText(/3\sPM/);
+  const box = await results.boundingBox();
+  expect(box!.x).toBeGreaterThanOrEqual(0);
+  expect(box!.x + box!.width).toBeLessThanOrEqual(390);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+  await retro.scrollIntoViewIfNeeded();
+  const retroBox = (await retro.boundingBox())!;
+  expect(retroBox.y + retroBox.height).toBeLessThanOrEqual((await page.locator('.rail-pillars').boundingBox())!.y);
+  await retro.click();
+  await expect(page).toHaveURL((url) => url.searchParams.get('date') === '2027-01-06');
+  await expect(page.locator('.calendar-event[data-selected]')).toContainText('Standup retro');
+  await expect(results).toBeVisible();
+});
+
+test.describe('on a phone', () => {
+  test.use({ viewport: { width: 390, height: 844 }, hasTouch: true });
+
+  // Touches through the DevTools protocol, so the page gets real touch and
+  // pointer events: a tap, a held finger, or a sideways swipe.
+  async function finger(page: Page, x: number, y: number) {
+    const cdp = await page.context().newCDPSession(page);
+    const point = (dx: number) => [{ x: x + dx, y, id: 1 }];
+    return {
+      down: () => cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: point(0) }),
+      move: (dx: number) => cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: point(dx) }),
+      up: () => cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] }),
+    };
+  }
+
+  // A point at the given time in a day's column, scrolled into view first.
+  async function slot(page: Page, day: string, minutes: number) {
+    const column = page.getByRole('group', { name: day });
+    const height = (await column.boundingBox())!.height;
+    await page.locator('.calendar-time-scroll').evaluate((element, top) => { element.scrollTop = top; }, (minutes - 60) * height / 1440);
+    await expect.poll(async () => (await column.boundingBox())!.y + minutes * height / 1440).toBeLessThan(600);
+    const box = (await column.boundingBox())!;
+    return { x: box.x + box.width / 2, y: box.y + minutes * box.height / 1440 + 4 };
+  }
+
+  test('fits one header row and puts every view two taps away', async ({ page, context, origin }) => {
+    await seedStandups(context, origin);
+    await page.goto('/calendar?date=2027-01-04');
+    await expect(page.getByRole('heading', { name: /, Agenda$/ })).toBeAttached();
+    await expect(page.getByTestId('sidebar-toggle')).toHaveCount(0);
+
+    // The first event shows in the top quarter of the screen.
+    const first = page.locator('.calendar-agenda .calendar-event').first();
+    await expect(first).toContainText('Team standup');
+    expect((await first.boundingBox())!.y).toBeLessThan(844 / 4);
+
+    // Month, Today, search and the view button share one row.
+    const month = page.getByRole('button', { name: /show month and calendars$/ });
+    const row = await Promise.all([month, page.getByRole('button', { name: 'Today', exact: true }),
+      page.getByRole('button', { name: 'Search events' }), page.getByRole('button', { name: 'View: Agenda' })]
+      .map(async (control) => (await control.boundingBox())!));
+    for (const box of row) {
+      expect(Math.abs(box.y + box.height / 2 - (row[0]!.y + row[0]!.height / 2))).toBeLessThan(4);
+      expect(box.x + box.width).toBeLessThanOrEqual(390);
+    }
+
+    for (const [name, heading, param] of [['Day', 'Day', 'day'], ['3 days', '3 days', '3day'], ['Month', 'Month', 'month'], ['Agenda', 'Agenda', 'agenda']] as const) {
+      await page.getByRole('button', { name: /^View: / }).click();
+      await page.getByRole('menuitemradio', { name, exact: true }).click();
+      await expect(page.getByRole('heading', { name: new RegExp(', ' + heading + '$') })).toBeAttached();
+      await expect(page).toHaveURL((url) => url.searchParams.get('view') === param);
+      expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+    }
+    await page.getByRole('button', { name: /^View: / }).click();
+    await page.getByRole('menuitemradio', { name: '3 days', exact: true }).click();
+    await expect(page.getByRole('group', { name: 'Wednesday, January 6, 2027' })).toBeVisible();
+    await expect(page.getByRole('group', { name: 'Thursday, January 7, 2027' })).toHaveCount(0);
+
+    // The month button opens the mini month and the calendars in a sheet.
+    await month.click();
+    const sheet = page.getByRole('dialog', { name: 'Calendars' });
+    await expect(sheet.getByRole('checkbox', { name: 'Show Work' })).toBeChecked();
+    await expect(sheet.getByRole('button', { name: 'Manage calendars' })).toBeVisible();
+    await sheet.getByRole('button', { name: 'Friday, January 8, 2027' }).click();
+    await expect(sheet).toHaveCount(0);
+    await expect(page).toHaveURL((url) => url.searchParams.get('date') === '2027-01-08');
+    await expect(month).toBeFocused();
+  });
+
+  test('creates from the floating button and from a held time slot, never from a tap', async ({ page, context, origin }) => {
+    await seedStandups(context, origin);
+    await page.clock.setFixedTime(new Date('2027-01-05T10:20:00Z'));
+    await page.goto('/calendar?view=day&date=2027-01-05');
+    await expect(page.getByRole('heading', { name: /, Day$/ })).toBeAttached();
+
+    // The grid fills down to the tab bar, and the New event button floats over it.
+    const tabs = (await page.locator('.rail-pillars').boundingBox())!;
+    const grid = (await page.locator('.calendar-time-scroll').boundingBox())!;
+    expect(Math.abs(grid.y + grid.height - tabs.y)).toBeLessThan(2);
+    const add = page.getByRole('button', { name: 'New event', exact: true });
+    const addBox = (await add.boundingBox())!;
+    expect(addBox.y + addBox.height).toBeLessThanOrEqual(tabs.y);
+    expect(addBox.y).toBeGreaterThan(grid.y);
+    expect(addBox.x + addBox.width).toBeLessThanOrEqual(390);
+
+    // It opens the short create sheet at the next round hour, one hour long.
+    await add.click();
+    const quick = page.getByTestId('calendar-quick-create');
+    await expect(quick.getByLabel('Event title')).toBeFocused();
+    await expect(quick.getByLabel('Date')).toHaveValue('2027-01-05');
+    await expect(quick.locator('.calendar-quick-date')).toHaveText('Tue, Jan 5');
+    const start = quick.getByRole('combobox', { name: 'Start', exact: true });
+    const end = quick.getByRole('combobox', { name: 'End', exact: true });
+    await expect(start).toHaveValue(/^11:00\sAM$/);
+    await expect(end).toHaveValue(/^12:00\sPM$/);
+    const [startBox, endBox] = [(await start.boundingBox())!, (await end.boundingBox())!];
+    expect(Math.abs(startBox.y - endBox.y)).toBeLessThan(2);
+    await expect(quick.locator('.calendar-quick-calendar select')).toBeVisible();
+    await expect(quick.getByRole('checkbox', { name: 'All day' })).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(quick).toHaveCount(0);
+
+    // A tap on an empty slot does nothing; holding a finger there creates.
+    const tap = await slot(page, 'Tuesday, January 5, 2027', 13 * 60);
+    const tapFinger = await finger(page, tap.x, tap.y);
+    await tapFinger.down();
+    await tapFinger.up();
+    const hold = await slot(page, 'Tuesday, January 5, 2027', 14 * 60);
+    const holdFinger = await finger(page, hold.x, hold.y);
+    await holdFinger.down();
+    // The same sheet opens from the held slot.
+    await expect(quick).toBeVisible();
+    await holdFinger.up();
+    await expect(quick.getByRole('combobox', { name: 'Start' })).toHaveValue(/^2:00\sPM$/);
+    await quick.getByLabel('Event title').fill('Dentist');
+    const save = quick.getByRole('button', { name: 'Save', exact: true });
+    const box = (await save.boundingBox())!;
+    expect(box.y + box.height).toBeLessThanOrEqual(844);
+    await save.click();
+    await expect(quick).toHaveCount(0);
+    await expect(page.locator('.calendar-time-column .calendar-event', { hasText: 'Dentist' })).toBeVisible();
+    await expect(page.locator('.calendar-time-column .calendar-event')).toHaveCount(2);
+
+    // An event opens in a bottom sheet.
+    await page.locator('.calendar-time-column .calendar-event', { hasText: 'Dentist' }).click();
+    const details = page.getByRole('dialog', { name: 'Dentist' });
+    await expect(details.getByRole('button', { name: 'Edit event' })).toBeVisible();
+    const detailsBox = (await details.boundingBox())!;
+    expect(Math.round(detailsBox.y + detailsBox.height)).toBe(844);
+    await details.getByRole('button', { name: 'Close' }).click();
+    await expect(details).toHaveCount(0);
+  });
+
+  test('reads the agenda, a picked month day and short cards at a glance', async ({ page, context, origin }) => {
+    await seedStandups(context, origin);
+    await page.clock.setFixedTime(new Date('2027-01-05T08:00:00Z'));
+
+    // Agenda: today is marked, headings drop this year, times are compact.
+    await page.goto('/calendar?view=agenda&date=2027-01-04');
+    const today = page.locator('.calendar-agenda h3[aria-current="date"]');
+    await expect(today).toHaveText('TodayTuesday, January 5');
+    await expect(page.locator('.calendar-agenda h3')).toHaveCount(5);
+    await expect(page.locator('.calendar-agenda h3').first()).toHaveText('Monday, January 4');
+    await expect(page.locator('.agenda-events li > time').first()).toHaveText('9–9:15 AM');
+    // The calendar's own search is not the app search icon.
+    await expect(page.getByRole('button', { name: 'Search events' }).locator('svg')).toHaveClass(/lucide-calendar-search/);
+
+    // Month: tapping a day lists its events in full under the grid.
+    await page.goto('/calendar?view=month&date=2027-01-05');
+    await page.getByRole('button', { name: 'Wednesday, January 6, 2027' }).click();
+    await expect(page).toHaveURL((url) => url.searchParams.get('date') === '2027-01-06');
+    await expect(page.getByRole('button', { name: 'Wednesday, January 6, 2027' })).toHaveAttribute('aria-pressed', 'true');
+    const picked = page.getByRole('region', { name: 'Events on Wednesday, January 6, 2027' });
+    await expect(picked.getByRole('button', { name: 'Standup retro' })).toBeVisible();
+    await expect(picked.locator('li', { hasText: 'Standup retro' }).locator('> time')).toHaveText('3–4 PM');
+    // The tapped day's list comes into view, and the grid shows a bar per event, not cut-off titles.
+    await expect(picked).toBeInViewport();
+    await expect(page.locator('.calendar-month-grid .calendar-event')).toHaveCount(0);
+    const wednesday = page.getByRole('group', { name: 'Wednesday, January 6, 2027' });
+    await expect(wednesday.locator('.calendar-month-mark')).toHaveCount(2);
+    await expect(page.getByRole('button', { name: 'Wednesday, January 6, 2027' })).toHaveAttribute('aria-description', '2 events');
+    // A filled circle marks today, as on the Day and 3-day headings; a ring marks the picked day.
+    const todayButton = page.getByRole('button', { name: 'Tuesday, January 5, 2027' });
+    await expect(todayButton).toHaveAttribute('aria-current', 'date');
+    const fill = (locator: typeof todayButton) => locator.evaluate((element) => getComputedStyle(element).backgroundColor);
+    const todayFill = await fill(todayButton);
+    expect(todayFill).not.toBe('rgba(0, 0, 0, 0)');
+    expect(await fill(page.getByRole('button', { name: 'Wednesday, January 6, 2027' }))).not.toBe(todayFill);
+    for (const title of await picked.locator('.calendar-event-title').all()) {
+      expect(await title.evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(true);
+    }
+
+    // Day: a 15-minute card shows its title on one line with nothing clipped.
+    await page.goto('/calendar?view=day&date=2027-01-05');
+    const standup = page.locator('.calendar-time-column .calendar-event', { hasText: 'Team standup' });
+    await expect(standup).toHaveAttribute('data-short', 'true');
+    const title = standup.locator('.calendar-event-title');
+    await expect(title).toHaveCSS('white-space', 'nowrap');
+    expect(await standup.evaluate((card) => card.scrollHeight <= card.clientHeight + 1)).toBe(true);
+    await expect(page.locator('.calendar-hour-label').getByText('9 AM', { exact: true })).toHaveCount(1);
+    // Scrolled to the end, the last hour sits clear of the floating New event button,
+    // and the day runs to the right edge.
+    const scroller = page.locator('.calendar-time-scroll');
+    await scroller.evaluate((element) => { element.scrollTop = element.scrollHeight; });
+    const lastHour = page.locator('.calendar-hour-label').last();
+    await expect.poll(async () => {
+      const hour = (await lastHour.boundingBox())!;
+      const add = (await page.getByRole('button', { name: 'New event', exact: true }).boundingBox())!;
+      return hour.y + 56 <= add.y;
+    }).toBe(true);
+    const column = (await page.locator('.calendar-time-column').last().boundingBox())!;
+    expect(Math.round(column.x + column.width)).toBeGreaterThanOrEqual(389);
+  });
+
+  test('swipes sideways to the next and previous period', async ({ page, context, origin }) => {
+    await seedStandups(context, origin);
+    await page.goto('/calendar?view=day&date=2027-01-05');
+    await expect(page.getByRole('group', { name: 'Tuesday, January 5, 2027' })).toBeVisible();
+    const grid = (await page.locator('.calendar-time-scroll').boundingBox())!;
+    const y = grid.y + grid.height / 2;
+    const swipe = await finger(page, 300, y);
+    await swipe.down();
+    await swipe.move(-100);
+    await swipe.move(-200);
+    await swipe.up();
+    await expect(page).toHaveURL((url) => url.searchParams.get('date') === '2027-01-06');
+    await expect(page.getByRole('group', { name: 'Wednesday, January 6, 2027' })).toBeVisible();
+    // The finger moved, so the slot under it made no event.
+    await expect(page.getByTestId('calendar-quick-create')).toHaveCount(0);
+
+    const back = await finger(page, 90, y);
+    await back.down();
+    await back.move(100);
+    await back.move(200);
+    await back.up();
+    await expect(page).toHaveURL((url) => url.searchParams.get('date') === '2027-01-05');
+  });
 });

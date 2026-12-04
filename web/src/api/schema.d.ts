@@ -22,6 +22,24 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/address-books/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Delete a local Address Book with its Contacts and Contact Groups */
+        delete: operations["deleteAddressBook"];
+        options?: never;
+        head?: never;
+        /** Rename a local Address Book */
+        patch: operations["renameAddressBook"];
+        trace?: never;
+    };
     "/api/v1/address-books/{id}/contacts": {
         parameters: {
             query?: never;
@@ -457,6 +475,26 @@ export interface paths {
         head?: never;
         /** Update OIDC provider settings */
         patch: operations["patchOIDCSettings"];
+        trace?: never;
+    };
+    "/api/v1/admin/settings/oidc/test": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Start an Admin test sign-in with the OIDC provider
+         * @description Works once an issuer and client ID are saved, before anyone else can sign in with the provider. Success links the Admin's provider account, clears awaiting_test and, when login_mode is built_in, turns on hybrid. Needs recent verification unless the Admin is already linked to the configured issuer. A failed test returns to next with an sso_error reason: denied, conflict, provider or failed.
+         */
+        post: operations["startOIDCTest"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
         trace?: never;
     };
     "/api/v1/admin/settings/smtp": {
@@ -1884,6 +1922,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/mail/accounts/discover": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Look up the incoming and outgoing mail servers for an email address */
+        post: operations["discoverMailServers"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/mail/accounts/test": {
         parameters: {
             query?: never;
@@ -2903,7 +2958,11 @@ export interface paths {
         delete?: never;
         options?: never;
         head?: never;
-        patch?: never;
+        /**
+         * Change the authenticated User's display name
+         * @description Changes the display name of the authenticated User. Username and email can only be changed by an Admin.
+         */
+        patch: operations["updateMe"];
         trace?: never;
     };
     "/api/v1/me/app-passwords": {
@@ -4354,6 +4413,11 @@ export interface components {
             street?: string;
         };
         AddressBook: {
+            /**
+             * Format: int64
+             * @description How many Contacts it holds.
+             */
+            contact_count: number;
             /** @description Whether native CardDAV clients see this Address Book. Mirrors of a Sync Connection start hidden. */
             dav_exposed: boolean;
             id: string;
@@ -4369,6 +4433,8 @@ export interface components {
         AdminAuditLogEntry: {
             /** @description Audited security or administration action name. */
             action: string;
+            /** @description The action in plain English, for display (for example Signed in). Exports keep the raw action name. */
+            action_label: string;
             /** @description Current email address of the acting User when actor_type is user and the account exists. */
             actor_email?: string;
             /** @description Actor identifier (User ID, cli, env, system component, or anonymous). */
@@ -4390,10 +4456,16 @@ export interface components {
             metadata: unknown;
             /** @description Optional target resource identifier. */
             target_id?: string;
+            /** @description Current display name, or email when no display name is set, of the target User when target_type is user or workspace and the account exists. */
+            target_name?: string;
             /** @description Optional target resource kind. */
             target_type?: string;
         };
         AdminAuditLogPage: {
+            /** @description The plain-English label for each name in actions. */
+            action_labels: {
+                [key: string]: string;
+            };
             /** @description Distinct audit action names currently recorded on the Instance, sorted alphabetically. Populated on the first page (when cursor is omitted). */
             actions: string[] | null;
             /** @description True when additional entries exist beyond this page. */
@@ -4960,6 +5032,8 @@ export interface components {
             new_calendar_name?: string;
         };
         CalendarName: {
+            /** @description Display colour. Omit it to take the next palette colour no other Calendar uses. */
+            color?: string;
             name: string;
         };
         CalendarOccurrencePage: {
@@ -5096,6 +5170,8 @@ export interface components {
             department?: string;
             details: components["schemas"]["Detail"][] | null;
             display_name?: string;
+            /** @description The Contact's first email address, shown in lists. */
+            email?: string;
             etag: string;
             first_name: string;
             /** @description Whether the canonical vCard has a PHOTO property, including photos unavailable for display. */
@@ -5106,6 +5182,8 @@ export interface components {
             name_prefix?: string;
             name_suffix?: string;
             organization: string;
+            /** @description The Contact's first phone number, shown in lists. */
+            phone?: string;
             /** @description Same-origin URL for a supported embedded Contact photo. */
             photo_url?: string;
         };
@@ -5116,6 +5194,8 @@ export interface components {
             emails: string[];
             id: string;
             name_highlight: components["schemas"]["HighlightedText"];
+            /** @description The Contact's company, or empty, so a hit can show it as the Contact list does. */
+            organization: string;
             snippet?: components["schemas"]["HighlightedText"];
         };
         ContactSearchResults: {
@@ -5134,6 +5214,8 @@ export interface components {
         ContactSummary: {
             department?: string;
             display_name?: string;
+            /** @description The Contact's first email address, shown in lists. */
+            email?: string;
             etag: string;
             first_name: string;
             id: string;
@@ -5142,6 +5224,8 @@ export interface components {
             name_prefix?: string;
             name_suffix?: string;
             organization: string;
+            /** @description The Contact's first phone number, shown in lists. */
+            phone?: string;
             /** @description Same-origin URL for a supported embedded Contact photo. */
             photo_url?: string;
         };
@@ -5434,6 +5518,10 @@ export interface components {
             expected_events: number;
             keep_copies?: boolean;
         };
+        DiscoverMailServersInputBody: {
+            /** @description Email address whose domain is looked up. */
+            email: string;
+        };
         DiscoveredAddressBook: {
             href: string;
             name: string;
@@ -5443,6 +5531,32 @@ export interface components {
             href: string;
             name: string;
             writable?: boolean;
+        };
+        DiscoveredMailServer: {
+            /** @description Server host name. */
+            host: string;
+            /**
+             * Format: int64
+             * @description Server TCP port.
+             */
+            port: number;
+            /**
+             * @description imap or pop3 for incoming mail, smtp for outgoing.
+             * @enum {string}
+             */
+            protocol: "imap" | "pop3" | "smtp";
+            /**
+             * @description tls connects with TLS from the start; starttls upgrades a plain connection.
+             * @enum {string}
+             */
+            security: "tls" | "starttls";
+            /**
+             * @description autoconfig is the domain's published config file, srv its DNS SRV records (RFC 6186), guess a common host name that answered.
+             * @enum {string}
+             */
+            source: "autoconfig" | "srv" | "guess";
+            /** @description Login name the provider expects, usually the email address. */
+            username: string;
         };
         DraftAttachmentRef: {
             /** @description An uploaded file on this draft (att_...). */
@@ -5498,9 +5612,17 @@ export interface components {
             hidden: boolean;
             /** @description Stable type-prefixed Drive item ID. */
             id: string;
+            /**
+             * Format: int64
+             * @description Number of items directly inside a folder, counted with the listing's hidden-file setting. Present on folders in Drive listings only.
+             */
+            item_count?: number;
             /** @enum {string} */
             kind: "folder" | "file";
-            /** Format: date-time */
+            /**
+             * Format: date-time
+             * @description File modification time. On folders in Drive listings, the newest time among the items anywhere inside, counted with the listing's hidden-file setting; absent when nothing inside has a time.
+             */
             modified_at?: string;
             name: string;
             /** @description Parent folder ID. Omitted for items at the root. */
@@ -5662,6 +5784,11 @@ export interface components {
             address_book_id: string;
             etag: string;
             id: string;
+            /**
+             * Format: int64
+             * @description How many of the book's Contacts are members. Set when listing an Address Book's Contact Groups.
+             */
+            member_count?: number;
             name: string;
         };
         Heading: {
@@ -5760,9 +5887,17 @@ export interface components {
             hidden: boolean;
             /** @description Stable type-prefixed Drive item ID. */
             id: string;
+            /**
+             * Format: int64
+             * @description Number of items directly inside a folder, counted with the listing's hidden-file setting. Present on folders in Drive listings only.
+             */
+            item_count?: number;
             /** @enum {string} */
             kind: "folder" | "file";
-            /** Format: date-time */
+            /**
+             * Format: date-time
+             * @description File modification time. On folders in Drive listings, the newest time among the items anywhere inside, counted with the listing's hidden-file setting; absent when nothing inside has a time.
+             */
             modified_at?: string;
             name: string;
             /** @description Parent folder ID. Omitted for items at the root. */
@@ -6400,6 +6535,8 @@ export interface components {
         MailMessageActionResult: {
             /** @description Every stored message (msg_...) the action changed, moved or deleted. */
             message_ids: string[] | null;
+            /** @description Every message the action moved to another folder, with where it was before, so the action can be undone. */
+            moved: components["schemas"]["MovedMessage"][] | null;
         };
         MailMessageDetail: {
             account_id: string;
@@ -6687,6 +6824,12 @@ export interface components {
              */
             total_count: number;
         };
+        MailServerDiscovery: {
+            /** @description True when an incoming server was found. */
+            found: boolean;
+            incoming?: components["schemas"]["DiscoveredMailServer"];
+            outgoing?: components["schemas"]["DiscoveredMailServer"];
+        };
         MailSnoozeCounts: {
             /**
              * Format: int64
@@ -6720,12 +6863,16 @@ export interface components {
         MailSnoozeResult: {
             /** @description Every stored message (msg_...) now snoozed, moved or with a changed wake time. */
             message_ids: string[] | null;
+            /** @description Every message the snooze moved into Snoozed, with where it was before, so the snooze can be undone. */
+            moved: components["schemas"]["MovedMessage"][] | null;
             /** @description When the conversations come back to the Inbox. */
             wake_at?: string;
         };
         MailUnsnoozeRequest: {
             /** @description Snoozed conversations (thr_...). */
             conversation_ids?: string[] | null;
+            /** @description Bring the mail back where it was in the list instead of at the top, as when undoing a snooze. */
+            keep_position?: boolean;
             /** @description Snoozed messages (msg_...); each one's conversation comes back. */
             message_ids?: string[] | null;
         };
@@ -6797,6 +6944,14 @@ export interface components {
             /** @description YAML title when provided, otherwise the current filename without its extension. */
             title: string;
         };
+        MovedMessage: {
+            /** @description The folder (mfld_...) the message was in before the move. */
+            from_folder_id: string;
+            /** @description The stored message (msg_...) that moved. It keeps this ID in its new folder. */
+            message_id: string;
+            /** @description The message was unread before the move. */
+            was_unread: boolean;
+        };
         NewAccount: {
             display_name?: string;
             /** Format: email */
@@ -6809,9 +6964,17 @@ export interface components {
             hidden: boolean;
             /** @description Stable type-prefixed Drive item ID. */
             id: string;
+            /**
+             * Format: int64
+             * @description Number of items directly inside a folder, counted with the listing's hidden-file setting. Present on folders in Drive listings only.
+             */
+            item_count?: number;
             /** @enum {string} */
             kind: "folder" | "file";
-            /** Format: date-time */
+            /**
+             * Format: date-time
+             * @description File modification time. On folders in Drive listings, the newest time among the items anywhere inside, counted with the listing's hidden-file setting; absent when nothing inside has a time.
+             */
             modified_at?: string;
             name: string;
             /** @description Parent folder ID. Omitted for items at the root. */
@@ -6857,9 +7020,20 @@ export interface components {
             /** @description Workspace-relative folder path. */
             path: string;
         };
+        NoteFolderCount: {
+            /**
+             * Format: int64
+             * @description Markdown notes directly inside the folder.
+             */
+            count: number;
+            /** @description Drive folder ID. */
+            folder_id: string;
+        };
         NoteFolderList: {
             former_folders?: string[] | null;
             items: components["schemas"]["NoteFolder"][] | null;
+            /** @description Notes directly inside each folder of the Notes tree. Folders with no notes are left out. */
+            note_counts: components["schemas"]["NoteFolderCount"][] | null;
             unavailable?: string;
         };
         NoteLinkTarget: {
@@ -7030,6 +7204,8 @@ export interface components {
             admin_groups: string[] | null;
             allowed_groups: string[] | null;
             auto_link_email: boolean;
+            /** @description The provider changed in Admin since the last successful Admin test sign-in. Until a test passes, the sign-in page shows no single sign-on button, unless passwords are off (oidc_only). */
+            awaiting_test: boolean;
             client_id: string;
             client_secret_set: boolean;
             display_name: string;
@@ -7651,6 +7827,9 @@ export interface components {
             outgoing: components["schemas"]["RelatedNoteLink"][] | null;
             outgoing_truncated: boolean;
         };
+        RenameAddressBookInputBody: {
+            name: string;
+        };
         RenameAppPasswordInputBody: {
             label: string;
         };
@@ -7670,10 +7849,18 @@ export interface components {
             hidden: boolean;
             /** @description Stable type-prefixed Drive item ID. */
             id: string;
+            /**
+             * Format: int64
+             * @description Number of items directly inside a folder, counted with the listing's hidden-file setting. Present on folders in Drive listings only.
+             */
+            item_count?: number;
             /** @enum {string} */
             kind: "folder" | "file";
             link_updates?: components["schemas"]["LinkUpdateSummary"];
-            /** Format: date-time */
+            /**
+             * Format: date-time
+             * @description File modification time. On folders in Drive listings, the newest time among the items anywhere inside, counted with the listing's hidden-file setting; absent when nothing inside has a time.
+             */
             modified_at?: string;
             name: string;
             /** @description Parent folder ID. Omitted for items at the root. */
@@ -7948,7 +8135,7 @@ export interface components {
             starred: boolean;
         };
         SearchMailRemoteInputBody: {
-            /** @description The Email search to run on the mail servers, in the same syntax as GET /api/v1/mail/search. Words, quoted phrases, from:, to:, is: (and -is:), before:, after:, account:, folder: and in: are sent to the server; has:attachment and excluded words, phrases and addresses (-word, -from:) are applied when the results are searched locally. */
+            /** @description The Email search to run on the mail servers, in the same syntax as GET /api/v1/mail/search. Words, quoted phrases, from:, to:, with:, is: (and -is:), before:, after:, account:, folder: and in: are sent to the server; has:attachment and excluded words, phrases and addresses (-word, -from:, -with:) are applied when the results are searched locally. */
             q: string;
             /** @description IANA time zone in which before: and after: dates are read. Defaults to UTC. */
             timezone?: string;
@@ -9058,6 +9245,10 @@ export interface components {
             /** @description Set to true to mark read (\Seen) or false to mark unread. */
             is_read?: boolean;
         };
+        UpdateMeInputBody: {
+            /** @description New display name: one line, 1 to 128 characters. Surrounding spaces are trimmed. */
+            display_name: string;
+        };
         UpdateShareLinkInputBody: {
             /** @description Set true to use the Instance maximum lifetime, or remove expiration if uncapped. All edits apply the current maximum. */
             clear_expiration?: boolean;
@@ -9438,6 +9629,196 @@ export interface operations {
             };
             /** @description Not Found */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    deleteAddressBook: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description No Content */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    renameAddressBook: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RenameAddressBookInputBody"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AddressBook"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Conflict */
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -11409,6 +11790,40 @@ export interface operations {
             };
             /** @description Bad Gateway */
             502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    startOIDCTest: {
+        parameters: {
+            query?: {
+                /** @description Same-origin path to return to after OIDC authentication. */
+                next?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    "Set-Cookie"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OidcStartOutputBody"];
+                };
+            };
+            /** @description Error */
+            default: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -19211,7 +19626,9 @@ export interface operations {
     listDriveTrash: {
         parameters: {
             query?: {
-                /** @description Opaque cursor returned by this listing. */
+                /** @description Only items that were inside this Workspace-relative folder, such as Notes. */
+                under?: string;
+                /** @description Opaque cursor returned by this listing, with the same under. */
                 cursor?: string;
                 limit?: number;
             };
@@ -19949,6 +20366,121 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["MailAccountResource"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Precondition Failed */
+            412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Too Many Requests */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    discoverMailServers: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DiscoverMailServersInputBody"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MailServerDiscovery"];
                 };
             };
             /** @description Bad Request */
@@ -27383,7 +27915,7 @@ export interface operations {
     searchMail: {
         parameters: {
             query?: {
-                /** @description Search subjects, senders, recipients, attachment names and message text. Supports prefixes, quoted phrases, exclusions and the operators from:, to:, has:attachment, is:unread, is:read, is:flagged, account:, folder:, in:, before: and after:. Trash and Spam are searched only with in:trash, in:spam, in:anywhere or folder:. */
+                /** @description Search subjects, senders, recipients, attachment names and message text. Supports prefixes, quoted phrases, exclusions and the operators from:, to:, with:, has:attachment, is:unread, is:read, is:flagged, account:, folder:, in:, before: and after:. Trash and Spam are searched only with in:trash, in:spam, in:anywhere or folder:. with:address finds mail from that address or sent to it in To or Cc; repeat it to find mail with any of several addresses. */
                 q?: string;
                 /** @description IANA time zone in which before: and after: dates are read. */
                 timezone?: string;
@@ -27976,6 +28508,48 @@ export interface operations {
             };
             /** @description Error */
             default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    updateMe: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateMeInputBody"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UserProfileResponse"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
                 headers: {
                     [name: string]: unknown;
                 };

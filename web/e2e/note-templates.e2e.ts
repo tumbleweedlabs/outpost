@@ -28,6 +28,8 @@ test('configures Markdown templates, creates and inserts them, and opens Today f
   await page.getByLabel('Daily Note starter').selectOption({ label: 'Starter.md' });
   await expect(page.getByLabel('Daily Note starter')).toHaveValue(/^itm_/);
   await notesLink.click();
+  // Notes opens on the most recent note's folder; this note goes in the top folder.
+  await page.getByRole('navigation', { name: 'Note Folders' }).getByRole('button', { name: 'Notes', exact: true }).click();
 
   await page.getByRole('button', { name: 'New from Template' }).click();
   const create = page.getByRole('dialog', { name: 'New from Template' });
@@ -55,8 +57,10 @@ test('configures Markdown templates, creates and inserts them, and opens Today f
   const todayRequest = page.waitForRequest((request) => request.url().endsWith('/api/v1/notes/today'));
   await page.getByRole('button', { name: 'Today', exact: true }).click();
   expect((await todayRequest).postDataJSON()).toEqual({ time_zone: 'Pacific/Auckland' });
-  const title = page.getByRole('textbox', { name: 'Note title' });
+  // The daily note opens with `# <date>`, so that heading is its one title.
+  const title = page.getByTestId('note-title-input');
   await expect(title).toHaveValue(/^\d{4}-\d{2}-\d{2}$/);
+  await expect(title).toBeHidden();
   const date = await title.inputValue();
   const dailyURL = page.url();
   expect(await readFile(join(notes, 'Daily', date + '.md'), 'utf8')).toContain('# ' + date + '\r\n');

@@ -1,9 +1,10 @@
 import { syntaxTree } from '@codemirror/language';
-import type { EditorState, Range } from '@codemirror/state';
-import { Decoration, EditorView, ViewPlugin, type ViewUpdate } from '@codemirror/view';
+import { EditorSelection, EditorState as State, findClusterBreak, Prec, type Transaction, type EditorState, type Range, type RangeSet } from '@codemirror/state';
+import { Decoration, EditorView, keymap, ViewPlugin, type DecorationSet, type ViewUpdate } from '@codemirror/view';
+import { pendingStart } from './format-commands';
 import { idleSourceDecorations, selectionTouches } from './idle-source';
 import { frontmatterEnd } from './obsidian-syntax';
-import { CalloutLabel, CommentWidget, TableWidget, TaskWidget, type TableRow } from './styled-widgets';
+import { CalloutLabel, CommentWidget, ListMarkWidget, TableWidget, TaskWidget, type TableRow } from './styled-widgets';
 
 type MarkdownNode = ReturnType<typeof syntaxTree>['topNode'];
 
@@ -21,6 +22,8 @@ const frontmatterLine = Decoration.line({ class: 'cm-styled-frontmatter-line' })
 const codeLine = Decoration.line({ class: 'cm-styled-code-line' });
 const quoteLine = Decoration.line({ class: 'cm-styled-quote-line' });
 const dividerLine = Decoration.line({ class: 'cm-styled-divider' });
+/** A done task's text, struck through from its first character, so the checkbox and the gap before the text stay clear. */
+const doneTask = Decoration.mark({ class: 'cm-styled-task-done' });
 const headingLines = Array.from({ length: 6 }, (_, i) => Decoration.line({ class: `cm-styled-h${i + 1}` }));
 const calloutPrefix = /^>[ \t]*\[!([a-z][\w-]*)\][+-]?[ \t]*/i;
 
@@ -102,11 +105,44 @@ const idleWidgets = idleSourceDecorations((state) => {
   return decorations;
 });
 
-function inlineDecorations(view: EditorView) {
+/*
+ * Styled mode hides Markdown's markers (`**`, `*`, `~~`, `# `, `- `) even
+ * beside the caret, so the note reads as formatted text while it is typed.
+ * Hidden markers are atomic: the caret steps over them in one move. Inline
+ * markers keep Backspace and Delete on the visible text (see `skipMarks`);
+ * line markers (headings, list bullets) are removed whole, which turns the
+ * line back into body text.
+ */
+interface StyledDecorations {
+  decorations: DecorationSet;
+  atomic: DecorationSet;
+  inlineMarks: DecorationSet;
+}
+
+const pendingFormats = [['**', '**'], ['~~', '~~'], ['*', '*']] as const;
+
+function inlineDecorations(view: EditorView): StyledDecorations {
   const { state } = view;
   const visible = view.viewport;
   const decorations: Range<Decoration>[] = [];
+  const atomic: Range<Decoration>[] = [];
+  const inlineMarks: Range<Decoration>[] = [];
   const markdownStart = frontmatterEnd(state);
+
+  function conceal(from: number, to: number, inline: boolean, decoration: Decoration = hiddenMark) {
+    if (from >= to) return;
+    decorations.push(decoration.range(from, to));
+    atomic.push(hiddenMark.range(from, to));
+    if (inline) inlineMarks.push(hiddenMark.range(from, to));
+  }
+
+  function result(): StyledDecorations {
+    return {
+      decorations: Decoration.set(decorations, true),
+      atomic: Decoration.set(atomic, true),
+      inlineMarks: Decoration.set(inlineMarks, true),
+    };
+  }
 
   function lineStyles(from: number, to: number, decoration: Decoration) {
     const first = state.doc.lineAt(Math.max(visible.from, from)).number;
@@ -121,7 +157,7 @@ function inlineDecorations(view: EditorView) {
   }
 
   if (markdownStart > visible.from) lineStyles(0, markdownStart - 1, frontmatterLine);
-  if (markdownStart > visible.to) return Decoration.set(decorations, true);
+  if (markdownStart > visible.to) return result();
 
   syntaxTree(state).iterate({
     from: Math.max(visible.from, markdownStart),
@@ -132,6 +168,11 @@ function inlineDecorations(view: EditorView) {
         lineStyles(from, to, codeLine);
         return false;
       }
+      if (name === 'TaskMarker' && /[xX]/.test(state.sliceDoc(from + 1, from + 2))) {
+        const line = state.doc.lineAt(from);
+        const start = to + /^[ \t]*/.exec(state.sliceDoc(to, line.to))![0].length;
+        if (start < line.to) decorations.push(doneTask.range(start, line.to));
+      }
       if (name === 'HorizontalRule' && !selectionTouches(state, from, to)) {
         decorations.push(dividerLine.range(state.doc.lineAt(from).from), hiddenMark.range(from, to));
       } else if (name.startsWith('ATXHeading')) {
@@ -140,7 +181,7 @@ function inlineDecorations(view: EditorView) {
         decorations.push(headingLines[level - 1]!.range(line.from));
         for (const marker of node.getChildren('HeaderMark')) {
           const spaces = /^[ \t]*/.exec(state.sliceDoc(marker.to, line.to))![0].length;
-          hide(marker.from, marker.to + spaces);
+          conceal(marker.from, marker.to + spaces, false);
         }
       } else if (name === 'Blockquote') {
         const first = state.doc.lineAt(from);
@@ -165,6 +206,13 @@ function inlineDecorations(view: EditorView) {
         } else {
           lineStyles(from, to, quoteLine);
         }
+      } else if (name === 'ListMark' && !node.parent?.getChild('Task')) {
+        const list = node.parent?.parent?.name;
+        if (list === 'BulletList' || list === 'OrderedList') {
+          const space = /[ \t]/.test(state.sliceDoc(to, to + 1)) ? 1 : 0;
+          const text = list === 'BulletList' ? '•' : state.sliceDoc(from, to);
+          conceal(from, to + space, false, Decoration.replace({ widget: new ListMarkWidget(text) }));
+        }
       } else if (name === 'QuoteMark') {
         let quote = node.parent;
         while (quote && quote.name !== 'Blockquote') quote = quote.parent;
@@ -186,33 +234,143 @@ function inlineDecorations(view: EditorView) {
         const end = last?.from ?? to - 2;
         if (start < end) {
           decorations.push(inline.decoration.range(start, end));
-          if (!selectionTouches(state, from, to)) {
-            decorations.push(hiddenMark.range(from, start), hiddenMark.range(end, to));
+          if (inline.marker) {
+            conceal(from, start, true);
+            conceal(end, to, true);
           }
         }
       }
     },
   });
 
-  return Decoration.set(decorations, true);
+  // Marks turned on at the caret that Markdown does not read as a style
+  // yet, `**|**` or `**word |**`, stay hidden while the caret is between them.
+  const caret = state.selection.main;
+  if (caret.empty && caret.head >= markdownStart && caret.head >= visible.from && caret.head <= visible.to) {
+    for (const [open, close] of pendingFormats) {
+      const start = pendingStart(state, caret, open, close);
+      if (start < 0) continue;
+      if (!decorations.some((range) => range.from < caret.head + close.length && range.to > start - open.length)) {
+        conceal(start - open.length, start, true);
+        conceal(caret.head, caret.head + close.length, true);
+      }
+      break;
+    }
+  }
+
+  return result();
 }
 
+function touching(set: RangeSet<Decoration>, position: number, side: -1 | 1) {
+  let found: { from: number; to: number } | null = null;
+  set.between(position, position, (from, to) => {
+    if (side < 0 ? to === position && from < to : from === position && from < to) {
+      found = { from, to };
+      return false;
+    }
+  });
+  return found as { from: number; to: number } | null;
+}
+
+/**
+ * Backspace or Delete beside a hidden inline marker edits the visible text
+ * past it, so `**bold**|` + Backspace leaves `**bol**`, not `**bold`. Empty
+ * marks turned on at the caret, `**|**`, go together.
+ */
+function skipMarks(side: -1 | 1) {
+  return (view: EditorView) => {
+    const plugin = view.plugin(inlinePreview);
+    const { state } = view;
+    const range = state.selection.main;
+    if (!plugin || state.readOnly || !range.empty || state.selection.ranges.length > 1) return false;
+    const marks = plugin.value.inlineMarks;
+    const before = touching(marks, range.head, -1);
+    const after = touching(marks, range.head, 1);
+    if (before && after && before.to === after.from) {
+      const open = state.sliceDoc(before.from, before.to);
+      if (open === state.sliceDoc(after.from, after.to)) {
+        view.dispatch({ changes: { from: before.from, to: after.to }, selection: EditorSelection.cursor(before.from), userEvent: 'delete' });
+        return true;
+      }
+    }
+    let position = range.head;
+    for (let mark = touching(marks, position, side); mark; mark = touching(marks, position, side)) {
+      position = side < 0 ? mark.from : mark.to;
+    }
+    if (position === range.head) return false;
+    const line = state.doc.lineAt(position);
+    if (side < 0 ? position === line.from : position === line.to) return false;
+    const next = findClusterBreak(line.text, position - line.from, side > 0) + line.from;
+    view.dispatch({
+      changes: side < 0 ? { from: next, to: position } : { from: position, to: next },
+      userEvent: side < 0 ? 'delete.backward' : 'delete.forward',
+    });
+    return true;
+  };
+}
+
+/** Where a line's hidden heading or bullet marker starts and the text after it begins. */
+function lineMarker(state: EditorState, position: number) {
+  const line = state.doc.lineAt(position);
+  const indent = /^[ \t]*/.exec(line.text)![0].length;
+  if (line.from + indent >= line.to || line.from < frontmatterEnd(state)) return null;
+  const node = syntaxTree(state).resolveInner(line.from + indent, 1);
+  const isHeading = node.name === 'HeaderMark' && node.parent?.name.startsWith('ATXHeading');
+  const isList = node.name === 'ListMark' && !node.parent?.getChild('Task')
+    && /^(Bullet|Ordered)List$/.test(node.parent?.parent?.name ?? '');
+  if (node.from !== line.from + indent || !(isHeading || isList)) return null;
+  const spaces = /^[ \t]*/.exec(state.sliceDoc(node.to, line.to))![0].length;
+  return { line, start: node.from, end: isHeading ? node.to + spaces : node.to + Math.min(spaces, 1) };
+}
+
+/**
+ * Keeps a bare caret out of the gap before a hidden line marker, where typing
+ * would break the heading or list. Moving left from the text start goes to
+ * the line above instead.
+ */
+const caretAfterLineMarker = State.transactionFilter.of((transaction: Transaction) => {
+  const selection = transaction.selection;
+  if (!selection || selection.ranges.length > 1 || !selection.main.empty) return transaction;
+  const state = transaction.state;
+  const head = selection.main.head;
+  const marker = lineMarker(state, head);
+  if (!marker || head > marker.start || marker.end <= marker.start) return transaction;
+  const before = transaction.startState.selection.main;
+  const previous = transaction.docChanged ? -1 : before.head;
+  if (previous === marker.end && before.empty) {
+    // Leaving the marker backwards goes to the end of the line above, unless that
+    // line is hidden properties: then the caret may rest at the line's start.
+    if (marker.line.number === 1) return [transaction, { selection: EditorSelection.cursor(marker.end), sequential: true }];
+    const above = state.doc.line(marker.line.number - 1);
+    if (above.from < frontmatterEnd(state)) return transaction;
+    return [transaction, { selection: EditorSelection.cursor(above.to), sequential: true }];
+  }
+  const target = marker.end;
+  return [transaction, { selection: EditorSelection.cursor(target), sequential: true }];
+});
+
 const inlinePreview = ViewPlugin.fromClass(class {
-  decorations;
+  value: StyledDecorations;
   constructor(view: EditorView) {
-    this.decorations = inlineDecorations(view);
+    this.value = inlineDecorations(view);
   }
 
   update(update: ViewUpdate) {
     if (update.docChanged || update.selectionSet || update.viewportChanged
         || syntaxTree(update.startState) !== syntaxTree(update.state)) {
-      this.decorations = inlineDecorations(update.view);
+      this.value = inlineDecorations(update.view);
     }
   }
-}, { decorations: (plugin) => plugin.decorations });
+}, { decorations: (plugin) => plugin.value.decorations });
 
 export const styledMarkdown = [
   idleWidgets,
   inlinePreview,
+  caretAfterLineMarker,
+  EditorView.atomicRanges.of((view) => view.plugin(inlinePreview)?.value.atomic ?? Decoration.none),
+  Prec.high(keymap.of([
+    { key: 'Backspace', run: skipMarks(-1) },
+    { key: 'Delete', run: skipMarks(1) },
+  ])),
   EditorView.editorAttributes.of({ class: 'outpost-cm-styled' }),
 ];

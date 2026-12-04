@@ -1,0 +1,110 @@
+@reference "../styles.css";
+
+@layer components.mail {
+  /* Line 1: name, the address once (dimmed), and a short time. The address
+     stays on the name's line and is cut short with an ellipsis rather than
+     wrapping; its tooltip and the details hold all of it. */
+  .mail-header-sender {
+    @apply flex min-w-0 items-baseline gap-x-3 text-sm;
+  }
+
+  .mail-header-from {
+    @apply flex min-w-0 flex-1 items-baseline gap-x-1.5 whitespace-nowrap;
+  }
+
+  .mail-header-from .mail-header-name {
+    @apply min-w-0 truncate;
+    flex: none;
+    max-inline-size: 70%;
+  }
+
+  .mail-header-from .mail-sender-address {
+    @apply min-w-0 truncate;
+    flex: 0 1 auto;
+    overflow-wrap: normal;
+  }
+
+  /* Split at the @: the local part gives way first, the domain stays. */
+  .mail-sender-address:has(.mail-sender-domain) {
+    @apply flex;
+    text-overflow: clip;
+  }
+
+  .mail-sender-local {
+    @apply truncate;
+    flex: 0 1000 auto;
+    min-inline-size: 2ch;
+  }
+
+  .mail-sender-domain {
+    @apply min-w-0 truncate;
+    flex: 0 1 auto;
+  }
+
+  .mail-header-time {
+    @apply shrink-0 text-xs;
+    color: var(--text-muted);
+  }
+
+  /* Line 2: who it went to, by name. It opens the details. */
+  .mail-header-recipients {
+    @apply flex min-w-0 items-center gap-2;
+  }
+
+  .mail-recipients-trigger {
+    @apply inline-flex min-w-0 items-center gap-1 rounded px-1 py-0.5 text-xs;
+    margin-inline-start: -0.25rem;
+    color: var(--text-muted);
+    cursor: pointer;
+  }
+
+  .mail-recipients-trigger:hover,
+  .mail-recipients-trigger[data-popup-open] {
+    background: var(--bg-hover);
+    color: var(--text-primary);
+  }
+
+  .mail-recipients-trigger:focus-visible {
+    outline: 2px solid var(--accent-text);
+    outline-offset: 1px;
+  }
+
+  .mail-recipients-text {
+    @apply min-w-0 truncate;
+  }
+
+  .mail-recipients-trigger > svg {
+    flex: none;
+  }
+
+  /* The details: every address, the full date and the account. */
+  .mail-details-popover {
+    max-inline-size: min(28rem, calc(100vw - 1rem));
+  }
+
+  .mail-details {
+    display: grid;
+    grid-template-columns: max-content minmax(0, 1fr);
+    gap: 0.375rem 0.75rem;
+    margin: 0;
+    font-size: 0.8125rem;
+  }
+
+  .mail-details dt {
+    color: var(--text-muted);
+  }
+
+  .mail-details dd {
+    margin: 0;
+    min-inline-size: 0;
+    overflow-wrap: anywhere;
+  }
+
+  .mail-details-people {
+    display: grid;
+    gap: 0.125rem;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+}
