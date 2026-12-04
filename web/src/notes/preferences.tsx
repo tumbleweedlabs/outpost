@@ -43,6 +43,9 @@ export function useNotesPreferences(userID: string) {
     save: save.mutate,
     /** When the last change saved, for a "Saved" mark; 0 before any. */
     savedAt: save.isSuccess ? save.submittedAt : 0,
+    /** The "Saved" count for one preference: non-zero only when it saved last. */
+    savedFor: (key: keyof components['schemas']['PreferencePatch']) =>
+      save.isSuccess && save.variables && key in save.variables ? save.submittedAt : 0,
     loaded: Boolean(preferences),
   };
 }
@@ -72,28 +75,4 @@ function ViewChoice({ value, disabled, children }: { value: string; disabled: bo
     <span className="drive-menu-indicator"><BaseMenu.RadioItemIndicator><Check size={15} aria-hidden="true" /></BaseMenu.RadioItemIndicator></span>
     {children}
   </BaseMenu.RadioItem>;
-}
-export function NotesViewControls({ prefs }: { prefs: ReturnType<typeof useNotesPreferences> }) {
-  return (
-    <>
-      <div className="notes-view-controls">
-        <label>Sort notes
-          <select value={prefs.sort} disabled={prefs.disabled}
-            onChange={(event) => prefs.setSort(event.currentTarget.value as NotesSort)}>
-            <option value="modified">Modified</option>
-            <option value="name">Name</option>
-            <option value="created">Created</option>
-          </select>
-        </label>
-        <label>Notes layout
-          <select value={prefs.layout} disabled={prefs.disabled}
-            onChange={(event) => prefs.setLayout(event.currentTarget.value as NotesLayout)}>
-            <option value="compact">Compact</option>
-            <option value="comfortable">Comfortable</option>
-          </select>
-        </label>
-      </div>
-      {prefs.error && <p className="drive-error" role="alert">{prefs.error.message}</p>}
-    </>
-  );
 }

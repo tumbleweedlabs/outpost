@@ -11,11 +11,13 @@
     padding-block: 0.625rem;
   }
   .switch-row + .switch-row { border-block-start: 1px solid var(--border-hairline); }
-  .switch-row-label { grid-column: 1; @apply text-sm font-medium; color: var(--text-primary); cursor: pointer; }
+  .switch-row-label { grid-column: 1; @apply text-sm font-medium; color: var(--text-primary); }
+  .switch-row-label > label { cursor: pointer; }
   .switch-row-description, .switch-row-note { grid-column: 1; @apply text-sm; color: var(--text-secondary); }
   .switch-row-note { color: var(--status-warn); }
   .switch-row > .ui-switch { grid-column: 2; grid-row: 1 / span 3; }
-  .switch-row[data-disabled] .switch-row-label { cursor: default; }
+  .switch-row[data-disabled] .switch-row-label > label { cursor: default; }
+  .setting-name { @apply inline-flex flex-wrap items-center gap-x-2.5; }
 
   /* On/off switch: a styled checkbox with role="switch". */
   .ui-switch {
@@ -31,9 +33,10 @@
   .ui-switch:dir(rtl):checked::before { transform: translateX(-1.25rem); }
   .ui-switch:focus-visible { outline: 2px solid var(--accent-text); outline-offset: 3px; }
   .ui-switch:disabled { @apply cursor-not-allowed opacity-50; }
-  .ui-switch[aria-busy="true"] { @apply cursor-wait opacity-70; }
+  /* Saving keeps the colour, so every on switch is the same accent. */
+  .ui-switch[aria-busy="true"] { @apply cursor-wait; }
 
-  .saved-mark { @apply inline-flex min-h-5 items-center text-sm; color: var(--status-ok); }
+  .saved-mark { @apply inline-flex min-h-5 items-center text-sm font-normal; color: var(--status-ok); }
   .saved-mark-text { @apply inline-flex items-center gap-1; animation: saved-mark-fade 2.4s ease-in forwards; }
   @keyframes saved-mark-fade {
     0%, 70% { opacity: 1; }
