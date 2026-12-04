@@ -476,6 +476,7 @@ test.describe('Drive', () => {
       for (let index = 1; index <= 8; index++) await writeFile(join(reportsDir, `Report ${index}.txt`), 'report ' + index);
       const longName = 'Quarterly planning notes for the whole team and everyone else.txt';
       await writeFile(join(reportsDir, longName), 'long');
+      await writeFile(join(reportsDir, 'Budget 2027.xlsx'), 'budget');
       await expect(root.getByRole('link', { name: 'Trip 16', exact: true })).toBeAttached();
 
       // Drive opens on the files: no sidebar, no page heading, at least six whole rows, nothing wider than the screen.
@@ -541,7 +542,12 @@ test.describe('Drive', () => {
       expect(await longRow.locator('.drive-name').evaluate((name) => {
         const head = name.querySelector('.drive-name-head')!;
         return { cut: head.scrollWidth > head.clientWidth, end: name.textContent!.slice(head.textContent!.length) };
-      })).toEqual({ cut: true, end: 'else.txt' });
+      })).toEqual({ cut: true, end: ' else.txt' });
+      // The space at the cut stays on screen, and a name that fits shows whole.
+      const budgetRow = reports.getByRole('row').filter({ has: page.getByRole('link', { name: 'Budget 2027.xlsx', exact: true }) });
+      // innerText puts a line break between the two parts (flex items); what shows is the rest.
+      expect(await budgetRow.locator('.drive-name').evaluate((name) => (name as HTMLElement).innerText.replace('\n', ''))).toBe('Budget 2027.xlsx');
+      expect(await longRow.locator('.drive-name-tail').evaluate((tail) => (tail as HTMLElement).innerText)).toBe(' else.txt');
       expect(Math.abs((await longRow.boundingBox())!.height - folderRowHeight)).toBeLessThanOrEqual(1);
       expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
 
@@ -595,8 +601,8 @@ test.describe('Drive', () => {
       await expect(results.getByRole('link', { name: 'Summary.txt', exact: true })).toBeVisible();
       // Results use the two-line rows: the name over the folder it is in.
       const hit = results.getByRole('row').filter({ has: page.getByRole('link', { name: 'Summary.txt', exact: true }) });
-      await expect(hit.locator('.drive-row-meta')).toHaveText('Files › Reports');
-      await expect(hit.getByRole('link', { name: 'Go to folder Files › Reports', exact: true })).toBeVisible();
+      await expect(hit.locator('.drive-row-meta')).toHaveText('All files › Files › Reports');
+      await expect(hit.getByRole('link', { name: 'Go to folder All files › Files › Reports', exact: true })).toBeVisible();
       expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
       await page.getByRole('button', { name: 'Close search', exact: true }).tap();
       await expect(search).toHaveCount(0);
@@ -890,7 +896,19 @@ test.describe('Drive', () => {
     await expect(hit).toBeVisible();
     await expect(page.getByRole('heading', { name: 'Search results', exact: true })).toBeVisible();
     const controls = page.getByRole('group', { name: 'Drive controls' });
-    for (const name of ['Upload', 'New', 'Details', 'More']) await expect(controls.getByRole('button', { name, exact: true })).toBeVisible();
+    for (const name of ['Upload', 'New', 'View', 'Details', 'More']) await expect(controls.getByRole('button', { name, exact: true })).toBeVisible();
+    // View, Details and More stay docked beside the search box, as outside search.
+    const moreBox = (await controls.getByRole('button', { name: 'More', exact: true }).boundingBox())!;
+    const searchBox = (await controls.locator('.drive-search').boundingBox())!;
+    expect(searchBox.x - (moreBox.x + moreBox.width)).toBeLessThanOrEqual(12);
+    // The match is one highlight, even where the name's middle cut runs through it.
+    const marks = await hit.locator('mark').evaluateAll((elements) => elements.map((mark) => mark.getBoundingClientRect()));
+    expect(marks.length).toBeGreaterThan(0);
+    for (let index = 1; index < marks.length; index++) expect(Math.abs(marks[index]!.left - marks[index - 1]!.right)).toBeLessThanOrEqual(0.5);
+    await expect(hit.locator('mark')).toHaveText(marks.length === 1 ? ['Summary'] : ['Sum', 'mary']);
+    // The Kind column says what the row says outside search.
+    await expect(results.getByRole('columnheader', { name: 'Kind' })).toBeVisible();
+    await expect(results.getByRole('row').filter({ has: page.getByRole('rowheader', { name: 'Summary.txt' }) }).getByRole('cell', { name: 'Plain text', exact: true })).toBeVisible();
 
     // One clear control (the browser's own × is hidden in CSS).
     await expect(page.getByRole('button', { name: 'Clear search' })).toHaveCount(1);
@@ -927,8 +945,8 @@ test.describe('Drive', () => {
     await expect(search).toHaveValue('Summary');
 
     // The path opens the file's folder with the file selected and focused.
-    await expect(results.getByRole('link', { name: 'Go to folder Files › Reports', exact: true })).toHaveText('Files › Reports');
-    await results.getByRole('link', { name: 'Go to folder Files › Reports', exact: true }).click();
+    await expect(results.getByRole('link', { name: 'Go to folder All files › Files › Reports', exact: true })).toHaveText('All files › Files › Reports');
+    await results.getByRole('link', { name: 'Go to folder All files › Files › Reports', exact: true }).click();
     const reports = page.getByRole('table', { name: 'Reports list' });
     await expect(reports).toBeVisible();
     await expect(reports.getByRole('checkbox', { name: 'Select Summary.txt', exact: true })).toBeChecked();
@@ -1385,9 +1403,17 @@ test.describe('Drive', () => {
     await page.setViewportSize({ width: 850, height: 750 });
     await page.keyboard.press('i');
     await expect(details.getByRole('heading', { name: 'Details' })).toBeFocused();
-    await expect(details.getByText('Files › Reports', { exact: true })).toBeVisible();
+    // Opened from the keyboard, the heading shows where focus went.
+    expect(await details.getByRole('heading', { name: 'Details' }).evaluate((heading) => heading.matches(':focus-visible'))).toBe(true);
+    await expect(details.getByRole('definition').filter({ hasText: /^Plain text$/ })).toBeVisible();
+    await expect(details.getByText('All files › Files › Reports', { exact: true })).toBeVisible();
     await details.getByRole('button', { name: 'Close Details', exact: true }).click();
     await expect(page.getByRole('button', { name: 'Details', exact: true })).toBeFocused();
+    // Opened with the mouse, it takes focus without a focus ring.
+    await page.getByRole('button', { name: 'Details', exact: true }).click();
+    await expect(details.getByRole('heading', { name: 'Details' })).toBeFocused();
+    expect(await details.getByRole('heading', { name: 'Details' }).evaluate((heading) => getComputedStyle(heading).outlineStyle)).toBe('none');
+    await details.getByRole('button', { name: 'Close Details', exact: true }).click();
     await reports.getByRole('checkbox', { name: 'Select Summary.txt', exact: true }).check();
     await (await driveMenuItem(page, 'More', 'Star selection')).click();
 
@@ -1482,7 +1508,7 @@ test.describe('Drive', () => {
 
     await page.keyboard.press('i');
     const metaAside = lightbox.getByRole('complementary', { name: 'File details', exact: true });
-    await expect(metaAside.getByText('Files › Preview', { exact: true })).toBeVisible();
+    await expect(metaAside.getByText('All files › Files › Preview', { exact: true })).toBeVisible();
     await expect(metaAside.getByText('1 × 1 px', { exact: true })).toBeVisible();
     await page.keyboard.press('i');
     await expect(metaAside).toHaveCount(0);

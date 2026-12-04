@@ -15,7 +15,7 @@ import { showToast } from '../components/ui/toast';
 import { newIdempotencyKey } from '../notes/api';
 import { CreateAppPasswordDialog } from './app-passwords';
 import {
-  AccountDetails, accountKinds, ConnectAccountForm, oauthReturnNotice, refreshSynced, useOAuthReturn,
+  AccountCollections, AccountStatusNotes, accountKinds, ConflictPolicy, ConnectAccountForm, oauthReturnNotice, refreshSynced, useOAuthReturn,
 } from './sync-accounts';
 import '../calendar/calendar.css';
 import './settings.css';
@@ -88,15 +88,29 @@ function needsFix(connection: Connection) {
   return '';
 }
 
+/** One line: "Up to date · synced 4 minutes ago", or what went wrong and when it last worked. */
 function ConnectionStatus({ connection }: { connection: Connection }) {
   const fix = needsFix(connection);
+  const synced = !isSyncing(connection) && connection.last_success_at;
   return <span className="sync-card-status" data-tone={fix ? 'error' : undefined}>
     {fix && (connection.state === 'reauthorization_required'
       ? <KeyRound size={14} aria-hidden="true" /> : <AlertTriangle size={14} aria-hidden="true" />)}
     <span>{syncConnectionStatus(connection)}
-      {!fix && connection.state === 'ready' && connection.last_success_at && <> · <RelativeTime value={connection.last_success_at} /></>}
+      {synced && <> · {fix ? 'last synced' : 'synced'} <RelativeTime value={connection.last_success_at!} midSentence /></>}
     </span>
   </span>;
+}
+
+/** The provider part of an account's name ("iCloud", "Google", or the server), without the address. */
+function connectionTitle(connection: Connection) {
+  const suffix = ' · ' + connection.account_label;
+  return connection.account_label && connection.name.endsWith(suffix) ? connection.name.slice(0, -suffix.length) : connection.name;
+}
+
+/** The address and whether changes go back: "jane@example.com · Two-way sync". No raw server hosts. */
+function connectionSubtitle(connection: Connection) {
+  if (!accountKinds.includes(connection.kind)) return 'Subscription · Read only';
+  return [connection.account_label, connectionMode(connection)].filter(Boolean).join(' · ');
 }
 
 function connectionMode(connection: Connection) {
@@ -110,19 +124,20 @@ function ConnectionCards({ label, connections }: { label: string; connections: C
     {connections.map((connection) => {
       const fix = needsFix(connection);
       const Icon = accountKinds.includes(connection.kind) ? CalendarSync : Rss;
+      // The whole card is the link; Fix sits above it, left of the chevron.
       return <li key={connection.id} className="sync-card" data-testid={'sync-card-' + connection.id}>
         <Link to="/settings/calendar-contacts/$connectionId" params={{ connectionId: connection.id }}
           className="sync-card-link" aria-label={connection.name}>
           <span className="sync-card-icon" aria-hidden="true"><Icon size={17} /></span>
           <span className="sync-card-text">
-            <strong>{connection.name}</strong>
-            <span className="muted">{connection.origin} · {connectionMode(connection)}</span>
+            <strong>{connectionTitle(connection)}</strong>
+            <span className="muted">{connectionSubtitle(connection)}</span>
             <ConnectionStatus connection={connection} />
           </span>
-          <ChevronRight size={16} aria-hidden="true" className="sync-card-chevron" />
         </Link>
         {fix && <Link to="/settings/calendar-contacts/$connectionId" params={{ connectionId: connection.id }}
           className="secondary-button sync-card-fix" aria-label={`${fix}: ${connection.name}`}>{fix}</Link>}
+        <ChevronRight size={16} aria-hidden="true" className="sync-card-chevron" />
       </li>;
     })}
   </ul>;
@@ -240,9 +255,9 @@ export function SyncConnectionDetails({ userID, connectionID }: { userID: string
     {connection && <article aria-label={connection.name} className="sync-connection-page">
       <section className="settings-group sync-connection-summary" aria-label="Status">
         <div className="sync-connection-heading">
-          <div className="sync-card-text">
-            <h2>{connection.name}</h2>
-            <span className="muted">{connection.origin} · {connectionMode(connection)}</span>
+          <div className="sync-connection-title">
+            <h2>{connectionTitle(connection)}</h2>
+            <span className="muted">{connectionSubtitle(connection)}</span>
           </div>
           <SyncNowButton {...{ connection, userID }} />
         </div>
@@ -250,11 +265,12 @@ export function SyncConnectionDetails({ userID, connectionID }: { userID: string
           <ConnectionStatus connection={connection} />
           {!isSyncing(connection) && connection.detail && <span className="sync-connection-detail">{connection.detail}</span>}
         </p>
-        {connection.last_success_at && <p className="muted">Last synced <RelativeTime value={connection.last_success_at} midSentence /></p>}
+        {accountKinds.includes(connection.kind) && <AccountStatusNotes {...{ connection, userID }} />}
       </section>
-      {accountKinds.includes(connection.kind) && <section className="settings-group sync-account-details" aria-label="Calendars and address books">
-        <AccountDetails {...{ connection, userID }} />
-      </section>}
+      {accountKinds.includes(connection.kind) && <>
+        <AccountCollections {...{ connection, userID }} />
+        <ConflictPolicy {...{ connection, userID }} />
+      </>}
       <div className="sync-disconnect">
         <button type="button" className="secondary-button" onClick={() => setDisconnecting(true)}>
           <Unplug size={15} aria-hidden="true" />Disconnect
@@ -295,7 +311,7 @@ function DAVSetupDetails({ userID, setup }: { userID: string; setup: DAVSetup })
     <details className="sync-collection-urls">
       <summary>Collection URLs for clients that ask for one</summary>
       <p>These URLs stay the same when you rename a collection or change your profile. Calendars and Address Books from
-        a connected account appear once you show them to DAV clients on that account's page.</p>
+        a connected account appear once you turn on "Show on other devices" on that account's page.</p>
       <CopyValue label="Calendars URL" value={setup.calendar_home_url} />
       <CopyValue label="Address Books URL" value={setup.contacts_home_url} />
       {books.isError && <p role="alert">Could not load Address Books.</p>}

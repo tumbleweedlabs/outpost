@@ -48,6 +48,10 @@ export function fileKind(item: { kind: 'folder' | 'file'; name: string }): FileK
   return extensions[fileExtension(item.name)] ?? 'other';
 }
 
+export function isFileKind(value: string): value is FileKind {
+  return Object.hasOwn(labels, value);
+}
+
 export function fileKindLabel(kind: FileKind) {
   return labels[kind];
 }
