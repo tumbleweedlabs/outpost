@@ -21,8 +21,24 @@ A User with administrative privileges over an Instance.
 _Avoid_: Superuser, operator, owner
 
 **Workspace**:
-A User's private area on an Instance containing their Drive, Notes, Mail Accounts, Calendars, and Contacts.
+A User's private area on an Instance containing their Email, Drive, Notes, Calendars, and Contacts.
 _Avoid_: Space, home, profile
+
+**Pillar**:
+One of the five core areas of a Workspace: Email, Drive, Notes, Calendar, and Contacts.
+_Avoid_: Tool, module, app
+
+**Navigation Rail**:
+The vertical bar on the left edge of the Workspace used to switch between Pillars; can be collapsed to icons or pinned open with labels.
+_Avoid_: Left bar, app bar, nav bar
+
+**Workspace Header**:
+The persistent top bar across all Pillars holding the unified search bar, Universal Create (`+ New`) menu, notification bell, and User menu.
+_Avoid_: Top bar, header bar
+
+**User Settings**:
+The single Workspace-wide screen for managing a User's preferences across all Pillars, separate from Admin settings.
+_Avoid_: Preferences menu, account settings
 
 **Share Link**:
 A URL granting access to a specific Drive item or Note to someone outside the owner's Workspace.
