@@ -301,6 +301,8 @@
   .menu-item[data-tone="danger"] { color: var(--status-err); }
   .menu-check { display: inline-grid; place-items: center; inline-size: 1rem; flex: none; }
   .menu-separator { block-size: 1px; margin-block: .25rem; background: var(--border-hairline); }
+  /* Focus sits on the menu while it opens; its items show where the keyboard is, so the box needs no ring. */
+  .menu-popup:focus-visible { outline: none; }
   .menu-item[data-highlighted] { background: var(--selection-bg); outline: 1px solid var(--accent-text); outline-offset: -1px; }
 
   @media (width < 768px) {

@@ -89,12 +89,12 @@ export function splitHighlightedSegments(value: HighlightedText): Array<{ text: 
   return segments;
 }
 
-export function HighlightedTextView({ value }: { value: HighlightedText }) {
+export function HighlightedTextView({ value, markClassName = 'drive-search-mark' }: { value: HighlightedText; markClassName?: string }) {
   const segments = splitHighlightedSegments(value);
   return (
     <>
       {segments.map((segment, index) => segment.highlighted
-        ? <mark key={index} className="drive-search-mark">{segment.text}</mark>
+        ? <mark key={index} className={markClassName}>{segment.text}</mark>
         : <Fragment key={index}>{segment.text}</Fragment>)}
     </>
   );

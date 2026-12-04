@@ -441,7 +441,8 @@ export function NoteEditorPane({
         <div ref={setFormatSlot} className="notes-format-slot" />
 
         <div className="notes-editor-controls">
-          <span className="notes-save-status" role="status" data-testid="note-save-status">
+          <span className="notes-save-status" role="status" data-testid="note-save-status"
+            data-alert={problem || session.offline ? true : undefined}>
             {problem ? 'Autosave paused' : session.offline
               ? session.dirty() && session.local === 'stored' ? 'Offline · saved locally' : 'Offline'
               : session.status === 'saving' ? 'Saving…' : session.notice || (session.status === 'saved' ? 'Saved' : '')}
@@ -471,7 +472,8 @@ export function NoteEditorPane({
             {menu && <>
               {canDelete && menu(doc).remove && <IconButton icon={Trash2} label="Delete note" className="notes-delete-button"
                 disabled={working || session.offline} onClick={() => menu(doc).remove?.()} />}
-              <NoteMenuButton title={doc.title} actions={menuActions ?? menu(doc)} className="notes-editor-menu"
+              <NoteMenuButton title={doc.title} className="notes-editor-menu"
+                actions={{ ...(menuActions ?? menu(doc)), ...(back ? { mode: { value: mode, set: setMode } } : {}) }}
                 onOpenChange={(open) => { if (open) setMenuActions(menu(doc)); }} />
             </>}
           </div>

@@ -50,7 +50,7 @@ function marks(node: SyntaxNode) {
  * Marks turned on with the caret between them, `**|**` or `**word |**`, that
  * Markdown does not read as a style yet. Returns where the typed text starts.
  */
-function pendingStart(state: EditorState, range: SelectionRange, open: string, close: string) {
+export function pendingStart(state: EditorState, range: SelectionRange, open: string, close: string) {
   if (!range.empty) return -1;
   const line = state.doc.lineAt(range.head);
   const before = state.sliceDoc(line.from, range.head);

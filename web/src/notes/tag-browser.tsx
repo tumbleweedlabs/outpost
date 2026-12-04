@@ -1,3 +1,4 @@
+import { ChevronRight } from 'lucide-react';
 import { useState } from 'react';
 import { isIndexing } from '../drive/listing';
 import { useNoteTags, type NoteTag } from './api';
@@ -44,7 +45,7 @@ export function TagBrowser({ userID, selected, onSelect }: {
   const items = tags.data?.pages.flatMap((page) => page.items ?? []);
   return (
     <details className="notes-tag-browser" onToggle={(event) => setOpen(event.currentTarget.open)}>
-      <summary>Tags</summary>
+      <summary><span className="notes-tag-chevron" aria-hidden="true"><ChevronRight size={14} /></span>Tags</summary>
       {tags.isPending && <p className="drive-tree-status">Loading tags…</p>}
       {isIndexing(tags.error) && <p className="drive-tree-status">Indexing notes…</p>}
       {tags.isError && !isIndexing(tags.error) &&

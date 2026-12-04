@@ -199,6 +199,13 @@ test.describe('Notes and standalone Drive Markdown', () => {
     await page.keyboard.press('Enter');
     const menu = page.getByRole('menu', { name: 'Actions for Bravo' });
     await expect(menu.getByRole('menuitem')).toHaveText(['Pin', 'Rename', 'Duplicate', 'Move…', 'Show in Drive', 'Delete']);
+    // The menu names its note, and the note's row stays marked while it is open.
+    await expect(menu.locator('.notes-menu-heading')).toHaveText('Bravo');
+    // CSS locators: an open menu hides the rest of the page from role queries.
+    const outline = (title: string) => page.locator('.notes-list-row', { has: page.locator('.notes-list-title', { hasText: new RegExp(`^${title}$`) }) })
+      .locator('.notes-list-link').evaluate((link) => getComputedStyle(link).outlineStyle);
+    await expect.poll(() => outline('Bravo')).toBe('solid');
+    await expect.poll(() => outline('Alpha')).toBe('none');
     await page.keyboard.press('ArrowDown');
     await expect(menu.getByRole('menuitem', { name: 'Rename' })).toBeFocused();
     await page.keyboard.press('Escape');
@@ -261,6 +268,8 @@ test.describe('Notes and standalone Drive Markdown', () => {
     await list.getByRole('link', { name: /^Charlie/ }).click({ button: 'right' });
     const contextMenu = page.getByRole('menu', { name: 'Actions for Charlie' });
     await expect(contextMenu.getByRole('menuitem')).toHaveText(['Pin', 'Rename', 'Duplicate', 'Move…', 'Show in Drive', 'Delete']);
+    await expect(contextMenu.locator('.notes-menu-heading')).toHaveText('Charlie');
+    await expect.poll(() => outline('Charlie')).toBe('solid');
     await contextMenu.getByRole('menuitem', { name: 'Duplicate' }).click();
     await expect(page.getByTestId('note-path')).toHaveText('Notes/Trashy/Charlie copy.md');
     await expect(list.getByRole('link')).toHaveCount(4);
@@ -324,6 +333,9 @@ test.describe('Notes and standalone Drive Markdown', () => {
     await opener.click();
     await expect(page).toHaveURL(/in=deleted/);
     await expect(opener).toHaveAttribute('aria-current', 'true');
+    // New folder stays in reach; view options don't apply here.
+    await expect(page.getByTestId('notes-folders-pane').getByRole('button', { name: /^New folder/ })).toBeVisible();
+    await expect(page.getByRole('button', { name: 'View options' })).toHaveCount(0);
     const deleted = page.getByTestId('notes-deleted-list');
     // Both went in one go, so their order is not fixed.
     await expect(deleted.locator('.notes-list-title')).toHaveCount(2);
@@ -603,6 +615,13 @@ test.describe('Notes and standalone Drive Markdown', () => {
     await expect(folders.getByRole('radio', { name: /^Work/ })).toBeDisabled();
     await expect(folders.getByRole('radio', { name: 'Old', exact: true })).toBeEnabled();
     await expect(move.getByRole('button', { name: 'Move', exact: true })).toBeDisabled();
+    // Nothing is picked yet, so Enter on a folder picks it and the second Enter moves.
+    await expect(folders.getByRole('radio', { checked: true })).toHaveCount(0);
+    await folders.getByRole('radio', { name: 'Old', exact: true }).focus();
+    await page.keyboard.press('Enter');
+    await expect(folders.getByRole('radio', { name: 'Old', exact: true })).toBeChecked();
+    await expect(move).toBeVisible();
+    await expect(path).toHaveText('Notes/Work/Plan.md');
     // Two clicks: the folder, then Move.
     await folders.getByText('Home', { exact: true }).click();
     await move.getByRole('button', { name: 'Move', exact: true }).click();
@@ -796,6 +815,7 @@ test.describe('Notes and standalone Drive Markdown', () => {
     await search.pressSequentially('zebra');
     const results = page.getByRole('region', { name: 'Notes search results' });
     await expect(results.getByRole('link', { name: 'Target', exact: true })).toBeVisible();
+    await expect(page.getByTestId('notes-list-pane').getByRole('heading', { level: 2 })).PLACEHOLDER
     await expect(list).toBeHidden();
     await expect(page.getByTestId('note-path')).toHaveText('Notes/Many/Note 01.md');
     expect(page.url().split('?')[0]).toBe(noteURL);

@@ -93,6 +93,8 @@ export function NotesPage({ userID, search }: { userID: string; search: NoteSear
   const view: NotesView = selectedFolder ? { kind: 'folder', folder: selectedFolder } : { kind: 'all' };
   const linkIn = selectedFolder ? selectedFolder.id : 'all';
   const createParent = deletedView ? undefined : selectedFolder ? (insideNotes ? selectedFolder : undefined) : root;
+  // New folder stays in the folders pane while Recently deleted shows, and makes a top-level folder.
+  const folderParent = deletedView ? root : createParent;
 
   const overlay = useShellState((state) => state.overlay);
   const { data: userPreferences } = useQuery(preferencesQuery(userID));
@@ -488,17 +490,18 @@ export function NotesPage({ userID, search }: { userID: string; search: NoteSear
       deletedSelected={deletedView} onDeleted={root ? () => showView('deleted') : undefined}
       today={(canWrite || readOnly) && root ? () => { setPickerOpen(false); today.mutate(); } : undefined}
       todayPending={today.isPending || indexing}
-      newFolderParent={canWrite ? createParent : undefined}
+      newFolderParent={canWrite ? folderParent : undefined}
       onFolderCreated={(folder) => {
         void refresh();
-        if (createParent) setOpenFolders((previous) => ({ ...previous, [createParent.id]: true }));
+        if (folderParent) setOpenFolders((previous) => ({ ...previous, [folderParent.id]: true }));
         showView(folder.id);
       }}
       tags={root && <TagBrowser userID={userID} selected={search.tag} onSelect={(tag) => updateSearch({ ...search, tag })} />}
       status={status} />
   );
 
-  const title = deletedView ? 'Recently deleted' : view.kind === 'all' ? 'All notes' : view.folder.name;
+  // While searching, the list shows results, not the selected folder's notes.
+  const title = deletedView ? 'Recently deleted' : searching ? 'Search' : view.kind === 'all' ? 'All notes' : view.folder.name;
   const count = view.kind === 'all' ? totalCount : counts.get(view.folder.id) ?? 0;
   const error = today.error ?? createNote.error ?? pin.error ?? dropMove.error ?? duplicate.error ?? prefs.error;
   const listPane = (
@@ -521,11 +524,11 @@ export function NotesPage({ userID, search }: { userID: string; search: NoteSear
         ) : (
           <h2 id="notes-list-heading" className="notes-list-heading"><bdi>{title}</bdi></h2>
         )}
-        {!deletedView && <span className="notes-list-count" aria-label={count === 1 ? '1 note' : `${count} notes`}>{count}</span>}
+        {!deletedView && !searching && <span className="notes-list-count" aria-label={count === 1 ? '1 note' : `${count} notes`}>{count}</span>}
         <div className="notes-list-actions">
           {canWrite && prefs.templatesFolderID && createParent && <IconButton icon={LayoutTemplate} label="New from template"
             onClick={() => setTemplateParent(createParent.id)} />}
-          <NotesViewMenu prefs={prefs} />
+          {!deletedView && <NotesViewMenu prefs={prefs} />}
           {canWrite && createParent && <IconButton icon={SquarePen} label="New note" data-testid="new-note-button"
             className="notes-new-button" disabled={createNote.isPending || indexing}
             onClick={() => createNote.mutate(createParent.id)} />}
