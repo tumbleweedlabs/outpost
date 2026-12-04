@@ -24,6 +24,8 @@ export interface NoteSearchParams {
   sort?: NoteSearchSort;
   /** What the note list shows: `all`, or a folder ID. Not part of the search itself. */
   in?: string;
+  /** On a phone, the folders screen in front of the list. */
+  view?: 'folders';
 }
 
 export function validateNoteSearch(search: Record<string, unknown>): NoteSearchParams {
@@ -35,6 +37,7 @@ export function validateNoteSearch(search: Record<string, unknown>): NoteSearchP
     out.sort = search.sort;
   }
   if (typeof search.in === 'string' && search.in) out.in = search.in;
+  if (search.view === 'folders') out.view = 'folders';
   return out;
 }
 
