@@ -1,10 +1,15 @@
+/*
+ * The audit log in plain words: each entry reads as what happened, who did
+ * it and to whom, and opens to show the raw record. Filters apply as they
+ * change. Exports keep the raw action codes.
+ */
 import { useInfiniteQuery } from '@tanstack/react-query';
-import { Download } from 'lucide-react';
+import { ChevronRight, Download } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { apiClient } from '../api/client';
 import { APIError, checkResponse, requireData } from '../api/result';
 import type { components } from '../api/schema';
-import { ActionError, Field, SelectField, submit, value } from '../account/controls';
+import { ActionError, Field, SelectField } from '../account/controls';
 import { DateTime } from '../account/pagination';
 import './audit.css';
 
@@ -17,7 +22,47 @@ interface AuditFilters {
   to: string;
 }
 
-const EMPTY_FILTERS: AuditFilters = { action: '', actor: '', from: '', to: '' };
+type When = 'any' | 'today' | '7' | '30' | 'custom';
+
+const actorPause = 350;
+
+const loopback = new Set(['::1', '127.0.0.1', '::ffff:127.0.0.1', 'localhost']);
+
+const targetWords: Record<string, string> = {
+  app_password: 'App password',
+  backup: 'Backup',
+  instance: 'This server',
+  invite: 'Invite',
+  job: 'Background job',
+  oauth_family: 'App sign-in',
+  search_index: 'Search',
+  session: 'Device',
+  share_link: 'Share link',
+  user: 'User',
+  workspace: 'User',
+};
+
+function isoDay(date: Date) {
+  const y = date.getFullYear();
+  const m = String(date.getMonth() + 1).padStart(2, '0');
+  const d = String(date.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
+function daysBack(days: number) {
+  const date = new Date();
+  date.setDate(date.getDate() - (days - 1));
+  return isoDay(date);
+}
+
+function rangeFor(when: When, custom: { from: string; to: string }) {
+  const today = isoDay(new Date());
+  if (when === 'today') return { from: today, to: today };
+  if (when === '7') return { from: daysBack(7), to: today };
+  if (when === '30') return { from: daysBack(30), to: today };
+  if (when === 'custom') return custom;
+  return { from: '', to: '' };
+}
 
 function buildExportURL(format: 'json' | 'csv', filters: AuditFilters, timezone: string, check = false): string {
   const params = new URLSearchParams({ format, timezone });
@@ -29,26 +74,41 @@ function buildExportURL(format: 'json' | 'csv', filters: AuditFilters, timezone:
   return `/api/v1/admin/audit-log/export?${params.toString()}`;
 }
 
-function formatTarget(entry: AuditEntry): string {
-  if (entry.target_type && entry.target_id) {
-    return `${entry.target_type}: ${entry.target_id}`;
+/** Who did it, in words. */
+export function actorName(entry: AuditEntry) {
+  switch (entry.actor_type) {
+    case 'cli': return 'Command line';
+    case 'env': return 'Server config';
+    case 'system': return 'Outpost';
+    case 'anonymous': return 'Someone not signed in';
+    default: return entry.actor_email ?? entry.actor_username ?? 'Deleted user';
   }
-  return entry.target_type || entry.target_id || '—';
 }
 
-function formatClientAddress(entry: AuditEntry): string {
-  if (entry.client_ip) return entry.client_ip;
-  if (entry.actor_type === 'cli' || entry.actor_type === 'env') return 'local';
-  return '—';
+/** What it was done to, in words, or nothing when that adds no information. */
+export function targetName(entry: AuditEntry) {
+  if (!entry.target_type) return entry.target_id ? 'Unknown' : '';
+  if (entry.target_type === 'user' || entry.target_type === 'workspace') {
+    return entry.target_name ?? (entry.target_id ? 'Deleted user' : '');
+  }
+  return targetWords[entry.target_type] ?? entry.target_type.replace(/_/gu, ' ');
+}
+
+/** Where the request came from, in words. */
+export function addressName(entry: AuditEntry) {
+  const address = entry.client_ip;
+  if (address) return loopback.has(address) || address.startsWith('127.') ? 'Local connection' : address;
+  if (entry.actor_type === 'cli' || entry.actor_type === 'env') return 'On the server';
+  return 'Not recorded';
 }
 
 export function AdminAudit({ userID }: { userID: string }) {
   const timezone = useMemo(() => Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC', []);
-  const [actionInput, setActionInput] = useState('');
+  const [action, setAction] = useState('');
   const [actorInput, setActorInput] = useState('');
-  const [fromInput, setFromInput] = useState('');
-  const [toInput, setToInput] = useState('');
-  const [filters, setFilters] = useState<AuditFilters>(EMPTY_FILTERS);
+  const [actor, setActor] = useState('');
+  const [when, setWhen] = useState<When>('any');
+  const [custom, setCustom] = useState({ from: '', to: '' });
   const [exportingFormat, setExportingFormat] = useState<'json' | 'csv' | null>(null);
   const [exportStatus, setExportStatus] = useState('');
   const [exportError, setExportError] = useState<Error | null>(null);
@@ -56,13 +116,30 @@ export function AdminAudit({ userID }: { userID: string }) {
 
   useEffect(() => () => exportRequest.current?.abort(), []);
 
-  const dateRangeError = useMemo(
-    () => (fromInput && toInput && fromInput > toInput ? new Error('From date must not be after To date.') : null),
-    [fromInput, toInput],
-  );
+  // The actor box waits for a pause in typing before it filters.
+  useEffect(() => {
+    const next = actorInput.trim();
+    if (next === actor) return;
+    const timer = window.setTimeout(() => setActor(next), actorPause);
+    return () => window.clearTimeout(timer);
+  }, [actorInput, actor]);
+
+  const range = rangeFor(when, custom);
+  const rangeError = range.from && range.to && range.from > range.to
+    ? new Error('The start date is after the end date.') : null;
+  const filters: AuditFilters = { action, actor, ...range };
+  // Export waits until the Who box has applied what was typed.
+  const actorPending = actorInput.trim() !== actor;
+  const filtered = Boolean(action || actorInput || when !== 'any');
+
+  useEffect(() => {
+    setExportStatus('');
+    setExportError(null);
+  }, [action, actor, range.from, range.to]);
 
   const query = useInfiniteQuery({
     queryKey: ['admin', 'audit-log', userID, timezone, filters],
+    enabled: !rangeError,
     initialPageParam: undefined as string | undefined,
     queryFn: async ({ pageParam, signal }) => requireData(await apiClient.GET('/api/v1/admin/audit-log', {
       signal,
@@ -78,28 +155,31 @@ export function AdminAudit({ userID }: { userID: string }) {
       },
     })),
     getNextPageParam: (page) => (page.has_more ? page.next_cursor ?? undefined : undefined),
+    placeholderData: (previous) => previous,
   });
   const items = useMemo(() => query.data?.pages.flatMap((page) => page.items ?? []) ?? [], [query.data]);
-  const list = { ...query, items };
+  const firstPage = query.data?.pages[0];
+  const retentionDays = firstPage?.retention_days ?? 90;
 
-  const retentionDays = list.data?.pages[0]?.retention_days ?? 90;
+  const actionOptions = useMemo(() => {
+    const labels = firstPage?.action_labels ?? {};
+    const codes = [...(firstPage?.actions ?? [])];
+    if (action && !codes.includes(action)) codes.push(action);
+    return codes
+      .map((code) => ({ code, label: labels[code] ?? code }))
+      .sort((a, b) => a.label.localeCompare(b.label));
+  }, [firstPage, action]);
 
-  const actions = useMemo(() => {
-    const known = list.data?.pages[0]?.actions ?? [];
-    if (actionInput && !known.includes(actionInput)) {
-      return [...known, actionInput].sort();
-    }
-    return known;
-  }, [list.data, actionInput]);
-
-  function applyFilters(next: AuditFilters) {
-    setFilters(next);
-    setExportStatus('');
-    setExportError(null);
+  function clear() {
+    setAction('');
+    setActorInput('');
+    setActor('');
+    setWhen('any');
+    setCustom({ from: '', to: '' });
   }
 
   async function exportEntries(format: 'json' | 'csv') {
-    if (exportRequest.current || dateRangeError) return;
+    if (exportRequest.current || rangeError || actorPending) return;
     const controller = new AbortController();
     exportRequest.current = controller;
     setExportingFormat(format);
@@ -139,218 +219,145 @@ export function AdminAudit({ userID }: { userID: string }) {
     <div className="admin-audit" data-testid="admin-audit">
       <section className="admin-audit-panel" aria-labelledby="audit-title">
         <div className="admin-audit-header">
-          <div className="admin-audit-heading">
-            <h2 id="audit-title">Audit log</h2>
-          </div>
+          <h2 id="audit-title">Audit log</h2>
           <div className="admin-audit-export">
-            <button
-              type="button"
-              className="secondary-button"
-              disabled={exportingFormat !== null || dateRangeError !== null}
-              onClick={() => void exportEntries('json')}
-            >
-              <Download size={14} aria-hidden="true" />
-              {exportingFormat === 'json' ? 'Exporting JSON…' : 'Export JSON'}
-            </button>
-            <button
-              type="button"
-              className="secondary-button"
-              disabled={exportingFormat !== null || dateRangeError !== null}
-              onClick={() => void exportEntries('csv')}
-            >
-              <Download size={14} aria-hidden="true" />
-              {exportingFormat === 'csv' ? 'Exporting CSV…' : 'Export CSV'}
-            </button>
+            {(['csv', 'json'] as const).map((format) => (
+              <button key={format} type="button" className="secondary-button"
+                disabled={exportingFormat !== null || rangeError !== null || actorPending}
+                onClick={() => void exportEntries(format)}>
+                <Download size={14} aria-hidden="true" />
+                {exportingFormat === format ? `Exporting ${format.toUpperCase()}…` : `Export ${format.toUpperCase()}`}
+              </button>
+            ))}
           </div>
         </div>
 
         <p className="muted">
-          Read-only record of security and administration events, newest first. Entries older than {retentionDays} days
-          are pruned automatically.
+          Sign-ins and admin changes, newest first. Entries older than {retentionDays} days are removed. Open an entry
+          for its full record.
         </p>
 
         <search aria-label="Filter audit log">
-          <form
-            className="admin-audit-filter-form"
-            method="get"
-            onSubmit={submit((form) => {
-              const next: AuditFilters = {
-                action: value(form, 'audit_action'),
-                actor: value(form, 'audit_actor').trim(),
-                from: value(form, 'audit_from'),
-                to: value(form, 'audit_to'),
-              };
-              setActionInput(next.action);
-              setActorInput(next.actor);
-              setFromInput(next.from);
-              setToInput(next.to);
-              if (next.from && next.to && next.from > next.to) return;
-              applyFilters(next);
-            })}
-          >
-            <SelectField
-              label="Action"
-              name="audit_action"
-              value={actionInput}
-              onChange={(event) => {
-                const nextAction = event.currentTarget.value;
-                setActionInput(nextAction);
-                if (!fromInput || !toInput || fromInput <= toInput) {
-                  applyFilters({
-                    action: nextAction,
-                    actor: actorInput.trim(),
-                    from: fromInput,
-                    to: toInput,
-                  });
-                }
-              }}
-            >
-              <option value="">All actions</option>
-              {actions.map((action) => <option key={action} value={action}>{action}</option>)}
+          <form className="admin-audit-filters" onSubmit={(event) => event.preventDefault()}>
+            <SelectField label="What happened" name="audit_action" value={action}
+              onChange={(event) => setAction(event.currentTarget.value)}>
+              <option value="">Everything</option>
+              {actionOptions.map(({ code, label }) => <option key={code} value={code}>{label}</option>)}
             </SelectField>
-            <Field
-              label="Actor"
-              name="audit_actor"
-              type="search"
-              value={actorInput}
+            <Field label="Who" name="audit_actor" type="search" value={actorInput} placeholder="Name or email"
               onChange={(event) => setActorInput(event.currentTarget.value)}
-              autoComplete="off"
-              autoCorrect="off"
-              autoCapitalize="none"
-              spellCheck={false}
-              hint="User email, username, ID, or cli"
-            />
-            <Field
-              label="From date"
-              name="audit_from"
-              type="date"
-              value={fromInput}
-              max={toInput || undefined}
-              onChange={(event) => {
-                const nextFrom = event.currentTarget.value;
-                setFromInput(nextFrom);
-                if (!nextFrom || !toInput || nextFrom <= toInput) {
-                  applyFilters({
-                    action: actionInput,
-                    actor: actorInput.trim(),
-                    from: nextFrom,
-                    to: toInput,
-                  });
-                }
-              }}
-            />
-            <Field
-              label="To date"
-              name="audit_to"
-              type="date"
-              value={toInput}
-              min={fromInput || undefined}
-              onChange={(event) => {
-                const nextTo = event.currentTarget.value;
-                setToInput(nextTo);
-                if (!fromInput || !nextTo || fromInput <= nextTo) {
-                  applyFilters({
-                    action: actionInput,
-                    actor: actorInput.trim(),
-                    from: fromInput,
-                    to: nextTo,
-                  });
-                }
-              }}
-            />
-            <div className="admin-audit-filter-actions">
-              <button type="submit" className="primary-button">Apply filters</button>
-              <button
-                type="button"
-                className="secondary-button"
-                onClick={() => {
-                  setActionInput('');
-                  setActorInput('');
-                  setFromInput('');
-                  setToInput('');
-                  applyFilters(EMPTY_FILTERS);
-                }}
-              >
-                Clear
-              </button>
-            </div>
+              onKeyDown={(event) => { if (event.key === 'Enter') setActor(actorInput.trim()); }}
+              autoComplete="off" autoCorrect="off" autoCapitalize="none" spellCheck={false} />
+            <SelectField label="When" name="audit_when" value={when}
+              onChange={(event) => setWhen(event.currentTarget.value as When)}>
+              <option value="any">Any time</option>
+              <option value="today">Today</option>
+              <option value="7">Last 7 days</option>
+              <option value="30">Last 30 days</option>
+              <option value="custom">Choose dates…</option>
+            </SelectField>
+            {when === 'custom' && (
+              <>
+                <Field label="From" name="audit_from" type="date" value={custom.from} max={custom.to || undefined}
+                  onChange={(event) => setCustom({ ...custom, from: event.currentTarget.value })} />
+                <Field label="To" name="audit_to" type="date" value={custom.to} min={custom.from || undefined}
+                  onChange={(event) => setCustom({ ...custom, to: event.currentTarget.value })} />
+              </>
+            )}
+            {filtered && (
+              <button type="button" className="text-button admin-audit-clear" onClick={clear}>Clear filters</button>
+            )}
           </form>
         </search>
 
-        <ActionError error={dateRangeError} />
-        <ActionError error={list.error} />
+        <ActionError error={rangeError} />
+        <ActionError error={query.error} />
         <ActionError error={exportError} />
-        {list.error && !list.items.length && (
+        {query.error && !items.length && (
           <div>
-            <button type="button" className="secondary-button" onClick={() => void list.refetch()}>
-              Retry
-            </button>
+            <button type="button" className="secondary-button" onClick={() => void query.refetch()}>Retry</button>
           </div>
         )}
 
-        <div
-          className="admin-audit-table-wrap"
-          tabIndex={0}
-          role="region"
-          aria-labelledby="audit-title"
-        >
-          <table className="admin-audit-table">
-            <caption>Instance security and administration audit log</caption>
-            <thead>
-              <tr>
-                <th scope="col">Time</th>
-                <th scope="col">Actor</th>
-                <th scope="col">Action</th>
-                <th scope="col">Target</th>
-                <th scope="col">Client address</th>
-              </tr>
-            </thead>
-            <tbody>
-              {list.isPending ? (
-                <tr>
-                  <td colSpan={5} className="muted">Loading audit entries…</td>
-                </tr>
-              ) : list.items.length === 0 ? (
-                <tr>
-                  <td colSpan={5} className="muted">No audit entries match the current filters.</td>
-                </tr>
-              ) : list.items.map((entry) => (
-                <tr key={entry.id}>
-                  <th scope="row"><DateTime value={entry.created_at} /></th>
-                  <td data-label="Actor" className="admin-audit-actor">
-                    {entry.actor_type === 'cli' || entry.actor_type === 'env' || entry.actor_type === 'system'
-                      ? <span className="admin-audit-actor-cli">{entry.actor_id}</span>
-                      : entry.actor_email
-                        ? <span title={entry.actor_id}>{entry.actor_email}</span>
-                        : entry.actor_id}
-                  </td>
-                  <td data-label="Action" className="admin-audit-action">{entry.action}</td>
-                  <td data-label="Target" className="admin-audit-target">{formatTarget(entry)}</td>
-                  <td data-label="Client address" className="admin-audit-ip">{formatClientAddress(entry)}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
+        {query.isPending && !rangeError ? (
+          <p className="muted">Loading the audit log…</p>
+        ) : items.length === 0 && !query.error ? (
+          <p className="admin-audit-empty muted">{filtered ? 'Nothing matches these filters.' : 'Nothing has been recorded yet.'}</p>
+        ) : (
+          <ol className="admin-audit-list" aria-label="Audit log entries" aria-busy={query.isFetching || undefined}>
+            {items.map((entry) => <AuditRow key={entry.id} entry={entry} />)}
+          </ol>
+        )}
 
         <div className="admin-audit-footer">
-          <span>
-            {list.isPending
-              ? 'Loading…'
-              : `Showing ${list.items.length} ${list.items.length === 1 ? 'entry' : 'entries'}`}
-          </span>
-          <button
-            type="button"
-            className="secondary-button"
-            disabled={!list.hasNextPage || list.isFetchingNextPage}
-            onClick={() => void list.fetchNextPage()}
-          >
-            {list.isFetchingNextPage ? 'Loading…' : 'Load more'}
-          </button>
+          <span>{query.isPending ? '' : `Showing ${items.length} ${items.length === 1 ? 'entry' : 'entries'}`}</span>
+          {query.hasNextPage && (
+            <button type="button" className="secondary-button" disabled={query.isFetchingNextPage}
+              onClick={() => void query.fetchNextPage()}>
+              {query.isFetchingNextPage ? 'Loading…' : 'Show more'}
+            </button>
+          )}
         </div>
 
         <p role="status" className={exportStatus ? 'muted' : 'sr-only'}>{exportStatus}</p>
       </section>
     </div>
+  );
+}
+
+function AuditRow({ entry }: { entry: AuditEntry }) {
+  const who = actorName(entry);
+  const target = targetName(entry);
+  const showTarget = target && entry.target_type !== 'instance' && entry.target_id !== entry.actor_id;
+  const metadata = entry.metadata && typeof entry.metadata === 'object' ? Object.entries(entry.metadata) : [];
+  return (
+    <li>
+      <details className="admin-audit-entry" data-testid="audit-entry">
+        <summary>
+          <ChevronRight size={16} aria-hidden="true" className="admin-audit-chevron" />
+          <span className="admin-audit-what">
+            <strong>{entry.action_label}</strong>
+            <span className="muted">{who}{showTarget ? ` → ${target}` : ''}</span>
+          </span>
+          <span className="admin-audit-when muted"><DateTime value={entry.created_at} /></span>
+        </summary>
+        <dl className="admin-audit-record">
+          <dt>Action code</dt>
+          <dd><code>{entry.action}</code></dd>
+          <dt>Done by</dt>
+          <dd>
+            {who}
+            {entry.actor_type === 'user' && <> · <code>{entry.actor_id}</code></>}
+          </dd>
+          {(entry.target_type || entry.target_id) && (
+            <>
+              <dt>Done to</dt>
+              <dd>
+                {target}
+                {entry.target_id && <> · <code>{entry.target_id}</code></>}
+              </dd>
+            </>
+          )}
+          <dt>From</dt>
+          <dd>
+            {addressName(entry)}
+            {entry.client_ip && addressName(entry) !== entry.client_ip && <> · <code>{entry.client_ip}</code></>}
+          </dd>
+          {metadata.length > 0 && (
+            <>
+              <dt>Details</dt>
+              <dd>
+                <ul className="admin-audit-metadata">
+                  {metadata.map(([key, value]) => (
+                    <li key={key}><span className="muted">{key.replace(/_/gu, ' ')}:</span>{' '}
+                      <code>{typeof value === 'string' ? value : JSON.stringify(value)}</code></li>
+                  ))}
+                </ul>
+              </dd>
+            </>
+          )}
+        </dl>
+      </details>
+    </li>
   );
 }

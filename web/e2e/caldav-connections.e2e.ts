@@ -1,4 +1,4 @@
-import { expect, post, test } from './instance';
+import { expect, openAddCalendarAccount, openCalendarConnection, openSyncInstanceSettings, post, test } from './instance';
 
 // The smoke Instance cannot reach a real CalDAV provider, so discovery is
 // answered by a page route. Connecting, listing, the sidebar and Safe
@@ -9,8 +9,10 @@ test('connects a CalDAV account from Settings, shows its calendars, and disconne
     password: 'outpost CalDAV connect password',
   });
   await page.goto('/settings/sync-dav');
+  await expect(page).toHaveURL(/\/settings\/calendar-contacts$/);
 
   // Admin: a provider OAuth application keeps its client secret server-side.
+  await openSyncInstanceSettings(page);
   const oauth = page.getByRole('region', { name: 'Provider sign-in (OAuth)' });
   await oauth.getByRole('button', { name: 'Add OAuth application' }).click();
   await oauth.getByLabel('Authorization URL').fill('https://login.fastmail.example/authorize');
@@ -22,7 +24,8 @@ test('connects a CalDAV account from Settings, shows its calendars, and disconne
   await expect(oauth.getByRole('list', { name: 'OAuth applications' })).toContainText('Fastmail · Fastmail · Client secret saved');
   await expect(page.getByText('smoke client secret')).toHaveCount(0);
 
-  const accounts = page.getByRole('form', { name: 'Connect an account' });
+  const dialog = await openAddCalendarAccount(page);
+  const accounts = dialog.getByRole('form', { name: 'Connect an account' });
   await expect(accounts.getByText(/app-specific password/)).toBeVisible();
   await accounts.getByRole('radio', { name: 'Fastmail', exact: true }).check();
   await expect(accounts.getByRole('radio', { name: 'Sign in with Fastmail' })).toBeVisible();
@@ -50,9 +53,10 @@ test('connects a CalDAV account from Settings, shows its calendars, and disconne
   await expect(picker.getByText('read only on the provider')).toBeVisible();
   await picker.getByRole('checkbox', { name: /Holidays/ }).uncheck();
   await picker.getByRole('button', { name: 'Connect account' }).click();
-  await expect(page.getByText('Account connected. First sync queued.')).toBeVisible();
+  await expect(page.getByTestId('toast').filter({ hasText: 'Connected jane@example.test' })).toBeVisible();
+  await expect(dialog).toHaveCount(0);
 
-  const card = page.getByRole('article', { name: 'caldav.example.invalid · jane@example.test' });
+  const card = await openCalendarConnection(page, 'caldav.example.invalid · jane@example.test');
   await expect(card.getByRole('list', { name: /Calendars in/ })).toContainText('Home · Following');
   // The fixture host does not exist, so the first sync reports an error.
   await expect(card.getByRole('status').first()).toContainText('Sync failed');
@@ -258,7 +262,7 @@ test('connects a CalDAV account from Settings, shows its calendars, and disconne
   // The real backend has not seen the provider grant write access yet.
   await expect(page.getByText('Read only · Following')).toBeVisible();
 
-  await page.goto('/settings/sync-dav');
+  await openCalendarConnection(page, 'caldav.example.invalid · jane@example.test');
   // A background refresh of the count (the event stream reconnecting, the
   // window regaining focus) leaves the choice open; the backend still checks
   // the count it is sent. The route lets the first count through and holds
@@ -282,8 +286,10 @@ test('connects a CalDAV account from Settings, shows its calendars, and disconne
     await recountHeld;
     await dialog.getByRole('radio', { name: 'Keep as local Calendars' }).check();
     await dialog.getByRole('button', { name: 'Disconnect' }).click();
-    await expect(page.getByText('Kept 0 events as local Calendars.')).toBeVisible();
+    await expect(page.getByTestId('toast').filter({ hasText: 'Kept 0 events as local Calendars.' })).toBeVisible();
     await expect(card).toHaveCount(0);
+    await expect(page).toHaveURL(/\/settings\/calendar-contacts$/);
+    await expect(page.getByTestId('sync-empty')).toBeVisible();
   } finally {
     releaseRecounts();
     await page.unrouteAll({ behavior: 'wait' });
@@ -307,7 +313,7 @@ test('follows a provider Address Book as a read-only copy that Contacts can be c
       { href: server + 'addressbooks/jane/old/', name: 'Old friends' },
     ],
   } }));
-  const accounts = page.getByRole('form', { name: 'Connect an account' });
+  const accounts = (await openAddCalendarAccount(page)).getByRole('form', { name: 'Connect an account' });
   await accounts.getByRole('radio', { name: 'Other CalDAV server', exact: true }).check();
   await accounts.getByLabel('Server URL').fill(server);
   await accounts.getByLabel('Username').fill('jane@example.test');
@@ -318,9 +324,9 @@ test('follows a provider Address Book as a read-only copy that Contacts can be c
   await picker.getByRole('group', { name: 'Calendars to follow' }).getByRole('checkbox', { name: /Home/ }).uncheck();
   await picker.getByRole('group', { name: 'Address Books to follow' }).getByRole('checkbox', { name: /Old friends/ }).uncheck();
   await picker.getByRole('button', { name: 'Connect account' }).click();
-  await expect(page.getByText('Account connected. First sync queued.')).toBeVisible();
+  await expect(page.getByTestId('toast').filter({ hasText: 'Connected jane@example.test' })).toBeVisible();
 
-  const card = page.getByRole('article', { name: 'dav.example.invalid · jane@example.test' });
+  const card = await openCalendarConnection(page, 'dav.example.invalid · jane@example.test');
   await expect(card.getByRole('list', { name: /Address Books in/ })).toContainText('People · Following');
   // Unchecked collections are listed again after the first successful sync.
   await expect(card.getByRole('list', { name: /Calendars in/ })).toHaveCount(0);
@@ -353,13 +359,13 @@ test('follows a provider Address Book as a read-only copy that Contacts can be c
   await copy.getByRole('button', { name: 'Copy Contacts' }).click();
   await expect(page.getByText('Copied 1 Contact to Mine.')).toBeVisible();
 
-  await page.goto('/settings/sync-dav');
+  await openCalendarConnection(page, 'dav.example.invalid · jane@example.test');
   await card.getByRole('button', { name: 'Disconnect' }).click();
   const dialog = page.getByRole('dialog', { name: /Disconnect/ });
   await expect(dialog).toContainText('0 contacts affected');
   await dialog.getByRole('radio', { name: 'Keep as local Address Books' }).check();
   await dialog.getByRole('button', { name: 'Disconnect' }).click();
-  await expect(page.getByText('Kept 0 contacts as local Address Books.')).toBeVisible();
+  await expect(page.getByTestId('toast').filter({ hasText: 'Kept 0 contacts as local Address Books.' })).toBeVisible();
   const kept = await (await context.request.get('/api/v1/address-books')).json() as { items: { name: string; writable: boolean }[] };
   expect(kept.items.find(({ name }) => name === 'People')).toMatchObject({ writable: true });
 });
@@ -433,14 +439,14 @@ test('shows a followed Address Book to native DAV clients only after the User tu
   await page.route('**/api/v1/sync/connections/caldav/discover', (route) => route.fulfill({ json: {
     address_books: [{ href: server + 'addressbooks/jane/people/', name: 'People' }],
   } }));
-  const accounts = page.getByRole('form', { name: 'Connect an account' });
+  const accounts = (await openAddCalendarAccount(page)).getByRole('form', { name: 'Connect an account' });
   await accounts.getByRole('radio', { name: 'Other CalDAV server', exact: true }).check();
   await accounts.getByLabel('Server URL').fill(server);
   await accounts.getByLabel('Username').fill('jane@example.test');
   await accounts.getByLabel('App password').fill('provider app password');
   await accounts.getByRole('button', { name: 'Find calendars and address books' }).click();
   await page.getByRole('form', { name: 'Found 0 calendars and 1 address book' }).getByRole('button', { name: 'Connect account' }).click();
-  await expect(page.getByText('Account connected. First sync queued.')).toBeVisible();
+  await expect(page.getByTestId('toast').filter({ hasText: 'Connected jane@example.test' })).toBeVisible();
 
   const books = await (await context.request.get('/api/v1/address-books')).json() as { items: { name: string; slug: string }[] };
   const slug = books.items.find(({ name }) => name === 'People')!.slug;
@@ -449,14 +455,16 @@ test('shows a followed Address Book to native DAV clients only after the User tu
   expect(await listed()).not.toContain(people);
   expect((await native(people, { method: 'PROPFIND', headers: { Depth: '0' } })).status).toBe(404);
 
-  const card = page.getByRole('article', { name: 'dav.example.invalid · jane@example.test' });
-  const settingsSwitch = card.getByRole('switch', { name: 'Show People to DAV clients' });
-  await expect(settingsSwitch).not.toBeChecked();
-  const setup = page.getByRole('region', { name: 'DAV client setup' });
+  const setup = page.getByRole('region', { name: 'Use on other devices' });
   await setup.getByText('Collection URLs for clients that ask for one').click();
   await expect(setup.getByRole('textbox', { name: 'Address Book URL for People' })).toHaveCount(0);
+  const card = await openCalendarConnection(page, 'dav.example.invalid · jane@example.test');
+  const settingsSwitch = card.getByRole('switch', { name: 'Show People to DAV clients' });
+  await expect(settingsSwitch).not.toBeChecked();
   await settingsSwitch.check();
   await expect(settingsSwitch).toBeChecked();
+  await page.getByTestId('sync-back').click();
+  await setup.getByText('Collection URLs for clients that ask for one').click();
   await expect(setup.getByRole('textbox', { name: 'Address Book URL for People' })).toHaveValue(contacts_home_url + slug + '/');
   expect(await listed()).toContain(people);
   // The provider offered no writes, so native clients get a read-only book.
@@ -481,6 +489,6 @@ test('shows a followed Address Book to native DAV clients only after the User tu
   await page.keyboard.press('Escape');
   expect(await listed()).not.toContain(people);
   expect((await native(people, { method: 'PROPFIND', headers: { Depth: '0' } })).status).toBe(404);
-  await page.goto('/settings/sync-dav');
+  await openCalendarConnection(page, 'dav.example.invalid · jane@example.test');
   await expect(card.getByRole('switch', { name: 'Show People to DAV clients' })).not.toBeChecked();
 });

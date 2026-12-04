@@ -1,146 +1,294 @@
+/*
+ * General and Sign-in & security settings as rows. On/off and pick-one
+ * settings save as soon as they change; typed values open a small dialog.
+ * Both pages read and write the same /admin/settings resource.
+ */
+import { Link } from '@tanstack/react-router';
 import { useQueryClient, useSuspenseQuery } from '@tanstack/react-query';
-import { useState } from 'react';
+import { useId, useState } from 'react';
 import { apiClient } from '../api/client';
 import { instanceQuery } from '../api/queries';
 import { requireData } from '../api/result';
 import type { components } from '../api/schema';
-import { ActionError, Field, SelectField, submit, SubmitButton, useAction, value } from '../account/controls';
+import { ActionError, Field, useAction } from '../account/controls';
 import { useStepUp } from '../account/step-up';
+import { ConfirmDialog } from '../components/ui/confirm-dialog';
+import { showToast } from '../components/ui/toast';
+import { EditButton, EditSettingDialog, SettingRow, SettingRows } from './setting-rows';
 
 type Patch = components['schemas']['GeneralSettingsPatch'];
 type Setting = components['schemas']['GeneralSetting'];
 
-const lifetimes = [
-  ['session_idle_days', 'Session idle lifetime (days)'],
-  ['session_max_days', 'Session maximum lifetime (days)'],
-  ['refresh_idle_days', 'Refresh token idle lifetime (days)'],
-  ['refresh_max_days', 'Refresh token maximum lifetime (days)'],
-] as const;
+const endpoint = '/api/v1/admin/settings' as const;
 
-const readOnlyLabels: Record<string, string> = {
-  'server.public_url': 'Public URL',
-  'api.docs_enabled': 'API documentation',
-  'auth.login_mode': 'Login mode',
-};
-
-function lockHint(setting?: Setting) {
-  if (setting?.managed_by_config) return 'Managed by config';
-  if (setting?.locked) return 'Read only';
-  return undefined;
-}
-
-export function General({ userID }: { userID: string }) {
-  const endpoint = '/api/v1/admin/settings' as const;
+/** The settings, a saver that asks for the admin's identity first, and row helpers. */
+function useGeneralSettings(userID: string) {
   const queryKey = ['admin', 'general', userID];
   const queryClient = useQueryClient();
+  const stepUp = useStepUp();
   const { data } = useSuspenseQuery({
     queryKey, queryFn: async ({ signal }) => requireData(await apiClient.GET(endpoint, { signal })),
   });
   const settings = new Map(data.settings?.map((setting) => [setting.key, setting]));
+  const save = (patch: Patch) => stepUp(async () => {
+    const updated = requireData(await apiClient.PATCH(endpoint, { body: patch }));
+    await queryClient.cancelQueries({ queryKey });
+    queryClient.setQueryData(queryKey, updated);
+    await queryClient.invalidateQueries({ queryKey: instanceQuery.queryKey });
+    await queryClient.invalidateQueries({ queryKey: ['capabilities'] });
+    await queryClient.invalidateQueries({ queryKey: ['shares'] });
+    if (patch.mail_remote_image_proxy !== undefined) {
+      // Messages built under the old image setting are fetched again.
+      await queryClient.invalidateQueries({ predicate: ({ queryKey: key }) => key[0] === 'mail' && key[2] === 'message-html' });
+    }
+  });
+  return { settings, save };
+}
+
+/** Whether the admin can change a setting here. */
+const editable = (setting?: Setting) => Boolean(setting && !setting.locked && !setting.managed_by_config);
+const badges = (setting?: Setting) => ({ managed: Boolean(setting?.managed_by_config), restart: Boolean(setting?.restart_required) });
+
+const loginModes: Record<string, string> = {
+  built_in: 'Password',
+  hybrid: 'Password or single sign-on',
+  oidc_only: 'Single sign-on only',
+};
+
+export function General({ userID }: { userID: string }) {
+  const { settings, save } = useGeneralSettings(userID);
+  const [dialog, setDialog] = useState<'name' | 'lifetime'>();
   const name = settings.get('instance.name');
   const sharesEnabled = settings.get('shares.enabled');
   const shareLifetime = settings.get('shares.max_lifetime_hours');
   const imageProxy = settings.get('mail.remote_image_proxy');
-  const registration = settings.get('auth.registration_mode');
-  const storage = settings.get('storage.local_root');
-  const action = useAction();
-  const stepUp = useStepUp();
-  const [saved, setSaved] = useState(false);
-  const editable = [name, sharesEnabled, shareLifetime, imageProxy, registration, storage, ...lifetimes.map(([key]) => settings.get('auth.' + key))]
-    .some((setting) => setting && !setting.locked && !setting.managed_by_config);
+  const publicURL = settings.get('server.public_url');
+  const docs = settings.get('api.docs_enabled');
+  const loginMode = settings.get('auth.login_mode');
 
   return (
-    <section className="settings-group" aria-labelledby="general-title" data-testid="admin-general">
-      <h2 id="general-title">General settings</h2>
-      <form key={data.etag} className="account-form" method="post" aria-labelledby="general-title" onSubmit={submit((form) => {
-        setSaved(false);
-        const patch: Patch = {};
-        const instanceName = value(form, 'instance_name').trim();
-        const mode = value(form, 'registration_mode');
-        const storageRoot = value(form, 'storage_local_root');
-        const sharesChoice = value(form, 'shares_enabled');
-        if (form.has('storage_local_root') && storageRoot !== storage?.value) patch.storage_local_root = storageRoot;
-        if (form.has('instance_name') && instanceName !== name?.value) patch.instance_name = instanceName;
-        if ((sharesChoice === 'enabled' || sharesChoice === 'paused') && (sharesChoice === 'enabled') !== Boolean(sharesEnabled?.value)) {
-          patch.shares_enabled = sharesChoice === 'enabled';
-        }
-        const maxShareHours = Number(value(form, 'shares_max_lifetime_hours'));
-        if (form.has('shares_max_lifetime_hours') && maxShareHours !== shareLifetime?.value) {
-          patch.shares_max_lifetime_hours = maxShareHours;
-        }
-        const proxyChoice = value(form, 'mail_remote_image_proxy');
-        if ((proxyChoice === 'proxy' || proxyChoice === 'direct') && (proxyChoice === 'proxy') !== Boolean(imageProxy?.value)) {
-          patch.mail_remote_image_proxy = proxyChoice === 'proxy';
-        }
-        if ((mode === 'open' || mode === 'invite_only') && mode !== registration?.value) patch.registration_mode = mode;
-        for (const [key] of lifetimes) {
-          const days = Number(value(form, key));
-          if (form.has(key) && days !== settings.get('auth.' + key)?.value) patch[key] = days;
-        }
-        if (!Object.keys(patch).length) return;
-        void action.run(() => stepUp(async () => {
-          const updated = requireData(await apiClient.PATCH(endpoint, { body: patch }));
-          await queryClient.cancelQueries({ queryKey });
-          queryClient.setQueryData(queryKey, updated);
-          await queryClient.invalidateQueries({ queryKey: instanceQuery.queryKey });
-          await queryClient.invalidateQueries({ queryKey: ['capabilities'] });
-          await queryClient.invalidateQueries({ queryKey: ['shares'] });
-          if (patch.mail_remote_image_proxy !== undefined) {
-            // Messages built under the old image setting are fetched again.
-            await queryClient.invalidateQueries({ predicate: ({ queryKey: key }) => key[0] === 'mail' && key[2] === 'message-html' });
-          }
-          setSaved(true);
-        }));
-      })}>
-        {name && <Field label="Instance name" name="instance_name" defaultValue={String(name.value)}
-          disabled={Boolean(lockHint(name))} hint={lockHint(name)} maxLength={128} required />}
-        {sharesEnabled && <SelectField label="Share Links" name="shares_enabled"
-          defaultValue={sharesEnabled.value ? 'enabled' : 'paused'}
-          disabled={Boolean(lockHint(sharesEnabled))}
-          hint={lockHint(sharesEnabled) ?? 'Pausing blocks new Share Links and makes existing links unavailable until resumed.'}>
-          <option value="enabled">Enabled</option>
-          <option value="paused">Paused (Instance-wide)</option>
-        </SelectField>}
-        {shareLifetime && <Field label="Maximum Share Link lifetime (hours)" name="shares_max_lifetime_hours"
-          type="number" min={0} step={1} required defaultValue={String(shareLifetime.value)}
-          disabled={Boolean(lockHint(shareLifetime))}
-          hint={lockHint(shareLifetime) ?? 'Use 0 for no limit. The maximum applies from the time a link is created or edited.'} />}
-        {imageProxy && <SelectField label="Remote images in mail" name="mail_remote_image_proxy"
-          defaultValue={imageProxy.value ? 'proxy' : 'direct'}
-          disabled={Boolean(lockHint(imageProxy))}
-          hint={lockHint(imageProxy) ?? 'When someone loads the images in a message, the proxy fetches them for them, so senders never see their IP address or browser. Without it, images come straight from the sender’s servers, with no referrer.'}>
-          <option value="proxy">Load through the image proxy</option>
-          <option value="direct">Load straight from the sender</option>
-        </SelectField>}
-        {registration && <SelectField label="Registration" name="registration_mode" defaultValue={String(registration.value)}
-          disabled={Boolean(lockHint(registration))} hint={lockHint(registration)}>
-          <option value="invite_only">Invite only</option>
-          <option value="open">Open registration</option>
-        </SelectField>}
-        {lifetimes.map(([key, label]) => {
-          const setting = settings.get('auth.' + key);
-          return setting && <Field key={key} label={label} name={key} type="number" min={1} required
-            defaultValue={String(setting.value)} disabled={Boolean(lockHint(setting))} hint={lockHint(setting)} />;
-        })}
-        {storage && <Field label="Local storage directory" name="storage_local_root" maxLength={4096} defaultValue={String(storage.value)}
-          disabled={Boolean(lockHint(storage))}
-          hint={lockHint(storage) ?? 'An absolute path. Leave blank to use the Instance data directory. Changes apply after restart.'} />}
-        {editable && <SubmitButton pending={action.pending}>Save general settings</SubmitButton>}
-        <ActionError error={action.error} />
-        {saved && <p role="status">General settings saved.</p>}
-      </form>
-      <dl className="profile-details">
-        {Object.entries(readOnlyLabels).map(([key, label]) => {
-          const setting = settings.get(key);
-          return setting && <div key={key}>
-            <dt>{label}</dt>
-            <dd>{typeof setting.value === 'boolean' ? (setting.value ? 'Enabled' : 'Disabled') : String(setting.value)}
-              {setting.managed_by_config && <small className="config-lock">Managed by config</small>}
-              {key === 'auth.login_mode' && !setting.managed_by_config && <small className="config-lock">Edit under Sign-in &amp; security</small>}
-            </dd>
-          </div>;
-        })}
-      </dl>
-    </section>
+    <div className="admin-settings-page" data-testid="admin-general">
+      <SettingRows title="Server" testID="admin-general-server">
+        {name && <SettingRow label="Name" value={String(name.value)} {...badges(name)}
+          hint="Shown in the browser tab, on sign-in and in emails."
+          action={editable(name) && <EditButton label="Name" onClick={() => setDialog('name')} />} />}
+        {publicURL && <SettingRow label="Address" testID="public-url-row" value={String(publicURL.value) || 'Not set'} managed={publicURL.managed_by_config} />}
+        {loginMode && <SettingRow label="Sign-in method" value={loginModes[String(loginMode.value)] ?? String(loginMode.value)}
+          managed={loginMode.managed_by_config}
+          action={!loginMode.managed_by_config && <Link className="secondary-button" to="/admin/sign-in">Change</Link>} />}
+        {docs && <SettingRow label="API documentation" value={docs.value ? 'Published at /api/docs' : 'Off'} managed={docs.managed_by_config} />}
+      </SettingRows>
+
+      <SettingRows title="Sharing" testID="admin-general-sharing">
+        {sharesEnabled && <SettingRow label="Share links" {...badges(sharesEnabled)}
+          value={sharesEnabled.value ? 'On' : 'Paused. Existing links do not open.'}
+          action={editable(sharesEnabled) && <SharesSwitch on={Boolean(sharesEnabled.value)} save={save} />} />}
+        {shareLifetime && <SettingRow label="Share links expire after" testID="share-lifetime-row" {...badges(shareLifetime)}
+          value={hoursText(Number(shareLifetime.value))}
+          hint="The longest a new or edited link can stay open."
+          action={editable(shareLifetime) && <EditButton label="Share link expiry" onClick={() => setDialog('lifetime')} />} />}
+      </SettingRows>
+
+      {imageProxy && (
+        <SettingRows title="Mail" testID="admin-general-mail">
+          <SettingRow label="Pictures in messages" {...badges(imageProxy)}
+            value={editable(imageProxy)
+              ? <InstantSelect label="Pictures in messages" testID="mail_remote_image_proxy" value={imageProxy.value ? 'proxy' : 'direct'}
+                  options={[['proxy', 'Load through Outpost'], ['direct', 'Load from the sender']]}
+                  save={(next) => save({ mail_remote_image_proxy: next === 'proxy' })} saved="Picture loading updated" />
+              : imageProxy.value ? 'Load through Outpost' : 'Load from the sender'}
+            hint={imageProxy.value
+              ? 'Senders never see the reader’s IP address or browser.'
+              : 'Pictures come straight from the sender’s servers, which can see the reader’s IP address.'} />
+        </SettingRows>
+      )}
+
+      {dialog === 'name' && name && (
+        <EditSettingDialog title="Server name" testID="instance-name-dialog" close={() => setDialog(undefined)}
+          save={async (form) => {
+            const next = String(form.get('instance_name') ?? '').trim();
+            if (next === name.value) return;
+            await save({ instance_name: next });
+            showToast({ message: 'Name saved' });
+          }}>
+          <Field label="Name" name="instance_name" defaultValue={String(name.value)} maxLength={128} required autoFocus />
+        </EditSettingDialog>
+      )}
+      {dialog === 'lifetime' && shareLifetime && (
+        <LifetimeDialog hours={Number(shareLifetime.value)} close={() => setDialog(undefined)}
+          save={async (hours) => {
+            await save({ shares_max_lifetime_hours: hours });
+            showToast({ message: 'Share link expiry saved' });
+          }} />
+      )}
+    </div>
   );
+}
+
+/** Registration and sessions, shown above single sign-on. */
+export function SignInSettings({ userID }: { userID: string }) {
+  const { settings, save } = useGeneralSettings(userID);
+  const [editing, setEditing] = useState(false);
+  const registration = settings.get('auth.registration_mode');
+  const keys = ['session_idle_days', 'session_max_days', 'refresh_idle_days', 'refresh_max_days'] as const;
+  const lifetimes = keys.map((key) => settings.get('auth.' + key));
+  const [sessionIdle, sessionMax] = lifetimes;
+  const lifetimeEditable = lifetimes.some(editable);
+
+  return (
+    <>
+      <SettingRows title="Accounts and sessions" testID="admin-sign-in-settings">
+        {registration && <SettingRow label="Who can sign up" {...badges(registration)}
+          value={editable(registration)
+            ? <InstantSelect label="Who can sign up" testID="registration_mode" value={String(registration.value)}
+                options={[['invite_only', 'Only people you invite'], ['open', 'Anyone with the address']]}
+                save={(next) => save({ registration_mode: next as Patch['registration_mode'] })} saved="Sign-up setting updated" />
+            : registration.value === 'open' ? 'Anyone with the address' : 'Only people you invite'} />}
+        {sessionIdle && sessionMax && <SettingRow label="Browser sign-in" testID="session-lifetime-row"
+          managed={lifetimes.every((setting) => setting?.managed_by_config)}
+          restart={lifetimes.some((setting) => setting?.restart_required)}
+          value={<>Sign out after {days(Number(sessionIdle.value))} idle<br />Always sign out after {days(Number(sessionMax.value))}</>}
+          action={lifetimeEditable && <EditButton label="Sign-in lifetime" onClick={() => setEditing(true)} />} />}
+      </SettingRows>
+      {editing && (
+        <EditSettingDialog title="How long people stay signed in" testID="session-lifetime-dialog" close={() => setEditing(false)}
+          save={async (form) => {
+            const patch: Patch = {};
+            keys.forEach((key, index) => {
+              const next = Number(form.get(key));
+              if (form.has(key) && editable(lifetimes[index]) && next !== lifetimes[index]?.value) patch[key] = next;
+            });
+            if (!Object.keys(patch).length) return;
+            await save(patch);
+            showToast({ message: 'Sign-in lifetime saved' });
+          }}>
+          <DaysField label="Sign out after this many days idle" name="session_idle_days" setting={sessionIdle} />
+          <DaysField label="Always sign out after this many days" name="session_max_days" setting={sessionMax} />
+          <details className="admin-setting-details">
+            <summary>Advanced: phone and desktop apps</summary>
+            <p className="muted">Apps such as mail and calendar clients renew their sign-in in the background.</p>
+            <DaysField label="Apps sign out after this many days idle" name="refresh_idle_days" setting={lifetimes[2]} />
+            <DaysField label="Apps always sign out after this many days" name="refresh_max_days" setting={lifetimes[3]} />
+          </details>
+        </EditSettingDialog>
+      )}
+    </>
+  );
+}
+
+function DaysField({ label, name, setting }: { label: string; name: string; setting?: Setting }) {
+  if (!setting) return null;
+  const locked = !editable(setting);
+  return <Field label={label} name={name} type="number" min={1} step={1} required={!locked} disabled={locked}
+    defaultValue={String(setting.value)} hint={setting.managed_by_config ? 'Managed by config' : undefined} />;
+}
+
+/** A pick-one setting that saves as soon as it changes. */
+function InstantSelect({ label, testID, value, options, save, saved }: {
+  label: string;
+  testID: string;
+  value: string;
+  options: [string, string][];
+  save: (next: string) => Promise<unknown>;
+  saved: string;
+}) {
+  const action = useAction();
+  const [shown, setShown] = useState(value);
+  return (
+    <span className="admin-instant">
+      <select aria-label={label} data-testid={testID} value={action.pending ? shown : value} disabled={action.pending}
+        onChange={(event) => {
+          const next = event.currentTarget.value;
+          setShown(next);
+          void action.run(async () => {
+            await save(next);
+            showToast({ message: saved });
+          });
+        }}>
+        {options.map(([option, text]) => <option key={option} value={option}>{text}</option>)}
+      </select>
+      <ActionError error={action.error} />
+    </span>
+  );
+}
+
+function SharesSwitch({ on, save }: { on: boolean; save: (patch: Patch) => Promise<unknown> }) {
+  const action = useAction();
+  const [confirming, setConfirming] = useState(false);
+  const errorID = useId();
+  const turnOn = () => void action.run(async () => {
+    await save({ shares_enabled: true });
+    showToast({ message: 'Share links are on' });
+  });
+  return (
+    <>
+      <label className="admin-switch">
+        <input type="checkbox" role="switch" checked={on} disabled={action.pending} aria-describedby={errorID}
+          onChange={(event) => (event.currentTarget.checked ? turnOn() : setConfirming(true))} />
+        <span className="sr-only">Share links</span>
+      </label>
+      <span id={errorID}><ActionError error={action.error} /></span>
+      {confirming && (
+        <ConfirmDialog title="Pause all share links?" confirmLabel="Pause share links" destructive
+          message={<p>Every existing share link stops opening, and nobody can make new ones. Links work again when you turn sharing back on.</p>}
+          onConfirm={async () => {
+            await save({ shares_enabled: false });
+            showToast({ message: 'Share links paused', action: { label: 'Undo', run: turnOn } });
+          }}
+          close={() => setConfirming(false)} />
+      )}
+    </>
+  );
+}
+
+const presets = [[0, 'No limit'], [24, '1 day'], [168, '7 days'], [720, '30 days']] as const;
+
+function LifetimeDialog({ hours, close, save }: { hours: number; close: () => void; save: (hours: number) => Promise<void> }) {
+  const preset = presets.some(([value]) => value === hours);
+  const [choice, setChoice] = useState(preset ? String(hours) : 'custom');
+  const startDays = hours % 24 === 0;
+  return (
+    <EditSettingDialog title="Share links expire after" testID="share-lifetime-dialog" close={close}
+      save={async (form) => {
+        let next = Number(choice);
+        if (choice === 'custom') {
+          const amount = Number(form.get('amount'));
+          next = Math.round(form.get('unit') === 'days' ? amount * 24 : amount);
+        }
+        if (next !== hours) await save(next);
+      }}>
+      <fieldset className="admin-choices">
+        <legend className="sr-only">Share links expire after</legend>
+        {[...presets.map(([value, text]) => [String(value), text] as const), ['custom', 'Custom'] as const].map(([value, text]) => (
+          <label key={value} className="check-field">
+            <input type="radio" name="choice" value={value} checked={choice === value} onChange={() => setChoice(value)} />
+            <span>{text}</span>
+          </label>
+        ))}
+      </fieldset>
+      {choice === 'custom' && (
+        <div className="admin-size-inputs">
+          <label className="sr-only" htmlFor="share-lifetime-amount">Amount</label>
+          <input id="share-lifetime-amount" name="amount" type="number" min={1} step={1} required autoFocus
+            defaultValue={hours > 0 ? String(startDays ? hours / 24 : hours) : '14'} />
+          <select name="unit" aria-label="Unit" defaultValue={hours > 0 && !startDays ? 'hours' : 'days'}>
+            <option value="hours">hours</option>
+            <option value="days">days</option>
+          </select>
+        </div>
+      )}
+      <p className="muted">Links already made keep their expiry until someone edits them.</p>
+    </EditSettingDialog>
+  );
+}
+
+function days(count: number) {
+  return count === 1 ? '1 day' : `${count} days`;
+}
+
+/** Hours in plain words: whole days when they divide evenly. */
+export function hoursText(hours: number) {
+  if (hours <= 0) return 'No limit';
+  if (hours % 24 === 0) return days(hours / 24);
+  return hours === 1 ? '1 hour' : `${hours} hours`;
 }

@@ -4,12 +4,15 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { apiClient } from '../api/client';
 import { requireData } from '../api/result';
 import type { components, operations } from '../api/schema';
+import type { MailAccount } from './api';
+import type { MailSelection } from './unified-nav';
 import { IconButton } from '../components/ui/icon-button';
 import { Popover } from '../components/ui/popover';
 import { HighlightedTextView } from '../drive/search';
 import { checkOnClick, keepTextOnShift, RowCheckbox, type RowSelection } from './triage';
 import { MailRemoteSearch } from './remote-search';
 import { MailListEnd } from './list-end';
+import { formatShortDate } from './format';
 import './search.css';
 
 export type MailSearchHit = components['schemas']['MailSearchHit'];
@@ -65,6 +68,65 @@ function hasOperator(query: string, operator: string): boolean {
   return queryTokens(query).some((token) => token.toLowerCase() === operator);
 }
 
+const filterOperators = new Set<string>([...popoverFilters, anywhereFilter].map(({ operator }) => operator));
+
+/**
+ * Splits the query into what the User typed and the filters in use. The
+ * filters show as chips, never as text in the box. Each filter is removed
+ * with the one space before it, so the text keeps a trailing space as typed.
+ */
+export function splitMailQuery(query: string): { text: string; filters: string[] } {
+  const filters: string[] = [];
+  let text = '';
+  let last = 0;
+  for (const match of query.matchAll(/"[^"]*"|\S+/g)) {
+    const token = match[0].toLowerCase();
+    if (!filterOperators.has(token)) continue;
+    const start = match.index > last && /\s/.test(query[match.index - 1] ?? '') ? match.index - 1 : match.index;
+    text += query.slice(last, start);
+    last = match.index + match[0].length;
+    if (!filters.includes(token)) filters.push(token);
+  }
+  text += query.slice(last);
+  return { text: text.trimStart(), filters };
+}
+
+function joinMailQuery(text: string, filters: string[]): string {
+  if (filters.length === 0) return text;
+  return text ? `${text} ${filters.join(' ')}` : filters.join(' ');
+}
+
+/**
+ * True when the query is only Unread, Flagged or Has attachment, with nothing
+ * typed: the list then stays on the folder it shows.
+ */
+export function isFilterOnlyQuery(query: string): boolean {
+  const { text, filters } = splitMailQuery(query);
+  return text.trim() === '' && filters.length > 0 && !filters.includes(anywhereFilter.operator);
+}
+
+/**
+ * The search operators that keep a filter on the list the User is looking
+ * at: '' for All Mail, which every search already covers, and null for
+ * Snoozed and Scheduled, which search cannot name.
+ */
+export function mailListScope(selection: MailSelection, accounts: MailAccount[]): string | null {
+  if (selection.kind === 'folder') return `folder:${selection.id}`;
+  if (selection.kind === 'scheduled') return null;
+  switch (selection.id) {
+    case 'all_inboxes': {
+      const included = accounts.filter((a) => a.include_in_all_inboxes);
+      const narrowed = included.length > 0 && included.length < accounts.length;
+      return ['in:inbox', ...(narrowed ? included.map((a) => `account:${a.id}`) : [])].join(' ');
+    }
+    case 'flagged': return 'is:flagged';
+    case 'drafts': return 'in:drafts';
+    case 'sent': return 'in:sent';
+    case 'all_mail': return '';
+    default: return null;
+  }
+}
+
 function toggleOperator(query: string, operator: string): string {
   if (hasOperator(query, operator)) {
     return queryTokens(query).filter((token) => token.toLowerCase() !== operator).join(' ');
@@ -113,6 +175,8 @@ export type MailSearchState = ReturnType<typeof useMailSearch>;
  */
 export function MailSearchBox({ value, onChange }: { value: string; onChange: (value: string) => void }) {
   const input = useRef<HTMLInputElement>(null);
+  const { text, filters } = splitMailQuery(value);
+  const setText = (next: string) => onChange(joinMailQuery(next, filters));
   return (
     <search aria-label="Search mail" className="mail-search">
       <form
@@ -120,7 +184,7 @@ export function MailSearchBox({ value, onChange }: { value: string; onChange: (v
         onKeyDown={(event) => {
           if (event.key !== 'Escape' || event.nativeEvent.isComposing) return;
           event.preventDefault();
-          if (value) onChange('');
+          if (text) setText('');
           else input.current?.blur();
         }}
       >
@@ -133,23 +197,23 @@ export function MailSearchBox({ value, onChange }: { value: string; onChange: (v
             data-testid="pillar-filter"
             type="search"
             name="q"
-            placeholder="Search mail"
+            placeholder="Search"
             maxLength={1024}
             autoComplete="off"
             autoCorrect="off"
             autoCapitalize="none"
             spellCheck={false}
             enterKeyHint="search"
-            value={value}
-            onChange={(event) => onChange(event.currentTarget.value)}
+            value={text}
+            onChange={(event) => setText(event.currentTarget.value)}
           />
-          {value && (
+          {text && (
             <button
               type="button"
               className="mail-search-clear"
               aria-label="Clear search"
               onClick={() => {
-                onChange('');
+                setText('');
                 input.current?.focus();
               }}
             >
@@ -167,7 +231,7 @@ export function MailSearchBox({ value, onChange }: { value: string; onChange: (v
  * and Spam while a search is running.
  */
 export function MailFilterButton({ value, onChange }: { value: string; onChange: (value: string) => void }) {
-  const searching = value.trim() !== '';
+  const searching = splitMailQuery(value).text.trim() !== '' || hasOperator(value, anywhereFilter.operator);
   const options = searching ? [...popoverFilters, anywhereFilter] : popoverFilters;
   const set = options.filter(({ operator }) => hasOperator(value, operator)).length;
   return (
@@ -176,7 +240,15 @@ export function MailFilterButton({ value, onChange }: { value: string; onChange:
       testID="mail-filter"
       className="mail-filter-popover"
       align="end"
-      trigger={<IconButton icon={ListFilter} label="Filter" className="mail-filter-trigger" data-active={set > 0 || undefined} />}
+      trigger={(
+        <IconButton
+          icon={ListFilter}
+          label="Filter"
+          aria-description={set > 0 ? (set === 1 ? '1 filter in use' : `${set} filters in use`) : undefined}
+          className="mail-filter-trigger"
+          data-active={set > 0 || undefined}
+        />
+      )}
     >
       <fieldset className="mail-filter-options">
         <legend className="sr-only">Search filters</legend>
@@ -224,18 +296,15 @@ function senderLabel(hit: MailSearchHit): string {
   return hit.from?.name?.trim() || hit.from?.address?.trim() || 'Unknown sender';
 }
 
-function shortDate(iso: string): string {
-  const date = new Date(iso);
-  if (!iso || Number.isNaN(date.getTime())) return iso;
-  const sameYear = date.getFullYear() === new Date().getFullYear();
-  return new Intl.DateTimeFormat(undefined, sameYear
-    ? { month: 'short', day: 'numeric' }
-    : { year: 'numeric', month: 'short', day: 'numeric' }).format(date);
-}
-
 /** The Email search results that replace the message list while a search is active. */
-export function MailSearchResults({ search, selectedID, checked, onSelect }: {
+export function MailSearchResults({ search, scope = 'all', selectedID, checked, onSelect }: {
   search: MailSearchState;
+  /**
+   * 'list' when filters narrow the list on screen, so rows leave out their
+   * folder; 'all mail' when filters had to widen to all mail, which the count
+   * says; 'all' for a typed search.
+   */
+  scope?: 'list' | 'all mail' | 'all';
   selectedID: string | null;
   checked?: RowSelection;
   onSelect: (id: string) => void;
@@ -252,10 +321,15 @@ export function MailSearchResults({ search, selectedID, checked, onSelect }: {
   return (
     <div className="mail-message-list-scroll" data-testid="mail-search-results">
       {hits.length === 0
-        ? <div className="mail-list-empty" role="status"><p>No messages match this search.</p></div>
+        ? (
+          <div className="mail-list-empty" role="status">
+            <p>{scope === 'list' ? 'No messages here match these filters.' : 'No messages match this search.'}</p>
+          </div>
+        )
         : (
           <p className="mail-search-count" role="status">
             {total === 1 ? '1 matching message' : `${total ?? hits.length} matching messages`}
+            {scope === 'all mail' && ' in all mail'}
           </p>
         )}
       {hits.length > 0 && (
@@ -294,7 +368,7 @@ export function MailSearchResults({ search, selectedID, checked, onSelect }: {
                   <span className="mail-row-meta">
                     {hit.is_flagged && <Star size={13} className="mail-flag-icon" aria-label="Flagged" />}
                     {hit.has_attachments && <Paperclip size={13} aria-label="Has attachment" />}
-                    <time dateTime={hit.received_at}>{shortDate(hit.received_at)}</time>
+                    <time dateTime={hit.received_at}>{formatShortDate(hit.received_at)}</time>
                   </span>
                 </span>
                 <span className="mail-row-subject">
@@ -305,7 +379,7 @@ export function MailSearchResults({ search, selectedID, checked, onSelect }: {
                 {hit.excerpt
                   ? <span className="mail-row-snippet"><bdi><HighlightedTextView value={hit.excerpt} /></bdi></span>
                   : hit.snippet && <span className="mail-row-snippet">{hit.snippet}</span>}
-                {hit.folder_name && <span className="mail-search-folder"><bdi>{hit.folder_name}</bdi></span>}
+                {hit.folder_name && scope !== 'list' && <span className="mail-search-folder"><bdi>{hit.folder_name}</bdi></span>}
               </button>
             </li>
           ))}

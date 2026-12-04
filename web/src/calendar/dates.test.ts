@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest';
-import { compactTimeRange, eventRange, createCalendarClock, layoutDayStrips, layoutTimedEvents, scheduleEvents, visibleDays, type CalendarEvent, type CalendarResource } from './dates';
+import { compactTimeRange, eventRange, createCalendarClock, layoutDayStrips, layoutTimedEvents, scheduleEvents, stepDate, visibleDays, type CalendarEvent, type CalendarResource } from './dates';
 
 const calendar: CalendarResource = {
   id: 'personal', name: 'Personal', slug: 'personal', color: '#3b82f6', hidden: false, dav_exposed: true, read_only: false, order: 0, etag: '1',
@@ -33,6 +33,12 @@ it('ends all-day strips before the exclusive end date on a Monday-starting week'
   expect(days[0]).toBe('2027-03-15');
   expect(layoutDayStrips(scheduled, days).map(({ start, end }) => [start, end])).toEqual([[0, 1]]);
   expect(scheduled[1]?.lastDay).toBe('2027-03-16');
+});
+
+it('shows three days from the chosen date and steps by three', () => {
+  expect(visibleDays('2027-02-27', '3day', 'sunday')).toEqual(['2027-02-27', '2027-02-28', '2027-03-01']);
+  expect(stepDate('2027-02-27', '3day', 1)).toBe('2027-03-02');
+  expect(stepDate('2027-02-27', '3day', -1)).toBe('2027-02-24');
 });
 
 it('projects absolute times across DST while keeping floating times and dates unchanged', () => {

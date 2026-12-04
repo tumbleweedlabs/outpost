@@ -19,6 +19,20 @@
   min-width: 0;
   overflow: auto;
 }
+/* On desktop an Undo toast sits over the card pane, clear of the list, so
+   it never covers the row it is about. Activity and a docked compose window
+   keep the shared placement (toast.css). */
+@supports (anchor-name: --a) {
+  @media (width >= 768px) {
+    .contacts-detail { anchor-name: --contacts-detail; }
+    :root:has(.contacts-detail):not(:has(.upload-tray, .compose-sheet:popover-open)) .toast-viewport {
+      position-anchor: --contacts-detail;
+      inset-inline: calc(anchor(left) + 1rem) calc(anchor(right) + 1rem);
+      inline-size: auto;
+      max-inline-size: 26rem;
+    }
+  }
+}
 .contacts-list {
   display: flex;
   flex-direction: column;
@@ -398,9 +412,14 @@
   flex-wrap: wrap;
   gap: .375rem;
 }
-.contacts-search-filters select {
-  flex: 1 1 9rem;
+/* Each filter is as wide as its choice, so its text never runs under the chevron. */
+.contacts-surface .contacts-search-filters select {
+  flex: 0 1 auto;
+  field-sizing: content;
+  inline-size: auto;
   min-inline-size: 0;
+  max-inline-size: 100%;
+  padding-inline-end: 1.75rem;
 }
 .contacts-search-status {
   margin: 0;
@@ -421,6 +440,21 @@
   margin: 0;
 }
 /* Results look like the list's own rows. */
+/* Each part gives way in proportion to its length, so a long company never
+   pushes what matched out of view. */
+.contacts-hit-line {
+  display: flex;
+}
+.contacts-hit-part {
+  flex: 0 1 auto;
+  min-inline-size: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.contacts-hit-separator {
+  flex: none;
+  white-space: pre;
+}
 .contacts-hits {
   display: grid;
   margin: 0;
@@ -565,11 +599,21 @@
   background: var(--accent);
   color: var(--accent-fg);
 }
+/* The count row and the selection bar that replaces it are one height, so
+   nothing below moves when selection starts or ends. On a phone it fits
+   44px touch targets. */
+.contacts-surface {
+  --contacts-bar-height: 2.25rem;
+}
+@media (width < 768px), (pointer: coarse) {
+  .contacts-surface { --contacts-bar-height: 2.75rem; }
+}
 .contacts-list-meta {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: .5rem;
+  block-size: var(--contacts-bar-height);
   margin-block-end: .25rem;
   font-size: .8125rem;
   color: var(--text-muted);
@@ -844,6 +888,10 @@
 .contact-edit-remove {
   grid-area: remove;
 }
+/* Beside a one-line field the × sits on the field's middle. */
+.contact-edit-row:not([data-kind="ADR"], [data-kind="NOTE"]) > .contact-edit-remove {
+  align-self: center;
+}
 .contact-edit-address {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -927,11 +975,12 @@
     flex-wrap: nowrap;
     align-items: center;
     gap: .125rem;
-    min-block-size: 2.5rem;
+    block-size: var(--contacts-bar-height);
     margin-block-end: .25rem;
     padding-inline: .75rem .25rem;
-    border: 1px solid var(--selection-border);
     border-radius: .75rem;
+    /* An inset ring, not a border, so the buttons get the bar's full height. */
+    box-shadow: inset 0 0 0 1px var(--selection-border);
     background: var(--selection-bg);
   }
   .contact-bulk-bar > p[role="status"] {
@@ -948,6 +997,9 @@
     min-height: 2rem;
     padding-inline: .375rem;
   }
+  .contacts-surface .contact-bulk-bar .ui-icon-button, .contacts-surface .contact-bulk-done {
+    max-block-size: 100%;
+  }
   .contacts-surface .contact-bulk-bar .ui-icon-button[data-tone="danger"]:not(:disabled) {
     color: var(--status-err);
   }
@@ -960,9 +1012,10 @@
     font-weight: 600;
     color: var(--accent-text);
   }
-  @media (pointer: coarse) {
+  @media (width < 768px), (pointer: coarse) {
     .contacts-surface .contact-bulk-bar .ui-icon-button {
       min-width: 44px;
+      min-height: 44px;
     }
   }
 }

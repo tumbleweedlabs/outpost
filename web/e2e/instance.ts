@@ -1,3 +1,4 @@
+import { createHmac } from 'node:crypto';
 import { execFile, spawn } from 'node:child_process';
 import { request } from 'node:http';
 import { createServer } from 'node:https';
@@ -595,4 +596,68 @@ export async function openAdminUser(page: Page, email: string) {
   await page.getByTestId('admin-user-row').filter({ hasText: email }).getByRole('link').click();
   await expect(sheet).toContainText(email);
   return sheet;
+}
+
+/**
+ * Opens Settings -> Calendar & contacts and its Add account dialog (from the
+ * empty state or the Add menu).
+ */
+export async function openAddCalendarAccount(page: Page) {
+  await openSyncAdd(page, 'Account…', 'Add account');
+  return page.getByRole('dialog', { name: 'Add account' });
+}
+
+/** Opens Settings -> Calendar & contacts' Subscribe to a calendar dialog. */
+export async function openSubscribeToCalendar(page: Page) {
+  await openSyncAdd(page, 'Calendar subscription…', 'Subscribe to a calendar');
+  return page.getByRole('dialog', { name: 'Subscribe to a calendar' });
+}
+
+async function openSyncAdd(page: Page, menuItem: string, emptyButton: string) {
+  if (!new URL(page.url()).pathname.endsWith('/settings/calendar-contacts')) await page.goto('/settings/calendar-contacts');
+  const menu = page.getByTestId('sync-add');
+  const empty = page.getByTestId('sync-empty').getByRole('button', { name: emptyButton });
+  await expect(menu.or(empty)).toBeVisible();
+  if (await menu.isVisible()) {
+    await menu.click();
+    await page.getByRole('menuitem', { name: menuItem }).click();
+  } else {
+    await empty.click();
+  }
+}
+
+/** Opens one account or subscription's page under Settings -> Calendar & contacts. */
+export async function openCalendarConnection(page: Page, name: string) {
+  if (!new URL(page.url()).pathname.endsWith('/settings/calendar-contacts')) await page.goto('/settings/calendar-contacts');
+  await page.getByRole('link', { name, exact: true }).click();
+  const article = page.getByRole('article', { name, exact: true });
+  await expect(article).toBeVisible();
+  return article;
+}
+
+/** Opens the Admin-only Instance settings on Settings -> Calendar & contacts. */
+export async function openSyncInstanceSettings(page: Page) {
+  const admin = page.getByTestId('sync-admin');
+  if (!(await admin.evaluate((element) => (element as HTMLDetailsElement).open))) await admin.locator('summary').click();
+  return admin;
+}
+
+// Outpost accepts the adjacent time steps. Use the next step for login so the
+// enrollment code isn't reused and the smoke never has to wait for a rollover.
+export const timeStep = () => Math.floor(Date.now() / 30_000);
+
+/** A TOTP code for an unpadded base32 secret at a 30-second step. */
+export function totp(secret: string, step: number) {
+  const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
+  const bits = Array.from(secret, (char) => {
+    const digit = alphabet.indexOf(char);
+    if (digit < 0) throw new Error('Expected an unpadded base32 enrollment secret');
+    return digit.toString(2).padStart(5, '0');
+  }).join('');
+  const key = Buffer.from((bits.match(/.{8}/g) ?? []).map((byte) => parseInt(byte, 2)));
+  const counter = Buffer.alloc(8);
+  counter.writeBigUInt64BE(BigInt(step));
+  const digest = createHmac('sha1', key).update(counter).digest();
+  const offset = digest.readUInt8(digest.length - 1) & 15;
+  return ((digest.readUInt32BE(offset) & 0x7fff_ffff) % 1_000_000).toString().padStart(6, '0');
 }
