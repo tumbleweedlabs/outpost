@@ -2,10 +2,12 @@
 
 A spec is built on a spec branch and lands on `master` as one PR
 ([ADR-0024](../adr/0024-specs-build-on-a-spec-branch-and-land-as-one-pr.md)).
-Pushing to a spec branch runs no CI. Opening a PR to `master` starts the two
-required checks, `go` and `contract`, on GitHub-hosted runners, and every push
-to the PR runs them again. The `Protect master` ruleset requires a PR with
-those two checks, forbids force-pushes and deletion, and lets the repository admin role bypass it for
+Pushing to a spec branch runs no CI. The two required checks, `go` and
+`contract`, run on the Mac in a Linux container: `make ci-local` tests the
+pushed commit merged with `origin/master` and posts both checks on it
+(`scripts/ci-local`). Nothing runs them on GitHub by itself, so every push to
+a PR needs another `make ci-local`. The `Protect master` ruleset requires a
+PR with those two checks, forbids force-pushes and deletion, and lets the repository admin role bypass it for
 [docs pushed straight to `master`](#straight-to-master).
 
 In the commands below, `<spec branch>` is the name on the spec issue's
@@ -26,7 +28,7 @@ A draft, or a PR whose checks are still running, belongs to the session that
 opened it: leave it alone. A PR is stuck when a check failed
 ([Failed checks](#failed-checks)) or it is `DIRTY`, which means it conflicts
 with `master` ([Resolve a conflict](#resolve-a-conflict)).
-Two sessions pushing to one PR restart each other's CI, so when you can't
+Two sessions pushing to one PR undo each other's checks, so when you can't
 tell whether a session is still working on a stuck PR, ask the user before
 you push to it.
 
@@ -244,22 +246,17 @@ user reviews the work in the live Instance first and may add tickets.
    Then run the whole-spec `/code-review` against `origin/master`, unless it
    already ran and no ticket has gone onto the branch since. Fix its findings
    before the next step.
-2. Run the full [local preflight](../../README.md#local-verification),
-   `make check-new-tests BASE=origin/master`, and one `make test-loaded`.
-   `make test-loaded` runs the whole Go suite and every Chromium scenario
-   while every processor core is kept busy, so a test that only passes on
-   an idle machine fails here. Run it by itself, with no other build or
-   test going. A failure found here costs
-   nothing; one found in CI costs a 25-minute pass on metered runners. And
-   remember CI builds only what you commit and push. If the spec touches
-   sync or DAV server code (`internal/providersync`, `internal/sync`,
-   `internal/dav`), also run `make test-interop`, or add the `interop` label
-   when you open the PR in step 4 so GitHub runs it. `make check-new-tests`
-   can report PASS for an `interop`-tagged test without running it, so
+2. Run `make check-new-tests BASE=origin/master`, which stresses every test
+   the branch added or changed, then commit and push the spec branch.
+   `make ci-local` in step 4 is the full test run, in a Linux container
+   with every core busy, on exactly what you pushed. If the spec touches sync, DAV server or mail code
+   (`internal/providersync`, `internal/sync`, `internal/dav`,
+   `internal/mail`), add the `interop` label when you open the PR so GitHub
+   runs `make test-interop`, or run it here. `make check-new-tests` can
+   report PASS for an `interop`-tagged test without running it, so
    `make test-interop` is the check for those tests.
-3. Check `master` once more. The preflight takes long enough for `master`
-   to move, and CI will test your branch merged with whatever `master` is
-   when the PR opens:
+3. Check `master` once more. `make ci-local` tests your branch merged with
+   whatever `origin/master` is when it starts:
 
    ```sh
    git fetch origin
@@ -270,21 +267,28 @@ user reviews the work in the live Instance first and may add tickets.
    again as in step 1 and rerun the checks that merge affects. If another
    code PR to `master` is open, let it merge first when you can, then do the
    same: see [When two code PRs overlap](#when-two-code-prs-overlap).
-4. Push the spec branch and open the PR against `master`. Its body has one
+4. Open the PR against `master` and run `make ci-local` in the spec
+   worktree. Its body has one
    `Closes #<ticket>` line for each ticket on the branch (the open sub-issues
    labeled `on-spec-branch`), and `Closes #<spec>` when every ticket of the
    spec is on it. If the spec has tickets still to build, write
-   `Part of #<spec>` instead. Opening the PR starts `go` and `contract`.
+   `Part of #<spec>` instead. `make ci-local` posts `go` and `contract` as
+   pending, runs every job in a Linux container (about 10 minutes; the
+   first run on a new Go, Node or Playwright version also builds the
+   container image), then posts each check green or red. Docker must be
+   running: `colima start` (the VM has 10 cores and 24 GB). Run it by
+   itself, with no other build or test going.
 5. Arm auto-merge: `gh pr merge <n> -R tumbleweedlabs/outpost --auto --merge
    --delete-branch`. Passing `-R` keeps `gh` from switching the worktree to
    `master`, which is checked out elsewhere. A merge commit keeps the reviewed
    commits reachable from `master`; leave squash and rebase unused.
-6. Watch the PR until it merges (in T3 Code, `watch_pull_request`). The
-   work behind each check runs as several jobs side by side: `go-vet`,
-   `go-rest` and four `go-app` slices of `internal/app` behind `go`, and
-   `contract-checks` and three `e2e` slices of the Chromium scenarios behind
-   `contract`. `go` and `contract` themselves only report whether every job
-   behind them passed, so read the failing job, not the check. Act when:
+6. Read the summary `make ci-local` prints. The work behind each check runs
+   as several jobs side by side: `go-vet`, `go-rest` and six `go-app` slices
+   of `internal/app` behind `go`, and `contract-checks` and `e2e` (every
+   Chromium scenario) behind `contract`. It prints the end of each failing
+   job's log, and keeps every log in `~/.cache/outpost-ci-local/<commit>-<time>/`.
+   When both are green, watch the PR until it merges (in T3 Code,
+   `watch_pull_request`). Act when:
    - a check fails → see [Failed checks](#failed-checks);
    - GitHub reports a conflict with `master` → see
      [Resolve a conflict](#resolve-a-conflict).
@@ -353,16 +357,17 @@ tests `master` after a merge; that risk is accepted.
   `git -c rerere.enabled=false merge origin/master`.
   [Renumber a migration](#renumber-a-migration) if both added one, regenerate
   contracts if the merge touched them, recheck what the merge affects, and
-  push. The push starts `go` and `contract` again and auto-merge stays armed.
+  push, then run `make ci-local` again. Auto-merge stays armed.
   The update earns no new critic review.
 - **Both have already merged**: run the checks on `master` once with
-  `gh workflow run ci.yml -R tumbleweedlabs/outpost --ref master`, and fix a
-  failure on the fixes branch.
+  `make ci-local COMMIT=origin/master`, and fix a failure on the fixes
+  branch.
 
 ## Resolve a conflict
 
-GitHub will not merge a PR that conflicts with `master`, and starts no CI run
-on it until the conflict is gone. It reports the conflict as `DIRTY`:
+GitHub will not merge a PR that conflicts with `master`, and `make ci-local`
+stops on a commit that doesn't merge cleanly with `origin/master`. GitHub
+reports the conflict as `DIRTY`:
 
 ```sh
 gh pr view <n> -R tumbleweedlabs/outpost --json mergeStateStatus --jq .mergeStateStatus
@@ -410,17 +415,25 @@ itself once the checks are green.
 
 - **`TestMigrationNumbersUniqueAndContiguous` failed**: `master` took one of
   your migration numbers first → [Renumber a migration](#renumber-a-migration).
-- **A test failed**: reproduce it locally with the focused test. If it fails,
-  fix it on the PR branch and push. If it passes locally, rerun the failed job
-  once with `gh run rerun <run-id> --failed -R tumbleweedlabs/outpost`. A test
-  that passes on the rerun is flaky: open a `Flaky test: <package>.<Test>`
-  issue labeled `bug` and `needs-triage` with the failing output and the run
-  link, or comment on the one that exists. If it fails again, treat it as a
-  real failure that your machine doesn't show.
-- **No test failed** (a lost runner, a failed setup step): rerun the failed
-  job. If GitHub reports an outage, or that the account is out of Actions
-  minutes (hosted runners are metered for this private repository), stop and
-  tell the user. Leave the PR open.
+- **A test failed**: reproduce it with the focused test. If it fails, fix it
+  on the PR branch, push and run `make ci-local` again. If it passes, run
+  `make ci-local` once more. A test that passes on that run is flaky: open a
+  `Flaky test: <package>.<Test>` issue labeled `bug` and `needs-triage` with
+  the failing output from the job's log, or comment on the one that exists.
+  If it fails again, treat it as a real failure. A test that fails only in
+  the container usually depends on Linux: run it there with
+  `docker run --rm -it <image> bash`, using the image name `make ci-local`
+  printed when it built it.
+- **No test failed** (Docker stopped, a failed setup step, the image would
+  not build): fix that and run `make ci-local` again. A run that stops early
+  posts both checks as `error`.
+- **The Mac can't run it** (away from it, Docker broken): merge
+  `origin/master` into the branch and push, because a run started by hand
+  tests the branch as it is. Then start the same jobs on GitHub's runners
+  with `gh workflow run ci.yml -R tumbleweedlabs/outpost --ref <branch>`.
+  Its last job posts `go` and `contract` as statuses on the branch's head
+  commit. GitHub bills every minute of it, about 100 runner-minutes a run,
+  so ask the user first.
 
 ## Recovering a backlog
 

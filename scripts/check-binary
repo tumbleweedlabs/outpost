@@ -151,6 +151,9 @@ fresh_env=(
 )
 
 echo "check-binary: starting $binary on $host"
+# The log exists before the server starts, so reading it below never races
+# the background shell that opens it, which on a busy machine came late.
+: >"$scratch/serve.log"
 # A plain command, not a function, so $! is Outpost itself (env execs it)
 # and SIGTERM below reaches the server rather than a wrapping subshell.
 "${fresh_env[@]}" "$binary" serve >"$scratch/serve.log" 2>&1 &
