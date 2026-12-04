@@ -8135,7 +8135,7 @@ export interface components {
             starred: boolean;
         };
         SearchMailRemoteInputBody: {
-            /** @description The Email search to run on the mail servers, in the same syntax as GET /api/v1/mail/search. Words, quoted phrases, from:, to:, is: (and -is:), before:, after:, account:, folder: and in: are sent to the server; has:attachment and excluded words, phrases and addresses (-word, -from:) are applied when the results are searched locally. */
+            /** @description The Email search to run on the mail servers, in the same syntax as GET /api/v1/mail/search. Words, quoted phrases, from:, to:, with:, is: (and -is:), before:, after:, account:, folder: and in: are sent to the server; has:attachment and excluded words, phrases and addresses (-word, -from:, -with:) are applied when the results are searched locally. */
             q: string;
             /** @description IANA time zone in which before: and after: dates are read. Defaults to UTC. */
             timezone?: string;
@@ -27915,7 +27915,7 @@ export interface operations {
     searchMail: {
         parameters: {
             query?: {
-                /** @description Search subjects, senders, recipients, attachment names and message text. Supports prefixes, quoted phrases, exclusions and the operators from:, to:, has:attachment, is:unread, is:read, is:flagged, account:, folder:, in:, before: and after:. Trash and Spam are searched only with in:trash, in:spam, in:anywhere or folder:. */
+                /** @description Search subjects, senders, recipients, attachment names and message text. Supports prefixes, quoted phrases, exclusions and the operators from:, to:, with:, has:attachment, is:unread, is:read, is:flagged, account:, folder:, in:, before: and after:. Trash and Spam are searched only with in:trash, in:spam, in:anywhere or folder:. with:address finds mail from that address or sent to it in To or Cc; repeat it to find mail with any of several addresses. */
                 q?: string;
                 /** @description IANA time zone in which before: and after: dates are read. */
                 timezone?: string;

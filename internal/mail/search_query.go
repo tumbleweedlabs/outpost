@@ -1,6 +1,7 @@
 package mail
 
 import (
+	"fmt"
 	"strings"
 	"time"
 
@@ -37,13 +38,16 @@ type mailSearchQuery struct {
 	// account:work account:home finds mail in either.
 	accounts []searchPredicate
 	folders  []searchPredicate
+	// with holds the addresses of with: operators. A message matches when
+	// any one of them is its sender or one of its To or Cc recipients.
+	with []string
 	// anywhere includes Trash and Spam without naming a folder.
 	anywhere bool
 }
 
 // empty reports a query with nothing to search for, such as "!!!".
 func (q mailSearchQuery) empty() bool {
-	return len(q.positive)+len(q.excluded)+len(q.where)+len(q.accounts)+len(q.folders) == 0 && !q.anywhere
+	return len(q.positive)+len(q.excluded)+len(q.where)+len(q.accounts)+len(q.folders)+len(q.with) == 0 && !q.anywhere
 }
 
 // hasText reports whether the full-text index takes part in the search.
@@ -53,9 +57,12 @@ func (q mailSearchQuery) hasText() bool {
 
 // conditions returns every relational condition, including the rule that
 // Trash and Spam stay out of results unless the query asks for a folder or
-// for in:anywhere.
-func (q mailSearchQuery) conditions() []searchPredicate {
+// for in:anywhere. wsToken scopes the full-text lookup that narrows with:.
+func (q mailSearchQuery) conditions(wsToken string) []searchPredicate {
 	out := append([]searchPredicate(nil), q.where...)
+	if len(q.with) > 0 {
+		out = append(out, withPredicate(wsToken, q.with))
+	}
 	for _, group := range [][]searchPredicate{q.accounts, q.folders} {
 		if len(group) == 0 {
 			continue
@@ -83,6 +90,43 @@ func (q mailSearchQuery) conditions() []searchPredicate {
 var mailRoleAliases = map[string]string{
 	"inbox": "inbox", "drafts": "drafts", "draft": "drafts", "sent": "sent", "archive": "archive",
 	"trash": "trash", "bin": "trash", "spam": "spam", "junk": "spam", "snoozed": "snoozed",
+}
+
+// withAddress is the exact-address test for one with: value: the sender,
+// or any To or Cc recipient, ignoring case. A draft's sender is its account.
+func withAddress(address string) searchPredicate {
+	const recipient = "EXISTS (SELECT 1 FROM json_each(%s.%s) WHERE value->>'address' = ? COLLATE NOCASE)"
+	return searchPredicate{
+		sql: "(m.from_address = ? COLLATE NOCASE OR " + fmt.Sprintf(recipient, "m", "to_json") +
+			" OR " + fmt.Sprintf(recipient, "m", "cc_json") + ")",
+		draftSQL: "(a.email = ? COLLATE NOCASE OR " + fmt.Sprintf(recipient, "d", "to_json") +
+			" OR " + fmt.Sprintf(recipient, "d", "cc_json") + ")",
+		args: []any{address, address, address},
+	}
+}
+
+// withPredicate matches mail with any of the addresses. The search index
+// narrows the messages first, since its sender and recipients columns hold
+// every address, and the exact test then drops a longer address that only
+// contains one of them, and Bcc.
+func withPredicate(wsToken string, addresses []string) searchPredicate {
+	phrases := make([][]string, len(addresses))
+	parts := make([]string, len(addresses))
+	draftParts := make([]string, len(addresses))
+	args := []any{nil} // the MATCH expression, set once every phrase is known
+	for i, address := range addresses {
+		phrases[i] = fts.Tokenize(address)
+		p := withAddress(address)
+		parts[i], draftParts[i] = p.sql, p.forDraft()
+		args = append(args, p.args...)
+	}
+	args[0] = fts.MatchAnyPhrase(wsToken, "{sender recipients}", phrases)
+	const indexed = "%s.id IN (SELECT message_id FROM mail_fts WHERE mail_fts MATCH ?)"
+	return searchPredicate{
+		sql:      "(" + fmt.Sprintf(indexed, "m") + " AND (" + strings.Join(parts, " OR ") + "))",
+		draftSQL: "(" + fmt.Sprintf(indexed, "d") + " AND (" + strings.Join(draftParts, " OR ") + "))",
+		args:     args,
+	}
 }
 
 // parseMailSearch reads words, "quoted phrases", -exclusions and operators.
@@ -133,6 +177,16 @@ func (q *mailSearchQuery) applyOperator(key, value string, quoted, negated bool,
 	case "to":
 		q.addText("{recipients}", value, quoted, negated)
 		return len(fts.Tokenize(value)) > 0
+	case "with":
+		address := strings.TrimSpace(value)
+		if !strings.Contains(address, "@") || len(fts.Tokenize(address)) == 0 {
+			return false
+		}
+		if negated {
+			q.addWhere(withAddress(address), true)
+		} else {
+			q.with = append(q.with, address)
+		}
 	case "has":
 		if lower != "attachment" && lower != "attachments" {
 			return false
