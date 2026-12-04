@@ -5,7 +5,7 @@ const sections = (page: Page) => page.getByRole('navigation', { name: 'Admin sec
 
 const sectionLabels = [
   'Users & invites',
-  'Overview', 'Background jobs', 'Backups', 'Audit log',
+  'Overview', 'Background jobs', 'Logs', 'Backups', 'Audit log',
   'General', 'Sign-in & security', 'Storage', 'Email delivery',
 ];
 
@@ -35,6 +35,7 @@ test.describe('Admin at desktop size', () => {
       ['/admin/smtp', '/admin/email', 'admin-smtp'],
       ['/admin/system', '/admin/system', 'admin-system-overview'],
       ['/admin/jobs', '/admin/jobs', 'admin-jobs-list'],
+      ['/admin/logs', '/admin/logs', 'admin-logs'],
       ['/admin/backups', '/admin/backups', 'admin-backups'],
       ['/admin/general', '/admin/general', 'admin-general'],
       ['/admin/storage', '/admin/storage', 'admin-storage'],
