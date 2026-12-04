@@ -1,8 +1,12 @@
 import { Menu as BaseMenu } from '@base-ui/react/menu';
 import type { ComponentProps, ReactNode } from 'react';
 
-export function Menu({ trigger, children, side = 'right', align = 'end', onOpenChange, label, finalFocus }: {
+export function Menu({ trigger, children, side = 'right', align = 'end', sideOffset = 8, anchor, onOpenChange, label, finalFocus }: {
   trigger: ReactNode; children: ReactNode; side?: 'right' | 'bottom' | 'top'; align?: 'start' | 'center' | 'end';
+  /** The gap in pixels between the popup and what it is placed against. */
+  sideOffset?: number;
+  /** What the popup is placed against, when not its trigger, such as the row a ⋯ acts on (Base UI's `anchor`). */
+  anchor?: ComponentProps<typeof BaseMenu.Positioner>['anchor'];
   /** Runs as the menu opens or closes, before its items render. */
   onOpenChange?: (open: boolean) => void;
   /** The popup's accessible name, when the trigger's own name does not fit it. */
@@ -14,7 +18,7 @@ export function Menu({ trigger, children, side = 'right', align = 'end', onOpenC
     <BaseMenu.Root onOpenChange={onOpenChange ? (open) => onOpenChange(open) : undefined}>
       {trigger}
       <BaseMenu.Portal>
-        <BaseMenu.Positioner side={side} sideOffset={8} align={align} className="menu-positioner">
+        <BaseMenu.Positioner side={side} sideOffset={sideOffset} align={align} anchor={anchor} className="menu-positioner">
           <BaseMenu.Popup className="menu-popup" aria-label={label} finalFocus={finalFocus}>{children}</BaseMenu.Popup>
         </BaseMenu.Positioner>
       </BaseMenu.Portal>

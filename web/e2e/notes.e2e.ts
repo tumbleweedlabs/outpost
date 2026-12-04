@@ -172,6 +172,10 @@ test.describe('Notes and standalone Drive Markdown', () => {
     await page.mouse.move(0, 0);
     await page.getByRole('navigation', { name: 'Note Folders' }).getByRole('button', { name: 'Pins', exact: true }).focus();
     await expect(unpinBravo).toHaveCSS('opacity', '1');
+    // At rest the pin keeps the row's end, so the text runs up to it with no gap for a hidden ⋯.
+    const bravoRow = pinnedGroup.locator('.notes-list-row');
+    const [rowBox, pinBox] = [await bravoRow.boundingBox(), await unpinBravo.boundingBox()];
+    expect(rowBox!.x + rowBox!.width - (pinBox!.x + pinBox!.width)).toBeLessThanOrEqual(8);
 
     await unpinBravo.focus();
     await page.keyboard.press('Enter');
@@ -206,6 +210,10 @@ test.describe('Notes and standalone Drive Markdown', () => {
       .locator('.notes-list-link').evaluate((link) => getComputedStyle(link).outlineStyle);
     await expect.poll(() => outline('Bravo')).toBe('solid');
     await expect.poll(() => outline('Alpha')).toBe('none');
+    // It opens below the row, leaving the row's outline in view.
+    const bravoRowBox = await page.locator('.notes-list-row', { has: page.locator('.notes-list-title', { hasText: /^Bravo$/ }) }).boundingBox();
+    const menuBox = await menu.boundingBox();
+    expect(menuBox!.y).toBeGreaterThanOrEqual(bravoRowBox!.y + bravoRowBox!.height + 3);
     await page.keyboard.press('ArrowDown');
     await expect(menu.getByRole('menuitem', { name: 'Rename' })).toBeFocused();
     await page.keyboard.press('Escape');
@@ -328,10 +336,15 @@ test.describe('Notes and standalone Drive Markdown', () => {
 
     // Desktop: the row below the folders and tags opens the list.
     await page.setViewportSize({ width: 1440, height: 900 });
-    await page.goto('/notes');
+    await page.goto('/notes?in=all');
+    await page.getByRole('navigation', { name: 'Notes list' }).getByRole('link', { name: /^Keep/ }).click();
+    await expect(page.getByTestId('note-path')).toHaveText('Notes/Keep.md');
     const opener = page.getByTestId('notes-folders-pane').getByRole('button', { name: 'Recently deleted' });
     await opener.click();
-    await expect(page).toHaveURL(/in=deleted/);
+    await expect(page).toHaveURL(/\/notes\?in=deleted$/);
+    // The open note closes, so nothing live sits beside the deleted notes.
+    await expect(page.getByTestId('note-editor-pane')).toHaveCount(0);
+    await expect(page.locator('.notes-empty-surface').getByText('No note open')).toBeVisible();
     await expect(opener).toHaveAttribute('aria-current', 'true');
     // New folder stays in reach; view options don't apply here.
     await expect(page.getByTestId('notes-folders-pane').getByRole('button', { name: /^New folder/ })).toBeVisible();
@@ -357,6 +370,11 @@ test.describe('Notes and standalone Drive Markdown', () => {
     await page.getByTestId('notes-folders-pane').getByRole('button', { name: 'Recently deleted' }).click();
     await expect(deleted.locator('.notes-list-title')).toHaveCount(3);
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+    // Restore and Delete permanently are full-size targets, apart from each other.
+    const restoreBox = (await deleted.getByRole('button', { name: 'Restore Keep' }).boundingBox())!;
+    const purgeBox = (await deleted.getByRole('button', { name: 'Delete Keep permanently' }).boundingBox())!;
+    for (const box of [restoreBox, purgeBox]) expect(Math.min(box.width, box.height)).toBeGreaterThanOrEqual(44);
+    expect(purgeBox.x - (restoreBox.x + restoreBox.width)).toBeGreaterThanOrEqual(12);
     await deleted.getByRole('button', { name: 'Restore Keep' }).click();
     await expect(page.getByTestId('toast').filter({ hasText: 'Restored “Keep” to Notes' })).toBeVisible();
     await expect(deleted.locator('.notes-list-title')).toHaveCount(2);
@@ -590,6 +608,55 @@ test.describe('Notes and standalone Drive Markdown', () => {
     expect(await fits()).toBe(0);
   });
 
+  test('on a phone, shows row and folder menus without hover, pins from a row menu, and keeps no folder marked', async ({ page, context, origin, dataDir }) => {
+    const notes = join(dataDir, 'storage', 'users', 'drive-smoke', 'Notes');
+    await mkdir(join(notes, 'Trip'), { recursive: true });
+    await mkdir(join(notes, 'Empty'), { recursive: true });
+    for (const title of ['Alpha', 'Bravo']) await writeFile(join(notes, 'Trip', `${title}.md`), `Body of ${title}\n`);
+    await post(context, origin, '/auth/login', { identifier: admin.email, password: admin.password });
+    await post(context, origin, '/drive/rescan');
+
+    // Desktop: an empty folder shows no count, in the header or the folders pane.
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto('/notes?in=all');
+    const folders = page.getByRole('navigation', { name: 'Note Folders' });
+    const emptyFolder = folders.getByRole('button', { name: 'Empty', exact: true });
+    await emptyFolder.click();
+    await expect(page.locator('#notes-list-heading')).toHaveText('Empty');
+    await expect(page.getByText('No notes in this folder')).toBeVisible();
+    await expect(page.locator('.notes-list-count')).toHaveCount(0);
+    await expect(emptyFolder.locator('.notes-count')).toHaveCount(0);
+
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.goto('/notes?in=all');
+    await page.getByRole('button', { name: 'Folders', exact: true }).click();
+    await expect(folders).toBeVisible();
+    // The folders screen is a list of places to go; none shows as chosen.
+    await expect(page.getByTestId('notes-folders-pane').locator('[aria-current]')).toHaveCount(0);
+    // A folder's ⋯ shows without hover.
+    await page.mouse.move(0, 0);
+    await expect(folders.getByRole('button', { name: 'Actions for folder Trip' })).toHaveCSS('opacity', '1');
+    await folders.getByRole('button', { name: 'Trip', exact: true }).click();
+
+    // A row's ⋯ shows without hover, and Pin is in its menu.
+    const list = page.getByRole('navigation', { name: 'Notes list' });
+    const alphaMenu = list.getByRole('button', { name: 'Actions for Alpha', exact: true });
+    await expect(alphaMenu).toHaveCSS('opacity', '1');
+    await alphaMenu.click();
+    await page.getByRole('menu', { name: 'Actions for Alpha' }).getByRole('menuitem', { name: 'Pin' }).click();
+    await expect(list.getByRole('region', { name: 'Pinned' }).getByRole('link', { name: /^Alpha/ })).toBeVisible();
+
+    // A phone note's header buttons are full-size touch targets.
+    await list.getByRole('link', { name: /^Bravo/ }).click();
+    await expect(page.getByTestId('note-path')).toHaveText('Notes/Trip/Bravo.md');
+    await expect(page.getByRole('toolbar', { name: 'Formatting', exact: true })).toBeVisible();
+    const sizes = await page.locator('.notes-editor-header .ui-icon-button').evaluateAll((buttons) => buttons
+      .filter((button) => button.checkVisibility())
+      .map((button) => { const box = button.getBoundingClientRect(); return Math.min(box.width, box.height); }));
+    expect(sizes.length).toBeGreaterThan(3);
+    for (const size of sizes) expect(size).toBeGreaterThanOrEqual(44);
+  });
+
   test('moves a note in two clicks from the Notes folders, undoes it, and makes a folder inside the dialog', async ({ page, context, origin, dataDir }) => {
     const root = join(dataDir, 'storage', 'users', 'drive-smoke', 'Notes');
     await mkdir(join(root, 'Work', 'Old'), { recursive: true });
@@ -736,7 +803,10 @@ test.describe('Notes and standalone Drive Markdown', () => {
     await expect(titleInput).toBeHidden();
     await expect(editor.locator('.cm-styled-h1')).toHaveText('Same name');
     await expect(page.getByTestId('note-editor-pane').getByText('Same name', { exact: true })).toHaveCount(1);
-    await expect(editor.locator('.cm-styled-task-done')).toContainText('Packed the bag');
+    // A done item's strike covers its text, not the checkbox or the gap before it.
+    await expect(editor.locator('.cm-styled-task-done')).toHaveText('Packed the bag');
+    await expect(editor.locator('.cm-line', { hasText: 'Packed the bag' })).toHaveCSS('text-decoration-line', 'none');
+    await expect(editor.locator('.cm-styled-task-done .cm-styled-task')).toHaveCount(0);
     await editor.locator('.cm-line', { hasText: 'First paragraph' }).click();
     await page.keyboard.press('End');
     await page.keyboard.type('!');
