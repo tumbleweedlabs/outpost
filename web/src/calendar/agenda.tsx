@@ -95,6 +95,26 @@ function newRetryKey() {
   return [hex.slice(0, 8), hex.slice(8, 12), hex.slice(12, 16), hex.slice(16, 20), hex.slice(20)].join('-');
 }
 
+// The search panel floats over the grid on a wide screen. When a picked
+// event sits under it, it moves to the other side, if the event is clear there.
+function searchPanelSide(card: HTMLElement, side: 'start' | 'end'): 'start' | 'end' {
+  const panel = document.getElementById('calendar-search-results');
+  const area = panel?.offsetParent;
+  if (!panel || !area || getComputedStyle(panel).position !== 'absolute') return side;
+  const box = card.getBoundingClientRect();
+  const { top, bottom, width } = panel.getBoundingClientRect();
+  const { left: areaLeft, right: areaRight } = area.getBoundingClientRect();
+  const rtl = getComputedStyle(panel).direction === 'rtl';
+  const gap = 16;
+  const covers = (edge: 'start' | 'end') => {
+    const left = (edge === 'end') !== rtl ? areaRight - gap - width : areaLeft + gap;
+    return box.right > left && box.left < left + width && box.bottom > top && box.top < bottom;
+  };
+  if (!covers(side)) return side;
+  const other = side === 'end' ? 'start' : 'end';
+  return covers(other) ? side : other;
+}
+
 async function loadPages<T>(load: (after?: string) => Promise<Page<T>>) {
   const items: T[] = [];
   let after: string | undefined;
@@ -624,6 +644,7 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
   // A picked search result moves the grid to its date and highlights it
   // there. Focus stays in the results, so the next match is one key away.
   const revealSelected = useRef(false);
+  const [searchSide, setSearchSide] = useState<'start' | 'end'>('end');
   function pickResult(hit: CalendarSearchHit) {
     setSelected(hitKey(hit));
     selectedEvent.current = undefined;
@@ -636,11 +657,31 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
     const card = document.querySelector<HTMLElement>('.calendar-event[data-selected]');
     if (!card) return;
     revealSelected.current = false;
-    card.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    card.scrollIntoView({ block: 'center', inline: 'nearest' });
+    setSearchSide((side) => searchPanelSide(card, side));
+    // A short pulse draws the eye to it.
+    if (!window.matchMedia('(prefers-reduced-motion: reduce)').matches) card.animate([
+      { boxShadow: '0 0 0 0 color-mix(in oklab, var(--accent) 60%, transparent)' },
+      { boxShadow: '0 0 0 10px color-mix(in oklab, var(--accent) 0%, transparent)' },
+    ], { duration: 700, iterations: 2, easing: 'ease-out' });
     // The Delete key then works on it as on a clicked event.
     selectedEvent.current = scheduled.find((item): item is ScheduledEvent => !('contactID' in item) &&
       (item.event.recurrence_id ? item.event.id + '/' + item.event.recurrence_id : item.event.id) === selected)?.event;
   }, [selected, scheduled]);
+
+  // The panel grows as dates are shown or results load; it moves aside again
+  // if it comes to cover the picked event.
+  useEffect(() => {
+    if (!searchOpen) return;
+    const panel = document.getElementById('calendar-search-results');
+    if (!panel) return;
+    const observer = new ResizeObserver(() => {
+      const card = document.querySelector<HTMLElement>('.calendar-event[data-selected]');
+      if (card) setSearchSide((side) => searchPanelSide(card, side));
+    });
+    observer.observe(panel);
+    return () => observer.disconnect();
+  }, [searchOpen]);
 
   // A menu item that opens a form leaves focus in that form, not on the menu's button.
   const formFromMenu = useRef(false);
@@ -824,7 +865,7 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
         {showBirthdays && birthdays.isPending && <p role="status">Loading Birthdays…</p>}
         {showBirthdays && birthdays.isError && <p role="alert">Could not load Birthdays.</p>}
         {searchOpen && <CalendarSearchPanel userID={userID} timezone={clock.zone} calendars={calendars.data ?? []}
-          query={searchText} format={format} today={today} project={clock.project} picked={selected}
+          query={searchText} format={format} today={today} project={clock.project} picked={selected} side={searchSide}
           close={closeSearch} onPick={pickResult} />}
         {search.event && !linkedEvent && fetchedEvent.isFetching && <p role="status">Loading event…</p>}
         {linkMissing && <p role="status">This event occurrence is no longer available.</p>}
