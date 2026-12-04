@@ -94,7 +94,7 @@ export function AdminSMTP({ userID, adminEmail }: { userID: string; adminEmail: 
               <Send size={14} aria-hidden="true" /> {test.pending ? 'Sending…' : 'Send test'}
             </button>
             {editable && !locked('host') && (
-              <button type="button" className="text-button" onClick={() => setTurningOff(true)}>Turn off</button>
+              <button type="button" className="admin-quiet-button" onClick={() => setTurningOff(true)}>Turn off</button>
             )}
           </>}>
           <p className="muted">Test emails go to you at <strong>{adminEmail}</strong>.</p>
@@ -291,7 +291,7 @@ function SMTPDialog({ settings, adminEmail, locked, save, close }: {
           {result && !result.ok && <p className="muted">The settings were saved. Change them and try again, or close this.</p>}
         </div>
         <ActionError error={action.error} />
-        <div className="admin-setting-form-actions admin-dialog-footer">
+        <div className="admin-setting-form-actions admin-dialog-footer" data-step={step}>
           {result?.ok ? (
             <button type="button" className="primary-button" onClick={close}>Done</button>
           ) : (

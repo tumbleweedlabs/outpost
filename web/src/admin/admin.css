@@ -80,12 +80,31 @@
     grid-template-columns: minmax(0, 1fr) auto;
   }
   .admin-copy-inline .copy-value > label { grid-column: 1 / -1; }
-  .admin-copy-inline .copy-value > input { @apply rounded-e-none; }
+  .admin-copy-inline .copy-value > :is(input, textarea) { @apply rounded-e-none; }
+  /* A long value wraps onto more lines instead of hiding past the field's end (phones). */
+  .admin-copy-inline .copy-value > textarea {
+    @apply self-stretch;
+    field-sizing: content;
+    resize: none;
+    min-block-size: 2.5rem;
+    word-break: break-all;
+  }
+  .admin-copy-inline .copy-value .secondary-button { align-self: stretch; }
   .admin-copy-inline .copy-value > .account-actions { display: contents; }
   .admin-copy-inline .copy-value .secondary-button { @apply min-h-10 rounded-s-none; margin-inline-start: -1px; }
   .admin-copy-inline .copy-value [role="status"] { grid-column: 1 / -1; @apply text-sm; }
   .admin-copy-inline .copy-value [role="status"]:empty { display: none; }
   .admin-dialog-footer > .admin-dialog-cancel { margin-inline-end: auto; }
+  /* The pinned footer runs to the dialog's edges; clip it to the rounded corners. */
+  .dialog:has(.admin-dialog-footer) { overflow: clip; }
+  /* A low-key action on a status card, such as Turn off, that still reads as a button. */
+  .admin-quiet-button {
+    @apply inline-flex min-h-9 items-center rounded-md px-2.5;
+    border: 1px solid var(--border-hairline);
+    color: var(--text-secondary);
+  }
+  .admin-quiet-button:hover { background: var(--bg-hover); color: var(--text-primary); }
+  .admin-quiet-button:focus-visible { outline: 2px solid var(--accent-text); outline-offset: 2px; }
   .admin-setting-sensitive { @apply flex items-center gap-1.5 text-sm; }
   .admin-setting-details { @apply grid gap-3; }
   .admin-setting-details > summary { @apply cursor-pointer text-sm font-medium; color: var(--text-secondary); }

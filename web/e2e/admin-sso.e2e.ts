@@ -1,4 +1,4 @@
-import type { Page } from '@playwright/test';
+import type { Locator, Page } from '@playwright/test';
 import { admin, expect, post, test } from './instance';
 import type { components } from '../src/api/schema';
 
@@ -41,6 +41,15 @@ async function fakeProvider(page: Page, origin: string) {
   return state;
 }
 
+/** Copy sits at the end of the callback URL field, and the field shows the whole address. */
+async function expectCopyBesideWholeURL(dialog: Locator) {
+  const field = dialog.getByLabel('Callback URL');
+  const [fieldBox, copyBox] = await Promise.all([field.boundingBox(), dialog.getByRole('button', { name: 'Copy' }).boundingBox()]);
+  expect(copyBox!.x).toBeGreaterThanOrEqual(fieldBox!.x + fieldBox!.width - 2);
+  expect(copyBox!.y).toBeLessThan(fieldBox!.y + fieldBox!.height);
+  expect(await field.evaluate((element) => element.scrollWidth <= element.clientWidth && element.scrollHeight <= element.clientHeight)).toBe(true);
+}
+
 test.describe('Single sign-on at desktop size', () => {
   test.use({ viewport: { width: 1440, height: 900 } });
 
@@ -60,6 +69,7 @@ test.describe('Single sign-on at desktop size', () => {
     await expect(dialog).toContainText('Step 1 of 4');
     await expect(dialog.getByLabel('Callback URL')).toHaveValue(origin + '/api/v1/auth/oidc/callback');
     await expect(dialog.getByRole('button', { name: 'Copy' })).toBeVisible();
+    await expectCopyBesideWholeURL(dialog);
     await dialog.getByRole('button', { name: 'Next' }).click();
 
     // Step 2: provider details; group rules wait under a disclosure.
@@ -134,6 +144,7 @@ test.describe('Single sign-on at phone size', () => {
     await page.goto('/admin/sign-in');
     await page.getByTestId('admin-oidc').getByRole('button', { name: 'Set up' }).tap();
     const dialog = page.getByTestId('sso-setup-dialog');
+    await expectCopyBesideWholeURL(dialog);
     await dialog.getByRole('button', { name: 'Next' }).tap();
     await expect(dialog.getByLabel('Issuer URL')).toBeVisible();
     const box = await dialog.boundingBox();
