@@ -74,11 +74,11 @@ export function MailLocalCopy({ userID, account }: { userID: string; account: Ma
             </label>
           ))}
         </fieldset>
+        <SavedMark count={saves} />
         <p id={`${headingID}-help`} className="muted">
           Outpost keeps a full copy of messages from this period, so they open at once. Older messages show their
           sender and subject, and download the rest from your mail server when you open them.
         </p>
-        <SavedMark count={saves} />
         <ActionError error={action.error} />
       </div>
     </details>

@@ -21,7 +21,6 @@
 
   .storage-bar {
     @apply flex h-3 w-full overflow-hidden rounded-full;
-    max-inline-size: 28rem;
     gap: 2px;
     background: var(--bg-hover);
   }
@@ -32,4 +31,9 @@
   .storage-dot { @apply inline-block size-2.5 shrink-0 rounded-full; background: var(--category); }
   .storage-categories dt { @apply flex items-center gap-2; }
   .storage-categories dd { @apply flex items-baseline gap-3; }
+
+  /* On the Storage page the bar and the list use the card's full width. */
+  .storage-settings .storage-breakdown { justify-items: stretch; }
+  .storage-settings .storage-breakdown > button { justify-self: start; }
+  .storage-settings .storage-categories { max-inline-size: none; }
 }

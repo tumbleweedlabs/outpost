@@ -2,9 +2,8 @@
 
 @layer components.settings {
   .notification-settings { @apply grid gap-1; }
-  .notification-settings .settings-group-header { @apply flex items-center justify-between gap-3; }
   .mail-badge-choices {
-    @apply grid gap-1.5;
+    display: flow-root;
     border: none;
     margin: 0;
     padding: 0.625rem 0 0;
@@ -12,8 +11,9 @@
     box-shadow: inset 0 1px 0 var(--border-hairline);
   }
   /* A floated legend sits inside the box, below the divider line. */
-  .mail-badge-choices > legend { @apply float-left mb-1 w-full p-0 text-sm font-medium; }
+  .mail-badge-choices > legend { @apply float-left mb-1 me-2.5 p-0 text-sm font-medium; }
   .mail-badge-options { @apply flex flex-wrap gap-4; clear: both; }
+  .mail-badge-choices > p { @apply mt-1.5; }
   .mail-badge-choice { @apply flex items-center gap-2 text-sm; }
   .mail-badge-choice > input { accent-color: var(--accent, currentColor); }
 }

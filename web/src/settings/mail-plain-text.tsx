@@ -1,6 +1,7 @@
 import { useQueryClient } from '@tanstack/react-query';
-import { useId, useState } from 'react';
+import { useState } from 'react';
 import { ActionError, useAction } from '../account/controls';
+import { SwitchRow } from '../components/ui/switch-row';
 import { apiClient } from '../api/client';
 import { requireData } from '../api/result';
 import type { MailAccount } from '../mail/api';
@@ -13,7 +14,6 @@ import './mail-plain-text.css';
  * as soon as it changes.
  */
 export function MailPlainTextDefault({ userID, account }: { userID: string; account: MailAccount }) {
-  const helpID = useId();
   const client = useQueryClient();
   const action = useAction();
   // The switch shows the new position while it saves, then the saved one.
@@ -39,21 +39,16 @@ export function MailPlainTextDefault({ userID, account }: { userID: string; acco
 
   return (
     <div className="mail-plain-text-default">
-      <label className="check-field">
-        <input
-          type="checkbox"
-          role="switch"
-          checked={saving ?? account.plain_text_default}
-          disabled={action.pending}
-          aria-describedby={helpID}
-          onChange={(event) => save(event.currentTarget.checked)}
-        />
-        <span>Write new messages in plain text</span>
-      </label>
-      <p id={helpID} className="muted">
-        Messages from this account start without formatting or images and are sent as plain text. You can still switch
-        each message in the composer.
-      </p>
+      <SwitchRow
+        label="Write new messages in plain text"
+        description={<>
+          Messages from this account start without formatting or images and are sent as plain text. You can still switch
+          each message in the composer.
+        </>}
+        checked={saving ?? account.plain_text_default}
+        busy={action.pending}
+        onChange={save}
+      />
       <ActionError error={action.error} />
     </div>
   );

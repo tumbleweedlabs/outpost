@@ -85,13 +85,13 @@ function ChangePasswordDialog({ userID, close, finalFocus }: {
             await queryClient.invalidateQueries({ queryKey: ['settings', 'sessions', userID] });
             await queryClient.invalidateQueries({ queryKey: securityActivityKey(userID) });
             close();
-            showToast({ message: 'Password changed', detail: signOutOthers ? 'Your other sessions are signed out.' : undefined });
+            showToast({ message: 'Password changed', detail: signOutOthers ? 'Your other devices are signed out.' : undefined });
           }));
         })}>
         <PasswordField label="Current password" name="current_password" required={false}
           hint="Leave this empty if you have never set an Outpost password." />
         <PasswordField label="New password" name="new_password" fresh />
-        <label className="check-field"><input type="checkbox" name="revoke_other_sessions" defaultChecked /> Sign out of other sessions</label>
+        <label className="check-field"><input type="checkbox" name="revoke_other_sessions" defaultChecked /> Sign out of other devices</label>
         <ActionError error={action.error} />
         <div className="calendar-event-actions">
           <button type="button" className="secondary-button" disabled={action.pending} onClick={close}>Cancel</button>
@@ -239,16 +239,16 @@ function Sessions({ userID }: { userID: string }) {
     for (const id of ids) checkResponse(await apiClient.DELETE('/api/v1/me/sessions/{id}', { params: { path: { id } } }));
     await queryClient.invalidateQueries({ queryKey });
     await queryClient.invalidateQueries({ queryKey: securityActivityKey(userID) });
-    showToast({ message: ids.length === 1 ? 'Signed out 1 other session' : `Signed out ${ids.length} other sessions` });
+    showToast({ message: ids.length === 1 ? 'Signed out 1 other device' : `Signed out ${ids.length} other devices` });
   });
 
   return (
     <section id="sessions" className="settings-group" aria-labelledby="sessions-title" data-testid="session-settings">
       <div className="settings-group-header">
         <h2 id="sessions-title">Signed-in devices</h2>
-        {others && <ConfirmButton title="Sign out of other sessions?" disabled={action.pending}
+        {others && <ConfirmButton title="Sign out of other devices?" disabled={action.pending}
           description="Every other browser and device signed in to your account will need to sign in again."
-          confirm={signOutOthers}>Sign out of other sessions</ConfirmButton>}
+          confirm={signOutOthers}>Sign out of other devices</ConfirmButton>}
       </div>
       <ul className="account-list">
         {/* The device you are using comes first; only it says "This device". */}

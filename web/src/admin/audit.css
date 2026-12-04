@@ -26,7 +26,7 @@
   }
 
   .admin-audit-export {
-    @apply flex flex-wrap items-center gap-2;
+    @apply flex flex-wrap items-center justify-end gap-2;
   }
 
   .admin-audit-export .secondary-button {
@@ -84,8 +84,13 @@
 
   .admin-audit-chevron {
     flex: none;
+    overflow: visible;
     color: var(--text-secondary);
     transition: rotate 150ms ease;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .admin-audit-chevron { transition: none; }
   }
 
   .admin-audit-entry[open] .admin-audit-chevron {
@@ -143,6 +148,10 @@
   }
 
   @media (width < 640px) {
+    .admin-audit-export {
+      @apply justify-start;
+    }
+
     .admin-audit-entry > summary {
       @apply flex-wrap items-start;
     }

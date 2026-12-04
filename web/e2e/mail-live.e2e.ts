@@ -126,6 +126,9 @@ test('updates rail badge, folder counts, badge mode and tab title live across pa
 
   await tabTitleSwitch.check();
   await expect(page).toHaveTitle(/^\(1\) /);
+  // "Saved" shows beside the setting that saved, and nowhere else.
+  await expect(emailSection.locator('.switch-row').filter({ has: page.getByRole('switch', { name: 'Unread count in the tab title' }) }).getByRole('status')).toHaveText('Saved');
+  await expect(emailSection.getByText('Saved', { exact: true })).toHaveCount(1);
 
   // Deliver another message to Personal while on Settings -> Notifications:
   // both the rail badge and the browser tab title update live to 2.

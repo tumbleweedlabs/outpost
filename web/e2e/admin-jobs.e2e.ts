@@ -22,7 +22,7 @@ async function failMailSync(context: BrowserContext, origin: string, fakeMail: F
   }).toPass();
 }
 
-test('Jobs screen shows live queue counts, retries a failed job via keyboard, cancels a queued job, and fits narrow screens', async ({ page, context, origin, fakeMail }) => {
+test('Jobs screen shows live queue counts, retries a failed job via keyboard, offers no Cancel on recurring jobs, and fits narrow screens', async ({ page, context, origin, fakeMail }) => {
   await post(context, origin, '/auth/setup', admin);
   const account = await connectLocalBridgeMailAccount(context, origin, fakeMail, {
     name: 'Personal',
@@ -59,8 +59,10 @@ test('Jobs screen shows live queue counts, retries a failed job via keyboard, ca
   const list = page.getByTestId('admin-jobs-list');
   const ioFailed = queues.getByRole('button', { name: /failed in File work$/ });
   await expect(ioFailed).toHaveAccessibleName('1 failed in File work');
-  // The list shows every state at first, so the failed job is already there.
-  await expect(list.getByRole('row', { name: /^mail\.sync\S* File work failed/ })).toBeVisible();
+  // The list opens on what needs attention, so the failed job is already there,
+  // under a plain name with its code as small text.
+  await expect(list.getByLabel('State', { exact: true })).toHaveValue('failed');
+  await expect(list.getByRole('row', { name: /^Sync .* mail\.sync\S* File work failed/ })).toBeVisible();
   await expect(list.locator('tbody')).toContainText('File work');
   // Workspace address and password must never appear in the Admin Jobs screen.
   await expect(list).not.toContainText(fakeMail.username);
@@ -77,16 +79,17 @@ test('Jobs screen shows live queue counts, retries a failed job via keyboard, ca
   // Restore the fake mail server password, then retry the failed job via keyboard
   // and verify the screen updates live without reloading.
   await fakeMail.setPassword(fakeMail.username, fakeMail.password);
-  const retryButton = list.getByRole('button', { name: /Retry mail\.sync/ });
+  const retryButton = list.getByRole('button', { name: /^Retry Sync / });
   await retryButton.focus();
   await page.keyboard.press('Enter');
-  await expect(list.getByRole('status')).toContainText('Queued mail.sync');
+  await expect(list.getByRole('status')).toContainText('Queued Sync');
 
   // The retried job succeeds and disappears from the failed view live.
   await expect(ioFailed).toHaveAccessibleName('0 failed in File work');
   await expect(list.getByRole('rowheader', { name: 'mail.sync' })).toHaveCount(0);
 
-  // The queued count on Maintenance shows exactly that many jobs. Cancel one.
+  // The queued count on Maintenance shows exactly that many jobs. They are
+  // Outpost's own recurring checks, which come back on their own, so none offers Cancel.
   const maintenanceQueued = queues.getByRole('button', { name: /queued in Maintenance$/ });
   const queuedCount = Number((await maintenanceQueued.textContent())?.match(/\d+/)?.[0]);
   expect(queuedCount).toBeGreaterThan(0);
@@ -94,14 +97,8 @@ test('Jobs screen shows live queue counts, retries a failed job via keyboard, ca
   await expect(maintenanceQueued).toHaveAttribute('aria-pressed', 'true');
   await expect(ioFailed).toHaveAttribute('aria-pressed', 'false');
   await expect(list.locator('tbody tr')).toHaveCount(queuedCount);
-  const cancelButton = list.getByRole('button', { name: /^Cancel maintenance\./ }).first();
-  await expect(cancelButton).toBeVisible();
-  const targetLabel = await cancelButton.getAttribute('aria-label');
-  await cancelButton.click();
-  await expect(list.getByRole('status')).toContainText('Cancelled maintenance.');
-  if (targetLabel) {
-    await expect(list.getByRole('button', { name: targetLabel })).toHaveCount(0);
-  }
+  await expect(list.getByRole('rowheader').first()).toHaveAccessibleName(/^[A-Z][a-z].* maintenance\.\S+$/);
+  await expect(list.getByRole('button', { name: /^Cancel / })).toHaveCount(0);
 
   // Narrow viewport (< 768px) stays free of horizontal overflow.
   await page.setViewportSize({ width: 390, height: 844 });
@@ -143,7 +140,7 @@ test('retries a failed job on a narrow screen without horizontal overflow', asyn
   const ioFailed = jobs.getByTestId('admin-jobs-queues').getByRole('button', { name: /failed in File work$/ });
   await expect(ioFailed).toHaveAccessibleName('1 failed in File work');
   await ioFailed.click();
-  const retryButton = list.getByRole('button', { name: /Retry mail\.sync/ });
+  const retryButton = list.getByRole('button', { name: /^Retry Sync / });
   await expect(retryButton).toBeVisible();
 
   const beforeOverflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
@@ -151,7 +148,7 @@ test('retries a failed job on a narrow screen without horizontal overflow', asyn
 
   await fakeMail.setPassword(fakeMail.username, fakeMail.password);
   await retryButton.click();
-  await expect(list.getByRole('status')).toContainText('Queued mail.sync');
+  await expect(list.getByRole('status')).toContainText('Queued Sync');
   await expect(ioFailed).toHaveAccessibleName('0 failed in File work');
   await expect(list.getByRole('rowheader', { name: 'mail.sync' })).toHaveCount(0);
 

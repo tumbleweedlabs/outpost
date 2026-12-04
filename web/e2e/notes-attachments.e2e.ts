@@ -59,6 +59,9 @@ test('drops files into a custom Drive folder and inserts relative image and down
   await expect(picker).toHaveCount(0);
   await page.getByLabel('Link style').selectOption('markdown');
   await expect(page.getByLabel('Link style')).toHaveValue('markdown');
+  // "Saved" shows right after the name of the setting that saved, and nowhere else.
+  await expect(page.locator('.setting-name').filter({ hasText: /^Link style/ }).getByRole('status')).toHaveText('Saved');
+  await expect(page.getByText('Saved', { exact: true })).toHaveCount(1);
   await page.goto('/notes');
   await page.getByRole('link', { name: 'Drop', exact: true }).click();
 

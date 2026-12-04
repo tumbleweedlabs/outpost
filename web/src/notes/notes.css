@@ -693,24 +693,6 @@
     @apply mt-1.5;
   }
 
-  .notes-view-controls {
-    @apply flex flex-wrap gap-2;
-  }
-
-  /* Each choice takes a full row when two would cut off their options. */
-  .notes-view-controls label {
-    @apply grid min-w-0 gap-1 text-xs;
-    flex: 1 1 13rem;
-    color: var(--text-secondary);
-  }
-
-  .notes-view-controls select {
-    @apply min-h-8 w-full rounded-md px-1.5 text-sm;
-    background: var(--bg-canvas);
-    border: 1px solid var(--border-hairline);
-    color: var(--text-primary);
-  }
-
   .notes-empty-surface {
     @apply min-h-0;
   }
@@ -1739,13 +1721,4 @@
 
 .cm-note-file-edit {
   font-size: 0.8em;
-}
-
-.notes-attachment-destination {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 0.75rem;
-  margin-block-start: 0.75rem;
-  overflow-wrap: anywhere;
 }

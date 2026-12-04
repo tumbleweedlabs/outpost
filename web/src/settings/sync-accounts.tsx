@@ -191,7 +191,7 @@ export function ConnectAccountForm({ userID, grant, grantProvider, connected }: 
       </div>
       <p id={guideID} className="muted">{guide.guide}</p>
       {google && choices.isSuccess && oauthChoices.length === 0 &&
-        <p role="status">Google sign-in is not set up yet. Ask an admin to set it up under Admin → Connected accounts & sync.</p>}
+        <p role="status">Google sign-in is not set up yet. Ask an admin to set it up under Admin → Connected accounts.</p>}
       {oauthChoices.length > 0 && <fieldset disabled={action.pending}>
         <legend>Sign-in method</legend>
         {!google && <label><input type="radio" name="method" value="password" checked={method === 'password'}
@@ -360,11 +360,22 @@ function isTwoWay(connection: Connection) {
 }
 
 /**
+ * Whether Reauthorize sits on the page as a button: when sign-in failed, or
+ * when the page asks for it (read-only Google access, contacts not allowed).
+ * Otherwise it waits in the account's More menu.
+ */
+export function reauthorizeShown(connection: Connection) {
+  return connection.state === 'reauthorization_required' || !!connection.needs_write_access ||
+    !!connectionContactsHint(connection.contacts_access);
+}
+
+/**
  * What sits under an account's sync status: unsent changes and conflicts,
  * why something is missing, and Reauthorize.
  */
-export function AccountStatusNotes({ connection, userID }: { connection: Connection; userID: string }) {
-  const [reauthorizing, setReauthorizing] = useState(connection.state === 'reauthorization_required');
+export function AccountStatusNotes({ connection, userID, reauthorizing, setReauthorizing }: {
+  connection: Connection; userID: string; reauthorizing: boolean; setReauthorizing: (on: boolean) => void;
+}) {
   const contactsHint = connectionContactsHint(connection.contacts_access);
   return <>
     {hasSyncChanges(connection) && <p role="status" className="sync-connection-changes"><SyncChanges {...{ connection, userID }} /></p>}
@@ -376,7 +387,7 @@ export function AccountStatusNotes({ connection, userID }: { connection: Connect
       invitations, reauthorize and allow Outpost to see, edit, share and delete your Google calendars.
     </p>}
     {reauthorizing ? <ReauthorizeForm {...{ connection, userID }} done={() => setReauthorizing(false)} /> :
-      <div className="sync-connection-actions">
+      reauthorizeShown(connection) && <div className="sync-connection-actions">
         <button type="button" className="secondary-button" onClick={() => setReauthorizing(true)}
           aria-describedby={connection.needs_write_access ? connection.id + '-write-access' : undefined}>Reauthorize</button>
       </div>}
@@ -445,16 +456,19 @@ export function AccountCollections({ connection, userID }: { connection: Connect
           const canStop = collection.followed || !collection.available;
           const canFollow = !collection.followed && collection.available && (collection.pillar !== 'contacts' || !contactsHint);
           const kept = collection.pillar === 'contacts' ? 'contacts' : 'events';
+          // The Read only switch already says whether changes go back.
+          const hasReadOnlySwitch = twoWay && collection.followed && collection.remote_writable;
           return <li key={collection.id} className="sync-collection-row" data-followed={collection.followed || undefined}>
             <div className="sync-collection-text">
               <strong>{collection.name}</strong>
               <span className="sync-collection-status" data-tone={collection.state === 'error' ? 'error' : undefined}>
-                {collectionStatus(collection)}{collection.followed && <> · {collectionAccess(connection, collection)}</>}
+                {collectionStatus(collection)}{collection.followed && !(hasReadOnlySwitch && !connection.read_only) &&
+                  <> · {collectionAccess(connection, collection)}</>}
               </span>
               {collection.detail && <span className="sync-collection-detail">{collection.detail}</span>}
             </div>
             <div className="sync-collection-controls">
-              {twoWay && collection.followed && collection.remote_writable && <SwitchRow
+              {hasReadOnlySwitch && <SwitchRow
                 label={<><span aria-hidden="true">Read only</span><span className="sr-only">Read only: {collection.name}</span></>}
                 checked={switchedOn(collection.id, collection.read_only)} busy={action.pending} disabled={!!connection.read_only}
                 onChange={(on) => setReadOnly('/api/v1/sync/collections/{id}/read-only', collection.id, on)} />}

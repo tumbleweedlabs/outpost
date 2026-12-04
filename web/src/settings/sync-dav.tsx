@@ -1,6 +1,6 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link, useNavigate } from '@tanstack/react-router';
-import { AlertTriangle, CalendarSync, ChevronDown, ChevronLeft, ChevronRight, KeyRound, Plus, Rss, Unplug } from 'lucide-react';
+import { AlertTriangle, CalendarSync, ChevronDown, ChevronLeft, ChevronRight, Ellipsis, KeyRound, Plus, Rss, Unplug } from 'lucide-react';
 import { useEffect, useId, useRef, useState } from 'react';
 import { ActionError, Field, submit, useAction, value } from '../account/controls';
 import { CopyValue } from '../account/secret';
@@ -8,6 +8,7 @@ import { apiClient } from '../api/client';
 import { APIError, checkResponse, requireData } from '../api/result';
 import type { components } from '../api/schema';
 import { EmptyState } from '../components/ui/empty-state';
+import { IconButton } from '../components/ui/icon-button';
 import { Menu, MenuItem, MenuTrigger } from '../components/ui/menu';
 import { RelativeTime } from '../components/ui/relative-time';
 import { Sheet } from '../components/ui/sheet';
@@ -15,7 +16,8 @@ import { showToast } from '../components/ui/toast';
 import { newIdempotencyKey } from '../notes/api';
 import { CreateAppPasswordDialog } from './app-passwords';
 import {
-  AccountCollections, AccountStatusNotes, accountKinds, ConflictPolicy, ConnectAccountForm, oauthReturnNotice, refreshSynced, useOAuthReturn,
+  AccountCollections, AccountStatusNotes, accountKinds, ConflictPolicy, ConnectAccountForm, oauthReturnNotice, reauthorizeShown, refreshSynced,
+  useOAuthReturn,
 } from './sync-accounts';
 import '../calendar/calendar.css';
 import './settings.css';
@@ -193,7 +195,7 @@ export function SyncDAVSettings({ userID, admin }: { userID: string; admin: bool
     <UseOnOtherDevices userID={userID} />
     {admin && <p className="muted sync-admin-link" data-testid="sync-admin-link">
       Provider sign-in and how often Outpost checks for changes are in{' '}
-      <Link to="/admin/connected-accounts">Admin → Connected accounts &amp; sync</Link>.
+      <Link to="/admin/connected-accounts">Admin → Connected accounts</Link>.
     </p>}
     {adding === 'account' && <Sheet title="Add account" testID="sync-add-account" finalFocus={addButton}
       close={() => setAdding(undefined)}>
@@ -243,6 +245,11 @@ export function SyncConnectionDetails({ userID, connectionID }: { userID: string
   const [disconnecting, setDisconnecting] = useState(false);
   const connection = connections.data?.find(({ id }) => id === connectionID);
   const disconnected = useRef(false);
+  const account = !!connection && accountKinds.includes(connection.kind);
+  // A failed sign-in opens the form straight away.
+  const [reauthorizing, setReauthorizing] = useState(connection?.state === 'reauthorization_required');
+  const reauthRequired = connection?.state === 'reauthorization_required';
+  useEffect(() => { if (reauthRequired) setReauthorizing(true); }, [reauthRequired]);
   return <div className="settings-subpage">
     <Link to="/settings/calendar-contacts" className="settings-back" data-testid="sync-back">
       <ChevronLeft size={17} aria-hidden="true" />Calendar &amp; contacts
@@ -254,20 +261,28 @@ export function SyncConnectionDetails({ userID, connectionID }: { userID: string
     </p>}
     {connection && <article aria-label={connection.name} className="sync-connection-page">
       <section className="settings-group sync-connection-summary" aria-label="Status">
+        {/* Name, address and status read as one block; the buttons come
+            after it, beside it on wide screens and under it on phones. */}
         <div className="sync-connection-heading">
           <div className="sync-connection-title">
             <h2>{connectionTitle(connection)}</h2>
             <span className="muted">{connectionSubtitle(connection)}</span>
+            <p role="status" className="sync-connection-status">
+              <ConnectionStatus connection={connection} />
+              {!isSyncing(connection) && connection.detail && <span className="sync-connection-detail">{connection.detail}</span>}
+            </p>
           </div>
-          <SyncNowButton {...{ connection, userID }} />
+          <div className="sync-connection-buttons">
+            <SyncNowButton {...{ connection, userID }} />
+            {account && !reauthorizing && !reauthorizeShown(connection) && <Menu side="bottom" align="end"
+              trigger={<MenuTrigger render={<IconButton icon={Ellipsis} label="More" aria-label={'More for ' + connection.name} />} />}>
+              <MenuItem className="menu-item" onClick={() => setReauthorizing(true)}>Reauthorize</MenuItem>
+            </Menu>}
+          </div>
         </div>
-        <p role="status" className="sync-connection-status">
-          <ConnectionStatus connection={connection} />
-          {!isSyncing(connection) && connection.detail && <span className="sync-connection-detail">{connection.detail}</span>}
-        </p>
-        {accountKinds.includes(connection.kind) && <AccountStatusNotes {...{ connection, userID }} />}
+        {account && <AccountStatusNotes {...{ connection, userID, reauthorizing, setReauthorizing }} />}
       </section>
-      {accountKinds.includes(connection.kind) && <>
+      {account && <>
         <AccountCollections {...{ connection, userID }} />
         <ConflictPolicy {...{ connection, userID }} />
       </>}

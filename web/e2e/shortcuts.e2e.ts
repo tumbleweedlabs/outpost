@@ -20,6 +20,16 @@ function rowError(page: Page, group: string, label: string) {
 test.describe('keyboard shortcuts', () => {
   test.use({ driveSeed: admin });
 
+  test('on a phone, says recording a shortcut needs a keyboard', async ({ page, context, origin }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await post(context, origin, '/auth/login', { identifier: admin.email, password: admin.password });
+    await page.goto('/settings/shortcuts');
+    const settings = page.getByTestId('shortcut-settings');
+    await expect(settings.getByTestId('shortcut-keyboard-note')).toHaveText(/^Changing a shortcut needs a keyboard\./);
+    await expect(keysButton(page, 'Calendar', 'Today')).toBeVisible();
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+  });
+
   test('records a shortcut with one click, warns about conflicts within an app, and fires it only in that app', async ({ page, context, origin }) => {
     await post(context, origin, '/auth/login', { identifier: admin.email, password: admin.password });
     await post(context, origin, '/calendars', { name: 'Personal' });
@@ -47,6 +57,8 @@ test.describe('keyboard shortcuts', () => {
     // Esc cancels recording and keeps the old keys.
     await calendarToday.click();
     await expect(calendarToday).toHaveAccessibleName(/^Recording a shortcut for Today/);
+    await expect(calendarToday).toHaveText('Press keys · Esc to cancel');
+    await expect(settings.getByTestId('shortcut-keyboard-note')).toBeHidden();
     await page.keyboard.press('Escape');
     await expect(calendarToday).toHaveAccessibleName(/, now T$/);
     await expect(calendarToday).toBeFocused();
@@ -121,7 +133,7 @@ test.describe('keyboard shortcuts', () => {
     await expect(details).toHaveCount(0);
     await page.keyboard.press('n');
     await expect(details.getByRole('heading', { name: 'Details' })).toBeVisible();
-    await expect(details.getByText('/Files/Reports/Budget [draft].txt', { exact: true })).toBeVisible();
+    await expect(details.getByText('All files › Files › Reports', { exact: true })).toBeVisible();
     await expect(page.getByRole('dialog', { name: 'New event' })).toHaveCount(0);
     await page.keyboard.press('n');
     await expect(details).toHaveCount(0);
