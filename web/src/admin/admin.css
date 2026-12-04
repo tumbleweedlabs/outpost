@@ -66,7 +66,8 @@
   /* Edit dialogs. */
   .admin-setting-form { @apply grid gap-4; }
   .admin-setting-form-actions { @apply flex flex-wrap justify-end gap-2; }
-  /* In a dialog the actions stay pinned to the bottom edge while the steps scroll. */
+  /* In a dialog the form fills it, and its actions stay pinned to the bottom edge while the steps scroll. */
+  .account-dialog-content > .admin-setting-form { max-inline-size: none; }
   .account-dialog-content .admin-setting-form-actions {
     @apply sticky z-1 -mx-4 -mb-4 px-4 py-3;
     inset-block-end: -1rem;
