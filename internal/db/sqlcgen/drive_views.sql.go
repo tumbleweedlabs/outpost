@@ -138,21 +138,37 @@ WITH candidates AS (
     SELECT item_id FROM drive_stars
     WHERE drive_stars.workspace_id = ?6 AND CAST(?8 AS TEXT) = 'starred'
 ), child_summary AS (
-    -- A folder sorts and shows by its direct children (see withFolderSummary):
-    -- the index keeps no folder size or time of its own. The grouping runs once
-    -- per listing rather than once per place a value is used.
-    SELECT child.parent_id, COUNT(*) AS child_count, MAX(child.modified_ns) AS child_modified_ns
+    -- A folder sorts and shows by the count of its direct children and the
+    -- newest time anywhere inside it (see withFolderSummary): the index keeps
+    -- no folder size or time of its own. Both groupings run once per listing
+    -- rather than once per place a value is used.
+    SELECT child.parent_id, COUNT(*) AS child_count
     FROM candidates JOIN drive_items AS child
         ON child.workspace_id = ?6 AND child.parent_id = candidates.id
     WHERE child.missing_since = 0 AND (child.classification = 'visible' OR
         (CAST(?9 AS INTEGER) = 1 AND child.classification IN ('hidden', 'external_tool')))
     GROUP BY child.parent_id
+), newest_inside AS (
+    -- The newest file anywhere inside each folder (folders keep no time of
+    -- their own, see indexItemTx). Descendants share the folder's path prefix,
+    -- so the rel_path index finds them as one range ('0' is the character
+    -- after '/'). Grouped here so each folder is scanned once per listing.
+    SELECT folder.id AS folder_id, MAX(inner_item.modified_ns) AS newest_ns
+    FROM candidates JOIN drive_items AS folder
+        ON folder.id = candidates.id AND folder.workspace_id = ?6 AND folder.kind = 'folder'
+    JOIN drive_items AS inner_item
+        ON inner_item.workspace_id = ?6
+        AND inner_item.rel_path > folder.rel_path || '/' AND inner_item.rel_path < folder.rel_path || '0'
+    WHERE inner_item.kind = 'file' AND inner_item.missing_since = 0 AND (inner_item.classification = 'visible' OR
+        (CAST(?9 AS INTEGER) = 1 AND inner_item.classification IN ('hidden', 'external_tool')))
+    GROUP BY folder.id
 ), summarized AS (
     SELECT i.id, i.kind, i.name, i.sort_key, i.size_bytes, i.modified_ns,
         CAST(CASE i.kind WHEN 'folder' THEN COALESCE(cs.child_count, 0) ELSE 0 END AS INTEGER) AS child_count,
-        CAST(CASE i.kind WHEN 'folder' THEN COALESCE(cs.child_modified_ns, 0) ELSE 0 END AS INTEGER) AS child_modified_ns
+        CAST(CASE i.kind WHEN 'folder' THEN COALESCE(ni.newest_ns, 0) ELSE 0 END AS INTEGER) AS child_modified_ns
     FROM drive_items AS i JOIN candidates ON candidates.id = i.id
     LEFT JOIN child_summary AS cs ON cs.parent_id = i.id
+    LEFT JOIN newest_inside AS ni ON ni.folder_id = i.id
     WHERE i.missing_since = 0 AND (i.rel_path < '.trash/' OR i.rel_path >= '.trash0')
     AND (i.classification = 'visible' OR
         (CAST(?9 AS INTEGER) = 1 AND i.classification IN ('hidden', 'external_tool')))
@@ -288,10 +304,15 @@ SELECT drive_items.id, drive_items.workspace_id, drive_items.rel_path, drive_ite
         WHERE child.workspace_id = drive_items.workspace_id AND child.parent_id = drive_items.id
         AND child.classification = 'visible' AND child.missing_since = 0
     ) ELSE 0 END AS INTEGER) AS child_count,
+    -- A folder's time is the newest file time anywhere inside it (folders keep
+    -- no time of their own, see indexItemTx). Descendants share
+    -- the folder's path prefix, so the rel_path index finds them as one range
+    -- ('0' is the character after '/').
     CAST(CASE drive_items.kind WHEN 'folder' THEN COALESCE((
-        SELECT MAX(child.modified_ns) FROM drive_items AS child
-        WHERE child.workspace_id = drive_items.workspace_id AND child.parent_id = drive_items.id
-        AND child.classification = 'visible' AND child.missing_since = 0
+        SELECT MAX(inner_item.modified_ns) FROM drive_items AS inner_item
+        WHERE inner_item.workspace_id = drive_items.workspace_id
+        AND inner_item.rel_path > drive_items.rel_path || '/' AND inner_item.rel_path < drive_items.rel_path || '0'
+        AND inner_item.kind = 'file' AND inner_item.classification = 'visible' AND inner_item.missing_since = 0
     ), 0) ELSE 0 END AS INTEGER) AS child_modified_ns
 FROM drive_items
 WHERE drive_items.workspace_id = ? AND drive_items.parent_id = ? AND drive_items.classification = 'visible' AND drive_items.missing_since = 0

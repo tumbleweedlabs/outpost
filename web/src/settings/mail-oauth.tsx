@@ -102,8 +102,8 @@ export function MailSignInMethod({
       <p className="mail-oauth-note" role="note" data-testid="mail-oauth-unavailable">
         <Info size={16} aria-hidden="true" />
         <span>
-          Sign in with {company} is not set up on this Instance yet. Ask an Admin to add it under Admin → Provider
-          sign-in (OAuth){provider === 'gmail' ? ', or use an app password below.' : '.'}
+          Sign in with {company} is not set up on this Instance yet. Ask an admin to set it up under Admin → Connected
+          accounts &amp; sync{provider === 'gmail' ? ', or use an app password below.' : '.'}
         </span>
       </p>
     );

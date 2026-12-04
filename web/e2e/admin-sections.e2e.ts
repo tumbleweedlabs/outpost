@@ -6,7 +6,7 @@ const sections = (page: Page) => page.getByRole('navigation', { name: 'Admin sec
 const sectionLabels = [
   'Users & invites',
   'Overview', 'Background jobs', 'Logs', 'Backups', 'Audit log',
-  'General', 'Sign-in & security', 'Storage', 'Email delivery',
+  'General', 'Sign-in & security', 'Connected accounts & sync', 'Storage', 'Email delivery',
 ];
 
 test.describe('Admin at desktop size', () => {
@@ -39,6 +39,7 @@ test.describe('Admin at desktop size', () => {
       ['/admin/backups', '/admin/backups', 'admin-backups'],
       ['/admin/general', '/admin/general', 'admin-general'],
       ['/admin/storage', '/admin/storage', 'admin-storage'],
+      ['/admin/connected-accounts', '/admin/connected-accounts', 'admin-connected-accounts'],
     ] as const) {
       await page.goto(from);
       await expect(page).toHaveURL(origin + to);

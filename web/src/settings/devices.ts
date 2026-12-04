@@ -1,6 +1,6 @@
 /*
  * Plain names for where a session signs in from: "Chrome on Linux" instead of
- * a user-agent string, and "This computer" instead of ::1.
+ * a user-agent string, and "Local network" instead of 192.168.1.20.
  */
 
 const browsers: [RegExp, string][] = [
@@ -38,8 +38,22 @@ export function deviceName(userAgent: string | undefined) {
 
 const loopback = new Set(['::1', '127.0.0.1', '::ffff:127.0.0.1', 'localhost']);
 
-/** "This computer" for the machine Outpost runs on, otherwise the address. */
+/** Addresses that only exist inside a home or office network. */
+function isPrivate(address: string) {
+  const v4 = address.replace(/^::ffff:/u, '');
+  if (/^(10\.|192\.168\.|169\.254\.)/u.test(v4)) return true;
+  const second = /^172\.(\d+)\./u.exec(v4)?.[1];
+  if (second && Number(second) >= 16 && Number(second) <= 31) return true;
+  return /^f[cd][0-9a-f]{2}:/iu.test(address) || /^fe80:/iu.test(address);
+}
+
+/**
+ * Roughly where a session signs in from: "Local network" for a private
+ * address, otherwise the public address. Nothing for the machine Outpost runs
+ * on, because behind a reverse proxy every device arrives from there, so it
+ * says nothing about the device.
+ */
 export function placeName(address: string | undefined) {
-  if (!address) return '';
-  return loopback.has(address) || address.startsWith('127.') ? 'This computer' : address;
+  if (!address || loopback.has(address) || address.startsWith('127.')) return '';
+  return isPrivate(address) ? 'Local network' : address;
 }

@@ -874,7 +874,7 @@ export function DriveBrowser({ userID, folder, view, file, preview, select: sele
           )}
           {!inTrash && !phone && <div className="drive-toolbar-end">
             {!selectionBar && !searchActive && layout === 'grid' && <DriveSortMenu sort={sort} order={order} setSort={changeSort} />}
-            {!selectionBar && !searchActive && <DriveViewMenu layout={layout} folderLayout={view || !showListing ? undefined : folderLayout}
+            {!selectionBar && <DriveViewMenu layout={layout} folderLayout={view || searchActive || !showListing ? undefined : folderLayout}
               effectiveLayout={fallbackLayout} fallback={prefs.fallback} showHidden={prefs.showHidden} disabled={!prefs.canSave}
               setFolderLayout={prefs.setFolderLayout} setFallback={prefs.setFallback} setHidden={setHidden} />}
             <DetailsButton detailsID={detailsID} detailsOpen={detailsOpen} toggleDetails={toggleDetails} detailsButton={detailsButton} />
