@@ -178,7 +178,7 @@ export function SyncDAVSettings({ userID, admin }: { userID: string; admin: bool
     <UseOnOtherDevices userID={userID} />
     {admin && <p className="muted sync-admin-link" data-testid="sync-admin-link">
       Provider sign-in and how often Outpost checks for changes are in{' '}
-      <Link to="/admin/connected-accounts">Admin → Connected accounts &amp; sync</Link>.
+      <Link to="/admin/connected-accounts">Admin → Connected accounts</Link>.
     </p>}
     {adding === 'account' && <Sheet title="Add account" testID="sync-add-account" finalFocus={addButton}
       close={() => setAdding(undefined)}>

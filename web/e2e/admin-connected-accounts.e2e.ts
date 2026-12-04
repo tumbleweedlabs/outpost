@@ -2,7 +2,7 @@ import { admin, expect, openProviderCard, post, regularUser, test } from './inst
 
 type SyncSettings = { feed_poll_minutes: number; active_poll_minutes: number; idle_poll_minutes: number; private_origins: string[] | null };
 
-test.describe('Connected accounts & sync at desktop size', () => {
+test.describe('Connected accounts at desktop size', () => {
   test.use({ viewport: { width: 1440, height: 900 } });
 
   test('sets up, edits and turns off a calendar server, and changes how often Outpost checks', async ({ page, context, origin }) => {
@@ -12,17 +12,26 @@ test.describe('Connected accounts & sync at desktop size', () => {
     await page.goto('/settings/calendar-contacts');
     await expect(page.getByText('Instance settings')).toHaveCount(0);
     await expect(page.getByText('Provider sign-in (OAuth)')).toHaveCount(0);
-    await page.getByTestId('sync-admin-link').getByRole('link', { name: 'Admin → Connected accounts & sync' }).click();
+    await page.getByTestId('sync-admin-link').getByRole('link', { name: 'Admin → Connected accounts' }).click();
     await expect(page).toHaveURL(origin + '/admin/connected-accounts');
-    await expect(page.getByRole('heading', { level: 1, name: 'Connected accounts & sync' })).toBeVisible();
+    await expect(page.getByRole('heading', { level: 1, name: 'Connected accounts' })).toBeVisible();
 
     const section = page.getByTestId('admin-connected-accounts');
     for (const title of ['Google', 'Microsoft 365', 'Fastmail', 'Other calendar servers']) {
       await expect(section.getByRole('article', { name: title, exact: true })).toBeVisible();
     }
-    // Google's instant updates sit on the Google card.
+    // Google's instant updates wait until Google sign-in is on.
     await expect(section.getByRole('article', { name: 'Google', exact: true })
-      .getByRole('switch', { name: 'Instant updates from Google Calendar' })).toBeVisible();
+      .getByRole('switch', { name: 'Instant updates from Google Calendar' })).toHaveCount(0);
+
+    // Microsoft's permissions are a list to copy, beside the redirect URL's own Copy.
+    await section.getByRole('button', { name: 'Set up Microsoft 365' }).click();
+    const microsoft = page.getByTestId('provider-setup-dialog');
+    await expect(microsoft.getByRole('list', { name: 'API permissions to add' }).getByRole('listitem'))
+      .toHaveText(['IMAP.AccessAsUser.All', 'SMTP.Send', 'offline_access']);
+    await expect(microsoft.getByRole('button', { name: 'Copy permissions' })).toBeVisible();
+    await microsoft.getByRole('button', { name: 'Close dialog' }).click();
+    await expect(microsoft).toHaveCount(0);
 
     // Another calendar server: every field shows, since none has a default.
     const servers = await openProviderCard(page, 'Other calendar servers');
@@ -101,7 +110,7 @@ test.describe('Connected accounts & sync at desktop size', () => {
       await userPage.goto('/settings/calendar-contacts');
       await expect(userPage.getByRole('heading', { name: 'Accounts & subscriptions' })).toBeVisible();
       await expect(userPage.getByTestId('sync-admin-link')).toHaveCount(0);
-      await expect(userPage.getByText('Connected accounts & sync')).toHaveCount(0);
+      await expect(userPage.getByText('Connected accounts')).toHaveCount(0);
       await expect(userPage.getByText('Instant updates')).toHaveCount(0);
 
       await userPage.goto('/admin/connected-accounts');
@@ -120,7 +129,7 @@ test.describe('Connected accounts & sync at desktop size', () => {
   });
 });
 
-test.describe('Connected accounts & sync at phone size', () => {
+test.describe('Connected accounts at phone size', () => {
   test.use({ viewport: { width: 390, height: 844 }, hasTouch: true });
 
   test('fits without sideways scrolling, setup dialog included', async ({ page, context, origin }) => {
