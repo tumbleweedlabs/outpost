@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+- Fixed: an iDrive e2 bucket can be connected as Workspace storage.
+  Connecting one with default encryption failed with `Write check failed: the
+  provider returned HTTP 412 PreconditionFailed`. Outpost now uses its locked
+  check, as it does on Backblaze B2, for any provider that refuses a write it
+  should accept or carries out one it should refuse. A file deleted from a
+  versioned iDrive e2 bucket can be created again.
+
 ## v1.0.0-rc.1
 
 The first release candidate for v1.0.0. It adds the tools for running an

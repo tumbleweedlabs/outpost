@@ -30,8 +30,8 @@ type s3Client struct {
 	httpClient *http.Client
 	clock      clock.Clock
 	// mode points at the assignment's write-check result. When it carries
-	// s3NoConditionalWrites, writes take a per-key lock, compare with
-	// HeadObject and then write without If-Match or If-None-Match.
+	// one of the s3LockedCompare bits, writes take a per-key lock, compare
+	// with HeadObject and then write without If-Match or If-None-Match.
 	mode  *atomic.Uint32
 	locks *s3KeyLocks
 	// logger records each retried request. It may be nil.
@@ -223,7 +223,11 @@ func (c *s3Client) HeadObject(ctx context.Context, key string) (s3ObjectMeta, er
 		return s3ObjectMeta{}, err
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode == http.StatusNotFound {
+	// On a versioned bucket a deleted key has a delete marker as its current
+	// version. Some providers (iDrive e2) answer HEAD for it with 405 and
+	// x-amz-delete-marker instead of 404. Either way the key holds no object.
+	deleted := resp.StatusCode == http.StatusMethodNotAllowed && resp.Header.Get("X-Amz-Delete-Marker") == "true"
+	if resp.StatusCode == http.StatusNotFound || deleted {
 		return s3ObjectMeta{}, ErrNotFound
 	}
 	if resp.StatusCode != http.StatusOK {
