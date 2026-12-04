@@ -138,9 +138,11 @@
     border: 1px solid var(--border-hairline);
     background: var(--bg-subtle);
   }
-  .calendar-editor fieldset:not(.calendar-color-choice) { @apply flex flex-wrap items-end gap-3 rounded-md p-3; border: 1px solid var(--border-hairline); }
-  .calendar-editor legend { @apply px-1 text-sm font-semibold; }
-  .calendar-editor label { @apply flex flex-wrap items-center gap-1.5 text-sm; }
+  .calendar-form-popover { inline-size: min(20rem, calc(100vw - 1rem)); }
+  .calendar-editor fieldset:not(.calendar-color-choice) { @apply grid gap-3; }
+  .calendar-editor label { @apply grid gap-1 text-sm; }
+  .calendar-editor label:has(input[type="checkbox"]) { @apply flex items-center gap-2; }
+  .calendar-editor input[name="name"] { @apply w-full py-1.5; }
   .calendar-editor label:has(input[type="checkbox"]) { @apply min-h-8; }
   .calendar-color-choice { @apply flex basis-full flex-wrap items-center gap-2.5; }
   .calendar-editor .calendar-color-choice legend { @apply mb-1.5 px-0 text-sm font-normal; }
@@ -232,7 +234,7 @@
   /* The event last opened, created or picked from search stands out until
      another is picked: a solid ring in the accent colour, above its neighbours. */
   .calendar-event[data-selected] {
-    background: color-mix(in oklab, var(--calendar-tint) 26%, var(--bg-canvas));
+    background: color-mix(in oklab, var(--calendar-tint) 22%, var(--bg-canvas));
     outline: 2px solid var(--accent);
     outline-offset: 1px;
     box-shadow: 0 0 0 4px color-mix(in oklab, var(--accent) 25%, transparent);
@@ -332,8 +334,13 @@
   }
   .calendar-month-day > .calendar-date-button { @apply justify-self-start; }
   .calendar-month-day[data-outside] { background: var(--bg-subtle); }
+  .calendar-month-day[data-picked] { background: var(--selection-bg); }
+  .calendar-month-day[data-picked] > .calendar-date-button { background: var(--accent); color: var(--accent-fg); }
   .calendar-agenda { @apply space-y-4; }
-  .calendar-agenda h3 { @apply py-2 text-sm font-semibold; border-block-end: 1px solid var(--border-hairline); }
+  .calendar-agenda h3 { @apply flex items-baseline gap-2 py-2 text-sm font-semibold; border-block-end: 1px solid var(--border-hairline); }
+  .calendar-agenda h3[aria-current="date"] { color: var(--accent-text); }
+  .calendar-agenda-today { @apply rounded-full px-2 py-0.5 text-xs font-semibold; background: var(--accent); color: var(--accent-fg); }
+  .agenda-events li > time { @apply tabular-nums; min-inline-size: 7.5rem; }
   .agenda-events li { @apply flex flex-wrap items-center gap-2 py-2 text-sm; border-block-end: 1px solid var(--border-hairline); }
   .agenda-events li > span { @apply text-xs; color: var(--text-secondary); }
   .calendar-empty { @apply py-3 text-sm; color: var(--text-secondary); }
@@ -419,16 +426,21 @@
   .calendar-event-details dt { color: var(--text-secondary); }
   .calendar-event-description { white-space: pre-wrap; }
 
-  /* On desktop the day and week grid fills the window: the page stops growing
-     with its content, and the grid scrolls through the day inside it. */
-  @media (width >= 768px) {
-    .workspace:has(.calendar-time-scroll) { block-size: 100dvh; grid-template-rows: minmax(0, 1fr); }
-    .workspace-main:has(.calendar-time-scroll) { min-block-size: 0; padding-block-end: 0; }
-    :is(.pillar-frame, .pillar-panes):has(.calendar-time-scroll) { min-block-size: 0; }
-    .pillar-panes:has(.calendar-time-scroll) { grid-template-rows: minmax(0, 1fr); }
-    .pillar-panes:has(.calendar-time-scroll) > .pillar-sidebar { overflow-y: auto; }
-    .calendar-workspace:has(> .calendar-time-scroll) { display: flex; flex-direction: column; min-block-size: 0; }
-    .calendar-workspace > .calendar-time-scroll { flex: 1 1 0; max-block-size: none; }
+  /* The day and week grid fills the window, down to the tab bar on a phone:
+     the page stops growing with its content, and the grid scrolls through
+     the day inside it. */
+  .workspace:has(.calendar-time-scroll) { block-size: 100dvh; grid-template-rows: minmax(0, 1fr); }
+  .workspace-main:has(.calendar-time-scroll) { min-block-size: 0; padding-block-end: 0; }
+  :is(.pillar-frame, .pillar-panes):has(.calendar-time-scroll) { min-block-size: 0; }
+  .pillar-panes:has(.calendar-time-scroll) { grid-template-rows: minmax(0, 1fr); }
+  .pillar-panes:has(.calendar-time-scroll) > .pillar-sidebar { overflow-y: auto; }
+  .calendar-workspace:has(> .calendar-time-scroll) { display: flex; flex-direction: column; min-block-size: 0; }
+  .calendar-workspace > .calendar-time-scroll { flex: 1 1 0; max-block-size: none; }
+  @media (width < 768px) {
+    .workspace:has(.calendar-time-scroll) { grid-template-rows: auto minmax(0, 1fr) auto; }
+    /* The grid runs to the tab bar and the New event button floats over it. */
+    .calendar-workspace.work-surface:has(> .calendar-time-scroll) { padding-block-end: 0; }
+    .calendar-workspace > .calendar-time-scroll { border-radius: 0; border-inline: 0; border-block-end: 0; margin-inline: -0.75rem; }
   }
 
   /* The phone layout: one header row, the calendars in a sheet, a floating
@@ -489,6 +501,7 @@
       background: var(--bg-elevated);
       border-block-start: 1px solid var(--border-hairline);
     }
-    .sheet .calendar-event-actions { margin-block-end: -1rem; }
+    /* Sticks to the sheet's bottom edge, past the body's end padding. */
+    .sheet .calendar-event-actions { margin-block-end: -1rem; inset-block-end: -1rem; }
   }
 }

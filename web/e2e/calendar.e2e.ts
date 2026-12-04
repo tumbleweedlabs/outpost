@@ -114,14 +114,14 @@ test('navigates Calendar views, lays out timed overlaps and keeps the view on a 
   await page.setViewportSize({ width: 390, height: 800 });
   await expect(page.getByRole('heading', { name: /, Month$/ })).toBeAttached();
   await expect(page.getByRole('button', { name: 'View: Month' })).toBeVisible();
-  await expect(page.getByRole('button', { name: 'First meeting' })).toBeVisible();
+  await expect(page.getByRole('region', { name: /^Events on / }).getByRole('button', { name: 'First meeting' })).toBeVisible();
   await expect(page).toHaveURL(/view=month/);
   await page.setViewportSize({ width: 1280, height: 850 });
   await expect(page.getByRole('button', { name: 'Month', exact: true })).toHaveAttribute('aria-pressed', 'true');
-  await calendarAction(page, 'Personal', 'Edit calendar');
-  await page.getByLabel('Calendar name').fill('Home Calendar');
   await visible.click();
   await expect(visible).not.toBeChecked();
+  await calendarAction(page, 'Personal', 'Edit calendar');
+  await page.getByLabel('Calendar name').fill('Home Calendar');
   await page.getByRole('button', { name: 'Save calendar' }).click();
   await expect(page.getByRole('checkbox', { name: 'Show Home Calendar' })).not.toBeChecked();
 
@@ -711,7 +711,7 @@ test('Agenda shows and sorts zoned events in the browser timezone', async ({ bro
     await page.goto(origin + '/calendar?view=agenda&date=2027-03-14');
     const events = page.locator('.agenda-events li');
     await expect(events.first().getByRole('button', { name: 'Zoned' })).toBeVisible();
-    await expect(events.first().locator('time')).toHaveText('7:00 AM');
+    await expect(events.first().locator('time')).toHaveText('7 AM');
     await expect(events.nth(1).getByRole('button', { name: 'Floating' })).toBeVisible();
     await events.first().getByRole('button', { name: 'Zoned' }).click();
     await page.getByRole('button', { name: 'Edit event' }).click();
@@ -1354,20 +1354,35 @@ test.describe('on a phone', () => {
 
   test('creates from the floating button and from a held time slot, never from a tap', async ({ page, context, origin }) => {
     await seedStandups(context, origin);
+    await page.clock.setFixedTime(new Date('2027-01-05T10:20:00Z'));
     await page.goto('/calendar?view=day&date=2027-01-05');
     await expect(page.getByRole('heading', { name: /, Day$/ })).toBeAttached();
 
-    // The New event button floats above the tab bar.
+    // The grid fills down to the tab bar, and the New event button floats over it.
+    const tabs = (await page.locator('.rail-pillars').boundingBox())!;
+    const grid = (await page.locator('.calendar-time-scroll').boundingBox())!;
+    expect(Math.abs(grid.y + grid.height - tabs.y)).toBeLessThan(2);
     const add = page.getByRole('button', { name: 'New event', exact: true });
     const addBox = (await add.boundingBox())!;
-    expect(addBox.y + addBox.height).toBeLessThanOrEqual((await page.locator('.rail-pillars').boundingBox())!.y);
+    expect(addBox.y + addBox.height).toBeLessThanOrEqual(tabs.y);
+    expect(addBox.y).toBeGreaterThan(grid.y);
     expect(addBox.x + addBox.width).toBeLessThanOrEqual(390);
+
+    // It opens the short create sheet at the next round hour, one hour long.
     await add.click();
-    const form = page.getByRole('dialog', { name: 'New event' });
-    const saveBox = (await form.getByRole('button', { name: 'Save event' }).boundingBox())!;
-    expect(saveBox.y + saveBox.height).toBeLessThanOrEqual(844);
-    await form.getByRole('button', { name: 'Cancel' }).click();
-    await expect(form).toHaveCount(0);
+    const quick = page.getByTestId('calendar-quick-create');
+    await expect(quick.getByLabel('Event title')).toBeFocused();
+    await expect(quick.getByLabel('Date')).toHaveValue('2027-01-05');
+    const start = quick.getByRole('combobox', { name: 'Start', exact: true });
+    const end = quick.getByRole('combobox', { name: 'End', exact: true });
+    await expect(start).toHaveValue(/^11:00\sAM$/);
+    await expect(end).toHaveValue(/^12:00\sPM$/);
+    const [startBox, endBox] = [(await start.boundingBox())!, (await end.boundingBox())!];
+    expect(Math.abs(startBox.y - endBox.y)).toBeLessThan(2);
+    await expect(quick.locator('.calendar-quick-calendar select')).toBeVisible();
+    await expect(quick.getByRole('checkbox', { name: 'All day' })).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(quick).toHaveCount(0);
 
     // A tap on an empty slot does nothing; holding a finger there creates.
     const tap = await slot(page, 'Tuesday, January 5, 2027', 13 * 60);
@@ -1377,7 +1392,7 @@ test.describe('on a phone', () => {
     const hold = await slot(page, 'Tuesday, January 5, 2027', 14 * 60);
     const holdFinger = await finger(page, hold.x, hold.y);
     await holdFinger.down();
-    const quick = page.getByTestId('calendar-quick-create');
+    // The same sheet opens from the held slot.
     await expect(quick).toBeVisible();
     await holdFinger.up();
     await expect(quick.getByRole('combobox', { name: 'Start' })).toHaveValue(/^2:00\sPM$/);
@@ -1398,6 +1413,42 @@ test.describe('on a phone', () => {
     expect(Math.round(detailsBox.y + detailsBox.height)).toBe(844);
     await details.getByRole('button', { name: 'Close' }).click();
     await expect(details).toHaveCount(0);
+  });
+
+  test('reads the agenda, a picked month day and short cards at a glance', async ({ page, context, origin }) => {
+    await seedStandups(context, origin);
+    await page.clock.setFixedTime(new Date('2027-01-05T08:00:00Z'));
+
+    // Agenda: today is marked, headings drop this year, times are compact.
+    await page.goto('/calendar?view=agenda&date=2027-01-04');
+    const today = page.locator('.calendar-agenda h3[aria-current="date"]');
+    await expect(today).toHaveText('TodayTuesday, January 5');
+    await expect(page.locator('.calendar-agenda h3')).toHaveCount(5);
+    await expect(page.locator('.calendar-agenda h3').first()).toHaveText('Monday, January 4');
+    await expect(page.locator('.agenda-events li > time').first()).toHaveText('9–9:15 AM');
+    // The calendar's own search is not the app search icon.
+    await expect(page.getByRole('button', { name: 'Search events' }).locator('svg')).toHaveClass(/lucide-calendar-search/);
+
+    // Month: tapping a day lists its events in full under the grid.
+    await page.goto('/calendar?view=month&date=2027-01-05');
+    await page.getByRole('button', { name: 'Wednesday, January 6, 2027' }).click();
+    await expect(page).toHaveURL((url) => url.searchParams.get('date') === '2027-01-06');
+    await expect(page.getByRole('button', { name: 'Wednesday, January 6, 2027' })).toHaveAttribute('aria-pressed', 'true');
+    const picked = page.getByRole('region', { name: 'Events on Wednesday, January 6, 2027' });
+    await expect(picked.getByRole('button', { name: 'Standup retro' })).toBeVisible();
+    await expect(picked.locator('li', { hasText: 'Standup retro' }).locator('> time')).toHaveText('3–4 PM');
+    for (const title of await picked.locator('.calendar-event-title').all()) {
+      expect(await title.evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(true);
+    }
+
+    // Day: a 15-minute card shows its title on one line with nothing clipped.
+    await page.goto('/calendar?view=day&date=2027-01-05');
+    const standup = page.locator('.calendar-time-column .calendar-event', { hasText: 'Team standup' });
+    await expect(standup).toHaveAttribute('data-short', 'true');
+    const title = standup.locator('.calendar-event-title');
+    await expect(title).toHaveCSS('white-space', 'nowrap');
+    expect(await standup.evaluate((card) => card.scrollHeight <= card.clientHeight + 1)).toBe(true);
+    await expect(page.locator('.calendar-hour-label').getByText('9 AM', { exact: true })).toHaveCount(1);
   });
 
   test('swipes sideways to the next and previous period', async ({ page, context, origin }) => {

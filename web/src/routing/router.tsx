@@ -21,6 +21,7 @@ import { validateNoteSearch } from '../notes/search';
 import { pillars } from '../shell/pillars';
 import { AdminAudit } from '../admin/audit';
 import { AdminBackups } from '../admin/backups';
+import { ConnectedAccounts } from '../admin/connected-accounts';
 import { General, SignInSettings } from '../admin/general';
 import { AdminJobs } from '../admin/jobs';
 import { AdminLayout } from '../admin/layout';
@@ -393,6 +394,12 @@ const adminSignIn = createRoute({
   },
 });
 
+const adminConnectedAccounts = createRoute({
+  getParentRoute: () => admin,
+  path: '/connected-accounts',
+  component: () => <LoadingSettings><ConnectedAccounts userID={adminConnectedAccounts.useRouteContext().user.id} /></LoadingSettings>,
+});
+
 const adminSystem = createRoute({
   getParentRoute: () => admin,
   path: '/system',
@@ -535,7 +542,7 @@ const routeTree = root.addChildren([
     home, mail, drive, calendar, contacts, notes.addChildren([notesIndex, noteDetail]),
     settings.addChildren([appearance, profileSettings, storageSettings, mailSettings, mailAccountSettings, notesSettings, notificationSettings, syncDAVRedirect, syncDAV, syncConnection, security, securityActivity, shortcutSettings]),
     uiKit.addChildren([uiKitSection]),
-    admin.addChildren([adminIndex, adminUsers, adminUser, ...adminRedirectRoutes, adminSystem, adminJobs, adminLogs, adminAudit, adminBackups, adminGeneral, adminSignIn, adminStorage, adminEmail]),
+    admin.addChildren([adminIndex, adminUsers, adminUser, ...adminRedirectRoutes, adminSystem, adminJobs, adminLogs, adminAudit, adminBackups, adminGeneral, adminSignIn, adminConnectedAccounts, adminStorage, adminEmail]),
   ]),
   composeWindow, login, setup, registration, invite, ...resetRoutes, publicShareIndex, publicShare, publicShareCatchAll,
 ]);

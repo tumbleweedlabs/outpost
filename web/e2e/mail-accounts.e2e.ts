@@ -135,9 +135,10 @@ test('adds accounts through the Add account dialog, shows them as cards, and edi
   const keptMail = work.locator('details.mail-local-copy');
   await keptMail.getByText('Mail kept on Outpost').click();
   await expect(keptMail.getByRole('radio', { name: 'Last 90 days' })).toBeChecked();
+  // A choice saves the moment it is picked.
   await keptMail.getByRole('radio', { name: 'Last year' }).check();
-  await keptMail.getByRole('button', { name: 'Save' }).click();
   await expect(keptMail.getByRole('status')).toHaveText('Saved');
+  await expect(keptMail.getByRole('button', { name: 'Save' })).toHaveCount(0);
   await page.reload();
   const reloadedKept = page.getByRole('article', { name: 'Work' }).locator('details.mail-local-copy');
   await reloadedKept.getByText('Mail kept on Outpost').click();

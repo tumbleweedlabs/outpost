@@ -635,11 +635,27 @@ export async function openCalendarConnection(page: Page, name: string) {
   return article;
 }
 
-/** Opens the Admin-only Instance settings on Settings -> Calendar & contacts. */
-export async function openSyncInstanceSettings(page: Page) {
-  const admin = page.getByTestId('sync-admin');
-  if (!(await admin.evaluate((element) => (element as HTMLDetailsElement).open))) await admin.locator('summary').click();
-  return admin;
+/** Opens one provider's card on Admin -> Connected accounts & sync. */
+export async function openProviderCard(page: Page, title: string) {
+  await page.goto('/admin/connected-accounts');
+  const card = page.getByRole('article', { name: title, exact: true });
+  await expect(card).toBeVisible();
+  return card;
+}
+
+/**
+ * Starts setting up a provider's sign-in from its card: checks the redirect
+ * URL step, goes on to the details step and returns the dialog.
+ */
+export async function setUpProvider(page: Page, title: string) {
+  const card = await openProviderCard(page, title);
+  await card.getByRole('button', { name: 'Set up ' + title }).click();
+  const dialog = page.getByTestId('provider-setup-dialog');
+  await expect(dialog.getByText('Step 1 of 2')).toBeVisible();
+  await expect(dialog.getByLabel('Redirect URL')).toHaveValue(/\/api\/v1\/sync\/oauth\/callback$/);
+  await dialog.getByRole('button', { name: 'Next' }).click();
+  await expect(dialog.getByText('Step 2 of 2')).toBeVisible();
+  return { card, dialog };
 }
 
 // Outpost accepts the adjacent time steps. Use the next step for login so the

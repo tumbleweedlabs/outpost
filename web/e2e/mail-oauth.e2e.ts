@@ -1,4 +1,4 @@
-import { admin, connectLocalBridgeMailAccount, expect, openSyncInstanceSettings, post, test } from './instance';
+import { admin, connectLocalBridgeMailAccount, expect, post, setUpProvider, test } from './instance';
 
 // The smoke Instance and the browser must never reach Microsoft. The real
 // backend starts each sign-in; a page route reads the Microsoft address it
@@ -32,20 +32,17 @@ test('sets up Microsoft 365 sign-in, handles a cancelled sign-in, and adds a Mai
 
   // Admin: Microsoft's endpoints and the IMAP and SMTP scopes are filled in.
   const scopes = 'https://outlook.office.com/IMAP.AccessAsUser.All https://outlook.office.com/SMTP.Send offline_access';
-  await page.goto('/settings/sync-dav');
-  await openSyncInstanceSettings(page);
-  const oauth = page.getByRole('region', { name: 'Provider sign-in (OAuth)' });
-  await oauth.getByRole('button', { name: 'Add OAuth application' }).click();
-  await oauth.getByRole('radio', { name: 'Microsoft 365' }).check();
-  await expect(oauth.getByLabel('Name shown to Users')).toHaveValue('Microsoft 365');
-  await expect(oauth.getByLabel('Authorization URL')).toHaveValue('https://login.microsoftonline.com/common/oauth2/v2.0/authorize');
-  await expect(oauth.getByLabel('Token URL')).toHaveValue('https://login.microsoftonline.com/common/oauth2/v2.0/token');
-  await expect(oauth.getByLabel('Scopes')).toHaveValue(scopes);
-  await oauth.getByLabel('Client ID').fill('outpost-microsoft-client');
-  await oauth.getByLabel('Client secret').fill('microsoft smoke secret');
-  await oauth.getByRole('button', { name: 'Save OAuth application' }).click();
-  await expect(oauth.getByRole('list', { name: 'OAuth applications' }))
-    .toContainText('Microsoft 365 · Microsoft 365 · Client secret saved');
+  const { card, dialog: setup } = await setUpProvider(page, 'Microsoft 365');
+  await setup.getByText('More options').click();
+  await expect(setup.getByLabel('Name people see')).toHaveValue('Microsoft 365');
+  await expect(setup.getByLabel('Authorization URL')).toHaveValue('https://login.microsoftonline.com/common/oauth2/v2.0/authorize');
+  await expect(setup.getByLabel('Token URL')).toHaveValue('https://login.microsoftonline.com/common/oauth2/v2.0/token');
+  await expect(setup.getByLabel('Scopes')).toHaveValue(scopes);
+  await setup.getByLabel('Client ID').fill('outpost-microsoft-client');
+  await setup.getByLabel('Client secret').fill('microsoft smoke secret');
+  await setup.getByRole('button', { name: 'Save and turn on' }).click();
+  await expect(setup).toHaveCount(0);
+  await expect(card.getByTestId('provider-status')).toContainText('Sign in with Microsoft 365 is on');
   await expect(page.getByText('microsoft smoke secret')).toHaveCount(0);
 
   // Microsoft 365 now signs in on Microsoft's page: no password fields.

@@ -18,5 +18,4 @@
     text-align: end;
   }
   .mail-pop3-retention-trash { @apply flex min-w-0 items-center gap-2 text-sm; }
-  .mail-pop3-retention-actions { @apply flex items-center gap-3; }
 }
