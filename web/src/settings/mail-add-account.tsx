@@ -571,6 +571,36 @@ export function AddMailAccountDialog({ userID, presets, close, onCreated, finalF
     </>
   );
 
+  // When the servers have to be typed in, they come before the optional name and color.
+  const serversFirst = manual || lookup.state === 'none' || lookup.state === 'failed'
+    || (lookup.state === 'found' && !lookup.result.incoming);
+  const nameAndColor = (
+    <fieldset key="name" className="mail-fieldset" disabled={pending}>
+      <legend className="sr-only">Name and color</legend>
+      <Field label="Account name" name="name" maxLength={128} placeholder={manual ? 'Personal' : selectedPreset.name}
+        hint="How this account is labelled in Mail." autoComplete="off" />
+      <div className="account-field">
+        <span id={colorID}>Account color</span>
+        <div className="mail-color-presets" role="group" aria-labelledby={colorID}>
+          {accountColorPresets.map((preset) => (
+            <button key={preset.value} type="button" className="mail-color-preset" style={swatchStyle(preset.value)}
+              aria-label={preset.label} aria-pressed={color.toLowerCase() === preset.value}
+              onClick={() => { resetFeedback(); setColor(preset.value); }} />
+          ))}
+          <input type="color" className="mail-color-input" aria-label="Custom color" value={color}
+            onChange={(e) => setColor(e.currentTarget.value)} />
+        </div>
+      </div>
+    </fieldset>
+  );
+  const servers = (
+    <details key="servers" className="mail-advanced-disclosure mail-add-servers" open={serversOpen} data-testid="mail-add-servers"
+      onToggle={(event) => setServersOpen(event.currentTarget.open)}>
+      <summary>Server settings</summary>
+      <div className="mail-advanced-body">{serverFields}</div>
+    </details>
+  );
+
   return (
     <Sheet title="Add a mail account" testID="mail-add-dialog" close={close} size="full" width="wide" finalFocus={finalFocus} footer={footer}>
       {step === 'provider' ? (
@@ -633,27 +663,10 @@ export function AddMailAccountDialog({ userID, presets, close, onCreated, finalF
                 </button>
               </div>
             )}
-            <Field label="Account name" name="name" maxLength={128} placeholder={manual ? 'Personal' : selectedPreset.name}
-              hint="How this account is labelled in Mail." autoComplete="off" />
-            <div className="account-field">
-              <span id={colorID}>Account color</span>
-              <div className="mail-color-presets" role="group" aria-labelledby={colorID}>
-                {accountColorPresets.map((preset) => (
-                  <button key={preset.value} type="button" className="mail-color-preset" style={swatchStyle(preset.value)}
-                    aria-label={preset.label} aria-pressed={color.toLowerCase() === preset.value}
-                    onClick={() => { resetFeedback(); setColor(preset.value); }} />
-                ))}
-                <input type="color" className="mail-color-input" aria-label="Custom color" value={color}
-                  onChange={(e) => setColor(e.currentTarget.value)} />
-              </div>
-            </div>
           </fieldset>
 
-          <details className="mail-advanced-disclosure mail-add-servers" open={serversOpen} data-testid="mail-add-servers"
-            onToggle={(event) => setServersOpen(event.currentTarget.open)}>
-            <summary>Server settings</summary>
-            <div className="mail-advanced-body">{serverFields}</div>
-          </details>
+          {/* Keyed, so React moves these instead of rebuilding them and nothing typed is lost. */}
+          {serversFirst ? [servers, nameAndColor] : [nameAndColor, servers]}
 
           <ActionError error={action.error} />
           {pending && (
