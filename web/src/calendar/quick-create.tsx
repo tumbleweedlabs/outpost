@@ -53,7 +53,7 @@ function TimeField({ label, minutes, format, options, onChange }: {
  * The short event form shared by creating on the grid and editing in the
  * event popover: title, start and end, calendar and All day.
  */
-export function QuickEventForm({ draft, calendars, format, pending, error, label, titleRef, onChange, onSubmit, onMore, onCancel }: {
+export function QuickEventForm({ draft, calendars, format, pending, error, label, titleRef, pickDay = false, onChange, onSubmit, onMore, onCancel }: {
   draft: CreateDraft;
   calendars: CalendarResource[];
   format: TimeFormat;
@@ -61,6 +61,8 @@ export function QuickEventForm({ draft, calendars, format, pending, error, label
   error: string;
   label: string;
   titleRef: RefObject<HTMLInputElement | null>;
+  /** Shows the day as a date field, for a new event that did not start on the grid. */
+  pickDay?: boolean;
   onChange: (draft: CreateDraft) => void;
   onSubmit: () => void;
   onMore: () => void;
@@ -95,7 +97,9 @@ export function QuickEventForm({ draft, calendars, format, pending, error, label
           <input ref={titleRef} required value={draft.summary} maxLength={255} placeholder="New event" enterKeyHint="done"
             onChange={(event) => update({ summary: event.currentTarget.value })} />
         </label>
-        <p className="calendar-quick-day">{formatDate(draft.day, { weekday: 'long', month: 'long', day: 'numeric' })}</p>
+        {pickDay ? <label>Date
+          <input type="date" required value={draft.day} onChange={(event) => { if (event.currentTarget.value) update({ day: event.currentTarget.value }); }} />
+        </label> : <p className="calendar-quick-day">{formatDate(draft.day, { weekday: 'long', month: 'long', day: 'numeric' })}</p>}
         {!draft.allDay && <div className="calendar-quick-times">
           <TimeField label="Start" minutes={draft.start} format={format} options={startSuggestions(format)} onChange={setStart} />
           <span aria-hidden="true">–</span>
@@ -152,7 +156,7 @@ export function QuickCreate({ draft, calendars, format, pending, error, onChange
     else { saved.current = false; onCancel(); }
   }
 
-  const form = <QuickEventForm label="New event" titleRef={title} onSubmit={save}
+  const form = <QuickEventForm label="New event" titleRef={title} onSubmit={save} pickDay={narrow}
     {...{ draft, calendars, format, pending, error, onChange, onMore }} />;
   if (narrow) return (
     <Sheet title="New event" testID="calendar-quick-create" close={(reason) => closed(false, reason)}
