@@ -54,7 +54,7 @@ export function ActivityRow({ event }: { event: ActivityEvent }) {
   return <li className="account-row security-activity-row">
     <div>
       <strong>{activityLabel(event.action)}</strong>
-      {event.client_ip && <p className="muted">{placeName(event.client_ip)}</p>}
+      {placeName(event.client_ip) && <p className="muted">{placeName(event.client_ip)}</p>}
     </div>
     <RelativeTime value={event.created_at} className="muted" />
   </li>;
