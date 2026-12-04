@@ -6,14 +6,14 @@ name: CI
 # runners. This workflow is the fallback for when the Mac can't run them:
 # start it by hand on the PR's branch (gh workflow run ci.yml --ref <branch>)
 # after merging origin/master into it, because a dispatched run tests the
-# branch as it is. Its go and contract jobs each pass only when every job
-# behind it passed, and post-statuses posts both as commit statuses on the
-# branch's head commit: GitHub leaves a dispatched run's own jobs out of the
-# ruleset's required checks.
+# branch as it is. Its all-go and all-contract jobs each pass only when every
+# job behind it passed, and post-statuses posts go and contract as commit
+# statuses on the branch's head commit: GitHub leaves a dispatched run's own
+# jobs out of the ruleset's required checks.
 on:
   workflow_dispatch:
 
-# A newer push to the same PR supersedes the previous run.
+# A second run started on the same branch cancels the first.
 concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
@@ -67,9 +67,10 @@ jobs:
           go-version-file: go.mod
       - run: make ci-go-rest
 
-  # Required check. always() matters: without it a failed job above would
-  # skip this one, and GitHub counts a skipped required check as passed.
-  go:
+  # Passes only when every Go job passed. always() matters: without it a
+  # failed job above would skip this one. It is not named go, so only the
+  # status post-statuses posts carries a required check's name.
+  all-go:
     if: ${{ always() }}
     needs: [go-vet, go-app, go-rest]
     runs-on: ubuntu-latest
@@ -167,8 +168,8 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
 
-  # Required check; see the note on go.
-  contract:
+  # The same for contract; see the note on all-go.
+  all-contract:
     if: ${{ always() }}
     needs: [contract-checks, e2e]
     runs-on: ubuntu-latest
@@ -201,7 +202,7 @@ jobs:
   # counts (scripts/ci-local posts the same two).
   post-statuses:
     if: ${{ always() }}
-    needs: [go, contract]
+    needs: [all-go, all-contract]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -210,8 +211,8 @@ jobs:
       - name: Post go and contract
         env:
           GH_TOKEN: ${{ github.token }}
-          GO_RESULT: ${{ needs.go.result }}
-          CONTRACT_RESULT: ${{ needs.contract.result }}
+          GO_RESULT: ${{ needs.all-go.result }}
+          CONTRACT_RESULT: ${{ needs.all-contract.result }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           post() {

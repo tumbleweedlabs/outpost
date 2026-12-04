@@ -13,7 +13,7 @@ ARG PLAYWRIGHT_VERSION
 ARG SHELLCHECK_VERSION=0.11.0
 
 ENV DEBIAN_FRONTEND=noninteractive \
-    PATH=/usr/local/go/bin:/usr/local/node/bin:/root/go/bin:$PATH \
+    PATH=/usr/local/go/bin:/usr/local/node/bin:/home/ci/go/bin:$PATH \
     PLAYWRIGHT_BROWSERS_PATH=/ms-playwright \
     CI=1
 
@@ -45,3 +45,14 @@ RUN git config --system user.name ci-local \
     && git config --system user.email ci-local@localhost \
     && git config --system init.defaultBranch master \
     && git config --system --add safe.directory '*'
+
+# The jobs run as an ordinary user, as on GitHub's runners: as root, the
+# tests that check unreadable or read-only files skip themselves. The cache
+# folders exist here so the named volumes mounted on them start out owned
+# by this user.
+RUN userdel -r ubuntu 2>/dev/null || true; \
+    useradd --create-home --uid 1000 ci \
+    && mkdir -p /home/ci/.cache/go-build /home/ci/go/pkg/mod /home/ci/.npm /logs \
+    && chown -R ci:ci /home/ci /logs /ms-playwright
+USER ci
+WORKDIR /home/ci
