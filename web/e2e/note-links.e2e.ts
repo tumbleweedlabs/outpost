@@ -93,7 +93,7 @@ test('updates incoming links on rename and move and honors the Notes preference'
   const noteURL = page.url();
 
   await page.goto('/settings/notes');
-  const toggle = page.getByRole('checkbox', { name: 'Auto-update internal links on rename/move' });
+  const toggle = page.getByRole('switch', { name: 'Update links when a note moves' });
   await expect(toggle).toBeChecked();
   await toggle.click();
   await expect(toggle).not.toBeChecked();

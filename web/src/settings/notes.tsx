@@ -3,6 +3,7 @@ import { useRef, useState } from 'react';
 import { apiClient } from '../api/client';
 import { requireData } from '../api/result';
 import { Dialog } from '../components/ui/dialog';
+import { SavedMark, SwitchRow } from '../components/ui/switch-row';
 import { useListing } from '../drive/listing';
 import { DriveFolderPicker } from '../drive/folder-picker';
 import type { AttachmentDestination, AttachmentSyntax } from '../notes/attachment-api';
@@ -17,25 +18,19 @@ export function NotesSettings({ userID }: { userID: string }) {
   const links = useNotesPreferences(userID);
   return (
     <>
-      <section className="settings-group" aria-labelledby="settings-note-folders">
-        <h2 id="settings-note-folders">Note Folders</h2>
-        <p>Notes shows Markdown inside the Workspace Notes folder. Move folders into Notes through Drive to include them here.</p>
-      </section>
+      <p className="muted settings-help">Notes shows the Markdown files in the Notes folder in Drive. To add a folder, move it
+        into Notes in Drive.</p>
       <section className="settings-group" aria-labelledby="settings-notes-view">
-        <h2 id="settings-notes-view">Navigation</h2>
+        <SectionHeader id="settings-notes-view" title="Note list" savedAt={prefs.savedAt} />
         <NotesViewControls prefs={prefs} />
       </section>
-      <section className="settings-group" aria-labelledby="settings-notes-attachments">
-        <h2 id="settings-notes-attachments">Attachments</h2>
-        <AttachmentSettings userID={userID} />
-      </section>
+      <AttachmentSettings userID={userID} />
       <section className="settings-group" aria-labelledby="settings-note-links">
-        <h2 id="settings-note-links">Links</h2>
-        <label className="check-field">
-          <input type="checkbox" checked={links.autoUpdateLinks} disabled={links.disabled}
-            onChange={(event) => links.save({ notes_auto_update_links: event.currentTarget.checked })} />
-          Auto-update internal links on rename/move
-        </label>
+        <SectionHeader id="settings-note-links" title="Links" savedAt={links.savedAt} />
+        <SwitchRow label="Update links when a note moves"
+          description="When you rename or move a note, links to it in your other notes change to match."
+          checked={links.autoUpdateLinks} disabled={!links.loaded} busy={links.disabled}
+          onChange={(on) => links.save({ notes_auto_update_links: on })} />
         {links.error && <p className="drive-error" role="alert">{links.error.message}</p>}
       </section>
       <NoteTemplateSettings userID={userID} />
@@ -66,21 +61,22 @@ function AttachmentSettings({ userID }: { userID: string }) {
   }
 
   return (
-    <>
+    <section className="settings-group" aria-labelledby="settings-notes-attachments">
+      <SectionHeader id="settings-notes-attachments" title="Pasted images and files" savedAt={prefs.savedAt} />
       <div className="notes-view-controls">
-        <label>Attachment destination
+        <label>Save to
           <select value={location} disabled={prefs.disabled}
             onChange={(event) => changeDestination(event.currentTarget.value as AttachmentDestination['location'])}>
-            <option value="note_folder">Attachments folder in the Note Folder</option>
-            <option value="same_folder">Same folder as the current note</option>
-            <option value="custom">Custom Drive folder</option>
+            <option value="note_folder">An Attachments folder in the notes folder</option>
+            <option value="same_folder">Next to the note</option>
+            <option value="custom">A Drive folder you choose</option>
           </select>
         </label>
-        <label>Image link syntax
+        <label>Link style
           <select value={prefs.attachmentSyntax} disabled={prefs.disabled}
             onChange={(event) => prefs.setAttachmentSyntax(event.currentTarget.value as AttachmentSyntax)}>
-            <option value="wiki">Obsidian embed</option>
-            <option value="markdown">Relative Markdown image</option>
+            <option value="wiki">Obsidian style: ![[photo.png]]</option>
+            <option value="markdown">Standard Markdown: ![](photo.png)</option>
           </select>
         </label>
       </div>
@@ -107,8 +103,12 @@ function AttachmentSettings({ userID }: { userID: string }) {
             }} />
         </Dialog>
       )}
-    </>
+    </section>
   );
+}
+
+function SectionHeader({ id, title, savedAt }: { id: string; title: string; savedAt: number }) {
+  return <div className="settings-group-header"><h2 id={id}>{title}</h2><SavedMark count={savedAt} /></div>;
 }
 
 const folderLabels = { templates: 'Templates folder', daily: 'Daily Note folder' };
@@ -125,12 +125,12 @@ function NoteTemplateSettings({ userID }: { userID: string }) {
 
   return (
     <section className="settings-group" aria-labelledby="settings-note-templates">
-      <h2 id="settings-note-templates">Templates and Daily Notes</h2>
+      <SectionHeader id="settings-note-templates" title="Templates and Daily Notes" savedAt={prefs.savedAt} />
       <div className="account-form">
         <NoteFolderPreference userID={userID} label={folderLabels.templates} folderID={prefs.templatesFolderID}
           defaultLabel="No folder selected" disabled={prefs.disabled} choose={() => setPicker('templates')} clear={() => saveFolder('templates', '')} />
         <NoteFolderPreference userID={userID} label={folderLabels.daily} folderID={prefs.dailyFolderID}
-          defaultLabel="First registered Note Folder" disabled={prefs.disabled} choose={() => setPicker('daily')} clear={() => saveFolder('daily', '')} />
+          defaultLabel="Your first notes folder" disabled={prefs.disabled} choose={() => setPicker('daily')} clear={() => saveFolder('daily', '')} />
         {prefs.templatesFolderID && <TemplateSelect userID={userID} folderID={prefs.templatesFolderID} label="Daily Note starter"
           value={prefs.dailyTemplateID} emptyLabel="Blank note" disabled={prefs.disabled}
           onChange={(id) => prefs.save({ notes_daily_template_id: id })} />}
@@ -140,7 +140,7 @@ function NoteTemplateSettings({ userID }: { userID: string }) {
         initialFocus={firstControl} close={() => { if (!prefs.disabled) setPicker(undefined); }}>
         <DriveFolderPicker userID={userID} pending={prefs.disabled} error={prefs.error?.message ?? ''} firstControl={firstControl}
           close={() => setPicker(undefined)} confirmLabel="Use this folder"
-          invalidMessage={picker === 'daily' ? 'Choose a registered Note Folder or one of its subfolders.' : 'Choose a Drive folder.'}
+          invalidMessage={picker === 'daily' ? 'Choose a folder inside Notes.' : 'Choose a Drive folder.'}
           canSelect={(id, crumbs) => {
             if (!id) return false;
             if (picker === 'templates') return true;

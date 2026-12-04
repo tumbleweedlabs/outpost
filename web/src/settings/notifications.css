@@ -1,16 +1,19 @@
 @reference "../styles.css";
 
 @layer components.settings {
-  .mail-notification-settings { @apply grid gap-2; }
-  .mail-notification-settings h3 { @apply mt-3 text-sm font-semibold; }
+  .notification-settings { @apply grid gap-1; }
+  .notification-settings .settings-group-header { @apply flex items-center justify-between gap-3; }
   .mail-badge-choices {
-    @apply flex flex-wrap gap-4;
+    @apply grid gap-1.5;
     border: none;
     margin: 0;
-    padding: 0;
+    padding: 0.625rem 0 0;
     min-inline-size: 0;
+    box-shadow: inset 0 1px 0 var(--border-hairline);
   }
-  .mail-badge-choices > legend { @apply mb-1.5 p-0 text-sm; }
+  /* A floated legend sits inside the box, below the divider line. */
+  .mail-badge-choices > legend { @apply float-left mb-1 w-full p-0 text-sm font-medium; }
+  .mail-badge-options { @apply flex flex-wrap gap-4; clear: both; }
   .mail-badge-choice { @apply flex items-center gap-2 text-sm; }
   .mail-badge-choice > input { accent-color: var(--accent, currentColor); }
 }
