@@ -117,6 +117,21 @@ function searchPanelSide(card: HTMLElement, side: 'start' | 'end'): 'start' | 'e
   return covers(other) ? side : other;
 }
 
+// The panel keeps its side as it grows: when it would reach down over the
+// picked event, it stops above it and scrolls inside instead.
+function fitSearchPanel() {
+  const panel = document.getElementById('calendar-search-results');
+  if (!panel) return;
+  const card = document.querySelector<HTMLElement>('.calendar-event[data-selected]');
+  let limit = '';
+  if (card && getComputedStyle(panel).position === 'absolute') {
+    const box = card.getBoundingClientRect();
+    const { top, left, right } = panel.getBoundingClientRect();
+    if (box.right > left && box.left < right && box.top > top) limit = Math.max(box.top - top - 8, 192) + 'px';
+  }
+  if (panel.style.maxBlockSize !== limit) panel.style.maxBlockSize = limit;
+}
+
 async function loadPages<T>(load: (after?: string) => Promise<Page<T>>) {
   const items: T[] = [];
   let after: string | undefined;
@@ -641,6 +656,20 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
     card.focus();
   }, [selected, scheduled, pending]);
   const onDay = (day: string) => goToView('day', day);
+  // On a phone, a tapped month day brings its event list below the grid into view.
+  const monthAgenda = useRef<HTMLElement>(null);
+  const revealMonthDay = useRef(false);
+  const pickMonthDay = (day: string) => {
+    revealMonthDay.current = true;
+    goToDate(day);
+  };
+  useEffect(() => {
+    if (!revealMonthDay.current || !monthAgenda.current) return;
+    revealMonthDay.current = false;
+    monthAgenda.current.scrollIntoView({
+      block: 'nearest', behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth',
+    });
+  }, [date]);
 
   const swipe = useRef<{ x: number; y: number } | undefined>(undefined);
   const swipeHandlers = narrow ? {
@@ -678,6 +707,7 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
     if (!card) return;
     revealSelected.current = false;
     card.scrollIntoView({ block: 'center', inline: 'nearest' });
+    document.getElementById('calendar-search-results')?.style.removeProperty('max-block-size');
     setSearchSide((side) => searchPanelSide(card, side));
     // A short pulse draws the eye to it.
     if (!window.matchMedia('(prefers-reduced-motion: reduce)').matches) card.animate([
@@ -689,19 +719,23 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
       (item.event.recurrence_id ? item.event.id + '/' + item.event.recurrence_id : item.event.id) === selected)?.event;
   }, [selected, scheduled]);
 
-  // The panel grows as dates are shown or results load; it moves aside again
-  // if it comes to cover the picked event.
+  // As dates are shown or results load, the panel stays where it is.
   useEffect(() => {
     if (!searchOpen) return;
     const panel = document.getElementById('calendar-search-results');
     if (!panel) return;
-    const observer = new ResizeObserver(() => {
-      const card = document.querySelector<HTMLElement>('.calendar-event[data-selected]');
-      if (card) setSearchSide((side) => searchPanelSide(card, side));
+    fitSearchPanel();
+    const observer = new ResizeObserver(fitSearchPanel);
+    for (const child of panel.children) observer.observe(child);
+    const list = new MutationObserver(() => {
+      for (const child of panel.children) observer.observe(child);
+      fitSearchPanel();
     });
-    observer.observe(panel);
-    return () => observer.disconnect();
-  }, [searchOpen]);
+    list.observe(panel, { childList: true });
+    // After it slides to the other side.
+    panel.addEventListener('transitionend', fitSearchPanel);
+    return () => { observer.disconnect(); list.disconnect(); panel.removeEventListener('transitionend', fitSearchPanel); };
+  }, [searchOpen, searchSide, selected]);
 
   // A menu item that opens a form leaves focus in that form, not on the menu's button.
   const formFromMenu = useRef(false);
@@ -956,9 +990,9 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
         {calendars.isSuccess && events.isSuccess && (
           view === 'agenda' ? <AgendaList {...schedule} loading={showBirthdays && birthdays.isPending} />
             : view === 'month' ? <>
-              <MonthGrid {...schedule} {...{ date }} onDay={narrow ? goToDate : onDay} picked={narrow ? date : undefined} />
+              <MonthGrid {...schedule} {...{ date }} onDay={narrow ? pickMonthDay : onDay} picked={narrow ? date : undefined} />
               {/* On a phone the picked day's events show below the month, with full titles. */}
-              {narrow && <section className="calendar-month-agenda" aria-label={'Events on ' + formatDate(date, { dateStyle: 'full' })}>
+              {narrow && <section ref={monthAgenda} className="calendar-month-agenda" aria-label={'Events on ' + formatDate(date, { dateStyle: 'full' })}>
                 <AgendaList {...schedule} days={[date]} empty="No events on this day." />
               </section>}
             </>

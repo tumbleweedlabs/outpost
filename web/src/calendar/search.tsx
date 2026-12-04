@@ -5,7 +5,7 @@ import { apiClient } from '../api/client';
 import { APIError, requireData } from '../api/result';
 import type { components, operations } from '../api/schema';
 import { HighlightedTextView } from '../drive/search';
-import { addDays, formatDate, formatMinutes, wallMinutes, type CalendarResource, type CalendarSearch as CalendarLocation, type TimeFormat } from './dates';
+import { addDays, compactTimeRange, formatDate, wallMinutes, type CalendarResource, type CalendarSearch as CalendarLocation, type TimeFormat } from './dates';
 import { calendarColor } from './schedule';
 import { deletePending, usePendingDeletes } from './pending-deletes';
 
@@ -153,7 +153,11 @@ export function CalendarSearchPanel({ userID, timezone, calendars, query, format
 
   const wall = (hit: CalendarSearchHit) => project(hit.start);
   const day = (hit: CalendarSearchHit) => wall(hit).slice(0, 10);
-  const time = (hit: CalendarSearchHit) => wall(hit).length > 10 ? formatMinutes(wallMinutes(wall(hit)), format) : 'All day';
+  // The grid's compact style: "3 PM", "9:30 AM". The results carry no end time.
+  const time = (hit: CalendarSearchHit) => {
+    const minutes = wall(hit).length > 10 ? wallMinutes(wall(hit)) : undefined;
+    return minutes === undefined ? 'All day' : compactTimeRange(minutes, minutes, format);
+  };
   const dateLabel = (value: string) => formatDate(value, {
     weekday: 'short', month: 'short', day: 'numeric', ...(value.slice(0, 4) !== today.slice(0, 4) && { year: 'numeric' }),
   });
@@ -172,13 +176,17 @@ export function CalendarSearchPanel({ userID, timezone, calendars, query, format
     else picks[Math.min(picks.length - 1, Math.max(0, at + (event.key === 'ArrowDown' ? 1 : -1)))]?.focus();
   }
 
-  function pick(hit: CalendarSearchHit, label?: ReactNode, withTime = true) {
+  // A repeating row reads "Weekdays 9 AM · next Thu, Dec 3", with "next" kept beside its date.
+  function pick(hit: CalendarSearchHit, repeat?: { label: string; withTime: boolean }) {
     const key = hitKey(hit);
+    const date = <time dateTime={day(hit)}>{dateLabel(day(hit))}</time>;
     return (
       <button type="button" className="calendar-search-pick" aria-current={picked === key || undefined}
         onClick={() => onPick(hit)}>
-        {label ?? <span className="calendar-search-title"><bdi>{hit.summary_highlight.text ? <HighlightedTextView value={hit.summary_highlight} /> : 'Untitled event'}</bdi></span>}
-        <span className="calendar-search-when"><time dateTime={day(hit)}>{dateLabel(day(hit))}</time>{withTime && <> · {time(hit)}</>}</span>
+        <span className="calendar-search-title"><bdi>{hit.summary_highlight.text ? <HighlightedTextView value={hit.summary_highlight} /> : 'Untitled event'}</bdi></span>
+        {repeat
+          ? <span className="calendar-search-when">{repeat.label} · <span className="calendar-search-next">next {date}{repeat.withTime && <> · {time(hit)}</>}</span></span>
+          : <span className="calendar-search-when">{date} · {time(hit)}</span>}
       </button>
     );
   }
@@ -236,12 +244,9 @@ export function CalendarSearchPanel({ userID, timezone, calendars, query, format
           const next = series.find((hit) => day(hit) >= today) ?? series.at(-1)!;
           const times = new Set(series.map(time));
           const open = expanded.has(id);
-          const summary = <span className="calendar-search-title">
-            <bdi>{next.summary_highlight.text ? <HighlightedTextView value={next.summary_highlight} /> : 'Untitled event'}</bdi>
-            <span className="calendar-search-repeat"> · {repeatLabel(series.map(day))}{times.size === 1 ? ' ' + time(next) : ''} · next</span>
-          </span>;
+          const repeat = repeatLabel(series.map(day)) + (times.size === 1 ? ' ' + time(next) : '');
           return <li key={id} className="calendar-search-series">
-            {pick(next, summary, times.size > 1)}
+            {pick(next, { label: repeat, withTime: times.size > 1 })}
             {meta(next, false)}
             <button type="button" className="calendar-search-expand" aria-expanded={open}
               onClick={() => setExpanded((current) => {

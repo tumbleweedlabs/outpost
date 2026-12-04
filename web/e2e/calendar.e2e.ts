@@ -342,7 +342,12 @@ test('opens, edits and duplicates Calendar event details with the keyboard', asy
   await full.getByLabel('All day').uncheck();
   await expect(end).toHaveValue('2027-03-15T10:00');
   await end.fill('2027-03-14T10:00');
+  // The matching zones float over the form; the fields below stay where they were.
+  const location = full.getByLabel('Location');
+  const locationY = (await location.boundingBox())!.y;
   await full.getByRole('combobox', { name: 'Event time zone' }).fill('new york');
+  await expect(full.getByRole('option', { name: /Eastern Time — New York/ })).toBeVisible();
+  expect((await location.boundingBox())!.y).toBe(locationY);
   await full.getByRole('option', { name: /Eastern Time — New York/ }).click();
   await full.getByLabel('Meeting URL').fill('https://meet.example.test/team');
   await full.getByLabel('Description').fill('Read the brief');
@@ -1196,7 +1201,7 @@ test('finds an event from the toolbar and keeps the results open beside the week
   // Five standups collapse into one row that opens to their dates.
   await expect(list.locator(':scope > li')).toHaveCount(2);
   const series = list.locator(':scope > li').filter({ hasText: 'Team standup' });
-  await expect(series).toContainText(/Weekdays 9:00\sAM · next/);
+  await expect(series).toContainText(/Weekdays 9\sAM · next \w{3}, Jan \d/);
   const expand = series.getByRole('button', { name: 'Show all 5 dates' });
   await expect(expand).toBeVisible();
   // The panel floats over the grid: opening it leaves the week as wide as before.
@@ -1212,8 +1217,8 @@ test('finds an event from the toolbar and keeps the results open beside the week
   const dates = series.getByRole('list', { name: 'Dates of Team standup' }).getByRole('button');
   await expect(dates).toHaveCount(5);
   // Every row shows a time.
-  for (const row of await dates.all()) await expect(row).toContainText(/9:00\sAM/);
-  await expect(list.getByRole('button', { name: /Standup retro/ })).toContainText(/Wed, Jan 6, 2027 · 3:00\sPM/);
+  for (const row of await dates.all()) await expect(row).toContainText(/9\sAM/);
+  await expect(list.getByRole('button', { name: /Standup retro/ })).toContainText(/Wed, Jan 6, 2027 · 3\sPM/);
 
   // Picking one moves the week to it and selects it; the results stay open.
   const wednesday = dates.filter({ hasText: 'Jan 6' });
@@ -1255,6 +1260,18 @@ test('finds an event from the toolbar and keeps the results open beside the week
   await expect(page).toHaveURL((url) => url.searchParams.get('date') === '2027-01-07');
   await page.keyboard.press('Enter');
   await expect(results).toBeVisible();
+
+  // Showing the dates leaves the panel where it is, clear of the picked event:
+  // it stops above it and scrolls inside.
+  const panelX = (await results.boundingBox())!.x;
+  await series.getByRole('button', { name: 'Show all 5 dates' }).click();
+  await expect(dates).toHaveCount(5);
+  await expect.poll(async () => (await results.boundingBox())!.x).toBe(panelX);
+  await expect.poll(async () => {
+    const card = (await selected.boundingBox())!;
+    const panel = (await results.boundingBox())!;
+    return card.x + card.width <= panel.x || card.x >= panel.x + panel.width || card.y >= panel.y + panel.height;
+  }).toBe(true);
 });
 
 test('searches events on a phone without covering the tab bar', async ({ page, context, origin }) => {
@@ -1269,7 +1286,7 @@ test('searches events on a phone without covering the tab bar', async ({ page, c
   await input.fill('retro');
   const results = page.getByRole('region', { name: 'Matching events' });
   const retro = results.getByRole('button', { name: /Standup retro/ });
-  await expect(retro).toContainText(/3:00\sPM/);
+  await expect(retro).toContainText(/3\sPM/);
   const box = await results.boundingBox();
   expect(box!.x).toBeGreaterThanOrEqual(0);
   expect(box!.x + box!.width).toBeLessThanOrEqual(390);
@@ -1373,6 +1390,7 @@ test.describe('on a phone', () => {
     const quick = page.getByTestId('calendar-quick-create');
     await expect(quick.getByLabel('Event title')).toBeFocused();
     await expect(quick.getByLabel('Date')).toHaveValue('2027-01-05');
+    await expect(quick.locator('.calendar-quick-date')).toHaveText('Tue, Jan 5');
     const start = quick.getByRole('combobox', { name: 'Start', exact: true });
     const end = quick.getByRole('combobox', { name: 'End', exact: true });
     await expect(start).toHaveValue(/^11:00\sAM$/);
@@ -1437,6 +1455,19 @@ test.describe('on a phone', () => {
     const picked = page.getByRole('region', { name: 'Events on Wednesday, January 6, 2027' });
     await expect(picked.getByRole('button', { name: 'Standup retro' })).toBeVisible();
     await expect(picked.locator('li', { hasText: 'Standup retro' }).locator('> time')).toHaveText('3–4 PM');
+    // The tapped day's list comes into view, and the grid shows a bar per event, not cut-off titles.
+    await expect(picked).toBeInViewport();
+    await expect(page.locator('.calendar-month-grid .calendar-event')).toHaveCount(0);
+    const wednesday = page.getByRole('group', { name: 'Wednesday, January 6, 2027' });
+    await expect(wednesday.locator('.calendar-month-mark')).toHaveCount(2);
+    await expect(page.getByRole('button', { name: 'Wednesday, January 6, 2027' })).toHaveAttribute('aria-description', '2 events');
+    // A filled circle marks today, as on the Day and 3-day headings; a ring marks the picked day.
+    const todayButton = page.getByRole('button', { name: 'Tuesday, January 5, 2027' });
+    await expect(todayButton).toHaveAttribute('aria-current', 'date');
+    const fill = (locator: typeof todayButton) => locator.evaluate((element) => getComputedStyle(element).backgroundColor);
+    const todayFill = await fill(todayButton);
+    expect(todayFill).not.toBe('rgba(0, 0, 0, 0)');
+    expect(await fill(page.getByRole('button', { name: 'Wednesday, January 6, 2027' }))).not.toBe(todayFill);
     for (const title of await picked.locator('.calendar-event-title').all()) {
       expect(await title.evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(true);
     }
@@ -1449,6 +1480,18 @@ test.describe('on a phone', () => {
     await expect(title).toHaveCSS('white-space', 'nowrap');
     expect(await standup.evaluate((card) => card.scrollHeight <= card.clientHeight + 1)).toBe(true);
     await expect(page.locator('.calendar-hour-label').getByText('9 AM', { exact: true })).toHaveCount(1);
+    // Scrolled to the end, the last hour sits clear of the floating New event button,
+    // and the day runs to the right edge.
+    const scroller = page.locator('.calendar-time-scroll');
+    await scroller.evaluate((element) => { element.scrollTop = element.scrollHeight; });
+    const lastHour = page.locator('.calendar-hour-label').last();
+    await expect.poll(async () => {
+      const hour = (await lastHour.boundingBox())!;
+      const add = (await page.getByRole('button', { name: 'New event', exact: true }).boundingBox())!;
+      return hour.y + 56 <= add.y;
+    }).toBe(true);
+    const column = (await page.locator('.calendar-time-column').last().boundingBox())!;
+    expect(Math.round(column.x + column.width)).toBeGreaterThanOrEqual(389);
   });
 
   test('swipes sideways to the next and previous period', async ({ page, context, origin }) => {
