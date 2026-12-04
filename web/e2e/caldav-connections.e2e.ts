@@ -1,4 +1,4 @@
-import { expect, openAddCalendarAccount, openCalendarConnection, openSyncInstanceSettings, post, test } from './instance';
+import { expect, openAddCalendarAccount, pickCalendarProvider, openCalendarConnection, openSyncInstanceSettings, post, test } from './instance';
 
 // The smoke Instance cannot reach a real CalDAV provider, so discovery is
 // answered by a page route. Connecting, listing, the sidebar and Safe
@@ -26,10 +26,10 @@ test('connects a CalDAV account from Settings, shows its calendars, and disconne
 
   const dialog = await openAddCalendarAccount(page);
   const accounts = dialog.getByRole('form', { name: 'Connect an account' });
-  await expect(accounts.getByText(/app-specific password/)).toBeVisible();
-  await accounts.getByRole('radio', { name: 'Fastmail', exact: true }).check();
+  await expect(dialog.getByText(/app-specific password/)).toBeVisible();
+  await pickCalendarProvider(page, 'Fastmail');
   await expect(accounts.getByRole('radio', { name: 'Sign in with Fastmail' })).toBeVisible();
-  await accounts.getByRole('radio', { name: 'Other CalDAV server', exact: true }).check();
+  await pickCalendarProvider(page, 'Other CalDAV server');
 
   // The real outbound policy refuses loopback addresses.
   await accounts.getByLabel('Server URL').fill('http://127.0.0.1:9/dav/');
@@ -57,7 +57,7 @@ test('connects a CalDAV account from Settings, shows its calendars, and disconne
   await expect(dialog).toHaveCount(0);
 
   const card = await openCalendarConnection(page, 'caldav.example.invalid · jane@example.test');
-  await expect(card.getByRole('list', { name: /Calendars in/ })).toContainText('Home · Following');
+  await expect(card.getByRole('list', { name: /Calendars in/ }).getByRole('listitem').filter({ hasText: 'Home' })).toContainText('Following');
   // The fixture host does not exist, so the first sync reports an error.
   await expect(card.getByRole('status').first()).toContainText('Sync failed');
 
@@ -78,31 +78,59 @@ test('connects a CalDAV account from Settings, shows its calendars, and disconne
 
   // A writable provider Calendar syncs both ways until the User makes it read only.
   const calendarsList = card.getByRole('list', { name: /Calendars in/ });
-  await expect(card).toContainText('caldav.example.invalid · Two-way sync');
-  await expect(calendarsList).toContainText('Home · Following · Two-way sync');
+  await expect(card).toContainText('jane@example.test · Two-way sync');
+  await expect(calendarsList.getByRole('listitem').filter({ hasText: 'Home' })).toContainText('Following · Two-way sync');
   const homeSwitch = card.getByRole('switch', { name: 'Read only: Home' });
   await homeSwitch.check();
-  await expect(calendarsList).toContainText('Home · Following · Read only');
+  await expect(calendarsList.getByRole('listitem').filter({ hasText: 'Home' })).toContainText('Following · Read only');
   await homeSwitch.uncheck();
-  await expect(calendarsList).toContainText('Home · Following · Two-way sync');
-  const accountSwitch = card.getByRole('switch', { name: /Make every Calendar and Address Book in .* read only/ });
+  await expect(calendarsList.getByRole('listitem').filter({ hasText: 'Home' })).toContainText('Following · Two-way sync');
+  const accountSwitch = card.getByRole('switch', { name: 'Make the whole account read only' });
   await accountSwitch.check();
-  await expect(card).toContainText('caldav.example.invalid · Read only');
-  await expect(calendarsList).toContainText('Home · Following · Read only for this account');
+  await expect(card).toContainText('jane@example.test · Read only');
+  await expect(calendarsList.getByRole('listitem').filter({ hasText: 'Home' })).toContainText('Following · Read only for this account');
   await expect(homeSwitch).toBeDisabled();
   await accountSwitch.uncheck();
-  await expect(calendarsList).toContainText('Home · Following · Two-way sync');
+  await expect(calendarsList.getByRole('listitem').filter({ hasText: 'Home' })).toContainText('Following · Two-way sync');
   await expect(homeSwitch).toBeEnabled();
 
-  // The conflict policy is stored by the real backend.
+  // The conflict policy is one collapsed row that names the current choice,
+  // stored by the real backend.
+  const conflictRow = card.getByTestId('sync-conflict-policy');
   const policy = card.getByRole('group', { name: /When your edit and a provider change collide/ });
+  await expect(conflictRow.locator('summary')).toHaveText('When edits conflictAsk me to review it');
+  await expect(policy).toBeHidden();
+  await conflictRow.locator('summary').click();
   await expect(policy.getByRole('radio', { name: 'Ask me to review it' })).toBeChecked();
   await policy.getByRole('radio', { name: 'Send my edit again' }).check();
+  await expect(conflictRow.locator('summary')).toContainText('Send my edit again');
   await page.reload();
+  await expect(conflictRow.locator('summary')).toContainText('Send my edit again');
+  await conflictRow.locator('summary').click();
   await expect(policy.getByRole('radio', { name: 'Send my edit again' })).toBeChecked();
   await policy.getByRole('radio', { name: 'Ask me to review it' }).check();
+  await expect(conflictRow.locator('summary')).toContainText('Ask me to review it');
   await page.reload();
-  await expect(policy.getByRole('radio', { name: 'Ask me to review it' })).toBeChecked();
+  await expect(conflictRow.locator('summary')).toContainText('Ask me to review it');
+
+  // Stop following sits in the row's menu and asks first.
+  await calendarsList.getByRole('button', { name: 'More for Home' }).click();
+  await page.getByRole('menuitem', { name: 'Stop following' }).click();
+  const stop = page.getByRole('dialog', { name: 'Stop following Home?' });
+  await stop.getByRole('button', { name: 'Cancel' }).click();
+  await expect(stop).toHaveCount(0);
+
+  // On a phone the switches drop under the name and line up on the right.
+  await page.setViewportSize({ width: 390, height: 844 });
+  const homeRow = calendarsList.getByRole('listitem').filter({ hasText: 'Home' });
+  const name = (await homeRow.getByText('Home', { exact: true }).boundingBox())!;
+  const readOnly = (await homeRow.getByRole('switch', { name: 'Read only: Home' }).boundingBox())!;
+  const shown = (await homeRow.getByRole('switch', { name: 'Show Home on other devices' }).boundingBox())!;
+  expect(readOnly.y).toBeGreaterThan(name.y + name.height);
+  expect(shown.y).toBeGreaterThan(readOnly.y);
+  expect(Math.abs(shown.x - readOnly.x)).toBeLessThan(2);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+  await page.setViewportSize({ width: 1440, height: 900 });
 
   // The change counts and the conflicts come from routes. The backend's side
   // is covered by TestSyncConflictOverwriteHTTP and its siblings.
@@ -314,7 +342,7 @@ test('follows a provider Address Book as a read-only copy that Contacts can be c
     ],
   } }));
   const accounts = (await openAddCalendarAccount(page)).getByRole('form', { name: 'Connect an account' });
-  await accounts.getByRole('radio', { name: 'Other CalDAV server', exact: true }).check();
+  await pickCalendarProvider(page, 'Other CalDAV server');
   await accounts.getByLabel('Server URL').fill(server);
   await accounts.getByLabel('Username').fill('jane@example.test');
   await accounts.getByLabel('App password').fill('provider app password');
@@ -327,7 +355,7 @@ test('follows a provider Address Book as a read-only copy that Contacts can be c
   await expect(page.getByTestId('toast').filter({ hasText: 'Connected jane@example.test' })).toBeVisible();
 
   const card = await openCalendarConnection(page, 'dav.example.invalid · jane@example.test');
-  await expect(card.getByRole('list', { name: /Address Books in/ })).toContainText('People · Following');
+  await expect(card.getByRole('list', { name: /Address Books in/ }).getByRole('listitem').filter({ hasText: 'People' })).toContainText('Following');
   // Unchecked collections are listed again after the first successful sync.
   await expect(card.getByRole('list', { name: /Calendars in/ })).toHaveCount(0);
 
@@ -440,7 +468,7 @@ test('shows a followed Address Book to native DAV clients only after the User tu
     address_books: [{ href: server + 'addressbooks/jane/people/', name: 'People' }],
   } }));
   const accounts = (await openAddCalendarAccount(page)).getByRole('form', { name: 'Connect an account' });
-  await accounts.getByRole('radio', { name: 'Other CalDAV server', exact: true }).check();
+  await pickCalendarProvider(page, 'Other CalDAV server');
   await accounts.getByLabel('Server URL').fill(server);
   await accounts.getByLabel('Username').fill('jane@example.test');
   await accounts.getByLabel('App password').fill('provider app password');
@@ -459,7 +487,7 @@ test('shows a followed Address Book to native DAV clients only after the User tu
   await setup.getByText('Collection URLs for clients that ask for one').click();
   await expect(setup.getByRole('textbox', { name: 'Address Book URL for People' })).toHaveCount(0);
   const card = await openCalendarConnection(page, 'dav.example.invalid · jane@example.test');
-  const settingsSwitch = card.getByRole('switch', { name: 'Show People to DAV clients' });
+  const settingsSwitch = card.getByRole('switch', { name: 'Show People on other devices' });
   await expect(settingsSwitch).not.toBeChecked();
   await settingsSwitch.check();
   await expect(settingsSwitch).toBeChecked();
@@ -490,5 +518,5 @@ test('shows a followed Address Book to native DAV clients only after the User tu
   expect(await listed()).not.toContain(people);
   expect((await native(people, { method: 'PROPFIND', headers: { Depth: '0' } })).status).toBe(404);
   await openCalendarConnection(page, 'dav.example.invalid · jane@example.test');
-  await expect(card.getByRole('switch', { name: 'Show People to DAV clients' })).not.toBeChecked();
+  await expect(card.getByRole('switch', { name: 'Show People on other devices' })).not.toBeChecked();
 });
