@@ -21,19 +21,19 @@ test.describe('Workspace storage', () => {
 
       await page.goto('/admin');
       const locked = await openAdminUser(page, admin.email);
-      const lockedButton = locked.getByRole('button', { name: 'Workspace storage' });
+      const lockedButton = locked.getByRole('button', { name: 'Storage location' });
       await lockedButton.click();
       const dialog = page.getByTestId('workspace-storage-dialog');
       await expect(dialog.getByText('Managed by config · Environment')).toBeVisible();
       await expect(dialog.getByLabel('Local directory override')).not.toBeEditable();
-      await expect(dialog.getByRole('button', { name: 'Save Workspace storage' })).toHaveCount(0);
+      await expect(dialog.getByRole('button', { name: 'Save storage location' })).toHaveCount(0);
       await page.keyboard.press('Escape');
       await expect(lockedButton).toBeFocused();
 
       const owner = await openAdminUser(page, regularUser.email);
-      await owner.getByRole('button', { name: 'Workspace storage' }).click();
+      await owner.getByRole('button', { name: 'Storage location' }).click();
       const path = dialog.getByLabel('Local directory override');
-      const save = dialog.getByRole('button', { name: 'Save Workspace storage' });
+      const save = dialog.getByRole('button', { name: 'Save storage location' });
       await path.fill('relative');
       await save.click();
       await expect(path).toBeFocused();
@@ -41,7 +41,7 @@ test.describe('Workspace storage', () => {
       await expect(path).toHaveAccessibleDescription(/enter an absolute path to an existing directory/i);
       await path.fill(attached);
       await save.click();
-      await expect(dialog.getByRole('status')).toHaveText(/Workspace storage saved/);
+      await expect(dialog.getByRole('status')).toHaveText(/Storage location saved/);
       await expect(dialog.getByText('Private report.txt')).toHaveCount(0);
       await page.keyboard.press('Escape');
       await page.goto('/drive');
@@ -81,8 +81,8 @@ test('updates storage warnings and shows private folder usage only to its owner'
 
   await page.goto('/admin');
   const owner = await openAdminUser(page, regularUser.email);
-  await owner.getByRole('button', { name: 'Storage usage', exact: true }).click();
-  const dialog = page.getByRole('dialog', { name: /Storage usage for/ });
+  await owner.getByRole('button', { name: 'Space used', exact: true }).click();
+  const dialog = page.getByRole('dialog', { name: /Space used by/ });
   await dialog.getByRole('checkbox', { name: 'Use the server default' }).uncheck();
   // The size starts from the server default in effect.
   await expect(dialog.getByLabel('Amount')).toHaveValue('2');
@@ -126,7 +126,7 @@ test('updates storage warnings and shows private folder usage only to its owner'
     await writeFile(join(source, 'budget.txt'), Buffer.alloc(1_000_000, 'a'));
     await expect(userPage.getByTestId('workspace-storage-notice')).toContainText('reached your storage threshold');
     await expect(page.getByTestId('admin-storage-notice')).toContainText('1 reached', { timeout: 10_000 });
-    await owner.getByRole('button', { name: 'Storage usage', exact: true }).click();
+    await owner.getByRole('button', { name: 'Space used', exact: true }).click();
     await expect(dialog.getByText('Other folders', { exact: true })).toBeVisible();
     await expect(dialog.getByText(privateFolder, { exact: true })).toHaveCount(0);
     await expect(dialog.getByText(hiddenFolder, { exact: true })).toHaveCount(0);
@@ -166,7 +166,7 @@ test.describe('S3-compatible storage', () => {
       // Attach regularUser to the in-process S3 bucket via Admin UI.
       await page.goto('/admin');
       const owner = await openAdminUser(page, regularUser.email);
-      await owner.getByRole('button', { name: 'Workspace storage' }).click();
+      await owner.getByRole('button', { name: 'Storage location' }).click();
       const dialog = page.getByTestId('workspace-storage-dialog');
       await dialog.getByRole('radio', { name: 'S3-compatible storage' }).check();
       await dialog.getByLabel('Endpoint URL').fill(s3.endpoint);
@@ -185,17 +185,17 @@ test.describe('S3-compatible storage', () => {
       await dialog.getByRole('checkbox', { name: 'Use path-style bucket URLs' }).check();
       await dialog.getByLabel('Access key ID').fill(s3.accessKey);
       await dialog.getByLabel('Secret access key').fill(s3.secretKey);
-      const saveStorage = dialog.getByRole('button', { name: 'Save Workspace storage' });
+      const saveStorage = dialog.getByRole('button', { name: 'Save storage location' });
       await saveStorage.click();
-      await expect(dialog.getByRole('status')).toHaveText(/Workspace storage saved/);
+      await expect(dialog.getByRole('status')).toHaveText(/Storage location saved/);
       await expect(write).not.toBeChecked();
       await write.check();
       await saveStorage.click();
-      await expect(dialog.getByRole('status')).toHaveText(/Workspace storage saved/);
+      await expect(dialog.getByRole('status')).toHaveText(/Storage location saved/);
       await expect(remove).not.toBeChecked();
       await remove.check();
       await saveStorage.click();
-      await expect(dialog.getByRole('status')).toHaveText(/Workspace storage saved/);
+      await expect(dialog.getByRole('status')).toHaveText(/Storage location saved/);
 
       await post(userContext, origin, '/auth/login', { identifier: regularUser.email, password: regularUser.password });
       const userPage = await userContext.newPage();

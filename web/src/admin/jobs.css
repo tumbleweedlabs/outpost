@@ -89,6 +89,7 @@
 
   .admin-jobs-run-at {
     @apply text-xs;
+    white-space: nowrap;
     color: var(--text-secondary);
   }
 
@@ -136,6 +137,12 @@
 
   .admin-jobs-count:hover {
     background: var(--bg-hover);
+    border-color: var(--text-muted);
+  }
+
+  .admin-jobs-count:hover .admin-jobs-count-label {
+    color: var(--accent-text);
+    text-decoration: underline;
   }
 
   .admin-jobs-count:focus-visible {
@@ -157,7 +164,7 @@
   }
 
   .admin-jobs-count-label {
-    @apply text-xs;
+    @apply inline-flex items-center gap-0.5 text-xs;
     color: var(--text-secondary);
   }
 
@@ -224,7 +231,13 @@
   }
 
   .admin-jobs-table tbody th {
-    @apply font-mono text-xs font-semibold;
+    @apply grid gap-0.5 font-medium;
+  }
+
+  .admin-jobs-kind-code {
+    @apply font-mono text-xs font-normal;
+    color: var(--text-muted);
+    white-space: nowrap;
   }
 
   .admin-jobs-summary {
@@ -279,6 +292,11 @@
     .admin-jobs-summary {
       max-inline-size: none;
       text-align: end;
+    }
+
+    /* A card leaves out rows with nothing in them. */
+    .admin-jobs-table tbody td[data-empty] {
+      display: none;
     }
   }
 

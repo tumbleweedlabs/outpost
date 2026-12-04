@@ -49,7 +49,7 @@ export const adminGroups: { label: string; sections: AdminSection[] }[] = [
     sections: [
       { id: 'general', label: 'General', icon: Settings2, to: '/admin/general' },
       { id: 'sign-in', label: 'Sign-in & security', icon: ShieldCheck, to: '/admin/sign-in' },
-      { id: 'connected-accounts', label: 'Connected accounts & sync', icon: CalendarSync, to: '/admin/connected-accounts' },
+      { id: 'connected-accounts', label: 'Connected accounts', icon: CalendarSync, to: '/admin/connected-accounts' },
       { id: 'storage', label: 'Storage', icon: HardDrive, to: '/admin/storage' },
       { id: 'email', label: 'Email delivery', icon: Mail, to: '/admin/email' },
     ],

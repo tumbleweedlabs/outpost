@@ -1,5 +1,5 @@
 /*
- * Connected accounts & sync: the provider apps that let people sign in to
+ * Connected accounts: the provider apps that let people sign in to
  * Google, Microsoft 365, Fastmail and other calendar servers from Outpost,
  * Google's instant updates, and how often Outpost checks for changes.
  *
@@ -8,7 +8,7 @@
  * several apps, one per server.
  */
 import { useQueryClient, useSuspenseQuery } from '@tanstack/react-query';
-import { CalendarSync, Mail, Plus, Server } from 'lucide-react';
+import { AtSign, CalendarSync, Mail, Plus, Server } from 'lucide-react';
 import { useId, useState, type ReactNode } from 'react';
 import { ActionError, Field, useAction } from '../account/controls';
 import { CopyValue } from '../account/secret';
@@ -39,6 +39,8 @@ interface ProviderInfo {
   icon: typeof Mail;
   about: string;
   register: ReactNode;
+  /** Permissions to add at the provider, listed so they can be copied. */
+  permissions?: string[];
   /** Filled in for a new app; Google and Microsoft publish fixed endpoints. */
   defaults: { name: string; authorization_url?: string; token_url?: string; scopes?: string };
 }
@@ -61,8 +63,9 @@ const providers: ProviderInfo[] = [
     about: 'Lets people connect Microsoft 365 and Outlook.com mail. These accounts can only connect this way.',
     // Microsoft's "common" endpoints accept work, school and personal accounts.
     register: <>In Microsoft Entra, register an app for accounts in any organization and personal Microsoft accounts,
-      add the address below as a Web redirect URI, and create a client secret. Under API permissions, add
-      IMAP.AccessAsUser.All, SMTP.Send and offline_access.</>,
+      add the address below as a Web redirect URI, and create a client secret. Under API permissions, add the
+      permissions listed below.</>,
+    permissions: ['IMAP.AccessAsUser.All', 'SMTP.Send', 'offline_access'],
     defaults: {
       name: 'Microsoft 365', authorization_url: 'https://login.microsoftonline.com/common/oauth2/v2.0/authorize',
       token_url: 'https://login.microsoftonline.com/common/oauth2/v2.0/token',
@@ -70,7 +73,7 @@ const providers: ProviderInfo[] = [
     },
   },
   {
-    provider: 'fastmail', title: 'Fastmail', icon: CalendarSync,
+    provider: 'fastmail', title: 'Fastmail', icon: AtSign,
     about: 'Lets people sign in to Fastmail instead of making an app password.',
     register: <>Register Outpost with Fastmail as an OAuth client and add the address below as its redirect URL.</>,
     defaults: { name: 'Fastmail' },
@@ -135,7 +138,9 @@ export function ConnectedAccounts({ userID }: { userID: string }) {
           {providers.map((info) => (
             <ProviderCard key={info.provider} info={info} apps={apps.filter((app) => app.provider === info.provider)}
               setUp={() => setEditing({ info })} edit={(app) => setEditing({ info, app })} remove={setRemoving}>
-              {info.provider === 'google' && <InstantUpdates settings={settings.data} save={saveSettings} />}
+              {/* Instant updates only mean something once Google sign-in is on (or were left on). */}
+              {info.provider === 'google' && (apps.some((app) => app.provider === 'google') || settings.data.google_webhooks)
+                && <InstantUpdates settings={settings.data} save={saveSettings} />}
             </ProviderCard>
           ))}
         </div>
@@ -184,10 +189,10 @@ function ProviderCard({ info, apps, setUp, edit, remove, children }: {
           <div>
             <p>{info.about}</p>
             {many
-              ? <button type="button" className="secondary-button admin-connected-add" onClick={setUp}>
+              ? <button type="button" className="primary-button admin-connected-add" onClick={setUp}>
                 <Plus size={15} aria-hidden="true" />Add a server
               </button>
-              : <button type="button" className="secondary-button" aria-label={`Set up ${info.title}`} onClick={setUp}>Set up</button>}
+              : <button type="button" className="primary-button" aria-label={`Set up ${info.title}`} onClick={setUp}>Set up</button>}
           </div>
         </div>
       ) : <>
@@ -228,7 +233,7 @@ function InstantUpdates({ settings, save }: { settings: Settings; save: (patch: 
         <small id={hintID} className="muted">
           {settings.google_webhooks_available
             ? <>Google tells Outpost when a calendar changes, at {settings.google_webhook_url}. Outpost still checks on its regular schedule too.</>
-            : <>Can&apos;t be turned on: {settings.google_webhooks_unavailable_reason} Google calendars are checked on the regular schedule.</>}
+            : <>Can&apos;t be turned on: {plainWebhookReason(settings.google_webhooks_unavailable_reason)} Google calendars are checked on the regular schedule.</>}
         </small>
         <ActionError error={action.error} />
       </div>
@@ -249,6 +254,35 @@ function InstantUpdates({ settings, save }: { settings: Settings; save: (patch: 
         <span className="sr-only">Instant updates from Google Calendar</span>
       </label>
     </div>
+  );
+}
+
+/**
+ * The server explains why Google can't reach it in terms of its config
+ * variable; an admin here reads it as the server's public address.
+ */
+function plainWebhookReason(reason = '') {
+  if (reason.includes('no public URL')) {
+    return 'The server has no public address set. Whoever runs the server sets it to an HTTPS address Google can reach.';
+  }
+  return reason.replace(/^OUTPOST_PUBLIC_URL/u, 'The server’s public address').replaceAll('OUTPOST_PUBLIC_URL', 'the server’s public address');
+}
+
+/** Copies a value that is already shown on screen, saying when it is done. */
+function CopyButton({ label, value }: { label: string; value: string }) {
+  const [feedback, setFeedback] = useState('');
+  return (
+    <span className="admin-connected-copy">
+      <button type="button" className="secondary-button" onClick={async () => {
+        try {
+          await navigator.clipboard.writeText(value);
+          setFeedback('Copied.');
+        } catch {
+          setFeedback('Couldn’t copy. Select the text and copy it instead.');
+        }
+      }}>{label}</button>
+      <span role="status">{feedback}</span>
+    </span>
   );
 }
 
@@ -320,7 +354,15 @@ function AppDialog({ info, app, redirect, saved, close }: {
         {step === 'register' && (
           <div className="admin-step-body">
             <p>{info.register}</p>
-            <CopyValue label="Redirect URL" value={app?.redirect_uri ?? redirect} />
+            <div className="admin-copy-inline"><CopyValue label="Redirect URL" value={app?.redirect_uri ?? redirect} /></div>
+            {info.permissions && (
+              <div className="admin-connected-permissions">
+                <ul aria-label="API permissions to add">
+                  {info.permissions.map((permission) => <li key={permission}><code>{permission}</code></li>)}
+                </ul>
+                <CopyButton label="Copy permissions" value={info.permissions.join('\n')} />
+              </div>
+            )}
           </div>
         )}
         {/* Kept in the form on both steps so Back keeps what was typed. */}

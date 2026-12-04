@@ -29,7 +29,7 @@ export function WorkspaceStorageDialog({ userID, label, close }: { userID: strin
   });
 
   return (
-    <Dialog variant="account" title={'Workspace storage for ' + label} testID="workspace-storage-dialog" close={close}>
+    <Dialog variant="account" title={'Storage location for ' + label} testID="workspace-storage-dialog" close={close}>
       {query.isPending && <p role="status">Loading storage settings…</p>}
       {query.isError && <ActionError error={query.error} />}
       {query.data && (
@@ -111,7 +111,7 @@ function WorkspaceStorageForm({ userID, storage, saved, clearSaved, onSaved }: {
         ref={formRef}
         className="account-form"
         method="post"
-        aria-label="Workspace storage settings"
+        aria-label="Storage location settings"
         onSubmit={submit((form) => {
           if (storage.locked) return;
           clearSaved();
@@ -314,12 +314,12 @@ function WorkspaceStorageForm({ userID, storage, saved, clearSaved, onSaved }: {
 
         {!storage.locked && <>
           <p>Changing the storage location points Drive and Notes at the new location. Existing files stay at the old location.</p>
-          <SubmitButton pending={action.pending}>Save Workspace storage</SubmitButton>
+          <SubmitButton pending={action.pending}>Save storage location</SubmitButton>
         </>}
         {fieldError
           ? <p id={errorID} className="inline-error">{action.error?.message}</p>
           : <ActionError error={action.error} />}
-        <p role="status">{saved ? 'Workspace storage saved. Drive will index the selected storage.' : ''}</p>
+        <p role="status">{saved ? 'Storage location saved. Drive will index the selected storage.' : ''}</p>
       </form>
     </>
   );

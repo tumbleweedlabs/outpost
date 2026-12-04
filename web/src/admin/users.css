@@ -48,6 +48,9 @@
   .admin-users-email { overflow-wrap: anywhere; color: var(--text-secondary); }
   .admin-users-storage { @apply whitespace-nowrap tabular-nums; color: var(--text-secondary); }
   .admin-users-actions { @apply text-end; }
+  .admin-users-chevron { @apply w-8 text-end; color: var(--text-muted); }
+  .admin-users-chevron > svg { @apply inline-block; }
+  .admin-users-table tr[data-kind="user"]:hover .admin-users-chevron { color: var(--accent-text); }
   .admin-users-actions > button { @apply ms-2 min-h-8 px-2.5 py-1 text-sm; }
   .admin-users-actions .inline-error { @apply mt-1 text-start; }
 
@@ -74,7 +77,7 @@
     .admin-users-table thead { display: none; }
     .admin-users-table tbody tr {
       display: grid;
-      grid-template-columns: minmax(0, 1fr) auto;
+      grid-template-columns: minmax(0, 1fr) auto auto;
       align-items: center;
       column-gap: 0.5rem;
       padding: 0.5rem 0.75rem;
@@ -82,10 +85,11 @@
     }
     .admin-users-table tbody tr:last-child { border-block-end: 0; }
     .admin-users-table tbody :is(th, td) { padding: 0; border: 0; }
-    .admin-users-email, .admin-users-storage, .admin-users-table tr[data-kind="user"] td:last-child { display: none; }
+    .admin-users-email, .admin-users-storage { display: none; }
+    .admin-users-chevron { grid-column: 3; grid-row: 1; @apply w-auto; }
     .admin-users-phone-email { display: block; @apply truncate text-xs; color: var(--text-muted); }
     .admin-users-role { display: none; }
-    .admin-users-table tbody td:nth-child(4) { grid-column: 2; grid-row: 1; justify-self: end; }
+    .admin-users-table tbody .admin-users-status-cell { grid-column: 2; grid-row: 1; justify-self: end; }
     .admin-users-actions { grid-column: 1 / -1; @apply mt-2 flex gap-2; }
     .admin-users-actions > button { @apply ms-0 min-h-10 flex-1; }
   }

@@ -334,15 +334,15 @@ test.describe('Notes and standalone Drive Markdown', () => {
     await expect(deleted.getByText(/^\d+ days left$/).first()).toBeVisible();
     await expect(page.getByText(/Deleted notes stay here for \d+ days/)).toBeVisible();
 
-    // Phone: delete a note in Notes, find it through the folder picker, and restore it to its folder.
+    // Phone: delete a note in Notes, find it through the folders screen, and restore it to its folder.
     await page.setViewportSize({ width: 390, height: 844 });
     await page.goto('/notes');
     const list = page.getByRole('navigation', { name: 'Notes list' });
     await list.getByRole('link', { name: /^Keep/ }).focus();
     await page.keyboard.press('Delete');
     await expect(page.getByTestId('toast').filter({ hasText: 'Moved “Keep” to Trash' })).toBeVisible();
-    await page.getByRole('button', { name: /^Folders:/ }).click();
-    await page.getByTestId('notes-folder-picker').getByRole('button', { name: 'Recently deleted' }).click();
+    await page.getByRole('button', { name: 'Folders', exact: true }).click();
+    await page.getByTestId('notes-folders-pane').getByRole('button', { name: 'Recently deleted' }).click();
     await expect(deleted.locator('.notes-list-title')).toHaveCount(3);
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
     await deleted.getByRole('button', { name: 'Restore Keep' }).click();
@@ -492,8 +492,90 @@ test.describe('Notes and standalone Drive Markdown', () => {
     // On a phone the folder list and its menus fit the screen.
     await page.setViewportSize({ width: 390, height: 844 });
     await page.goto('/notes?in=all');
-    await expect(page.getByRole('heading', { name: 'Notes', exact: true }).first()).toBeVisible();
+    await expect(page.getByRole('navigation', { name: 'Notes list' })).toBeVisible();
     expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBeLessThanOrEqual(0);
+  });
+
+  test('on a phone, goes folders → list → full-screen note and Back returns to the same place', async ({ page, context, origin, dataDir }) => {
+    const work = join(dataDir, 'storage', 'users', 'drive-smoke', 'Notes', 'Work');
+    await mkdir(work, { recursive: true });
+    for (let i = 0; i < 30; i++) {
+      const path = join(work, `Note ${String(i).padStart(2, '0')}.md`);
+      await writeFile(path, `Body of note ${i}.\n`);
+      const time = new Date(Date.now() - i * 3600_000);
+      await utimes(path, time, time);
+    }
+    await post(context, origin, '/auth/login', { identifier: admin.email, password: admin.password });
+    await post(context, origin, '/drive/rescan');
+    await page.setViewportSize({ width: 390, height: 844 });
+    const fits = () => page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+    const tabBar = page.getByRole('navigation', { name: 'Workspace navigation' });
+    // Nothing sits on top of the tab bar's Notes tab.
+    const tabBarClear = () => tabBar.getByRole('link', { name: 'Notes' }).evaluate((tab) => {
+      const box = tab.getBoundingClientRect();
+      return tab.contains(document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2));
+    });
+
+    await page.goto('/notes');
+    await page.getByRole('button', { name: 'Folders', exact: true }).click();
+    const folders = page.getByRole('navigation', { name: 'Note Folders' });
+    await expect(folders).toBeVisible();
+    await expect(page.getByRole('navigation', { name: 'Notes list' })).toHaveCount(0);
+    expect(await fits()).toBe(0);
+    expect(await tabBarClear()).toBe(true);
+    await folders.getByRole('button', { name: 'Work', exact: true }).click();
+
+    // The list, scrolled down; one tap opens a note over the whole screen.
+    const list = page.getByRole('navigation', { name: 'Notes list' });
+    const row = list.getByRole('link', { name: /^Note 20/ });
+    await row.scrollIntoViewIfNeeded();
+    await expect.poll(() => page.evaluate(() => window.scrollY)).toBeGreaterThan(0);
+    const listY = await page.evaluate(() => window.scrollY);
+    expect(await fits()).toBe(0);
+    expect(await tabBarClear()).toBe(true);
+    await row.click();
+    await expect(page.getByTestId('note-path')).toHaveText('Notes/Work/Note 20.md');
+    await expect(list).toBeHidden();
+    await expect(tabBar).toBeHidden();
+    expect(await fits()).toBe(0);
+
+    // Back, by the button and by the browser, returns to the list where it was, then to the folders.
+    await page.getByRole('button', { name: 'Back to Work' }).click();
+    await expect(row).toBeVisible();
+    await expect.poll(() => page.evaluate(() => window.scrollY)).toBe(listY);
+    await row.click();
+    await expect(page.getByTestId('note-path')).toHaveText('Notes/Work/Note 20.md');
+    await page.goBack();
+    await expect(row).toBeVisible();
+    await expect.poll(() => page.evaluate(() => window.scrollY)).toBe(listY);
+    // Folders steps back to the folders screen this list was opened from.
+    await page.getByRole('button', { name: 'Folders', exact: true }).click();
+    await expect(folders.getByRole('button', { name: 'Work', exact: true })).toBeVisible();
+    await page.goForward();
+    await expect(row).toBeVisible();
+
+    // A search survives a trip into a note and back.
+    await page.getByRole('searchbox', { name: 'Search Notes', exact: true }).fill('note 7');
+    const hits = page.getByRole('region', { name: 'Notes search results' });
+    await hits.getByRole('link', { name: /Note 07/ }).click();
+    await expect(page.getByTestId('note-path')).toHaveText('Notes/Work/Note 07.md');
+    await page.getByRole('button', { name: 'Back to Search' }).click();
+    await expect(page.getByRole('searchbox', { name: 'Search Notes', exact: true })).toHaveValue('note 7');
+    await expect(hits.getByRole('link', { name: /Note 07/ })).toBeVisible();
+
+    // With the keyboard up (a shorter screen), the header and the line being typed stay in view.
+    await hits.getByRole('link', { name: /Note 07/ }).click();
+    await expect(page.getByTestId('note-path')).toHaveText('Notes/Work/Note 07.md');
+    await page.setViewportSize({ width: 390, height: 420 });
+    await page.locator('.cm-line', { hasText: 'Body of note 7.' }).click();
+    await page.keyboard.press('End');
+    for (let i = 0; i < 25; i++) await page.keyboard.press('Enter');
+    await page.keyboard.type('Last line');
+    const inView = (box: { y: number; height: number } | null) => box !== null && box.y >= 0 && box.y + box.height <= 420;
+    await expect.poll(async () => inView(await page.locator('.cm-line', { hasText: 'Last line' }).boundingBox())).toBe(true);
+    expect(inView(await page.getByRole('button', { name: 'Back to Search' }).boundingBox())).toBe(true);
+    expect(inView(await page.getByRole('toolbar', { name: 'Formatting', exact: true }).boundingBox())).toBe(true);
+    expect(await fits()).toBe(0);
   });
 
   test('moves a note in two clicks from the Notes folders, undoes it, and makes a folder inside the dialog', async ({ page, context, origin, dataDir }) => {

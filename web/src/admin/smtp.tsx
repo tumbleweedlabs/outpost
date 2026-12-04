@@ -4,7 +4,7 @@
  */
 import { useQueryClient, useSuspenseQuery } from '@tanstack/react-query';
 import { AlertTriangle, CheckCircle2, Mail, Send } from 'lucide-react';
-import { useState } from 'react';
+import { useId, useRef, useState } from 'react';
 import { ActionError, Field, useAction } from '../account/controls';
 import { useStepUp } from '../account/step-up';
 import { apiClient } from '../api/client';
@@ -94,7 +94,7 @@ export function AdminSMTP({ userID, adminEmail }: { userID: string; adminEmail: 
               <Send size={14} aria-hidden="true" /> {test.pending ? 'Sending…' : 'Send test'}
             </button>
             {editable && !locked('host') && (
-              <button type="button" className="text-button" onClick={() => setTurningOff(true)}>Turn off</button>
+              <button type="button" className="admin-quiet-button" onClick={() => setTurningOff(true)}>Turn off</button>
             )}
           </>}>
           <p className="muted">Test emails go to you at <strong>{adminEmail}</strong>.</p>
@@ -136,6 +136,15 @@ function TestReply({ result }: { result: TestResult }) {
   );
 }
 
+const dialogSteps = ['server', 'sender'] as const;
+type DialogStep = typeof dialogSteps[number];
+const dialogStepTitles: Record<DialogStep, string> = { server: 'Mail server', sender: 'Sender & test' };
+
+/**
+ * Setup in two steps: the mail server (and its sign-in, only when it needs
+ * one), then the sender and a test email that saves first. Both steps stay in
+ * the form, one hidden, so going Back keeps what was typed.
+ */
 function SMTPDialog({ settings, adminEmail, locked, save, close }: {
   settings: Settings;
   adminEmail: string;
@@ -144,11 +153,17 @@ function SMTPDialog({ settings, adminEmail, locked, save, close }: {
   close: () => void;
 }) {
   const action = useAction();
+  const [step, setStep] = useState<DialogStep>('server');
   const [security, setSecurity] = useState<Security>(settings.security);
   const [port, setPort] = useState(settings.host ? String(settings.port) : defaultPortFor(settings.security));
   const [portTouched, setPortTouched] = useState(settings.host !== '');
+  const [signIn, setSignIn] = useState(Boolean(settings.username || settings.password_set));
   const [changePassword, setChangePassword] = useState(!settings.password_set);
   const [result, setResult] = useState<TestResult>();
+  const serverStep = useRef<HTMLDivElement>(null);
+  const index = dialogSteps.indexOf(step);
+  const signInLocked = locked('username') && locked('password');
+  const signInID = useId();
 
   function selectSecurity(next: Security) {
     setSecurity(next);
@@ -163,6 +178,12 @@ function SMTPDialog({ settings, adminEmail, locked, save, close }: {
     if (!locked('port') && Number.isInteger(nextPort) && (nextPort !== settings.port || !settings.host)) patch.port = nextPort;
     if (!locked('security') && security !== settings.security) patch.security = security;
     if (!locked('from_address') && field('smtp_from') !== settings.from_address) patch.from_address = field('smtp_from');
+    if (!signIn) {
+      // No sign-in: clear what was saved, so the server is reached without one.
+      if (!locked('username') && settings.username) patch.username = '';
+      if (!locked('password') && settings.password_set) patch.password = '';
+      return patch;
+    }
     if (!locked('username') && form.has('smtp_username') && field('smtp_username') !== settings.username) patch.username = field('smtp_username');
     if (!locked('password') && changePassword) {
       const password = String(form.get('smtp_password') ?? '');
@@ -171,10 +192,21 @@ function SMTPDialog({ settings, adminEmail, locked, save, close }: {
     return patch;
   }
 
+  function next() {
+    const invalid = [...(serverStep.current?.querySelectorAll<HTMLInputElement>('input') ?? [])].find((input) => !input.checkValidity());
+    if (invalid) {
+      invalid.reportValidity();
+      return;
+    }
+    action.clearError();
+    setStep('sender');
+  }
+
   return (
-    <Dialog variant="account" title="Email delivery" testID="smtp-dialog" close={close}>
-      <form className="account-form admin-setting-form" onSubmit={(event) => {
+    <Dialog variant="account" title={settings.configured ? 'Email delivery' : 'Set up email delivery'} testID="smtp-dialog" close={close}>
+      <form className="account-form admin-setting-form" noValidate={step === 'server'} onSubmit={(event) => {
         event.preventDefault();
+        if (step === 'server') return next();
         const patch = build(new FormData(event.currentTarget));
         setResult(undefined);
         void action.run(async () => {
@@ -184,69 +216,92 @@ function SMTPDialog({ settings, adminEmail, locked, save, close }: {
           if (reply.ok) showToast({ message: 'Email delivery saved' });
         });
       }}>
-        <div className="admin-smtp-host-port">
-          <Field label="Mail server" name="smtp_host" defaultValue={settings.host} required={!locked('host')}
-            disabled={locked('host')} maxLength={253} {...text}
-            hint={locked('host') ? lockText : 'Such as smtp.example.com'} />
-          <Field label="Port" name="smtp_port" type="number" min={1} max={65535} required={!locked('port')}
-            value={port} disabled={locked('port')} hint={locked('port') ? lockText : undefined}
-            onChange={(event) => { setPort(event.currentTarget.value); setPortTouched(true); }} />
-        </div>
-        <fieldset className="admin-smtp-fieldset" disabled={locked('security')}>
-          <legend>Encryption</legend>
-          {locked('security') && <small className="config-lock">{lockText}</small>}
-          <label className="check-field">
-            <input type="radio" name="smtp_security" value="tls" checked={security === 'tls'} onChange={() => selectSecurity('tls')} />
-            <span>TLS, usually port 465</span>
-          </label>
-          <label className="check-field">
-            <input type="radio" name="smtp_security" value="starttls" checked={security === 'starttls'} onChange={() => selectSecurity('starttls')} />
-            <span>STARTTLS, usually port 587</span>
-          </label>
-        </fieldset>
-        <Field label="Send from" name="smtp_from" type="email" defaultValue={settings.from_address}
-          required={!locked('from_address')} disabled={locked('from_address')} maxLength={254} {...text}
-          hint={locked('from_address') ? lockText : 'The address emails from Outpost come from.'} />
-        <div className="admin-smtp-login">
-        <Field label="Username" name="smtp_username" defaultValue={settings.username}
-          disabled={locked('username')} maxLength={320} {...text}
-          hint={locked('username') ? lockText : 'Blank if not needed.'} />
-        {locked('password') ? <p><strong>Password</strong> · {lockText}</p>
-          : settings.password_set && !changePassword ? (
-            <div className="admin-secret-row">
-              <span><strong>Password</strong> · Set</span>
-              <button type="button" className="text-button" onClick={() => setChangePassword(true)}>Change</button>
-            </div>
-          ) : (
-            <Field label={settings.password_set ? 'New password' : 'Password'} name="smtp_password" type="password"
-              autoComplete="new-password" hint={settings.password_set ? 'Leave blank to remove the saved password.' : 'Blank if not needed.'} />
-          )}
-        </div>
-        <details className="admin-setting-details" data-testid="admin-smtp-advanced" open={security === 'local_bridge' || undefined}>
-          <summary>Advanced</summary>
-          <label className="check-field">
-            <input type="radio" name="smtp_security" value="local_bridge" checked={security === 'local_bridge'}
-              disabled={locked('security')} onChange={() => selectSecurity('local_bridge')} />
-            <span>Local relay (plain connection, loopback only)</span>
-          </label>
-          <div className="admin-smtp-warning" role="note">
-            <AlertTriangle size={16} aria-hidden="true" />
-            <p>Sends mail without encryption to a relay on this machine only (<code>127.0.0.1</code>, <code>::1</code> or{' '}
-              <code>localhost</code>). Any other address is refused.</p>
+        <p className="admin-steps" aria-live="polite">Step {index + 1} of {dialogSteps.length}: {dialogStepTitles[step]}</p>
+        <div className="admin-step-body" ref={serverStep} hidden={step !== 'server'} data-testid="smtp-server-step">
+          <div className="admin-smtp-host-port">
+            <Field label="Mail server" name="smtp_host" defaultValue={settings.host} required={!locked('host')}
+              disabled={locked('host')} maxLength={253} {...text}
+              hint={locked('host') ? lockText : 'Such as smtp.example.com'} />
+            <Field label="Port" name="smtp_port" type="number" min={1} max={65535} required={!locked('port')}
+              value={port} disabled={locked('port')} hint={locked('port') ? lockText : undefined}
+              onChange={(event) => { setPort(event.currentTarget.value); setPortTouched(true); }} />
           </div>
-        </details>
-        <p className="muted">A test email goes to you at <strong>{adminEmail}</strong>. You may be asked for your password first.</p>
+          <fieldset className="admin-smtp-fieldset" disabled={locked('security')}>
+            <legend>Encryption</legend>
+            {locked('security') && <small className="config-lock">{lockText}</small>}
+            <label className="check-field">
+              <input type="radio" name="smtp_security" value="tls" checked={security === 'tls'} onChange={() => selectSecurity('tls')} />
+              <span>TLS, usually port 465</span>
+            </label>
+            <label className="check-field">
+              <input type="radio" name="smtp_security" value="starttls" checked={security === 'starttls'} onChange={() => selectSecurity('starttls')} />
+              <span>STARTTLS, usually port 587</span>
+            </label>
+          </fieldset>
+          <div className="admin-smtp-signin">
+            <label className="admin-smtp-signin-switch">
+              <span>
+                <span className="admin-smtp-signin-label" id={signInID + '-label'}>Needs sign-in</span>
+                <small className="muted" id={signInID + '-hint'}>{signInLocked ? lockText : 'Most mail services ask for a username and password.'}</small>
+              </span>
+              <span className="admin-switch">
+                <input type="checkbox" role="switch" checked={signIn} disabled={signInLocked}
+                  aria-labelledby={signInID + '-label'} aria-describedby={signInID + '-hint'}
+                  onChange={(event) => setSignIn(event.currentTarget.checked)} />
+              </span>
+            </label>
+            {signIn && (
+              <div className="admin-smtp-login">
+                <Field label="Username" name="smtp_username" defaultValue={settings.username}
+                  disabled={locked('username')} maxLength={320} {...text}
+                  hint={locked('username') ? lockText : undefined} />
+                {locked('password') ? <p><strong>Password</strong> · {lockText}</p>
+                  : settings.password_set && !changePassword ? (
+                    <div className="admin-secret-row">
+                      <span><strong>Password</strong> · Set</span>
+                      <button type="button" className="text-button" onClick={() => setChangePassword(true)}>Change</button>
+                    </div>
+                  ) : (
+                    <Field label={settings.password_set ? 'New password' : 'Password'} name="smtp_password" type="password"
+                      autoComplete="new-password" hint={settings.password_set ? 'Leave blank to remove the saved password.' : undefined} />
+                  )}
+              </div>
+            )}
+          </div>
+          <details className="admin-setting-details" data-testid="admin-smtp-advanced" open={security === 'local_bridge' || undefined}>
+            <summary>Advanced</summary>
+            <label className="check-field">
+              <input type="radio" name="smtp_security" value="local_bridge" checked={security === 'local_bridge'}
+                disabled={locked('security')} onChange={() => selectSecurity('local_bridge')} />
+              <span>Local relay (plain connection, loopback only)</span>
+            </label>
+            <div className="admin-smtp-warning" role="note">
+              <AlertTriangle size={16} aria-hidden="true" />
+              <p>Sends mail without encryption to a relay on this machine only (<code>127.0.0.1</code>, <code>::1</code> or{' '}
+                <code>localhost</code>). Any other address is refused.</p>
+            </div>
+          </details>
+        </div>
+        <div className="admin-step-body" hidden={step !== 'sender'} data-testid="smtp-sender-step">
+          <Field label="Send from" name="smtp_from" type="email" defaultValue={settings.from_address}
+            required={!locked('from_address')} disabled={locked('from_address')} maxLength={254} {...text}
+            hint={locked('from_address') ? lockText : 'The address emails from Outpost come from.'} />
+          <p className="muted">Saving sends a test email to you at <strong>{adminEmail}</strong>. You may be asked for your password first.</p>
+          {result && <TestReply result={result} />}
+          {result && !result.ok && <p className="muted">The settings were saved. Change them and try again, or close this.</p>}
+        </div>
         <ActionError error={action.error} />
-        {result && <TestReply result={result} />}
-        {result && !result.ok && <p className="muted">The settings were saved. Change them and try again, or close this.</p>}
-        <div className="admin-setting-form-actions">
+        <div className="admin-setting-form-actions admin-dialog-footer" data-step={step}>
           {result?.ok ? (
             <button type="button" className="primary-button" onClick={close}>Done</button>
           ) : (
             <>
-              <button type="button" className="secondary-button" onClick={close}>Cancel</button>
+              <button type="button" className="secondary-button admin-dialog-cancel" onClick={close}>Cancel</button>
+              {step === 'sender' && (
+                <button type="button" className="secondary-button" onClick={() => { action.clearError(); setStep('server'); }}>Back</button>
+              )}
               <button type="submit" className="primary-button" disabled={action.pending}>
-                {action.pending ? 'Sending…' : 'Save and send test email'}
+                {step === 'server' ? 'Next' : action.pending ? 'Sending…' : 'Save and send test email'}
               </button>
             </>
           )}
