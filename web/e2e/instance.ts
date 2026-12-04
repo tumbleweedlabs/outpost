@@ -607,6 +607,15 @@ export async function openAddCalendarAccount(page: Page) {
   return page.getByRole('dialog', { name: 'Add account' });
 }
 
+/** Picks a provider tile in the Add account dialog, from the tiles or after "Change provider". */
+export async function pickCalendarProvider(page: Page, name: string) {
+  const dialog = page.getByRole('dialog', { name: 'Add account' });
+  const change = dialog.getByRole('button', { name: 'Change provider' });
+  if (await change.isVisible()) await change.click();
+  await dialog.getByTestId('sync-provider-picker').getByRole('button', { name: new RegExp('^' + name + ' ') }).click();
+  await expect(dialog.getByRole('heading', { name, exact: true })).toBeVisible();
+}
+
 /** Opens Settings -> Calendar & contacts' Subscribe to a calendar dialog. */
 export async function openSubscribeToCalendar(page: Page) {
   await openSyncAdd(page, 'Calendar subscription…', 'Subscribe to a calendar');

@@ -5601,7 +5601,7 @@ export interface components {
             kind: "folder" | "file";
             /**
              * Format: date-time
-             * @description File modification time. On folders in Drive listings, the newest time among the items directly inside.
+             * @description File modification time. On folders in Drive listings, the newest time among the items anywhere inside, counted with the listing's hidden-file setting; absent when nothing inside has a time.
              */
             modified_at?: string;
             name: string;
@@ -5876,7 +5876,7 @@ export interface components {
             kind: "folder" | "file";
             /**
              * Format: date-time
-             * @description File modification time. On folders in Drive listings, the newest time among the items directly inside.
+             * @description File modification time. On folders in Drive listings, the newest time among the items anywhere inside, counted with the listing's hidden-file setting; absent when nothing inside has a time.
              */
             modified_at?: string;
             name: string;
@@ -6953,7 +6953,7 @@ export interface components {
             kind: "folder" | "file";
             /**
              * Format: date-time
-             * @description File modification time. On folders in Drive listings, the newest time among the items directly inside.
+             * @description File modification time. On folders in Drive listings, the newest time among the items anywhere inside, counted with the listing's hidden-file setting; absent when nothing inside has a time.
              */
             modified_at?: string;
             name: string;
@@ -7837,7 +7837,7 @@ export interface components {
             link_updates?: components["schemas"]["LinkUpdateSummary"];
             /**
              * Format: date-time
-             * @description File modification time. On folders in Drive listings, the newest time among the items directly inside.
+             * @description File modification time. On folders in Drive listings, the newest time among the items anywhere inside, counted with the listing's hidden-file setting; absent when nothing inside has a time.
              */
             modified_at?: string;
             name: string;
