@@ -622,7 +622,8 @@ filesystem, as on a production server: source and temporary files stay
 inside it, and only the repository (read-only) and the log folder are shared
 with the Mac. The container image (`scripts/ci-local.Dockerfile`: Go, Node
 26, Chromium and its system libraries) is built on first use and again when
-the Go, Node or Playwright version changes. Docker must be running
+the Dockerfile or the Go or Playwright version changes; it keeps the Node 26
+release that was newest when it was built. Docker must be running
 (`colima start --cpu 10 --memory 24`). `scripts/ci-local --no-post` runs
 the jobs and posts nothing. Each job's log is kept in
 `~/.cache/outpost-ci-local/<commit>-<time>/`, and the end of each failing

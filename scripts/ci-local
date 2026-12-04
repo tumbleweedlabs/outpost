@@ -10,6 +10,7 @@ set -euo pipefail
 
 readonly GO_APP_SLICES=6
 readonly JOB_TIMEOUT=40m # a job that runs longer is stopped and fails
+readonly E2E_TIMEOUT=20m # the browser scenarios hold up every other job
 
 die() {
     printf 'ci-local: %s\n' "$*" >&2
@@ -42,7 +43,7 @@ start_job() {
     (
         cd "$dir"
         local began=$SECONDS status=0
-        timeout --kill-after=1m "$JOB_TIMEOUT" "$@" >"/logs/$name.log" 2>&1 || status=$?
+        timeout --kill-after=1m "${job_timeout:-$JOB_TIMEOUT}" "$@" >"/logs/$name.log" 2>&1 || status=$?
         printf '%s %s\n' "$status" "$((SECONDS - began))" >"/logs/$name.status"
     ) &
 }
@@ -51,8 +52,9 @@ run_jobs() {
     local merge=$1 base=$2
     export GOFLAGS=-buildvcs=false
 
-    git init -q /work
-    cd /work
+    work=$HOME/work
+    git init -q "$work"
+    cd "$work"
     git fetch -q --no-tags /src.git \
         "+refs/ci-local/$merge:refs/ci-local/merge" \
         '+refs/remotes/origin/*:refs/remotes/origin/*' \
@@ -74,7 +76,7 @@ run_jobs() {
     # The browser scenarios run on a copy: contract-checks rebuilds the web
     # bundle and the outpost binary while the scenarios use them. On
     # GitHub each job had its own machine.
-    cp -a /work /work-e2e
+    cp -a "$work" "$work-e2e"
 
     # The browser scenarios run first with the machine to themselves, about
     # three minutes, and the Go jobs and contract-checks start when they
@@ -82,18 +84,18 @@ run_jobs() {
     # tests made mail scenarios time out (#455), which a runner of their own
     # never did.
     # shellcheck disable=SC2016 # expanded by the inner bash
-    start_job e2e /work-e2e bash -c \
+    job_timeout=$E2E_TIMEOUT start_job e2e "$work-e2e" bash -c \
         'make ci-e2e || { cp -a web/test-results /logs/e2e-test-results 2>/dev/null; exit 1; }'
     wait
-    start_job go-vet /work make ci-go-vet
-    start_job go-rest /work make ci-go-rest
+    start_job go-vet "$work" make ci-go-vet
+    start_job go-rest "$work" make ci-go-rest
     # shellcheck disable=SC2016 # expanded by the inner bash
-    start_job contract-checks /work bash -c \
+    start_job contract-checks "$work" bash -c \
         'status=0; make ci-contract-checks || status=$?; make oasdiff BASE="$1" || status=1; exit $status' \
         _ "$base"
     local i
     for ((i = 1; i <= GO_APP_SLICES; i++)); do
-        start_job "go-app-$i" /work make ci-go-app "SHARD=$i/$GO_APP_SLICES"
+        start_job "go-app-$i" "$work" make ci-go-app "SHARD=$i/$GO_APP_SLICES"
     done
     wait
 }
@@ -204,9 +206,9 @@ run_status=0
 docker run --rm --init --name "$container" \
     --volume "$git_dir:/src.git:ro" \
     --volume "$logs:/logs" \
-    --volume outpost-ci-local-gocache:/root/.cache/go-build \
-    --volume outpost-ci-local-gomod:/root/go/pkg/mod \
-    --volume outpost-ci-local-npm:/root/.npm \
+    --volume outpost-ci-local-ci-gocache:/home/ci/.cache/go-build \
+    --volume outpost-ci-local-ci-gomod:/home/ci/go/pkg/mod \
+    --volume outpost-ci-local-ci-npm:/home/ci/.npm \
     "$image" bash -c 'git --git-dir=/src.git show "$1:scripts/ci-local" >/tmp/ci-local &&
         exec bash /tmp/ci-local --jobs "$1" "$2"' _ "$merge" "$master" &
 wait $! || run_status=$?
