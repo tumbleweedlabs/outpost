@@ -83,6 +83,7 @@
   .sync-connection-heading h2 { @apply text-[1.15rem] font-semibold tracking-tight; }
   .sync-connection-changes, .sync-connection-note { @apply text-sm; color: var(--text-secondary); }
   .sync-connection-actions { @apply flex flex-wrap gap-2; }
+  .sync-connection-buttons { @apply flex flex-wrap items-center gap-2; }
 
   /* Calendars and address books: one row each, name and status on the
      left, the switches and the row menu on the right. */
@@ -131,7 +132,7 @@
   .sync-conflict-choice small { @apply block text-sm; padding-inline-start: 0; color: var(--text-secondary); }
   .sync-conflict-row .muted { @apply text-sm; }
   @media (prefers-reduced-motion: reduce) { .sync-conflict-row-chevron { transition: none; } }
-  .sync-connection-status { @apply grid gap-1; }
+  .sync-connection-status { @apply mt-1 grid gap-1; }
   .sync-connection-status .sync-card-status { @apply text-sm; }
   .sync-connection-detail { @apply text-sm; color: var(--text-secondary); overflow-wrap: anywhere; }
   .sync-account-details { @apply grid min-w-0 gap-3; overflow-wrap: anywhere; }
