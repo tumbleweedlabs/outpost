@@ -524,8 +524,10 @@
     @apply flex flex-wrap gap-2;
   }
 
+  /* Each choice takes a full row when two would cut off their options. */
   .notes-view-controls label {
-    @apply grid min-w-0 flex-1 gap-1 text-xs;
+    @apply grid min-w-0 gap-1 text-xs;
+    flex: 1 1 13rem;
     color: var(--text-secondary);
   }
 

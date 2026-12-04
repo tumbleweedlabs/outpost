@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { admin, blockExternalRequests, expect, post, regularUser, test } from './instance';
 
-test('System screen renders live overview, degraded backends, missing tools, live logs, and narrow layout', async ({ page, context, browser, origin }) => {
+test('System screen renders live overview, degraded backends, missing tools, a link to storage per user, and narrow layout', async ({ page, context, browser, origin }) => {
   await post(context, origin, '/auth/setup', admin);
   const createdUser = await post<{ id: string; username: string; display_name: string }>(
     context,
@@ -13,7 +13,7 @@ test('System screen renders live overview, degraded backends, missing tools, liv
     { ...regularUser, display_name: 'Samira Patel' },
   );
 
-  // Upload a real file for Admin so per-User storage totals are non-zero while
+  // Upload a real file for Admin so storage totals are non-zero while
   // verifying private file names never appear on the System screen.
   const filesFolder = await post<{ id: string }>(context, origin, '/drive/items/folders', { name: 'Files' });
   const uploadPayload = Buffer.alloc(2048, 'a');
@@ -34,6 +34,7 @@ test('System screen renders live overview, degraded backends, missing tools, liv
   const meta = await metaResp.json() as { server_version: string };
   const expectedVersion = meta.server_version.startsWith('v') ? meta.server_version : `v${meta.server_version}`;
 
+  await page.setViewportSize({ width: 1440, height: 900 });
   await page.goto('/admin');
   const nav = page.getByRole('navigation', { name: 'Admin sections' });
   await nav.getByRole('link', { name: 'Overview', exact: true }).click();
@@ -95,13 +96,18 @@ test('System screen renders live overview, degraded backends, missing tools, liv
   await system.getByRole('button', { name: 'Refresh' }).click();
   await expect(charts.getByTestId('system-chart-value-cpu-memory')).toContainText(/CPU · .+ RSS/);
 
-  const storageTable = system.getByRole('table', { name: 'Per-User storage totals by category' });
-  await expect(storageTable).toBeVisible();
-  await expect(storageTable.getByRole('rowheader', { name: 'Samira Patel' })).toBeVisible();
-  await expect(storageTable).not.toContainText('Alex Rivera');
+  // Storage per User is on Users & invites; System links there instead of repeating it.
+  await expect(system.getByRole('table')).toHaveCount(0);
+  const storageLink = system.getByRole('link', { name: /Storage for each user/ });
+  await expect(storageLink).toHaveAttribute('href', '/admin/users');
   await expect(system).not.toContainText('private-budget-e2e.txt');
-  const adminRow = storageTable.locator('tbody tr').first();
-  await expect(adminRow).toContainText('2 KB');
+
+  // The four charts sit two by two, and the page fits in about two screens.
+  const chartBoxes = await charts.locator('figure').evaluateAll((figures) =>
+    figures.map((figure) => figure.getBoundingClientRect()).map((box) => ({ x: Math.round(box.x), y: Math.round(box.y) })));
+  expect(new Set(chartBoxes.map((box) => box.x)).size).toBe(2);
+  expect(new Set(chartBoxes.map((box) => box.y)).size).toBe(2);
+  expect(await page.evaluate(() => document.documentElement.scrollHeight)).toBeLessThanOrEqual(900 * 2);
 
   // Real unreachable Storage Backend: attach a temporary local directory override for
   // Samira, then remove it on disk and refresh the overview.
@@ -153,61 +159,17 @@ test('System screen renders live overview, degraded backends, missing tools, liv
   await expect(mediaCard.getByTestId('media-tool-poppler')).toContainText('Missing');
   await page.unroute(origin + '/api/v1/admin/system/overview');
 
-  const logs = page.getByTestId('admin-system-logs');
-  const viewport = logs.getByTestId('system-log-viewport');
-  const streamBadge = logs.getByTestId('system-log-stream-badge');
-  await expect(streamBadge).toHaveText('Streaming');
-
-  // Trigger a fresh server log line while System is open and verify it arrives live without reloading.
-  // The tail never shows a raw request path, so each probe is found by its request ID.
-  const probeResp = await context.request.get(origin + '/api/v1/live-log-tail-probe-01');
-  expect(probeResp.status()).toBe(404);
-  const liveProbeID = probeResp.headers()['x-request-id'] ?? '';
-  expect(liveProbeID).toMatch(/^req_/);
-  await expect(viewport).toContainText(liveProbeID);
-  await expect(viewport).not.toContainText('live-log-tail-probe-01');
-
-  // Filter by subsystem and level.
-  await logs.getByLabel('Subsystem').selectOption('http');
-  await expect(viewport).toContainText(liveProbeID);
-
-  await logs.getByLabel('Level').selectOption('error');
-  await expect(viewport).not.toContainText(liveProbeID);
-
-  await logs.getByLabel('Level').selectOption('all');
-  await logs.getByLabel('Subsystem').selectOption('all');
-  await expect(viewport).toContainText(liveProbeID);
-
-  // Keyboard: pause holds live log lines until resumed.
-  const pauseButton = logs.getByRole('button', { name: 'Pause' });
-  await pauseButton.focus();
-  await page.keyboard.press('Enter');
-  await expect(logs.getByRole('button', { name: 'Resume' })).toHaveAttribute('aria-pressed', 'true');
-  await expect(logs.getByRole('status')).toHaveText('Log tail paused.');
-
-  const pausedResp = await context.request.get(origin + '/api/v1/live-log-tail-paused-02');
-  expect(pausedResp.status()).toBe(404);
-  const pausedProbeID = pausedResp.headers()['x-request-id'] ?? '';
-  expect(pausedProbeID).toMatch(/^req_/);
-  await expect(streamBadge).toContainText(/Paused · \d+ new/);
-  await expect(viewport).not.toContainText(pausedProbeID);
-
-  // Keyboard: resume flushes queued live lines into the viewport.
-  const resumeButton = logs.getByRole('button', { name: 'Resume' });
-  await resumeButton.focus();
-  await page.keyboard.press('Enter');
-  await expect(streamBadge).toHaveText('Streaming');
-  await expect(viewport).toContainText(pausedProbeID);
-
-  // Keyboard: copy lines announces result.
-  await logs.getByRole('button', { name: 'Copy lines' }).focus();
-  await page.keyboard.press('Enter');
-  await expect(logs.getByRole('status')).toContainText(/Copied \d+ log line|Could not copy/);
+  // The link opens Users & invites, where each User's storage shows.
+  await storageLink.click();
+  await expect(page).toHaveURL(origin + '/admin/users');
+  await expect(page.getByRole('row', { name: /Samira Patel/ })).toBeVisible();
+  await expect(page.getByRole('row', { name: new RegExp(admin.email) })).toContainText('2 KB');
 
   // Narrow viewport (< 768px) stays free of horizontal overflow.
   await page.setViewportSize({ width: 390, height: 844 });
-  await expect(system.getByRole('heading', { name: 'Live log tail' })).toBeVisible();
-  await expect(viewport).toContainText(pausedProbeID);
+  await page.goto('/admin/system');
+  await expect(system.getByRole('heading', { name: 'System overview' })).toBeVisible();
+  await expect(charts.getByRole('img')).toHaveCount(4);
   const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
   expect(overflow).toBeLessThanOrEqual(1);
 
@@ -259,7 +221,7 @@ test('System screen shows failed scheduled backup warning, links to Backups, and
     await page.goto('/admin/system');
     const system = page.getByTestId('admin-system');
     await expect(system.getByTestId('system-health-badge')).toHaveText('Healthy');
-    await expect(system.getByTestId('system-log-stream-badge')).toHaveText('Streaming');
+    await expect(system).toHaveAttribute('data-stream', 'connected');
     await expect(system.getByRole('button', { name: 'Refresh' })).toBeEnabled();
 
     // Nothing shows when no scheduled backup has run yet.
@@ -305,7 +267,7 @@ test('System screen shows failed scheduled backup warning, links to Backups, and
     await page.getByRole('navigation', { name: 'Admin sections' }).getByRole('link', { name: 'Overview', exact: true }).click();
     await expect(page).toHaveURL(origin + '/admin/system');
     await expect(alert).toBeVisible();
-    await expect(system.getByTestId('system-log-stream-badge')).toHaveText('Streaming');
+    await expect(system).toHaveAttribute('data-stream', 'connected');
     await expect(system.getByRole('button', { name: 'Refresh' })).toBeEnabled();
 
     simulatedLastBackup = {

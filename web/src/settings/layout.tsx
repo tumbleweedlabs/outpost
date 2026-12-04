@@ -3,6 +3,7 @@ import { useEffect } from 'react';
 import type { components } from '../api/schema';
 import { SectionLayout } from '../components/ui/section-layout';
 import { AppearanceSettings } from './appearance';
+import { ProfileSettings } from './profile';
 import { settingsGroups, settingsHashes, settingsSections } from './sections';
 import './settings.css';
 
@@ -64,14 +65,7 @@ function useLandOnControl(pathname: string, hash: string) {
 export function ProfileAndAppearance({ user }: { user: components['schemas']['UserProfileResponse'] }) {
   return (
     <>
-      <section className="settings-group" aria-labelledby="profile-title" data-testid="profile-settings">
-        <h2 id="profile-title">Profile</h2>
-        <dl className="profile-details">
-          <div><dt>Display name</dt><dd>{user.display_name}</dd></div>
-          <div><dt>Username</dt><dd>{user.username}</dd></div>
-          <div><dt>Email</dt><dd>{user.email}</dd></div>
-        </dl>
-      </section>
+      <ProfileSettings user={user} />
       <AppearanceSettings userID={user.id} />
     </>
   );

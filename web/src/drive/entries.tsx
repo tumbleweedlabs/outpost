@@ -8,7 +8,7 @@ import type { DriveOrder, DriveSort, Item } from './listing';
 import type { DropTargetProps } from './transfer';
 import type { Layout } from './view-state';
 import { fileKind, fileKindLabel } from './file-kind';
-import { defaultOrder, formatSize, listTime } from './views';
+import { defaultOrder, listTime, sizeLabel } from './views';
 
 export type DropTarget = (folder?: string, ancestors?: readonly string[]) => DropTargetProps;
 
@@ -245,7 +245,7 @@ export function DriveEntries({
                   <td className="drive-compact-cell">
                     {renderName(item)}
                     <span className="drive-row-meta">
-                      {item.kind === 'file' && <>{formatSize(item.size_bytes)}{item.modified_at && ' · '}</>}
+                      {sizeLabel(item)}{sizeLabel(item) && item.modified_at && ' · '}
                       {listTime(item.modified_at)}
                     </span>
                   </td>
@@ -288,7 +288,7 @@ export function DriveEntries({
                 <td className="drive-check-cell"><DriveEntryCheckbox item={item} selected={selected} select={select} /></td>
                 <td>{renderName(item)}</td>
                 <td className="drive-kind-cell">{fileKindLabel(fileKind(item))}</td>
-                <td>{item.kind === 'file' ? formatSize(item.size_bytes) : null}</td>
+                <td>{sizeLabel(item)}</td>
                 <td>{listTime(item.modified_at)}</td>
                 <td><div className="drive-row-end">
                   {star(item)}

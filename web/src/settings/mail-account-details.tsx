@@ -1,3 +1,4 @@
+import { RelativeTime } from '../components/ui/relative-time';
 import { useQueryClient } from '@tanstack/react-query';
 import { Link, useNavigate } from '@tanstack/react-router';
 import { ChevronLeft, Pencil } from 'lucide-react';
@@ -136,10 +137,7 @@ function MailAccountPage({ userID, account, presets, onRemoved }: {
                   {account.tls_pinned_cert_not_after && (
                     <span className="muted">
                       {' '}
-                      · Expires{' '}
-                      <time dateTime={account.tls_pinned_cert_not_after}>
-                        {new Date(account.tls_pinned_cert_not_after).toLocaleDateString()}
-                      </time>
+                      · Expires <RelativeTime value={account.tls_pinned_cert_not_after} midSentence />
                     </span>
                   )}
                 </dd>
@@ -149,7 +147,7 @@ function MailAccountPage({ userID, account, presets, onRemoved }: {
               <dt>Last synced</dt>
               <dd>
                 {account.last_synced_at ? (
-                  <time dateTime={account.last_synced_at}>{new Date(account.last_synced_at).toLocaleString()}</time>
+                  <RelativeTime value={account.last_synced_at} />
                 ) : (
                   <span className="muted">Not synced yet</span>
                 )}

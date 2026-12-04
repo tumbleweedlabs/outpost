@@ -8,9 +8,10 @@ import type { components, operations } from '../api/schema';
 import { Menu as BaseMenu } from '@base-ui/react/menu';
 import { IconButton } from '../components/ui/icon-button';
 import { Menu, MenuTrigger } from '../components/ui/menu';
-import { DriveEntryCheckbox, DriveEntryContextMenu, driveEntrySelectionProps, type DriveEntrySelection } from './entries';
+import { DriveEntryCheckbox, DriveEntryContextMenu, driveEntrySelectionProps, DriveRowMenu, type DriveEntrySelection } from './entries';
 import { isIndexing } from './listing';
-import { formatSize, listTime } from './views';
+import { folderPath, formatSize, listTime } from './views';
+import { ItemName } from './item-name';
 import { FileIcon } from './file-icon';
 import './drive.css';
 
@@ -104,6 +105,34 @@ export function HighlightedTextView({ value }: { value: HighlightedText }) {
       {segments.map((segment, index) => segment.highlighted
         ? <mark key={index} className="drive-search-mark">{segment.text}</mark>
         : <Fragment key={index}>{segment.text}</Fragment>)}
+    </>
+  );
+}
+
+/**
+ * A hit's folder, written as folderPath writes it ("Files › Reports"), keeping
+ * any match highlighted in the folder names.
+ */
+function HitFolderPath({ hit }: { hit: SearchHit }) {
+  const chars = Array.from(hit.path_highlight.text);
+  const cut = chars.lastIndexOf('/');
+  if (cut < 0) return <>All files</>;
+  const folders = splitHighlightedSegments(hit.path_highlight).reduce<{ at: number; segments: Array<{ text: string; highlighted: boolean }> }>(
+    (acc, segment) => {
+      const segmentChars = Array.from(segment.text);
+      const kept = segmentChars.slice(0, Math.max(0, cut - acc.at)).join('');
+      if (kept) acc.segments.push({ ...segment, text: kept });
+      acc.at += segmentChars.length;
+      return acc;
+    }, { at: 0, segments: [] }).segments;
+  return (
+    <>
+      {folders.map((segment, index) => {
+        const text = segment.text.replaceAll('/', ' › ');
+        return segment.highlighted
+          ? <mark key={index} className="drive-search-mark">{text}</mark>
+          : <Fragment key={index}>{text}</Fragment>;
+      })}
     </>
   );
 }
@@ -235,7 +264,7 @@ export function DriveSearchBar({
           )}
         </div>
       </form>
-      <Menu side="bottom" trigger={<MenuTrigger render={<IconButton icon={ListFilter} label="Search filters"
+      <Menu side="bottom" trigger={<MenuTrigger render={<IconButton icon={ListFilter} label="Search filters" className="drive-search-filters"
         data-active={!!(params.type || params.scope === 'trash' || params.hidden) || undefined} />} />}>
         {typeChips.map((chip) => (
           <BaseMenu.CheckboxItem key={chip.value} className="menu-item drive-search-filter" checked={params.type === chip.value}
@@ -281,8 +310,12 @@ export function useDriveSearchResults(userID: string, params: DriveSearchParams,
   };
 }
 
-export function DriveSearchResults({ results, selection, contextActions, renderName, onSortChange, scope }: {
+export function DriveSearchResults({ results, selection, contextActions, renderName, onSortChange, scope, compact = false, releaseAfterMenu }: {
   results: ReturnType<typeof useDriveSearchResults>;
+  /** Phone rows: the name over the folder it is in, and a ⋯ button; checkboxes only while selecting. */
+  compact?: boolean;
+  /** Lets a row its ⋯ menu selected go again when the menu closes (see DriveRowMenu). */
+  releaseAfterMenu?: (id: string) => void;
   selection?: DriveEntrySelection;
   contextActions: ReactNode;
   renderName: (hit: SearchHit, name: ReactNode) => ReactNode;
@@ -302,7 +335,54 @@ export function DriveSearchResults({ results, selection, contextActions, renderN
       : `${totalCount} ${totalCount === 1 ? 'result' : 'results'}`;
   }
 
-  const table = (
+  const hitName = (hit: SearchHit) => <ItemName name={hit.name_highlight.text} kind={hit.kind} segments={splitHighlightedSegments(hit.name_highlight)} />;
+  const pathLink = (hit: SearchHit) => hit.in_trash
+    ? <bdi><HitFolderPath hit={hit} /></bdi>
+    : <Link to="/drive" search={{ folder: hit.parent_id || undefined, select: hit.id }} className="drive-row-link" aria-label={'Go to folder ' + folderPath(hit.path)}>
+      <bdi><HitFolderPath hit={hit} /></bdi>
+    </Link>;
+  const nameCell = (hit: SearchHit, name: ReactNode) => (
+    <div className="drive-search-hit-name">
+      {hit.in_trash ? <Link to="/drive" search={{ view: 'trash' }} className="drive-item-name" aria-label={hit.name}>
+        <FileIcon item={hit} size={16} />{name}
+      </Link> : renderName(hit, name)}
+      {hit.in_trash && <span className="drive-badge">Trash</span>}
+      {hit.hidden && <span className="drive-badge">Hidden</span>}
+    </div>
+  );
+  const selecting = compact && !!selection && selection.selected.size > 0;
+
+  const table = compact ? (
+    <div className="drive-table-scroll" role="region" aria-label="Drive search results" tabIndex={0}>
+      <table className="drive-table drive-search-table" data-compact="" data-selecting={selecting || undefined} data-selectable={!!selection || undefined}>
+        <caption className="sr-only">Drive search results</caption>
+        <thead className="drive-compact-head">
+          <tr>
+            <th scope="col"><span className="sr-only">Select</span></th>
+            <th scope="col">Name</th>
+            <th scope="col"><span className="sr-only">Actions</span></th>
+          </tr>
+        </thead>
+        <tbody>
+          {hits.map((hit) => {
+            const interaction = hit.in_trash ? undefined : selection;
+            return (
+              <tr key={hit.id} {...(interaction && driveEntrySelectionProps(hit, interaction, selecting))}>
+                <td className="drive-check-cell">{interaction && <DriveEntryCheckbox item={hit} {...interaction} />}</td>
+                <th scope="row" className="drive-compact-cell">
+                  {nameCell(hit, hitName(hit))}
+                  <span className="drive-row-meta drive-search-path">{pathLink(hit)}</span>
+                </th>
+                <td className="drive-compact-end">
+                  {interaction && <DriveRowMenu item={hit} selected={interaction.selected} select={interaction.select} actions={contextActions} release={releaseAfterMenu} />}
+                </td>
+              </tr>
+            );
+          })}
+        </tbody>
+      </table>
+    </div>
+  ) : (
     <div className="drive-table-scroll" role="region" aria-label="Drive search results" tabIndex={0}>
       <table className="drive-table drive-search-table" data-selectable={!!selection || undefined}>
         <caption className="sr-only">Drive search results</caption>
@@ -310,7 +390,7 @@ export function DriveSearchResults({ results, selection, contextActions, renderN
           <tr>
             {selection && <th scope="col"><span className="sr-only">Select</span></th>}
             <th scope="col">Name</th>
-            <th scope="col">Path</th>
+            <th scope="col">Folder</th>
             <th scope="col">Type</th>
             <th scope="col">Size</th>
             <th scope="col">{hits[0]?.in_trash ? 'Expires' : 'Modified'}</th>
@@ -319,27 +399,16 @@ export function DriveSearchResults({ results, selection, contextActions, renderN
         <tbody>
           {hits.map((hit) => {
             const interaction = hit.in_trash ? undefined : selection;
-            const name = <bdi><HighlightedTextView value={hit.name_highlight} /></bdi>;
             return (
               <tr key={hit.id} {...(interaction && driveEntrySelectionProps(hit, interaction))}>
                 {selection && <td>{interaction && <DriveEntryCheckbox item={hit} {...interaction} />}</td>}
                 <th scope="row">
-                  <div className="drive-search-hit-name">
-                    {hit.in_trash ? <Link to="/drive" search={{ view: 'trash' }} className="drive-item-name">
-                      <FileIcon item={hit} size={16} />{name}
-                    </Link> : renderName(hit, name)}
-                    {hit.in_trash && <span className="drive-badge">Trash</span>}
-                    {hit.hidden && <span className="drive-badge">Hidden</span>}
-                  </div>
+                  {nameCell(hit, hitName(hit))}
                   {hit.body_snippet && (
                     <p className="drive-search-snippet"><bdi><HighlightedTextView value={hit.body_snippet} /></bdi></p>
                   )}
                 </th>
-                <td className="drive-search-path">{hit.in_trash
-                  ? <bdi><HighlightedTextView value={hit.path_highlight} /></bdi>
-                  : <Link to="/drive" search={{ folder: hit.parent_id || undefined, select: hit.id }} className="drive-row-link" aria-label={'Go to folder ' + (hit.path.split('/').slice(0, -1).join('/') || 'All files')}>
-                    <bdi><HighlightedTextView value={hit.path_highlight} /></bdi>
-                  </Link>}</td>
+                <td className="drive-search-path">{pathLink(hit)}</td>
                 <td>{formatHitType(hit)}</td>
                 <td>{hit.kind === 'file' || hit.in_trash ? formatSize(hit.size_bytes) : null}</td>
                 <td>{listTime(hit.in_trash ? hit.expires_at : hit.modified_at)}</td>

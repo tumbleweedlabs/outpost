@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/tumbleweedlabs/outpost/internal/auditaction"
 	"github.com/tumbleweedlabs/outpost/internal/auth"
 	"github.com/tumbleweedlabs/outpost/internal/config"
 	"github.com/tumbleweedlabs/outpost/internal/db"
@@ -230,6 +231,28 @@ func TestAdminAuditLogLifecycleFiltersPaginationAndExport(t *testing.T) {
 	// Verify deleted user's invite_accepted entry is still visible (LEFT JOIN users).
 	if deletedActor := seenActions["auth.invite_accepted"]; deletedActor.ActorID != bob.ID || deletedActor.ActorEmail != nil {
 		t.Fatalf("expected deleted actor %s without email, got %+v", bob.ID, deletedActor)
+	}
+	// Every entry and every filter option carries its plain label.
+	for _, item := range fullPage.Items {
+		if !auditaction.Known(item.Action) || item.ActionLabel != auditaction.Label(item.Action) {
+			t.Errorf("entry %s action %q has label %q, want a written label", item.ID, item.Action, item.ActionLabel)
+		}
+	}
+	for _, action := range fullPage.Actions {
+		if fullPage.ActionLabels[action] != auditaction.Label(action) {
+			t.Errorf("action_labels[%q] = %q, want %q", action, fullPage.ActionLabels[action], auditaction.Label(action))
+		}
+	}
+	if got := seenActions["admin.role_granted"].ActionLabel; got != "Made someone an admin" {
+		t.Errorf("admin.role_granted label = %q", got)
+	}
+	// A User target reads as that User's name; a deleted one keeps its ID only.
+	if granted := seenActions["admin.role_granted"]; granted.TargetID == nil || *granted.TargetID != alice.ID ||
+		granted.TargetName == nil || *granted.TargetName != "Alice Example" {
+		t.Fatalf("expected admin.role_granted target named Alice Example, got %+v", granted)
+	}
+	if deleted := seenActions["admin.user_deleted"]; deleted.TargetID == nil || *deleted.TargetID != bob.ID || deleted.TargetName != nil {
+		t.Fatalf("expected deleted user target %s without a name, got %+v", bob.ID, deleted)
 	}
 
 	// 2. Keyset pagination: walk all pages with limit=4 and compare IDs against full list.
