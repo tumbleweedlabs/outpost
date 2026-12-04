@@ -11,7 +11,7 @@ import (
 const mailSearchPath = "/api/v1/mail/search"
 
 type searchMailInput struct {
-	Query    string `query:"q" maxLength:"1024" doc:"Search subjects, senders, recipients, attachment names and message text. Supports prefixes, quoted phrases, exclusions and the operators from:, to:, has:attachment, is:unread, is:read, is:flagged, account:, folder:, in:, before: and after:. Trash and Spam are searched only with in:trash, in:spam, in:anywhere or folder:."`
+	Query    string `query:"q" maxLength:"1024" doc:"Search subjects, senders, recipients, attachment names and message text. Supports prefixes, quoted phrases, exclusions and the operators from:, to:, with:, has:attachment, is:unread, is:read, is:flagged, account:, folder:, in:, before: and after:. Trash and Spam are searched only with in:trash, in:spam, in:anywhere or folder:. with:address finds mail from that address or sent to it in To or Cc; repeat it to find mail with any of several addresses."`
 	Timezone string `query:"timezone" maxLength:"128" default:"UTC" doc:"IANA time zone in which before: and after: dates are read."`
 	Cursor   string `query:"cursor" maxLength:"512" required:"false" doc:"Opaque cursor from the previous page."`
 	Limit    int    `query:"limit" minimum:"1" maximum:"100" default:"25" doc:"Maximum results per page (default 25, max 100)."`

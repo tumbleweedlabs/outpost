@@ -35,6 +35,12 @@ func TestParseRemoteSearchTranslatesOperators(t *testing.T) {
 			{Header: []imap.SearchCriteriaHeaderField{{Key: "Cc", Value: v}}},
 		}
 	}
+	withOne := func(v string) [2]imap.SearchCriteria {
+		return [2]imap.SearchCriteria{
+			{Header: []imap.SearchCriteriaHeaderField{from(v)}},
+			{Or: [][2]imap.SearchCriteria{toOrCc(v)}},
+		}
+	}
 	for _, tc := range []struct {
 		query string
 		want  imap.SearchCriteria
@@ -53,6 +59,12 @@ func TestParseRemoteSearchTranslatesOperators(t *testing.T) {
 		{"from:samira@studio.example", imap.SearchCriteria{Header: []imap.SearchCriteriaHeaderField{from("samira@studio.example")}}},
 		{`from:"Samira Haddad"`, imap.SearchCriteria{Header: []imap.SearchCriteriaHeaderField{from("Samira Haddad")}}},
 		{"to:bob", imap.SearchCriteria{Or: [][2]imap.SearchCriteria{toOrCc("bob")}}},
+		{"with:quinn@harper.example", imap.SearchCriteria{Or: [][2]imap.SearchCriteria{withOne("quinn@harper.example")}}},
+		{"with:quinn@harper.example with:pat@parks.example budget", imap.SearchCriteria{Text: []string{"budget"}, Or: [][2]imap.SearchCriteria{{
+			{Or: [][2]imap.SearchCriteria{withOne("quinn@harper.example")}},
+			{Or: [][2]imap.SearchCriteria{withOne("pat@parks.example")}},
+		}}}},
+		{"-with:quinn@harper.example budget", imap.SearchCriteria{Text: []string{"budget"}}},
 		{"is:unread", imap.SearchCriteria{NotFlag: []imap.Flag{imap.FlagSeen}}},
 		{"is:read", imap.SearchCriteria{Flag: []imap.Flag{imap.FlagSeen}}},
 		{"-is:flagged", imap.SearchCriteria{Not: []imap.SearchCriteria{{Flag: []imap.Flag{imap.FlagFlagged}}}}},
