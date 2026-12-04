@@ -126,7 +126,8 @@ test('creates an event in place from a click on the grid', async ({ page, contex
   await page.mouse.click(at(16 * 60).x, at(16 * 60).y);
   await quick.getByLabel('Event title').fill('Call Sam');
   await clickAway();
-  await expect(tuesday.getByRole('button', { name: 'Call Sam' })).toBeVisible();
+  // The grid takes no new click until the save settles and focuses the event.
+  await expect(tuesday.getByRole('button', { name: 'Call Sam' })).toBeFocused();
   const titles = (await occurrences(context, origin, '2027-03-09', '2027-03-10')).map(({ summary }) => summary).sort();
   expect(titles).toEqual(['Call Sam', 'Dentist']);
 
