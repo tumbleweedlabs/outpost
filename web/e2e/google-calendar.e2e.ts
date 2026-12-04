@@ -26,7 +26,7 @@ test('sets up Google sign-in, handles a cancelled sign-in, and connects Google C
   const dialog = await openAddCalendarAccount(page);
   const accounts = dialog.getByRole('form', { name: 'Connect an account' });
   await accounts.getByRole('radio', { name: 'Google', exact: true }).check();
-  await expect(accounts.getByText('Google sign-in is not set up yet. Ask an admin to set it up under Admin → Connected accounts & sync.')).toBeVisible();
+  await expect(accounts.getByText('Google sign-in is not set up yet. Ask an admin to set it up under Admin → Connected accounts.')).toBeVisible();
   await expect(accounts.getByRole('button', { name: 'Continue to sign-in' })).toBeDisabled();
   await expect(accounts.getByLabel('App password')).toHaveCount(0);
   await dialog.getByRole('button', { name: 'Close' }).click();
@@ -226,10 +226,20 @@ test('explains when Google webhooks are unavailable and shows their status on th
     email: 'google-webhooks@example.test',
     password: 'outpost Google webhooks password',
   });
+  // The switch waits until Google sign-in is on.
+  const google = await openProviderCard(page, 'Google');
+  await expect(google.getByRole('switch', { name: 'Instant updates from Google Calendar' })).toHaveCount(0);
+  await post(context, origin, '/auth/step-up', { password: 'outpost Google webhooks password' });
+  await post(context, origin, '/admin/sync/oauth-applications', {
+    provider: 'google', name: 'Google', client_id: 'outpost-google.apps.googleusercontent.com', client_secret: 'webhooks secret',
+    authorization_url: 'https://accounts.google.com/o/oauth2/v2/auth', token_url: 'https://oauth2.googleapis.com/token',
+    scopes: 'https://www.googleapis.com/auth/calendar',
+  });
   const toggle = (await openProviderCard(page, 'Google')).getByRole('switch', { name: 'Instant updates from Google Calendar' });
   await expect(toggle).toBeDisabled();
   await expect(toggle).not.toBeChecked();
-  await expect(toggle).toHaveAccessibleDescription(/Can't be turned on: OUTPOST_PUBLIC_URL must use HTTPS\./);
+  // The reason names the server's public address, not its config variable.
+  await expect(toggle).toHaveAccessibleDescription(/Can't be turned on: The server’s public address must use HTTPS\./);
 
   const address = 'https://outpost.example.com/api/v1/sync/google/notifications';
   await page.route('**/api/v1/admin/settings/sync', async (route) => {

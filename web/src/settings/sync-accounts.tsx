@@ -175,7 +175,7 @@ export function ConnectAccountForm({ userID, grant, grantProvider, connected }: 
       </fieldset>
       <p id={guideID} className="muted">{guide.guide}</p>
       {google && choices.isSuccess && oauthChoices.length === 0 &&
-        <p role="status">Google sign-in is not set up yet. Ask an admin to set it up under Admin → Connected accounts & sync.</p>}
+        <p role="status">Google sign-in is not set up yet. Ask an admin to set it up under Admin → Connected accounts.</p>}
       {oauthChoices.length > 0 && <fieldset disabled={action.pending}>
         <legend>Sign-in method</legend>
         {!google && <label><input type="radio" name="method" value="password" checked={method === 'password'}

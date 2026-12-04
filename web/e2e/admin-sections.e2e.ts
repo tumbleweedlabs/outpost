@@ -6,7 +6,7 @@ const sections = (page: Page) => page.getByRole('navigation', { name: 'Admin sec
 const sectionLabels = [
   'Users & invites',
   'Overview', 'Background jobs', 'Logs', 'Backups', 'Audit log',
-  'General', 'Sign-in & security', 'Connected accounts & sync', 'Storage', 'Email delivery',
+  'General', 'Sign-in & security', 'Connected accounts', 'Storage', 'Email delivery',
 ];
 
 test.describe('Admin at desktop size', () => {
