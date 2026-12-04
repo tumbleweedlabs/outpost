@@ -4,7 +4,6 @@ import { AlertTriangle, CalendarSync, ChevronDown, ChevronLeft, ChevronRight, Ke
 import { useEffect, useId, useRef, useState } from 'react';
 import { ActionError, Field, submit, useAction, value } from '../account/controls';
 import { CopyValue } from '../account/secret';
-import { useStepUp } from '../account/step-up';
 import { apiClient } from '../api/client';
 import { APIError, checkResponse, requireData } from '../api/result';
 import type { components } from '../api/schema';
@@ -16,7 +15,7 @@ import { showToast } from '../components/ui/toast';
 import { newIdempotencyKey } from '../notes/api';
 import { CreateAppPasswordDialog } from './app-passwords';
 import {
-  AccountDetails, accountKinds, ConnectAccountForm, OAuthApplications, oauthReturnNotice, refreshSynced, useOAuthReturn,
+  AccountCollections, AccountStatusNotes, accountKinds, ConflictPolicy, ConnectAccountForm, oauthReturnNotice, refreshSynced, useOAuthReturn,
 } from './sync-accounts';
 import '../calendar/calendar.css';
 import './settings.css';
@@ -25,7 +24,6 @@ import './sync-dav.css';
 const connectionsPath = '/api/v1/sync/connections' as const;
 const feedPath = '/api/v1/sync/connections/calendar-feed' as const;
 const disconnectPath = '/api/v1/sync/connections/{id}/disconnect' as const;
-const syncSettingsPath = '/api/v1/admin/settings/sync' as const;
 
 type Connection = components['schemas']['SyncConnectionResource'];
 
@@ -90,15 +88,29 @@ function needsFix(connection: Connection) {
   return '';
 }
 
+/** One line: "Up to date · synced 4 minutes ago", or what went wrong and when it last worked. */
 function ConnectionStatus({ connection }: { connection: Connection }) {
   const fix = needsFix(connection);
+  const synced = !isSyncing(connection) && connection.last_success_at;
   return <span className="sync-card-status" data-tone={fix ? 'error' : undefined}>
     {fix && (connection.state === 'reauthorization_required'
       ? <KeyRound size={14} aria-hidden="true" /> : <AlertTriangle size={14} aria-hidden="true" />)}
     <span>{syncConnectionStatus(connection)}
-      {!fix && connection.state === 'ready' && connection.last_success_at && <> · <RelativeTime value={connection.last_success_at} /></>}
+      {synced && <> · {fix ? 'last synced' : 'synced'} <RelativeTime value={connection.last_success_at!} midSentence /></>}
     </span>
   </span>;
+}
+
+/** The provider part of an account's name ("iCloud", "Google", or the server), without the address. */
+function connectionTitle(connection: Connection) {
+  const suffix = ' · ' + connection.account_label;
+  return connection.account_label && connection.name.endsWith(suffix) ? connection.name.slice(0, -suffix.length) : connection.name;
+}
+
+/** The address and whether changes go back: "jane@example.com · Two-way sync". No raw server hosts. */
+function connectionSubtitle(connection: Connection) {
+  if (!accountKinds.includes(connection.kind)) return 'Subscription · Read only';
+  return [connection.account_label, connectionMode(connection)].filter(Boolean).join(' · ');
 }
 
 function connectionMode(connection: Connection) {
@@ -112,19 +124,20 @@ function ConnectionCards({ label, connections }: { label: string; connections: C
     {connections.map((connection) => {
       const fix = needsFix(connection);
       const Icon = accountKinds.includes(connection.kind) ? CalendarSync : Rss;
+      // The whole card is the link; Fix sits above it, left of the chevron.
       return <li key={connection.id} className="sync-card" data-testid={'sync-card-' + connection.id}>
         <Link to="/settings/calendar-contacts/$connectionId" params={{ connectionId: connection.id }}
           className="sync-card-link" aria-label={connection.name}>
           <span className="sync-card-icon" aria-hidden="true"><Icon size={17} /></span>
           <span className="sync-card-text">
-            <strong>{connection.name}</strong>
-            <span className="muted">{connection.origin} · {connectionMode(connection)}</span>
+            <strong>{connectionTitle(connection)}</strong>
+            <span className="muted">{connectionSubtitle(connection)}</span>
             <ConnectionStatus connection={connection} />
           </span>
-          <ChevronRight size={16} aria-hidden="true" className="sync-card-chevron" />
         </Link>
         {fix && <Link to="/settings/calendar-contacts/$connectionId" params={{ connectionId: connection.id }}
           className="secondary-button sync-card-fix" aria-label={`${fix}: ${connection.name}`}>{fix}</Link>}
+        <ChevronRight size={16} aria-hidden="true" className="sync-card-chevron" />
       </li>;
     })}
   </ul>;
@@ -178,12 +191,10 @@ export function SyncDAVSettings({ userID, admin }: { userID: string; admin: bool
       </>}
     </section>
     <UseOnOtherDevices userID={userID} />
-    {admin && <details className="settings-group sync-admin" data-testid="sync-admin">
-      <summary>Instance settings <span className="muted">· Admins only</span></summary>
-      <p className="muted">These apply to every User on this Instance.</p>
-      <SyncProviderDefaults userID={userID} />
-      <OAuthApplications userID={userID} />
-    </details>}
+    {admin && <p className="muted sync-admin-link" data-testid="sync-admin-link">
+      Provider sign-in and how often Outpost checks for changes are in{' '}
+      <Link to="/admin/connected-accounts">Admin → Connected accounts &amp; sync</Link>.
+    </p>}
     {adding === 'account' && <Sheet title="Add account" testID="sync-add-account" finalFocus={addButton}
       close={() => setAdding(undefined)}>
       <ConnectAccountForm userID={userID} grant={returned.grant} grantProvider={returned.provider} connected={(name) => {
@@ -244,9 +255,9 @@ export function SyncConnectionDetails({ userID, connectionID }: { userID: string
     {connection && <article aria-label={connection.name} className="sync-connection-page">
       <section className="settings-group sync-connection-summary" aria-label="Status">
         <div className="sync-connection-heading">
-          <div className="sync-card-text">
-            <h2>{connection.name}</h2>
-            <span className="muted">{connection.origin} · {connectionMode(connection)}</span>
+          <div className="sync-connection-title">
+            <h2>{connectionTitle(connection)}</h2>
+            <span className="muted">{connectionSubtitle(connection)}</span>
           </div>
           <SyncNowButton {...{ connection, userID }} />
         </div>
@@ -254,11 +265,12 @@ export function SyncConnectionDetails({ userID, connectionID }: { userID: string
           <ConnectionStatus connection={connection} />
           {!isSyncing(connection) && connection.detail && <span className="sync-connection-detail">{connection.detail}</span>}
         </p>
-        {connection.last_success_at && <p className="muted">Last synced <RelativeTime value={connection.last_success_at} midSentence /></p>}
+        {accountKinds.includes(connection.kind) && <AccountStatusNotes {...{ connection, userID }} />}
       </section>
-      {accountKinds.includes(connection.kind) && <section className="settings-group sync-account-details" aria-label="Calendars and address books">
-        <AccountDetails {...{ connection, userID }} />
-      </section>}
+      {accountKinds.includes(connection.kind) && <>
+        <AccountCollections {...{ connection, userID }} />
+        <ConflictPolicy {...{ connection, userID }} />
+      </>}
       <div className="sync-disconnect">
         <button type="button" className="secondary-button" onClick={() => setDisconnecting(true)}>
           <Unplug size={15} aria-hidden="true" />Disconnect
@@ -299,7 +311,7 @@ function DAVSetupDetails({ userID, setup }: { userID: string; setup: DAVSetup })
     <details className="sync-collection-urls">
       <summary>Collection URLs for clients that ask for one</summary>
       <p>These URLs stay the same when you rename a collection or change your profile. Calendars and Address Books from
-        a connected account appear once you show them to DAV clients on that account's page.</p>
+        a connected account appear once you turn on "Show on other devices" on that account's page.</p>
       <CopyValue label="Calendars URL" value={setup.calendar_home_url} />
       <CopyValue label="Address Books URL" value={setup.contacts_home_url} />
       {books.isError && <p role="alert">Could not load Address Books.</p>}
@@ -451,89 +463,4 @@ function DisconnectDialog({ connection, userID, close, disconnected }: {
       </div>
     </form>
   </dialog>;
-}
-
-function SyncProviderDefaults({ userID }: { userID: string }) {
-  const client = useQueryClient();
-  const action = useAction();
-  const stepUp = useStepUp();
-  const [saved, setSaved] = useState(false);
-  const queryKey = ['admin', 'sync', userID];
-  const settings = useQuery({
-    queryKey,
-    queryFn: async ({ signal }) => requireData(await apiClient.GET(syncSettingsPath, { signal })),
-  });
-  const current = settings.data;
-  return <section className="settings-group" aria-labelledby="sync-defaults-title">
-    <h3 id="sync-defaults-title">Instance sync settings</h3>
-    {settings.isPending && <p role="status">Loading sync settings…</p>}
-    {settings.isError && <p role="alert">Could not load Instance sync settings.</p>}
-    {current && <form className="account-form" method="post" action={syncSettingsPath} aria-labelledby="sync-defaults-title"
-      key={current.etag} onSubmit={submit((form, element) => {
-        const webhooks = element.elements.namedItem('google_webhooks');
-        setSaved(false);
-        void action.run(() => stepUp(async () => {
-          let updated: typeof current;
-          try {
-            updated = requireData(await apiClient.PUT(syncSettingsPath, {
-              params: { header: { 'If-Match': current.etag } },
-              body: {
-                feed_poll_minutes: Number(value(form, 'feed_poll_minutes')),
-                active_poll_minutes: Number(value(form, 'active_poll_minutes')),
-                idle_poll_minutes: Number(value(form, 'idle_poll_minutes')),
-                private_origins: value(form, 'private_origins').split(/\r?\n/).map((line) => line.trim()).filter(Boolean),
-                // A disabled box is left out, which keeps the stored value.
-                ...(webhooks instanceof HTMLInputElement && !webhooks.disabled ? { google_webhooks: webhooks.checked } : {}),
-              },
-            }));
-          } catch (error) {
-            if (error instanceof APIError && error.status === 412) await settings.refetch();
-            throw error;
-          }
-          client.setQueryData(queryKey, updated);
-          setSaved(true);
-        }));
-      })}>
-      <fieldset className="account-form" disabled={action.pending}>
-        <legend className="sr-only">Provider defaults</legend>
-        <Field label="Feed polling interval (minutes)" name="feed_poll_minutes" type="number" min={5} max={1440}
-          required defaultValue={current.feed_poll_minutes} />
-        <Field label="Account polling while a User has Outpost open (minutes)" name="active_poll_minutes" type="number"
-          min={1} max={60} required defaultValue={current.active_poll_minutes} />
-        <Field label="Account polling while a User is away (minutes)" name="idle_poll_minutes" type="number"
-          min={5} max={240} required defaultValue={current.idle_poll_minutes} />
-        <label className="account-field">Approved private origins
-          <small>One named HTTP(S) origin per line, including its port if needed.</small>
-          <textarea name="private_origins" rows={4} defaultValue={(current.private_origins ?? []).join('\n')}
-            autoCorrect="off" autoCapitalize="none" spellCheck={false} />
-        </label>
-        <GoogleWebhooksField settings={current} />
-        <button className="primary-button" type="submit">Save sync settings</button>
-      </fieldset>
-      <ActionError error={action.error} />
-      <p role="status">{saved ? 'Sync settings saved.' : ''}</p>
-    </form>}
-  </section>;
-}
-
-type SyncSettings = components['schemas']['SyncProviderSettingsOutputBody'];
-
-/** The opt-in for Google Calendar notifications, disabled with the reason
- * when Google cannot reach this Instance. */
-function GoogleWebhooksField({ settings }: { settings: SyncSettings }) {
-  const hintID = useId();
-  // Turning webhooks off stays possible after the public URL changed.
-  const locked = !settings.google_webhooks_available && !settings.google_webhooks;
-  return <div className="account-field">
-    <label className="check-field">
-      <input type="checkbox" name="google_webhooks" defaultChecked={settings.google_webhooks} disabled={locked}
-        aria-describedby={hintID} />
-      {' '}Instant updates from Google Calendar
-    </label>
-    <small id={hintID}>
-      {settings.google_webhooks_available
-        ? <>Google tells Outpost when a Calendar changes, at {settings.google_webhook_url}. Outpost still checks on the polling schedule above.</>
-        : <>Can&apos;t be turned on: {settings.google_webhooks_unavailable_reason} Google accounts keep checking on the polling schedule above.</>}
-    </small>
-  </div>;
 }
