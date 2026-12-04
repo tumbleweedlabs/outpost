@@ -302,6 +302,12 @@ test.describe('Storage settings', () => {
     const storage = page.getByTestId('storage-settings');
     const names = storage.locator('.storage-categories dt');
     await expect(names).toHaveText(['Photos', 'Files', 'Files outside folders', 'Trash']);
+    // With no limit set the total says so, and the bar and list fill the card.
+    await expect(storage.getByTestId('storage-total')).toHaveText(/^[\d.]+ (B|KB|MB) used · Unlimited$/);
+    const cardWidth = (await storage.boundingBox())!.width;
+    for (const part of [storage.getByRole('img'), storage.locator('.storage-categories')]) {
+      expect((await part.boundingBox())!.width).toBeGreaterThan(cardWidth * 0.8);
+    }
     await expect(storage.getByText('At the Workspace root')).toHaveCount(0);
     await expect(storage.getByRole('img')).toHaveAccessibleName(/^Photos .*, Files .*, Files outside folders .*, Trash /);
 
