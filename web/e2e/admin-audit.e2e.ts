@@ -37,7 +37,7 @@ test.describe('Audit log at desktop size', () => {
 
     // Plain words, the target by name, and no raw codes until an entry is opened.
     await expect(entry('Created a user')).toContainText(`${admin.email} → Regular User`);
-    await expect(entry('Created an invite')).toBeVisible();
+    await expect(entry('Created an invite')).toContainText('Invite for invited@example.test');
     await expect(entry('Signed in')).toContainText(regularUser.email);
     await expect(entry('Set up the server')).toBeVisible();
     await expect(entries.getByText('admin.user_created')).toBeHidden();
@@ -131,5 +131,10 @@ test.describe('Audit log at phone size', () => {
     await created.locator('summary').tap();
     await expect(created.getByText('admin.user_created')).toBeVisible();
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+
+    // Export comes after the filters, so the entries start higher on a phone.
+    const when = await audit.getByLabel('When').boundingBox();
+    const exportCSV = await audit.getByRole('button', { name: 'Export CSV' }).boundingBox();
+    expect(exportCSV!.y).toBeGreaterThan(when!.y);
   });
 });
