@@ -2,10 +2,11 @@ import { skipToken, useQuery } from '@tanstack/react-query';
 import { useNavigate } from '@tanstack/react-router';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Combobox } from '@base-ui/react/combobox';
-import { ArrowUpRight, BookOpen, CalendarDays, Command, ContactRound, File, Folder, Mail, Search } from 'lucide-react';
+import { ArrowUpRight, BookOpen, CalendarDays, Command, ContactRound, File, Folder, Mail, Search, X } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
 import { formatDate, preferredCalendarClock, validateCalendarSearch } from '../calendar/dates';
 import { calendarResultLocation, searchCalendarRequest } from '../calendar/search';
+import { useHeldDeletes } from '../contacts/held-deletes';
 import { searchContactsRequest } from '../contacts/search';
 import { searchMailRequest } from '../mail/search';
 import { Dialog } from '../components/ui/dialog';
@@ -24,16 +25,24 @@ export interface PaletteEntry {
   highlight?: HighlightedText;
   path?: string;
   snippet?: HighlightedText;
+  /** Lowercased text matched besides the label, such as a setting's keywords. */
+  keywords?: string;
+  /** Shown only once the User types, as settings are. */
+  searchOnly?: boolean;
   run: () => void;
 }
 
 const paletteLimit = 5;
 
-export function CommandPalette({ entries, userID, canSearchDrive, canSearchContacts, canSearchCalendar, canSearchMail, calendarTimezone, close }: {
+export function CommandPalette({ entries, userID, canSearchDrive, canSearchContacts, canSearchCalendar, canSearchMail, calendarTimezone, scope: openedIn, close }: {
   entries: PaletteEntry[]; userID: string; canSearchDrive: boolean; canSearchContacts: boolean; canSearchCalendar: boolean; canSearchMail: boolean;
-  calendarTimezone?: string; close: () => void;
+  calendarTimezone?: string;
+  /** Opened from Mail, it searches Mail until the User removes the scope. */
+  scope?: 'mail';
+  close: () => void;
 }) {
   const [search, setSearch] = useState('');
+  const [scope, setScope] = useState(openedIn === 'mail' && canSearchMail ? openedIn : undefined);
   const [settledQuery, setSettledQuery] = useState('');
   const input = useRef<HTMLInputElement>(null);
   const navigate = useNavigate();
@@ -47,10 +56,13 @@ export function CommandPalette({ entries, userID, canSearchDrive, canSearchConta
     ...(canSearchCalendar ? ['calendar'] : []),
   ];
   const candidate = term.match(/^(mail|drive|notes|contacts|calendar):/i)?.[1]?.toLowerCase();
-  const pillar = candidate && searchablePillars.includes(candidate) ? candidate : undefined;
-  const q = term.slice(commandsOnly ? 1 : pillar ? pillar.length + 1 : 0).trim();
-  const local = pillar ? [] : entries.filter(({ label, kind }) =>
-    (!commandsOnly || kind === 'command') && label.toLowerCase().includes(q.toLowerCase()));
+  const typedPillar = candidate && searchablePillars.includes(candidate) ? candidate : undefined;
+  const pillar = typedPillar ?? (commandsOnly ? undefined : scope);
+  const q = term.slice(commandsOnly ? 1 : typedPillar ? typedPillar.length + 1 : 0).trim();
+  const lowerQ = q.toLowerCase();
+  const local = typedPillar || (pillar && q) ? [] : entries.filter(({ label, kind, keywords, searchOnly }) =>
+    (!commandsOnly || kind === 'command') && (!searchOnly || lowerQ !== '')
+    && (label.toLowerCase().includes(lowerQ) || !!keywords?.includes(lowerQ)));
   const searching = canSearch && !commandsOnly && q !== '';
   const ready = searching && q === settledQuery;
   const driveQ = ready && canSearchDrive && (!pillar || pillar === 'drive') ? q : '';
@@ -79,6 +91,8 @@ export function CommandPalette({ entries, userID, canSearchDrive, canSearchConta
     retry: false,
     refetchInterval: (query) => isIndexing(query.state.error) ? 1000 : false,
   });
+  // A Contact whose delete waits on its Undo toast is already gone.
+  const heldContacts = useHeldDeletes();
   const contacts = useQuery({
     queryKey: ['contacts', userID, 'search', 'palette', contactsQ],
     queryFn: contactsQ ? ({ signal }) => searchContactsRequest({ q: contactsQ, limit: paletteLimit }, signal) : skipToken,
@@ -137,14 +151,14 @@ export function CommandPalette({ entries, userID, canSearchDrive, canSearchConta
     id: 'all-drive', label: 'See all in Drive', kind: 'navigation', icon: Search,
     run: () => void navigate({ to: '/drive', search: { q } }),
   });
-  const contactEntries: PaletteEntry[] = (contacts.data?.items ?? []).map((hit) => ({
+  const contactEntries: PaletteEntry[] = (contacts.data?.items ?? []).filter(({ id }) => !heldContacts.has(id)).map((hit) => ({
     id: hit.id, label: hit.name_highlight.text, kind: 'result', icon: ContactRound, path: hit.address_book,
     highlight: hit.name_highlight, snippet: hit.snippet,
     run: () => void navigate({ to: '/contacts', search: { contact: hit.id } }),
   }));
   if (contactEntries.length) contactEntries.push({
     id: 'all-contacts', label: 'See all in Contacts', kind: 'navigation', icon: Search,
-    run: () => void navigate({ to: '/contacts', search: { q } }),
+    run: () => void navigate({ to: '/contacts', search: { q, books: 'all' } }),
   });
   const clock = useMemo(() => preferredCalendarClock(calendarTimezone, Intl.DateTimeFormat().resolvedOptions().timeZone), [calendarTimezone]);
   const calendarEntries: PaletteEntry[] = (calendar.data?.items ?? []).map((hit) => {
@@ -191,7 +205,7 @@ export function CommandPalette({ entries, userID, canSearchDrive, canSearchConta
     calendarQ && calendar.isError ? 'Could not search Calendar.' : '',
     mailQ && mail.isError ? 'Could not search Email.' : '',
   ].filter(Boolean).join(' ');
-  const emptyText = pillar && !q ? 'Enter a search term' : 'No matches';
+  const emptyText = typedPillar && !q ? 'Enter a search term' : 'No matches';
 
   return (
     <Dialog title="Search and commands" testID="command-palette" close={close} initialFocus={input}>
@@ -205,13 +219,21 @@ export function CommandPalette({ entries, userID, canSearchDrive, canSearchConta
         }}>
         <div className="palette-field">
           <Search size={18} aria-hidden="true" />
+          {scope && !typedPillar && !commandsOnly && (
+            <button type="button" className="palette-scope" aria-label="Searching Mail only. Search everything instead"
+              onClick={() => { setScope(undefined); input.current?.focus(); }}>
+              Mail <X size={12} aria-hidden="true" />
+            </button>
+          )}
           <Combobox.Input ref={input} aria-label="Search and commands" data-testid="command-input" maxLength={1024}
-            placeholder="Search or type > for commands"
+            placeholder={scope ? 'Search mail, or type > for commands' : 'Search or type > for commands'}
             aria-description={canSearch
               ? `Use ${searchablePillars.map((name) => name + ':').join(', ')} to search one pillar. Type > for commands.`
               : 'Type > for commands.'}
             onKeyDown={(event) => {
               if (event.key === 'Enter' && event.nativeEvent.isComposing) event.preventBaseUIHandler();
+              // Backspace in an empty field drops the Mail scope.
+              if (event.key === 'Backspace' && scope && search === '') setScope(undefined);
             }} />
         </div>
         <div className="palette-empty" role="status">{errorText}</div>
@@ -248,7 +270,20 @@ function PaletteOption({ entry }: { entry: PaletteEntry }) {
 }
 
 export function ShortcutGuide({ close, shortcuts }: { close: () => void; shortcuts: readonly ShortcutDefinition[] }) {
-  const groups = ['Global', 'Shell', 'Navigation', 'Drive'] as const;
+  const groups = ['Global', 'Shell', 'Navigation', 'Drive', 'Calendar', 'Contacts'] as const;
+  // Keys a focused row handles itself, so they are not in the registry.
+  const fixed: Partial<Record<(typeof groups)[number], { label: string; key: string }[]>> = {
+    Drive: [
+      { label: 'Move between files', key: '↑ ↓ ← →' },
+      { label: 'Extend the selection', key: 'Shift+↑ ↓' },
+      { label: 'Open the focused item', key: 'Enter' },
+      { label: 'Preview the focused file', key: 'Space' },
+      { label: 'Select all', key: shortcutLabel('mod+a') },
+      { label: 'Rename', key: 'F2' },
+      { label: 'Move to Trash', key: 'Delete' },
+    ],
+    Contacts: [{ label: 'Open the focused contact', key: 'Enter' }],
+  };
   return (
     <Dialog title="Keyboard shortcuts" testID="shortcut-guide" close={close}>
       <div className="shortcut-groups">
@@ -260,6 +295,12 @@ export function ShortcutGuide({ close, shortcuts }: { close: () => void; shortcu
                 <div className="shortcut-row" key={entry.id}>
                   <dt>{entry.label}</dt>
                   <dd><kbd>{shortcutLabel(entry.binding)}</kbd></dd>
+                </div>
+              ))}
+              {fixed[scope]?.map(({ label, key }) => (
+                <div className="shortcut-row" key={key}>
+                  <dt>{label}</dt>
+                  <dd><kbd>{key}</kbd></dd>
                 </div>
               ))}
             </dl>

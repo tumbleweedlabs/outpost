@@ -1,3 +1,6 @@
+@reference "../styles.css";
+
+@layer components.contacts {
 .contacts-surface {
   flex: 1;
   min-width: 0;
@@ -11,35 +14,44 @@
   flex: 1;
   min-height: 0;
 }
-.contacts-list, .contacts-detail, .contacts-books {
+.contacts-list, .contacts-detail {
   padding: 1rem;
   min-width: 0;
   overflow: auto;
+}
+/* On desktop an Undo toast sits over the card pane, clear of the list, so
+   it never covers the row it is about. Activity and a docked compose window
+   keep the shared placement (toast.css). */
+@supports (anchor-name: --a) {
+  @media (width >= 768px) {
+    .contacts-detail { anchor-name: --contacts-detail; }
+    :root:has(.contacts-detail):not(:has(.upload-tray, .compose-sheet:popover-open)) .toast-viewport {
+      position-anchor: --contacts-detail;
+      inset-inline: calc(anchor(left) + 1rem) calc(anchor(right) + 1rem);
+      inline-size: auto;
+      max-inline-size: 26rem;
+    }
+  }
 }
 .contacts-list {
   display: flex;
   flex-direction: column;
   border-inline-end: 1px solid var(--border-hairline);
 }
-.contacts-list-actions, .contacts-books form, .contact-edit fieldset, .contact-identity-field {
-  display: grid;
-  gap: .5rem;
-}
-.contacts-books nav {
-  margin-block-end: 1rem;
-}
-.contacts-book-dav {
-  display: block;
-  padding-block: .25rem;
-  font-size: .875rem;
-}
-.contacts-books button, .contacts-surface button {
+.contacts-surface button {
   min-height: 2.5rem;
 }
+/* The list fills what is left of its pane and scrolls on its own. */
+.contacts-list-frame {
+  position: relative;
+  display: flex;
+  flex: 1 1 12rem;
+  min-height: 12rem;
+}
 .contacts-list-scroll {
-  max-height: clamp(12rem, 60dvh, 48rem);
+  flex: 1;
+  min-width: 0;
   overflow: auto;
-  min-height: 0;
 }
 .contacts-list-scroll ul {
   position: relative;
@@ -55,9 +67,61 @@
   width: 100%;
   text-align: start;
 }
-.contacts-books [aria-current], .contacts-list-scroll [aria-current] {
-  font-weight: 700;
+.contacts-surface .contacts-list-scroll li > button {
+  min-height: 0;
+  height: 100%;
+  border-radius: .5rem;
+}
+/* The open Contact gets a clear fill; checked rows a lighter one. */
+.contacts-surface .contacts-list-scroll li[data-checked] > button {
   background-color: var(--selection-bg);
+}
+.contacts-surface .contacts-list-scroll li > button[aria-current] {
+  background-color: var(--accent-soft);
+  box-shadow: inset 0 0 0 1px var(--selection-border);
+}
+.contacts-list-scroll [aria-current] .contact-list-name {
+  font-weight: 600;
+  color: var(--accent-text);
+}
+/* Letter headers follow the sort. The one for the section at the top stays pinned. */
+.contacts-letter {
+  display: flex;
+  align-items: end;
+  padding-inline: .75rem;
+  padding-block-end: .25rem;
+  font-size: .75rem;
+  font-weight: 600;
+  color: var(--text-muted);
+  background: var(--bg-canvas);
+}
+.contacts-letter-pinned {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  block-size: 28px;
+  margin-block-end: -28px;
+}
+/* The letter index is for thumbs; desktop scrolls with the wheel. */
+.contacts-letter-index {
+  display: none;
+}
+@media (width < 768px) {
+  .contacts-letter-index {
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    flex: none;
+    overflow: hidden;
+  }
+  .contacts-surface .contacts-letter-index button {
+    min-height: 0;
+    flex: 0 1 1.375rem;
+    padding: 0 .375rem;
+    font-size: .6875rem;
+    font-weight: 600;
+    color: var(--accent-text);
+  }
 }
 .contacts-detail dd {
   margin-inline-start: 0;
@@ -124,9 +188,6 @@
   gap: .5rem;
   margin-block-start: .5rem;
 }
-.contacts-back {
-  display: none;
-}
 @media (width < 768px) {
   .contacts-panes {
     grid-template-columns: minmax(0, 1fr);
@@ -134,9 +195,6 @@
   .contacts-panes[data-detail="true"] .contacts-list,
   .contacts-panes[data-detail="false"] .contacts-detail {
     display: none;
-  }
-  .contacts-back {
-    display: inline-block;
   }
 }
 [data-pillar="contacts"] .pillar-panes {
@@ -146,7 +204,15 @@
 [data-pillar="contacts"] .pillar-sidebar {
   overflow: auto;
 }
-.contacts-books input, .contacts-surface input, .contacts-surface textarea, .contacts-surface select {
+/* On desktop Contacts fills the window: the page stops growing with its
+   content, and the sidebar, list and card each scroll inside it. */
+@media (width >= 768px) {
+  .workspace:has([data-pillar="contacts"]) { block-size: 100dvh; grid-template-rows: minmax(0, 1fr); }
+  .workspace-main:has([data-pillar="contacts"]) { min-block-size: 0; padding-block-end: 0; }
+  [data-pillar="contacts"], [data-pillar="contacts"] .pillar-panes { min-block-size: 0; }
+}
+/* The phone form opens in a sheet, outside the surface. */
+:is(.contacts-surface, .contact-edit) :is(input, textarea, select) {
   min-width: 0;
   width: 100%;
   border: 1px solid var(--border-hairline);
@@ -154,14 +220,14 @@
   background: var(--bg-canvas);
   padding: .5rem;
 }
-.contacts-books button, .contacts-surface button {
+.contacts-surface button {
   border-radius: .375rem;
   padding-inline: .75rem;
 }
-.contacts-books button:hover, .contacts-surface button:hover {
+.contacts-surface button:not(.primary-button):hover {
   background: var(--bg-hover);
 }
-.contacts-books button[type="submit"], .contacts-surface button[type="submit"] {
+.contacts-surface button[type="submit"]:not(.primary-button) {
   color: var(--accent-text);
   background: var(--selection-bg);
 }
@@ -174,7 +240,7 @@
   }
 }
 @media (pointer: coarse) {
-  .contacts-books button, .contacts-surface button, .contacts-surface select {
+  .contacts-surface button, .contacts-surface select, .contacts-nav-item {
     min-height: 44px;
   }
 }
@@ -192,19 +258,37 @@
   width: 100%;
   height: 100%;
 }
+.contact-avatar[data-initials] {
+  font-weight: 600;
+  line-height: 1;
+  background: light-dark(oklch(.93 .045 var(--avatar-hue, 250)), oklch(.36 .07 var(--avatar-hue, 250)));
+  color: light-dark(oklch(.4 .11 var(--avatar-hue, 250)), oklch(.92 .05 var(--avatar-hue, 250)));
+}
 .contact-detail-heading, .contacts-list-scroll button {
   display: flex;
   align-items: center;
-  gap: .5rem;
+  gap: .75rem;
 }
-.contact-list-name {
+.contact-list-text {
+  display: grid;
+  min-inline-size: 0;
+}
+.contact-list-name, .contact-list-detail {
   min-inline-size: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.contact-photo-editor {
-  min-inline-size: 0;
+.contact-list-detail {
+  font-size: .8125rem;
+  color: var(--text-muted);
+}
+.contacts-surface .contacts-list-meta .contacts-select-toggle {
+  min-height: 2rem;
+  margin-inline-start: auto;
+  padding-inline: .5rem;
+  font-size: .8125rem;
+  color: var(--text-secondary);
 }
 .contact-photo-dialog:modal {
   inline-size: min(26rem, calc(100% - 2rem));
@@ -284,46 +368,842 @@
 }
 
 .contacts-search {
-  margin-block-end: .75rem;
+  display: grid;
+  gap: .375rem;
+  margin-block-end: .5rem;
 }
-
 .contacts-search form {
   display: grid;
   gap: .375rem;
 }
-
-.contacts-search label:not(:first-child) {
-  margin-block-start: .375rem;
+/* The box says what it searches, so its label is for screen readers only. */
+.contacts-search-label {
+  position: absolute;
+  inline-size: 1px;
+  block-size: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
 }
-
 .contacts-search-input {
+  position: relative;
+  display: flex;
+}
+.contacts-surface .contacts-search-input input {
+  flex: 1;
+  min-inline-size: 0;
+  padding-inline-end: 2.25rem;
+}
+/* One clear button: ours, not the browser's. */
+.contacts-search-input input::-webkit-search-cancel-button {
+  appearance: none;
+}
+.contacts-surface .contacts-search-clear {
+  position: absolute;
+  inset-block: 0;
+  inset-inline-end: .25rem;
+  margin-block: auto;
+  min-height: 0;
+  block-size: 1.75rem;
+  inline-size: 1.75rem;
+}
+.contacts-search-filters {
   display: flex;
   flex-wrap: wrap;
   gap: .375rem;
 }
-
-.contacts-search-input input {
-  flex: 1;
-  min-inline-size: 8rem;
+/* Each filter is as wide as its choice, so its text never runs under the chevron. */
+.contacts-surface .contacts-search-filters select {
+  flex: 0 1 auto;
+  field-sizing: content;
+  inline-size: auto;
+  min-inline-size: 0;
+  max-inline-size: 100%;
+  padding-inline-end: 1.75rem;
 }
-
-.contacts-search ul {
+.contacts-search-status {
+  margin: 0;
+  font-size: .8125rem;
+  color: var(--text-muted);
+}
+.contacts-search-status:empty {
+  display: none;
+}
+.contacts-search-none {
   display: grid;
-  gap: .375rem;
+  justify-items: center;
+  gap: .5rem;
+  padding-block: 2rem;
+  color: var(--text-muted);
+}
+.contacts-search-none p {
+  margin: 0;
+}
+/* Results look like the list's own rows. */
+/* Each part gives way in proportion to its length, so a long company never
+   pushes what matched out of view. */
+.contacts-hit-line {
+  display: flex;
+}
+.contacts-hit-part {
+  flex: 0 1 auto;
+  min-inline-size: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.contacts-hit-separator {
+  flex: none;
+  white-space: pre;
+}
+.contacts-hits {
+  display: grid;
   margin: 0;
   padding: 0;
   list-style: none;
 }
-
-.contacts-search li button {
-  display: grid;
-  gap: .25rem;
-  width: 100%;
-  padding: .5rem;
+.contacts-surface .contacts-hits button {
+  display: flex;
+  align-items: center;
+  gap: .75rem;
+  inline-size: 100%;
+  min-height: 3.5rem;
+  padding-block: .375rem;
+  border-radius: .5rem;
   text-align: start;
-  overflow-wrap: anywhere;
+}
+.contacts-surface .contacts-hits button[aria-current] {
+  background-color: var(--accent-soft);
+  box-shadow: inset 0 0 0 1px var(--selection-border);
+}
+.contacts-hits mark {
+  border-radius: .125rem;
+  background: var(--accent-soft);
+  color: inherit;
+  text-decoration: underline;
+  text-decoration-color: var(--accent-text);
+}
+@media (forced-colors: active) {
+  .contacts-hits mark {
+    background: Mark;
+    color: MarkText;
+  }
 }
 
-.contacts-search li button[aria-current] {
-  background-color: var(--selection-bg);
+/* Sidebar: Address Books and their Groups, each with a count and a ⋯ menu. */
+.contacts-nav-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: .5rem;
+  padding-inline-start: .5rem;
+}
+.contacts-nav-heading h2 {
+  font-size: .75rem;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: .04em;
+  color: var(--text-muted);
+}
+.contacts-nav-list, .contact-groups-sidebar ul {
+  display: grid;
+  gap: 1px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.contacts-nav-row {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  border-radius: .375rem;
+}
+.contacts-nav-item {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: .5rem;
+  min-width: 0;
+  min-height: 2rem;
+  padding-inline: .5rem;
+  border-radius: .375rem;
+  font-size: .875rem;
+  font-weight: 500;
+  text-align: start;
+  color: var(--text-secondary);
+}
+.contacts-nav-item svg {
+  flex: none;
+  color: var(--text-muted);
+}
+.contacts-nav-item:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+.contacts-nav-item[aria-current="true"] {
+  background: var(--selection-bg);
+  color: var(--accent-text);
+  font-weight: 600;
+}
+.contacts-nav-item[aria-current="true"] svg {
+  color: currentColor;
+}
+.contacts-nav-label {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.contacts-nav-label small {
+  font-weight: 400;
+  color: var(--text-muted);
+}
+.contacts-nav-count {
+  /* Holds the visually hidden label, so it does not stretch the page. */
+  position: relative;
+  flex: none;
+  font-size: .75rem;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-muted);
+}
+/* The ⋯ button shows on hover or focus; touch screens always show it. */
+.contacts-nav-more {
+  opacity: 0;
+}
+.contacts-nav-row:hover .contacts-nav-more,
+.contacts-nav-row:focus-within .contacts-nav-more,
+.contacts-nav-more[data-popup-open] {
+  opacity: 1;
+}
+/* Touch has no hover, and the phone's Lists sheet is used by touch. */
+@media (hover: none), (width < 768px) {
+  .contacts-nav-more {
+    opacity: 1;
+  }
+}
+
+/* List header: New contact and ⋯ on one line, then search, then count and sort. */
+.contacts-list-head {
+  display: flex;
+  align-items: center;
+  justify-content: end;
+  gap: .5rem;
+  margin-block-end: .5rem;
+}
+.contacts-list-head .primary-button {
+  margin-inline-end: auto;
+  padding-inline: .875rem;
+  font-weight: 600;
+}
+.contacts-surface .contacts-list-head .primary-button {
+  background: var(--accent);
+  color: var(--accent-fg);
+}
+/* The count row and the selection bar that replaces it are one height, so
+   nothing below moves when selection starts or ends. On a phone it fits
+   44px touch targets. */
+.contacts-surface {
+  --contacts-bar-height: 2.25rem;
+}
+@media (width < 768px), (pointer: coarse) {
+  .contacts-surface { --contacts-bar-height: 2.75rem; }
+}
+.contacts-list-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: .5rem;
+  block-size: var(--contacts-bar-height);
+  margin-block-end: .25rem;
+  font-size: .8125rem;
+  color: var(--text-muted);
+}
+.contacts-surface .contacts-list-meta select {
+  width: auto;
+  min-height: 2rem;
+  padding: .125rem .375rem;
+  border-color: transparent;
+  background: none;
+  font-size: .8125rem;
+  color: var(--text-secondary);
+}
+.contacts-surface .contacts-list-meta select:hover {
+  background: var(--bg-hover);
+}
+
+.contact-card {
+  display: grid;
+  gap: 1.25rem;
+  max-inline-size: 35rem;
+  margin-inline: auto;
+  padding-block: .5rem 2rem;
+}
+.contact-card-head {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 1rem;
+}
+.contact-card-title {
+  min-inline-size: 0;
+}
+.contact-card-title h2 {
+  margin: 0;
+  font-size: 1.5rem;
+  font-weight: 650;
+  line-height: 1.2;
+  overflow-wrap: anywhere;
+}
+.contact-card-title p {
+  margin: .25rem 0 0;
+  color: var(--text-secondary);
+  overflow-wrap: anywhere;
+}
+.contact-card-tools {
+  display: flex;
+  align-items: center;
+  gap: .25rem;
+  align-self: start;
+}
+.contact-quick-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: .5rem;
+}
+.contacts-surface .contact-quick-action {
+  display: inline-flex;
+  align-items: center;
+  gap: .5rem;
+  min-height: 2.25rem;
+  padding-inline: .875rem;
+  border: 1px solid var(--border-hairline);
+  border-radius: 999px;
+  background: var(--bg-canvas);
+  color: var(--accent-text);
+  font-weight: 550;
+  text-decoration: none;
+}
+.contacts-surface .contact-quick-action:hover {
+  background: var(--bg-hover);
+}
+.contact-fields {
+  display: grid;
+  margin: 0;
+  border-block-start: 1px solid var(--border-hairline);
+}
+.contact-field {
+  padding-block: .625rem;
+  border-block-end: 1px solid var(--border-hairline);
+}
+.contact-field dt {
+  font-size: .8125rem;
+  color: var(--text-muted);
+}
+.contacts-detail .contact-field dd {
+  display: flex;
+  align-items: start;
+  gap: .5rem;
+  white-space: normal;
+}
+.contact-field-value {
+  flex: 1;
+  min-inline-size: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.contact-card .contact-card-groups {
+  margin-block: 0;
+}
+.contact-card .contact-card-groups:empty {
+  display: none;
+}
+.contacts-surface .contact-link {
+  min-height: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--accent-text);
+  font: inherit;
+  text-align: start;
+  text-decoration: none;
+  cursor: pointer;
+}
+.contacts-surface .contact-link:hover {
+  text-decoration: underline;
+}
+.contact-copy {
+  flex: none;
+  margin-block: -.375rem;
+  opacity: 0;
+}
+.contact-field:hover .contact-copy, .contact-field:focus-within .contact-copy {
+  opacity: 1;
+}
+@media (hover: none) {
+  .contact-copy {
+    opacity: 1;
+  }
+}
+.contact-notes h3 {
+  margin: 0 0 .375rem;
+  font-size: .8125rem;
+  font-weight: 500;
+  color: var(--text-muted);
+}
+.contact-notes p {
+  margin: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.contact-vcard-body pre {
+  max-block-size: 60dvh;
+  margin: 0;
+  padding: .75rem;
+  overflow: auto;
+  background: var(--bg-canvas);
+  font-size: .8125rem;
+}
+.contacts-empty {
+  display: grid;
+  justify-items: center;
+  align-content: center;
+  gap: .75rem;
+  min-block-size: 100%;
+  padding: 2rem 1rem;
+  color: var(--text-muted);
+  text-align: center;
+}
+.contacts-empty p {
+  margin: 0;
+  font-size: 1.0625rem;
+  color: var(--text-secondary);
+}
+.contacts-empty div {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: .5rem;
+}
+@media (width < 480px) {
+  .contact-card-head {
+    grid-template-columns: auto minmax(0, 1fr);
+  }
+  .contact-card-tools {
+    grid-column: 1 / -1;
+    justify-content: start;
+  }
+}
+.contact-edit {
+  display: grid;
+  gap: 1rem;
+  max-inline-size: 35rem;
+  margin-inline: auto;
+  padding-block-end: 2rem;
+}
+/* Cancel and Save stay in view while the form scrolls. */
+.contact-edit-head {
+  position: sticky;
+  inset-block-start: -1rem;
+  z-index: 2;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: .75rem;
+  margin-block-start: -1rem;
+  padding-block: 1rem .75rem;
+  border-block-end: 1px solid var(--border-hairline);
+  background: var(--bg-elevated);
+}
+.contact-edit-head h2 {
+  margin: 0;
+  font-size: 1rem;
+  font-weight: 600;
+  text-align: center;
+}
+.contact-edit-body {
+  display: grid;
+  gap: 1.25rem;
+  min-inline-size: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+.contact-edit-names {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: start;
+  gap: 1rem;
+}
+.contact-edit-fields, .contact-edit-more[open], .contact-edit-rows {
+  display: grid;
+  gap: .5rem;
+}
+.contact-edit-field {
+  display: grid;
+  gap: .25rem;
+}
+.contact-edit-field label, .contact-edit-row-name, .contact-edit-group-name {
+  font-size: .8125rem;
+  color: var(--text-muted);
+}
+.contact-edit-more summary {
+  inline-size: fit-content;
+  padding-block: .25rem;
+  font-size: .875rem;
+  color: var(--accent-text);
+  cursor: pointer;
+}
+.contact-edit-row {
+  display: grid;
+  grid-template-columns: 7rem minmax(0, 1fr) 2rem;
+  grid-template-areas: "name name name" "label value remove";
+  align-items: start;
+  gap: .25rem .5rem;
+}
+.contact-edit-row-name {
+  grid-area: name;
+}
+/* Email and Phone rows say what they are in their placeholder. */
+.contact-edit-row:is([data-kind="EMAIL"], [data-kind="TEL"]) .contact-edit-row-name {
+  position: absolute;
+  inline-size: 1px;
+  block-size: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+.contact-edit-label {
+  grid-area: label;
+  min-inline-size: 0;
+}
+/* The label's suggestions open as it is focused; Chrome's own arrow for them
+   shows as a raw black ▼ on a phone. */
+.contact-edit-label::-webkit-calendar-picker-indicator {
+  display: none;
+}
+.contact-edit-row > :is(input:not(.contact-edit-label), textarea, .contact-edit-address) {
+  grid-area: value;
+  min-inline-size: 0;
+}
+.contact-edit-remove {
+  grid-area: remove;
+}
+/* Beside a one-line field the × sits on the field's middle. */
+.contact-edit-row:not([data-kind="ADR"], [data-kind="NOTE"]) > .contact-edit-remove {
+  align-self: center;
+}
+.contact-edit-address {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: .375rem;
+}
+.contact-edit-address textarea {
+  min-inline-size: 0;
+  resize: none;
+  field-sizing: content;
+}
+.contact-edit-address :is([data-field="street"], [data-field="extended"], [data-field="po_box"], [data-field="country"]) {
+  grid-column: 1 / -1;
+}
+.contact-edit-add {
+  display: flex;
+  flex-wrap: wrap;
+  gap: .375rem;
+}
+.contact-edit .contact-edit-add-button {
+  display: inline-flex;
+  align-items: center;
+  gap: .25rem;
+  min-height: 2rem;
+  padding-inline: .625rem;
+  border: 1px dashed var(--border-hairline);
+  border-radius: 999px;
+  background: none;
+  color: var(--accent-text);
+  font-size: .8125rem;
+}
+.contact-edit .contact-edit-add-button:hover {
+  background: var(--bg-hover);
+}
+/* Clicking the avatar picks a photo. */
+.contact-photo-editor {
+  display: grid;
+  justify-items: center;
+  gap: .25rem;
+}
+.contact-photo-pick {
+  position: relative;
+  display: grid;
+  justify-items: center;
+  gap: .25rem;
+  font-size: .8125rem;
+  color: var(--accent-text);
+  cursor: pointer;
+}
+.contact-photo-pick input {
+  position: absolute;
+  inset: 0;
+  opacity: 0;
+  inline-size: 1px;
+  block-size: 1px;
+}
+.contact-photo-pick:focus-within .contact-avatar {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+.contact-edit .contact-photo-editor > button {
+  min-height: 1.75rem;
+  padding-inline: .5rem;
+  font-size: .8125rem;
+  color: var(--text-secondary);
+}
+@media (width < 480px) {
+  .contact-edit-names {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .contact-edit-row {
+    grid-template-columns: 5.5rem minmax(0, 1fr) 2rem;
+  }
+}
+}
+
+/* With rows checked, one bar takes the place of the count row: the count,
+   the actions as icons, ⋯ for the rest and Done. It never wraps. */
+@layer components.contacts {
+  .contact-bulk-bar {
+    display: flex;
+    flex-wrap: nowrap;
+    align-items: center;
+    gap: .125rem;
+    block-size: var(--contacts-bar-height);
+    margin-block-end: .25rem;
+    padding-inline: .75rem .25rem;
+    border-radius: .75rem;
+    /* An inset ring, not a border, so the buttons get the bar's full height. */
+    box-shadow: inset 0 0 0 1px var(--selection-border);
+    background: var(--selection-bg);
+  }
+  .contact-bulk-bar > p[role="status"] {
+    flex: 1 1 auto;
+    min-inline-size: 0;
+    margin: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: .875rem;
+    font-weight: 600;
+  }
+  .contacts-surface .contact-bulk-bar .ui-icon-button {
+    min-height: 2rem;
+    padding-inline: .375rem;
+  }
+  .contacts-surface .contact-bulk-bar .ui-icon-button, .contacts-surface .contact-bulk-done {
+    max-block-size: 100%;
+  }
+  .contacts-surface .contact-bulk-bar .ui-icon-button[data-tone="danger"]:not(:disabled) {
+    color: var(--status-err);
+  }
+  .contacts-surface .contact-bulk-done {
+    flex: none;
+    min-height: 2rem;
+    margin-inline-start: .25rem;
+    padding-inline: .625rem;
+    font-size: .8125rem;
+    font-weight: 600;
+    color: var(--accent-text);
+  }
+  @media (width < 768px), (pointer: coarse) {
+    .contacts-surface .contact-bulk-bar .ui-icon-button {
+      min-width: 44px;
+      min-height: 44px;
+    }
+  }
+}
+
+/* On a phone Contacts is one full-screen list, and an opened Contact one
+   full-screen card. The page scrolls, not a box inside it, so the list gets
+   the whole screen under one row of controls. */
+@layer components.contacts {
+  .contacts-search-row {
+    display: flex;
+    align-items: center;
+    gap: .25rem;
+  }
+  .contacts-search-row .contacts-search-input {
+    flex: 1;
+    min-inline-size: 0;
+  }
+  .contacts-surface .contacts-lists-button {
+    display: inline-flex;
+    flex: none;
+    align-items: center;
+    gap: .375rem;
+    padding-inline: .5rem;
+    color: var(--accent-text);
+    font-weight: 550;
+  }
+  .contacts-list-title {
+    min-inline-size: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-weight: 600;
+    color: var(--text-primary);
+  }
+  .contacts-list-title + [role="status"] {
+    flex: none;
+    margin-inline-end: auto;
+  }
+  @media (width < 768px) {
+    [data-pillar="contacts"] .work-surface {
+      margin: 0;
+      border-radius: 0;
+      box-shadow: none;
+    }
+    /* Clip, not hide: a hidden overflow would scroll on its own and stop the
+       letter header sticking to the top of the screen. */
+    .contacts-surface, .contacts-panes {
+      overflow: clip visible;
+    }
+    .contacts-list, .contacts-detail {
+      overflow: visible;
+      padding: .5rem .75rem;
+      border: 0;
+    }
+    .contacts-list-frame {
+      flex: none;
+      min-height: 0;
+    }
+    .contacts-list-scroll[data-page-scroll] {
+      overflow: visible;
+    }
+    .contacts-list-scroll[data-page-scroll] li > button {
+      scroll-margin-block: 1.75rem calc(var(--tab-bar-size, 0px) + .5rem);
+    }
+    /* The index fills the part of the screen the list shows in: from the
+       list's top, or the screen's once that scrolls away, to the tab bar. */
+    .contacts-list-scroll[data-page-scroll] ~ .contacts-letter-index {
+      position: fixed;
+      inset-block: var(--index-top, 0px) var(--tab-bar-size, 0px);
+      inset-inline-end: 0;
+      z-index: 3;
+      padding-block: .25rem;
+    }
+    .contacts-list-frame:has(.contacts-letter-index) .contacts-list-scroll[data-page-scroll] {
+      margin-inline-end: 1.25rem;
+    }
+    /* A phone card puts Edit and ⋯ on the back arrow's row. */
+    .contacts-detail:has(> .contacts-back) {
+      position: relative;
+    }
+    .contacts-detail:has(> .contacts-back) .contact-card-tools {
+      position: absolute;
+      inset-block-start: .5rem;
+      inset-inline-end: .75rem;
+      min-block-size: 44px;
+    }
+    .contacts-detail:has(> .contacts-back) .contact-card-head {
+      grid-template-columns: auto minmax(0, 1fr);
+    }
+    .contacts-surface .contacts-back {
+      min-width: 44px;
+      min-height: 44px;
+      margin-inline-start: -.75rem;
+      margin-block-end: .25rem;
+    }
+    .contacts-surface .contact-quick-action {
+      min-height: 2.75rem;
+      padding-inline: 1.125rem;
+    }
+  }
+}
+
+/* The card's last few messages with this person, and the sheet that adds
+   someone from Mail. */
+@layer components.contacts {
+  .contact-mail {
+    display: grid;
+    gap: .375rem;
+    margin-block-start: 1.25rem;
+  }
+  .contact-mail-head {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: .75rem;
+  }
+  .contact-mail-head h3 {
+    margin: 0;
+    font-size: .8125rem;
+    font-weight: 500;
+    color: var(--text-muted);
+  }
+  .contact-mail-head a {
+    font-size: .8125rem;
+    color: var(--accent-text);
+  }
+  .contact-mail-note {
+    margin: 0;
+    color: var(--text-secondary);
+  }
+  .contact-mail ul {
+    display: grid;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+    border-block-start: 1px solid var(--border-hairline);
+  }
+  .contact-mail li {
+    border-block-end: 1px solid var(--border-hairline);
+  }
+  .contact-mail li a {
+    display: grid;
+    gap: .125rem;
+    padding: .5rem .5rem;
+    margin-inline: -.5rem;
+    border-radius: .375rem;
+    text-decoration: none;
+    color: inherit;
+  }
+  .contact-mail li a:hover {
+    background: var(--bg-hover);
+  }
+  .contact-mail-subject {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-weight: 550;
+  }
+  .contact-mail-meta {
+    display: flex;
+    justify-content: space-between;
+    gap: .75rem;
+    font-size: .8125rem;
+    color: var(--text-secondary);
+  }
+  .contact-mail-meta span {
+    min-inline-size: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .contact-mail-meta time {
+    flex: none;
+  }
+  .contact-add-book {
+    display: grid;
+    gap: .25rem;
+  }
+  .contact-add-book:empty {
+    display: none;
+  }
+  .contact-add-book label {
+    font-size: .8125rem;
+    color: var(--text-secondary);
+  }
+  .contact-add-book p {
+    margin: 0;
+    font-size: .8125rem;
+    color: var(--text-secondary);
+  }
 }

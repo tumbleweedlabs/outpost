@@ -36,6 +36,13 @@ var startupColumns = []startupColumn{
 		tableFrom: "mail_messages", columnFrom: "mail_message_move_modseq"},
 	{table: "mail_messages", column: "move_modseq_json", definition: "TEXT NOT NULL DEFAULT ''",
 		tableFrom: "mail_messages", columnFrom: "mail_message_move_modseq"},
+	// Every Contact read sorts or returns by them. A plain stand-in is
+	// enough while an older schema is populated; the real keys come with
+	// the upgrade.
+	{table: "contacts", column: "sort_first", definition: "TEXT COLLATE NOCASE GENERATED ALWAYS AS (coalesce(nullif(first_name, ''), nullif(last_name, ''), organization)) VIRTUAL",
+		tableFrom: "local_contacts", columnFrom: "contact_sort_keys"},
+	{table: "contacts", column: "sort_last", definition: "TEXT COLLATE NOCASE GENERATED ALWAYS AS (coalesce(nullif(last_name, ''), nullif(first_name, ''), organization)) VIRTUAL",
+		tableFrom: "local_contacts", columnFrom: "contact_sort_keys"},
 }
 
 type startupColumn struct {
@@ -130,10 +137,11 @@ func takeBackColumn(t testing.TB, dataDir string, col startupColumn, version int
 	}
 }
 
+// hasColumn uses table_xinfo, which also lists generated columns.
 func hasColumn(ctx context.Context, conn *sql.DB, col startupColumn) (bool, error) {
 	var n int
 	err := conn.QueryRowContext(ctx,
-		"SELECT COUNT(*) FROM pragma_table_info(?) WHERE name = ?", col.table, col.column,
+		"SELECT COUNT(*) FROM pragma_table_xinfo(?) WHERE name = ?", col.table, col.column,
 	).Scan(&n)
 	return n > 0, err
 }

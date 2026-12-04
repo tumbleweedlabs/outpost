@@ -125,8 +125,11 @@ export function useShortcuts(
   paused: boolean,
   definitions: readonly ShortcutDefinition[],
   activePillar?: PillarShortcutScope | null,
+  options?: { priority?: boolean },
 ) {
-  const [order] = useState(() => ++nextOrder);
+  // A priority registration wins its bindings over every ordinary one, even
+  // one that mounts later (the toast host's Undo key, for example).
+  const [order] = useState(() => ++nextOrder + (options?.priority ? 1e9 : 0));
   const onActionRef = useRef(onAction);
   useEffect(() => {
     onActionRef.current = onAction;

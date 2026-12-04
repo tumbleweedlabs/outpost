@@ -45,7 +45,7 @@ func (q *Queries) CreateAddressBook(ctx context.Context, arg CreateAddressBookPa
 
 const createContact = `-- name: CreateContact :one
 INSERT INTO contacts (id, workspace_id, address_book_id, first_name, last_name, organization, card, uid, dav_name)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id, workspace_id, address_book_id, first_name, last_name, organization, card, version, uid, dav_name
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id, workspace_id, address_book_id, first_name, last_name, organization, card, version, uid, dav_name, sort_first, sort_last
 `
 
 type CreateContactParams struct {
@@ -84,6 +84,8 @@ func (q *Queries) CreateContact(ctx context.Context, arg CreateContactParams) (C
 		&i.Version,
 		&i.Uid,
 		&i.DavName,
+		&i.SortFirst,
+		&i.SortLast,
 	)
 	return i, err
 }
@@ -128,7 +130,7 @@ func (q *Queries) GetAddressBook(ctx context.Context, arg GetAddressBookParams) 
 }
 
 const getContact = `-- name: GetContact :one
-SELECT id, workspace_id, address_book_id, first_name, last_name, organization, card, version, uid, dav_name FROM contacts WHERE workspace_id = ? AND id = ?
+SELECT id, workspace_id, address_book_id, first_name, last_name, organization, card, version, uid, dav_name, sort_first, sort_last FROM contacts WHERE workspace_id = ? AND id = ?
 `
 
 type GetContactParams struct {
@@ -150,6 +152,8 @@ func (q *Queries) GetContact(ctx context.Context, arg GetContactParams) (Contact
 		&i.Version,
 		&i.Uid,
 		&i.DavName,
+		&i.SortFirst,
+		&i.SortLast,
 	)
 	return i, err
 }
@@ -198,6 +202,7 @@ func (q *Queries) ListAddressBooks(ctx context.Context, arg ListAddressBooksPara
 
 const listContactsFirstName = `-- name: ListContactsFirstName :many
 SELECT id, version, first_name, last_name, organization,
+CAST(coalesce(sort_first, '') AS TEXT) AS first_key, CAST(coalesce(sort_last, '') AS TEXT) AS last_key,
 CAST(substr(CAST(card AS BLOB), 1, 20480) AS TEXT) AS card_header,
 CASE WHEN card NOT GLOB '*[Pp][Hh][Oo][Tt][Oo]*' THEN 0
      WHEN outpost_contact_has_embedded_photo(card) THEN version ELSE 0 END AS photo_version
@@ -206,8 +211,8 @@ WHERE workspace_id = ?1 AND address_book_id = ?2
 AND (?3 = '' OR EXISTS (
     SELECT 1 FROM contact_group_members m WHERE m.group_id = ?3 AND m.member_uid = contacts.uid
 ))
-AND (coalesce(nullif(first_name, ''), nullif(last_name, ''), organization) COLLATE NOCASE, coalesce(nullif(last_name, ''), nullif(first_name, ''), organization) COLLATE NOCASE, id) > (?4, ?5, ?6)
-ORDER BY coalesce(nullif(first_name, ''), nullif(last_name, ''), organization) COLLATE NOCASE, coalesce(nullif(last_name, ''), nullif(first_name, ''), organization) COLLATE NOCASE, id LIMIT ?7
+AND (sort_first, sort_last, id) > (CAST(?4 AS TEXT), CAST(?5 AS TEXT), CAST(?6 AS TEXT))
+ORDER BY sort_first, sort_last, id LIMIT ?7
 `
 
 type ListContactsFirstNameParams struct {
@@ -226,6 +231,8 @@ type ListContactsFirstNameRow struct {
 	FirstName    string `json:"first_name"`
 	LastName     string `json:"last_name"`
 	Organization string `json:"organization"`
+	FirstKey     string `json:"first_key"`
+	LastKey      string `json:"last_key"`
 	CardHeader   string `json:"card_header"`
 	PhotoVersion int64  `json:"photo_version"`
 }
@@ -254,6 +261,8 @@ func (q *Queries) ListContactsFirstName(ctx context.Context, arg ListContactsFir
 			&i.FirstName,
 			&i.LastName,
 			&i.Organization,
+			&i.FirstKey,
+			&i.LastKey,
 			&i.CardHeader,
 			&i.PhotoVersion,
 		); err != nil {
@@ -272,6 +281,7 @@ func (q *Queries) ListContactsFirstName(ctx context.Context, arg ListContactsFir
 
 const listContactsLastName = `-- name: ListContactsLastName :many
 SELECT id, version, first_name, last_name, organization,
+CAST(coalesce(sort_first, '') AS TEXT) AS first_key, CAST(coalesce(sort_last, '') AS TEXT) AS last_key,
 CAST(substr(CAST(card AS BLOB), 1, 20480) AS TEXT) AS card_header,
 CASE WHEN card NOT GLOB '*[Pp][Hh][Oo][Tt][Oo]*' THEN 0
      WHEN outpost_contact_has_embedded_photo(card) THEN version ELSE 0 END AS photo_version
@@ -280,8 +290,8 @@ WHERE workspace_id = ?1 AND address_book_id = ?2
 AND (?3 = '' OR EXISTS (
     SELECT 1 FROM contact_group_members m WHERE m.group_id = ?3 AND m.member_uid = contacts.uid
 ))
-AND (coalesce(nullif(last_name, ''), nullif(first_name, ''), organization) COLLATE NOCASE, coalesce(nullif(first_name, ''), nullif(last_name, ''), organization) COLLATE NOCASE, id) > (?4, ?5, ?6)
-ORDER BY coalesce(nullif(last_name, ''), nullif(first_name, ''), organization) COLLATE NOCASE, coalesce(nullif(first_name, ''), nullif(last_name, ''), organization) COLLATE NOCASE, id LIMIT ?7
+AND (sort_last, sort_first, id) > (CAST(?4 AS TEXT), CAST(?5 AS TEXT), CAST(?6 AS TEXT))
+ORDER BY sort_last, sort_first, id LIMIT ?7
 `
 
 type ListContactsLastNameParams struct {
@@ -300,6 +310,8 @@ type ListContactsLastNameRow struct {
 	FirstName    string `json:"first_name"`
 	LastName     string `json:"last_name"`
 	Organization string `json:"organization"`
+	FirstKey     string `json:"first_key"`
+	LastKey      string `json:"last_key"`
 	CardHeader   string `json:"card_header"`
 	PhotoVersion int64  `json:"photo_version"`
 }
@@ -327,6 +339,8 @@ func (q *Queries) ListContactsLastName(ctx context.Context, arg ListContactsLast
 			&i.FirstName,
 			&i.LastName,
 			&i.Organization,
+			&i.FirstKey,
+			&i.LastKey,
 			&i.CardHeader,
 			&i.PhotoVersion,
 		); err != nil {
@@ -345,7 +359,7 @@ func (q *Queries) ListContactsLastName(ctx context.Context, arg ListContactsLast
 
 const moveContact = `-- name: MoveContact :one
 UPDATE contacts SET address_book_id = ?, version = version + 1
-WHERE workspace_id = ? AND id = ? RETURNING id, workspace_id, address_book_id, first_name, last_name, organization, card, version, uid, dav_name
+WHERE workspace_id = ? AND id = ? RETURNING id, workspace_id, address_book_id, first_name, last_name, organization, card, version, uid, dav_name, sort_first, sort_last
 `
 
 type MoveContactParams struct {
@@ -368,13 +382,15 @@ func (q *Queries) MoveContact(ctx context.Context, arg MoveContactParams) (Conta
 		&i.Version,
 		&i.Uid,
 		&i.DavName,
+		&i.SortFirst,
+		&i.SortLast,
 	)
 	return i, err
 }
 
 const updateContact = `-- name: UpdateContact :one
 UPDATE contacts SET first_name = ?, last_name = ?, organization = ?, card = ?, version = version + 1
-WHERE workspace_id = ? AND id = ? RETURNING id, workspace_id, address_book_id, first_name, last_name, organization, card, version, uid, dav_name
+WHERE workspace_id = ? AND id = ? RETURNING id, workspace_id, address_book_id, first_name, last_name, organization, card, version, uid, dav_name, sort_first, sort_last
 `
 
 type UpdateContactParams struct {
@@ -407,6 +423,8 @@ func (q *Queries) UpdateContact(ctx context.Context, arg UpdateContactParams) (C
 		&i.Version,
 		&i.Uid,
 		&i.DavName,
+		&i.SortFirst,
+		&i.SortLast,
 	)
 	return i, err
 }

@@ -67,7 +67,7 @@ func (s *Service) runWakeSnoozeJob(ctx context.Context, rc jobs.RunContext) erro
 			return rc.CompleteTx(ctx, q, nil)
 		}
 		run = s.newTriageRun(q, ws)
-		if err := run.wakeThread(ctx, sn.ThreadID, sn.MailAccountID, true); err != nil {
+		if err := run.wakeThread(ctx, sn.ThreadID, sn.MailAccountID, true, true); err != nil {
 			return err
 		}
 		return rc.CompleteTx(ctx, q, nil)

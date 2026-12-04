@@ -1,5 +1,7 @@
-import { Archive, Flag, FlagOff, FolderInput, MailCheck, MailOpen, ShieldAlert, ShieldCheck, Trash2, X, XCircle } from 'lucide-react';
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { X } from 'lucide-react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ComponentProps, type MouseEvent as ReactMouseEvent } from 'react';
+import { IconButton } from '../components/ui/icon-button';
+import { MailThreadBar } from './thread-bar';
 import type { MailMessageAction } from './triage-api';
 import './triage.css';
 
@@ -24,10 +26,17 @@ export function availableActions(folderRole: string | undefined): ReadonlySet<Ma
 export interface RowSelection {
   ids: ReadonlySet<string>;
   has: (id: string) => boolean;
-  /** Checks or unchecks one row; with range, every row from the last one clicked to this one. */
-  toggle: (id: string, range: boolean) => void;
+  /**
+   * Checks or unchecks one row; with range, every row from the last one
+   * clicked to this one, or from `from` when none was clicked yet.
+   */
+  toggle: (id: string, range: boolean, from?: string | null) => void;
   selectAll: () => void;
   clear: () => void;
+  /** Checks these rows again, as after Undo, if the list is still the one they were checked in. */
+  restore: (scopeKey: string, ids: Iterable<string>) => void;
+  /** Which list the checks belong to. */
+  scopeKey: string;
 }
 
 /**
@@ -52,13 +61,14 @@ export function useRowSelection(rowIDs: readonly string[], scopeKey: string): Ro
   rowsRef.current = rowIDs;
 
   const toggle = useCallback(
-    (id: string, range: boolean) => {
+    (id: string, range: boolean, fallback?: string | null) => {
       setState((prev) => {
         const base = prev.key === scopeKey ? prev : { key: scopeKey, ids: new Set<string>(), anchor: null };
         const next = new Set(base.ids);
         const check = !next.has(id);
         const rows = rowsRef.current;
-        const from = base.anchor ? rows.indexOf(base.anchor) : -1;
+        const anchor = base.anchor ?? fallback ?? null;
+        const from = anchor ? rows.indexOf(anchor) : -1;
         const to = rows.indexOf(id);
         if (range && from >= 0 && to >= 0) {
           for (const rowID of rows.slice(Math.min(from, to), Math.max(from, to) + 1)) {
@@ -82,21 +92,60 @@ export function useRowSelection(rowIDs: readonly string[], scopeKey: string): Ro
     setState({ key: scopeKey, ids: new Set(), anchor: null });
   }, [scopeKey]);
 
-  return useMemo(() => ({ ids, has: (id: string) => ids.has(id), toggle, selectAll, clear }), [ids, toggle, selectAll, clear]);
+  const restore = useCallback((key: string, restored: Iterable<string>) => {
+    setState((prev) => {
+      if (key !== scopeKey || prev.key !== scopeKey) return prev;
+      return { ...prev, ids: new Set([...prev.ids, ...restored]) };
+    });
+  }, [scopeKey]);
+
+  return useMemo(
+    () => ({ ids, has: (id: string) => ids.has(id), toggle, selectAll, clear, restore, scopeKey }),
+    [ids, toggle, selectAll, clear, restore, scopeKey],
+  );
 }
 
-/** The checkbox at the start of a list row. Shift+Click checks a range. */
+/**
+ * Shift+Click on a row checks every row from the last one checked, or from
+ * the open one, to it; Ctrl+Click (Cmd+Click on a Mac) checks just that row.
+ * Returns true when the click checked rows instead of opening one.
+ */
+export function checkOnClick(event: ReactMouseEvent, id: string, selection: RowSelection, openID: string | null) {
+  if (event.shiftKey) {
+    selection.toggle(id, true, openID);
+    return true;
+  }
+  if (event.metaKey || event.ctrlKey) {
+    selection.toggle(id, false);
+    return true;
+  }
+  return false;
+}
+
+/** Shift+Click selects a range, so it must not also select the row's text. */
+export function keepTextOnShift(event: ReactMouseEvent) {
+  if (event.shiftKey) event.preventDefault();
+}
+
+/**
+ * The checkbox at the start of a list row. Shift+Click checks a range. Until
+ * the row is hovered or focused, or some row is checked, the gutter shows
+ * only the unread dot.
+ */
 export function RowCheckbox({
   checked,
   label,
+  unread = false,
   onToggle,
 }: {
   checked: boolean;
   label: string;
+  unread?: boolean;
   onToggle: (range: boolean) => void;
 }) {
   return (
     <span className="mail-row-check">
+      <span className="mail-gutter-dot" data-unread={unread ? 'true' : 'false'} aria-hidden="true" />
       <input
         type="checkbox"
         checked={checked}
@@ -138,140 +187,29 @@ export function SelectAllCheckbox({
   );
 }
 
-interface ActionButtonSpec {
-  action: MailMessageAction;
-  label: string;
-  icon: ReactNode;
-  danger?: boolean;
-}
-
-const moveButtons: readonly ActionButtonSpec[] = [
-  { action: 'archive', label: 'Archive', icon: <Archive size={15} aria-hidden="true" /> },
-  { action: 'not_spam', label: 'Not spam', icon: <ShieldCheck size={15} aria-hidden="true" /> },
-  { action: 'trash', label: 'Trash', icon: <Trash2 size={15} aria-hidden="true" /> },
-  { action: 'spam', label: 'Spam', icon: <ShieldAlert size={15} aria-hidden="true" /> },
-  { action: 'delete', label: 'Delete forever', icon: <XCircle size={15} aria-hidden="true" />, danger: true },
-];
-
 /**
- * The bar above the list while rows are checked: how many, and what to do with
- * them.
+ * The bar above the list while rows are checked: how many, the same toolbar
+ * the reader has, acting on all of them, and a way to clear the selection.
  */
 export function MailBulkBar({
   count,
-  available,
-  pending,
-  onAction,
   onClear,
-  onMove,
-  children,
+  ...bar
 }: {
   count: number;
-  available: ReadonlySet<MailMessageAction>;
-  pending: boolean;
-  onAction: (action: MailMessageAction) => void;
   onClear: () => void;
-  /** Opens the folder picker (V). */
-  onMove?: () => void;
-  /** More move controls, such as Snooze, after the move buttons. */
-  children?: ReactNode;
-}) {
+} & Omit<ComponentProps<typeof MailThreadBar>, 'label' | 'onToggleRead'>) {
   return (
-    <div className="mail-bulk-bar" role="toolbar" aria-label="Selected messages" data-testid="mail-bulk-bar">
+    <div className="mail-bulk-bar" data-testid="mail-bulk-bar">
       <span className="mail-bulk-count" aria-live="polite">
         {count} selected
       </span>
-      <div className="mail-bulk-actions" role="group" aria-label="Move">
-        {moveButtons
-          .filter((b) => available.has(b.action))
-          .map((b) => (
-            <button
-              key={b.action}
-              type="button"
-              className="icon-button mail-action-btn"
-              data-danger={b.danger ? 'true' : undefined}
-              aria-label={b.label}
-              title={b.label}
-              aria-disabled={pending || undefined}
-              onClick={() => !pending && onAction(b.action)}
-            >
-              {b.icon}
-            </button>
-          ))}
-        {onMove && (
-          <button
-            type="button"
-            className="icon-button mail-action-btn"
-            aria-label="Move to folder"
-            title="Move to folder (V)"
-            aria-disabled={pending || undefined}
-            onClick={() => !pending && onMove()}
-          >
-            <FolderInput size={15} aria-hidden="true" />
-          </button>
-        )}
-        {children}
-      </div>
-      <span className="mail-bulk-sep" role="separator" aria-orientation="vertical" />
-      <div className="mail-bulk-actions" role="group" aria-label="Mark">
-        <button type="button" className="icon-button mail-action-btn" aria-label="Mark read" title="Mark read" onClick={() => onAction('mark_read')}>
-          <MailCheck size={15} aria-hidden="true" />
-        </button>
-        <button type="button" className="icon-button mail-action-btn" aria-label="Mark unread" title="Mark unread" onClick={() => onAction('mark_unread')}>
-          <MailOpen size={15} aria-hidden="true" />
-        </button>
-        <button type="button" className="icon-button mail-action-btn" aria-label="Flag" title="Flag" onClick={() => onAction('flag')}>
-          <Flag size={15} aria-hidden="true" />
-        </button>
-        <button type="button" className="icon-button mail-action-btn" aria-label="Unflag" title="Unflag" onClick={() => onAction('unflag')}>
-          <FlagOff size={15} aria-hidden="true" />
-        </button>
-      </div>
-      <button type="button" className="icon-button mail-action-btn mail-bulk-clear" aria-label="Clear selection" title="Clear selection" onClick={onClear}>
-        <X size={15} aria-hidden="true" />
-      </button>
+      <MailThreadBar
+        {...bar}
+        label="Selected messages"
+        onToggleRead={() => bar.onAction(bar.unread ? 'mark_read' : 'mark_unread')}
+      />
+      <IconButton icon={X} label="Clear selection" className="mail-bulk-clear" onClick={onClear} />
     </div>
-  );
-}
-
-/** Archive, trash, spam, delete and flag buttons for the open message or conversation. */
-export function MailMessageActions({
-  available,
-  flagged,
-  pending,
-  onAction,
-}: {
-  available: ReadonlySet<MailMessageAction>;
-  flagged: boolean;
-  pending: boolean;
-  onAction: (action: MailMessageAction) => void;
-}) {
-  return (
-    <>
-      {moveButtons
-        .filter((b) => available.has(b.action))
-        .map((b) => (
-          <button
-            key={b.action}
-            type="button"
-            className="secondary-button mail-toolbar-btn"
-            data-danger={b.danger ? 'true' : undefined}
-            aria-disabled={pending || undefined}
-            onClick={() => !pending && onAction(b.action)}
-          >
-            {b.icon}
-            <span>{b.label}</span>
-          </button>
-        ))}
-      <button
-        type="button"
-        className="secondary-button mail-toolbar-btn"
-        aria-pressed={flagged}
-        onClick={() => onAction(flagged ? 'unflag' : 'flag')}
-      >
-        <Flag size={15} aria-hidden="true" />
-        <span>Flag</span>
-      </button>
-    </>
   );
 }

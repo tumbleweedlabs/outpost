@@ -2,6 +2,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Outlet, useLocation, useNavigate } from '@tanstack/react-router';
 import { CalendarDays, Keyboard, PanelLeft, PanelLeftClose, Settings, Shield, WifiOff } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef } from 'react';
+import { forgetHiddenNotices } from '../admin/hidden-notices';
 import { AdminNotices } from '../admin/notices';
 import { StepUpProvider } from '../account/step-up';
 import { apiClient } from '../api/client';
@@ -19,12 +20,15 @@ import { validateNext } from '../routing/next';
 import { WorkspaceStorageNotice } from '../settings/storage';
 import { configuredShortcuts, shortcutBinding, type ShortcutActionId } from '../shortcuts/registry';
 import { useShortcuts } from '../shortcuts/use-shortcuts';
+import { ToastHost } from '../components/ui/toast';
 import { CommandPalette, ShortcutGuide, type PaletteEntry } from './overlays';
+import { settingsControls, settingsSearchText, settingsSection, settingsSections } from '../settings/sections';
 import { pillars } from './pillars';
 import { Rail } from './rail';
 import { ShellShortcutActions } from './shortcut-actions';
 import { useShellState } from './state';
 import type { components } from '../api/schema';
+import { sendPendingDeletes } from '../calendar/pending-deletes';
 
 type User = components['schemas']['UserProfileResponse'];
 
@@ -84,7 +88,7 @@ function WorkspaceChrome({ user }: { user: User }) {
     switch (action) {
       case 'palette.open': setOverlay('palette'); break;
       case 'shell.cheatSheet': setOverlay('shortcuts'); break;
-      case 'shell.toggleRail': toggleRail(); break;
+      case 'shell.toggleRail': toggleRail(path); break;
       case 'shell.toggleSidebar': if (currentPillar) setSidebarOpen(!sidebarOpen); break;
       case 'shell.focusFilter':
         if (currentPillar) {
@@ -95,7 +99,7 @@ function WorkspaceChrome({ user }: { user: User }) {
         break;
       case 'nav.settings': void navigate({ to: '/settings' }); break;
     }
-  }, [currentPillar, navigate, setOverlay, setSidebarOpen, sidebarOpen, toggleRail]);
+  }, [currentPillar, navigate, path, setOverlay, setSidebarOpen, sidebarOpen, toggleRail]);
   const shellShortcuts = useMemo(() => shortcuts.filter(({ scope }) => scope !== 'Drive' && scope !== 'Calendar'), [shortcuts]);
   // Calendar shares one matcher with the shell so chords like G D take
   // precedence over a single D when the prefix is active.
@@ -104,6 +108,9 @@ function WorkspaceChrome({ user }: { user: User }) {
   const signOutForm = useRef<HTMLFormElement>(null);
   const signOut = useMutation({
     mutationFn: async () => {
+      // Calendar deletes waiting on Undo go now, while the session can send them.
+      await sendPendingDeletes();
+      forgetHiddenNotices();
       const instance = await queryClient.ensureQueryData(instanceQuery);
       if (instance.oidc.available) {
         // A browser form follows the provider's logout redirect as a navigation.
@@ -132,6 +139,19 @@ function WorkspaceChrome({ user }: { user: User }) {
     id: 'settings', label: 'User Settings', icon: Settings, kind: 'navigation', binding: shortcutBinding('nav.settings', shortcuts),
     run: () => onAction('nav.settings'),
   });
+  for (const section of settingsSections) {
+    entries.push({
+      id: 'settings-' + section.id, label: 'Settings: ' + section.label, icon: section.icon, kind: 'navigation',
+      keywords: settingsSearchText(section), searchOnly: true, run: () => { void navigate({ to: section.to }); },
+    });
+  }
+  for (const control of settingsControls) {
+    const section = settingsSection(control.section)!;
+    entries.push({
+      id: 'settings-control-' + control.id, label: control.label, path: 'Settings · ' + section.label, icon: section.icon, kind: 'navigation',
+      keywords: settingsSearchText(control), searchOnly: true, run: () => { void navigate({ to: section.to, hash: control.hash }); },
+    });
+  }
   if (user.is_admin) {
     entries.push({ id: 'admin', label: 'Admin', icon: Shield, kind: 'navigation', run: () => { void navigate({ to: '/admin' }); } });
   }
@@ -145,7 +165,7 @@ function WorkspaceChrome({ user }: { user: User }) {
     });
   }
   entries.push(
-    { id: 'rail', label: 'Toggle navigation rail', icon: PanelLeftClose, kind: 'command', binding: shortcutBinding('shell.toggleRail', shortcuts), run: toggleRail },
+    { id: 'rail', label: 'Toggle navigation rail', icon: PanelLeftClose, kind: 'command', binding: shortcutBinding('shell.toggleRail', shortcuts), run: () => toggleRail(path) },
     { id: 'shortcuts', label: 'Keyboard shortcuts', icon: Keyboard, kind: 'command', binding: shortcutBinding('shell.cheatSheet', shortcuts), run: () => setOverlay('shortcuts') },
   );
 
@@ -154,7 +174,7 @@ function WorkspaceChrome({ user }: { user: User }) {
       <DriveUploads userID={user.id}>
         <div className="workspace" data-testid="workspace-shell">
           <a className="skip-link" href="#workspace-main">Skip to main content</a>
-          <Rail userID={user.id} paletteBinding={shortcutBinding('palette.open', shortcuts)} userName={user.display_name || user.username} email={user.email} isAdmin={user.is_admin}
+          <Rail userID={user.id} path={path} shortcuts={shortcuts} userName={user.display_name || user.username} email={user.email} isAdmin={user.is_admin}
             signingOut={signOut.isPending} signOut={() => signOut.mutate()} />
           <form ref={signOutForm} method="post" action="/api/v1/auth/logout" hidden />
           <main id="workspace-main" className="workspace-main" tabIndex={-1}>
@@ -177,7 +197,9 @@ function WorkspaceChrome({ user }: { user: User }) {
             desktop={prefs.calendar_desktop_notifications} />}
           {overlay === 'palette' && <CommandPalette entries={entries} userID={user.id}
             canSearchDrive={!!capabilities?.features.drive} canSearchContacts={!!capabilities?.features.contacts}
-            canSearchCalendar={!!capabilities?.features.calendar} canSearchMail={!!capabilities?.features.mail} calendarTimezone={prefs?.calendar_timezone} close={() => setOverlay(null)} />}
+            canSearchCalendar={!!capabilities?.features.calendar} canSearchMail={!!capabilities?.features.mail} calendarTimezone={prefs?.calendar_timezone}
+            scope={currentPillar?.path === '/mail' ? 'mail' : undefined} close={() => setOverlay(null)} />}
+          <ToastHost shortcuts={shortcuts} />
           {overlay === 'shortcuts' && <ShortcutGuide shortcuts={shortcuts} close={() => setOverlay(null)} />}
         </div>
       </DriveUploads>

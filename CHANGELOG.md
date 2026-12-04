@@ -9,6 +9,37 @@
   should accept or carries out one it should refuse. A file deleted from a
   versioned iDrive e2 bucket can be created again.
 
+## v1.0.0-rc.2
+
+The second release candidate for v1.0.0. It changes how every part of the
+app looks and works: one-row headers, Undo after deleting or moving
+something, search that filters in place, and phone layouts that go from list
+to item. See the
+[v1.0.0-rc.2 release verification](docs/releases/v1.0.0-rc.2.md) for the
+upgrade steps.
+
+- **Notes:** three panes, a Pinned section, search as you type, Recently
+  deleted, a formatting toolbar and a phone layout.
+- **Mail:** opening a mailbox no longer marks mail read. Undo for archive,
+  trash, move, spam and snooze, replies below the message, a Move picker,
+  a phone layout, and mail servers found by themselves when adding an
+  account.
+- **Calendar:** create events in place, one popover to view and edit, a
+  24-hour grid, a colour per calendar, delete and drag with Undo, search,
+  keyboard shortcuts and a phone layout.
+- **Contacts:** richer rows and card, a short form, delete with Undo, search
+  in place, bulk actions and a phone layout. Mail can add a sender, and a
+  card shows recent mail with that contact.
+- **Drive:** a one-row toolbar, column sorting, single-click open, inline
+  rename and new folder, Undo for trash and move, and a phone layout.
+- **Settings and Admin:** grouped section lists with a URL per section,
+  account cards and dialogs, recordable keyboard shortcuts, an editable
+  display name, a Storage page, one table for users and invites, settings
+  that save in place, a plain-words audit log and a separate Logs page.
+- **Single sign-on:** set up step by step. The sign-in button shows only
+  after an Admin's test sign-in passes.
+- Built with Go 1.27.4.
+
 ## v1.0.0-rc.1
 
 The first release candidate for v1.0.0. It adds the tools for running an

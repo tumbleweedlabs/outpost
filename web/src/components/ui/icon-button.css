@@ -1,0 +1,57 @@
+@reference "../../styles.css";
+
+@layer components.ui {
+  .ui-icon-button {
+    @apply inline-flex min-h-8 min-w-8 shrink-0 items-center justify-center gap-1.5 rounded-md px-1.5 font-medium;
+    color: var(--text-secondary);
+    white-space: nowrap;
+  }
+  .ui-icon-button > svg { flex: none; }
+  .ui-icon-button:not(:disabled, [aria-disabled="true"]):hover { background: var(--bg-hover); color: var(--text-primary); }
+  /* aria-disabled keeps the tooltip, for a button that says why it is off. */
+  .ui-icon-button:is(:disabled, [aria-disabled="true"]) { opacity: 0.5; }
+  .ui-icon-button[aria-pressed="true"] { background: var(--selection-bg); color: var(--accent-text); }
+  .ui-icon-button[data-tone="danger"]:not(:disabled, [aria-disabled="true"]):hover { color: var(--status-err); }
+  .ui-icon-button-label { display: none; }
+
+  .ui-icon-toolbar {
+    container: icon-toolbar / inline-size;
+    display: flex;
+    flex: 1 1 0;
+    min-inline-size: 0;
+    align-items: center;
+    gap: 0.25rem;
+    overflow: hidden;
+  }
+  .ui-icon-toolbar[data-labels="always"] .ui-icon-button-label { display: inline; }
+  .ui-icon-toolbar[data-labels="always"] .ui-icon-button { padding-inline: 0.5rem; }
+
+  /* Labels show when every button has about 6rem; more buttons need more room. */
+  @container icon-toolbar (min-width: 30rem) {
+    .ui-icon-toolbar[data-labels="auto"]:not(:has(> :nth-child(6))) .ui-icon-button { padding-inline: 0.5rem; }
+    .ui-icon-toolbar[data-labels="auto"]:not(:has(> :nth-child(6))) .ui-icon-button-label { display: inline; }
+  }
+  @container icon-toolbar (min-width: 50rem) {
+    .ui-icon-toolbar[data-labels="auto"]:not(:has(> :nth-child(9))) .ui-icon-button { padding-inline: 0.5rem; }
+    .ui-icon-toolbar[data-labels="auto"]:not(:has(> :nth-child(9))) .ui-icon-button-label { display: inline; }
+  }
+
+  .ui-tooltip-positioner { z-index: 70; }
+  .ui-tooltip {
+    @apply flex items-center gap-2 rounded-md px-2 py-1 text-xs font-medium;
+    background: var(--text-primary);
+    color: var(--bg-canvas);
+    box-shadow: var(--shadow-overlay);
+    transition: opacity 0.12s;
+  }
+  .ui-tooltip[data-starting-style], .ui-tooltip[data-ending-style] { opacity: 0; }
+  .ui-tooltip .key-chips kbd { background: transparent; color: inherit; border-color: color-mix(in srgb, currentColor 45%, transparent); }
+
+  @media (prefers-reduced-motion: reduce) {
+    .ui-tooltip { transition: none; }
+  }
+
+  @media (forced-colors: active) {
+    .ui-tooltip { border: 1px solid CanvasText; }
+  }
+}

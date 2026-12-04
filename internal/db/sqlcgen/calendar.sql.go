@@ -11,7 +11,7 @@ import (
 )
 
 const createCalendar = `-- name: CreateCalendar :one
-INSERT INTO calendars (id, workspace_id, slug, name) VALUES (?, ?, ?, ?)
+INSERT INTO calendars (id, workspace_id, slug, name, color) VALUES (?, ?, ?, ?, ?)
 ON CONFLICT (workspace_id, slug) DO NOTHING RETURNING id, workspace_id, slug, name, version, color, hidden, sync_connection_id, read_only, dav_exposed, dav_revision, dav_color_alpha, dav_symbolic_color, dav_order
 `
 
@@ -20,6 +20,7 @@ type CreateCalendarParams struct {
 	WorkspaceID string `json:"workspace_id"`
 	Slug        string `json:"slug"`
 	Name        string `json:"name"`
+	Color       string `json:"color"`
 }
 
 func (q *Queries) CreateCalendar(ctx context.Context, arg CreateCalendarParams) (Calendar, error) {
@@ -28,6 +29,7 @@ func (q *Queries) CreateCalendar(ctx context.Context, arg CreateCalendarParams) 
 		arg.WorkspaceID,
 		arg.Slug,
 		arg.Name,
+		arg.Color,
 	)
 	var i Calendar
 	err := row.Scan(
@@ -265,6 +267,33 @@ func (q *Queries) GetCalendarEventByUID(ctx context.Context, arg GetCalendarEven
 		&i.DavName,
 	)
 	return i, err
+}
+
+const listCalendarColors = `-- name: ListCalendarColors :many
+SELECT color FROM calendars WHERE workspace_id = ?
+`
+
+func (q *Queries) ListCalendarColors(ctx context.Context, workspaceID string) ([]string, error) {
+	rows, err := q.db.QueryContext(ctx, listCalendarColors, workspaceID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []string{}
+	for rows.Next() {
+		var color string
+		if err := rows.Scan(&color); err != nil {
+			return nil, err
+		}
+		items = append(items, color)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const listCalendarEvents = `-- name: ListCalendarEvents :many

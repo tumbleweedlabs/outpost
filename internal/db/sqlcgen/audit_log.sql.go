@@ -42,7 +42,15 @@ func (q *Queries) ListAdminAuditLogActions(ctx context.Context) ([]string, error
 const listAdminAuditLogs = `-- name: ListAdminAuditLogs :many
 SELECT a.id, a.workspace_id, a.actor_type, a.actor_id, a.action,
     a.target_type, a.target_id, a.client_ip, a.metadata_json, a.created_at,
-    u.email AS actor_email, u.username AS actor_username
+    u.email AS actor_email, u.username AS actor_username,
+    CAST(COALESCE(
+        (SELECT CASE WHEN tu.display_name <> '' THEN tu.display_name ELSE tu.email END
+         FROM users tu WHERE a.target_type = 'user' AND tu.id = a.target_id),
+        (SELECT CASE WHEN tw.display_name <> '' THEN tw.display_name ELSE tw.email END
+         FROM workspaces w JOIN users tw ON tw.id = w.user_id
+         WHERE a.target_type = 'workspace' AND w.id = a.target_id),
+        ''
+    ) AS TEXT) AS target_name
 FROM audit_logs a
 LEFT JOIN users u ON a.actor_type = 'user' AND u.id = a.actor_id
 WHERE (a.created_at, a.id) < (?1, ?2)
@@ -82,6 +90,7 @@ type ListAdminAuditLogsRow struct {
 	CreatedAt     string         `json:"created_at"`
 	ActorEmail    sql.NullString `json:"actor_email"`
 	ActorUsername sql.NullString `json:"actor_username"`
+	TargetName    string         `json:"target_name"`
 }
 
 func (q *Queries) ListAdminAuditLogs(ctx context.Context, arg ListAdminAuditLogsParams) ([]ListAdminAuditLogsRow, error) {
@@ -113,6 +122,7 @@ func (q *Queries) ListAdminAuditLogs(ctx context.Context, arg ListAdminAuditLogs
 			&i.CreatedAt,
 			&i.ActorEmail,
 			&i.ActorUsername,
+			&i.TargetName,
 		); err != nil {
 			return nil, err
 		}
@@ -130,7 +140,15 @@ func (q *Queries) ListAdminAuditLogs(ctx context.Context, arg ListAdminAuditLogs
 const listAdminAuditLogsByAction = `-- name: ListAdminAuditLogsByAction :many
 SELECT a.id, a.workspace_id, a.actor_type, a.actor_id, a.action,
     a.target_type, a.target_id, a.client_ip, a.metadata_json, a.created_at,
-    u.email AS actor_email, u.username AS actor_username
+    u.email AS actor_email, u.username AS actor_username,
+    CAST(COALESCE(
+        (SELECT CASE WHEN tu.display_name <> '' THEN tu.display_name ELSE tu.email END
+         FROM users tu WHERE a.target_type = 'user' AND tu.id = a.target_id),
+        (SELECT CASE WHEN tw.display_name <> '' THEN tw.display_name ELSE tw.email END
+         FROM workspaces w JOIN users tw ON tw.id = w.user_id
+         WHERE a.target_type = 'workspace' AND w.id = a.target_id),
+        ''
+    ) AS TEXT) AS target_name
 FROM audit_logs a
 LEFT JOIN users u ON a.actor_type = 'user' AND u.id = a.actor_id
 WHERE a.action = ?1
@@ -172,6 +190,7 @@ type ListAdminAuditLogsByActionRow struct {
 	CreatedAt     string         `json:"created_at"`
 	ActorEmail    sql.NullString `json:"actor_email"`
 	ActorUsername sql.NullString `json:"actor_username"`
+	TargetName    string         `json:"target_name"`
 }
 
 func (q *Queries) ListAdminAuditLogsByAction(ctx context.Context, arg ListAdminAuditLogsByActionParams) ([]ListAdminAuditLogsByActionRow, error) {
@@ -204,6 +223,7 @@ func (q *Queries) ListAdminAuditLogsByAction(ctx context.Context, arg ListAdminA
 			&i.CreatedAt,
 			&i.ActorEmail,
 			&i.ActorUsername,
+			&i.TargetName,
 		); err != nil {
 			return nil, err
 		}

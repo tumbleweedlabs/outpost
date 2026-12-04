@@ -1,4 +1,4 @@
-import { admin, connectLocalBridgeMailAccount, expect, post, setPreferences, test } from './instance';
+import { admin, connectLocalBridgeMailAccount, expect, hoursAgo, post, setPreferences, test } from './instance';
 
 async function setMarkReadDelay(
   context: Parameters<typeof post>[0],
@@ -48,10 +48,24 @@ test('syncs INBOX, reads plain-text body and metadata, writes read state back to
 
   await firstRow.click();
   await expect(readingPane.getByRole('heading', { name: 'Friday cabin plan', exact: true })).toBeVisible();
-  await expect(readingPane).toContainText('Samira Chen');
-  await expect(readingPane).toContainText('samira@studio.example');
-  await expect(readingPane).toContainText('To Alice <alice@example.test>');
-  await expect(readingPane).toContainText('Cc Devon Ortiz <devon@workshop.example>');
+  // Line 1: the name with its address beside it, each once. Line 2: who
+  // else got it, by name.
+  const sender = readingPane.locator('details.mail-conversation-message > summary .mail-conversation-from');
+  await expect(sender).toContainText('Samira Chen');
+  await expect(sender).toContainText('samira@studio.example');
+  await expect(sender.getByText('samira@studio.example')).toHaveCount(1);
+  const recipients = readingPane.getByRole('button', { name: 'to me · cc Devon Ortiz' });
+  await expect(recipients).toBeVisible();
+  await expect(readingPane).not.toContainText('alice@example.test');
+  // One click shows every address and the full date.
+  await recipients.click();
+  const details = page.getByTestId('mail-message-details');
+  await expect(details).toContainText('Samira Chen <samira@studio.example>');
+  await expect(details).toContainText('Alice <alice@example.test>');
+  await expect(details).toContainText('Devon Ortiz <devon@workshop.example>');
+  await expect(details.locator('dt')).toHaveText(['From', 'To', 'Cc', 'Date']);
+  await page.keyboard.press('Escape');
+  await expect(details).toHaveCount(0);
   await expect(readingPane.getByTestId('mail-message-body')).toContainText('We meet at 4:00 PM sharp by the east trailhead.');
 
   // Manual mode keeps the message unread locally and on the fake IMAP server until clicked.
@@ -69,7 +83,8 @@ test('syncs INBOX, reads plain-text body and metadata, writes read state back to
   await expect.poll(async () => (await fakeMail.messageFlags(first.uid)).flags).not.toContain('\\Seen');
 
   // View original source and headers in the native <dialog>.
-  await readingPane.getByRole('button', { name: 'View source', exact: true }).click();
+  await readingPane.getByRole('button', { name: 'More actions' }).click();
+  await page.getByRole('menuitem', { name: 'View source' }).click();
   const dialog = page.getByTestId('mail-source-dialog');
   await expect(dialog).toBeVisible();
   await expect(dialog.getByTestId('mail-source-headers')).toContainText('X-Outpost-Probe');
@@ -95,6 +110,75 @@ test('syncs INBOX, reads plain-text body and metadata, writes read state back to
   await listPane.getByRole('button', { name: /Friday cabin plan/ }).click();
   await expect(listPane.getByRole('button', { name: /Friday cabin plan/ })).toHaveAttribute('data-unread', 'false');
   await expect.poll(async () => (await fakeMail.messageFlags(first.uid)).flags).toContain('\\Seen');
+});
+
+test('leaves mail unread until the User opens it: nothing opens on arrival, after Archive or on j/k', async ({ page, context, origin, fakeMail }) => {
+  await post(context, origin, '/auth/setup', admin);
+  const subjects = ['Alder report', 'Beech notes', 'Cedar invoice', 'Dogwood estimate', 'Elm schedule'];
+  for (const [index, subject] of subjects.entries()) {
+    await fakeMail.deliverMessage({
+      from: 'Rowan Park <rowan@grove.example>',
+      to: [fakeMail.username],
+      subject,
+      body: `About the ${subject.toLowerCase()}.`,
+      headers: { 'Message-ID': `<unread-${index}@grove.example>` },
+      date: hoursAgo(index + 1),
+    });
+  }
+  await setMarkReadDelay(context, origin, 'short_pause');
+  await connectLocalBridgeMailAccount(context, origin, fakeMail, { name: 'Personal' });
+
+  // The mark-read pause runs on a clock the test moves, so "nothing happened"
+  // is checked after the pause has passed, not after a sleep.
+  await page.clock.install();
+  await page.goto('/mail');
+  const listPane = page.getByTestId('mail-list-pane');
+  const readingPane = page.getByTestId('mail-reading-pane');
+  const row = (subject: string) => listPane.locator('.mail-message-row', { hasText: subject });
+  const openRow = listPane.locator('.mail-message-row[aria-current="true"]');
+  await expect(listPane.locator('.mail-message-row')).toHaveCount(5);
+
+  // Nothing opens on arrival.
+  await expect(readingPane.getByRole('heading', { name: 'Select a message' })).toBeVisible();
+  await expect(openRow).toHaveCount(0);
+
+  // A click opens a message on purpose: it is read after the pause.
+  await row('Alder report').click();
+  await expect(openRow).toContainText('Alder report');
+  await page.clock.fastForward(2_000);
+  await expect(row('Alder report')).toHaveAttribute('data-unread', 'false');
+
+  // Archiving three in a row opens each next message, but leaves it unread.
+  for (const next of ['Beech notes', 'Cedar invoice', 'Dogwood estimate']) {
+    await page.keyboard.press('e');
+    await expect(openRow).toContainText(next);
+    await expect(readingPane.getByRole('heading', { name: next })).toBeVisible();
+    await page.clock.fastForward(2_000);
+  }
+  await expect(listPane.locator('.mail-message-row')).toHaveCount(2);
+
+  // Skimming with j/k changes no read state.
+  await page.keyboard.press('j');
+  await expect(openRow).toContainText('Elm schedule');
+  await page.clock.fastForward(2_000);
+  await page.keyboard.press('k');
+  await expect(openRow).toContainText('Dogwood estimate');
+  await page.clock.fastForward(5_000);
+
+  // A message opened on purpose after all that is marked read, and the skimmed
+  // one still is not.
+  await row('Elm schedule').click();
+  await page.clock.fastForward(2_000);
+  await expect(row('Elm schedule')).toHaveAttribute('data-unread', 'false');
+  await expect(row('Dogwood estimate')).toHaveAttribute('data-unread', 'true');
+
+  // Acting on a message that opened by itself (a click inside the reader)
+  // starts the pause.
+  await page.keyboard.press('k');
+  await expect(openRow).toContainText('Dogwood estimate');
+  await readingPane.getByRole('heading', { name: 'Dogwood estimate' }).click();
+  await page.clock.fastForward(2_000);
+  await expect(row('Dogwood estimate')).toHaveAttribute('data-unread', 'false');
 });
 
 test('loads older Inbox mail on scroll without skipping or repeating rows when new mail arrives mid-load', async ({ page, context, origin, fakeMail }) => {
@@ -236,7 +320,12 @@ test('switches reading layouts, resizes the split, and keeps the choice on the n
 
   // Right Split is the default: list beside the reader, first message open.
   await expect(split).toHaveAttribute('data-layout', 'right_split');
-  await expect(layouts.getByRole('button', { name: 'Right split' })).toHaveAttribute('aria-pressed', 'true');
+  // Beside the reader the list is narrow, so the layouts fold into one menu.
+  const layoutMenu = listPane.getByRole('button', { name: 'Reading layout' });
+  await expect(layouts).toBeHidden();
+  await layoutMenu.click();
+  await expect(page.getByRole('menuitemradio', { name: 'Right split' })).toBeChecked();
+  await page.keyboard.press('Escape');
   await expect(readingPane.getByRole('heading', { level: 2 })).toBeVisible();
   expect((await box(listPane)).x + (await box(listPane)).width).toBeLessThanOrEqual((await box(readingPane)).x);
   await expect(separator).toHaveAttribute('aria-orientation', 'vertical');
@@ -255,8 +344,10 @@ test('switches reading layouts, resizes the split, and keeps the choice on the n
   await page.mouse.up();
   await expect.poll(async () => Math.round((await box(listPane)).width)).toBe(Math.round(widthBefore + 64 - 80));
 
-  // Top/Bottom Split puts the list above the reader.
-  await layouts.getByRole('button', { name: 'Top and bottom split' }).click();
+  // Top/Bottom Split puts the list above the reader, wide enough for all three buttons.
+  await layoutMenu.click();
+  await page.getByRole('menuitemradio', { name: 'Top and bottom split' }).click();
+  await expect(layouts.getByRole('button', { name: 'Top and bottom split' })).toHaveAttribute('aria-pressed', 'true');
   await expect(split).toHaveAttribute('data-layout', 'bottom_split');
   await expect(separator).toHaveAttribute('aria-orientation', 'horizontal');
   await expect(readingPane.getByRole('heading', { level: 2 })).toBeVisible();
@@ -276,7 +367,7 @@ test('switches reading layouts, resizes the split, and keeps the choice on the n
   await expect(listPane).toBeHidden();
   await expect(readingPane.getByRole('heading', { name: 'Gear list', exact: true })).toBeVisible();
   await expect(readingPane.getByTestId('mail-message-body')).toContainText('Bring two headlamps.');
-  await readingPane.getByRole('button', { name: 'Back to list' }).click();
+  await readingPane.getByRole('button', { name: /^Back to / }).click();
   await expect(readingPane).toBeHidden();
   await expect(listPane.getByRole('button', { name: /Gear list/ })).toBeFocused();
 
@@ -305,6 +396,55 @@ test('switches reading layouts, resizes the split, and keeps the choice on the n
   await listPane.getByRole('button', { name: /Ridge map/ }).click();
   await expect(listPane).toBeHidden();
   await expect(readingPane.getByRole('heading', { name: 'Ridge map', exact: true })).toBeVisible();
-  await readingPane.getByRole('button', { name: 'Back to list' }).click();
+  await readingPane.getByRole('button', { name: /^Back to / }).click();
   await expect(listPane).toBeVisible();
+});
+
+test('shows who sent a message on one line and who got it on the next, with every detail one click away', async ({ page, context, origin, fakeMail }) => {
+  await post(context, origin, '/auth/setup', admin);
+  const work = { username: 'work@example.test', password: 'work-secret-pw' };
+  await fakeMail.addAccount(work.username, work.password);
+  await fakeMail.deliverMessage({
+    username: work.username,
+    from: 'Samira Chen <samira@studio.example>',
+    to: [`Alice <${work.username}>`, 'Lee Park <lee@example.test>'],
+    subject: 'Studio keys',
+    body: 'The spare keys are with the front desk.',
+    headers: { 'Reply-To': 'Front Desk <desk@studio.example>' },
+  });
+  await setPreferences(context, origin, { mail_conversation_grouping: false });
+  await connectLocalBridgeMailAccount(context, origin, fakeMail, { name: 'Personal' });
+  await connectLocalBridgeMailAccount(context, origin, fakeMail, {
+    name: 'Work', email: work.username, username: work.username, password: work.password,
+  });
+
+  // All Inboxes: two accounts are in view.
+  await page.goto('/mail');
+  await page.getByTestId('mail-list-pane').getByRole('button', { name: /Studio keys/ }).click();
+  const reading = page.getByTestId('mail-reading-pane');
+  await expect(reading.getByRole('heading', { name: 'Studio keys', exact: true })).toBeVisible();
+
+  // Line 1: the name, its address beside it once, and a short time that
+  // shows the full date on hover.
+  const sender = reading.locator('.mail-header-sender');
+  await expect(sender.getByRole('button', { name: 'Samira Chen', exact: true })).toBeVisible();
+  await expect(sender.locator('.mail-sender-address')).toHaveText('samira@studio.example');
+  await expect(sender.locator('time')).toHaveAttribute('title', /\d{4}/u);
+  const header = reading.locator('.mail-message-header');
+  await expect(header.getByText('samira@studio.example', { exact: true })).toHaveCount(1);
+
+  // Line 2: "me" and the others by name, beside the account that got it.
+  const line = reading.locator('.mail-header-recipients');
+  await expect(line.getByRole('button', { name: 'to me, Lee Park', exact: true })).toBeVisible();
+  await expect(line.locator('.mail-account-pill')).toHaveText('Work');
+  await expect(header).not.toContainText('lee@example.test');
+
+  // One click shows every address, the full date and the account.
+  await line.getByRole('button', { name: 'to me, Lee Park', exact: true }).click();
+  const details = page.getByTestId('mail-message-details');
+  await expect(details.locator('dt')).toHaveText(['From', 'Reply to', 'To', 'Date', 'Account']);
+  await expect(details).toContainText('Front Desk <desk@studio.example>');
+  await expect(details).toContainText(`Alice <${work.username}>`);
+  await expect(details).toContainText('Lee Park <lee@example.test>');
+  await expect(details).toContainText(`Work (${work.username})`);
 });

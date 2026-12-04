@@ -30,7 +30,10 @@ var dnsName = regexp.MustCompile(`^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-
 type Network struct {
 	LookupIP func(context.Context, string, string) ([]netip.Addr, error)
 	Dial     func(context.Context, string, string) (net.Conn, error)
-	RootCAs  *x509.CertPool
+	// LookupSRV answers DNS SRV queries (service, proto, name) the way
+	// net.Resolver.LookupSRV does.
+	LookupSRV func(context.Context, string, string, string) (string, []*net.SRV, error)
+	RootCAs   *x509.CertPool
 }
 
 func URL(raw string) (*url.URL, error) {
@@ -314,6 +317,17 @@ func (p Policy) dialAddresses(ctx context.Context, network string, ips []netip.A
 	return nil, lastErr
 }
 
+// LookupSRV looks up DNS SRV records through the policy's Network hook, or the
+// system resolver. The targets it returns are names only: dialing one still
+// goes through DialContext, which vets every resolved address.
+func (p Policy) LookupSRV(ctx context.Context, service, proto, name string) (string, []*net.SRV, error) {
+	lookup := p.Network.LookupSRV
+	if lookup == nil {
+		lookup = net.DefaultResolver.LookupSRV
+	}
+	return lookup(ctx, service, proto, name)
+}
+
 // DialContext opens a TCP connection through the Instance outbound policy and
 // ProviderNetwork hook, resolving and vetting every IP address at dial time.
 func (p Policy) DialContext(ctx context.Context, network, address string) (net.Conn, error) {
@@ -461,7 +475,7 @@ func (p Policy) Client() *http.Client {
 		// for TLS protocol negotiation but leaves out the HTTP/2 handler, so
 		// a server that picks HTTP/2 (iCloud does) gets HTTP/1.1 and the
 		// reply can't be read. Offer only HTTP/1.1.
-		TLSClientConfig:        &tls.Config{NextProtos: []string{"http/1.1"}},
+		TLSClientConfig:        &tls.Config{NextProtos: []string{"http/1.1"}, RootCAs: p.Network.RootCAs},
 		DisableKeepAlives:      true,
 		MaxResponseHeaderBytes: 32 << 10,
 		TLSHandshakeTimeout:    5 * time.Second,

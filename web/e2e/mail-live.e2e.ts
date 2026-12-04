@@ -96,7 +96,7 @@ test('updates rail badge, folder counts, badge mode and tab title live across pa
   await expect(page.getByTestId('mail-rail-count')).toHaveText('1');
 
   // Exclude Work from All Inboxes in Settings -> Mail.
-  await page.goto('/settings/mail');
+  await page.goto(`/settings/mail/${workAccount.id}`);
   const workSwitch = page.getByTestId(`mail-account-${workAccount.id}`).getByRole('switch', { name: 'Include in All Inboxes' });
   await expect(workSwitch).toBeChecked();
   const savedExclusion = page.waitForResponse((r) => r.url().endsWith(`/mail/accounts/${workAccount.id}`) && r.request().method() === 'PATCH');
@@ -118,14 +118,17 @@ test('updates rail badge, folder counts, badge mode and tab title live across pa
 
   // Settings -> Notifications: verify defaults, tab title count, and Count/Dot/Off badge modes.
   await page.goto('/settings/notifications');
-  const emailSection = page.getByRole('region', { name: 'Email' });
+  const emailSection = page.getByRole('region', { name: 'Mail', exact: true });
   await expect(emailSection.getByRole('radio', { name: 'Count' })).toBeChecked();
-  const tabTitleSwitch = emailSection.getByRole('switch', { name: 'Show the unread count in the tab title' });
+  const tabTitleSwitch = emailSection.getByRole('switch', { name: 'Unread count in the tab title' });
   await expect(tabTitleSwitch).not.toBeChecked();
-  await expect(emailSection.getByText('New mail notifications are off.')).toBeVisible();
+  await expect(emailSection.getByRole('switch', { name: 'New mail notifications' })).not.toBeChecked();
 
   await tabTitleSwitch.check();
   await expect(page).toHaveTitle(/^\(1\) /);
+  // "Saved" shows beside the setting that saved, and nowhere else.
+  await expect(emailSection.locator('.switch-row').filter({ has: page.getByRole('switch', { name: 'Unread count in the tab title' }) }).getByRole('status')).toHaveText('Saved');
+  await expect(emailSection.getByText('Saved', { exact: true })).toHaveCount(1);
 
   // Deliver another message to Personal while on Settings -> Notifications:
   // both the rail badge and the browser tab title update live to 2.
@@ -175,8 +178,8 @@ test('keeps new-mail desktop notifications off by default with no prompt and ope
   await expect(page.getByTestId('mail-rail-count')).toHaveText('1');
   await page.getByTestId('nav-drive').click();
   await page.goto('/settings/notifications');
-  const emailSection = page.getByRole('region', { name: 'Email' });
-  await expect(emailSection.getByText('New mail notifications are off.')).toBeVisible();
+  const emailSection = page.getByRole('region', { name: 'Mail', exact: true });
+  await expect(emailSection.getByRole('switch', { name: 'New mail notifications' })).not.toBeChecked();
 
   // Delivering mail while notifications are off updates the badge but fires no desktop notification.
   await fakeMail.deliverMessage({
@@ -192,8 +195,8 @@ test('keeps new-mail desktop notifications off by default with no prompt and ope
   }))).toEqual({ prompts: 0, count: 0 });
 
   // Opt in from Settings -> Notifications.
-  await emailSection.getByRole('button', { name: 'Turn on new mail notifications' }).click();
-  await expect(emailSection.getByText('New mail notifications are on.')).toBeVisible();
+  await emailSection.getByRole('switch', { name: 'New mail notifications' }).click();
+  await expect(emailSection.getByRole('switch', { name: 'New mail notifications' })).toBeChecked();
   expect(await page.evaluate(() => window.mailNotificationTest.permissionRequests)).toBe(1);
 
   // Move to Drive, then deliver a reply in the existing Launch review conversation.
@@ -232,8 +235,8 @@ test('keeps new-mail desktop notifications off by default with no prompt and ope
   await page.getByRole('link', { name: 'User Settings' }).click();
   await page.getByRole('link', { name: 'Notifications', exact: true }).click();
   await expect(page).toHaveURL(/\/settings\/notifications/);
-  await emailSection.getByRole('button', { name: 'Turn off new mail notifications' }).click();
-  await expect(emailSection.getByText('New mail notifications are off.')).toBeVisible();
+  await emailSection.getByRole('switch', { name: 'New mail notifications' }).click();
+  await expect(emailSection.getByRole('switch', { name: 'New mail notifications' })).not.toBeChecked();
 
   await fakeMail.deliverMessage({
     from: 'After Off <after@example.test>',

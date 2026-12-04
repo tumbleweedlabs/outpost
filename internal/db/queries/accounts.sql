@@ -125,3 +125,7 @@ AND used_at IS NULL AND revoked_at IS NULL;
 
 -- name: HasUsableResetLink :one
 SELECT count(*) FROM user_reset_links WHERE token_hash = ? AND kind = ? AND expires_at > ?;
+
+-- name: UpdateUserDisplayName :exec
+UPDATE users SET display_name = sqlc.arg(display_name), updated_at = sqlc.arg(updated_at)
+WHERE id = sqlc.arg(id);

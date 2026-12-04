@@ -1,0 +1,27 @@
+@reference "../../styles.css";
+
+@layer components.ui {
+  .popover-positioner { z-index: 25; }
+  .popover {
+    @apply grid gap-2 rounded-lg p-3;
+    inline-size: max-content;
+    max-inline-size: min(22rem, calc(100vw - 1rem));
+    max-block-size: var(--available-height);
+    overflow-y: auto;
+    background: var(--bg-elevated);
+    border: 1px solid var(--border-hairline);
+    box-shadow: var(--shadow-overlay);
+    transform-origin: var(--transform-origin);
+    transition: opacity 0.15s, scale 0.15s;
+  }
+  .popover[data-starting-style], .popover[data-ending-style] { opacity: 0; scale: 0.97; }
+  .popover-title { @apply text-sm font-semibold; }
+
+  @media (prefers-reduced-motion: reduce) {
+    .popover { transition: none; }
+  }
+
+  @media (forced-colors: active) {
+    .popover { border-color: CanvasText; }
+  }
+}

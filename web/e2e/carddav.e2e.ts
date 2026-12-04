@@ -40,9 +40,28 @@ test('shows CardDAV changes in the open Contacts page and lists Address Book URL
   await expect(page.getByRole('heading', { name: 'Augusta Lovelace' })).toBeVisible();
 
   await page.goto('/settings/sync-dav');
-  const section = page.getByRole('region', { name: 'DAV client setup' });
+  const section = page.getByRole('region', { name: 'Use on other devices' });
   await expect(section.getByRole('textbox', { name: 'Username', exact: true })).toHaveValue(username);
   await section.getByText('Collection URLs for clients that ask for one').click();
   await expect(section.getByRole('textbox', { name: 'Address Book URL for Personal' }))
     .toHaveValue(contacts_home_url + book.slug + '/');
+
+  // An app password made right here signs a native client in.
+  const create = section.getByRole('button', { name: 'Create app password' });
+  await create.click();
+  const dialog = page.getByRole('dialog', { name: 'Create app password' });
+  await dialog.getByLabel('Device name').fill('Tablet');
+  await dialog.getByRole('button', { name: 'Create', exact: true }).click();
+  const shown = page.getByRole('dialog', { name: 'App password created' });
+  await expect(shown).toContainText('Enter this as the password for Tablet.');
+  const password = await shown.getByRole('textbox', { name: 'New App Password' }).inputValue();
+  const tablet = await fetch(origin + new URL(contacts_home_url).pathname, { method: 'PROPFIND', headers: {
+    Depth: '0', Authorization: 'Basic ' + Buffer.from(username + ':' + password).toString('base64'),
+  } });
+  expect(tablet.status).toBe(207);
+  await shown.getByRole('button', { name: 'Done' }).click();
+  await expect(shown).toHaveCount(0);
+  await expect(create).toBeFocused();
+  await section.getByRole('link', { name: 'See your app passwords' }).click();
+  await expect(page.getByText('Tablet', { exact: true })).toBeVisible();
 });

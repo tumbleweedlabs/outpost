@@ -5,6 +5,7 @@ import {
   useLayoutEffect,
   useRef,
   useState,
+  useSyncExternalStore,
   type CSSProperties,
   type KeyboardEvent,
   type PointerEvent,
@@ -61,6 +62,18 @@ function remPx() {
 
 export function isStackedViewport(): boolean {
   return typeof window !== 'undefined' && typeof window.matchMedia === 'function' && window.matchMedia(STACKED_QUERY).matches;
+}
+
+function subscribeStacked(onChange: () => void) {
+  if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return () => {};
+  const media = window.matchMedia(STACKED_QUERY);
+  media.addEventListener('change', onChange);
+  return () => media.removeEventListener('change', onChange);
+}
+
+/** True below 768 px, where Mail shows one screen at a time. */
+export function useStackedViewport(): boolean {
+  return useSyncExternalStore(subscribeStacked, isStackedViewport, () => false);
 }
 
 /**

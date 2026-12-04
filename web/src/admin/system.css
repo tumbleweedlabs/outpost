@@ -9,6 +9,7 @@
 
   .admin-system-panel {
     @apply grid min-w-0 content-start gap-4;
+    container: admin-system-panel / inline-size;
   }
 
   :root[data-surface="inset"] .admin-system-panel {
@@ -102,10 +103,23 @@
     @apply mt-0.5 shrink-0;
   }
 
+  /* Four health cards: one row when there is room, else two by two, else one column. */
   .admin-system-cards {
     display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(min(15.5rem, 100%), 1fr));
+    grid-template-columns: minmax(0, 1fr);
     gap: 0.875rem;
+  }
+
+  @container admin-system-panel (width >= 32rem) {
+    .admin-system-cards {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+  }
+
+  @container admin-system-panel (width >= 56rem) {
+    .admin-system-cards {
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+    }
   }
 
   .admin-system-card {
@@ -141,8 +155,10 @@
     @apply grid gap-2 text-sm;
   }
 
+  /* Name and detail on the left, the badge pinned top-right at every width. */
   .admin-system-status-row {
-    @apply flex flex-wrap items-start justify-between gap-2 pt-2;
+    @apply grid items-start gap-2 pt-2;
+    grid-template-columns: minmax(0, 1fr) auto;
     border-block-start: 1px solid var(--border-hairline);
   }
 
@@ -160,10 +176,17 @@
     overflow-wrap: anywhere;
   }
 
+  /* Four charts sit in a 2×2 grid, one column on a narrow screen. */
   .admin-system-charts {
     display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(min(19rem, 100%), 1fr));
+    grid-template-columns: repeat(2, minmax(0, 1fr));
     gap: 0.875rem;
+  }
+
+  @media (width < 768px) {
+    .admin-system-charts {
+      grid-template-columns: minmax(0, 1fr);
+    }
   }
 
   .admin-system-chart-card {
@@ -203,184 +226,39 @@
     overflow-wrap: anywhere;
   }
 
-  .admin-system-table-wrap {
-    overflow: auto;
-    max-inline-size: 100%;
-    border-radius: 0.5rem;
-    border: 1px solid var(--border-hairline);
-    background: var(--bg-canvas);
-    container-type: inline-size;
-  }
-
-  .admin-system-table {
-    inline-size: 100%;
-    border-collapse: separate;
-    border-spacing: 0;
-    font-size: 0.875rem;
-  }
-
-  .admin-system-table caption {
-    @apply sr-only;
-  }
-
-  .admin-system-table thead th {
-    position: sticky;
-    inset-block-start: 0;
-    z-index: 1;
-    background: var(--bg-elevated);
-    color: var(--text-secondary);
-    @apply px-3 py-2 text-start text-xs font-semibold;
-    border-block-end: 1px solid var(--border-hairline);
-    white-space: nowrap;
-  }
-
-  .admin-system-table tbody :is(th, td) {
-    @apply px-3 py-2 text-start align-middle tabular-nums;
-    border-block-end: 1px solid var(--border-hairline);
-  }
-
-  .admin-system-table tbody tr:last-child :is(th, td) {
-    border-block-end: 0;
-  }
-
-  .admin-system-table tbody th {
-    @apply font-medium;
-  }
-
-  .admin-system-table-empty {
-    @apply px-3 py-4 text-center;
-  }
-
-  @container (inline-size < 40rem) {
-    .admin-system-table,
-    .admin-system-table thead,
-    .admin-system-table tbody,
-    .admin-system-table tr,
-    .admin-system-table th,
-    .admin-system-table td {
-      display: block;
-    }
-
-    .admin-system-table thead {
-      display: none;
-    }
-
-    .admin-system-table tbody tr {
-      @apply p-3;
-      border-block-end: 1px solid var(--border-hairline);
-    }
-
-    .admin-system-table tbody tr:last-child {
-      border-block-end: 0;
-    }
-
-    .admin-system-table tbody th {
-      @apply p-0 pb-1.5 font-semibold;
-      border-block-end: 0;
-    }
-
-    .admin-system-table tbody td {
-      @apply flex items-baseline justify-between gap-2 px-0 py-1;
-      border-block-end: 0;
-    }
-
-    .admin-system-table tbody td::before {
-      content: attr(data-label);
-      color: var(--text-secondary);
-      @apply text-xs font-medium;
-    }
-  }
-
-  .admin-system-log-controls {
-    @apply flex flex-wrap items-end gap-2.5;
-  }
-
-  .admin-system-log-controls .account-field {
-    flex: 1 1 11rem;
-    max-inline-size: 15rem;
-  }
-
-  .admin-system-log-actions {
-    @apply flex flex-wrap items-center gap-2;
-    margin-inline-start: auto;
-  }
-
-  .admin-system-log-actions .secondary-button {
-    @apply inline-flex items-center gap-1.5;
-  }
-
-  .admin-system-log-actions .secondary-button[aria-pressed="true"] {
-    background: var(--selection-bg);
-    border-color: var(--accent-text);
-    color: var(--accent-text);
-  }
-
-  .admin-system-log-viewport {
-    @apply overflow-auto rounded-lg p-3 font-mono text-xs leading-relaxed;
-    max-block-size: 20rem;
-    background: var(--bg-code);
-    border: 1px solid var(--border-hairline);
-    scrollbar-gutter: stable;
-    overscroll-behavior: contain;
-  }
-
-  .admin-system-log-list {
-    @apply grid gap-1.5;
-  }
-
-  .admin-system-log-entry {
-    @apply flex flex-wrap items-baseline gap-x-2 gap-y-0.5;
-  }
-
-  .admin-system-log-time {
-    color: var(--text-muted);
-    @apply shrink-0 tabular-nums;
-  }
-
-  .admin-system-log-level {
-    @apply shrink-0 rounded px-1.5 py-0.5 text-[0.6875rem] font-semibold uppercase;
-    background: var(--badge-bg);
-    color: var(--badge-text);
-  }
-
-  .admin-system-log-level[data-level="error"] {
-    color: var(--status-err);
-    background: color-mix(in oklab, var(--status-err) 14%, var(--bg-code));
-  }
-
-  .admin-system-log-level[data-level="warn"] {
-    color: var(--status-warn);
-    background: color-mix(in oklab, var(--status-warn) 14%, var(--bg-code));
-  }
-
-  .admin-system-log-subsystem {
-    color: var(--accent-text);
-    @apply shrink-0;
-  }
-
-  .admin-system-log-message {
-    color: var(--text-primary);
-    overflow-wrap: anywhere;
-  }
-
-  .admin-system-log-attrs {
-    color: var(--text-secondary);
-  }
-
-  .admin-system-log-error {
+  .admin-system-error {
     @apply rounded-md px-3 py-2 text-xs;
     color: var(--status-err);
     background: color-mix(in oklab, var(--status-err) 10%, var(--bg-canvas));
     border: 1px solid color-mix(in oklab, var(--status-err) 35%, var(--border-hairline));
   }
 
-  @media (width < 768px) {
-    .admin-system-log-actions {
-      margin-inline-start: 0;
-    }
+  .admin-system-users-link {
+    @apply flex items-center justify-between gap-3 rounded-lg px-4 py-3 no-underline;
+    color: var(--text-primary);
+    background: var(--bg-canvas);
+    border: 1px solid var(--border-hairline);
+  }
 
-    .admin-system-log-controls .account-field {
-      max-inline-size: none;
-    }
+  .admin-system-users-link:hover {
+    background: var(--bg-subtle);
+  }
+
+  .admin-system-users-link:focus-visible {
+    outline: 2px solid var(--accent-text);
+    outline-offset: 2px;
+  }
+
+  .admin-system-users-link-text {
+    @apply grid min-w-0 gap-0.5;
+  }
+
+  .admin-system-users-link-text .muted {
+    @apply text-sm;
+  }
+
+  .admin-system-users-link > svg {
+    flex: none;
+    color: var(--text-secondary);
   }
 }

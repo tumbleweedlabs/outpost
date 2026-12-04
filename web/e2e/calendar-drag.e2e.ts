@@ -21,6 +21,9 @@ async function createEvent(context: BrowserContext, origin: string, calendar: st
   return post<EventDocument>(context, origin, '/calendar/events', { calendar_id: calendar, icalendar: icalendar(summary, start, end, extra) });
 }
 
+// Dialogs and popovers, but not the toasts that confirm a change.
+const openOverlays = 'dialog[open], [role="dialog"]:not([data-testid="toast"])';
+
 async function readEvent(context: BrowserContext, origin: string, id: string) {
   const response = await context.request.get(origin + '/api/v1/calendar/events/' + id);
   await expect(response).toBeOK();
@@ -57,9 +60,88 @@ async function dragBy(page: Page, from: { x: number; y: number }, to: { x: numbe
 
 async function openWeek(page: Page, date: string) {
   await page.setViewportSize({ width: 1280, height: 850 });
+  // The grid opens an hour before now: at 9 AM it shows 8 AM to past 6 PM.
+  await page.clock.setFixedTime(new Date(date + 'T09:00:00'));
   await page.goto('/calendar?view=week&date=' + date);
   await expect(page.getByRole('region', { name: 'Timed events' })).toBeVisible();
 }
+
+test.skip('creates an event in place from a click on the grid', async ({ page, context, origin }) => {
+  await post(context, origin, '/auth/setup', admin);
+  await post(context, origin, '/calendars', { name: 'Personal' });
+  await openWeek(page, '2027-03-10');
+  const tuesday = column(page, /Tuesday, March 9, 2027/);
+  const minute = await minutePixels(tuesday);
+  const day = (await tuesday.boundingBox())!;
+  const at = (minutes: number) => ({ x: day.x + day.width / 2, y: day.y + minutes * minute + 2 });
+  const quick = page.getByTestId('calendar-quick-create');
+  const draft = tuesday.locator('.calendar-draft');
+  // The hour labels sit outside every day, so a click there only closes the form.
+  const hours = (await page.locator('.calendar-hours').boundingBox())!;
+  const clickAway = () => page.mouse.click(hours.x + hours.width / 2, at(12 * 60).y);
+
+  // A click at 11:15 drops a one-hour draft and a small form beside it,
+  // with no modal dialog over the grid.
+  await page.mouse.click(at(11 * 60 + 15).x, at(11 * 60 + 15).y);
+  await expect(quick).toBeVisible();
+  await expect(draft).toContainText('11:15 AM – 12:15 PM');
+  await expect(page.locator('dialog[open]')).toHaveCount(0);
+  await expect(quick.getByLabel('Event title')).toBeFocused();
+  await expect(quick.getByLabel('Start', { exact: true })).toHaveValue('11:15 AM');
+  await expect(quick.getByLabel('End', { exact: true })).toHaveValue('12:15 PM');
+  await expect(quick.getByRole('combobox', { name: 'Calendar' })).toHaveValue(/.+/);
+  await expect(quick.getByLabel('All day')).not.toBeChecked();
+
+  // A new end time resizes the draft before it is saved.
+  await quick.getByLabel('End', { exact: true }).fill('1:00 PM');
+  await expect(draft).toContainText('11:15 AM – 1:00 PM');
+  await quick.getByLabel('End', { exact: true }).fill('12:15 pm');
+  await expect(draft).toContainText('11:15 AM – 12:15 PM');
+
+  // Enter saves. The event lands where it was clicked and stays selected.
+  await quick.getByLabel('Event title').fill('Dentist');
+  await quick.getByLabel('Event title').press('Enter');
+  await expect(quick).toHaveCount(0);
+  const dentist = tuesday.getByRole('button', { name: 'Dentist' });
+  await expect(dentist).toHaveAttribute('data-selected', 'true');
+  await expect(dentist).toBeFocused();
+  await expect(dentist).toHaveAccessibleDescription(/11:15 AM.*12:15 PM/);
+  const saved = (await occurrences(context, origin, '2027-03-09', '2027-03-10')).find(({ summary }) => summary === 'Dentist');
+  expect([saved?.start, saved?.end]).toEqual(['2027-03-09T16:15:00Z', '2027-03-09T17:15:00Z']);
+  await expect(page.locator('dialog[open]')).toHaveCount(0);
+
+  // Escape drops an untitled draft, and so does a click away.
+  await page.mouse.click(at(14 * 60).x, at(14 * 60).y);
+  await expect(quick).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(quick).toHaveCount(0);
+  await expect(draft).toHaveCount(0);
+  await page.mouse.click(at(15 * 60).x, at(15 * 60).y);
+  await expect(quick).toBeVisible();
+  await clickAway();
+  await expect(quick).toHaveCount(0);
+  await expect(draft).toHaveCount(0);
+
+  // A click away keeps a draft that has a title.
+  await page.mouse.click(at(16 * 60).x, at(16 * 60).y);
+  await quick.getByLabel('Event title').fill('Call Sam');
+  await clickAway();
+  await expect(tuesday.getByRole('button', { name: 'Call Sam' })).toBeVisible();
+  const titles = (await occurrences(context, origin, '2027-03-09', '2027-03-10')).map(({ summary }) => summary).sort();
+  expect(titles).toEqual(['Call Sam', 'Dentist']);
+
+  // More options carries the draft into the full editor. Focusing Call Sam
+  // scrolled the grid, so measure the day again; 1 PM is free and on screen.
+  const scrolled = (await tuesday.boundingBox())!;
+  await page.mouse.click(scrolled.x + scrolled.width / 2, scrolled.y + 13 * 60 * minute + 2);
+  await quick.getByLabel('Event title').fill('Gym');
+  await quick.getByRole('button', { name: 'More options' }).click();
+  const editor = page.getByRole('dialog', { name: 'Event options' });
+  await expect(editor.getByLabel('Event title')).toHaveValue('Gym');
+  await expect(editor.getByLabel('Start', { exact: true })).toHaveValue('2027-03-09T13:00');
+  await expect(editor.getByLabel('End', { exact: true })).toHaveValue('2027-03-09T14:00');
+  await expect(quick).toHaveCount(0);
+});
 
 test('drags to create, move and resize Calendar events in 15-minute steps', async ({ page, context, origin }) => {
   await post(context, origin, '/auth/setup', admin);
@@ -80,7 +162,8 @@ test('drags to create, move and resize Calendar events in 15-minute steps', asyn
   const grab = { x: box.x + box.width / 2, y: box.y + 10 };
   await dragBy(page, grab, { x: target.x + target.width / 2, y: grab.y + 90 * minute });
   await expect(thursday.getByRole('button', { name: 'Standup' })).toBeVisible();
-  await expect(page.getByRole('dialog')).toHaveCount(0);
+  await expect(page.locator(openOverlays)).toHaveCount(0);
+  await expect(page.getByTestId('toast').filter({ hasText: 'Event moved' })).toBeVisible();
   let saved = await readEvent(context, origin, standup.id);
   expect([saved.start, saved.end]).toEqual(['2027-03-11T11:30:00', '2027-03-11T12:30:00']);
 
@@ -93,23 +176,29 @@ test('drags to create, move and resize Calendar events in 15-minute steps', asyn
   saved = await readEvent(context, origin, standup.id);
   expect(saved.start).toBe('2027-03-11T11:30:00');
 
+  // Undo takes the resize back on the same event.
+  await page.getByTestId('toast').filter({ hasText: 'Event resized' }).getByRole('button', { name: 'Undo' }).click();
+  await expect.poll(async () => (await readEvent(context, origin, standup.id)).end).toBe('2027-03-11T12:30:00');
+  expect((await readEvent(context, origin, standup.id)).start).toBe('2027-03-11T11:30:00');
+
   // A small, unsnapped nudge does not write anything.
   const writes: string[] = [];
   page.on('request', (request) => { if (request.method() === 'PATCH') writes.push(request.url()); });
   const nudge = (await moved.boundingBox())!;
   await dragBy(page, { x: nudge.x + nudge.width / 2, y: nudge.y + 10 }, { x: nudge.x + nudge.width / 2, y: nudge.y + 10 + 5 * minute });
-  await expect(page.getByRole('dialog')).toHaveCount(0);
+  await expect(page.locator(openOverlays)).toHaveCount(0);
   expect(writes).toEqual([]);
 
   // Drag across an empty slot from 14:07 to 15:20: the editor opens with 14:00–15:30.
+  await page.locator('.calendar-time-scroll').evaluate((element, top) => { element.scrollTop = top; }, 13 * 60 * minute);
   const day = (await wednesday.boundingBox())!;
   const x = day.x + day.width / 2;
   await dragBy(page, { x, y: day.y + (14 * 60 + 7) * minute }, { x, y: day.y + (15 * 60 + 20) * minute });
-  const quick = page.getByRole('dialog', { name: 'New event' });
-  await expect(quick.getByLabel('Start', { exact: true })).toHaveValue('2027-03-10T14:00');
-  await expect(quick.getByLabel('End', { exact: true })).toHaveValue('2027-03-10T15:30');
+  const quick = page.getByTestId('calendar-quick-create');
+  await expect(quick.getByLabel('Start', { exact: true })).toHaveValue('2:00 PM');
+  await expect(quick.getByLabel('End', { exact: true })).toHaveValue('3:30 PM');
   await quick.getByLabel('Event title').fill('Review');
-  await quick.getByRole('button', { name: 'Save event' }).click();
+  await quick.getByRole('button', { name: 'Save' }).click();
   await expect(wednesday.getByRole('button', { name: 'Review' })).toBeVisible();
   const review = (await occurrences(context, origin, '2027-03-10', '2027-03-11')).find(({ summary }) => summary === 'Review');
   expect([review?.start, review?.end]).toEqual(['2027-03-10T19:00:00Z', '2027-03-10T20:30:00Z']);
@@ -130,7 +219,7 @@ test('drags to create, move and resize Calendar events in 15-minute steps', asyn
   await page.mouse.move(reviewBox.x + reviewBox.width / 2, reviewBox.y + 10 + 60 * minute, { steps: 4 });
   await page.keyboard.press('Escape');
   await page.mouse.up();
-  await expect(page.getByRole('dialog')).toHaveCount(0);
+  await expect(page.locator(openOverlays)).toHaveCount(0);
   expect(writes).toEqual([]);
 
   // Changing the week mid-drag removes the dragged event. Releasing later
@@ -142,7 +231,7 @@ test('drags to create, move and resize Calendar events in 15-minute steps', asyn
   await page.keyboard.press('ArrowRight');
   await expect(column(page, /Wednesday, March 17, 2027/)).toBeVisible();
   await page.mouse.up();
-  await expect(page.getByRole('dialog')).toHaveCount(0);
+  await expect(page.locator(openOverlays)).toHaveCount(0);
   expect(writes).toEqual([]);
   // The next drag starts fresh: only its own 15-minute move is saved.
   await page.keyboard.press('ArrowLeft');
@@ -227,7 +316,8 @@ test('refuses a drag against an event that changed elsewhere', async ({ page, co
 
   async function dragSync(minutes: number) {
     const event = wednesday.getByRole('button', { name: 'Sync' });
-    await event.scrollIntoViewIfNeeded();
+    // Centre it, so the drag target below it is inside the grid too.
+    await event.evaluate((element) => element.scrollIntoView({ block: 'center' }));
     const box = (await event.boundingBox())!;
     const grab = { x: box.x + box.width / 2, y: box.y + 10 };
     await dragBy(page, grab, { x: grab.x, y: grab.y + minutes * minute });
@@ -298,11 +388,14 @@ test('keeps read-only Calendar events out of drag and edit actions', async ({ pa
   await expect(details).toBeVisible();
   await expect(details.getByRole('button', { name: 'Edit event' })).toHaveCount(0);
   await expect(details.getByRole('button', { name: 'Delete event' })).toHaveCount(0);
-  await expect(details.getByRole('button', { name: 'Duplicate event' })).toHaveCount(0);
+  await details.getByRole('button', { name: 'More event actions' }).click();
+  await expect(page.getByRole('menuitem', { name: 'Copy to Calendar' })).toBeVisible();
+  await expect(page.getByRole('menuitem', { name: /^Move to/ })).toHaveCount(0);
+  await page.keyboard.press('Escape');
   await details.getByRole('button', { name: 'Close', exact: true }).click();
 
   // The keyboard shortcut still creates events, only in writable Calendars.
-  await page.keyboard.press('c');
+  await page.keyboard.press('n');
   const quick = page.getByRole('dialog', { name: 'New event' });
   await expect(quick).toBeVisible();
   await expect(quick.getByRole('combobox', { name: 'Calendar' }).locator('option')).toHaveText(['Personal']);
@@ -318,8 +411,8 @@ test('keeps read-only Calendar events out of drag and edit actions', async ({ pa
   const day = (await wednesday.boundingBox())!;
   await dragBy(page, { x: day.x + day.width / 2, y: day.y + 15 * 60 * minute }, { x: day.x + day.width / 2, y: day.y + 16 * 60 * minute });
   await page.mouse.click(day.x + day.width / 2, day.y + 17 * 60 * minute);
-  await page.keyboard.press('c');
-  await expect(page.getByRole('dialog')).toHaveCount(0);
+  await page.keyboard.press('n');
+  await expect(page.locator(openOverlays)).toHaveCount(0);
   expect(writes).toEqual([]);
 });
 

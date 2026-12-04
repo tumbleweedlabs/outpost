@@ -1,0 +1,39 @@
+@reference "../styles.css";
+
+/* Storage usage: one bar split by category, and the categories biggest first. */
+@layer components.settings {
+  .storage-settings { @apply grid gap-3; }
+  .storage-settings h2 { @apply mb-1; }
+  .storage-total { @apply text-sm; color: var(--text-secondary); }
+  .storage-total strong { @apply text-2xl font-semibold tracking-tight; color: var(--text-primary); }
+  .storage-warning { @apply text-sm; color: var(--status-warn); }
+  .storage-backend { @apply text-sm; }
+
+  .storage-swatch { --category: var(--text-muted); }
+  .storage-swatch[data-category="files"] { --category: var(--accent); }
+  .storage-swatch[data-category="photos"] { --category: light-dark(#c2410c, #fb923c); }
+  .storage-swatch[data-category="music"] { --category: light-dark(#7c3aed, #a78bfa); }
+  .storage-swatch[data-category="videos"] { --category: light-dark(#be185d, #f472b6); }
+  .storage-swatch[data-category="notes"] { --category: light-dark(#a16207, #facc15); }
+  .storage-swatch[data-category="trash"] { --category: light-dark(#64748b, #94a3b8); }
+  .storage-swatch[data-category="root"] { --category: light-dark(#0f766e, #2dd4bf); }
+  .storage-swatch[data-category="custom"] { --category: light-dark(#4d7c0f, #a3e635); }
+
+  .storage-bar {
+    @apply flex h-3 w-full overflow-hidden rounded-full;
+    gap: 2px;
+    background: var(--bg-hover);
+  }
+  .storage-bar > span { min-inline-size: 3px; background: var(--category); }
+  .storage-bar > span:first-child { border-start-start-radius: 999px; border-end-start-radius: 999px; }
+
+  .storage-breakdown { @apply grid justify-items-start gap-1; }
+  .storage-dot { @apply inline-block size-2.5 shrink-0 rounded-full; background: var(--category); }
+  .storage-categories dt { @apply flex items-center gap-2; }
+  .storage-categories dd { @apply flex items-baseline gap-3; }
+
+  /* On the Storage page the bar and the list use the card's full width. */
+  .storage-settings .storage-breakdown { justify-items: stretch; }
+  .storage-settings .storage-breakdown > button { justify-self: start; }
+  .storage-settings .storage-categories { max-inline-size: none; }
+}

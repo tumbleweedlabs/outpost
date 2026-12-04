@@ -49,22 +49,30 @@ test('downloads POP3 mail into local folders, keeps it on the server by default,
   expect((await fakeMail.pop3Messages()).map((m) => m.subject).sort()).toEqual(['Cabin keys', 'Invoice ready']);
 
   // Settings → Mail: choose to delete mail from the server once Outpost has it.
-  await page.goto('/settings/mail');
-  const card = page.getByRole('list', { name: 'Connected Mail Accounts' }).getByRole('article', { name: 'Home POP' });
+  await page.goto(`/settings/mail/${account.id}`);
+  const card = page.getByRole('article', { name: 'Home POP' });
   await expect(card).toContainText('Incoming (POP3)');
   const retention = card.locator('details.mail-pop3-retention');
   await retention.locator('summary').click();
   await expect(retention.getByRole('radio', { name: 'Leave it on the server' })).toBeChecked();
   await expect(retention.getByRole('checkbox', { name: /when I empty Trash/ })).not.toBeChecked();
-  await retention.getByRole('radio', { name: 'Delete it from the server once downloaded' }).check();
-  await retention.getByRole('button', { name: 'Save' }).click();
+  // Typing a day count picks that choice, and Enter saves it.
+  await retention.getByLabel('Days to keep mail on the server').fill('7');
+  await retention.getByLabel('Days to keep mail on the server').press('Enter');
   await expect(retention.getByRole('status')).toHaveText('Saved');
-
+  await expect(retention.getByRole('button', { name: 'Save' })).toHaveCount(0);
   await page.reload();
   const reloaded = page
-    .getByRole('list', { name: 'Connected Mail Accounts' })
     .getByRole('article', { name: 'Home POP' })
     .locator('details.mail-pop3-retention');
+  await reloaded.locator('summary').click();
+  await expect(reloaded.getByRole('radio', { name: 'Delete it from the server after' })).toBeChecked();
+  await expect(reloaded.getByLabel('Days to keep mail on the server')).toHaveValue('7');
+
+  // A choice saves the moment it is picked.
+  await reloaded.getByRole('radio', { name: 'Delete it from the server once downloaded' }).check();
+  await expect(reloaded.getByRole('status')).toHaveText('Saved');
+  await page.reload();
   await reloaded.locator('summary').click();
   await expect(reloaded.getByRole('radio', { name: 'Delete it from the server once downloaded' })).toBeChecked();
 
