@@ -2,7 +2,8 @@ import { ContextMenu } from '@base-ui/react/context-menu';
 import { Ellipsis } from 'lucide-react';
 import { useRef, useState, type ReactNode } from 'react';
 import { IconButton } from '../components/ui/icon-button';
-import { Menu, MenuItem, MenuSeparator, MenuTrigger } from '../components/ui/menu';
+import { Check } from 'lucide-react';
+import { Menu, MenuItem, MenuRadioGroup, MenuRadioIndicator, MenuRadioItem, MenuSeparator, MenuTrigger } from '../components/ui/menu';
 
 /** What a note's ⋯ menu and right-click menu can do; a missing action leaves its item out. */
 export interface NoteMenuActions {
@@ -13,11 +14,26 @@ export interface NoteMenuActions {
   move?: () => void;
   showInDrive?: () => void;
   remove?: () => void;
+  /** Styled or Raw, offered in the menu where the toolbar has no room for them (a phone). */
+  mode?: { value: 'styled' | 'raw'; set: (mode: 'styled' | 'raw') => void };
 }
 
-export function NoteMenuItems({ actions }: { actions: NoteMenuActions }) {
-  const { pinned, pin, rename, duplicate, move, showInDrive, remove } = actions;
+/** The menu's items, under a muted line naming the note they act on. */
+export function NoteMenuItems({ title, actions }: { title?: string; actions: NoteMenuActions }) {
+  const { pinned, pin, rename, duplicate, move, showInDrive, remove, mode } = actions;
   return <>
+    {title && <div className="notes-menu-heading" aria-hidden="true"><bdi>{title}</bdi></div>}
+    {mode && <>
+      <MenuRadioGroup value={mode.value}>
+        {(['styled', 'raw'] as const).map((value) => (
+          <MenuRadioItem key={value} value={value} className="menu-item" closeOnClick onClick={() => mode.set(value)}>
+            <span className="menu-check"><MenuRadioIndicator><Check size={14} aria-hidden="true" /></MenuRadioIndicator></span>
+            {value === 'styled' ? 'Styled' : 'Raw Markdown'}
+          </MenuRadioItem>
+        ))}
+      </MenuRadioGroup>
+      <MenuSeparator className="menu-separator" />
+    </>}
     {pin && <MenuItem className="menu-item" onClick={pin}>{pinned ? 'Unpin' : 'Pin'}</MenuItem>}
     {rename && <MenuItem className="menu-item" onClick={rename}>Rename</MenuItem>}
     {duplicate && <MenuItem className="menu-item" onClick={duplicate}>Duplicate</MenuItem>}
@@ -56,7 +72,7 @@ export function NoteMenuButton({ title, actions, className, onOpenChange }: {
   return (
     <Menu side="bottom" label={label} onOpenChange={onOpenChange} finalFocus={finalFocus(() => true)}
       trigger={<MenuTrigger render={<IconButton icon={Ellipsis} label="More actions" aria-label={label} className={className} />} />}>
-      <NoteMenuItems actions={deferred!} />
+      <NoteMenuItems title={title} actions={deferred!} />
     </Menu>
   );
 }
@@ -71,9 +87,13 @@ export function NoteContextMenu({ actionsFor, children }: {
 }) {
   const [current, setCurrent] = useState<{ title: string; actions: NoteMenuActions }>();
   const rowLink = useRef<HTMLElement>(null);
+  const targetRow = useRef<HTMLElement>(null);
   const { deferred, finalFocus } = useRenameOnClose(current?.actions);
   return (
     <ContextMenu.Root onOpenChange={(open, details) => {
+      // The row the menu acts on stays marked until the menu closes.
+      targetRow.current?.removeAttribute('data-menu-target');
+      targetRow.current = null;
       if (!open) return;
       const target = details.event.target;
       const row = target instanceof Element ? target.closest<HTMLElement>('[data-note-id]') : null;
@@ -84,13 +104,15 @@ export function NoteContextMenu({ actionsFor, children }: {
       }
       setCurrent(found);
       rowLink.current = row?.querySelector('.notes-list-link') ?? null;
+      targetRow.current = row;
+      row?.setAttribute('data-menu-target', '');
     }}>
       <ContextMenu.Trigger className="notes-list-context">{children}</ContextMenu.Trigger>
       <ContextMenu.Portal>
         <ContextMenu.Positioner className="menu-positioner" sideOffset={4}>
           <ContextMenu.Popup className="menu-popup" aria-label={current ? `Actions for ${current.title}` : 'Note actions'}
             finalFocus={finalFocus(() => rowLink.current ?? true)}>
-            {deferred && <NoteMenuItems actions={deferred} />}
+            {deferred && <NoteMenuItems title={current?.title} actions={deferred} />}
           </ContextMenu.Popup>
         </ContextMenu.Positioner>
       </ContextMenu.Portal>

@@ -216,10 +216,10 @@ export function NoteSearchResultList({ userID, params, noteID, onSort, onClear }
           <li key={hit.id} className="notes-search-hit">
             <Link to="/notes/$noteId" params={{ noteId: hit.id }} search={params} className="notes-search-title"
               aria-current={hit.id === noteID ? 'page' : undefined}>
-              <bdi><HighlightedTextView value={hit.title_highlight} /></bdi>
+              <bdi><HighlightedTextView value={hit.title_highlight} markClassName="notes-search-mark" /></bdi>
             </Link>
-            <p className="notes-search-path"><bdi><HighlightedTextView value={hit.path_highlight} /></bdi></p>
-            {hit.snippet && <p className="notes-search-snippet"><bdi><HighlightedTextView value={hit.snippet} /></bdi></p>}
+            <p className="notes-search-path"><bdi><HighlightedTextView value={hit.path_highlight} markClassName="notes-search-mark" /></bdi></p>
+            {hit.snippet && <p className="notes-search-snippet"><bdi><HighlightedTextView value={hit.snippet} markClassName="notes-search-mark" /></bdi></p>}
           </li>
         ))}
       </ul>

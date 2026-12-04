@@ -8,24 +8,25 @@ import { EditorView } from '@codemirror/view';
 import { Bold, CaseSensitive, Check, Italic, Link2, ListChecks } from 'lucide-react';
 import { useLayoutEffect, useRef, type RefObject } from 'react';
 import { IconButton } from '../components/ui/icon-button';
-import { Menu, MenuRadioGroup, MenuRadioIndicator, MenuRadioItem, MenuTrigger } from '../components/ui/menu';
+import { Menu, MenuCheckboxIndicator, MenuCheckboxItem, MenuRadioGroup, MenuRadioIndicator, MenuRadioItem, MenuSeparator, MenuTrigger } from '../components/ui/menu';
 import { activeBlockStyle, blockStyles, formatSelection, inlineActive, insertLink, setBlockStyle, type BlockStyle } from './format-commands';
 import { installToolbarNavigation } from './styled-actions';
 
 export interface FormatState {
   bold: boolean;
   italic: boolean;
+  strike: boolean;
   block: BlockStyle;
 }
 
-export const emptyFormatState: FormatState = { bold: false, italic: false, block: 'body' };
+export const emptyFormatState: FormatState = { bold: false, italic: false, strike: false, block: 'body' };
 
 export function readFormatState(state: EditorState): FormatState {
-  return { bold: inlineActive(state, 'bold'), italic: inlineActive(state, 'italic'), block: activeBlockStyle(state) };
+  return { bold: inlineActive(state, 'bold'), italic: inlineActive(state, 'italic'), strike: inlineActive(state, 'strike'), block: activeBlockStyle(state) };
 }
 
 export function sameFormatState(a: FormatState, b: FormatState) {
-  return a.bold === b.bold && a.italic === b.italic && a.block === b.block;
+  return a.bold === b.bold && a.italic === b.italic && a.strike === b.strike && a.block === b.block;
 }
 
 const menuStyles: BlockStyle[] = ['title', 'heading', 'subheading', 'body', 'bullets', 'numbers', 'quote', 'code'];
@@ -69,6 +70,12 @@ export function FormatBar({ viewRef, active, disabled }: {
             </MenuRadioItem>
           ))}
         </MenuRadioGroup>
+        <MenuSeparator className="menu-separator" />
+        <MenuCheckboxItem checked={active.strike} className="menu-item notes-style-item" data-style="strike"
+          closeOnClick onClick={() => run(formatSelection('strike'))}>
+          <span className="menu-check"><MenuCheckboxIndicator><Check size={14} aria-hidden="true" /></MenuCheckboxIndicator></span>
+          <s>Strikethrough</s>
+        </MenuCheckboxItem>
       </Menu>
       <span role="separator" aria-orientation="vertical" className="notes-format-separator" />
       <IconButton icon={Bold} label="Bold" shortcut="mod+b" aria-pressed={active.bold} disabled={disabled}

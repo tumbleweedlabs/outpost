@@ -172,3 +172,64 @@ for (const mode of ['Styled', 'Raw'] as const) {
     await expect(page.locator('.ui-tooltip').filter({ hasText: 'Bold' })).toContainText(/Ctrl|⌘/);
   });
 }
+
+test('Styled mode hides Markdown markers beside the caret and draws list bullets, on a phone', async ({ page, context, origin, dataDir }) => {
+  const path = join(dataDir, 'storage', 'users', 'drive-smoke', 'Notes', 'Markers.md');
+  await writeFile(path, '- Ship the new **onboarding** flow\n1. Draft\n\nPlain\n');
+  await page.setViewportSize({ width: 390, height: 844 });
+  await post(context, origin, '/auth/login', { identifier: account.email, password: account.password });
+  await post(context, origin, '/drive/rescan');
+  await page.goto('/notes');
+  await page.getByRole('navigation', { name: 'Notes list' }).getByRole('link', { name: /^Markers/ }).click();
+  const editor = page.getByRole('textbox', { name: 'Note editor' });
+  const bar = page.getByRole('toolbar', { name: 'Formatting', exact: true });
+  const saved = () => readFile(path, 'utf8');
+  await expect(editor).toContainText('onboarding');
+
+  // A bullet glyph and the item's number stand in for `- ` and `1. `.
+  await expect(editor.locator('.cm-styled-bullet')).toHaveText('•');
+  await expect(editor.locator('.cm-styled-number')).toHaveText('1.');
+  await expect(editor).not.toContainText('- Ship');
+  await expect(editor).not.toContainText('**');
+
+  // The caret right after the bold word keeps the markers hidden.
+  const bold = editor.locator('.cm-styled-bold');
+  const box = (await bold.boundingBox())!;
+  await page.mouse.click(box.x + box.width - 1, box.y + box.height / 2);
+  await expect(bar.getByRole('button', { name: 'Bold' })).toHaveAttribute('aria-pressed', 'true');
+  await expect(editor).not.toContainText('**');
+
+  // Ctrl+B on, type, Ctrl+B off: no markers show at any step, and the file gets **text**.
+  await editor.press('ControlOrMeta+End');
+  await editor.press('ArrowUp');
+  await editor.press('End');
+  await page.keyboard.type(' ');
+  await editor.press('ControlOrMeta+b');
+  await expect(bar.getByRole('button', { name: 'Bold' })).toHaveAttribute('aria-pressed', 'true');
+  await expect(editor).not.toContainText('**');
+  await page.keyboard.type('bold');
+  await expect(editor).not.toContainText('**');
+  await editor.press('ControlOrMeta+b');
+  await page.keyboard.type(' after');
+  await expect.poll(saved).toBe('- Ship the new **onboarding** flow\n1. Draft\n\nPlain **bold** after\n');
+  await expect(editor).not.toContainText('**');
+  await expect(editor.locator('.cm-styled-bold').last()).toHaveText('bold');
+
+  // Backspace beside the hidden closing marks deletes the last visible letter.
+  for (let count = 0; count < 7; count++) await editor.press('Backspace');
+  await expect.poll(saved).toBe('- Ship the new **onboarding** flow\n1. Draft\n\nPlain **bol**\n');
+
+  // Strikethrough is in the Aa menu.
+  await editor.press('Home');
+  for (let count = 0; count < 5; count++) await editor.press('Shift+ArrowRight');
+  await bar.getByRole('button', { name: 'Text style' }).click();
+  await page.getByRole('menuitemcheckbox', { name: 'Strikethrough' }).click();
+  await expect.poll(saved).toBe('- Ship the new **onboarding** flow\n1. Draft\n\n~~Plain~~ **bol**\n');
+  await expect(editor).not.toContainText('~~');
+
+  // On a phone, Raw is in the note's ⋯ menu, and shows every marker.
+  await page.getByRole('button', { name: 'Actions for Markers' }).click();
+  await page.getByRole('menuitemradio', { name: 'Raw Markdown' }).click();
+  await expect(editor).toContainText('~~Plain~~ **bol**');
+  await expect(editor).toContainText('- Ship the new **onboarding** flow');
+});

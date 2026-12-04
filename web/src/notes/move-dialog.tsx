@@ -59,8 +59,8 @@ export async function moveNoteWithUndo({ note, destination, destinationName, aft
 
 /**
  * Picks where a note goes. It opens on the Notes folders with the note's
- * folder marked: click a folder, then Move (Enter or a double-click also
- * moves). New folder makes one in place and selects it. "Other location in
+ * folder marked and nothing picked: click a folder, then Move (Enter on the
+ * picked folder or a double-click also moves). New folder makes one in place and selects it. "Other location in
  * Drive…" swaps in the full Drive picker, the only way out of Notes.
  */
 export function NoteMoveDialog({ userID, note, close, move }: {
@@ -193,7 +193,10 @@ function MoveBranch({ folder, nav, top }: { folder: NoteFolder; nav: MoveTreeNav
   function onKeyDown(event: KeyboardEvent<HTMLInputElement>) {
     if (event.key === 'Enter') {
       event.preventDefault();
-      nav.confirm(folder);
+      // The dialog opens with nothing picked: Enter on a folder picks it, and
+      // Enter again moves the note there.
+      if (nav.selected === folder.id) nav.confirm(folder);
+      else if (!current && !nav.pending) nav.select(folder);
     } else if (event.key === 'ArrowRight' && !expanded && !empty) {
       event.preventDefault();
       nav.toggle(folder, true);
