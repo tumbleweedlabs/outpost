@@ -103,7 +103,11 @@ func TestParseRemoteSearchDropsControlCharacters(t *testing.T) {
 func TestParseRemoteSearchRejectsEmptyAndHugeQueries(t *testing.T) {
 	t.Parallel()
 	hyphenated := strings.TrimSuffix(strings.Repeat("word-", remoteSearchMaxTerms+1), "-")
-	for _, q := range []string{"", "!!!", "has:attachment", "account:Work in:anywhere", "-draft -from:bob", strings.Repeat("word ", remoteSearchMaxTerms+1), hyphenated} {
+	var withs strings.Builder
+	for i := range remoteSearchMaxTerms + 1 {
+		fmt.Fprintf(&withs, "with:p%d@example.test ", i)
+	}
+	for _, q := range []string{"", "!!!", "has:attachment", "account:Work in:anywhere", "-draft -from:bob", "-with:bob@example.test", strings.Repeat("word ", remoteSearchMaxTerms+1), hyphenated, withs.String()} {
 		if _, err := parseRemoteSearch(q, time.UTC); !errors.Is(err, ErrInvalidSearch) {
 			t.Errorf("parseRemoteSearch(%q) err = %v, want ErrInvalidSearch", q, err)
 		}

@@ -10,7 +10,8 @@ const shown = 5;
 /** A card with many addresses looks up its first few. */
 const looked = 3;
 
-const normal = (address: string) => address.trim().toLowerCase();
+/** Something that reads as an address: text on both sides of one @. */
+const addressLike = /^[^\s@"]+@[^\s@"]+$/;
 
 /**
  * RecentMail lists the last messages with a Contact, newest first: mail
@@ -20,19 +21,28 @@ const normal = (address: string) => address.trim().toLowerCase();
  */
 export function RecentMail({ userID, name, emails }: { userID: string; name: string; emails: string[] }) {
   const accounts = useMailAccounts(userID);
-  // Quotes would end the search phrase early; an address never needs them.
-  const addresses = [...new Set(emails.map((email) => normal(email).replaceAll('"', '')).filter(Boolean))].slice(0, looked);
+  // A malformed address would be searched as words, so only real-looking
+  // ones are asked for. Case is kept, since the server ignores it only for
+  // ASCII letters; duplicates are dropped ignoring case.
+  const byLower = new Map<string, string>();
+  for (const email of emails) {
+    const address = email.trim();
+    if (addressLike.test(address) && !byLower.has(address.toLowerCase())) byLower.set(address.toLowerCase(), address);
+  }
+  const addresses = [...byLower.values()].slice(0, looked);
   const enabled = !!accounts.data?.length;
   const timezone = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
   // with: matches the exact address as sender, To or Cc; repeating it finds
   // mail with any of them.
   const query = addresses.map((address) => `with:"${address}"`).join(' ');
+  // Drafts open in the composer, not by a link, so the card leaves them out.
+  const cardQuery = query + ' -in:drafts';
   const result = useQuery({
-    queryKey: ['mail', userID, 'search', 'contact', query],
+    queryKey: ['mail', userID, 'search', 'contact', cardQuery],
     enabled: enabled && addresses.length > 0,
     queryFn: async ({ signal }) =>
       requireData(await apiClient.GET('/api/v1/mail/search', {
-        params: { query: { q: query, limit: shown, timezone } }, signal,
+        params: { query: { q: cardQuery, limit: shown, timezone } }, signal,
       })),
   });
   if (!enabled || addresses.length === 0) return null;
