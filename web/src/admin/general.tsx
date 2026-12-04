@@ -75,7 +75,7 @@ export function General({ userID }: { userID: string }) {
         {publicURL && <SettingRow label="Address" testID="public-url-row" value={String(publicURL.value) || 'Not set'} managed={publicURL.managed_by_config} />}
         {loginMode && <SettingRow label="Sign-in method" value={loginModes[String(loginMode.value)] ?? String(loginMode.value)}
           managed={loginMode.managed_by_config}
-          action={!loginMode.managed_by_config && <Link className="secondary-button" to="/admin/sign-in">Change</Link>} />}
+          action={!loginMode.managed_by_config && <Link className="secondary-button" to="/admin/sign-in">Edit</Link>} />}
         {docs && <SettingRow label="API documentation" value={docs.value ? 'Published at /api/docs' : 'Off'} managed={docs.managed_by_config} />}
       </SettingRows>
 
