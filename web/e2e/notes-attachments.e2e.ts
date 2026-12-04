@@ -51,14 +51,14 @@ test('drops files into a custom Drive folder and inserts relative image and down
   await post(context, origin, '/auth/login', { identifier: account.email, password: account.password });
   await post(context, origin, '/drive/rescan');
   await page.goto('/settings/notes');
-  await page.getByLabel('Attachment destination').selectOption('custom');
+  await page.getByLabel('Save to').selectOption('custom');
   const picker = page.getByRole('dialog', { name: 'Choose attachment folder' });
   await picker.getByRole('button', { name: 'Files', exact: true }).click();
   await picker.getByRole('button', { name: 'Reports', exact: true }).click();
   await picker.getByRole('button', { name: 'Use this folder' }).click();
   await expect(picker).toHaveCount(0);
-  await page.getByLabel('Image link syntax').selectOption('markdown');
-  await expect(page.getByLabel('Image link syntax')).toHaveValue('markdown');
+  await page.getByLabel('Link style').selectOption('markdown');
+  await expect(page.getByLabel('Link style')).toHaveValue('markdown');
   await page.goto('/notes');
   await page.getByRole('link', { name: 'Drop', exact: true }).click();
 
@@ -85,8 +85,8 @@ test('drops files into a custom Drive folder and inserts relative image and down
   await expect(editor.getByRole('img', { name: 'Diagram (blue).png' })).toBeVisible();
 
   await page.goto('/settings/notes');
-  await page.getByLabel('Attachment destination').selectOption('same_folder');
-  await expect(page.getByLabel('Attachment destination')).toHaveValue('same_folder');
+  await page.getByLabel('Save to').selectOption('same_folder');
+  await expect(page.getByLabel('Save to')).toHaveValue('same_folder');
   await page.goto('/notes');
   await page.getByRole('link', { name: 'Drop', exact: true }).click();
   await editor.press('ControlOrMeta+End');

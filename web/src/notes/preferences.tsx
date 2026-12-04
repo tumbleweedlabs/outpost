@@ -41,6 +41,9 @@ export function useNotesPreferences(userID: string) {
     setLayout: (layout: NotesLayout) => save.mutate({ notes_layout: layout }),
     setSort: (sort: NotesSort) => save.mutate({ notes_sort: sort }),
     save: save.mutate,
+    /** When the last change saved, for a "Saved" mark; 0 before any. */
+    savedAt: save.isSuccess ? save.submittedAt : 0,
+    loaded: Boolean(preferences),
   };
 }
 
