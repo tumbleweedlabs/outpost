@@ -571,7 +571,7 @@ Use the Go version in `go.mod` and Node 26. From a ticket worktree, run:
 
 ```sh
 make preflight-setup   # first use and after web/package-lock.json changes
-make preflight         # both required CI jobs
+make preflight         # both required checks, on this machine
 ```
 
 On supported Linux hosts that need Chromium system libraries, run
@@ -590,10 +590,9 @@ changes with `-race -count=5 -shuffle=on`, and its changed Chromium files with
 `--repeat-each=3`, to catch flaky tests before handoff. What passes runs once
 more on a busy processor (`scripts/under-load`). It prints a summary
 and does nothing when no test changed. `make test-loaded` runs the whole Go
-suite and every Chromium scenario once on a busy processor; a spec or fixes
-branch gets one such run before its PR opens. `make test-check-new-tests` tests that
-script against throwaway repositories; `make preflight` runs it, and the
-required checks do not. `make oasdiff BASE=origin/master` checks the API for breaking changes (see
+suite and every Chromium scenario once on a busy processor, to chase a test
+that fails only on a loaded machine. `make test-check-new-tests` tests that
+script against throwaway repositories, as part of the `contract` check. `make oasdiff BASE=origin/master` checks the API for breaking changes (see
 "API contract").
 Run one browser/build invocation per worktree at a time. Use separate
 worktrees for simultaneous runs so binaries and diagnostic files stay isolated.
@@ -601,24 +600,51 @@ worktrees for simultaneous runs so binaries and diagnostic files stay isolated.
 `make test-smoke` builds the pure-Go binary with the production SPA and uses a
 fresh temporary data directory and loopback port for each smoke test. The smoke
 tests fail if Chromium requests another HTTP origin. Failed runs retain a trace and
-Outpost process logs in `web/test-results/`. The PR workflow runs these checks
-with Chromium.
+Outpost process logs in `web/test-results/`. The required `contract` check
+runs these with Chromium.
 
-The required `go` and `contract` checks cover these same `make` targets on
-GitHub-hosted runners for every pull request to `master`
-(`.github/workflows/ci.yml`). There the work is split into jobs that run side
-by side, and each required check passes only when every job behind it passed:
+### Required checks
 
-| Check      | Jobs behind it                                          | Run one locally                                  |
-| ---------- | ------------------------------------------------------- | ------------------------------------------------ |
-| `go`       | `go-vet`, `go-rest`, `go-app (1/4)` to `go-app (4/4)`   | `make ci-go-vet`, `make ci-go-rest`, `make ci-go-app SHARD=2/4` |
-| `contract` | `contract-checks`, `e2e (1/3)` to `e2e (3/3)`           | `make ci-contract-checks`, `make ci-e2e SHARD=2/3` |
+`master` requires the `go` and `contract` checks on every pull request. They
+run on this Mac, not on GitHub's runners, which bill every minute on this
+private repository. Push the branch, then run:
 
-`go-app` is `internal/app`, the slowest package, in four slices.
+```sh
+make ci-local                  # the pushed HEAD
+make ci-local COMMIT=<commit>  # any pushed commit
+```
+
+`scripts/ci-local` merges the commit with `origin/master` without touching
+any checkout, runs every job behind both checks in a Linux container, and
+posts `go` and `contract` as commit statuses on the commit, each green only
+when every job behind it passed. The container gives the tests a real Linux
+filesystem, as on a production server: source and temporary files stay
+inside it, and only the repository (read-only) and the log folder are shared
+with the Mac. The container image (`scripts/ci-local.Dockerfile`: Go, Node
+26, Chromium and its system libraries) is built on first use and again when
+the Dockerfile or the Go or Playwright version changes; it keeps the Node 26
+release that was newest when it was built. Docker must be running
+(`colima start --cpu 10 --memory 24`). `scripts/ci-local --no-post` runs
+the jobs and posts nothing. Each job's log is kept in
+`~/.cache/outpost-ci-local/<commit>-<time>/`, and the end of each failing
+job's log is printed.
+
+| Check      | Jobs behind it                                     | Run one by hand                                   |
+| ---------- | -------------------------------------------------- | ------------------------------------------------- |
+| `go`       | `go-vet`, `go-rest`, `go-app-1` to `go-app-6`      | `make ci-go-vet`, `make ci-go-rest`, `make ci-go-app SHARD=2/6` |
+| `contract` | `contract-checks`, `e2e`                           | `make ci-contract-checks`, `make ci-e2e`          |
+
+`.github/workflows/ci.yml` runs the same jobs on GitHub's runners when
+started by hand (`gh workflow run ci.yml --ref <branch>`, after merging
+`origin/master` into the branch), as a fallback for when this Mac can't, and
+posts the two statuses itself. There `internal/app` runs in four slices and the
+Chromium scenarios in three, each on its own runner.
+
+`go-app` is `internal/app`, the slowest package, in slices.
 `scripts/go-test-shard` lists the package's tests, sorts them by name and
 deals them out in turn, so a new test joins a slice with no list to keep.
-`make test-go-test-shard` checks that script. Playwright deals the scenario
-files out between the `e2e` slices the same way.
+`make test-go-test-shard` checks that script. On GitHub's runners Playwright
+deals the scenario files out between the `e2e` slices the same way.
 
 ## Notices, seeding and the load gate
 
