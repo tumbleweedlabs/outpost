@@ -206,6 +206,27 @@ export function TimeGrid({ days, events, today, format, busy, onEvent, selected,
   );
 }
 
+function onDayItems(events: ScheduleItem[], day: string) {
+  return events.filter((item) => item.firstDay <= day && item.lastDay >= day);
+}
+
+function eventCount(count: number) {
+  return count === 0 ? 'No events' : count === 1 ? '1 event' : count + ' events';
+}
+
+// On a phone a month day is too narrow for titles: a coloured bar per event,
+// up to three, then "+N". The picked day's events show in full below.
+function DayMarks({ items }: { items: ScheduleItem[] }) {
+  if (!items.length) return null;
+  const shown = items.length > 3 ? 2 : 3;
+  return (
+    <span className="calendar-month-marks" aria-hidden="true">
+      {items.slice(0, shown).map((item) => <span key={occurrenceKey(item)} className="calendar-month-mark" style={calendarColor(item.calendar.color)} />)}
+      {items.length > shown && <span className="calendar-month-more">+{items.length - shown}</span>}
+    </span>
+  );
+}
+
 export function MonthGrid({ days, events, today, format, busy, onEvent, selected, date, onDay, picked }: ScheduleProps & {
   date: string;
   onDay: (date: string) => void;
@@ -226,10 +247,11 @@ export function MonthGrid({ days, events, today, format, busy, onEvent, selected
           }}>
           <button className="calendar-date-button" type="button" aria-label={formatDate(day, { dateStyle: 'full' })}
             aria-current={day === today ? 'date' : undefined} aria-pressed={picked === undefined ? undefined : day === picked}
+            aria-description={picked === undefined ? undefined : eventCount(onDayItems(events, day).length)}
             onClick={() => onDay(day)}>{Number(day.slice(-2))}</button>
-          {events.filter((item) => item.firstDay <= day && item.lastDay >= day).map((item) => (
-            <EventButton key={occurrenceKey(item)} {...{ item, format, busy, onEvent, selected }} />
-          ))}
+          {picked === undefined
+            ? onDayItems(events, day).map((item) => <EventButton key={occurrenceKey(item)} {...{ item, format, busy, onEvent, selected }} />)
+            : <DayMarks items={onDayItems(events, day)} />}
         </div>
       ))}
     </div>

@@ -2,7 +2,7 @@ import { useDriveCapabilities } from '../drive/uploads';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link, useBlocker, useNavigate } from '@tanstack/react-router';
 import type { EditorView } from '@codemirror/view';
-import { AlertTriangle, ArrowLeft, Check, Copy, Folder, RotateCcw, Trash2 } from 'lucide-react';
+import { AlertTriangle, ArrowLeft, Check, ChevronLeft, Copy, Folder, RotateCcw, Trash2 } from 'lucide-react';
 import {
   lazy, Suspense, useCallback, useEffect, useEffectEvent, useId, useImperativeHandle, useRef, useState,
   type FormEvent, type KeyboardEvent, type RefObject,
@@ -60,6 +60,8 @@ export interface NoteEditorPaneProps {
   itemID: string;
   surface: 'notes' | 'drive';
   backFolder?: string;
+  /** On a phone, the way back to the list, named for it. */
+  back?: { label: string; onBack: () => void };
   autoFocusTitle?: boolean;
   onTitleFocused?: () => void;
   onOpen?: (note: NoteDocument) => void;
@@ -75,6 +77,7 @@ export function NoteEditorPane({
   itemID,
   surface,
   backFolder,
+  back,
   autoFocusTitle = false,
   onTitleFocused,
   onOpen,
@@ -377,6 +380,13 @@ export function NoteEditorPane({
   if (!doc || (missing && !recovering)) {
     return (
       <section className="work-surface notes-editor-surface" aria-label="Markdown editor">
+        {back && (
+          <div className="notes-drive-bar">
+            <button type="button" className="notes-phone-back" onClick={back.onBack}>
+              <ChevronLeft size={20} aria-hidden="true" /><span><span className="sr-only">Back to </span><bdi>{back.label}</bdi></span>
+            </button>
+          </div>
+        )}
         {surface === 'drive' && (
           <div className="notes-drive-bar">
             <Link to="/drive" search={{ folder: backFolder }} className="drive-back">
@@ -403,6 +413,11 @@ export function NoteEditorPane({
     <section className="work-surface notes-editor-surface" aria-label={doc.title} data-testid="note-editor-pane">
       <header className="notes-editor-header">
         <div className="notes-editor-meta">
+          {back && (
+            <button type="button" className="notes-phone-back" onClick={back.onBack}>
+              <ChevronLeft size={20} aria-hidden="true" /><span><span className="sr-only">Back to </span><bdi>{back.label}</bdi></span>
+            </button>
+          )}
           {surface === 'drive' && (
             <Link to="/drive" search={{ folder: backTarget }} className="notes-back-link">
               <ArrowLeft size={15} aria-hidden="true" />Back to folder
