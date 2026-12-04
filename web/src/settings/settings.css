@@ -94,6 +94,7 @@
   .mail-settings-section { @apply grid gap-3; }
   .settings-group-header { @apply flex flex-wrap items-center justify-between gap-2; }
   .settings-group-header > button { @apply inline-flex items-center gap-1.5; }
+  .settings-help { @apply max-w-prose text-sm; }
   .mail-settings-status:empty { display: none; }
   .mail-accounts-block { @apply grid gap-2; }
   .mail-accounts-block h3 { @apply flex items-center gap-1.5 text-base font-semibold tracking-tight; }

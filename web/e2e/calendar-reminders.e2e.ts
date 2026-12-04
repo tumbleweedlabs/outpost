@@ -93,7 +93,7 @@ test('edits Calendar alarms and links recurring toasts and desktop notifications
   const initialPoll = reminderPoll(page);
   await page.goto('/settings/notifications');
   await initialPoll;
-  await expect(page.getByText('Desktop notifications are off.')).toBeVisible();
+  await expect(page.getByRole('switch', { name: 'Desktop notifications' })).not.toBeChecked();
   const reminderTray = page.getByRole('region', { name: 'Due Calendar reminders' });
   await expect(reminderTray).toBeHidden();
   await advanceToReminder(page, 75_000);
@@ -113,8 +113,9 @@ test('edits Calendar alarms and links recurring toasts and desktop notifications
   await expect(details).toBeHidden();
 
   await page.goto('/settings/notifications');
-  await page.getByRole('button', { name: 'Enable desktop notifications' }).click();
-  await expect(page.getByText('Desktop notifications are on.')).toBeVisible();
+  const desktopSwitch = page.getByRole('region', { name: 'Calendar', exact: true }).getByRole('switch', { name: 'Desktop notifications' });
+  await desktopSwitch.click();
+  await expect(desktopSwitch).toBeChecked();
   expect(await notificationCounts(page)).toEqual({ prompts: 1, alerts: [] });
   await expect(reminderTray).toBeHidden();
   await page.getByRole('link', { name: 'Calendar', exact: true }).click();
@@ -144,9 +145,12 @@ test('edits Calendar alarms and links recurring toasts and desktop notifications
   await expect(reminderTray).toBeHidden();
   expect(await notificationCounts(page)).toEqual({ prompts: 0, alerts: [] });
   await page.goto('/settings/notifications');
-  await expect(page.getByText('Desktop notifications are on.')).toBeVisible();
-  await page.getByRole('button', { name: 'Disable desktop notifications' }).click();
-  await expect(page.getByRole('button', { name: 'Disable desktop notifications' })).toHaveCount(0);
+  await expect(desktopSwitch).toBeChecked();
+  await desktopSwitch.click();
+  await expect(desktopSwitch).not.toBeChecked();
+  await expect(page.getByRole('region', { name: 'Calendar', exact: true }).getByRole('status')).toHaveText('Saved');
+  await page.reload();
+  await expect(desktopSwitch).not.toBeChecked();
   expect(await notificationCounts(page)).toEqual({ prompts: 0, alerts: [] });
 });
 
@@ -163,14 +167,15 @@ for (const permission of ['denied', 'unsupported'] as const) {
     const initialPoll = reminderPoll(page);
     await page.goto('/settings/notifications');
     await initialPoll;
-    const enable = page.getByRole('button', { name: 'Enable desktop notifications' });
+    const enable = page.getByRole('switch', { name: 'Desktop notifications' });
     if (permission === 'denied') {
       await enable.click();
-      await expect(page.getByText('Desktop notifications are blocked in your browser’s site settings.')).toBeVisible();
+      await expect(enable).toHaveAccessibleDescription(/Blocked by the browser\. To allow it/);
     } else {
-      await expect(page.getByText('Desktop notifications are unavailable in this browser or connection.')).toBeVisible();
-      await expect(enable).toHaveCount(0);
+      await expect(enable).toHaveAccessibleDescription(/can’t show desktop notifications/);
     }
+    await expect(enable).toBeDisabled();
+    await expect(enable).not.toBeChecked();
     await advanceToReminder(page, 75_000);
     const tray = page.getByRole('region', { name: 'Due Calendar reminders' });
     await expect(tray.getByRole('link', { name: 'Water the plants' })).toBeVisible();
