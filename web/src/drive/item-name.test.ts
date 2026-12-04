@@ -4,7 +4,12 @@ import { nameKeepIndex } from './item-name';
 describe('nameKeepIndex', () => {
   it('keeps the extension and a few characters before it', () => {
     const name = 'Quarterly plan for the fiscal year.pdf';
-    expect(name.slice(nameKeepIndex(name, 'file'))).toBe('year.pdf');
+    expect(name.slice(nameKeepIndex(name, 'file'))).toBe(' year.pdf');
+  });
+
+  it('keeps a space at the cut with the end, so the words stay apart', () => {
+    const name = 'Budget 2027.xlsx';
+    expect(name.slice(nameKeepIndex(name, 'file'))).toBe(' 2027.xlsx');
   });
 
   it('keeps nothing for folders, dotfiles and names with no extension', () => {
