@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"os"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
@@ -20,6 +21,10 @@ import (
 )
 
 var errS3Condition = errors.New("S3 object changed before the write")
+
+// errS3Conflict is errS3Condition answered with 409 Conflict: the provider
+// names another operation on the key, where 412 names the condition.
+var errS3Conflict = fmt.Errorf("%w: the provider reported a conflicting operation", errS3Condition)
 
 // errS3MutationMismatch is errS3Condition found after an unconditional write:
 // the key no longer serves the version this write sent.
@@ -269,8 +274,11 @@ func (c *s3Client) doWrite(ctx context.Context, op string, build func() (*http.R
 	if resp.StatusCode == status {
 		return uncertain, nil
 	}
-	if resp.StatusCode == http.StatusPreconditionFailed || resp.StatusCode == http.StatusConflict {
+	switch resp.StatusCode {
+	case http.StatusPreconditionFailed:
 		return uncertain, errS3Condition
+	case http.StatusConflict:
+		return uncertain, errS3Conflict
 	}
 	return uncertain, parseS3Error(resp)
 }
@@ -527,38 +535,50 @@ func (m *s3Mutation) exactFileConflict(ctx context.Context, parent, name string,
 }
 
 func (m *s3Mutation) putFile(ctx context.Context, key string, src io.ReaderAt, size int64, match, mutation, contentType string) error {
+	client := m.client
 	if size > s3MaxPutSize {
-		if err := m.checkMultipartConditions(ctx); err != nil {
+		var err error
+		if client, err = m.largeUploadClient(ctx); err != nil {
 			return err
 		}
 	}
-	return m.client.putObject(ctx, key, src, size, match, mutation, contentType)
+	return client.putObject(ctx, key, src, size, match, mutation, contentType)
 }
 
-// checkMultipartConditions runs before an upload too large for one PUT. The
-// write check covers PutObject and DeleteObject, and a provider can honor
+// largeUploadClient returns the client for an upload too large for one PUT.
+// The write check covers PutObject and DeleteObject, and a provider can honor
 // conditions there and ignore them on CompleteMultipartUpload (iDrive e2).
-// Finding that puts the assignment's writes on the locked compare, this upload
-// included.
-func (m *s3Mutation) checkMultipartConditions(ctx context.Context) error {
-	if m.client.fallbackWrites() {
-		return nil
+// So the first such upload tests multipart completion, and finding a condition
+// ignored puts the assignment's writes on the locked compare.
+//
+// An upload that starts on the locked compare stays on it: the client returned
+// for it no longer follows the assignment's write check, which could otherwise
+// send this upload's completion with a condition nothing has tested.
+func (m *s3Mutation) largeUploadClient(ctx context.Context) (*s3Client, error) {
+	if !m.client.fallbackWrites() {
+		cleanupEnabled := m.target.permissions != s3Write
+		probe := m.target.objectKey(".outpost/multipart-write")
+		if cleanupEnabled {
+			probe = m.target.objectKey(".outpost/multipart-" + uuid.NewString())
+		}
+		err := m.client.verifyMultipartConditions(ctx, probe, cleanupEnabled)
+		if err == nil {
+			return m.client, nil
+		}
+		if !errors.Is(err, errS3ConditionIgnored) || m.client.mode == nil {
+			return nil, err
+		}
+		m.client.mode.Or(s3NoMultipartConditions)
+		if m.client.logger != nil {
+			m.client.logger.InfoContext(ctx, "S3 provider ignores conditions on multipart completion; using locked compare-and-write",
+				"endpoint", m.target.cfg.Endpoint, "bucket", m.target.cfg.Bucket, "prefix", m.target.prefix,
+				"condition_step", "complete_multipart", "condition_problem", "ignored", "condition_status", http.StatusOK)
+		}
 	}
-	cleanupEnabled := m.target.permissions != s3Write
-	probe := m.target.objectKey(".outpost/multipart-write")
-	if cleanupEnabled {
-		probe = m.target.objectKey(".outpost/multipart-" + uuid.NewString())
-	}
-	err := m.client.verifyMultipartConditions(ctx, probe, cleanupEnabled)
-	if !errors.Is(err, errS3ConditionIgnored) || m.client.mode == nil {
-		return err
-	}
-	m.client.mode.Or(s3NoMultipartConditions)
-	if m.client.logger != nil {
-		m.client.logger.InfoContext(ctx, "S3 provider ignores conditions on multipart completion; using locked compare-and-write",
-			"endpoint", m.target.cfg.Endpoint, "bucket", m.target.cfg.Bucket, "prefix", m.target.prefix)
-	}
-	return nil
+	locked := *m.client
+	locked.mode = new(atomic.Uint32)
+	locked.mode.Store(s3NoMultipartConditions)
+	return &locked, nil
 }
 
 // A transport failure can arrive after S3 committed the body. Our write token

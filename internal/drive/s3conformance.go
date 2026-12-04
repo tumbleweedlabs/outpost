@@ -40,12 +40,19 @@ const (
 // s3LockedCompare holds the bits that put writes on the locked compare.
 const s3LockedCompare = s3NoConditionalWrites | s3NoMultipartConditions
 
-// store saves a write check's result, keeps what an upload found, and
-// returns the two together.
+// store saves a write check's result and returns what is now held. It keeps
+// what an upload found. A check that did not verify writes says nothing about
+// conditions, so it also keeps the locked compare an earlier check found: a
+// write already under way must not go back to conditions the provider gets
+// wrong.
 func (c *s3WriteCheck) store(verified uint32) uint32 {
+	keep := s3NoMultipartConditions
+	if verified&s3VerifiedWrite == 0 {
+		keep = s3LockedCompare
+	}
 	for {
 		old := c.verified.Load()
-		kept := verified | old&s3NoMultipartConditions
+		kept := verified | old&keep
 		if c.verified.CompareAndSwap(old, kept) {
 			return kept
 		}
@@ -100,7 +107,9 @@ func (s *Service) s3VerifiedPermissions(ctx context.Context, target s3WorkspaceT
 	case target.permissions == s3Delete && errors.As(err, &failure) && failure.step.delete:
 		verified = s3VerifiedWrite
 	}
-	if verified != 0 && noConditions {
+	// A check that found a condition wrong and then failed still knows the
+	// provider gets conditions wrong.
+	if noConditions {
 		verified |= s3NoConditionalWrites
 	}
 	verified = check.store(verified)
@@ -349,6 +358,8 @@ func s3CheckError(step s3CheckStep, err error) *s3CheckFailure {
 		}
 	case errors.Is(err, errS3MutationMismatch), errors.Is(err, ErrNotFound):
 		failure.problem = s3CheckMetadata
+	case errors.Is(err, errS3Conflict):
+		failure.status = http.StatusConflict
 	case errors.Is(err, errS3Condition):
 		failure.status, failure.code = http.StatusPreconditionFailed, "PreconditionFailed"
 	}
@@ -366,19 +377,23 @@ func expectS3Refusal(step s3CheckStep, err error) error {
 		return nil
 	}
 	if err == nil {
-		return s3CheckMismatch(step, s3CheckIgnored, "request succeeded")
+		failure := &s3CheckFailure{step: step, problem: s3CheckIgnored, status: http.StatusOK, cause: errors.New("request succeeded")}
+		if step.delete {
+			failure.status = http.StatusNoContent
+		}
+		return failure
 	}
 	return s3CheckError(step, err)
 }
 
 // s3CheckWriteError explains a failed write that named etag as the object's
-// current version. A refusal is the provider's mistake when the key still
-// serves that version, and another writer's change when it does not. With the
-// locked compare Outpost made the comparison itself, so it is never the
-// provider's.
+// current version. A 412 is the provider's mistake when the key still serves
+// that version, and another writer's change when it does not. A 409 names
+// another operation on the key, which is no mistake. With the locked compare
+// Outpost made the comparison itself, so a refusal is never the provider's.
 func s3CheckWriteError(ctx context.Context, client *s3Client, step s3CheckStep, key, etag string, err error) error {
 	failure := s3CheckError(step, err)
-	if !errors.Is(err, errS3Condition) || client.fallbackWrites() {
+	if !errors.Is(err, errS3Condition) || errors.Is(err, errS3Conflict) || client.fallbackWrites() {
 		return failure
 	}
 	if meta, headErr := client.HeadObject(ctx, key); headErr == nil && meta.ETag == etag {

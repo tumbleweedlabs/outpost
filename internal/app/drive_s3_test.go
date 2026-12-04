@@ -1307,7 +1307,8 @@ func TestDriveS3IgnoredWriteConditionsUseTheLockedCompare(t *testing.T) {
 		t.Fatalf("endpoint that ignores conditions was not made writable through the locked compare: %s", raw)
 	}
 	if logs := f.ti.Logs.String(); !strings.Contains(logs, "S3 provider gets conditional writes wrong") ||
-		!strings.Contains(logs, `"condition_step":"refuse_create_over_existing"`) || !strings.Contains(logs, `"condition_problem":"ignored"`) {
+		!strings.Contains(logs, `"condition_step":"refuse_create_over_existing"`) || !strings.Contains(logs, `"condition_problem":"ignored"`) ||
+		!strings.Contains(logs, `"condition_status":200`) {
 		t.Fatalf("server log does not record the step that put writes on the locked compare:\n%s", logs)
 	}
 	if data, _ := s3.Object(bucket, "ws/Existing.md"); string(data) != "keep" {
