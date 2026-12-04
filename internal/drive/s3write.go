@@ -199,10 +199,11 @@ func (c *s3Client) deleteObject(ctx context.Context, key, match string) error {
 	return err
 }
 
-// fallbackWrites reports whether the assignment's last write check found a
-// provider that refuses conditional writes with 501 NotImplemented.
+// fallbackWrites reports whether the provider gets conditional writes wrong,
+// as the assignment's last write check or an upload found, so writes use the
+// locked compare.
 func (c *s3Client) fallbackWrites() bool {
-	return c.mode != nil && c.mode.Load()&s3NoConditionalWrites != 0
+	return c.mode != nil && c.mode.Load()&s3LockedCompare != 0
 }
 
 func (c *s3Client) lockKey(ctx context.Context, key string) (func(), error) {
@@ -526,17 +527,38 @@ func (m *s3Mutation) exactFileConflict(ctx context.Context, parent, name string,
 }
 
 func (m *s3Mutation) putFile(ctx context.Context, key string, src io.ReaderAt, size int64, match, mutation, contentType string) error {
-	if size > s3MaxPutSize && !m.client.fallbackWrites() {
-		cleanupEnabled := m.target.permissions != s3Write
-		probe := m.target.objectKey(".outpost/multipart-write")
-		if cleanupEnabled {
-			probe = m.target.objectKey(".outpost/multipart-" + uuid.NewString())
-		}
-		if err := m.client.verifyMultipartConditions(ctx, probe, cleanupEnabled); err != nil {
+	if size > s3MaxPutSize {
+		if err := m.checkMultipartConditions(ctx); err != nil {
 			return err
 		}
 	}
 	return m.client.putObject(ctx, key, src, size, match, mutation, contentType)
+}
+
+// checkMultipartConditions runs before an upload too large for one PUT. The
+// write check covers PutObject and DeleteObject, and a provider can honor
+// conditions there and ignore them on CompleteMultipartUpload (iDrive e2).
+// Finding that puts the assignment's writes on the locked compare, this upload
+// included.
+func (m *s3Mutation) checkMultipartConditions(ctx context.Context) error {
+	if m.client.fallbackWrites() {
+		return nil
+	}
+	cleanupEnabled := m.target.permissions != s3Write
+	probe := m.target.objectKey(".outpost/multipart-write")
+	if cleanupEnabled {
+		probe = m.target.objectKey(".outpost/multipart-" + uuid.NewString())
+	}
+	err := m.client.verifyMultipartConditions(ctx, probe, cleanupEnabled)
+	if !errors.Is(err, errS3ConditionIgnored) || m.client.mode == nil {
+		return err
+	}
+	m.client.mode.Or(s3NoMultipartConditions)
+	if m.client.logger != nil {
+		m.client.logger.InfoContext(ctx, "S3 provider ignores conditions on multipart completion; using locked compare-and-write",
+			"endpoint", m.target.cfg.Endpoint, "bucket", m.target.cfg.Bucket, "prefix", m.target.prefix)
+	}
+	return nil
 }
 
 // A transport failure can arrive after S3 committed the body. Our write token
