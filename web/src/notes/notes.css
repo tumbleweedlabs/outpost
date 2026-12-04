@@ -87,6 +87,22 @@
     color: var(--accent-text);
   }
 
+  .notes-folder-menu {
+    @apply size-7 shrink-0;
+    color: var(--text-muted);
+  }
+
+  /* With a mouse, a folder's ⋯ waits for hover or focus. Touch keeps it visible. */
+  @media (hover: hover) {
+    .notes-folder-row:not(:hover, :focus-within) .notes-folder-menu:not([data-popup-open]) {
+      opacity: 0;
+    }
+  }
+
+  .notes-rename-folder {
+    @apply flex-1 px-0;
+  }
+
   .notes-folder-disclosure {
     @apply grid size-6 shrink-0 place-items-center rounded;
     color: var(--text-muted);

@@ -4,7 +4,6 @@ import { AlertTriangle, CalendarSync, ChevronDown, ChevronLeft, ChevronRight, Ke
 import { useEffect, useId, useRef, useState } from 'react';
 import { ActionError, Field, submit, useAction, value } from '../account/controls';
 import { CopyValue } from '../account/secret';
-import { useStepUp } from '../account/step-up';
 import { apiClient } from '../api/client';
 import { APIError, checkResponse, requireData } from '../api/result';
 import type { components } from '../api/schema';
@@ -16,7 +15,7 @@ import { showToast } from '../components/ui/toast';
 import { newIdempotencyKey } from '../notes/api';
 import { CreateAppPasswordDialog } from './app-passwords';
 import {
-  AccountCollections, AccountStatusNotes, accountKinds, ConflictPolicy, ConnectAccountForm, OAuthApplications, oauthReturnNotice, refreshSynced, useOAuthReturn,
+  AccountCollections, AccountStatusNotes, accountKinds, ConflictPolicy, ConnectAccountForm, oauthReturnNotice, refreshSynced, useOAuthReturn,
 } from './sync-accounts';
 import '../calendar/calendar.css';
 import './settings.css';
@@ -25,7 +24,6 @@ import './sync-dav.css';
 const connectionsPath = '/api/v1/sync/connections' as const;
 const feedPath = '/api/v1/sync/connections/calendar-feed' as const;
 const disconnectPath = '/api/v1/sync/connections/{id}/disconnect' as const;
-const syncSettingsPath = '/api/v1/admin/settings/sync' as const;
 
 type Connection = components['schemas']['SyncConnectionResource'];
 
@@ -193,12 +191,10 @@ export function SyncDAVSettings({ userID, admin }: { userID: string; admin: bool
       </>}
     </section>
     <UseOnOtherDevices userID={userID} />
-    {admin && <details className="settings-group sync-admin" data-testid="sync-admin">
-      <summary>Instance settings <span className="muted">· Admins only</span></summary>
-      <p className="muted">These apply to every User on this Instance.</p>
-      <SyncProviderDefaults userID={userID} />
-      <OAuthApplications userID={userID} />
-    </details>}
+    {admin && <p className="muted sync-admin-link" data-testid="sync-admin-link">
+      Provider sign-in and how often Outpost checks for changes are in{' '}
+      <Link to="/admin/connected-accounts">Admin → Connected accounts &amp; sync</Link>.
+    </p>}
     {adding === 'account' && <Sheet title="Add account" testID="sync-add-account" finalFocus={addButton}
       close={() => setAdding(undefined)}>
       <ConnectAccountForm userID={userID} grant={returned.grant} grantProvider={returned.provider} connected={(name) => {
@@ -467,89 +463,4 @@ function DisconnectDialog({ connection, userID, close, disconnected }: {
       </div>
     </form>
   </dialog>;
-}
-
-function SyncProviderDefaults({ userID }: { userID: string }) {
-  const client = useQueryClient();
-  const action = useAction();
-  const stepUp = useStepUp();
-  const [saved, setSaved] = useState(false);
-  const queryKey = ['admin', 'sync', userID];
-  const settings = useQuery({
-    queryKey,
-    queryFn: async ({ signal }) => requireData(await apiClient.GET(syncSettingsPath, { signal })),
-  });
-  const current = settings.data;
-  return <section className="settings-group" aria-labelledby="sync-defaults-title">
-    <h3 id="sync-defaults-title">Instance sync settings</h3>
-    {settings.isPending && <p role="status">Loading sync settings…</p>}
-    {settings.isError && <p role="alert">Could not load Instance sync settings.</p>}
-    {current && <form className="account-form" method="post" action={syncSettingsPath} aria-labelledby="sync-defaults-title"
-      key={current.etag} onSubmit={submit((form, element) => {
-        const webhooks = element.elements.namedItem('google_webhooks');
-        setSaved(false);
-        void action.run(() => stepUp(async () => {
-          let updated: typeof current;
-          try {
-            updated = requireData(await apiClient.PUT(syncSettingsPath, {
-              params: { header: { 'If-Match': current.etag } },
-              body: {
-                feed_poll_minutes: Number(value(form, 'feed_poll_minutes')),
-                active_poll_minutes: Number(value(form, 'active_poll_minutes')),
-                idle_poll_minutes: Number(value(form, 'idle_poll_minutes')),
-                private_origins: value(form, 'private_origins').split(/\r?\n/).map((line) => line.trim()).filter(Boolean),
-                // A disabled box is left out, which keeps the stored value.
-                ...(webhooks instanceof HTMLInputElement && !webhooks.disabled ? { google_webhooks: webhooks.checked } : {}),
-              },
-            }));
-          } catch (error) {
-            if (error instanceof APIError && error.status === 412) await settings.refetch();
-            throw error;
-          }
-          client.setQueryData(queryKey, updated);
-          setSaved(true);
-        }));
-      })}>
-      <fieldset className="account-form" disabled={action.pending}>
-        <legend className="sr-only">Provider defaults</legend>
-        <Field label="Feed polling interval (minutes)" name="feed_poll_minutes" type="number" min={5} max={1440}
-          required defaultValue={current.feed_poll_minutes} />
-        <Field label="Account polling while a User has Outpost open (minutes)" name="active_poll_minutes" type="number"
-          min={1} max={60} required defaultValue={current.active_poll_minutes} />
-        <Field label="Account polling while a User is away (minutes)" name="idle_poll_minutes" type="number"
-          min={5} max={240} required defaultValue={current.idle_poll_minutes} />
-        <label className="account-field">Approved private origins
-          <small>One named HTTP(S) origin per line, including its port if needed.</small>
-          <textarea name="private_origins" rows={4} defaultValue={(current.private_origins ?? []).join('\n')}
-            autoCorrect="off" autoCapitalize="none" spellCheck={false} />
-        </label>
-        <GoogleWebhooksField settings={current} />
-        <button className="primary-button" type="submit">Save sync settings</button>
-      </fieldset>
-      <ActionError error={action.error} />
-      <p role="status">{saved ? 'Sync settings saved.' : ''}</p>
-    </form>}
-  </section>;
-}
-
-type SyncSettings = components['schemas']['SyncProviderSettingsOutputBody'];
-
-/** The opt-in for Google Calendar notifications, disabled with the reason
- * when Google cannot reach this Instance. */
-function GoogleWebhooksField({ settings }: { settings: SyncSettings }) {
-  const hintID = useId();
-  // Turning webhooks off stays possible after the public URL changed.
-  const locked = !settings.google_webhooks_available && !settings.google_webhooks;
-  return <div className="account-field">
-    <label className="check-field">
-      <input type="checkbox" name="google_webhooks" defaultChecked={settings.google_webhooks} disabled={locked}
-        aria-describedby={hintID} />
-      {' '}Instant updates from Google Calendar
-    </label>
-    <small id={hintID}>
-      {settings.google_webhooks_available
-        ? <>Google tells Outpost when a Calendar changes, at {settings.google_webhook_url}. Outpost still checks on the polling schedule above.</>
-        : <>Can&apos;t be turned on: {settings.google_webhooks_unavailable_reason} Google accounts keep checking on the polling schedule above.</>}
-    </small>
-  </div>;
 }
