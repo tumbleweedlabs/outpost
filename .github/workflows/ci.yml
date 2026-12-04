@@ -1,15 +1,16 @@
 name: CI
 
-# The two required checks, go and contract, run on every PR to master: when
-# it opens and on each push to it (ADR-0024). Each is a short job that passes
-# only when every job behind it passed: the work itself runs side by side on
-# several runners, so a PR waits for the slowest slice instead of the sum. GitHub tests the PR merged with
-# master as master stood when the run started. Pushing to a spec branch runs
-# nothing. workflow_dispatch runs the same jobs on any branch by hand; GitHub
-# leaves those runs out of a PR's required checks.
+# The jobs behind the two required checks, go and contract. They normally run
+# on the Mac in a Linux container (scripts/ci-local, `make ci-local`), which
+# posts go and contract on the PR's commit; GitHub bills every minute on its
+# runners. This workflow is the fallback for when the Mac can't run them:
+# start it by hand on the PR's branch (gh workflow run ci.yml --ref <branch>)
+# after merging origin/master into it, because a dispatched run tests the
+# branch as it is. Its go and contract jobs each pass only when every job
+# behind it passed, and post-statuses posts both as commit statuses on the
+# branch's head commit: GitHub leaves a dispatched run's own jobs out of the
+# ruleset's required checks.
 on:
-  pull_request:
-    branches: [master]
   workflow_dispatch:
 
 # A newer push to the same PR supersedes the previous run.
@@ -195,3 +196,30 @@ jobs:
           green=$(printf '%s\n' "$jobs" | grep -c '^success ' || true)
           total=$(printf '%s\n' "$jobs" | grep -c . || true)
           [ "$green" -eq "$EXPECTED" ] && [ "$total" -eq "$EXPECTED" ]
+
+  # Posts go and contract as commit statuses, which is what the ruleset
+  # counts (scripts/ci-local posts the same two).
+  post-statuses:
+    if: ${{ always() }}
+    needs: [go, contract]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      statuses: write
+    steps:
+      - name: Post go and contract
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GO_RESULT: ${{ needs.go.result }}
+          CONTRACT_RESULT: ${{ needs.contract.result }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          post() {
+            state=failure
+            [ "$2" = success ] && state=success
+            gh api --method POST "repos/$GITHUB_REPOSITORY/statuses/$GITHUB_SHA" --silent \
+              -f context="$1" -f state="$state" -f target_url="$RUN_URL" \
+              -f description="GitHub runners: $2"
+          }
+          post go "$GO_RESULT"
+          post contract "$CONTRACT_RESULT"
