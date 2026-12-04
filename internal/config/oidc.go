@@ -72,6 +72,37 @@ func (o OIDCSettings) validate() error {
 	return nil
 }
 
+// OIDCAwaitingTestKey is the instance_settings row an Admin's change to the
+// provider sets and a successful Admin test sign-in deletes. It is internal
+// state, not a setting: no environment variable or config file can set it.
+const OIDCAwaitingTestKey = "auth.oidc.awaiting_test"
+
+// OIDCConfigured reports whether a provider is named, whatever the login mode.
+// An Admin can run a test sign-in against it before anyone else sees it.
+func (c *Config) OIDCConfigured() bool {
+	return c.OIDC.Issuer != "" && c.OIDC.ClientID != ""
+}
+
+// OIDCAwaitingTest reports whether the provider changed in Admin since the
+// last successful Admin test sign-in.
+func (c *Config) OIDCAwaitingTest() bool {
+	return c.oidcAwaitingTest
+}
+
+// WithOIDCAwaitingTest returns a copy of c with the test record set.
+func (c *Config) WithOIDCAwaitingTest(awaiting bool) *Config {
+	next := *c
+	next.oidcAwaitingTest = awaiting
+	return &next
+}
+
+// OIDCEnabled reports whether people can sign in with the provider: the login
+// mode allows it and no untested provider change is waiting. With passwords
+// off (oidc_only) the provider stays available even when untested, since
+// hiding it would lock everyone out.
 func (c *Config) OIDCEnabled() bool {
-	return c.AuthLoginMode != "built_in" && c.OIDC.Issuer != "" && c.OIDC.ClientID != ""
+	if c.AuthLoginMode == "built_in" || !c.OIDCConfigured() {
+		return false
+	}
+	return !c.oidcAwaitingTest || c.AuthLoginMode == "oidc_only"
 }

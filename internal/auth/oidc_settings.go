@@ -43,6 +43,7 @@ type OIDCSettingsView struct {
 	RPInitiatedLogout bool     `json:"rp_initiated_logout"`
 	ManagedFields     []string `json:"managed_fields"`
 	RedirectURI       string   `json:"redirect_uri"`
+	AwaitingTest      bool     `json:"awaiting_test" doc:"The provider changed in Admin since the last successful Admin test sign-in. Until a test passes, the sign-in page shows no single sign-on button, unless passwords are off (oidc_only)."`
 }
 
 func OIDCSettings(cfg *config.Config) OIDCSettingsView {
@@ -63,7 +64,7 @@ func OIDCSettings(cfg *config.Config) OIDCSettingsView {
 		DisplayName: o.DisplayName, AutoLinkEmail: o.AutoLinkEmail, JITProvisioning: o.JITProvisioning,
 		AllowedGroups: append([]string{}, o.AllowedGroups...), AdminGroups: append([]string{}, o.AdminGroups...),
 		SyncAdminGroups: o.SyncAdminGroups, RPInitiatedLogout: o.RPInitiatedLogout, ManagedFields: managed,
-		RedirectURI: cfg.PublicURL + OIDCCallbackPath,
+		RedirectURI: cfg.PublicURL + OIDCCallbackPath, AwaitingTest: cfg.OIDCAwaitingTest(),
 	}
 }
 
@@ -100,10 +101,20 @@ func (s *Service) UpdateOIDCSettings(ctx context.Context, p *authctx.Principal, 
 		(current.OIDC.Issuer != next.OIDC.Issuer || current.OIDC.ClientID != next.OIDC.ClientID) {
 		return OIDCSettingsView{}, fmt.Errorf("%w: explicitly replace or clear the client secret when changing its issuer or client ID", ErrValidation)
 	}
-	if next.AuthLoginMode != "built_in" && !next.OIDCEnabled() {
+	if next.AuthLoginMode != "built_in" && !next.OIDCConfigured() {
 		return OIDCSettingsView{}, fmt.Errorf("%w: an issuer and client ID are required to enable OIDC", ErrValidation)
 	}
-	if next.OIDCEnabled() && (!current.OIDCEnabled() || current.OIDC.Issuer != next.OIDC.Issuer) {
+	// A new provider, or turning single sign-on on, waits for an Admin test
+	// sign-in before anyone sees the button.
+	awaitTest := next.OIDCConfigured() && (oidcProviderChanged(current, next, patch) ||
+		(current.AuthLoginMode == "built_in" && next.AuthLoginMode != "built_in"))
+	if awaitTest {
+		next = next.WithOIDCAwaitingTest(true)
+	}
+	if next.AuthLoginMode == "oidc_only" && current.AuthLoginMode != "oidc_only" && next.OIDCAwaitingTest() {
+		return OIDCSettingsView{}, fmt.Errorf("%w: a test sign-in must pass before password sign-in can be turned off", ErrValidation)
+	}
+	if next.OIDCConfigured() && (!current.OIDCConfigured() || current.OIDC.Issuer != next.OIDC.Issuer) {
 		if _, err := s.discoverOIDC(ctx, next.OIDC.Issuer); err != nil {
 			return OIDCSettingsView{}, err
 		}
@@ -125,6 +136,11 @@ func (s *Service) UpdateOIDCSettings(ctx context.Context, p *authctx.Principal, 
 			return nil
 		}
 		now := db.FormatTime(s.clock.Now())
+		if awaitTest {
+			if err := q.UpsertSetting(ctx, sqlcgen.UpsertSettingParams{Key: config.OIDCAwaitingTestKey, Value: "true", UpdatedAt: now}); err != nil {
+				return err
+			}
+		}
 		for key, value := range changes {
 			if err := q.UpsertSetting(ctx, sqlcgen.UpsertSettingParams{Key: key, Value: value, UpdatedAt: now}); err != nil {
 				return err
@@ -140,6 +156,13 @@ func (s *Service) UpdateOIDCSettings(ctx context.Context, p *authctx.Principal, 
 	}
 	s.applyConfig(next)
 	return OIDCSettings(next), nil
+}
+
+// oidcProviderChanged reports whether a patch changes what decides that the
+// provider works: its issuer, client ID or client secret.
+func oidcProviderChanged(current, next *config.Config, patch OIDCSettingsPatch) bool {
+	return current.OIDC.Issuer != next.OIDC.Issuer || current.OIDC.ClientID != next.OIDC.ClientID ||
+		(patch.ClientSecret != nil && (*patch.ClientSecret != "" || current.OIDC.ClientSecret != ""))
 }
 
 func (p OIDCSettingsPatch) changes() (map[string]string, error) {

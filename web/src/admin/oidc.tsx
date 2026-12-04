@@ -3,9 +3,12 @@
  * steps (callback URL → provider details → test sign-in → how people sign
  * in), and a status card when it is on.
  *
- * A test sign-in links the admin's own provider account (or re-checks it when
- * already linked). "Single sign-on only" is offered once that link exists; the
- * server refuses it too until an active admin is linked to the issuer.
+ * Saving the provider shows nobody anything. The admin's test sign-in links
+ * their own provider account and, when it passes, the server puts the
+ * "Sign in with …" button on the sign-in page. Changing the issuer, client ID
+ * or secret hides the button again until the next passing test (unless
+ * passwords are off, where hiding it would lock everyone out). "Single sign-on
+ * only" is offered only after a passing test; the server refuses it otherwise.
  */
 import { useQuery, useQueryClient, useSuspenseQuery } from '@tanstack/react-query';
 import { AlertTriangle, KeyRound } from 'lucide-react';
@@ -31,6 +34,14 @@ const lockText = 'Managed by config';
 const text = { autoComplete: 'off', autoCorrect: 'off', autoCapitalize: 'none', spellCheck: false } as const;
 /** The address a test sign-in returns to, and what it means. */
 const returnParam = 'sso';
+/** Added by the server when a test sign-in fails, with a short reason. */
+const failedParam = 'sso_error';
+const failures: Record<string, string> = {
+  denied: 'Your provider account isn’t in a group that’s allowed to sign in. Check “Who can sign in”.',
+  conflict: 'That provider account is already linked to someone else in Outpost, or yours is linked to another provider account.',
+  provider: 'Outpost couldn’t check the sign-in with your provider. Check the issuer URL, client ID and client secret.',
+  failed: 'The sign-in didn’t finish. Try again.',
+};
 
 const toggles = [
   ['jit_provisioning', 'Create an Outpost account the first time someone signs in'],
@@ -52,22 +63,35 @@ export function OIDC({ userID }: { userID: string }) {
   });
   const linked = Boolean(settings.issuer && identities.data?.items?.some((identity) => identity.issuer === settings.issuer));
   const on = settings.login_mode !== 'built_in';
+  const configured = Boolean(settings.issuer && settings.client_id);
+  /** The provider passed a test since it last changed, and single sign-on is on. */
+  const tested = on && !settings.awaiting_test;
   const locked = (key: string) => Boolean(settings.managed_fields?.includes(key));
   const [step, setStep] = useState<Step>();
+  const [testFailure, setTestFailure] = useState<string>();
   const [turningOff, setTurningOff] = useState(false);
   const test = useAction();
   const provider = settings.display_name || 'your provider';
 
-  // Back from a test sign-in: continue setup, or just say it worked.
+  // Back from a test sign-in: continue setup, or say how it went.
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
     const back = params.get(returnParam);
+    const failed = params.get(failedParam);
     if (!back) return;
     params.delete(returnParam);
+    params.delete(failedParam);
     const rest = params.toString();
     window.history.replaceState(window.history.state, '', window.location.pathname + (rest ? '?' + rest : ''));
-    if (back === 'setup') setStep('choose');
-    else showToast({ message: 'Test sign-in worked' });
+    const failure = failed ? failures[failed] ?? failures.failed : undefined;
+    if (back === 'setup') {
+      setTestFailure(failure);
+      setStep(failure ? 'test' : 'choose');
+    } else if (failure) {
+      showToast({ message: 'Test sign-in didn’t work. ' + failure });
+    } else {
+      showToast({ message: 'Test sign-in worked' });
+    }
   }, []);
 
   const save = (patch: Patch) => stepUp(async () => {
@@ -80,10 +104,7 @@ export function OIDC({ userID }: { userID: string }) {
 
   const startTest = (back: 'setup' | 'tested') => stepUp(async () => {
     const next = `/admin/sign-in?${returnParam}=${back}`;
-    // Linking proves the provider works; once linked, a fresh provider sign-in re-checks it.
-    const result = linked
-      ? requireData(await apiClient.POST('/api/v1/auth/oidc/step-up', { params: { query: { next } } }))
-      : requireData(await apiClient.POST('/api/v1/me/oidc/link', { params: { query: { next } } }));
+    const result = requireData(await apiClient.POST('/api/v1/admin/settings/oidc/test', { params: { query: { next } } }));
     followProvider(result.authorization_url);
   });
 
@@ -97,18 +118,28 @@ export function OIDC({ userID }: { userID: string }) {
           <div>
             <p>Let people sign in to Outpost with an account they already have, from a provider such as Google Workspace,
               Microsoft Entra ID, Authentik or Keycloak. Password sign-in keeps working until you decide otherwise.</p>
+            {configured && !locked('login_mode') && (
+              <p className="muted" data-testid="admin-oidc-unfinished">Setup isn’t finished. Nobody sees a single sign-on
+                button until your test sign-in works.</p>
+            )}
             {locked('login_mode')
               ? <p className="muted">{lockText}</p>
-              : <button type="button" className="primary-button" onClick={() => setStep('callback')}>Set up</button>}
+              : configured
+                ? <button type="button" className="primary-button" onClick={() => setStep('test')}>Continue setup</button>
+                : <button type="button" className="primary-button" onClick={() => setStep('callback')}>Set up</button>}
           </div>
         </div>
       ) : (
         <StatusCard testID="admin-oidc-status" title={`Signing in with ${provider}`}
-          tone={linked ? 'ok' : 'neutral'}
+          tone={tested ? 'ok' : 'neutral'}
           lines={[
             settings.login_mode === 'oidc_only' ? 'Single sign-on only. Passwords are off.' : 'Password sign-in also works.',
             groups ? `${groups} ${groups === 1 ? 'group' : 'groups'} allowed` : 'Anyone your provider lets in',
-            linked ? 'Your account is linked and tested.' : 'Not tested yet. Do a test sign-in.',
+            tested
+              ? linked ? 'Tested. Your account is linked.' : 'Tested.'
+              : settings.login_mode === 'oidc_only'
+                ? 'Changed since the last test. Do a test sign-in.'
+                : 'Not tested since the last change. The sign-in button stays hidden until a test sign-in works.',
           ]}
           managed={locked('login_mode')}
           actions={<>
@@ -122,8 +153,9 @@ export function OIDC({ userID }: { userID: string }) {
       )}
 
       {step && (
-        <SetupDialog settings={settings} step={step} setStep={setStep} linked={linked} locked={locked}
-          save={save} startTest={() => startTest('setup')} close={() => setStep(undefined)} />
+        <SetupDialog settings={settings} step={step} setStep={setStep} tested={tested} linked={linked} locked={locked}
+          testFailure={testFailure} save={save} startTest={() => startTest('setup')}
+          close={() => { setStep(undefined); setTestFailure(undefined); }} />
       )}
       {turningOff && (
         <ConfirmDialog title="Turn off single sign-on?" confirmLabel="Turn off" destructive
@@ -148,12 +180,14 @@ const stepTitles: Record<Step, string> = {
   choose: 'How people sign in',
 };
 
-function SetupDialog({ settings, step, setStep, linked, locked, save, startTest, close }: {
+function SetupDialog({ settings, step, setStep, tested, linked, locked, testFailure, save, startTest, close }: {
   settings: Settings;
   step: Step;
   setStep: (step: Step) => void;
+  tested: boolean;
   linked: boolean;
   locked: (key: string) => boolean;
+  testFailure?: string;
   save: (patch: Patch) => Promise<unknown>;
   startTest: () => Promise<void>;
   close: () => void;
@@ -186,8 +220,6 @@ function SetupDialog({ settings, step, setStep, linked, locked, save, startTest,
     for (const [key] of toggles) {
       if (!locked(key) && form.has(key + '_shown') && form.has(key) !== settings[key]) patch[key] = form.has(key);
     }
-    // Saving the provider puts its button on the sign-in page, so it can be tested.
-    if (settings.login_mode === 'built_in' && !locked('login_mode')) patch.login_mode = 'hybrid';
     return patch;
   }
 
@@ -255,24 +287,27 @@ function SetupDialog({ settings, step, setStep, linked, locked, save, startTest,
                 </label>
               ))}
             </details>
-            {settings.login_mode === 'built_in' && (
-              <p className="muted">Saving adds a “Sign in with …” button to the sign-in page so you can test it.
-                Password sign-in keeps working. You may be asked for your password first.</p>
-            )}
+            <p className="muted">{settings.login_mode === 'built_in'
+              ? 'Saving doesn’t change the sign-in page. The “Sign in with …” button appears there only after your test sign-in works.'
+              : 'Changing the issuer URL, client ID or client secret hides the “Sign in with …” button until a test sign-in works again.'}
+              {' '}You may be asked for your password first.</p>
           </div>
         )}
         {step === 'test' && (
           <div className="admin-step-body" data-testid="sso-test-step">
             <p>Sign in with {provider} as yourself. This links your provider account to your Outpost account and shows the
               setup works. You come back here afterwards.</p>
-            {linked && <p className="admin-smtp-test-result" role="status">Your account is already linked. You can test again or go on.</p>}
+            <p className="muted">Only you can use this test. When it works, everyone sees “Sign in with {provider}” on the
+              sign-in page.</p>
+            {testFailure && <p className="inline-error" role="alert" data-testid="sso-test-failed">Test sign-in didn’t work. {testFailure}</p>}
+            {!testFailure && tested && <p className="admin-smtp-test-result" role="status">Already tested. You can test again or go on.</p>}
           </div>
         )}
         {step === 'choose' && (
           <fieldset className="admin-choices" data-testid="sso-choose-step">
             <legend className="sr-only">How people sign in</legend>
-            {linked
-              ? <p className="admin-smtp-test-result" role="status">Test sign-in worked.</p>
+            {tested
+              ? <p className="admin-smtp-test-result" role="status">Test sign-in worked. People now see “Sign in with {provider}” on the sign-in page.</p>
               : <p className="muted">Do a test sign-in to offer single sign-on only.</p>}
             <label className="check-field">
               <input type="radio" name="login_mode" value="hybrid" checked={mode === 'hybrid'} disabled={locked('login_mode')}
@@ -281,7 +316,7 @@ function SetupDialog({ settings, step, setStep, linked, locked, save, startTest,
             </label>
             <label className="check-field">
               <input type="radio" name="login_mode" value="oidc_only" checked={mode === 'oidc_only'}
-                disabled={locked('login_mode') || !linked} onChange={() => setMode('oidc_only')} />
+                disabled={locked('login_mode') || !tested || !linked} onChange={() => setMode('oidc_only')} />
               <span>Single sign-on only</span>
             </label>
             {mode === 'oidc_only' && (
@@ -298,7 +333,7 @@ function SetupDialog({ settings, step, setStep, linked, locked, save, startTest,
           {index > 0
             ? <button type="button" className="secondary-button admin-dialog-cancel" onClick={() => go(steps[index - 1]!)}>Back</button>
             : <button type="button" className="secondary-button admin-dialog-cancel" onClick={close}>Cancel</button>}
-          {step === 'test' && linked && (
+          {step === 'test' && tested && (
             <button type="button" className="secondary-button" onClick={() => go('choose')}>Go on without testing</button>
           )}
           <button type="submit" className="primary-button" disabled={action.pending}>

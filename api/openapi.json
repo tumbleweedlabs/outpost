@@ -8349,6 +8349,10 @@
           "auto_link_email": {
             "type": "boolean"
           },
+          "awaiting_test": {
+            "description": "The provider changed in Admin since the last successful Admin test sign-in. Until a test passes, the sign-in page shows no single sign-on button, unless passwords are off (oidc_only).",
+            "type": "boolean"
+          },
           "client_id": {
             "type": "string"
           },
@@ -8399,7 +8403,8 @@
           "sync_admin_groups",
           "rp_initiated_logout",
           "managed_fields",
-          "redirect_uri"
+          "redirect_uri",
+          "awaiting_test"
         ],
         "type": "object"
       },
@@ -17867,6 +17872,68 @@
           }
         ],
         "summary": "Update OIDC provider settings",
+        "tags": [
+          "Administration"
+        ]
+      }
+    },
+    "/api/v1/admin/settings/oidc/test": {
+      "post": {
+        "description": "Works once an issuer and client ID are saved, before anyone else can sign in with the provider. Success links the Admin's provider account, clears awaiting_test and, when login_mode is built_in, turns on hybrid. A failed test returns to next with an sso_error reason: denied, conflict, provider or failed.",
+        "operationId": "startOIDCTest",
+        "parameters": [
+          {
+            "description": "Same-origin path to return to after OIDC authentication.",
+            "explode": false,
+            "in": "query",
+            "name": "next",
+            "schema": {
+              "description": "Same-origin path to return to after OIDC authentication.",
+              "maxLength": 4096,
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OidcStartOutputBody"
+                }
+              }
+            },
+            "description": "OK",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "Set-Cookie": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "Start an Admin test sign-in with the OIDC provider",
         "tags": [
           "Administration"
         ]

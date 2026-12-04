@@ -12,6 +12,7 @@ import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { expect, test as base, type BrowserContext, type Locator, type Page } from '@playwright/test';
 import type { components } from '../src/api/schema';
+import { startFakeOIDC, type FakeOIDCProvider } from './fake-oidc';
 
 const binary = fileURLToPath(new URL('../../outpost', import.meta.url));
 const fakeMailBinary = fileURLToPath(new URL('../../outpost-fakemail', import.meta.url));
@@ -74,8 +75,11 @@ export const test = base.extend<{
   driveArchiveMaxEntries: number | null; managedStorageSlug: string | null;
   driveMaxSimpleUploadBytes: number | null; driveTUSChunkBytes: number | null;
   fakeMailSMTPMaxMessageBytes: number | null; fakeMailSMTPAllowNoAuth: boolean; fakeMail: FakeMailServer;
+  oidcProvider: boolean; idp: FakeOIDCProvider | null;
 }>({
   httpsProxy: [false, { option: true }],
+  /** Starts a fake OpenID provider, `idp`, that the Instance trusts. */
+  oidcProvider: [false, { option: true }],
   driveSeed: [null, { option: true }],
   driveArchiveMaxEntries: [null, { option: true }],
   managedStorageSlug: [null, { option: true }],
@@ -91,7 +95,16 @@ export const test = base.extend<{
       await rm(dataDir, { force: true, recursive: true });
     }
   },
-  origin: async ({ httpsProxy, dataDir, driveSeed, driveArchiveMaxEntries, managedStorageSlug, driveMaxSimpleUploadBytes, driveTUSChunkBytes }, use, testInfo) => {
+  idp: async ({ oidcProvider, dataDir }, use) => {
+    if (!oidcProvider) return use(null);
+    const provider = await startFakeOIDC(dataDir);
+    try {
+      await use(provider);
+    } finally {
+      await provider.close();
+    }
+  },
+  origin: async ({ httpsProxy, dataDir, driveSeed, driveArchiveMaxEntries, managedStorageSlug, driveMaxSimpleUploadBytes, driveTUSChunkBytes, idp }, use, testInfo) => {
     const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith('OUTPOST_')));
     const instanceEnv = {
       ...env,
@@ -133,6 +146,8 @@ export const test = base.extend<{
         ...(managedStorageSlug ? { OUTPOST_WORKSPACE_LOCAL_ROOTS: JSON.stringify({ [managedStorageSlug]: '' }) } : {}),
         ...(driveMaxSimpleUploadBytes === null ? {} : { OUTPOST_DRIVE_MAX_SIMPLE_UPLOAD_BYTES: String(driveMaxSimpleUploadBytes) }),
         ...(driveTUSChunkBytes === null ? {} : { OUTPOST_DRIVE_TUS_CHUNK_BYTES: String(driveTUSChunkBytes) }),
+        // Go on Linux reads trusted roots from here, so the Instance trusts the fake provider.
+        ...(idp ? { SSL_CERT_FILE: idp.certPath } : {}),
       },
       stdio: ['ignore', 'pipe', 'pipe'],
     });

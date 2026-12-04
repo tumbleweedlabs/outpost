@@ -18,6 +18,7 @@ var labels = map[string]string{
 	"admin.master_key_backup_confirmed":         "Confirmed the master key backup",
 	"admin.master_key_exported":                 "Downloaded the master key",
 	"admin.oidc_settings_updated":               "Changed single sign-on settings",
+	"admin.oidc_tested":                         "Passed a single sign-on test sign-in",
 	"admin.password_reset_issued":               "Made a password reset link",
 	"admin.role_granted":                        "Made someone an admin",
 	"admin.role_revoked":                        "Removed someone's admin role",
