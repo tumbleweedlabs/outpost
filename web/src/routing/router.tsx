@@ -24,6 +24,7 @@ import { AdminBackups } from '../admin/backups';
 import { General, SignInSettings } from '../admin/general';
 import { AdminJobs } from '../admin/jobs';
 import { AdminLayout } from '../admin/layout';
+import { AdminLogs } from '../admin/logs';
 import { adminRedirects } from '../admin/sections';
 import { OIDC } from '../admin/oidc';
 import { AdminSMTP } from '../admin/smtp';
@@ -404,6 +405,12 @@ const adminJobs = createRoute({
   component: () => <AdminJobs userID={adminJobs.useRouteContext().user.id} />,
 });
 
+const adminLogs = createRoute({
+  getParentRoute: () => admin,
+  path: '/logs',
+  component: () => <AdminLogs />,
+});
+
 const adminAudit = createRoute({
   getParentRoute: () => admin,
   path: '/audit',
@@ -528,7 +535,7 @@ const routeTree = root.addChildren([
     home, mail, drive, calendar, contacts, notes.addChildren([notesIndex, noteDetail]),
     settings.addChildren([appearance, profileSettings, storageSettings, mailSettings, mailAccountSettings, notesSettings, notificationSettings, syncDAVRedirect, syncDAV, syncConnection, security, securityActivity, shortcutSettings]),
     uiKit.addChildren([uiKitSection]),
-    admin.addChildren([adminIndex, adminUsers, adminUser, ...adminRedirectRoutes, adminSystem, adminJobs, adminAudit, adminBackups, adminGeneral, adminSignIn, adminStorage, adminEmail]),
+    admin.addChildren([adminIndex, adminUsers, adminUser, ...adminRedirectRoutes, adminSystem, adminJobs, adminLogs, adminAudit, adminBackups, adminGeneral, adminSignIn, adminStorage, adminEmail]),
   ]),
   composeWindow, login, setup, registration, invite, ...resetRoutes, publicShareIndex, publicShare, publicShareCatchAll,
 ]);
