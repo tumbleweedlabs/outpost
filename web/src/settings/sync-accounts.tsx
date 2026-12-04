@@ -1,10 +1,14 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { useEffect, useId, useRef, useState } from 'react';
+import { Fragment, useEffect, useId, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
+import { ChevronRight, Ellipsis, Plus } from 'lucide-react';
 import { ActionError, Field, submit, useAction, value } from '../account/controls';
 import { apiClient } from '../api/client';
 import { APIError, checkResponse, requireData } from '../api/result';
 import type { components } from '../api/schema';
+import { IconButton } from '../components/ui/icon-button';
+import { Menu, MenuItem, MenuTrigger } from '../components/ui/menu';
+import { SwitchRow } from '../components/ui/switch-row';
 import { newIdempotencyKey } from '../notes/api';
 import '../calendar/calendar.css';
 import './settings.css';
@@ -25,26 +29,26 @@ const connectPath = '/api/v1/sync/connections/caldav' as const;
 const googleDiscoverPath = '/api/v1/sync/connections/google/discover' as const;
 const googleConnectPath = '/api/v1/sync/connections/google' as const;
 
-const providers: { id: Provider; name: string; guide: string }[] = [
+const providers: { id: Provider; name: string; summary: string; guide: string }[] = [
   {
-    id: 'icloud', name: 'iCloud',
+    id: 'icloud', name: 'iCloud', summary: 'Calendars and contacts · app-specific password',
     guide: 'Sign in at account.apple.com, open Sign-In and Security, and create an app-specific password for Outpost. ' +
       'Use your Apple Account email as the username.',
   },
   {
-    id: 'google', name: 'Google',
+    id: 'google', name: 'Google', summary: 'Calendars and contacts · sign in with Google',
     guide: 'Sign in with your Google account and choose the calendars and contacts to follow. Calendar edits, ' +
       'invitations and your answers to them go back to Google, and Google emails the guests as usual. Contacts are ' +
       'read only.',
   },
   {
-    id: 'fastmail', name: 'Fastmail',
+    id: 'fastmail', name: 'Fastmail', summary: 'Calendars and contacts · app password',
     guide: 'In Fastmail, open Settings → Privacy & Security and create an app password with calendar (CalDAV) ' +
       'and contacts (CardDAV) access. ' +
       'Use your Fastmail email address as the username.',
   },
   {
-    id: 'generic', name: 'Other CalDAV server',
+    id: 'generic', name: 'Other CalDAV server', summary: 'Any CalDAV or CardDAV address',
     guide: 'Enter the CalDAV or CardDAV address your provider documents, such as https://cloud.example.com/remote.php/dav/. ' +
       'Outpost finds your calendars and address books from there.',
   },
@@ -112,7 +116,9 @@ export function ConnectAccountForm({ userID, grant, grantProvider, connected }: 
 }) {
   const client = useQueryClient();
   const choices = useOAuthChoices();
-  const [provider, setProvider] = useState<Provider>(grantProvider || 'icloud');
+  // Nothing is picked until a provider tile is chosen, except on the way back from a sign-in.
+  const [picked, setPicked] = useState<Provider | undefined>(grantProvider || undefined);
+  const provider = picked ?? 'icloud';
   const [chosenMethod, setMethod] = useState<string>(grant ? 'oauth' : 'password');
   const [found, setFound] = useState<{
     calendars: Discovered[]; books: DiscoveredBook[]; account: Record<string, string>; google: boolean;
@@ -148,6 +154,20 @@ export function ConnectAccountForm({ userID, grant, grantProvider, connected }: 
   // Move focus to the calendar list once discovery shows it.
   useEffect(() => { if (found) pickedHeading.current?.focus(); }, [found]);
 
+  if (!picked) return <div className="mail-add-providers" data-testid="sync-provider-picker">
+    <p className="muted">Choose where your calendars and contacts live. Changes you make in Outpost go back to the
+      provider unless you make them read only.</p>
+    <ul className="mail-provider-tiles" aria-label="Calendar and contacts providers">
+      {providers.map((choice) => <li key={choice.id}>
+        <button type="button" className="mail-provider-tile" onClick={() => { setPicked(choice.id); setMethod('password'); }}>
+          <span className="mail-provider-option-title">{choice.name}</span>
+          <span className="mail-provider-option-meta">{choice.summary}</span>
+          <ChevronRight size={16} aria-hidden="true" />
+        </button>
+      </li>)}
+    </ul>
+  </div>;
+
   // The sign-in form stays mounted behind the picker, so Back keeps what was typed.
   return <>
     <form className="account-form sync-connect-form" method="post" action={discoverPath} aria-label="Connect an account"
@@ -164,15 +184,11 @@ export function ConnectAccountForm({ userID, grant, grantProvider, connected }: 
           }, false);
         });
       })}>
-      <p>Follow calendars and address books from iCloud, Google, Fastmail, or another CalDAV or CardDAV server.
-        Changes you make in Outpost go back to the provider unless you make them read only.</p>
-      <fieldset className="sync-provider-choices" disabled={action.pending}>
-        <legend>Provider</legend>
-        {providers.map((choice) => <label key={choice.id}>
-          <input type="radio" name="provider" value={choice.id} checked={provider === choice.id}
-            aria-describedby={guideID} onChange={() => { setProvider(choice.id); setMethod('password'); }} /> {choice.name}
-        </label>)}
-      </fieldset>
+      <div className="sync-provider-picked">
+        <h3>{guide.name}</h3>
+        <button type="button" className="text-button" disabled={action.pending}
+          onClick={() => { setPicked(undefined); action.clearError(); }}>Change provider</button>
+      </div>
       <p id={guideID} className="muted">{guide.guide}</p>
       {google && choices.isSuccess && oauthChoices.length === 0 &&
         <p role="status">Google sign-in is not set up yet. Ask an admin to set it up under Admin → Connected accounts.</p>}
@@ -326,8 +342,8 @@ function collectionAccess(connection: Connection, collection: Collection) {
 }
 
 const readOnlyCopy = 'Outpost stops sending changes. Changes already saved are still sent.';
-const davExposureCopy = 'Followed Calendars and Address Books stay hidden from apps such as Apple Calendar, Apple Contacts and DAVx⁵ ' +
-  'that connect to Outpost with an App Password. Turn one on to use it there. Read-only ones stay read only in those apps.';
+const davExposureCopy = 'Turn on "Show on other devices" to use a calendar or address book in apps such as Apple Calendar, ' +
+  'Apple Contacts and DAVx⁵. Read-only ones stay read only there.';
 
 function webhookCopy(connection: Connection) {
   switch (connection.webhooks) {
@@ -338,10 +354,39 @@ function webhookCopy(connection: Connection) {
   }
 }
 
-/** The followed and available calendars of one account, plus reauthorization. */
-export function AccountDetails({ connection, userID }: { connection: Connection; userID: string }) {
+/** A Google account signed in with read-only access has no switches until it is reauthorized. */
+function isTwoWay(connection: Connection) {
+  return connection.kind === 'caldav' || (connection.kind === 'google' && !connection.needs_write_access);
+}
+
+/**
+ * What sits under an account's sync status: unsent changes and conflicts,
+ * why something is missing, and Reauthorize.
+ */
+export function AccountStatusNotes({ connection, userID }: { connection: Connection; userID: string }) {
   const [reauthorizing, setReauthorizing] = useState(connection.state === 'reauthorization_required');
+  const contactsHint = connectionContactsHint(connection.contacts_access);
+  return <>
+    {hasSyncChanges(connection) && <p role="status" className="sync-connection-changes"><SyncChanges {...{ connection, userID }} /></p>}
+    {contactsHint && <p className="sync-connection-note">{contactsHint}</p>}
+    {connection.kind === 'google' && connection.webhooks && connection.webhooks !== 'off' &&
+      <p className="sync-connection-note">{webhookCopy(connection)}</p>}
+    {connection.needs_write_access && <p className="sync-connection-note" id={connection.id + '-write-access'}>
+      {connection.name} was signed in with read-only access, so Outpost can only read it. To edit its events and answer
+      invitations, reauthorize and allow Outpost to see, edit, share and delete your Google calendars.
+    </p>}
+    {reauthorizing ? <ReauthorizeForm {...{ connection, userID }} done={() => setReauthorizing(false)} /> :
+      <div className="sync-connection-actions">
+        <button type="button" className="secondary-button" onClick={() => setReauthorizing(true)}
+          aria-describedby={connection.needs_write_access ? connection.id + '-write-access' : undefined}>Reauthorize</button>
+      </div>}
+  </>;
+}
+
+/** The followed and available calendars and address books of one account, one row each. */
+export function AccountCollections({ connection, userID }: { connection: Connection; userID: string }) {
   const [unfollow, setUnfollow] = useState<Collection>();
+  const [creating, setCreating] = useState(false);
   const client = useQueryClient();
   const action = useAction();
   const refresh = () => refreshSynced(client, userID);
@@ -366,80 +411,81 @@ export function AccountDetails({ connection, userID }: { connection: Connection;
     flip(id + ':dav', exposed, () => apiClient.POST('/api/v1/sync/collections/{id}/dav-exposure', {
       params: { path: { id } }, body: { dav_exposed: exposed },
     }));
+  const run = (path: '/api/v1/sync/collections/{id}/follow' | '/api/v1/sync/collections/{id}/allow-empty', id: string) =>
+    void action.run(async () => {
+      requireData(await apiClient.POST(path, { params: { path: { id } } }));
+      await refresh();
+    });
   const lists = [
-    { label: 'Calendars in ', items: collections.filter(({ pillar }) => pillar !== 'contacts') },
-    { label: 'Address Books in ', items: collections.filter(({ pillar }) => pillar === 'contacts') },
+    { label: 'Calendars in ', heading: 'Calendars', items: collections.filter(({ pillar }) => pillar !== 'contacts') },
+    { label: 'Address Books in ', heading: 'Address books', items: collections.filter(({ pillar }) => pillar === 'contacts') },
   ].filter(({ items }) => items.length > 0);
-  // A Google account signed in with read-only access has no switches until
-  // it is reauthorized.
-  const twoWay = connection.kind === 'caldav' || (connection.kind === 'google' && !connection.needs_write_access);
+  const twoWay = isTwoWay(connection);
   const contactsHint = connectionContactsHint(connection.contacts_access);
-  return <>
-    <p role="status"><SyncChanges {...{ connection, userID }} /></p>
-    {contactsHint && <p>{contactsHint}</p>}
-    {twoWay && <>
-      <ConflictPolicy {...{ connection, userID }} />
-      <label>
-        <input type="checkbox" role="switch" checked={switchedOn(connection.id, !!connection.read_only)} disabled={action.pending}
-          aria-describedby={connection.id + '-read-only'}
-          onChange={(event) => setReadOnly('/api/v1/sync/connections/{id}/read-only', connection.id, event.currentTarget.checked)} />
-        {' '}Make every Calendar and Address Book in {connection.name} read only
-      </label>
-      <small id={connection.id + '-read-only'}>{readOnlyCopy}</small>
-    </>}
-    {connection.kind === 'google' && connection.webhooks && connection.webhooks !== 'off' &&
-      <p>{webhookCopy(connection)}</p>}
-    {collections.some(({ followed }) => followed) &&
-      <p id={connection.id + '-dav'}>{davExposureCopy}</p>}
-    {lists.map(({ label, items }) => <ul key={label} aria-label={label + connection.name}>
-      {items.map((collection) => <li key={collection.id}>
-        <strong>{collection.name}</strong> · {collectionStatus(collection)}
-        {collection.followed && <> · {collectionAccess(connection, collection)}</>}
-        {collection.detail && <p>{collection.detail}</p>}
-        {twoWay && collection.followed && collection.remote_writable && <label>
-          <input type="checkbox" role="switch" checked={switchedOn(collection.id, collection.read_only)} disabled={action.pending || !!connection.read_only}
-            onChange={(event) => setReadOnly('/api/v1/sync/collections/{id}/read-only', collection.id, event.currentTarget.checked)} />
-          {' '}Read only: {collection.name}
-        </label>}
-        {collection.followed && <label>
-          <input type="checkbox" role="switch" checked={switchedOn(collection.id + ':dav', collection.dav_exposed)} disabled={action.pending}
-            aria-describedby={connection.id + '-dav'}
-            onChange={(event) => setDAVExposed(collection.id, event.currentTarget.checked)} />
-          {' '}Show {collection.name} to DAV clients
-        </label>}
-        <div className="calendar-event-actions">
-          {!collection.followed && collection.available && (collection.pillar !== 'contacts' || !contactsHint) && <button type="button" className="secondary-button" disabled={action.pending}
-            onClick={() => void action.run(async () => {
-              requireData(await apiClient.POST('/api/v1/sync/collections/{id}/follow', { params: { path: { id: collection.id } } }));
-              await refresh();
-            })}>Follow {collection.name}</button>}
-          {collection.state === 'empty_guard' && <button type="button" className="secondary-button" disabled={action.pending}
-            onClick={() => void action.run(async () => {
-              requireData(await apiClient.POST('/api/v1/sync/collections/{id}/allow-empty', { params: { path: { id: collection.id } } }));
-              await refresh();
-            })}>Confirm empty and remove local {collection.pillar === 'contacts' ? 'contacts' : 'events'}</button>}
-          {(collection.followed || !collection.available) && <button type="button" className="secondary-button"
-            disabled={action.pending} onClick={() => setUnfollow(collection)}>
-            {collection.available ? 'Stop following' : 'Remove'} {collection.name}
-          </button>}
-        </div>
-      </li>)}
-    </ul>)}
+  const canCreate = connection.kind === 'google' && twoWay && !connection.read_only;
+  return <section className="settings-group sync-collections" aria-labelledby={connection.id + '-collections'}>
+    <div className="settings-group-header">
+      <h3 id={connection.id + '-collections'}>Calendars and address books</h3>
+      {canCreate && !creating && <button type="button" className="secondary-button" onClick={() => setCreating(true)}>
+        <Plus size={15} aria-hidden="true" />New calendar
+      </button>}
+    </div>
+    {collections.some(({ followed }) => followed) && <p className="muted sync-collections-hint">{davExposureCopy}</p>}
+    {canCreate && creating && <NewGoogleCalendar {...{ connection, userID }} done={() => setCreating(false)} />}
+    {twoWay && collections.length > 0 && <div className="sync-collections-account">
+      <SwitchRow label="Make the whole account read only" description={readOnlyCopy}
+        checked={switchedOn(connection.id, !!connection.read_only)} busy={action.pending}
+        onChange={(on) => setReadOnly('/api/v1/sync/connections/{id}/read-only', connection.id, on)} />
+    </div>}
+    {collections.length === 0 && <p className="muted">Nothing to follow yet. The next sync lists what the provider offers.</p>}
+    {lists.map(({ label, heading, items }) => <Fragment key={label}>
+      {lists.length > 1 && <h4 className="sync-subheading">{heading}</h4>}
+      <ul className="sync-collection-rows" aria-label={label + connection.name}>
+        {items.map((collection) => {
+          const canStop = collection.followed || !collection.available;
+          const canFollow = !collection.followed && collection.available && (collection.pillar !== 'contacts' || !contactsHint);
+          const kept = collection.pillar === 'contacts' ? 'contacts' : 'events';
+          return <li key={collection.id} className="sync-collection-row" data-followed={collection.followed || undefined}>
+            <div className="sync-collection-text">
+              <strong>{collection.name}</strong>
+              <span className="sync-collection-status" data-tone={collection.state === 'error' ? 'error' : undefined}>
+                {collectionStatus(collection)}{collection.followed && <> · {collectionAccess(connection, collection)}</>}
+              </span>
+              {collection.detail && <span className="sync-collection-detail">{collection.detail}</span>}
+            </div>
+            <div className="sync-collection-controls">
+              {twoWay && collection.followed && collection.remote_writable && <SwitchRow
+                label={<><span aria-hidden="true">Read only</span><span className="sr-only">Read only: {collection.name}</span></>}
+                checked={switchedOn(collection.id, collection.read_only)} busy={action.pending} disabled={!!connection.read_only}
+                onChange={(on) => setReadOnly('/api/v1/sync/collections/{id}/read-only', collection.id, on)} />}
+              {collection.followed && <SwitchRow
+                label={<><span aria-hidden="true">Show on other devices</span><span className="sr-only">Show {collection.name} on other devices</span></>}
+                checked={switchedOn(collection.id + ':dav', collection.dav_exposed)} busy={action.pending}
+                onChange={(on) => setDAVExposed(collection.id, on)} />}
+              {canFollow && <button type="button" className="secondary-button" disabled={action.pending}
+                aria-label={'Follow ' + collection.name} onClick={() => run('/api/v1/sync/collections/{id}/follow', collection.id)}>Follow</button>}
+              {collection.state === 'empty_guard' && <button type="button" className="secondary-button" disabled={action.pending}
+                onClick={() => run('/api/v1/sync/collections/{id}/allow-empty', collection.id)}>
+                Confirm empty and remove local {kept}
+              </button>}
+              {canStop && <Menu side="bottom" align="end" trigger={<MenuTrigger render={<IconButton icon={Ellipsis}
+                label="More" aria-label={'More for ' + collection.name} className="sync-collection-menu" />} />}>
+                <MenuItem className="menu-item" onClick={() => setUnfollow(collection)}>
+                  {collection.available ? 'Stop following' : 'Remove'}
+                </MenuItem>
+              </Menu>}
+            </div>
+          </li>;
+        })}
+      </ul>
+    </Fragment>)}
     <ActionError error={action.error} />
-    {connection.kind === 'google' && twoWay && !connection.read_only && <NewGoogleCalendar {...{ connection, userID }} />}
-    {connection.needs_write_access && <p id={connection.id + '-write-access'}>
-      {connection.name} was signed in with read-only access, so Outpost can only read it. To edit its events and answer
-      invitations, reauthorize and allow Outpost to see, edit, share and delete your Google calendars.
-    </p>}
-    {reauthorizing ? <ReauthorizeForm {...{ connection, userID }} done={() => setReauthorizing(false)} /> :
-      <button type="button" className="secondary-button" onClick={() => setReauthorizing(true)}
-        aria-describedby={connection.needs_write_access ? connection.id + '-write-access' : undefined}>Reauthorize</button>}
     {unfollow && <UnfollowDialog collection={unfollow} userID={userID} close={() => setUnfollow(undefined)} />}
-  </>;
+  </section>;
 }
 
 /** Creates a Calendar on Google. Google assigns its ID, so this waits for Google. */
-function NewGoogleCalendar({ connection, userID }: { connection: Connection; userID: string }) {
+function NewGoogleCalendar({ connection, userID, done }: { connection: Connection; userID: string; done: () => void }) {
   const client = useQueryClient();
   const action = useAction();
   const titleID = useId();
@@ -451,15 +497,17 @@ function NewGoogleCalendar({ connection, userID }: { connection: Connection; use
       }));
       form.reset();
       await refreshSynced(client, userID);
+      done();
     }))}>
-    <h5 id={titleID}>New Calendar in {connection.name}</h5>
+    <h4 id={titleID}>New Calendar in {connection.name}</h4>
     <fieldset className="account-form" disabled={action.pending}>
       <legend className="sr-only">Calendar details</legend>
       <Field label="Calendar name" name="name" required maxLength={128} autoComplete="off" />
     </fieldset>
     <ActionError error={action.error} />
     <div className="calendar-event-actions">
-      <button className="secondary-button" type="submit" disabled={action.pending}>Create on Google</button>
+      <button className="secondary-button" type="button" disabled={action.pending} onClick={done}>Cancel</button>
+      <button className="primary-button" type="submit" disabled={action.pending}>Create on Google</button>
     </div>
   </form>;
 }
@@ -473,12 +521,16 @@ const policyChoices: { id: ConflictPolicyName; label: string; hint: string }[] =
   },
 ];
 
-/** What Outpost does when a local edit and a provider change collide. */
-function ConflictPolicy({ connection, userID }: { connection: Connection; userID: string }) {
+/**
+ * What Outpost does when a local edit and a provider change collide: one
+ * collapsed row that names the current choice and opens the three options.
+ */
+export function ConflictPolicy({ connection, userID }: { connection: Connection; userID: string }) {
   const client = useQueryClient();
   const action = useAction();
   const [requested, setRequested] = useState<ConflictPolicyName>();
   const current = requested ?? connection.conflict_policy ?? 'review';
+  if (!isTwoWay(connection)) return null;
   const choose = (policy: ConflictPolicyName) => {
     setRequested(policy);
     void action.run(async () => {
@@ -492,19 +544,24 @@ function ConflictPolicy({ connection, userID }: { connection: Connection; userID
       }
     });
   };
-  return <fieldset className="sync-conflict-policy" disabled={action.pending}>
-    <legend>When your edit and a provider change collide in {connection.name}</legend>
-    {policyChoices.map((choice) => <div key={choice.id}>
-      <label>
+  const label = policyChoices.find(({ id }) => id === current)?.label;
+  return <details className="settings-group sync-conflict-row" data-testid="sync-conflict-policy">
+    <summary>
+      <span className="sync-conflict-row-title">When edits conflict</span>
+      <span className="sync-conflict-row-value">{label}</span>
+      <ChevronRight size={16} aria-hidden="true" className="sync-conflict-row-chevron" />
+    </summary>
+    <fieldset className="sync-conflict-policy" disabled={action.pending}>
+      <legend className="sr-only">When your edit and a provider change collide in {connection.name}</legend>
+      {policyChoices.map((choice) => <label key={choice.id} className="sync-conflict-choice">
         <input type="radio" name={connection.id + '-conflict-policy'} value={choice.id} checked={current === choice.id}
           aria-describedby={connection.id + '-policy-' + choice.id} onChange={() => choose(choice.id)} />
-        {' '}{choice.label}
-      </label>
-      <small id={connection.id + '-policy-' + choice.id}>{choice.hint}</small>
-    </div>)}
-    <p>Changing this leaves conflicts already listed as they are. Edits the provider refuses outright are always listed.</p>
-    <ActionError error={action.error} />
-  </fieldset>;
+        <span>{choice.label}<small id={connection.id + '-policy-' + choice.id}>{choice.hint}</small></span>
+      </label>)}
+      <p className="muted">Changing this leaves conflicts already listed as they are. Edits the provider refuses outright are always listed.</p>
+      <ActionError error={action.error} />
+    </fieldset>
+  </details>;
 }
 
 const conflictReasons: Record<Conflict['reason'], string> = {

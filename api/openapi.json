@@ -3496,7 +3496,7 @@
             "type": "string"
           },
           "modified_at": {
-            "description": "File modification time. On folders in Drive listings, the newest time among the items directly inside.",
+            "description": "File modification time. On folders in Drive listings, the newest time among the items anywhere inside, counted with the listing's hidden-file setting; absent when nothing inside has a time.",
             "format": "date-time",
             "type": "string"
           },
@@ -4375,7 +4375,7 @@
             "type": "string"
           },
           "modified_at": {
-            "description": "File modification time. On folders in Drive listings, the newest time among the items directly inside.",
+            "description": "File modification time. On folders in Drive listings, the newest time among the items anywhere inside, counted with the listing's hidden-file setting; absent when nothing inside has a time.",
             "format": "date-time",
             "type": "string"
           },
@@ -7643,7 +7643,7 @@
             "type": "string"
           },
           "modified_at": {
-            "description": "File modification time. On folders in Drive listings, the newest time among the items directly inside.",
+            "description": "File modification time. On folders in Drive listings, the newest time among the items anywhere inside, counted with the listing's hidden-file setting; absent when nothing inside has a time.",
             "format": "date-time",
             "type": "string"
           },
@@ -10360,7 +10360,7 @@
             "$ref": "#/components/schemas/LinkUpdateSummary"
           },
           "modified_at": {
-            "description": "File modification time. On folders in Drive listings, the newest time among the items directly inside.",
+            "description": "File modification time. On folders in Drive listings, the newest time among the items anywhere inside, counted with the listing's hidden-file setting; absent when nothing inside has a time.",
             "format": "date-time",
             "type": "string"
           },

@@ -251,10 +251,11 @@ function Sessions({ userID }: { userID: string }) {
           confirm={signOutOthers}>Sign out of other sessions</ConfirmButton>}
       </div>
       <ul className="account-list">
-        {list.items.map((session) => {
+        {/* The device you are using comes first; only it says "This device". */}
+        {[...list.items].sort((a, b) => Number(b.current) - Number(a.current)).map((session) => {
           const name = deviceName(session.user_agent);
           const place = placeName(session.client_ip);
-          return <li className="account-row" key={session.id} data-testid="session-row">
+          return <li className="account-row" key={session.id} data-testid="session-row" data-current={session.current || undefined}>
             <div>
               <strong>{name}</strong>
               <p className="muted">{session.current
@@ -271,7 +272,7 @@ function Sessions({ userID }: { userID: string }) {
                   await queryClient.invalidateQueries({ queryKey });
                   await queryClient.invalidateQueries({ queryKey: securityActivityKey(userID) });
                 }
-              })}>Sign out</ConfirmButton>
+              })}>{session.current ? 'Sign out of this device' : 'Sign out'}</ConfirmButton>
           </li>;
         })}
       </ul>

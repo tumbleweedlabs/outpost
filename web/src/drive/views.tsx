@@ -9,6 +9,7 @@ import { RelativeTime } from '../components/ui/relative-time';
 import { Menu, MenuTrigger } from '../components/ui/menu';
 import type { DriveOrder, DriveSort, Item } from './listing';
 import { ShareLinkManager } from './shares';
+import { fileKind, fileKindLabel } from './file-kind';
 import { DriveThumbnail } from './thumbnails';
 import type { FolderLayout, Layout } from './view-state';
 
@@ -26,12 +27,12 @@ export function listTime(value?: string) {
 }
 
 /**
- * The folder an item sits in, the one way Drive writes it: "Files › Reports",
- * with no leading slash and without the item's own name. "All files" at the root.
+ * The folder an item sits in, the one way Drive writes it, from All files as
+ * the breadcrumb does: "All files › Documents › Reports", without the item's
+ * own name.
  */
 export function folderPath(path: string) {
-  const folders = path.split('/').slice(0, -1);
-  return folders.length ? folders.join(' › ') : 'All files';
+  return ['All files', ...path.split('/').slice(0, -1)].join(' › ');
 }
 
 /** A folder's item count, as its Size cell and phone row show it. */
@@ -150,6 +151,18 @@ function LayoutChoice({ value, disabled, children }: { value: FolderLayout; disa
   </BaseMenu.RadioItem>;
 }
 
+/*
+ * Whether the user's last action was a pointer press rather than a key. Focus
+ * that Details moves for a mouse or touch open shows no ring; a keyboard open
+ * shows one. Chromium's own guess follows wherever focus was before, which a
+ * menu that hands focus back can get wrong.
+ */
+let pointerLast = false;
+if (typeof document !== 'undefined') {
+  document.addEventListener('pointerdown', () => { pointerLast = true; }, { capture: true, passive: true });
+  document.addEventListener('keydown', () => { pointerLast = false; }, { capture: true, passive: true });
+}
+
 export function DetailsInspector({ id, userID, item, close, onShare, footer }: {
   id: string; userID: string; item?: Item; close: () => void; onShare?: (item: Item) => void; footer?: ReactNode;
 }) {
@@ -163,7 +176,8 @@ export function DetailsInspector({ id, userID, item, close, onShare, footer }: {
       params: { path: { id: item!.id }, query: item?.hidden ? { show_hidden: true } : undefined },
     })),
   }).data;
-  useEffect(() => { heading.current?.focus(); }, []);
+  // focusVisible is in Chromium but not yet in TypeScript's DOM types.
+  useEffect(() => { heading.current?.focus({ focusVisible: !pointerLast } as FocusOptions); }, []);
   return (
     <aside id={id} className="drive-details" aria-labelledby={id + '-title'}>
       <header>
@@ -178,7 +192,7 @@ export function DetailsInspector({ id, userID, item, close, onShare, footer }: {
           <dl>
             <div><dt>Name</dt><dd><bdi>{item.name}</bdi></dd></div>
             <div><dt>Location</dt><dd><bdi>{folderPath(item.path)}</bdi></dd></div>
-            <div><dt>Type</dt><dd>{item.kind === 'folder' ? 'Folder' : 'File'}</dd></div>
+            <div><dt>Kind</dt><dd>{fileKindLabel(fileKind(item))}</dd></div>
             {metadata?.category === 'image' && <div><dt>Format</dt><dd>{metadata.media_type}</dd></div>}
             {metadata?.width && metadata.height && (
               <div><dt>Dimensions</dt><dd>{metadata.width} × {metadata.height} px</dd></div>
