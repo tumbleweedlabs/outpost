@@ -25,6 +25,27 @@ export function listTime(value?: string) {
   return value ? <RelativeTime value={value} format="day" /> : null;
 }
 
+/**
+ * The folder an item sits in, the one way Drive writes it: "Files › Reports",
+ * with no leading slash and without the item's own name. "All files" at the root.
+ */
+export function folderPath(path: string) {
+  const folders = path.split('/').slice(0, -1);
+  return folders.length ? folders.join(' › ') : 'All files';
+}
+
+/** A folder's item count, as its Size cell and phone row show it. */
+export function itemCountLabel(item: Item) {
+  if (item.kind !== 'folder' || item.item_count === undefined) return null;
+  if (item.item_count === 0) return 'Empty';
+  return item.item_count === 1 ? '1 item' : sizeFormat.format(item.item_count) + ' items';
+}
+
+/** A row's size: bytes for a file, an item count for a folder. */
+export function sizeLabel(item: Item) {
+  return item.kind === 'file' ? formatSize(item.size_bytes) : itemCountLabel(item);
+}
+
 export function formatSize(bytes: number) {
   const units = ['B', 'KB', 'MB', 'GB', 'TB'];
   let unit = 0;
@@ -156,7 +177,7 @@ export function DetailsInspector({ id, userID, item, close, onShare, footer }: {
           {metadata?.thumbnail_supported && <DriveThumbnail userID={userID} item={item} />}
           <dl>
             <div><dt>Name</dt><dd><bdi>{item.name}</bdi></dd></div>
-            <div><dt>Path</dt><dd><bdi>/{item.path}</bdi></dd></div>
+            <div><dt>Location</dt><dd><bdi>{folderPath(item.path)}</bdi></dd></div>
             <div><dt>Type</dt><dd>{item.kind === 'folder' ? 'Folder' : 'File'}</dd></div>
             {metadata?.category === 'image' && <div><dt>Format</dt><dd>{metadata.media_type}</dd></div>}
             {metadata?.width && metadata.height && (
