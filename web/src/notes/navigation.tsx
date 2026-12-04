@@ -160,6 +160,7 @@ export function NoteRows({
           <Folder size={12} aria-hidden="true" /><bdi>{folderName(note.path)}</bdi>
         </span>}
       </Link>
+      <NoteMenuButton title={note.title} actions={actions(note)} className="notes-row-menu" row=".notes-list-row" />
       <button type="button" className="icon-button notes-pin"
         aria-label={note.pinned ? `Unpin ${note.title}` : `Pin ${note.title}`}
         aria-pressed={note.pinned} aria-disabled={pinPending}
@@ -170,7 +171,6 @@ export function NoteRows({
         }}>
         <Pin size={15} aria-hidden="true" fill={note.pinned ? 'currentColor' : 'none'} />
       </button>
-      <NoteMenuButton title={note.title} actions={actions(note)} className="notes-row-menu" />
     </li>
   );
   return (

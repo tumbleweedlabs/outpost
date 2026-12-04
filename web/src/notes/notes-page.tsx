@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Outlet, useNavigate, useParams, useRouter } from '@tanstack/react-router';
-import { BookOpen, ChevronDown, ChevronLeft, LayoutTemplate, SquarePen } from 'lucide-react';
+import { BookOpen, ChevronDown, ChevronLeft, LayoutTemplate, SquarePen, Trash2 } from 'lucide-react';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { apiClient } from '../api/client';
 import { preferencesQuery } from '../api/queries';
@@ -132,14 +132,23 @@ export function NotesPage({ userID, search }: { userID: string; search: NoteSear
     // A folder picked on the phone's folders screen opens its list, and Back
     // from that list returns to the folders.
     if (foldersScreen) fromFolders.current = true;
+    // Recently deleted closes the open note: a live note beside the deleted
+    // ones would read as one of them. It has no search either.
+    if (next === 'deleted') {
+      void navigate({ to: '/notes', search: { in: next } });
+      return;
+    }
     void navigate({
       to: noteID ? '/notes/$noteId' : '/notes', params: noteID ? { noteId: noteID } : undefined,
       // A search scoped to "This folder" follows the newly chosen folder.
-      // Recently deleted has no search, so it leaves any search behind.
-      search: next === 'deleted' ? { in: next }
-        : { ...search, view: undefined, in: next, folder: search.folder && next !== 'all' ? next ?? root?.id : undefined },
+      search: { ...search, view: undefined, in: next, folder: search.folder && next !== 'all' ? next ?? root?.id : undefined },
     });
   }
+
+  // A link that opens a note inside Recently deleted shows the list alone.
+  useEffect(() => {
+    if (deletedView && noteID) void navigate({ to: '/notes', search: { in: 'deleted' }, replace: true });
+  }, [deletedView, noteID, navigate]);
 
   // The phone's screens are history entries, so the back buttons, the
   // browser's Back and the back gesture all return to the screen before.
@@ -484,10 +493,12 @@ export function NotesPage({ userID, search }: { userID: string; search: NoteSear
     </button>}
   </>;
 
+  // The phone's folders screen is a list of places to go, so none shows as chosen.
   const folderPane = (
-    <NotesFolderPane folders={folders} nav={folderNav} allSelected={view.kind === 'all' && !deletedView} totalCount={totalCount}
+    <NotesFolderPane folders={folders} nav={foldersScreen ? { ...folderNav, selectedID: undefined } : folderNav}
+      allSelected={view.kind === 'all' && !deletedView && !foldersScreen} totalCount={totalCount}
       onAll={() => showView('all')}
-      deletedSelected={deletedView} onDeleted={root ? () => showView('deleted') : undefined}
+      deletedSelected={deletedView && !foldersScreen} onDeleted={root ? () => showView('deleted') : undefined}
       today={(canWrite || readOnly) && root ? () => { setPickerOpen(false); today.mutate(); } : undefined}
       todayPending={today.isPending || indexing}
       newFolderParent={canWrite ? folderParent : undefined}
@@ -524,7 +535,8 @@ export function NotesPage({ userID, search }: { userID: string; search: NoteSear
         ) : (
           <h2 id="notes-list-heading" className="notes-list-heading"><bdi>{title}</bdi></h2>
         )}
-        {!deletedView && !searching && <span className="notes-list-count" aria-label={count === 1 ? '1 note' : `${count} notes`}>{count}</span>}
+        {/* Zero shows as no count, as in the folders pane. */}
+        {!deletedView && !searching && count > 0 && <span className="notes-list-count" aria-label={count === 1 ? '1 note' : `${count} notes`}>{count}</span>}
         <div className="notes-list-actions">
           {canWrite && prefs.templatesFolderID && createParent && <IconButton icon={LayoutTemplate} label="New from template"
             onClick={() => setTemplateParent(createParent.id)} />}
@@ -585,7 +597,9 @@ export function NotesPage({ userID, search }: { userID: string; search: NoteSear
             menu={(doc) => menuFor(doc, listed(doc.id)?.pinned ?? false, false)} />
         ) : (
           <section className="work-surface pillar-surface notes-empty-surface" aria-label="Notes">
-            {noNotes && !deletedView ? (
+            {deletedView && root ? (
+              <EmptyState icon={Trash2} message="No note open" detail="Restore a note to open it again." />
+            ) : noNotes ? (
               <EmptyState icon={SquarePen} message="No notes yet" detail="Write the first one."
                 action={canWrite && createParent && <button type="button" className="primary-button"
                   disabled={createNote.isPending} onClick={() => createNote.mutate(createParent.id)}>New note</button>} />

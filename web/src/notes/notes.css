@@ -114,8 +114,10 @@
       inset-block-start: 0;
       z-index: 2;
       display: grid;
-      grid-template-columns: minmax(0, 1fr) auto auto;
-      grid-template-areas: "back format controls" "status status status";
+      /* Back and the note's controls on top, formatting below, so every
+         button is a full 44px touch target and Back keeps its label. */
+      grid-template-columns: minmax(0, 1fr) auto;
+      grid-template-areas: "back controls" "format format" "status status";
       align-items: center;
       gap: 0 0.25rem;
       padding: 0.25rem 0.75rem 0.375rem;
@@ -154,6 +156,12 @@
       overflow: hidden;
       clip-path: inset(50%);
       white-space: nowrap;
+    }
+
+    /* Every button in a phone note's header is a 44px touch target. */
+    .notes-workspace[data-phone-screen="note"] .notes-editor-header .ui-icon-button {
+      min-block-size: 2.75rem;
+      min-inline-size: 2.75rem;
     }
 
     .notes-workspace[data-phone-screen="note"] .notes-format-slot {
@@ -219,8 +227,8 @@
   }
 
   /* With a mouse, a folder's ⋯ waits for hover or focus and then covers the
-     count. Touch keeps it visible, and every row keeps room for it. */
-  @media (hover: hover) {
+     count. Touch and phones keep it visible, and every row keeps room for it. */
+  @media (hover: hover) and (width >= 768px) {
     .notes-folder-row:not(:hover, :focus-within) .notes-folder-menu:not([data-popup-open]) {
       opacity: 0;
     }
@@ -230,7 +238,7 @@
     }
   }
 
-  @media (hover: none) {
+  @media (hover: none), (width < 768px) {
     .notes-folder-row .notes-folder-button {
       padding-inline-end: 1.875rem;
     }
@@ -522,7 +530,19 @@
   }
 
   .notes-deleted-actions {
-    @apply flex shrink-0 items-center;
+    @apply flex shrink-0 items-center gap-2;
+  }
+
+  /* Restore and Delete permanently are 44px targets with room between them. */
+  @media (width < 768px), (pointer: coarse) {
+    .notes-deleted-actions {
+      gap: 1rem;
+    }
+
+    .notes-deleted-actions .ui-icon-button {
+      min-block-size: 2.75rem;
+      min-inline-size: 2.75rem;
+    }
   }
 
   .notes-list-link {
@@ -541,9 +561,18 @@
     mask-image: var(--notes-row-fade);
   }
 
-  @media (hover: none) {
+  @media (hover: none), (width < 768px) {
     .notes-list-row :is(.notes-list-title, .notes-list-meta, .notes-list-folder) {
       mask-image: var(--notes-row-fade);
+    }
+  }
+
+  /* At rest on a wide screen a pinned row shows only its pin, at the row's
+     end, so the text runs up to it. */
+  @media (hover: hover) and (width >= 768px) {
+    .notes-list-row[data-pinned]:not(:hover, :focus-within, [data-menu-target], :has(.notes-row-menu[data-popup-open]))
+      :is(.notes-list-title, .notes-list-meta, .notes-list-folder) {
+      --notes-row-fade: linear-gradient(to left, transparent 1.25rem, #000 2.5rem);
     }
   }
 
@@ -609,7 +638,8 @@
     color: var(--text-muted);
   }
 
-  .notes-list-row .notes-pin {
+  /* The pin keeps the row's end, so a pinned row's ⋯ shows beside it without moving it. */
+  .notes-list-row .notes-row-menu {
     inset-inline-end: 2.25rem;
   }
 
@@ -617,9 +647,9 @@
     color: var(--accent-text);
   }
 
-  /* With a mouse, an unpinned row's pin waits for hover or focus. Touch
-     screens keep it visible, since they have no hover. */
-  @media (hover: hover) {
+  /* With a mouse, an unpinned row's pin and every row's ⋯ wait for hover or
+     focus. Touch screens and phones keep them visible. */
+  @media (hover: hover) and (width >= 768px) {
     .notes-pin[aria-pressed="false"],
     .notes-row-menu {
       opacity: 0;

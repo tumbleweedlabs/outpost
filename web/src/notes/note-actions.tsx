@@ -63,15 +63,21 @@ function useRenameOnClose(actions: NoteMenuActions | undefined) {
   return { deferred, finalFocus };
 }
 
-/** The ⋯ button that opens a note's actions. */
-export function NoteMenuButton({ title, actions, className, onOpenChange }: {
-  title: string; actions: NoteMenuActions; className?: string; onOpenChange?: (open: boolean) => void;
+/**
+ * The ⋯ button that opens a note's actions. `row` names the element around it
+ * that the menu opens below, such as the list row it acts on, so the menu
+ * leaves that row's outline in view.
+ */
+export function NoteMenuButton({ title, actions, className, onOpenChange, row }: {
+  title: string; actions: NoteMenuActions; className?: string; onOpenChange?: (open: boolean) => void; row?: string;
 }) {
   const label = `Actions for ${title}`;
   const { deferred, finalFocus } = useRenameOnClose(actions);
+  const trigger = useRef<HTMLButtonElement>(null);
   return (
     <Menu side="bottom" label={label} onOpenChange={onOpenChange} finalFocus={finalFocus(() => true)}
-      trigger={<MenuTrigger render={<IconButton icon={Ellipsis} label="More actions" aria-label={label} className={className} />} />}>
+      sideOffset={row ? 4 : undefined} anchor={row ? () => trigger.current?.closest(row) ?? trigger.current : undefined}
+      trigger={<MenuTrigger ref={trigger} render={<IconButton icon={Ellipsis} label="More actions" aria-label={label} className={className} />} />}>
       <NoteMenuItems title={title} actions={deferred!} />
     </Menu>
   );
