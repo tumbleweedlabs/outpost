@@ -1,6 +1,6 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link, useNavigate } from '@tanstack/react-router';
-import { Search, UserPlus, UsersRound } from 'lucide-react';
+import { ChevronRight, Search, UserPlus, UsersRound } from 'lucide-react';
 import { useDeferredValue, useId, useState } from 'react';
 import { apiClient } from '../api/client';
 import { instanceQuery, profileQuery } from '../api/queries';
@@ -51,7 +51,7 @@ function useUsers(adminID: string) {
   });
 }
 
-function useInvites(adminID: string) {
+export function useInvites(adminID: string) {
   return useQuery({
     queryKey: ['admin', 'invites', adminID],
     queryFn: ({ signal }) => allPages<Invite>(async (cursor) =>
@@ -188,9 +188,9 @@ function UserRow({ user, isSelf, storage }: { user: User; isSelf: boolean; stora
       </th>
       <td className="admin-users-email">{user.email}</td>
       <td className="admin-users-role">{user.is_admin ? 'Admin' : 'User'}</td>
-      <td><StatusBadge status={user.status === 'suspended' ? 'suspended' : 'active'} /></td>
+      <td className="admin-users-status-cell"><StatusBadge status={user.status === 'suspended' ? 'suspended' : 'active'} /></td>
       <td className="admin-users-storage">{storage ? formatSize(storage.total_bytes) : '—'}</td>
-      <td />
+      <td className="admin-users-chevron"><ChevronRight size={16} aria-hidden="true" /></td>
     </tr>
   );
 }
@@ -202,16 +202,15 @@ function InviteRow({ invite, adminID, showLink }: { invite: Invite; adminID: str
   const refresh = () => queryClient.invalidateQueries({ queryKey: ['admin', 'invites', adminID] });
   return (
     <tr data-testid="admin-invite-row" data-kind="invite">
-      <th scope="row">
+      <th scope="row" colSpan={2}>
         <span className="admin-users-avatar" data-kind="invite" aria-hidden="true">{initialsOf(invite.email)}</span>
         <span className="admin-users-name">
           <span>{invite.email}</span>
           <span className="admin-users-phone-email">Invited · expires <DateTime value={invite.expires_at} /></span>
         </span>
       </th>
-      <td className="admin-users-email">{invite.email}</td>
       <td className="admin-users-role">Invite</td>
-      <td><StatusBadge status={invite.status === 'expired' ? 'expired' : 'pending'} /></td>
+      <td className="admin-users-status-cell"><StatusBadge status={invite.status === 'expired' ? 'expired' : 'pending'} /></td>
       <td className="admin-users-storage">—</td>
       <td className="admin-users-actions">
         {/* Outpost keeps only a hash of each link, so a lost link is replaced with a new one. */}
@@ -365,8 +364,8 @@ function UserSheet({ user, adminID, users, storage, close }: {
             {storage?.status === 'exceeded' && <> · <span className="admin-users-status" data-status="suspended">Limit reached</span></>}
           </p>
           <div className="admin-user-actions">
-            <button type="button" className="secondary-button" onClick={() => setUsageOpen(true)}>Storage usage</button>
-            <button type="button" className="secondary-button" onClick={() => setStorageOpen(true)}>Workspace storage</button>
+            <button type="button" className="secondary-button" onClick={() => setUsageOpen(true)}>Space used</button>
+            <button type="button" className="secondary-button" onClick={() => setStorageOpen(true)}>Storage location</button>
           </div>
         </section>
 

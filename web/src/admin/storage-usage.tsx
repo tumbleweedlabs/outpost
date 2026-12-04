@@ -111,7 +111,7 @@ export function UserStorageUsageDialog({ adminID, userID, label, close }: {
   });
 
   return (
-    <Dialog variant="account" title={'Storage usage for ' + label} testID="user-storage-usage-dialog" close={close}>
+    <Dialog variant="account" title={'Space used by ' + label} testID="user-storage-usage-dialog" close={close}>
       <ActionError error={query.error} />
       {query.data && (
         <>
