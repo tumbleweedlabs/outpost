@@ -297,9 +297,14 @@ func TestDriveListingFolderItemCountsAndTimes(t *testing.T) {
 	if err := os.Mkdir(filepath.Join(root, "Files", "Empty"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	// A folder's time is the newest time among the items directly inside it.
+	// A folder's time is the newest time anywhere inside it, so the file in
+	// Reports/Sub sets Reports's time. The hidden file is newer still, and
+	// counts only when hidden files are shown.
 	reportsTime := time.Date(2026, 11, 2, 9, 30, 0, 0, time.UTC)
-	for name, modified := range map[string]time.Time{"a.txt": reportsTime.Add(-time.Hour), "b.txt": reportsTime, ".hidden.txt": reportsTime.Add(time.Hour)} {
+	for name, modified := range map[string]time.Time{
+		"a.txt": reportsTime.Add(-2 * time.Hour), "b.txt": reportsTime.Add(-time.Hour), "Sub/c.txt": reportsTime,
+		".hidden.txt": reportsTime.Add(time.Hour),
+	} {
 		if err := os.Chtimes(filepath.Join(root, "Files", "Reports", name), modified, modified); err != nil {
 			t.Fatal(err)
 		}

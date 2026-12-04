@@ -126,7 +126,7 @@ func queryDriveView(ctx context.Context, q *sqlcgen.Queries, params sqlcgen.List
 
 // withFolderSummary fills a folder row's item count and time. The index keeps
 // no folder time of its own (see indexItemTx), so a folder shows the newest
-// time among the items directly inside it.
+// time among the items anywhere inside it.
 func withFolderSummary(item *Item, count, newestChildNs int64) {
 	if item.Kind != "folder" {
 		return
