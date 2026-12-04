@@ -8,9 +8,15 @@
     min-block-size: 0;
   }
   .section-layout-nav {
-    @apply grid content-start gap-4 p-3;
+    @apply p-3;
     border-inline-end: 1px solid var(--border-hairline);
     background: var(--bg-sidebar);
+  }
+  /* The list stays in view while a tall section scrolls the page. */
+  .section-layout-nav-list {
+    @apply sticky top-3 grid content-start gap-4 overflow-y-auto;
+    max-block-size: calc(100dvh - 1.5rem);
+    overscroll-behavior: contain;
   }
   .section-layout-group ul { @apply grid gap-0.5; }
   .section-layout-group-label { @apply px-2.5 pb-1 text-xs font-semibold; color: var(--text-muted); }
@@ -32,6 +38,7 @@
     .section-layout[data-view="list"] .section-layout-content,
     .section-layout[data-view="section"] .section-layout-nav { display: none; }
     .section-layout-nav { border-inline-end: 0; background: transparent; }
+    .section-layout-nav-list { position: static; max-block-size: none; overflow: visible; }
     .section-layout-link { min-block-size: 3rem; }
     .section-layout-chevron { display: block; }
     .section-layout-link[data-fallback] { background: none; color: var(--text-secondary); }
