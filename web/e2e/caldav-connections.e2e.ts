@@ -77,22 +77,25 @@ test('connects a CalDAV account from Settings, shows its calendars, and disconne
   });
   await page.reload();
 
-  // A writable provider Calendar syncs both ways until the User makes it read only.
+  // A writable provider Calendar syncs both ways until the User makes it read
+  // only. The row says only that it is followed: its switch shows the rest.
   const calendarsList = card.getByRole('list', { name: /Calendars in/ });
+  const homeRow = calendarsList.getByRole('listitem').filter({ hasText: 'Home' });
   await expect(card).toContainText('jane@example.test · Two-way sync');
-  await expect(calendarsList.getByRole('listitem').filter({ hasText: 'Home' })).toContainText('Following · Two-way sync');
+  await expect(homeRow.getByText('Following', { exact: true })).toBeVisible();
   const homeSwitch = card.getByRole('switch', { name: 'Read only: Home' });
   await homeSwitch.check();
-  await expect(calendarsList.getByRole('listitem').filter({ hasText: 'Home' })).toContainText('Following · Read only');
+  await expect(homeSwitch).toBeChecked();
+  await expect(homeRow.getByText('Following', { exact: true })).toBeVisible();
   await homeSwitch.uncheck();
-  await expect(calendarsList.getByRole('listitem').filter({ hasText: 'Home' })).toContainText('Following · Two-way sync');
+  await expect(homeSwitch).not.toBeChecked();
   const accountSwitch = card.getByRole('switch', { name: 'Make the whole account read only' });
   await accountSwitch.check();
   await expect(card).toContainText('jane@example.test · Read only');
-  await expect(calendarsList.getByRole('listitem').filter({ hasText: 'Home' })).toContainText('Following · Read only for this account');
+  await expect(homeRow).toContainText('Following · Read only for this account');
   await expect(homeSwitch).toBeDisabled();
   await accountSwitch.uncheck();
-  await expect(calendarsList.getByRole('listitem').filter({ hasText: 'Home' })).toContainText('Following · Two-way sync');
+  await expect(homeRow.getByText('Following', { exact: true })).toBeVisible();
   await expect(homeSwitch).toBeEnabled();
 
   // The conflict policy is one collapsed row that names the current choice,
@@ -123,13 +126,18 @@ test('connects a CalDAV account from Settings, shows its calendars, and disconne
 
   // On a phone the switches drop under the name and line up on the right.
   await page.setViewportSize({ width: 390, height: 844 });
-  const homeRow = calendarsList.getByRole('listitem').filter({ hasText: 'Home' });
   const name = (await homeRow.getByText('Home', { exact: true }).boundingBox())!;
   const readOnly = (await homeRow.getByRole('switch', { name: 'Read only: Home' }).boundingBox())!;
   const shown = (await homeRow.getByRole('switch', { name: 'Show Home on other devices' }).boundingBox())!;
   expect(readOnly.y).toBeGreaterThan(name.y + name.height);
   expect(shown.y).toBeGreaterThan(readOnly.y);
   expect(Math.abs(shown.x - readOnly.x)).toBeLessThan(2);
+  // The account's status sits right under its address; its buttons come after.
+  const address = (await card.getByText('jane@example.test · Two-way sync').boundingBox())!;
+  const status = (await card.getByRole('status').filter({ hasText: 'Sync failed' }).boundingBox())!;
+  const more = (await card.getByRole('button', { name: /^More for caldav/ }).boundingBox())!;
+  expect(status.y).toBeGreaterThanOrEqual(address.y + address.height);
+  expect(more.y).toBeGreaterThanOrEqual(status.y + status.height);
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
   await page.setViewportSize({ width: 1440, height: 900 });
 

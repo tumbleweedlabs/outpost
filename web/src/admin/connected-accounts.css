@@ -21,6 +21,14 @@
   }
   .admin-connected-provider .admin-setup-intro > div > p { overflow-wrap: anywhere; }
   .admin-connected-add { @apply inline-flex items-center gap-1.5 justify-self-start; }
+  .admin-connected-permissions {
+    @apply grid gap-2 rounded-md p-3;
+    border: 1px solid var(--border-hairline);
+  }
+  .admin-connected-permissions ul { @apply m-0 grid list-none gap-1 p-0; }
+  .admin-connected-permissions code { @apply font-mono text-sm; user-select: all; }
+  .admin-connected-copy { @apply flex flex-wrap items-center gap-2 text-sm; }
+  .admin-connected-copy [role="status"] { color: var(--text-secondary); }
 
   /* Google's instant updates: a label and its reason beside an on/off switch. */
   .admin-connected-instant {

@@ -1,0 +1,64 @@
+/*
+ * Plain names for background job kinds. The raw kind stays visible as small
+ * secondary text, so an admin can still match it against the logs.
+ */
+const JOB_NAMES: Record<string, string> = {
+  'backup.restore_reconcile': 'Finish a restore',
+  'calendar.import': 'Import a calendar',
+  'contacts.import': 'Import contacts',
+  'drive.index': 'Index a file for search',
+  'drive.move': 'Move files',
+  'drive.s3_mutation': 'Update stored files',
+  'drive.s3_seed': 'Copy files to storage',
+  'drive.search.rebuild': 'Rebuild Drive search',
+  'drive.thumbnail': 'Make a file preview',
+  'mail.cleanup_draft': 'Remove a sent draft',
+  'mail.delete_messages': 'Delete messages',
+  'mail.move_messages': 'Move messages',
+  'mail.send': 'Send an email',
+  'mail.store_flags': 'Update read and flagged marks',
+  'mail.sync_account': 'Sync a mail account',
+  'mail.sync_draft': 'Save a draft to the mail server',
+  'mail.sync_inbox': 'Sync an inbox',
+  'mail.wake_snooze': 'Bring back snoozed email',
+  'maintenance.mail_thread_backfill': 'Group mail into conversations',
+  'maintenance.manual_backup': 'Back up now',
+  'maintenance.poll_calendar_feeds': 'Check calendar subscriptions',
+  'maintenance.poll_dav_connections': 'Check connected calendars and contacts',
+  'maintenance.poll_mail_accounts': 'Check mail accounts',
+  'maintenance.prune_abandoned_uploads': 'Clean up unfinished uploads',
+  'maintenance.prune_audit_logs': 'Clean up old audit log entries',
+  'maintenance.prune_auth_state': 'Clean up expired sign-ins',
+  'maintenance.prune_idempotency_keys': 'Clean up old request records',
+  'maintenance.prune_pre_migration_backups': 'Remove old upgrade backups',
+  'maintenance.prune_workspace_changes': 'Clean up old sync history',
+  'maintenance.scheduled_backup': 'Scheduled backup',
+  'search.reindex': 'Rebuild search',
+  'storage.send_warning_email': 'Send a storage warning email',
+};
+
+/**
+ * Jobs Outpost schedules itself on a timer. Cancelling one only skips a run,
+ * and it comes back on the next tick, so the list offers no Cancel for them.
+ */
+const RECURRING = new Set([
+  'maintenance.poll_calendar_feeds',
+  'maintenance.poll_dav_connections',
+  'maintenance.poll_mail_accounts',
+  'maintenance.prune_abandoned_uploads',
+  'maintenance.prune_audit_logs',
+  'maintenance.prune_auth_state',
+  'maintenance.prune_idempotency_keys',
+  'maintenance.prune_pre_migration_backups',
+  'maintenance.prune_workspace_changes',
+  'maintenance.scheduled_backup',
+]);
+
+/** A job kind's plain name; an unknown kind shows its raw code. */
+export function jobName(kind: string): string {
+  return JOB_NAMES[kind] ?? kind;
+}
+
+export function isRecurringJob(kind: string): boolean {
+  return RECURRING.has(kind);
+}

@@ -18,6 +18,10 @@ export function ProfileSettings({ user: initial }: { user: User }) {
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState('');
   const editButton = useRef<HTMLButtonElement>(null);
+  // Enter keeps focus on the row; leaving the field lets focus go where it went.
+  const refocus = useRef(false);
+  // Esc puts the old name back; the blur that follows must not save it.
+  const cancelled = useRef(false);
   const save = useMutation({
     mutationFn: async (displayName: string) =>
       requireData(await apiClient.PATCH('/api/v1/me', { body: { display_name: displayName } })),
@@ -30,29 +34,38 @@ export function ProfileSettings({ user: initial }: { user: User }) {
         : current);
       setEditing(false);
       showToast({ message: 'Display name saved' });
-      requestAnimationFrame(() => editButton.current?.focus());
+      if (refocus.current) requestAnimationFrame(() => editButton.current?.focus());
     },
   });
 
   function start() {
     save.reset();
+    cancelled.current = false;
     setDraft(user.display_name);
     setEditing(true);
   }
 
-  function cancel() {
-    // A save already sent can't be called back, so Esc waits for it like Cancel does.
+  function cancel(returnFocus = true) {
+    // A save already sent can't be called back, so Esc waits for it.
     if (save.isPending) return;
+    cancelled.current = true;
     save.reset();
     setEditing(false);
-    requestAnimationFrame(() => editButton.current?.focus());
+    if (returnFocus) requestAnimationFrame(() => editButton.current?.focus());
+  }
+
+  /** Saves the draft, or puts the old name back when it is empty or unchanged. */
+  function commit(viaEnter: boolean) {
+    if (save.isPending) return;
+    const name = draft.trim();
+    if (!name || name === user.display_name) { cancel(viaEnter); return; }
+    refocus.current = viaEnter;
+    save.mutate(name);
   }
 
   function submit(event: FormEvent) {
     event.preventDefault();
-    const name = draft.trim();
-    if (name === user.display_name) { cancel(); return; }
-    save.mutate(name);
+    commit(true);
   }
 
   const name = user.display_name || user.username;
@@ -67,15 +80,14 @@ export function ProfileSettings({ user: initial }: { user: User }) {
             {editing ? (
               <form className="profile-edit" onSubmit={submit}
                 onKeyDown={(event) => { if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); cancel(); } }}>
-                <input aria-label="Display name" value={draft} maxLength={128} required autoFocus autoComplete="name"
-                  aria-invalid={save.error ? true : undefined} aria-describedby={save.error ? 'display-name-error' : undefined}
-                  onChange={(event) => setDraft(event.currentTarget.value)} />
-                <div className="profile-edit-actions">
-                  <button type="submit" className="primary-button" disabled={save.isPending || !draft.trim()}>
-                    {save.isPending ? 'Saving…' : 'Save'}
-                  </button>
-                  <button type="button" className="secondary-button" onClick={cancel} disabled={save.isPending}>Cancel</button>
-                </div>
+                <input aria-label="Display name" value={draft} maxLength={128} autoFocus autoComplete="name"
+                  enterKeyHint="done" readOnly={save.isPending}
+                  aria-invalid={save.error ? true : undefined} aria-describedby={save.error ? 'display-name-error' : 'display-name-hint'}
+                  onChange={(event) => setDraft(event.currentTarget.value)}
+                  onBlur={() => { if (!cancelled.current) commit(false); }} />
+                <small id="display-name-hint" className="muted profile-edit-hint">
+                  {save.isPending ? 'Saving…' : 'Enter to save · Esc to cancel'}
+                </small>
                 {save.error && <p id="display-name-error" role="alert" className="inline-error">{save.error.message}</p>}
               </form>
             ) : (

@@ -65,6 +65,19 @@ test.describe('Settings at desktop size', () => {
     await palette.getByRole('option', { name: /Use on other devices/ }).click();
     await expect(page).toHaveURL(origin + '/settings/calendar-contacts#dav-address');
   });
+
+  test('the section list stays in view on a tall section', async ({ page, context, origin }) => {
+    await post(context, origin, '/auth/setup', admin);
+    await page.goto('/settings/shortcuts');
+    const nav = sections(page);
+    await expect(nav.getByRole('link', { name: 'Keyboard shortcuts' })).toHaveAttribute('aria-current', 'page');
+    // The page is taller than the window, so scrolling to its end moves the content.
+    expect(await page.evaluate(() => document.documentElement.scrollHeight)).toBeGreaterThan(900);
+    await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
+    await expect.poll(() => page.evaluate(() => window.scrollY)).toBeGreaterThan(0);
+    await expect(nav.getByRole('link', { name: 'Profile & Appearance' })).toBeInViewport();
+    await expect(nav.getByRole('link', { name: 'Keyboard shortcuts' })).toBeInViewport();
+  });
 });
 
 test.describe('Settings at phone size', () => {

@@ -237,6 +237,9 @@ test('Other provider looks up the servers from the address and falls back to man
   await expect(dialog.getByLabel('IMAP server')).toBeVisible();
   await expect(dialog.getByLabel('IMAP server')).toHaveValue('');
   await expect(dialog.getByRole('radio', { name: /^POP3/ })).toBeVisible();
+  // The server fields the user has to fill come before the optional name and color.
+  const serverTop = (await dialog.getByLabel('IMAP server').boundingBox())!.y;
+  expect(serverTop).toBeLessThan((await dialog.getByLabel('Account name').boundingBox())!.y);
   expect(lookups).toEqual(['sam@example.org', 'pat@other.example', 'kim@unknown.example']);
 
   // An address Outpost has a preset for switches to it, with no lookup.

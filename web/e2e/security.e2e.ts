@@ -31,18 +31,18 @@ test('Security fits on one screen, with every change in a dialog', async ({ page
     await expect(sessions.getByText('This device', { exact: true })).toHaveCount(1);
     await expect(sessions).not.toContainText('This computer');
     await expect(sessions).not.toContainText('::1');
-    await sessions.getByRole('button', { name: 'Sign out of other sessions' }).click();
-    await page.getByRole('dialog', { name: 'Sign out of other sessions?' }).getByRole('button', { name: 'Sign out of other sessions' }).click();
-    await expect(page.getByTestId('toast').filter({ hasText: 'Signed out 1 other session' })).toBeVisible();
+    await sessions.getByRole('button', { name: 'Sign out of other devices' }).click();
+    await page.getByRole('dialog', { name: 'Sign out of other devices?' }).getByRole('button', { name: 'Sign out of other devices' }).click();
+    await expect(page.getByTestId('toast').filter({ hasText: 'Signed out 1 other device' })).toBeVisible();
     await expect(rows).toHaveCount(1);
-    await expect(sessions.getByRole('button', { name: 'Sign out of other sessions' })).toHaveCount(0);
+    await expect(sessions.getByRole('button', { name: 'Sign out of other devices' })).toHaveCount(0);
     expect((await phone.request.get(origin + '/api/v1/me')).status()).toBe(401);
 
     // Password: a dialog that keeps the sign-out choice.
     const changeButton = page.getByRole('button', { name: 'Change password' });
     await changeButton.click();
     const password = page.getByRole('dialog', { name: 'Change password' });
-    await expect(password.getByRole('checkbox', { name: 'Sign out of other sessions' })).toBeChecked();
+    await expect(password.getByRole('checkbox', { name: 'Sign out of other devices' })).toBeChecked();
     await password.getByLabel('Current password').fill(admin.password);
     await password.getByLabel('New password').fill('outpost smoke admin password 2');
     await password.getByRole('button', { name: 'Change password' }).click();

@@ -644,7 +644,7 @@ export async function openCalendarConnection(page: Page, name: string) {
   return article;
 }
 
-/** Opens one provider's card on Admin -> Connected accounts & sync. */
+/** Opens one provider's card on Admin -> Connected accounts. */
 export async function openProviderCard(page: Page, title: string) {
   await page.goto('/admin/connected-accounts');
   const card = page.getByRole('article', { name: title, exact: true });

@@ -115,7 +115,7 @@ export function OIDC({ userID }: { userID: string }) {
             <button type="button" className="secondary-button" onClick={() => setStep('details')}>Edit</button>
             <button type="button" className="secondary-button" disabled={test.pending}
               onClick={() => void test.run(() => startTest('tested'))}>Test sign-in</button>
-            {!locked('login_mode') && <button type="button" className="text-button" onClick={() => setTurningOff(true)}>Turn off</button>}
+            {!locked('login_mode') && <button type="button" className="admin-quiet-button" onClick={() => setTurningOff(true)}>Turn off</button>}
           </>}>
           <ActionError error={test.error} />
         </StatusCard>
@@ -216,7 +216,7 @@ function SetupDialog({ settings, step, setStep, linked, locked, save, startTest,
           <div className="admin-step-body">
             <p>In your provider, create an app (it may be called a client or an application) for Outpost, and paste this
               address as its callback or redirect URL.</p>
-            <CopyValue label="Callback URL" value={settings.redirect_uri} />
+            <div className="admin-copy-inline"><CopyValue label="Callback URL" value={settings.redirect_uri} multiline /></div>
           </div>
         )}
         {step === 'details' && (
@@ -294,10 +294,10 @@ function SetupDialog({ settings, step, setStep, linked, locked, save, startTest,
           </fieldset>
         )}
         <ActionError error={action.error} />
-        <div className="admin-setting-form-actions">
+        <div className="admin-setting-form-actions admin-dialog-footer">
           {index > 0
-            ? <button type="button" className="secondary-button" onClick={() => go(steps[index - 1]!)}>Back</button>
-            : <button type="button" className="secondary-button" onClick={close}>Cancel</button>}
+            ? <button type="button" className="secondary-button admin-dialog-cancel" onClick={() => go(steps[index - 1]!)}>Back</button>
+            : <button type="button" className="secondary-button admin-dialog-cancel" onClick={close}>Cancel</button>}
           {step === 'test' && linked && (
             <button type="button" className="secondary-button" onClick={() => go('choose')}>Go on without testing</button>
           )}

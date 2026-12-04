@@ -155,8 +155,10 @@
     @apply grid gap-2 text-sm;
   }
 
+  /* Name and detail on the left, the badge pinned top-right at every width. */
   .admin-system-status-row {
-    @apply flex flex-wrap items-start justify-between gap-2 pt-2;
+    @apply grid items-start gap-2 pt-2;
+    grid-template-columns: minmax(0, 1fr) auto;
     border-block-start: 1px solid var(--border-hairline);
   }
 

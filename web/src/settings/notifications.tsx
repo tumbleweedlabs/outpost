@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useId, useState } from 'react';
-import { SavedMark, SwitchRow } from '../components/ui/switch-row';
+import { SavedMark, SwitchRow, useSavedMarks } from '../components/ui/switch-row';
 import { apiClient } from '../api/client';
 import { preferencesQuery } from '../api/queries';
 import type { components } from '../api/schema';
@@ -13,11 +13,11 @@ import './notifications.css';
 type PreferencesPatch = components['schemas']['PreferencePatch'];
 
 /** Saves one change to the User's preferences with the current ETag. */
-function usePreferencePatch(userID: string, onSaved: () => void) {
+function usePreferencePatch(userID: string, onSaved: (key: string) => void) {
   const client = useQueryClient();
   const { data: prefs } = useQuery(preferencesQuery(userID));
   return useMutation({
-    onSuccess: onSaved,
+    onSuccess: (_data, body) => onSaved(Object.keys(body)[0] ?? ''),
     mutationFn: async (body: PreferencesPatch) => {
       const current = client.getQueryData(preferencesQuery(userID).queryKey) ?? prefs;
       if (!current) return;
@@ -79,9 +79,9 @@ export function NotificationSettings({ userID }: { userID: string }) {
  * browser allows it; turning it on asks the browser first. When the browser
  * blocks notifications the switch is off and says how to allow them.
  */
-function DesktopNotificationSwitch({ label, description, enabled, notifPermission, pending, save }: {
+function DesktopNotificationSwitch({ label, description, enabled, notifPermission, pending, saved, save }: {
   label: string; description: string; enabled: boolean; notifPermission: NotificationPermissionState;
-  pending: boolean; save: (on: boolean) => void;
+  pending: boolean; saved: number; save: (on: boolean) => void;
 }) {
   const { supported, permission, requesting, failed, request } = notifPermission;
   const unavailable = !supported || failed;
@@ -92,7 +92,7 @@ function DesktopNotificationSwitch({ label, description, enabled, notifPermissio
     : undefined;
   return (
     <SwitchRow label={label} description={description} note={note}
-      checked={enabled && permission === 'granted'} disabled={unavailable || blocked} busy={requesting || pending}
+      checked={enabled && permission === 'granted'} disabled={unavailable || blocked} busy={requesting || pending} saved={saved}
       onChange={(on) => {
         if (!on) save(false);
         else void request().then((granted) => { if (granted) save(true); });
@@ -102,22 +102,19 @@ function DesktopNotificationSwitch({ label, description, enabled, notifPermissio
 
 function CalendarNotificationSettings({ userID, notifPermission }: { userID: string; notifPermission: NotificationPermissionState }) {
   const { data: prefs, isError } = useQuery(preferencesQuery(userID));
-  const [saves, setSaves] = useState(0);
-  const change = usePreferencePatch(userID, () => setSaves((count) => count + 1));
+  const marks = useSavedMarks();
+  const change = usePreferencePatch(userID, marks.saved);
   // Show a change while it saves, so the switch moves as soon as it is pressed.
   const [draft, setDraft] = useState<boolean | null>(null);
   return (
     <section id="calendar-reminders" className="settings-group notification-settings" aria-labelledby="calendar-notifications-title">
-      <div className="settings-group-header">
-        <h2 id="calendar-notifications-title">Calendar</h2>
-        <SavedMark count={saves} />
-      </div>
+      <h2 id="calendar-notifications-title">Calendar</h2>
       <p className="muted">Reminders always show inside Outpost while a tab is open.</p>
       {isError && <p role="alert">Could not load notification settings.</p>}
       {prefs && <DesktopNotificationSwitch label="Desktop notifications"
         description="Also show reminders on your desktop, outside the browser."
         enabled={draft ?? prefs.calendar_desktop_notifications === true}
-        notifPermission={notifPermission} pending={change.isPending}
+        notifPermission={notifPermission} pending={change.isPending} saved={marks.count('calendar_desktop_notifications')}
         save={(on) => {
           setDraft(on);
           change.mutate({ calendar_desktop_notifications: on }, { onSettled: () => setDraft(null) });
@@ -135,8 +132,8 @@ const badgeChoices: { value: MailBadgeMode; label: string }[] = [
 
 function MailNotificationSettings({ userID, notifPermission }: { userID: string; notifPermission: NotificationPermissionState }) {
   const { data: prefs } = useQuery(preferencesQuery(userID));
-  const [saves, setSaves] = useState(0);
-  const change = usePreferencePatch(userID, () => setSaves((count) => count + 1));
+  const marks = useSavedMarks();
+  const change = usePreferencePatch(userID, marks.saved);
   const badgeHelp = useId();
   // Show a change while it saves, so the control moves as soon as it is pressed.
   const [draft, setDraft] = useState<PreferencesPatch | null>(null);
@@ -149,21 +146,21 @@ function MailNotificationSettings({ userID, notifPermission }: { userID: string;
   const desktop = draft?.mail_desktop_notifications ?? prefs?.mail_desktop_notifications;
   return (
     <section id="mail-notifications" className="settings-group notification-settings mail-notification-settings" aria-labelledby="mail-notifications-title">
-      <div className="settings-group-header">
-        <h2 id="mail-notifications-title">Mail</h2>
-        <SavedMark count={saves} />
-      </div>
+      <h2 id="mail-notifications-title">Mail</h2>
       {prefs && <>
         <DesktopNotificationSwitch label="New mail notifications"
           description="Show a desktop notification when new mail reaches All Inboxes while an Outpost tab is open."
           enabled={desktop === true} notifPermission={notifPermission} pending={change.isPending}
+          saved={marks.count('mail_desktop_notifications')}
           save={(on) => save({ mail_desktop_notifications: on })} />
         <SwitchRow label="Unread count in the tab title"
           description="The browser tab reads “(3) Mail | Outpost” while you have unread mail."
-          checked={titleCount === true} busy={change.isPending}
+          checked={titleCount === true} busy={change.isPending} saved={marks.count('mail_tab_title_count')}
           onChange={(on) => save({ mail_tab_title_count: on })} />
         <fieldset className="mail-badge-choices" disabled={change.isPending} aria-describedby={badgeHelp}>
           <legend>Unread badge on the Mail icon</legend>
+          {/* Beside the legend, not in it, so the group's name stays the same. */}
+          <SavedMark count={marks.count('mail_badge_mode')} />
           <div className="mail-badge-options">
             {badgeChoices.map((choice) => (
               <label key={choice.value} className="mail-badge-choice">
