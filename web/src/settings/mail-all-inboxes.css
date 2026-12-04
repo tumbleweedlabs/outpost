@@ -1,11 +1,5 @@
 @reference "../styles.css";
 
 @layer components.settings {
-  .mail-all-inboxes {
-    @apply grid gap-1 rounded-md px-3 py-2 text-sm;
-    background: var(--bg-subtle);
-    border: 1px solid var(--border-hairline);
-  }
-  .mail-all-inboxes > .check-field { @apply font-medium; }
-  .mail-all-inboxes > p { @apply m-0 text-xs leading-relaxed; }
+  .mail-all-inboxes { @apply grid gap-1; }
 }
