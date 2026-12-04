@@ -15,6 +15,7 @@ import (
 	"github.com/danielgtaylor/huma/v2/adapters/humachi"
 	"github.com/go-chi/chi/v5"
 
+	"github.com/tumbleweedlabs/outpost/internal/auditaction"
 	"github.com/tumbleweedlabs/outpost/internal/db"
 	"github.com/tumbleweedlabs/outpost/internal/db/sqlcgen"
 	"github.com/tumbleweedlabs/outpost/internal/id"
@@ -37,8 +38,10 @@ type AdminAuditLogEntry struct {
 	ActorEmail    *string         `json:"actor_email,omitempty" doc:"Current email address of the acting User when actor_type is user and the account exists."`
 	ActorUsername *string         `json:"actor_username,omitempty" doc:"Current username of the acting User when actor_type is user and the account exists."`
 	Action        string          `json:"action" doc:"Audited security or administration action name."`
+	ActionLabel   string          `json:"action_label" doc:"The action in plain English, for display (for example Signed in). Exports keep the raw action name."`
 	TargetType    *string         `json:"target_type,omitempty" doc:"Optional target resource kind."`
 	TargetID      *string         `json:"target_id,omitempty" doc:"Optional target resource identifier."`
+	TargetName    *string         `json:"target_name,omitempty" doc:"Current display name, or email when no display name is set, of the target User when target_type is user or workspace and the account exists."`
 	ClientIP      *string         `json:"client_ip,omitempty" doc:"Trusted client IP observed when the event occurred."`
 	Metadata      json.RawMessage `json:"metadata" doc:"Redacted structured event metadata."`
 	CreatedAt     time.Time       `json:"created_at" doc:"Event timestamp (UTC RFC 3339)."`
@@ -50,6 +53,7 @@ type AdminAuditLogPage struct {
 	NextCursor    *string              `json:"next_cursor" doc:"Opaque cursor for fetching the next page, or null when no more entries exist."`
 	HasMore       bool                 `json:"has_more" doc:"True when additional entries exist beyond this page."`
 	Actions       []string             `json:"actions" doc:"Distinct audit action names currently recorded on the Instance, sorted alphabetically. Populated on the first page (when cursor is omitted)."`
+	ActionLabels  map[string]string    `json:"action_labels" doc:"The plain-English label for each name in actions."`
 	RetentionDays int                  `json:"retention_days" doc:"Configured retention period in days before old entries are pruned."`
 }
 
@@ -97,6 +101,7 @@ type auditLogRow struct {
 	CreatedAt     string
 	ActorEmail    sql.NullString
 	ActorUsername sql.NullString
+	TargetName    string
 }
 
 // registerAdminAuditLog mounts Admin Audit Log routes (filtered keyset-paginated
@@ -160,6 +165,10 @@ func registerAdminAuditLog(_ chi.Router, _ huma.API, adminAPI, _ huma.API, deps 
 		if actions == nil {
 			actions = []string{}
 		}
+		actionLabels := make(map[string]string, len(actions))
+		for _, action := range actions {
+			actionLabels[action] = auditaction.Label(action)
+		}
 
 		retentionDays := 90
 		if deps.Config != nil {
@@ -175,6 +184,7 @@ func registerAdminAuditLog(_ chi.Router, _ huma.API, adminAPI, _ huma.API, deps 
 				NextCursor:    page.NextCursor,
 				HasMore:       page.HasMore,
 				Actions:       actions,
+				ActionLabels:  actionLabels,
 				RetentionDays: retentionDays,
 			},
 		}, nil
@@ -397,6 +407,7 @@ func queryAdminAuditRows(ctx context.Context, q *sqlcgen.Queries, filter auditLo
 				CreatedAt:     r.CreatedAt,
 				ActorEmail:    r.ActorEmail,
 				ActorUsername: r.ActorUsername,
+				TargetName:    r.TargetName,
 			})
 		}
 		return out, nil
@@ -427,6 +438,7 @@ func queryAdminAuditRows(ctx context.Context, q *sqlcgen.Queries, filter auditLo
 			CreatedAt:     r.CreatedAt,
 			ActorEmail:    r.ActorEmail,
 			ActorUsername: r.ActorUsername,
+			TargetName:    r.TargetName,
 		})
 	}
 	return out, nil
@@ -445,8 +457,10 @@ func auditEntryFromRow(r auditLogRow) AdminAuditLogEntry {
 		ActorEmail:    nullStringPtr(r.ActorEmail),
 		ActorUsername: nullStringPtr(r.ActorUsername),
 		Action:        r.Action,
+		ActionLabel:   auditaction.Label(r.Action),
 		TargetType:    nullStringPtr(r.TargetType),
 		TargetID:      nullStringPtr(r.TargetID),
+		TargetName:    nullStringPtr(sql.NullString{String: r.TargetName, Valid: true}),
 		ClientIP:      nullStringPtr(r.ClientIP),
 		Metadata:      meta,
 		CreatedAt:     createdAt.UTC(),

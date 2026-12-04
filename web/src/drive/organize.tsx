@@ -198,7 +198,7 @@ export function DriveOrganizeDialog({ userID, action, close, submit, refresh, sh
     );
   }
 
-  const title = action.kind === 'rename' ? 'Rename item' : 'New folder';
+  const title = action.kind === 'rename' ? 'Rename' : 'New folder';
   const originalName = action.kind === 'rename' ? action.item.name : '';
   const lastDot = action.kind === 'rename' && action.item.kind === 'file' ? originalName.lastIndexOf('.') : -1;
   const hasExtension = lastDot > 0 && lastDot < originalName.length - 1;

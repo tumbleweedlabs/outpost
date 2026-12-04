@@ -49,8 +49,10 @@
 .contact-group-chips li > span {
   min-width: 0;
 }
-/* The checkbox sits over the avatar. It shows on hover or focus, and on
-   every row in selection mode; touch screens use the Select button. */
+/* The checkbox sits over the avatar. It shows on hover or keyboard focus,
+   and on every row once anything is selected; touch screens use the Select
+   button. The open row keeps its initials: a click leaves focus on it, but
+   that is not keyboard focus. */
 .contacts-list-scroll li:has(.contact-checkbox) {
   display: flex;
   align-items: center;
@@ -72,11 +74,11 @@
   margin: 0;
   accent-color: var(--accent-text);
 }
-.contacts-list-scroll li:is(:hover, :focus-within, [data-checked]) .contact-checkbox,
+.contacts-list-scroll li:is(:hover, :has(:focus-visible), [data-checked]) .contact-checkbox,
 .contacts-list-scroll[data-selecting] .contact-checkbox {
   opacity: 1;
 }
-.contacts-list-scroll li:is(:hover, :focus-within, [data-checked]) .contact-avatar,
+.contacts-list-scroll li:is(:hover, :has(:focus-visible), [data-checked]) .contact-avatar,
 .contacts-list-scroll[data-selecting] .contact-avatar {
   visibility: hidden;
 }

@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { admin, blockExternalRequests, driveMenuItem, expect, openAdminUser, post, regularUser, test } from './instance';
 import { FakeS3Fixture } from './s3-fixture';
+import type { components } from '../src/api/schema';
 
 test.describe('Workspace storage', () => {
   test.use({ driveSeed: admin, managedStorageSlug: 'drive-smoke' });
@@ -277,5 +278,44 @@ test.describe('S3-compatible storage', () => {
       await userContext.close();
       await s3.close();
     }
+  });
+});
+
+test.describe('Storage settings', () => {
+  test.use({ driveSeed: admin });
+
+  test('lists usage biggest first, hides empty rows and opens Trash', async ({ page, context, origin, dataDir }) => {
+    const root = join(dataDir, 'storage', 'users', 'drive-smoke');
+    await writeFile(join(root, 'Photos', 'Big photo.bin'), Buffer.alloc(60_000, 'p'));
+    await writeFile(join(root, 'Files', 'Medium file.bin'), Buffer.alloc(30_000, 'f'));
+    await writeFile(join(root, 'Loose.bin'), Buffer.alloc(10_000, 'r'));
+    await post(context, origin, '/auth/login', { identifier: admin.email, password: admin.password });
+
+    const top = await page.request.get('/api/v1/drive/items');
+    await expect(top).toBeOK();
+    const videos = (await top.json() as components['schemas']['Listing']).items?.find((item) => item.name === 'Videos');
+    const inside = await page.request.get('/api/v1/drive/items', { params: { parent_id: videos!.id } });
+    const video = (await inside.json() as components['schemas']['Listing']).items?.find((item) => item.name === 'Video.txt');
+    await expect(await page.request.post('/api/v1/drive/trash', { headers: { Origin: origin }, data: { item_ids: [video!.id] } })).toBeOK();
+
+    await page.goto('/settings/storage');
+    const storage = page.getByTestId('storage-settings');
+    const names = storage.locator('.storage-categories dt');
+    await expect(names).toHaveText(['Photos', 'Files', 'Files outside folders', 'Trash']);
+    await expect(storage.getByText('At the Workspace root')).toHaveCount(0);
+    await expect(storage.getByRole('img')).toHaveAccessibleName(/^Photos .*, Files .*, Files outside folders .*, Trash /);
+
+    // Empty categories such as Music and the emptied Videos wait behind "Show all".
+    await storage.getByRole('button', { name: /^Show all \(\d+ empty\)$/ }).click();
+    await expect(storage.getByRole('button', { name: 'Hide empty' })).toHaveAttribute('aria-expanded', 'true');
+    await expect(names.nth(4)).toBeVisible();
+    await expect(names.filter({ hasText: /^Music$/ })).toHaveCount(1);
+    await expect(names.filter({ hasText: /^Videos$/ })).toHaveCount(1);
+    await storage.getByRole('button', { name: 'Hide empty' }).click();
+    await expect(names).toHaveCount(4);
+
+    await storage.getByRole('link', { name: 'Open Trash' }).click();
+    await expect(page).toHaveURL(/\/drive\?view=trash$/);
+    await expect(page.getByRole('rowheader', { name: /Videos\/Video.txt$/ })).toBeVisible();
   });
 });
