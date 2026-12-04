@@ -76,8 +76,8 @@ export function OIDC({ userID }: { userID: string }) {
   // Back from a test sign-in: continue setup, or say how it went.
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
-    const back = params.get(returnParam);
     const failed = params.get(failedParam);
+    const back = params.get(returnParam) ?? (failed ? 'tested' : null);
     if (!back) return;
     params.delete(returnParam);
     params.delete(failedParam);
@@ -118,14 +118,16 @@ export function OIDC({ userID }: { userID: string }) {
           <div>
             <p>Let people sign in to Outpost with an account they already have, from a provider such as Google Workspace,
               Microsoft Entra ID, Authentik or Keycloak. Password sign-in keeps working until you decide otherwise.</p>
-            {configured && !locked('login_mode') && (
-              <p className="muted" data-testid="admin-oidc-unfinished">Setup isn’t finished. Nobody sees a single sign-on
-                button until your test sign-in works.</p>
-            )}
+            {configured && !locked('login_mode') && (settings.awaiting_test
+              ? <p className="muted" data-testid="admin-oidc-unfinished">Setup isn’t finished. Nobody sees a single sign-on
+                  button until your test sign-in works.</p>
+              : <p className="muted" data-testid="admin-oidc-turned-off">Single sign-on is turned off. The provider details
+                  are kept, and a test sign-in turns it back on.</p>)}
             {locked('login_mode')
               ? <p className="muted">{lockText}</p>
               : configured
-                ? <button type="button" className="primary-button" onClick={() => setStep('test')}>Continue setup</button>
+                ? <button type="button" className="primary-button" onClick={() => setStep('test')}>
+                    {settings.awaiting_test ? 'Continue setup' : 'Turn on'}</button>
                 : <button type="button" className="primary-button" onClick={() => setStep('callback')}>Set up</button>}
           </div>
         </div>

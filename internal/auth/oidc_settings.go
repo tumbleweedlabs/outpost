@@ -110,9 +110,16 @@ func (s *Service) UpdateOIDCSettings(ctx context.Context, p *authctx.Principal, 
 		(current.AuthLoginMode == "built_in" && next.AuthLoginMode != "built_in"))
 	if awaitTest {
 		next = next.WithOIDCAwaitingTest(true)
+		// A provider set wholly in env or TOML never waits (see config).
+		awaitTest = next.OIDCAwaitingTest()
 	}
 	if next.AuthLoginMode == "oidc_only" && current.AuthLoginMode != "oidc_only" && next.OIDCAwaitingTest() {
 		return OIDCSettingsView{}, fmt.Errorf("%w: a test sign-in must pass before password sign-in can be turned off", ErrValidation)
+	}
+	// Untested, oidc_only keeps the button so nobody is locked out; hybrid
+	// would hide it from people who sign in only with the provider.
+	if next.AuthLoginMode == "hybrid" && current.AuthLoginMode == "oidc_only" && next.OIDCAwaitingTest() {
+		return OIDCSettingsView{}, fmt.Errorf("%w: a test sign-in must pass before password sign-in is turned back on, or the single sign-on button would be hidden", ErrValidation)
 	}
 	if next.OIDCConfigured() && (!current.OIDCConfigured() || current.OIDC.Issuer != next.OIDC.Issuer) {
 		if _, err := s.discoverOIDC(ctx, next.OIDC.Issuer); err != nil {

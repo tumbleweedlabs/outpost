@@ -89,11 +89,24 @@ func (c *Config) OIDCAwaitingTest() bool {
 	return c.oidcAwaitingTest
 }
 
-// WithOIDCAwaitingTest returns a copy of c with the test record set.
+// WithOIDCAwaitingTest returns a copy of c with the test record set. Only a
+// provider Admin saved can wait for a test, so setting it for one set wholly
+// in env or TOML leaves it unset, as Resolve would after a restart.
 func (c *Config) WithOIDCAwaitingTest(awaiting bool) *Config {
 	next := *c
-	next.oidcAwaitingTest = awaiting
+	next.oidcAwaitingTest = awaiting && c.oidcProviderSavedInAdmin()
 	return &next
+}
+
+// oidcProviderSavedInAdmin reports whether any of the keys that decide that
+// the provider works (issuer, client ID, client secret) was saved in Admin.
+func (c *Config) oidcProviderSavedInAdmin() bool {
+	for _, key := range []string{"auth.oidc.issuer", "auth.oidc.client_id", "auth.oidc.client_secret"} {
+		if c.resolved[key].Source == SourceDB {
+			return true
+		}
+	}
+	return false
 }
 
 // OIDCEnabled reports whether people can sign in with the provider: the login

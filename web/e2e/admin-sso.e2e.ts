@@ -164,6 +164,18 @@ test.describe('Single sign-on at desktop size', () => {
     await expect(dialog).toContainText('Step 3 of 4');
     await expect(dialog.getByTestId('sso-test-failed')).toHaveCount(0);
   });
+
+  test('a provider turned off on purpose reads as off, not unfinished', async ({ page, context, origin }) => {
+    await post(context, origin, '/auth/setup', admin);
+    const provider = await fakeProvider(page, origin);
+    provider.settings = { ...provider.settings, issuer, client_id: 'outpost', display_name: 'Example ID', awaiting_test: false };
+    await page.goto('/admin/sign-in');
+    const sso = page.getByTestId('admin-oidc');
+    await expect(sso.getByTestId('admin-oidc-turned-off')).toContainText('Single sign-on is turned off.');
+    await expect(sso.getByTestId('admin-oidc-unfinished')).toHaveCount(0);
+    await sso.getByRole('button', { name: 'Turn on' }).click();
+    await expect(page.getByTestId('sso-setup-dialog')).toContainText('Step 3 of 4');
+  });
 });
 
 test.describe('Single sign-on at phone size', () => {
