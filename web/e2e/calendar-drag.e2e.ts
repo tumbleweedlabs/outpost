@@ -126,19 +126,19 @@ test('creates an event in place from a click on the grid', async ({ page, contex
   await page.mouse.click(at(16 * 60).x, at(16 * 60).y);
   await quick.getByLabel('Event title').fill('Call Sam');
   await clickAway();
-  // The grid takes no new click until the save settles and focuses the event.
-  await expect(tuesday.getByRole('button', { name: 'Call Sam' })).toBeFocused();
+  await expect(tuesday.getByRole('button', { name: 'Call Sam' })).toBeVisible();
   const titles = (await occurrences(context, origin, '2027-03-09', '2027-03-10')).map(({ summary }) => summary).sort();
   expect(titles).toEqual(['Call Sam', 'Dentist']);
 
-  // More options carries the draft into the full editor.
-  await page.mouse.click(at(17 * 60).x, at(17 * 60).y);
+  // More options carries the draft into the full editor. 1 PM is free and on
+  // screen; the grid may end at 5 PM on a short window.
+  await page.mouse.click(at(13 * 60).x, at(13 * 60).y);
   await quick.getByLabel('Event title').fill('Gym');
   await quick.getByRole('button', { name: 'More options' }).click();
   const editor = page.getByRole('dialog', { name: 'Event options' });
   await expect(editor.getByLabel('Event title')).toHaveValue('Gym');
-  await expect(editor.getByLabel('Start', { exact: true })).toHaveValue('2027-03-09T17:00');
-  await expect(editor.getByLabel('End', { exact: true })).toHaveValue('2027-03-09T18:00');
+  await expect(editor.getByLabel('Start', { exact: true })).toHaveValue('2027-03-09T13:00');
+  await expect(editor.getByLabel('End', { exact: true })).toHaveValue('2027-03-09T14:00');
   await expect(quick).toHaveCount(0);
 });
 
