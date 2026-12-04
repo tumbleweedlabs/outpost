@@ -163,27 +163,29 @@ test('shows recent mail with a Contact on the card, each opening in Mail', async
   const friends = await post<Item>(context, origin, '/address-books', { name: 'Friends' });
   const quinn = await addContact(context, origin, friends.id, 'Quinn', 'Harper', 'Quinn@Harper.example');
   await addContact(context, origin, friends.id, 'Nobody', 'Writes', 'nobody@quiet.example');
-  for (const [from, to, subject, date] of [
+  for (const [from, to, subject, date, cc] of [
     ['Quinn Harper <quinn@harper.example>', 'alice@example.test', 'Trail map', '2026-11-20T09:00:00Z'],
     ['Alice <alice@example.test>', 'quinn@harper.example', 'Re: Trail map', '2026-11-21T09:00:00Z'],
     ['Quinn Harper <quinn@harper.example>', 'alice@example.test', 'Picnic Saturday', '2026-11-22T09:00:00Z'],
     // Only mentions the address, so it is not mail with Quinn.
     ['Dana Reed <dana@corp.example>', 'alice@example.test', 'Forwarding quinn@harper.example', '2026-11-23T09:00:00Z'],
+    // Quinn is only copied, which still counts.
+    ['Dana Reed <dana@corp.example>', 'alice@example.test', 'Garden committee', '2026-11-24T09:00:00Z', 'Quinn Harper <quinn@harper.example>'],
   ] as const) {
-    await fakeMail.deliverMessage({ from, to: [to], subject, body: 'Hello.', date });
+    await fakeMail.deliverMessage({ from, to: [to], subject, body: 'Hello.', date, headers: cc ? { Cc: cc } : undefined });
   }
   await connectLocalBridgeMailAccount(context, origin, fakeMail, {
     name: 'Personal', smtp_host: fakeMail.smtpHost, smtp_port: fakeMail.smtpPort, smtp_security: 'local_bridge',
   });
   // Wait for the mailbox to sync before opening the card.
   await page.goto('/mail');
-  await expect(page.getByTestId('mail-list-pane').getByRole('button', { name: /Picnic Saturday/ })).toBeVisible();
+  await expect(page.getByTestId('mail-list-pane').getByRole('button', { name: /Garden committee/ })).toBeVisible();
 
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.goto('/contacts?contact=' + quinn.id);
   const recent = page.getByRole('region', { name: 'Recent mail' });
   await expect(recent.getByRole('link').filter({ hasNotText: 'Show all in Mail' }))
-    .toHaveText([/^Picnic Saturday/, /^Re: Trail map/, /^Trail map/]);
+    .toHaveText([/^Garden committee/, /^Picnic Saturday/, /^Re: Trail map/, /^Trail map/]);
   await recent.getByRole('link', { name: /^Re: Trail map/ }).click();
   await expect(page).toHaveURL(/\/mail/);
   await expect(page.getByTestId('mail-reading-pane')).toContainText('Re: Trail map');
@@ -191,7 +193,10 @@ test('shows recent mail with a Contact on the card, each opening in Mail', async
   await page.goto('/contacts?contact=' + quinn.id);
   await recent.getByRole('link', { name: 'Show all in Mail' }).click();
   await expect(page).toHaveURL(/\/mail\?q=/);
-  await expect(page.getByRole('searchbox').first()).toHaveValue('"quinn@harper.example"');
+  await expect(page.getByRole('searchbox').first()).toHaveValue('with:"quinn@harper.example"');
+  // Mail lists the same messages as the card.
+  await expect(page.getByTestId('mail-list-pane').getByRole('button', { name: /Garden committee/ })).toBeVisible();
+  await expect(page.getByTestId('mail-list-pane').getByRole('button', { name: /Forwarding quinn/ })).toHaveCount(0);
 
   // Someone with no mail says so.
   await page.goto('/contacts');
