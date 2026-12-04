@@ -668,7 +668,15 @@ func Resolve(in Input) (*Config, error) {
 		}
 	}
 
-	cfg.oidcAwaitingTest = in.DBSettings[OIDCAwaitingTestKey] == "true"
+	// Only a provider Admin saved can wait for a test. One set wholly in env
+	// or TOML ignores a record left from an earlier Admin-saved provider.
+	if in.DBSettings[OIDCAwaitingTestKey] == "true" {
+		for _, key := range []string{"auth.oidc.issuer", "auth.oidc.client_id", "auth.oidc.client_secret"} {
+			if cfg.resolved[key].Source == SourceDB {
+				cfg.oidcAwaitingTest = true
+			}
+		}
+	}
 
 	if err := cfg.validate(); err != nil {
 		return nil, err

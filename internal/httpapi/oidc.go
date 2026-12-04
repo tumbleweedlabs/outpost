@@ -135,8 +135,11 @@ func registerOIDCRoutes(root chi.Router, authedAPI, stepUpAPI, adminAPI, adminSt
 	testOp.Tags = []string{adminTag}
 	testOp.Description = "Works once an issuer and client ID are saved, before anyone else can sign in with the provider. " +
 		"Success links the Admin's provider account, clears awaiting_test and, when login_mode is built_in, turns on hybrid. " +
+		"Needs recent verification unless the Admin is already linked to the configured issuer. " +
 		"A failed test returns to next with an sso_error reason: denied, conflict, provider or failed."
-	huma.Register(adminStepUpAPI, testOp, oidcStartHandler(deps, auth.OIDCTest, "/admin/sign-in"))
+	// Not on adminStepUpAPI: BeginOIDC asks for recent verification only when
+	// the test would link a new account (see auth.Service.BeginOIDC).
+	huma.Register(adminAPI, testOp, oidcStartHandler(deps, auth.OIDCTest, "/admin/sign-in"))
 
 	huma.Register(authedAPI, oidcSessionOperation("listOIDCIdentities", http.MethodGet, oidcIdentityPath, "List linked OIDC identities"),
 		func(ctx context.Context, _ *struct{}) (*oidcIdentitiesOutput, error) {
