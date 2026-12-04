@@ -29,15 +29,37 @@
   .shortcut-reset-cell { @apply py-1; inline-size: 2.25rem; }
 
   .shortcut-keys {
-    @apply inline-flex items-center justify-end gap-1.5 rounded-md px-2;
-    min-block-size: 2.25rem;
-    min-inline-size: 6rem;
-    border: 1px dashed transparent;
+    @apply inline-flex items-center justify-end gap-1.5 rounded-lg px-2.5;
+    min-block-size: 2.75rem;
+    min-inline-size: 7.5rem;
+    border: 1px solid transparent;
     cursor: pointer;
   }
   .shortcut-keys:hover { border-color: var(--border-hairline); background: var(--bg-hover); }
   .shortcut-keys[data-listening] { border-color: var(--accent); background: var(--accent-soft); }
-  .shortcut-listening { @apply text-xs; color: var(--text-secondary); white-space: normal; }
+  .shortcut-listening { @apply text-sm; color: var(--text-secondary); white-space: nowrap; }
+  /* Bigger chips than the inline ones in menus and tooltips, so the keys read at a glance. */
+  .shortcut-keys .key-chips kbd {
+    min-inline-size: 1.875rem;
+    block-size: 1.875rem;
+    padding-inline: 0.5rem;
+    border-radius: 0.375rem;
+    font-size: 0.8125rem;
+    color: var(--text-primary);
+  }
+  .shortcut-keys .key-chips-then { font-size: 0.8125rem; }
+
+  /* Phones and touch screens: recording a shortcut needs a hardware keyboard. */
+  .shortcut-keyboard-note { display: none; }
+  @media (width < 768px), (pointer: coarse) {
+    .shortcut-keyboard-note {
+      @apply flex items-start gap-2 rounded-md p-3 text-sm;
+      background: var(--bg-subtle);
+      border: 1px solid var(--border-hairline);
+      color: var(--text-secondary);
+    }
+    .shortcut-keyboard-note > svg { @apply mt-0.5 shrink-0; }
+  }
 
   @container (max-width: 30rem) {
     .shortcut-table th > small:not(.shortcut-error) { display: none; }
