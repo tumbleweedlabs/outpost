@@ -3,6 +3,7 @@ import { Outlet, useNavigate, useParams, useRouter } from '@tanstack/react-route
 import { BookOpen, ChevronDown, ChevronLeft, LayoutTemplate, SquarePen, Trash2 } from 'lucide-react';
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { apiClient } from '../api/client';
+import { newIdempotencyKey } from '../api/idempotency';
 import { preferencesQuery } from '../api/queries';
 import { APIError, checkResponse, requireData } from '../api/result';
 import { Dialog } from '../components/ui/dialog';
@@ -22,7 +23,7 @@ import { useShellState } from '../shell/state';
 import { configuredShortcuts } from '../shortcuts/registry';
 import { useShortcuts } from '../shortcuts/use-shortcuts';
 import {
-  createNoteRequest, getNoteRequest, newIdempotencyKey, toMarkdownFilename, useNoteFolderStatus,
+  createNoteRequest, getNoteRequest, toMarkdownFilename, useNoteFolderStatus,
   type ListedNote, type NoteDocument, type NoteFolder,
 } from './api';
 import type { NoteMenuActions } from './note-actions';

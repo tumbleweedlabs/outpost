@@ -39,15 +39,15 @@ import {
   X,
 } from 'lucide-react';
 import { useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
-import { preferencesQuery } from '../api/queries';
+import { preferencesQuery, useCapabilities } from '../api/queries';
+import { HighlightedTextView } from '../components/ui/highlighted-text';
 import { formatDate, preferredCalendarClock, validateCalendarSearch } from '../calendar/dates';
 import { calendarResultLocation, searchCalendarRequest } from '../calendar/search';
 import { useHeldDeletes } from '../contacts/held-deletes';
 import { searchContactsRequest, validateContactSearch } from '../contacts/search';
 import { isIndexing } from '../drive/listing';
 import type { DriveRouteView } from '../drive/browser';
-import { HighlightedTextView, searchDriveRequest, type DriveSearchScope, type DriveSearchSort } from '../drive/search';
-import { useDriveCapabilities } from '../drive/uploads';
+import { searchDriveRequest, type DriveSearchScope, type DriveSearchSort } from '../drive/search';
 import { openDraft } from '../mail/compose/store';
 import { joinMailQuery, searchMailRequest, splitMailQuery, validateMailSearch } from '../mail/search';
 import { isMarkdownFile, isPathInNoteFolders, useNoteFolders } from '../notes/api';
@@ -99,7 +99,7 @@ export function HeaderSearch({ user, path, pillar: currentPillar }: HeaderSlotPr
   const toggleRail = useShellState((s) => s.toggleRail);
   const setShortcutCardOpen = useShellState((s) => s.setShortcutCardOpen);
 
-  const { data: capabilities } = useDriveCapabilities(user.id);
+  const { data: capabilities } = useCapabilities(user.id);
   const { data: prefs } = useQuery(preferencesQuery(user.id));
   const recentSearches = useRecentSearches(user.id);
   const {
