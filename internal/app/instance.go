@@ -22,6 +22,7 @@ import (
 	"github.com/tumbleweedlabs/outpost/internal/calendar"
 	"github.com/tumbleweedlabs/outpost/internal/clock"
 	"github.com/tumbleweedlabs/outpost/internal/config"
+	"github.com/tumbleweedlabs/outpost/internal/contacts"
 	"github.com/tumbleweedlabs/outpost/internal/crypto"
 	"github.com/tumbleweedlabs/outpost/internal/db"
 	"github.com/tumbleweedlabs/outpost/internal/db/sqlcgen"
@@ -129,6 +130,7 @@ type Instance struct {
 	providerOAuthSvc       *provideroauth.Service
 	driveSvc               *drive.Service
 	calendarSvc            *calendar.Service
+	contactsSvc            *contacts.Service
 	mailSvc                *mail.Service
 	sharesSvc              *shares.Service
 	syncSvc                *wsync.Service
@@ -215,6 +217,7 @@ func New(opts Options) (*Instance, error) {
 		ProviderOAuth:   inst.ProviderOAuth,
 		Drive:           inst.Drive,
 		Calendar:        inst.Calendar,
+		Contacts:        inst.Contacts,
 		Mail:            inst.Mail,
 		Shares:          inst.Shares,
 		Store:           inst.DB,
@@ -509,6 +512,7 @@ func (i *Instance) Start(ctx context.Context) error {
 		Clock:           i.clock,
 		Auth:            i.Auth,
 		Calendar:        i.Calendar,
+		Contacts:        i.Contacts,
 		ProviderOAuth:   func() *provideroauth.Service { return providerOAuthSvc },
 		Store:           i.DB,
 		Crypto:          i.Crypto,
@@ -564,18 +568,9 @@ func (i *Instance) Start(ctx context.Context) error {
 	// Subscribed after sseHub.PublishChange so SSE fan-out always runs before
 	// storage quota warning checks.
 	syncSvc.Subscribe(settingsSvc.OnWorkspaceChange)
-	if err := httpapi.RegisterContactImportJob(jobsMgr, store, httpapi.Dependencies{
-		Clock: i.clock,
-		Sync:  func() *wsync.Service { return syncSvc },
-		// Updates in a synced Address Book queue provider uploads.
-		Jobs: i.Jobs,
-	}); err != nil {
-		_ = i.Close()
-		return fmt.Errorf("app: register Contact import job: %w", err)
-	}
 	// Jobs lets a sync run queue the next one for a change saved meanwhile.
 	if err := httpapi.RegisterDAVJobs(jobsMgr, httpapi.Dependencies{
-		Store: i.DB, Clock: i.clock, Crypto: i.Crypto, Calendar: i.Calendar, ProviderOAuth: i.ProviderOAuth, SSE: i.SSE, ProviderNetwork: i.opts.ProviderNetwork, Config: i.Config,
+		Store: i.DB, Clock: i.clock, Crypto: i.Crypto, Calendar: i.Calendar, Contacts: i.Contacts, ProviderOAuth: i.ProviderOAuth, SSE: i.SSE, ProviderNetwork: i.opts.ProviderNetwork, Config: i.Config,
 		Jobs: i.Jobs, SystemCounters: i.systemCounters,
 	}); err != nil {
 		_ = i.Close()
@@ -716,6 +711,34 @@ func (i *Instance) Start(ctx context.Context) error {
 	if err := calendarSvc.RegisterJobs(jobsMgr); err != nil {
 		_ = i.Close()
 		return fmt.Errorf("app: register Calendar jobs: %w", err)
+	}
+	contactsSvc, err := contacts.NewService(contacts.Options{
+		Store:  store,
+		Jobs:   contactsJobQueueAdapter{mgr: jobsMgr},
+		Clock:  i.clock,
+		Logger: logging.WithSubsystem(i.logger, "contacts"),
+		AuthorizeMutation: func(ctx context.Context, q *sqlcgen.Queries, p *authctx.Principal, admin, stepUp bool) error {
+			svc := i.Auth()
+			if svc == nil {
+				return authctx.ErrUnauthenticated
+			}
+			return svc.AuthorizeMutation(ctx, q, p, admin, stepUp)
+		},
+		ProviderOutbox: httpapi.NewContactsProviderOutbox(httpapi.Dependencies{
+			Store: i.DB, Clock: i.clock, Calendar: i.Calendar, SSE: i.SSE, Jobs: i.Jobs,
+		}),
+		OnWorkspaceChange: syncSvc.NotifyChange,
+	})
+	if err != nil {
+		_ = i.Close()
+		return fmt.Errorf("app: init contacts service: %w", err)
+	}
+	i.mu.Lock()
+	i.contactsSvc = contactsSvc
+	i.mu.Unlock()
+	if err := contactsSvc.RegisterJobs(); err != nil {
+		_ = i.Close()
+		return fmt.Errorf("app: register Contacts jobs: %w", err)
 	}
 	if i.opts.RegisterJobs != nil {
 		if err := i.opts.RegisterJobs(jobsMgr); err != nil {
@@ -971,6 +994,13 @@ func (i *Instance) Calendar() *calendar.Service {
 	return i.calendarSvc
 }
 
+// Contacts returns the Contacts domain Service (nil before Start).
+func (i *Instance) Contacts() *contacts.Service {
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	return i.contactsSvc
+}
+
 // Mail returns the Email domain Service (nil before Start).
 func (i *Instance) Mail() *mail.Service {
 	i.mu.Lock()
@@ -1224,6 +1254,7 @@ func (i *Instance) Close() error {
 	i.providerOAuthSvc = nil
 	i.driveSvc = nil
 	i.calendarSvc = nil
+	i.contactsSvc = nil
 	i.mailSvc = nil
 	i.sharesSvc = nil
 	i.syncSvc = nil

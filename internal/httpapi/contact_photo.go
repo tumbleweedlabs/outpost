@@ -2,11 +2,9 @@ package httpapi
 
 import (
 	"context"
-	"fmt"
 	"net/http"
 
 	"github.com/danielgtaylor/huma/v2"
-	"github.com/tumbleweedlabs/outpost/internal/contacts"
 )
 
 type contactPhotoOutput struct {
@@ -35,28 +33,17 @@ func registerContactPhoto(api huma.API, deps Dependencies) {
 		},
 	}
 	huma.Register(api, op, func(ctx context.Context, in *ContactIDInput) (*contactPhotoOutput, error) {
-		p, store, err := contactsStore(ctx, deps)
+		svc, p, err := contactsService(ctx, deps)
 		if err != nil {
 			return nil, err
 		}
-		row, err := getContact(ctx, store.Queries(), p.WorkspaceID, in.ID)
+		data, mediaType, err := svc.GetContactPhoto(ctx, p.WorkspaceID, in.ID)
 		if err != nil {
-			return nil, err
-		}
-		data, mediaType := contacts.EmbeddedPhoto(row.Card)
-		if data == nil {
-			return nil, NewProblem(404, "not_found", "No supported embedded Contact photo").WithHeader("Cache-Control", "private, no-store")
+			return nil, contactsError(ctx, deps, err)
 		}
 		return &contactPhotoOutput{
 			ContentType: mediaType, CacheControl: "private, no-store", NoSniff: "nosniff",
 			CrossOrigin: "same-origin", Disposition: "inline", CSP: "default-src 'none'; sandbox", Body: data,
 		}, nil
 	})
-}
-
-func contactPhotoURL(id string, version int64) string {
-	if version == 0 {
-		return ""
-	}
-	return fmt.Sprintf("/api/v1/contacts/%s/photo?v=%d", id, version)
 }
