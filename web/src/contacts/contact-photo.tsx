@@ -1,5 +1,6 @@
 import { UserRound } from 'lucide-react';
 import { useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties } from 'react';
+import './contacts.css';
 
 const cropSize = 384;
 const invalidPhoto = 'Choose a valid JPEG or PNG image.';
@@ -102,8 +103,15 @@ async function decodePhoto(file: File) {
   }
 }
 
-function PhotoCrop({ file, onUse, onClose, onError }: {
+/**
+ * The crop dialog: it opens on `file` and hands `onUse` a square JPEG data
+ * URI, `size` pixels per side. A file that is not a usable JPEG or PNG closes
+ * the dialog and reports why through `onError`. Mount it with a new `key` for
+ * each picked file. User Settings uses it for the profile photo too.
+ */
+export function PhotoCrop({ file, size = cropSize, onUse, onClose, onError }: {
   file: File;
+  size?: number;
   onUse: (photo: string) => void;
   onClose: () => void;
   onError: (message: string) => void;
@@ -149,16 +157,16 @@ function PhotoCrop({ file, onUse, onClose, onError }: {
     const x = (image.width - side) * horizontal / 100;
     const y = (image.height - side) * vertical / 100;
     context.fillStyle = '#fff';
-    context.fillRect(0, 0, cropSize, cropSize);
-    context.drawImage(image, x, y, side, side, 0, 0, cropSize, cropSize);
-  }, [image, side, horizontal, vertical]);
+    context.fillRect(0, 0, size, size);
+    context.drawImage(image, x, y, side, side, 0, 0, size, size);
+  }, [image, side, horizontal, vertical, size]);
 
   return (
     <dialog ref={dialog} className="contact-vcard-dialog contact-photo-dialog" aria-labelledby={titleID} onClose={onClose}>
       <h2 id={titleID}>Crop photo</h2>
       {image ? (
         <>
-          <canvas ref={canvas} width={cropSize} height={cropSize} role="img" aria-label="Crop preview" />
+          <canvas ref={canvas} width={size} height={size} role="img" aria-label="Crop preview" />
           <label>
             Zoom
             <input type="range" min="1" max="3" step=".05" value={zoom} onChange={(e) => setZoom(e.currentTarget.valueAsNumber)} />

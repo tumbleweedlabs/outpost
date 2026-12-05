@@ -160,7 +160,9 @@ test('emails a Contact, a Contact Group in Bcc, and Calendar attendees from the 
 
 test('shows recent mail with a Contact on the card, each opening in Mail', async ({ page, context, origin, fakeMail }) => {
   await post(context, origin, '/auth/setup', admin);
-  const friends = await post<Item>(context, origin, '/address-books', { name: 'Friends' });
+  // Contacts opens on the Address Book the Workspace starts with.
+  const books = await (await context.request.get(origin + '/api/v1/address-books')).json() as { items: Item[] };
+  const friends = books.items[0]!;
   // A second, malformed email is left out of the search rather than
   // searched as words.
   const quinn = await post<Item>(context, origin, `/address-books/${friends.id}/contacts`, {
@@ -201,7 +203,8 @@ test('shows recent mail with a Contact on the card, each opening in Mail', async
   await page.goto('/contacts?contact=' + quinn.id);
   await recent.getByRole('link', { name: 'Show all in Mail' }).click();
   await expect(page).toHaveURL(/\/mail\?q=/);
-  await expect(page.getByRole('searchbox').first()).toHaveValue('with:"Quinn@Harper.example"');
+  await expect(page.getByTestId('header-search-input')).toHaveValue('with:"Quinn@Harper.example"');
+  await expect(page.getByTestId('header-search-scope')).toContainText('In: Email');
   // Mail lists the same messages as the card.
   await expect(page.getByTestId('mail-list-pane').getByRole('button', { name: /Garden committee/ })).toBeVisible();
   await expect(page.getByTestId('mail-list-pane').getByRole('button', { name: /Forwarding quinn/ })).toHaveCount(0);

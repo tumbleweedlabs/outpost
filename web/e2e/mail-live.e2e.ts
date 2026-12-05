@@ -1,5 +1,5 @@
 import type { Page } from '@playwright/test';
-import { admin, connectLocalBridgeMailAccount, expect, post, test } from './instance';
+import { admin, connectLocalBridgeMailAccount, expect, openUserMenu, post, test } from './instance';
 
 type RecordedNotification = EventTarget & {
   title: string;
@@ -232,7 +232,7 @@ test('keeps new-mail desktop notifications off by default with no prompt and ope
 
   // Turn off notifications: later arrivals update the badge without showing another notification.
   // Navigate inside the app so the recorded notifications survive.
-  await page.getByRole('link', { name: 'User Settings' }).click();
+  await (await openUserMenu(page)).getByRole('menuitem', { name: 'User Settings' }).click();
   await page.getByRole('link', { name: 'Notifications', exact: true }).click();
   await expect(page).toHaveURL(/\/settings\/notifications/);
   await emailSection.getByRole('switch', { name: 'New mail notifications' }).click();

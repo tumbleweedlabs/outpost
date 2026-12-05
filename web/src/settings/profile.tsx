@@ -6,11 +6,12 @@ import { profileQuery } from '../api/queries';
 import { requireData } from '../api/result';
 import type { components } from '../api/schema';
 import { showToast } from '../components/ui/toast';
+import { ProfilePhoto } from './profile-photo';
 import './profile.css';
 
 type User = components['schemas']['UserProfileResponse'];
 
-/** Profile: the display name is yours to change; username and email are the Admin's. */
+/** Profile: the photo and the display name are yours to change; username and email are the Admin's. */
 export function ProfileSettings({ user: initial }: { user: User }) {
   const queryClient = useQueryClient();
   // The account menu reads the same query, so a saved name shows there at once.
@@ -68,12 +69,11 @@ export function ProfileSettings({ user: initial }: { user: User }) {
     commit(true);
   }
 
-  const name = user.display_name || user.username;
   return (
     <section className="settings-group profile-settings" aria-labelledby="profile-title" data-testid="profile-settings">
       <h2 id="profile-title">Profile</h2>
       <div className="profile-card">
-        <span className="profile-avatar" aria-hidden="true">{Array.from(name.trim())[0]?.toUpperCase() ?? 'U'}</span>
+        <ProfilePhoto user={user} />
         <div className="profile-rows">
           <div className="profile-row" id="display-name">
             <span className="profile-label">Display name</span>

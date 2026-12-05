@@ -1,6 +1,6 @@
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { expect, post, test } from './instance';
+import { expect, openUserMenu, post, test } from './instance';
 
 test.describe('over HTTPS', () => {
   test.use({ httpsProxy: true, ignoreHTTPSErrors: true });
@@ -70,8 +70,7 @@ test('the Master Key reminder is one short line on phone, with the details one t
   await page.reload();
   await expect(page.getByTestId('navigation-rail')).toBeVisible();
   await expect(notice).toHaveCount(0);
-  await page.getByTestId('profile-menu').click();
-  await page.getByRole('menuitem', { name: 'Sign out' }).click();
+  await (await openUserMenu(page)).getByRole('menuitem', { name: 'Sign out' }).click();
   await page.getByLabel('Email or username').fill('admin@example.test');
   await page.getByLabel('Password', { exact: true }).fill(password);
   await page.getByRole('button', { name: 'Sign in' }).click();

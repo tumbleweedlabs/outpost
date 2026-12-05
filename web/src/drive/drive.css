@@ -45,7 +45,7 @@
   }
   @media (width < 768px) {
     :root { --tray-strip-size: 2.75rem; }
-    :root:has(.upload-tray) .workspace-main { padding-block-end: var(--tray-strip-size); }
+    :root:has(.upload-tray) { --upload-tray-offset: var(--tray-strip-size); }
     .upload-tray {
       inset-inline: 0;
       inset-block-end: var(--tab-bar-size);
@@ -80,7 +80,27 @@
   .upload-collision-actions, .upload-entry-actions { @apply flex flex-wrap gap-2; }
   .upload-entry-actions:empty { display: none; }
 
-  .drive-sidebar { @apply grid gap-1; }
+  @media (width >= 768px) {
+    [data-pillar="drive"] .pillar-bar-top {
+      position: sticky;
+      inset-block-start: var(--workspace-sticky-top);
+      z-index: 4;
+      background: var(--bg-chrome);
+    }
+    [data-pillar="drive"] .pillar-bar-top[data-selecting="true"] {
+      background: var(--bg-subtle);
+    }
+    [data-pillar="drive"] .pillar-sidebar {
+      position: sticky;
+      inset-block-start: calc(var(--workspace-sticky-top) + var(--pillar-bar-size));
+      max-block-size: calc(100dvh - var(--workspace-sticky-top) - var(--pillar-bar-size) - var(--upload-tray-offset));
+    }
+  }
+
+  .drive-views-sheet { @apply flex min-h-0 flex-1 flex-col gap-3; }
+
+  .drive-sidebar { @apply grid min-w-0 content-start gap-3; }
+  .drive-views { @apply grid min-w-0 gap-1; }
   .drive-tree-link {
     @apply flex min-h-8 min-w-0 flex-1 items-center gap-2 rounded-md px-2 text-sm;
     color: var(--text-secondary);
@@ -92,12 +112,86 @@
   .drive-tree-link:is([aria-current="page"], [aria-current="location"]) { background: var(--selection-bg); color: var(--accent-text); font-weight: 600; }
   .drive-tree-status { @apply px-2 py-1 text-xs; color: var(--text-muted); }
   .drive-sidebar .secondary-button { @apply justify-self-start; }
-  .drive-storage-usage {
-    @apply grid gap-1.5 px-2 pt-3 text-sm;
+
+  .drive-folder-tree {
+    @apply grid min-w-0 content-start gap-1;
     border-block-start: 1px solid var(--border-hairline);
+    padding-block-start: 0.625rem;
   }
-  .drive-storage-usage > a { justify-self: start; }
-  .drive-storage-usage summary { @apply cursor-pointer py-1; }
+  .drive-tree-section-head { @apply flex min-w-0 items-center rounded-md; }
+  .drive-tree-section-toggle {
+    @apply flex min-h-7 w-full min-w-0 items-center gap-1 rounded-md px-1.5 text-start text-xs font-semibold;
+    color: var(--text-muted);
+  }
+  .drive-tree-section-toggle:hover { background: var(--bg-hover); color: var(--text-primary); }
+  .drive-tree-section-toggle svg { flex: none; }
+  .drive-tree-section-toggle[aria-expanded="true"] svg { transform: rotate(90deg); }
+  .drive-tree-body { @apply grid min-w-0 content-start gap-0.5; }
+  .drive-tree-list { @apply grid min-w-0 content-start; gap: 1px; }
+  .drive-tree-item { @apply min-w-0; }
+  .drive-tree-branch { margin-inline-start: 0.75rem; }
+  .drive-tree-row {
+    @apply flex min-w-0 items-center rounded-md;
+    color: var(--text-secondary);
+  }
+  .drive-tree-row:not([data-active="true"]):hover { background: var(--bg-hover); color: var(--text-primary); }
+  .drive-tree-row[data-active="true"] {
+    background: var(--selection-bg);
+    color: var(--accent-text);
+    font-weight: 600;
+  }
+  .drive-tree-row[data-active="true"] .drive-tree-disclosure { color: currentColor; }
+  .drive-tree-row[data-active-ancestor="true"] {
+    background: var(--selection-bg);
+    color: var(--accent-text);
+    font-weight: 500;
+  }
+  .drive-tree-row[data-drive-drop="true"],
+  .drive-tree-section-head[data-drive-drop="true"] {
+    color: var(--accent-text);
+  }
+  .drive-tree-section-toggle:focus-visible,
+  .drive-tree-disclosure:focus-visible,
+  .drive-tree-folder:focus-visible {
+    outline-offset: -2px;
+  }
+  .drive-tree-disclosure {
+    @apply grid size-6 shrink-0 place-items-center rounded;
+    color: var(--text-muted);
+  }
+  .drive-tree-disclosure:hover { color: var(--text-primary); }
+  .drive-tree-disclosure[aria-expanded="true"] svg { transform: rotate(90deg); }
+  .drive-tree-disclosure[data-empty="true"] svg { visibility: hidden; }
+  .drive-tree-spacer { @apply size-6 shrink-0; }
+  .drive-tree-folder {
+    @apply flex min-h-7 min-w-0 flex-1 items-center gap-1.5 rounded-md py-0.5 pe-2 text-start text-sm;
+    color: inherit;
+  }
+  .drive-tree-folder svg { flex: none; }
+  .drive-tree-folder bdi { @apply min-w-0 flex-1 truncate; }
+  .drive-tree-more {
+    @apply mt-1 justify-self-start rounded-md px-2 py-1 text-xs font-medium;
+    color: var(--accent-text);
+  }
+  .drive-tree-more:hover { background: var(--bg-hover); }
+  .drive-tree-reload { @apply mt-1; }
+  @media (prefers-reduced-motion: no-preference) {
+    .drive-tree-section-toggle svg,
+    .drive-tree-disclosure svg {
+      transition: transform 120ms ease;
+    }
+  }
+  @media (pointer: coarse) {
+    .drive-tree-section-toggle,
+    .drive-tree-folder {
+      min-block-size: var(--control-size);
+    }
+    .drive-tree-disclosure,
+    .drive-tree-spacer {
+      min-block-size: var(--control-size);
+      min-inline-size: 2.25rem;
+    }
+  }
 
   .drive-browser { @apply flex flex-col items-start gap-4 p-4; }
   .drive-browser h2 { @apply max-w-full text-xl font-semibold tracking-tight; }
@@ -144,26 +238,12 @@
   .drive-trash-table .drive-item-name { overflow-wrap: anywhere; }
   .drive-trash-table .drive-item-name svg { flex-shrink: 0; }
   .drive-trash-actions { @apply flex flex-wrap gap-2; }
-  /* One row: create or selection actions on the left, view controls and search on the right. */
-  .drive-toolbar { @apply flex w-full min-w-0 items-center gap-2; }
-  /* Every part is the same height, so swapping in the selection bar never moves the list. */
-  .drive-toolbar > * { min-block-size: 2.5rem; align-items: center; }
-  .drive-create { @apply flex flex-none items-center gap-1.5; }
-  .drive-create :is(.secondary-button, .primary-button) { @apply inline-flex min-h-9 items-center gap-1.5 font-medium; }
+  /* One row inside the ~44px Pillar bar: selection actions on the left, view and filter controls on the right. */
+  .drive-toolbar { @apply flex min-w-0 flex-1 items-center gap-2; }
   .drive-selection { @apply gap-1; }
-  .drive-selection-count { @apply flex-none px-1 text-sm font-medium; color: var(--text-primary); white-space: nowrap; }
+  .drive-selection-count { @apply flex-none px-1; }
   .drive-toolbar-end { @apply ms-auto flex flex-none items-center gap-0.5; }
-  .drive-toolbar .drive-search { @apply flex min-w-0 items-center gap-1; flex: 0 1 18rem; min-inline-size: 9rem; }
-  /* Trash has no create or end controls, so its search box sits at the end on its own. */
-  .drive-toolbar[data-mode="trash"] .drive-search { margin-inline-start: auto; }
-  .drive-selection ~ .drive-search, .drive-selection ~ .drive-toolbar-end ~ .drive-search { flex-basis: 14rem; }
-  /* Filters change what the search finds, not the selection: they step aside while something is selected. */
-  .drive-selection ~ .drive-search .drive-search-filters, .drive-selection ~ .drive-toolbar-end ~ .drive-search .drive-search-filters { display: none; }
   .drive-entry-list { @apply w-full min-w-0; }
-  @container (max-width: 34rem) {
-    .drive-toolbar { flex-wrap: wrap; }
-    .drive-toolbar .drive-search { flex: 1 1 100%; }
-  }
   .drive-menu-separator { @apply my-1; border-block-start: 1px solid var(--border-hairline); }
   .drive-menu-danger { color: var(--status-err); }
   .drive-status-row { @apply flex flex-wrap items-center gap-x-3 gap-y-2; }
@@ -546,35 +626,13 @@
     color: var(--text-secondary);
   }
 
-  .drive-search { @apply grid w-full gap-2; }
-  .drive-search-form { @apply flex w-full flex-wrap items-center gap-2; }
-  .drive-toolbar .drive-search { @apply flex min-w-0 items-center gap-1; grid-area: search; }
-  .drive-toolbar .drive-search-form { @apply w-auto min-w-0 flex-1 flex-nowrap gap-0; }
-  .drive-search-input-wrap {
-    @apply flex min-h-9 min-w-0 flex-1 items-center gap-2 rounded-md px-2.5;
-    background: var(--bg-elevated);
-    border: 1px solid var(--text-muted);
-    color: var(--text-secondary);
-  }
-  .drive-search-input-wrap:focus-within {
-    outline: 2px solid var(--accent-text);
-    outline-offset: 1px;
-  }
-  .drive-search-input-wrap input {
-    @apply min-h-8 w-full min-w-0 bg-transparent text-sm;
-    color: var(--text-primary);
-    outline: none;
-  }
-  .drive-search-clear { @apply size-7 shrink-0; }
-  /* One clear control: the browser's own × in a search field is hidden. */
-  .drive-search-input-wrap input::-webkit-search-cancel-button { appearance: none; display: none; }
   .drive-search-scope { @apply flex flex-wrap items-center gap-1.5; }
   .drive-search-scope .drive-chip svg { flex: none; }
   /* Same height as the sort control beside them. */
   .drive-search-scope .drive-chip { @apply min-h-9 px-3 text-sm; }
   .drive-search-path .drive-row-link { color: inherit; text-decoration: none; border-radius: 0.25rem; }
   .drive-search-chips { @apply flex flex-wrap items-center gap-1.5; }
-  .drive-search-filter[data-checked], .drive-search [data-active] { color: var(--accent-text); background: var(--selection-bg); }
+  .drive-search-filter[data-checked], .drive-search-filters[data-active] { color: var(--accent-text); background: var(--selection-bg); }
   .drive-chip {
     @apply inline-flex min-h-7 items-center gap-1 rounded-full px-2.5 py-1 text-xs font-medium;
     background: var(--bg-subtle);
@@ -658,7 +716,12 @@
   .drive-status-row:not(:has(.drive-readonly, .drive-watch-alert:not(:empty))) { display: none; }
 
   @media (width < 768px) {
-    [data-pillar="drive"] .workspace-heading { display: none; }
+    [data-pillar="drive"] .pillar-bar-top {
+      padding-inline: 0.5rem;
+    }
+    [data-pillar="drive"] .pillar-bar-top > .pillar-bar-lead {
+      display: none;
+    }
     [data-pillar="drive"] .work-surface {
       margin: 0;
       border-radius: 0;
@@ -669,8 +732,8 @@
       display: flex;
       align-items: center;
       gap: 0.125rem;
-      inline-size: 100%;
-      min-block-size: 3rem;
+      flex: 1;
+      min-inline-size: 0;
     }
     .drive-phone-header h2 {
       flex: 1;
@@ -679,12 +742,10 @@
       overflow: hidden;
       text-overflow: ellipsis;
       white-space: nowrap;
-      font-size: 1.125rem;
+      font-size: 1rem;
+      font-weight: 600;
     }
-    .drive-phone-header :is(.ui-icon-button, .icon-button) { inline-size: 2.75rem; block-size: 2.75rem; }
     .drive-phone-back { color: var(--text-primary); }
-    .drive-toolbar { padding-inline: 0.25rem; }
-    .drive-toolbar .drive-search { flex: 1 1 100%; }
 
     .drive-table[data-compact] { table-layout: fixed; }
     /* The column headers stay for the column widths only; sorting is in the header menu. */
@@ -736,7 +797,6 @@
       color: var(--text-secondary);
       font-variant-numeric: tabular-nums;
     }
-    .drive-compact-end .drive-row-menu { inline-size: 2.75rem; block-size: 2.75rem; }
     /* The list ends above the tab bar and the Activity strip, so the last row can scroll clear of both. */
     .drive-entries { padding-block-end: 0.5rem; }
   }

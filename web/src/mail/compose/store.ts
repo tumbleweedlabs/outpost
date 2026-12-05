@@ -112,6 +112,10 @@ export interface ComposeSession {
 interface ComposeState {
   session: ComposeSession | null;
   view: ComposeView;
+  /** True while the open compose/reply session holds non-blank draft content. */
+  hasDraft: boolean;
+  /** True while the open compose/reply session has edits not yet saved to the server. */
+  hasUnsavedChanges: boolean;
   // Saves the open message before the next one replaces it. The open sheet
   // registers this; it resolves once the draft is stored.
   flush: (() => Promise<void>) | null;
@@ -130,9 +134,12 @@ interface ComposeState {
   // What the docked sheet holds right now. The docked sheet registers this.
   capture: (() => ComposeSeed) | null;
   setCapture: (capture: (() => ComposeSeed) | null) => void;
+  setDraftStatus: (key: number, hasDraft: boolean, hasUnsavedChanges: boolean) => void;
   // Closes the sheet for session `key` only, so a send that finishes after
   // another message opened never closes the newer one.
   close: (key: number) => void;
+  /** Clears in-memory composer state on sign-out or user switch. */
+  reset: () => void;
   setView: (view: ComposeView) => void;
   setFlush: (flush: (() => Promise<void>) | null) => void;
   setSending: (notice: SendNotice | null) => void;
@@ -143,6 +150,8 @@ let nextKey = 0;
 export const useCompose = create<ComposeState>((set, get) => ({
   session: null,
   view: 'docked',
+  hasDraft: false,
+  hasUnsavedChanges: false,
   flush: null,
   capture: null,
   sending: null,
@@ -168,7 +177,13 @@ export const useCompose = create<ComposeState>((set, get) => ({
       resolvedPlacement === 'docked' && seed.reply?.threadID
         ? { ...seed, reply: { ...seed.reply, threadID: '' } }
         : seed;
-    set({ session: { key: ++nextKey, seed: resolvedSeed, placement: resolvedPlacement }, view: 'docked', flush: null });
+    set({
+      session: { key: ++nextKey, seed: resolvedSeed, placement: resolvedPlacement },
+      view: 'docked',
+      hasDraft: false,
+      hasUnsavedChanges: false,
+      flush: null,
+    });
     return true;
   },
   dock: (key, seed) => {
@@ -182,9 +197,26 @@ export const useCompose = create<ComposeState>((set, get) => ({
     if (!hasInlineHost(threadID)) return;
     set({ session: { key: session.key, seed: capture?.() ?? session.seed, placement: 'inline' }, capture: null });
   },
-  close: (key) => {
-    if (get().session?.key === key) set({ session: null, view: 'docked', flush: null });
+  setDraftStatus: (key, hasDraft, hasUnsavedChanges) => {
+    const state = get();
+    if (state.session?.key !== key) return;
+    if (state.hasDraft === hasDraft && state.hasUnsavedChanges === hasUnsavedChanges) return;
+    set({ hasDraft, hasUnsavedChanges });
   },
+  close: (key) => {
+    if (get().session?.key === key) {
+      set({ session: null, view: 'docked', hasDraft: false, hasUnsavedChanges: false, flush: null });
+    }
+  },
+  reset: () => set({
+    session: null,
+    view: 'docked',
+    hasDraft: false,
+    hasUnsavedChanges: false,
+    flush: null,
+    capture: null,
+    sending: null,
+  }),
   setView: (view) => set({ view }),
   setFlush: (flush) => set({ flush }),
   setCapture: (capture) => set({ capture }),

@@ -126,15 +126,17 @@ test('names the Email controls in the sidebar, list, message and composer, and o
   const row = listPane.getByRole('button', { name: /Weekend cabin checklist/ });
   await expect(row).toBeVisible();
 
-  // The sidebar is a named landmark, and the search field has a label.
+  // The sidebar is a named landmark, and the Workspace Header search field is visible.
   await expect(sidebar.getByRole('navigation', { name: 'Mail Accounts' })).toBeVisible();
-  const search = page.getByRole('searchbox', { name: 'Search mail' });
+  const search = page.getByTestId('header-search-input');
   await expect(search).toBeVisible();
 
-  // / focuses search, Tab reaches the message, and Enter opens it. The
-  // reading pane names it in a heading.
+  // / focuses Workspace Header search pre-scoped to Email, Escape closes it, Tab reaches the message, and Enter opens it.
   await page.keyboard.press('/');
   await expect(search).toBeFocused();
+  await expect(page.getByTestId('header-search-scope')).toContainText('In: Email');
+  await search.press('Escape');
+  await expect(page.getByTestId('header-search-dropdown')).toHaveCount(0);
   // The row comes after the sidebar, the folder list and the list toolbar.
   for (let presses = 0; presses < 60 && !(await row.evaluate((element) => element === document.activeElement)); presses += 1) {
     await page.keyboard.press('Tab');
@@ -157,4 +159,93 @@ test('names the Email controls in the sidebar, list, message and composer, and o
   await expect.poll(() => sheet.evaluate((element) => element.contains(document.activeElement))).toBe(true);
   await expect(sheet.getByLabel('Subject', { exact: true })).toBeVisible();
   expect(await unnamedControls(sheet)).toEqual([]);
+});
+
+test('aligns Email into one 44px Pillar bar, replaces it in place when selecting, shows icon tooltips, and returns from Mail settings on Back', async ({
+  page,
+  context,
+  origin,
+  fakeMail,
+}) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await post(context, origin, '/auth/setup', admin);
+  await fakeMail.deliverMessage({
+    from: 'Samira Chen <samira@studio.example>',
+    to: [fakeMail.username],
+    subject: 'Weekend cabin checklist & arrival times',
+    body: 'Check-in opens at 4:00 PM on Friday.',
+  });
+  await fakeMail.deliverMessage({
+    from: 'Northwind Billing <billing@northwind.example>',
+    to: [fakeMail.username],
+    subject: 'Your November domain renewal receipt',
+    body: 'Renewal confirmed for example.com through November 2027.',
+  });
+  await connectLocalBridgeMailAccount(context, origin, fakeMail, { name: 'Personal' });
+
+  await page.goto('/mail');
+  const listPane = page.getByTestId('mail-list-pane');
+  const readingPane = page.getByTestId('mail-reading-pane');
+  const firstRow = listPane.getByRole('button', { name: /Your November domain renewal receipt/ });
+  await expect(firstRow).toBeVisible();
+  await firstRow.click();
+  await expect(readingPane.getByRole('heading', { name: 'Your November domain renewal receipt', exact: true })).toBeVisible();
+
+  // Sidebar, list, and reader headers align on one ~44px Pillar bar row.
+  const sidebarBar = (await page.locator('.pillar-sidebar-bar').boundingBox())!;
+  const listBar = (await listPane.locator('.mail-list-header').boundingBox())!;
+  const readerBar = (await readingPane.locator('.mail-reader-toolbar').boundingBox())!;
+  expect(Math.round(sidebarBar.height)).toBe(44);
+  expect(Math.round(listBar.height)).toBe(44);
+  expect(Math.round(readerBar.height)).toBe(44);
+  expect(Math.abs(listBar.y - sidebarBar.y)).toBeLessThanOrEqual(1);
+  expect(Math.abs(readerBar.y - sidebarBar.y)).toBeLessThanOrEqual(1);
+
+  // Sidebar footer sits pinned to the bottom of the viewport with no dead upload-tray gap.
+  const sidebarBox = (await page.getByTestId('pillar-sidebar').boundingBox())!;
+  const footerLink = page.getByTestId('mail-settings-link');
+  await expect(footerLink).toBeVisible();
+  expect(Math.abs(sidebarBox.y + sidebarBox.height - 900)).toBeLessThanOrEqual(2);
+
+  // Selection mode replaces the Pillar bar at the exact same height without shifting rows down.
+  const rowTopBefore = (await firstRow.boundingBox())!.y;
+  await listPane.getByRole('checkbox', { name: /Select Your November domain renewal receipt/ }).check();
+  const bulkBar = page.getByTestId('mail-bulk-bar');
+  await expect(bulkBar).toContainText('1 selected');
+  const bulkBox = (await bulkBar.boundingBox())!;
+  expect(Math.round(bulkBox.height)).toBe(44);
+  expect(Math.abs(bulkBox.y - listBar.y)).toBeLessThanOrEqual(1);
+  expect(Math.abs((await firstRow.boundingBox())!.y - rowTopBefore)).toBeLessThanOrEqual(1);
+  await bulkBar.getByRole('button', { name: 'Clear selection', exact: true }).click();
+  await expect(bulkBar).toHaveCount(0);
+
+  // Closing the sidebar keeps the toggle and Mail heading in the same 44px row.
+  await page.getByTestId('sidebar-toggle').click();
+  await expect(page.getByTestId('pillar-sidebar')).toBeHidden();
+  await expect(page.getByRole('heading', { name: 'Mail', level: 1, exact: true })).toBeVisible();
+  expect(Math.round((await listPane.locator('.mail-list-header').boundingBox())!.height)).toBe(44);
+  await page.getByTestId('sidebar-toggle').click();
+  await expect(page.getByTestId('pillar-sidebar')).toBeVisible();
+
+  // Icon-only buttons show hover-and-focus tooltips with existing shortcut badges.
+  const tip = (text: string) => page.locator('.ui-tooltip').filter({ hasText: text });
+  await readingPane.getByRole('button', { name: 'Snooze', exact: true }).hover();
+  await expect(tip('Snooze')).toBeVisible();
+  await expect(tip('Snooze').locator('kbd')).toHaveText('B');
+  await listPane.getByRole('button', { name: 'Sync now', exact: true }).hover();
+  await expect(tip('Sync now')).toBeVisible();
+  await expect(tip('Sync now').locator('kbd')).toHaveCount(0);
+  await page.keyboard.press('Tab');
+  const flagBtn = readingPane.getByRole('button', { name: 'Flag', exact: true });
+  await flagBtn.focus();
+  await expect(tip('Flag')).toBeVisible();
+  await expect(tip('Flag').locator('kbd')).toHaveText('S');
+
+  // Bottom-of-sidebar Mail settings link opens /settings/mail and browser Back returns to the same view.
+  await footerLink.click();
+  await expect(page).toHaveURL(origin + '/settings/mail');
+  await expect(page.getByTestId('mail-settings')).toBeVisible();
+  await page.goBack();
+  await expect(page).toHaveURL(origin + '/mail');
+  await expect(readingPane.getByRole('heading', { name: 'Your November domain renewal receipt', exact: true })).toBeVisible();
 });

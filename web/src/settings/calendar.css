@@ -1,0 +1,10 @@
+@reference "../styles.css";
+
+/* Settings -> Calendar: week start and time format side by side, time zone below. */
+@layer components.settings {
+  .calendar-settings-fields { @apply flex flex-wrap gap-3; }
+  .calendar-settings-fields > .account-field { flex: 1 1 13rem; min-inline-size: 0; }
+  .calendar-settings-fields > .calendar-settings-zone { flex: 1 0 100%; }
+  .calendar-settings-fields .setting-name { @apply text-sm; }
+  .calendar-settings-links a { text-decoration: underline; text-underline-offset: 2px; }
+}

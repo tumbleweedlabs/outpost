@@ -1,5 +1,6 @@
 import { FileText, Loader2 } from 'lucide-react';
 import { useState, type ReactNode } from 'react';
+import { PillarBar } from '../../shell/pillar-frame';
 import type { MailAccount } from '../api';
 import { formatAddressDisplay, formatShortDate } from '../format';
 import { openDraft } from '../compose/store';
@@ -55,15 +56,15 @@ function DraftRow({ item, account, showAccount, onOpen }: {
 // The Drafts view fills the work surface in place of the list and reader:
 // every unsent draft, whether Outpost stored it or another mail app left it
 // in the provider's Drafts folder. Opening one continues it in the composer.
-export function DraftsView({ userID, accounts, accountID, title, search, mailboxes }: {
+export function DraftsView({ userID, accounts, accountID, title, mailboxes, lead }: {
   userID: string;
   accounts: MailAccount[];
   accountID?: string;
   title: string;
-  /** The Search mail field, at the end of the header. */
-  search?: ReactNode;
   /** On a phone, the way back to the mailboxes, at the start of the header. */
   mailboxes?: ReactNode;
+  /** Pillar bar lead shown when the sidebar is closed on desktop. */
+  lead?: ReactNode;
 }) {
   const query = useDraftsView(userID, accountID);
   const pages = query.data?.pages ?? [];
@@ -76,14 +77,14 @@ export function DraftsView({ userID, accounts, accountID, title, search, mailbox
   };
   return (
     <section className="mail-list-pane drafts-pane" aria-label={title} data-testid="mail-drafts-view">
-      <header className="mail-list-header">
+      <PillarBar className="mail-list-header">
+        {lead}
         {mailboxes}
         <div className="mail-list-title">
           <h2>{title}</h2>
           <span className="mail-list-count" data-testid="mail-drafts-count">{total ?? ''}</span>
         </div>
-        {search && <div className="mail-list-search-slot">{search}</div>}
-      </header>
+      </PillarBar>
       <div className="drafts-scroll">
         {query.isSuccess && items.length === 0 ? (
           <div className="mail-list-empty">

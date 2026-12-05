@@ -30,6 +30,7 @@ type UserProfileResponse struct {
 	Status          string     `json:"status" enum:"active,suspended" doc:"User status."`
 	TOTPEnabled     bool       `json:"totp_enabled" doc:"True if TOTP MFA is active for this User."`
 	StepUpExpiresAt *time.Time `json:"step_up_expires_at,omitempty" doc:"UTC RFC 3339 timestamp when current 15-minute step-up re-authentication expires."`
+	PhotoETag       string     `json:"photo_etag,omitempty" doc:"Tag of the User's profile photo, present only when a photo is set. It changes with every new photo: read the photo at /api/v1/me/photo?v=<photo_etag>."`
 	CreatedAt       time.Time  `json:"created_at" doc:"Creation timestamp (UTC RFC 3339)."`
 	UpdatedAt       time.Time  `json:"updated_at" doc:"Last update timestamp (UTC RFC 3339)."`
 }
@@ -306,7 +307,7 @@ func registerAuthRoutes(api huma.API, authedAPI huma.API, stepUpAPI huma.API, de
 		if err != nil {
 			return nil, mapAuthError(ctx, deps.Logger, err)
 		}
-		return buildLoginOutput(deps, res), nil
+		return buildLoginOutput(ctx, deps, svc, res), nil
 	})
 
 	huma.Register(api, huma.Operation{
@@ -340,7 +341,7 @@ func registerAuthRoutes(api huma.API, authedAPI huma.API, stepUpAPI huma.API, de
 		if err != nil {
 			return nil, mapAuthError(ctx, deps.Logger, err)
 		}
-		return buildLoginOutput(deps, res), nil
+		return buildLoginOutput(ctx, deps, svc, res), nil
 	})
 
 	huma.Register(authedAPI, huma.Operation{
@@ -459,9 +460,11 @@ func registerAuthRoutes(api huma.API, authedAPI huma.API, stepUpAPI huma.API, de
 		if err != nil {
 			return nil, mapAuthError(ctx, deps.Logger, err)
 		}
-		return &getMeOutput{
-			Body: toUserProfile(*user, svc.StepUpExpiresAt(principal)),
-		}, nil
+		profile, err := userProfile(ctx, deps, svc, *user, svc.StepUpExpiresAt(principal))
+		if err != nil {
+			return nil, err
+		}
+		return &getMeOutput{Body: profile}, nil
 	})
 
 	huma.Register(authedAPI, huma.Operation{
@@ -720,7 +723,7 @@ func pickAndValidateNext(queryNext, bodyNext string) (string, error) {
 	return auth.ValidateNextRedirect(queryNext)
 }
 
-func buildLoginOutput(deps Dependencies, res *auth.LoginResult) *loginOutput {
+func buildLoginOutput(ctx context.Context, deps Dependencies, svc *auth.Service, res *auth.LoginResult) *loginOutput {
 	out := &loginOutput{
 		Body: loginResponseBody{
 			MFARequired: res.MFARequired,
@@ -735,6 +738,16 @@ func buildLoginOutput(deps Dependencies, res *auth.LoginResult) *loginOutput {
 	}
 	if res.User != nil {
 		u := toUserProfile(*res.User, stepUpExpiryFromSession(res.Session))
+		// The sign-in is already committed, and with MFA a recovery code may
+		// be spent. A failed photo lookup must not turn it into an error: the
+		// client reads the tag from GET /api/v1/me instead.
+		if etag, err := svc.ProfilePhotoETag(ctx, res.User.ID); err != nil {
+			if deps.Logger != nil {
+				deps.Logger.WarnContext(ctx, "sign-in answered without the profile photo tag", "error", err)
+			}
+		} else {
+			u.PhotoETag = etag
+		}
 		out.Body.User = &u
 	}
 	if res.Session != nil {
@@ -776,6 +789,19 @@ func buildClearSessionCookie(cfg *config.Config) *http.Cookie {
 		Expires:  time.Unix(0, 0).UTC(),
 		MaxAge:   -1,
 	}
+}
+
+// userProfile is the User's own profile, with the tag of their profile photo
+// when one is set. The tag stays out of auth.User so Admin responses, which
+// are built from it, never mention another User's photo.
+func userProfile(ctx context.Context, deps Dependencies, svc *auth.Service, u auth.User, stepUpExp *time.Time) (UserProfileResponse, error) {
+	profile := toUserProfile(u, stepUpExp)
+	etag, err := svc.ProfilePhotoETag(ctx, u.ID)
+	if err != nil {
+		return profile, mapAuthError(ctx, deps.Logger, err)
+	}
+	profile.PhotoETag = etag
+	return profile, nil
 }
 
 func toUserProfile(u auth.User, stepUpExp *time.Time) UserProfileResponse {

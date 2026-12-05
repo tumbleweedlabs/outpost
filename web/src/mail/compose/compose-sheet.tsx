@@ -8,12 +8,9 @@ import type { Item } from '../../drive/listing';
 import type { ShareLink } from '../../drive/shares';
 import { formatSize } from '../../drive/views';
 import { useMailAccounts } from '../../settings/mail';
-import { useShellState } from '../../shell/state';
-import { configuredShortcuts, type ShortcutActionId } from '../../shortcuts/registry';
-import { useShortcuts } from '../../shortcuts/use-shortcuts';
 import { undoAndReopen } from '../outbox/outbox';
 import { AttachButton, AttachmentChips, encodedSize, messageLimit, SizeWarning, useFileDrop, type PendingUpload } from './attachments';
-import { attachFromDrive, attachmentFromDraft, sendDraft, uploadAttachment, type ComposeFields, type DraftRef, type DriveAttachOutcome } from './drafts';
+import { attachFromDrive, attachmentFromDraft, isBlank, sendDraft, uploadAttachment, type ComposeFields, type DraftRef, type DriveAttachOutcome } from './drafts';
 import { ComposeDriveActions } from './drive-attach';
 import { SaveConflict, SaveStatus, useAutosave, useDraft } from './autosave';
 import { ComposeEditor } from './editor';
@@ -94,6 +91,7 @@ export function ComposeSheet({
   const setSending = useCompose((s) => s.setSending);
   const dock = useCompose((s) => s.dock);
   const setCapture = useCompose((s) => s.setCapture);
+  const setDraftStatus = useCompose((s) => s.setDraftStatus);
   const view = mode === 'docked' ? storedView : mode;
   const done = useCallback(() => (onDone ? onDone() : closeSession(session.key)), [onDone, closeSession, session.key]);
   const dialogRef = useRef<HTMLDialogElement>(null);
@@ -172,8 +170,20 @@ export function ComposeSheet({
   // shortcut or by another sheet opening never stores a stale copy.
   const latest = useRef(current);
   latest.current = current;
-  const draft = useDraft(session.key, session.seed.draft, fields, signatureOf(chosenIdentity(identities, current), current.source !== null));
+  const activeSignature = signatureOf(chosenIdentity(identities, current), current.source !== null);
+  const draft = useDraft(session.key, session.seed.draft, fields, activeSignature);
   useAutosave(current, draft.autosave);
+  useEffect(() => {
+    if (mode === 'window') return;
+    const hasDraft = !isBlank(current, activeSignature);
+    const hasUnsaved = hasDraft && (
+      draft.isUnsaved(current, activeSignature) ||
+      draft.state.kind === 'saving' ||
+      draft.state.kind === 'conflict' ||
+      Boolean(status?.error)
+    );
+    setDraftStatus(session.key, hasDraft, hasUnsaved);
+  }, [activeSignature, current, draft, mode, session.key, setDraftStatus, status?.error]);
   // One key per version of the message: a retried send of the same text
   // reuses it, so the server returns the first Outbox entry instead of
   // sending again.
@@ -766,21 +776,12 @@ export function ComposeSheet({
   );
 }
 
-// ComposeHost lives in the workspace shell. It owns the C shortcut (Email
-// scope) and renders the open message when it is docked. An inline reply is
-// rendered by its conversation (reply.tsx). It registers only that shortcut,
-// so the Email page's own shortcuts keep their handlers.
+// ComposeHost lives in the workspace shell and renders the open message when
+// it is docked. An inline reply is rendered by its conversation (reply.tsx).
+// The unified `c` shortcut is owned by the workspace shell (`shell.create`).
 export function ComposeHost({ userID }: { userID: string }) {
   const session = useCompose((s) => s.session);
   const sending = useCompose((s) => s.sending);
-  const overlay = useShellState((s) => s.overlay);
-  const { data: prefs } = useQuery(preferencesQuery(userID));
-  const definitions = useMemo(() => configuredShortcuts(prefs?.shortcuts)
-    .filter(({ id }) => id === 'email.compose'), [prefs?.shortcuts]);
-  const onAction = useCallback((action: ShortcutActionId) => {
-    if (action === 'email.compose') void openCompose();
-  }, []);
-  useShortcuts(onAction, overlay !== null, definitions);
 
   return (
     <>

@@ -5,6 +5,7 @@ import { apiClient } from '../api/client';
 import { checkResponse, requireData } from '../api/result';
 import type { components } from '../api/schema';
 import { addDays, eventRange, formatDate, formatMinutes, wallMinutes, type CalendarEvent, type CalendarResource, type TimeFormat } from './dates';
+import { ConfirmDialog } from '../components/ui/confirm-dialog';
 import { IconButton } from '../components/ui/icon-button';
 import { Menu, MenuItem, MenuLinkItem, MenuSeparator, MenuTrigger } from '../components/ui/menu';
 import { Popover } from '../components/ui/popover';
@@ -25,6 +26,19 @@ import { addAttendees, splitAddresses } from './attendees';
 import { RecurrenceEditor, type RecurrenceRule } from './recurrence-editor';
 import { ComposeLink, ComposeLinks } from '../mail/people/compose-link';
 import { defaultSender, invitationPlan, InvitationStep, NoSenderNotice, planIsEmpty, planRecipients, useInvitationSenders, type InvitationPlan } from './invitation-step';
+import {
+  createCalendarDraftFields,
+  createCalendarEventDraftSession,
+  hasCalendarDraftForUser,
+  isSameCalendarDraftTarget,
+  isShellNavigationEvent,
+  useCalendarEventDraft,
+  type CalendarCreateDetails,
+  type CalendarDraftMode,
+  type CalendarEventDraftFields,
+  type CalendarEventDraftSession,
+  type CalendarEventEditSource,
+} from './event-draft-store';
 
 type EventDocument = components['schemas']['CalendarEventDocument'];
 const editorTitles = {
@@ -33,7 +47,7 @@ const editorTitles = {
 type Mode = keyof typeof editorTitles | 'details' | 'editScope' | 'invite';
 
 /** What the grid's quick create carries into the full editor. */
-export type CreateDetails = { summary: string; calendar_id: string; allDay: boolean };
+export type CreateDetails = CalendarCreateDetails;
 type SavingMode = 'quick' | 'create' | 'edit' | 'delete';
 // Changes attendees are told about: when, where, what, and who.
 const noticedChanges = ['summary', 'start', 'end', 'timezone', 'location', 'url', 'recurrence', 'attendees'];
@@ -61,24 +75,8 @@ function RecurrenceScopeField({ scope, onChange, seriesLocked }: {
     </fieldset>
   );
 }
-type Draft = {
-  summary: string;
-  calendar_id: string;
-  allDay: boolean;
-  start: string;
-  end: string;
-  timezone: string;
-  location: string;
-  url: string;
-  description: string;
-  availability: 'busy' | 'free';
-  attendees: string[];
-  attendeeText: string;
-  recurrence?: RecurrenceRule;
-  alarms: AlarmDraft[];
-};
-
-type EventEditSource = Pick<CalendarEvent, 'start' | 'summary' | 'calendar_id'> & components['schemas']['Details'];
+type Draft = CalendarEventDraftFields;
+type EventEditSource = CalendarEventEditSource;
 
 // Seconds show only for a time that has them, such as one synced from elsewhere.
 function secondsStep(allDay: boolean, value: string) {
@@ -86,17 +84,11 @@ function secondsStep(allDay: boolean, value: string) {
 }
 
 function initialDraft(date: string, calendar: string, timezone: string, event?: EventEditSource, alarmSource = event): Draft {
-  const allDay = event?.start.length === 10;
-  return {
-    summary: event?.summary ?? '', calendar_id: event?.calendar_id ?? calendar,
-    allDay, start: event?.wall_start || date + 'T09:00:00',
-    end: event?.wall_end ?? '', timezone: !event || allDay ? timezone : event.timezone ?? '',
-    location: event?.location ?? '', url: event?.url ?? '', description: event?.description ?? '',
-    availability: event?.availability ?? 'busy', attendees: event?.attendees ?? [], attendeeText: '',
-    alarms: (alarmSource?.alarm_offsets ?? []).map((alarm, index) => ({
-      key: index + 1, position: alarm.position, minutes: String(alarm.minutes_before),
-    })),
-  };
+  return createCalendarDraftFields(date, calendar, timezone, event, alarmSource);
+}
+
+function isCalendarDraftMode(mode: Mode): mode is Exclude<CalendarDraftMode, 'quickCreate'> {
+  return mode === 'quick' || mode === 'create' || mode === 'edit' || mode === 'quickEdit';
 }
 
 function payload(draft: Draft, original?: Draft) {
@@ -166,8 +158,8 @@ function InvitationResponse({ event, pending, respond }: { event: EventDocument;
   </div>;
 }
 
-export function EventDialog({ selection, createTime, createDetails, timeChange, anchor, startAction, userID, calendars, date, timezone, timeZones,
-  format, pending, error, onClose, onSaved, onDelete, save, retryKey }: {
+export function EventDialog({ selection, createTime, createDetails, timeChange, anchor, startAction, restoredDraft, seedTitle, userID, calendars, date, timezone, timeZones,
+  format, pending, error, onClose, onDraftEditorOpenChange, onSaved, onDelete, save, retryKey }: {
   selection: CalendarEvent | 'new';
   /** The event card or row it opened from; its popover sits beside it. */
   anchor?: HTMLElement | null;
@@ -176,6 +168,10 @@ export function EventDialog({ selection, createTime, createDetails, timeChange, 
   createTime?: GridCreateTime;
   createDetails?: CreateDetails;
   timeChange?: GridTimeChange;
+  /** Restored in-session draft when returning to Calendar from another Pillar. */
+  restoredDraft?: CalendarEventDraftSession;
+  /** Optional initial title seeded from `create:event <title>` (#485). */
+  seedTitle?: string;
   userID: string;
   calendars: CalendarResource[];
   date: string;
@@ -185,6 +181,7 @@ export function EventDialog({ selection, createTime, createDetails, timeChange, 
   pending: boolean;
   error: string;
   onClose: () => void;
+  onDraftEditorOpenChange?: (open: boolean) => void;
   onSaved: (event: EventDocument) => void;
   /** Takes the event off the Calendar with an Undo toast; the page sends the delete. */
   onDelete: (item: PendingDelete) => void;
@@ -203,16 +200,33 @@ export function EventDialog({ selection, createTime, createDetails, timeChange, 
   const errorMessage = useRef<HTMLParagraphElement>(null);
   const writable = calendars.filter((calendar) => !calendar.read_only);
   const defaultCalendar = writable.find((calendar) => !calendar.hidden)?.id ?? writable[0]?.id ?? '';
-  const [mode, setMode] = useState<Mode>(selection === 'new' ? (createDetails ? 'create' : 'quick') : timeChange ? 'editScope' : 'details');
-  const [draft, setDraft] = useState(() => ({
-    ...initialDraft(date, defaultCalendar, timezone), ...createTime,
-    ...(createDetails && { summary: createDetails.summary, calendar_id: createDetails.calendar_id || defaultCalendar, allDay: createDetails.allDay }),
-  }));
-  const [snapshot, setSnapshot] = useState<EventDocument>();
+  const [newBaseline] = useState<Draft>(() => (
+    restoredDraft?.baseline ?? {
+      ...initialDraft(date, defaultCalendar, timezone),
+      ...createTime,
+      ...(createDetails ? { calendar_id: createDetails.calendar_id || defaultCalendar, allDay: createDetails.allDay } : {}),
+    }
+  ));
+  const [mode, setMode] = useState<Mode>(() => (
+    restoredDraft && restoredDraft.mode !== 'quickCreate'
+      ? restoredDraft.mode
+      : selection === 'new' ? (createDetails ? 'create' : 'quick') : timeChange ? 'editScope' : 'details'
+  ));
+  const [confirmReplaceDraft, setConfirmReplaceDraft] = useState(false);
+  const [draft, setDraft] = useState<Draft>(() => (
+    restoredDraft ? restoredDraft.fields : {
+      ...newBaseline,
+      ...(createDetails ? { summary: createDetails.summary } : {}),
+      ...(seedTitle ? { summary: seedTitle } : {}),
+    }
+  ));
+  const [snapshot, setSnapshot] = useState<EventDocument | undefined>(() => restoredDraft?.snapshot);
   // The popover's short edit form, in the viewer's clock times like the grid.
-  const [quick, setQuick] = useState<{ draft: CreateDraft; before: CreateDraft }>();
-  const [original, setOriginal] = useState<Draft>();
-  const [scope, setScope] = useState<RecurrenceScope>('occurrence');
+  const [quick, setQuick] = useState<{ draft: CreateDraft; before: CreateDraft } | undefined>(() => restoredDraft?.quick);
+  const [original, setOriginal] = useState<Draft | undefined>(() => (
+    restoredDraft && (restoredDraft.mode === 'edit' || restoredDraft.mode === 'quickEdit') ? restoredDraft.baseline : undefined
+  ));
+  const [scope, setScope] = useState<RecurrenceScope>(() => restoredDraft?.scope ?? 'occurrence');
   const [sendStep, setSendStep] = useState<{ from: SavingMode; plan: InvitationPlan }>();
   const [senderID, setSenderID] = useState('');
   const sendButton = useRef<HTMLButtonElement>(null);
@@ -262,16 +276,41 @@ export function EventDialog({ selection, createTime, createDetails, timeChange, 
           : mode === 'delete' && scoped ? 'Delete recurring event?'
             : mode === 'edit' && wholeSeries ? 'Edit series' : editorTitles[mode];
 
-  // Reading and quick edits sit in a popover beside the event; every other
-  // step is a modal dialog. Only one of them shows at a time.
+  // Reading and quick edits sit in a popover beside the event; editing modes
+  // stay workspace-scoped so the Workspace Header (+ New, Search, Bell) and
+  // Navigation Rail remain reachable for cross-Pillar switches. Confirmations
+  // (delete, duplicate, editScope, invite) remain modal dialogs.
   const inPopover = mode === 'details' || mode === 'quickEdit';
+  const draftEditor = mode === 'quick' || mode === 'create' || mode === 'edit';
   const narrow = useNarrowScreen();
+
+  useEffect(() => {
+    onDraftEditorOpenChange?.(draftEditor || (narrow && mode === 'quickEdit'));
+    return () => onDraftEditorOpenChange?.(false);
+  }, [draftEditor, narrow, mode, onDraftEditorOpenChange]);
+
+  useEffect(() => {
+    if (!isCalendarDraftMode(mode)) return;
+    useCalendarEventDraft.getState().setSession(createCalendarEventDraftSession({
+      userID,
+      selection,
+      mode,
+      fields: draft,
+      baseline: original ?? newBaseline,
+      snapshot,
+      scope,
+      quick,
+      createTime,
+      createDetails,
+    }));
+  }, [userID, selection, mode, draft, original, newBaseline, snapshot, scope, quick, createTime, createDetails]);
+
   useLayoutEffect(() => {
-    if (inPopover) return;
+    if (inPopover || draftEditor) return;
     const element = dialog.current;
     element?.showModal();
     return () => element?.close();
-  }, [inPopover]);
+  }, [inPopover, draftEditor]);
   useLayoutEffect(() => {
     const action = cancelledAction.current === 'delete' ? deleteButton.current
       : cancelledAction.current === 'edit' ? editButton.current : null;
@@ -327,6 +366,13 @@ export function EventDialog({ selection, createTime, createDetails, timeChange, 
     setMode('edit');
   }
 
+  function enterEditMode() {
+    if (!event) return;
+    if (recurrenceID) setMode('editScope');
+    else if (!event.recurring && quickFits()) startQuickEdit(event);
+    else prepareEdit(event);
+  }
+
   function openAction(next: 'edit' | 'duplicate' | 'delete') {
     if (!event || (readOnly && next !== 'duplicate')) return;
     setSnapshot(event);
@@ -337,9 +383,12 @@ export function EventDialog({ selection, createTime, createDetails, timeChange, 
       return;
     }
     if (next === 'edit') {
-      if (recurrenceID) setMode('editScope');
-      else if (!event.recurring && quickFits()) startQuickEdit(event);
-      else prepareEdit(event);
+      const existing = useCalendarEventDraft.getState().session;
+      if (hasCalendarDraftForUser(existing, userID) && !isSameCalendarDraftTarget(existing!.selection, selection)) {
+        setConfirmReplaceDraft(true);
+        return;
+      }
+      enterEditMode();
       return;
     }
     const draft = initialDraft(date, event.calendar_id, timezone, event);
@@ -414,12 +463,16 @@ export function EventDialog({ selection, createTime, createDetails, timeChange, 
     commit('edit', undefined, next);
   }
 
-  function popoverClosed(open: boolean, reason?: string) {
+  function popoverClosed(open: boolean, reason?: string, triggerEvent?: Event) {
     if (open || pending) return;
+    if (confirmReplaceDraft) return;
     if (mode === 'quickEdit') {
+      // Clicking or focusing the Workspace Header or Navigation Rail preserves the draft.
+      if (isShellNavigationEvent(reason, triggerEvent)) return;
       // Escape steps back to reading; focus goes to the title so the next
       // Escape closes the popover instead of the Edit button's tooltip.
       if (reason === 'escape-key') {
+        useCalendarEventDraft.getState().clear(userID);
         setMode('details');
         return;
       }
@@ -428,6 +481,7 @@ export function EventDialog({ selection, createTime, createDetails, timeChange, 
         saveQuick();
         return;
       }
+      useCalendarEventDraft.getState().clear(userID);
     }
     onClose();
   }
@@ -469,6 +523,9 @@ export function EventDialog({ selection, createTime, createDetails, timeChange, 
     if (mode === 'invite' && sendStep) {
       setMode(sendStep.from);
       return;
+    }
+    if (isCalendarDraftMode(mode)) {
+      useCalendarEventDraft.getState().clear(userID);
     }
     // A Delete key press never showed the event, so Cancel closes it.
     if (mode === 'delete' && startAction === 'delete') onClose();
@@ -588,7 +645,11 @@ export function EventDialog({ selection, createTime, createDetails, timeChange, 
   const quickForm = mode === 'quickEdit' && quick ? (
     <QuickEventForm label={title} titleRef={titleInput} draft={quick.draft} calendars={writable} format={format}
       pending={pending} error={error} onChange={(next) => setQuick((current) => current && { ...current, draft: next })}
-      onSubmit={saveQuick} onCancel={() => { cancelledAction.current = 'edit'; setMode('details'); }}
+      onSubmit={saveQuick} onCancel={() => {
+        useCalendarEventDraft.getState().clear(userID);
+        cancelledAction.current = 'edit';
+        setMode('details');
+      }}
       onMore={() => { setDraft(quickDraft()); setMode('edit'); }} />
   ) : undefined;
   const readActions = (
@@ -597,9 +658,7 @@ export function EventDialog({ selection, createTime, createDetails, timeChange, 
         onClick={() => openAction('edit')} />}
       {event && !readOnly && <IconButton icon={Trash2} label="Delete event" tone="danger" ref={deleteButton} disabled={staleSelection || pending}
         onClick={() => openAction('delete')} />}
-      {event && <Menu side="bottom" trigger={<MenuTrigger className="ui-icon-button" aria-label="More event actions" disabled={pending}>
-        <Ellipsis size={17} aria-hidden="true" />
-      </MenuTrigger>}>
+      {event && <Menu side="bottom" finalFocus={narrow ? undefined : heading} trigger={<MenuTrigger render={<IconButton icon={Ellipsis} label="More event actions" disabled={pending} />} />}>
         {!!writable.length && <MenuItem className="menu-item" onClick={() => openAction('duplicate')}>{duplicateLabel}</MenuItem>}
         <MenuLinkItem className="menu-item" href={`/api/v1/calendar/events/${event.id}/export`} download>
           {recurring ? 'Export series' : 'Export event'}
@@ -629,8 +688,8 @@ export function EventDialog({ selection, createTime, createDetails, timeChange, 
       <span className="calendar-swatch" style={calendarColor(calendar.color)} aria-hidden="true" />
       <span>{calendar.name}{readOnly && ' · Read only'}</span>
     </p>}
-    {shown?.location && <p className="calendar-event-line"><MapPin size={15} aria-hidden="true" /><span>{shown.location}</span></p>}
-    {join && <p className="calendar-event-line"><Video size={15} aria-hidden="true" />
+    {shown?.location && <p className="calendar-event-line"><MapPin size={16} strokeWidth={1.5} aria-hidden="true" /><span>{shown.location}</span></p>}
+    {join && <p className="calendar-event-line"><Video size={16} strokeWidth={1.5} aria-hidden="true" />
       <a href={join} target="_blank" rel="noopener noreferrer">Join meeting</a></p>}
     {shown?.description && <p className="calendar-event-description">{shown.description}</p>}
     {shown && <dl className="calendar-event-details">
@@ -653,36 +712,108 @@ export function EventDialog({ selection, createTime, createDetails, timeChange, 
       }, 'response')} />}
   </>;
 
+  const replaceDraftDialog = confirmReplaceDraft && (
+    <ConfirmDialog
+      title="Discard your unsaved event draft?"
+      message="You have unsaved edits to another event. Discard them to edit this event, or resume your draft."
+      confirmLabel="Discard draft"
+      cancelLabel="Resume draft"
+      destructive
+      testID="discard-calendar-draft"
+      onConfirm={() => {
+        setConfirmReplaceDraft(false);
+        useCalendarEventDraft.getState().clear(userID);
+        enterEditMode();
+      }}
+      close={() => {
+        setConfirmReplaceDraft(false);
+        onClose();
+      }}
+    />
+  );
+
+  // On a phone, quick-editing stays workspace-scoped above the bottom tab bar so
+  // the User can switch Pillars without losing edits; reading stays in a Sheet.
+  if (inPopover && narrow && mode === 'quickEdit' && quickForm) return (
+    <>
+      <div
+        className="calendar-event-dialog-backdrop"
+        onPointerDown={(pointerEvent) => {
+          if (pointerEvent.target === pointerEvent.currentTarget) popoverClosed(false, 'outside-press', pointerEvent.nativeEvent);
+        }}
+      >
+        <dialog
+          open
+          data-draft-editor="true"
+          data-testid="calendar-event-popover"
+          className="calendar-event-dialog calendar-quick-sheet"
+          aria-labelledby={id}
+          onKeyDown={(keyEvent) => {
+            if (keyEvent.key === 'Escape' && !keyEvent.defaultPrevented && !keyEvent.nativeEvent.isComposing) {
+              keyEvent.preventDefault();
+              popoverClosed(false, 'escape-key');
+            }
+          }}
+        >
+          <div className="calendar-quick-sheet-head">
+            <h2 id={id} ref={heading} tabIndex={-1}>{title}</h2>
+            <IconButton icon={X} label="Close" onClick={() => popoverClosed(false, 'close-press')} />
+          </div>
+          {quickForm}
+        </dialog>
+      </div>
+      {replaceDraftDialog}
+    </>
+  );
+
   // On a phone the event opens in a bottom sheet with the same contents.
   if (inPopover && narrow) return (
-    <Sheet title={title} testID="calendar-event-popover" close={(reason) => popoverClosed(false, reason)}
-      initialFocus={mode === 'quickEdit' ? titleInput : undefined} finalFocus={() => false} trailing={quickForm ? undefined : readActions}>
-      {quickForm ?? <div className="calendar-event-read" onKeyDown={deleteKey}>{readBody}</div>}
-    </Sheet>
+    <>
+      <Sheet title={title} testID="calendar-event-popover" close={(reason) => popoverClosed(false, reason)}
+        initialFocus={undefined} finalFocus={() => false} trailing={readActions}>
+        <div className="calendar-event-read" onKeyDown={deleteKey}>{readBody}</div>
+      </Sheet>
+      {replaceDraftDialog}
+    </>
   );
 
   if (inPopover) return (
-    <Popover label={title} open side={anchor ? 'right' : 'bottom'} align="start"
-      anchor={() => anchor?.isConnected ? anchor
-        : document.querySelector<HTMLElement>('.calendar-event[data-selected]') ?? new DOMRect(window.innerWidth / 2 - 176, 96, 352, 0)}
-      initialFocus={mode === 'quickEdit' ? titleInput : heading} finalFocus={() => false}
-      onOpenChange={popoverClosed} className="calendar-event-popover" testID="calendar-event-popover">
-      {quickForm ? <>
-        <h2 id={id} ref={heading} tabIndex={-1} className="sr-only">{title}</h2>
-        {quickForm}
-      </> : <div className="calendar-event-read" onKeyDown={deleteKey}>
-        <div className="calendar-event-popover-head">
-          <h2 id={id} ref={heading} tabIndex={-1}>{title}</h2>
-          {readActions}
-        </div>
-        {readBody}
-      </div>}
-    </Popover>
+    <>
+      <Popover label={title} open side={anchor ? 'right' : 'bottom'} align="start"
+        anchor={() => anchor?.isConnected ? anchor
+          : document.querySelector<HTMLElement>('.calendar-event[data-selected]') ?? new DOMRect(window.innerWidth / 2 - 176, 96, 352, 0)}
+        initialFocus={mode === 'quickEdit' ? titleInput : heading} finalFocus={() => false}
+        onOpenChange={popoverClosed} className="calendar-event-popover" testID="calendar-event-popover">
+        {quickForm ? <>
+          <h2 id={id} ref={heading} tabIndex={-1} className="sr-only">{title}</h2>
+          {quickForm}
+        </> : <div className="calendar-event-read" onKeyDown={deleteKey}>
+          <div className="calendar-event-popover-head">
+            <h2 id={id} ref={heading} tabIndex={-1}>{title}</h2>
+            {readActions}
+          </div>
+          {readBody}
+        </div>}
+      </Popover>
+      {replaceDraftDialog}
+    </>
   );
 
-  return (
-    <dialog ref={dialog} className={full ? 'calendar-event-dialog calendar-event-dialog-full' : 'calendar-event-dialog'}
-      aria-labelledby={id} onCancel={(event) => { event.preventDefault(); dismiss(); }}>
+  const dialogElement = (
+    <dialog
+      ref={dialog}
+      open={draftEditor || undefined}
+      data-draft-editor={draftEditor ? 'true' : undefined}
+      className={full ? 'calendar-event-dialog calendar-event-dialog-full' : 'calendar-event-dialog'}
+      aria-labelledby={id}
+      onCancel={(event) => { event.preventDefault(); dismiss(); }}
+      onKeyDown={draftEditor ? (event) => {
+        if (event.key === 'Escape' && !event.defaultPrevented && !event.nativeEvent.isComposing) {
+          event.preventDefault();
+          dismiss();
+        }
+      } : undefined}
+    >
       <h2 id={id} ref={heading} tabIndex={-1}>{title}</h2>
       {error && <p role="alert" tabIndex={-1} ref={errorMessage}>{error}</p>}
       {(
@@ -760,4 +891,6 @@ export function EventDialog({ selection, createTime, createDetails, timeChange, 
       )}
     </dialog>
   );
+
+  return draftEditor ? <div className="calendar-event-dialog-backdrop">{dialogElement}</div> : dialogElement;
 }

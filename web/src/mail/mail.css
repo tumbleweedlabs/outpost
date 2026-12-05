@@ -80,17 +80,6 @@
   }
 
   /* Email pillar frame and sidebar. */
-  [data-pillar="mail"] .pillar-panes {
-    grid-template-rows: minmax(0, 1fr);
-    min-block-size: 0;
-  }
-
-  [data-pillar="mail"] .pillar-sidebar {
-    @apply flex flex-col;
-    overflow-y: auto;
-    overscroll-behavior: contain;
-  }
-
   .mail-sidebar {
     @apply flex min-h-0 flex-1 flex-col gap-4;
   }
@@ -203,25 +192,9 @@
     color: var(--text-muted);
   }
 
-  .mail-sidebar-footer {
-    margin-block-start: auto;
-    padding-block-start: 0.75rem;
-    border-block-start: 1px solid var(--border-hairline);
-  }
-
-  .mail-settings-link {
-    @apply flex min-h-9 items-center gap-2 rounded-md px-2 text-sm font-medium;
-    color: var(--text-secondary);
-  }
-
-  .mail-settings-link:hover {
-    background: var(--bg-hover);
-    color: var(--text-primary);
-  }
-
   /* Main work surface. */
   .mail-surface {
-    @apply flex min-h-0 min-w-0 flex-1 flex-col;
+    @apply relative flex min-h-0 min-w-0 flex-1 flex-col;
     overflow: clip;
   }
 
@@ -231,15 +204,7 @@
   }
 
   .mail-list-header {
-    @apply flex min-h-12 shrink-0 items-center justify-between gap-1.5 px-3.5 py-2;
-    border-block-end: 1px solid var(--border-hairline);
-  }
-
-  /* The list's top row is one line: the folder's name and unread count, the
-     search, Filter, layout and sync. Clicking into the search widens it over
-     the name, layout and sync; it stays wide while it holds a query. */
-  .mail-list-header .ui-icon-button:not(.mail-layout-option) {
-    @apply min-h-7 min-w-7 px-1;
+    @apply justify-between gap-1.5 px-3.5 py-0;
   }
 
   /* Drafts, Scheduled and Outbox keep their name, with the search at the end. */
@@ -420,8 +385,7 @@
   }
 
   .mail-reader-toolbar {
-    @apply flex min-h-12 shrink-0 items-center justify-between gap-2 px-4 py-2;
-    border-block-end: 1px solid var(--border-hairline);
+    @apply justify-between gap-2 px-4 py-0;
   }
 
   /* Reply, Reply all and Forward on each message. Reply shows its name. */
@@ -645,8 +609,7 @@
   }
 
   /* Phone-only controls stay out of the wider layouts. */
-  .mail-mailboxes-button,
-  .mail-search-cancel {
+  .mail-mailboxes-button {
     @apply hidden items-center gap-0.5 rounded-md px-1.5 text-sm font-medium;
     min-block-size: 2.75rem;
     color: var(--accent-text);
@@ -654,7 +617,8 @@
   }
 
   .mail-list-header .mail-list-title {
-    flex: 0 1 auto;
+    flex: 1 1 auto;
+    min-inline-size: 0;
     padding-inline-start: 0.25rem;
   }
 
@@ -667,16 +631,6 @@
   }
 
   @media (width >= 768px) {
-    .mail-search-open,
-    .mail-compose-icon {
-      display: none;
-    }
-
-    /* The name gives way before the search goes below 7rem. */
-    .mail-list-header .mail-search {
-      flex: 1 1 7rem;
-    }
-
     /* Select all sits in the rows' checkbox column without taking room in
        the row, and shows on hover or while selecting (see triage.css). The
        name lines up with the senders below it. */
@@ -684,22 +638,29 @@
       position: relative;
     }
 
-    .mail-list-header .mail-row-check.mail-select-all {
+    .mail-list-header:not(:has(> .pillar-bar-lead)) .mail-row-check.mail-select-all {
       position: absolute;
       inset-block: 0;
       inset-inline-start: 0;
       padding-inline-start: 0.625rem;
     }
 
-    .mail-list-header:not([data-searching]) .mail-list-title {
-      flex: none;
-      max-inline-size: 45%;
+    .mail-list-header:has(> .pillar-bar-lead) {
+      padding-inline-start: 0.5rem;
+    }
+
+    .mail-list-header:has(> .pillar-bar-lead) .mail-row-check.mail-select-all {
+      position: static;
+      min-inline-size: auto;
+      padding-inline-start: 0;
+    }
+
+    .mail-list-header:not(:has(> .pillar-bar-lead)) .mail-list-title {
       padding-inline-start: 1.375rem;
     }
 
-    .mail-list-header[data-searching]:not([data-selecting]) .mail-select-all,
-    .mail-list-header[data-searching] :is(.mail-list-title, .mail-layout-picker, .mail-sync-button) {
-      display: none;
+    .mail-list-header:has(> .pillar-bar-lead) .mail-list-title {
+      padding-inline-start: 0;
     }
   }
 
@@ -710,9 +671,10 @@
       max-inline-size: calc(100% - 1rem);
     }
 
-    /* One screen at a time: the mailboxes, the list, or a message. The
-       list's header names the folder, so the page heading goes. */
-    [data-pillar="mail"] .workspace-heading {
+    /* One screen at a time: the mailboxes, the list, or a message. */
+    [data-pillar="mail"] .pillar-sidebar-bar :is(.pillar-sidebar-toggle, .heading-divider),
+    .mail-reader-toolbar-empty,
+    .mail-empty-bar {
       display: none;
     }
 
@@ -730,18 +692,9 @@
       display: none;
     }
 
-    /* The list has its own search, so the top row's goes. */
-    :root:has(.mail-surface[data-mail-screen="list"]) .rail-search {
+    /* A message gets the whole screen: no tab bar, no Workspace Header. */
+    :root:has(.mail-surface[data-mail-screen="message"]) :is(.workspace-header, .rail-pillars) {
       display: none;
-    }
-
-    /* A message gets the whole screen: no tab bar, no top row. */
-    :root:has(.mail-surface[data-mail-screen="message"]) :is(.rail-brand, .rail-search, .rail-account, .rail-pillars) {
-      display: none;
-    }
-
-    :root:has(.mail-surface[data-mail-screen="message"]) .workspace-main {
-      border-block-start: 0;
     }
 
     /* The action bar meets the bottom edge, where the tab bar was. */
@@ -755,6 +708,9 @@
        bottom where a thumb reaches them, the message between. */
     .mail-reader-toolbar {
       display: contents;
+      block-size: auto;
+      min-block-size: 0;
+      border-block-end: 0;
     }
 
     .mail-back-button {
@@ -819,25 +775,10 @@
       display: none;
     }
 
-    .mail-list-header .ui-icon-button:not(.mail-layout-option) {
-      @apply min-h-11 min-w-11;
-    }
-
     .mail-list-header:not([data-selecting]) .mail-select-all,
-    .mail-list-header:not([data-searching]) .mail-search,
     .mail-list-header .mail-layout-picker,
-    .mail-list-header[data-searching] :is(.mail-mailboxes-button, .mail-list-title, .mail-search-open, .mail-sync-button, .mail-compose-icon),
-    .mail-list-header[data-selecting] :is(.mail-mailboxes-button, .mail-search-open) {
+    .mail-list-header[data-selecting] .mail-mailboxes-button {
       display: none;
-    }
-
-    .mail-list-header[data-searching] .mail-search-cancel {
-      display: inline-flex;
-    }
-
-    /* Drafts, Scheduled and Outbox: Mailboxes, name, search. */
-    .mail-list-search-slot {
-      @apply min-w-0 flex-1;
     }
 
     /* The compose window rides above the tab bar. */

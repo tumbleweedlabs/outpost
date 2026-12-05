@@ -1,14 +1,16 @@
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { admin, expect, openCalendarConnection, openSubscribeToCalendar, post, profile, regularUser, test } from './instance';
+import { admin, expect, openCalendarConnection, openSubscribeToCalendar, post, profile, regularUser, searchIn, test } from './instance';
 import type { components } from '../src/api/schema';
 import type { Page } from '@playwright/test';
 
-// Calendar preferences sit under Manage calendars.
-async function openPreferences(page: Page) {
-  await page.getByRole('button', { name: 'Manage calendars', exact: true }).click();
-  await page.getByRole('menuitem', { name: 'Calendar preferences', exact: true }).click();
-  return page.getByRole('dialog', { name: 'Calendar preferences' });
+// Calendar preferences live in User Settings -> Calendar, linked from the sidebar footer.
+async function openCalendarSettings(page: Page) {
+  await page.getByTestId('calendar-settings-link').click();
+  await expect(page).toHaveURL(/\/settings\/calendar$/);
+  const settings = page.getByTestId('calendar-settings');
+  await expect(settings).toBeVisible();
+  return settings;
 }
 
 // A calendar's own actions sit in the menu on its row.
@@ -40,13 +42,14 @@ test('navigates Calendar views, lays out timed overlaps and keeps the view on a 
   const strip = page.getByRole('region', { name: 'All-day and multi-day events' });
   await expect(strip.getByRole('button', { name: 'Trip' })).toBeVisible();
   await expect(strip.getByRole('button', { name: 'Trip' })).toHaveCSS('grid-column', '2 / 4');
-  const preferences = await openPreferences(page);
+  const preferences = await openCalendarSettings(page);
   await preferences.getByRole('combobox', { name: 'Time zone', exact: true }).selectOption('America/New_York');
   await preferences.getByRole('combobox', { name: 'Time format', exact: true }).selectOption('24h');
   await preferences.getByRole('combobox', { name: 'Week starts on', exact: true }).selectOption('monday');
-  await preferences.getByRole('button', { name: 'Save preferences' }).click();
-  await expect(preferences).toHaveCount(0);
-  await expect(page.getByRole('button', { name: 'Manage calendars', exact: true })).toBeFocused();
+  await expect(preferences.locator('#calendar-week-start .saved-mark-text')).toBeVisible();
+  await page.goBack();
+  await expect(page).toHaveURL(origin + '/calendar?date=2027-03-14');
+  await expect(page.getByRole('button', { name: 'Week', exact: true })).toHaveAttribute('aria-pressed', 'true');
   await page.keyboard.press('d');
   await expect(page).toHaveURL(/view=day/);
   const timed = page.getByRole('region', { name: 'Timed events' });
@@ -103,11 +106,12 @@ test('navigates Calendar views, lays out timed overlaps and keeps the view on a 
   await expect(page.getByRole('button', { name: 'First meeting' })).toHaveCount(0);
   await page.reload();
   await expect(visible).not.toBeChecked();
-  const saved = await openPreferences(page);
-  await expect(saved.getByRole('combobox', { name: 'Week starts on' })).toHaveValue('monday');
-  await expect(saved.getByRole('combobox', { name: 'Time zone' })).toHaveValue('America/New_York');
-  await page.keyboard.press('Escape');
-  await expect(saved).toHaveCount(0);
+  const saved = await openCalendarSettings(page);
+  await expect(saved.getByRole('combobox', { name: 'Week starts on', exact: true })).toHaveValue('monday');
+  await expect(saved.getByRole('combobox', { name: 'Time zone', exact: true })).toHaveValue('America/New_York');
+  await page.goBack();
+  await expect(page).toHaveURL(/view=month/);
+  await expect(visible).not.toBeChecked();
   await visible.click();
   await expect(page.getByRole('button', { name: 'First meeting' })).toBeVisible();
 
@@ -141,8 +145,7 @@ test('navigates Calendar views, lays out timed overlaps and keeps the view on a 
   await expect(page.getByLabel('Calendar name')).toHaveValue('Renamed elsewhere');
   await page.getByRole('button', { name: 'Cancel', exact: true }).click();
   await expect(page.getByRole('button', { name: 'Options for Renamed elsewhere', exact: true })).toBeFocused();
-  await page.keyboard.press('g');
-  await page.keyboard.press('d');
+  await page.keyboard.press('Alt+Shift+KeyD');
   await expect(page).toHaveURL(/\/drive$/);
 });
 
@@ -206,24 +209,25 @@ test('gives each new Calendar its own colour and shows it everywhere', async ({ 
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.clock.setFixedTime(new Date('2027-03-16T08:00:00'));
   await page.goto('/calendar?view=week&date=2027-03-16');
-  for (const [name, swatch] of [['Personal', 'Blue'], ['Work', 'Green'], ['Family', 'Orange']] as const) {
+  // The Workspace's starting Calendar already has Blue, the first palette colour.
+  for (const [name, swatch] of [['Personal', 'Green'], ['Work', 'Orange'], ['Family', 'Pink']] as const) {
     await page.getByRole('button', { name: 'New calendar', exact: true }).click();
     await expect(page.getByRole('radio', { name: swatch })).toBeChecked();
     await page.getByLabel('Calendar name').fill(name);
     await page.getByRole('button', { name: 'Save calendar' }).click();
     await expect(page.getByRole('checkbox', { name: 'Show ' + name })).toBeVisible();
   }
-  // The suggestion for a fourth would be Pink; picking Teal overrides it.
+  // The suggestion for a fourth would be Teal; picking Amber overrides it.
   await page.getByRole('button', { name: 'New calendar', exact: true }).click();
-  await expect(page.getByRole('radio', { name: 'Pink' })).toBeChecked();
+  await expect(page.getByRole('radio', { name: 'Teal' })).toBeChecked();
   await page.getByLabel('Calendar name').fill('Clubs');
-  await page.getByRole('radio', { name: 'Teal' }).check();
+  await page.getByRole('radio', { name: 'Amber' }).check();
   await page.getByRole('button', { name: 'Save calendar' }).click();
   await expect(page.getByRole('checkbox', { name: 'Show Clubs' })).toBeVisible();
 
   const listed = await (await context.request.get(origin + '/api/v1/calendars')).json() as { items: { id: string; name: string; color: string }[] };
   const colors = Object.fromEntries(listed.items.map(({ name, color }) => [name, color]));
-  expect(colors).toEqual({ Personal: '#3b82f6', Work: '#16a34a', Family: '#ea580c', Clubs: '#0d9488' });
+  expect(colors).toEqual({ Calendar: '#3b82f6', Personal: '#16a34a', Work: '#ea580c', Family: '#db2777', Clubs: '#ca8a04' });
   for (const { id, name } of listed.items) {
     const icalendar = ['BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//Test//EN', 'BEGIN:VEVENT',
       'UID:' + name + '@example.test', 'DTSTAMP:20260101T000000Z', 'DTSTART:20270316T090000', 'DTEND:20270316T100000',
@@ -239,14 +243,22 @@ test('gives each new Calendar its own colour and shows it everywhere', async ({ 
   }
   await page.getByRole('button', { name: 'Agenda', exact: true }).click();
   await expect(page.getByRole('button', { name: 'Clubs plans' })).toHaveCSS('border-inline-start-color', rgb(colors.Clubs!));
-  await page.keyboard.press('/');
-  await page.getByRole('searchbox', { name: 'Search events' }).fill('clubs');
+  await searchIn(page, 'calendar', 'clubs');
   await expect(page.getByRole('region', { name: 'Matching events' }).getByRole('listitem').filter({ hasText: 'Clubs plans' })
     .locator('.calendar-swatch')).toHaveCSS('background-color', rgb(colors.Clubs!));
 });
 
-test('creates, renames and uses a local Calendar in Agenda', async ({ page, context, origin }) => {
+test('creates, renames and uses a local Calendar in Agenda', async ({ page, context, origin, dataDir }) => {
   await post(context, origin, '/auth/setup', admin);
+  // A Workspace from before starting Calendars has none until its User makes
+  // one. Nothing in the app deletes a Calendar, so the row is removed here.
+  const database = new DatabaseSync(join(dataDir, 'outpost.db'));
+  try {
+    database.exec('PRAGMA busy_timeout = 5000');
+    database.prepare("DELETE FROM calendars WHERE slug = 'calendar'").run();
+  } finally {
+    database.close();
+  }
   await page.goto('/calendar?view=agenda&date=2027-03-14');
   await expect(page.getByRole('heading', { name: 'Agenda' })).toBeVisible();
 
@@ -828,7 +840,9 @@ test('changes and removes single and following Calendar occurrences', async ({ p
 
 test('manages a read-only Calendar subscription from Sync & DAV', async ({ page, context, origin, dataDir }) => {
   await post(context, origin, '/auth/setup', admin);
-  const local = await post<{ id: string }>(context, origin, '/calendars', { name: 'Personal' });
+  // The Workspace's starting Calendar is the only one a copy can go to.
+  const listed = await (await context.request.get(origin + '/api/v1/calendars')).json() as { items: { id: string }[] };
+  const local = listed.items[0]!;
   const feed = await post<{ id: string }>(context, origin, '/calendars', { name: 'Published schedule' });
   const event = await post<{ id: string }>(context, origin, '/calendar/events', {
     calendar_id: feed.id, summary: 'Community concert', start: '2027-03-14',
@@ -865,7 +879,7 @@ test('manages a read-only Calendar subscription from Sync & DAV', async ({ page,
   await page.getByRole('menuitem', { name: 'Copy to Calendar' }).click();
   const copy = page.getByRole('dialog', { name: 'Copy to Calendar' });
   await expect(copy.getByRole('combobox', { name: 'Calendar' })).toHaveValue(local.id);
-  await expect(copy.getByRole('option')).toHaveText('Personal');
+  await expect(copy.getByRole('option')).toHaveText('Calendar');
   await copy.getByRole('button', { name: 'Copy to Calendar' }).click();
   await expect(eventButton).toHaveCount(2);
 
@@ -943,9 +957,11 @@ test('searches Calendar immediately, opens a moved occurrence, and restores the 
   await quick.getByRole('button', { name: 'Save event' }).click();
   await expect(quick).toHaveCount(0);
   await page.keyboard.press('/');
-  const input = page.getByRole('searchbox', { name: 'Search events' });
+  const input = page.getByTestId('header-search-input');
   await expect(input).toBeFocused();
+  await expect(page.getByTestId('header-search-scope')).toContainText('In: Calendar');
   await input.fill('cafe');
+  await input.press('Enter');
   const search = page.getByRole('region', { name: 'Matching events' });
   const live = search.getByRole('button', { name: /Café local session/ });
   await expect(live.locator('mark')).toHaveText('Café');
@@ -1004,22 +1020,22 @@ test('searches Calendar immediately, opens a moved occurrence, and restores the 
   await expect(search).toBeVisible();
   await page.keyboard.press('Escape');
   await expect(search).toHaveCount(0);
-  await expect(input).toHaveValue('hazelnut');
+  await expect(input).toHaveValue('');
   await expect(page.getByRole('button', { name: 'Month', exact: true })).toHaveAttribute('aria-pressed', 'true');
 
   await page.goto('/notes');
-  const openPalette = () => page.getByRole('button', { name: 'Search and commands' }).click();
+  const dropdown = page.getByTestId('header-search-dropdown');
+  const paletteInput = page.getByTestId('header-search-input');
+  const openPalette = () => paletteInput.click();
   await openPalette();
-  const palette = page.getByRole('dialog', { name: 'Search and commands' });
-  const paletteInput = palette.getByRole('combobox', { name: 'Search and commands' });
   await paletteInput.fill('calendar:hazelnut');
-  const paletteResult = palette.getByRole('option', { name: /Moved studio booking/ });
+  const paletteResult = dropdown.getByRole('option', { name: /Moved studio booking/ });
   await paletteResult.click();
   await expect(details.getByText('Print shop')).toBeVisible();
   await page.keyboard.press('Escape');
   await openPalette();
   await paletteInput.fill('calendar:hazelnut');
-  await palette.getByRole('option', { name: 'See all in Calendar' }).click();
+  await dropdown.getByRole('option', { name: 'See all in Calendar' }).click();
   await expect(input).toHaveValue('hazelnut');
   await expect(result).toBeVisible();
   await page.keyboard.press('Escape');
@@ -1039,10 +1055,10 @@ test('searches Calendar immediately, opens a moved occurrence, and restores the 
   await page.reload();
   await openPalette();
   await paletteInput.fill('calendar:hazelnut');
-  await expect(palette.getByText('No matches')).toBeVisible();
+  await expect(dropdown.getByText('No matches')).toBeVisible();
   await paletteInput.fill('calendar:cafe');
-  await expect(palette.getByRole('option', { name: /Café local session/ })).toBeVisible();
-  await expect(palette.getByRole('option', { name: /Café private entry/ })).toHaveCount(0);
+  await expect(dropdown.getByRole('option', { name: /Café local session/ })).toBeVisible();
+  await expect(dropdown.getByRole('option', { name: /Café private entry/ })).toHaveCount(0);
 });
 
 test('names the period in one toolbar row, flags another time zone, and moves around by key', async ({ browser, origin }) => {
@@ -1084,9 +1100,10 @@ test('names the period in one toolbar row, flags another time zone, and moves ar
     await create.getByRole('button', { name: 'Cancel', exact: true }).click();
     await expect(create).toHaveCount(0);
     await page.keyboard.press('/');
-    await expect(page.getByRole('searchbox', { name: 'Search events' })).toBeFocused();
+    await expect(page.getByTestId('header-search-input')).toBeFocused();
+    await expect(page.getByTestId('header-search-scope')).toContainText('In: Calendar');
     await page.keyboard.press('Escape');
-    await expect(page.getByRole('searchbox', { name: 'Search events' })).not.toBeFocused();
+    await expect(page.getByTestId('header-search-input')).not.toBeFocused();
 
     // Every Calendar key is in the shortcuts help.
     await page.keyboard.press('?');
@@ -1098,9 +1115,10 @@ test('names the period in one toolbar row, flags another time zone, and moves ar
     await expect(help).toHaveCount(0);
 
     // A Calendar zone other than the browser's shows as a small badge.
-    const preferences = await openPreferences(page);
+    const preferences = await openCalendarSettings(page);
     await preferences.getByRole('combobox', { name: 'Time zone', exact: true }).selectOption('Asia/Tokyo');
-    await preferences.getByRole('button', { name: 'Save preferences' }).click();
+    await expect(preferences.locator('#calendar-time-zone .saved-mark-text')).toBeVisible();
+    await page.goBack();
     const badge = toolbar.locator('.calendar-zone-badge');
     await expect(badge).toHaveText(/GMT\+9/);
     await expect(badge).toHaveAttribute('title', /Tokyo/);
@@ -1143,10 +1161,10 @@ test('keeps calendar rows quiet until hovered, with every action two clicks away
   await page.keyboard.press('Escape');
   await expect(options).toBeFocused();
 
-  // Import, sync and preferences share one entry.
+  // Import and sync share one entry; preferences live in User Settings.
   const manage = page.getByRole('button', { name: 'Manage calendars', exact: true });
   await manage.click();
-  await expect(page.getByRole('menu').getByRole('menuitem')).toHaveText(['Import events', 'Subscriptions and sync', 'Calendar preferences']);
+  await expect(page.getByRole('menu').getByRole('menuitem')).toHaveText(['Import events', 'Subscriptions and sync']);
   await page.getByRole('menuitem', { name: 'Import events' }).click();
   const importing = page.getByRole('dialog', { name: 'Import calendar events' });
   await expect(importing).toBeVisible();
@@ -1186,15 +1204,17 @@ async function seedStandups(context: Parameters<typeof post>[0], origin: string)
   });
 }
 
-test('finds an event from the toolbar and keeps the results open beside the week', async ({ page, context, origin }) => {
+test('finds an event from Workspace search and keeps the results open beside the week', async ({ page, context, origin }) => {
   await seedStandups(context, origin);
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.goto('/calendar?view=week&date=2026-12-06');
   await expect(page.getByRole('button', { name: 'Week', exact: true })).toHaveAttribute('aria-pressed', 'true');
   await page.keyboard.press('/');
-  const input = page.getByRole('searchbox', { name: 'Search events' });
+  const input = page.getByTestId('header-search-input');
   await expect(input).toBeFocused();
+  await expect(page.getByTestId('header-search-scope')).toContainText('In: Calendar');
   await input.fill('standup');
+  await input.press('Enter');
   const results = page.getByRole('region', { name: 'Matching events' });
   const list = results.getByRole('list', { name: 'Matching events' });
 
@@ -1210,7 +1230,7 @@ test('finds an event from the toolbar and keeps the results open beside the week
   await page.keyboard.press('Escape');
   await expect(results).toHaveCount(0);
   await expect.poll(async () => (await grid.boundingBox())?.width).toBe(gridBox!.width);
-  await input.press('Enter');
+  await searchIn(page, 'calendar', 'standup');
   await expect(results).toBeVisible();
   await expand.click();
   await expect(series.getByRole('button', { name: 'Hide dates' })).toHaveAttribute('aria-expanded', 'true');
@@ -1252,13 +1272,11 @@ test('finds an event from the toolbar and keeps the results open beside the week
   await expect(selected).toHaveCount(1);
   await expect(selected).toHaveAttribute('aria-description', /Thursday|Jan 7|7 Jan/);
 
-  // Escape closes the results and keeps the text and the week.
+  // Escape closes the results and keeps the week.
   await page.keyboard.press('Escape');
   await expect(results).toHaveCount(0);
-  await expect(input).toHaveValue('standup');
-  await expect(input).toBeFocused();
   await expect(page).toHaveURL((url) => url.searchParams.get('date') === '2027-01-07');
-  await page.keyboard.press('Enter');
+  await searchIn(page, 'calendar', 'standup');
   await expect(results).toBeVisible();
 
   // Showing the dates leaves the panel where it is, clear of the picked event:
@@ -1278,12 +1296,9 @@ test('searches events on a phone without covering the tab bar', async ({ page, c
   await seedStandups(context, origin);
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto('/calendar?date=2026-12-06');
-  // The field shows once the search button is tapped.
-  await expect(page.getByRole('searchbox', { name: 'Search events' })).toHaveCount(0);
-  await page.getByRole('button', { name: 'Search events' }).click();
-  const input = page.getByRole('searchbox', { name: 'Search events' });
-  await expect(input).toBeFocused();
-  await input.fill('retro');
+  // Search runs through the Workspace Header search trigger on phones.
+  await expect(page.getByTestId('header-search-input')).toBeHidden();
+  await searchIn(page, 'calendar', 'retro');
   const results = page.getByRole('region', { name: 'Matching events' });
   const retro = results.getByRole('button', { name: /Standup retro/ });
   await expect(retro).toContainText(/3\sPM/);
@@ -1336,10 +1351,10 @@ test.describe('on a phone', () => {
     await expect(first).toContainText('Team standup');
     expect((await first.boundingBox())!.y).toBeLessThan(844 / 4);
 
-    // Month, Today, search and the view button share one row.
+    // Month, Today and the view button share one row.
     const month = page.getByRole('button', { name: /show month and calendars$/ });
     const row = await Promise.all([month, page.getByRole('button', { name: 'Today', exact: true }),
-      page.getByRole('button', { name: 'Search events' }), page.getByRole('button', { name: 'View: Agenda' })]
+      page.getByRole('button', { name: 'View: Agenda' })]
       .map(async (control) => (await control.boundingBox())!));
     for (const box of row) {
       expect(Math.abs(box.y + box.height / 2 - (row[0]!.y + row[0]!.height / 2))).toBeLessThan(4);
@@ -1375,14 +1390,14 @@ test.describe('on a phone', () => {
     await page.goto('/calendar?view=day&date=2027-01-05');
     await expect(page.getByRole('heading', { name: /, Day$/ })).toBeAttached();
 
-    // The grid fills down to the tab bar, and the New event button floats over it.
+    // The grid fills down to the tab bar, and New event sits in the Workspace Header.
     const tabs = (await page.locator('.rail-pillars').boundingBox())!;
     const grid = (await page.locator('.calendar-time-scroll').boundingBox())!;
     expect(Math.abs(grid.y + grid.height - tabs.y)).toBeLessThan(2);
     const add = page.getByRole('button', { name: 'New event', exact: true });
     const addBox = (await add.boundingBox())!;
-    expect(addBox.y + addBox.height).toBeLessThanOrEqual(tabs.y);
-    expect(addBox.y).toBeGreaterThan(grid.y);
+    expect(addBox.y).toBeGreaterThanOrEqual(0);
+    expect(addBox.y + addBox.height).toBeLessThanOrEqual(grid.y);
     expect(addBox.x + addBox.width).toBeLessThanOrEqual(390);
 
     // It opens the short create sheet at the next round hour, one hour long.
@@ -1444,8 +1459,7 @@ test.describe('on a phone', () => {
     await expect(page.locator('.calendar-agenda h3')).toHaveCount(5);
     await expect(page.locator('.calendar-agenda h3').first()).toHaveText('Monday, January 4');
     await expect(page.locator('.agenda-events li > time').first()).toHaveText('9–9:15 AM');
-    // The calendar's own search is not the app search icon.
-    await expect(page.getByRole('button', { name: 'Search events' }).locator('svg')).toHaveClass(/lucide-calendar-search/);
+    await expect(page.getByTestId('header-search-trigger')).toBeVisible();
 
     // Month: tapping a day lists its events in full under the grid.
     await page.goto('/calendar?view=month&date=2027-01-05');
@@ -1480,15 +1494,15 @@ test.describe('on a phone', () => {
     await expect(title).toHaveCSS('white-space', 'nowrap');
     expect(await standup.evaluate((card) => card.scrollHeight <= card.clientHeight + 1)).toBe(true);
     await expect(page.locator('.calendar-hour-label').getByText('9 AM', { exact: true })).toHaveCount(1);
-    // Scrolled to the end, the last hour sits clear of the floating New event button,
+    // Scrolled to the end, the last hour sits clear of the bottom tab bar,
     // and the day runs to the right edge.
     const scroller = page.locator('.calendar-time-scroll');
     await scroller.evaluate((element) => { element.scrollTop = element.scrollHeight; });
     const lastHour = page.locator('.calendar-hour-label').last();
     await expect.poll(async () => {
       const hour = (await lastHour.boundingBox())!;
-      const add = (await page.getByRole('button', { name: 'New event', exact: true }).boundingBox())!;
-      return hour.y + 56 <= add.y;
+      const tabs = (await page.locator('.rail-pillars').boundingBox())!;
+      return hour.y + hour.height <= tabs.y;
     }).toBe(true);
     const column = (await page.locator('.calendar-time-column').last().boundingBox())!;
     expect(Math.round(column.x + column.width)).toBeGreaterThanOrEqual(389);
@@ -1517,4 +1531,251 @@ test.describe('on a phone', () => {
     await back.up();
     await expect(page).toHaveURL((url) => url.searchParams.get('date') === '2027-01-05');
   });
+});
+
+test('uses one aligned 44px Pillar bar with tooltips and a quiet bottom-of-sidebar settings link', async ({ page, context, origin }) => {
+  await post(context, origin, '/auth/setup', admin);
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto('/calendar?view=week&date=2027-03-14');
+  await expect(page.getByRole('button', { name: 'Week', exact: true })).toHaveAttribute('aria-pressed', 'true');
+
+  // One full-width ~44px Pillar bar sits flush at the top of the Pillar frame with no stacked heading row.
+  await expect(page.locator('.workspace-heading')).toHaveCount(0);
+  const frameBox = (await page.getByTestId('pillar-frame').boundingBox())!;
+  const bar = page.locator('.pillar-bar-top');
+  const barBox = (await bar.boundingBox())!;
+  expect(Math.round(barBox.height)).toBe(44);
+  expect(Math.abs(barBox.y - frameBox.y)).toBeLessThanOrEqual(1);
+
+  // Compact 30-32px desktop buttons share the single bar row, with New event in the Workspace Header.
+  const prevBtn = bar.getByRole('button', { name: 'Previous period', exact: true });
+  const todayBtn = bar.getByRole('button', { name: 'Today', exact: true });
+  const nextBtn = bar.getByRole('button', { name: 'Next period', exact: true });
+  const newBtn = page.getByRole('button', { name: 'New event', exact: true });
+  for (const btn of [prevBtn, todayBtn, nextBtn]) {
+    const box = (await btn.boundingBox())!;
+    expect(box.height).toBeGreaterThanOrEqual(30);
+    expect(box.height).toBeLessThanOrEqual(32);
+    expect(Math.abs((box.y + box.height / 2) - (barBox.y + barBox.height / 2))).toBeLessThanOrEqual(2);
+  }
+  const newBtnBox = (await newBtn.boundingBox())!;
+  expect(newBtnBox.height).toBeGreaterThanOrEqual(30);
+  expect(newBtnBox.height).toBeLessThanOrEqual(32);
+
+  // Hover-and-focus tooltips show labels and existing shortcut badges.
+  const tip = (text: string) => page.locator('.ui-tooltip').filter({ hasText: text });
+  await todayBtn.hover();
+  await expect(tip('Today')).toBeVisible();
+  await expect(tip('Today').locator('kbd')).toHaveText('T');
+  await newBtn.hover();
+  await expect(tip('New event')).toBeVisible();
+  await expect(tip('New event').locator('kbd')).toHaveText('C');
+  await page.keyboard.press('Tab');
+  await prevBtn.focus();
+  await expect(tip('Previous period')).toBeVisible();
+  await expect(tip('Previous period').locator('kbd')).toHaveText('←');
+
+  // Sidebar settings link sits pinned at the bottom and browser Back returns to the exact view.
+  await page.getByRole('button', { name: 'Month', exact: true }).click();
+  await expect(page).toHaveURL(/view=month/);
+  const settingsLink = page.getByTestId('calendar-settings-link');
+  await expect(settingsLink).toBeVisible();
+  await settingsLink.click();
+  await expect(page).toHaveURL(origin + '/settings/calendar');
+  await expect(page.getByRole('heading', { level: 1, name: 'Calendar', exact: true })).toBeVisible();
+  await expect(page.getByTestId('calendar-settings')).toBeVisible();
+  await page.goBack();
+  await expect(page).toHaveURL(/\/calendar\?view=month&date=2027-03-14/);
+  await expect(page.getByRole('button', { name: 'Month', exact: true })).toHaveAttribute('aria-pressed', 'true');
+});
+
+test('offers a Monday–Friday Work Week view on desktop and tablet, handles weekend Today, and keeps phones on 3-day', async ({ page, context, origin }) => {
+  await post(context, origin, '/auth/setup', admin);
+  const listed = await (await context.request.get(origin + '/api/v1/calendars')).json() as { items: { id: string }[] };
+  const calendarID = listed.items[0]!.id;
+  for (const [summary, start, end] of [
+    ['Sunday brunch', '2027-03-14T10:00:00', '2027-03-14T11:00:00'],
+    ['Monday kickoff', '2027-03-15T09:00:00', '2027-03-15T10:00:00'],
+    ['Friday demo', '2027-03-19T14:00:00', '2027-03-19T15:00:00'],
+    ['Saturday hike', '2027-03-20T09:00:00', '2027-03-20T11:00:00'],
+    ['Next Monday sync', '2027-03-22T09:00:00', '2027-03-22T10:00:00'],
+  ] as const) {
+    await post(context, origin, '/calendar/events', { calendar_id: calendarID, summary, start, end });
+  }
+
+  // Fix clock on a Sunday so weekend Today jumps to the upcoming Mon–Fri work week.
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.clock.setFixedTime(new Date('2027-03-14T12:00:00'));
+  await page.goto('/calendar?view=work-week&date=2027-03-24');
+
+  const workWeekButton = page.getByRole('button', { name: 'Work Week', exact: true });
+  await expect(workWeekButton).toHaveAttribute('aria-pressed', 'true');
+  const dayHeadings = page.locator('.calendar-day-headings button');
+  await expect(dayHeadings).toHaveCount(5);
+  await expect(dayHeadings.first()).toHaveAttribute('aria-label', 'Monday, March 22, 2027');
+  await expect(dayHeadings.last()).toHaveAttribute('aria-label', 'Friday, March 26, 2027');
+  await expect(page.getByRole('button', { name: 'Next Monday sync', exact: true })).toBeVisible();
+
+  // Previous and Next step 7 days at a time across Monday–Friday weeks.
+  await page.getByRole('button', { name: 'Previous period', exact: true }).click();
+  await expect(page).toHaveURL(/view=work-week&date=2027-03-17/);
+  await expect(dayHeadings).toHaveCount(5);
+  await expect(dayHeadings.first()).toHaveAttribute('aria-label', 'Monday, March 15, 2027');
+  await expect(dayHeadings.last()).toHaveAttribute('aria-label', 'Friday, March 19, 2027');
+  await expect(page.getByRole('button', { name: 'Monday kickoff', exact: true })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Friday demo', exact: true })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Sunday brunch', exact: true })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Saturday hike', exact: true })).toHaveCount(0);
+
+  await page.getByRole('button', { name: 'Next period', exact: true }).click();
+  await expect(page).toHaveURL(/view=work-week&date=2027-03-24/);
+
+  // Clicking Today on a Sunday lands on the upcoming Monday (March 15–19).
+  await page.getByRole('button', { name: 'Today', exact: true }).click();
+  await expect(page).toHaveURL(/view=work-week&date=2027-03-15/);
+  await expect(dayHeadings.first()).toHaveAttribute('aria-label', 'Monday, March 15, 2027');
+  await expect(dayHeadings.last()).toHaveAttribute('aria-label', 'Friday, March 19, 2027');
+
+  // Navigating to Calendar settings and pressing Back preserves the exact Work Week view and date.
+  await page.getByTestId('calendar-settings-link').click();
+  await expect(page).toHaveURL(origin + '/settings/calendar');
+  await page.goBack();
+  await expect(page).toHaveURL(/view=work-week&date=2027-03-15/);
+  await expect(workWeekButton).toHaveAttribute('aria-pressed', 'true');
+  await expect(dayHeadings).toHaveCount(5);
+
+  // Narrow desktop / tablet collapses the view switcher into a compact dropdown without wrapping.
+  await page.setViewportSize({ width: 900, height: 850 });
+  await expect(page.locator('.calendar-view-switcher')).toBeHidden();
+  const viewDropdown = page.getByRole('button', { name: 'View: Work Week', exact: true });
+  await expect(viewDropdown).toBeVisible();
+  const bar = page.locator('.pillar-bar-top');
+  await expect.poll(async () => Math.round((await bar.boundingBox())!.height)).toBe(44);
+  expect(await page.locator('.calendar-toolbar').evaluate((el) => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
+  await viewDropdown.click();
+  await expect(page.getByRole('menu').getByRole('menuitemradio')).toHaveText(['Day', 'Work Week', 'Week', 'Month', 'Agenda']);
+  await page.getByRole('menuitemradio', { name: 'Week', exact: true }).click();
+  await expect(page).toHaveURL(/view=week/);
+  await expect(dayHeadings).toHaveCount(7);
+  await page.getByRole('button', { name: 'View: Week', exact: true }).click();
+  await page.getByRole('menuitemradio', { name: 'Work Week', exact: true }).click();
+  await expect(page).toHaveURL(/view=work-week/);
+  await expect(dayHeadings).toHaveCount(5);
+
+  // Phones (< 768px) fall back to 3-day view and omit 5-column Work Week from the view menu.
+  await page.setViewportSize({ width: 390, height: 844 });
+  const phoneViewMenu = page.getByRole('button', { name: 'View: 3 days', exact: true });
+  await expect(phoneViewMenu).toBeVisible();
+  await expect(dayHeadings).toHaveCount(3);
+  await phoneViewMenu.click();
+  await expect(page.getByRole('menu').getByRole('menuitemradio')).toHaveText(['Agenda', 'Day', '3 days', 'Month']);
+  await page.keyboard.press('Escape');
+
+  // Phone Calendars sheet also links straight to /settings/calendar.
+  await page.getByRole('button', { name: /show month and calendars/ }).click();
+  await expect(page.getByTestId('calendar-settings-link')).toHaveAttribute('href', '/settings/calendar');
+});
+
+test('keeps day headers aligned with time-grid columns across Day, Work Week, and Week views with calm scrollbars', async ({ page, context, origin }) => {
+  await post(context, origin, '/auth/setup', admin);
+  const listed = await (await context.request.get(origin + '/api/v1/calendars')).json() as { items: { id: string }[] };
+  const calendarID = listed.items[0]!.id;
+  await post(context, origin, '/calendar/events', {
+    calendar_id: calendarID,
+    summary: 'All-day offsite',
+    start: '2027-03-16',
+    end: '2027-03-18',
+  });
+  await post(context, origin, '/calendar/events', {
+    calendar_id: calendarID,
+    summary: 'Morning standup',
+    start: '2027-03-16T09:00:00',
+    end: '2027-03-16T10:00:00',
+  });
+
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.clock.setFixedTime(new Date('2027-03-16T12:00:00'));
+
+  const scroller = page.locator('.calendar-time-scroll');
+  const header = page.locator('.calendar-time-header');
+  const dayHeadings = page.locator('.calendar-day-headings button');
+  const timeColumns = page.locator('.calendar-time-column');
+
+  for (const [view, expectedCount] of [
+    ['day', 1],
+    ['work-week', 5],
+    ['week', 7],
+  ] as const) {
+    await page.goto(`/calendar?view=${view}&date=2027-03-16`);
+    await expect(dayHeadings, view).toHaveCount(expectedCount);
+    await expect(timeColumns, view).toHaveCount(expectedCount);
+
+    await expect(scroller, view).toHaveCSS('scrollbar-gutter', 'stable');
+    await expect(header, view).toHaveCSS('scrollbar-gutter', 'stable');
+    await expect(scroller, view).toHaveCSS('scrollbar-width', 'thin');
+
+    // Scroll vertically so the sticky header sits over the scrolling timed grid.
+    await scroller.evaluate((element) => { element.scrollTop = 320; });
+    await expect.poll(() => scroller.evaluate((element) => element.scrollTop)).toBeGreaterThan(0);
+
+    // Every day header cell must align left and right edges with its timed column within 1px.
+    await expect.poll(async () => {
+      const headingBoxes = await Promise.all(
+        Array.from({ length: expectedCount }, (_, index) => dayHeadings.nth(index).boundingBox()),
+      );
+      const columnBoxes = await Promise.all(
+        Array.from({ length: expectedCount }, (_, index) => timeColumns.nth(index).boundingBox()),
+      );
+      if (headingBoxes.some((b) => !b) || columnBoxes.some((b) => !b)) return Number.POSITIVE_INFINITY;
+      let maxDelta = 0;
+      for (let i = 0; i < expectedCount; i++) {
+        const h = headingBoxes[i]!;
+        const c = columnBoxes[i]!;
+        maxDelta = Math.max(
+          maxDelta,
+          Math.abs(h.x - c.x),
+          Math.abs((h.x + h.width) - (c.x + c.width)),
+        );
+      }
+      return maxDelta;
+    }, { message: `${view} view header-vs-column alignment delta` }).toBeLessThanOrEqual(1);
+  }
+
+  // Narrow desktop week view keeps headers and columns aligned even when horizontally scrollable.
+  await page.setViewportSize({ width: 780, height: 850 });
+  await expect(dayHeadings).toHaveCount(7);
+  await scroller.evaluate((element) => { element.scrollLeft = 40; });
+  await expect.poll(async () => {
+    const headingBoxes = await Promise.all(
+      Array.from({ length: 7 }, (_, index) => dayHeadings.nth(index).boundingBox()),
+    );
+    const columnBoxes = await Promise.all(
+      Array.from({ length: 7 }, (_, index) => timeColumns.nth(index).boundingBox()),
+    );
+    if (headingBoxes.some((b) => !b) || columnBoxes.some((b) => !b)) return Number.POSITIVE_INFINITY;
+    let maxDelta = 0;
+    for (let i = 0; i < 7; i++) {
+      const h = headingBoxes[i]!;
+      const c = columnBoxes[i]!;
+      maxDelta = Math.max(
+        maxDelta,
+        Math.abs(h.x - c.x),
+        Math.abs((h.x + h.width) - (c.x + c.width)),
+      );
+    }
+    return maxDelta;
+  }, { message: 'narrow week view header-vs-column alignment delta' }).toBeLessThanOrEqual(1);
+
+  await page.setViewportSize({ width: 1440, height: 900 });
+
+  // Calm hover-revealed scrollbar: transparent at rest, subtle thumb on transparent track when hovered.
+  await page.evaluate(() => {
+    if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
+  });
+  await page.mouse.move(10, 10);
+  await expect(scroller).toHaveCSS('scrollbar-color', 'rgba(0, 0, 0, 0) rgba(0, 0, 0, 0)');
+  await scroller.hover({ position: { x: 40, y: 120 } });
+  const hoveredColor = await scroller.evaluate((element) => getComputedStyle(element).scrollbarColor);
+  expect(hoveredColor).toMatch(/ rgba\(0, 0, 0, 0\)$/);
+  expect(hoveredColor).not.toBe('rgba(0, 0, 0, 0) rgba(0, 0, 0, 0)');
 });

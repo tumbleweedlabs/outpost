@@ -1,10 +1,12 @@
 import { skipToken, useInfiniteQuery } from '@tanstack/react-query';
-import { ChevronDown, ListFilter, Search, X } from 'lucide-react';
-import { useEffect, useId, useState, type KeyboardEvent, type ReactNode, type RefObject } from 'react';
+import { ChevronDown, ListFilter, X } from 'lucide-react';
+import { useEffect, useId, useState, type KeyboardEvent } from 'react';
 import { apiClient } from '../api/client';
 import { APIError, requireData } from '../api/result';
 import type { components, operations } from '../api/schema';
 import { HighlightedTextView } from '../drive/search';
+import { IconButton } from '../components/ui/icon-button';
+import { useShellState } from '../shell/state';
 import { addDays, compactTimeRange, formatDate, wallMinutes, type CalendarResource, type CalendarSearch as CalendarLocation, type TimeFormat } from './dates';
 import { calendarColor } from './schedule';
 import { deletePending, usePendingDeletes } from './pending-deletes';
@@ -29,48 +31,6 @@ export function calendarResultLocation(hit: CalendarSearchHit, previous: Calenda
 /** The key a picked result selects on the grid: the event, or one occurrence of it. */
 export function hitKey(hit: CalendarSearchHit) {
   return hit.recurrence_id ? hit.id + '/' + hit.recurrence_id : hit.id;
-}
-
-/** The search field in the Calendar toolbar. `/` focuses it. */
-export function CalendarSearchField({ value, inputRef, open, onChange, onOpen, onClose }: {
-  value: string;
-  inputRef: RefObject<HTMLInputElement | null>;
-  open: boolean;
-  onChange: (value: string) => void;
-  onOpen: () => void;
-  onClose: () => void;
-}) {
-  function onKeyDown(event: KeyboardEvent<HTMLInputElement>) {
-    if (event.nativeEvent.isComposing) return;
-    if (event.key === 'ArrowDown') {
-      event.preventDefault();
-      if (open) document.querySelector<HTMLElement>('.calendar-search-pick')?.focus();
-      else if (value.trim()) onOpen();
-    } else if (event.key === 'Enter') {
-      event.preventDefault();
-      onOpen();
-    } else if (event.key === 'Escape') {
-      // The panel closes first, keeping the text for the next search. With
-      // no panel open, Escape leaves the field so the Calendar keys work again.
-      event.preventDefault();
-      if (open) onClose();
-      else event.currentTarget.blur();
-    }
-  }
-  return (
-    <search className="calendar-search-field" aria-label="Calendar events">
-      <Search size={16} aria-hidden="true" />
-      <input ref={inputRef} id="pillar-filter" type="search" name="q" value={value} maxLength={1024}
-        placeholder="Search events" aria-label="Search events" autoComplete="off" spellCheck={false}
-        aria-controls={open ? 'calendar-search-results' : undefined} aria-expanded={open}
-        onChange={(event) => {
-          onChange(event.currentTarget.value);
-          if (event.currentTarget.value.trim()) onOpen();
-        }}
-        onClick={() => { if (value.trim()) onOpen(); }}
-        onKeyDown={onKeyDown} />
-    </search>
-  );
 }
 
 type Group = { id: string; hits: CalendarSearchHit[] };
@@ -172,7 +132,7 @@ export function CalendarSearchPanel({ userID, timezone, calendars, query, format
     const at = picks.indexOf(document.activeElement as HTMLElement);
     if (at < 0) return;
     event.preventDefault();
-    if (event.key === 'ArrowUp' && at === 0) document.getElementById('pillar-filter')?.focus();
+    if (event.key === 'ArrowUp' && at === 0) useShellState.getState().focusHeaderSearch('calendar', { open: false });
     else picks[Math.min(picks.length - 1, Math.max(0, at + (event.key === 'ArrowDown' ? 1 : -1)))]?.focus();
   }
 
@@ -204,13 +164,10 @@ export function CalendarSearchPanel({ userID, timezone, calendars, query, format
     <section id="calendar-search-results" className="calendar-search-panel" data-side={side} aria-labelledby={title}>
       <header>
         <h2 id={title}>Matching events</h2>
-        <button type="button" className={'icon-button calendar-search-filter-button'} aria-expanded={filtersOpen}
-          aria-label="Filter" title="Filter by calendar or dates" onClick={() => setFiltersOpen((open) => !open)}>
-          <ListFilter size={16} aria-hidden="true" />
-        </button>
-        <button type="button" className="icon-button" aria-label="Close search" title="Close search" onClick={close}>
-          <X size={16} aria-hidden="true" />
-        </button>
+        <IconButton icon={ListFilter} label="Filter by calendar or dates" aria-label="Filter"
+          className="calendar-search-filter-button" aria-expanded={filtersOpen}
+          onClick={() => setFiltersOpen((open) => !open)} />
+        <IconButton icon={X} label="Close search" onClick={close} />
       </header>
       {filtersOpen && <div className="calendar-search-filters">
         <label>Calendar

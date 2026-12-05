@@ -1,5 +1,6 @@
 import { useLayoutEffect, useRef, useState, type KeyboardEvent } from 'react';
 import { ChevronLeft, ChevronRight } from 'lucide-react';
+import { IconButton } from '../components/ui/icon-button';
 import { addDays, addMonths, formatDate, monthDays, type WeekStart } from './dates';
 
 const arrows: Record<string, number> = { ArrowLeft: -1, ArrowRight: 1, ArrowUp: -7, ArrowDown: 7 };
@@ -58,10 +59,10 @@ export function MiniMonth({ date, today, weekStart, onDate }: {
     <div className="calendar-mini">
       <div className="calendar-mini-heading">
         <strong id="calendar-mini-heading" aria-live="polite">{title}</strong>
-        <button type="button" className="icon-button" aria-label="Previous month in date picker"
-          onClick={() => setBrowsing({ anchor: date, month: addMonths(first, -1) })}><ChevronLeft size={16} aria-hidden="true" /></button>
-        <button type="button" className="icon-button" aria-label="Next month in date picker"
-          onClick={() => setBrowsing({ anchor: date, month: addMonths(first, 1) })}><ChevronRight size={16} aria-hidden="true" /></button>
+        <IconButton icon={ChevronLeft} label="Previous month in date picker"
+          onClick={() => setBrowsing({ anchor: date, month: addMonths(first, -1) })} />
+        <IconButton icon={ChevronRight} label="Next month in date picker"
+          onClick={() => setBrowsing({ anchor: date, month: addMonths(first, 1) })} />
       </div>
       <table ref={grid} role="grid" aria-labelledby="calendar-mini-heading">
         <thead>

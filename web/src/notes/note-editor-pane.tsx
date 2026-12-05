@@ -8,9 +8,12 @@ import {
   type FormEvent, type KeyboardEvent, type RefObject,
 } from 'react';
 import { APIError } from '../api/result';
-import { IconButton } from '../components/ui/icon-button';
+import { IconButton, Tip } from '../components/ui/icon-button';
 import { preferencesQuery } from '../api/queries';
+import { useCreateRegistry } from '../shell/create-actions';
+import { PillarBar } from '../shell/pillar-frame';
 import { toMarkdownFilename, type NoteDocument } from './api';
+import { useNotesDraft } from './note-draft-store';
 import { useNoteSession } from './use-note-session';
 import { NoteConflictDiff } from './note-conflict-diff';
 import { leadingHeading, leadingHeadingRange } from './frontmatter';
@@ -202,12 +205,29 @@ export function NoteEditorPane({
 
   useEffect(() => () => clearTimeout(copyTimerRef.current), []);
 
+  const titleDirty = !titleInBody && !!doc && titleValue !== shownTitle(doc.title);
+
+  useEffect(() => {
+    if (surface !== 'notes') return;
+    useNotesDraft.getState().setActive(userID, itemID, session.isDirty || titleDirty);
+  }, [surface, userID, itemID, session.isDirty, titleDirty]);
+
+  useEffect(() => () => {
+    if (surface === 'notes') {
+      useNotesDraft.getState().clearItem(userID, itemID);
+    }
+  }, [surface, userID, itemID]);
+
   const navBlocker = useBlocker({
     shouldBlockFn: async () => {
+      let renameOk = true;
+      if (!titleInBody && doc && titleValue !== shownTitle(doc.title)) {
+        renameOk = await commitRename(false);
+      }
       await session.flushSave();
-      return session.dirty();
+      return !renameOk || session.dirty();
     },
-    enableBeforeUnload: () => session.dirty() || session.pending(),
+    enableBeforeUnload: () => session.dirty() || session.pending() || titleDirty,
     withResolver: true,
   });
 
@@ -225,29 +245,36 @@ export function NoteEditorPane({
     setMode((prev) => (prev === 'styled' ? 'raw' : 'styled'));
   }, []);
 
-  async function commitRename(focusBodyAfter = false) {
-    if (!canDelete || !doc || problem || session.offline) return;
+  async function commitRename(focusBodyAfter = false): Promise<boolean> {
+    if (!canDelete || !doc || problem) return true;
+    if (session.offline) {
+      setRenameError('Could not rename this note while offline.');
+      return false;
+    }
     if (!titleValue.trim() && placeholderTitle.test(doc.title)) {
       setRenameError('');
       if (focusBodyAfter) editorViewRef.current?.focus();
-      return;
+      return true;
     }
     const nextFileName = toMarkdownFilename(titleValue);
     if (!nextFileName) {
       setRenameError('Enter a note title.');
-      return;
+      return false;
     }
     if (nextFileName === doc.name) {
       setTitleValue(shownTitle(doc.title));
       setRenameError('');
       if (focusBodyAfter) editorViewRef.current?.focus();
-      return;
+      return true;
     }
     setRenameError('');
     try {
-      if (await session.rename(nextFileName) && focusBodyAfter) editorViewRef.current?.focus();
+      const renamed = await session.rename(nextFileName);
+      if (renamed && focusBodyAfter) editorViewRef.current?.focus();
+      return Boolean(renamed);
     } catch (error) {
       setRenameError(error instanceof APIError ? error.message : 'Could not rename this note.');
+      return false;
     }
   }
 
@@ -380,19 +407,20 @@ export function NoteEditorPane({
   if (!doc || (missing && !recovering)) {
     return (
       <section className="work-surface notes-editor-surface" aria-label="Markdown editor">
-        {back && (
-          <div className="notes-drive-bar">
+        {back ? (
+          <PillarBar className="notes-editor-header">
             <button type="button" className="notes-phone-back" onClick={back.onBack}>
-              <ChevronLeft size={20} aria-hidden="true" /><span><span className="sr-only">Back to </span><bdi>{back.label}</bdi></span>
+              <ChevronLeft size={16} strokeWidth={1.5} aria-hidden="true" /><span><span className="sr-only">Back to </span><bdi>{back.label}</bdi></span>
             </button>
-          </div>
-        )}
-        {surface === 'drive' && (
-          <div className="notes-drive-bar">
-            <Link to="/drive" search={{ folder: backFolder }} className="drive-back">
-              <ArrowLeft size={16} aria-hidden="true" />Back to folder
+          </PillarBar>
+        ) : surface === 'drive' ? (
+          <PillarBar className="notes-editor-header">
+            <Link to="/drive" search={{ folder: backFolder }} className="notes-back-link">
+              <ArrowLeft size={16} strokeWidth={1.5} aria-hidden="true" />Back to folder
             </Link>
-          </div>
+          </PillarBar>
+        ) : (
+          <PillarBar className="notes-editor-header" aria-hidden="true" />
         )}
         <div className="notes-editor-message">
           {session.loading === 'opening' || session.loading === 'indexing' ? (
@@ -411,28 +439,30 @@ export function NoteEditorPane({
 
   return (
     <section className="work-surface notes-editor-surface" aria-label={doc.title} data-testid="note-editor-pane">
-      <header className="notes-editor-header">
+      <PillarBar className="notes-editor-header">
         <div className="notes-editor-meta">
           {back && (
             <button type="button" className="notes-phone-back" onClick={back.onBack}>
-              <ChevronLeft size={20} aria-hidden="true" /><span><span className="sr-only">Back to </span><bdi>{back.label}</bdi></span>
+              <ChevronLeft size={16} strokeWidth={1.5} aria-hidden="true" /><span><span className="sr-only">Back to </span><bdi>{back.label}</bdi></span>
             </button>
           )}
           {surface === 'drive' && (
             <Link to="/drive" search={{ folder: backTarget }} className="notes-back-link">
-              <ArrowLeft size={15} aria-hidden="true" />Back to folder
+              <ArrowLeft size={16} strokeWidth={1.5} aria-hidden="true" />Back to folder
             </Link>
           )}
           {surface === 'notes' && canDelete ? (
-            <button type="button" className="notes-folder-chip" aria-describedby={pathID}
-              aria-label={`Move note (in ${folderName(doc.path)})`}
-              disabled={working || Boolean(problem) || session.offline}
-              title="Move note" onClick={() => setMoveOpen(true)}>
-              <Folder size={14} aria-hidden="true" /><bdi>{folderName(doc.path)}</bdi>
-            </button>
+            <Tip side="bottom" label="Move note">
+              <button type="button" className="notes-folder-chip" aria-describedby={pathID}
+                aria-label={`Move note (in ${folderName(doc.path)})`}
+                disabled={working || Boolean(problem) || session.offline}
+                onClick={() => setMoveOpen(true)}>
+                <Folder size={14} strokeWidth={1.75} aria-hidden="true" /><bdi>{folderName(doc.path)}</bdi>
+              </button>
+            </Tip>
           ) : (
             <span className="notes-folder-chip" aria-describedby={pathID}>
-              <Folder size={14} aria-hidden="true" /><bdi>{folderName(doc.path)}</bdi>
+              <Folder size={14} strokeWidth={1.75} aria-hidden="true" /><bdi>{folderName(doc.path)}</bdi>
             </span>
           )}
           <span id={pathID} className="sr-only" data-testid="note-path"><bdi>{doc.path}</bdi></span>
@@ -449,25 +479,29 @@ export function NoteEditorPane({
           </span>
           <div role="toolbar" aria-label="Note editor controls" className="notes-toolbar">
             <span ref={setInfoSlot} className="notes-info-slot" />
-            <div role="group" aria-label="Editor mode" className="notes-mode-group">
-              <button
-                type="button"
-                className="notes-mode-button"
-                aria-pressed={mode === 'styled'}
-                onMouseDown={(e) => e.preventDefault()}
-                onClick={() => setMode('styled')}
-              >
-                Styled
-              </button>
-              <button
-                type="button"
-                className="notes-mode-button"
-                aria-pressed={mode === 'raw'}
-                onMouseDown={(e) => e.preventDefault()}
-                onClick={() => setMode('raw')}
-              >
-                Raw
-              </button>
+            <div role="group" aria-label="Editor mode" className="pillar-view-switcher notes-mode-group">
+              <Tip side="bottom" label="Styled view" shortcut="mod+e">
+                <button
+                  type="button"
+                  className="pillar-view-option notes-mode-button"
+                  aria-pressed={mode === 'styled'}
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => setMode('styled')}
+                >
+                  Styled
+                </button>
+              </Tip>
+              <Tip side="bottom" label="Raw Markdown" shortcut="mod+e">
+                <button
+                  type="button"
+                  className="pillar-view-option notes-mode-button"
+                  aria-pressed={mode === 'raw'}
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => setMode('raw')}
+                >
+                  Raw
+                </button>
+              </Tip>
             </div>
             {menu && <>
               {canDelete && menu(doc).remove && <IconButton icon={Trash2} label="Delete note" className="notes-delete-button"
@@ -478,7 +512,7 @@ export function NoteEditorPane({
             </>}
           </div>
         </div>
-      </header>
+      </PillarBar>
 
       {moveOpen && <NoteMoveDialog userID={userID} note={doc} close={() => setMoveOpen(false)} move={moveNote} />}
 
@@ -496,7 +530,7 @@ export function NoteEditorPane({
           <div className="notes-conflict-actions">
             {conflict && <button type="button" className="primary-button" disabled={working}
               onClick={() => confirmResolution({ kind: 'reload' })}>
-              <RotateCcw size={15} aria-hidden="true" />Reload latest
+              <RotateCcw size={16} strokeWidth={1.5} aria-hidden="true" />Reload latest
             </button>}
             {session.dirty() && <button type="button" className="secondary-button" disabled={working}
               onClick={() => void saveRecovery('copy')}>
@@ -521,7 +555,7 @@ export function NoteEditorPane({
                 data-failed={copyFeedback.state === 'failed' || undefined}
                 onClick={() => void handleCopyUnsaved()}
               >
-                {copyFeedback.state === 'copied' ? <Check size={15} aria-hidden="true" /> : <Copy size={15} aria-hidden="true" />}
+                {copyFeedback.state === 'copied' ? <Check size={16} strokeWidth={1.5} aria-hidden="true" /> : <Copy size={16} strokeWidth={1.5} aria-hidden="true" />}
                 Copy unsaved text
               </button>
               <span className="notes-copy-status" role="status" data-visible={copyFeedback.message ? 'true' : 'false'}>
@@ -631,6 +665,7 @@ export function NoteEditorPane({
         data-testid="leave-unsaved-dialog"
         onCancel={(event) => {
           event.preventDefault();
+          useCreateRegistry.getState().clearPendingCreate();
           navBlocker.reset?.();
         }}
       >
@@ -644,7 +679,10 @@ export function NoteEditorPane({
               ref={stayButtonRef}
               type="button"
               className="secondary-button"
-              onClick={() => navBlocker.reset?.()}
+              onClick={() => {
+                useCreateRegistry.getState().clearPendingCreate();
+                navBlocker.reset?.();
+              }}
             >
               Stay on note
             </button>

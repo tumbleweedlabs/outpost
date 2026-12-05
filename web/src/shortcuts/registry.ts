@@ -1,5 +1,7 @@
 export type ShortcutActionId =
   | 'palette.open'
+  | 'shell.newMenu'
+  | 'shell.create'
   | 'shell.toggleSidebar'
   | 'shell.toggleRail'
   | 'shell.focusFilter'
@@ -27,7 +29,6 @@ export type ShortcutActionId =
   | 'notes.new'
   | 'drive.hiddenFiles'
   | 'drive.details'
-  | 'email.compose'
   | 'email.reply'
   | 'email.replyAll'
   | 'email.forward'
@@ -91,17 +92,78 @@ export function isScopeActive(scope: ShortcutScope, activePillar: PillarShortcut
   return isSharedShortcutScope(scope) || (activePillar !== null && scope === activePillar);
 }
 
+/**
+ * Single-key mutations that trash or archive items immediately (Email Archive `e`,
+ * Email Move to Trash `#`, Calendar Delete `Delete`). Blocked while the
+ * non-modal `?` shortcut card is open so glancing at keys never triggers them.
+ */
+export const destructiveShortcutActions: ReadonlySet<ShortcutActionId> = new Set([
+  'mail.archive',
+  'mail.trash',
+  'calendar.delete',
+]);
+
+const pillarGroupTitles: Record<PillarShortcutScope, string> = {
+  Email: 'Mail',
+  Drive: 'Drive',
+  Notes: 'Notes',
+  Calendar: 'Calendar',
+  Contacts: 'Contacts',
+};
+
+export interface ContextualShortcutGroup<Id extends string = ShortcutActionId> {
+  key: 'pillar' | 'global' | 'navigation';
+  title: string;
+  pillar?: PillarShortcutScope;
+  entries: ShortcutDefinition<Id>[];
+}
+
+/**
+ * Groups shortcuts for the contextual `?` card: the active Pillar (when inside
+ * one), followed by Global (Global + Shell) and Navigation. Unfocused Pillars
+ * are omitted so the card stays compact and relevant.
+ */
+export function contextualShortcutGroups<Id extends string = ShortcutActionId>(
+  definitions: readonly ShortcutDefinition<Id>[],
+  activePillar: PillarShortcutScope | null,
+): ContextualShortcutGroup<Id>[] {
+  const groups: ContextualShortcutGroup<Id>[] = [];
+  if (activePillar) {
+    groups.push({
+      key: 'pillar',
+      title: pillarGroupTitles[activePillar],
+      pillar: activePillar,
+      entries: definitions.filter((entry) => entry.scope === activePillar),
+    });
+  }
+  groups.push(
+    {
+      key: 'global',
+      title: 'Global',
+      entries: definitions.filter((entry) => entry.scope === 'Global' || entry.scope === 'Shell'),
+    },
+    {
+      key: 'navigation',
+      title: 'Navigation',
+      entries: definitions.filter((entry) => entry.scope === 'Navigation'),
+    },
+  );
+  return groups;
+}
+
 export const shortcuts: readonly ShortcutDefinition[] = [
   { id: 'palette.open', label: 'Search and commands', scope: 'Global', description: 'Open the command palette', binding: 'mod+k' },
+  { id: 'shell.newMenu', label: 'Create menu', scope: 'Global', description: 'Open the + New menu from anywhere', binding: 'mod+alt+n' },
   { id: 'shell.cheatSheet', label: 'Keyboard shortcuts', scope: 'Global', description: 'Open the shortcut guide', binding: '?' },
   { id: 'shell.undo', label: 'Undo', scope: 'Global', description: 'Undo the action in the latest notice', binding: 'z' },
+  { id: 'shell.create', label: 'New item', scope: 'Shell', description: 'Create a new item in the current app', binding: 'c' },
   { id: 'shell.toggleSidebar', label: 'Toggle sidebar', scope: 'Shell', description: 'Show or hide the app sidebar', binding: '[' },
   { id: 'shell.toggleRail', label: 'Toggle navigation rail', scope: 'Shell', description: 'Show or hide navigation labels', binding: '\\' },
-  { id: 'shell.focusFilter', label: 'Focus filter', scope: 'Shell', description: 'Focus the current app’s filter', binding: '/' },
-  { id: 'nav.email', label: 'Go to Mail', scope: 'Navigation', description: 'Open Mail', binding: 'g e' },
-  { id: 'nav.drive', label: 'Go to Drive', scope: 'Navigation', description: 'Open Drive', binding: 'g d' },
-  { id: 'nav.notes', label: 'Go to Notes', scope: 'Navigation', description: 'Open Notes', binding: 'g n' },
-  { id: 'nav.calendar', label: 'Go to Calendar', scope: 'Navigation', description: 'Open Calendar', binding: 'g c' },
+  { id: 'shell.focusFilter', label: 'Focus filter', scope: 'Shell', description: 'Focus Workspace search scoped to the current app', binding: '/' },
+  { id: 'nav.email', label: 'Go to Mail', scope: 'Navigation', description: 'Open Mail', binding: 'alt+shift+e' },
+  { id: 'nav.drive', label: 'Go to Drive', scope: 'Navigation', description: 'Open Drive', binding: 'alt+shift+d' },
+  { id: 'nav.notes', label: 'Go to Notes', scope: 'Navigation', description: 'Open Notes', binding: 'alt+shift+n' },
+  { id: 'nav.calendar', label: 'Go to Calendar', scope: 'Navigation', description: 'Open Calendar', binding: 'alt+shift+c' },
   { id: 'calendar.newEvent', label: 'New event', scope: 'Calendar', description: 'Open the Calendar event form', binding: 'n' },
   { id: 'calendar.today', label: 'Today', scope: 'Calendar', description: 'Jump to today', binding: 't' },
   { id: 'calendar.previous', label: 'Previous period', scope: 'Calendar', description: 'Go to the previous day, week, or month', binding: 'arrowleft' },
@@ -111,16 +173,15 @@ export const shortcuts: readonly ShortcutDefinition[] = [
   { id: 'calendar.month', label: 'Month view', scope: 'Calendar', description: 'Show one month', binding: 'm' },
   { id: 'calendar.agenda', label: 'Agenda view', scope: 'Calendar', description: 'Show a chronological list', binding: 'a' },
   { id: 'calendar.delete', label: 'Delete event', scope: 'Calendar', description: 'Delete the selected event, with Undo (Backspace works too)', binding: 'delete' },
-  { id: 'nav.contacts', label: 'Go to Contacts', scope: 'Navigation', description: 'Open Contacts', binding: 'g k' },
+  { id: 'nav.contacts', label: 'Go to Contacts', scope: 'Navigation', description: 'Open Contacts', binding: 'alt+shift+k' },
   { id: 'contacts.next', label: 'Next contact', scope: 'Contacts', description: 'Open the next contact in the list', binding: 'arrowdown' },
   { id: 'contacts.previous', label: 'Previous contact', scope: 'Contacts', description: 'Open the previous contact in the list', binding: 'arrowup' },
   { id: 'contacts.new', label: 'New contact', scope: 'Contacts', description: 'Open the new contact form', binding: 'n' },
   { id: 'contacts.edit', label: 'Edit contact', scope: 'Contacts', description: 'Edit the open contact', binding: 'e' },
-  { id: 'nav.settings', label: 'Go to User Settings', scope: 'Navigation', description: 'Open User Settings', binding: 'g s' },
+  { id: 'nav.settings', label: 'Go to User Settings', scope: 'Navigation', description: 'Open User Settings', binding: 'alt+shift+s' },
   { id: 'notes.new', label: 'New note', scope: 'Notes', description: 'Create a note in the selected folder', binding: 'n' },
   { id: 'drive.hiddenFiles', label: 'Toggle hidden files', scope: 'Drive', description: 'Show or hide dotfiles in Drive', binding: 'mod+.' },
   { id: 'drive.details', label: 'Toggle Details', scope: 'Drive', description: 'Show or hide the Drive item inspector', binding: 'i' },
-  { id: 'email.compose', label: 'Compose', scope: 'Email', description: 'Write a new message', binding: 'c' },
   { id: 'email.reply', label: 'Reply', scope: 'Email', description: 'Reply to the open conversation', binding: 'r' },
   { id: 'email.replyAll', label: 'Reply all', scope: 'Email', description: 'Reply to everyone in the open conversation', binding: 'a' },
   { id: 'email.forward', label: 'Forward', scope: 'Email', description: 'Forward the open conversation’s newest message', binding: 'f' },
@@ -251,28 +312,72 @@ export function createShortcutMatcher<Id extends string = ShortcutActionId>(
 
   return {
     reset() { pending = undefined; },
-    press(stroke: string, now: number): { action: Id } | { pending: true } | null {
+    /**
+     * Takes one key press. `strokes` is what `keyboardStrokes()` returned for
+     * it: the first stroke that a binding uses wins, so the character the key
+     * typed is tried before the physical key.
+     */
+    press(strokes: string | readonly string[], now: number): { action: Id } | { pending: true } | null {
+      const candidates = typeof strokes === 'string' ? [strokes] : strokes;
       const prefix = pending;
       pending = undefined;
       if (prefix && now < prefix.expiresAt) {
-        const chord = bindings.find(({ first, second }) =>
-          second && equivalentStroke(first, prefix.stroke) && equivalentStroke(second, stroke));
-        if (chord) return { action: chord.id };
+        for (const stroke of candidates) {
+          const chord = bindings.find(({ first, second }) =>
+            second && equivalentStroke(first, prefix.stroke) && equivalentStroke(second, stroke));
+          if (chord) return { action: chord.id };
+        }
       }
-      const matching = bindings.filter(({ first }) => equivalentStroke(first, stroke));
-      const single = matching.find(({ second }) => !second);
-      if (single) return { action: single.id };
-      if (matching.length) {
-        pending = { stroke, expiresAt: now + 1000 };
-        return { pending: true };
+      for (const stroke of candidates) {
+        const matching = bindings.filter(({ first }) => equivalentStroke(first, stroke));
+        const single = matching.find(({ second }) => !second);
+        if (single) return { action: single.id };
+        if (matching.length) {
+          pending = { stroke, expiresAt: now + 1000 };
+          return { pending: true };
+        }
       }
       return null;
     },
   };
 }
 
-export function keyboardStroke(event: KeyboardEvent): string {
-  const key = event.key === ' ' ? 'space' : event.key.toLowerCase();
+/** The parts of a `KeyboardEvent` that decide which shortcut a key press is. */
+export interface KeyPress {
+  key: string;
+  code: string;
+  ctrlKey: boolean;
+  metaKey: boolean;
+  altKey: boolean;
+  shiftKey: boolean;
+  getModifierState?: (key: string) => boolean;
+}
+
+/**
+ * The keyboard layout in use: a physical key's `code` to the character printed
+ * on it. Chromium's `navigator.keyboard.getLayoutMap()` resolves to one.
+ */
+export interface KeyboardLayout {
+  get(code: string): string | undefined;
+}
+
+// What each key prints on a US keyboard, for when the layout is unknown or
+// its key is not one a binding can name (a Cyrillic letter, for example).
+const usPunctuation: Record<string, string> = {
+  Minus: '-', Equal: '=', BracketLeft: '[', BracketRight: ']', Backslash: '\\', Semicolon: ';',
+  Quote: '\'', Backquote: '`', Comma: ',', Period: '.', Slash: '/',
+};
+
+/** The character printed on a physical key, or undefined for a key with none (Enter, an arrow). */
+export function physicalKey(code: string, layout?: KeyboardLayout): string | undefined {
+  const printed = layout?.get(code)?.toLowerCase();
+  if (printed && /^[!-~]$/u.test(printed)) return printed;
+  return /^Key[A-Z]$/u.test(code) ? code.slice(3).toLowerCase()
+    : /^Digit[0-9]$/u.test(code) ? code.slice(5)
+    : usPunctuation[code];
+}
+
+function stroke(event: KeyPress, key: string): string {
   return [
     event.ctrlKey && 'ctrl',
     event.metaKey && 'meta',
@@ -282,7 +387,49 @@ export function keyboardStroke(event: KeyboardEvent): string {
   ].filter(Boolean).join('+');
 }
 
-export function shortcutLabel(binding: string): string {
-  const mod = /Mac|iPhone|iPad/u.test(navigator.platform) ? '⌘' : 'Ctrl+';
-  return binding.replace('mod+', mod).toUpperCase().replace('CTRL', 'Ctrl');
+/**
+ * The strokes one key press can stand for, in the order the matcher tries
+ * them. The first is the character the key typed (`event.key`). While Alt is
+ * held, that character is often not the one printed on the key: macOS Option
+ * turns E into a dead key and Shift+Option+D into Î. So a second stroke names
+ * the physical key (`event.code`, read through the keyboard layout), and
+ * `alt+shift+d` matches whatever Option made of it.
+ *
+ * AltGr gets no second stroke. It is how European keyboards type @, € and [,
+ * and Windows reports it as Ctrl+Alt, so its character is the one that counts.
+ */
+export function keyboardStrokes(event: KeyPress, layout?: KeyboardLayout): string[] {
+  const key = event.key === ' ' ? 'space' : event.key.toLowerCase();
+  const typed = stroke(event, key);
+  // A named key (Enter, ArrowLeft) is the same key whatever Alt does to letters.
+  const character = [...key].length === 1 || key === 'dead' || key === 'unidentified';
+  if (!event.altKey || !character || event.getModifierState?.('AltGraph')) return [typed];
+  const printed = physicalKey(event.code, layout);
+  // Shift with a symbol key types a different symbol, which the layout does not tell us.
+  if (!printed || (event.shiftKey && printableSymbol.test(printed))) return [typed];
+  const physical = stroke(event, printed);
+  return physical === typed ? [typed] : [typed, physical];
+}
+
+/**
+ * The stroke to save when the User records this key press as a shortcut: the
+ * physical key when Alt changed what it typed, so the shortcut reads Alt+Shift+D
+ * and not Alt+Î.
+ */
+export function recordedKeyboardStroke(event: KeyPress, layout?: KeyboardLayout): string {
+  return keyboardStrokes(event, layout).at(-1)!;
+}
+
+const windowsModifiers: Record<string, string> = { mod: 'Ctrl+', ctrl: 'Ctrl+', meta: 'Meta+', alt: 'Alt+', shift: 'Shift+' };
+const appleModifiers: Record<string, string> = { mod: '⌘', ctrl: '⌃', meta: '⌘', alt: '⌥', shift: '⇧' };
+
+/** A binding as one short piece of text: `Alt+Shift+E`, or `⌥⇧E` on a Mac. */
+export function shortcutLabel(binding: string, apple = /Mac|iPhone|iPad/u.test(navigator.platform)): string {
+  const names = apple ? appleModifiers : windowsModifiers;
+  return binding.split(' ').map((stroke) => {
+    const parts = stroke.split('+');
+    let label = '';
+    while (parts.length > 1 && names[parts[0]!]) label += names[parts.shift()!];
+    return label + parts.join('+').toUpperCase();
+  }).join(' ');
 }

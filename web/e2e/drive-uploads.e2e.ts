@@ -1,6 +1,6 @@
 import { mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { admin, driveMenuItem, expect, post, test } from './instance';
+import { admin, driveMenuItem, expect, openUserMenu, post, test } from './instance';
 
 test.describe('Resumable Drive uploads', () => {
   test.use({ driveSeed: admin, driveMaxSimpleUploadBytes: 1024, driveTUSChunkBytes: 1024 });
@@ -66,19 +66,18 @@ test.describe('Resumable Drive uploads', () => {
     }
     expect((await readdir(destination)).sort()).toEqual(['A', 'B', 'C']);
     expect(staged).toBe(true);
-    // Clearing the last result hides the pill; the profile menu still opens it.
+    // Clearing the last result hides the pill; the User menu still opens it.
     await tray.getByRole('button', { name: 'Clear finished', exact: true }).click();
     await expect(tray).toHaveCount(0);
     await expect(page.locator('#workspace-main')).toBeFocused();
-    await page.getByTestId('profile-menu').click();
-    await page.getByRole('menuitem', { name: 'Activity & uploads' }).click();
+    await (await openUserMenu(page)).getByRole('menuitem', { name: 'Activity & uploads' }).click();
     const trayToggle = tray.getByRole('button', { name: 'Activity & Uploads', exact: true });
     await expect(trayToggle).toHaveAttribute('aria-expanded', 'true');
     await expect(trayToggle).toBeFocused();
     await expect(tray.getByText('No upload activity.', { exact: true })).toBeVisible();
     await page.keyboard.press('Escape');
     await expect(tray).toHaveCount(0);
-    await expect(page.getByTestId('profile-menu')).toBeFocused();
+    await expect(page.getByRole('button', { name: 'User menu', exact: true })).toBeFocused();
 
     await pickFolder();
     const conflict = tray.getByRole('listitem').filter({ has: page.getByRole('button', { name: 'Skip', exact: true }) });
@@ -90,7 +89,7 @@ test.describe('Resumable Drive uploads', () => {
     await expect(trayToggle).toHaveAttribute('aria-expanded', 'true');
     await expect(tray.getByText('Skipped', { exact: true })).toHaveCount(0);
     const otherChooser = page.waitForEvent('filechooser');
-    await page.getByRole('group', { name: 'Drive controls' }).getByRole('button', { name: 'Upload', exact: true }).click();
+    await page.getByRole('button', { name: 'Upload', exact: true }).click();
     await (await otherChooser).setFiles({ name: 'Reports', mimeType: 'text/plain', buffer: Buffer.from('separate batch') });
     await conflict.getByRole('checkbox', { name: 'Apply to all remaining conflicts in this batch' }).check();
     await conflict.getByRole('button', { name: 'Keep both', exact: true }).click();
@@ -241,7 +240,7 @@ test.describe('Resumable Drive uploads', () => {
     await expect(smallFailure.getByRole('button', { name: 'Retry Interrupted.txt', exact: true })).toBeVisible();
 
     const chooser = page.waitForEvent('filechooser');
-    await page.getByRole('group', { name: 'Drive controls' }).getByRole('button', { name: 'Upload', exact: true }).click();
+    await page.getByRole('button', { name: 'Upload', exact: true }).click();
     await (await chooser).setFiles({ name: 'Resumed.bin', mimeType: 'application/octet-stream', buffer: payload });
 
     try {

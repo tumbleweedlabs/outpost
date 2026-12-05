@@ -1,0 +1,38 @@
+@reference "../../styles.css";
+
+@layer components.ui {
+  .sidebar-settings-footer {
+    margin-block-start: auto;
+    padding-block-start: 0.5rem;
+    border-block-start: 1px solid var(--border-hairline);
+  }
+
+  .sidebar-settings-link {
+    @apply flex min-w-0 items-center gap-2 rounded-md px-2 text-sm font-medium;
+    min-block-size: var(--control-size);
+    color: var(--text-secondary);
+  }
+
+  .sidebar-settings-link > svg {
+    flex: none;
+    color: var(--text-muted);
+  }
+
+  .sidebar-settings-link > span {
+    @apply min-w-0 truncate;
+  }
+
+  .sidebar-settings-link:hover {
+    background: var(--bg-hover);
+    color: var(--text-primary);
+  }
+
+  .sidebar-settings-link:hover > svg {
+    color: currentColor;
+  }
+
+  .sidebar-settings-link:active {
+    background: var(--bg-active);
+    color: var(--text-primary);
+  }
+}
