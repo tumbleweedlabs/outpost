@@ -1,7 +1,24 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { startEventStream } from './events';
+import {
+  createEventStreamConnector,
+  startEventStream,
+  StreamAuthError,
+  type EventStreamConnect,
+} from './events';
 
 afterEach(() => vi.useRealTimers());
+
+function sseStream(chunks: string[], keepOpen = false): ReadableStream<Uint8Array> {
+  const encoder = new TextEncoder();
+  return new ReadableStream<Uint8Array>({
+    start(controller) {
+      for (const chunk of chunks) {
+        controller.enqueue(encoder.encode(chunk));
+      }
+      if (!keepOpen) controller.close();
+    },
+  });
+}
 
 describe('workspace event connection', () => {
   it('backs off, resets after reopening, and stops retrying on cleanup', async () => {
@@ -10,7 +27,7 @@ describe('workspace event connection', () => {
     const status = vi.fn();
     const ended = vi.fn();
     const event = vi.fn();
-    const connect = vi.fn<Parameters<typeof startEventStream>[0]>()
+    const connect = vi.fn<EventStreamConnect>()
       .mockRejectedValueOnce(new Error('offline'))
       .mockRejectedValueOnce(new Error('still offline'))
       .mockImplementationOnce(async ({ onOpen }) => {
@@ -38,7 +55,7 @@ describe('workspace event connection', () => {
 
   it('continues backing off if streams open and drop immediately', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
-    const connect = vi.fn<Parameters<typeof startEventStream>[0]>()
+    const connect = vi.fn<EventStreamConnect>()
       .mockImplementation(async ({ onOpen }) => { onOpen(); });
     const stop = startEventStream(connect, { opened: vi.fn(), status: vi.fn(), ended: vi.fn(), event: vi.fn() });
     await vi.advanceTimersByTimeAsync(1000);
@@ -50,13 +67,17 @@ describe('workspace event connection', () => {
     stop();
   });
 
-  it('sends the last change ID on reconnect and stops on expired authentication', async () => {
+  it('sends the last change ID on reconnect, clears it on resync.required, and stops on auth.expired', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
     const ended = vi.fn();
-    const connect = vi.fn<Parameters<typeof startEventStream>[0]>()
+    const connect = vi.fn<EventStreamConnect>()
       .mockImplementationOnce(async ({ onOpen, onEvent }) => {
         onOpen();
         onEvent({ id: '9007199254740999', event: 'item.changed', data: '{}' });
+      })
+      .mockImplementationOnce(async ({ onOpen, onEvent }) => {
+        onOpen();
+        onEvent({ event: 'resync.required', data: '{}' });
       })
       .mockImplementationOnce(async ({ onOpen, onEvent }) => {
         onOpen();
@@ -65,9 +86,124 @@ describe('workspace event connection', () => {
     const stop = startEventStream(connect, { opened: vi.fn(), status: vi.fn(), ended, event: vi.fn() });
     await vi.advanceTimersByTimeAsync(1000);
     expect(connect.mock.calls[1]?.[0].lastEventID).toBe('9007199254740999');
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(connect.mock.calls[2]?.[0].lastEventID).toBeUndefined();
     expect(ended).toHaveBeenCalledOnce();
     await vi.runAllTimersAsync();
-    expect(connect).toHaveBeenCalledTimes(2);
+    expect(connect).toHaveBeenCalledTimes(3);
+    stop();
+  });
+
+  it('stops permanently on StreamAuthError without retrying', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
+    const status = vi.fn();
+    const ended = vi.fn();
+    const connect = vi.fn<EventStreamConnect>().mockRejectedValue(new StreamAuthError(401));
+    const stop = startEventStream(connect, { opened: vi.fn(), status, ended, event: vi.fn() });
+
+    await vi.advanceTimersByTimeAsync(0);
+    expect(connect).toHaveBeenCalledTimes(1);
+    expect(status).toHaveBeenCalledWith('closed');
+    expect(ended).toHaveBeenCalledOnce();
+
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(connect).toHaveBeenCalledTimes(1);
+    stop();
+  });
+});
+
+describe('parameterized SSE connector and Admin stream', () => {
+  it('parses SSE frames and sends Last-Event-ID only when enabled', async () => {
+    const requests: RequestInit[] = [];
+    const fetchImpl = vi.fn<typeof fetch>(async (_input, init) => {
+      requests.push(init ?? {});
+      return new Response(
+        sseStream(['id: 42\nevent: item.changed\ndata: {"pillar":"drive"}\n\n']),
+        { status: 200, headers: { 'Content-Type': 'text/event-stream; charset=utf-8' } },
+      );
+    });
+
+    const workspaceConnect = createEventStreamConnector({
+      url: '/api/v1/events',
+      sendLastEventID: true,
+      fetchImpl,
+    });
+    const workspaceEvents: unknown[] = [];
+    const workspaceOpened = vi.fn();
+    await workspaceConnect({
+      signal: new AbortController().signal,
+      lastEventID: '41',
+      onOpen: workspaceOpened,
+      onEvent: (ev) => workspaceEvents.push(ev),
+    });
+
+    expect(workspaceOpened).toHaveBeenCalledOnce();
+    expect(workspaceEvents).toEqual([{ id: '42', event: 'item.changed', data: '{"pillar":"drive"}' }]);
+    expect(new Headers(requests[0]?.headers).get('Last-Event-ID')).toBe('41');
+
+    const adminConnect = createEventStreamConnector({
+      url: '/api/v1/admin/events',
+      sendLastEventID: false,
+      fetchImpl,
+    });
+    await adminConnect({
+      signal: new AbortController().signal,
+      lastEventID: '41',
+      onOpen: vi.fn(),
+      onEvent: vi.fn(),
+    });
+    expect(new Headers(requests[1]?.headers).get('Last-Event-ID')).toBeNull();
+  });
+
+  it('throws StreamAuthError on HTTP 401/403 and retriable Error on non-SSE or 5xx responses', async () => {
+    const makeFetch = (status: number, contentType = 'text/event-stream') =>
+      vi.fn<typeof fetch>(async () => new Response(sseStream([]), { status, headers: { 'Content-Type': contentType } }));
+
+    const connect401 = createEventStreamConnector({ url: '/api/v1/events', fetchImpl: makeFetch(401) });
+    await expect(
+      connect401({ signal: new AbortController().signal, onOpen: vi.fn(), onEvent: vi.fn() }),
+    ).rejects.toSatisfy((error: unknown) => error instanceof StreamAuthError && error.status === 401);
+
+    const connect403 = createEventStreamConnector({ url: '/api/v1/admin/events', fetchImpl: makeFetch(403) });
+    await expect(
+      connect403({ signal: new AbortController().signal, onOpen: vi.fn(), onEvent: vi.fn() }),
+    ).rejects.toSatisfy((error: unknown) => error instanceof StreamAuthError && error.status === 403);
+
+    const connect503 = createEventStreamConnector({
+      url: '/api/v1/admin/events',
+      unavailableMessage: 'Admin event stream unavailable',
+      fetchImpl: makeFetch(503),
+    });
+    await expect(
+      connect503({ signal: new AbortController().signal, onOpen: vi.fn(), onEvent: vi.fn() }),
+    ).rejects.toThrow('Admin event stream unavailable');
+
+    const connectHtml = createEventStreamConnector({
+      url: '/api/v1/events',
+      unavailableMessage: 'Workspace events unavailable',
+      fetchImpl: makeFetch(200, 'text/html'),
+    });
+    await expect(
+      connectHtml({ signal: new AbortController().signal, onOpen: vi.fn(), onEvent: vi.fn() }),
+    ).rejects.toThrow('Workspace events unavailable');
+  });
+
+  it('closes an open stream immediately when auth.expired arrives', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
+    const fetchImpl = vi.fn<typeof fetch>(async () => new Response(
+      sseStream(['event: auth.expired\ndata: {}\n\n'], true),
+      { status: 200, headers: { 'Content-Type': 'text/event-stream' } },
+    ));
+    const connect = createEventStreamConnector({ url: '/api/v1/events', fetchImpl });
+    const status = vi.fn();
+    const ended = vi.fn();
+    const stop = startEventStream(connect, { opened: vi.fn(), status, ended, event: vi.fn() });
+
+    await vi.advanceTimersByTimeAsync(0);
+    expect(status.mock.calls.map(([state]) => state)).toEqual(['connected', 'closed']);
+    expect(ended).toHaveBeenCalledOnce();
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
     stop();
   });
 });

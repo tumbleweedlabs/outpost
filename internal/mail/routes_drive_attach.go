@@ -65,9 +65,9 @@ func mapDriveAttachError(ctx context.Context, deps RouteDeps, err error) error {
 			code = "payload_too_large"
 		}
 		return newProblem(ctx, status, code, tooLarge.Error()).
-			withExtension("file_size_bytes", tooLarge.FileSizeBytes).
-			withExtension("limit_bytes", tooLarge.LimitBytes).
-			withExtension("share_link_available", tooLarge.ShareLinkAvailable)
+			WithExtension("file_size_bytes", tooLarge.FileSizeBytes).
+			WithExtension("limit_bytes", tooLarge.LimitBytes).
+			WithExtension("share_link_available", tooLarge.ShareLinkAvailable)
 	}
 	switch {
 	case errors.Is(err, ErrDriveUnavailable), errors.Is(err, drive.ErrUnavailable):

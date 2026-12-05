@@ -11,6 +11,7 @@ import (
 	"github.com/tumbleweedlabs/outpost/internal/contacts"
 	"github.com/tumbleweedlabs/outpost/internal/db"
 	"github.com/tumbleweedlabs/outpost/internal/db/sqlcgen"
+	"github.com/tumbleweedlabs/outpost/internal/httpx"
 	"github.com/tumbleweedlabs/outpost/internal/id"
 	"github.com/tumbleweedlabs/outpost/internal/jobs"
 	wsync "github.com/tumbleweedlabs/outpost/internal/sync"
@@ -134,7 +135,10 @@ func registerContactImport(api huma.API, deps Dependencies) {
 		if !hasImportCards(entries) {
 			return nil, NewProblem(422, "invalid_vcard_import", "The file contains no valid vCards")
 		}
-		q := creationQueries(ctx)
+		q, err := httpx.CreationTx(ctx, deps.Logger)
+		if err != nil {
+			return nil, err
+		}
 		bookID := in.Body.AddressBookID
 		if bookID == "" {
 			bookID = id.MustNew(id.PrefixAddressBook)

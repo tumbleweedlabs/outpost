@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -13,6 +12,8 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/go-chi/chi/v5"
+
+	"github.com/tumbleweedlabs/outpost/internal/httpx"
 )
 
 const (
@@ -39,18 +40,18 @@ func serveInlineImage(w http.ResponseWriter, r *http.Request, deps RouteDeps) {
 	w.Header().Set("Cache-Control", privateNoStore)
 	svc, principal, err := requireMailService(ctx, deps)
 	if err != nil {
-		writeRawProblem(w, err)
+		writeRawProblem(w, r, err)
 		return
 	}
 	cid := r.URL.Query().Get("cid")
 	if cid == "" || len(cid) > maxCIDLength {
-		writeRawProblem(w, newProblem(ctx, http.StatusUnprocessableEntity, "validation_failed",
+		writeRawProblem(w, r, newProblem(ctx, http.StatusUnprocessableEntity, "validation_failed",
 			fmt.Sprintf("cid is required and at most %d bytes", maxCIDLength)))
 		return
 	}
 	part, err := svc.GetMessageInlinePart(ctx, principal.WorkspaceID, chi.URLParam(r, "id"), cid)
 	if err != nil {
-		writeRawProblem(w, mapHTMLError(ctx, deps, err))
+		writeRawProblem(w, r, mapHTMLError(ctx, deps, err))
 		return
 	}
 	sum := sha256.Sum256(part.Data)
@@ -86,7 +87,7 @@ func (w *inlineImageResponse) WriteHeader(status int) {
 	h := w.Header()
 	h.Del("Content-Disposition")
 	h.Del("Content-Length")
-	var problem *apiProblem
+	var problem *httpx.Problem
 	switch status {
 	case http.StatusRequestedRangeNotSatisfiable:
 		h.Set("ETag", w.etag)
@@ -98,7 +99,7 @@ func (w *inlineImageResponse) WriteHeader(status int) {
 	default:
 		problem = newProblem(ctx, status, "internal_error", "Could not send the content")
 	}
-	writeProblemHeader(w.ResponseWriter, problem)
+	httpx.WriteProblem(w.ResponseWriter, w.request, problem)
 }
 
 func (w *inlineImageResponse) Write(data []byte) (int, error) {
@@ -109,32 +110,13 @@ func (w *inlineImageResponse) Write(data []byte) (int, error) {
 	return w.ResponseWriter.Write(data)
 }
 
-func writeRawProblem(w http.ResponseWriter, err error) {
-	var problem *apiProblem
+func writeRawProblem(w http.ResponseWriter, r *http.Request, err error) {
+	var problem *httpx.Problem
 	if !errors.As(err, &problem) {
-		problem = &apiProblem{
-			Type: "urn:outpost:error:internal_error", Title: http.StatusText(http.StatusInternalServerError),
-			Status: http.StatusInternalServerError, Code: "internal_error",
-		}
+		problem = httpx.NewProblem(http.StatusInternalServerError, "internal_error", "")
 	}
 	w.Header().Del("Content-Disposition")
-	writeProblemHeader(w, problem)
-}
-
-func writeProblemHeader(w http.ResponseWriter, problem *apiProblem) {
-	for key, values := range problem.Headers {
-		for _, v := range values {
-			w.Header().Add(key, v)
-		}
-	}
-	body, err := json.Marshal(problem)
-	if err != nil {
-		body = []byte(`{"code":"internal_error"}`)
-	}
-	w.Header().Set("Content-Type", problemContentType)
-	w.Header().Set("Content-Length", strconv.Itoa(len(body)))
-	w.WriteHeader(problem.Status)
-	_, _ = w.Write(body)
+	httpx.WriteProblem(w, r, problem)
 }
 
 func documentInlineImageRoute(api huma.API) {
@@ -164,7 +146,7 @@ func documentInlineImageRoute(api huma.API) {
 	for k, v := range imageHeaders {
 		partialHeaders[k] = v
 	}
-	problem := map[string]*huma.MediaType{problemContentType: {Schema: &huma.Schema{Ref: "#/components/schemas/Problem"}}}
+	problem := map[string]*huma.MediaType{httpx.ProblemContentType: {Schema: &huma.Schema{Ref: "#/components/schemas/Problem"}}}
 
 	op := mailOperation("getMailMessageInlineImage", http.MethodGet, inlineImagePath,
 		"Get an inline image a mail message references by Content-ID")
