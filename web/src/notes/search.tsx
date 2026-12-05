@@ -1,12 +1,13 @@
 import { keepPreviousData, useInfiniteQuery, type InfiniteData, type QueryKey } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
 import { X } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { apiClient } from '../api/client';
 import { requireData } from '../api/result';
 import type { components, operations } from '../api/schema';
 import { isIndexing } from '../drive/listing';
 import { HighlightedTextView } from '../drive/search';
+import { formatOperatorChipLabel, parseQueryOperators, removeOperatorToken } from '../shell/search-operators';
 import { useShellState } from '../shell/state';
 
 type SearchQuery = NonNullable<operations['searchNotes']['parameters']['query']>;
@@ -93,6 +94,10 @@ export function NoteSearchResultList({ userID, params, folder, noteID, onChange,
   const indexing = isIndexing(query.error);
   const scoped = Boolean(scopedFolder);
   const scopeFolder = scoped ? undefined : folder?.id;
+  const typedOperators = useMemo(
+    () => parseQueryOperators(q ?? '', ['notes']).operators,
+    [q],
+  );
 
   return (
     <section className="notes-search-results" aria-labelledby="notes-search-heading" data-stale={query.isPlaceholderData || undefined}
@@ -106,8 +111,8 @@ export function NoteSearchResultList({ userID, params, folder, noteID, onChange,
         }
       }}>
       <h2 id="notes-search-heading" className="sr-only">Notes search results</h2>
-      {(folder || scoped || tag) && (
-        <div className="drive-search-chips notes-search-scope" role="group" aria-label="Notes search filters">
+      {(folder || scoped || tag || typedOperators.length > 0) && (
+        <div className="drive-search-chips notes-search-scope" role="group" aria-label="Notes search filters" data-testid="notes-search-chips">
           {(folder || scoped) && (
             <div className="notes-scope-switch" role="group" aria-label="Search in">
               <button type="button" aria-pressed={!scoped} onClick={() => {
@@ -126,6 +131,24 @@ export function NoteSearchResultList({ userID, params, folder, noteID, onChange,
               <bdi>#{tag}</bdi><X aria-hidden="true" size={13} />
             </button>
           )}
+          {typedOperators.map((op) => {
+            const label = formatOperatorChipLabel(op, 'notes');
+            return (
+              <button
+                key={`${op.key}-${op.canonicalValue}-${op.start}`}
+                type="button"
+                className="drive-chip"
+                aria-pressed="true"
+                aria-label={`Remove filter: ${label}`}
+                onClick={() => {
+                  const nextQ = removeOperatorToken(q ?? '', op).trim() || undefined;
+                  onChange({ ...params, q: nextQ }, true);
+                }}
+              >
+                <bdi>{label}</bdi><X aria-hidden="true" size={13} />
+              </button>
+            );
+          })}
         </div>
       )}
       <div className="notes-search-bar">

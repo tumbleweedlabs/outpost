@@ -1,4 +1,5 @@
 import { skipToken, useInfiniteQuery } from '@tanstack/react-query';
+import { useLocation, useNavigate } from '@tanstack/react-router';
 import { ListFilter, Paperclip, Star, X } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
 import { apiClient } from '../api/client';
@@ -9,6 +10,13 @@ import type { MailSelection } from './unified-nav';
 import { IconButton } from '../components/ui/icon-button';
 import { Popover } from '../components/ui/popover';
 import { HighlightedTextView } from '../drive/search';
+import {
+  formatOperatorChipLabel,
+  hasCanonicalOperator,
+  parseQueryOperators,
+  removeOperatorToken,
+  toggleOperatorToken,
+} from '../shell/search-operators';
 import { checkOnClick, keepTextOnShift, RowCheckbox, type RowSelection } from './triage';
 import { MailRemoteSearch } from './remote-search';
 import { MailListEnd } from './list-end';
@@ -58,15 +66,6 @@ const popoverFilters = [
   { operator: 'has:attachment', label: 'Has attachment' },
 ] as const;
 const anywhereFilter = { operator: 'in:anywhere', label: 'Include Trash and Spam' } as const;
-
-// Quoted phrases stay whole, so a filter never edits words inside quotes.
-function queryTokens(query: string): string[] {
-  return query.match(/"[^"]*"|\S+/g) ?? [];
-}
-
-function hasOperator(query: string, operator: string): boolean {
-  return queryTokens(query).some((token) => token.toLowerCase() === operator);
-}
 
 const filterOperators = new Set<string>([...popoverFilters, anywhereFilter].map(({ operator }) => operator));
 
@@ -127,14 +126,6 @@ export function mailListScope(selection: MailSelection, accounts: MailAccount[])
   }
 }
 
-function toggleOperator(query: string, operator: string): string {
-  if (hasOperator(query, operator)) {
-    return queryTokens(query).filter((token) => token.toLowerCase() !== operator).join(' ');
-  }
-  const trimmed = query.trim();
-  return trimmed ? `${trimmed} ${operator}` : operator;
-}
-
 /** Runs the Email search for the query once typing pauses. */
 export function useMailSearch(userID: string, query: string) {
   const q = query.trim();
@@ -173,9 +164,9 @@ export type MailSearchState = ReturnType<typeof useMailSearch>;
  * and Spam while a search is running.
  */
 export function MailFilterButton({ value, onChange }: { value: string; onChange: (value: string) => void }) {
-  const searching = splitMailQuery(value).text.trim() !== '' || hasOperator(value, anywhereFilter.operator);
+  const searching = splitMailQuery(value).text.trim() !== '' || hasCanonicalOperator(value, anywhereFilter.operator, 'mail');
   const options = searching ? [...popoverFilters, anywhereFilter] : popoverFilters;
-  const set = options.filter(({ operator }) => hasOperator(value, operator)).length;
+  const set = options.filter(({ operator }) => hasCanonicalOperator(value, operator, 'mail')).length;
   return (
     <Popover
       label="Filter"
@@ -200,8 +191,8 @@ export function MailFilterButton({ value, onChange }: { value: string; onChange:
               type="checkbox"
               name="filter"
               value={operator}
-              checked={hasOperator(value, operator)}
-              onChange={() => onChange(toggleOperator(value, operator))}
+              checked={hasCanonicalOperator(value, operator, 'mail')}
+              onChange={() => onChange(toggleOperatorToken(value, operator, 'mail'))}
             />
             <span>{label}</span>
           </label>
@@ -211,21 +202,43 @@ export function MailFilterButton({ value, onChange }: { value: string; onChange:
   );
 }
 
-/** The filters that are set, each one removable. Nothing shows when none is. */
+/**
+ * The filters that are set (both popover toggle filters and typed operators
+ * like `from:`, `to:`, `before:`, `after:`, `in:`, `folder:`, `account:`, and
+ * negated operators), each one removable and synced with `?q=`. Nothing shows
+ * when none is active.
+ */
 export function MailActiveFilters({ value, onChange }: { value: string; onChange: (value: string) => void }) {
-  const active = [...popoverFilters, anywhereFilter].filter(({ operator }) => hasOperator(value, operator));
-  if (active.length === 0) return null;
+  const { operators } = useMemo(() => parseQueryOperators(value, ['mail']), [value]);
+  const items = useMemo(() => {
+    const seen = new Set<string>();
+    const result: { key: string; label: string; remove: () => void }[] = [];
+    for (const op of operators) {
+      const label = formatOperatorChipLabel(op, 'mail');
+      const dedupeKey = `${op.negated ? '-' : ''}${op.key}:${op.canonicalValue.toLowerCase()}`;
+      if (seen.has(dedupeKey)) continue;
+      seen.add(dedupeKey);
+      result.push({
+        key: `${dedupeKey}-${op.start}`,
+        label,
+        remove: () => onChange(removeOperatorToken(value, op)),
+      });
+    }
+    return result;
+  }, [onChange, operators, value]);
+
+  if (items.length === 0) return null;
   return (
     <ul className="mail-active-filters" aria-label="Filters in use">
-      {active.map(({ operator, label }) => (
-        <li key={operator}>
+      {items.map((item) => (
+        <li key={item.key}>
           <button
             type="button"
             className="mail-filter-chip"
-            aria-label={`Remove filter: ${label}`}
-            onClick={() => onChange(toggleOperator(value, operator))}
+            aria-label={`Remove filter: ${item.label}`}
+            onClick={item.remove}
           >
-            <span>{label}</span>
+            <span>{item.label}</span>
             <X size={12} strokeWidth={1.75} aria-hidden="true" />
           </button>
         </li>
@@ -252,16 +265,67 @@ export function MailSearchResults({ search, scope = 'all', selectedID, checked, 
   onSelect: (id: string) => void;
 }) {
   const { results, hits, total, ready } = search;
+  const navigate = useNavigate();
+  const routeQ = useLocation({
+    select: (location) => {
+      const q = (location.search as Record<string, unknown>).q;
+      return typeof q === 'string' ? q : '';
+    },
+  });
+  const quickFilters = scope === 'list' && !hasCanonicalOperator(routeQ, anywhereFilter.operator, 'mail')
+    ? popoverFilters
+    : [...popoverFilters, anywhereFilter];
+
+  const toggleQuickFilter = (operator: string) => {
+    const nextQ = toggleOperatorToken(routeQ, operator, 'mail').trim();
+    void navigate({
+      to: '/mail',
+      search: (previous) => ({ ...validateMailSearch(previous as Record<string, unknown>), q: nextQ || undefined }),
+      replace: true,
+      resetScroll: false,
+    });
+  };
+
+  const quickChipStrip = (
+    <div className="mail-search-chips" role="group" aria-label="Email search filters" data-testid="mail-search-chips">
+      {quickFilters.map(({ operator, label }) => {
+        const active = hasCanonicalOperator(routeQ, operator, 'mail');
+        return (
+          <button
+            key={operator}
+            type="button"
+            className="mail-search-chip"
+            aria-pressed={active}
+            onClick={() => toggleQuickFilter(operator)}
+          >
+            {label}
+          </button>
+        );
+      })}
+    </div>
+  );
+
   if (!ready || results.isPending) {
-    return <div className="mail-list-empty" role="status"><p>Searching Email…</p></div>;
+    return (
+      <div className="mail-message-list-scroll" data-testid="mail-search-results">
+        {quickChipStrip}
+        <div className="mail-list-empty" role="status"><p>Searching Email…</p></div>
+      </div>
+    );
   }
   // Only with nothing loaded: when a later page fails, the matches stay and
   // the end of the list offers Try again.
   if (results.isError && !results.data) {
-    return <div className="mail-list-empty" role="alert"><p>Could not search Email.</p></div>;
+    return (
+      <div className="mail-message-list-scroll" data-testid="mail-search-results">
+        {quickChipStrip}
+        <div className="mail-list-empty" role="alert"><p>Could not search Email.</p></div>
+      </div>
+    );
   }
   return (
     <div className="mail-message-list-scroll" data-testid="mail-search-results">
+      {quickChipStrip}
       {hits.length === 0
         ? (
           <div className="mail-list-empty" role="status">

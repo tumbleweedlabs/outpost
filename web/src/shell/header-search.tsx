@@ -29,6 +29,7 @@ import {
   File,
   Folder,
   Keyboard,
+  ListFilter,
   Mail,
   PanelLeft,
   Pin,
@@ -62,10 +63,17 @@ import {
   orderPillarGroups,
   parseSearchQuery,
   resolveSeeAllPillar,
+  shouldQueryPillar,
   type SearchEntry,
   type SearchGroup,
   type SearchPillar,
 } from './search-entries';
+import {
+  applyOperatorSuggestion,
+  getOperatorSuggestions,
+  stripPillarExclusiveOperators,
+  type OperatorSuggestion,
+} from './search-operators';
 import { ShellShortcutActions, ShellToday } from './shortcut-actions';
 import { useShellState } from './state';
 import './header-search.css';
@@ -117,6 +125,7 @@ export function HeaderSearch({ user, path, pillar: currentPillar }: HeaderSlotPr
   const fieldRef = useRef<HTMLDivElement>(null);
   const keepOpenOnItemPress = useRef(false);
   const pendingDropdownOpenRef = useRef(false);
+  const liveAutocompleteRef = useRef(false);
   const highlightedEntryRef = useRef<SearchEntry | null>(null);
   const lastSynced = useRef({ pillar: activePillar, query: pillarUrlQuery });
   const selfDrivenUrl = useRef<string | null>(null);
@@ -138,15 +147,42 @@ export function HeaderSearch({ user, path, pillar: currentPillar }: HeaderSlotPr
     () => parseSearchQuery(search, searchablePillars, scope),
     [search, searchablePillars, scope],
   );
-  const { term, commandsOnly, typedPillar, effectiveScope, q } = parsed;
+  const { term, commandsOnly, typedPillar, effectiveScope, scopeSource, q } = parsed;
   const lowerQ = q.toLowerCase();
-  const seeAllPillar = useMemo(
-    () => resolveSeeAllPillar(
-      parsed,
+
+  const operatorSuggestions = useMemo(() => {
+    if (commandsOnly || !canSearch) return { mode: 'none' as const, suggestions: [] as OperatorSuggestion[] };
+    const leadingSpaces = search.length - term.length;
+    const prefixOffset = typedPillar ? leadingSpaces + typedPillar.length + 1 : 0;
+    const slice = prefixOffset > 0 ? search.slice(prefixOffset) : search;
+    const raw = getOperatorSuggestions(slice, {
+      searchablePillars,
+      scope: effectiveScope,
       activePillar,
-      capabilities === undefined && activePillar ? [activePillar] : searchablePillars,
-    ),
-    [parsed, activePillar, capabilities, searchablePillars],
+    });
+    if (prefixOffset === 0 || raw.suggestions.length === 0) return raw;
+    return {
+      mode: raw.mode,
+      suggestions: raw.suggestions.map((item) => ({
+        ...item,
+        replaceStart: item.replaceStart + prefixOffset,
+        replaceEnd: item.replaceEnd + prefixOffset,
+      })),
+    };
+  }, [activePillar, canSearch, commandsOnly, effectiveScope, search, searchablePillars, term.length, typedPillar]);
+
+  const bareOperatorOnly = q !== '' && /^-?[a-z]+:$/i.test(q);
+  const incompleteValueOnly = q !== '' && operatorSuggestions.mode === 'value' && parsed.operators.length === 0 && !q.includes(' ');
+
+  const seeAllPillar = useMemo(
+    () => (bareOperatorOnly || incompleteValueOnly
+      ? undefined
+      : resolveSeeAllPillar(
+        parsed,
+        activePillar,
+        capabilities === undefined && activePillar ? [activePillar] : searchablePillars,
+      )),
+    [activePillar, bareOperatorOnly, capabilities, incompleteValueOnly, parsed, searchablePillars],
   );
 
   // True when viewing full paginated results for the active Pillar and the
@@ -437,7 +473,7 @@ export function HeaderSearch({ user, path, pillar: currentPillar }: HeaderSlotPr
     }
   }, [activePillar, locationSearch.q, navigate, routeNoteID]);
 
-  const searching = open && canSearch && !commandsOnly && q !== '';
+  const searching = open && canSearch && !commandsOnly && q !== '' && !bareOperatorOnly && !incompleteValueOnly;
   const ready = searching && q === settledQuery;
 
   useEffect(() => {
@@ -446,11 +482,11 @@ export function HeaderSearch({ user, path, pillar: currentPillar }: HeaderSlotPr
     return () => window.clearTimeout(timer);
   }, [q, searching]);
 
-  const driveQ = ready && canSearchDrive && (!effectiveScope || effectiveScope === 'drive') ? q : '';
-  const notesQ = ready && canSearchDrive && (!effectiveScope || effectiveScope === 'notes') ? q : '';
-  const contactsQ = ready && canSearchContacts && (!effectiveScope || effectiveScope === 'contacts') ? q : '';
-  const calendarQ = ready && canSearchCalendar && (!effectiveScope || effectiveScope === 'calendar') ? q : '';
-  const mailQ = ready && canSearchMail && (!effectiveScope || effectiveScope === 'mail') ? q : '';
+  const driveQ = ready && shouldQueryPillar(parsed, 'drive', searchablePillars) ? q : '';
+  const notesQ = ready && shouldQueryPillar(parsed, 'notes', searchablePillars) ? q : '';
+  const contactsQ = ready && shouldQueryPillar(parsed, 'contacts', searchablePillars) ? q : '';
+  const calendarQ = ready && shouldQueryPillar(parsed, 'calendar', searchablePillars) ? q : '';
+  const mailQ = ready && shouldQueryPillar(parsed, 'mail', searchablePillars) ? q : '';
   // Leave room for Drive hits that also appear in the Notes group.
   const driveLimit = notesQ ? SEARCH_RESULT_LIMIT * 2 : SEARCH_RESULT_LIMIT;
 
@@ -717,11 +753,26 @@ export function HeaderSearch({ user, path, pillar: currentPillar }: HeaderSlotPr
     (!entry.searchOnly || lowerQ !== '')
     && (entry.label.toLowerCase().includes(lowerQ) || !!entry.keywords?.includes(lowerQ));
 
+  const operatorEntries: SearchEntry[] = operatorSuggestions.suggestions.map((suggestion) => ({
+    id: suggestion.id,
+    label: suggestion.label,
+    path: suggestion.description,
+    kind: 'operator',
+    pillar: suggestion.pillar,
+    icon: ListFilter,
+    operatorSuggestion: suggestion,
+    run: () => {},
+  }));
+
   // Build ordered dropdown groups:
-  // - Empty focus: Recent searches, Quick links, Commands
+  // - Empty focus (unscoped): Recent searches, Quick links, Commands
   // - `>` mode: Commands only
+  // - Active colon value completion (`is:`, `has:`, `type:p`): Filters first so
+  //   Enter / Tab completes the operator immediately.
+  // - Scoped empty (`In: Email` / `In: Drive` / `In: Notes`): discoverable Filters starters
   // - Typed query: Scoped / Active Pillar first (with "See all in [Pillar]" at
-  //   index 0 for default Enter), other Pillars below, Go to / Settings, Commands
+  //   index 0 for default Enter), other matching Pillars below, partial-key
+  //   Filters, Go to / Settings, Commands
   const groups: SearchGroup[] = [];
   if (commandsOnly) {
     const matchedCommands = commandEntries.filter(matchesQuery);
@@ -753,6 +804,9 @@ export function HeaderSearch({ user, path, pillar: currentPillar }: HeaderSlotPr
       groups.push({ id: 'commands', title: 'Commands', entries: commandEntries });
     }
   } else {
+    if (operatorEntries.length && (operatorSuggestions.mode === 'value' || operatorSuggestions.mode === 'starter')) {
+      groups.push({ id: 'operators', title: 'Filters', entries: operatorEntries });
+    }
     const rawPillarGroups: (SearchGroup & { pillar: SearchPillar })[] = [
       { id: 'pillar-mail', title: 'Email', pillar: 'mail', entries: mailEntries },
       { id: 'pillar-notes', title: 'Notes', pillar: 'notes', entries: noteEntries },
@@ -762,6 +816,9 @@ export function HeaderSearch({ user, path, pillar: currentPillar }: HeaderSlotPr
     ];
     for (const group of orderPillarGroups(rawPillarGroups, seeAllPillar ?? activePillar)) {
       if (group.entries.length) groups.push(group);
+    }
+    if (operatorEntries.length && operatorSuggestions.mode === 'key') {
+      groups.push({ id: 'operators', title: 'Filters', entries: operatorEntries });
     }
     if (!typedPillar && !effectiveScope) {
       const matchedNav = navigationEntries.filter(matchesQuery);
@@ -786,9 +843,14 @@ export function HeaderSearch({ user, path, pillar: currentPillar }: HeaderSlotPr
     mailQ && mail.isError ? 'Could not search Email.' : '',
   ].filter(Boolean).join(' ');
 
-  const emptyText = (typedPillar || effectiveScope) && !q ? 'Enter a search term' : 'No matches';
+  const emptyText = bareOperatorOnly
+    ? `Type a value after ${q}`
+    : (typedPillar || effectiveScope) && !q
+      ? 'Enter a search term'
+      : 'No matches';
 
   const closeAndBlur = useCallback(() => {
+    liveAutocompleteRef.current = false;
     setOpen(false);
     setPhoneOpen(false);
     setScope(undefined);
@@ -797,6 +859,41 @@ export function HeaderSearch({ user, path, pillar: currentPillar }: HeaderSlotPr
 
   const handleSelect = useCallback((entry: SearchEntry | null) => {
     if (!entry) return;
+    if (entry.kind === 'operator' && entry.operatorSuggestion) {
+      const nextText = applyOperatorSuggestion(search, entry.operatorSuggestion);
+      const nextParsed = parseSearchQuery(nextText, searchablePillars, scope);
+      if (
+        liveAutocompleteRef.current
+        && entry.operatorSuggestion.complete
+        && activePillar
+        && pillarResultsOpen
+        && nextParsed.effectiveScope === activePillar
+      ) {
+        liveAutocompleteRef.current = false;
+        navigateToPillarResults(activePillar, nextParsed.q, { replace: true });
+        requestAnimationFrame(() => {
+          const el = inputRef.current;
+          if (!el) return;
+          el.focus();
+          el.setSelectionRange(el.value.length, el.value.length);
+        });
+        return;
+      }
+      keepOpenOnItemPress.current = true;
+      setSearch(nextText);
+      if (entry.operatorSuggestion.complete && nextParsed.q) {
+        setSettledQuery(nextParsed.q);
+      }
+      setOpen(true);
+      requestAnimationFrame(() => {
+        const el = inputRef.current;
+        if (!el) return;
+        el.focus();
+        el.setSelectionRange(nextText.length, nextText.length);
+      });
+      return;
+    }
+    liveAutocompleteRef.current = false;
     if (entry.kind === 'recent' && entry.recentQuery) {
       keepOpenOnItemPress.current = true;
       setScope(entry.recentScope);
@@ -820,10 +917,10 @@ export function HeaderSearch({ user, path, pillar: currentPillar }: HeaderSlotPr
     setPhoneOpen(false);
     inputRef.current?.blur();
     entry.run();
-  }, [q, scope, term, user.id]);
+  }, [activePillar, navigateToPillarResults, pillarResultsOpen, q, scope, search, searchablePillars, term, user.id]);
 
-  const placeholder = scope
-    ? `Search ${SEARCH_PILLAR_LABELS[scope]}…`
+  const placeholder = effectiveScope
+    ? `Search ${SEARCH_PILLAR_LABELS[effectiveScope]}…`
     : 'Search or type > for commands';
 
   return (
@@ -882,18 +979,32 @@ export function HeaderSearch({ user, path, pillar: currentPillar }: HeaderSlotPr
           const openingFromShortcut = pendingDropdownOpenRef.current;
           pendingDropdownOpenRef.current = false;
           const nextParsed = parseSearchQuery(next, searchablePillars, scope);
-          const liveRefining = Boolean(
+          const nextSuggestions = nextParsed.commandsOnly || !canSearch
+            ? { mode: 'none' as const, suggestions: [] }
+            : getOperatorSuggestions(nextParsed.q, {
+              searchablePillars,
+              scope: nextParsed.effectiveScope,
+              activePillar,
+            });
+          const canLiveRefine = Boolean(
             activePillar
             && pillarResultsOpen
-            && !open
             && !openingFromShortcut
             && !nextParsed.commandsOnly
             && nextParsed.effectiveScope === activePillar,
           );
-          if (liveRefining && activePillar) {
+          if (canLiveRefine && (!open || liveAutocompleteRef.current) && activePillar) {
+            if (nextSuggestions.mode === 'value') {
+              liveAutocompleteRef.current = true;
+              setSearch(next);
+              if (!open) setOpen(true);
+              return;
+            }
+            liveAutocompleteRef.current = false;
             navigateToPillarResults(activePillar, nextParsed.q, { replace: true });
             return;
           }
+          liveAutocompleteRef.current = false;
           setSearch(next);
           if (!open) setOpen(true);
         }}
@@ -908,6 +1019,11 @@ export function HeaderSearch({ user, path, pillar: currentPillar }: HeaderSlotPr
             return;
           }
           if (!nextOpen && details.reason === 'escape-key') {
+            if (liveAutocompleteRef.current) {
+              liveAutocompleteRef.current = false;
+              setOpen(false);
+              return;
+            }
             if (search !== '' || (activePillar && pillarResultsOpen)) {
               details.cancel();
               setSearch('');
@@ -917,6 +1033,7 @@ export function HeaderSearch({ user, path, pillar: currentPillar }: HeaderSlotPr
             closeAndBlur();
             return;
           }
+          if (!nextOpen) liveAutocompleteRef.current = false;
           setOpen(nextOpen);
           if (!nextOpen && details.reason !== 'item-press' && !pillarResultsOpen) {
             setPhoneOpen(false);
@@ -926,20 +1043,24 @@ export function HeaderSearch({ user, path, pillar: currentPillar }: HeaderSlotPr
       >
         <Combobox.InputGroup ref={fieldRef} className="header-search-field">
           <Search size={15} strokeWidth={1.75} className="header-search-icon" aria-hidden="true" />
-          {scope && !typedPillar && !commandsOnly && (
+          {effectiveScope && !typedPillar && !commandsOnly && (
             <button
               type="button"
               className="header-search-scope"
               data-testid="header-search-scope"
-              aria-label={`Searching ${SEARCH_PILLAR_LABELS[scope]} only. Search everything instead`}
+              data-scope-source={scopeSource}
+              aria-label={`Searching ${SEARCH_PILLAR_LABELS[effectiveScope]} only. Search everything instead`}
               onMouseDown={(event) => event.preventDefault()}
               onClick={() => {
+                if (scopeSource === 'auto') {
+                  setSearch(stripPillarExclusiveOperators(search, effectiveScope));
+                }
                 setScope(undefined);
                 setOpen(true);
                 inputRef.current?.focus();
               }}
             >
-              In: {SEARCH_PILLAR_LABELS[scope]} <X size={12} aria-hidden="true" />
+              In: {SEARCH_PILLAR_LABELS[effectiveScope]} <X size={12} aria-hidden="true" />
             </button>
           )}
           <Combobox.Input
@@ -955,7 +1076,7 @@ export function HeaderSearch({ user, path, pillar: currentPillar }: HeaderSlotPr
             spellCheck={false}
             maxLength={1024}
             aria-description={canSearch
-              ? `Use ${searchablePillars.map((name) => name + ':').join(', ')} to search one pillar. Type > for commands.`
+              ? `Use ${searchablePillars.map((name) => name + ':').join(', ')} to search one pillar, or typed filters like from:, has:attachment, and type:pdf. Type > for commands.`
               : 'Type > for commands.'}
             onFocus={() => {
               if (!inLiveRefinement) setOpen(true);
@@ -964,6 +1085,17 @@ export function HeaderSearch({ user, path, pillar: currentPillar }: HeaderSlotPr
               if (event.nativeEvent.isComposing) {
                 if (event.key === 'Enter' || event.key === 'Escape') event.preventBaseUIHandler();
                 return;
+              }
+              if (event.key === 'Tab' && !event.shiftKey && open && operatorEntries.length > 0) {
+                const candidate = highlightedEntryRef.current?.kind === 'operator'
+                  ? highlightedEntryRef.current
+                  : (operatorSuggestions.mode !== 'starter' ? operatorEntries[0] : undefined);
+                if (candidate) {
+                  event.preventDefault();
+                  event.preventBaseUIHandler();
+                  handleSelect(candidate);
+                  return;
+                }
               }
               if (event.key === 'Enter' && open && !highlightedEntryRef.current && search.trim() !== '' && visible.length > 0) {
                 event.preventDefault();
@@ -975,6 +1107,11 @@ export function HeaderSearch({ user, path, pillar: currentPillar }: HeaderSlotPr
                 event.preventDefault();
                 event.stopPropagation();
                 event.preventBaseUIHandler();
+                if (liveAutocompleteRef.current) {
+                  liveAutocompleteRef.current = false;
+                  setOpen(false);
+                  return;
+                }
                 if (search !== '') {
                   setSearch('');
                   if (activePillar && pillarResultsOpen) {
@@ -1065,8 +1202,13 @@ export function HeaderSearch({ user, path, pillar: currentPillar }: HeaderSlotPr
                         aria-pressed={active}
                         onMouseDown={(event) => event.preventDefault()}
                         onClick={() => {
-                          if (typedPillar) setSearch(q);
-                          setScope(active ? undefined : pillar);
+                          if (active && scopeSource === 'auto') {
+                            setSearch(stripPillarExclusiveOperators(search, pillar));
+                            setScope(undefined);
+                          } else {
+                            if (typedPillar) setSearch(q);
+                            setScope(active ? undefined : pillar);
+                          }
                           setOpen(true);
                           inputRef.current?.focus();
                         }}
@@ -1120,12 +1262,17 @@ export function HeaderSearch({ user, path, pillar: currentPillar }: HeaderSlotPr
 
 function HeaderSearchOption({ entry }: { entry: SearchEntry }) {
   const Icon = entry.icon;
-  const KindIcon = entry.kind === 'command' ? Command : entry.kind === 'recent' ? null : ArrowUpRight;
+  const KindIcon = entry.kind === 'command'
+    ? Command
+    : (entry.kind === 'recent' || entry.kind === 'operator')
+      ? null
+      : ArrowUpRight;
   return (
     <Combobox.Item
       value={entry}
       className="header-search-item"
       data-kind={entry.kind}
+      data-operator={entry.operatorSuggestion ? entry.operatorSuggestion.insertText.trim() : undefined}
       data-testid={entry.kind === 'see-all' && entry.pillar ? `header-search-see-all-${entry.pillar}` : undefined}
     >
       <Icon size={16} strokeWidth={1.75} aria-hidden="true" />
