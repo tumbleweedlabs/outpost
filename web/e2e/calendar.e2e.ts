@@ -1675,3 +1675,107 @@ test('offers a Monday–Friday Work Week view on desktop and tablet, handles wee
   await page.getByRole('button', { name: /show month and calendars/ }).click();
   await expect(page.getByTestId('calendar-settings-link')).toHaveAttribute('href', '/settings/calendar');
 });
+
+test('keeps day headers aligned with time-grid columns across Day, Work Week, and Week views with calm scrollbars', async ({ page, context, origin }) => {
+  await post(context, origin, '/auth/setup', admin);
+  const listed = await (await context.request.get(origin + '/api/v1/calendars')).json() as { items: { id: string }[] };
+  const calendarID = listed.items[0]!.id;
+  await post(context, origin, '/calendar/events', {
+    calendar_id: calendarID,
+    summary: 'All-day offsite',
+    start: '2027-03-16',
+    end: '2027-03-18',
+  });
+  await post(context, origin, '/calendar/events', {
+    calendar_id: calendarID,
+    summary: 'Morning standup',
+    start: '2027-03-16T09:00:00',
+    end: '2027-03-16T10:00:00',
+  });
+
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.clock.setFixedTime(new Date('2027-03-16T12:00:00'));
+
+  const scroller = page.locator('.calendar-time-scroll');
+  const header = page.locator('.calendar-time-header');
+  const dayHeadings = page.locator('.calendar-day-headings button');
+  const timeColumns = page.locator('.calendar-time-column');
+
+  for (const [view, expectedCount] of [
+    ['day', 1],
+    ['work-week', 5],
+    ['week', 7],
+  ] as const) {
+    await page.goto(`/calendar?view=${view}&date=2027-03-16`);
+    await expect(dayHeadings, view).toHaveCount(expectedCount);
+    await expect(timeColumns, view).toHaveCount(expectedCount);
+
+    await expect(scroller, view).toHaveCSS('scrollbar-gutter', 'stable');
+    await expect(header, view).toHaveCSS('scrollbar-gutter', 'stable');
+    await expect(scroller, view).toHaveCSS('scrollbar-width', 'thin');
+
+    // Scroll vertically so the sticky header sits over the scrolling timed grid.
+    await scroller.evaluate((element) => { element.scrollTop = 320; });
+    await expect.poll(() => scroller.evaluate((element) => element.scrollTop)).toBeGreaterThan(0);
+
+    // Every day header cell must align left and right edges with its timed column within 1px.
+    await expect.poll(async () => {
+      const headingBoxes = await Promise.all(
+        Array.from({ length: expectedCount }, (_, index) => dayHeadings.nth(index).boundingBox()),
+      );
+      const columnBoxes = await Promise.all(
+        Array.from({ length: expectedCount }, (_, index) => timeColumns.nth(index).boundingBox()),
+      );
+      if (headingBoxes.some((b) => !b) || columnBoxes.some((b) => !b)) return Number.POSITIVE_INFINITY;
+      let maxDelta = 0;
+      for (let i = 0; i < expectedCount; i++) {
+        const h = headingBoxes[i]!;
+        const c = columnBoxes[i]!;
+        maxDelta = Math.max(
+          maxDelta,
+          Math.abs(h.x - c.x),
+          Math.abs((h.x + h.width) - (c.x + c.width)),
+        );
+      }
+      return maxDelta;
+    }, { message: `${view} view header-vs-column alignment delta` }).toBeLessThanOrEqual(1);
+  }
+
+  // Narrow desktop week view keeps headers and columns aligned even when horizontally scrollable.
+  await page.setViewportSize({ width: 780, height: 850 });
+  await expect(dayHeadings).toHaveCount(7);
+  await scroller.evaluate((element) => { element.scrollLeft = 40; });
+  await expect.poll(async () => {
+    const headingBoxes = await Promise.all(
+      Array.from({ length: 7 }, (_, index) => dayHeadings.nth(index).boundingBox()),
+    );
+    const columnBoxes = await Promise.all(
+      Array.from({ length: 7 }, (_, index) => timeColumns.nth(index).boundingBox()),
+    );
+    if (headingBoxes.some((b) => !b) || columnBoxes.some((b) => !b)) return Number.POSITIVE_INFINITY;
+    let maxDelta = 0;
+    for (let i = 0; i < 7; i++) {
+      const h = headingBoxes[i]!;
+      const c = columnBoxes[i]!;
+      maxDelta = Math.max(
+        maxDelta,
+        Math.abs(h.x - c.x),
+        Math.abs((h.x + h.width) - (c.x + c.width)),
+      );
+    }
+    return maxDelta;
+  }, { message: 'narrow week view header-vs-column alignment delta' }).toBeLessThanOrEqual(1);
+
+  await page.setViewportSize({ width: 1440, height: 900 });
+
+  // Calm hover-revealed scrollbar: transparent at rest, subtle thumb on transparent track when hovered.
+  await page.evaluate(() => {
+    if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
+  });
+  await page.mouse.move(10, 10);
+  await expect(scroller).toHaveCSS('scrollbar-color', 'rgba(0, 0, 0, 0) rgba(0, 0, 0, 0)');
+  await scroller.hover({ position: { x: 40, y: 120 } });
+  const hoveredColor = await scroller.evaluate((element) => getComputedStyle(element).scrollbarColor);
+  expect(hoveredColor).toMatch(/ rgba\(0, 0, 0, 0\)$/);
+  expect(hoveredColor).not.toBe('rgba(0, 0, 0, 0) rgba(0, 0, 0, 0)');
+});

@@ -18,6 +18,10 @@
   }
 
   .rail[data-expanded="false"] { inline-size: 3.5rem; }
+  .rail, .rail-pillars, .rail-foot { scrollbar-width: none; }
+  .rail::-webkit-scrollbar,
+  .rail-pillars::-webkit-scrollbar,
+  .rail-foot::-webkit-scrollbar { display: none; }
   .rail-pillars, .rail-foot { @apply grid gap-1; }
   .rail-foot { margin-block-start: auto; padding-block-start: 1rem; }
 

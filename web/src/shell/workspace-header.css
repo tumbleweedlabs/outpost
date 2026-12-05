@@ -20,7 +20,9 @@
     padding-inline: 0.75rem;
     background: var(--bg-rail);
     border-block-end: 1px solid var(--border-hairline);
+    scrollbar-width: none;
   }
+  .workspace-header::-webkit-scrollbar { display: none; }
 
   .workspace-header-brand { @apply flex min-w-0 items-center gap-2; }
   .workspace-header-search { @apply flex min-w-0 items-center; }
