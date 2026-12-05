@@ -306,6 +306,8 @@
   margin-block: .5rem;
 }
 .contact-photo-dialog input[type="range"] {
+  display: block;
+  inline-size: 100%;
   padding: 0;
 }
 .contact-photo-crop-actions {
@@ -313,6 +315,15 @@
   flex-wrap: wrap;
   justify-content: flex-end;
   gap: .5rem;
+}
+/* The crop dialog also opens in User Settings, outside .contacts-surface. */
+.contact-photo-crop-actions button {
+  min-height: 2.5rem;
+  border-radius: .375rem;
+  padding-inline: .75rem;
+}
+.contact-photo-crop-actions button:hover {
+  background: var(--bg-hover);
 }
 .contact-photo-crop-actions button:last-child {
   color: var(--accent-text);

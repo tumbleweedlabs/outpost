@@ -11,7 +11,9 @@ test('shows CardDAV changes in the open Contacts page and lists Address Book URL
     email: 'carddav-admin@example.test',
     password: 'outpost CardDAV smoke password',
   });
-  const book = await post<{ id: string; slug: string }>(context, origin, '/address-books', { name: 'Personal' });
+  // A CardDAV client writes to the Address Book the Workspace starts with.
+  const books = await (await context.request.get(origin + '/api/v1/address-books')).json() as { items: { id: string; slug: string }[] };
+  const book = books.items[0]!;
   const credential = await post<{ password: string }>(context, origin, '/me/app-passwords', { label: 'Native Contacts' });
   const setup = await context.request.get('/api/v1/me/dav');
   await expect(setup).toBeOK();
@@ -43,7 +45,7 @@ test('shows CardDAV changes in the open Contacts page and lists Address Book URL
   const section = page.getByRole('region', { name: 'Use on other devices' });
   await expect(section.getByRole('textbox', { name: 'Username', exact: true })).toHaveValue(username);
   await section.getByText('Collection URLs for clients that ask for one').click();
-  await expect(section.getByRole('textbox', { name: 'Address Book URL for Personal' }))
+  await expect(section.getByRole('textbox', { name: 'Address Book URL for Contacts' }))
     .toHaveValue(contacts_home_url + book.slug + '/');
 
   // An app password made right here signs a native client in.

@@ -101,8 +101,11 @@ test('answers an emailed invitation, then applies the organizer\'s update and ca
   await expect(card).toContainText('Ada Organizer <ada@example.com>');
   await expect(card).toContainText('Clashes with Standup');
 
+  // The Workspace's starting Calendar is offered first and chosen until the
+  // User picks another.
   const saveTo = card.getByRole('combobox', { name: 'Save to' });
-  await expect(saveTo).toHaveValue(/.+/);
+  await expect(saveTo.locator('option')).toHaveText(['Calendar', 'Personal', 'Work']);
+  await expect(saveTo.locator('option:checked')).toHaveText('Calendar');
   await saveTo.selectOption({ label: 'Work' });
   await card.getByRole('button', { name: 'Accept', exact: true }).click();
   await expect(card.getByRole('button', { name: 'Accept', exact: true })).toHaveAttribute('aria-pressed', 'true');

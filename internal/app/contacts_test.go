@@ -217,8 +217,8 @@ func TestLocalContacts(t *testing.T) {
 			Op         string
 		}
 	}](t, body)
-	if len(changes.Items) != 4 || changes.Items[3].ResourceID != contact.ID || changes.Items[3].Op != "delete" {
-		t.Fatalf("expected book creation and one change per committed Contact mutation: %s", body)
+	if len(changes.Items) != 5 || changes.Items[4].ResourceID != contact.ID || changes.Items[4].Op != "delete" {
+		t.Fatalf("expected the starting Address Book, book creation and one change per committed Contact mutation: %s", body)
 	}
 	resp, body = doJSONReq(t, f.ti, "GET", path, nil, f.aliceCookie, nil)
 	assertAccountStatus(t, resp, body, 404, "not_found")

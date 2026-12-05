@@ -4,7 +4,6 @@ import (
 	"context"
 	"database/sql"
 	"errors"
-	"fmt"
 	"net/http"
 	"regexp"
 	"strconv"
@@ -169,7 +168,7 @@ func calendarEnd(start, startZone, end, zone, raw string) (string, string) {
 }
 
 func calendarETag(id string, version int64) string {
-	return fmt.Sprintf("%q", fmt.Sprintf("%s-%d", id, version))
+	return agenda.CollectionETag(id, version)
 }
 
 func calendarMatch(match, current string) error {
