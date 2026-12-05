@@ -41,7 +41,8 @@ func TestContactImportExport(t *testing.T) {
 	}
 	resp, body = doJSONReq(t, f.ti, "GET", addressBooksPath, nil, f.aliceCookie, nil)
 	assertAccountStatus(t, resp, body, 200, "")
-	if len(decodeIsolation[struct{ Items []any }](t, body).Items) != 0 {
+	// The Address Book the Workspace started with is still the only one.
+	if len(decodeIsolation[struct{ Items []any }](t, body).Items) != 1 {
 		t.Fatalf("preview created an Address Book: %s", body)
 	}
 

@@ -119,6 +119,11 @@ func (s *Service) provisionAccount(ctx context.Context, q *sqlcgen.Queries, work
 			return User{}, err
 		}
 	}
+	for _, provision := range s.provisioners {
+		if err := provision(ctx, q, workspace.ID); err != nil {
+			return User{}, err
+		}
+	}
 	return userFromInsertRow(row, workspace.ID), nil
 }
 

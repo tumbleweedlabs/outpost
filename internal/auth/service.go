@@ -80,11 +80,20 @@ type RateLimitedError struct {
 func (e *RateLimitedError) Error() string { return ErrRateLimited.Error() }
 func (e *RateLimitedError) Unwrap() error { return ErrRateLimited }
 
+// WorkspaceProvisioner gives a new Workspace one Pillar's starting data. It
+// runs once, inside the transaction that creates the account, so a failure
+// leaves no half-made account behind.
+type WorkspaceProvisioner func(ctx context.Context, q *sqlcgen.Queries, workspaceID string) error
+
 // Options configures the auth Service.
 type Options struct {
-	Store              *db.Store
-	Crypto             *crypto.Service
-	Drive              *drive.Service
+	Store  *db.Store
+	Crypto *crypto.Service
+	Drive  *drive.Service
+	// Provisioners run in order for every new Workspace, whichever way its
+	// account is created: first-run setup, an Admin creating a User,
+	// registration, or a first single sign-on.
+	Provisioners       []WorkspaceProvisioner
 	Clock              clock.Clock
 	Config             func() *config.Config
 	ReloadConfig       func(ctx context.Context) error
@@ -236,6 +245,7 @@ type Service struct {
 	store                *db.Store
 	crypto               *crypto.Service
 	drive                *drive.Service
+	provisioners         []WorkspaceProvisioner
 	clock                clock.Clock
 	cfgFn                func() *config.Config
 	reloadConfig         func(ctx context.Context) error
@@ -288,6 +298,7 @@ func NewService(opts Options) (*Service, error) {
 		store:              opts.Store,
 		crypto:             opts.Crypto,
 		drive:              opts.Drive,
+		provisioners:       opts.Provisioners,
 		clock:              clk,
 		cfgFn:              cfgFn,
 		reloadConfig:       opts.ReloadConfig,
