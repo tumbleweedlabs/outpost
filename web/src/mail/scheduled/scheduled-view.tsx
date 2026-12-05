@@ -1,6 +1,7 @@
 import { useQueryClient } from '@tanstack/react-query';
 import { CalendarClock, FileEdit, Send } from 'lucide-react';
 import { useState, type ReactNode } from 'react';
+import { PillarBar } from '../../shell/pillar-frame';
 import type { MailAccount } from '../api';
 import { outboxKey, sendNow, undoAndReopen } from '../outbox/outbox';
 import { formatScheduledTime } from '../time-presets';
@@ -110,6 +111,7 @@ export function ScheduledView({
   zone,
   search,
   mailboxes,
+  lead,
 }: {
   userID: string;
   accounts: MailAccount[];
@@ -118,6 +120,8 @@ export function ScheduledView({
   search?: ReactNode;
   /** On a phone, the way back to the mailboxes, at the start of the header. */
   mailboxes?: ReactNode;
+  /** Pillar bar lead shown when the sidebar is closed on desktop. */
+  lead?: ReactNode;
 }) {
   const query = useScheduledMessages(userID);
   const pages = query.data?.pages ?? [];
@@ -127,7 +131,8 @@ export function ScheduledView({
 
   return (
     <section className="mail-list-pane scheduled-pane" aria-label="Scheduled" data-testid="mail-scheduled-view">
-      <header className="mail-list-header">
+      <PillarBar className="mail-list-header">
+        {lead}
         {mailboxes}
         <div className="mail-list-title">
           <h2>Scheduled</h2>
@@ -136,7 +141,7 @@ export function ScheduledView({
           </span>
         </div>
         {search && <div className="mail-list-search-slot">{search}</div>}
-      </header>
+      </PillarBar>
       <div className="scheduled-scroll">
         {query.isPending ? (
           <div className="mail-list-empty" role="status">

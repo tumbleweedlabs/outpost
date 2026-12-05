@@ -6,7 +6,7 @@ import { requireData } from '../api/result';
 import type { components, operations } from '../api/schema';
 import type { MailAccount } from './api';
 import type { MailSelection } from './unified-nav';
-import { IconButton } from '../components/ui/icon-button';
+import { IconButton, Tip } from '../components/ui/icon-button';
 import { Popover } from '../components/ui/popover';
 import { HighlightedTextView } from '../drive/search';
 import { checkOnClick, keepTextOnShift, RowCheckbox, type RowSelection } from './triage';
@@ -190,7 +190,7 @@ export function MailSearchBox({ value, onChange }: { value: string; onChange: (v
       >
         <label htmlFor="pillar-filter" className="sr-only">Search mail</label>
         <div className="filter-field mail-search-field">
-          <Search aria-hidden="true" size={15} />
+          <Search aria-hidden="true" size={14} strokeWidth={1.75} />
           <input
             ref={input}
             id="pillar-filter"
@@ -208,17 +208,19 @@ export function MailSearchBox({ value, onChange }: { value: string; onChange: (v
             onChange={(event) => setText(event.currentTarget.value)}
           />
           {text && (
-            <button
-              type="button"
-              className="mail-search-clear"
-              aria-label="Clear search"
-              onClick={() => {
-                setText('');
-                input.current?.focus();
-              }}
-            >
-              <X size={14} aria-hidden="true" />
-            </button>
+            <Tip label="Clear search">
+              <button
+                type="button"
+                className="mail-search-clear"
+                aria-label="Clear search"
+                onClick={() => {
+                  setText('');
+                  input.current?.focus();
+                }}
+              >
+                <X size={14} strokeWidth={1.75} aria-hidden="true" />
+              </button>
+            </Tip>
           )}
         </div>
       </form>
@@ -284,7 +286,7 @@ export function MailActiveFilters({ value, onChange }: { value: string; onChange
             onClick={() => onChange(toggleOperator(value, operator))}
           >
             <span>{label}</span>
-            <X size={12} aria-hidden="true" />
+            <X size={12} strokeWidth={1.75} aria-hidden="true" />
           </button>
         </li>
       ))}
@@ -366,8 +368,8 @@ export function MailSearchResults({ search, scope = 'all', selectedID, checked, 
                     <bdi>{senderLabel(hit)}</bdi>
                   </span>
                   <span className="mail-row-meta">
-                    {hit.is_flagged && <Star size={13} className="mail-flag-icon" aria-label="Flagged" />}
-                    {hit.has_attachments && <Paperclip size={13} aria-label="Has attachment" />}
+                    {hit.is_flagged && <Star size={13} strokeWidth={1.75} className="mail-flag-icon" aria-label="Flagged" />}
+                    {hit.has_attachments && <Paperclip size={13} strokeWidth={1.75} aria-label="Has attachment" />}
                     <time dateTime={hit.received_at}>{formatShortDate(hit.received_at)}</time>
                   </span>
                 </span>
