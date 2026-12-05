@@ -1,7 +1,7 @@
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { admin, blockExternalRequests, driveMenuItem, expect, openAdminUser, post, regularUser, test } from './instance';
+import { admin, blockExternalRequests, driveMenuItem, expect, openAdminUser, openUserMenu, post, regularUser, test } from './instance';
 import { FakeS3Fixture } from './s3-fixture';
 import type { components } from '../src/api/schema';
 
@@ -53,7 +53,8 @@ test.describe('Workspace storage', () => {
       const folderLink = await reports.getAttribute('href');
       await reports.click();
       await expect(userPage.getByRole('cell', { name: 'Private report.txt', exact: true })).toBeVisible();
-      await expect(userPage.getByTestId('admin-nav')).toHaveCount(0);
+      await expect((await openUserMenu(userPage)).getByTestId('admin-nav')).toHaveCount(0);
+      await userPage.keyboard.press('Escape');
       await page.goto(folderLink!);
       await expect(page.getByText('This folder is no longer available.')).toBeVisible();
       expect(externalRequests).toEqual([]);

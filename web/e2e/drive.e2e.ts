@@ -1,7 +1,7 @@
 import { mkdir, readFile, readdir, rename, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { Locator, Page } from '@playwright/test';
-import { admin, driveMenuItem, expect, post, previewPDF, test } from './instance';
+import { admin, driveMenuItem, expect, openUserMenu, post, previewPDF, test } from './instance';
 import type { components } from '../src/api/schema';
 
 test.describe('Drive downloads', () => {
@@ -1223,6 +1223,8 @@ test.describe('Drive', () => {
     await page.keyboard.press('Escape');
     await expect(page.getByRole('button', { name: 'More', exact: true })).toBeFocused();
     await (await driveMenuItem(page, 'More', 'Copy to…')).click();
+    // The dialog takes focus as it opens; a key pressed before that lands on Cancel.
+    await expect(picker.getByRole('button', { name: 'Cancel' })).toBeFocused();
     await picker.getByRole('button', { name: 'Archive', exact: true }).focus();
     await page.keyboard.press('Enter');
     const confirm = picker.getByRole('button', { name: 'Copy here' });
@@ -1370,8 +1372,7 @@ test.describe('Drive', () => {
     });
     await hiddenFolder.dispatchEvent('drop', { dataTransfer: rejectedDrop });
     await expect(page.getByRole('complementary', { name: 'Activity and uploads' })).toHaveCount(0);
-    await page.getByTestId('profile-menu').click();
-    await page.getByRole('menuitem', { name: 'Activity & uploads' }).click();
+    await (await openUserMenu(page)).getByRole('menuitem', { name: 'Activity & uploads' }).click();
     await expect(page.getByText('No upload activity.', { exact: true })).toBeVisible();
     await page.getByRole('button', { name: 'Activity & Uploads', exact: true }).click();
     await expect(page.getByRole('complementary', { name: 'Activity and uploads' })).toHaveCount(0);

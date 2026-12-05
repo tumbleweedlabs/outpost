@@ -573,6 +573,19 @@ export async function profile(page: Page) {
   return response.json() as Promise<components['schemas']['UserProfileResponse']>;
 }
 
+/**
+ * Opens the User menu at the top right of the Workspace Header and returns
+ * its popup, to pick an item from:
+ *
+ *   await (await openUserMenu(page)).getByRole('menuitem', { name: 'Sign out' }).click();
+ */
+export async function openUserMenu(page: Page): Promise<Locator> {
+  await page.getByRole('button', { name: 'User menu', exact: true }).click();
+  const menu = page.getByRole('menu', { name: 'User menu', exact: true });
+  await expect(menu).toBeVisible();
+  return menu;
+}
+
 export async function driveMenuItem(page: Page, menu: string, name: string) {
   await page.getByRole('button', { name: menu, exact: true }).click();
   return page.getByRole('menuitem', { name, exact: true });

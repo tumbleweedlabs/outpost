@@ -1,0 +1,40 @@
+@reference "../styles.css";
+
+/*
+ * The header's height is --workspace-header-size and where it stops covering
+ * the page is --workspace-sticky-top (both set in styles.css). From 768px up
+ * the header stays at the top of the window; on a phone it scrolls away with
+ * the page.
+ */
+@layer components.shell {
+  .workspace-header {
+    grid-area: header;
+    position: sticky;
+    inset-block-start: 0;
+    z-index: 6;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 34rem) minmax(0, 1fr);
+    align-items: center;
+    gap: 0.75rem;
+    block-size: var(--workspace-header-size);
+    padding-inline: 0.75rem;
+    background: var(--bg-rail);
+    border-block-end: 1px solid var(--border-hairline);
+  }
+
+  .workspace-header-brand { @apply flex min-w-0 items-center gap-2; }
+  .workspace-header-search { @apply flex min-w-0 items-center; }
+  .workspace-header-actions { @apply flex min-w-0 items-center justify-end gap-1; }
+  .workspace-header-slot { @apply flex items-center gap-1; }
+  .workspace-header-slot:empty { display: none; }
+
+  @media (width < 768px) {
+    .workspace-header {
+      position: static;
+      grid-template-columns: minmax(0, 1fr) auto auto;
+      gap: 0.25rem;
+      padding-inline: 0.5rem;
+    }
+    .workspace-header .brand-label { display: none; }
+  }
+}

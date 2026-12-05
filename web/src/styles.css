@@ -12,9 +12,11 @@
  *
  * Shared rules stay in this file. A feature's rules live beside its module
  * (drive/drive.css, notes/notes.css, ...), are imported by that module, and
- * start with `@reference "../styles.css"` so `@apply` works there.
+ * start with `@reference "../styles.css"` so `@apply` works there. The
+ * Workspace Header, its slots, the User menu and the Navigation Rail are the
+ * `shell` feature (shell/*.css).
  */
-@layer components.shared, components.ui, components.mail, components.notes, components.drive, components.calendar, components.calendar-invitations, components.contacts, components.settings, components.admin, components.shares, components.admin-system, components.admin-jobs, components.admin-logs, components.admin-audit, components.admin-backups, components.admin-smtp, components.admin-notices, components.admin-connected;
+@layer components.shared, components.shell, components.ui, components.mail, components.notes, components.drive, components.calendar, components.calendar-invitations, components.contacts, components.settings, components.admin, components.shares, components.admin-system, components.admin-jobs, components.admin-logs, components.admin-audit, components.admin-backups, components.admin-smtp, components.admin-notices, components.admin-connected;
 
 @theme {
   --font-sans: "Inter Variable", system-ui, sans-serif;
@@ -43,10 +45,29 @@
   kbd { font: 500 0.6875rem/1.4 var(--font-mono); white-space: nowrap; }
 }
 
+@layer base {
+  :root {
+    /* The Workspace Header's height. */
+    --workspace-header-size: 3rem;
+    /* How much of the top of the window the header covers while the page
+       scrolls: what sticks below it starts here. Zero on a phone, where the
+       header scrolls away with the page. */
+    --workspace-sticky-top: var(--workspace-header-size);
+  }
+  /* Focus and in-page links land below the header, never under it. */
+  :root:has(.workspace-header) { scroll-padding-block-start: var(--workspace-sticky-top); }
+
+  @media (width < 768px) {
+    :root { --workspace-sticky-top: 0px; }
+  }
+}
+
 @layer components.shared {
+  /* The Workspace Header runs across the top; the Navigation Rail and the
+     page share the row below it (shell/workspace-header.css, shell/rail.css). */
   .workspace {
     display: grid;
-    grid-template-columns: auto minmax(0, 1fr);
+    grid-template: "header header" auto "rail main" minmax(0, 1fr) / auto minmax(0, 1fr);
     min-block-size: 100dvh;
   }
 
@@ -58,74 +79,21 @@
 
   .skip-link:focus { inset-block-start: 0.75rem; }
 
-  .rail {
-    @apply sticky top-0 flex flex-col gap-1 p-2;
-    inline-size: 11rem;
-    block-size: 100dvh;
-    background: var(--bg-rail);
-    border-inline-end: 1px solid var(--border-hairline);
-    overflow: auto;
-  }
-
-  .rail[data-expanded="false"] { inline-size: 3.5rem; }
-  .rail-brand { @apply mb-2 flex min-h-10 items-center gap-2 px-1; }
   .brand-mark {
     @apply grid size-8 shrink-0 place-items-center rounded-[0.58rem];
     background: var(--accent-soft);
     color: var(--accent-text);
   }
   .brand-label { @apply text-[0.9375rem] font-semibold tracking-tight; }
-  .rail-toggle { margin-inline-start: auto; }
-  .rail-pillars, .rail-settings { @apply grid gap-1; }
-  .rail-search {
-    margin-block-end: 0.65rem;
-    background: var(--bg-subtle);
-    border: 1px solid var(--border-hairline);
-  }
-  .rail-account { @apply mt-auto grid gap-2 pt-4; }
-
-  .rail-entry {
-    @apply relative flex min-h-9 min-w-0 items-center gap-2.5 rounded-md px-2.5 text-start font-medium;
-    color: var(--text-secondary);
-  }
-
-  .rail-entry > svg { flex: none; }
-  .rail-entry:hover, .icon-button:hover { background: var(--bg-hover); color: var(--text-primary); }
-  .rail-entry[aria-current="page"] {
-    background: var(--selection-bg);
-    color: var(--accent-text);
-    font-weight: 650;
-  }
-
-  .rail-entry[aria-current="page"]::before {
-    content: "";
-    position: absolute;
-    inset-block: 0.55rem;
-    inset-inline-start: 0;
-    border-inline-start: 2px solid currentColor;
-    border-radius: 1px;
-  }
-
-  .rail-key { margin-inline-start: auto; color: var(--text-muted); }
-  .profile-trigger { border-block-start: 1px solid var(--border-hairline); border-radius: 0 0 0.375rem 0.375rem; padding-block-start: 0.25rem; }
-  .profile-name { @apply truncate; }
-  .avatar {
-    @apply grid size-6 shrink-0 place-items-center rounded-full text-xs font-semibold;
-    background: var(--badge-bg);
-    color: var(--badge-text);
-  }
-
-  .rail[data-expanded="false"] .rail-brand { @apply flex-col px-0; }
-  .rail[data-expanded="false"] .rail-toggle { margin-inline: auto; }
-  .rail[data-expanded="false"] :is(.rail-label, .rail-key, .brand-label) { display: none; }
-  .rail[data-expanded="false"] .rail-entry { @apply justify-center px-0; }
 
   .icon-button {
     @apply inline-grid size-8 shrink-0 place-items-center rounded-md;
     color: var(--text-secondary);
   }
+  .icon-button:hover { background: var(--bg-hover); color: var(--text-primary); }
 
   .workspace-main {
+    grid-area: main;
     display: flex;
     min-inline-size: 0;
     flex-direction: column;
@@ -308,68 +276,14 @@
   @media (width < 768px) {
     /* The bottom tab bar's height: its top border, padding and 3rem entries. */
     :root { --tab-bar-size: calc(3.375rem + 1px + max(0.375rem, env(safe-area-inset-bottom))); }
-    .workspace { grid-template: "tools" auto "main" 1fr "pillars" auto / minmax(0, 1fr); }
-    .rail { display: contents; }
-    .rail-brand { grid-area: tools; justify-self: start; margin: 0; padding: 0.5rem; }
-    .rail[data-expanded="false"] .rail-brand { flex-direction: row; padding-inline: 0.5rem; }
-    .rail-toggle, .rail-brand .brand-label, .rail-search :is(.rail-label, .rail-key) { display: none; }
-    .rail-search {
-      grid-area: tools;
-      align-self: center;
-      justify-self: end;
-      inline-size: 2.625rem;
-      justify-content: center;
-      padding: 0;
-      margin-block: 0;
-      margin-inline-end: 8.625rem;
-    }
-    .rail-account {
-      grid-area: tools;
-      align-self: center;
-      justify-self: end;
-      display: flex;
-      align-items: center;
-      gap: 0.15rem;
-      padding: 0 0.5rem 0 0;
-      margin: 0;
-    }
-    .rail-settings { display: flex; gap: 0.15rem; }
-    .rail-account .rail-entry { inline-size: 2.5rem; justify-content: center; padding: 0; }
-    .rail-account :is(.rail-label, .rail-key) { display: none; }
-    .profile-trigger { border: 0; }
-    .rail-pillars {
-      grid-area: pillars;
-      position: sticky;
-      inset-block-end: 0;
-      z-index: 5;
-      grid-template-columns: repeat(5, minmax(0, 1fr));
-      gap: 0.25rem;
-      padding: 0.375rem 0.375rem max(0.375rem, env(safe-area-inset-bottom));
-      background: var(--bg-rail);
-      border-block-start: 1px solid var(--border-hairline);
-    }
-    .rail-pillars .rail-entry {
-      flex-direction: column;
-      justify-content: center;
-      gap: 0.2rem;
-      min-block-size: 3rem;
-      padding: 0.15rem;
-      font-size: 0.6875rem;
-    }
-    .rail-pillars .rail-entry[aria-current="page"]::before {
-      inset: 0 30% auto;
-      border-inline-start: 0;
-      border-block-start: 2px solid currentColor;
-    }
-    .rail[data-expanded="false"] .rail-pillars .rail-label { display: inline; }
-    .workspace-main { grid-area: main; border-block-start: 1px solid var(--border-hairline); }
+    .workspace { grid-template: "header" auto "main" 1fr "pillars" auto / minmax(0, 1fr); }
     .pillar-panes, .pillar-panes[data-sidebar="closed"] { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto 1fr; }
     .pillar-panes[data-sidebar="closed"] { grid-template-rows: 1fr; }
     .pillar-sidebar { border-inline-end: 0; border-block-end: 1px solid var(--border-hairline); }
   }
 
   @media (forced-colors: active) {
-    .rail-entry[aria-current="page"], .section-link { color: LinkText; }
+    .section-link { color: LinkText; }
     .work-surface, .dialog, .menu-popup { border: 1px solid CanvasText; }
   }
 
