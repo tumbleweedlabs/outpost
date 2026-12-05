@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from 'react';
 import { keyboardLayout, refreshKeyboardLayout } from './keyboard-layout';
 import {
   createShortcutMatcher,
+  destructiveShortcutActions,
   isScopeActive,
   keyboardStrokes,
   pillarScopeForPath,
@@ -72,7 +73,16 @@ export function createShortcutCoordinator<Id extends string = ShortcutActionId>(
       matcher.reset();
     },
     /** `strokes` is one key press: a stroke, or what `keyboardStrokes()` returned for it. */
-    dispatch(strokes: string | readonly string[], now: number, editing: boolean, beforeAction?: () => void): boolean {
+    dispatch(
+      strokes: string | readonly string[],
+      now: number,
+      editing: boolean,
+      beforeAction?: () => void,
+      options?: {
+        blockedActions?: ReadonlySet<Id>;
+        onActionDispatched?: (action: Id) => void;
+      },
+    ): boolean {
       if (editing) matcher.reset();
       const match = matcher.press(strokes, now);
       if (!match) return false;
@@ -80,14 +90,27 @@ export function createShortcutCoordinator<Id extends string = ShortcutActionId>(
         matcher.reset();
         return false;
       }
+      if ('action' in match && options?.blockedActions?.has(match.action)) {
+        beforeAction?.();
+        return false;
+      }
       beforeAction?.();
-      if ('action' in match) handlers.get(match.action)?.(match.action);
+      if ('action' in match) {
+        handlers.get(match.action)?.(match.action);
+        options?.onActionDispatched?.(match.action);
+      }
       return true;
     },
   };
 }
 
+interface ShortcutGuard {
+  blockedActions: ReadonlySet<ShortcutActionId>;
+  onAction: (action: ShortcutActionId) => void;
+}
+
 const globalCoordinator = createShortcutCoordinator<ShortcutActionId>();
+let activeShortcutGuard: ShortcutGuard | null = null;
 let nextOrder = 0;
 
 function onGlobalKeyDown(event: KeyboardEvent) {
@@ -104,7 +127,50 @@ function onGlobalKeyDown(event: KeyboardEvent) {
     globalCoordinator.reset();
     return;
   }
-  globalCoordinator.dispatch(strokes, performance.now(), editing, () => event.preventDefault());
+  const guard = activeShortcutGuard;
+  globalCoordinator.dispatch(
+    strokes,
+    performance.now(),
+    editing,
+    () => event.preventDefault(),
+    guard ? { blockedActions: guard.blockedActions, onActionDispatched: guard.onAction } : undefined,
+  );
+}
+
+/**
+ * Guards live shortcuts while the non-modal `?` shortcut card is open:
+ * blocks destructive single-key mutations (including direct Delete/Backspace
+ * list handlers in Drive, Notes and Calendar) and notifies `onSafeAction`
+ * whenever a safe shortcut executes so the card can close immediately.
+ */
+export function useShortcutCardGuard(active: boolean, onSafeAction: (action: ShortcutActionId) => void) {
+  const onSafeActionRef = useRef(onSafeAction);
+  useEffect(() => {
+    onSafeActionRef.current = onSafeAction;
+  }, [onSafeAction]);
+
+  useEffect(() => {
+    if (!active) return;
+    const guard: ShortcutGuard = {
+      blockedActions: destructiveShortcutActions,
+      onAction: (action) => onSafeActionRef.current(action),
+    };
+    activeShortcutGuard = guard;
+    const blockDirectDelete = (event: KeyboardEvent) => {
+      if (event.isComposing || isEditingTarget(event.composedPath()[0])) return;
+      if (document.querySelector('.dialog[data-open], dialog[open]')) return;
+      const isDelete = event.key === 'Delete' && !event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey;
+      const isBackspace = event.key === 'Backspace' && !event.ctrlKey && !event.altKey && !event.shiftKey;
+      if (!isDelete && !isBackspace) return;
+      event.preventDefault();
+      event.stopPropagation();
+    };
+    window.addEventListener('keydown', blockDirectDelete, true);
+    return () => {
+      window.removeEventListener('keydown', blockDirectDelete, true);
+      if (activeShortcutGuard === guard) activeShortcutGuard = null;
+    };
+  }, [active]);
 }
 
 function resetGlobalCoordinator() {

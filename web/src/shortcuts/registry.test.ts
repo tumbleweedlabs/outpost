@@ -2,7 +2,9 @@ import { describe, expect, it } from 'vitest';
 import {
   bindingConflicts,
   configuredShortcuts,
+  contextualShortcutGroups,
   createShortcutMatcher,
+  destructiveShortcutActions,
   keyboardStrokes,
   parseBinding,
   pillarScopeForPath,
@@ -395,5 +397,89 @@ describe('Pillar navigation shortcuts', () => {
     expect(shortcutLabel('q n', false)).toBe('Q N');
     expect(shortcutLabel('mod++', false)).toBe('Ctrl++');
     expect(shortcutLabel('?', false)).toBe('?');
+  });
+});
+
+describe('contextual ? shortcut card', () => {
+  it('shows Global/Navigation shortcuts plus only the active Pillar', () => {
+    const mailGroups = contextualShortcutGroups(shortcuts, 'Email');
+    expect(mailGroups.map((g) => g.title)).toEqual(['Mail', 'Global', 'Navigation']);
+    expect(mailGroups[0]!.entries.some((e) => e.id === 'email.compose')).toBe(true);
+    expect(mailGroups[0]!.entries.every((e) => e.scope === 'Email')).toBe(true);
+    expect(mailGroups.flatMap((g) => g.entries).some((e) => e.scope === 'Drive' || e.scope === 'Calendar' || e.scope === 'Notes' || e.scope === 'Contacts')).toBe(false);
+
+    const driveGroups = contextualShortcutGroups(shortcuts, 'Drive');
+    expect(driveGroups.map((g) => g.title)).toEqual(['Drive', 'Global', 'Navigation']);
+    expect(driveGroups[0]!.entries.some((e) => e.id === 'drive.details')).toBe(true);
+    expect(driveGroups.flatMap((g) => g.entries).some((e) => e.scope === 'Email' || e.scope === 'Calendar')).toBe(false);
+
+    const settingsGroups = contextualShortcutGroups(shortcuts, null);
+    expect(settingsGroups.map((g) => g.title)).toEqual(['Global', 'Navigation']);
+    expect(settingsGroups[0]!.entries.some((e) => e.id === 'shell.focusFilter')).toBe(true);
+    expect(settingsGroups[1]!.entries.some((e) => e.id === 'nav.settings')).toBe(true);
+    expect(settingsGroups.flatMap((g) => g.entries).some((e) => e.scope === 'Email' || e.scope === 'Drive')).toBe(false);
+  });
+
+  it('blocks destructive single-key actions while firing safe shortcuts and reporting execution', () => {
+    const coordinator = createShortcutCoordinator();
+    const fired: ShortcutActionId[] = [];
+    const completed: ShortcutActionId[] = [];
+    let prevented = 0;
+
+    const unregEmail = coordinator.register({
+      order: 1,
+      definitions: shortcuts,
+      activePillar: 'Email',
+      onAction: (action) => fired.push(action),
+    });
+
+    const guard = {
+      blockedActions: destructiveShortcutActions,
+      onActionDispatched: (action: ShortcutActionId) => completed.push(action),
+    };
+
+    // Destructive actions (# trash, e archive) are blocked and never notify completion.
+    expect(coordinator.dispatch('#', 0, false, () => { prevented++; }, guard)).toBe(false);
+    expect(coordinator.dispatch('e', 10, false, () => { prevented++; }, guard)).toBe(false);
+    expect(fired).toEqual([]);
+    expect(completed).toEqual([]);
+    expect(prevented).toBe(2);
+
+    // Safe shortcuts fire immediately and report completion so the card can close.
+    expect(coordinator.dispatch('alt+shift+d', 20, false, () => { prevented++; }, guard)).toBe(true);
+    expect(fired).toEqual(['nav.drive']);
+    expect(completed).toEqual(['nav.drive']);
+
+    unregEmail();
+
+    // Calendar Delete is blocked too while safe view shortcuts run.
+    const unregCalendar = coordinator.register({
+      order: 2,
+      definitions: shortcuts,
+      activePillar: 'Calendar',
+      onAction: (action) => fired.push(action),
+    });
+    expect(coordinator.dispatch('delete', 30, false, () => { prevented++; }, guard)).toBe(false);
+    expect(fired).toEqual(['nav.drive']);
+    expect(completed).toEqual(['nav.drive']);
+
+    expect(coordinator.dispatch('d', 40, false, () => { prevented++; }, guard)).toBe(true);
+    expect(fired).toEqual(['nav.drive', 'calendar.day']);
+    expect(completed).toEqual(['nav.drive', 'calendar.day']);
+    unregCalendar();
+
+    // Pending first key of a two-key sequence does not trigger completion until the second key lands.
+    const unregSeq = coordinator.register({
+      order: 3,
+      definitions: sequenceShortcuts,
+      activePillar: 'Drive',
+      onAction: (action) => fired.push(action),
+    });
+    expect(coordinator.dispatch('g', 50, false, () => { prevented++; }, guard)).toBe(true);
+    expect(completed).toEqual(['nav.drive', 'calendar.day']);
+    expect(coordinator.dispatch('n', 100, false, () => { prevented++; }, guard)).toBe(true);
+    expect(fired).toEqual(['nav.drive', 'calendar.day', 'nav.notes']);
+    expect(completed).toEqual(['nav.drive', 'calendar.day', 'nav.notes']);
+    unregSeq();
   });
 });

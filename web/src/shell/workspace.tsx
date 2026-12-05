@@ -21,11 +21,12 @@ import { WorkspaceStorageNotice } from '../settings/storage';
 import { configuredShortcuts, shortcutBinding, type ShortcutActionId } from '../shortcuts/registry';
 import { useShortcuts } from '../shortcuts/use-shortcuts';
 import { ToastHost } from '../components/ui/toast';
-import { CommandPalette, ShortcutGuide, type PaletteEntry } from './overlays';
+import { CommandPalette, type PaletteEntry } from './overlays';
 import { settingsControls, settingsSearchText, settingsSection, settingsSections } from '../settings/sections';
 import { pillars } from './pillars';
 import { Rail } from './rail';
 import { ShellShortcutActions, ShellShortcuts } from './shortcut-actions';
+import { ShortcutCard } from './shortcut-card';
 import { useShellState } from './state';
 import { WorkspaceHeader } from './workspace-header';
 import type { components } from '../api/schema';
@@ -64,6 +65,9 @@ function WorkspaceChrome({ user }: { user: User }) {
   const sidebarOpen = useShellState((s) => s.sidebarOpen);
   const overlay = useShellState((s) => s.overlay);
   const setOverlay = useShellState((s) => s.setOverlay);
+  const shortcutCardOpen = useShellState((s) => s.shortcutCardOpen);
+  const setShortcutCardOpen = useShellState((s) => s.setShortcutCardOpen);
+  const toggleShortcutCard = useShellState((s) => s.toggleShortcutCard);
   const setSidebarOpen = useShellState((s) => s.setSidebarOpen);
   const toggleRail = useShellState((s) => s.toggleRail);
   const titleUnreadCount = useMailShellSlots((s) => s.titleUnreadCount);
@@ -77,8 +81,9 @@ function WorkspaceChrome({ user }: { user: User }) {
   }, [currentPillar, path, titleUnreadCount]);
   useEffect(() => () => {
     setOverlay(null);
+    setShortcutCardOpen(false);
     useMailShellSlots.getState().resetMailShellSlots();
-  }, [setOverlay]);
+  }, [setOverlay, setShortcutCardOpen]);
 
   const onAction = useCallback((action: ShortcutActionId) => {
     const target = pillars.find((pillar) => pillar.action === action);
@@ -88,7 +93,7 @@ function WorkspaceChrome({ user }: { user: User }) {
     }
     switch (action) {
       case 'palette.open': setOverlay('palette'); break;
-      case 'shell.cheatSheet': setOverlay('shortcuts'); break;
+      case 'shell.cheatSheet': toggleShortcutCard(); break;
       case 'shell.toggleRail': toggleRail(); break;
       case 'shell.toggleSidebar': if (currentPillar) setSidebarOpen(!sidebarOpen); break;
       case 'shell.focusFilter':
@@ -100,7 +105,7 @@ function WorkspaceChrome({ user }: { user: User }) {
         break;
       case 'nav.settings': void navigate({ to: '/settings' }); break;
     }
-  }, [currentPillar, navigate, setOverlay, setSidebarOpen, sidebarOpen, toggleRail]);
+  }, [currentPillar, navigate, setOverlay, setSidebarOpen, sidebarOpen, toggleRail, toggleShortcutCard]);
   const shellShortcuts = useMemo(() => shortcuts.filter(({ scope }) => scope !== 'Drive' && scope !== 'Calendar'), [shortcuts]);
   // Calendar shares one matcher with the shell so chords like G D take
   // precedence over a single D when the prefix is active.
@@ -167,7 +172,7 @@ function WorkspaceChrome({ user }: { user: User }) {
   }
   entries.push(
     { id: 'rail', label: 'Toggle navigation rail', icon: Pin, kind: 'command', binding: shortcutBinding('shell.toggleRail', shortcuts), run: () => toggleRail() },
-    { id: 'shortcuts', label: 'Keyboard shortcuts', icon: Keyboard, kind: 'command', binding: shortcutBinding('shell.cheatSheet', shortcuts), run: () => setOverlay('shortcuts') },
+    { id: 'shortcuts', label: 'Keyboard shortcuts', icon: Keyboard, kind: 'command', binding: shortcutBinding('shell.cheatSheet', shortcuts), run: () => setShortcutCardOpen(true) },
   );
 
   return (
@@ -204,7 +209,7 @@ function WorkspaceChrome({ user }: { user: User }) {
             canSearchCalendar={!!capabilities?.features.calendar} canSearchMail={!!capabilities?.features.mail} calendarTimezone={prefs?.calendar_timezone}
             scope={currentPillar?.path === '/mail' ? 'mail' : undefined} close={() => setOverlay(null)} />}
           <ToastHost shortcuts={shortcuts} />
-          {overlay === 'shortcuts' && <ShortcutGuide shortcuts={shortcuts} close={() => setOverlay(null)} />}
+          {shortcutCardOpen && <ShortcutCard shortcuts={shortcuts} path={path} close={() => setShortcutCardOpen(false)} />}
         </div>
       </DriveUploads>
     </StepUpProvider>

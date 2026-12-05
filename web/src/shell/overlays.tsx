@@ -14,7 +14,7 @@ import { isIndexing } from '../drive/listing';
 import { HighlightedTextView, searchDriveRequest, type HighlightedText } from '../drive/search';
 import { isMarkdownFile, isPathInNoteFolders, useNoteFolders } from '../notes/api';
 import { searchNotesRequest } from '../notes/search';
-import { shortcutLabel, type ShortcutDefinition } from '../shortcuts/registry';
+import { shortcutLabel } from '../shortcuts/registry';
 
 export interface PaletteEntry {
   id: string;
@@ -266,47 +266,5 @@ function PaletteOption({ entry }: { entry: PaletteEntry }) {
       </span>
       {entry.binding ? <kbd>{shortcutLabel(entry.binding)}</kbd> : <Kind size={14} aria-hidden="true" />}
     </Combobox.Item>
-  );
-}
-
-export function ShortcutGuide({ close, shortcuts }: { close: () => void; shortcuts: readonly ShortcutDefinition[] }) {
-  const groups = ['Global', 'Shell', 'Navigation', 'Drive', 'Calendar', 'Contacts'] as const;
-  // Keys a focused row handles itself, so they are not in the registry.
-  const fixed: Partial<Record<(typeof groups)[number], { label: string; key: string }[]>> = {
-    Drive: [
-      { label: 'Move between files', key: '↑ ↓ ← →' },
-      { label: 'Extend the selection', key: 'Shift+↑ ↓' },
-      { label: 'Open the focused item', key: 'Enter' },
-      { label: 'Preview the focused file', key: 'Space' },
-      { label: 'Select all', key: shortcutLabel('mod+a') },
-      { label: 'Rename', key: 'F2' },
-      { label: 'Move to Trash', key: 'Delete' },
-    ],
-    Contacts: [{ label: 'Open the focused contact', key: 'Enter' }],
-  };
-  return (
-    <Dialog title="Keyboard shortcuts" testID="shortcut-guide" close={close}>
-      <div className="shortcut-groups">
-        {groups.map((scope) => (
-          <section key={scope}>
-            <h3>{scope}</h3>
-            <dl>
-              {shortcuts.filter((entry) => entry.scope === scope).map((entry) => (
-                <div className="shortcut-row" key={entry.id}>
-                  <dt>{entry.label}</dt>
-                  <dd><kbd>{shortcutLabel(entry.binding)}</kbd></dd>
-                </div>
-              ))}
-              {fixed[scope]?.map(({ label, key }) => (
-                <div className="shortcut-row" key={key}>
-                  <dt>{label}</dt>
-                  <dd><kbd>{key}</kbd></dd>
-                </div>
-              ))}
-            </dl>
-          </section>
-        ))}
-      </div>
-    </Dialog>
   );
 }
