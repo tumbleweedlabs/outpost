@@ -1,4 +1,4 @@
-package auth
+package settings
 
 import (
 	"context"
@@ -71,11 +71,11 @@ func (s *Service) MyStorageUsage(ctx context.Context, workspaceID string) (Stora
 
 func (s *Service) UserStorageUsage(ctx context.Context, userID string) (AdminStorageUsage, error) {
 	q := s.store.Queries()
-	user, err := findAccount(ctx, q, userID)
+	workspaceID, err := findWorkspaceIDByUserID(ctx, q, userID)
 	if err != nil {
 		return AdminStorageUsage{}, err
 	}
-	return s.workspaceUsage(ctx, q, user.WorkspaceID, false)
+	return s.workspaceUsage(ctx, q, workspaceID, false)
 }
 
 func (s *Service) workspaceUsage(ctx context.Context, q *sqlcgen.Queries, workspaceID string, showFolders bool) (AdminStorageUsage, error) {
@@ -133,7 +133,7 @@ func (s *Service) InstanceStorageUsage(ctx context.Context) (InstanceStorageUsag
 
 func (s *Service) UpdateDefaultStorageThreshold(ctx context.Context, p *authctx.Principal, threshold int64, clientIP string) (DefaultStorageThreshold, error) {
 	if s.applyConfig == nil {
-		return DefaultStorageThreshold{}, errors.New("auth: runtime configuration updates are unavailable")
+		return DefaultStorageThreshold{}, errors.New("settings: runtime configuration updates are unavailable")
 	}
 	next, err := s.saveDefaultStorageThreshold(ctx, p, threshold, clientIP)
 	if err != nil {
@@ -149,7 +149,7 @@ func (s *Service) saveDefaultStorageThreshold(ctx context.Context, p *authctx.Pr
 	value := strconv.FormatInt(threshold, 10)
 	var next *config.Config
 	err := s.store.WriteTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
-		if err := s.AuthorizeMutation(ctx, q, p, true, true); err != nil {
+		if err := s.authorizeMutation(ctx, q, p, true, true); err != nil {
 			return err
 		}
 		var err error
@@ -185,14 +185,14 @@ func (s *Service) UpdateUserStorageThreshold(ctx context.Context, p *authctx.Pri
 	var change wsync.Change
 	var usage AdminStorageUsage
 	err := s.store.WriteTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
-		if err := s.AuthorizeMutation(ctx, q, p, true, true); err != nil {
+		if err := s.authorizeMutation(ctx, q, p, true, true); err != nil {
 			return err
 		}
-		user, err := findAccount(ctx, q, userID)
+		workspaceID, err := findWorkspaceIDByUserID(ctx, q, userID)
 		if err != nil {
 			return err
 		}
-		slug, err := q.GetDriveStorageSlug(ctx, user.WorkspaceID)
+		slug, err := q.GetDriveStorageSlug(ctx, workspaceID)
 		if err != nil {
 			return err
 		}
@@ -200,24 +200,24 @@ func (s *Service) UpdateUserStorageThreshold(ctx context.Context, p *authctx.Pri
 			return fmt.Errorf("%w: Workspace storage threshold", config.ErrSettingLocked)
 		}
 		if err := q.SetWorkspaceStorageThreshold(ctx, sqlcgen.SetWorkspaceStorageThresholdParams{
-			ID: user.WorkspaceID, StorageThresholdBytes: sql.NullInt64{Int64: threshold, Valid: threshold >= 0},
+			ID: workspaceID, StorageThresholdBytes: sql.NullInt64{Int64: threshold, Valid: threshold >= 0},
 		}); err != nil {
 			return err
 		}
-		usage, err = s.workspaceUsage(ctx, q, user.WorkspaceID, false)
+		usage, err = s.workspaceUsage(ctx, q, workspaceID, false)
 		if err != nil {
 			return err
 		}
 		change, err = wsync.AppendChangeTx(ctx, q, s.clock, wsync.AppendInput{
-			WorkspaceID: user.WorkspaceID, Pillar: "drive", ResourceType: "storage_usage",
-			ResourceID: user.WorkspaceID, Op: wsync.OpUpsert,
+			WorkspaceID: workspaceID, Pillar: "drive", ResourceType: "storage_usage",
+			ResourceID: workspaceID, Op: wsync.OpUpsert,
 		})
 		if err != nil {
 			return err
 		}
 		return insertAuditLog(ctx, q, db.FormatTime(s.clock.Now()), auditEntry{
 			ActorType: "user", ActorID: p.UserID, ClientIP: clientIP,
-			Action: "admin.workspace_storage_threshold_updated", TargetType: "workspace", TargetID: user.WorkspaceID,
+			Action: "admin.workspace_storage_threshold_updated", TargetType: "workspace", TargetID: workspaceID,
 		})
 	})
 	if err == nil && s.onWorkspaceChange != nil {

@@ -58,13 +58,13 @@ func runDriveMutation(ctx context.Context, deps Dependencies, req drive.S3Mutati
 		return nil, err
 	}
 	if req.Action == drive.S3Rename || req.Action == drive.S3Move {
-		accounts, err := availableAuth(deps)
+		settingsSvc, err := availableSettings(deps)
 		if err != nil {
 			return nil, err
 		}
-		prefs, err := accounts.Preferences(ctx, principal.WorkspaceID)
+		prefs, err := settingsSvc.Preferences(ctx, principal.WorkspaceID)
 		if err != nil {
-			return nil, mapAuthError(ctx, deps.Logger, err)
+			return nil, mapSettingsError(ctx, deps.Logger, err)
 		}
 		req.UpdateLinks = prefs.NotesAutoUpdateLinks
 	}

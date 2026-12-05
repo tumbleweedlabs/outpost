@@ -10,11 +10,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/tumbleweedlabs/outpost/internal/auth"
 	"github.com/tumbleweedlabs/outpost/internal/db"
 	"github.com/tumbleweedlabs/outpost/internal/mail"
 	"github.com/tumbleweedlabs/outpost/internal/mail/fakemail"
 	"github.com/tumbleweedlabs/outpost/internal/outbound"
+	"github.com/tumbleweedlabs/outpost/internal/settings"
 	"github.com/tumbleweedlabs/outpost/internal/testutil"
 )
 
@@ -24,7 +24,7 @@ func (f composeFixture) setUndoDelay(t *testing.T, seconds int) {
 	const path = "/api/v1/me/preferences"
 	resp, raw := doJSONReq(t, f.ti, http.MethodGet, path, nil, f.aliceCookie, nil)
 	assertAccountStatus(t, resp, raw, http.StatusOK, "")
-	prefs := decodeIsolation[auth.Preferences](t, raw)
+	prefs := decodeIsolation[settings.Preferences](t, raw)
 	resp, raw = doJSONReq(t, f.ti, http.MethodPatch, path, map[string]any{"mail_undo_send_seconds": seconds},
 		f.aliceCookie, f.headers("If-Match", prefs.ETag))
 	assertAccountStatus(t, resp, raw, http.StatusOK, "")

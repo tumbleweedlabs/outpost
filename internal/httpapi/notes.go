@@ -217,9 +217,13 @@ func registerNotes(api huma.API, deps Dependencies) {
 			if err != nil {
 				return nil, mapNoteError(ctx, deps, err)
 			}
-			prefs, err := accounts.Preferences(ctx, principal.WorkspaceID)
+			settingsSvc, err := availableSettings(deps)
 			if err != nil {
-				return nil, mapAuthError(ctx, deps.Logger, err)
+				return nil, err
+			}
+			prefs, err := settingsSvc.Preferences(ctx, principal.WorkspaceID)
+			if err != nil {
+				return nil, mapSettingsError(ctx, deps.Logger, err)
 			}
 			options.Template = drive.NoteTemplate{ID: input.Body.TemplateID, FolderID: prefs.NotesTemplatesFolderID, At: now}
 		}
@@ -311,9 +315,13 @@ func registerNotes(api huma.API, deps Dependencies) {
 			p.RequestID = logging.RequestIDFromContext(ctx)
 			return nil, p
 		}
-		prefs, err := accounts.Preferences(ctx, principal.WorkspaceID)
+		settingsSvc, err := availableSettings(deps)
 		if err != nil {
-			return nil, mapAuthError(ctx, deps.Logger, err)
+			return nil, err
+		}
+		prefs, err := settingsSvc.Preferences(ctx, principal.WorkspaceID)
+		if err != nil {
+			return nil, mapSettingsError(ctx, deps.Logger, err)
 		}
 		result, err := svc.RenameNote(ctx, principal.WorkspaceID, input.ID, input.Body.Name, input.IfMatch, prefs.NotesAutoUpdateLinks,
 			func(ctx context.Context, q *sqlcgen.Queries) error {

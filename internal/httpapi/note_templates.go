@@ -60,9 +60,13 @@ func registerToday(api huma.API, deps Dependencies) {
 		if err != nil {
 			return nil, mapNoteError(ctx, deps, err)
 		}
-		prefs, err := accounts.Preferences(ctx, p.WorkspaceID)
+		settingsSvc, err := availableSettings(deps)
 		if err != nil {
-			return nil, mapAuthError(ctx, deps.Logger, err)
+			return nil, err
+		}
+		prefs, err := settingsSvc.Preferences(ctx, p.WorkspaceID)
+		if err != nil {
+			return nil, mapSettingsError(ctx, deps.Logger, err)
 		}
 		template := drive.NoteTemplate{ID: prefs.NotesDailyTemplateID, FolderID: prefs.NotesTemplatesFolderID, At: now}
 		doc, err := svc.OpenTodayNote(ctx, p.WorkspaceID, prefs.NotesDailyFolderID, template,
@@ -87,17 +91,17 @@ func registerInsertTemplate(api huma.API, deps Dependencies) {
 		if err != nil {
 			return nil, err
 		}
-		accounts, err := availableAuth(deps)
-		if err != nil {
-			return nil, err
-		}
 		now, err := noteLocalTime(deps.Clock.Now(), input.Body.TimeZone)
 		if err != nil {
 			return nil, mapNoteError(ctx, deps, err)
 		}
-		prefs, err := accounts.Preferences(ctx, p.WorkspaceID)
+		settingsSvc, err := availableSettings(deps)
 		if err != nil {
-			return nil, mapAuthError(ctx, deps.Logger, err)
+			return nil, err
+		}
+		prefs, err := settingsSvc.Preferences(ctx, p.WorkspaceID)
+		if err != nil {
+			return nil, mapSettingsError(ctx, deps.Logger, err)
 		}
 		content, err := svc.RenderNoteTemplate(ctx, p.WorkspaceID, input.ID, drive.NoteTemplate{
 			ID: input.Body.TemplateID, FolderID: prefs.NotesTemplatesFolderID, At: now,

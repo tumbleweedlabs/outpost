@@ -1,4 +1,4 @@
-package auth
+package settings
 
 import (
 	"context"
@@ -44,7 +44,7 @@ type storageWarningEmailProgress struct {
 // storage threshold warning emails asynchronously without blocking uploads.
 func (s *Service) RegisterStorageWarningJobs(mgr *jobs.Manager) error {
 	if mgr == nil {
-		return errors.New("auth: jobs manager is required for storage warnings")
+		return errors.New("settings: jobs manager is required for storage warnings")
 	}
 	if err := mgr.Register(JobKindStorageWarningEmail, jobs.PoolIO, s.handleStorageWarningEmailJob); err != nil {
 		return err
