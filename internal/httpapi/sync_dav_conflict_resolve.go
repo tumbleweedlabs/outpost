@@ -105,7 +105,11 @@ func registerConflictResolutions(api huma.API, deps Dependencies) {
 		if err != nil {
 			return nil, calendarFieldsError(err)
 		}
-		created, err := createCalendarEventTx(ctx, deps, q, p.WorkspaceID, target, eventID, "", payload)
+		calSvc, err := requireCalendarService(deps)
+		if err != nil {
+			return nil, calendarError(ctx, deps, err)
+		}
+		created, err := calSvc.InsertEventTx(ctx, q, calendar.OriginImport(), p.WorkspaceID, target, eventID, "", payload)
 		if err != nil {
 			return nil, calendarError(ctx, deps, err)
 		}
@@ -215,14 +219,17 @@ func overwriteRemote(ctx context.Context, deps Dependencies, q *sqlcgen.Queries,
 			return err
 		}
 	}
+	calSvc, err := requireCalendarService(deps)
+	if err != nil {
+		return err
+	}
 	// The local writes below must not queue uploads of their own: the one
 	// upload is queued explicitly against the member and version the conflict
 	// shows.
-	local := withoutDAVPush(ctx)
 	push := sqlcgen.UpsertDAVPushParams{Href: row.Href, BaseEtag: etag, Op: row.LocalOp, Ical: row.LocalIcal, Summary: row.Summary, EventID: row.EventID}
 	if row.LocalOp == pushDelete {
 		if event.ID != "" {
-			if err := deleteCalendarEventTx(local, deps, q, event); err != nil {
+			if err := calSvc.DeleteEventTx(ctx, q, calendar.OriginProviderMirror(), event); err != nil {
 				return err
 			}
 			push.EventID, push.Ical, push.Summary = event.ID, event.Ical, event.Summary
@@ -237,13 +244,13 @@ func overwriteRemote(ctx context.Context, deps Dependencies, q *sqlcgen.Queries,
 		return calendarFieldsError(err)
 	}
 	if event.ID != "" {
-		event, err = replaceCalendarEventTx(local, deps, q, event, calendarID, payload)
+		event, err = calSvc.ReplaceEventTx(ctx, q, calendar.OriginProviderMirror(), event, calendarID, payload)
 	} else {
 		var eventID string
 		if eventID, err = id.New(id.PrefixEvent); err != nil {
 			return err
 		}
-		event, err = createCalendarEventTx(local, deps, q, row.WorkspaceID, calendarID, eventID, "", payload)
+		event, err = calSvc.InsertEventTx(ctx, q, calendar.OriginProviderMirror(), row.WorkspaceID, calendarID, eventID, "", payload)
 	}
 	if err != nil {
 		return err

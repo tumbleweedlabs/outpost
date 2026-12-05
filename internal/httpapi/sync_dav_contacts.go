@@ -233,7 +233,7 @@ func removeSyncedCard(ctx context.Context, deps Dependencies, q *sqlcgen.Queries
 		if err != nil {
 			return err
 		}
-		return deleteContactGroupRow(ctx, deps, q, group)
+		return deleteContactGroupRowWithPush(ctx, deps, q, group, false)
 	}
 	person, err := q.GetContact(ctx, sqlcgen.GetContactParams{WorkspaceID: workspace, ID: localID})
 	if errors.Is(err, sql.ErrNoRows) {
@@ -242,7 +242,7 @@ func removeSyncedCard(ctx context.Context, deps Dependencies, q *sqlcgen.Queries
 	if err != nil {
 		return err
 	}
-	return deleteContactRow(ctx, deps, q, person)
+	return deleteContactRowWithPush(ctx, deps, q, person, false)
 }
 
 // applyRemoteCard mirrors one fetched card. It returns false when the card
@@ -301,13 +301,13 @@ func applyRemoteCard(ctx context.Context, deps Dependencies, q *sqlcgen.Queries,
 	}
 	// A card that switched between a person and a group replaces the old row.
 	if entry.Group && person.ID != "" {
-		if err := deleteContactRow(ctx, deps, q, person); err != nil {
+		if err := deleteContactRowWithPush(ctx, deps, q, person, false); err != nil {
 			return false, err
 		}
 		person = sqlcgen.Contact{}
 	}
 	if !entry.Group && group.ID != "" {
-		if err := deleteContactGroupRow(ctx, deps, q, group); err != nil {
+		if err := deleteContactGroupRowWithPush(ctx, deps, q, group, false); err != nil {
 			return false, err
 		}
 		group = sqlcgen.ContactGroup{}
@@ -332,7 +332,7 @@ func applyRemoteCard(ctx context.Context, deps Dependencies, q *sqlcgen.Queries,
 		if err != nil {
 			return false, err
 		}
-		person, err = insertContactCard(ctx, deps, q, workspace, bookID, contactID, entry.UID, "", entry.Card)
+		person, err = insertContactCardWithPush(ctx, deps, q, workspace, bookID, contactID, entry.UID, "", entry.Card, false)
 		if err != nil {
 			return false, err
 		}
@@ -344,7 +344,7 @@ func applyRemoteCard(ctx context.Context, deps Dependencies, q *sqlcgen.Queries,
 				entry = kept
 			}
 		}
-		if person, err = replaceContactCard(ctx, deps, q, person, entry.Card); err != nil {
+		if person, err = replaceContactCardWithPush(ctx, deps, q, person, entry.Card, false); err != nil {
 			return false, err
 		}
 	}
@@ -360,7 +360,7 @@ func upsertSyncedGroup(ctx context.Context, deps Dependencies, q *sqlcgen.Querie
 		if err != nil {
 			return current, err
 		}
-		return insertContactGroupCard(ctx, deps, q, workspace, bookID, groupID, "", card, projected)
+		return insertContactGroupCardWithPush(ctx, deps, q, workspace, bookID, groupID, "", card, projected, false)
 	}
 	if current.Card == card {
 		return current, nil
@@ -369,15 +369,13 @@ func upsertSyncedGroup(ctx context.Context, deps Dependencies, q *sqlcgen.Querie
 	if err != nil {
 		before = contacts.GroupCard{}
 	}
-	return persistContactGroupUpdate(ctx, deps, q, current, projected.Name, card,
-		memberDifference(projected.MemberUIDs, before.MemberUIDs), memberDifference(before.MemberUIDs, projected.MemberUIDs))
+	return persistContactGroupUpdateWithPush(ctx, deps, q, current, projected.Name, card,
+		memberDifference(projected.MemberUIDs, before.MemberUIDs), memberDifference(before.MemberUIDs, projected.MemberUIDs), false)
 }
 
 // disconnectSyncedAddressBook keeps a mirrored Address Book as an ordinary
 // writable one, or removes it with its Contacts and Contact Groups.
 func disconnectSyncedAddressBook(ctx context.Context, deps Dependencies, q *sqlcgen.Queries, workspace, bookID string, keep bool) error {
-	// Removing local copies after a disconnect never reaches the provider.
-	ctx = withoutDAVPush(ctx)
 	if keep {
 		// Only the book changes: it turns writable and visible to native
 		// CardDAV clients, which then read its Contacts as a new book. The

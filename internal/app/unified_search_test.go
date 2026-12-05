@@ -82,7 +82,7 @@ func TestUnifiedSearchWithOnlyOneServiceAvailable(t *testing.T) {
 		available   []string
 		unavailable []string
 	}{
-		{"Contacts and Calendar only", httpapi.Dependencies{Store: func() *db.Store { return f.ti.DB }}, []string{"contacts", "calendar"}, []string{"drive"}},
+		{"Contacts and Calendar only", httpapi.Dependencies{Store: func() *db.Store { return f.ti.DB }, Calendar: f.ti.Instance.Calendar}, []string{"contacts", "calendar"}, []string{"drive"}},
 		{"Drive only", httpapi.Dependencies{Drive: f.ti.Instance.Drive}, []string{"drive"}, []string{"contacts", "calendar"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

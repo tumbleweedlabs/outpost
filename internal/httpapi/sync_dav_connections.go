@@ -13,6 +13,7 @@ import (
 	"github.com/danielgtaylor/huma/v2"
 
 	"github.com/tumbleweedlabs/outpost/internal/authctx"
+	"github.com/tumbleweedlabs/outpost/internal/calendar"
 	"github.com/tumbleweedlabs/outpost/internal/db"
 	"github.com/tumbleweedlabs/outpost/internal/db/sqlcgen"
 	"github.com/tumbleweedlabs/outpost/internal/httpx"
@@ -427,7 +428,7 @@ func followDAVCollection(ctx context.Context, deps Dependencies, q *sqlcgen.Quer
 	if err != nil {
 		return err
 	}
-	created, err := createCalendar(ctx, q, collection.WorkspaceID, calendarID, collection.RemoteName, collection.RemoteColor)
+	created, err := calendar.CreateCalendarRowTx(ctx, q, collection.WorkspaceID, calendarID, collection.RemoteName, collection.RemoteColor)
 	if err != nil {
 		return err
 	}

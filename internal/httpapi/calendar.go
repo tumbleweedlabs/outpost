@@ -2,16 +2,9 @@ package httpapi
 
 import (
 	"context"
-	"database/sql"
-	"errors"
 	"net/http"
-	"regexp"
-	"strconv"
-	"strings"
 
 	"github.com/danielgtaylor/huma/v2"
-	sqlite "modernc.org/sqlite"
-	sqlite3 "modernc.org/sqlite/lib"
 
 	"github.com/tumbleweedlabs/outpost/internal/authctx"
 	agenda "github.com/tumbleweedlabs/outpost/internal/calendar"
@@ -111,23 +104,25 @@ type CalendarEventConditional struct {
 	RecurrenceID string `query:"recurrence_id" maxLength:"64" doc:"Original occurrence identity from the occurrence list. Required for occurrence and following scopes."`
 }
 
+// CalendarInvitationQuery asks a create, edit, or delete to email the event's
+// attendees.
+type CalendarInvitationQuery struct {
+	SendInvitationsFrom string   `query:"send_invitations_from" maxLength:"64" doc:"Email the attendees from this Sending Identity (sid_...): an invitation to new attendees, an update to the others when the title, time, place, repeat or guest list changes, and a cancellation to removed attendees, or to everyone when the event is deleted. Omit to save without emailing anyone. Only for events you organize on a local Calendar; a synced Calendar's provider emails its own attendees. An event that already names its organizer is emailed from that address."`
+	SendInvitationsTo   []string `query:"send_invitations_to,explode" maxItems:"500" doc:"With send_invitations_from, email only these attendees: the ones the User was shown. Omit to email every attendee the change concerns."`
+}
+
+func (q CalendarInvitationQuery) toOptions() agenda.InvitationOptions {
+	return agenda.InvitationOptions{
+		SendFrom: q.SendInvitationsFrom,
+		SendTo:   q.SendInvitationsTo,
+	}
+}
+
 func readCalendarCursor(after string, prefix id.Prefix) (pagination.Cursor, error) {
-	if after == "" {
-		return pagination.Cursor{}, nil
-	}
-	cursor, err := pagination.DecodeCursor(after)
-	if err == nil {
-		_, err = id.Parse(prefix, cursor.ID)
-	}
-	if err != nil {
-		return pagination.Cursor{}, NewProblem(422, "invalid_cursor", "Invalid Calendar cursor.")
-	}
-	return cursor, nil
+	return agenda.ReadCursor(after, prefix)
 }
 
 const privateCalendar = "private, no-store"
-
-var calendarSlugSeparator = regexp.MustCompile("[^a-z0-9]+")
 
 func calendarJSON(row sqlcgen.Calendar) *calendarOutput {
 	tag := calendarETag(row.ID, row.Version)
@@ -135,6 +130,14 @@ func calendarJSON(row sqlcgen.Calendar) *calendarOutput {
 		ID: row.ID, Name: row.Name, Slug: row.Slug, Color: row.Color, Hidden: row.Hidden, Order: row.DavOrder, ETag: tag,
 		ReadOnly: row.ReadOnly, SyncConnectionID: row.SyncConnectionID.String, DAVExposed: row.DavExposed,
 	}}
+}
+
+func eventSummaryResource(s agenda.EventSummary) CalendarEventResource {
+	return CalendarEventResource{
+		ID: s.ID, CalendarID: s.CalendarID, Summary: s.Summary, Start: s.Start,
+		StartZone: s.StartZone, End: s.End, EndZone: s.EndZone, EditableStart: s.EditableStart,
+		Recurring: s.Recurring, RecurrenceID: s.RecurrenceID, OccurrenceDetails: s.OccurrenceDetails, ETag: s.ETag,
+	}
 }
 
 func eventJSON(row sqlcgen.CalendarEvent) *calendarEventOutput {
@@ -156,55 +159,49 @@ func eventJSON(row sqlcgen.CalendarEvent) *calendarEventOutput {
 	}}
 }
 
-func calendarEnd(start, startZone, end, zone, raw string) (string, string) {
-	if end != "" {
-		return end, zone
-	}
-	// Project pre-existing events on read until an edit stores their end.
-	payload, err := agenda.Inspect(raw)
-	if err != nil || payload.End == "" {
-		return start, startZone
-	}
-	return payload.End, payload.EndZone
-}
-
 func calendarETag(id string, version int64) string {
 	return agenda.CollectionETag(id, version)
 }
 
 func calendarMatch(match, current string) error {
-	if match == "" {
-		return NewProblem(428, "precondition_required", "Supply the current ETag in If-Match.")
-	}
-	if match != current {
-		return NewProblem(412, "precondition_failed", "This item changed. Reload it and try again.")
-	}
-	return nil
+	return agenda.CheckETag(match, current)
 }
 
 func calendarError(ctx context.Context, deps Dependencies, err error) error {
 	if err == nil {
 		return nil
 	}
-	var p *Problem
-	if errors.As(err, &p) {
-		return p
-	}
-	if errors.Is(err, sql.ErrNoRows) {
-		return NewProblem(404, "not_found", "Calendar item not found.")
-	}
-	var sqlErr *sqlite.Error
-	if errors.As(err, &sqlErr) && sqlErr.Code() == sqlite3.SQLITE_CONSTRAINT_UNIQUE {
-		return NewProblem(409, "duplicate_event_uid", "The Calendar already contains an event with this UID.")
+	err = agenda.MapError(err)
+	if _, ok := err.(*Problem); ok {
+		return err
 	}
 	return mapAuthError(ctx, deps.Logger, err)
 }
 
 func calendarFieldsError(err error) error {
-	if errors.Is(err, agenda.ErrRecurring) {
-		return NewProblem(409, "recurring_event", err.Error())
+	return agenda.FieldsError(err)
+}
+
+func calendarService(ctx context.Context, deps Dependencies) (*agenda.Service, *authctx.Principal, error) {
+	p, err := requirePrincipal(ctx)
+	if err != nil {
+		return nil, nil, err
 	}
-	return NewProblem(422, "invalid_calendar_event", err.Error())
+	if deps.Calendar != nil {
+		if svc := deps.Calendar(); svc != nil {
+			return svc, p, nil
+		}
+	}
+	return nil, nil, NewProblem(503, "service_unavailable", "Calendar storage unavailable.")
+}
+
+func requireCalendarService(deps Dependencies) (*agenda.Service, error) {
+	if deps.Calendar != nil {
+		if svc := deps.Calendar(); svc != nil {
+			return svc, nil
+		}
+	}
+	return nil, NewProblem(503, "service_unavailable", "Calendar storage unavailable.")
 }
 
 func calendarStore(ctx context.Context, deps Dependencies) (*db.Store, *authctx.Principal, error) {
@@ -221,6 +218,11 @@ func calendarStore(ctx context.Context, deps Dependencies) (*db.Store, *authctx.
 }
 
 func recordCalendarChange(ctx context.Context, deps Dependencies, q *sqlcgen.Queries, workspaceID, kind, resourceID, parent, etag string, op wsync.Op) error {
+	if deps.Calendar != nil {
+		if svc := deps.Calendar(); svc != nil {
+			return svc.RecordChangeTx(ctx, q, workspaceID, kind, resourceID, parent, etag, op)
+		}
+	}
 	change, err := wsync.AppendChangeTx(ctx, q, deps.Clock, wsync.AppendInput{
 		WorkspaceID: workspaceID, Pillar: "calendar", ResourceType: kind, ResourceID: resourceID, ParentID: parent, ETag: etag, Op: op,
 	})
@@ -282,27 +284,26 @@ func registerCalendar(api huma.API, deps Dependencies) {
 
 func registerCalendars(api huma.API, deps Dependencies) {
 	huma.Register(api, calendarOperation("listCalendars", http.MethodGet, calendarsPath, "List Calendars"), func(ctx context.Context, in *CalendarPageInput) (*calendarPage[CalendarResource], error) {
-		store, p, err := calendarStore(ctx, deps)
+		svc, p, err := calendarService(ctx, deps)
 		if err != nil {
 			return nil, err
 		}
-		cursor, err := readCalendarCursor(in.After, id.PrefixCalendar)
-		if err != nil {
-			return nil, err
-		}
-		rows, err := store.Queries().ListCalendars(ctx, sqlcgen.ListCalendarsParams{WorkspaceID: p.WorkspaceID, AfterID: cursor.ID, PageSize: int64(in.Limit + 1)})
+		page, err := svc.ListCalendars(ctx, p.WorkspaceID, in.After, in.Limit)
 		if err != nil {
 			return nil, calendarError(ctx, deps, err)
 		}
-		items := make([]CalendarResource, 0, len(rows))
-		for _, row := range rows {
+		items := make([]CalendarResource, 0, len(page.Items))
+		for _, row := range page.Items {
 			items = append(items, calendarJSON(row).Body)
 		}
-		page, err := pagination.BuildPage(items, in.Limit, func(row CalendarResource) pagination.Cursor {
-			// The UUIDv7 ID is itself the sortable key for collection listing.
-			return pagination.Cursor{Timestamp: row.ID, ID: row.ID}
-		})
-		return &calendarPage[CalendarResource]{CacheControl: privateCalendar, Body: page}, calendarError(ctx, deps, err)
+		return &calendarPage[CalendarResource]{
+			CacheControl: privateCalendar,
+			Body: pagination.Page[CalendarResource]{
+				Items:      items,
+				NextCursor: page.NextCursor,
+				HasMore:    page.HasMore,
+			},
+		}, nil
 	})
 	create := calendarOperation("createCalendar", http.MethodPost, calendarsPath, "Create a local Calendar")
 	create.DefaultStatus = http.StatusCreated
@@ -311,36 +312,26 @@ func registerCalendars(api huma.API, deps Dependencies) {
 		IdempotencyKey string `header:"Idempotency-Key" required:"false" doc:"Optional UUID retry key, retained for 24 hours."`
 		Body           calendarName
 	}) (*calendarOutput, error) {
-		name := strings.TrimSpace(in.Body.Name)
-		if name == "" {
-			return nil, NewProblem(422, "invalid_calendar_name", "Enter a Calendar name.")
-		}
-		p, err := requirePrincipal(ctx)
+		svc, p, err := calendarService(ctx, deps)
 		if err != nil {
 			return nil, err
-		}
-		entityID, err := id.New(id.PrefixCalendar)
-		if err != nil {
-			return nil, calendarError(ctx, deps, err)
 		}
 		q, err := httpx.CreationTx(ctx, deps.Logger)
 		if err != nil {
 			return nil, err
 		}
-		row, err := createCalendar(ctx, q, p.WorkspaceID, entityID, name, strings.ToLower(in.Body.Color))
+		row, err := svc.CreateCalendarTx(ctx, q, p.WorkspaceID, in.Body.Name, in.Body.Color)
 		if err != nil {
 			return nil, calendarError(ctx, deps, err)
 		}
-		out := calendarJSON(row)
-		err = recordCalendarChange(ctx, deps, q, p.WorkspaceID, "calendar", row.ID, "", out.ETag, wsync.OpUpsert)
-		return out, calendarError(ctx, deps, err)
+		return calendarJSON(row), nil
 	})
 	huma.Register(api, calendarOperation("getCalendar", http.MethodGet, calendarsPath+"/{id}", "Read a Calendar"), func(ctx context.Context, in *CalendarPath) (*calendarOutput, error) {
-		store, p, err := calendarStore(ctx, deps)
+		svc, p, err := calendarService(ctx, deps)
 		if err != nil {
 			return nil, err
 		}
-		row, err := store.Queries().GetCalendar(ctx, sqlcgen.GetCalendarParams{WorkspaceID: p.WorkspaceID, ID: in.ID})
+		row, err := svc.GetCalendar(ctx, p.WorkspaceID, in.ID)
 		if err != nil {
 			return nil, calendarError(ctx, deps, err)
 		}
@@ -350,87 +341,21 @@ func registerCalendars(api huma.API, deps Dependencies) {
 		CalendarConditional
 		Body calendarPatch
 	}) (*calendarOutput, error) {
-		return calendarWrite(ctx, deps, func(ctx context.Context, q *sqlcgen.Queries, workspace string) (*calendarOutput, error) {
-			row, err := q.GetCalendar(ctx, sqlcgen.GetCalendarParams{WorkspaceID: workspace, ID: in.ID})
-			if err != nil {
-				return nil, err
-			}
-			if err := calendarMatch(in.IfMatch, calendarETag(row.ID, row.Version)); err != nil {
-				return nil, err
-			}
-			if in.Body.Name != nil {
-				row.Name = strings.TrimSpace(*in.Body.Name)
-				if row.Name == "" {
-					return nil, NewProblem(422, "invalid_calendar_name", "Enter a Calendar name.")
-				}
-			}
-			if in.Body.Color != nil {
-				row.Color = strings.ToLower(*in.Body.Color)
-			}
-			if in.Body.Hidden != nil {
-				row.Hidden = *in.Body.Hidden
-			}
-			if in.Body.DAVExposed != nil {
-				row.DavExposed = *in.Body.DAVExposed
-			}
-			if in.Body.Name == nil && in.Body.Color == nil && in.Body.Hidden == nil && in.Body.DAVExposed == nil {
-				return nil, NewProblem(422, "invalid_calendar_settings", "Supply a Calendar name, color, visibility, or DAV access setting.")
-			}
-			before, err := q.GetCalendar(ctx, sqlcgen.GetCalendarParams{WorkspaceID: workspace, ID: row.ID})
-			if err != nil {
-				return nil, err
-			}
-			row, err = q.UpdateCalendar(ctx, sqlcgen.UpdateCalendarParams{
-				WorkspaceID: workspace, ID: row.ID, Name: row.Name, Color: row.Color, Hidden: row.Hidden, DavExposed: row.DavExposed,
-			})
-			if err != nil {
-				return nil, err
-			}
-			if row.SyncConnectionID.Valid && (row.Name != before.Name || row.Color != before.Color) {
-				// A synced collection keeps the User's name and color as Outpost
-				// preferences instead of following later provider changes.
-				if err := q.SetDAVCollectionPreferences(ctx, sqlcgen.SetDAVCollectionPreferencesParams{
-					WorkspaceID: workspace, CalendarID: sql.NullString{String: row.ID, Valid: true},
-					NamePreference: row.Name != before.Name, ColorPreference: row.Color != before.Color,
-				}); err != nil {
-					return nil, err
-				}
-			}
-			if row.SyncConnectionID.Valid && row.DavExposed != before.DavExposed {
-				// Settings shows the same switch with the provider account.
-				if err := recordCalendarChange(ctx, deps, q, workspace, "sync_connection", row.SyncConnectionID.String, "", "", wsync.OpUpsert); err != nil {
-					return nil, err
-				}
-			}
-			out := calendarJSON(row)
-			err = recordCalendarChange(ctx, deps, q, workspace, "calendar", row.ID, "", out.ETag, wsync.OpUpsert)
-			return out, err
-		})
-	})
-}
-
-// createCalendar adds a Calendar with a unique slug. An empty color takes the
-// next unused palette colour.
-func createCalendar(ctx context.Context, q *sqlcgen.Queries, workspace, entityID, name, color string) (sqlcgen.Calendar, error) {
-	if color == "" {
-		next, err := nextCalendarColor(ctx, q, workspace)
+		svc, p, err := calendarService(ctx, deps)
 		if err != nil {
-			return sqlcgen.Calendar{}, err
+			return nil, err
 		}
-		color = next
-	}
-	base := strings.Trim(calendarSlugSeparator.ReplaceAllString(strings.ToLower(name), "-"), "-")
-	if base == "" {
-		base = "calendar"
-	}
-	slug := base
-	for suffix := 2; ; suffix++ {
-		row, err := q.CreateCalendar(ctx, sqlcgen.CreateCalendarParams{ID: entityID, WorkspaceID: workspace, Name: name, Slug: slug, Color: color})
-		if !errors.Is(err, sql.ErrNoRows) {
-			return row, err
+		row, err := svc.UpdateCalendar(ctx, p, in.ID, in.IfMatch, agenda.CalendarPatch{
+			Name:       in.Body.Name,
+			Color:      in.Body.Color,
+			Hidden:     in.Body.Hidden,
+			DAVExposed: in.Body.DAVExposed,
+		})
+		if err != nil {
+			return nil, calendarError(ctx, deps, err)
 		}
-		slug = base + "-" + strconv.Itoa(suffix)
-	}
+		return calendarJSON(row), nil
+	})
 }
 
 type createCalendarEventInput struct {
@@ -445,37 +370,32 @@ type createCalendarEventInput struct {
 
 func registerCalendarEvents(api huma.API, deps Dependencies) {
 	huma.Register(api, calendarOperation("listCalendarEvents", http.MethodGet, eventsPath, "List Agenda events by start date (UTC for resolved times)"), func(ctx context.Context, in *CalendarPageInput) (*calendarPage[CalendarEventResource], error) {
-		store, p, err := calendarStore(ctx, deps)
+		svc, p, err := calendarService(ctx, deps)
 		if err != nil {
 			return nil, err
 		}
-		cursor, err := readCalendarCursor(in.After, id.PrefixEvent)
-		if err != nil {
-			return nil, err
-		}
-		rows, err := store.Queries().ListCalendarEvents(ctx, sqlcgen.ListCalendarEventsParams{WorkspaceID: p.WorkspaceID, AfterStart: cursor.Timestamp, AfterID: cursor.ID, PageSize: int64(in.Limit + 1)})
+		page, err := svc.ListEvents(ctx, p.WorkspaceID, in.After, in.Limit)
 		if err != nil {
 			return nil, calendarError(ctx, deps, err)
 		}
-		items := make([]CalendarEventResource, 0, len(rows))
-		for _, row := range rows {
-			end, zone := calendarEnd(row.StartsAt, row.UnresolvedStartZone, row.EndsAt, row.UnresolvedEndZone, row.LegacyIcal)
-			items = append(items, CalendarEventResource{
-				ID: row.ID, CalendarID: row.CalendarID, Summary: row.Summary, Start: row.StartsAt,
-				StartZone: row.UnresolvedStartZone, End: end, EndZone: zone, EditableStart: row.EditableStart,
-				Recurring: row.Recurring, ETag: calendarETag(row.ID, row.Version),
-			})
+		items := make([]CalendarEventResource, 0, len(page.Items))
+		for _, item := range page.Items {
+			items = append(items, eventSummaryResource(item))
 		}
-		page, err := pagination.BuildPage(items, in.Limit, func(row CalendarEventResource) pagination.Cursor {
-			return pagination.Cursor{Timestamp: row.Start, ID: row.ID}
-		})
-		return &calendarPage[CalendarEventResource]{CacheControl: privateCalendar, Body: page}, calendarError(ctx, deps, err)
+		return &calendarPage[CalendarEventResource]{
+			CacheControl: privateCalendar,
+			Body: pagination.Page[CalendarEventResource]{
+				Items:      items,
+				NextCursor: page.NextCursor,
+				HasMore:    page.HasMore,
+			},
+		}, nil
 	})
 	create := calendarOperation("createCalendarEvent", http.MethodPost, eventsPath, "Create an event in a local Calendar")
 	create.DefaultStatus = http.StatusCreated
 	create.Middlewares = huma.Middlewares{transactionalCreation(deps, false, false)}
 	huma.Register(api, create, func(ctx context.Context, in *createCalendarEventInput) (*calendarEventOutput, error) {
-		p, err := requirePrincipal(ctx)
+		svc, p, err := calendarService(ctx, deps)
 		if err != nil {
 			return nil, err
 		}
@@ -483,46 +403,26 @@ func registerCalendarEvents(api huma.API, deps Dependencies) {
 		if err != nil {
 			return nil, err
 		}
-		if err := requireEventCalendar(ctx, q, p.WorkspaceID, in.Body.CalendarID); err != nil {
-			return nil, calendarError(ctx, deps, err)
-		}
-		entityID, err := id.New(id.PrefixEvent)
-		if err != nil {
-			return nil, calendarError(ctx, deps, err)
-		}
-		payload, err := agenda.Create(in.Body.ICalendar, entityID, in.Body.Fields, deps.Clock.Now())
-		if err != nil {
-			return nil, calendarFieldsError(err)
-		}
-		ctx = withOrganizing(ctx, deps, p.WorkspaceID, p.UserID, in.CalendarInvitationQuery)
-		row, err := createCalendarEventTx(ctx, deps, q, p.WorkspaceID, in.Body.CalendarID, entityID, "", payload)
+		origin := agenda.OriginUser(p.UserID, in.CalendarInvitationQuery.toOptions())
+		row, err := svc.CreateEventTx(ctx, q, origin, p.WorkspaceID, in.Body.CalendarID, in.Body.ICalendar, in.Body.Fields)
 		if err != nil {
 			return nil, calendarError(ctx, deps, err)
 		}
 		return eventJSON(row), nil
 	})
 	huma.Register(api, calendarOperation("getCalendarEvent", http.MethodGet, eventsPath+"/{id}", "Read an event and its canonical iCalendar"), func(ctx context.Context, in *CalendarPath) (*calendarEventOutput, error) {
-		store, p, err := calendarStore(ctx, deps)
+		svc, p, err := calendarService(ctx, deps)
 		if err != nil {
 			return nil, err
 		}
-		var out *calendarEventOutput
-		err = store.ReadTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
-			row, err := q.GetCalendarEvent(ctx, sqlcgen.GetCalendarEventParams{WorkspaceID: p.WorkspaceID, ID: in.ID})
-			if err != nil {
-				return err
-			}
-			out = eventJSON(row)
-			out.Body.SyncState, out.Body.SyncDetail, err = eventSyncState(ctx, q, p.WorkspaceID, row.ID)
-			if err != nil {
-				return err
-			}
-			out.Body.Participation, err = eventParticipation(ctx, q, row)
-			return err
-		})
+		detail, err := svc.GetEvent(ctx, p.WorkspaceID, in.ID)
 		if err != nil {
 			return nil, calendarError(ctx, deps, err)
 		}
+		out := eventJSON(detail.Row)
+		out.Body.SyncState = detail.SyncState
+		out.Body.SyncDetail = detail.SyncDetail
+		out.Body.Participation = detail.Participation
 		return out, nil
 	})
 	huma.Register(api, calendarOperation("editCalendarEvent", http.MethodPatch, eventsPath+"/{id}", "Edit an event at the selected recurrence scope"), func(ctx context.Context, in *struct {
@@ -533,28 +433,19 @@ func registerCalendarEvents(api huma.API, deps Dependencies) {
 			CalendarID *string `json:"calendar_id,omitempty" doc:"Move the event to this local Calendar."`
 		}
 	}) (*calendarEventOutput, error) {
-		p, err := requirePrincipal(ctx)
+		svc, p, err := calendarService(ctx, deps)
 		if err != nil {
 			return nil, err
 		}
-		return calendarWrite(ctx, deps, func(ctx context.Context, q *sqlcgen.Queries, workspace string) (*calendarEventOutput, error) {
-			ctx = withOrganizing(ctx, deps, workspace, p.UserID, in.CalendarInvitationQuery)
-			row, err := q.GetCalendarEvent(ctx, sqlcgen.GetCalendarEventParams{WorkspaceID: workspace, ID: in.ID})
-			if err != nil {
-				return nil, err
-			}
-			if err := requireEventCalendar(ctx, q, workspace, row.CalendarID); err != nil {
-				return nil, err
-			}
-			if err := calendarMatch(in.IfMatch, calendarETag(row.ID, row.Version)); err != nil {
-				return nil, err
-			}
-			result, err := changeCalendarEventTx(ctx, deps, q, row, in.CalendarEventConditional, &in.Body.Fields, in.Body.CalendarID)
-			if err != nil {
-				return nil, err
-			}
-			return eventJSON(result), nil
-		})
+		origin := agenda.OriginUser(p.UserID, in.CalendarInvitationQuery.toOptions())
+		result, err := svc.EditEvent(ctx, p, origin, in.ID, in.IfMatch, agenda.EventScope{
+			Scope:        in.Scope,
+			RecurrenceID: in.RecurrenceID,
+		}, in.Body.Fields, in.Body.CalendarID)
+		if err != nil {
+			return nil, calendarError(ctx, deps, err)
+		}
+		return eventJSON(result), nil
 	})
 	remove := calendarOperation("deleteCalendarEvent", http.MethodDelete, eventsPath+"/{id}", "Delete an event at the selected recurrence scope")
 	remove.DefaultStatus = http.StatusNoContent
@@ -562,35 +453,19 @@ func registerCalendarEvents(api huma.API, deps Dependencies) {
 		CalendarEventConditional
 		CalendarInvitationQuery
 	}) (*struct{}, error) {
-		p, err := requirePrincipal(ctx)
+		svc, p, err := calendarService(ctx, deps)
 		if err != nil {
 			return nil, err
 		}
-		return calendarWrite(ctx, deps, func(ctx context.Context, q *sqlcgen.Queries, workspace string) (*struct{}, error) {
-			ctx = withOrganizing(ctx, deps, workspace, p.UserID, in.CalendarInvitationQuery)
-			row, err := q.GetCalendarEvent(ctx, sqlcgen.GetCalendarEventParams{WorkspaceID: workspace, ID: in.ID})
-			if err != nil {
-				return nil, err
-			}
-			if err := requireEventCalendar(ctx, q, workspace, row.CalendarID); err != nil {
-				return nil, err
-			}
-			if err := calendarMatch(in.IfMatch, calendarETag(row.ID, row.Version)); err != nil {
-				return nil, err
-			}
-			_, err = changeCalendarEventTx(ctx, deps, q, row, in.CalendarEventConditional, nil, nil)
-			return nil, err
+		origin := agenda.OriginUser(p.UserID, in.CalendarInvitationQuery.toOptions())
+		err = svc.DeleteEvent(ctx, p, origin, in.ID, in.IfMatch, agenda.EventScope{
+			Scope:        in.Scope,
+			RecurrenceID: in.RecurrenceID,
 		})
+		return nil, calendarError(ctx, deps, err)
 	})
 }
 
 func requireEventCalendar(ctx context.Context, q *sqlcgen.Queries, workspaceID, calendarID string) error {
-	if _, err := id.Parse(id.PrefixCalendar, calendarID); err != nil {
-		return NewProblem(422, "invalid_calendar_event", "Supply a valid Calendar ID.")
-	}
-	row, err := q.GetCalendar(ctx, sqlcgen.GetCalendarParams{WorkspaceID: workspaceID, ID: calendarID})
-	if err == nil && row.ReadOnly {
-		return NewProblem(403, "read_only_calendar", "This Calendar is read-only.")
-	}
-	return err
+	return agenda.RequireWritableCalendarTx(ctx, q, workspaceID, calendarID)
 }

@@ -44,19 +44,8 @@ const (
 	conflictRejected = "rejected"
 )
 
-type davPushOff struct{}
-
-// withoutDAVPush marks writes that mirror the provider or remove local copies
-// after a disconnect. They must never be sent back to the provider.
-func withoutDAVPush(ctx context.Context) context.Context {
-	return context.WithValue(ctx, davPushOff{}, true)
-}
-
 // davTarget is the followed collection behind a synced Calendar.
 func davTarget(ctx context.Context, q *sqlcgen.Queries, workspace, calendarID string) (sqlcgen.DavCollection, bool, error) {
-	if off, _ := ctx.Value(davPushOff{}).(bool); off {
-		return sqlcgen.DavCollection{}, false, nil
-	}
 	collection, err := q.GetDAVCollectionForCalendar(ctx, sqlcgen.GetDAVCollectionForCalendarParams{
 		WorkspaceID: workspace, CalendarID: sql.NullString{String: calendarID, Valid: true},
 	})
@@ -295,7 +284,6 @@ func sendPush(ctx context.Context, session *davSession, collection sqlcgen.DavCo
 // recordPush settles one sent change. A temporary failure waits for another
 // attempt after a backoff.
 func recordPush(ctx context.Context, deps Dependencies, q *sqlcgen.Queries, collection sqlcgen.DavCollection, sent sqlcgen.DavPush, result pushResult) error {
-	ctx = withoutDAVPush(ctx)
 	if result.google != nil {
 		if err := applyGoogleItems(ctx, q, collection.ID, *result.google); err != nil {
 			return err
@@ -472,7 +460,6 @@ func recordEventUploaded(ctx context.Context, q *sqlcgen.Queries, collection sql
 // conflict instead; a change the provider refused is always kept for review.
 func keepRemote(ctx context.Context, deps Dependencies, q *sqlcgen.Queries, collection sqlcgen.DavCollection, sent sqlcgen.DavPush,
 	remote *providersync.Object, reason, detail string) error {
-	ctx = withoutDAVPush(ctx)
 	review := true
 	if reason != conflictRejected {
 		policy, err := q.GetSyncConflictPolicy(ctx, collection.ConnectionID)
@@ -514,10 +501,14 @@ func keepRemote(ctx context.Context, deps Dependencies, q *sqlcgen.Queries, coll
 		payload, isEvent, err = calendar.InspectRemote(remoteRaw)
 		usable = isEvent && err == nil
 	}
+	calSvc, err := requireCalendarService(deps)
+	if err != nil {
+		return err
+	}
 	switch {
 	case usable && event.ID != "" && event.CalendarID == calendarID:
 		if event.Ical != payload.Raw {
-			if event, err = replaceCalendarEventTx(ctx, deps, q, event, calendarID, payload); err != nil {
+			if event, err = calSvc.ReplaceEventTx(ctx, q, calendar.OriginProviderMirror(), event, calendarID, payload); err != nil {
 				return err
 			}
 		}
@@ -529,11 +520,11 @@ func keepRemote(ctx context.Context, deps Dependencies, q *sqlcgen.Queries, coll
 				return err
 			}
 		}
-		if event, err = createCalendarEventTx(ctx, deps, q, collection.WorkspaceID, calendarID, eventID, "", payload); err != nil {
+		if event, err = calSvc.InsertEventTx(ctx, q, calendar.OriginProviderMirror(), collection.WorkspaceID, calendarID, eventID, "", payload); err != nil {
 			return err
 		}
 	case remote == nil && event.ID != "" && event.CalendarID == calendarID:
-		if err := deleteCalendarEventTx(ctx, deps, q, event); err != nil {
+		if err := calSvc.DeleteEventTx(ctx, q, calendar.OriginProviderMirror(), event); err != nil {
 			return err
 		}
 		event = sqlcgen.CalendarEvent{}
@@ -690,9 +681,9 @@ func settleIncoming(ctx context.Context, deps Dependencies, q *sqlcgen.Queries, 
 	delete(pending, href)
 	switch {
 	case remote == nil && push.Op == pushDelete:
-		return true, recordUploaded(withoutDAVPush(ctx), deps, q, collection, push, "")
+		return true, recordUploaded(ctx, deps, q, collection, push, "")
 	case remote != nil && push.Op == pushPut && sameRemote(push.ItemKind, remote.Data, push.Ical):
-		return true, recordUploaded(withoutDAVPush(ctx), deps, q, collection, push, remote.ETag)
+		return true, recordUploaded(ctx, deps, q, collection, push, remote.ETag)
 	case remote == nil:
 		return true, keepRemote(ctx, deps, q, collection, push, nil, conflictDeleted, deletedRemotely(push.ItemKind))
 	default:
