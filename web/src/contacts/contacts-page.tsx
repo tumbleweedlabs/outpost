@@ -498,10 +498,11 @@ export function ContactsPage({ userID, contactID, onSelectContact, query, onQuer
   };
   const newContact = () => startNewContact();
   const [newBookOpen, setNewBookOpen] = useState(false);
+  const [newBookSeed, setNewBookSeed] = useState('');
 
   const contactsCreateRef = useRef({
     newContact: (_seed?: CreateActionSeed) => {},
-    newAddressBook: () => {},
+    newAddressBook: (_seed?: CreateActionSeed) => {},
   });
   contactsCreateRef.current = {
     newContact: (seed?: CreateActionSeed) => {
@@ -509,13 +510,16 @@ export function ContactsPage({ userID, contactID, onSelectContact, query, onQuer
       if (mode === 'new' && !seed?.title?.trim()) return;
       startNewContact(seed);
     },
-    newAddressBook: () => {
-      if (!busy) setNewBookOpen(true);
+    newAddressBook: (seed?: CreateActionSeed) => {
+      if (!busy) {
+        setNewBookSeed(seed?.title?.trim() ?? '');
+        setNewBookOpen(true);
+      }
     },
   };
   useEffect(() => registerCreateHandlers({
     'contacts.newContact': (seed) => contactsCreateRef.current.newContact(seed),
-    'contacts.newAddressBook': () => contactsCreateRef.current.newAddressBook(),
+    'contacts.newAddressBook': (seed) => contactsCreateRef.current.newAddressBook(seed),
   }), []);
 
   useEffect(() => {
@@ -534,7 +538,7 @@ export function ContactsPage({ userID, contactID, onSelectContact, query, onQuer
       contactsCreateRef.current.newContact(pendingCreate.seed);
     } else if (pendingCreate.action === 'contacts.newAddressBook') {
       useCreateRegistry.getState().clearPendingCreate(pendingCreate.id);
-      contactsCreateRef.current.newAddressBook();
+      contactsCreateRef.current.newAddressBook(pendingCreate.seed);
     }
   }, [pendingCreate, books.isSuccess]);
 
@@ -814,9 +818,14 @@ export function ContactsPage({ userID, contactID, onSelectContact, query, onQuer
         {newBookOpen && (
           <BookNameDialog
             userID={userID}
-            close={() => setNewBookOpen(false)}
+            initialName={newBookSeed}
+            close={() => {
+              setNewBookOpen(false);
+              setNewBookSeed('');
+            }}
             saved={(book) => {
               setNewBookOpen(false);
+              setNewBookSeed('');
               setListsOpen(false);
               selectGroup('', book.id);
             }}

@@ -51,6 +51,12 @@ export interface CreateActionDefinition {
   path: '/mail' | '/drive' | '/notes' | '/calendar' | '/contacts';
   /** Search/autocomplete keywords for `create:` filtering (#485). */
   keywords: readonly string[];
+  /** Exact shorthand tokens that directly identify this action in `create:<token>`. */
+  primaryTokens: readonly string[];
+  /** Multi-word phrases (beyond `label`) accepted before trailing title text in `create:`. */
+  multiWordAliases?: readonly string[];
+  /** Human label for trailing pre-fill text (e.g. Subject, Title, Name); omitted when the action takes no title. */
+  seedLabel?: string;
 }
 
 export interface CreateActionAvailability {
@@ -63,6 +69,20 @@ export interface CreateActionAvailability {
 /** Optional pre-fill payload carried by `create:` (#485) or cross-Pillar triggers. */
 export interface CreateActionSeed {
   title?: string;
+}
+
+export interface ParsedCreateQuery {
+  /** Exact slice after `create:` with leading whitespace removed. */
+  rest: string;
+  /** Action token or phrase used to filter `orderedCreateActions`. */
+  actionQuery: string;
+  /** Pre-fill title/name/subject extracted from trailing text (empty when none). */
+  title: string;
+}
+
+export interface MatchedCreateActions {
+  parsed: ParsedCreateQuery;
+  actions: CreateActionDefinition[];
 }
 
 export interface PendingCreateRequest {
@@ -80,6 +100,8 @@ export const createActions: readonly CreateActionDefinition[] = [
     label: 'Compose',
     path: '/mail',
     keywords: ['mail', 'email', 'compose', 'message', 'write'],
+    primaryTokens: ['compose', 'email', 'mail', 'message'],
+    seedLabel: 'Subject',
   },
   {
     id: 'drive.upload',
@@ -90,6 +112,8 @@ export const createActions: readonly CreateActionDefinition[] = [
     tooltipLabel: 'Upload files',
     path: '/drive',
     keywords: ['drive', 'upload', 'file', 'files'],
+    primaryTokens: ['upload', 'file', 'files'],
+    multiWordAliases: ['upload file'],
   },
   {
     id: 'drive.uploadFolder',
@@ -98,6 +122,7 @@ export const createActions: readonly CreateActionDefinition[] = [
     label: 'Upload folder',
     path: '/drive',
     keywords: ['drive', 'upload', 'folder', 'directory'],
+    primaryTokens: ['upload-folder'],
   },
   {
     id: 'drive.newFolder',
@@ -106,6 +131,8 @@ export const createActions: readonly CreateActionDefinition[] = [
     label: 'New folder',
     path: '/drive',
     keywords: ['drive', 'folder', 'directory'],
+    primaryTokens: ['folder', 'directory', 'dir'],
+    seedLabel: 'Name',
   },
   {
     id: 'notes.newNote',
@@ -115,6 +142,8 @@ export const createActions: readonly CreateActionDefinition[] = [
     label: 'New note',
     path: '/notes',
     keywords: ['notes', 'note', 'markdown', 'document'],
+    primaryTokens: ['note', 'notes'],
+    seedLabel: 'Title',
   },
   {
     id: 'notes.newFolder',
@@ -123,6 +152,8 @@ export const createActions: readonly CreateActionDefinition[] = [
     label: 'New folder',
     path: '/notes',
     keywords: ['notes', 'folder', 'subfolder'],
+    primaryTokens: ['folder', 'subfolder'],
+    seedLabel: 'Name',
   },
   {
     id: 'notes.today',
@@ -131,6 +162,8 @@ export const createActions: readonly CreateActionDefinition[] = [
     label: "Today's note",
     path: '/notes',
     keywords: ['notes', 'today', 'daily', 'journal'],
+    primaryTokens: ['today', 'daily', 'journal'],
+    multiWordAliases: ['todays note'],
   },
   {
     id: 'notes.fromTemplate',
@@ -139,6 +172,8 @@ export const createActions: readonly CreateActionDefinition[] = [
     label: 'New from template',
     path: '/notes',
     keywords: ['notes', 'template'],
+    primaryTokens: ['template'],
+    multiWordAliases: ['from template'],
   },
   {
     id: 'calendar.newEvent',
@@ -148,6 +183,8 @@ export const createActions: readonly CreateActionDefinition[] = [
     label: 'New event',
     path: '/calendar',
     keywords: ['calendar', 'event', 'meeting', 'appointment'],
+    primaryTokens: ['event', 'meeting', 'appointment'],
+    seedLabel: 'Title',
   },
   {
     id: 'calendar.newCalendar',
@@ -156,6 +193,8 @@ export const createActions: readonly CreateActionDefinition[] = [
     label: 'New calendar',
     path: '/calendar',
     keywords: ['calendar', 'local'],
+    primaryTokens: ['calendar'],
+    seedLabel: 'Name',
   },
   {
     id: 'contacts.newContact',
@@ -165,6 +204,8 @@ export const createActions: readonly CreateActionDefinition[] = [
     label: 'New contact',
     path: '/contacts',
     keywords: ['contacts', 'contact', 'person', 'card'],
+    primaryTokens: ['contact', 'contacts', 'person', 'card'],
+    seedLabel: 'Name',
   },
   {
     id: 'contacts.newAddressBook',
@@ -172,7 +213,10 @@ export const createActions: readonly CreateActionDefinition[] = [
     primary: false,
     label: 'New address book',
     path: '/contacts',
-    keywords: ['contacts', 'address', 'book', 'list'],
+    keywords: ['contacts', 'address', 'book', 'addressbook', 'address-book', 'list'],
+    primaryTokens: ['addressbook', 'address-book', 'book'],
+    multiWordAliases: ['address book'],
+    seedLabel: 'Name',
   },
 ];
 
@@ -240,6 +284,159 @@ export function orderedCreateActions(
 ): CreateActionDefinition[] {
   const { active, other } = getCreateMenuSections(activePillar, availability);
   return [...active, ...other];
+}
+
+const CREATE_PREFIX_RE = /^create:/i;
+const SINGLE_QUOTED_RE = /^"([^"]*)"$/;
+
+/**
+ * True strictly when `raw` starts with `create:` at position 0 (ignoring
+ * leading whitespace, case-insensitive). Mid-query `create:` is never a command.
+ */
+export function isCreateQuery(raw: string): boolean {
+  return CREATE_PREFIX_RE.test(raw.trimStart());
+}
+
+function multiWordPhrasesFor(candidates: readonly CreateActionDefinition[]): string[] {
+  const seen = new Set<string>();
+  for (const action of candidates) {
+    const label = action.label.toLowerCase();
+    if (label.includes(' ')) seen.add(label);
+    for (const alias of action.multiWordAliases ?? []) {
+      const lower = alias.toLowerCase();
+      if (lower.includes(' ')) seen.add(lower);
+    }
+  }
+  return [...seen].sort((a, b) => b.length - a.length);
+}
+
+function normalizeCreateTitle(rawTitle: string): string {
+  const trimmed = rawTitle.trim();
+  if (!trimmed) return '';
+  const quoted = trimmed.match(SINGLE_QUOTED_RE);
+  if (quoted) return quoted[1]!.trim();
+  return trimmed;
+}
+
+/**
+ * Parses a position-0 `create:` command into its action filter query and
+ * optional trailing title/name/subject text. Returns `null` when `raw` does
+ * not start with `create:` at position 0.
+ */
+export function parseCreateQuery(
+  raw: string,
+  candidates: readonly CreateActionDefinition[] = createActions,
+): ParsedCreateQuery | null {
+  const term = raw.trimStart();
+  if (!CREATE_PREFIX_RE.test(term)) return null;
+
+  const rest = term.slice(7).trimStart();
+  if (!rest) return { rest: '', actionQuery: '', title: '' };
+
+  const lowerRest = rest.toLowerCase();
+  const trimmedLower = lowerRest.trimEnd();
+  const phrases = multiWordPhrasesFor(candidates);
+
+  // If the entire typed text is still a prefix of a multi-word action label or
+  // alias (e.g. `create:new f`, `create:new address`), keep filtering actions
+  // instead of misreading the second word as a pre-fill title.
+  if (trimmedLower && phrases.some((phrase) => phrase.startsWith(trimmedLower))) {
+    return { rest, actionQuery: rest.trimEnd(), title: '' };
+  }
+
+  // If the input begins with a full multi-word label or alias followed by
+  // whitespace (e.g. `create:new note Q3 roadmap`, `create:address book Team`),
+  // split right after that phrase so the remainder becomes the title.
+  for (const phrase of phrases) {
+    if (lowerRest.startsWith(phrase)) {
+      const boundary = rest[phrase.length];
+      if (boundary === undefined) {
+        return { rest, actionQuery: rest, title: '' };
+      }
+      if (/\s/.test(boundary)) {
+        return {
+          rest,
+          actionQuery: rest.slice(0, phrase.length),
+          title: normalizeCreateTitle(rest.slice(phrase.length)),
+        };
+      }
+    }
+  }
+
+  // Standard single-token form: `create:<token> [trailing title]`.
+  const wsIndex = rest.search(/\s/);
+  if (wsIndex < 0) {
+    return { rest, actionQuery: rest, title: '' };
+  }
+  return {
+    rest,
+    actionQuery: rest.slice(0, wsIndex),
+    title: normalizeCreateTitle(rest.slice(wsIndex)),
+  };
+}
+
+function createActionMatchTier(action: CreateActionDefinition, query: string): number | null {
+  const label = action.label.toLowerCase();
+  const labelWithoutNew = label.startsWith('new ') ? label.slice(4) : label;
+  const aliases = (action.multiWordAliases ?? []).map((a) => a.toLowerCase());
+
+  if (
+    label === query
+    || labelWithoutNew === query
+    || action.primaryTokens.includes(query)
+    || aliases.includes(query)
+  ) {
+    return 0;
+  }
+  if (action.keywords.includes(query)) {
+    return 1;
+  }
+  if (
+    label.startsWith(query)
+    || labelWithoutNew.startsWith(query)
+    || aliases.some((a) => a.startsWith(query))
+    || action.primaryTokens.some((token) => token.startsWith(query))
+    || action.keywords.some((keyword) => keyword.startsWith(query))
+  ) {
+    return 2;
+  }
+  if (
+    label.includes(query)
+    || aliases.some((a) => a.includes(query))
+    || action.keywords.some((keyword) => keyword.includes(query))
+  ) {
+    return 3;
+  }
+  return null;
+}
+
+/**
+ * Matches a position-0 `create:` input against the exact active-Pillar-first
+ * list shown in Split + New (`orderedCreateActions`), preserving active-Pillar-first
+ * order within each match tier.
+ */
+export function matchCreateActions(
+  raw: string,
+  activePillar: CreatePillar | null,
+  availability?: Partial<Record<CreateActionId, CreateActionAvailability>>,
+): MatchedCreateActions | null {
+  const candidates = orderedCreateActions(activePillar, availability);
+  const parsed = parseCreateQuery(raw, candidates);
+  if (!parsed) return null;
+
+  const query = parsed.actionQuery.trim().toLowerCase();
+  if (!query) {
+    return { parsed, actions: candidates };
+  }
+
+  const scored: { action: CreateActionDefinition; tier: number; index: number }[] = [];
+  for (let index = 0; index < candidates.length; index++) {
+    const action = candidates[index]!;
+    const tier = createActionMatchTier(action, query);
+    if (tier !== null) scored.push({ action, tier, index });
+  }
+  scored.sort((a, b) => a.tier - b.tier || a.index - b.index);
+  return { parsed, actions: scored.map((item) => item.action) };
 }
 
 // Synchronous handler map owned by the currently mounted Pillar so browser

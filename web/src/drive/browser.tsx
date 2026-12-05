@@ -13,7 +13,7 @@ import { showToast } from '../components/ui/toast';
 
 /** Drive's trash and move toasts share one id, so the newest replaces the last. */
 const driveUndoToast = 'drive-undo';
-import { registerCreateHandlers, useCreateRegistry } from '../shell/create-actions';
+import { registerCreateHandlers, useCreateRegistry, type CreateActionSeed } from '../shell/create-actions';
 import { PillarLayout } from '../shell/pillar-frame';
 import { pillars } from '../shell/pillars';
 import { useShellState } from '../shell/state';
@@ -168,7 +168,7 @@ export function DriveBrowser({ userID, folder, view, file, preview, select: sele
   const filePicker = useRef<HTMLInputElement>(null);
   const folderPicker = useRef<HTMLInputElement>(null);
   const uploadDestinationRef = useRef<{ folder?: string } | null>(null);
-  const [destinationPrompt, setDestinationPrompt] = useState<'files' | 'folder' | 'new-folder'>();
+  const [destinationPrompt, setDestinationPrompt] = useState<{ kind: 'files' | 'folder' | 'new-folder'; initialName?: string }>();
   const queryClient = useQueryClient();
   const [selection, setSelection] = useState<{ location?: string; ids: Set<string>; anchor?: string }>({ ids: new Set() });
   const selected = selection.location === selectionLocation ? selection.ids : new Set<string>();
@@ -184,7 +184,7 @@ export function DriveBrowser({ userID, folder, view, file, preview, select: sele
   const [dropHighlight, setDropHighlight] = useState<string>();
   const dialogAction = dialog && dialog.location === selectionLocation ? dialog.action : undefined;
   // Names are edited in their row on desktop; a phone gets a small sheet instead.
-  const [editing, setEditing] = useState<{ location?: string; id?: string }>();
+  const [editing, setEditing] = useState<{ location?: string; id?: string; initialName?: string }>();
   const phone = useMediaQuery('(width < 768px)');
   const editingID = editing && editing.location === selectionLocation && !searchActive ? editing.id : undefined;
   const draftFolder = editing && editing.location === selectionLocation && !searchActive && !editing.id;
@@ -403,10 +403,10 @@ export function DriveBrowser({ userID, folder, view, file, preview, select: sele
     else setEditing({ location: selectionLocation, id: item.id });
   }
 
-  function startNewFolder() {
+  function startNewFolder(initialName?: string) {
     setNotice('');
-    if (phone || searchActive) open({ kind: 'new-folder', parent: folder });
-    else setEditing({ location: selectionLocation });
+    if (phone || searchActive) open({ kind: 'new-folder', parent: folder, initialName });
+    else setEditing({ location: selectionLocation, initialName });
   }
 
   /** Saves an inline edit. A failure throws, so the editor stays open with it. */
@@ -669,33 +669,34 @@ export function DriveBrowser({ userID, folder, view, file, preview, select: sele
     folderPicker.current?.click();
   }
 
-  // Register Drive's Universal Create handlers (used by Workspace Header Split + New and `c`).
+  // Register Drive's Universal Create handlers (used by Workspace Header Split + New, `c`, and `create:`).
   const driveCreateRef = useRef({
     uploadFiles: () => {},
     uploadFolder: () => {},
-    newFolder: () => {},
+    newFolder: (_seed?: CreateActionSeed) => {},
   });
   driveCreateRef.current = {
     uploadFiles: () => {
       if (!canUploadAnywhere) return;
       if (canUpload && !needsDestination) openFilePickerFor(folder);
-      else setDestinationPrompt('files');
+      else setDestinationPrompt({ kind: 'files' });
     },
     uploadFolder: () => {
       if (!canUploadAnywhere) return;
       if (canUpload && !needsDestination) openFolderPickerFor(folder);
-      else setDestinationPrompt('folder');
+      else setDestinationPrompt({ kind: 'folder' });
     },
-    newFolder: () => {
+    newFolder: (seed?: CreateActionSeed) => {
       if (!canWrite || busy) return;
-      if (canCreate && !needsDestination) startNewFolder();
-      else setDestinationPrompt('new-folder');
+      const initialName = seed?.title?.trim() || undefined;
+      if (canCreate && !needsDestination) startNewFolder(initialName);
+      else setDestinationPrompt({ kind: 'new-folder', initialName });
     },
   };
   useEffect(() => registerCreateHandlers({
     'drive.upload': () => driveCreateRef.current.uploadFiles(),
     'drive.uploadFolder': () => driveCreateRef.current.uploadFolder(),
-    'drive.newFolder': () => driveCreateRef.current.newFolder(),
+    'drive.newFolder': (seed) => driveCreateRef.current.newFolder(seed),
   }), []);
 
   useEffect(() => {
@@ -718,15 +719,16 @@ export function DriveBrowser({ userID, folder, view, file, preview, select: sele
     if (!pendingCreate || uploadsLoading) return;
     if (pendingCreate.action === 'drive.upload') {
       useCreateRegistry.getState().clearPendingCreate(pendingCreate.id);
-      if (canUploadAnywhere) setDestinationPrompt('files');
+      if (canUploadAnywhere) setDestinationPrompt({ kind: 'files' });
     } else if (pendingCreate.action === 'drive.uploadFolder') {
       useCreateRegistry.getState().clearPendingCreate(pendingCreate.id);
-      if (canUploadAnywhere) setDestinationPrompt('folder');
+      if (canUploadAnywhere) setDestinationPrompt({ kind: 'folder' });
     } else if (pendingCreate.action === 'drive.newFolder') {
       useCreateRegistry.getState().clearPendingCreate(pendingCreate.id);
       if (canWrite && !busy) {
-        if (canCreate && !needsDestination) startNewFolder();
-        else setDestinationPrompt('new-folder');
+        const initialName = pendingCreate.seed?.title?.trim() || undefined;
+        if (canCreate && !needsDestination) startNewFolder(initialName);
+        else setDestinationPrompt({ kind: 'new-folder', initialName });
       }
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -980,25 +982,25 @@ export function DriveBrowser({ userID, folder, view, file, preview, select: sele
         <DriveFolderDialog
           userID={userID}
           title={
-            destinationPrompt === 'files'
+            destinationPrompt.kind === 'files'
               ? 'Upload files to folder'
-              : destinationPrompt === 'folder'
+              : destinationPrompt.kind === 'folder'
                 ? 'Upload folder to…'
                 : 'New folder location'
           }
           confirmLabel={
-            destinationPrompt === 'files'
+            destinationPrompt.kind === 'files'
               ? 'Choose files…'
-              : destinationPrompt === 'folder'
+              : destinationPrompt.kind === 'folder'
                 ? 'Choose folder…'
                 : 'Continue'
           }
           testID="drive-upload-destination-dialog"
           close={() => setDestinationPrompt(undefined)}
           submit={(chosenFolder) => {
-            if (destinationPrompt === 'files') openFilePickerFor(chosenFolder);
-            else if (destinationPrompt === 'folder') openFolderPickerFor(chosenFolder);
-            else open({ kind: 'new-folder', parent: chosenFolder });
+            if (destinationPrompt.kind === 'files') openFilePickerFor(chosenFolder);
+            else if (destinationPrompt.kind === 'folder') openFolderPickerFor(chosenFolder);
+            else open({ kind: 'new-folder', parent: chosenFolder, initialName: destinationPrompt.initialName });
             return Promise.resolve();
           }}
         />
@@ -1061,7 +1063,7 @@ export function DriveBrowser({ userID, folder, view, file, preview, select: sele
                 compact={phone} releaseAfterMenu={phone ? releaseAfterMenu : undefined}
                 draft={draftFolder ? (
                   <div className="drive-item-edit"><FileIcon item={{ kind: 'folder', name: '' }} size={layout === 'grid' ? 36 : 18} />
-                    <DriveNameEditor kind="folder" label="New folder name"
+                    <DriveNameEditor kind="folder" label="New folder name" initialValue={editing?.initialName}
                       save={(value) => saveName({ kind: 'new-folder', parent: folder }, value)}
                       cancel={() => setEditing(undefined)} />
                   </div>

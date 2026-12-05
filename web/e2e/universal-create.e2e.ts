@@ -353,4 +353,209 @@ test.describe('Universal Create (Split + New)', () => {
       await page.keyboard.press('Escape');
     });
   });
+
+  test('supports position-0 create: autocomplete matching Split + New and pre-fills across Pillars without auto-sending, auto-inviting, or auto-uploading', async ({ page, context, origin, fakeMail }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await post(context, origin, '/auth/login', { identifier: admin.email, password: admin.password });
+    await connectLocalBridgeMailAccount(context, origin, fakeMail, { name: 'Personal' });
+
+    const searchInput = page.getByTestId('header-search-input');
+    const dropdown = page.getByTestId('header-search-dropdown');
+
+    // Track Pillar search endpoints and unsafe write endpoints (mail send, calendar create, uploads).
+    const searchRequests: string[] = [];
+    const unsafeWrites: string[] = [];
+    page.on('request', (req) => {
+      const url = new URL(req.url());
+      if (url.pathname.endsWith('/search') && url.pathname.startsWith('/api/v1/')) {
+        searchRequests.push(url.pathname + url.search);
+      }
+      if (
+        req.method() === 'POST'
+        && (
+          url.pathname.includes('/mail/send')
+          || url.pathname.includes('/mail/outbox')
+          || url.pathname === '/api/v1/calendar/events'
+          || url.pathname.includes('/drive/uploads')
+        )
+      ) {
+        unsafeWrites.push(`${req.method()} ${url.pathname}`);
+      }
+    });
+
+    // 1. On Notes: `create:` at position 0 lists the exact same active-Pillar-first items
+    //    and labels as Split + New (including Notes "New folder"), suppresses Pillar search
+    //    endpoints / scope chips / See all / Filters, and rejects mid-query `create:`.
+    await page.goto('/notes');
+    await expect(page.getByTestId('notes-list-pane')).toBeVisible();
+    await expect(page.getByTestId('header-new-primary')).toBeEnabled();
+
+    searchRequests.length = 0;
+    await page.keyboard.press('ControlOrMeta+k');
+    await expect(searchInput).toBeFocused();
+    await searchInput.fill('create:');
+    await expect(dropdown).toBeVisible();
+
+    const createGroup = dropdown.getByRole('group', { name: 'Create', exact: true });
+    await expect(createGroup).toBeVisible();
+    await expect(dropdown.getByTestId('header-search-scopes')).toHaveCount(0);
+    await expect(page.getByTestId('header-search-scope')).toHaveCount(0);
+    await expect(dropdown.getByRole('group', { name: 'Filters', exact: true })).toHaveCount(0);
+    await expect(dropdown.getByTestId('header-search-see-all-notes')).toHaveCount(0);
+
+    const createLabels = await createGroup.locator('.header-search-item-text > bdi:first-child').allTextContents();
+    expect(createLabels).toEqual([
+      'New note',
+      'New folder',
+      "Today's note",
+      'Compose',
+      'Upload files',
+      'New event',
+      'New contact',
+    ]);
+    expect(createLabels.some((label) => /note folder/i.test(label))).toBe(false);
+    expect(searchRequests).toEqual([]);
+
+    // Mid-query `create:` is treated as a normal search, never a create command.
+    await searchInput.fill('foo create:note');
+    await expect(createGroup).toHaveCount(0);
+    await expect(dropdown.getByTestId('header-search-see-all-notes')).toBeVisible();
+
+    // Notes `New folder` pre-fills the dialog without auto-creating.
+    await searchInput.fill('create:folder Projects');
+    const notesFolderOption = dropdown.getByTestId('header-search-create-notes.newFolder');
+    await expect(notesFolderOption).toBeVisible();
+    await expect(notesFolderOption).toContainText('Name: Projects');
+    await searchInput.press('Enter');
+
+    await expect(dropdown).toHaveCount(0);
+    await expect(searchInput).toHaveValue('');
+    await expect(searchInput).not.toBeFocused();
+    const notesFolderDialog = page.getByTestId('notes-new-folder-dialog');
+    await expect(notesFolderDialog).toBeVisible();
+    await expect(notesFolderDialog.getByLabel('Name')).toHaveValue('Projects');
+    await notesFolderDialog.getByRole('button', { name: 'Cancel', exact: true }).click();
+    await expect(notesFolderDialog).toHaveCount(0);
+
+    // 2. From Drive: cross-Pillar `create:note Q3 roadmap` creates & opens the note titled "Q3 roadmap".
+    await page.goto('/drive');
+    await expect(page.getByRole('table', { name: 'All files list' })).toBeVisible();
+
+    await page.keyboard.press('ControlOrMeta+k');
+    await searchInput.fill('create:note Q3 roadmap');
+    const noteOption = dropdown.getByTestId('header-search-create-notes.newNote');
+    await expect(noteOption).toBeVisible();
+    await expect(noteOption).toContainText('Title: Q3 roadmap');
+    await searchInput.press('Enter');
+
+    await expect(dropdown).toHaveCount(0);
+    await expect(searchInput).toHaveValue('');
+    await expect(page).toHaveURL(/\/notes\/itm_/);
+    await expect(page.getByTestId('note-title-input')).toHaveValue('Q3 roadmap');
+    await expect(page.getByTestId('notes-list').getByRole('link', { name: 'Q3 roadmap' })).toBeVisible();
+
+    // 3. Cross-Pillar `create:event Design review` opens Calendar New event pre-filled without auto-saving/inviting.
+    await page.keyboard.press('ControlOrMeta+k');
+    await searchInput.fill('create:event Design review');
+    await expect(dropdown.getByTestId('header-search-create-calendar.newEvent')).toBeVisible();
+    await searchInput.press('Enter');
+
+    await expect(dropdown).toHaveCount(0);
+    await expect(searchInput).toHaveValue('');
+    await expect(page).toHaveURL(/\/calendar/);
+    const eventDialog = page.getByRole('dialog', { name: 'New event' });
+    await expect(eventDialog).toBeVisible();
+    await expect(eventDialog.getByLabel('Event title')).toHaveValue('Design review');
+    await eventDialog.getByRole('button', { name: 'Cancel', exact: true }).click();
+    await expect(eventDialog).toHaveCount(0);
+
+    // Same-Pillar Calendar `create:calendar Team` pre-fills New calendar popover without saving.
+    await page.keyboard.press('ControlOrMeta+k');
+    await searchInput.fill('create:calendar Team');
+    await expect(dropdown.getByTestId('header-search-create-calendar.newCalendar')).toBeVisible();
+    await searchInput.press('Enter');
+    const calForm = page.getByTestId('calendar-form');
+    await expect(calForm).toBeVisible();
+    await expect(calForm.getByLabel('Calendar name')).toHaveValue('Team');
+    await calForm.getByRole('button', { name: 'Cancel', exact: true }).click();
+    await expect(calForm).toHaveCount(0);
+
+    // 4. Cross-Pillar `create:contact Ada Lovelace` opens Contacts form pre-filled without saving.
+    await page.keyboard.press('ControlOrMeta+k');
+    await searchInput.fill('create:contact Ada Lovelace');
+    await expect(dropdown.getByTestId('header-search-create-contacts.newContact')).toBeVisible();
+    await searchInput.press('Enter');
+
+    await expect(dropdown).toHaveCount(0);
+    await expect(searchInput).toHaveValue('');
+    await expect(page).toHaveURL(/\/contacts/);
+    const contactForm = page.getByRole('form', { name: 'New contact' });
+    await expect(contactForm).toBeVisible();
+    await expect(contactForm.getByLabel('First name')).toHaveValue('Ada');
+    await expect(contactForm.getByLabel('Last name')).toHaveValue('Lovelace');
+    await contactForm.getByRole('button', { name: 'Cancel', exact: true }).click();
+    await page.getByRole('alertdialog', { name: 'Discard your changes?' }).getByRole('button', { name: 'Discard changes' }).click();
+    await expect(contactForm).toHaveCount(0);
+
+    // Same-Pillar Contacts `create:addressbook Clients` pre-fills New address book dialog without saving.
+    await page.keyboard.press('ControlOrMeta+k');
+    await searchInput.fill('create:addressbook Clients');
+    await expect(dropdown.getByTestId('header-search-create-contacts.newAddressBook')).toBeVisible();
+    await searchInput.press('Enter');
+    const bookDialog = page.getByTestId('address-book-dialog');
+    await expect(bookDialog).toBeVisible();
+    await expect(bookDialog.getByLabel('Name')).toHaveValue('Clients');
+    await bookDialog.getByRole('button', { name: 'Cancel', exact: true }).click();
+    await expect(bookDialog).toHaveCount(0);
+
+    // 5. Cross-Pillar `create:email Weekly update` opens Compose pre-filled with Subject and never auto-sends.
+    await page.keyboard.press('ControlOrMeta+k');
+    await searchInput.fill('create:email Weekly update');
+    const emailOption = dropdown.getByTestId('header-search-create-mail.compose');
+    await expect(emailOption).toBeVisible();
+    await expect(emailOption).toContainText('Subject: Weekly update');
+    await searchInput.press('Enter');
+
+    await expect(dropdown).toHaveCount(0);
+    await expect(searchInput).toHaveValue('');
+    await expect(page).toHaveURL(/\/mail/);
+    const compose = page.getByTestId('compose-sheet');
+    await expect(compose).toBeVisible();
+    await expect(compose.getByLabel('Subject')).toHaveValue('Weekly update');
+    await compose.getByRole('button', { name: 'Discard draft' }).click();
+    await expect(compose).toHaveCount(0);
+
+    // 6. Cross-Pillar `create:upload` opens Drive destination picker and never auto-uploads.
+    await page.keyboard.press('ControlOrMeta+k');
+    await searchInput.fill('create:upload');
+    await expect(dropdown.getByTestId('header-search-create-drive.upload')).toBeVisible();
+    await searchInput.press('Enter');
+
+    await expect(dropdown).toHaveCount(0);
+    await expect(searchInput).toHaveValue('');
+    await expect(searchInput).not.toBeFocused();
+    await expect(page).toHaveURL(/\/drive/);
+    const uploadPicker = page.getByTestId('drive-upload-destination-dialog');
+    await expect(uploadPicker).toBeVisible();
+    await uploadPicker.getByRole('button', { name: 'Cancel', exact: true }).click();
+    await expect(uploadPicker).toHaveCount(0);
+    await expect(dropdown).toHaveCount(0);
+
+    // 7. Same-Pillar Drive `create:folder Archive` ranks New folder above Upload folder,
+    //    pre-fills the inline editor without auto-creating, and saves on explicit Enter.
+    await expect(page.getByRole('table', { name: 'All files list' })).toBeVisible();
+    await page.keyboard.press('ControlOrMeta+k');
+    await searchInput.fill('create:folder Archive');
+    await expect(dropdown.getByTestId('header-search-create-drive.newFolder')).toHaveAttribute('data-highlighted', '');
+    await searchInput.press('Enter');
+
+    const driveFolderInput = page.getByRole('textbox', { name: 'New folder name' });
+    await expect(driveFolderInput).toBeVisible();
+    await expect(driveFolderInput).toHaveValue('Archive');
+    await driveFolderInput.press('Enter');
+    await expect(page.getByRole('table', { name: 'All files list' }).getByRole('link', { name: 'Archive', exact: true })).toBeVisible();
+
+    // Confirm nothing auto-sent Email, auto-invited/created Calendar events, or auto-uploaded files.
+    expect(unsafeWrites).toEqual([]);
+  });
 });

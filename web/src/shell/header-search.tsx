@@ -52,6 +52,7 @@ import { joinMailQuery, searchMailRequest, splitMailQuery, validateMailSearch } 
 import { isMarkdownFile, isPathInNoteFolders, useNoteFolders } from '../notes/api';
 import { focusSearchHit, searchNotesRequest, validateNoteSearch } from '../notes/search';
 import { settingsControls, settingsSearchText, settingsSection, settingsSections } from '../settings/sections';
+import { matchCreateActions } from './create-actions';
 import type { HeaderSlotProps } from './header-slots';
 import { pillars } from './pillars';
 import { clearRecentSearches, recordRecentSearch, useRecentSearches } from './recent-searches';
@@ -76,6 +77,7 @@ import {
 } from './search-operators';
 import { ShellShortcutActions, ShellToday } from './shortcut-actions';
 import { useShellState } from './state';
+import { createActionIcons, useCreateActions } from './use-create-actions';
 import './header-search.css';
 
 const SEARCH_RESULT_LIMIT = 5;
@@ -99,6 +101,11 @@ export function HeaderSearch({ user, path, pillar: currentPillar }: HeaderSlotPr
   const { data: capabilities } = useDriveCapabilities(user.id);
   const { data: prefs } = useQuery(preferencesQuery(user.id));
   const recentSearches = useRecentSearches(user.id);
+  const {
+    activePillar: activeCreatePillar,
+    availability: createAvailability,
+    triggerAction: triggerCreateAction,
+  } = useCreateActions(path);
 
   const activePillar = activePillarForPath(path);
   const splitMailText = useCallback((raw: string) => splitMailQuery(raw).text, []);
@@ -147,11 +154,13 @@ export function HeaderSearch({ user, path, pillar: currentPillar }: HeaderSlotPr
     () => parseSearchQuery(search, searchablePillars, scope),
     [search, searchablePillars, scope],
   );
-  const { term, commandsOnly, typedPillar, effectiveScope, scopeSource, q } = parsed;
+  const { term, commandsOnly, createMode, typedPillar, effectiveScope, scopeSource, q } = parsed;
   const lowerQ = q.toLowerCase();
 
   const operatorSuggestions = useMemo(() => {
-    if (commandsOnly || !canSearch) return { mode: 'none' as const, suggestions: [] as OperatorSuggestion[] };
+    if (commandsOnly || createMode || !canSearch) {
+      return { mode: 'none' as const, suggestions: [] as OperatorSuggestion[] };
+    }
     const leadingSpaces = search.length - term.length;
     const prefixOffset = typedPillar ? leadingSpaces + typedPillar.length + 1 : 0;
     const slice = prefixOffset > 0 ? search.slice(prefixOffset) : search;
@@ -169,10 +178,10 @@ export function HeaderSearch({ user, path, pillar: currentPillar }: HeaderSlotPr
         replaceEnd: item.replaceEnd + prefixOffset,
       })),
     };
-  }, [activePillar, canSearch, commandsOnly, effectiveScope, search, searchablePillars, term.length, typedPillar]);
+  }, [activePillar, canSearch, commandsOnly, createMode, effectiveScope, search, searchablePillars, term.length, typedPillar]);
 
-  const bareOperatorOnly = q !== '' && /^-?[a-z]+:$/i.test(q);
-  const incompleteValueOnly = q !== '' && operatorSuggestions.mode === 'value' && parsed.operators.length === 0 && !q.includes(' ');
+  const bareOperatorOnly = !createMode && q !== '' && /^-?[a-z]+:$/i.test(q);
+  const incompleteValueOnly = !createMode && q !== '' && operatorSuggestions.mode === 'value' && parsed.operators.length === 0 && !q.includes(' ');
 
   const seeAllPillar = useMemo(
     () => (bareOperatorOnly || incompleteValueOnly
@@ -192,6 +201,7 @@ export function HeaderSearch({ user, path, pillar: currentPillar }: HeaderSlotPr
     && pillarResultsOpen
     && !open
     && !commandsOnly
+    && !createMode
     && effectiveScope === activePillar,
   );
 
@@ -473,7 +483,7 @@ export function HeaderSearch({ user, path, pillar: currentPillar }: HeaderSlotPr
     }
   }, [activePillar, locationSearch.q, navigate, routeNoteID]);
 
-  const searching = open && canSearch && !commandsOnly && q !== '' && !bareOperatorOnly && !incompleteValueOnly;
+  const searching = open && canSearch && !commandsOnly && !createMode && q !== '' && !bareOperatorOnly && !incompleteValueOnly;
   const ready = searching && q === settledQuery;
 
   useEffect(() => {
@@ -764,9 +774,40 @@ export function HeaderSearch({ user, path, pillar: currentPillar }: HeaderSlotPr
     run: () => {},
   }));
 
+  const createMatch = useMemo(
+    () => (createMode ? matchCreateActions(search, activeCreatePillar, createAvailability) : null),
+    [activeCreatePillar, createAvailability, createMode, search],
+  );
+
+  const createEntries: SearchEntry[] = useMemo(() => {
+    if (!createMatch) return [];
+    const seedTitle = createMatch.parsed.title;
+    return createMatch.actions.map((action) => {
+      const itemState = createAvailability[action.id];
+      const pillarLabel = SEARCH_PILLAR_LABELS[action.pillar];
+      const detail = seedTitle && action.seedLabel
+        ? `${pillarLabel} · ${action.seedLabel}: ${seedTitle}`
+        : itemState?.hint
+          ? `${pillarLabel} · ${itemState.hint}`
+          : pillarLabel;
+      return {
+        id: `create-${action.id}`,
+        label: action.label,
+        path: detail,
+        kind: 'create',
+        pillar: action.pillar,
+        icon: createActionIcons[action.id],
+        createAction: action,
+        disabled: Boolean(itemState?.disabled),
+        run: () => triggerCreateAction(action, seedTitle ? { title: seedTitle } : undefined),
+      };
+    });
+  }, [createAvailability, createMatch, triggerCreateAction]);
+
   // Build ordered dropdown groups:
   // - Empty focus (unscoped): Recent searches, Quick links, Commands
   // - `>` mode: Commands only
+  // - `create:` mode (position 0): active-Pillar-first Universal Create list
   // - Active colon value completion (`is:`, `has:`, `type:p`): Filters first so
   //   Enter / Tab completes the operator immediately.
   // - Scoped empty (`In: Email` / `In: Drive` / `In: Notes`): discoverable Filters starters
@@ -778,6 +819,10 @@ export function HeaderSearch({ user, path, pillar: currentPillar }: HeaderSlotPr
     const matchedCommands = commandEntries.filter(matchesQuery);
     if (matchedCommands.length) {
       groups.push({ id: 'commands', title: 'Commands', entries: matchedCommands });
+    }
+  } else if (createMode) {
+    if (createEntries.length) {
+      groups.push({ id: 'create', title: 'Create', entries: createEntries });
     }
   } else if (term === '' && !effectiveScope) {
     if (recentSearches.length) {
@@ -858,7 +903,7 @@ export function HeaderSearch({ user, path, pillar: currentPillar }: HeaderSlotPr
   }, []);
 
   const handleSelect = useCallback((entry: SearchEntry | null) => {
-    if (!entry) return;
+    if (!entry || entry.disabled) return;
     if (entry.kind === 'operator' && entry.operatorSuggestion) {
       const nextText = applyOperatorSuggestion(search, entry.operatorSuggestion);
       const nextParsed = parseSearchQuery(nextText, searchablePillars, scope);
@@ -979,7 +1024,7 @@ export function HeaderSearch({ user, path, pillar: currentPillar }: HeaderSlotPr
           const openingFromShortcut = pendingDropdownOpenRef.current;
           pendingDropdownOpenRef.current = false;
           const nextParsed = parseSearchQuery(next, searchablePillars, scope);
-          const nextSuggestions = nextParsed.commandsOnly || !canSearch
+          const nextSuggestions = nextParsed.commandsOnly || nextParsed.createMode || !canSearch
             ? { mode: 'none' as const, suggestions: [] }
             : getOperatorSuggestions(nextParsed.q, {
               searchablePillars,
@@ -991,6 +1036,7 @@ export function HeaderSearch({ user, path, pillar: currentPillar }: HeaderSlotPr
             && pillarResultsOpen
             && !openingFromShortcut
             && !nextParsed.commandsOnly
+            && !nextParsed.createMode
             && nextParsed.effectiveScope === activePillar,
           );
           if (canLiveRefine && (!open || liveAutocompleteRef.current) && activePillar) {
@@ -1043,7 +1089,7 @@ export function HeaderSearch({ user, path, pillar: currentPillar }: HeaderSlotPr
       >
         <Combobox.InputGroup ref={fieldRef} className="header-search-field">
           <Search size={15} strokeWidth={1.75} className="header-search-icon" aria-hidden="true" />
-          {effectiveScope && !typedPillar && !commandsOnly && (
+          {effectiveScope && !typedPillar && !commandsOnly && !createMode && (
             <button
               type="button"
               className="header-search-scope"
@@ -1076,11 +1122,8 @@ export function HeaderSearch({ user, path, pillar: currentPillar }: HeaderSlotPr
             spellCheck={false}
             maxLength={1024}
             aria-description={canSearch
-              ? `Use ${searchablePillars.map((name) => name + ':').join(', ')} to search one pillar, or typed filters like from:, has:attachment, and type:pdf. Type > for commands.`
-              : 'Type > for commands.'}
-            onFocus={() => {
-              if (!inLiveRefinement) setOpen(true);
-            }}
+              ? `Use ${searchablePillars.map((name) => name + ':').join(', ')} to search one pillar, typed filters like from:, has:attachment, and type:pdf, create: to create items, or > for commands.`
+              : 'Type create: to create items or > for commands.'}
             onKeyDown={(event) => {
               if (event.nativeEvent.isComposing) {
                 if (event.key === 'Enter' || event.key === 'Escape') event.preventBaseUIHandler();
@@ -1098,10 +1141,13 @@ export function HeaderSearch({ user, path, pillar: currentPillar }: HeaderSlotPr
                 }
               }
               if (event.key === 'Enter' && open && !highlightedEntryRef.current && search.trim() !== '' && visible.length > 0) {
-                event.preventDefault();
-                event.preventBaseUIHandler();
-                handleSelect(visible[0]!);
-                return;
+                const firstEnabled = visible.find((item) => !item.disabled);
+                if (firstEnabled) {
+                  event.preventDefault();
+                  event.preventBaseUIHandler();
+                  handleSelect(firstEnabled);
+                  return;
+                }
               }
               if (event.key === 'Escape') {
                 event.preventDefault();
@@ -1184,7 +1230,7 @@ export function HeaderSearch({ user, path, pillar: currentPillar }: HeaderSlotPr
               initialFocus={false}
               finalFocus={false}
             >
-              {!commandsOnly && searchablePillars.length > 0 && (
+              {!commandsOnly && !createMode && searchablePillars.length > 0 && (
                 <div
                   className="header-search-scopes"
                   role="group"
@@ -1264,16 +1310,22 @@ function HeaderSearchOption({ entry }: { entry: SearchEntry }) {
   const Icon = entry.icon;
   const KindIcon = entry.kind === 'command'
     ? Command
-    : (entry.kind === 'recent' || entry.kind === 'operator')
+    : (entry.kind === 'recent' || entry.kind === 'operator' || entry.kind === 'create')
       ? null
       : ArrowUpRight;
+  const testID = entry.kind === 'see-all' && entry.pillar
+    ? `header-search-see-all-${entry.pillar}`
+    : entry.kind === 'create' && entry.createAction
+      ? `header-search-create-${entry.createAction.id}`
+      : undefined;
   return (
     <Combobox.Item
       value={entry}
+      disabled={entry.disabled}
       className="header-search-item"
       data-kind={entry.kind}
       data-operator={entry.operatorSuggestion ? entry.operatorSuggestion.insertText.trim() : undefined}
-      data-testid={entry.kind === 'see-all' && entry.pillar ? `header-search-see-all-${entry.pillar}` : undefined}
+      data-testid={testID}
     >
       <Icon size={16} strokeWidth={1.75} aria-hidden="true" />
       <span className="header-search-item-text">
