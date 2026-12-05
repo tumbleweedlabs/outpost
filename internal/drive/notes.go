@@ -368,85 +368,35 @@ func readNotePreview(root *os.Root, row sqlcgen.DriveItem) string {
 
 func (s *Service) GetNote(ctx context.Context, workspaceID, itemID string) (NoteDocument, error) {
 	unlock := s.lockWorkspace(workspaceID)
-	if err := s.workspaceStatus(workspaceID); err != nil {
-		unlock()
-		return NoteDocument{}, err
-	}
-	target, remote, err := s.resolveS3WorkspaceForRead(ctx, workspaceID)
+	row, backend, err := s.resolveBrowsableReadBackend(ctx, workspaceID, itemID, false)
 	if err != nil {
 		unlock()
 		return NoteDocument{}, err
 	}
-	if remote {
-		row, err := findVisibleItem(ctx, s.store.Queries(), workspaceID, itemID)
-		unlock()
-		if err != nil {
-			return NoteDocument{}, err
-		}
-		return s.getS3Note(ctx, workspaceID, target, row)
-	}
-	root, rows, err := s.resolveReadItems(ctx, workspaceID, []string{itemID})
-	if err != nil {
-		unlock()
-		return NoteDocument{}, err
-	}
-	row := rows[0]
 	if row.Kind != "file" {
 		unlock()
-		_ = root.Close()
+		_ = backend.Close()
 		return NoteDocument{}, ErrNotFound
 	}
 	if !IsMarkdownName(row.Name) {
 		unlock()
-		_ = root.Close()
+		_ = backend.Close()
 		return NoteDocument{}, ErrNotMarkdown
 	}
 	folders, err := s.store.Queries().ListRegisteredNoteFolders(ctx, workspaceID)
 	unlock()
-	defer root.Close()
+	defer backend.Close()
 	if err != nil {
 		return NoteDocument{}, err
 	}
 
-	return readLocalNote(root, row, folders)
-}
-
-func readLocalNote(root *os.Root, row sqlcgen.DriveItem, folders []sqlcgen.DriveItem) (NoteDocument, error) {
-	for range 2 {
-		file, info, err := openIndexedFile(root, row)
-		if err != nil {
-			return NoteDocument{}, err
+	var onOpen func(*Content, error)
+	if backend.Kind() == StorageBackendS3 {
+		onOpen = func(content *Content, openErr error) {
+			s.reconcileS3ReadContent(ctx, workspaceID, row, content, openErr)
 		}
-		if info.Size() > MaxNoteBytes {
-			_ = file.Close()
-			return NoteDocument{}, ErrNoteTooLarge
-		}
-		raw, readErr := io.ReadAll(io.LimitReader(file, MaxNoteBytes+1))
-		after, statErr := file.Stat()
-		_ = file.Close()
-		if readErr != nil {
-			return NoteDocument{}, readErr
-		}
-		if len(raw) > MaxNoteBytes {
-			return NoteDocument{}, ErrNoteTooLarge
-		}
-		if statErr != nil || selfWriteFingerprint(after) != selfWriteFingerprint(info) {
-			continue
-		}
-		if !utf8.Valid(raw) {
-			return NoteDocument{}, ErrInvalidUTF8
-		}
-		summary, inFolder := noteSummaryView(row, folders)
-		summary.SizeBytes = int64(len(raw))
-		summary.ModifiedAt = info.ModTime().UTC()
-		return NoteDocument{
-			NoteSummary:  summary,
-			ETag:         uploadETag(row.WorkspaceID, row.RelPath, info),
-			InNoteFolder: inFolder,
-			Content:      string(raw),
-		}, nil
 	}
-	return NoteDocument{}, ErrContentChanged
+	return readNoteFromBackendWithHook(ctx, backend, row, folders, onOpen)
 }
 
 func (s *Service) CreateNote(ctx context.Context, workspaceID, parentID, rawName string, content []byte, options NoteCreateOptions) (NoteDocument, error) {
@@ -658,11 +608,12 @@ func (s *Service) SaveNoteContent(ctx context.Context, workspaceID, itemID, ifMa
 			return err
 		}
 		parentPath := path.Dir(row.RelPath)
-		if m.s3 != nil {
-			etag, err = m.commitS3File(ctx, staging, stage, parentPath, row.Name, FileCommitOptions{IfMatch: ifMatch, exactName: true})
-			return err
-		}
-		etag, err = m.commitLocalNote(ctx, row, ifMatch, staging, stage, nil)
+		etag, err = m.commitStagedAt(ctx, staging, stage, stage, parentPath, row.Name, FileCommitOptions{
+			IfMatch:       ifMatch,
+			exactName:     true,
+			preserveMode:  true,
+			skipThumbnail: true,
+		})
 		return err
 	})
 	if err != nil {
@@ -676,7 +627,7 @@ func (s *Service) SaveNoteContent(ctx context.Context, workspaceID, itemID, ifMa
 	}, nil
 }
 
-func (m *storageMutation) commitLocalNote(ctx context.Context, row sqlcgen.DriveItem, ifMatch string, staging *os.Root, stage string, rewrite *localLinkRewrite) (string, error) {
+func (m *storageMutation) commitLocalLinkSource(ctx context.Context, row sqlcgen.DriveItem, ifMatch string, rewrite localLinkRewrite) (string, error) {
 	parent, err := m.openFolder(path.Dir(row.RelPath))
 	if err != nil {
 		return "", err
@@ -686,7 +637,7 @@ func (m *storageMutation) commitLocalNote(ctx context.Context, row sqlcgen.Drive
 	var observed fs.FileInfo
 	validateLive := func() error {
 		// Local storage checks the live fingerprint immediately before atomic
-		// rename. Outpost writes serialize under the Workspace mutation lock;
+		// exchange. Outpost writes serialize under the Workspace mutation lock;
 		// external tools write to the filesystem directly (see ADR-0013).
 		info, err := liveItem(parent, row)
 		if err != nil {
@@ -707,18 +658,7 @@ func (m *storageMutation) commitLocalNote(ctx context.Context, row sqlcgen.Drive
 	if err := validateLive(); err != nil {
 		return "", err
 	}
-	var info fs.FileInfo
-	if rewrite != nil {
-		info, err = commitLocalLinkRewrite(ctx, parent, row.Name, observed, *rewrite, validateLive)
-	} else {
-		// Preserve permission bits across atomic replacement for external sync tools.
-		if mode := observed.Mode().Perm(); mode != 0 {
-			if err := setStagedFileMode(staging, stage, mode); err != nil {
-				return "", err
-			}
-		}
-		info, err = commitStagedFile(ctx, staging, parent, stage, row.Name, stage, validateLive)
-	}
+	info, err := commitLocalLinkRewrite(ctx, parent, row.Name, observed, rewrite, validateLive)
 	if info != nil {
 		m.applied = append(m.applied, appliedMutation{entries: []foundItem{{
 			relPath: row.RelPath, info: info, class: classify(row.Name, false, visible), preserveIdentity: true,
@@ -772,22 +712,32 @@ func (s *Service) RenameNote(ctx context.Context, workspaceID, itemID, rawName, 
 				return err
 			}
 		}
+		entry, err := m.backend.Stat(ctx, row.RelPath, storageStatOptions{Kind: "file", RequireETag: true})
+		if err != nil {
+			return err
+		}
+		if ifMatch != "" && entry.WriteETag != ifMatch {
+			return &UploadConflict{
+				Stale:      true,
+				Name:       row.Name,
+				ETag:       entry.WriteETag,
+				ModifiedAt: entry.ModifiedAt,
+			}
+		}
+		if row.Name == name {
+			summary, inFolder := noteSummaryView(row, folders)
+			summary.SizeBytes = entry.Size
+			summary.ModifiedAt = entry.ModifiedAt
+			unchanged = &NoteSaveResult{
+				NoteSummary:  summary,
+				ETag:         entry.WriteETag,
+				InNoteFolder: inFolder,
+			}
+			return nil
+		}
 		if m.s3 != nil {
-			meta, err := m.s3.liveFile(ctx, row)
-			if err != nil {
-				return err
-			}
-			liveETag := s3ContentETag(meta)
-			if ifMatch != "" && liveETag != ifMatch {
-				return &UploadConflict{Stale: true, Name: row.Name, ETag: liveETag, ModifiedAt: meta.LastModified}
-			}
-			if row.Name == name {
-				summary, inFolder := noteSummaryView(row, folders)
-				summary.SizeBytes, summary.ModifiedAt = meta.Size, meta.LastModified
-				unchanged = &NoteSaveResult{NoteSummary: summary, ETag: liveETag, InNoteFolder: inFolder}
-				return nil
-			}
-			etag, err = s.renameS3Note(ctx, m, row, meta, name)
+			source := s3ObjectMeta{Size: entry.Size, LastModified: entry.ModifiedAt, ETag: entry.RawETag}
+			etag, err = s.renameS3Note(ctx, m, row, source, name)
 			return err
 		}
 		parent, err := m.openFolder(parentPath)
@@ -795,31 +745,7 @@ func (s *Service) RenameNote(ctx context.Context, workspaceID, itemID, rawName, 
 			return err
 		}
 		defer parent.Close()
-		info, err := liveItem(parent, row)
-		if err != nil {
-			return err
-		}
-		liveETag := uploadETag(workspaceID, row.RelPath, info)
-		if ifMatch != "" && liveETag != ifMatch {
-			return &UploadConflict{
-				Stale:      true,
-				Name:       row.Name,
-				ETag:       liveETag,
-				ModifiedAt: info.ModTime().UTC(),
-			}
-		}
-		if row.Name == name {
-			summary, inFolder := noteSummaryView(row, folders)
-			summary.SizeBytes = info.Size()
-			summary.ModifiedAt = info.ModTime().UTC()
-			unchanged = &NoteSaveResult{
-				NoteSummary:  summary,
-				ETag:         liveETag,
-				InNoteFolder: inFolder,
-			}
-			return nil
-		}
-		err = m.moveObservedItem(ctx, parent, parent, parentPath, row, name, true, info, "")
+		err = m.moveObservedItem(ctx, parent, parent, parentPath, row, name, true, entry.LocalInfo, "")
 		if len(m.applied) > 0 {
 			committed := m.applied[len(m.applied)-1].entries[0]
 			etag = uploadETag(workspaceID, committed.relPath, committed.info)

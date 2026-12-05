@@ -3,7 +3,6 @@ package drive
 import (
 	"context"
 	"crypto/sha256"
-	"database/sql"
 	"errors"
 	"fmt"
 	"io"
@@ -53,7 +52,9 @@ type FileCommitOptions struct {
 	IfMatch  string
 	// Item-ID writes must use the indexed spelling, even when an equivalent
 	// S3 key independently exists.
-	exactName bool
+	exactName     bool
+	preserveMode  bool
+	skipThumbnail bool
 
 	// Before runs under the mutation lock after streaming. It can return an
 	// earlier result for the same request. Remember commits alongside the
@@ -118,67 +119,6 @@ func (s *Service) CommitFile(ctx context.Context, workspaceID, parentID, rawName
 		return *replay, err
 	}
 	return UploadResult{Item: firstItem(items), ETag: etag}, err
-}
-
-func (m *storageMutation) commitFile(ctx context.Context, staging, parent *os.Root, parentPath, stage, sibling, name string, options FileCommitOptions) (string, error) {
-	target := name
-	var validateReplace func() error
-	preserve := false
-	if options.IfMatch != "" {
-		current, err := liveUploadConflict(parent, m.workspaceID, parentPath, name, true)
-		if err != nil {
-			return "", err
-		}
-		if current.ETag != options.IfMatch {
-			return "", current
-		}
-		target = current.Name
-		row, err := m.queries.GetDriveItemByPath(ctx, sqlcgen.GetDriveItemByPathParams{
-			WorkspaceID: m.workspaceID, RelPath: itemPath(parentPath, target),
-		})
-		if err != nil && !errors.Is(err, sql.ErrNoRows) {
-			return "", err
-		}
-		preserve = row.Kind == "file"
-		// Run again immediately before rename, including after a cross-device
-		// copy. This always validates storage, even with a stale index.
-		validateReplace = func() error {
-			current, err := liveUploadConflict(parent, m.workspaceID, parentPath, name, true)
-			if err != nil {
-				return err
-			}
-			if current.ETag != options.IfMatch {
-				return current
-			}
-			return nil
-		}
-	}
-
-	for n := 1; ; n++ {
-		info, err := commitStagedFile(ctx, staging, parent, stage, target, sibling, validateReplace)
-		if info != nil {
-			rel := itemPath(parentPath, target)
-			m.applied = append(m.applied, appliedMutation{uploaded: true, entries: []foundItem{{
-				relPath: rel, info: info, class: classify(target, false, visible), preserveIdentity: preserve,
-				localID: localIdentityIn(parent, target, info),
-			}}})
-			return uploadETag(m.workspaceID, rel, info), err
-		}
-		if errors.Is(err, ErrPartialMutation) {
-			m.needsScan = true
-		}
-		if !errors.Is(err, ErrNameTaken) || validateReplace != nil {
-			return "", err
-		}
-		if !options.KeepBoth {
-			conflict, err := liveUploadConflict(parent, m.workspaceID, parentPath, name, false)
-			if err != nil {
-				return "", err
-			}
-			return "", conflict
-		}
-		target = numberedUploadName(name, n)
-	}
 }
 
 func liveUploadConflict(parent *os.Root, workspaceID, parentPath, name string, stale bool) (*UploadConflict, error) {
