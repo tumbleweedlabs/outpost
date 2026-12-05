@@ -11,6 +11,7 @@ import (
 	"github.com/tumbleweedlabs/outpost/internal/authctx"
 	"github.com/tumbleweedlabs/outpost/internal/db/sqlcgen"
 	"github.com/tumbleweedlabs/outpost/internal/drive"
+	"github.com/tumbleweedlabs/outpost/internal/httpx"
 	"github.com/tumbleweedlabs/outpost/internal/logging"
 	"github.com/tumbleweedlabs/outpost/internal/pagination"
 )
@@ -135,7 +136,11 @@ func registerDriveMutations(api huma.API, deps Dependencies) {
 		if err != nil {
 			return nil, err
 		}
-		item, reused, err := svc.CreateFolderTx(ctx, creationQueries(ctx), principal.WorkspaceID, input.Body.ParentID, input.Body.Name, input.Body.ReuseExisting)
+		q, err := httpx.CreationTx(ctx, deps.Logger)
+		if err != nil {
+			return nil, err
+		}
+		item, reused, err := svc.CreateFolderTx(ctx, q, principal.WorkspaceID, input.Body.ParentID, input.Body.Name, input.Body.ReuseExisting)
 		if err != nil {
 			return nil, mapDriveError(ctx, deps, err)
 		}

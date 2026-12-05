@@ -14,6 +14,7 @@ import (
 	"github.com/tumbleweedlabs/outpost/internal/authctx"
 	"github.com/tumbleweedlabs/outpost/internal/clock"
 	"github.com/tumbleweedlabs/outpost/internal/config"
+	"github.com/tumbleweedlabs/outpost/internal/httpx"
 	"github.com/tumbleweedlabs/outpost/internal/logging"
 	"github.com/tumbleweedlabs/outpost/internal/pagination"
 )
@@ -23,9 +24,8 @@ const (
 	privateNoStore   = "private, no-store"
 )
 
-var authenticatedSecurity = []map[string][]string{
-	{"sessionCookie": {}},
-	{"oauthBearer": {}},
+func newProblem(ctx context.Context, status int, code, detail string) *httpx.Problem {
+	return httpx.NewProblemWithContext(ctx, status, code, detail)
 }
 
 // RouteDeps supplies the HTTP router groups and runtime accessors needed to
@@ -143,16 +143,9 @@ type updateMailAccountInput struct {
 }
 
 func mailOperation(opID, method, path, summary string) huma.Operation {
-	return huma.Operation{
-		OperationID:  opID,
-		Method:       method,
-		Path:         path,
-		Summary:      summary,
-		Tags:         []string{"Mail"},
-		Security:     authenticatedSecurity,
-		MaxBodyBytes: 64 << 10,
-		Errors:       []int{400, 401, 403, 404, 409, 412, 422, 429, 500, 503},
-	}
+	op := httpx.AuthenticatedOperation(opID, method, path, summary, "Mail")
+	op.Errors = []int{400, 401, 403, 404, 409, 412, 422, 429, 500, 503}
+	return op
 }
 
 // RegisterRoutes mounts all Mail HTTP endpoints. Called once from
@@ -402,9 +395,9 @@ func RegisterRoutes(deps RouteDeps) {
 }
 
 func requireMailService(ctx context.Context, deps RouteDeps) (*Service, *authctx.Principal, error) {
-	principal, ok := authctx.FromContext(ctx)
-	if !ok || principal == nil {
-		return nil, nil, newProblem(ctx, http.StatusUnauthorized, "unauthenticated", "authentication required")
+	principal, err := httpx.RequirePrincipal(ctx)
+	if err != nil {
+		return nil, nil, err
 	}
 	var svc *Service
 	if deps.Service != nil {
@@ -421,7 +414,7 @@ func mapMailError(ctx context.Context, logger *slog.Logger, err error) error {
 	switch {
 	case errors.As(err, &conflict):
 		return newProblem(ctx, http.StatusPreconditionFailed, "version_conflict", conflict.Error()).
-			withExtension("current_etag", conflict.CurrentETag)
+			WithExtension("current_etag", conflict.CurrentETag)
 	case errors.Is(err, ErrUnauthenticated):
 		return newProblem(ctx, http.StatusUnauthorized, "unauthenticated", "authentication required")
 	case errors.Is(err, ErrAccountNotFound):
