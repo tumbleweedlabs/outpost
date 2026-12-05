@@ -10,8 +10,6 @@
   overflow: hidden;
 }
 .contacts-panes {
-  display: grid;
-  grid-template-columns: minmax(12rem, 1fr) minmax(0, 2fr);
   flex: 1;
   min-height: 0;
 }
@@ -82,7 +80,6 @@
 }
 .contacts-list {
   position: relative;
-  border-inline-end: 1px solid var(--border-hairline);
 }
 /* The list fills what is left of its pane and scrolls on its own. */
 .contacts-list-frame {
@@ -232,11 +229,8 @@
   margin-block-start: .5rem;
 }
 @media (width < 768px) {
-  .contacts-panes {
-    grid-template-columns: minmax(0, 1fr);
-  }
-  .contacts-panes[data-detail="true"] .contacts-list,
-  .contacts-panes[data-detail="false"] .contacts-detail {
+  .contacts-panes[data-detail="true"] > .split-pane-primary,
+  .contacts-panes[data-detail="false"] > .split-pane-secondary {
     display: none;
   }
 }

@@ -10,6 +10,7 @@ import { Sheet } from '../components/ui/sheet';
 import { IconButton, Tip } from '../components/ui/icon-button';
 import { Menu, MenuItem, MenuLinkItem, MenuTrigger } from '../components/ui/menu';
 import { SidebarSettingsLink } from '../components/ui/sidebar-settings-link';
+import { SplitPane } from '../components/ui/split-pane';
 import { preferencesQuery } from '../api/queries';
 import { PillarBar, PillarBarLead, PillarLayout, PillarSelectionBar } from '../shell/pillar-frame';
 import { useShellState } from '../shell/state';
@@ -470,8 +471,18 @@ export function ContactsPage({ userID, contactID, onSelectContact, query, onQuer
             }
           }}
           confirm={(id) => merge.mutate(id)} />}
-        <div className="contacts-panes" data-detail={detailShown}>
-          <section className="contacts-list" aria-label="Contact list">
+        <SplitPane
+          className="contacts-panes"
+          testID="contacts-split"
+          orientation="vertical"
+          storageKey="outpost.contacts.split"
+          minPrimaryRem={14}
+          minSecondaryRem={20}
+          defaultSize="22rem"
+          separatorLabel="Resize contact list"
+          dataAttributes={{ 'data-detail': detailShown }}
+          primary={
+            <section className="contacts-list" aria-label="Contact list">
             {selectionBarActive && (
               <PillarSelectionBar
                 overlay
@@ -603,8 +614,10 @@ export function ContactsPage({ userID, contactID, onSelectContact, query, onQuer
               </>}
               {!searchShowing && books.isSuccess && !activeBook && !contactID && <p>Create an Address Book to add Contacts.</p>}
             </div>
-          </section>
-          <section className="contacts-detail" aria-label="Contact details">
+            </section>
+          }
+          secondary={
+            <section className="contacts-detail" aria-label="Contact details">
             {mode === 'new' || (mode === 'edit' && card) ? (
               <ContactForm key={mode + contactID + ':' + formRevision} card={mode === 'new' ? undefined : card}
                 etag={detail.data?.etag ?? ''} pending={busy} changed={changed}
@@ -633,8 +646,9 @@ export function ContactsPage({ userID, contactID, onSelectContact, query, onQuer
                 </div>
               </>
             )}
-          </section>
-        </div>
+            </section>
+          }
+        />
         {leaving && <ConfirmDialog title="Discard your changes?" message="The changes to this contact are not saved."
           confirmLabel="Discard changes" cancelLabel="Keep editing" destructive testID="discard-contact"
           onConfirm={() => { formDirty.current = false; setLeaving(undefined); leaving(); }} close={() => setLeaving(undefined)} />}
