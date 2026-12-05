@@ -302,12 +302,17 @@ test('keeps the thread toolbar on one row and offers Move without a shortcut', a
     await listPane.locator('.mail-message-row', { hasText: 'Alder report' }).click();
     await expect(bar).toBeVisible();
     // Every button sits on the same row, and none is cut off.
-    const boxes = await bar.getByRole('button').evaluateAll((buttons) =>
-      buttons.map((b) => { const r = b.getBoundingClientRect(); return { top: Math.round(r.top), right: r.right }; }));
-    const barBox = (await bar.boundingBox())!;
-    expect(boxes.length).toBeGreaterThanOrEqual(7);
-    expect(new Set(boxes.map((b) => b.top)).size).toBe(1);
-    for (const b of boxes) expect(b.right).toBeLessThanOrEqual(barBox.x + barBox.width + 1);
+    await expect.poll(async () => {
+      const barBox = await bar.boundingBox();
+      if (!barBox) return false;
+      const boxes = await bar.getByRole('button').evaluateAll((buttons) =>
+        buttons.map((b) => { const r = b.getBoundingClientRect(); return { top: Math.round(r.top), right: r.right }; }));
+      return (
+        boxes.length >= 7 &&
+        new Set(boxes.map((b) => b.top)).size === 1 &&
+        boxes.every((b) => b.right <= barBox.x + barBox.width + 1)
+      );
+    }).toBe(true);
   }
 
   // Move is on the bar and opens the folder picker.
