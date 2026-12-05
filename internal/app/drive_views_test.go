@@ -13,6 +13,7 @@ import (
 	"github.com/tumbleweedlabs/outpost/internal/db/sqlcgen"
 	"github.com/tumbleweedlabs/outpost/internal/drive"
 	"github.com/tumbleweedlabs/outpost/internal/id"
+	"github.com/tumbleweedlabs/outpost/internal/settings"
 	"github.com/tumbleweedlabs/outpost/internal/testutil"
 )
 
@@ -186,13 +187,13 @@ func TestDriveViewPreferencesAndStarsPersistByWorkspaceAndIdentity(t *testing.T)
 	after := testutil.NewTestInstance(t, testutil.WithDataDir(f.ti.DataDir))
 	resp, raw = doJSONReq(t, after, http.MethodGet, prefsPath, nil, f.aliceCookie, nil)
 	assertAccountStatus(t, resp, raw, http.StatusOK, "")
-	prefs := decodeIsolation[auth.Preferences](t, raw)
+	prefs := decodeIsolation[settings.Preferences](t, raw)
 	if prefs.DriveLayout != "grid" || prefs.DriveRootLayout != "list" || !prefs.ShowHiddenFiles {
 		t.Fatalf("preferences did not survive restart: %+v", prefs)
 	}
 	resp, raw = doJSONReq(t, after, http.MethodGet, prefsPath, nil, f.bobCookie, nil)
 	assertAccountStatus(t, resp, raw, http.StatusOK, "")
-	prefs = decodeIsolation[auth.Preferences](t, raw)
+	prefs = decodeIsolation[settings.Preferences](t, raw)
 	if prefs.DriveLayout != "list" || prefs.DriveRootLayout != "default" || prefs.ShowHiddenFiles {
 		t.Fatalf("another User's preferences leaked: %+v", prefs)
 	}

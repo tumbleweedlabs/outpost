@@ -1,4 +1,4 @@
-package auth
+package settings
 
 import (
 	"slices"

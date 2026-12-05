@@ -1,4 +1,4 @@
-package auth
+package settings
 
 import (
 	"context"
@@ -9,7 +9,6 @@ import (
 
 	"github.com/tumbleweedlabs/outpost/internal/authctx"
 	"github.com/tumbleweedlabs/outpost/internal/config"
-	"github.com/tumbleweedlabs/outpost/internal/crypto"
 	"github.com/tumbleweedlabs/outpost/internal/db"
 	"github.com/tumbleweedlabs/outpost/internal/db/sqlcgen"
 )
@@ -56,7 +55,7 @@ func GeneralSettings(cfg *config.Config) []GeneralSetting {
 
 func (s *Service) UpdateGeneralSettings(ctx context.Context, p *authctx.Principal, patch GeneralSettingsPatch, clientIP string) ([]GeneralSetting, error) {
 	if s.applyConfig == nil {
-		return nil, errors.New("auth: runtime configuration updates are unavailable")
+		return nil, errors.New("settings: runtime configuration updates are unavailable")
 	}
 	changes := make(map[string]string, 10)
 	if patch.StorageLocalRoot != nil {
@@ -87,7 +86,6 @@ func (s *Service) UpdateGeneralSettings(ctx context.Context, p *authctx.Principa
 	if patch.SessionMaxDays != nil {
 		changes["auth.session_max_days"] = strconv.Itoa(*patch.SessionMaxDays)
 	}
-
 	if patch.RefreshIdleDays != nil {
 		changes["auth.refresh_idle_days"] = strconv.Itoa(*patch.RefreshIdleDays)
 	}
@@ -99,7 +97,7 @@ func (s *Service) UpdateGeneralSettings(ctx context.Context, p *authctx.Principa
 	defer s.settingsMu.Unlock()
 	var resolved *config.Config
 	err := s.store.WriteTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
-		if err := s.AuthorizeMutation(ctx, q, p, true, true); err != nil {
+		if err := s.authorizeMutation(ctx, q, p, true, true); err != nil {
 			return err
 		}
 		previous := s.cfgFn()
@@ -157,27 +155,4 @@ func (s *Service) UpdateGeneralSettings(ctx context.Context, p *authctx.Principa
 	}
 	s.applyConfig(resolved)
 	return GeneralSettings(resolved), nil
-}
-
-func (s *Service) MasterKeyBackupNotice(ctx context.Context) (crypto.MasterKeyBackupNotice, error) {
-	return s.crypto.MasterKeyBackupNotice(ctx)
-}
-
-func (s *Service) ConfirmMasterKeyBackup(ctx context.Context, p *authctx.Principal, clientIP string) (crypto.MasterKeyBackupNotice, error) {
-	var notice crypto.MasterKeyBackupNotice
-	err := s.store.WriteTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
-		if err := s.AuthorizeMutation(ctx, q, p, true, true); err != nil {
-			return err
-		}
-		var err error
-		notice, err = s.crypto.ConfirmMasterKeyBackupTx(ctx, q)
-		if err != nil || !notice.Confirmed {
-			return err
-		}
-		return insertAuditLog(ctx, q, db.FormatTime(s.clock.Now()), auditEntry{
-			WorkspaceID: p.WorkspaceID, ActorType: "user", ActorID: p.UserID,
-			Action: "admin.master_key_backup_confirmed", TargetType: "instance", ClientIP: clientIP,
-		})
-	})
-	return notice, err
 }

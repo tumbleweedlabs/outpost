@@ -10,8 +10,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/tumbleweedlabs/outpost/internal/auth"
 	"github.com/tumbleweedlabs/outpost/internal/mail/fakemail"
+	"github.com/tumbleweedlabs/outpost/internal/settings"
 	"github.com/tumbleweedlabs/outpost/internal/testutil"
 )
 
@@ -61,7 +61,7 @@ func storageWarningJobCountInDB(t *testing.T, ti *testutil.TestInstance, workspa
 		t.Context(),
 		"SELECT COUNT(*) FROM jobs WHERE workspace_id = ? AND kind = ?",
 		workspaceID,
-		auth.JobKindStorageWarningEmail,
+		settings.JobKindStorageWarningEmail,
 	).Scan(&count); err != nil {
 		t.Fatalf("count storage warning jobs: %v", err)
 	}
@@ -74,7 +74,7 @@ func latestStorageWarningJobState(t *testing.T, ti *testutil.TestInstance, works
 		t.Context(),
 		"SELECT status, attempts FROM jobs WHERE workspace_id = ? AND kind = ? ORDER BY created_at DESC, id DESC LIMIT 1",
 		workspaceID,
-		auth.JobKindStorageWarningEmail,
+		settings.JobKindStorageWarningEmail,
 	).Scan(&status, &attempts); err != nil {
 		t.Fatalf("query latest storage warning job: %v", err)
 	}
@@ -308,7 +308,7 @@ func TestStorageWarningsWithoutSMTPKeepBannersAndNeverBlockUploads(t *testing.T)
 	}
 	res, raw = doJSONReq(t, f.ti, http.MethodGet, adminUsagePath, nil, f.adminCookie, nil)
 	assertAccountStatus(t, res, raw, http.StatusOK, "")
-	if inst := decodeIsolation[auth.InstanceStorageUsage](t, raw); inst.WarningWorkspaces != 1 || inst.ExceededWorkspaces != 0 {
+	if inst := decodeIsolation[settings.InstanceStorageUsage](t, raw); inst.WarningWorkspaces != 1 || inst.ExceededWorkspaces != 0 {
 		t.Fatalf("admin usage at 85%% without SMTP = %+v", inst)
 	}
 	if got := storageWarningJobCountInDB(t, f.ti, f.alice.WorkspaceID); got != 0 {
@@ -323,7 +323,7 @@ func TestStorageWarningsWithoutSMTPKeepBannersAndNeverBlockUploads(t *testing.T)
 	}
 	res, raw = doJSONReq(t, f.ti, http.MethodGet, adminUsagePath, nil, f.adminCookie, nil)
 	assertAccountStatus(t, res, raw, http.StatusOK, "")
-	if inst := decodeIsolation[auth.InstanceStorageUsage](t, raw); inst.WarningWorkspaces != 0 || inst.ExceededWorkspaces != 1 {
+	if inst := decodeIsolation[settings.InstanceStorageUsage](t, raw); inst.WarningWorkspaces != 0 || inst.ExceededWorkspaces != 1 {
 		t.Fatalf("admin usage over 100%% without SMTP = %+v", inst)
 	}
 	if got := storageWarningJobCountInDB(t, f.ti, f.alice.WorkspaceID); got != 0 {

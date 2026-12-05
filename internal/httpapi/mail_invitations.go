@@ -11,12 +11,12 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 
-	"github.com/tumbleweedlabs/outpost/internal/auth"
 	"github.com/tumbleweedlabs/outpost/internal/calendar"
 	"github.com/tumbleweedlabs/outpost/internal/db"
 	"github.com/tumbleweedlabs/outpost/internal/db/sqlcgen"
 	"github.com/tumbleweedlabs/outpost/internal/id"
 	"github.com/tumbleweedlabs/outpost/internal/mail"
+	"github.com/tumbleweedlabs/outpost/internal/settings"
 )
 
 // The invitation routes live in httpapi, not internal/mail, because answering
@@ -568,9 +568,9 @@ func respondToMailInvitation(ctx context.Context, deps Dependencies, messageID, 
 	if err != nil {
 		return nil, mailInvitationError(ctx, deps, err)
 	}
-	if remember && calendarID != "" && deps.Auth != nil && deps.Auth() != nil {
+	if remember && calendarID != "" && deps.Settings != nil && deps.Settings() != nil {
 		// Best effort: the answer is saved even when the choice is not.
-		_, _ = deps.Auth().UpdatePreferences(ctx, p, "", auth.PreferencePatch{MailInviteCalendarID: &calendarID}, nil)
+		_, _ = deps.Settings().UpdatePreferences(ctx, p, "", settings.PreferencePatch{MailInviteCalendarID: &calendarID}, nil)
 	}
 	return readMailInvitation(ctx, deps, messageID)
 }

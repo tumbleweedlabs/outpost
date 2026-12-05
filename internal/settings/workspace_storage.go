@@ -1,4 +1,4 @@
-package auth
+package settings
 
 import (
 	"context"
@@ -15,25 +15,21 @@ func (s *Service) WorkspaceStorage(ctx context.Context, userID string) (drive.Wo
 	if s.drive == nil {
 		return drive.WorkspaceStorage{}, drive.ErrUnavailable
 	}
-	row, err := findAccount(ctx, s.store.Queries(), userID)
+	workspaceID, err := findWorkspaceIDByUserID(ctx, s.store.Queries(), userID)
 	if err != nil {
 		return drive.WorkspaceStorage{}, err
 	}
-	return s.drive.WorkspaceStorage(ctx, row.WorkspaceID)
-}
-
-func (s *Service) UpdateWorkspaceStorage(ctx context.Context, p *authctx.Principal, userID, path, clientIP string) (drive.WorkspaceStorage, error) {
-	return s.UpdateWorkspaceStorageV2(ctx, p, userID, drive.WorkspaceStorageUpdate{LocalRoot: path}, clientIP)
+	return s.drive.WorkspaceStorage(ctx, workspaceID)
 }
 
 func (s *Service) UpdateWorkspaceStorageV2(ctx context.Context, p *authctx.Principal, userID string, update drive.WorkspaceStorageUpdate, clientIP string) (drive.WorkspaceStorage, error) {
 	if s.drive == nil {
 		return drive.WorkspaceStorage{}, drive.ErrUnavailable
 	}
-	if err := s.AuthorizeMutation(ctx, s.store.Queries(), p, true, true); err != nil {
+	if err := s.authorizeMutation(ctx, s.store.Queries(), p, true, true); err != nil {
 		return drive.WorkspaceStorage{}, err
 	}
-	row, err := findAccount(ctx, s.store.Queries(), userID)
+	workspaceID, err := findWorkspaceIDByUserID(ctx, s.store.Queries(), userID)
 	if err != nil {
 		return drive.WorkspaceStorage{}, err
 	}
@@ -51,13 +47,13 @@ func (s *Service) UpdateWorkspaceStorageV2(ctx context.Context, p *authctx.Princ
 		cp := cfg.StorageS3
 		pendingS3 = &cp
 	}
-	return s.drive.UpdateWorkspaceStorageV2(ctx, row.WorkspaceID, update, defaultUsers, pendingS3, func(ctx context.Context, q *sqlcgen.Queries) error {
-		if err := s.AuthorizeMutation(ctx, q, p, true, true); err != nil {
+	return s.drive.UpdateWorkspaceStorageV2(ctx, workspaceID, update, defaultUsers, pendingS3, func(ctx context.Context, q *sqlcgen.Queries) error {
+		if err := s.authorizeMutation(ctx, q, p, true, true); err != nil {
 			return err
 		}
 		return insertAuditLog(ctx, q, db.FormatTime(s.clock.Now()), auditEntry{
 			ActorType: "user", ActorID: p.UserID, Action: "admin.workspace_storage_updated",
-			TargetType: "workspace", TargetID: row.WorkspaceID, ClientIP: clientIP,
+			TargetType: "workspace", TargetID: workspaceID, ClientIP: clientIP,
 		})
 	})
 }

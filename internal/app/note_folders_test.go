@@ -9,8 +9,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/tumbleweedlabs/outpost/internal/auth"
 	"github.com/tumbleweedlabs/outpost/internal/drive"
+	"github.com/tumbleweedlabs/outpost/internal/settings"
 	"github.com/tumbleweedlabs/outpost/internal/testutil"
 )
 
@@ -176,7 +176,7 @@ func TestNotesOrganizeAndPersistView(t *testing.T) {
 	}
 	resp, raw = doJSONReq(t, f.ti, http.MethodGet, preferencesPath, nil, f.aliceCookie, nil)
 	assertAccountStatus(t, resp, raw, http.StatusOK, "")
-	if prefs := decodeIsolation[auth.Preferences](t, raw); prefs.NotesLayout != "comfortable" || prefs.NotesSort != "created" {
+	if prefs := decodeIsolation[settings.Preferences](t, raw); prefs.NotesLayout != "comfortable" || prefs.NotesSort != "created" {
 		t.Fatalf("Notes preferences did not survive restarting: %+v", prefs)
 	}
 	driveTransfer(t, f, otherFolder.ID, "move", []string{zulu.ID})

@@ -22,10 +22,10 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/tumbleweedlabs/outpost/internal/auth"
 	"github.com/tumbleweedlabs/outpost/internal/config"
 	"github.com/tumbleweedlabs/outpost/internal/drive"
 	"github.com/tumbleweedlabs/outpost/internal/httpapi"
+	"github.com/tumbleweedlabs/outpost/internal/settings"
 	"github.com/tumbleweedlabs/outpost/internal/sse"
 	"github.com/tumbleweedlabs/outpost/internal/testutil"
 )
@@ -154,7 +154,7 @@ func TestDriveS3ConfigPrecedenceEncryptionAndOverlap(t *testing.T) {
 	// 1. Instance default storage settings via Admin API (step-up gated, encrypted at rest, no credential leaks).
 	res, raw := doJSONReq(t, f.ti, http.MethodGet, "/api/v1/admin/settings/storage", nil, f.adminCookie, nil)
 	assertAccountStatus(t, res, raw, http.StatusOK, "")
-	view := decodeIsolation[auth.StorageSettingsView](t, raw)
+	view := decodeIsolation[settings.StorageSettingsView](t, raw)
 	if view.Backend != "local" || view.AccessKeyIDSet || view.SecretAccessKeySet {
 		t.Fatalf("unexpected initial storage settings: %+v", view)
 	}
@@ -198,7 +198,7 @@ func TestDriveS3ConfigPrecedenceEncryptionAndOverlap(t *testing.T) {
 	if bytes.Contains(raw, []byte(s3TestAccessKey)) || bytes.Contains(raw, []byte(s3TestSecretKey)) {
 		t.Fatalf("storage settings response leaked S3 credentials: %s", raw)
 	}
-	view = decodeIsolation[auth.StorageSettingsView](t, raw)
+	view = decodeIsolation[settings.StorageSettingsView](t, raw)
 	if view.Backend != "s3" || !view.AccessKeyIDSet || !view.SecretAccessKeySet || !view.RestartRequired {
 		t.Fatalf("unexpected updated storage settings: %+v", view)
 	}
