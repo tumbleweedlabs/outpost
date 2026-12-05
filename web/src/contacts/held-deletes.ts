@@ -30,14 +30,20 @@ function setHidden(next: ReadonlySet<string>) {
   for (const listener of listeners) listener();
 }
 
-function subscribe(listener: () => void) {
+export function subscribeHeldDeletes(listener: () => void) {
   listeners.add(listener);
-  return () => listeners.delete(listener);
+  return () => {
+    listeners.delete(listener);
+  };
+}
+
+export function getHeldDeletes(): ReadonlySet<string> {
+  return hidden;
 }
 
 /** The Contacts whose delete is waiting on its toast, to leave out of every list. */
 export function useHeldDeletes() {
-  return useSyncExternalStore(subscribe, () => hidden);
+  return useSyncExternalStore(subscribeHeldDeletes, getHeldDeletes);
 }
 
 function subscribeCounts(listener: () => void) {
