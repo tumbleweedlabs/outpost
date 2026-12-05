@@ -46,6 +46,47 @@ export interface DriveSearchParams {
   sort?: DriveSearchSort;
 }
 
+export type DriveRouteParams = DriveSearchParams & {
+  folder?: string;
+  view?: DriveRouteView;
+  file?: string;
+  preview?: string;
+  select?: string;
+};
+
+const validDriveSearchSorts = new Set<DriveSearchSort>(['relevance', 'newest', 'oldest', 'name', 'size']);
+
+/**
+ * Single-source URL search validator for `/drive`, shared between TanStack
+ * Router, Drive's in-page search controls, and the Workspace Header search bar.
+ */
+export function validateDriveSearch(search: Record<string, unknown>): DriveRouteParams {
+  const out: DriveRouteParams = {};
+  if (typeof search.folder === 'string' && search.folder) {
+    out.folder = search.folder;
+  }
+  if (typeof search.file === 'string' && search.file) {
+    return { ...out, file: search.file };
+  }
+  if (search.hidden === true || search.hidden === 'true') out.hidden = true;
+  if (typeof search.preview === 'string' && search.preview) {
+    return { ...out, preview: search.preview };
+  }
+  if (!out.folder && (search.view === 'recent' || search.view === 'starred' || search.view === 'trash' || search.view === 'shared')) {
+    out.view = search.view;
+  }
+  // A search result's path opens its folder with that item selected.
+  if (typeof search.select === 'string' && search.select && !out.view) out.select = search.select;
+  if (typeof search.q === 'string' && search.q.trim()) out.q = search.q;
+  if (typeof search.type === 'string' && search.type.trim()) out.type = search.type.trim();
+  if (search.scope === 'trash' && out.view !== 'trash') out.scope = 'trash';
+  if (search.scope === 'folder' && out.folder) out.scope = 'folder';
+  if (typeof search.sort === 'string' && validDriveSearchSorts.has(search.sort as DriveSearchSort)) {
+    out.sort = search.sort as DriveSearchSort;
+  }
+  return out;
+}
+
 const typeChips: readonly { value: string; label: string }[] = [
   { value: 'markdown', label: 'Markdown' },
   { value: 'folder', label: 'Folders' },
@@ -267,25 +308,19 @@ export function DriveSearchResults({ results, selection, contextActions, renderN
     void navigate({
       to: '/drive',
       search: (previous) => {
-        const prev = previous as Record<string, unknown>;
-        const folder = typeof prev.folder === 'string' && prev.folder ? prev.folder : undefined;
-        const view = (prev.view === 'recent' || prev.view === 'starred' || prev.view === 'trash' || prev.view === 'shared')
-          ? (prev.view as DriveRouteView)
-          : undefined;
+        const valid = validateDriveSearch(previous as Record<string, unknown>);
         const current: DriveSearchParams = {
-          q: typeof prev.q === 'string' && prev.q.trim() ? prev.q : undefined,
-          type: typeof prev.type === 'string' && prev.type.trim() ? prev.type.trim() : undefined,
-          scope: prev.scope === 'folder' || prev.scope === 'trash' ? (prev.scope as DriveSearchScope) : undefined,
-          hidden: prev.hidden === true ? true : undefined,
-          sort: (prev.sort === 'relevance' || prev.sort === 'newest' || prev.sort === 'oldest' || prev.sort === 'name' || prev.sort === 'size')
-            ? (prev.sort as DriveSearchSort)
-            : undefined,
+          q: valid.q,
+          type: valid.type,
+          scope: valid.scope,
+          hidden: valid.preview ? undefined : valid.hidden,
+          sort: valid.sort,
         };
         const next = updater(current);
         if (!isDriveSearchActive(next)) {
-          return { folder, view };
+          return { folder: valid.folder, view: valid.view };
         }
-        return { folder, view, ...next };
+        return { folder: valid.folder, view: valid.view, ...next };
       },
       replace: true,
       resetScroll: false,
