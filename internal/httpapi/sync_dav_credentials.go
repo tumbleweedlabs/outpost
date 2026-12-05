@@ -4,29 +4,22 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"net/url"
-	"strconv"
 	"strings"
 	"time"
 
-	"golang.org/x/oauth2"
-
-	"github.com/tumbleweedlabs/outpost/internal/db/sqlcgen"
 	"github.com/tumbleweedlabs/outpost/internal/outbound"
+	"github.com/tumbleweedlabs/outpost/internal/provideroauth"
 	"github.com/tumbleweedlabs/outpost/internal/providersync"
 )
 
 const (
-	davKind                   = "caldav"
-	googleKind                = "google"
-	davCredentialPurpose      = "dav_connection_credentials"
-	oauthGrantTokenPurpose    = "sync_oauth_grant_token"
-	oauthGrantVerifierPurpose = "sync_oauth_grant_verifier"
-	oauthClientSecretPurpose  = "sync_oauth_client_secret"
-	authBasic                 = "basic"
-	authOAuth                 = "oauth"
-	stateReauthorize          = "reauthorization_required"
+	davKind              = "caldav"
+	googleKind           = "google"
+	davCredentialPurpose = "dav_connection_credentials"
+	authBasic            = "basic"
+	authOAuth            = "oauth"
+	stateReauthorize     = "reauthorization_required"
 )
 
 // davCredential is the sealed secret of one DAV Sync Connection. It never
@@ -42,30 +35,24 @@ type davCredential struct {
 	Scope string `json:"scope,omitempty"`
 }
 
-func (c davCredential) token() *oauth2.Token {
-	return &oauth2.Token{AccessToken: c.AccessToken, RefreshToken: c.RefreshToken, TokenType: c.TokenType, Expiry: c.Expiry}
+func (c davCredential) oauthToken() provideroauth.Token {
+	return provideroauth.Token{
+		AccessToken:  c.AccessToken,
+		RefreshToken: c.RefreshToken,
+		TokenType:    c.TokenType,
+		Expiry:       c.Expiry,
+		Scope:        c.Scope,
+	}
 }
 
-// credentialFromToken keeps a token response, timing its expiry on now.
-// requested is the scope Outpost asked for, which a provider that omits the
-// granted scope gave in full. The oauth2 package times expiry on the wall
-// clock, while renewal compares it with Dependencies.Clock; mixing the two
-// renews a fresh token as already expired. A token without a lifetime keeps
-// the package's expiry.
-func credentialFromToken(token *oauth2.Token, requested []string, now time.Time) davCredential {
-	scope, _ := token.Extra("scope").(string)
-	if strings.TrimSpace(scope) == "" {
-		scope = strings.Join(requested, " ")
+func davCredentialFromToken(tok provideroauth.Token) davCredential {
+	return davCredential{
+		AccessToken:  tok.AccessToken,
+		RefreshToken: tok.RefreshToken,
+		TokenType:    tok.TokenType,
+		Expiry:       tok.Expiry,
+		Scope:        tok.Scope,
 	}
-	expiry, seconds := token.Expiry, token.ExpiresIn
-	if seconds == 0 {
-		// A form-encoded response leaves ExpiresIn unset.
-		seconds, _ = strconv.ParseInt(fmt.Sprint(token.Extra("expires_in")), 10, 64)
-	}
-	if seconds > 0 {
-		expiry = now.Add(time.Duration(seconds) * time.Second)
-	}
-	return davCredential{AccessToken: token.AccessToken, RefreshToken: token.RefreshToken, TokenType: token.Type(), Expiry: expiry, Scope: scope}
 }
 
 // googleGrantReadOnly reports whether a Google sign-in only lets Outpost read.
@@ -111,11 +98,11 @@ func davServer(provider, raw string) (*url.URL, error) {
 
 // oauthServer is where tokens from an OAuth application may be used: the
 // provider's CalDAV server, or the Google Calendar API.
-func oauthServer(app sqlcgen.SyncOauthApplication) (*url.URL, error) {
+func oauthServer(app provideroauth.Application) (*url.URL, error) {
 	if app.Provider == providersync.ProviderGoogle {
-		return googleAPIBase(app.ServerUrl)
+		return googleAPIBase(app.ServerURL)
 	}
-	return davServer(app.Provider, app.ServerUrl)
+	return davServer(app.Provider, app.ServerURL)
 }
 
 // googleAPIBase resolves the Calendar API address, which defaults to Google's.
@@ -137,61 +124,32 @@ func googleAPIBase(raw string) (*url.URL, error) {
 	return server, nil
 }
 
-func oauthConfig(ctx context.Context, deps Dependencies, app sqlcgen.SyncOauthApplication) (*oauth2.Config, error) {
-	cfg := &oauth2.Config{
-		ClientID: app.ClientID,
-		Endpoint: oauth2.Endpoint{AuthURL: app.AuthorizationUrl, TokenURL: app.TokenUrl},
-		Scopes:   strings.Fields(app.Scopes),
-	}
-	if deps.Config != nil {
-		if current := deps.Config(); current != nil {
-			cfg.RedirectURL = current.PublicURL + syncOAuthCallbackPath
-		}
-	}
-	if app.ClientSecretCipher != "" {
-		secret, err := deps.Crypto().DecryptForInstance(ctx, app.ID, oauthClientSecretPurpose, app.ClientSecretCipher)
-		if err != nil {
-			return nil, errors.New("The OAuth application secret could not be read. Ask an Admin to enter it again.")
-		}
-		cfg.ClientSecret = string(secret)
-		clear(secret)
-	}
-	return cfg, nil
-}
-
-// oauthContext routes token requests through the Instance outbound policy.
-func oauthContext(ctx context.Context, policy outbound.Policy) context.Context {
-	return context.WithValue(ctx, oauth2.HTTPClient, policy.Client())
-}
-
-// refreshDAVToken renews an expired or rejected access token. It returns
-// providersync.ErrUnauthorized when the provider refuses the refresh token.
-func refreshDAVToken(ctx context.Context, deps Dependencies, policy outbound.Policy, app sqlcgen.SyncOauthApplication, credential davCredential) (davCredential, error) {
-	if credential.RefreshToken == "" {
-		return credential, providersync.ErrUnauthorized
-	}
-	cfg, err := oauthConfig(ctx, deps, app)
+// refreshDAVToken renews an expired or rejected access token via provideroauth
+// without acquiring a refresh lock (DAV refresh locking is tracked separately).
+// It returns providersync.ErrUnauthorized when the provider refuses the refresh
+// token.
+func refreshDAVToken(ctx context.Context, deps Dependencies, policy outbound.Policy, app provideroauth.Application, credential davCredential) (davCredential, error) {
+	oauthSvc, err := availableProviderOAuth(deps)
 	if err != nil {
-		return credential, err
-	}
-	expired := credential.token()
-	expired.Expiry = time.Unix(1, 0)
-	token, err := cfg.TokenSource(oauthContext(ctx, policy), expired).Token()
-	if err != nil {
-		var retrieve *oauth2.RetrieveError
-		if errors.As(err, &retrieve) {
-			return credential, providersync.ErrUnauthorized
-		}
 		return credential, errors.New("Could not reach the OAuth provider to renew access.")
 	}
-	renewed := credentialFromToken(token, nil, deps.Clock.Now())
-	if renewed.RefreshToken == "" {
-		renewed.RefreshToken = credential.RefreshToken
+	renewed, err := oauthSvc.RefreshToken(ctx, provideroauth.RefreshRequest{
+		Purpose:       provideroauth.PurposeSync,
+		ApplicationID: app.ID,
+		Token:         credential.oauthToken(),
+		Policy:        &policy,
+	})
+	if err != nil {
+		switch {
+		case errors.Is(err, provideroauth.ErrGrantRevoked):
+			return credential, providersync.ErrUnauthorized
+		case errors.Is(err, provideroauth.ErrSecretUnreadable):
+			return credential, err
+		default:
+			return credential, errors.New("Could not reach the OAuth provider to renew access.")
+		}
 	}
-	if _, reported := token.Extra("scope").(string); !reported {
-		renewed.Scope = credential.Scope // A refresh keeps the granted scope.
-	}
-	return renewed, nil
+	return davCredentialFromToken(renewed), nil
 }
 
 func davAuthorizer(kind string, credential davCredential) providersync.Authorizer {

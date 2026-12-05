@@ -18,6 +18,7 @@ import (
 	"github.com/tumbleweedlabs/outpost/internal/httpx"
 	"github.com/tumbleweedlabs/outpost/internal/id"
 	"github.com/tumbleweedlabs/outpost/internal/outbound"
+	"github.com/tumbleweedlabs/outpost/internal/provideroauth"
 	"github.com/tumbleweedlabs/outpost/internal/providersync"
 	wsync "github.com/tumbleweedlabs/outpost/internal/sync"
 )
@@ -82,7 +83,7 @@ type davAccount struct {
 	authKind   string
 	label      string
 	credential davCredential
-	app        *sqlcgen.SyncOauthApplication
+	app        *provideroauth.Application
 	grantID    string
 }
 
@@ -108,31 +109,36 @@ func readDAVAccount(ctx context.Context, deps Dependencies, q *sqlcgen.Queries, 
 		account.credential = davCredential{Username: username, Password: in.Password}
 		return account, nil
 	}
-	grant, err := q.GetSyncOAuthGrant(ctx, sqlcgen.GetSyncOAuthGrantParams{WorkspaceID: workspace, ID: in.OAuthGrantID})
-	if errors.Is(err, sql.ErrNoRows) || (err == nil && (grant.TokenCipher == "" || grant.ConnectionID.Valid ||
-		grant.ExpiresAt <= deps.Clock.Now().UTC().Format(db.TimestampFormat))) {
-		return account, NewProblem(422, "invalid_oauth_grant", "The provider sign-in expired. Sign in again.")
-	}
+	oauthSvc, err := availableProviderOAuth(deps)
 	if err != nil {
 		return account, err
 	}
-	app, err := q.GetSyncOAuthApplication(ctx, grant.ApplicationID)
+	claimed, err := oauthSvc.ClaimGrant(ctx, q, provideroauth.ClaimRequest{
+		Purpose:     provideroauth.PurposeSync,
+		WorkspaceID: workspace,
+		UserID:      userID,
+		GrantID:     in.OAuthGrantID,
+		Provider:    in.Provider,
+	})
 	if err != nil {
-		return account, err
+		switch {
+		case errors.Is(err, provideroauth.ErrGrantExpired):
+			return account, NewProblem(422, "invalid_oauth_grant", "The provider sign-in expired. Sign in again.")
+		case errors.Is(err, provideroauth.ErrProviderMismatch):
+			return account, NewProblem(422, "invalid_oauth_grant", "The provider sign-in belongs to another provider.")
+		case errors.Is(err, provideroauth.ErrGrantUnreadable):
+			return account, NewProblem(422, "invalid_oauth_grant", "The provider sign-in could not be read. Sign in again.")
+		default:
+			return account, err
+		}
 	}
-	if app.Provider != in.Provider {
-		return account, NewProblem(422, "invalid_oauth_grant", "The provider sign-in belongs to another provider.")
-	}
+	app := claimed.Application
 	server, err := oauthServer(app)
 	if err != nil {
 		return account, err
 	}
-	credential, err := openDAVCredential(ctx, deps, userID, grant.ID, oauthGrantTokenPurpose, grant.TokenCipher)
-	if err != nil {
-		return account, NewProblem(422, "invalid_oauth_grant", "The provider sign-in could not be read. Sign in again.")
-	}
-	account.server, account.authKind, account.label, account.credential = server, authOAuth, app.Name, credential
-	account.app, account.grantID = &app, grant.ID
+	account.server, account.authKind, account.label, account.credential = server, authOAuth, app.Name, davCredentialFromToken(claimed.Token)
+	account.app, account.grantID = &app, claimed.Grant.ID
 	return account, nil
 }
 
@@ -308,7 +314,14 @@ func connectProviderAccount(ctx context.Context, deps Dependencies, q *sqlcgen.Q
 		}
 	}
 	if account.grantID != "" {
-		if err := q.DeleteSyncOAuthGrant(ctx, sqlcgen.DeleteSyncOAuthGrantParams{WorkspaceID: p.WorkspaceID, ID: account.grantID}); err != nil {
+		oauthSvc, err := availableProviderOAuth(deps)
+		if err != nil {
+			return nil, err
+		}
+		if _, err := oauthSvc.ConsumeGrantTx(ctx, q, provideroauth.PurposeSync, p.WorkspaceID, account.grantID); err != nil {
+			if errors.Is(err, provideroauth.ErrGrantExpired) {
+				return nil, NewProblem(422, "invalid_oauth_grant", "The provider sign-in expired. Sign in again.")
+			}
 			return nil, calendarError(ctx, deps, err)
 		}
 	}
@@ -466,7 +479,7 @@ func registerDAVCollections(api huma.API, deps Dependencies) {
 			switch {
 			case davFollowed(collection):
 			case davContacts(collection):
-				if err := requireGoogleContactsAccess(ctx, q, workspace, collection.ConnectionID); err != nil {
+				if err := requireGoogleContactsAccess(ctx, deps, q, workspace, collection.ConnectionID); err != nil {
 					return nil, err
 				}
 				if err := followDAVAddressBook(ctx, deps, q, collection); err != nil {
