@@ -35,6 +35,7 @@ describe('search-entries', () => {
       expect(parseSearchQuery('  ridgeline ', allPillars)).toEqual({
         term: 'ridgeline ',
         commandsOnly: false,
+        createMode: false,
         typedPillar: undefined,
         autoScope: undefined,
         effectiveScope: undefined,
@@ -49,6 +50,7 @@ describe('search-entries', () => {
       expect(parseSearchQuery(' > today ', allPillars, 'mail')).toEqual({
         term: '> today ',
         commandsOnly: true,
+        createMode: false,
         typedPillar: undefined,
         autoScope: undefined,
         effectiveScope: undefined,
@@ -59,10 +61,41 @@ describe('search-entries', () => {
       });
     });
 
+    it('detects create: at position 0, suppresses search/scoping, and treats mid-query create: as normal search', () => {
+      const createParsed = parseSearchQuery('  Create:note Q3 roadmap ', allPillars, 'drive');
+      expect(createParsed).toEqual({
+        term: 'Create:note Q3 roadmap ',
+        commandsOnly: false,
+        createMode: true,
+        typedPillar: undefined,
+        autoScope: undefined,
+        effectiveScope: undefined,
+        scopeSource: undefined,
+        allowedPillars: undefined,
+        operators: [],
+        q: 'note Q3 roadmap',
+      });
+      expect(allPillars.some((p) => shouldQueryPillar(createParsed, p, allPillars))).toBe(false);
+      expect(resolveSeeAllPillar(createParsed, 'drive', allPillars)).toBeUndefined();
+
+      // `>` command mode takes precedence over `create:`.
+      const commandCreate = parseSearchQuery('> create:note', allPillars);
+      expect(commandCreate.commandsOnly).toBe(true);
+      expect(commandCreate.createMode).toBe(false);
+
+      // Mid-query `create:` is a normal search, never createMode.
+      const midQuery = parseSearchQuery('foo create:note', allPillars);
+      expect(midQuery.createMode).toBe(false);
+      expect(midQuery.q).toBe('foo create:note');
+      expect(allPillars.filter((p) => shouldQueryPillar(midQuery, p, allPillars))).toEqual(allPillars);
+      expect(resolveSeeAllPillar(midQuery, 'notes', allPillars)).toBe('notes');
+    });
+
     it('detects typed pillar prefixes case-insensitively and only when enabled', () => {
       expect(parseSearchQuery('Drive: file contents', allPillars)).toEqual({
         term: 'Drive: file contents',
         commandsOnly: false,
+        createMode: false,
         typedPillar: 'drive',
         autoScope: undefined,
         effectiveScope: 'drive',
@@ -74,6 +107,7 @@ describe('search-entries', () => {
       expect(parseSearchQuery('mail:permit', ['drive', 'notes'])).toEqual({
         term: 'mail:permit',
         commandsOnly: false,
+        createMode: false,
         typedPillar: undefined,
         autoScope: undefined,
         effectiveScope: undefined,
@@ -88,6 +122,7 @@ describe('search-entries', () => {
       expect(parseSearchQuery('notes: roadmap', allPillars, 'mail')).toEqual({
         term: 'notes: roadmap',
         commandsOnly: false,
+        createMode: false,
         typedPillar: 'notes',
         autoScope: undefined,
         effectiveScope: 'notes',

@@ -205,6 +205,11 @@
     outline-offset: -1px;
   }
 
+  .header-search-item[data-disabled] {
+    opacity: 0.48;
+    cursor: default;
+  }
+
   /* Phone (< 768px): collapse to a Search icon button that opens a full-width search bar. */
   @media (width < 768px) {
     .header-search {

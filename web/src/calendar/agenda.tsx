@@ -227,6 +227,7 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
       requireData(await apiClient.GET('/api/v1/calendar/birthdays', { signal, params: { query: { from, to, after } } }))),
   });
   const [calendarForm, setCalendarForm] = useState<Calendar | 'new'>();
+  const [calendarSeedName, setCalendarSeedName] = useState('');
   // The button the calendar form opened from; its popover sits beside it.
   const calendarAnchor = useRef<HTMLElement | null>(null);
   const [localEvent, setEventForm] = useState<EventForm | undefined>(() => {
@@ -371,11 +372,12 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
   }, [closeLinkedEvent, search.event]);
 
   // A form opened from a row's menu returns focus to that menu's button.
-  function openCalendar(calendar: Calendar | 'new', from?: HTMLElement | null) {
+  function openCalendar(calendar: Calendar | 'new', from?: HTMLElement | null, seedName = '') {
     setCalendarsSheet(false);
     returnFocus.current = from ?? (document.activeElement instanceof HTMLElement ? document.activeElement : null);
     calendarAnchor.current = returnFocus.current;
     retry.current = undefined;
+    setCalendarSeedName(calendar === 'new' ? seedName : '');
     setCalendarForm(calendar);
     setEventForm(undefined);
     setError('');
@@ -401,6 +403,7 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
 
   function closeForms() {
     setCalendarForm(undefined);
+    setCalendarSeedName('');
     setEventForm(undefined);
     if (savedDay.current) {
       onNavigate({ view: search.view, date: savedDay.current });
@@ -472,7 +475,7 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
 
   const calendarCreateRef = useRef({
     newEvent: (_seed?: CreateActionSeed) => {},
-    newCalendar: () => {},
+    newCalendar: (_seed?: CreateActionSeed) => {},
   });
   calendarCreateRef.current = {
     newEvent: (seed?: CreateActionSeed) => {
@@ -486,14 +489,14 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
         openEvent('new');
       }
     },
-    newCalendar: () => {
+    newCalendar: (seed?: CreateActionSeed) => {
       if (pending) return;
-      openCalendar('new');
+      openCalendar('new', undefined, seed?.title?.trim() ?? '');
     },
   };
   useEffect(() => registerCreateHandlers({
     'calendar.newEvent': (seed) => calendarCreateRef.current.newEvent(seed),
-    'calendar.newCalendar': () => calendarCreateRef.current.newCalendar(),
+    'calendar.newCalendar': (seed) => calendarCreateRef.current.newCalendar(seed),
   }), []);
 
   useLayoutEffect(() => {
@@ -512,7 +515,7 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
       calendarCreateRef.current.newEvent(pendingCreate.seed);
     } else if (pendingCreate.action === 'calendar.newCalendar') {
       useCreateRegistry.getState().clearPendingCreate(pendingCreate.id);
-      calendarCreateRef.current.newCalendar();
+      calendarCreateRef.current.newCalendar(pendingCreate.seed);
     }
   }, [pendingCreate, calendars.isSuccess]);
 
@@ -985,10 +988,10 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
         {error && !eventForm && !draft && !calendarForm && <p role="alert">{error}</p>}
         {calendarForm && (() => {
           const title = calendarForm === 'new' ? 'New calendar' : 'Edit calendar';
-          const form = <form className="calendar-editor" key={calendarForm === 'new' ? 'new' : JSON.stringify([calendarForm.id, calendarForm.name, calendarForm.color, calendarForm.dav_exposed])} onSubmit={submitCalendar}>
+          const form = <form className="calendar-editor" key={calendarForm === 'new' ? `new:${calendarSeedName}` : JSON.stringify([calendarForm.id, calendarForm.name, calendarForm.color, calendarForm.dav_exposed])} onSubmit={submitCalendar}>
             <fieldset disabled={pending}>
               <legend className="sr-only">{title}</legend>
-              <label>Calendar name<input name="name" required maxLength={128} autoFocus defaultValue={calendarForm === 'new' ? '' : calendarForm.name} /></label>
+              <label>Calendar name<input name="name" required maxLength={128} autoFocus defaultValue={calendarForm === 'new' ? calendarSeedName : calendarForm.name} /></label>
               <CalendarColorChoice suggested={calendarForm === 'new'} initial={calendarForm === 'new' ? nextCalendarColor((calendars.data ?? []).map(({ color }) => color)) : calendarForm.color} />
               {calendarForm !== 'new' && <label><input type="checkbox" role="switch" name="dav_exposed" defaultChecked={calendarForm.dav_exposed} /> Show to DAV clients</label>}
               {calendarFieldsChanged && <p role="status">The Calendar settings changed. Reload the Calendar before saving.</p>}
