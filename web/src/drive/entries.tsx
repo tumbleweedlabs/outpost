@@ -10,7 +10,7 @@ import type { Layout } from './view-state';
 import { fileKind, fileKindLabel } from './file-kind';
 import { defaultOrder, listTime, sizeLabel } from './views';
 
-export type DropTarget = (folder?: string, ancestors?: readonly string[]) => DropTargetProps;
+export type DropTarget = (folder?: string, ancestors?: readonly string[], scope?: string) => DropTargetProps;
 
 export type DriveEntrySelection = {
   selected: Set<string>;
