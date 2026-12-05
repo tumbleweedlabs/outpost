@@ -1,5 +1,34 @@
 # Changelog
 
+## v1.0.0-rc.3
+
+The third release candidate for v1.0.0. It adds a shared Workspace Header with
+always-visible cross-app search, a split `+ New` button, notifications and
+user profile photos, along with layout and workflow polish across all five
+apps. See the
+[v1.0.0-rc.3 release verification](docs/releases/v1.0.0-rc.3.md) for the
+upgrade steps.
+
+- **Workspace Header:** persistent cross-app search bar (`Ctrl/⌘+K` and `/`)
+  with typed filter operators, inline autocomplete, bidirectional filter chips,
+  live full results and `create:` actions; compact split `+ New` button
+  (`Ctrl+Alt+N` / `⌘⌥N` and `c`); Notification Bell; top-right User menu;
+  profile photo upload and crop; inline Show/Hide toggle on all password and
+  secret fields.
+- **Cross-app drafts & navigation:** unsaved Email, Calendar, Contacts and
+  Notes drafts stay preserved across app switches with Navigation Rail and
+  phone tab-bar indicator dots; `Alt+Shift+<letter>` app shortcuts (safe on
+  macOS); non-modal `?` shortcuts card; quiet hover/scroll-revealed thin
+  scrollbars.
+- **Five-app polish:** default local Personal Calendar and Address Book on new
+  and upgraded Workspaces; shared 44px app header bars with Lucide icons,
+  tooltips and bottom-of-sidebar Settings links; responsive Mail message
+  toolbar overflow; Drive collapsible **My files** folder tree with
+  drag-and-drop; Notes Raw gutter cleanup and first-block previews; Calendar
+  Work Week view and **Settings → Calendar** tab; resizable split pane in
+  Notes and Contacts.
+- Built with Go 1.27.4.
+
 ## v1.0.0-rc.2.1
 
 A patch to the second release candidate. See the
