@@ -315,15 +315,7 @@ func registerNotes(api huma.API, deps Dependencies) {
 			p.RequestID = logging.RequestIDFromContext(ctx)
 			return nil, p
 		}
-		settingsSvc, err := availableSettings(deps)
-		if err != nil {
-			return nil, err
-		}
-		prefs, err := settingsSvc.Preferences(ctx, principal.WorkspaceID)
-		if err != nil {
-			return nil, mapSettingsError(ctx, deps.Logger, err)
-		}
-		result, err := svc.RenameNote(ctx, principal.WorkspaceID, input.ID, input.Body.Name, input.IfMatch, prefs.NotesAutoUpdateLinks,
+		result, err := svc.RenameNote(ctx, principal.WorkspaceID, input.ID, input.Body.Name, input.IfMatch,
 			func(ctx context.Context, q *sqlcgen.Queries) error {
 				return accounts.AuthorizeMutation(ctx, q, principal, false, false)
 			})

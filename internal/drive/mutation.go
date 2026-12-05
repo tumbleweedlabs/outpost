@@ -14,6 +14,21 @@ import (
 	wsync "github.com/tumbleweedlabs/outpost/internal/sync"
 )
 
+// MutationOutcome is the discriminated result of a Drive storage mutation.
+// Local storage operations complete synchronously with Immediate populated and
+// JobID empty; S3 storage operations leave Immediate zero and set JobID
+// (Queued() == true).
+type MutationOutcome[T any] struct {
+	Immediate T
+	JobID     string
+}
+
+// Queued reports whether the mutation was accepted as a background storage job
+// rather than completing synchronously.
+func (o MutationOutcome[T]) Queued() bool {
+	return o.JobID != ""
+}
+
 // Lock the Workspace from filesystem inspection through index commit so a
 // scan cannot index the storage half of a write before the commit records it.
 type workspaceMutationLock struct {

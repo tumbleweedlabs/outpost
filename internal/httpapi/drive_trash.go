@@ -52,38 +52,46 @@ func registerDriveTrash(api huma.API, deps Dependencies) {
 	trash.DefaultStatus = http.StatusNoContent
 	trash.Responses = driveMutationResponses[struct{}](api, http.StatusNoContent, "")
 	huma.Register(api, trash, func(ctx context.Context, input *trashDriveItemsInput) (*driveMutationOutput, error) {
-		req := drive.S3MutationRequest{Action: drive.S3Trash, ItemIDs: input.Body.ItemIDs}
-		return runDriveMutation(ctx, deps, req, http.StatusNoContent, func(svc *drive.Service, workspaceID string, _ bool) (any, error) {
-			return nil, svc.Trash(ctx, workspaceID, input.Body.ItemIDs)
-		})
+		svc, principal, err := driveRequest(ctx, deps)
+		if err != nil {
+			return nil, err
+		}
+		outcome, err := svc.Trash(ctx, principal.WorkspaceID, input.Body.ItemIDs)
+		return driveMutationResult(ctx, deps, outcome, err, http.StatusNoContent)
 	})
 
 	restore := driveWriteOperation("restoreDriveItem", http.MethodPost, driveTrashPath+"/{id}/restore", "Restore a whole item from Drive Trash")
 	restore.Responses = driveMutationResponses[drive.RestoreResult](api, http.StatusOK, "RestoreResult")
 	huma.Register(api, restore, func(ctx context.Context, input *driveTrashItemInput) (*driveMutationOutput, error) {
-		req := drive.S3MutationRequest{Action: drive.S3Restore, ItemIDs: []string{input.ID}}
-		return runDriveMutation(ctx, deps, req, http.StatusOK, func(svc *drive.Service, workspaceID string, _ bool) (any, error) {
-			return svc.Restore(ctx, workspaceID, input.ID)
-		})
+		svc, principal, err := driveRequest(ctx, deps)
+		if err != nil {
+			return nil, err
+		}
+		outcome, err := svc.Restore(ctx, principal.WorkspaceID, input.ID)
+		return driveMutationResult(ctx, deps, outcome, err, http.StatusOK)
 	})
 
 	remove := driveWriteOperation("deleteDriveTrashItem", http.MethodDelete, driveTrashPath+"/{id}", "Permanently delete an item in Drive Trash")
 	remove.DefaultStatus = http.StatusNoContent
 	remove.Responses = driveMutationResponses[struct{}](api, http.StatusNoContent, "")
 	huma.Register(api, remove, func(ctx context.Context, input *driveTrashItemInput) (*driveMutationOutput, error) {
-		req := drive.S3MutationRequest{Action: drive.S3Purge, ItemIDs: []string{input.ID}}
-		return runDriveMutation(ctx, deps, req, http.StatusNoContent, func(svc *drive.Service, workspaceID string, _ bool) (any, error) {
-			return nil, svc.DeleteTrash(ctx, workspaceID, input.ID)
-		})
+		svc, principal, err := driveRequest(ctx, deps)
+		if err != nil {
+			return nil, err
+		}
+		outcome, err := svc.DeleteTrash(ctx, principal.WorkspaceID, input.ID)
+		return driveMutationResult(ctx, deps, outcome, err, http.StatusNoContent)
 	})
 
 	empty := driveWriteOperation("emptyDriveTrash", http.MethodDelete, driveTrashPath, "Permanently delete all items in the authenticated Workspace's Drive Trash")
 	empty.DefaultStatus = http.StatusNoContent
 	empty.Responses = driveMutationResponses[struct{}](api, http.StatusNoContent, "")
 	huma.Register(api, empty, func(ctx context.Context, _ *struct{}) (*driveMutationOutput, error) {
-		req := drive.S3MutationRequest{Action: drive.S3Empty}
-		return runDriveMutation(ctx, deps, req, http.StatusNoContent, func(svc *drive.Service, workspaceID string, _ bool) (any, error) {
-			return nil, svc.EmptyTrash(ctx, workspaceID)
-		})
+		svc, principal, err := driveRequest(ctx, deps)
+		if err != nil {
+			return nil, err
+		}
+		outcome, err := svc.EmptyTrash(ctx, principal.WorkspaceID)
+		return driveMutationResult(ctx, deps, outcome, err, http.StatusNoContent)
 	})
 }
