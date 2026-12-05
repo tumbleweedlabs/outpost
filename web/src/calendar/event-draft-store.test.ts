@@ -4,6 +4,7 @@ import {
   createCalendarEventDraftSession,
   hasCalendarDraftForUser,
   isCalendarDraftDirty,
+  isSameCalendarDraftTarget,
   useCalendarEventDraft,
 } from './event-draft-store';
 
@@ -120,5 +121,22 @@ describe('calendar event draft store', () => {
     // Global clear on sign-out wipes the session completely.
     useCalendarEventDraft.getState().clear();
     expect(useCalendarEventDraft.getState().session).toBeNull();
+  });
+
+  it('tracks quickCreate dirtiness and compares draft targets', () => {
+    const baseline = createCalendarDraftFields('2027-03-14', 'cal-1', 'UTC');
+    const quickBefore = { day: '2027-03-14', start: 540, end: 600, allDay: false, summary: '', calendar_id: 'cal-1' };
+    expect(isCalendarDraftDirty(baseline, baseline, 'quickCreate', undefined, { draft: quickBefore, before: quickBefore })).toBe(false);
+    expect(isCalendarDraftDirty(baseline, baseline, 'quickCreate', undefined, {
+      draft: { ...quickBefore, summary: 'Quick standup' },
+      before: quickBefore,
+    })).toBe(true);
+
+    expect(isSameCalendarDraftTarget('new', 'new')).toBe(true);
+    const eventA = { id: 'evt-a', recurrence_id: '' } as Parameters<typeof isSameCalendarDraftTarget>[0];
+    const eventB = { id: 'evt-b', recurrence_id: '' } as Parameters<typeof isSameCalendarDraftTarget>[0];
+    expect(isSameCalendarDraftTarget('new', eventA)).toBe(false);
+    expect(isSameCalendarDraftTarget(eventA, eventA)).toBe(true);
+    expect(isSameCalendarDraftTarget(eventA, eventB)).toBe(false);
   });
 });

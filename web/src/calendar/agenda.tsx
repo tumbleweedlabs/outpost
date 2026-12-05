@@ -20,7 +20,13 @@ import {
   type BirthdayOccurrence, type CalendarEvent as Event, type CalendarResource as Calendar, type CalendarSearch, type CalendarView, type ScheduledEvent,
 } from './dates';
 import { EventDialog, type CreateDetails } from './event-dialog';
-import { hasCalendarDraftForUser, useCalendarEventDraft, type CalendarEventDraftSession } from './event-draft-store';
+import {
+  createCalendarDraftFields,
+  createCalendarEventDraftSession,
+  hasCalendarDraftForUser,
+  useCalendarEventDraft,
+  type CalendarEventDraftSession,
+} from './event-draft-store';
 import { changeEventTiming, getCalendarEvent, patchCalendarEvent } from './event-mutation';
 import type { GridCreateTime, GridTimeChange } from './event-timing';
 import { CalendarColorChoice } from './color-choice';
@@ -231,8 +237,9 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
   // The button the calendar form opened from; its popover sits beside it.
   const calendarAnchor = useRef<HTMLElement | null>(null);
   const [localEvent, setEventForm] = useState<EventForm | undefined>(() => {
+    if (search.event) return undefined;
     const saved = useCalendarEventDraft.getState().session;
-    if (!hasCalendarDraftForUser(saved, userID)) return undefined;
+    if (!hasCalendarDraftForUser(saved, userID) || saved!.mode === 'quickCreate') return undefined;
     return {
       selection: saved!.selection,
       createTime: saved!.createTime,
@@ -240,11 +247,27 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
       restoredDraft: saved!,
     };
   });
+  const [eventDialogScrim, setEventDialogScrim] = useState(false);
   useEffect(() => () => {
     useCalendarEventDraft.getState().clearIfClean(userID);
   }, [userID]);
-  // A new event placed on the time grid, edited in a popover beside it.
-  const [draft, setDraft] = useState<CreateDraft>();
+  // A new event placed on the time grid, edited in a popover beside it (or
+  // opened from the phone's + New button). Restored from the shell draft store
+  // when returning from another Pillar.
+  const draftBaseline = useRef<CreateDraft | undefined>(
+    (() => {
+      const saved = useCalendarEventDraft.getState().session;
+      return hasCalendarDraftForUser(saved, userID) && saved!.mode === 'quickCreate'
+        ? saved!.quickCreate?.before
+        : undefined;
+    })(),
+  );
+  const [draft, setDraft] = useState<CreateDraft | undefined>(() => {
+    if (search.event) return undefined;
+    const saved = useCalendarEventDraft.getState().session;
+    if (!hasCalendarDraftForUser(saved, userID) || saved!.mode !== 'quickCreate') return undefined;
+    return saved!.quickCreate?.draft;
+  });
   // The event last opened, created or picked from search, highlighted on the
   // grid: its ID, or ID/recurrence ID for one occurrence of a series.
   const [selected, setSelected] = useState<string>();
@@ -331,24 +354,47 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
   useEffect(() => {
     if (search.event) {
       setEventForm(undefined);
+      setDraft(undefined);
       setCalendarForm(undefined);
       setError('');
     }
   }, [search.event, search.occurrence]);
 
+  // Keep quick-create drafts in the shell draft store so Navigation Rail dots,
+  // beforeunload warnings, and cross-Pillar switches preserve them.
+  useEffect(() => {
+    if (!draft) return;
+    const before = draftBaseline.current ?? draft;
+    const baseFields = createCalendarDraftFields(before.day, before.calendar_id, clock.zone);
+    useCalendarEventDraft.getState().setSession(createCalendarEventDraftSession({
+      userID,
+      selection: 'new',
+      mode: 'quickCreate',
+      fields: { ...baseFields, summary: draft.summary, calendar_id: draft.calendar_id, allDay: draft.allDay },
+      baseline: baseFields,
+      scope: 'occurrence',
+      quickCreate: { draft, before },
+    }));
+  }, [draft, userID, clock.zone]);
+
   // If a preserved event draft exists and any linked event or calendar form
   // closes, bring the draft editor back automatically.
   useEffect(() => {
-    if (search.event || localEvent || calendarForm) return;
+    if (search.event || localEvent || draft || calendarForm) return;
     const saved = useCalendarEventDraft.getState().session;
     if (!hasCalendarDraftForUser(saved, userID)) return;
+    if (saved!.mode === 'quickCreate' && saved!.quickCreate) {
+      draftBaseline.current = saved!.quickCreate.before;
+      setDraft(saved!.quickCreate.draft);
+      return;
+    }
     setEventForm({
       selection: saved!.selection,
       createTime: saved!.createTime,
       createDetails: saved!.createDetails,
       restoredDraft: saved!,
     });
-  }, [search.event, localEvent, calendarForm, userID]);
+  }, [search.event, localEvent, draft, calendarForm, userID]);
 
   // Leaving a link keeps the period and any active search behind it.
   const closeLinkedEvent = useCallback(() => {
@@ -427,10 +473,14 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
     retry.current = undefined;
     setError('');
     setSelected(undefined);
-    setDraft((current) => ({
-      day, start: from, end: to, allDay: false, summary: '',
-      calendar_id: writableCalendars.some(({ id }) => id === current?.calendar_id) ? current!.calendar_id : defaultCalendarID,
-    }));
+    setDraft((current) => {
+      const next: CreateDraft = {
+        day, start: from, end: to, allDay: false, summary: '',
+        calendar_id: writableCalendars.some(({ id }) => id === current?.calendar_id) ? current!.calendar_id : defaultCalendarID,
+      };
+      draftBaseline.current = next;
+      return next;
+    });
   }
 
   // The phone's New event button: the next round hour, today when today is
@@ -455,6 +505,8 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
       const saved = requireData(await apiClient.POST('/api/v1/calendar/events', {
         body, params: { header: { 'Idempotency-Key': retryKey(body) } },
       }));
+      draftBaseline.current = undefined;
+      useCalendarEventDraft.getState().clear(userID);
       setDraft(undefined);
       setSelected(saved.id);
       focusSelected.current = true;
@@ -908,7 +960,9 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
       </button>
       <div className="calendar-period" role="group" aria-label="Calendar period">
         <IconButton icon={ChevronLeft} label="Previous period" onClick={() => goToDate(stepDate(date, view, -1))} />
-        <button type="button" className="secondary-button" onClick={() => goToDate(todayForView(today, view))}>Today</button>
+        <Tip side="bottom" label="Today" shortcut={shortcutBinding('calendar.today', shortcuts)}>
+          <button type="button" className="secondary-button" onClick={() => goToDate(todayForView(today, view))}>Today</button>
+        </Tip>
         <IconButton icon={ChevronRight} label="Next period" onClick={() => goToDate(stepDate(date, view, 1))} />
       </div>
       <Menu side="bottom" align="end" trigger={<MenuTrigger className="secondary-button calendar-view-menu" aria-label={'View: ' + viewNames[view]}>
@@ -965,83 +1019,100 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
     </div>
   );
 
+  const quickCreateOpen = !!draft;
+  const scrimOpen = eventDialogScrim || (narrow && quickCreateOpen);
+  useLayoutEffect(() => {
+    const frame = document.querySelector<HTMLElement>('[data-pillar="calendar"]');
+    if (!frame) return;
+    frame.inert = scrimOpen;
+    return () => { frame.inert = false; };
+  }, [scrimOpen]);
+
   return (
-    <PillarLayout pillar={pillar} sidebar={narrow ? undefined : sidebar} sidebarFooter={narrow ? undefined : settingsLink} bar={bar}>
-      <section className="work-surface calendar-workspace" data-view={view} aria-labelledby="calendar-view-heading" {...swipeHandlers}>
-        {narrow && !canCreate && calendars.isSuccess && (
-          <button type="button" className="secondary-button" disabled={pending} onClick={() => openCalendar('new')}>Create calendar</button>
-        )}
-        <p className="sr-only" aria-live="polite">{rangeLabel(date, view, days)}</p>
-        {(calendars.isError || events.isError) && <p role="alert">Could not load Calendar.</p>}
-        {events.data?.incomplete && <p role="status">Some imported series may be incomplete or show approximate times in this period.</p>}
-        {(calendars.isPending || events.isPending) && <p role="status">Loading Calendar…</p>}
-        {showBirthdays && birthdays.isPending && <p role="status">Loading Birthdays…</p>}
-        {showBirthdays && birthdays.isError && <p role="alert">Could not load Birthdays.</p>}
-        {searchOpen && <CalendarSearchPanel userID={userID} timezone={clock.zone} calendars={calendars.data ?? []}
-          query={searchText} format={format} today={today} project={clock.project} picked={selected} side={searchSide}
-          close={closeSearch} onPick={pickResult} />}
-        {search.event && !linkedEvent && fetchedEvent.isFetching && <p role="status">Loading event…</p>}
-        {linkMissing && <p role="status">This event occurrence is no longer available.</p>}
-        {search.event && !linkedEvent && fetchedEvent.isError && !linkMissing && <p role="alert">Could not open this event.{' '}
-          <button type="button" className="secondary-button" onClick={closeLinkedEvent}>Close event link</button>
-        </p>}
-        {error && !eventForm && !draft && !calendarForm && <p role="alert">{error}</p>}
-        {calendarForm && (() => {
-          const title = calendarForm === 'new' ? 'New calendar' : 'Edit calendar';
-          const form = <form className="calendar-editor" key={calendarForm === 'new' ? `new:${calendarSeedName}` : JSON.stringify([calendarForm.id, calendarForm.name, calendarForm.color, calendarForm.dav_exposed])} onSubmit={submitCalendar}>
-            <fieldset disabled={pending}>
-              <legend className="sr-only">{title}</legend>
-              <label>Calendar name<input name="name" required maxLength={128} autoFocus defaultValue={calendarForm === 'new' ? calendarSeedName : calendarForm.name} /></label>
-              <CalendarColorChoice suggested={calendarForm === 'new'} initial={calendarForm === 'new' ? nextCalendarColor((calendars.data ?? []).map(({ color }) => color)) : calendarForm.color} />
-              {calendarForm !== 'new' && <label><input type="checkbox" role="switch" name="dav_exposed" defaultChecked={calendarForm.dav_exposed} /> Show to DAV clients</label>}
-              {calendarFieldsChanged && <p role="status">The Calendar settings changed. Reload the Calendar before saving.</p>}
-              {calendarFieldsChanged && currentCalendar && <button className="secondary-button" type="button" onClick={() => {
-                setCalendarForm(currentCalendar);
-                setError('');
-              }}>Reload Calendar</button>}
-              {error && <p role="alert">{error}</p>}
-              <div className="calendar-event-actions">
-                <button className="secondary-button" type="button" onClick={closeForms}>Cancel</button>
-                <button className="primary-button" type="submit" disabled={!!calendarFieldsChanged}>Save calendar</button>
-              </div>
-            </fieldset>
-          </form>;
-          // A small popover beside the button it came from; a sheet on a phone.
-          return narrow
-            ? <Sheet title={title} testID="calendar-form" close={() => { if (!pending) closeForms(); }} finalFocus={() => false}>{form}</Sheet>
-            : <Popover label={title} title={title} open side="right" align="start" className="calendar-form-popover" testID="calendar-form"
-              anchor={() => calendarAnchor.current?.isConnected ? calendarAnchor.current : document.querySelector<HTMLElement>('[data-testid="header-new-chevron"], [data-testid="header-new-primary"]')}
-              finalFocus={() => false} onOpenChange={(open) => { if (!open && !pending) closeForms(); }}>{form}</Popover>;
-        })()}
-        {narrow && calendarsSheet && <Sheet title="Calendars" testID="calendar-sheet" close={() => setCalendarsSheet(false)} finalFocus={monthButton}>
-          <div className="calendar-sheet">
-            {clock.zone !== browserZone && <p className="text-xs">Times in {zoneLabel(clock.zone)}</p>}
-            {sidebar}
-            <div className="sidebar-settings-footer">{settingsLink}</div>
-          </div>
-        </Sheet>}
-        <CalendarImportDialog open={importOpen} userID={userID} calendars={writableCalendars}
-          onClose={() => { setImportOpen(false); (manageButton.current ?? monthButton.current)?.focus(); }} retryKey={retryKey} />
-        {eventForm && <EventDialog key={eventFormKey(eventForm)} {...eventForm} userID={userID} calendars={calendars.data ?? []}
-          date={date} timezone={clock.zone} timeZones={timeZones} format={format} pending={pending} error={error}
-          onClose={closeForms} onSaved={eventSaved} onDelete={deleteEvent} save={save} retryKey={retryKey} />}
-        {calendars.isSuccess && events.isSuccess && (
-          view === 'agenda' ? <AgendaList {...schedule} loading={showBirthdays && birthdays.isPending} />
-            : view === 'month' ? <>
-              <MonthGrid {...schedule} {...{ date }} onDay={narrow ? pickMonthDay : onDay} picked={narrow ? date : undefined} />
-              {/* On a phone the picked day's events show below the month, with full titles. */}
-              {narrow && <section ref={monthAgenda} className="calendar-month-agenda" aria-label={'Events on ' + formatDate(date, { dateStyle: 'full' })}>
-                <AgendaList {...schedule} days={[date]} empty="No events on this day." />
-              </section>}
-            </>
-            : <TimeGrid {...schedule} {...{ now, onDay, canCreate }} scroll={gridScroll}
-              draft={draft && { ...draft, color: calendars.data?.find(({ id }) => id === draft.calendar_id)?.color }}
-              onCreate={startDraft} onChange={changeGridTime} />
-        )}
-        {draft && (narrow || (view !== 'agenda' && view !== 'month')) && <QuickCreate draft={draft} calendars={writableCalendars}
-          format={format} pending={pending} error={error} onChange={setDraft} onSave={saveDraft}
-          onCancel={() => { setDraft(undefined); setError(''); }} onMore={draftOptions} />}
-      </section>
-    </PillarLayout>
+    <>
+      <PillarLayout pillar={pillar} sidebar={narrow ? undefined : sidebar} sidebarFooter={narrow ? undefined : settingsLink} bar={bar}>
+        <section className="work-surface calendar-workspace" data-view={view} aria-labelledby="calendar-view-heading" {...swipeHandlers}>
+          {narrow && !canCreate && calendars.isSuccess && (
+            <button type="button" className="secondary-button" disabled={pending} onClick={() => openCalendar('new')}>Create calendar</button>
+          )}
+          <p className="sr-only" aria-live="polite">{rangeLabel(date, view, days)}</p>
+          {(calendars.isError || events.isError) && <p role="alert">Could not load Calendar.</p>}
+          {events.data?.incomplete && <p role="status">Some imported series may be incomplete or show approximate times in this period.</p>}
+          {(calendars.isPending || events.isPending) && <p role="status">Loading Calendar…</p>}
+          {showBirthdays && birthdays.isPending && <p role="status">Loading Birthdays…</p>}
+          {showBirthdays && birthdays.isError && <p role="alert">Could not load Birthdays.</p>}
+          {searchOpen && <CalendarSearchPanel userID={userID} timezone={clock.zone} calendars={calendars.data ?? []}
+            query={searchText} format={format} today={today} project={clock.project} picked={selected} side={searchSide}
+            close={closeSearch} onPick={pickResult} />}
+          {search.event && !linkedEvent && fetchedEvent.isFetching && <p role="status">Loading event…</p>}
+          {linkMissing && <p role="status">This event occurrence is no longer available.</p>}
+          {search.event && !linkedEvent && fetchedEvent.isError && !linkMissing && <p role="alert">Could not open this event.{' '}
+            <button type="button" className="secondary-button" onClick={closeLinkedEvent}>Close event link</button>
+          </p>}
+          {error && !eventForm && !draft && !calendarForm && <p role="alert">{error}</p>}
+          {calendarForm && (() => {
+            const title = calendarForm === 'new' ? 'New calendar' : 'Edit calendar';
+            const form = <form className="calendar-editor" key={calendarForm === 'new' ? `new:${calendarSeedName}` : JSON.stringify([calendarForm.id, calendarForm.name, calendarForm.color, calendarForm.dav_exposed])} onSubmit={submitCalendar}>
+              <fieldset disabled={pending}>
+                <legend className="sr-only">{title}</legend>
+                <label>Calendar name<input name="name" required maxLength={128} autoFocus defaultValue={calendarForm === 'new' ? calendarSeedName : calendarForm.name} /></label>
+                <CalendarColorChoice suggested={calendarForm === 'new'} initial={calendarForm === 'new' ? nextCalendarColor((calendars.data ?? []).map(({ color }) => color)) : calendarForm.color} />
+                {calendarForm !== 'new' && <label><input type="checkbox" role="switch" name="dav_exposed" defaultChecked={calendarForm.dav_exposed} /> Show to DAV clients</label>}
+                {calendarFieldsChanged && <p role="status">The Calendar settings changed. Reload the Calendar before saving.</p>}
+                {calendarFieldsChanged && currentCalendar && <button className="secondary-button" type="button" onClick={() => {
+                  setCalendarForm(currentCalendar);
+                  setError('');
+                }}>Reload Calendar</button>}
+                {error && <p role="alert">{error}</p>}
+                <div className="calendar-event-actions">
+                  <button className="secondary-button" type="button" onClick={closeForms}>Cancel</button>
+                  <button className="primary-button" type="submit" disabled={!!calendarFieldsChanged}>Save calendar</button>
+                </div>
+              </fieldset>
+            </form>;
+            // A small popover beside the button it came from; a sheet on a phone.
+            return narrow
+              ? <Sheet title={title} testID="calendar-form" close={() => { if (!pending) closeForms(); }} finalFocus={() => false}>{form}</Sheet>
+              : <Popover label={title} title={title} open side="right" align="start" className="calendar-form-popover" testID="calendar-form"
+                anchor={() => calendarAnchor.current?.isConnected ? calendarAnchor.current : document.querySelector<HTMLElement>('[data-testid="header-new-chevron"], [data-testid="header-new-primary"]')}
+                finalFocus={() => false} onOpenChange={(open) => { if (!open && !pending) closeForms(); }}>{form}</Popover>;
+          })()}
+          {narrow && calendarsSheet && <Sheet title="Calendars" testID="calendar-sheet" close={() => setCalendarsSheet(false)} finalFocus={monthButton}>
+            <div className="calendar-sheet">
+              {clock.zone !== browserZone && <p className="text-xs">Times in {zoneLabel(clock.zone)}</p>}
+              {sidebar}
+              <div className="sidebar-settings-footer">{settingsLink}</div>
+            </div>
+          </Sheet>}
+          <CalendarImportDialog open={importOpen} userID={userID} calendars={writableCalendars}
+            onClose={() => { setImportOpen(false); (manageButton.current ?? monthButton.current)?.focus(); }} retryKey={retryKey} />
+          {calendars.isSuccess && events.isSuccess && (
+            view === 'agenda' ? <AgendaList {...schedule} loading={showBirthdays && birthdays.isPending} />
+              : view === 'month' ? <>
+                <MonthGrid {...schedule} {...{ date }} onDay={narrow ? pickMonthDay : onDay} picked={narrow ? date : undefined} />
+                {/* On a phone the picked day's events show below the month, with full titles. */}
+                {narrow && <section ref={monthAgenda} className="calendar-month-agenda" aria-label={'Events on ' + formatDate(date, { dateStyle: 'full' })}>
+                  <AgendaList {...schedule} days={[date]} empty="No events on this day." />
+                </section>}
+              </>
+              : <TimeGrid {...schedule} {...{ now, onDay, canCreate }} scroll={gridScroll}
+                draft={draft && { ...draft, color: calendars.data?.find(({ id }) => id === draft.calendar_id)?.color }}
+                onCreate={startDraft} onChange={changeGridTime} />
+          )}
+        </section>
+      </PillarLayout>
+      {eventForm && <EventDialog key={eventFormKey(eventForm)} {...eventForm} userID={userID} calendars={calendars.data ?? []}
+        date={date} timezone={clock.zone} timeZones={timeZones} format={format} pending={pending} error={error}
+        onClose={closeForms} onDraftEditorOpenChange={setEventDialogScrim} onSaved={eventSaved} onDelete={deleteEvent} save={save} retryKey={retryKey} />}
+      {quickCreateOpen && draft && <QuickCreate draft={draft} calendars={writableCalendars}
+        format={format} pending={pending} error={error} showDay={view === 'agenda' || view === 'month'}
+        onChange={setDraft} onSave={saveDraft}
+        onCancel={() => {
+          draftBaseline.current = undefined;
+          useCalendarEventDraft.getState().clear(userID);
+          setDraft(undefined);
+          setError('');
+        }} onMore={draftOptions} />}
+    </>
   );
 }

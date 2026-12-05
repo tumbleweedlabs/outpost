@@ -1080,8 +1080,12 @@ export function DriveBrowser({ userID, folder, view, file, preview, select: sele
           onSelect={setPreviewID} close={() => {
             const id = previewItem.id;
             setPreviewID(undefined);
-            // Back to the row of the file shown last, which may not be the one opened.
-            requestAnimationFrame(() => focusItem(id));
+            // Back to the row of the file shown last, which may not be the one opened,
+            // unless the user already moved focus into the header, rail, or another dialog.
+            requestAnimationFrame(() => {
+              if (document.activeElement?.closest('.workspace-header, .rail, dialog[open], [role="dialog"]')) return;
+              focusItem(id);
+            });
             if (previewFileID) void router.navigate({ to: '/drive', search: { folder, view }, replace: true });
           }} />}
         {dialogAction && <DriveOrganizeDialog userID={userID} action={dialogAction}

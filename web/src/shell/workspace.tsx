@@ -21,7 +21,7 @@ import { useShortcuts } from '../shortcuts/use-shortcuts';
 import { ToastHost } from '../components/ui/toast';
 import { openCompose } from '../mail/compose/store';
 import { createPillarForPath, primaryCreateAction, runRegisteredCreateHandler, useCreateRegistry } from './create-actions';
-import { clearAllDraftsForUser, useCrossPillarUnloadGuard } from './drafts';
+import { clearAllDraftsForUser, setUnloadGuardSuppressed, useCrossPillarUnloadGuard } from './drafts';
 import { pillars } from './pillars';
 import { Rail } from './rail';
 import { activePillarForPath } from './search-entries';
@@ -123,20 +123,26 @@ function WorkspaceChrome({ user }: { user: User }) {
     mutationFn: async () => {
       // Calendar deletes waiting on Undo go now, while the session can send them.
       await sendPendingDeletes();
-      clearAllDraftsForUser(user.id);
-      forgetHiddenNotices();
       const instance = await queryClient.ensureQueryData(instanceQuery);
       if (instance.oidc.available) {
         // A browser form follows the provider's logout redirect as a navigation.
-        // For a 204, the revoked session will be detected by the event stream.
-        await clearNoteDrafts(user.id).catch(() => undefined);
-        signOutForm.current?.requestSubmit();
+        // Bypass the unload guard for this navigation without wiping drafts if
+        // submission fails; for a 204, the revoked session clears via SSE.
+        setUnloadGuardSuppressed(true);
+        try {
+          signOutForm.current?.requestSubmit();
+        } catch (error) {
+          setUnloadGuardSuppressed(false);
+          throw error;
+        }
         return false;
       }
       const { response } = await apiClient.POST('/api/v1/auth/logout', { redirect: 'manual' });
       if (!response.ok && response.status !== 401) {
         throw new Error('Could not sign out. Try again.');
       }
+      clearAllDraftsForUser(user.id);
+      forgetHiddenNotices();
       await clearNoteDrafts(user.id).catch(() => undefined);
       return true;
     },

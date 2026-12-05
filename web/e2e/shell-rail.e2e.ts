@@ -145,6 +145,7 @@ test('hides scrollbars on navigation chrome and reveals thin themed scrollbars o
   await expect(rail.locator('.rail-foot')).toHaveCSS('scrollbar-width', 'none');
   await expect(header).toHaveCSS('scrollbar-width', 'none');
   await expect(page.locator('.pillar-bar').first()).toHaveCSS('scrollbar-width', 'none');
+  await expect(sidebarBody).toHaveCSS('scrollbar-width', 'none');
 
   const revealedColors: Record<'light' | 'dark', string> = { light: '', dark: '' };
 
@@ -156,7 +157,6 @@ test('hides scrollbars on navigation chrome and reveals thin themed scrollbars o
 
     // Scrollable content panes use pure CSS thin transparent tracks.
     await expect(listScroll, mode).toHaveCSS('scrollbar-width', 'thin');
-    await expect(sidebarBody, mode).toHaveCSS('scrollbar-width', 'thin');
 
     // At rest (no hover or focus inside), both thumb and track are transparent.
     await page.evaluate(() => {
@@ -164,7 +164,6 @@ test('hides scrollbars on navigation chrome and reveals thin themed scrollbars o
     });
     await page.mouse.move(10, 10);
     await expect(listScroll, `${mode} rest`).toHaveCSS('scrollbar-color', 'rgba(0, 0, 0, 0) rgba(0, 0, 0, 0)');
-    await expect(sidebarBody, `${mode} sidebar rest`).toHaveCSS('scrollbar-color', 'rgba(0, 0, 0, 0) rgba(0, 0, 0, 0)');
 
     // Hovering a pane reveals a subtle thumb on a transparent track without revealing sibling panes.
     await listScroll.hover({ position: { x: 40, y: 40 } });

@@ -983,9 +983,11 @@ test.describe('Notes and standalone Drive Markdown', () => {
     await drive.getByRole('option', { name: /Ridgeline\.txt/ }).click();
     await expect(page.getByRole('heading', { level: 1, name: 'Ridgeline.txt', exact: true })).toBeVisible();
     await page.getByRole('button', { name: 'Close preview' }).click();
+    await expect(page.getByRole('button', { name: 'Close preview' })).toHaveCount(0);
     await expect(page.getByRole('heading', { name: 'Reports', exact: true })).toBeVisible();
 
     await page.keyboard.press('ControlOrMeta+k');
+    await expect(input).toBeFocused();
     await input.fill('Drive: file contents');
     await expect(drive.getByRole('option', { name: /Ridgeline\.txt/ })).toBeVisible();
     await drive.getByRole('option', { name: 'See all in Drive' }).click();

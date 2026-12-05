@@ -125,7 +125,7 @@
 
   @media (pointer: coarse) {
     .header-new-chevron {
-      min-inline-size: 2rem;
+      min-inline-size: var(--control-size);
     }
   }
 

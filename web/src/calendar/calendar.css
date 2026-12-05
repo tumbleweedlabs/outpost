@@ -392,6 +392,12 @@
     max-block-size: 100%;
     overscroll-behavior: contain;
   }
+  .calendar-quick-sheet-head {
+    @apply mb-2 flex items-center justify-between gap-2;
+  }
+  .calendar-quick-sheet-head h2 {
+    @apply m-0 text-base font-semibold;
+  }
   .calendar-event-dialog[open] {
     @apply m-auto space-y-4 overflow-y-auto rounded-xl p-4 sm:p-6;
     width: min(27rem, calc(100% - 2rem));

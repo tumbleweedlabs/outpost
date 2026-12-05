@@ -36,7 +36,7 @@ interface PopoverProps {
   trigger?: ReactElement;
   anchor?: Anchor | null;
   open?: boolean;
-  onOpenChange?: (open: boolean, reason?: string) => void;
+  onOpenChange?: (open: boolean, reason?: string, event?: Event) => void;
   side?: 'top' | 'bottom' | 'left' | 'right';
   align?: 'start' | 'center' | 'end';
   /** Where focus goes when it opens. Defaults to the first focusable element. */
@@ -72,9 +72,9 @@ export function Popover({
     opener.current = document.activeElement instanceof HTMLElement && document.activeElement !== document.body ? document.activeElement : null;
   }
   wasOpen.current = isOpen;
-  const setOpen = (next: boolean, details?: { reason?: string }) => {
+  const setOpen = (next: boolean, details?: { reason?: string; event?: Event }) => {
     if (open === undefined) setUncontrolled(next);
-    onOpenChange?.(next, details?.reason);
+    onOpenChange?.(next, details?.reason, details?.event);
   };
   const positioned = useMemo(() => virtualAnchor(anchor), [anchor]);
   const close = () => setOpen(false, { reason: 'close-press' });

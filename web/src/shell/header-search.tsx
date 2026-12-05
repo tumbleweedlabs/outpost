@@ -48,6 +48,7 @@ import { isIndexing } from '../drive/listing';
 import type { DriveRouteView } from '../drive/browser';
 import { HighlightedTextView, searchDriveRequest, type DriveSearchScope, type DriveSearchSort } from '../drive/search';
 import { useDriveCapabilities } from '../drive/uploads';
+import { openDraft } from '../mail/compose/store';
 import { joinMailQuery, searchMailRequest, splitMailQuery, validateMailSearch } from '../mail/search';
 import { isMarkdownFile, isPathInNoteFolders, useNoteFolders } from '../notes/api';
 import { focusSearchHit, searchNotesRequest, validateNoteSearch } from '../notes/search';
@@ -400,9 +401,12 @@ export function HeaderSearch({ user, path, pillar: currentPillar }: HeaderSlotPr
       case 'contacts':
         void navigate({
           to: '/contacts',
-          search: (previous) => (samePillar
-            ? { ...validateContactSearch(previous as Record<string, unknown>), q: nextQ }
-            : { q: nextQ, books: 'all' as const }),
+          search: (previous) => {
+            const base = samePillar ? validateContactSearch(previous as Record<string, unknown>) : {};
+            return !replace || !samePillar
+              ? { ...base, q: nextQ, books: 'all' as const }
+              : { ...base, q: nextQ };
+          },
           replace,
           resetScroll: false,
         });
@@ -751,7 +755,14 @@ export function HeaderSearch({ user, path, pillar: currentPillar }: HeaderSlotPr
     path: [hit.from?.name || hit.from?.address, hit.folder_name].filter(Boolean).join(' · '),
     highlight: hit.subject_highlight.text ? hit.subject_highlight : undefined,
     snippet: hit.excerpt,
-    run: () => void navigate({ to: '/mail', search: { q, message: hit.id } }),
+    run: () => {
+      if (hit.id.startsWith('drf_')) {
+        void navigate({ to: '/mail' });
+        void openDraft(hit.id).catch(() => undefined);
+        return;
+      }
+      void navigate({ to: '/mail', search: { q, message: hit.id } });
+    },
   }));
   if (seeAllPillar === 'mail') {
     mailEntries.unshift(makeSeeAllEntry('mail'));
@@ -1165,10 +1176,6 @@ export function HeaderSearch({ user, path, pillar: currentPillar }: HeaderSlotPr
                   } else {
                     setOpen(true);
                   }
-                  return;
-                }
-                if (activePillar && pillarResultsOpen) {
-                  clearActivePillarSearch();
                   return;
                 }
                 closeAndBlur();

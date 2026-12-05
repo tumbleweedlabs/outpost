@@ -1,7 +1,7 @@
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { BrowserContext } from '@playwright/test';
-import { admin, connectLocalBridgeMailAccount, expect, post, test } from './instance';
+import { admin, connectLocalBridgeMailAccount, expect, openUserMenu, post, test } from './instance';
 
 async function seedNoteAndSearchableDriveFile(
   context: BrowserContext,
@@ -288,24 +288,24 @@ test.describe('Cross-Pillar draft preservation and Rail indicator dots', () => {
       await page.goto(origin + '/calendar');
       await expect(page.getByTestId('header-new-primary')).toBeVisible();
 
-      // Start an unsaved Calendar event draft (full options dialog stays clear of the phone bottom tab bar).
+      // Start an unsaved Calendar quick-create draft on phone and switch Pillars directly via the bottom tab bar.
       await page.getByTestId('header-new-primary').click();
       const quickSheet = page.getByTestId('calendar-quick-create');
       await expect(quickSheet).toBeVisible();
       await quickSheet.getByLabel('Event title').fill('Phone meetup');
-      await quickSheet.getByRole('button', { name: 'More options', exact: true }).click();
-      const eventDialog = page.getByRole('dialog', { name: 'Event options' });
-      await expect(eventDialog).toBeVisible();
 
-      // The bottom tab bar shows the Calendar draft dot and stays clickable.
+      // The bottom tab bar shows the Calendar draft dot and stays clickable right from quick-create.
       const calendarDot = page.getByTestId('nav-calendar-draft-dot');
       await expect(calendarDot).toBeVisible();
       await page.getByTestId('nav-drive').click();
       await expect(page).toHaveURL(/\/drive/);
       await expect(calendarDot).toBeVisible();
 
-      // Returning via the bottom tab bar restores the draft and Cancel clears the dot.
+      // Returning via the bottom tab bar restores the quick-create draft; expanding to More options and cancelling clears the dot.
       await page.getByTestId('nav-calendar').click();
+      const restoredQuick = page.getByTestId('calendar-quick-create');
+      await expect(restoredQuick.getByLabel('Event title')).toHaveValue('Phone meetup');
+      await restoredQuick.getByRole('button', { name: 'More options', exact: true }).click();
       const restored = page.getByRole('dialog', { name: 'Event options' });
       await expect(restored.getByLabel('Event title')).toHaveValue('Phone meetup');
       await restored.getByRole('button', { name: 'Cancel', exact: true }).click();
@@ -314,5 +314,104 @@ test.describe('Cross-Pillar draft preservation and Rail indicator dots', () => {
     } finally {
       await phoneContext.close();
     }
+  });
+
+  test('protects preserved drafts on cross-Pillar item edit, grid quick-create, failed Notes rename, and failed sign-out', async ({ page, context, origin }) => {
+    await post(context, origin, '/auth/login', { identifier: admin.email, password: admin.password });
+    const books = await (await context.request.get(origin + '/api/v1/address-books')).json() as { items: { id: string }[] };
+    const bookID = books.items[0]!.id;
+    await post(context, origin, `/address-books/${bookID}/contacts`, {
+      first_name: 'Alice', last_name: 'Draft', details: [{ kind: 'EMAIL', line: -1, label: 'Work', value: 'alice@example.test' }],
+    });
+    await post(context, origin, `/address-books/${bookID}/contacts`, {
+      first_name: 'Bob', last_name: 'Other', details: [{ kind: 'EMAIL', line: -1, label: 'Work', value: 'bob@example.test' }],
+    });
+    const calendars = await (await context.request.get(origin + '/api/v1/calendars')).json() as { items: { id: string }[] };
+    const calID = calendars.items[0]!.id;
+    await post(context, origin, '/calendar/events', {
+      calendar_id: calID, summary: 'Existing Sync', start: '2027-03-16T14:00:00', end: '2027-03-16T15:00:00', timezone: 'UTC',
+    });
+
+    // Desktop Calendar grid quick-create preserves its unsaved draft across Navigation Rail switch without auto-saving,
+    // and opening another Calendar event from Unified Search protects the draft with a confirmation dialog.
+    await page.goto('/calendar?view=week&date=2027-03-16');
+    const timed = page.getByRole('region', { name: 'Timed events' });
+    await expect(timed).toBeVisible();
+    const scrollBox = (await page.locator('.calendar-time-scroll').boundingBox())!;
+    const colBox = (await timed.getByRole('group').first().boundingBox())!;
+    await page.mouse.click(colBox.x + colBox.width / 2, scrollBox.y + scrollBox.height / 2);
+    const quickCreate = page.getByTestId('calendar-quick-create');
+    await expect(quickCreate).toBeVisible();
+    await quickCreate.getByLabel('Event title').fill('Grid Quick Draft');
+    await page.getByTestId('nav-drive').click();
+    await expect(page).toHaveURL(/\/drive/);
+    await expect(page.getByTestId('nav-calendar-draft-dot')).toBeVisible();
+    // Clicking Existing Sync from Unified Search opens its details, and clicking Edit protects Grid Quick Draft.
+    const searchInput = page.getByTestId('header-search-input');
+    await page.keyboard.press('ControlOrMeta+k');
+    await searchInput.fill('Existing Sync');
+    await page.getByTestId('header-search-dropdown').getByRole('option', { name: /Existing Sync/ }).click();
+    const details = page.getByRole('dialog', { name: 'Existing Sync' });
+    await expect(details).toBeVisible();
+    await details.getByRole('button', { name: 'Edit event', exact: true }).click();
+    const replaceCalendar = page.getByTestId('discard-calendar-draft');
+    await expect(replaceCalendar).toBeVisible();
+    await replaceCalendar.getByRole('button', { name: 'Resume draft' }).click();
+    await expect(quickCreate).toBeVisible();
+    await expect(quickCreate.getByLabel('Event title')).toHaveValue('Grid Quick Draft');
+    // Close quick-create cleanly without saving so the next checks start clean.
+    await quickCreate.getByLabel('Event title').press('Escape');
+    await expect(quickCreate).toHaveCount(0);
+    await expect(page.getByTestId('nav-calendar-draft-dot')).toHaveCount(0);
+
+    // Edit Alice, switch to Drive, open Bob via Unified Search, then click Edit -> confirm dialog protects Alice's draft.
+    await page.goto('/contacts');
+    await page.getByRole('button', { name: /Alice Draft/ }).click();
+    await page.getByRole('button', { name: 'Edit', exact: true }).click();
+    await page.getByLabel('First name').fill('Alice Edited');
+    await page.getByTestId('nav-drive').click();
+    await expect(page.getByTestId('nav-contacts-draft-dot')).toBeVisible();
+
+    await page.keyboard.press('ControlOrMeta+k');
+    await searchInput.fill('Bob Other');
+    await page.getByTestId('header-search-dropdown').getByRole('option', { name: /Bob Other/ }).click();
+    await expect(page.getByRole('heading', { name: 'Bob Other' })).toBeVisible();
+
+    await page.getByRole('button', { name: 'Edit', exact: true }).click();
+    const discardPrompt = page.getByTestId('discard-contact');
+    await expect(discardPrompt).toBeVisible();
+    await discardPrompt.getByRole('button', { name: 'Keep editing' }).click();
+    await expect(page.getByLabel('First name')).toHaveValue('Alice Edited');
+
+    // Failed sign-out keeps Alice's preserved draft and rail dot intact.
+    await page.route('**/api/v1/auth/logout', (route) => route.fulfill({ status: 500, body: '{}' }));
+    const userMenu = await openUserMenu(page);
+    await userMenu.getByRole('menuitem', { name: 'Sign out' }).click();
+    await expect(page.getByTestId('nav-contacts-draft-dot')).toBeVisible();
+    await expect(page.getByLabel('First name')).toHaveValue('Alice Edited');
+    await page.unroute('**/api/v1/auth/logout');
+
+    // Clean up Alice's draft.
+    await page.getByRole('button', { name: 'Cancel', exact: true }).click();
+    await page.getByTestId('discard-contact').getByRole('button', { name: 'Discard changes' }).click();
+    await expect(page.getByTestId('nav-contacts-draft-dot')).toHaveCount(0);
+
+    // Notes title-only rename failure blocks leaving so the edited title is not lost.
+    await page.goto('/notes');
+    await page.getByTestId('header-new-primary').click();
+    const titleInput = page.getByTestId('note-title-input');
+    await expect(titleInput).toBeVisible();
+    await page.route('**/api/v1/notes/*', (route) => (
+      route.request().method() === 'PATCH'
+        ? route.fulfill({ status: 500, contentType: 'application/json', body: JSON.stringify({ error: { message: 'Rename blocked' } }) })
+        : route.continue()
+    ));
+    await titleInput.fill('Unsaved Renamed Title');
+    await page.getByTestId('nav-drive').click();
+    const leaveDialog = page.getByTestId('leave-unsaved-dialog');
+    await expect(leaveDialog).toBeVisible();
+    await leaveDialog.getByRole('button', { name: 'Stay on note' }).click();
+    await expect(titleInput).toHaveValue('Unsaved Renamed Title');
+    await page.unroute('**/api/v1/notes/*');
   });
 });

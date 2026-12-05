@@ -1,8 +1,10 @@
-import { useId, useRef, useState, type FormEvent, type RefObject } from 'react';
+import { useId, useLayoutEffect, useRef, useState, type FormEvent, type RefObject } from 'react';
+import { X } from 'lucide-react';
+import { IconButton } from '../components/ui/icon-button';
 import { Popover } from '../components/ui/popover';
-import { Sheet } from '../components/ui/sheet';
 import { useNarrowScreen } from './narrow';
 import { formatDate, formatMinutes, type CalendarResource, type TimeFormat } from './dates';
+import { isShellNavigationEvent } from './event-draft-store';
 import { endSuggestions, parseClockTime, startSuggestions } from './quick-time';
 import { calendarColor } from './schedule';
 
@@ -139,37 +141,72 @@ export function QuickEventForm({ draft, calendars, format, pending, error, label
  * Enter saves, Escape cancels, and clicking away keeps a titled draft as an
  * event and drops an untitled one.
  */
-export function QuickCreate({ draft, calendars, format, pending, error, onChange, onSave, onCancel, onMore }: {
+export function QuickCreate({ draft, calendars, format, pending, error, showDay = false, onChange, onSave, onCancel, onMore }: {
   draft: CreateDraft;
   calendars: CalendarResource[];
   format: TimeFormat;
   pending: boolean;
   error: string;
+  showDay?: boolean;
   onChange: (draft: CreateDraft) => void;
   onSave: () => void;
   onCancel: () => void;
   onMore: () => void;
 }) {
   const title = useRef<HTMLInputElement>(null);
+  const headingId = useId();
   // A saved draft hands focus to its new event; the page focuses it once it shows.
   const saved = useRef(false);
   const save = () => { saved.current = true; onSave(); };
   const narrow = useNarrowScreen();
 
-  function closed(open: boolean, reason?: string) {
+  useLayoutEffect(() => {
+    if (narrow) title.current?.focus();
+  }, [narrow]);
+
+  function closed(open: boolean, reason?: string, event?: Event) {
     if (open || pending) return;
+    // Clicking or focusing the Workspace Header or Navigation Rail preserves the
+    // draft for cross-Pillar navigation rather than auto-saving or dropping it.
+    if (isShellNavigationEvent(reason, event)) return;
     if (reason !== 'escape-key' && draft.summary.trim()) save();
     else { saved.current = false; onCancel(); }
   }
 
-  const form = <QuickEventForm label="New event" titleRef={title} onSubmit={save} pickDay={narrow}
+  const form = <QuickEventForm label="New event" titleRef={title} onSubmit={save} pickDay={narrow || showDay}
     {...{ draft, calendars, format, pending, error, onChange, onMore }} />;
   if (narrow) return (
-    <Sheet title="New event" testID="calendar-quick-create" close={(reason) => closed(false, reason)}
-      initialFocus={title} finalFocus={() => !saved.current}>{form}</Sheet>
+    <div
+      className="calendar-event-dialog-backdrop"
+      onPointerDown={(event) => {
+        if (event.target === event.currentTarget) closed(false, 'outside-press', event.nativeEvent);
+      }}
+    >
+      <dialog
+        open
+        data-draft-editor="true"
+        data-testid="calendar-quick-create"
+        className="calendar-event-dialog calendar-quick-sheet"
+        aria-labelledby={headingId}
+        onKeyDown={(event) => {
+          if (event.key === 'Escape' && !event.defaultPrevented && !event.nativeEvent.isComposing) {
+            event.preventDefault();
+            closed(false, 'escape-key');
+          }
+        }}
+      >
+        <div className="calendar-quick-sheet-head">
+          <h2 id={headingId}>New event</h2>
+          <IconButton icon={X} label="Close" onClick={() => closed(false, 'close-press')} />
+        </div>
+        {form}
+      </dialog>
+    </div>
   );
   return (
-    <Popover label="New event" open anchor={() => document.querySelector('.calendar-draft')} side="right" align="start"
+    <Popover label="New event" open
+      anchor={() => document.querySelector('.calendar-draft') ?? new DOMRect(window.innerWidth / 2 - 176, 96, 352, 0)}
+      side="right" align="start"
       initialFocus={title} finalFocus={() => !saved.current} onOpenChange={closed} className="calendar-quick-create" testID="calendar-quick-create">
       {form}
     </Popover>

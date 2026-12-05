@@ -402,6 +402,64 @@ test.describe('Unified Workspace Header search on desktop', () => {
     await expect(notesTagChip).toBeVisible();
     await notesTagChip.click();
     await expect(searchInput).toHaveValue('');
+
+    // Pressing Escape on an empty input while an Email filter chip remains active unfocuses cleanly instead of looping.
+    await page.goto('/mail?q=has%3Aattachment');
+    await expect(page.getByTestId('mail-search-chips')).toBeVisible();
+    await searchInput.focus();
+    await expect(searchInput).toBeFocused();
+    await expect(searchInput).toHaveValue('');
+    await searchInput.press('Escape');
+    await expect(searchInput).not.toBeFocused();
+  });
+
+  test('opens saved Email drafts from Unified Search and includes all Address Books on See all in Contacts', async ({ page, context, origin, fakeMail }) => {
+    await post(context, origin, '/auth/login', { identifier: admin.email, password: admin.password });
+    await connectLocalBridgeMailAccount(context, origin, fakeMail, {
+      name: 'Personal',
+      smtp_host: fakeMail.smtpHost,
+      smtp_port: fakeMail.smtpPort,
+      smtp_security: 'local_bridge',
+    });
+
+    // Save an Email draft, then click it from Unified Search while in Drive.
+    await page.goto('/mail');
+    await page.getByTestId('header-new-primary').click();
+    const compose = page.getByTestId('compose-sheet');
+    await expect(compose).toBeVisible();
+    await compose.getByLabel('Subject').fill('Searchable Draft Alpha');
+    await expect.poll(async () => {
+      const response = await context.request.get(origin + '/api/v1/mail/drafts');
+      if (!response.ok()) return [];
+      return ((await response.json()) as { items: { subject: string }[] }).items.map((item) => item.subject);
+    }).toContain('Searchable Draft Alpha');
+    await compose.getByRole('button', { name: 'Close' }).click();
+    await expect(compose).toHaveCount(0);
+
+    await page.goto('/drive');
+    const searchInput = page.getByTestId('header-search-input');
+    const dropdown = page.getByTestId('header-search-dropdown');
+    await page.keyboard.press('ControlOrMeta+k');
+    await searchInput.fill('Searchable Draft Alpha');
+    await dropdown.getByRole('group', { name: 'Email', exact: true }).getByRole('option', { name: /Searchable Draft Alpha/ }).click();
+    await expect(page).toHaveURL(/\/mail/);
+    await expect(compose).toBeVisible();
+    await expect(compose.getByLabel('Subject')).toHaveValue('Searchable Draft Alpha');
+
+    // Create a second Address Book with a unique Contact; starting from Contacts' first book, "See all in Contacts" finds it.
+    const secondBook = await post<{ id: string }>(context, origin, '/address-books', { name: 'Work Book' });
+    await post(context, origin, `/address-books/${secondBook.id}/contacts`, {
+      first_name: 'Zara',
+      last_name: 'CrossBook',
+      details: [{ kind: 'EMAIL', line: -1, label: 'Work', value: 'zara@work.example' }],
+    });
+
+    await page.goto('/contacts');
+    await page.keyboard.press('/');
+    await searchInput.fill('CrossBook');
+    await expect(dropdown.getByTestId('header-search-see-all-contacts')).toBeVisible();
+    await searchInput.press('Enter');
+    await expect(page.getByRole('button', { name: /Zara CrossBook/ })).toBeVisible();
   });
 });
 
