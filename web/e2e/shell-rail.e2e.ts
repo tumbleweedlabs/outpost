@@ -2,7 +2,7 @@ import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { admin, connectLocalBridgeMailAccount, expect, post, test } from './instance';
 
-// The navigation rail: icons only in Mail, Notes and Drive unless pinned open.
+// The navigation rail: icons only on every page unless pinned open.
 
 test('Mail gets the width: the rail shows icons with tooltips and a badge, and pinning it open is remembered', async ({ page, context, origin, fakeMail }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
@@ -45,10 +45,11 @@ test('Mail gets the width: the rail shows icons with tooltips and a badge, and p
   await expect(page).toHaveURL(/\/drive/);
   await expect(rail).toHaveAttribute('data-expanded', 'false');
 
-  // Other apps keep labels by default; their choice is separate.
+  // Calendar and Contacts are icons only too: the rail is the same on every page.
   await page.getByTestId('nav-calendar').click();
-  await expect(rail).toHaveAttribute('data-expanded', 'true');
-  await expect(rail.getByText('Contacts', { exact: true })).toBeVisible();
+  await expect(page).toHaveURL(/\/calendar/);
+  await expect(rail).toHaveAttribute('data-expanded', 'false');
+  await expect(rail.getByText('Contacts', { exact: true })).toBeHidden();
 
   // Pinning in Mail sticks across a reload.
   await page.getByTestId('nav-mail').click();
@@ -63,7 +64,8 @@ test('Mail gets the width: the rail shows icons with tooltips and a badge, and p
   await page.keyboard.press('\\');
   await expect(rail).toHaveAttribute('data-expanded', 'false');
   await page.getByTestId('nav-calendar').click();
-  await expect(rail).toHaveAttribute('data-expanded', 'true');
+  await expect(page).toHaveURL(/\/calendar/);
+  await expect(rail).toHaveAttribute('data-expanded', 'false');
 });
 
 test.describe('Notes', () => {

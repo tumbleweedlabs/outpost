@@ -472,7 +472,7 @@
   /* The day and week grid fills the window, down to the tab bar on a phone:
      the page stops growing with its content, and the grid scrolls through
      the day inside it. */
-  .workspace:has(.calendar-time-scroll) { block-size: 100dvh; grid-template-rows: minmax(0, 1fr); }
+  .workspace:has(.calendar-time-scroll) { block-size: 100dvh; grid-template-rows: auto minmax(0, 1fr); }
   .workspace-main:has(.calendar-time-scroll) { min-block-size: 0; padding-block-end: 0; }
   :is(.pillar-frame, .pillar-panes):has(.calendar-time-scroll) { min-block-size: 0; }
   .pillar-panes:has(.calendar-time-scroll) { grid-template-rows: minmax(0, 1fr); }
