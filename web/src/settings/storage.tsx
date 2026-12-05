@@ -121,24 +121,6 @@ export function UsageMeter({ usage }: { usage: Usage }) {
   );
 }
 
-export function DriveStorageUsage({ userID, showHidden }: { userID: string; showHidden: boolean }) {
-  const { data } = useStorageUsage(userID);
-  return (
-    <div className="drive-storage-usage" data-testid="drive-storage-usage">
-      <Link to="/settings/storage" className="text-button">Storage usage</Link>
-      {data && (
-        <>
-          <UsageMeter usage={data} />
-          <details>
-            <summary>Usage by category</summary>
-            <UsageCategories categories={data.categories} showHidden={showHidden} />
-          </details>
-        </>
-      )}
-    </div>
-  );
-}
-
 export function UserStorageSettings({ userID }: { userID: string }) {
   const query = useStorageUsage(userID);
   const { data: capabilities } = useDriveCapabilities(userID);
