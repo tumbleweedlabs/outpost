@@ -9,7 +9,7 @@ import { isIndexing, useListing } from '../drive/listing';
 import { useNotesList, type ListedNote, type NoteFolder, type NotesSort } from './api';
 import { NoteContextMenu, NoteMenuButton, type NoteMenuActions } from './note-actions';
 
-const NotePreviewText = lazy(() => import('./preview-text'));
+const NotePreviewText = lazy(() => import('./note-preview'));
 
 /** What the folders pane shows: every note, or one folder's own notes. */
 export type NotesView = { kind: 'all' } | { kind: 'folder'; folder: NoteFolder };
@@ -54,7 +54,7 @@ function NoteFolderBranch({ folder, nav, top }: { folder: NoteFolder; nav: Folde
   const { rename, remove } = top ? {} : nav;
   return (
     <li>
-      <div className="notes-folder-row" aria-current={current || undefined} data-menu={rename || remove ? true : undefined}
+      <div className="notes-tree-row" aria-current={current || undefined} data-menu={rename || remove ? true : undefined}
         onDragOver={(event) => nav.dragOver(event, folder)} onDrop={(event) => nav.drop(event, folder)}>
         <Tip label={(expanded ? 'Collapse ' : 'Expand ') + folder.name}>
           <button type="button" className="notes-folder-disclosure" aria-expanded={expanded}
@@ -155,7 +155,7 @@ export function NoteRows({
         <span className="notes-list-meta" id={`note-row-${note.id}-meta`}>
           <RelativeTime value={note.modified_at} className="notes-list-time" />
           <Suspense fallback={null}>
-            <NotePreviewText markdown={note.preview_markdown ?? ''} />
+            <NotePreviewText markdown={note.preview_markdown ?? ''} title={note.title} />
           </Suspense>
         </span>
         {view.kind === 'all' && <span className="notes-list-folder">
