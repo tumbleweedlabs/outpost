@@ -1,15 +1,16 @@
 import { useQuery } from '@tanstack/react-query';
-import { Copy, Ellipsis, Mail, Phone } from 'lucide-react';
-import { useRef, useState, type ReactNode, type RefObject } from 'react';
+import { ChevronLeft, Copy, Ellipsis, Mail, Pencil, Phone } from 'lucide-react';
+import { useRef, useState, type ReactNode, type Ref, type RefObject } from 'react';
 import { apiClient } from '../api/client';
 import { requireData } from '../api/result';
 import type { components } from '../api/schema';
 import { Dialog } from '../components/ui/dialog';
-import { IconButton } from '../components/ui/icon-button';
+import { IconButton, Tip } from '../components/ui/icon-button';
 import { Menu, MenuItem, MenuLinkItem, MenuSeparator, MenuTrigger } from '../components/ui/menu';
 import { showToast } from '../components/ui/toast';
 import { formatRecipient } from '../mail/compose/recipient-suggestions';
 import { openCompose } from '../mail/compose/store';
+import { PillarBar } from '../shell/pillar-frame';
 import { ContactGroupChips } from './contact-groups';
 import { RecentMail } from './contact-mail';
 import { avatarLook, displayName } from './contact-list';
@@ -135,15 +136,15 @@ function QuickAction({ icon: Icon, label, choices, act }: {
   choices: { label: string; value: string; href?: string }[];
   act: (value: string) => void;
 }) {
-  const content = <><Icon size={16} aria-hidden="true" /><span>{label}</span></>;
+  const content = <><Icon size={16} strokeWidth={1.5} aria-hidden="true" /><span>{label}</span></>;
   const only = choices.length === 1 ? choices[0] : undefined;
   if (only) {
     return only.href
-      ? <a className="contact-quick-action" href={only.href} title={only.value}>{content}</a>
-      : <button type="button" className="contact-quick-action" title={only.value} onClick={() => act(only.value)}>{content}</button>;
+      ? <Tip side="bottom" label={only.value}><a className="contact-quick-action" href={only.href}>{content}</a></Tip>
+      : <Tip side="bottom" label={only.value}><button type="button" className="contact-quick-action" onClick={() => act(only.value)}>{content}</button></Tip>;
   }
   return (
-    <Menu side="bottom" align="start" trigger={<MenuTrigger className="contact-quick-action">{content}</MenuTrigger>}>
+    <Menu side="bottom" align="start" trigger={<Tip side="bottom" label={label}><MenuTrigger className="contact-quick-action">{content}</MenuTrigger></Tip>}>
       {choices.map((choice, index) => choice.href
         ? <MenuLinkItem key={index} className="menu-item" href={choice.href}>{choice.label}</MenuLinkItem>
         : <MenuItem key={index} className="menu-item" onClick={() => act(choice.value)}>{choice.label}</MenuItem>)}
@@ -151,11 +152,16 @@ function QuickAction({ icon: Icon, label, choices, act }: {
   );
 }
 
-export function ContactCard({ userID, card, readOnly, busy, edit, remove, move }: {
+export function ContactCard({ userID, card, readOnly, busy, back, editShortcut, barReplaced, detailRef, staleNotice, edit, remove, move }: {
   userID: string;
   card: Card;
   readOnly: boolean;
   busy: boolean;
+  back?: () => void;
+  editShortcut?: string;
+  barReplaced?: boolean;
+  detailRef?: Ref<HTMLDivElement>;
+  staleNotice?: ReactNode;
   edit: () => void;
   remove: () => void;
   /** Moves the Contact to another Address Book; absent when there is none. */
@@ -183,18 +189,12 @@ export function ContactCard({ userID, card, readOnly, busy, edit, remove, move }
   const notes = details.filter(({ kind, value }) => kind === 'NOTE' && value);
   const subtitle = [card.organization !== name && card.organization, card.department].filter(Boolean).join(' · ');
   return (
-    <article className="contact-card" aria-labelledby="contact-card-name">
-      <header className="contact-card-head">
-        <ContactAvatar src={card.photo_url} size={88} label="Contact photo" {...avatarLook(card.id, name)} />
-        <div className="contact-card-title">
-          <h2 id="contact-card-name">{name}</h2>
-          {subtitle && <p>{subtitle}</p>}
-        </div>
-        <div className="contact-card-tools">
-          {!readOnly && <button type="button" className="secondary-button" disabled={busy} onClick={edit}>Edit</button>}
-          <Menu side="bottom" trigger={<MenuTrigger ref={more} className="ui-icon-button" aria-label="Actions for this contact">
-            <Ellipsis size={17} aria-hidden="true" />
-          </MenuTrigger>}>
+    <article className="contact-card-pane" aria-labelledby="contact-card-name">
+      <PillarBar className="contacts-detail-bar" replaced={barReplaced}>
+        {back && <IconButton icon={ChevronLeft} label="Back to Contacts" className="contacts-back" disabled={busy} onClick={back} />}
+        <div className="pillar-bar-actions">
+          {!readOnly && <IconButton icon={Pencil} label="Edit" shortcut={editShortcut} disabled={busy} onClick={edit} />}
+          <Menu side="bottom" align="end" trigger={<MenuTrigger render={<IconButton ref={more} icon={Ellipsis} label="Actions for this contact" />} />}>
             <MenuLinkItem className="menu-item" href={`/api/v1/contacts/${card.id}/export`} download>Export vCard</MenuLinkItem>
             <MenuItem className="menu-item" onClick={() => setDialog('vcard')}>View raw vCard</MenuItem>
             {!readOnly && <MenuItem className="menu-item" disabled={busy} onClick={() => setDialog('groups')}>Add to group…</MenuItem>}
@@ -205,36 +205,48 @@ export function ContactCard({ userID, card, readOnly, busy, edit, remove, move }
             </>}
           </Menu>
         </div>
-      </header>
-      {(emails.length > 0 || phones.length > 0) && (
-        <div className="contact-quick-actions">
-          {emails.length > 0 && <QuickAction icon={Mail} label="Email" choices={emails} act={(address) => compose(address, name)} />}
-          {phones.length > 0 && <QuickAction icon={Phone} label="Call" choices={phones} act={() => undefined} />}
+      </PillarBar>
+      <div className="contacts-detail-body" ref={detailRef}>
+        {staleNotice}
+        <div className="contact-card">
+          <header className="contact-card-head">
+            <ContactAvatar src={card.photo_url} size={88} label="Contact photo" {...avatarLook(card.id, name)} />
+            <div className="contact-card-title">
+              <h2 id="contact-card-name">{name}</h2>
+              {subtitle && <p>{subtitle}</p>}
+            </div>
+          </header>
+          {(emails.length > 0 || phones.length > 0) && (
+            <div className="contact-quick-actions">
+              {emails.length > 0 && <QuickAction icon={Mail} label="Email" choices={emails} act={(address) => compose(address, name)} />}
+              {phones.length > 0 && <QuickAction icon={Phone} label="Call" choices={phones} act={() => undefined} />}
+            </div>
+          )}
+          <ContactGroupChips key={card.id} scope={{ userID, bookID: card.address_book_id }} contactID={card.id} readOnly={readOnly}
+            assigning={dialog === 'groups'} doneAssigning={() => setDialog(undefined)} finalFocus={more} />
+          {fields.length > 0 && <dl className="contact-fields">{fields.map((detail) => {
+            const label = detailName(detail);
+            const { node, text } = fieldValue(detail, name);
+            return (
+              <div key={detail.line} className="contact-field">
+                <dt>{label}{detail.label && <span> · {detail.label}</span>}</dt>
+                <dd>
+                  <span className="contact-field-value">{node}</span>
+                  <IconButton icon={Copy} className="contact-copy" label={'Copy ' + label.toLowerCase()} onClick={() => void copy(text, label)} />
+                </dd>
+              </div>
+            );
+          })}</dl>}
+          {notes.length > 0 && (
+            <section className="contact-notes" aria-label="Notes">
+              <h3>Notes</h3>
+              {notes.map((note) => <p key={note.line}>{note.value}</p>)}
+            </section>
+          )}
+          <RecentMail key={'mail:' + card.id} userID={userID} name={name}
+            emails={details.flatMap(({ kind, value }) => kind === 'EMAIL' ? [value.replace(/^mailto:/i, '')] : [])} />
         </div>
-      )}
-      <ContactGroupChips key={card.id} scope={{ userID, bookID: card.address_book_id }} contactID={card.id} readOnly={readOnly}
-        assigning={dialog === 'groups'} doneAssigning={() => setDialog(undefined)} finalFocus={more} />
-      {fields.length > 0 && <dl className="contact-fields">{fields.map((detail) => {
-        const label = detailName(detail);
-        const { node, text } = fieldValue(detail, name);
-        return (
-          <div key={detail.line} className="contact-field">
-            <dt>{label}{detail.label && <span> · {detail.label}</span>}</dt>
-            <dd>
-              <span className="contact-field-value">{node}</span>
-              <IconButton icon={Copy} size={15} className="contact-copy" label={'Copy ' + label.toLowerCase()} onClick={() => void copy(text, label)} />
-            </dd>
-          </div>
-        );
-      })}</dl>}
-      {notes.length > 0 && (
-        <section className="contact-notes" aria-label="Notes">
-          <h3>Notes</h3>
-          {notes.map((note) => <p key={note.line}>{note.value}</p>)}
-        </section>
-      )}
-      <RecentMail key={'mail:' + card.id} userID={userID} name={name}
-        emails={details.flatMap(({ kind, value }) => kind === 'EMAIL' ? [value.replace(/^mailto:/i, '')] : [])} />
+      </div>
       {dialog === 'vcard' && <RawVCardDialog userID={userID} contactID={card.id} finalFocus={more} close={() => setDialog(undefined)} />}
     </article>
   );

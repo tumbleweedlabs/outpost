@@ -1529,3 +1529,55 @@ test.describe('on a phone', () => {
     await expect(page).toHaveURL((url) => url.searchParams.get('date') === '2027-01-05');
   });
 });
+
+test('uses one aligned 44px Pillar bar with tooltips and a quiet bottom-of-sidebar settings link', async ({ page, context, origin }) => {
+  await post(context, origin, '/auth/setup', admin);
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto('/calendar?view=week&date=2027-03-14');
+  await expect(page.getByRole('button', { name: 'Week', exact: true })).toHaveAttribute('aria-pressed', 'true');
+
+  // One full-width ~44px Pillar bar sits flush at the top of the Pillar frame with no stacked heading row.
+  await expect(page.locator('.workspace-heading')).toHaveCount(0);
+  const frameBox = (await page.getByTestId('pillar-frame').boundingBox())!;
+  const bar = page.locator('.pillar-bar-top');
+  const barBox = (await bar.boundingBox())!;
+  expect(Math.round(barBox.height)).toBe(44);
+  expect(Math.abs(barBox.y - frameBox.y)).toBeLessThanOrEqual(1);
+
+  // Compact 30-32px desktop buttons share the single bar row.
+  const prevBtn = bar.getByRole('button', { name: 'Previous period', exact: true });
+  const todayBtn = bar.getByRole('button', { name: 'Today', exact: true });
+  const nextBtn = bar.getByRole('button', { name: 'Next period', exact: true });
+  const newBtn = bar.getByRole('button', { name: 'New event', exact: true });
+  for (const btn of [prevBtn, todayBtn, nextBtn, newBtn]) {
+    const box = (await btn.boundingBox())!;
+    expect(box.height).toBeGreaterThanOrEqual(30);
+    expect(box.height).toBeLessThanOrEqual(32);
+    expect(Math.abs((box.y + box.height / 2) - (barBox.y + barBox.height / 2))).toBeLessThanOrEqual(2);
+  }
+
+  // Hover-and-focus tooltips show labels and existing shortcut badges.
+  const tip = (text: string) => page.locator('.ui-tooltip').filter({ hasText: text });
+  await todayBtn.hover();
+  await expect(tip('Today')).toBeVisible();
+  await expect(tip('Today').locator('kbd')).toHaveText('T');
+  await newBtn.hover();
+  await expect(tip('New event')).toBeVisible();
+  await expect(tip('New event').locator('kbd')).toHaveText('N');
+  await page.keyboard.press('Tab');
+  await prevBtn.focus();
+  await expect(tip('Previous period')).toBeVisible();
+  await expect(tip('Previous period').locator('kbd')).toHaveText('←');
+
+  // Sidebar settings link sits pinned at the bottom and browser Back returns to the exact view.
+  await page.getByRole('button', { name: 'Month', exact: true }).click();
+  await expect(page).toHaveURL(/view=month/);
+  const settingsLink = page.getByTestId('calendar-settings-link');
+  await expect(settingsLink).toBeVisible();
+  await settingsLink.click();
+  await expect(page).toHaveURL(origin + '/settings/calendar-contacts');
+  await expect(page.getByRole('heading', { name: 'Calendar & Contacts' })).toBeVisible();
+  await page.goBack();
+  await expect(page).toHaveURL(/\/calendar\?view=month&date=2027-03-14/);
+  await expect(page.getByRole('button', { name: 'Month', exact: true })).toHaveAttribute('aria-pressed', 'true');
+});
