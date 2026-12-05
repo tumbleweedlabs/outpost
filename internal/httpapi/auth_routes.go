@@ -307,7 +307,7 @@ func registerAuthRoutes(api huma.API, authedAPI huma.API, stepUpAPI huma.API, de
 		if err != nil {
 			return nil, mapAuthError(ctx, deps.Logger, err)
 		}
-		return buildLoginOutput(ctx, deps, svc, res)
+		return buildLoginOutput(ctx, deps, svc, res), nil
 	})
 
 	huma.Register(api, huma.Operation{
@@ -341,7 +341,7 @@ func registerAuthRoutes(api huma.API, authedAPI huma.API, stepUpAPI huma.API, de
 		if err != nil {
 			return nil, mapAuthError(ctx, deps.Logger, err)
 		}
-		return buildLoginOutput(ctx, deps, svc, res)
+		return buildLoginOutput(ctx, deps, svc, res), nil
 	})
 
 	huma.Register(authedAPI, huma.Operation{
@@ -723,7 +723,7 @@ func pickAndValidateNext(queryNext, bodyNext string) (string, error) {
 	return auth.ValidateNextRedirect(queryNext)
 }
 
-func buildLoginOutput(ctx context.Context, deps Dependencies, svc *auth.Service, res *auth.LoginResult) (*loginOutput, error) {
+func buildLoginOutput(ctx context.Context, deps Dependencies, svc *auth.Service, res *auth.LoginResult) *loginOutput {
 	out := &loginOutput{
 		Body: loginResponseBody{
 			MFARequired: res.MFARequired,
@@ -734,12 +734,19 @@ func buildLoginOutput(ctx context.Context, deps Dependencies, svc *auth.Service,
 		out.Body.MFAToken = res.MFAToken
 		exp := res.MFAExpiresAt
 		out.Body.MFAExpiresAt = &exp
-		return out, nil
+		return out
 	}
 	if res.User != nil {
-		u, err := userProfile(ctx, deps, svc, *res.User, stepUpExpiryFromSession(res.Session))
-		if err != nil {
-			return nil, err
+		u := toUserProfile(*res.User, stepUpExpiryFromSession(res.Session))
+		// The sign-in is already committed, and with MFA a recovery code may
+		// be spent. A failed photo lookup must not turn it into an error: the
+		// client reads the tag from GET /api/v1/me instead.
+		if etag, err := svc.ProfilePhotoETag(ctx, res.User.ID); err != nil {
+			if deps.Logger != nil {
+				deps.Logger.WarnContext(ctx, "sign-in answered without the profile photo tag", "error", err)
+			}
+		} else {
+			u.PhotoETag = etag
 		}
 		out.Body.User = &u
 	}
@@ -748,7 +755,7 @@ func buildLoginOutput(ctx context.Context, deps Dependencies, svc *auth.Service,
 		out.Body.Session = &s
 		out.SetCookie = []string{buildSessionCookie(deps.Config(), deps.Clock, res.SessionToken, res.SessionExpires).String()}
 	}
-	return out, nil
+	return out
 }
 
 func buildSessionCookie(cfg *config.Config, clk clock.Clock, rawToken string, expiresAt time.Time) *http.Cookie {

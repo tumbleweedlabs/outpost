@@ -184,6 +184,16 @@ func TestProfilePhotoReplaceAndDelete(t *testing.T) {
 	if len(body) != 0 || resp.Header.Get("ETag") != `"`+secondTag+`"` || resp.Header.Get("Cache-Control") != "private, no-cache" {
 		t.Fatalf("304 carried %d bytes, ETag %q, Cache-Control %q", len(body), resp.Header.Get("ETag"), resp.Header.Get("Cache-Control"))
 	}
+	// So is one that names it in a list, or asks for any photo at all.
+	for _, held := range []string{`"other", W/"` + secondTag + `"`, "*"} {
+		resp, body = doJSONReq(t, ti, http.MethodGet, myPhotoPath, nil, cookie, map[string]string{"If-None-Match": held})
+		assertAccountStatus(t, resp, body, http.StatusNotModified, "")
+	}
+	// A tag that only contains an asterisk, or the photo's tag, names another photo.
+	for _, held := range []string{`"old,*,tag"`, `"x` + secondTag + `"`, secondTag} {
+		resp, body = doJSONReq(t, ti, http.MethodGet, myPhotoPath, nil, cookie, map[string]string{"If-None-Match": held})
+		assertAccountStatus(t, resp, body, http.StatusOK, "")
+	}
 	// One that holds the replaced photo gets the new one.
 	resp, body = doJSONReq(t, ti, http.MethodGet, myPhotoPath+"?v="+firstTag, nil, cookie, map[string]string{"If-None-Match": `"` + firstTag + `"`})
 	assertAccountStatus(t, resp, body, http.StatusOK, "")

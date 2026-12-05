@@ -97,7 +97,7 @@ func registerProfilePhoto(api huma.API, deps Dependencies) {
 		Required:    true,
 		Content:     map[string]*huma.MediaType{"image/jpeg": binary, "image/png": binary},
 	}
-	putOp.Errors = []int{http.StatusUnauthorized, http.StatusRequestEntityTooLarge, http.StatusUnprocessableEntity}
+	putOp.Errors = []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusRequestEntityTooLarge, http.StatusUnprocessableEntity}
 	huma.Register(api, putOp, func(ctx context.Context, in *putMyPhotoInput) (*getMeOutput, error) {
 		svc, p, err := accountService(ctx, deps)
 		if err != nil {
@@ -107,17 +107,16 @@ func registerProfilePhoto(api huma.API, deps Dependencies) {
 		if err != nil {
 			contentType = ""
 		}
-		if _, err := svc.SetProfilePhoto(ctx, p, contentType, in.RawBody); err != nil {
+		etag, err := svc.SetProfilePhoto(ctx, p, contentType, in.RawBody)
+		if err != nil {
 			return nil, mapProfilePhotoError(ctx, deps, err)
 		}
 		user, err := svc.GetUser(ctx, p.UserID)
 		if err != nil {
 			return nil, mapAuthError(ctx, deps.Logger, err)
 		}
-		profile, err := userProfile(ctx, deps, svc, *user, svc.StepUpExpiresAt(p))
-		if err != nil {
-			return nil, err
-		}
+		profile := toUserProfile(*user, svc.StepUpExpiresAt(p))
+		profile.PhotoETag = etag
 		return &getMeOutput{Body: profile}, nil
 	})
 
@@ -145,11 +144,16 @@ func mapProfilePhotoError(ctx context.Context, deps Dependencies, err error) err
 }
 
 // ifNoneMatch reports whether an If-None-Match header names the current tag.
-// The comparison is weak, as RFC 9110 asks for this header.
+// The comparison is weak, as RFC 9110 asks for this header, so W/ is ignored.
 func ifNoneMatch(header, tag string) bool {
-	for candidate := range strings.SplitSeq(header, ",") {
-		candidate = strings.TrimPrefix(strings.TrimSpace(candidate), "W/")
-		if candidate == "*" || candidate == `"`+tag+`"` {
+	if strings.TrimSpace(header) == "*" {
+		return true
+	}
+	// A tag cannot hold a quote, so the tags of a list are every second
+	// piece between quotes. Commas inside a tag are part of that tag.
+	pieces := strings.Split(header, `"`)
+	for i := 1; i < len(pieces); i += 2 {
+		if pieces[i] == tag {
 			return true
 		}
 	}
