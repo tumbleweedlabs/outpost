@@ -1,9 +1,9 @@
 import type { components } from '../api/schema';
 
-export const calendarViews = ['day', 'week', 'month', 'agenda', '3day'] as const;
+export const calendarViews = ['day', 'work-week', 'week', 'month', 'agenda', '3day'] as const;
 export type CalendarView = typeof calendarViews[number];
-/** The views each screen size offers: a phone shows three days where a desktop shows a week. */
-export const desktopViews = ['day', 'week', 'month', 'agenda'] as const satisfies readonly CalendarView[];
+/** The views each screen size offers: a phone shows three days where a desktop shows a week or work week. */
+export const desktopViews = ['day', 'work-week', 'week', 'month', 'agenda'] as const satisfies readonly CalendarView[];
 export const phoneViews = ['agenda', 'day', '3day', 'month'] as const satisfies readonly CalendarView[];
 export type CalendarSearch = {
   date?: string;
@@ -75,6 +75,15 @@ function firstOfWeek(date: string, weekStart: WeekStart) {
   return addDays(date, -((weekDay + (weekStart === 'monday' ? 6 : 0)) % 7));
 }
 
+// Monday of the work week for `date`. Weekdays map to their own Mon–Fri week;
+// Saturday (+2) and Sunday (+1) advance to the upcoming work week.
+function firstOfWorkWeek(date: string) {
+  const weekDay = civilDate(date).getUTCDay();
+  if (weekDay === 6) return addDays(date, 2);
+  if (weekDay === 0) return addDays(date, 1);
+  return addDays(date, -(weekDay - 1));
+}
+
 export function formatDate(date: string, options: Intl.DateTimeFormatOptions) {
   return new Intl.DateTimeFormat(undefined, { ...options, timeZone: 'UTC' }).format(civilDate(date));
 }
@@ -97,6 +106,10 @@ export function visibleDays(date: string, view: CalendarView, weekStart: WeekSta
   if (view === 'day') return [date];
   if (view === 'month') return monthDays(date, weekStart);
   if (view === '3day') return [date, addDays(date, 1), addDays(date, 2)];
+  if (view === 'work-week') {
+    const first = firstOfWorkWeek(date);
+    return [...new Set(Array.from({ length: 5 }, (_, index) => addDays(first, index)))];
+  }
   const first = view === 'week' ? firstOfWeek(date, weekStart) : date;
   return [...new Set(Array.from({ length: 7 }, (_, index) => addDays(first, index)))];
 }
@@ -104,6 +117,13 @@ export function visibleDays(date: string, view: CalendarView, weekStart: WeekSta
 export function stepDate(date: string, view: CalendarView, direction: -1 | 1) {
   if (view === 'month') return addMonths(date, direction);
   return addDays(date, direction * (view === 'day' ? 1 : view === '3day' ? 3 : 7));
+}
+
+/** Where clicking Today lands: on a weekend in Work Week, the upcoming Monday. */
+export function todayForView(today: string, view: CalendarView) {
+  if (view !== 'work-week') return today;
+  const weekDay = civilDate(today).getUTCDay();
+  return weekDay === 0 || weekDay === 6 ? firstOfWorkWeek(today) : today;
 }
 
 export function preferredCalendarClock(preferred: string | undefined, browserZone: string) {
