@@ -170,6 +170,7 @@
     inset-block-start: 0;
     z-index: 2;
     inline-size: max(100%, calc(4.25rem + 4rem * var(--day-count)));
+    scrollbar-gutter: stable;
     background: var(--bg-canvas);
     border-block-end: 1px solid var(--border-hairline);
   }
@@ -185,7 +186,10 @@
   .calendar-day-strips .calendar-event { @apply mx-0.5; }
   /* All-day titles wrap to two lines rather than cutting off. */
   .calendar-day-strips .calendar-event-title { white-space: normal; overflow-wrap: normal; line-clamp: 2; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
-  .calendar-timed { block-size: calc(24 * var(--hour-size)); }
+  .calendar-timed {
+    inline-size: max(100%, calc(4.25rem + 4rem * var(--day-count)));
+    block-size: calc(24 * var(--hour-size));
+  }
   .calendar-hours { display: grid; grid-auto-rows: var(--hour-size); }
   .calendar-hour-label { @apply px-1.5 py-1 text-xs; color: var(--text-secondary); }
   .calendar-time-column {
@@ -490,6 +494,9 @@
       /* Touch scrolling needs no bar, and its gutter left a blank strip on the right. */
       scrollbar-gutter: auto;
       scrollbar-width: none;
+    }
+    .calendar-workspace > .calendar-time-scroll > .calendar-time-header {
+      scrollbar-gutter: auto;
     }
   }
 

@@ -12,7 +12,9 @@
     min-block-size: var(--pillar-bar-size);
     border-block-end: 1px solid var(--border-hairline);
     min-inline-size: 0;
+    scrollbar-width: none;
   }
+  .pillar-bar::-webkit-scrollbar { display: none; }
 
   .pillar-bar[data-selecting="true"] {
     background: var(--bg-subtle);

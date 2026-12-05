@@ -59,10 +59,76 @@
     --pillar-bar-size: 2.75rem;
     /* Bottom room reserved for the Activity pill only while it is mounted. */
     --upload-tray-offset: 0px;
+    /* Calm thin scrollbar thumb tokens derived from the active palette and light/dark mode. */
+    --scrollbar-thumb: color-mix(in oklab, var(--text-muted) 50%, transparent);
+    --scrollbar-thumb-hover: color-mix(in oklab, var(--text-muted) 72%, transparent);
   }
   :root:has(.upload-tray) { --upload-tray-offset: 3.75rem; }
   /* Focus and in-page links land below the header, never under it. */
   :root:has(.workspace-header) { scroll-padding-block-start: var(--workspace-sticky-top); }
+
+  /* Pure CSS thin transparent-track scrollbars across all scrollable content panes,
+     revealing a subtle themed thumb on hover, focus, or active interaction. Navigation
+     chrome overrides this in @layer components.shell with scrollbar-width: none. */
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: transparent transparent;
+  }
+
+  *:is(:hover, :focus-within, :active) {
+    scrollbar-color: var(--scrollbar-thumb) transparent;
+  }
+
+  @media (hover: none) {
+    * {
+      scrollbar-color: var(--scrollbar-thumb) transparent;
+    }
+  }
+
+  @media (prefers-contrast: more) {
+    :root {
+      --scrollbar-thumb: var(--text-secondary);
+      --scrollbar-thumb-hover: var(--text-primary);
+    }
+
+    * {
+      scrollbar-color: var(--scrollbar-thumb) transparent;
+    }
+  }
+
+  @media (forced-colors: active) {
+    *, *:is(:hover, :focus-within, :active) {
+      scrollbar-color: auto;
+    }
+  }
+
+  @supports not (scrollbar-color: auto) {
+    * {
+      scrollbar-width: auto;
+    }
+
+    *::-webkit-scrollbar {
+      width: 6px;
+      height: 6px;
+    }
+
+    *::-webkit-scrollbar-track {
+      background: transparent;
+    }
+
+    *::-webkit-scrollbar-thumb {
+      background: transparent;
+      border-radius: 999px;
+    }
+
+    *:is(:hover, :focus-within, :active)::-webkit-scrollbar-thumb {
+      background: var(--scrollbar-thumb);
+    }
+
+    *::-webkit-scrollbar-thumb:hover {
+      background: var(--scrollbar-thumb-hover);
+    }
+  }
 
   @media (width < 768px) {
     :root { --workspace-sticky-top: 0px; }
@@ -140,20 +206,6 @@
     background: var(--bg-sidebar);
     border-inline-end: 1px solid var(--border-hairline);
   }
-
-  .filter-field {
-    @apply flex items-center gap-2 rounded-md px-2.5;
-    min-block-size: var(--control-size);
-    background: var(--bg-canvas);
-    border: 1px solid var(--border-hairline);
-    color: var(--text-muted);
-  }
-
-  .filter-field:focus-within { outline: 2px solid var(--accent-text); outline-offset: 1px; }
-  .filter-field svg { flex: none; }
-  .filter-field input { @apply w-full min-w-0 bg-transparent py-1 outline-none; color: var(--text-primary); }
-  .filter-field input::placeholder, .palette-field input::placeholder { color: var(--text-muted); opacity: 1; }
-  .filter-empty { @apply px-2.5 text-sm; color: var(--text-muted); }
 
   .section-link {
     @apply flex min-h-9 items-center gap-2 rounded-md px-2.5 font-medium;
@@ -238,42 +290,6 @@
     border-block-end: 1px solid var(--border-hairline);
   }
   .dialog-heading h2 { @apply text-sm; }
-  .palette-field { @apply flex min-h-12 shrink-0 items-center gap-2 px-3.5; color: var(--text-secondary); }
-  .palette-field input { @apply w-full min-w-0 bg-transparent py-2; color: var(--text-primary); }
-  .palette-scope {
-    @apply inline-flex flex-none cursor-pointer items-center gap-1 rounded-full ps-2.5 pe-2 py-0.5 text-xs font-medium;
-    color: var(--accent-text);
-    background: var(--selection-bg);
-  }
-  .palette-scope:hover { color: var(--text-primary); }
-  .palette-results { @apply min-h-0 overflow-y-auto p-2; }
-  .palette-results:empty { display: none; }
-  .palette-empty { @apply px-3.5; color: var(--text-muted); }
-  .palette-empty:not(:empty) { @apply py-4; }
-  .palette-group-label { @apply px-2.5 py-1 text-xs font-semibold; color: var(--text-muted); }
-  .palette-item {
-    @apply flex min-h-10 cursor-pointer items-center gap-2.5 rounded-md px-2.5;
-    color: var(--text-primary);
-  }
-  .palette-item-text { @apply min-w-0 flex-1 py-1; }
-  .palette-item-text > bdi { @apply block truncate; }
-  .palette-item-text > bdi + bdi { @apply text-xs; color: var(--text-secondary); }
-  .palette-item :is(svg, kbd) { color: var(--text-muted); flex: none; }
-  .palette-item[data-highlighted] {
-    background: var(--selection-bg);
-    outline: 1px solid var(--accent-text);
-    outline-offset: -1px;
-  }
-  .shortcut-groups { @apply grid gap-4 overflow-y-auto p-3.5; }
-  .shortcut-groups h3 { @apply mb-1 text-xs font-semibold; color: var(--text-muted); }
-  .shortcut-row {
-    @apply flex min-h-9 items-center justify-between gap-2 py-1.5;
-    border-block-end: 1px solid var(--border-hairline);
-  }
-  .shortcut-row kbd {
-    @apply rounded-sm px-1.5 py-0.5;
-    background: var(--bg-code);
-  }
 
   .menu-positioner { z-index: 30; } /* above a Popover, so a menu opens over the panel it came from */
   .menu-popup {
