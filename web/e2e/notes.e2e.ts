@@ -308,7 +308,7 @@ test.describe('Notes and standalone Drive Markdown', () => {
     await expect(page.getByTestId('note-path')).toHaveText('Notes/Titled/Echo.md');
   });
 
-  test('lists notes deleted from Notes under Recently deleted, restores one to its folder, and deletes one for good', async ({ page, context, origin, dataDir }) => {
+  test('lists notes deleted from Notes under Recently deleted, restores one to its folder, and deletes one for good', async ({ page, browser, context, origin, dataDir }) => {
     const home = join(dataDir, 'storage', 'users', 'drive-smoke');
     await mkdir(join(home, 'Notes', 'Work'), { recursive: true });
     await writeFile(join(home, 'Notes', 'Work', 'Gone.md'), 'Gone body\n');
@@ -376,11 +376,26 @@ test.describe('Notes and standalone Drive Markdown', () => {
     await page.getByTestId('notes-folders-pane').getByRole('button', { name: 'Recently deleted' }).click();
     await expect(deleted.locator('.notes-list-title')).toHaveCount(3);
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
-    // Restore and Delete permanently are full-size targets, apart from each other.
-    const restoreBox = (await deleted.getByRole('button', { name: 'Restore Keep' }).boundingBox())!;
-    const purgeBox = (await deleted.getByRole('button', { name: 'Delete Keep permanently' }).boundingBox())!;
-    for (const box of [restoreBox, purgeBox]) expect(Math.min(box.width, box.height)).toBeGreaterThanOrEqual(44);
-    expect(purgeBox.x - (restoreBox.x + restoreBox.width)).toBeGreaterThanOrEqual(12);
+    // On coarse touch pointers, Restore and Delete permanently are full-size 44px targets apart from each other.
+    const touchContext = await browser.newContext({
+      baseURL: origin,
+      serviceWorkers: 'block',
+      viewport: { width: 390, height: 844 },
+      hasTouch: true,
+      isMobile: true,
+    });
+    try {
+      await post(touchContext, origin, '/auth/login', { identifier: admin.email, password: admin.password });
+      const touchPage = await touchContext.newPage();
+      await touchPage.goto('/notes?in=deleted');
+      const touchDeleted = touchPage.getByTestId('notes-deleted-list');
+      const restoreBox = (await touchDeleted.getByRole('button', { name: 'Restore Keep' }).boundingBox())!;
+      const purgeBox = (await touchDeleted.getByRole('button', { name: 'Delete Keep permanently' }).boundingBox())!;
+      for (const box of [restoreBox, purgeBox]) expect(Math.min(box.width, box.height)).toBeGreaterThanOrEqual(44);
+      expect(purgeBox.x - (restoreBox.x + restoreBox.width)).toBeGreaterThanOrEqual(12);
+    } finally {
+      await touchContext.close();
+    }
     await deleted.getByRole('button', { name: 'Restore Keep' }).click();
     await expect(page.getByTestId('toast').filter({ hasText: 'Restored “Keep” to Notes' })).toBeVisible();
     await expect(deleted.locator('.notes-list-title')).toHaveCount(2);
@@ -614,7 +629,7 @@ test.describe('Notes and standalone Drive Markdown', () => {
     expect(await fits()).toBe(0);
   });
 
-  test('on a phone, shows row and folder menus without hover, pins from a row menu, and keeps no folder marked', async ({ page, context, origin, dataDir }) => {
+  test('on a phone, shows row and folder menus without hover, pins from a row menu, and keeps no folder marked', async ({ page, browser, context, origin, dataDir }) => {
     const notes = join(dataDir, 'storage', 'users', 'drive-smoke', 'Notes');
     await mkdir(join(notes, 'Trip'), { recursive: true });
     await mkdir(join(notes, 'Empty'), { recursive: true });
@@ -652,15 +667,29 @@ test.describe('Notes and standalone Drive Markdown', () => {
     await page.getByRole('menu', { name: 'Actions for Alpha' }).getByRole('menuitem', { name: 'Pin' }).click();
     await expect(list.getByRole('region', { name: 'Pinned' }).getByRole('link', { name: /^Alpha/ })).toBeVisible();
 
-    // A phone note's header buttons are full-size touch targets.
-    await list.getByRole('link', { name: /^Bravo/ }).click();
-    await expect(page.getByTestId('note-path')).toHaveText('Notes/Trip/Bravo.md');
-    await expect(page.getByRole('toolbar', { name: 'Formatting', exact: true })).toBeVisible();
-    const sizes = await page.locator('.notes-editor-header .ui-icon-button').evaluateAll((buttons) => buttons
-      .filter((button) => button.checkVisibility())
-      .map((button) => { const box = button.getBoundingClientRect(); return Math.min(box.width, box.height); }));
-    expect(sizes.length).toBeGreaterThan(3);
-    for (const size of sizes) expect(size).toBeGreaterThanOrEqual(44);
+    // Touch devices (coarse pointer) keep 44px header targets on a phone note.
+    const touchContext = await browser.newContext({
+      baseURL: origin,
+      serviceWorkers: 'block',
+      viewport: { width: 390, height: 844 },
+      hasTouch: true,
+      isMobile: true,
+    });
+    try {
+      await post(touchContext, origin, '/auth/login', { identifier: admin.email, password: admin.password });
+      const touchPage = await touchContext.newPage();
+      await touchPage.goto('/notes?in=all');
+      await touchPage.getByRole('navigation', { name: 'Notes list' }).getByRole('link', { name: /^Bravo/ }).tap();
+      await expect(touchPage.getByTestId('note-path')).toHaveText('Notes/Trip/Bravo.md');
+      await expect(touchPage.getByRole('toolbar', { name: 'Formatting', exact: true })).toBeVisible();
+      const sizes = await touchPage.locator('.notes-editor-header .ui-icon-button').evaluateAll((buttons) => buttons
+        .filter((button) => button.checkVisibility())
+        .map((button) => { const box = button.getBoundingClientRect(); return Math.min(box.width, box.height); }));
+      expect(sizes.length).toBeGreaterThan(3);
+      for (const size of sizes) expect(size).toBeGreaterThanOrEqual(44);
+    } finally {
+      await touchContext.close();
+    }
   });
 
   test('moves a note in two clicks from the Notes folders, undoes it, and makes a folder inside the dialog', async ({ page, context, origin, dataDir }) => {
@@ -1474,5 +1503,94 @@ test.describe('Notes and standalone Drive Markdown', () => {
     await expect(editor).toHaveText('Version in storage');
     await second.goto(path);
     await expect(secondEditor).toHaveText('Version in storage');
+  });
+
+  test('aligns Notes into one 44px Pillar bar across panes with compact controls, tooltips, and a Notes settings footer that returns on Back', async ({ page, context, origin, dataDir }) => {
+    const root = join(dataDir, 'storage', 'users', 'drive-smoke', 'Notes');
+    await mkdir(join(root, 'Work'), { recursive: true });
+    await writeFile(join(root, 'Work', 'Roadmap.md'), '# Roadmap\n\nShip the aligned Pillar bar.\n');
+    await post(context, origin, '/auth/login', { identifier: admin.email, password: admin.password });
+    await post(context, origin, '/drive/rescan');
+
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto('/notes');
+    await page.getByRole('navigation', { name: 'Note Folders' }).getByRole('button', { name: 'Work', exact: true }).click();
+    await page.getByRole('navigation', { name: 'Notes list' }).getByRole('link', { name: /^Roadmap/ }).click();
+    await expect(page.getByTestId('note-path')).toHaveText('Notes/Work/Roadmap.md');
+    const noteURL = page.url();
+
+    // Sidebar, list, and editor pane headers align on one ~44px Pillar bar row below Workspace Header.
+    await expect(page.locator('.workspace-heading')).toHaveCount(0);
+    const headerBox = (await page.locator('.workspace-header').boundingBox())!;
+    const frameBox = (await page.getByTestId('pillar-frame').boundingBox())!;
+    const sidebarBar = (await page.locator('.pillar-sidebar-bar').boundingBox())!;
+    const listBar = (await page.locator('.notes-list-header').boundingBox())!;
+    const editorBar = (await page.locator('.notes-editor-header').boundingBox())!;
+    expect(Math.round(sidebarBar.height)).toBe(44);
+    expect(Math.round(listBar.height)).toBe(44);
+    expect(Math.round(editorBar.height)).toBe(44);
+    expect(sidebarBar.y).toBeGreaterThanOrEqual(headerBox.y + headerBox.height - 1);
+    expect(Math.abs(sidebarBar.y - frameBox.y)).toBeLessThanOrEqual(1);
+    expect(Math.abs(listBar.y - sidebarBar.y)).toBeLessThanOrEqual(1);
+    expect(Math.abs(editorBar.y - sidebarBar.y)).toBeLessThanOrEqual(1);
+
+    // Bottom spacing reaches the viewport bottom with no dead gap.
+    for (const testID of ['pillar-sidebar', 'notes-list-pane', 'note-editor-pane']) {
+      const box = (await page.getByTestId(testID).boundingBox())!;
+      expect(Math.abs(box.y + box.height - 900)).toBeLessThanOrEqual(2);
+    }
+
+    // Closing the sidebar keeps the toggle and Notes heading in the same 44px row.
+    await page.getByTestId('sidebar-toggle').click();
+    await expect(page.getByTestId('pillar-sidebar')).toBeHidden();
+    await expect(page.getByRole('heading', { name: 'Notes', level: 1, exact: true })).toBeVisible();
+    expect(Math.round((await page.locator('.notes-list-header').boundingBox())!.height)).toBe(44);
+    await page.getByTestId('sidebar-toggle').click();
+    await expect(page.getByTestId('pillar-sidebar')).toBeVisible();
+
+    // Compact desktop toolbar sizing (30–32px).
+    for (const el of [
+      page.getByTestId('sidebar-toggle'),
+      page.getByTestId('notes-view-menu'),
+      page.getByTestId('new-note-button'),
+      page.getByRole('button', { name: 'Bold', exact: true }),
+      page.getByRole('button', { name: 'Note info', exact: true }),
+      page.getByRole('group', { name: 'Editor mode', exact: true }),
+      page.getByRole('button', { name: 'Delete note', exact: true }),
+    ]) {
+      const box = (await el.boundingBox())!;
+      expect(box.height).toBeGreaterThanOrEqual(30);
+      expect(box.height).toBeLessThanOrEqual(32);
+    }
+
+    // Hover-and-focus tooltips show labels (and existing shortcut badges where bound).
+    const tip = (text: string) => page.locator('.ui-tooltip').filter({ hasText: text });
+    await page.getByTestId('new-note-button').hover();
+    await expect(tip('New note')).toBeVisible();
+    await expect(tip('New note').locator('kbd')).toHaveText('N');
+    await page.getByTestId('notes-view-menu').hover();
+    await expect(tip('View options')).toBeVisible();
+    await page.getByRole('button', { name: 'Bold', exact: true }).hover();
+    await expect(tip('Bold')).toBeVisible();
+    await page.keyboard.press('Tab');
+    await page.getByRole('button', { name: 'Delete note', exact: true }).focus();
+    await expect(tip('Delete note')).toBeVisible();
+
+    // Sidebar footer links quietly to User Settings → Notes, and Back returns to the same open note.
+    const settingsLink = page.getByTestId('notes-settings-link');
+    await expect(settingsLink).toBeVisible();
+    await expect(settingsLink).toHaveText('Notes settings');
+    await settingsLink.click();
+    await expect(page).toHaveURL(origin + '/settings/notes');
+    await page.goBack();
+    await expect(page).toHaveURL(noteURL);
+    await expect(page.getByTestId('note-path')).toHaveText('Notes/Work/Roadmap.md');
+
+    // Empty editor pane (Recently deleted) continues the 44px bar hairline across all three columns.
+    await page.getByRole('button', { name: 'Recently deleted', exact: true }).click();
+    await expect(page.locator('.notes-empty-surface')).toBeVisible();
+    const emptyBar = (await page.locator('.notes-empty-bar').boundingBox())!;
+    expect(Math.round(emptyBar.height)).toBe(44);
+    expect(Math.abs(emptyBar.y - sidebarBar.y)).toBeLessThanOrEqual(1);
   });
 });

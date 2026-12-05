@@ -72,7 +72,7 @@ export function NotesViewMenu({ prefs }: { prefs: ReturnType<typeof useNotesPref
 
 function ViewChoice({ value, disabled, children }: { value: string; disabled: boolean; children: ReactNode }) {
   return <BaseMenu.RadioItem value={value} className="menu-item drive-menu-choice" disabled={disabled} closeOnClick>
-    <span className="drive-menu-indicator"><BaseMenu.RadioItemIndicator><Check size={15} aria-hidden="true" /></BaseMenu.RadioItemIndicator></span>
+    <span className="drive-menu-indicator"><BaseMenu.RadioItemIndicator><Check size={14} strokeWidth={1.75} aria-hidden="true" /></BaseMenu.RadioItemIndicator></span>
     {children}
   </BaseMenu.RadioItem>;
 }

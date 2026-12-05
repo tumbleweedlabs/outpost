@@ -1,7 +1,7 @@
 import { nameEditorFocus } from './name-editor';
 import { ContextMenu } from '@base-ui/react/context-menu';
 import { ArrowDown, ArrowUp, Ellipsis, Star } from 'lucide-react';
-import { IconButton } from '../components/ui/icon-button';
+import { IconButton, Tip } from '../components/ui/icon-button';
 import { Menu, MenuTrigger } from '../components/ui/menu';
 import { useRef, type DragEvent, type MouseEvent, type ReactNode } from 'react';
 import type { DriveOrder, DriveSort, Item } from './listing';
@@ -170,10 +170,12 @@ export function DriveEntries({
 
   function star(item: Item) {
     return (
-      <button type="button" className="icon-button drive-star" aria-label={'Star ' + item.name}
-        aria-pressed={item.starred} aria-disabled={starsPending} onClick={() => { if (!starsPending) toggleStar(item); }}>
-        <Star size={16} aria-hidden="true" />
-      </button>
+      <Tip label={item.starred ? 'Unstar' : 'Star'}>
+        <button type="button" className="icon-button drive-star" aria-label={'Star ' + item.name}
+          aria-pressed={item.starred} aria-disabled={starsPending} onClick={() => { if (!starsPending) toggleStar(item); }}>
+          <Star size={16} strokeWidth={1.5} aria-hidden="true" />
+        </button>
+      </Tip>
     );
   }
 
@@ -207,7 +209,7 @@ export function DriveEntries({
             onClick={() => setSort(column, sort === column ? (order === 'asc' ? 'desc' : 'asc') : defaultOrder(column))}>
             {text}
             <span className="drive-sort-icon" aria-hidden="true">
-              {sort === column && (order === 'asc' ? <ArrowUp size={14} /> : <ArrowDown size={14} />)}
+              {sort === column && (order === 'asc' ? <ArrowUp size={14} strokeWidth={1.75} /> : <ArrowDown size={14} strokeWidth={1.75} />)}
             </span>
           </button>
         </th>
