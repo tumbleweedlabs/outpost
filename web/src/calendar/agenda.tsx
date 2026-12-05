@@ -16,7 +16,7 @@ import { savePreferences } from '../settings/save-preferences';
 import { useShortcuts } from '../shortcuts/use-shortcuts';
 import { configuredShortcuts, shortcutBinding, type ShortcutActionId } from '../shortcuts/registry';
 import {
-  addDays, birthdaysCalendar, desktopViews, formatDate, phoneViews, preferredCalendarClock, scheduleEvents, stepDate, visibleDays, wallMinutes,
+  addDays, birthdaysCalendar, desktopViews, formatDate, phoneViews, preferredCalendarClock, scheduleEvents, stepDate, todayForView, visibleDays, wallMinutes,
   type BirthdayOccurrence, type CalendarEvent as Event, type CalendarResource as Calendar, type CalendarSearch, type CalendarView, type ScheduledEvent,
 } from './dates';
 import { EventDialog, type CreateDetails } from './event-dialog';
@@ -31,7 +31,6 @@ import { showToast } from '../components/ui/toast';
 import { deletePending, deleteWithUndo, usePendingDeletes, type PendingDelete } from './pending-deletes';
 import { wallTime } from './quick-time';
 import { CalendarSearchField, CalendarSearchPanel, hitKey, type CalendarSearchHit } from './search';
-import { Dialog } from '../components/ui/dialog';
 import { Popover } from '../components/ui/popover';
 import { IconButton, Tip } from '../components/ui/icon-button';
 import { Sheet } from '../components/ui/sheet';
@@ -39,12 +38,14 @@ import { SidebarSettingsLink } from '../components/ui/sidebar-settings-link';
 import { useNarrowScreen } from './narrow';
 import { Menu, MenuItem, MenuLinkItem, MenuRadioGroup, MenuRadioIndicator, MenuRadioItem, MenuSeparator, MenuTrigger } from '../components/ui/menu';
 import { calendarPalette, nextCalendarColor } from './palette';
-import { zoneLabel } from './time-zones';
+import { calendarTimeZones, zoneLabel } from './time-zones';
 import './calendar.css';
 
 type Page<T> = { items: T[] | null; next_cursor: string | null };
-const viewNames = { day: 'Day', week: 'Week', '3day': '3 days', month: 'Month', agenda: 'Agenda' };
-const viewShortcuts = { day: 'calendar.day', week: 'calendar.week', '3day': 'calendar.week', month: 'calendar.month', agenda: 'calendar.agenda' } as const;
+const viewNames: Record<CalendarView, string> = { day: 'Day', 'work-week': 'Work Week', week: 'Week', '3day': '3 days', month: 'Month', agenda: 'Agenda' };
+const viewShortcuts: Partial<Record<CalendarView, ShortcutActionId>> = {
+  day: 'calendar.day', week: 'calendar.week', '3day': 'calendar.week', month: 'calendar.month', agenda: 'calendar.agenda',
+};
 type EventTiming = { createTime?: GridCreateTime; timeChange?: GridTimeChange; createDetails?: CreateDetails };
 type EventForm = { selection: Event | 'new'; anchor?: HTMLElement | null; startAction?: 'edit' | 'delete' } & EventTiming;
 
@@ -157,8 +158,9 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
   const shortcuts = useMemo(() => configuredShortcuts(prefs?.shortcuts)
     .filter(({ scope }) => scope !== 'Drive'), [prefs?.shortcuts]);
   const narrow = useNarrowScreen();
-  // A phone opens on the Agenda and shows three days where a desktop shows a week.
-  const view: CalendarView = narrow ? (search.view === 'week' ? '3day' : search.view ?? 'agenda')
+  // A phone opens on the Agenda and shows three days where a desktop shows a week or work week.
+  const view: CalendarView = narrow
+    ? (search.view === 'week' || search.view === 'work-week' ? '3day' : search.view ?? 'agenda')
     : (search.view === '3day' ? 'week' : search.view ?? 'week');
   const browserZone = useMemo(() => Intl.DateTimeFormat().resolvedOptions().timeZone, []);
   const clock = useMemo(() => preferredCalendarClock(prefs?.calendar_timezone, browserZone), [prefs?.calendar_timezone, browserZone]);
@@ -267,7 +269,6 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
   const linkedForm = useMemo(() => linkedEvent ? { selection: linkedEvent, anchor: null } : undefined, [linkedEvent]);
   const eventForm = search.event ? linkedForm : localEvent;
   const [importOpen, setImportOpen] = useState(false);
-  const [preferencesOpen, setPreferencesOpen] = useState(false);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState('');
   const returnFocus = useRef<HTMLElement | null>(null);
@@ -459,7 +460,7 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
     if (pending || eventForm || calendarForm) return;
     switch (action) {
       case 'calendar.newEvent': if (canCreate) openEvent('new'); break;
-      case 'calendar.today': goToDate(today); break;
+      case 'calendar.today': goToDate(todayForView(today, view)); break;
       case 'calendar.previous': goToDate(stepDate(date, view, -1)); break;
       case 'calendar.next': goToDate(stepDate(date, view, 1)); break;
       case 'calendar.day': goToView('day'); break;
@@ -549,23 +550,6 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
     }, 'preferences');
   }
 
-  function submitPreferences(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    if (!prefs) return;
-    const data = new FormData(event.currentTarget);
-    const body: components['schemas']['PreferencePatch'] = {
-      calendar_week_start: data.get('week-start') === 'monday' ? 'monday' : 'sunday',
-      calendar_time_format: data.get('time-format') === '24h' ? '24h' : '12h',
-      calendar_timezone: String(data.get('time-zone')),
-    };
-    void save(async () => {
-      await savePreferences(client, userID, await apiClient.PATCH('/api/v1/me/preferences', {
-        body, params: { header: { 'If-Match': prefs.etag } },
-      }), 'Preferences changed in another session. Try again.');
-      setPreferencesOpen(false);
-    }, 'preferences');
-  }
-
   // Takes an event off the Calendar at once and sends the delete when its
   // Undo toast closes. The selection goes first, so nothing asks for the
   // deleted event again.
@@ -638,9 +622,7 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
     (events.data?.items ?? []).filter((item) => !deletePending(deletes, item)),
     calendars.data ?? [], clock.project, showBirthdays ? birthdays.data : undefined,
   ), [events.data, calendars.data, clock, showBirthdays, birthdays.data, deletes]);
-  const timeZones = useMemo(() => [...new Set([
-    'UTC', browserZone, clock.zone, ...(prefs?.calendar_timezone ? [prefs.calendar_timezone] : []), ...Intl.supportedValuesOf('timeZone'),
-  ])].sort(), [browserZone, clock.zone, prefs?.calendar_timezone]);
+  const timeZones = useMemo(() => calendarTimeZones(browserZone, clock.zone, prefs?.calendar_timezone), [browserZone, clock.zone, prefs?.calendar_timezone]);
   const schedule = { days, events: scheduled, today, format, busy: pending, onEvent: openEvent, selected };
   // A new event takes focus once it shows, so the grid scrolls to where it landed.
   useEffect(() => {
@@ -784,7 +766,7 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
 
   // The mini month, the calendar lists and calendar setup: the sidebar on a
   // desktop, a sheet from the month button on a phone.
-  const settingsLink = <SidebarSettingsLink to="/settings/calendar-contacts" label="Calendar settings" testID="calendar-settings-link" />;
+  const settingsLink = <SidebarSettingsLink to="/settings/calendar" label="Calendar settings" testID="calendar-settings-link" />;
   const sidebar = <>
       <MiniMonth {...{ date, today, weekStart }} onDate={(day) => { setCalendarsSheet(false); goToDate(day); }} />
       <div className="calendar-collection">
@@ -832,12 +814,11 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
         <span className="text-xs" id="birthdays-access">Read only</span>
       </div>
       {preferencesError && <p role="alert">Could not load Calendar preferences.</p>}
-      {/* Setup that is not about one calendar: import, sync and preferences. */}
+      {/* Setup that is not about one calendar: import and sync. */}
       <Menu side="bottom" align="start" finalFocus={menuFocus} trigger={<MenuTrigger ref={manageButton} className="secondary-button calendar-manage" disabled={pending}>
         <Settings2 size={16} strokeWidth={1.5} aria-hidden="true" />Manage calendars</MenuTrigger>}>
         <MenuItem className="menu-item" onClick={() => opensForm(() => { setCalendarsSheet(false); setImportOpen(true); })}>Import events</MenuItem>
         <MenuLinkItem className="menu-item" render={<Link to="/settings/calendar-contacts" />}>Subscriptions and sync</MenuLinkItem>
-        <MenuItem className="menu-item" disabled={!prefs} onClick={() => opensForm(() => { setCalendarsSheet(false); setPreferencesOpen(true); })}>Calendar preferences</MenuItem>
       </Menu>
   </>;
 
@@ -851,7 +832,7 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
       </button>
       <div className="calendar-period" role="group" aria-label="Calendar period">
         <IconButton icon={ChevronLeft} label="Previous period" onClick={() => goToDate(stepDate(date, view, -1))} />
-        <button type="button" className="secondary-button" onClick={() => goToDate(today)}>Today</button>
+        <button type="button" className="secondary-button" onClick={() => goToDate(todayForView(today, view))}>Today</button>
         <IconButton icon={ChevronRight} label="Next period" onClick={() => goToDate(stepDate(date, view, 1))} />
       </div>
       <IconButton icon={CalendarSearchIcon} label="Search events" aria-expanded={phoneSearch || searchOpen} onClick={() => {
@@ -886,7 +867,7 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
         <IconButton icon={ChevronLeft} label="Previous period" shortcut={shortcutBinding('calendar.previous', shortcuts)}
           onClick={() => goToDate(stepDate(date, view, -1))} />
         <Tip side="bottom" label="Today" shortcut={shortcutBinding('calendar.today', shortcuts)}>
-          <button type="button" className="secondary-button" onClick={() => goToDate(today)}>Today</button>
+          <button type="button" className="secondary-button" onClick={() => goToDate(todayForView(today, view))}>Today</button>
         </Tip>
         <IconButton icon={ChevronRight} label="Next period" shortcut={shortcutBinding('calendar.next', shortcuts)}
           onClick={() => goToDate(stepDate(date, view, 1))} />
@@ -894,14 +875,23 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
       <PillarViewSwitcher
         label="Calendar view"
         mode="text"
+        className="calendar-view-switcher"
         value={view}
         onChange={(next) => goToView(next)}
         options={desktopViews.map((option) => ({
           id: option,
           label: viewNames[option],
-          shortcut: shortcutBinding(viewShortcuts[option], shortcuts),
+          shortcut: viewShortcuts[option] ? shortcutBinding(viewShortcuts[option], shortcuts) : undefined,
         }))}
       />
+      <Menu side="bottom" align="end" trigger={<MenuTrigger className="secondary-button calendar-view-menu calendar-view-dropdown" aria-label={'View: ' + viewNames[view]}>
+        {viewNames[view]}<ChevronDown size={16} strokeWidth={1.5} aria-hidden="true" /></MenuTrigger>}>
+        <MenuRadioGroup value={view} onValueChange={(next) => goToView(next as CalendarView)} aria-label="Calendar view">
+          {desktopViews.map((option) => <MenuRadioItem key={option} value={option} className="menu-item" closeOnClick>
+            <span className="menu-check"><MenuRadioIndicator><Check size={14} strokeWidth={1.75} aria-hidden="true" /></MenuRadioIndicator></span>{viewNames[option]}
+          </MenuRadioItem>)}
+        </MenuRadioGroup>
+      </Menu>
       <CalendarSearchField value={searchText} inputRef={searchInput} open={searchOpen}
         onChange={setSearchText} onOpen={() => setSearchOpen(true)} onClose={closeSearch} />
       <Tip side="bottom" label="New event" shortcut={shortcutBinding('calendar.newEvent', shortcuts)}>
@@ -918,7 +908,7 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
 
   return (
     <PillarLayout pillar={pillar} sidebar={narrow ? undefined : sidebar} sidebarFooter={narrow ? undefined : settingsLink} bar={bar}>
-      <section className="work-surface calendar-workspace" aria-labelledby="calendar-view-heading" {...swipeHandlers}>
+      <section className="work-surface calendar-workspace" data-view={view} aria-labelledby="calendar-view-heading" {...swipeHandlers}>
         {narrow && (phoneSearch || searchOpen) && <CalendarSearchField value={searchText} inputRef={searchInput} open={searchOpen}
           onChange={setSearchText} onOpen={() => setSearchOpen(true)} onClose={closeSearch} />}
         {narrow && !canCreate && calendars.isSuccess && (
@@ -966,24 +956,6 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
               anchor={() => calendarAnchor.current?.isConnected ? calendarAnchor.current : newEventButton.current}
               finalFocus={() => false} onOpenChange={(open) => { if (!open && !pending) closeForms(); }}>{form}</Popover>;
         })()}
-        {preferencesOpen && prefs && <Dialog title="Calendar preferences" testID="calendar-preferences" close={() => setPreferencesOpen(false)} finalFocus={narrow ? monthButton : manageButton}>
-          <form className="calendar-preferences" onSubmit={submitPreferences} key={prefs.etag}>
-            <fieldset disabled={pending}>
-              <label>Week starts on<select name="week-start" defaultValue={weekStart}>
-                <option value="sunday">Sunday</option><option value="monday">Monday</option>
-              </select></label>
-              <label>Time format<select name="time-format" defaultValue={format}>
-                <option value="12h">12 hour</option><option value="24h">24 hour</option>
-              </select></label>
-              <label>Time zone<select name="time-zone" defaultValue={prefs.calendar_timezone}>
-                <option value="">Browser ({browserZone})</option>
-                {timeZones.map((timeZone) => <option key={timeZone}>{timeZone}</option>)}
-              </select></label>
-              {error && <p role="alert">{error}</p>}
-              <button className="primary-button" type="submit">Save preferences</button>
-            </fieldset>
-          </form>
-        </Dialog>}
         {narrow && calendarsSheet && <Sheet title="Calendars" testID="calendar-sheet" close={() => setCalendarsSheet(false)} finalFocus={monthButton}>
           <div className="calendar-sheet">
             {clock.zone !== browserZone && <p className="text-xs">Times in {zoneLabel(clock.zone)}</p>}
