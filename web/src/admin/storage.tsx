@@ -1,6 +1,6 @@
 import { useQueryClient, useSuspenseQuery } from '@tanstack/react-query';
 import { useState } from 'react';
-import { Field } from '../account/controls';
+import { Field, SecretField } from '../account/controls';
 import { ConfirmDialog } from '../components/ui/confirm-dialog';
 import { EditButton, EditSettingDialog, SettingRow, SettingRows, secretState } from './setting-rows';
 import { useStepUp } from '../account/step-up';
@@ -148,9 +148,9 @@ function StorageDialog({ settings, locked, close, save }: {
                 <span>Use path-style bucket URLs</span>
               </label>
             </details>
-            <SecretField label="Access key ID" name="access_key_id" set={settings.access_key_id_set} locked={locked('access_key_id')}
+            <SavedKeyField label="Access key ID" name="access_key_id" set={settings.access_key_id_set} locked={locked('access_key_id')}
               changing={changeAccessKey} change={() => setChangeAccessKey(true)} />
-            <SecretField label="Secret access key" name="secret_access_key" type="password" set={settings.secret_access_key_set}
+            <SavedKeyField label="Secret access key" name="secret_access_key" masked set={settings.secret_access_key_set}
               locked={locked('secret_access_key')} changing={changeSecret} change={() => setChangeSecret(true)} />
           </>
         )}
@@ -168,8 +168,8 @@ function StorageDialog({ settings, locked, close, save }: {
   );
 }
 
-function SecretField({ label, name, type = 'text', set, locked, changing, change }: {
-  label: string; name: string; type?: string; set: boolean; locked: boolean; changing: boolean; change: () => void;
+function SavedKeyField({ label, name, masked = false, set, locked, changing, change }: {
+  label: string; name: string; masked?: boolean; set: boolean; locked: boolean; changing: boolean; change: () => void;
 }) {
   if (locked) return <p><strong>{label}</strong> · {lockText}</p>;
   if (set && !changing) {
@@ -180,5 +180,6 @@ function SecretField({ label, name, type = 'text', set, locked, changing, change
       </div>
     );
   }
-  return <Field label={set ? 'New ' + label.toLowerCase() : label} name={name} type={type} required={!set} {...text} />;
+  const field = { label: set ? 'New ' + label.toLowerCase() : label, name, required: !set, ...text };
+  return masked ? <SecretField {...field} reveal={label.toLowerCase()} /> : <Field {...field} type="text" />;
 }

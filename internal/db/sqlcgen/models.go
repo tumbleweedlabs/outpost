@@ -1140,6 +1140,14 @@ type UserOidcIdentity struct {
 	UserID  string `json:"user_id"`
 }
 
+type UserPhoto struct {
+	UserID      string `json:"user_id"`
+	ContentType string `json:"content_type"`
+	Data        []byte `json:"data"`
+	Etag        string `json:"etag"`
+	UpdatedAt   string `json:"updated_at"`
+}
+
 type UserPreference struct {
 	WorkspaceID string `json:"workspace_id"`
 	Document    string `json:"document"`

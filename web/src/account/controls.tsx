@@ -1,6 +1,9 @@
 import { useMutation } from '@tanstack/react-query';
+import { Eye, EyeOff } from 'lucide-react';
 import { useId, useRef, useState } from 'react';
 import type { FormEvent, InputHTMLAttributes, ReactNode, Ref, SelectHTMLAttributes } from 'react';
+import { Tip } from '../components/ui/icon-button';
+import './secret-field.css';
 
 export function useAction() {
   const [error, setError] = useState<Error | null>(null);
@@ -38,18 +41,23 @@ export function value(data: FormData, name: string) {
   return typeof entry === 'string' ? entry : '';
 }
 
-type FieldProps = InputHTMLAttributes<HTMLInputElement> & { label: string; name: string; hint?: string; testID?: string; ref?: Ref<HTMLInputElement> };
+type FieldProps = InputHTMLAttributes<HTMLInputElement> & {
+  label: string; name: string; hint?: string; testID?: string; ref?: Ref<HTMLInputElement>;
+  /** A class for the whole field, and a control placed after its input (SecretField's eye button). */
+  fieldClass?: string; after?: ReactNode;
+};
 
-export function Field({ label, name, hint, id, testID, ...input }: FieldProps) {
+export function Field({ label, name, hint, id, testID, fieldClass, after, ...input }: FieldProps) {
   const fallbackID = useId();
   const fieldID = id ?? fallbackID;
   const descriptions = [hint ? fieldID + '-hint' : undefined, input['aria-describedby']].filter(Boolean).join(' ');
   return (
-    <div className="account-field">
+    <div className={'account-field' + (fieldClass ? ' ' + fieldClass : '')}>
       <label htmlFor={fieldID}>{label}</label>
       {hint && <small id={fieldID + '-hint'}>{hint}</small>}
       <input {...input} id={fieldID} name={name} data-testid={testID ?? name}
         aria-describedby={descriptions || undefined} />
+      {after}
     </div>
   );
 }
@@ -69,23 +77,53 @@ export function SelectField({ label, name, hint, children, ...select }: SelectPr
   );
 }
 
+type SecretFieldProps = Omit<FieldProps, 'type' | 'fieldClass' | 'after' | 'ref'> & { reveal?: string };
+
+/**
+ * SecretField: the one input for a password or any other secret a person types.
+ *
+ *   <SecretField label="Client secret" name="client_secret" reveal="client secret" autoComplete="off" />
+ *
+ * The value is masked until the eye button inside the field shows it. The
+ * button reads "Show <reveal>" or "Hide <reveal>" ("password" unless told
+ * otherwise). Clicking it leaves the text, the caret and the focus where they
+ * were. Sign-in and new-password fields use PasswordField, which adds their
+ * autofill hints and length rules. A secret Outpost shows once, to be copied,
+ * is a CopyValue instead.
+ */
+export function SecretField({ reveal = 'password', ...field }: SecretFieldProps) {
+  const [visible, setVisible] = useState(false);
+  const action = (visible ? 'Hide ' : 'Show ') + reveal;
+  const Icon = visible ? EyeOff : Eye;
+  return (
+    // Shown as text, a secret must not reach spell check or be capitalized for the person.
+    <Field spellCheck={false} autoCapitalize="none" autoCorrect="off" {...field}
+      type={visible ? 'text' : 'password'} fieldClass="secret-field"
+      after={
+        <Tip label={action}>
+          {/* A mouse press must not take focus from the input being typed in. The
+              name is text, not aria-label, so the input stays the one thing its label finds. */}
+          <button type="button" className="secret-toggle" disabled={field.disabled}
+            onMouseDown={(event) => event.preventDefault()} onClick={() => setVisible(!visible)}>
+            <Icon size={16} strokeWidth={1.5} aria-hidden="true" />
+            <span className="sr-only">{action}</span>
+          </button>
+        </Tip>
+      } />
+  );
+}
+
 export function PasswordField({ label = 'Password', name = 'password', fresh = false, required = true, hint, value, onChange, disabled }: {
   label?: string; name?: string; fresh?: boolean; required?: boolean; hint?: string;
   value?: string;
   onChange?: InputHTMLAttributes<HTMLInputElement>['onChange'];
   disabled?: boolean;
 }) {
-  const [visible, setVisible] = useState(false);
   return (
-    <div className="password-field">
-      <Field label={label} id={name} name={name} type={visible ? 'text' : 'password'}
-        value={value} onChange={onChange} disabled={disabled}
-        autoComplete={fresh ? 'new-password' : 'current-password'} required={required} maxLength={1024}
-        minLength={fresh ? 8 : undefined} hint={hint ?? (fresh ? 'At least 8 characters.' : undefined)} />
-      <button className="text-button" type="button" onClick={() => setVisible(!visible)}>
-        {visible ? 'Hide password' : 'Show password'}
-      </button>
-    </div>
+    <SecretField label={label} id={name} name={name}
+      value={value} onChange={onChange} disabled={disabled}
+      autoComplete={fresh ? 'new-password' : 'current-password'} required={required} maxLength={1024}
+      minLength={fresh ? 8 : undefined} hint={hint ?? (fresh ? 'At least 8 characters.' : undefined)} />
   );
 }
 
