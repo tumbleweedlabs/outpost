@@ -25,6 +25,7 @@ import (
 	"github.com/tumbleweedlabs/outpost/internal/drive"
 	"github.com/tumbleweedlabs/outpost/internal/httpapi"
 	"github.com/tumbleweedlabs/outpost/internal/pagination"
+	"github.com/tumbleweedlabs/outpost/internal/settings"
 	"github.com/tumbleweedlabs/outpost/internal/shares"
 	"github.com/tumbleweedlabs/outpost/internal/testutil"
 )
@@ -762,15 +763,15 @@ func TestShareLinkExpiryPolicyConfigPrecedence(t *testing.T) {
 			f.aliceCookie = loginAccount(t, f.ti, "alice", isolationPassword)
 			res, raw := doJSONReq(t, f.ti, http.MethodGet, endpoint, nil, f.adminCookie, nil)
 			assertAccountStatus(t, res, raw, http.StatusOK, "")
-			settings := decodeIsolation[struct {
-				Settings []auth.GeneralSetting `json:"settings"`
+			rows := decodeIsolation[struct {
+				Settings []settings.GeneralSetting `json:"settings"`
 			}](t, raw).Settings
 			locked := tc.source != "db"
-			i := slices.IndexFunc(settings, func(setting auth.GeneralSetting) bool { return setting.Key == "shares.max_lifetime_hours" })
+			i := slices.IndexFunc(rows, func(setting settings.GeneralSetting) bool { return setting.Key == "shares.max_lifetime_hours" })
 			if i < 0 {
 				t.Fatal("missing Share Link policy setting")
 			}
-			if setting := settings[i]; string(setting.Source) != tc.source || setting.Value != float64(tc.hours) || setting.Locked != locked || setting.ManagedByConfig != locked {
+			if setting := rows[i]; string(setting.Source) != tc.source || setting.Value != float64(tc.hours) || setting.Locked != locked || setting.ManagedByConfig != locked {
 				t.Fatalf("effective policy = %+v", setting)
 			}
 			if locked {

@@ -18,6 +18,7 @@ import (
 	"github.com/tumbleweedlabs/outpost/internal/httpx"
 	"github.com/tumbleweedlabs/outpost/internal/logging"
 	"github.com/tumbleweedlabs/outpost/internal/pagination"
+	"github.com/tumbleweedlabs/outpost/internal/settings"
 )
 
 // UserProfileResponse is the public-safe representation of an Outpost User.
@@ -854,7 +855,6 @@ func mapAuthError(ctx context.Context, logger *slog.Logger, err error) *Problem 
 	}
 
 	var p *Problem
-	var prefConflict *auth.PreferenceConflict
 	switch {
 	case errors.Is(err, authctx.ErrUnauthenticated):
 		p = NewProblem(http.StatusUnauthorized, "unauthenticated", err.Error())
@@ -890,13 +890,6 @@ func mapAuthError(ctx context.Context, logger *slog.Logger, err error) *Problem 
 		p = NewProblem(http.StatusForbidden, "registration_closed", err.Error())
 	case errors.Is(err, auth.ErrInvalidAccountLink):
 		p = NewProblem(http.StatusUnprocessableEntity, "invalid_account_link", err.Error())
-	case errors.Is(err, auth.ErrIfMatchRequired):
-		p = NewProblem(http.StatusPreconditionRequired, "precondition_required", err.Error())
-	case errors.As(err, &prefConflict):
-		p = NewProblem(http.StatusPreconditionFailed, "version_conflict", err.Error()).WithExtension("current_etag", prefConflict.ETag)
-		if prefConflict.UpdatedAt != nil {
-			p.WithExtension("updated_at", prefConflict.UpdatedAt)
-		}
 	case errors.Is(err, auth.ErrAlreadyInitialized):
 		p = NewProblem(http.StatusConflict, "already_initialized", err.Error())
 	case errors.Is(err, auth.ErrInvalidCredentials):
@@ -933,6 +926,29 @@ func mapAuthError(ctx context.Context, logger *slog.Logger, err error) *Problem 
 			logging.FromContext(ctx, logger).ErrorContext(ctx, "auth handler internal error", "error", err)
 		}
 		p = NewProblem(http.StatusInternalServerError, "internal_error", "an internal error occurred")
+	}
+	p.RequestID = reqID
+	return p
+}
+
+func mapSettingsError(ctx context.Context, logger *slog.Logger, err error) error {
+	reqID := logging.RequestIDFromContext(ctx)
+	var p *Problem
+	var prefConflict *settings.PreferenceConflict
+	switch {
+	case errors.Is(err, settings.ErrIfMatchRequired):
+		p = NewProblem(http.StatusPreconditionRequired, "precondition_required", err.Error())
+	case errors.As(err, &prefConflict):
+		p = NewProblem(http.StatusPreconditionFailed, "version_conflict", err.Error()).WithExtension("current_etag", prefConflict.ETag)
+		if prefConflict.UpdatedAt != nil {
+			p.WithExtension("updated_at", prefConflict.UpdatedAt)
+		}
+	case errors.Is(err, settings.ErrValidation):
+		p = NewProblem(http.StatusUnprocessableEntity, "validation_failed", err.Error())
+	case errors.Is(err, settings.ErrNotFound):
+		p = NewProblem(http.StatusNotFound, "not_found", err.Error())
+	default:
+		return mapAuthError(ctx, logger, err)
 	}
 	p.RequestID = reqID
 	return p

@@ -29,6 +29,7 @@ import (
 	"github.com/tumbleweedlabs/outpost/internal/logging"
 	"github.com/tumbleweedlabs/outpost/internal/mail"
 	"github.com/tumbleweedlabs/outpost/internal/outbound"
+	"github.com/tumbleweedlabs/outpost/internal/settings"
 	"github.com/tumbleweedlabs/outpost/internal/shares"
 	"github.com/tumbleweedlabs/outpost/internal/sse"
 	wsync "github.com/tumbleweedlabs/outpost/internal/sync"
@@ -47,6 +48,7 @@ type Dependencies struct {
 	IsInitialized   func(ctx context.Context) bool
 	Authenticator   func() authctx.Authenticator
 	Auth            func() *auth.Service
+	Settings        func() *settings.Service
 	Drive           func() *drive.Service
 	Mail            func() *mail.Service
 	Shares          func() *shares.Service

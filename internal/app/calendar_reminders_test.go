@@ -8,10 +8,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/tumbleweedlabs/outpost/internal/auth"
 	"github.com/tumbleweedlabs/outpost/internal/calendar"
 	"github.com/tumbleweedlabs/outpost/internal/httpapi"
 	"github.com/tumbleweedlabs/outpost/internal/pagination"
+	"github.com/tumbleweedlabs/outpost/internal/settings"
 )
 
 const remindersPath = "/api/v1/calendar/reminders"
@@ -176,11 +176,11 @@ func TestCalendarNotificationPreferenceHTTP(t *testing.T) {
 	t.Parallel()
 	f := newIsolationFixture(t)
 	const path = "/api/v1/me/preferences"
-	get := func(cookie *http.Cookie) auth.Preferences {
+	get := func(cookie *http.Cookie) settings.Preferences {
 		t.Helper()
 		resp, body := doJSONReq(t, f.ti, http.MethodGet, path, nil, cookie, nil)
 		assertAccountStatus(t, resp, body, 200, "")
-		return decodeIsolation[auth.Preferences](t, body)
+		return decodeIsolation[settings.Preferences](t, body)
 	}
 	prefs := get(f.aliceCookie)
 	if prefs.CalendarDesktopNotifications {

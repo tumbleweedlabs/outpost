@@ -216,77 +216,78 @@ func (s *Service) finishOIDCFlow(ctx context.Context, input OIDCCallback, flow s
 			}
 		}
 	}
-	s.settingsMu.Lock()
-	defer s.settingsMu.Unlock()
-	if flow.ConfigHash != s.oidcFlowConfigHash(s.cfgFn(), purpose) {
-		return OIDCResult{}, ErrOIDCFlow
-	}
-	if purpose == OIDCTest {
-		if err := oidcFreshAuthentication(flow, claims, now); err != nil {
-			return OIDCResult{}, err
-		}
-		return result, s.finishOIDCTest(ctx, p, token, claims, input.ClientIP, now)
-	}
-	var adminRevokedWorkspace string
-	err = s.store.WriteTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
-		switch purpose {
-		case OIDCLink:
-			if err := s.AuthorizeMutation(ctx, q, p, false, true); err != nil {
-				return err
-			}
-			return bindOIDCIdentity(ctx, q, p.UserID, p.WorkspaceID, token.Issuer, token.Subject, input.ClientIP, now)
-		case OIDCStepUp, OIDCMasterKeyDownload:
-			if purpose == OIDCMasterKeyDownload {
-				if err := s.checkMasterKeyBackup(ctx, q, p); err != nil {
-					return err
-				}
-			}
-			revoked, err := s.finishOIDCStepUp(ctx, q, cfg, p, flow, token, claims, input.ClientIP)
-			if err == nil && revoked {
-				adminRevokedWorkspace = p.WorkspaceID
-			}
-			return err
-		case OIDCLogin:
-			user, revoked, err := s.resolveOIDCUser(ctx, q, cfg, token, claims, input.ClientIP, now)
-			if err != nil {
-				return err
-			}
-			if revoked {
-				adminRevokedWorkspace = user.WorkspaceID
-			}
-			session, err := createSessionInTx(ctx, q, user.ID, user.WorkspaceID, prepared)
-			if err != nil {
-				return err
-			}
-			if logoutHint != "" {
-				if err := q.InsertOIDCSession(ctx, sqlcgen.InsertOIDCSessionParams{
-					SessionID: session.ID, ConfigHash: oidcProviderHash(cfg),
-					EndSessionEndpoint: provider.endSessionEndpoint, IDTokenEnvelope: logoutHint,
-				}); err != nil {
-					return err
-				}
-			}
-			profile := user.toPublic()
-			result.Session = &LoginResult{User: &profile, Session: &session, SessionToken: prepared.rawToken,
-				SessionExpires: prepared.absExp, RedirectTo: flow.NextUrl}
-			return insertAuditLog(ctx, q, prepared.nowStr, auditEntry{
-				WorkspaceID: user.WorkspaceID, ActorType: "user", ActorID: user.ID, ClientIP: input.ClientIP,
-				Action: "auth.login", TargetType: "session", TargetID: session.ID, Metadata: map[string]any{"method": "oidc"},
-			})
-		default:
+	err = s.withSettingsLock(func() error {
+		if flow.ConfigHash != s.oidcFlowConfigHash(s.cfgFn(), purpose) {
 			return ErrOIDCFlow
 		}
-	})
-	if err == nil && adminRevokedWorkspace != "" {
-		s.disconnectAdmin(adminRevokedWorkspace)
-	}
-	if err == nil && purpose == OIDCMasterKeyDownload {
-		verifiedAt := time.Unix(claims.AuthTime, 0)
-		if verifiedAt.After(now) {
-			verifiedAt = now
+		if purpose == OIDCTest {
+			if err := oidcFreshAuthentication(flow, claims, now); err != nil {
+				return err
+			}
+			return s.finishOIDCTest(ctx, p, token, claims, input.ClientIP, now)
 		}
-		s.GrantMasterKeyDownload(p, verifiedAt.Add(StepUpWindow))
-	}
+		var adminRevokedWorkspace string
+		txErr := s.store.WriteTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
+			switch purpose {
+			case OIDCLink:
+				if err := s.AuthorizeMutation(ctx, q, p, false, true); err != nil {
+					return err
+				}
+				return bindOIDCIdentity(ctx, q, p.UserID, p.WorkspaceID, token.Issuer, token.Subject, input.ClientIP, now)
+			case OIDCStepUp, OIDCMasterKeyDownload:
+				if purpose == OIDCMasterKeyDownload {
+					if err := s.checkMasterKeyBackup(ctx, q, p); err != nil {
+						return err
+					}
+				}
+				revoked, err := s.finishOIDCStepUp(ctx, q, cfg, p, flow, token, claims, input.ClientIP)
+				if err == nil && revoked {
+					adminRevokedWorkspace = p.WorkspaceID
+				}
+				return err
+			case OIDCLogin:
+				user, revoked, err := s.resolveOIDCUser(ctx, q, cfg, token, claims, input.ClientIP, now)
+				if err != nil {
+					return err
+				}
+				if revoked {
+					adminRevokedWorkspace = user.WorkspaceID
+				}
+				session, err := createSessionInTx(ctx, q, user.ID, user.WorkspaceID, prepared)
+				if err != nil {
+					return err
+				}
+				if logoutHint != "" {
+					if err := q.InsertOIDCSession(ctx, sqlcgen.InsertOIDCSessionParams{
+						SessionID: session.ID, ConfigHash: oidcProviderHash(cfg),
+						EndSessionEndpoint: provider.endSessionEndpoint, IDTokenEnvelope: logoutHint,
+					}); err != nil {
+						return err
+					}
+				}
+				profile := user.toPublic()
+				result.Session = &LoginResult{User: &profile, Session: &session, SessionToken: prepared.rawToken,
+					SessionExpires: prepared.absExp, RedirectTo: flow.NextUrl}
+				return insertAuditLog(ctx, q, prepared.nowStr, auditEntry{
+					WorkspaceID: user.WorkspaceID, ActorType: "user", ActorID: user.ID, ClientIP: input.ClientIP,
+					Action: "auth.login", TargetType: "session", TargetID: session.ID, Metadata: map[string]any{"method": "oidc"},
+				})
+			default:
+				return ErrOIDCFlow
+			}
+		})
+		if txErr == nil && adminRevokedWorkspace != "" {
+			s.disconnectAdmin(adminRevokedWorkspace)
+		}
+		if txErr == nil && purpose == OIDCMasterKeyDownload {
+			verifiedAt := time.Unix(claims.AuthTime, 0)
+			if verifiedAt.After(now) {
+				verifiedAt = now
+			}
+			s.GrantMasterKeyDownload(p, verifiedAt.Add(StepUpWindow))
+		}
+		return txErr
+	})
 	return result, err
 }
 
@@ -509,33 +510,33 @@ func (s *Service) UnlinkOIDC(ctx context.Context, p *authctx.Principal, issuer, 
 	if p.AuthKind != authctx.AuthKindSession {
 		return authctx.ErrUnauthenticated
 	}
-	s.settingsMu.Lock()
-	defer s.settingsMu.Unlock()
-	cfg := s.cfgFn()
-	if issuer == "" {
-		issuer = cfg.OIDC.Issuer
-	}
-	return s.store.WriteTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
-		if err := s.AuthorizeMutation(ctx, q, p, false, true); err != nil {
-			return err
+	return s.withSettingsLock(func() error {
+		cfg := s.cfgFn()
+		if issuer == "" {
+			issuer = cfg.OIDC.Issuer
 		}
-		user, err := q.GetUserWithWorkspaceByID(ctx, p.UserID)
-		if err != nil {
-			return err
-		}
-		if issuer == cfg.OIDC.Issuer && (!cfg.BuiltInLoginEnabled() || !user.PasswordHash.Valid || user.PasswordHash.String == "") {
-			return ErrOIDCUnlinkLast
-		}
-		n, err := q.DeleteOIDCIdentity(ctx, sqlcgen.DeleteOIDCIdentityParams{Issuer: issuer, UserID: p.UserID})
-		if err != nil {
-			return err
-		}
-		if n == 0 {
-			return ErrNotFound
-		}
-		return insertAuditLog(ctx, q, db.FormatTime(s.clock.Now()), auditEntry{
-			WorkspaceID: p.WorkspaceID, ActorType: "user", ActorID: p.UserID, ClientIP: clientIP,
-			Action: "auth.oidc_unlinked", TargetType: "user", TargetID: p.UserID,
+		return s.store.WriteTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
+			if err := s.AuthorizeMutation(ctx, q, p, false, true); err != nil {
+				return err
+			}
+			user, err := q.GetUserWithWorkspaceByID(ctx, p.UserID)
+			if err != nil {
+				return err
+			}
+			if issuer == cfg.OIDC.Issuer && (!cfg.BuiltInLoginEnabled() || !user.PasswordHash.Valid || user.PasswordHash.String == "") {
+				return ErrOIDCUnlinkLast
+			}
+			n, err := q.DeleteOIDCIdentity(ctx, sqlcgen.DeleteOIDCIdentityParams{Issuer: issuer, UserID: p.UserID})
+			if err != nil {
+				return err
+			}
+			if n == 0 {
+				return ErrNotFound
+			}
+			return insertAuditLog(ctx, q, db.FormatTime(s.clock.Now()), auditEntry{
+				WorkspaceID: p.WorkspaceID, ActorType: "user", ActorID: p.UserID, ClientIP: clientIP,
+				Action: "auth.oidc_unlinked", TargetType: "user", TargetID: p.UserID,
+			})
 		})
 	})
 }
@@ -572,7 +573,7 @@ func oidcAvailableFor(cfg *config.Config, purpose OIDCPurpose) bool {
 
 // finishOIDCTest links the Admin's provider account, deletes the awaiting-test
 // record and, when single sign-on was off, turns it on alongside passwords.
-// The caller holds settingsMu.
+// The caller holds the operational settings lock.
 func (s *Service) finishOIDCTest(ctx context.Context, p *authctx.Principal, token *oidc.IDToken, claims oidcClaims, clientIP string, now time.Time) error {
 	current := s.cfgFn()
 	// With Admin groups synced, a real sign-in outside them would take the

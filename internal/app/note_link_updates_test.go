@@ -9,8 +9,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/tumbleweedlabs/outpost/internal/auth"
 	"github.com/tumbleweedlabs/outpost/internal/drive"
+	"github.com/tumbleweedlabs/outpost/internal/settings"
 	"github.com/tumbleweedlabs/outpost/internal/testutil"
 )
 
@@ -88,7 +88,7 @@ func TestOutpostAttachmentMoveUpdatesLinksUnlessOptedOut(t *testing.T) {
 		t.Helper()
 		resp, raw := doJSONReq(t, f.ti, http.MethodGet, prefsPath, nil, cookie, nil)
 		assertAccountStatus(t, resp, raw, http.StatusOK, "")
-		return decodeIsolation[auth.Preferences](t, raw).NotesAutoUpdateLinks
+		return decodeIsolation[settings.Preferences](t, raw).NotesAutoUpdateLinks
 	}
 	if !getAutoUpdate(f.aliceCookie) {
 		t.Fatal("automatic updates should default to on")
