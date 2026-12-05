@@ -1,10 +1,12 @@
 package drive
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"errors"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/tumbleweedlabs/outpost/internal/db"
 	"github.com/tumbleweedlabs/outpost/internal/db/sqlcgen"
@@ -14,9 +16,10 @@ import (
 
 type noteProjection struct {
 	notemeta.Metadata
-	body       string
-	references []notemeta.Reference
-	properties []notemeta.Property
+	previewMarkdown string
+	body            string
+	references      []notemeta.Reference
+	properties      []notemeta.Property
 }
 
 func detectNoteSearch(ctx context.Context, store *db.Store) bool {
@@ -26,12 +29,19 @@ func detectNoteSearch(ctx context.Context, store *db.Store) bool {
 }
 
 type noteProjectionOptions struct {
-	search bool
-	links  bool
+	metadata bool
+	preview  bool
+	search   bool
+	links    bool
 }
 
 func (s *Service) noteProjectionOptions() noteProjectionOptions {
-	return noteProjectionOptions{search: s.noteSearchEnabled, links: s.noteLinksEnabled}
+	return noteProjectionOptions{
+		metadata: s.noteMetadataEnabled,
+		preview:  s.notePreviewEnabled,
+		search:   s.noteSearchEnabled,
+		links:    s.noteLinksEnabled,
+	}
 }
 
 func parseNoteProjection(source []byte, options noteProjectionOptions) noteProjection {
@@ -40,6 +50,10 @@ func parseNoteProjection(source []byte, options noteProjectionOptions) noteProje
 	}
 	doc := notemeta.Parse(source)
 	projection := noteProjection{Metadata: doc.Metadata}
+	if options.preview {
+		bom := len(source) - len(bytes.TrimPrefix(source, []byte{0xef, 0xbb, 0xbf}))
+		projection.previewMarkdown = notePreviewPrefix(doc.Body, doc.BodyOffset > bom)
+	}
 	if options.search {
 		projection.body = normalizeDriveSearchBody([]byte(doc.SearchText()))
 		projection.properties = doc.Properties
@@ -48,6 +62,44 @@ func parseNoteProjection(source []byte, options noteProjectionOptions) noteProje
 		projection.references = doc.References()
 	}
 	return projection
+}
+
+func notePreviewPrefix(body []byte, strippedFrontmatter bool) string {
+	if len(body) == 0 {
+		return ""
+	}
+	// If valid YAML frontmatter was already stripped and the remaining body
+	// opens with a `---` horizontal rule, prepend a newline so client-side
+	// frontmatter stripping never mistakes it for unclosed YAML.
+	if strippedFrontmatter && startsWithFrontmatterFence(body) {
+		limit := min(len(body), notePreviewBytes-1)
+		prefix := make([]byte, 0, limit+1)
+		prefix = append(prefix, '\n')
+		prefix = append(prefix, body[:limit]...)
+		return validUTF8Prefix(prefix)
+	}
+	return validUTF8Prefix(body[:min(len(body), notePreviewBytes)])
+}
+
+func startsWithFrontmatterFence(body []byte) bool {
+	if !bytes.HasPrefix(body, []byte("---")) {
+		return false
+	}
+	rest := body[3:]
+	return bytes.HasPrefix(rest, []byte("\n")) || bytes.HasPrefix(rest, []byte("\r\n"))
+}
+
+// validUTF8Prefix returns raw as a valid UTF-8 string after dropping at most
+// one incomplete UTF-8 rune split at the end of a bounded read. If the
+// remaining bytes are still invalid UTF-8, it returns "".
+func validUTF8Prefix(raw []byte) string {
+	end := len(raw)
+	for cut := 0; cut < utf8.UTFMax && cut < len(raw); cut++ {
+		if utf8.Valid(raw[:end-cut]) {
+			return string(raw[:end-cut])
+		}
+	}
+	return ""
 }
 
 // writeNoteSearchTx publishes only the projection of current, eligible metadata.
