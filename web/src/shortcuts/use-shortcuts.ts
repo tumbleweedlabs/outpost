@@ -136,7 +136,7 @@ function onGlobalKeyDown(event: KeyboardEvent) {
   if (shouldIgnoreShortcutKeyEvent(event)) return;
   if (event.key === 'Alt') refreshKeyboardLayout();
   if (['Control', 'Meta', 'Alt', 'Shift'].includes(event.key)) return;
-  if (document.querySelector('.dialog[data-open], dialog[open]')) {
+  if (document.querySelector('.dialog[data-open], dialog[open]:not([data-draft-editor])')) {
     globalCoordinator.reset();
     return;
   }

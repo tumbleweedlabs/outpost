@@ -11,11 +11,12 @@ import { CircleHelp, Pin, PinOff } from 'lucide-react';
 import { Tip } from '../components/ui/icon-button';
 import { MailRailBadge, useMailRailAriaLabel } from '../mail/shell-slots';
 import { shortcutBinding, type ShortcutDefinition } from '../shortcuts/registry';
+import { usePillarDraftFlags, type DraftPillar } from './drafts';
 import { pillars } from './pillars';
 import { useShellState } from './state';
 import './rail.css';
 
-export function Rail({ shortcuts }: { shortcuts: readonly ShortcutDefinition[] }) {
+export function Rail({ userID, shortcuts }: { userID: string; shortcuts: readonly ShortcutDefinition[] }) {
   const pinned = useShellState((s) => s.railPinned);
   const toggleRail = useShellState((s) => s.toggleRail);
   const shortcutCardOpen = useShellState((s) => s.shortcutCardOpen);
@@ -23,17 +24,32 @@ export function Rail({ shortcuts }: { shortcuts: readonly ShortcutDefinition[] }
   const PinIcon = pinned ? PinOff : Pin;
   const pinLabel = pinned ? 'Unpin navigation rail (icons only)' : 'Pin navigation rail open (show labels)';
   const mailAriaLabel = useMailRailAriaLabel('Mail');
+  const draftFlags = usePillarDraftFlags(userID);
 
   return (
     <div className="rail" data-expanded={pinned} data-testid="navigation-rail">
       <nav className="rail-pillars" aria-label="Workspace navigation">
         {pillars.map(({ path: to, title, icon: Icon, action }) => {
-          const entryLabel = to === '/mail' ? mailAriaLabel : title;
+          const slug = to.slice(1);
+          const hasDraft = slug !== 'drive' && draftFlags[slug as DraftPillar];
+          const baseLabel = to === '/mail' ? mailAriaLabel : title;
+          const entryLabel = hasDraft ? `${baseLabel}, unsaved draft` : baseLabel;
           return (
             <Tip side="right" key={to} label={entryLabel} shortcut={shortcutBinding(action, shortcuts)} disabled={pinned}>
               <Link to={to} search={to === '/drive' ? {} : undefined} className="rail-entry pillar-link" aria-label={entryLabel}
-                activeProps={{ 'aria-current': 'page' }} data-testid={'nav-' + to.slice(1)}>
-                <Icon size={18} aria-hidden="true" /><span className="rail-label">{title}</span>
+                activeProps={{ 'aria-current': 'page' }} data-testid={'nav-' + slug}
+                data-has-draft={hasDraft ? 'true' : undefined}>
+                <span className="rail-icon-wrap">
+                  <Icon size={18} aria-hidden="true" />
+                  {hasDraft && (
+                    <span
+                      className="rail-draft-dot"
+                      data-testid={`nav-${slug}-draft-dot`}
+                      aria-hidden="true"
+                    />
+                  )}
+                </span>
+                <span className="rail-label">{title}</span>
                 {to === '/mail' && <MailRailBadge />}
               </Link>
             </Tip>

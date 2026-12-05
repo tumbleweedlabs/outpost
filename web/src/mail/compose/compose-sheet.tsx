@@ -10,7 +10,7 @@ import { formatSize } from '../../drive/views';
 import { useMailAccounts } from '../../settings/mail';
 import { undoAndReopen } from '../outbox/outbox';
 import { AttachButton, AttachmentChips, encodedSize, messageLimit, SizeWarning, useFileDrop, type PendingUpload } from './attachments';
-import { attachFromDrive, attachmentFromDraft, sendDraft, uploadAttachment, type ComposeFields, type DraftRef, type DriveAttachOutcome } from './drafts';
+import { attachFromDrive, attachmentFromDraft, isBlank, sendDraft, uploadAttachment, type ComposeFields, type DraftRef, type DriveAttachOutcome } from './drafts';
 import { ComposeDriveActions } from './drive-attach';
 import { SaveConflict, SaveStatus, useAutosave, useDraft } from './autosave';
 import { ComposeEditor } from './editor';
@@ -91,6 +91,7 @@ export function ComposeSheet({
   const setSending = useCompose((s) => s.setSending);
   const dock = useCompose((s) => s.dock);
   const setCapture = useCompose((s) => s.setCapture);
+  const setDraftStatus = useCompose((s) => s.setDraftStatus);
   const view = mode === 'docked' ? storedView : mode;
   const done = useCallback(() => (onDone ? onDone() : closeSession(session.key)), [onDone, closeSession, session.key]);
   const dialogRef = useRef<HTMLDialogElement>(null);
@@ -169,8 +170,20 @@ export function ComposeSheet({
   // shortcut or by another sheet opening never stores a stale copy.
   const latest = useRef(current);
   latest.current = current;
-  const draft = useDraft(session.key, session.seed.draft, fields, signatureOf(chosenIdentity(identities, current), current.source !== null));
+  const activeSignature = signatureOf(chosenIdentity(identities, current), current.source !== null);
+  const draft = useDraft(session.key, session.seed.draft, fields, activeSignature);
   useAutosave(current, draft.autosave);
+  useEffect(() => {
+    if (mode === 'window') return;
+    const hasDraft = !isBlank(current, activeSignature);
+    const hasUnsaved = hasDraft && (
+      draft.isUnsaved(current, activeSignature) ||
+      draft.state.kind === 'saving' ||
+      draft.state.kind === 'conflict' ||
+      Boolean(status?.error)
+    );
+    setDraftStatus(session.key, hasDraft, hasUnsaved);
+  }, [activeSignature, current, draft, mode, session.key, setDraftStatus, status?.error]);
   // One key per version of the message: a retried send of the same text
   // reuses it, so the server returns the first Outbox entry instead of
   // sending again.

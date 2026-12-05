@@ -21,6 +21,7 @@ import { useShortcuts } from '../shortcuts/use-shortcuts';
 import { ToastHost } from '../components/ui/toast';
 import { openCompose } from '../mail/compose/store';
 import { createPillarForPath, primaryCreateAction, runRegisteredCreateHandler, useCreateRegistry } from './create-actions';
+import { clearAllDraftsForUser, useCrossPillarUnloadGuard } from './drafts';
 import { pillars } from './pillars';
 import { Rail } from './rail';
 import { activePillarForPath } from './search-entries';
@@ -77,10 +78,12 @@ function WorkspaceChrome({ user }: { user: User }) {
     const page = currentPillar?.title ?? (path.startsWith('/admin') ? 'Admin' : 'User Settings');
     document.title = mailTabTitle(page + ' | Outpost', titleUnreadCount);
   }, [currentPillar, path, titleUnreadCount]);
+  useCrossPillarUnloadGuard(user.id);
   useEffect(() => () => {
     setShortcutCardOpen(false);
     useMailShellSlots.getState().resetMailShellSlots();
-  }, [setShortcutCardOpen]);
+    clearAllDraftsForUser(user.id);
+  }, [setShortcutCardOpen, user.id]);
 
   const onAction = useCallback((action: ShortcutActionId) => {
     const target = pillars.find((pillar) => pillar.action === action);
@@ -120,6 +123,7 @@ function WorkspaceChrome({ user }: { user: User }) {
     mutationFn: async () => {
       // Calendar deletes waiting on Undo go now, while the session can send them.
       await sendPendingDeletes();
+      clearAllDraftsForUser(user.id);
       forgetHiddenNotices();
       const instance = await queryClient.ensureQueryData(instanceQuery);
       if (instance.oidc.available) {
@@ -156,7 +160,7 @@ function WorkspaceChrome({ user }: { user: User }) {
               <ShellToday.Provider value={todayAction}>
                 <WorkspaceHeader user={user} path={path} pillar={currentPillar} shortcuts={shortcuts}
                   signingOut={signOut.isPending} signOut={() => signOut.mutate()} />
-                <Rail shortcuts={shortcuts} />
+                <Rail userID={user.id} shortcuts={shortcuts} />
                 <form ref={signOutForm} method="post" action="/api/v1/auth/logout" hidden />
                 <main id="workspace-main" className="workspace-main" tabIndex={-1}>
                   {user.is_admin && <AdminNotices userID={user.id} />}

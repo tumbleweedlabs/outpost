@@ -1,0 +1,194 @@
+/*
+ * Shell-level in-session draft store for Calendar event creation and editing.
+ *
+ * Mirrors Email's docked composer store (`mail/compose/store.ts`): unsaved
+ * event edits stay in memory when the User jumps to another Pillar via + New,
+ * Unified Search, the Notification Bell, or the Navigation Rail, and restore
+ * when returning to `/calendar` in the same session.
+ *
+ * Scoped by `userID` and cleared automatically on save, explicit cancel/discard,
+ * sign-out, or user switch.
+ */
+import { create } from 'zustand';
+import type { components } from '../api/schema';
+import type { AlarmDraft } from './alarm-editor';
+import type { CalendarEvent } from './dates';
+import type { RecurrenceScope } from './event-mutation';
+import type { GridCreateTime } from './event-timing';
+import type { CreateDraft } from './quick-create';
+import type { RecurrenceRule } from './recurrence-editor';
+
+export type CalendarEventDocument = components['schemas']['CalendarEventDocument'];
+export type CalendarEventEditSource = Pick<CalendarEvent, 'start' | 'summary' | 'calendar_id'> & components['schemas']['Details'];
+
+/** What the grid's quick create carries into the full editor. */
+export type CalendarCreateDetails = { summary: string; calendar_id: string; allDay: boolean };
+
+export type CalendarDraftMode = 'quick' | 'create' | 'edit' | 'quickEdit';
+
+export type CalendarEventDraftFields = {
+  summary: string;
+  calendar_id: string;
+  allDay: boolean;
+  start: string;
+  end: string;
+  timezone: string;
+  location: string;
+  url: string;
+  description: string;
+  availability: 'busy' | 'free';
+  attendees: string[];
+  attendeeText: string;
+  recurrence?: RecurrenceRule;
+  alarms: AlarmDraft[];
+};
+
+export interface CalendarQuickEditState {
+  draft: CreateDraft;
+  before: CreateDraft;
+}
+
+export interface CalendarEventDraftSession {
+  /** Signed-in User that owns this draft. */
+  userID: string;
+  /** `'new'` when creating an event, or the existing CalendarEvent being edited. */
+  selection: CalendarEvent | 'new';
+  /** Active editor mode to restore when returning to Calendar. */
+  mode: CalendarDraftMode;
+  /** Current form values. */
+  fields: CalendarEventDraftFields;
+  /** Clean baseline values used for dirty detection (and PATCH diffing on edit). */
+  baseline: CalendarEventDraftFields;
+  /** Loaded event snapshot when editing an existing event. */
+  snapshot?: CalendarEventDocument;
+  /** Recurrence edit scope for recurring events. */
+  scope: RecurrenceScope;
+  /** Short popover edit state when `mode === 'quickEdit'`. */
+  quick?: CalendarQuickEditState;
+  /** Original grid time range if started from the time grid. */
+  createTime?: GridCreateTime;
+  /** Original quick-create details if expanded from the time grid. */
+  createDetails?: CalendarCreateDetails;
+  /** True when the User has unsaved edits differing from `baseline`. */
+  dirty: boolean;
+}
+
+export function createCalendarDraftFields(
+  date: string,
+  calendarID: string,
+  timezone: string,
+  event?: CalendarEventEditSource,
+  alarmSource = event,
+): CalendarEventDraftFields {
+  const allDay = event?.start.length === 10;
+  return {
+    summary: event?.summary ?? '',
+    calendar_id: event?.calendar_id ?? calendarID,
+    allDay,
+    start: event?.wall_start || date + 'T09:00:00',
+    end: event?.wall_end ?? '',
+    timezone: !event || allDay ? timezone : event.timezone ?? '',
+    location: event?.location ?? '',
+    url: event?.url ?? '',
+    description: event?.description ?? '',
+    availability: event?.availability ?? 'busy',
+    attendees: event?.attendees ?? [],
+    attendeeText: '',
+    alarms: (alarmSource?.alarm_offsets ?? []).map((alarm, index) => ({
+      key: index + 1,
+      position: alarm.position,
+      minutes: String(alarm.minutes_before),
+    })),
+  };
+}
+
+export function isCalendarDraftDirty(
+  fields: CalendarEventDraftFields,
+  baseline: CalendarEventDraftFields,
+  mode: CalendarDraftMode = 'quick',
+  quick?: CalendarQuickEditState,
+): boolean {
+  if (mode === 'quickEdit' && quick) {
+    const { draft, before } = quick;
+    return (
+      draft.summary !== before.summary ||
+      draft.calendar_id !== before.calendar_id ||
+      draft.day !== before.day ||
+      draft.allDay !== before.allDay ||
+      draft.start !== before.start ||
+      draft.end !== before.end
+    );
+  }
+  return (
+    fields.summary !== baseline.summary ||
+    fields.calendar_id !== baseline.calendar_id ||
+    fields.allDay !== baseline.allDay ||
+    fields.start !== baseline.start ||
+    fields.end !== baseline.end ||
+    fields.timezone !== baseline.timezone ||
+    fields.location !== baseline.location ||
+    fields.url !== baseline.url ||
+    fields.description !== baseline.description ||
+    fields.availability !== baseline.availability ||
+    fields.attendeeText.trim() !== baseline.attendeeText.trim() ||
+    fields.attendees.join('\n') !== baseline.attendees.join('\n') ||
+    JSON.stringify(fields.recurrence ?? null) !== JSON.stringify(baseline.recurrence ?? null) ||
+    JSON.stringify(fields.alarms) !== JSON.stringify(baseline.alarms)
+  );
+}
+
+export function createCalendarEventDraftSession(
+  input: Omit<CalendarEventDraftSession, 'dirty'>,
+): CalendarEventDraftSession {
+  return {
+    ...input,
+    dirty: isCalendarDraftDirty(input.fields, input.baseline, input.mode, input.quick),
+  };
+}
+
+export function hasCalendarDraftForUser(
+  session: CalendarEventDraftSession | null,
+  userID: string,
+): boolean {
+  return Boolean(session && session.userID === userID && session.dirty);
+}
+
+interface CalendarEventDraftState {
+  session: CalendarEventDraftSession | null;
+  setSession: (session: CalendarEventDraftSession) => void;
+  updateSession: (
+    userID: string,
+    updater: (current: CalendarEventDraftSession) => CalendarEventDraftSession,
+  ) => void;
+  clear: (userID?: string) => void;
+  clearIfClean: (userID: string) => void;
+}
+
+export const useCalendarEventDraft = create<CalendarEventDraftState>((set) => ({
+  session: null,
+  setSession: (session) => set({
+    session: {
+      ...session,
+      dirty: isCalendarDraftDirty(session.fields, session.baseline, session.mode, session.quick),
+    },
+  }),
+  updateSession: (userID, updater) => set((state) => {
+    if (!state.session || state.session.userID !== userID) return state;
+    const next = updater(state.session);
+    return {
+      session: {
+        ...next,
+        dirty: isCalendarDraftDirty(next.fields, next.baseline, next.mode, next.quick),
+      },
+    };
+  }),
+  clear: (userID) => set((state) => {
+    if (!state.session) return state;
+    if (userID !== undefined && state.session.userID !== userID) return state;
+    return { session: null };
+  }),
+  clearIfClean: (userID) => set((state) => {
+    if (!state.session || state.session.userID !== userID || state.session.dirty) return state;
+    return { session: null };
+  }),
+}));
