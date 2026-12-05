@@ -8,8 +8,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/tumbleweedlabs/outpost/internal/auth"
 	"github.com/tumbleweedlabs/outpost/internal/config"
+	"github.com/tumbleweedlabs/outpost/internal/settings"
 	"github.com/tumbleweedlabs/outpost/internal/testutil"
 )
 
@@ -206,7 +206,7 @@ func TestStorageDefaultThresholdConfigPrecedence(t *testing.T) {
 	res, raw := doJSONReq(t, f.ti, http.MethodPost, "/api/v1/auth/step-up", map[string]string{"password": isolationPassword}, f.adminCookie, sameOriginHeaders(f.ti))
 	assertAccountStatus(t, res, raw, http.StatusOK, "")
 	raw = patch(t, f.ti, 30, http.StatusOK, "")
-	if got := decodeIsolation[auth.DefaultStorageThreshold](t, raw); got.ThresholdBytes != 30 || got.Locked || got.Source != config.SourceDB {
+	if got := decodeIsolation[settings.DefaultStorageThreshold](t, raw); got.ThresholdBytes != 30 || got.Locked || got.Source != config.SourceDB {
 		t.Fatalf("default threshold after saving = %+v", got)
 	}
 
@@ -236,12 +236,12 @@ func TestStorageDefaultThresholdConfigPrecedence(t *testing.T) {
 			res, raw := doJSONReq(t, ti, http.MethodGet, endpoint, nil, f.adminCookie, nil)
 			assertAccountStatus(t, res, raw, http.StatusOK, "")
 			locked := trial.source != config.SourceDB
-			if got := decodeIsolation[auth.DefaultStorageThreshold](t, raw); got.ThresholdBytes != trial.bytes || got.Locked != locked || got.Source != trial.source {
+			if got := decodeIsolation[settings.DefaultStorageThreshold](t, raw); got.ThresholdBytes != trial.bytes || got.Locked != locked || got.Source != trial.source {
 				t.Fatalf("default threshold = %+v, target source %s", got, trial.source)
 			}
 			res, raw = doJSONReq(t, ti, http.MethodGet, alicePath, nil, f.adminCookie, nil)
 			assertAccountStatus(t, res, raw, http.StatusOK, "")
-			alice := decodeIsolation[auth.AdminStorageUsage](t, raw)
+			alice := decodeIsolation[settings.AdminStorageUsage](t, raw)
 			if alice.ThresholdBytes != trial.aliceBytes || alice.OverrideLocked != locked || alice.OverrideSource != trial.source {
 				t.Fatalf("Alice threshold = %+v, target source %s", alice, trial.source)
 			}
