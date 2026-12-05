@@ -1,20 +1,20 @@
 @reference "../styles.css";
 
 /*
- * Non-modal contextual `?` shortcut card, anchored beside the desktop
- * Navigation Rail's foot so the workspace stays visible and live shortcuts
- * run directly. On phones (< 768px) it floats above the bottom tab bar.
+ * Non-modal contextual `?` shortcut card, anchored top-right under the
+ * Workspace Header User menu so the workspace stays visible and live shortcuts
+ * run directly. On phones (< 768px) it floats full-width below the header.
  */
 @layer components.shell {
   .shortcut-card {
     position: fixed;
-    z-index: 25;
-    inset-block-end: 0.75rem;
-    inset-inline-start: calc(3.5rem + 0.75rem);
+    z-index: 29;
+    inset-block-start: calc(var(--workspace-header-size, 3rem) + 0.5rem);
+    inset-inline-end: 0.75rem;
     display: flex;
     flex-direction: column;
-    inline-size: min(38rem, calc(100vw - 5rem));
-    max-block-size: min(34rem, calc(100dvh - var(--workspace-header-size, 3rem) - 1.5rem));
+    inline-size: min(38rem, calc(100vw - 1.5rem));
+    max-block-size: min(34rem, calc(100dvh - var(--workspace-header-size, 3rem) - 1.25rem));
     border-radius: 0.75rem;
     background: var(--bg-elevated);
     color: var(--text-primary);
@@ -26,15 +26,10 @@
   .shortcut-card:focus { outline: none; }
   .shortcut-card:focus-visible { outline: 2px solid var(--accent-text); outline-offset: -2px; }
 
-  .shortcut-card[data-rail-pinned="true"] {
-    inset-inline-start: calc(11rem + 0.75rem);
-    inline-size: min(38rem, calc(100vw - 12.5rem));
-  }
-
   @starting-style {
     .shortcut-card {
       opacity: 0;
-      transform: translateY(4px);
+      transform: translateY(-4px);
     }
   }
 
@@ -133,10 +128,9 @@
   }
 
   @media (width < 768px) {
-    .shortcut-card,
-    .shortcut-card[data-rail-pinned="true"] {
+    .shortcut-card {
       inset-inline: 0.75rem;
-      inset-block-end: calc(var(--tab-bar-size, 4.25rem) + 0.5rem);
+      inset-block-start: calc(var(--workspace-header-size, 3rem) + 0.5rem);
       inline-size: auto;
       max-block-size: calc(100dvh - var(--workspace-header-size, 3rem) - var(--tab-bar-size, 4.25rem) - 1rem);
     }
