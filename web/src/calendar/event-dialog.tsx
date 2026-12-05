@@ -597,8 +597,8 @@ export function EventDialog({ selection, createTime, createDetails, timeChange, 
         onClick={() => openAction('edit')} />}
       {event && !readOnly && <IconButton icon={Trash2} label="Delete event" tone="danger" ref={deleteButton} disabled={staleSelection || pending}
         onClick={() => openAction('delete')} />}
-      {event && <Menu side="bottom" trigger={<MenuTrigger className="ui-icon-button" aria-label="More event actions" disabled={pending}>
-        <Ellipsis size={17} aria-hidden="true" />
+      {event && <Menu side="bottom" trigger={<MenuTrigger className="ui-icon-button" aria-label="More event actions" title="More event actions" disabled={pending}>
+        <Ellipsis size={16} strokeWidth={1.5} aria-hidden="true" />
       </MenuTrigger>}>
         {!!writable.length && <MenuItem className="menu-item" onClick={() => openAction('duplicate')}>{duplicateLabel}</MenuItem>}
         <MenuLinkItem className="menu-item" href={`/api/v1/calendar/events/${event.id}/export`} download>
@@ -629,8 +629,8 @@ export function EventDialog({ selection, createTime, createDetails, timeChange, 
       <span className="calendar-swatch" style={calendarColor(calendar.color)} aria-hidden="true" />
       <span>{calendar.name}{readOnly && ' · Read only'}</span>
     </p>}
-    {shown?.location && <p className="calendar-event-line"><MapPin size={15} aria-hidden="true" /><span>{shown.location}</span></p>}
-    {join && <p className="calendar-event-line"><Video size={15} aria-hidden="true" />
+    {shown?.location && <p className="calendar-event-line"><MapPin size={16} strokeWidth={1.5} aria-hidden="true" /><span>{shown.location}</span></p>}
+    {join && <p className="calendar-event-line"><Video size={16} strokeWidth={1.5} aria-hidden="true" />
       <a href={join} target="_blank" rel="noopener noreferrer">Join meeting</a></p>}
     {shown?.description && <p className="calendar-event-description">{shown.description}</p>}
     {shown && <dl className="calendar-event-details">

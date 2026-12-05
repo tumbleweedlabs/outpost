@@ -5,6 +5,7 @@ import { apiClient } from '../api/client';
 import { APIError, requireData } from '../api/result';
 import type { components, operations } from '../api/schema';
 import { HighlightedTextView } from '../drive/search';
+import { IconButton } from '../components/ui/icon-button';
 import { addDays, compactTimeRange, formatDate, wallMinutes, type CalendarResource, type CalendarSearch as CalendarLocation, type TimeFormat } from './dates';
 import { calendarColor } from './schedule';
 import { deletePending, usePendingDeletes } from './pending-deletes';
@@ -59,7 +60,7 @@ export function CalendarSearchField({ value, inputRef, open, onChange, onOpen, o
   }
   return (
     <search className="calendar-search-field" aria-label="Calendar events">
-      <Search size={16} aria-hidden="true" />
+      <Search size={16} strokeWidth={1.5} aria-hidden="true" />
       <input ref={inputRef} id="pillar-filter" type="search" name="q" value={value} maxLength={1024}
         placeholder="Search events" aria-label="Search events" autoComplete="off" spellCheck={false}
         aria-controls={open ? 'calendar-search-results' : undefined} aria-expanded={open}
@@ -204,13 +205,10 @@ export function CalendarSearchPanel({ userID, timezone, calendars, query, format
     <section id="calendar-search-results" className="calendar-search-panel" data-side={side} aria-labelledby={title}>
       <header>
         <h2 id={title}>Matching events</h2>
-        <button type="button" className={'icon-button calendar-search-filter-button'} aria-expanded={filtersOpen}
-          aria-label="Filter" title="Filter by calendar or dates" onClick={() => setFiltersOpen((open) => !open)}>
-          <ListFilter size={16} aria-hidden="true" />
-        </button>
-        <button type="button" className="icon-button" aria-label="Close search" title="Close search" onClick={close}>
-          <X size={16} aria-hidden="true" />
-        </button>
+        <IconButton icon={ListFilter} label="Filter by calendar or dates" aria-label="Filter"
+          className="calendar-search-filter-button" aria-expanded={filtersOpen}
+          onClick={() => setFiltersOpen((open) => !open)} />
+        <IconButton icon={X} label="Close search" onClick={close} />
       </header>
       {filtersOpen && <div className="calendar-search-filters">
         <label>Calendar

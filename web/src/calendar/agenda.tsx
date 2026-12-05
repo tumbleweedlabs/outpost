@@ -8,13 +8,13 @@ import { APIError, requireData } from '../api/result';
 import type { components } from '../api/schema';
 import { accountKinds, collectionStatus, hasSyncChanges, SyncChanges } from '../settings/sync-accounts';
 import { SyncNowButton, syncConnectionStatus, useSyncConnections } from '../settings/sync-dav';
-import { PillarLayout } from '../shell/pillar-frame';
+import { PillarLayout, PillarViewSwitcher } from '../shell/pillar-frame';
 import type { Pillar } from '../shell/pillars';
 import { ShellShortcutActions } from '../shell/shortcut-actions';
 import { useShellState } from '../shell/state';
 import { savePreferences } from '../settings/save-preferences';
 import { useShortcuts } from '../shortcuts/use-shortcuts';
-import { configuredShortcuts, shortcutBinding, shortcutLabel, type ShortcutActionId } from '../shortcuts/registry';
+import { configuredShortcuts, shortcutBinding, type ShortcutActionId } from '../shortcuts/registry';
 import {
   addDays, birthdaysCalendar, desktopViews, formatDate, phoneViews, preferredCalendarClock, scheduleEvents, stepDate, visibleDays, wallMinutes,
   type BirthdayOccurrence, type CalendarEvent as Event, type CalendarResource as Calendar, type CalendarSearch, type CalendarView, type ScheduledEvent,
@@ -33,8 +33,9 @@ import { wallTime } from './quick-time';
 import { CalendarSearchField, CalendarSearchPanel, hitKey, type CalendarSearchHit } from './search';
 import { Dialog } from '../components/ui/dialog';
 import { Popover } from '../components/ui/popover';
-import { IconButton } from '../components/ui/icon-button';
+import { IconButton, Tip } from '../components/ui/icon-button';
 import { Sheet } from '../components/ui/sheet';
+import { SidebarSettingsLink } from '../components/ui/sidebar-settings-link';
 import { useNarrowScreen } from './narrow';
 import { Menu, MenuItem, MenuLinkItem, MenuRadioGroup, MenuRadioIndicator, MenuRadioItem, MenuSeparator, MenuTrigger } from '../components/ui/menu';
 import { calendarPalette, nextCalendarColor } from './palette';
@@ -155,11 +156,6 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
   const { data: prefs, isError: preferencesError } = useQuery(preferencesQuery(userID));
   const shortcuts = useMemo(() => configuredShortcuts(prefs?.shortcuts)
     .filter(({ scope }) => scope !== 'Drive'), [prefs?.shortcuts]);
-  // A button's tooltip names its shortcut: "Today (T)".
-  const hint = (label: string, action: ShortcutActionId) => {
-    const binding = shortcutBinding(action, shortcuts);
-    return binding ? `${label} (${shortcutLabel(binding)})` : label;
-  };
   const narrow = useNarrowScreen();
   // A phone opens on the Agenda and shows three days where a desktop shows a week.
   const view: CalendarView = narrow ? (search.view === 'week' ? '3day' : search.view ?? 'agenda')
@@ -765,8 +761,9 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
           <span className="calendar-swatch" style={calendarColor(calendar.color)} aria-hidden="true" />
           <span>{calendar.name}</span>
         </label>
-        <Menu side={narrow ? 'bottom' : 'right'} align={narrow ? 'end' : 'start'} finalFocus={menuFocus} trigger={<MenuTrigger className="icon-button calendar-row-menu" data-calendar={calendar.id} disabled={pending}
-          aria-label={'Options for ' + calendar.name} title={'Options for ' + calendar.name}><Ellipsis size={16} aria-hidden="true" /></MenuTrigger>}>
+        <Menu side={narrow ? 'bottom' : 'right'} align={narrow ? 'end' : 'start'} finalFocus={menuFocus}
+          trigger={<MenuTrigger render={<IconButton icon={Ellipsis} label={'Options for ' + calendar.name}
+            className="calendar-row-menu" data-calendar={calendar.id} disabled={pending} />} />}>
           <MenuItem className="menu-item" onClick={() => opensForm(() => openCalendar(calendar,
             document.querySelector<HTMLElement>(`.calendar-row-menu[data-calendar="${CSS.escape(calendar.id)}"]`)))}>Edit calendar</MenuItem>
           <MenuLinkItem className="menu-item" href={`/api/v1/calendars/${calendar.id}/export`} download>Export events</MenuLinkItem>
@@ -787,13 +784,13 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
 
   // The mini month, the calendar lists and calendar setup: the sidebar on a
   // desktop, a sheet from the month button on a phone.
+  const settingsLink = <SidebarSettingsLink to="/settings/calendar-contacts" label="Calendar settings" testID="calendar-settings-link" />;
   const sidebar = <>
       <MiniMonth {...{ date, today, weekStart }} onDate={(day) => { setCalendarsSheet(false); goToDate(day); }} />
       <div className="calendar-collection">
         <div className="calendar-sidebar-heading">
           <h2>Local calendars</h2>
-          <button type="button" className="icon-button" aria-label="New calendar" disabled={pending}
-            onClick={() => openCalendar('new')}><Plus size={16} aria-hidden="true" /></button>
+          <IconButton icon={Plus} label="New calendar" disabled={pending} onClick={() => openCalendar('new')} />
         </div>
         {calendars.data?.filter((calendar) => !calendar.sync_connection_id).map(calendarRow)}
       </div>
@@ -837,83 +834,96 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
       {preferencesError && <p role="alert">Could not load Calendar preferences.</p>}
       {/* Setup that is not about one calendar: import, sync and preferences. */}
       <Menu side="bottom" align="start" finalFocus={menuFocus} trigger={<MenuTrigger ref={manageButton} className="secondary-button calendar-manage" disabled={pending}>
-        <Settings2 size={16} aria-hidden="true" />Manage calendars</MenuTrigger>}>
+        <Settings2 size={16} strokeWidth={1.5} aria-hidden="true" />Manage calendars</MenuTrigger>}>
         <MenuItem className="menu-item" onClick={() => opensForm(() => { setCalendarsSheet(false); setImportOpen(true); })}>Import events</MenuItem>
         <MenuLinkItem className="menu-item" render={<Link to="/settings/calendar-contacts" />}>Subscriptions and sync</MenuLinkItem>
         <MenuItem className="menu-item" disabled={!prefs} onClick={() => opensForm(() => { setCalendarsSheet(false); setPreferencesOpen(true); })}>Calendar preferences</MenuItem>
       </Menu>
   </>;
 
+  const bar = narrow ? (
+    <div className="pillar-bar-context calendar-toolbar calendar-phone-toolbar">
+      <h2 id="calendar-view-heading" className="sr-only" aria-label={periodTitle(date, view, days) + ', ' + viewNames[view]}>{periodTitle(date, view, days)}</h2>
+      <button type="button" className="calendar-month-button" ref={monthButton} aria-haspopup="dialog"
+        aria-label={formatDate(date, { month: 'long', year: 'numeric' }) + ', show month and calendars'}
+        onClick={() => setCalendarsSheet(true)}>
+        {formatDate(date, { month: 'short', year: 'numeric' })}<ChevronDown size={16} strokeWidth={1.5} aria-hidden="true" />
+      </button>
+      <div className="calendar-period" role="group" aria-label="Calendar period">
+        <IconButton icon={ChevronLeft} label="Previous period" onClick={() => goToDate(stepDate(date, view, -1))} />
+        <button type="button" className="secondary-button" onClick={() => goToDate(today)}>Today</button>
+        <IconButton icon={ChevronRight} label="Next period" onClick={() => goToDate(stepDate(date, view, 1))} />
+      </div>
+      <IconButton icon={CalendarSearchIcon} label="Search events" aria-expanded={phoneSearch || searchOpen} onClick={() => {
+        if (phoneSearch || searchOpen) {
+          setPhoneSearch(false);
+          if (searchOpen) closeSearch();
+          return;
+        }
+        focusSearch.current = true;
+        setPhoneSearch(true);
+      }} />
+      <Menu side="bottom" align="end" trigger={<MenuTrigger className="secondary-button calendar-view-menu" aria-label={'View: ' + viewNames[view]}>
+        {viewNames[view]}<ChevronDown size={16} strokeWidth={1.5} aria-hidden="true" /></MenuTrigger>}>
+        <MenuRadioGroup value={view} onValueChange={(next) => goToView(next as CalendarView)} aria-label="Calendar view">
+          {phoneViews.map((option) => <MenuRadioItem key={option} value={option} className="menu-item" closeOnClick>
+            <span className="menu-check"><MenuRadioIndicator><Check size={14} strokeWidth={1.75} aria-hidden="true" /></MenuRadioIndicator></span>{viewNames[option]}
+          </MenuRadioItem>)}
+        </MenuRadioGroup>
+      </Menu>
+    </div>
+  ) : (
+    <div className="pillar-bar-context calendar-toolbar">
+      <span className="heading-divider" aria-hidden="true" />
+      <div className="calendar-title">
+        <h2 id="calendar-view-heading" aria-label={periodTitle(date, view, days) + ', ' + viewNames[view]}>{periodTitle(date, view, days)}</h2>
+        {/* Times follow the browser's zone unless the User chose another. */}
+        {clock.zone !== browserZone && <span className="calendar-zone-badge" title={zoneLabel(clock.zone)}>
+          <span className="sr-only">Times in {zoneLabel(clock.zone)}: </span><span aria-hidden="true">{zoneAbbreviation(clock.zone)}</span>
+        </span>}
+      </div>
+      <div className="calendar-period" role="group" aria-label="Calendar period">
+        <IconButton icon={ChevronLeft} label="Previous period" shortcut={shortcutBinding('calendar.previous', shortcuts)}
+          onClick={() => goToDate(stepDate(date, view, -1))} />
+        <Tip side="bottom" label="Today" shortcut={shortcutBinding('calendar.today', shortcuts)}>
+          <button type="button" className="secondary-button" onClick={() => goToDate(today)}>Today</button>
+        </Tip>
+        <IconButton icon={ChevronRight} label="Next period" shortcut={shortcutBinding('calendar.next', shortcuts)}
+          onClick={() => goToDate(stepDate(date, view, 1))} />
+      </div>
+      <PillarViewSwitcher
+        label="Calendar view"
+        mode="text"
+        value={view}
+        onChange={(next) => goToView(next)}
+        options={desktopViews.map((option) => ({
+          id: option,
+          label: viewNames[option],
+          shortcut: shortcutBinding(viewShortcuts[option], shortcuts),
+        }))}
+      />
+      <CalendarSearchField value={searchText} inputRef={searchInput} open={searchOpen}
+        onChange={setSearchText} onOpen={() => setSearchOpen(true)} onClose={closeSearch} />
+      <Tip side="bottom" label="New event" shortcut={shortcutBinding('calendar.newEvent', shortcuts)}>
+        <button type="button" className="primary-button calendar-new-event" ref={newEventButton}
+          disabled={!canCreate || pending} onClick={() => openEvent('new')}>
+          <Plus size={16} strokeWidth={1.5} aria-hidden="true" />New event
+        </button>
+      </Tip>
+      {!canCreate && calendars.isSuccess && (
+        <button type="button" className="secondary-button" disabled={pending} onClick={() => openCalendar('new')}>Create calendar</button>
+      )}
+    </div>
+  );
+
   return (
-    <PillarLayout pillar={pillar} sidebar={narrow ? undefined : sidebar}>
+    <PillarLayout pillar={pillar} sidebar={narrow ? undefined : sidebar} sidebarFooter={narrow ? undefined : settingsLink} bar={bar}>
       <section className="work-surface calendar-workspace" aria-labelledby="calendar-view-heading" {...swipeHandlers}>
-        {narrow ? <header className="calendar-toolbar calendar-phone-toolbar">
-          <h2 id="calendar-view-heading" className="sr-only" aria-label={periodTitle(date, view, days) + ', ' + viewNames[view]}>{periodTitle(date, view, days)}</h2>
-          <button type="button" className="calendar-month-button" ref={monthButton} aria-haspopup="dialog"
-            aria-label={formatDate(date, { month: 'long', year: 'numeric' }) + ', show month and calendars'}
-            onClick={() => setCalendarsSheet(true)}>
-            {formatDate(date, { month: 'short', year: 'numeric' })}<ChevronDown size={16} aria-hidden="true" />
-          </button>
-          <div className="calendar-period" role="group" aria-label="Calendar period">
-            <IconButton icon={ChevronLeft} label="Previous period" size={18} onClick={() => goToDate(stepDate(date, view, -1))} />
-            <button type="button" className="secondary-button" onClick={() => goToDate(today)}>Today</button>
-            <IconButton icon={ChevronRight} label="Next period" size={18} onClick={() => goToDate(stepDate(date, view, 1))} />
-          </div>
-          <IconButton icon={CalendarSearchIcon} label="Search events" aria-expanded={phoneSearch || searchOpen} onClick={() => {
-            if (phoneSearch || searchOpen) {
-              setPhoneSearch(false);
-              if (searchOpen) closeSearch();
-              return;
-            }
-            focusSearch.current = true;
-            setPhoneSearch(true);
-          }} />
-          <Menu side="bottom" align="end" trigger={<MenuTrigger className="secondary-button calendar-view-menu" aria-label={'View: ' + viewNames[view]}>
-            {viewNames[view]}<ChevronDown size={16} aria-hidden="true" /></MenuTrigger>}>
-            <MenuRadioGroup value={view} onValueChange={(next) => goToView(next as CalendarView)} aria-label="Calendar view">
-              {phoneViews.map((option) => <MenuRadioItem key={option} value={option} className="menu-item" closeOnClick>
-                <span className="menu-check"><MenuRadioIndicator><Check size={14} aria-hidden="true" /></MenuRadioIndicator></span>{viewNames[option]}
-              </MenuRadioItem>)}
-            </MenuRadioGroup>
-          </Menu>
-          {(phoneSearch || searchOpen) && <CalendarSearchField value={searchText} inputRef={searchInput} open={searchOpen}
-            onChange={setSearchText} onOpen={() => setSearchOpen(true)} onClose={closeSearch} />}
-          {!canCreate && calendars.isSuccess && (
-            <button type="button" className="secondary-button" disabled={pending} onClick={() => openCalendar('new')}>Create calendar</button>
-          )}
-        </header> : <header className="calendar-toolbar">
-          <div className="calendar-title">
-            <h2 id="calendar-view-heading" aria-label={periodTitle(date, view, days) + ', ' + viewNames[view]}>{periodTitle(date, view, days)}</h2>
-            {/* Times follow the browser's zone unless the User chose another. */}
-            {clock.zone !== browserZone && <span className="calendar-zone-badge" title={zoneLabel(clock.zone)}>
-              <span className="sr-only">Times in {zoneLabel(clock.zone)}: </span><span aria-hidden="true">{zoneAbbreviation(clock.zone)}</span>
-            </span>}
-          </div>
-          <div className="calendar-period" role="group" aria-label="Calendar period">
-            <button type="button" className="icon-button" aria-label="Previous period" title={hint('Previous period', 'calendar.previous')}
-              onClick={() => goToDate(stepDate(date, view, -1))}>
-              <ChevronLeft size={18} aria-hidden="true" />
-            </button>
-            <button type="button" className="secondary-button" title={hint('Today', 'calendar.today')} onClick={() => goToDate(today)}>Today</button>
-            <button type="button" className="icon-button" aria-label="Next period" title={hint('Next period', 'calendar.next')}
-              onClick={() => goToDate(stepDate(date, view, 1))}>
-              <ChevronRight size={18} aria-hidden="true" />
-            </button>
-          </div>
-          <div className="calendar-views" role="group" aria-label="Calendar view">
-            {desktopViews.map((option) => (
-              <button key={option} type="button" aria-pressed={view === option}
-                title={hint(viewNames[option], viewShortcuts[option])} onClick={() => goToView(option)}>{viewNames[option]}</button>
-            ))}
-          </div>
-          <CalendarSearchField value={searchText} inputRef={searchInput} open={searchOpen}
-            onChange={setSearchText} onOpen={() => setSearchOpen(true)} onClose={closeSearch} />
-          <button type="button" className="primary-button calendar-new-event" ref={newEventButton} title={hint('New event', 'calendar.newEvent')}
-            disabled={!canCreate || pending} onClick={() => openEvent('new')}><Plus size={16} aria-hidden="true" />New event</button>
-          {!canCreate && calendars.isSuccess && (
-            <button type="button" className="secondary-button" disabled={pending} onClick={() => openCalendar('new')}>Create calendar</button>
-          )}
-        </header>}
+        {narrow && (phoneSearch || searchOpen) && <CalendarSearchField value={searchText} inputRef={searchInput} open={searchOpen}
+          onChange={setSearchText} onOpen={() => setSearchOpen(true)} onClose={closeSearch} />}
+        {narrow && !canCreate && calendars.isSuccess && (
+          <button type="button" className="secondary-button" disabled={pending} onClick={() => openCalendar('new')}>Create calendar</button>
+        )}
         <p className="sr-only" aria-live="polite">{rangeLabel(date, view, days)}</p>
         {(calendars.isError || events.isError) && <p role="alert">Could not load Calendar.</p>}
         {events.data?.incomplete && <p role="status">Some imported series may be incomplete or show approximate times in this period.</p>}
@@ -978,6 +988,7 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
           <div className="calendar-sheet">
             {clock.zone !== browserZone && <p className="text-xs">Times in {zoneLabel(clock.zone)}</p>}
             {sidebar}
+            <div className="sidebar-settings-footer">{settingsLink}</div>
           </div>
         </Sheet>}
         {narrow && <button type="button" className="primary-button calendar-fab" ref={newEventButton} aria-label="New event"
