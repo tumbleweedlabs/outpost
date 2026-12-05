@@ -157,7 +157,7 @@
   }
 
   .notes-folders-pane {
-    @apply grid content-start gap-3;
+    @apply grid content-start gap-2;
   }
 
   .notes-pane-note {
@@ -167,7 +167,7 @@
   }
 
   .notes-pane-heading {
-    @apply mt-3 mb-1 px-1.5 text-xs font-semibold;
+    @apply mt-2 mb-0.5 px-1.5 text-xs font-semibold;
     color: var(--text-muted);
   }
 
@@ -182,22 +182,26 @@
   }
 
   .notes-branch {
-    margin-inline-start: 0.75rem;
+    margin-inline-start: 0.5rem;
   }
 
-  .notes-folder-row {
+  .notes-tree-row {
     @apply relative flex min-w-0 items-center rounded-md;
     color: var(--text-secondary);
   }
 
-  .notes-folder-row[aria-current="true"] {
+  .notes-tree-row[aria-current="true"] {
     background: var(--selection-bg);
     color: var(--accent-text);
   }
 
   /* The ⋯ sits over the count, so every level's count lines up in one column. */
   .notes-folder-menu {
-    @apply absolute size-7;
+    @apply absolute p-0;
+    inline-size: 1.625rem;
+    block-size: 1.625rem;
+    min-inline-size: 1.625rem;
+    min-block-size: 1.625rem;
     inset-inline-end: 0;
     color: var(--text-muted);
   }
@@ -205,17 +209,17 @@
   /* With a mouse, a folder's ⋯ waits for hover or focus and then covers the
      count. Touch and phones keep it visible, and every row keeps room for it. */
   @media (hover: hover) and (width >= 768px) {
-    .notes-folder-row:not(:hover, :focus-within) .notes-folder-menu:not([data-popup-open]) {
+    .notes-tree-row:not(:hover, :focus-within) .notes-folder-menu:not([data-popup-open]) {
       opacity: 0;
     }
 
-    .notes-folder-row[data-menu]:is(:hover, :focus-within, :has([data-popup-open])) .notes-count {
+    .notes-tree-row[data-menu]:is(:hover, :focus-within, :has([data-popup-open])) .notes-count {
       visibility: hidden;
     }
   }
 
   @media (hover: none), (width < 768px) {
-    .notes-folder-row .notes-folder-button {
+    .notes-tree-row .notes-folder-button {
       padding-inline-end: 1.875rem;
     }
   }
@@ -239,7 +243,9 @@
 
   .notes-folder-button,
   .notes-new-folder {
-    @apply flex min-h-8 min-w-0 flex-1 items-center gap-1.5 rounded-md py-1 pe-1.5 text-start text-sm;
+    @apply flex min-w-0 flex-1 items-center gap-1.5 rounded-md pe-1.5 text-start text-sm;
+    min-block-size: 1.6875rem;
+    padding-block: 0.1875rem;
     color: inherit;
   }
 
@@ -262,7 +268,7 @@
     color: var(--text-muted);
   }
 
-  .notes-folder-row[aria-current="true"] svg {
+  .notes-tree-row[aria-current="true"] svg {
     color: currentColor;
   }
 
@@ -273,7 +279,7 @@
   }
 
   @media (hover: hover) {
-    .notes-folder-row:not([aria-current="true"]):hover,
+    .notes-tree-row:not([aria-current="true"]):hover,
     .notes-new-folder:hover {
       background: var(--bg-hover);
       color: var(--text-primary);
@@ -299,10 +305,31 @@
   }
 
   .notes-new-folder-form input {
-    @apply min-h-8 w-full min-w-0 rounded-md px-2;
+    @apply w-full min-w-0 rounded-md px-2;
+    min-block-size: 1.75rem;
     background: var(--bg-canvas);
     border: 1px solid var(--accent-text);
     color: var(--text-primary);
+  }
+
+  @media (pointer: coarse) {
+    .notes-folder-button,
+    .notes-new-folder,
+    .notes-new-folder-form input {
+      min-block-size: var(--control-size);
+    }
+
+    .notes-folder-disclosure,
+    .notes-folder-menu {
+      inline-size: var(--control-size);
+      block-size: var(--control-size);
+      min-inline-size: var(--control-size);
+      min-block-size: var(--control-size);
+    }
+
+    .notes-tree-row[data-menu] .notes-folder-button {
+      padding-inline-end: calc(var(--control-size) + 0.25rem);
+    }
   }
 
   .notes-new-folder-form input[aria-invalid="true"] {
@@ -573,10 +600,6 @@
   .notes-preview {
     @apply min-w-0 truncate;
     color: var(--text-secondary);
-  }
-
-  .notes-preview[data-empty] {
-    color: var(--text-muted);
   }
 
   .notes-list-groups[data-layout="comfortable"] .notes-list-meta {
@@ -937,7 +960,9 @@
 
   /* Tags opens with the same chevron as a folder. */
   .notes-tag-browser > summary {
-    @apply flex min-h-8 cursor-pointer items-center rounded-md pe-1.5 text-sm;
+    @apply flex cursor-pointer items-center rounded-md pe-1.5 text-sm;
+    min-block-size: 1.6875rem;
+    padding-block: 0.1875rem;
     list-style: none;
     color: var(--text-secondary);
   }
@@ -949,6 +974,17 @@
   .notes-tag-chevron {
     @apply grid size-6 shrink-0 place-items-center;
     color: var(--text-muted);
+  }
+
+  @media (pointer: coarse) {
+    .notes-tag-browser > summary {
+      min-block-size: var(--control-size);
+    }
+
+    .notes-tag-chevron {
+      inline-size: var(--control-size);
+      block-size: var(--control-size);
+    }
   }
 
   .notes-tag-browser[open] .notes-tag-chevron svg {
@@ -1552,14 +1588,14 @@
   }
 
   .notes-editor-host .outpost-cm-raw .cm-gutters {
-    background: var(--bg-subtle);
-    color: var(--text-muted);
-    border-inline-end: 1px solid var(--border-hairline);
+    background: transparent;
+    color: color-mix(in srgb, var(--text-muted) 65%, transparent);
+    border: 0;
   }
 
   .notes-editor-host .outpost-cm-raw .cm-activeLineGutter {
-    background: var(--bg-hover);
-    color: var(--text-primary);
+    background: transparent;
+    color: var(--text-secondary);
   }
 
   /* Native modal discard-confirmation dialog */

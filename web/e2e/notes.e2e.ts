@@ -1,7 +1,7 @@
 import { mkdir, readFile, readdir, rename, rm, utimes, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { Frame } from '@playwright/test';
-import { admin, expect, openUserMenu, post, regularUser, test } from './instance';
+import { admin, expect, openUserMenu, post, regularUser, setPreferences, test } from './instance';
 import type { components } from '../src/api/schema';
 
 test.describe('Notes and standalone Drive Markdown', () => {
@@ -1592,5 +1592,130 @@ test.describe('Notes and standalone Drive Markdown', () => {
     const emptyBar = (await page.locator('.notes-empty-bar').boundingBox())!;
     expect(Math.round(emptyBar.height)).toBe(44);
     expect(Math.abs(emptyBar.y - sidebarBar.y)).toBeLessThanOrEqual(1);
+  });
+
+  test('renders a transparent Raw gutter in light and dark themes, first-block previews, and compact desktop folder rows with coarse touch targets', async ({ page, browser, context, origin, dataDir }) => {
+    const root = join(dataDir, 'storage', 'users', 'drive-smoke', 'Notes');
+    const polish = join(root, 'Polish');
+    const nested = join(polish, 'Nested');
+    await mkdir(nested, { recursive: true });
+    await writeFile(join(polish, 'HeadingNote.md'), '---\ntags: [work]\n---\n\n# HeadingNote\n\n## Kickoff Milestones\n\nLater paragraph.\n');
+    await writeFile(join(polish, 'ChecklistNote.md'), '# ChecklistNote\n\n- [ ] Ship v1\n- [x] Write docs\n');
+    await writeFile(join(polish, 'ListNote.md'), '- Apples\n- Bananas\n');
+    await writeFile(join(polish, 'EmptyNote.md'), '');
+    await writeFile(join(polish, 'TitleOnly.md'), '---\ntags: [draft]\n---\n\n# TitleOnly\n');
+    await writeFile(join(nested, 'ChildNote.md'), '# ChildNote\n\nFirst line\nSecond line\nThird line\n');
+    await post(context, origin, '/auth/login', { identifier: admin.email, password: admin.password });
+    await post(context, origin, '/drive/rescan');
+
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto('/notes');
+    const tree = page.getByRole('navigation', { name: 'Note Folders' });
+    const list = page.getByRole('navigation', { name: 'Notes list' });
+
+    // Select Polish (which also expands it) once the initial note view settles so Nested is visible.
+    await expect(page.getByTestId('note-editor-pane')).toBeVisible();
+    await tree.getByRole('button', { name: 'Polish', exact: true }).click();
+    await expect(tree.getByRole('button', { name: 'Nested', exact: true })).toBeVisible();
+
+    // 1. Desktop folder tree rows measure 26–28px tall with tighter nesting indent.
+    const polishRow = tree.locator('.notes-tree-row', { has: page.getByRole('button', { name: 'Polish', exact: true }) });
+    const nestedRow = tree.locator('.notes-tree-row', { has: page.getByRole('button', { name: 'Nested', exact: true }) });
+    const allNotesRow = tree.locator('.notes-tree-row', { has: page.getByRole('button', { name: /^All notes/ }) });
+    for (const row of [allNotesRow, polishRow, nestedRow]) {
+      const box = (await row.boundingBox())!;
+      expect(box.height).toBeGreaterThanOrEqual(26);
+      expect(box.height).toBeLessThanOrEqual(28);
+    }
+    const polishBox = (await polishRow.boundingBox())!;
+    const nestedBox = (await nestedRow.boundingBox())!;
+    const indent = nestedBox.x - polishBox.x;
+    expect(indent).toBeGreaterThanOrEqual(6);
+    expect(indent).toBeLessThanOrEqual(10);
+    const menuBox = (await polishRow.locator('.notes-folder-menu').boundingBox())!;
+    expect(menuBox.height).toBeLessThanOrEqual(28);
+
+    // 2. First-block previews for headings, checklists, and lists; no placeholder for empty notes.
+    const rowNamed = (title: string) => list.getByRole('listitem').filter({ has: page.locator('.notes-list-title', { hasText: new RegExp(`^${title}$`) }) });
+    await expect(rowNamed('HeadingNote').locator('.notes-preview')).toHaveText('Kickoff Milestones');
+    await expect(rowNamed('ChecklistNote').locator('.notes-preview')).toHaveText('Ship v1 · Write docs');
+    await expect(rowNamed('ListNote').locator('.notes-preview')).toHaveText('Apples · Bananas');
+    await expect(rowNamed('EmptyNote').locator('.notes-preview')).toHaveCount(0);
+    await expect(rowNamed('EmptyNote')).not.toContainText('No additional text');
+    await expect(rowNamed('TitleOnly').locator('.notes-preview')).toHaveCount(0);
+    await expect(rowNamed('TitleOnly')).not.toContainText('No additional text');
+
+    // 3. Raw editor line-number gutter has no contrasting vertical background band in light and dark themes.
+    await rowNamed('HeadingNote').getByRole('link').click();
+    await expect(page.getByTestId('note-path')).toHaveText('Notes/Polish/HeadingNote.md');
+    await page.getByRole('button', { name: 'Raw', exact: true }).click();
+    await expect(page.getByTestId('markdown-editor')).toHaveAttribute('data-mode', 'raw');
+    const gutters = page.locator('.outpost-cm-raw .cm-gutters');
+    await expect(gutters).toBeVisible();
+    await expect(gutters.locator('.cm-lineNumbers .cm-gutterElement', { hasText: /^1$/ })).toBeVisible();
+
+    const readGutterStyle = () => gutters.evaluate((el) => {
+      const style = getComputedStyle(el);
+      const editorStyle = getComputedStyle(el.closest('.cm-editor')!);
+      const active = el.querySelector('.cm-activeLineGutter');
+      return {
+        backgroundColor: style.backgroundColor,
+        borderRightWidth: style.borderRightWidth,
+        color: style.color,
+        textColor: editorStyle.color,
+        activeBackground: active ? getComputedStyle(active).backgroundColor : null,
+      };
+    });
+
+    await setPreferences(context, origin, { mode: 'light' });
+    await page.reload();
+    await page.getByRole('button', { name: 'Raw', exact: true }).click();
+    await expect(page.locator('html')).toHaveAttribute('data-mode', 'light');
+    await expect(gutters).toBeVisible();
+    const lightGutter = await readGutterStyle();
+    expect(lightGutter.backgroundColor).toBe('rgba(0, 0, 0, 0)');
+    expect(lightGutter.borderRightWidth).toBe('0px');
+    expect(lightGutter.color).not.toBe(lightGutter.textColor);
+    if (lightGutter.activeBackground) expect(lightGutter.activeBackground).toBe('rgba(0, 0, 0, 0)');
+
+    await setPreferences(context, origin, { mode: 'dark' });
+    await page.reload();
+    await page.getByRole('button', { name: 'Raw', exact: true }).click();
+    await expect(page.locator('html')).toHaveAttribute('data-mode', 'dark');
+    await expect(gutters).toBeVisible();
+    const darkGutter = await readGutterStyle();
+    expect(darkGutter.backgroundColor).toBe('rgba(0, 0, 0, 0)');
+    expect(darkGutter.borderRightWidth).toBe('0px');
+    expect(darkGutter.color).not.toBe(darkGutter.textColor);
+    expect(darkGutter.color).not.toBe(lightGutter.color);
+    if (darkGutter.activeBackground) expect(darkGutter.activeBackground).toBe('rgba(0, 0, 0, 0)');
+
+    // 4. Coarse touch pointers preserve >= 44px folder tree hit targets even at desktop width.
+    const touchContext = await browser.newContext({
+      baseURL: origin,
+      serviceWorkers: 'block',
+      viewport: { width: 1280, height: 800 },
+      hasTouch: true,
+    });
+    try {
+      await post(touchContext, origin, '/auth/login', { identifier: admin.email, password: admin.password });
+      const touchPage = await touchContext.newPage();
+      await touchPage.goto('/notes');
+      expect(await touchPage.evaluate(() => window.matchMedia('(pointer: coarse)').matches)).toBe(true);
+      const touchTree = touchPage.getByRole('navigation', { name: 'Note Folders' });
+      const touchPolishButton = touchTree.getByRole('button', { name: 'Polish', exact: true });
+      const touchDisclosure = touchTree.getByRole('button', { name: /^(Expand|Collapse) Polish$/ });
+      const touchMenu = touchTree.getByRole('button', { name: 'Actions for folder Polish', exact: true });
+      const touchNewFolder = touchPage.getByRole('button', { name: 'New folder', exact: true });
+      await expect(touchPolishButton).toBeVisible();
+      expect((await touchPolishButton.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+      expect((await touchNewFolder.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+      const disclosureBox = (await touchDisclosure.boundingBox())!;
+      expect(Math.min(disclosureBox.width, disclosureBox.height)).toBeGreaterThanOrEqual(44);
+      const touchMenuBox = (await touchMenu.boundingBox())!;
+      expect(Math.min(touchMenuBox.width, touchMenuBox.height)).toBeGreaterThanOrEqual(44);
+    } finally {
+      await touchContext.close();
+    }
   });
 });
