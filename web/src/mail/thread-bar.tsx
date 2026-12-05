@@ -17,11 +17,17 @@ import {
   XCircle,
   type LucideIcon,
 } from 'lucide-react';
-import type { ReactNode } from 'react';
+import { Fragment, useCallback, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { IconButton } from '../components/ui/icon-button';
 import { Menu, MenuItem, MenuSeparator, MenuTrigger } from '../components/ui/menu';
 import { replyTarget, useReplyStarter, type ReplySource } from './compose/reply';
 import type { ShortcutActionId } from '../shortcuts/registry';
+import {
+  computeThreadBarLayout,
+  type ThreadBarGroup,
+  type ThreadBarLayoutResult,
+  type ThreadBarMeasureItem,
+} from './thread-bar-overflow';
 import type { MailMessageAction } from './triage-api';
 import './thread-bar.css';
 
@@ -61,12 +67,40 @@ const notSpamSlot: Slot = { action: 'not_spam', label: 'Not spam', icon: ShieldC
 const trashSlot: Slot = { action: 'trash', label: 'Trash', icon: Trash2 };
 const deleteSlot: Slot = { action: 'delete', label: 'Delete forever', icon: XCircle, tone: 'danger' };
 
+const groupLabels: Record<ThreadBarGroup, string> = {
+  move: 'Move',
+  mark: 'Mark',
+  secondary: 'Other',
+};
+
+type DesktopActionID =
+  | 'primary'
+  | 'trash'
+  | 'move'
+  | 'snooze'
+  | 'flag'
+  | 'toggle_read'
+  | 'spam'
+  | 'delete_secondary'
+  | 'print'
+  | 'view_source';
+
+interface DesktopAction {
+  id: DesktopActionID;
+  group: ThreadBarGroup;
+  labelled?: boolean;
+  renderInline: () => ReactNode;
+  renderMenuItem: () => ReactNode;
+}
+
 /**
  * One row of icon buttons for the open conversation, or for the checked rows:
- * Archive, Trash, Move | Snooze, Flag, Mark read | More. Each button keeps its
- * place in every folder, so a run of clicks never lands on the wrong one: in
- * Spam the first button is Not spam, and in Trash the second is Delete
- * forever. Archive, Trash and Move show their names when the bar has room.
+ * Archive, Trash, Move | Snooze, Flag, Mark read | Spam, Print, View source.
+ * Each button keeps its place in every folder, so a run of clicks never lands
+ * on the wrong one: in Spam the first button is Not spam, and in Trash the
+ * second is Delete forever. As the reader pane narrows, primary labels fold
+ * away first and lower-priority actions move into `⋯` ("More actions") so no
+ * control ever wraps or clips.
  */
 export function MailThreadBar(props: MailThreadBarProps) {
   return props.phone ? <MailPhoneBar {...props} phone={props.phone} /> : <MailDesktopBar {...props} />;
@@ -86,11 +120,21 @@ function MailDesktopBar({
   onViewSource,
   onPrint,
 }: MailThreadBarProps) {
+  const barRef = useRef<HTMLDivElement>(null);
+  const measureRef = useRef<HTMLDivElement>(null);
+  const snoozeHostRef = useRef<HTMLSpanElement>(null);
+
   const first = available.has('not_spam') ? notSpamSlot : archiveSlot;
   const second = !available.has('trash') && available.has('delete') ? deleteSlot : trashSlot;
-  const more: Slot[] = [];
-  if (available.has('spam')) more.push({ action: 'spam', label: 'Spam', icon: ShieldAlert });
-  if (second !== deleteSlot && available.has('delete')) more.push(deleteSlot);
+  const hasSpam = available.has('spam');
+  const hasSecondaryDelete = second !== deleteSlot && available.has('delete');
+
+  const openSnoozeFromOverflow = useCallback(() => {
+    const trigger = snoozeHostRef.current?.querySelector<HTMLButtonElement>('button');
+    if (!trigger) return;
+    // Wait a frame so Base UI finishes dismissing the overflow menu before the native popover opens.
+    requestAnimationFrame(() => trigger.click());
+  }, []);
 
   const slotButton = (slot: Slot, shortcut: ShortcutActionId | undefined, className?: string) => {
     const enabled = available.has(slot.action);
@@ -107,26 +151,86 @@ function MailDesktopBar({
     );
   };
 
-  return (
-    <div className="mail-thread-bar" role="toolbar" aria-label={label} data-testid="mail-thread-bar">
-      <div className="mail-thread-bar-group" role="group" aria-label="Move">
-        {slotButton(first, first === archiveSlot ? 'mail.archive' : undefined, 'mail-bar-labelled')}
-        {slotButton(second, second === trashSlot ? 'mail.trash' : undefined, 'mail-bar-labelled')}
-        {onMove && (
-          <IconButton
-            icon={FolderInput}
-            label="Move"
-            aria-label="Move to folder"
-            shortcut={shortcuts['mail.move']}
-            className="mail-bar-labelled"
-            aria-disabled={pending || undefined}
-            onClick={() => !pending && onMove()}
-          />
-        )}
-      </div>
-      <span className="mail-thread-bar-sep" role="separator" aria-orientation="vertical" />
-      <div className="mail-thread-bar-group" role="group" aria-label="Mark">
-        {snooze ?? <IconButton icon={Clock} label="Snooze" aria-disabled="true" />}
+  const slotMenuItem = (slot: Slot) => {
+    const enabled = available.has(slot.action);
+    return (
+      <MenuItem
+        key={slot.action}
+        className="menu-item"
+        data-danger={slot.tone === 'danger' ? 'true' : undefined}
+        disabled={!enabled || pending}
+        onClick={() => enabled && !pending && onAction(slot.action)}
+      >
+        <slot.icon size={16} strokeWidth={1.5} aria-hidden="true" />
+        {slot.label}
+      </MenuItem>
+    );
+  };
+
+  // Fixed priority order: highest-frequency triage actions first, diagnostic
+  // and infrequent actions last so they collapse into `⋯` first.
+  const actions: DesktopAction[] = [
+    {
+      id: 'primary',
+      group: 'move',
+      labelled: true,
+      renderInline: () => slotButton(first, first === archiveSlot ? 'mail.archive' : undefined, 'mail-bar-labelled'),
+      renderMenuItem: () => slotMenuItem(first),
+    },
+    {
+      id: 'trash',
+      group: 'move',
+      labelled: true,
+      renderInline: () => slotButton(second, second === trashSlot ? 'mail.trash' : undefined, 'mail-bar-labelled'),
+      renderMenuItem: () => slotMenuItem(second),
+    },
+  ];
+
+  if (onMove) {
+    actions.push({
+      id: 'move',
+      group: 'move',
+      labelled: true,
+      renderInline: () => (
+        <IconButton
+          icon={FolderInput}
+          label="Move"
+          aria-label="Move to folder"
+          shortcut={shortcuts['mail.move']}
+          className="mail-bar-labelled"
+          aria-disabled={pending || undefined}
+          onClick={() => !pending && onMove()}
+        />
+      ),
+      renderMenuItem: () => (
+        <MenuItem key="move" className="menu-item" disabled={pending} onClick={onMove}>
+          <FolderInput size={16} strokeWidth={1.5} aria-hidden="true" />
+          Move to folder
+        </MenuItem>
+      ),
+    });
+  }
+
+  actions.push(
+    {
+      id: 'snooze',
+      group: 'mark',
+      renderInline: () => (
+        <span ref={snoozeHostRef} className="mail-thread-bar-snooze-slot">
+          {snooze ?? <IconButton icon={Clock} label="Snooze" aria-disabled="true" />}
+        </span>
+      ),
+      renderMenuItem: () => (
+        <MenuItem key="snooze" className="menu-item" disabled={!snooze || pending} onClick={openSnoozeFromOverflow}>
+          <Clock size={16} strokeWidth={1.5} aria-hidden="true" />
+          Snooze
+        </MenuItem>
+      ),
+    },
+    {
+      id: 'flag',
+      group: 'mark',
+      renderInline: () => (
         <IconButton
           icon={Flag}
           label="Flag"
@@ -135,44 +239,250 @@ function MailDesktopBar({
           className="mail-bar-flag"
           onClick={() => onAction(flagged ? 'unflag' : 'flag')}
         />
+      ),
+      renderMenuItem: () => (
+        <MenuItem key="flag" className="menu-item" disabled={pending} onClick={() => onAction(flagged ? 'unflag' : 'flag')}>
+          <Flag size={16} strokeWidth={1.5} aria-hidden="true" />
+          {flagged ? 'Unflag' : 'Flag'}
+        </MenuItem>
+      ),
+    },
+    {
+      id: 'toggle_read',
+      group: 'mark',
+      renderInline: () => (
         <IconButton
           icon={unread ? MailCheck : MailOpen}
           label={unread ? 'Mark read' : 'Mark unread'}
           shortcut={shortcuts['mail.toggleRead']}
           onClick={onToggleRead}
         />
+      ),
+      renderMenuItem: () => (
+        <MenuItem key="toggle_read" className="menu-item" onClick={onToggleRead}>
+          {unread ? <MailCheck size={16} strokeWidth={1.5} aria-hidden="true" /> : <MailOpen size={16} strokeWidth={1.5} aria-hidden="true" />}
+          {unread ? 'Mark read' : 'Mark unread'}
+        </MenuItem>
+      ),
+    },
+  );
+
+  if (hasSpam) {
+    const spamSlot: Slot = { action: 'spam', label: 'Spam', icon: ShieldAlert };
+    actions.push({
+      id: 'spam',
+      group: 'secondary',
+      renderInline: () => slotButton(spamSlot, undefined),
+      renderMenuItem: () => slotMenuItem(spamSlot),
+    });
+  }
+
+  if (hasSecondaryDelete) {
+    actions.push({
+      id: 'delete_secondary',
+      group: 'secondary',
+      renderInline: () => slotButton(deleteSlot, undefined),
+      renderMenuItem: () => slotMenuItem(deleteSlot),
+    });
+  }
+
+  if (onPrint) {
+    actions.push({
+      id: 'print',
+      group: 'secondary',
+      renderInline: () => <IconButton icon={Printer} label="Print" onClick={onPrint} />,
+      renderMenuItem: () => (
+        <MenuItem key="print" className="menu-item" onClick={onPrint}>
+          <Printer size={16} strokeWidth={1.5} aria-hidden="true" />
+          Print
+        </MenuItem>
+      ),
+    });
+  }
+
+  if (onViewSource) {
+    actions.push({
+      id: 'view_source',
+      group: 'secondary',
+      renderInline: () => <IconButton icon={Code2} label="View source" onClick={onViewSource} />,
+      renderMenuItem: () => (
+        <MenuItem key="view_source" className="menu-item" onClick={onViewSource}>
+          <Code2 size={16} strokeWidth={1.5} aria-hidden="true" />
+          View source
+        </MenuItem>
+      ),
+    });
+  }
+
+  const actionSpec = useMemo(
+    () => actions.map((action) => ({ id: action.id, group: action.group, labelled: Boolean(action.labelled) })),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [first.label, second.label, Boolean(onMove), hasSpam, hasSecondaryDelete, Boolean(onPrint), Boolean(onViewSource)],
+  );
+
+  const [layout, setLayout] = useState<ThreadBarLayoutResult>(() => ({
+    inlineCount: actions.length,
+    showLabels: false,
+    separatorBeforeOverflow: false,
+  }));
+
+  const measure = useCallback(() => {
+    const barEl = barRef.current;
+    const probeEl = measureRef.current;
+    if (!barEl || !probeEl) return;
+
+    const availableWidth = Math.floor(barEl.getBoundingClientRect().width);
+    if (availableWidth <= 0) return;
+
+    const controlEl = probeEl.querySelector<HTMLElement>('[data-probe="control"]');
+    const sepEl = probeEl.querySelector<HTMLElement>('[data-probe="sep"]');
+    const controlWidth = Math.ceil(controlEl?.getBoundingClientRect().width || 32);
+
+    let separatorWidth = 9;
+    if (sepEl) {
+      const sepStyle = getComputedStyle(sepEl);
+      const ml = parseFloat(sepStyle.marginLeft) || 0;
+      const mr = parseFloat(sepStyle.marginRight) || 0;
+      separatorWidth = Math.ceil(sepEl.getBoundingClientRect().width + ml + mr);
+    }
+
+    const barStyle = getComputedStyle(barEl);
+    const gap = Math.ceil(parseFloat(barStyle.columnGap || barStyle.gap) || 4);
+
+    const measureItems: ThreadBarMeasureItem[] = actionSpec.map((item) => {
+      let labelledWidth: number | undefined;
+      if (item.labelled) {
+        const el = probeEl.querySelector<HTMLElement>(`[data-probe="${item.id}"]`);
+        const measured = el ? Math.ceil(el.getBoundingClientRect().width) : 0;
+        if (measured > 0) labelledWidth = measured;
+      }
+      return {
+        id: item.id,
+        group: item.group,
+        compactWidth: controlWidth,
+        labelledWidth,
+      };
+    });
+
+    const next = computeThreadBarLayout(measureItems, {
+      availableWidth,
+      overflowButtonWidth: controlWidth,
+      gap,
+      separatorWidth,
+    });
+
+    setLayout((prev) =>
+      prev.inlineCount === next.inlineCount &&
+      prev.showLabels === next.showLabels &&
+      prev.separatorBeforeOverflow === next.separatorBeforeOverflow
+        ? prev
+        : next,
+    );
+  }, [actionSpec]);
+
+  useLayoutEffect(() => {
+    measure();
+    const barEl = barRef.current;
+    const probeEl = measureRef.current;
+    if (!barEl || typeof ResizeObserver === 'undefined') return;
+
+    const observer = new ResizeObserver(measure);
+    observer.observe(barEl);
+    if (probeEl) observer.observe(probeEl);
+
+    let cancelled = false;
+    void document.fonts?.ready.then(() => {
+      if (!cancelled) measure();
+    });
+
+    return () => {
+      cancelled = true;
+      observer.disconnect();
+    };
+  }, [measure]);
+
+  const inlineCount = Math.min(layout.inlineCount, actions.length);
+  const inlineActions = actions.slice(0, inlineCount);
+  const overflowActions = actions.slice(inlineCount);
+  const snoozeInline = inlineActions.some((action) => action.id === 'snooze');
+
+  const inlineGroups: { group: ThreadBarGroup; items: DesktopAction[] }[] = [];
+  for (const action of inlineActions) {
+    const last = inlineGroups[inlineGroups.length - 1];
+    if (last && last.group === action.group) {
+      last.items.push(action);
+    } else {
+      inlineGroups.push({ group: action.group, items: [action] });
+    }
+  }
+
+  return (
+    <div
+      ref={barRef}
+      className="mail-thread-bar"
+      role="toolbar"
+      aria-label={label}
+      data-testid="mail-thread-bar"
+      data-labelled={layout.showLabels ? 'true' : undefined}
+      data-overflow-count={overflowActions.length}
+    >
+      {/* Hidden intrinsic-size probe used to measure exact live button/separator widths. */}
+      <div ref={measureRef} className="mail-thread-bar-measure" aria-hidden="true">
+        <span data-probe="control" className="ui-icon-button">
+          <Ellipsis size={16} strokeWidth={1.5} />
+        </span>
+        <span data-probe="sep" className="mail-thread-bar-sep" />
+        <span data-probe="primary" className="ui-icon-button mail-bar-labelled">
+          <first.icon size={16} strokeWidth={1.5} />
+          <span className="ui-icon-button-label">{first.label}</span>
+        </span>
+        <span data-probe="trash" className="ui-icon-button mail-bar-labelled">
+          <second.icon size={16} strokeWidth={1.5} />
+          <span className="ui-icon-button-label">{second.label}</span>
+        </span>
+        {onMove && (
+          <span data-probe="move" className="ui-icon-button mail-bar-labelled">
+            <FolderInput size={16} strokeWidth={1.5} />
+            <span className="ui-icon-button-label">Move</span>
+          </span>
+        )}
       </div>
-      {(more.length > 0 || onViewSource || onPrint) && (
+
+      {inlineGroups.map((section, index) => (
+        <Fragment key={section.group}>
+          {index > 0 && <span className="mail-thread-bar-sep" role="separator" aria-orientation="vertical" />}
+          <div className="mail-thread-bar-group" role="group" aria-label={groupLabels[section.group]}>
+            {section.items.map((action) => (
+              <Fragment key={action.id}>{action.renderInline()}</Fragment>
+            ))}
+          </div>
+        </Fragment>
+      ))}
+
+      {/* Keep SnoozeMenu mounted when Snooze folds into overflow so its popover, dialog, and B shortcut stay live. */}
+      {!snoozeInline && snooze && (
+        <span ref={snoozeHostRef} className="mail-thread-bar-snooze-parked">
+          {snooze}
+        </span>
+      )}
+
+      {overflowActions.length > 0 && (
         <>
-          <span className="mail-thread-bar-sep" role="separator" aria-orientation="vertical" />
+          {layout.separatorBeforeOverflow && (
+            <span className="mail-thread-bar-sep" role="separator" aria-orientation="vertical" />
+          )}
           <Menu
             side="bottom"
             trigger={<MenuTrigger render={<IconButton icon={Ellipsis} label="More actions" />} />}
           >
-            {more.map((slot) => (
-              <MenuItem
-                key={slot.action}
-                className="menu-item"
-                data-danger={slot.tone === 'danger' ? 'true' : undefined}
-                disabled={pending}
-                onClick={() => onAction(slot.action)}
-              >
-                <slot.icon size={16} strokeWidth={1.5} aria-hidden="true" />
-                {slot.label}
-              </MenuItem>
+            {overflowActions.map((action, index) => (
+              <Fragment key={action.id}>
+                {index > 0 && overflowActions[index - 1]!.group !== action.group && (
+                  <MenuSeparator className="menu-separator" />
+                )}
+                {action.renderMenuItem()}
+              </Fragment>
             ))}
-            {onViewSource && (
-              <MenuItem className="menu-item" onClick={onViewSource}>
-                <Code2 size={16} strokeWidth={1.5} aria-hidden="true" />
-                View source
-              </MenuItem>
-            )}
-            {onPrint && (
-              <MenuItem className="menu-item" onClick={onPrint}>
-                <Printer size={16} strokeWidth={1.5} aria-hidden="true" />
-                Print
-              </MenuItem>
-            )}
           </Menu>
         </>
       )}
@@ -217,7 +527,7 @@ function MailPhoneBar({
         aria-disabled={!enabled || pending || undefined}
         onClick={() => enabled && !pending && onAction(slot.action)}
       >
-        <slot.icon size={20} aria-hidden="true" />
+        <slot.icon size={20} strokeWidth={1.5} aria-hidden="true" />
         <span>{slot.label}</span>
       </button>
     );
@@ -235,7 +545,7 @@ function MailPhoneBar({
         title={reply.explanation || undefined}
         onClick={() => canReply && reply.start('reply', target)}
       >
-        <Reply size={20} aria-hidden="true" />
+        <Reply size={20} strokeWidth={1.5} aria-hidden="true" />
         <span>Reply</span>
       </button>
       <Menu
@@ -243,33 +553,33 @@ function MailPhoneBar({
         trigger={(
           <MenuTrigger render={(
             <button type="button" className="mail-phone-action" aria-label="More actions">
-              <Ellipsis size={20} aria-hidden="true" />
+              <Ellipsis size={20} strokeWidth={1.5} aria-hidden="true" />
               <span aria-hidden="true">More</span>
             </button>
           )} />
         )}
       >
         <MenuItem className="menu-item" disabled={!canReply} onClick={() => target && reply.start('reply_all', target)}>
-          <ReplyAll size={15} aria-hidden="true" />
+          <ReplyAll size={16} strokeWidth={1.5} aria-hidden="true" />
           Reply all
         </MenuItem>
         <MenuItem className="menu-item" disabled={!canReply} onClick={() => target && reply.start('forward', target)}>
-          <Forward size={15} aria-hidden="true" />
+          <Forward size={16} strokeWidth={1.5} aria-hidden="true" />
           Forward
         </MenuItem>
         <MenuSeparator className="menu-separator" />
         {onMove && (
           <MenuItem className="menu-item" disabled={pending} onClick={onMove}>
-            <FolderInput size={15} aria-hidden="true" />
+            <FolderInput size={16} strokeWidth={1.5} aria-hidden="true" />
             Move to folder
           </MenuItem>
         )}
         <MenuItem className="menu-item" disabled={pending} onClick={() => onAction(flagged ? 'unflag' : 'flag')}>
-          <Flag size={15} aria-hidden="true" />
+          <Flag size={16} strokeWidth={1.5} aria-hidden="true" />
           {flagged ? 'Unflag' : 'Flag'}
         </MenuItem>
         <MenuItem className="menu-item" onClick={onToggleRead}>
-          {unread ? <MailCheck size={15} aria-hidden="true" /> : <MailOpen size={15} aria-hidden="true" />}
+          {unread ? <MailCheck size={16} strokeWidth={1.5} aria-hidden="true" /> : <MailOpen size={16} strokeWidth={1.5} aria-hidden="true" />}
           {unread ? 'Mark read' : 'Mark unread'}
         </MenuItem>
         {more.map((slot) => (
@@ -280,20 +590,20 @@ function MailPhoneBar({
             disabled={pending}
             onClick={() => onAction(slot.action)}
           >
-            <slot.icon size={15} aria-hidden="true" />
+            <slot.icon size={16} strokeWidth={1.5} aria-hidden="true" />
             {slot.label}
           </MenuItem>
         ))}
         {(onViewSource || onPrint) && <MenuSeparator className="menu-separator" />}
         {onViewSource && (
           <MenuItem className="menu-item" onClick={onViewSource}>
-            <Code2 size={15} aria-hidden="true" />
+            <Code2 size={16} strokeWidth={1.5} aria-hidden="true" />
             View source
           </MenuItem>
         )}
         {onPrint && (
           <MenuItem className="menu-item" onClick={onPrint}>
-            <Printer size={15} aria-hidden="true" />
+            <Printer size={16} strokeWidth={1.5} aria-hidden="true" />
             Print
           </MenuItem>
         )}
