@@ -1,0 +1,29 @@
+@reference "../styles.css";
+
+@layer components.shell {
+  .user-avatar {
+    @apply grid size-7 shrink-0 place-items-center rounded-full text-xs font-semibold;
+    background: var(--badge-bg);
+    color: var(--badge-text);
+  }
+
+  .user-menu-trigger { @apply grid size-9 shrink-0 place-items-center rounded-full; }
+  .user-menu-trigger:hover .user-avatar,
+  .user-menu-trigger[data-popup-open] .user-avatar { background: var(--bg-active); color: var(--text-primary); }
+  /* The ring: the User is in User Settings or Admin, which the menu leads to. */
+  .user-menu-trigger[data-active] .user-avatar {
+    box-shadow: 0 0 0 2px var(--bg-rail), 0 0 0 3.5px var(--accent-text);
+  }
+
+  /* Wide enough for an item's name and its shortcut on one line. */
+  .menu-popup:has(> .menu-account) { inline-size: 16rem; max-inline-size: calc(100vw - 1rem); }
+  /* An item's shortcut sits at its far end, and its name stays on one line. */
+  .menu-item:has(> .key-chips) { white-space: nowrap; }
+  .menu-item > .key-chips { margin-inline-start: auto; padding-inline-start: 1rem; }
+  .menu-item[aria-current="page"] { color: var(--accent-text); }
+
+  @media (forced-colors: active) {
+    .user-avatar { border: 1px solid CanvasText; }
+    .user-menu-trigger[data-active] .user-avatar { outline: 2px solid Highlight; outline-offset: 2px; }
+  }
+}

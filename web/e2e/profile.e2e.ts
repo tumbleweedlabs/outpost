@@ -1,16 +1,23 @@
-import { admin, expect, post, test } from './instance';
+import { admin, expect, openUserMenu, post, test } from './instance';
 
 test.describe('Profile & Appearance', () => {
   test.use({ viewport: { width: 1440, height: 900 } });
 
-  test('the display name edits in place and shows in the account menu at once', async ({ page, context, origin }) => {
+  test('the display name edits in place and shows in the User menu at once', async ({ page, context, origin }) => {
     await post(context, origin, '/auth/setup', admin);
     await page.goto('/settings/profile');
     const profile = page.getByTestId('profile-settings');
-    const menu = page.getByTestId('profile-menu');
+    // The User menu's avatar shows the name's initials; the open menu shows the name.
+    const avatar = page.getByTestId('profile-menu');
+    const menuName = async () => {
+      const shown = await (await openUserMenu(page)).getByTestId('user-menu-account').locator('strong').textContent();
+      await page.keyboard.press('Escape');
+      await expect(page.getByRole('menu')).toHaveCount(0);
+      return shown;
+    };
     const name = (await profile.locator('#display-name .profile-value > span').textContent()) ?? '';
     expect(name).not.toBe('');
-    await expect(menu).toContainText(name);
+    expect(await menuName()).toBe(name);
 
     // Username and email belong to the Admin.
     await expect(profile.getByText('Managed by your Admin')).toHaveCount(2);
@@ -37,23 +44,24 @@ test.describe('Profile & Appearance', () => {
     await expect(field).toHaveCount(0);
     await expect(profile).toContainText(name);
 
-    // Enter saves, and the account menu shows the new name without a reload.
+    // Enter saves, and the User menu shows the new name without a reload.
     await profile.getByRole('button', { name: 'Change display name' }).click();
     await field.fill('  Avery Quinn  ');
     await page.keyboard.press('Enter');
     await expect(field).toHaveCount(0);
     await expect(page.getByTestId('toast').filter({ hasText: 'Display name saved' })).toBeVisible();
     await expect(profile).toContainText('Avery Quinn');
-    await expect(menu).toContainText('Avery Quinn');
     await expect(profile.getByRole('button', { name: 'Change display name' })).toBeFocused();
+    await expect(avatar).toHaveText('AQ');
+    expect(await menuName()).toBe('Avery Quinn');
 
     // Leaving the field saves too.
     await profile.getByRole('button', { name: 'Change display name' }).click();
     await field.fill('Avery Q');
     await field.blur();
     await expect(field).toHaveCount(0);
-    await expect(profile).toContainText('Avery Q');
-    await expect(menu).toContainText('Avery Q');
+    await expect(profile.locator('#display-name .profile-value > span')).toHaveText('Avery Q');
+    expect(await menuName()).toBe('Avery Q');
     await expect.poll(async () => (await (await page.request.get('/api/v1/me')).json()).display_name).toBe('Avery Q');
 
     await profile.getByRole('button', { name: 'Change display name' }).click();
@@ -63,7 +71,8 @@ test.describe('Profile & Appearance', () => {
 
     await page.reload();
     await expect(page.getByTestId('profile-settings')).toContainText('Avery Quinn');
-    await expect(menu).toContainText('Avery Quinn');
+    await expect(avatar).toHaveText('AQ');
+    expect(await menuName()).toBe('Avery Quinn');
   });
 
   test('each appearance choice is one click and applies at once', async ({ page, context, origin }) => {

@@ -1,4 +1,4 @@
-import { admin, blockExternalRequests, expect, post, profile, regularUser, test, timeStep, totp } from './instance';
+import { admin, blockExternalRequests, expect, openUserMenu, post, profile, regularUser, test, timeStep, totp } from './instance';
 
 test('first-run setup and TOTP sign-in through the embedded SPA', async ({ page, context, origin }) => {
   await page.goto('/setup');
@@ -45,7 +45,8 @@ test('isolated Workspaces and shell behavior on deep-link reload', async ({ page
     await post(userContext, origin, '/auth/login', { identifier: regularUser.email, password: regularUser.password });
 
     await page.goto('/settings');
-    await expect(page.getByTestId('admin-nav')).toBeVisible();
+    await expect((await openUserMenu(page)).getByTestId('admin-nav')).toBeVisible();
+    await page.keyboard.press('Escape');
     const appearance = { theme: 'cobalt', mode: 'dark', surface: 'flat' };
     for (const [key, value] of Object.entries(appearance)) {
       await page.getByTestId('appearance-' + key).locator(`input[value="${value}"]`).check();
@@ -56,7 +57,8 @@ test('isolated Workspaces and shell behavior on deep-link reload', async ({ page
     const userPage = await userContext.newPage();
     await userPage.goto('/settings');
     await expect(userPage.getByTestId('appearance-theme').getByRole('radio', { name: 'Graphite' })).toBeChecked();
-    await expect(userPage.getByTestId('admin-nav')).toHaveCount(0);
+    await expect((await openUserMenu(userPage)).getByTestId('admin-nav')).toHaveCount(0);
+    await userPage.keyboard.press('Escape');
     const otherUser = await profile(userPage);
     expect(adminProfile).toMatchObject({ email: admin.email, is_admin: true });
     expect(otherUser).toMatchObject({ email: regularUser.email, is_admin: false });

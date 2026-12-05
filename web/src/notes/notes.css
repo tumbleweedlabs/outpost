@@ -8,7 +8,7 @@
       /* The shell's flex: 1 has a zero basis, which would size the frame to
          its content and let a long list grow the page instead of scrolling. */
       flex: none;
-      block-size: calc(100dvh - 3.75rem);
+      block-size: calc(100dvh - 3.75rem - var(--workspace-header-size));
       min-block-size: 24rem;
     }
 
@@ -93,13 +93,9 @@
       display: none;
     }
 
-    /* A note gets the whole screen: no tab bar, no top row. */
-    :root:has(.notes-workspace[data-phone-screen="note"]) :is(.rail-brand, .rail-search, .rail-account, .rail-pillars) {
+    /* A note gets the whole screen: no tab bar, no Workspace Header. */
+    :root:has(.notes-workspace[data-phone-screen="note"]) :is(.workspace-header, .rail-pillars) {
       display: none;
-    }
-
-    :root:has(.notes-workspace[data-phone-screen="note"]) .workspace-main {
-      border-block-start: 0;
     }
 
     /* The page scrolls the note, and the header stays at the top of what is

@@ -1,7 +1,7 @@
 import { mkdir, readFile, readdir, rename, rm, utimes, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { Frame } from '@playwright/test';
-import { admin, expect, post, regularUser, test } from './instance';
+import { admin, expect, openUserMenu, post, regularUser, test } from './instance';
 import type { components } from '../src/api/schema';
 
 test.describe('Notes and standalone Drive Markdown', () => {
@@ -1001,8 +1001,7 @@ test.describe('Notes and standalone Drive Markdown', () => {
       .getByRole('option', { name: /Private Observatory/ })).toBeVisible();
     await input.press('Escape');
 
-    await page.getByRole('button', { name: 'Profile menu' }).click();
-    await page.getByRole('menuitem', { name: 'Sign out' }).click();
+    await (await openUserMenu(page)).getByRole('menuitem', { name: 'Sign out' }).click();
     await expect(page).toHaveURL(/\/login/);
     await page.getByLabel('Email or username', { exact: true }).fill(regularUser.email);
     await page.getByLabel('Password', { exact: true }).fill(regularUser.password);
@@ -1465,8 +1464,7 @@ test.describe('Notes and standalone Drive Markdown', () => {
     await expect(second.getByTestId('note-save-status')).toHaveText(/saved locally/i);
     await expect(editor).toContainText('Private text from first tab');
 
-    await page.getByRole('button', { name: 'Profile menu' }).click();
-    await page.getByRole('menuitem', { name: 'Sign out' }).click();
+    await (await openUserMenu(page)).getByRole('menuitem', { name: 'Sign out' }).click();
     await expect(page).toHaveURL(/\/login/);
     await expect(second).toHaveURL(/\/login/);
     await page.unroute(endpoint, disconnect);
