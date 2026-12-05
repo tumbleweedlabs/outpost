@@ -1,0 +1,247 @@
+import { Link } from '@tanstack/react-router';
+import { ChevronRight, Folder } from 'lucide-react';
+import { useEffect, useId, useMemo, useState, type DragEvent } from 'react';
+import { Tip } from '../components/ui/icon-button';
+import type { DropTarget } from './entries';
+import { isIndexing, useListing, type Item } from './listing';
+
+function rejectDrop(event: DragEvent) {
+  event.preventDefault();
+  event.stopPropagation();
+  event.dataTransfer.dropEffect = 'none';
+}
+
+interface TreeContext {
+  userID: string;
+  activeFolderID?: string;
+  activeAncestors: ReadonlySet<string>;
+  open: Record<string, boolean>;
+  showHidden: boolean;
+  readOnly: boolean;
+  dropTarget: DropTarget;
+  startDrag: (event: DragEvent, item: Item) => void;
+  endDrag: () => void;
+  toggle: (id: string, expanded: boolean) => void;
+}
+
+/**
+ * Collapsible, lazy-loaded "My files" folder tree for the Drive sidebar.
+ * Root folders load when the section is open; subfolders load only when their
+ * branch is expanded or becomes an ancestor of the active folder.
+ */
+export function DriveFolderTree({
+  userID,
+  activeFolderID,
+  activeAncestors,
+  showHidden,
+  dropTarget,
+  startDrag,
+  endDrag,
+  readOnly,
+}: {
+  userID: string;
+  activeFolderID?: string;
+  activeAncestors: readonly string[];
+  showHidden: boolean;
+  dropTarget: DropTarget;
+  startDrag: (event: DragEvent, item: Item) => void;
+  endDrag: () => void;
+  readOnly: boolean;
+}) {
+  const [sectionOpen, setSectionOpen] = useState(true);
+  const [open, setOpen] = useState<Record<string, boolean>>({});
+  const treeID = useId();
+  const ancestorKey = activeAncestors.join('/');
+  const ancestorSet = useMemo(() => new Set(activeAncestors), [ancestorKey]);
+
+  // Navigating into a nested folder reveals it in the tree even if an ancestor
+  // was previously collapsed by hand.
+  useEffect(() => {
+    if (!activeFolderID || !ancestorKey) return;
+    setOpen((current) => {
+      let changed = false;
+      const next = { ...current };
+      for (const id of ancestorSet) {
+        if (next[id] === false) {
+          delete next[id];
+          changed = true;
+        }
+      }
+      return changed ? next : current;
+    });
+  }, [activeFolderID, ancestorKey, ancestorSet]);
+
+  const rootQuery = useListing(
+    userID,
+    undefined,
+    true,
+    { sort: 'name', order: 'asc', show_hidden: showHidden },
+    sectionOpen,
+  );
+  const folders = rootQuery.data?.pages.flatMap((page) => page.items ?? []) ?? [];
+  const indexing = isIndexing(rootQuery.error);
+
+  const ctx: TreeContext = {
+    userID,
+    activeFolderID,
+    activeAncestors: ancestorSet,
+    open,
+    showHidden,
+    readOnly,
+    dropTarget,
+    startDrag,
+    endDrag,
+    toggle: (id, expanded) => setOpen((current) => ({ ...current, [id]: expanded })),
+  };
+
+  return (
+    <nav className="drive-folder-tree" aria-label="My files" data-testid="drive-folder-tree">
+      <div className="drive-tree-section-head" {...(readOnly ? undefined : dropTarget(undefined, [], 'tree'))}>
+        <button
+          type="button"
+          className="drive-tree-section-toggle"
+          aria-expanded={sectionOpen}
+          aria-controls={treeID}
+          onClick={() => setSectionOpen((current) => !current)}
+        >
+          <ChevronRight size={14} strokeWidth={1.75} aria-hidden="true" />
+          <span>My files</span>
+        </button>
+      </div>
+      {sectionOpen && (
+        <div id={treeID} className="drive-tree-body">
+          {rootQuery.isPending && <p className="drive-tree-status">Loading folders…</p>}
+          {indexing && <p className="drive-tree-status" role="status">Indexing files…</p>}
+          {rootQuery.isError && !indexing && !rootQuery.data && (
+            <button type="button" className="secondary-button drive-tree-reload" onClick={() => void rootQuery.refetch()}>
+              Reload folders
+            </button>
+          )}
+          {rootQuery.isSuccess && folders.length === 0 && (
+            <p className="drive-tree-status">No folders yet.</p>
+          )}
+          {folders.length > 0 && (
+            <ul className="drive-tree-list">
+              {folders.map((folder) => (
+                <DriveFolderBranch key={folder.id} folder={folder} ancestors={[]} ctx={ctx} />
+              ))}
+            </ul>
+          )}
+          {rootQuery.hasNextPage && (
+            <button
+              type="button"
+              className="drive-tree-more"
+              disabled={rootQuery.isFetchingNextPage}
+              onClick={() => void rootQuery.fetchNextPage()}
+            >
+              {rootQuery.isFetchingNextPage ? 'Loading…' : 'Load more folders'}
+            </button>
+          )}
+        </div>
+      )}
+    </nav>
+  );
+}
+
+function DriveFolderBranch({
+  folder,
+  ancestors,
+  ctx,
+}: {
+  folder: Item;
+  ancestors: readonly string[];
+  ctx: TreeContext;
+}) {
+  const isCurrent = ctx.activeFolderID === folder.id;
+  const isAncestor = ctx.activeAncestors.has(folder.id);
+  const expanded = ctx.open[folder.id] ?? isAncestor;
+  const query = useListing(
+    ctx.userID,
+    folder.id,
+    true,
+    { sort: 'name', order: 'asc', show_hidden: ctx.showHidden },
+    expanded,
+  );
+  const children = query.data?.pages.flatMap((page) => page.items ?? []) ?? [];
+  const childAncestors = useMemo(() => [...ancestors, folder.id], [ancestors, folder.id]);
+  const knownEmpty = folder.item_count === 0;
+  const loadedEmpty = expanded && query.isSuccess && children.length === 0 && !query.hasNextPage;
+  const canDrop = !ctx.readOnly;
+  const rowDropProps = !canDrop
+    ? {}
+    : folder.hidden
+      ? { onDragOver: rejectDrop, onDrop: rejectDrop }
+      : ctx.dropTarget(folder.id, ancestors, 'tree');
+  const canDrag = !ctx.readOnly && !folder.hidden;
+
+  return (
+    <li className="drive-tree-item">
+      <div
+        className="drive-tree-row"
+        data-folder-id={folder.id}
+        data-active={isCurrent || undefined}
+        data-active-ancestor={(!isCurrent && !expanded && isAncestor) || undefined}
+        draggable={canDrag}
+        onDragStart={canDrag ? (event) => ctx.startDrag(event, folder) : undefined}
+        onDragEnd={canDrag ? ctx.endDrag : undefined}
+        {...rowDropProps}
+      >
+        {knownEmpty && !expanded ? (
+          <span className="drive-tree-spacer" aria-hidden="true" />
+        ) : (
+          <Tip label={(expanded ? 'Collapse ' : 'Expand ') + folder.name}>
+            <button
+              type="button"
+              className="drive-tree-disclosure"
+              aria-expanded={expanded}
+              aria-label={(expanded ? 'Collapse ' : 'Expand ') + folder.name}
+              data-empty={loadedEmpty || undefined}
+              onClick={() => ctx.toggle(folder.id, !expanded)}
+            >
+              <ChevronRight size={14} strokeWidth={1.75} aria-hidden="true" />
+            </button>
+          </Tip>
+        )}
+        <Link
+          to="/drive"
+          search={{ folder: folder.id }}
+          className="drive-tree-folder"
+          aria-current={isCurrent ? 'page' : !expanded && isAncestor ? 'location' : undefined}
+          draggable={false}
+          title={folder.name}
+          activeOptions={{ exact: true, includeSearch: true, explicitUndefined: true }}
+        >
+          <Folder size={16} strokeWidth={1.5} aria-hidden="true" />
+          <bdi>{folder.name}</bdi>
+        </Link>
+      </div>
+      {expanded && (
+        <div className="drive-tree-branch">
+          {query.isPending && <p className="drive-tree-status">Loading…</p>}
+          {query.isError && !query.data && (
+            <button type="button" className="secondary-button drive-tree-reload" onClick={() => void query.refetch()}>
+              Reload subfolders
+            </button>
+          )}
+          {children.length > 0 && (
+            <ul className="drive-tree-list">
+              {children.map((child) => (
+                <DriveFolderBranch key={child.id} folder={child} ancestors={childAncestors} ctx={ctx} />
+              ))}
+            </ul>
+          )}
+          {query.hasNextPage && (
+            <button
+              type="button"
+              className="drive-tree-more"
+              disabled={query.isFetchingNextPage}
+              onClick={() => void query.fetchNextPage()}
+            >
+              {query.isFetchingNextPage ? 'Loading…' : 'Load more folders'}
+            </button>
+          )}
+        </div>
+      )}
+    </li>
+  );
+}
