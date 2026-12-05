@@ -83,6 +83,10 @@ _Avoid_: Contact list, directory, card store
 An external calendar and/or contact provider configuration (Google, iCloud, Fastmail, or a generic CalDAV/CardDAV server) linked to a User's Workspace, storing encrypted credentials and sync preferences.
 _Avoid_: External account, provider account, integration, DAV source
 
+**Pinned Message**:
+A Mail conversation, or a single message when conversations aren't grouped, that a User has pinned so it stays at the top of the Inbox and All Inboxes. Kept only in Outpost, never synced over IMAP, and separate from Flagged. Notes pinning is a different feature.
+_Avoid_: Starred, flagged, sticky
+
 **Sync Conflict**:
 A preserved local edit to a Calendar event or Contact that collided with a newer remote change on a Sync Connection, held for User review while the remote copy stays live.
 _Avoid_: Merge conflict, sync error, duplicate copy

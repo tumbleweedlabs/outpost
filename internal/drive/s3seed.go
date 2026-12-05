@@ -41,18 +41,16 @@ func (s *Service) runS3Seed(ctx context.Context, rc jobs.RunContext) error {
 	if !remote || target.bindingKey() != binding || !s.s3Writable(ctx, target) {
 		return nil
 	}
-	mutation := &storageMutation{workspaceID: workspaceID, s3: &s3Mutation{
-		target: target, client: s.s3WriteClient(target),
-	}}
-	existing, err := mutation.createS3Folder(ctx, "", notesRoot, true)
+	res, err := s.newS3WriteBackend(target).CreateFolder(ctx, ".", notesRoot, true)
 	if errors.Is(err, ErrNameTaken) {
 		return nil // Scanning reports the occupied path without blocking Drive.
 	}
 	if err != nil {
 		return errors.New("Could not create the S3 Workspace Notes folder")
 	}
+	existing := res.Existing
 	if existing == nil {
-		existing = &mutation.applied[0].entries[0]
+		existing = res.Created
 	}
 	if existing.relPath != notesRoot {
 		return nil

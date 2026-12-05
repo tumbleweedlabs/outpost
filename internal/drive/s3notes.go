@@ -3,68 +3,17 @@ package drive
 import (
 	"context"
 	"errors"
-	"io"
 	"path"
 	"time"
-	"unicode/utf8"
 
 	"github.com/google/uuid"
 	"github.com/tumbleweedlabs/outpost/internal/db/sqlcgen"
 )
 
-func (s *Service) getS3Note(ctx context.Context, workspaceID string, target s3WorkspaceTarget, row sqlcgen.DriveItem) (NoteDocument, error) {
-	if row.Kind != "file" {
-		return NoteDocument{}, ErrNotFound
-	}
-	if !IsMarkdownName(row.Name) {
-		return NoteDocument{}, ErrNotMarkdown
-	}
-	folders, err := s.store.Queries().ListRegisteredNoteFolders(ctx, workspaceID)
-	if err != nil {
-		return NoteDocument{}, err
-	}
-	content, err := s.openS3Content(ctx, workspaceID, target, row)
-	if err != nil {
-		return NoteDocument{}, err
-	}
-	return readS3NoteContent(row, folders, content)
-}
-
 // readIndexedNote is used with the Workspace lock held. The ordinary S3 read
 // path can acquire the lock again to record external changes.
 func (m *storageMutation) readIndexedNote(ctx context.Context, row sqlcgen.DriveItem, folders []sqlcgen.DriveItem) (NoteDocument, error) {
-	if m.s3 == nil {
-		return readLocalNote(m.root, row, folders)
-	}
-	meta, err := m.s3.liveFile(ctx, row)
-	if err != nil {
-		return NoteDocument{}, err
-	}
-	content := &Content{
-		Size: meta.Size, ModifiedAt: meta.LastModified, ETag: s3ContentETag(meta),
-		Reader: newS3ContentReader(ctx, m.s3.client, m.s3.target.objectKey(row.RelPath), meta),
-	}
-	return readS3NoteContent(row, folders, content)
-}
-
-func readS3NoteContent(row sqlcgen.DriveItem, folders []sqlcgen.DriveItem, content *Content) (NoteDocument, error) {
-	defer content.Reader.Close()
-	if content.Size > MaxNoteBytes {
-		return NoteDocument{}, ErrNoteTooLarge
-	}
-	raw, err := io.ReadAll(io.LimitReader(content.Reader, MaxNoteBytes+1))
-	if err != nil {
-		return NoteDocument{}, err
-	}
-	if len(raw) > MaxNoteBytes {
-		return NoteDocument{}, ErrNoteTooLarge
-	}
-	if !utf8.Valid(raw) {
-		return NoteDocument{}, ErrInvalidUTF8
-	}
-	summary, inFolder := noteSummaryView(row, folders)
-	summary.SizeBytes, summary.ModifiedAt = int64(len(raw)), content.ModifiedAt
-	return NoteDocument{NoteSummary: summary, ETag: content.ETag, InNoteFolder: inFolder, Content: string(raw)}, nil
+	return readNoteFromBackend(ctx, m.backend, row, folders)
 }
 
 func (s *Service) renameS3Note(ctx context.Context, m *storageMutation, row sqlcgen.DriveItem, source s3ObjectMeta, name string) (string, error) {
@@ -72,11 +21,11 @@ func (s *Service) renameS3Note(ctx context.Context, m *storageMutation, row sqlc
 		return "", ErrReadOnly
 	}
 	parent := path.Dir(row.RelPath)
-	child, err := m.s3.equivalentChild(ctx, parent, name, row.Name)
+	child, err := m.backend.LookupEquivalentChild(ctx, parent, name, row.Name)
 	if err != nil {
 		return "", err
 	}
-	if child.name != "" {
+	if child.Name != "" {
 		return "", ErrNameTaken
 	}
 	target := itemPath(parent, name)

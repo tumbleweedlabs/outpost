@@ -37,7 +37,7 @@ func (s *Service) runS3Mutation(ctx context.Context, rc jobs.RunContext) error {
 	if !s.canRunS3Action(ctx, target, payload.Action) {
 		return errors.New("S3 storage could not verify writes")
 	}
-	m := &s3Mutation{target: target, client: s.s3WriteClient(target)}
+	m := &s3StorageBackend{target: target, client: s.s3WriteClient(target)}
 	err = s.applyS3Job(ctx, rc, m, &payload)
 	if err == nil {
 		return nil
@@ -77,7 +77,7 @@ func (s *Service) runS3Mutation(ctx context.Context, rc jobs.RunContext) error {
 	return failure
 }
 
-func (s *Service) applyS3Job(ctx context.Context, rc jobs.RunContext, m *s3Mutation, payload *s3MutationPayload) error {
+func (s *Service) applyS3Job(ctx context.Context, rc jobs.RunContext, m *s3StorageBackend, payload *s3MutationPayload) error {
 	if !payload.Prepared {
 		for i := range payload.Plans {
 			plan := &payload.Plans[i]
@@ -192,7 +192,7 @@ func reportS3JobProgress(ctx context.Context, rc jobs.RunContext, progress S3Job
 	return rc.UpdateProgress(ctx, raw)
 }
 
-func (m *s3Mutation) snapshotS3Plan(ctx context.Context, plan *s3MutationPlan, action S3Action) error {
+func (m *s3StorageBackend) snapshotS3Plan(ctx context.Context, plan *s3MutationPlan, action S3Action) error {
 	purge := action == S3Purge || action == S3Empty
 	if action == S3Restore {
 		if err := m.pickS3RestoreTarget(ctx, plan); err != nil {
@@ -206,7 +206,7 @@ func (m *s3Mutation) snapshotS3Plan(ctx context.Context, plan *s3MutationPlan, a
 			except = path.Base(plan.Source)
 		}
 		if len(plan.Parents) == 0 {
-			if err := m.requireFolder(ctx, parent); err != nil {
+			if err := m.RequireFolder(ctx, parent); err != nil {
 				if errors.Is(err, ErrNotFound) {
 					return ErrDestinationChanged
 				}
@@ -349,7 +349,7 @@ func planS3Child(suffix string, action S3Action, seen map[string]string, skipped
 	return normalized, true, nil
 }
 
-func (m *s3Mutation) pickS3RestoreTarget(ctx context.Context, plan *s3MutationPlan) error {
+func (m *s3StorageBackend) pickS3RestoreTarget(ctx context.Context, plan *s3MutationPlan) error {
 	parent, parents, err := m.restoreParents(ctx, path.Dir(plan.OriginalPath))
 	if err != nil {
 		return err
@@ -368,7 +368,7 @@ func (m *s3Mutation) pickS3RestoreTarget(ctx context.Context, plan *s3MutationPl
 	}
 }
 
-func (s *Service) copyS3Plan(ctx context.Context, m *s3Mutation, plan *s3MutationPlan, action S3Action, token string, update func() error) ([]foundItem, error) {
+func (s *Service) copyS3Plan(ctx context.Context, m *s3StorageBackend, plan *s3MutationPlan, action S3Action, token string, update func() error) ([]foundItem, error) {
 	for _, dir := range plan.Parents {
 		child, err := m.equivalentChild(ctx, path.Dir(dir), path.Base(dir), "")
 		if err != nil {
@@ -423,7 +423,7 @@ func (s *Service) copyS3Plan(ctx context.Context, m *s3Mutation, plan *s3Mutatio
 	return entries, nil
 }
 
-func (m *s3Mutation) deleteS3Plan(ctx context.Context, plan *s3MutationPlan, token string, purge bool, update func() error) error {
+func (m *s3StorageBackend) deleteS3Plan(ctx context.Context, plan *s3MutationPlan, token string, purge bool, update func() error) error {
 	if err := m.checkS3JobSource(ctx, plan, false); err != nil {
 		return err
 	}
@@ -464,7 +464,7 @@ func (m *s3Mutation) deleteS3Plan(ctx context.Context, plan *s3MutationPlan, tok
 
 // Do not silently leave concurrent additions behind when moving or deleting a
 // folder. Object-specific DELETE conditions still close the per-key race.
-func (m *s3Mutation) checkS3JobSource(ctx context.Context, plan *s3MutationPlan, afterDelete bool) error {
+func (m *s3StorageBackend) checkS3JobSource(ctx context.Context, plan *s3MutationPlan, afterDelete bool) error {
 	if !plan.Folder {
 		return nil
 	}
@@ -490,7 +490,7 @@ func (m *s3Mutation) checkS3JobSource(ctx context.Context, plan *s3MutationPlan,
 	return err
 }
 
-func (s *Service) copyS3Object(ctx context.Context, m *s3Mutation, obj s3MutationObject, token string) (s3ObjectMeta, error) {
+func (s *Service) copyS3Object(ctx context.Context, m *s3StorageBackend, obj s3MutationObject, token string) (s3ObjectMeta, error) {
 	key := m.target.objectKey(obj.Target)
 	if existing, err := m.client.HeadObject(ctx, key); err == nil {
 		if existing.Mutation == token && existing.Size == obj.Size &&
