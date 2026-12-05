@@ -64,7 +64,8 @@ test.describe('with Drive available', () => {
     await expect(menu.getByRole('menuitem')).toHaveText([/^\s*User Settings/, /^\s*Admin$/, /^\s*Activity & uploads$/, /^\s*Keyboard shortcuts/, /^\s*Sign out$/]);
     await expect(menu.getByTestId('user-menu-account')).toContainText(admin.email);
     // Each item is one line, its shortcut beside its name.
-    await expect(menu.getByRole('menuitem', { name: 'User Settings' }).locator('kbd')).toHaveText(['G', 'S']);
+    const settingsKeys = process.platform === 'darwin' ? ['⌥', '⇧', 'S'] : ['Alt', 'Shift', 'S'];
+    await expect(menu.getByRole('menuitem', { name: 'User Settings' }).locator('kbd')).toHaveText(settingsKeys);
     expect((await menu.getByRole('menuitem', { name: 'User Settings' }).boundingBox())!.height)
       .toBe((await menu.getByRole('menuitem', { name: 'Sign out' }).boundingBox())!.height);
     // It drops down from the avatar, inside the window.

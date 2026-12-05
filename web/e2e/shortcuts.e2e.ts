@@ -1,4 +1,4 @@
-import type { Page } from '@playwright/test';
+import type { Locator, Page } from '@playwright/test';
 import { admin, expect, post, test } from './instance';
 
 /** One shortcut row in User Settings, found by its group and action. */
@@ -17,6 +17,27 @@ function rowError(page: Page, group: string, label: string) {
   return shortcutRow(page, group, label).getByRole('alert');
 }
 
+/**
+ * Makes the browser say which computer it runs on, so key names read the same
+ * wherever the test runs: Ctrl, Alt and Shift on Linux, ⌘, ⌥ and ⇧ on a Mac.
+ */
+async function runOn(page: Page, platform: 'Linux x86_64' | 'MacIntel') {
+  await page.addInitScript((value) => {
+    Object.defineProperty(Navigator.prototype, 'platform', { get: () => value });
+  }, platform);
+}
+
+/**
+ * Sends a key press the way a Mac reports it. Playwright's own keyboard types
+ * the US letter, never what Option makes of it (Î for Option+Shift+D).
+ * Resolves to true when a shortcut took the key.
+ */
+function macKeyPress(target: Locator, key: { key: string; code: string; altKey?: boolean; shiftKey?: boolean }) {
+  return target.evaluate((element, init) => !element.dispatchEvent(
+    new KeyboardEvent('keydown', { bubbles: true, cancelable: true, composed: true, ...init }),
+  ), key);
+}
+
 test.describe('keyboard shortcuts', () => {
   test.use({ driveSeed: admin });
 
@@ -31,6 +52,7 @@ test.describe('keyboard shortcuts', () => {
   });
 
   test('records a shortcut with one click, warns about conflicts within an app, and fires it only in that app', async ({ page, context, origin }) => {
+    await runOn(page, 'Linux x86_64');
     await post(context, origin, '/auth/login', { identifier: admin.email, password: admin.password });
     await post(context, origin, '/calendars', { name: 'Personal' });
 
@@ -47,6 +69,9 @@ test.describe('keyboard shortcuts', () => {
     const shellSidebar = keysButton(page, 'Layout', 'Toggle sidebar');
     await expect(driveDetails).toHaveAccessibleName(/, now I$/);
     await expect(calendarNewEvent).toHaveAccessibleName(/, now N$/);
+    const goToNotes = keysButton(page, 'Go to', 'Go to Notes');
+    await expect(goToNotes).toHaveAccessibleName(/, now Alt Shift N$/);
+    await expect(keysButton(page, 'Go to', 'Go to User Settings')).toHaveAccessibleName(/, now Alt Shift S$/);
 
     // The filter narrows the list.
     await settings.getByRole('searchbox', { name: 'Filter shortcuts' }).fill('details');
@@ -87,11 +112,11 @@ test.describe('keyboard shortcuts', () => {
     await page.keyboard.press('Enter');
     await expect(rowError(page, 'Drive', 'Toggle Details')).toHaveText(/Conflicts with “Focus filter”/);
 
-    // `g` starts the Go to shortcuts, so it can't be a key of its own.
+    // A Go to shortcut is taken in every app, and a key with Alt saves or fails at once.
     await driveDetails.click();
-    await page.keyboard.press('g');
-    await page.keyboard.press('Enter');
-    await expect(rowError(page, 'Drive', 'Toggle Details')).toHaveText(/Conflicts with/);
+    await page.keyboard.press('Alt+Shift+KeyD');
+    await expect(rowError(page, 'Drive', 'Toggle Details')).toHaveText('Alt Shift D: Conflicts with “Go to Drive”.');
+    await expect(driveDetails).toHaveAccessibleName(/, now I$/);
 
     // Two apps can share a key. A single key saves on its own after a moment.
     await driveDetails.click();
@@ -100,12 +125,23 @@ test.describe('keyboard shortcuts', () => {
     await expect(rowError(page, 'Drive', 'Toggle Details')).toHaveCount(0);
     await expect(page.getByTestId('toast').filter({ hasText: 'Toggle Details: N' })).toBeVisible();
 
-    // A two-key sequence records both keys.
-    const goToNotes = keysButton(page, 'Go to', 'Go to Notes');
+    // A two-key sequence records both keys, and its first key is then taken.
     await goToNotes.click();
     await page.keyboard.press('g');
     await page.keyboard.press('o');
     await expect(goToNotes).toHaveAccessibleName(/, now G then O$/);
+    await driveDetails.click();
+    await page.keyboard.press('g');
+    await page.keyboard.press('Enter');
+    await expect(rowError(page, 'Drive', 'Toggle Details')).toHaveText('G: Conflicts with “Go to Notes”.');
+
+    // Another Go to shortcut moves to new keys with Alt and Shift, and goes back to its default.
+    const goToContacts = keysButton(page, 'Go to', 'Go to Contacts');
+    await goToContacts.click();
+    await page.keyboard.press('Alt+Shift+KeyP');
+    await expect(goToContacts).toHaveAccessibleName(/, now Alt Shift P$/);
+    await settings.getByRole('button', { name: 'Reset Go to Contacts to Alt Shift K' }).click();
+    await expect(goToContacts).toHaveAccessibleName(/, now Alt Shift K$/);
 
     // A key with Ctrl saves at once, and each changed row can go back to its default.
     await calendarToday.click();
@@ -121,7 +157,7 @@ test.describe('keyboard shortcuts', () => {
     await expect(goToNotes).toHaveAccessibleName(/, now G then O$/);
 
     // In Drive, pressing `n` triggers Drive's Toggle Details (not Calendar's New event),
-    // existing Drive shortcuts keep working, and Navigation chord `g c` still takes precedence.
+    // existing Drive shortcuts keep working, and the Go to shortcuts work from Drive.
     await page.goto('/drive');
     await page.getByRole('table', { name: 'All files list' }).getByRole('link', { name: 'Files', exact: true }).click();
     await page.getByRole('table', { name: 'Files list' }).getByRole('link', { name: 'Reports', exact: true }).click();
@@ -147,8 +183,7 @@ test.describe('keyboard shortcuts', () => {
     await page.keyboard.press('o');
     await expect(page).toHaveURL(/\/notes/);
 
-    await page.keyboard.press('g');
-    await page.keyboard.press('c');
+    await page.keyboard.press('Alt+Shift+KeyC');
     await expect(page).toHaveURL(/\/calendar/);
 
     // In Calendar, pressing `n` opens New event and existing view shortcuts keep working.
@@ -166,8 +201,7 @@ test.describe('keyboard shortcuts', () => {
 
     // In Mail, Calendar and Drive shortcuts (`n`, `a`) do not fire,
     // while Global and Navigation shortcuts keep working.
-    await page.keyboard.press('g');
-    await page.keyboard.press('e');
+    await page.keyboard.press('Alt+Shift+KeyE');
     await expect(page).toHaveURL(/\/mail$/);
     await page.keyboard.press('n');
     await page.keyboard.press('a');
@@ -181,16 +215,68 @@ test.describe('keyboard shortcuts', () => {
     await page.keyboard.press('Escape');
     await expect(guide).toHaveCount(0);
 
+    // The old G sequences are gone: G then D does nothing, Alt+Shift+D opens Drive.
     await page.keyboard.press('g');
     await page.keyboard.press('d');
+    await page.keyboard.press('Alt+Shift+KeyK');
+    await expect(page).toHaveURL(/\/contacts$/);
+    await page.keyboard.press('Alt+Shift+KeyD');
     await expect(page).toHaveURL(/\/drive$/);
+    await page.keyboard.press('Alt+Shift+KeyS');
+    await expect(page).toHaveURL(/\/settings$/);
 
     // Reset all puts every shortcut back.
     await page.goto('/settings/shortcuts');
     await settings.getByRole('button', { name: 'Reset all' }).click();
     await page.getByTestId('confirm-dialog').getByRole('button', { name: 'Reset all' }).click();
     await expect(driveDetails).toHaveAccessibleName(/, now I$/);
-    await expect(goToNotes).toHaveAccessibleName(/, now G then N$/);
+    await expect(goToNotes).toHaveAccessibleName(/, now Alt Shift N$/);
     await expect(settings.getByRole('button', { name: 'Reset all' })).toHaveCount(0);
+  });
+
+  test('on a Mac, Option+Shift and a letter opens a Pillar although it types an accented character', async ({ page, context, origin }) => {
+    await runOn(page, 'MacIntel');
+    await post(context, origin, '/auth/login', { identifier: admin.email, password: admin.password });
+    await page.goto('/settings/shortcuts');
+    const settings = page.getByTestId('shortcut-settings');
+    const goToDrive = keysButton(page, 'Go to', 'Go to Drive');
+    const goToNotes = keysButton(page, 'Go to', 'Go to Notes');
+    const goToContacts = keysButton(page, 'Go to', 'Go to Contacts');
+    await expect(goToDrive).toHaveAccessibleName(/, now ⌥ ⇧ D$/);
+    await expect(goToDrive.locator('kbd')).toHaveText(['⌥', '⇧', 'D']);
+
+    // In a text field Option+Shift+E types ´, so no shortcut takes the key.
+    const filter = settings.getByRole('searchbox', { name: 'Filter shortcuts' });
+    await filter.focus();
+    expect(await macKeyPress(filter, { key: '´', code: 'KeyE', altKey: true, shiftKey: true })).toBe(false);
+    await filter.blur();
+
+    // Recording Option+Shift+D saves the key itself, so it is seen to be Drive's.
+    await goToContacts.click();
+    expect(await macKeyPress(goToContacts, { key: 'Î', code: 'KeyD', altKey: true, shiftKey: true })).toBe(true);
+    await expect(rowError(page, 'Go to', 'Go to Contacts')).toHaveText('⌥ ⇧ D: Conflicts with “Go to Drive”.');
+    await expect(goToContacts).toHaveAccessibleName(/, now ⌥ ⇧ K$/);
+
+    // Option+N starts an accent on a Mac (a "dead" key). It records as ⌥ N.
+    await goToNotes.click();
+    expect(await macKeyPress(goToNotes, { key: 'Dead', code: 'KeyN', altKey: true })).toBe(true);
+    await expect(goToNotes).toHaveAccessibleName(/, now ⌥ N$/);
+    await expect(page.getByTestId('toast').filter({ hasText: 'Go to Notes: ⌥ N' })).toBeVisible();
+
+    // Outside a text field the same keys open the Pillars.
+    const body = page.locator('body');
+    await goToNotes.blur();
+    expect(await macKeyPress(body, { key: 'Dead', code: 'KeyN', altKey: true })).toBe(true);
+    await expect(page).toHaveURL(/\/notes$/);
+    expect(await macKeyPress(body, { key: 'Î', code: 'KeyD', altKey: true, shiftKey: true })).toBe(true);
+    await expect(page).toHaveURL(/\/drive$/);
+    expect(await macKeyPress(body, { key: '´', code: 'KeyE', altKey: true, shiftKey: true })).toBe(true);
+    await expect(page).toHaveURL(/\/mail$/);
+    expect(await macKeyPress(body, { key: 'Ç', code: 'KeyC', altKey: true, shiftKey: true })).toBe(true);
+    await expect(page).toHaveURL(/\/calendar$/);
+    expect(await macKeyPress(body, { key: '\uf8ff', code: 'KeyK', altKey: true, shiftKey: true })).toBe(true);
+    await expect(page).toHaveURL(/\/contacts$/);
+    expect(await macKeyPress(body, { key: 'Í', code: 'KeyS', altKey: true, shiftKey: true })).toBe(true);
+    await expect(page).toHaveURL(/\/settings$/);
   });
 });
