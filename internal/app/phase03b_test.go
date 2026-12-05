@@ -16,6 +16,7 @@ import (
 	"github.com/tumbleweedlabs/outpost/internal/auth"
 	"github.com/tumbleweedlabs/outpost/internal/crypto"
 	"github.com/tumbleweedlabs/outpost/internal/testutil"
+	"github.com/tumbleweedlabs/outpost/internal/testutil/apiclient"
 )
 
 func TestPreferencesPreconditionsAndDeltaSync(t *testing.T) {
@@ -435,12 +436,7 @@ func TestAdminSettingsLocksAndBackupNotice(t *testing.T) {
 
 func assertAccountStatus(t *testing.T, resp *http.Response, body []byte, status int, code string) {
 	t.Helper()
-	var problem struct {
-		Code string `json:"code"`
-	}
-	if resp.StatusCode != status || (code != "" && (json.Unmarshal(body, &problem) != nil || problem.Code != code)) {
-		t.Fatalf("%s %s: got status %d, want %d (%s), body %s", resp.Request.Method, resp.Request.URL.Path, resp.StatusCode, status, code, body)
-	}
+	apiclient.AssertStatus(t, resp, body, status, code)
 }
 
 func linkToken(t *testing.T, body []byte, canonical string) string {
@@ -460,19 +456,12 @@ func linkToken(t *testing.T, body []byte, canonical string) string {
 
 func loginAccount(t *testing.T, ti *testutil.TestInstance, username, password string) *http.Cookie {
 	t.Helper()
-	resp, body := doJSONReq(t, ti, http.MethodPost, "/api/v1/auth/login", map[string]string{"identifier": username, "password": password}, nil, nil)
-	assertAccountStatus(t, resp, body, http.StatusOK, "")
-	cookie := findCookie(resp, auth.SessionCookieName)
-	if cookie == nil {
-		t.Fatal("login did not issue a session")
-	}
-	return cookie
+	return apiclient.Login(t, ti, username, password)
 }
 
 func stepUpAccount(t *testing.T, ti *testutil.TestInstance, cookie *http.Cookie, password string) {
 	t.Helper()
-	resp, body := doJSONReq(t, ti, http.MethodPost, "/api/v1/auth/step-up", map[string]string{"password": password}, cookie, sameOriginHeaders(ti))
-	assertAccountStatus(t, resp, body, http.StatusOK, "")
+	apiclient.StepUp(t, ti, cookie, password)
 }
 
 func checkAccountPages(t *testing.T, ti *testutil.TestInstance, cookie *http.Cookie, endpoint string, want int) {

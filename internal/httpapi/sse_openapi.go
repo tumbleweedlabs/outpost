@@ -5,38 +5,18 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 
+	"github.com/tumbleweedlabs/outpost/internal/httpx"
 	"github.com/tumbleweedlabs/outpost/internal/sse"
 )
 
-var authenticatedSecurity = []map[string][]string{
-	{"sessionCookie": {}},
-	{"oauthBearer": {}},
-}
+var authenticatedSecurity = httpx.AuthenticatedSecurity()
 
 func registerSecuritySchemes(oas *huma.OpenAPI) {
-	if oas.Components == nil {
-		oas.Components = &huma.Components{}
-	}
-	if oas.Components.SecuritySchemes == nil {
-		oas.Components.SecuritySchemes = make(map[string]*huma.SecurityScheme)
-	}
-	oas.Components.SecuritySchemes["sessionCookie"] = &huma.SecurityScheme{
-		Type:        "apiKey",
-		In:          "cookie",
-		Name:        "outpost_session",
-		Description: "Server-side revocable Outpost web session cookie.",
-	}
-	oas.Components.SecuritySchemes["oauthBearer"] = &huma.SecurityScheme{
-		Type:        "http",
-		Scheme:      "bearer",
-		Description: "Opaque OAuth 2.0 access token issued via Authorization Code + PKCE.",
-	}
+	httpx.RegisterSecuritySchemes(oas)
 }
 
 func registerNamedSchema[T any](reg huma.Registry, name string) *huma.Schema {
-	s := reg.Schema(reflect.TypeFor[T](), false, name)
-	reg.Map()[name] = s
-	return &huma.Schema{Ref: "#/components/schemas/" + name}
+	return httpx.RegisterNamedSchema[T](reg, name)
 }
 
 // registerSSEOpenAPISchemas documents GET /api/v1/events and all SSE event
