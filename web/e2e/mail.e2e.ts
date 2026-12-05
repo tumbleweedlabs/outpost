@@ -126,15 +126,17 @@ test('names the Email controls in the sidebar, list, message and composer, and o
   const row = listPane.getByRole('button', { name: /Weekend cabin checklist/ });
   await expect(row).toBeVisible();
 
-  // The sidebar is a named landmark, and the search field has a label.
+  // The sidebar is a named landmark, and the Workspace Header search field is visible.
   await expect(sidebar.getByRole('navigation', { name: 'Mail Accounts' })).toBeVisible();
-  const search = page.getByRole('searchbox', { name: 'Search mail' });
+  const search = page.getByTestId('header-search-input');
   await expect(search).toBeVisible();
 
-  // / focuses search, Tab reaches the message, and Enter opens it. The
-  // reading pane names it in a heading.
+  // / focuses Workspace Header search pre-scoped to Email, Escape closes it, Tab reaches the message, and Enter opens it.
   await page.keyboard.press('/');
   await expect(search).toBeFocused();
+  await expect(page.getByTestId('header-search-scope')).toContainText('In: Email');
+  await search.press('Escape');
+  await expect(page.getByTestId('header-search-dropdown')).toHaveCount(0);
   // The row comes after the sidebar, the folder list and the list toolbar.
   for (let presses = 0; presses < 60 && !(await row.evaluate((element) => element === document.activeElement)); presses += 1) {
     await page.keyboard.press('Tab');

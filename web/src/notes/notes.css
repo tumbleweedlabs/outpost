@@ -696,28 +696,6 @@
     color: var(--accent-text);
   }
 
-  .notes-search-help {
-    min-inline-size: 1.75rem;
-    min-block-size: 1.75rem;
-    padding-inline: 0.25rem;
-  }
-
-  @media (pointer: coarse) {
-    .notes-search-help {
-      min-inline-size: var(--control-size);
-      min-block-size: var(--control-size);
-    }
-  }
-
-  .notes-search-tip {
-    @apply max-w-[16rem] text-sm;
-    color: var(--text-secondary);
-  }
-
-  .notes-search-tip + .notes-search-tip {
-    @apply mt-1.5;
-  }
-
   .notes-empty-surface {
     @apply flex min-h-0 flex-col;
   }
@@ -1113,14 +1091,8 @@
     overflow: hidden;
   }
 
-  /* One clear button: the browser's own is hidden. */
-  .notes-search input::-webkit-search-cancel-button {
-    appearance: none;
-    display: none;
-  }
-
   .notes-search-scope {
-    @apply mt-1.5;
+    @apply mt-2 px-1;
   }
 
   .notes-scope-switch {

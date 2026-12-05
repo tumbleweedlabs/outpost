@@ -162,6 +162,95 @@ test.describe('Unified Workspace Header search on desktop', () => {
     await page.keyboard.press('Escape');
     await expect(editor).toContainText('Notes entry for unified search.');
   });
+
+  test('supports / pre-scoping, one-click scope chips, Backspace removal, default Enter See all, and live refinement', async ({ page, context, origin, dataDir }) => {
+    await seedCrossPillarBeacon(context, origin, dataDir);
+    const root = join(dataDir, 'storage', 'users', 'drive-smoke');
+    await writeFile(join(root, 'Files', 'Reports', 'Beacon Alpha.txt'), 'Alpha beacon details.');
+    await writeFile(join(root, 'Files', 'Reports', 'Beacon Beta.txt'), 'Beta beacon details.');
+    await post(context, origin, '/drive/rescan');
+
+    await page.goto('/drive');
+    await expect(page.getByRole('heading', { level: 1, name: 'Drive', exact: true })).toBeVisible();
+
+    const searchInput = page.getByTestId('header-search-input');
+    const dropdown = page.getByTestId('header-search-dropdown');
+    const scopeChip = page.getByTestId('header-search-scope');
+
+    // No duplicate per-Pillar search inputs anywhere in the main surface.
+    await expect(page.locator('#workspace-main input[type="search"]')).toHaveCount(0);
+
+    // `/` focuses Workspace Header search pre-scoped to the active Pillar (`In: Drive`).
+    await page.keyboard.press('/');
+    await expect(searchInput).toBeFocused();
+    await expect(scopeChip).toContainText('In: Drive');
+    await expect(dropdown).toBeVisible();
+    await expect(dropdown.getByTestId('header-search-scope-drive')).toHaveAttribute('aria-pressed', 'true');
+
+    // Backspace on an empty query removes the active scope chip and shows unscoped suggestions.
+    await searchInput.press('Backspace');
+    await expect(scopeChip).toHaveCount(0);
+    await expect(dropdown.getByTestId('header-search-scope-drive')).toHaveAttribute('aria-pressed', 'false');
+    await expect(dropdown.getByRole('group', { name: 'Quick links', exact: true })).toBeVisible();
+
+    // One-click Pillar scope chip re-scopes to Notes without blurring the input.
+    await dropdown.getByTestId('header-search-scope-notes').click();
+    await expect(scopeChip).toContainText('In: Notes');
+    await expect(searchInput).toBeFocused();
+    await expect(dropdown.getByTestId('header-search-scope-notes')).toHaveAttribute('aria-pressed', 'true');
+
+    // Switching back to Drive via one-click chip and typing shows "See all in Drive" highlighted by default.
+    await dropdown.getByTestId('header-search-scope-drive').click();
+    await expect(scopeChip).toContainText('In: Drive');
+    await searchInput.fill('beacon');
+    const seeAllDrive = dropdown.getByTestId('header-search-see-all-drive');
+    await expect(seeAllDrive).toBeVisible();
+    await expect(seeAllDrive).toHaveText('See all in Drive');
+    await expect(seeAllDrive).toHaveAttribute('data-highlighted', '');
+
+    // Pressing Enter opens full paginated Drive results while keeping query + scope chip in the header bar.
+    await searchInput.press('Enter');
+    await expect(dropdown).toHaveCount(0);
+    await expect(page).toHaveURL((url) => url.pathname === '/drive' && url.searchParams.get('q') === 'beacon');
+    await expect(searchInput).toHaveValue('beacon');
+    await expect(scopeChip).toContainText('In: Drive');
+    const results = page.getByRole('table', { name: 'Drive search results' });
+    await expect(results.getByRole('rowheader', { name: 'Beacon Alpha.txt' })).toBeVisible();
+    await expect(results.getByRole('rowheader', { name: 'Beacon Beta.txt' })).toBeVisible();
+
+    // Subsequent edits in the header bar refine full results live without reopening the dropdown.
+    await searchInput.fill('Beacon Alpha');
+    await expect(dropdown).toHaveCount(0);
+    await expect(page).toHaveURL((url) => url.pathname === '/drive' && url.searchParams.get('q') === 'Beacon Alpha');
+    await expect(results.getByRole('rowheader', { name: 'Beacon Alpha.txt' })).toBeVisible();
+    await expect(results.getByRole('rowheader', { name: 'Beacon Beta.txt' })).toHaveCount(0);
+
+    // Two-step Escape exits full results on first press (staying focused) and clears scope + blurs on second press.
+    await searchInput.press('Escape');
+    await expect(searchInput).toHaveValue('');
+    await expect(searchInput).toBeFocused();
+    await expect(results).toHaveCount(0);
+    await expect(page.getByRole('table', { name: 'All files list' })).toBeVisible();
+    await searchInput.press('Escape');
+    await expect(scopeChip).toHaveCount(0);
+    await expect(searchInput).not.toBeFocused();
+
+    // `/` pre-scopes cleanly across Notes, Calendar, Contacts, and Email too, with no local search inputs.
+    for (const [path, label] of [
+      ['/notes', 'In: Notes'],
+      ['/calendar', 'In: Calendar'],
+      ['/contacts', 'In: Contacts'],
+      ['/mail', 'In: Email'],
+    ] as const) {
+      await page.goto(path);
+      await expect(page.locator('#workspace-main h1')).toBeVisible();
+      await expect(page.locator('#workspace-main input[type="search"]')).toHaveCount(0);
+      await page.keyboard.press('/');
+      await expect(searchInput).toBeFocused();
+      await expect(scopeChip).toContainText(label);
+      await searchInput.press('Escape');
+    }
+  });
 });
 
 test.describe('Unified Workspace Header search on phone', () => {

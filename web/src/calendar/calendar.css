@@ -13,30 +13,14 @@
     color: var(--text-secondary);
     cursor: default;
   }
-  /* Search: a field in the toolbar, its results in a panel that floats over
-     the grid. The grid keeps its size; when a picked event is under the
-     panel, the panel moves to the other side. Nothing else moves it: as it
-     grows, it stops above the picked event and scrolls inside. */
+  /* Search results float over the grid. The grid keeps its size; when a picked
+     event is under the panel, the panel moves to the other side. Nothing else
+     moves it: as it grows, it stops above the picked event and scrolls inside. */
   .calendar-workspace { position: relative; }
-  .calendar-search-field {
-    @apply relative flex min-w-0 items-center;
-    flex: 0 1 12rem;
-    min-inline-size: 7rem;
-    anchor-name: --calendar-search;
-  }
-  .calendar-search-field > svg { @apply pointer-events-none absolute; inset-inline-start: 0.5rem; color: var(--text-secondary); }
-  .calendar-search-field input {
-    @apply w-full rounded-md text-sm;
-    min-block-size: var(--control-size);
-    padding-inline: 1.75rem 0.5rem;
-    border: 1px solid var(--border-hairline);
-    background: var(--bg-subtle);
-  }
   .calendar-search-panel {
     @apply absolute grid content-start gap-2 rounded-lg p-3;
     z-index: 20;
-    position-anchor: --calendar-search;
-    inset-block-start: calc(anchor(bottom) + 0.5rem);
+    inset-block-start: 0.75rem;
     inset-inline-end: 1rem;
     inline-size: min(24rem, calc(100% - 2rem));
     transition: inset-inline-start 0.2s ease, inset-inline-end 0.2s ease;
@@ -91,7 +75,6 @@
   .calendar-search-expand:hover { background: var(--bg-subtle); }
   .calendar-search-expand[aria-expanded="true"] svg { rotate: 180deg; }
   @media (width < 768px) {
-    .calendar-search-field { flex: 1 1 10rem; }
     /* On a phone the results sit in the page above the agenda, which scrolls clear of the tab bar. */
     .calendar-search-panel { position: static; inline-size: auto; max-block-size: 24rem; }
   }
@@ -506,7 +489,6 @@
   @container calendar-frame (width < 64rem) {
     .calendar-view-switcher { display: none; }
     .calendar-view-dropdown { display: inline-flex; }
-    .calendar-search-field { min-inline-size: 5rem; }
   }
   .calendar-sheet { @apply grid gap-4; }
   .calendar-sheet .calendar-mini { max-inline-size: 20rem; }
@@ -539,7 +521,6 @@
     .calendar-phone-toolbar > .calendar-month-button { @apply ps-0; }
     .calendar-phone-toolbar .calendar-period { @apply flex-nowrap gap-0.5; }
     .calendar-phone-toolbar .calendar-period .secondary-button { @apply px-1.5 text-xs; }
-    .calendar-workspace > .calendar-search-field { flex: 0 0 auto; min-inline-size: 0; }
     /* A held finger creates; it should not select text or open the browser's menu. */
     .calendar-time-column { -webkit-touch-callout: none; user-select: none; }
 

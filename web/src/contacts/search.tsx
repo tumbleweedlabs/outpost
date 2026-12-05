@@ -1,11 +1,9 @@
 import { useInfiniteQuery, skipToken } from '@tanstack/react-query';
-import { X } from 'lucide-react';
-import { Fragment, useEffect, useRef, useState, type ReactNode } from 'react';
+import { Fragment, useEffect, useRef, useState } from 'react';
 import { apiClient } from '../api/client';
 import { requireData } from '../api/result';
 import type { components, operations } from '../api/schema';
 import { HighlightedTextView, splitHighlightedSegments } from '../drive/search';
-import { IconButton } from '../components/ui/icon-button';
 import { useBookGroups } from './contact-groups';
 import { avatarLook } from './contact-list';
 import { ContactAvatar } from './contact-photo';
@@ -76,7 +74,7 @@ export function validateContactSearch({ contact, q, books }: Record<string, unkn
  * without blanking, so typing never empties the pane. `onShowing` says when
  * results have taken the list's place.
  */
-export function ContactSearch({ userID, activeBook, draft, setDraft, books, moreBooks, allBooks = false, onAllBooksTaken, selected, disabled, onSelect, onShowing, leading, trailing, placeholder = 'Name, company, email or phone' }: {
+export function ContactSearch({ userID, activeBook, draft, setDraft, books, moreBooks, allBooks = false, onAllBooksTaken, selected, disabled, onSelect, onShowing }: {
   userID: string;
   /** The open Address Book, where a search starts. */
   activeBook: string;
@@ -92,10 +90,6 @@ export function ContactSearch({ userID, activeBook, draft, setDraft, books, more
   disabled: boolean;
   onSelect: (id: string, book: string) => void;
   onShowing: (showing: boolean) => void;
-  /** Buttons beside the box, as the phone header's Lists and +. */
-  leading?: ReactNode;
-  trailing?: ReactNode;
-  placeholder?: string;
 }) {
   const held = useHeldDeletes();
   // The scope starts at the open Address Book; "All Address Books" widens it.
@@ -153,90 +147,65 @@ export function ContactSearch({ userID, activeBook, draft, setDraft, books, more
   }
 
   const hits = (data?.pages ?? []).flatMap(({ items }) => items ?? []).filter(({ id }) => !held.has(id));
+  if (!q) return null;
   return (
-    <search aria-label="Search Contacts" className="contacts-search" aria-busy={(q !== '' && (!ready || results.isFetching)) || undefined}>
-      <form onSubmit={(event) => { event.preventDefault(); setSettled(q); }}
-        onKeyDown={(event) => {
-          if (event.key !== 'Escape' || event.nativeEvent.isComposing || !draft) return;
-          // A menu beside the box renders elsewhere in the page; its Escape is its own.
-          if (!event.currentTarget.contains(event.target as Node)) return;
-          event.preventDefault();
-          clear();
+    <search aria-label="Search Contacts" className="contacts-search" aria-busy={(!ready || results.isFetching) || undefined}>
+      {manyBooks && <div className="contacts-search-filters">
+        <select aria-label="Address Book" value={bookID} onChange={(event) => {
+          setBookChoice(event.currentTarget.value);
+          setGroupID('');
         }}>
-        <label htmlFor="pillar-filter" className="contacts-search-label">Search Contacts</label>
-        <div className="contacts-search-row">
-          {leading}
-          <div className="contacts-search-input">
-            <input type="search" id="pillar-filter" name="q" value={draft} maxLength={1024}
-              placeholder={placeholder}
-              autoComplete="off" autoCorrect="off" autoCapitalize="none" spellCheck={false}
-              onChange={(event) => setDraft(event.currentTarget.value)} />
-            {draft && <IconButton icon={X} label="Clear search" size={14} className="contacts-search-clear" onClick={() => {
-              clear();
-              document.getElementById('pillar-filter')?.focus();
-            }} />}
-          </div>
-          {trailing}
-        </div>
-        {q && manyBooks && <div className="contacts-search-filters">
-          <select aria-label="Address Book" value={bookID} onChange={(event) => {
-            setBookChoice(event.currentTarget.value);
-            setGroupID('');
-          }}>
-            <option value="">All Address Books</option>
-            {books.map((book) => <option key={book.id} value={book.id}>{book.name}</option>)}
+          <option value="">All Address Books</option>
+          {books.map((book) => <option key={book.id} value={book.id}>{book.name}</option>)}
+        </select>
+        {moreBooks && <button type="button" onClick={moreBooks}>Load more Address Books</button>}
+        {bookID && <>
+          <select aria-label="Contact Group" value={selectedGroup}
+            onChange={(event) => setGroupID(event.currentTarget.value)}>
+            <option value="">All groups</option>
+            {groups.map((group) => <option key={group.id} value={group.id}>{group.name}</option>)}
           </select>
-          {moreBooks && <button type="button" onClick={moreBooks}>Load more Address Books</button>}
-          {bookID && <>
-            <select aria-label="Contact Group" value={selectedGroup}
-              onChange={(event) => setGroupID(event.currentTarget.value)}>
-              <option value="">All groups</option>
-              {groups.map((group) => <option key={group.id} value={group.id}>{group.name}</option>)}
-            </select>
-            {groupQuery.hasNextPage && <button type="button" disabled={groupQuery.isFetchingNextPage}
-              onClick={() => void groupQuery.fetchNextPage()}>Load more Contact Groups</button>}
-            {groupQuery.isError && <p role="alert">Could not load Contact Groups.</p>}
-          </>}
-        </div>}
-      </form>
-      {q && <>
-        <p role="status" className="contacts-search-status">{page
-          ? page.total_count === 0 ? '' : `${page.total_count} matching contact${page.total_count === 1 ? '' : 's'}`
-          : ''}</p>
-        {ready && results.isError && <p role="alert">Could not search Contacts.</p>}
-        {page && page.total_count === 0 && <div className="contacts-search-none">
-          <p>No contacts match</p>
-          <button type="button" onClick={clear}>Clear search</button>
-        </div>}
-        {page && page.total_count > 0 && <ul className="contacts-hits">
-          {hits.map((hit) => {
-            const name = splitHighlightedSegments(hit.name_highlight).map(({ text }) => text).join('');
-            const line = hitLine(hit.snippet, hit.emails ?? [], hit.organization, name);
-            return (
-              <li key={hit.id}>
-                <button type="button" disabled={disabled} aria-current={selected === hit.id || undefined}
-                  onClick={() => onSelect(hit.id, hit.address_book_id)}>
-                  <ContactAvatar size={36} {...avatarLook(hit.id, name)} />
-                  <span className="contact-list-text">
-                    <bdi className="contact-list-name"><HighlightedTextView value={hit.name_highlight} /></bdi>
-                    {line.length > 0 && <bdi className="contact-list-detail contacts-hit-line">
-                      {line.map((part, index) => <Fragment key={index}>
-                        {index > 0 && <span className="contacts-hit-separator" aria-hidden="true"> · </span>}
-                        <span className="contacts-hit-part" data-match={part.spans?.length ? true : undefined}>
-                          <HighlightedTextView value={part} />
-                        </span>
-                      </Fragment>)}
-                    </bdi>}
-                    {showBook && <bdi className="contact-list-detail contacts-hit-book">{hit.address_book}</bdi>}
-                  </span>
-                </button>
-              </li>
-            );
-          })}
-        </ul>}
-        {ready && results.hasNextPage && <button type="button" disabled={results.isFetchingNextPage}
-          onClick={() => void results.fetchNextPage()}>Load more matches</button>}
-      </>}
+          {groupQuery.hasNextPage && <button type="button" disabled={groupQuery.isFetchingNextPage}
+            onClick={() => void groupQuery.fetchNextPage()}>Load more Contact Groups</button>}
+          {groupQuery.isError && <p role="alert">Could not load Contact Groups.</p>}
+        </>}
+      </div>}
+      <p role="status" className="contacts-search-status">{page
+        ? page.total_count === 0 ? '' : `${page.total_count} matching contact${page.total_count === 1 ? '' : 's'}`
+        : ''}</p>
+      {ready && results.isError && <p role="alert">Could not search Contacts.</p>}
+      {page && page.total_count === 0 && <div className="contacts-search-none">
+        <p>No contacts match</p>
+        <button type="button" onClick={clear}>Clear search</button>
+      </div>}
+      {page && page.total_count > 0 && <ul className="contacts-hits">
+        {hits.map((hit) => {
+          const name = splitHighlightedSegments(hit.name_highlight).map(({ text }) => text).join('');
+          const line = hitLine(hit.snippet, hit.emails ?? [], hit.organization, name);
+          return (
+            <li key={hit.id}>
+              <button type="button" disabled={disabled} aria-current={selected === hit.id || undefined}
+                onClick={() => onSelect(hit.id, hit.address_book_id)}>
+                <ContactAvatar size={36} {...avatarLook(hit.id, name)} />
+                <span className="contact-list-text">
+                  <bdi className="contact-list-name"><HighlightedTextView value={hit.name_highlight} /></bdi>
+                  {line.length > 0 && <bdi className="contact-list-detail contacts-hit-line">
+                    {line.map((part, index) => <Fragment key={index}>
+                      {index > 0 && <span className="contacts-hit-separator" aria-hidden="true"> · </span>}
+                      <span className="contacts-hit-part" data-match={part.spans?.length ? true : undefined}>
+                        <HighlightedTextView value={part} />
+                      </span>
+                    </Fragment>)}
+                  </bdi>}
+                  {showBook && <bdi className="contact-list-detail contacts-hit-book">{hit.address_book}</bdi>}
+                </span>
+              </button>
+            </li>
+          );
+        })}
+      </ul>}
+      {ready && results.hasNextPage && <button type="button" disabled={results.isFetchingNextPage}
+        onClick={() => void results.fetchNextPage()}>Load more matches</button>}
     </search>
   );
 }

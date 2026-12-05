@@ -1,6 +1,6 @@
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { admin, expect, openCalendarConnection, openSubscribeToCalendar, post, profile, regularUser, test } from './instance';
+import { admin, expect, openCalendarConnection, openSubscribeToCalendar, post, profile, regularUser, searchIn, test } from './instance';
 import type { components } from '../src/api/schema';
 import type { Page } from '@playwright/test';
 
@@ -243,8 +243,7 @@ test('gives each new Calendar its own colour and shows it everywhere', async ({ 
   }
   await page.getByRole('button', { name: 'Agenda', exact: true }).click();
   await expect(page.getByRole('button', { name: 'Clubs plans' })).toHaveCSS('border-inline-start-color', rgb(colors.Clubs!));
-  await page.keyboard.press('/');
-  await page.getByRole('searchbox', { name: 'Search events' }).fill('clubs');
+  await searchIn(page, 'calendar', 'clubs');
   await expect(page.getByRole('region', { name: 'Matching events' }).getByRole('listitem').filter({ hasText: 'Clubs plans' })
     .locator('.calendar-swatch')).toHaveCSS('background-color', rgb(colors.Clubs!));
 });
@@ -958,9 +957,11 @@ test('searches Calendar immediately, opens a moved occurrence, and restores the 
   await quick.getByRole('button', { name: 'Save event' }).click();
   await expect(quick).toHaveCount(0);
   await page.keyboard.press('/');
-  const input = page.getByRole('searchbox', { name: 'Search events' });
+  const input = page.getByTestId('header-search-input');
   await expect(input).toBeFocused();
+  await expect(page.getByTestId('header-search-scope')).toContainText('In: Calendar');
   await input.fill('cafe');
+  await input.press('Enter');
   const search = page.getByRole('region', { name: 'Matching events' });
   const live = search.getByRole('button', { name: /Café local session/ });
   await expect(live.locator('mark')).toHaveText('Café');
@@ -1019,7 +1020,7 @@ test('searches Calendar immediately, opens a moved occurrence, and restores the 
   await expect(search).toBeVisible();
   await page.keyboard.press('Escape');
   await expect(search).toHaveCount(0);
-  await expect(input).toHaveValue('hazelnut');
+  await expect(input).toHaveValue('');
   await expect(page.getByRole('button', { name: 'Month', exact: true })).toHaveAttribute('aria-pressed', 'true');
 
   await page.goto('/notes');
@@ -1099,9 +1100,10 @@ test('names the period in one toolbar row, flags another time zone, and moves ar
     await create.getByRole('button', { name: 'Cancel', exact: true }).click();
     await expect(create).toHaveCount(0);
     await page.keyboard.press('/');
-    await expect(page.getByRole('searchbox', { name: 'Search events' })).toBeFocused();
+    await expect(page.getByTestId('header-search-input')).toBeFocused();
+    await expect(page.getByTestId('header-search-scope')).toContainText('In: Calendar');
     await page.keyboard.press('Escape');
-    await expect(page.getByRole('searchbox', { name: 'Search events' })).not.toBeFocused();
+    await expect(page.getByTestId('header-search-input')).not.toBeFocused();
 
     // Every Calendar key is in the shortcuts help.
     await page.keyboard.press('?');
@@ -1202,15 +1204,17 @@ async function seedStandups(context: Parameters<typeof post>[0], origin: string)
   });
 }
 
-test('finds an event from the toolbar and keeps the results open beside the week', async ({ page, context, origin }) => {
+test('finds an event from Workspace search and keeps the results open beside the week', async ({ page, context, origin }) => {
   await seedStandups(context, origin);
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.goto('/calendar?view=week&date=2026-12-06');
   await expect(page.getByRole('button', { name: 'Week', exact: true })).toHaveAttribute('aria-pressed', 'true');
   await page.keyboard.press('/');
-  const input = page.getByRole('searchbox', { name: 'Search events' });
+  const input = page.getByTestId('header-search-input');
   await expect(input).toBeFocused();
+  await expect(page.getByTestId('header-search-scope')).toContainText('In: Calendar');
   await input.fill('standup');
+  await input.press('Enter');
   const results = page.getByRole('region', { name: 'Matching events' });
   const list = results.getByRole('list', { name: 'Matching events' });
 
@@ -1226,7 +1230,7 @@ test('finds an event from the toolbar and keeps the results open beside the week
   await page.keyboard.press('Escape');
   await expect(results).toHaveCount(0);
   await expect.poll(async () => (await grid.boundingBox())?.width).toBe(gridBox!.width);
-  await input.press('Enter');
+  await searchIn(page, 'calendar', 'standup');
   await expect(results).toBeVisible();
   await expand.click();
   await expect(series.getByRole('button', { name: 'Hide dates' })).toHaveAttribute('aria-expanded', 'true');
@@ -1268,13 +1272,11 @@ test('finds an event from the toolbar and keeps the results open beside the week
   await expect(selected).toHaveCount(1);
   await expect(selected).toHaveAttribute('aria-description', /Thursday|Jan 7|7 Jan/);
 
-  // Escape closes the results and keeps the text and the week.
+  // Escape closes the results and keeps the week.
   await page.keyboard.press('Escape');
   await expect(results).toHaveCount(0);
-  await expect(input).toHaveValue('standup');
-  await expect(input).toBeFocused();
   await expect(page).toHaveURL((url) => url.searchParams.get('date') === '2027-01-07');
-  await page.keyboard.press('Enter');
+  await searchIn(page, 'calendar', 'standup');
   await expect(results).toBeVisible();
 
   // Showing the dates leaves the panel where it is, clear of the picked event:
@@ -1294,12 +1296,9 @@ test('searches events on a phone without covering the tab bar', async ({ page, c
   await seedStandups(context, origin);
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto('/calendar?date=2026-12-06');
-  // The field shows once the search button is tapped.
-  await expect(page.getByRole('searchbox', { name: 'Search events' })).toHaveCount(0);
-  await page.getByRole('button', { name: 'Search events' }).click();
-  const input = page.getByRole('searchbox', { name: 'Search events' });
-  await expect(input).toBeFocused();
-  await input.fill('retro');
+  // Search runs through the Workspace Header search trigger on phones.
+  await expect(page.getByTestId('header-search-input')).toBeHidden();
+  await searchIn(page, 'calendar', 'retro');
   const results = page.getByRole('region', { name: 'Matching events' });
   const retro = results.getByRole('button', { name: /Standup retro/ });
   await expect(retro).toContainText(/3\sPM/);
@@ -1352,10 +1351,10 @@ test.describe('on a phone', () => {
     await expect(first).toContainText('Team standup');
     expect((await first.boundingBox())!.y).toBeLessThan(844 / 4);
 
-    // Month, Today, search and the view button share one row.
+    // Month, Today and the view button share one row.
     const month = page.getByRole('button', { name: /show month and calendars$/ });
     const row = await Promise.all([month, page.getByRole('button', { name: 'Today', exact: true }),
-      page.getByRole('button', { name: 'Search events' }), page.getByRole('button', { name: 'View: Agenda' })]
+      page.getByRole('button', { name: 'View: Agenda' })]
       .map(async (control) => (await control.boundingBox())!));
     for (const box of row) {
       expect(Math.abs(box.y + box.height / 2 - (row[0]!.y + row[0]!.height / 2))).toBeLessThan(4);
@@ -1460,8 +1459,7 @@ test.describe('on a phone', () => {
     await expect(page.locator('.calendar-agenda h3')).toHaveCount(5);
     await expect(page.locator('.calendar-agenda h3').first()).toHaveText('Monday, January 4');
     await expect(page.locator('.agenda-events li > time').first()).toHaveText('9–9:15 AM');
-    // The calendar's own search is not the app search icon.
-    await expect(page.getByRole('button', { name: 'Search events' }).locator('svg')).toHaveClass(/lucide-calendar-search/);
+    await expect(page.getByTestId('header-search-trigger')).toBeVisible();
 
     // Month: tapping a day lists its events in full under the grid.
     await page.goto('/calendar?view=month&date=2027-01-05');

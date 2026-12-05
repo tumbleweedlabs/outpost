@@ -16,6 +16,7 @@ import { canTransferTo } from '../drive/transfer';
 import { useDriveUploads } from '../drive/uploads';
 import { PillarBar, PillarBarLead, PillarLayout } from '../shell/pillar-frame';
 import { pillars } from '../shell/pillars';
+import { useShellState } from '../shell/state';
 import { configuredShortcuts, shortcutBinding } from '../shortcuts/registry';
 import { useShortcuts } from '../shortcuts/use-shortcuts';
 import {
@@ -31,7 +32,7 @@ import { NoteEditorPane, type NoteEditorHandle } from './note-editor-pane';
 import { NotesViewMenu, useNotesPreferences } from './preferences';
 import { discardIfBlank, noteToResume, rememberLastNote } from './resume';
 import { TagBrowser } from './tag-browser';
-import { isNoteSearchActive, NoteSearchBox, NoteSearchResultList, type NoteSearchParams } from './search';
+import { isNoteSearchActive, NoteSearchResultList, type NoteSearchParams } from './search';
 import { NoteTemplateDialog } from './templates';
 import { useToday } from './today';
 import { useMediaQuery } from './use-media-query';
@@ -118,7 +119,7 @@ export function NotesPage({ userID, search }: { userID: string; search: NoteSear
 
   function clearSearch() {
     updateSearch({});
-    document.getElementById('pillar-filter')?.focus();
+    useShellState.getState().focusHeaderSearch('notes', { open: false });
   }
 
   // The list stays mounted under the results, and Escape brings back the same
@@ -552,9 +553,9 @@ export function NotesPage({ userID, search }: { userID: string; search: NoteSear
             onClick={() => createNote.mutate(createParent.id)} />}
         </div>
       </PillarBar>
-      {!deletedView && <NoteSearchBox params={search} folder={insideNotes ? selectedFolder : undefined} onChange={updateSearch} onClear={clearSearch} />}
       {error && <p className="drive-error" role="alert">{error instanceof APIError ? error.message : error.message || 'The Notes change could not be saved.'}</p>}
-      {searching && <NoteSearchResultList userID={userID} params={search} noteID={noteID} onClear={clearSearch}
+      {searching && <NoteSearchResultList userID={userID} params={search} folder={insideNotes ? selectedFolder : undefined}
+        noteID={noteID} onChange={updateSearch} onClear={clearSearch}
         onSort={(sort) => updateSearch({ ...search, sort }, true)} />}
       {root && deletedView && (
         <div className="notes-list-nav" data-testid="notes-deleted-pane">
