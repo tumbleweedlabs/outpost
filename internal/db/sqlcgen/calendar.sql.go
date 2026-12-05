@@ -553,6 +553,26 @@ func (q *Queries) ListUpcomingLocalCalendarEventPayloads(ctx context.Context, ar
 	return items, nil
 }
 
+const provisionDefaultCalendar = `-- name: ProvisionDefaultCalendar :one
+INSERT INTO calendars (id, workspace_id, slug, name) VALUES (?, ?, 'calendar', 'Calendar')
+RETURNING version
+`
+
+type ProvisionDefaultCalendarParams struct {
+	ID          string `json:"id"`
+	WorkspaceID string `json:"workspace_id"`
+}
+
+// The Calendar a new Workspace starts with. It names only the columns the
+// table was created with; the rest take their defaults: the first palette
+// colour, writable, shown and offered to CalDAV.
+func (q *Queries) ProvisionDefaultCalendar(ctx context.Context, arg ProvisionDefaultCalendarParams) (int64, error) {
+	row := q.db.QueryRowContext(ctx, provisionDefaultCalendar, arg.ID, arg.WorkspaceID)
+	var version int64
+	err := row.Scan(&version)
+	return version, err
+}
+
 const updateCalendar = `-- name: UpdateCalendar :one
 UPDATE calendars SET name = ?1, color = ?2, hidden = ?3, dav_exposed = ?4, version = version + 1,
     dav_color_alpha = CASE WHEN color != ?2 THEN 'FF' ELSE dav_color_alpha END,

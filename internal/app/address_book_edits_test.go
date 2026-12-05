@@ -70,7 +70,8 @@ func TestAddressBookCountsRenameAndDeleteHTTP(t *testing.T) {
 	resp, body = doJSONReq(t, f.ti, http.MethodDelete, addressBooksPath+"/"+book.ID, nil, f.aliceCookie, headers)
 	assertAccountStatus(t, resp, body, http.StatusNoContent, "")
 	books = listBooks(t, f)
-	if _, ok := books[book.ID]; ok || len(books) != 1 {
+	// What is left is Work and the Address Book the Workspace started with.
+	if _, ok := books[book.ID]; ok || len(books) != 2 {
 		t.Fatalf("after delete, books = %+v", books)
 	}
 	for _, contactID := range ids {

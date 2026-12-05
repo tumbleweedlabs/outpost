@@ -141,8 +141,7 @@ test('navigates Calendar views, lays out timed overlaps and keeps the view on a 
   await expect(page.getByLabel('Calendar name')).toHaveValue('Renamed elsewhere');
   await page.getByRole('button', { name: 'Cancel', exact: true }).click();
   await expect(page.getByRole('button', { name: 'Options for Renamed elsewhere', exact: true })).toBeFocused();
-  await page.keyboard.press('g');
-  await page.keyboard.press('d');
+  await page.keyboard.press('Alt+Shift+KeyD');
   await expect(page).toHaveURL(/\/drive$/);
 });
 
@@ -206,24 +205,25 @@ test('gives each new Calendar its own colour and shows it everywhere', async ({ 
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.clock.setFixedTime(new Date('2027-03-16T08:00:00'));
   await page.goto('/calendar?view=week&date=2027-03-16');
-  for (const [name, swatch] of [['Personal', 'Blue'], ['Work', 'Green'], ['Family', 'Orange']] as const) {
+  // The Workspace's starting Calendar already has Blue, the first palette colour.
+  for (const [name, swatch] of [['Personal', 'Green'], ['Work', 'Orange'], ['Family', 'Pink']] as const) {
     await page.getByRole('button', { name: 'New calendar', exact: true }).click();
     await expect(page.getByRole('radio', { name: swatch })).toBeChecked();
     await page.getByLabel('Calendar name').fill(name);
     await page.getByRole('button', { name: 'Save calendar' }).click();
     await expect(page.getByRole('checkbox', { name: 'Show ' + name })).toBeVisible();
   }
-  // The suggestion for a fourth would be Pink; picking Teal overrides it.
+  // The suggestion for a fourth would be Teal; picking Amber overrides it.
   await page.getByRole('button', { name: 'New calendar', exact: true }).click();
-  await expect(page.getByRole('radio', { name: 'Pink' })).toBeChecked();
+  await expect(page.getByRole('radio', { name: 'Teal' })).toBeChecked();
   await page.getByLabel('Calendar name').fill('Clubs');
-  await page.getByRole('radio', { name: 'Teal' }).check();
+  await page.getByRole('radio', { name: 'Amber' }).check();
   await page.getByRole('button', { name: 'Save calendar' }).click();
   await expect(page.getByRole('checkbox', { name: 'Show Clubs' })).toBeVisible();
 
   const listed = await (await context.request.get(origin + '/api/v1/calendars')).json() as { items: { id: string; name: string; color: string }[] };
   const colors = Object.fromEntries(listed.items.map(({ name, color }) => [name, color]));
-  expect(colors).toEqual({ Personal: '#3b82f6', Work: '#16a34a', Family: '#ea580c', Clubs: '#0d9488' });
+  expect(colors).toEqual({ Calendar: '#3b82f6', Personal: '#16a34a', Work: '#ea580c', Family: '#db2777', Clubs: '#ca8a04' });
   for (const { id, name } of listed.items) {
     const icalendar = ['BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//Test//EN', 'BEGIN:VEVENT',
       'UID:' + name + '@example.test', 'DTSTAMP:20260101T000000Z', 'DTSTART:20270316T090000', 'DTEND:20270316T100000',
@@ -245,8 +245,17 @@ test('gives each new Calendar its own colour and shows it everywhere', async ({ 
     .locator('.calendar-swatch')).toHaveCSS('background-color', rgb(colors.Clubs!));
 });
 
-test('creates, renames and uses a local Calendar in Agenda', async ({ page, context, origin }) => {
+test('creates, renames and uses a local Calendar in Agenda', async ({ page, context, origin, dataDir }) => {
   await post(context, origin, '/auth/setup', admin);
+  // A Workspace from before starting Calendars has none until its User makes
+  // one. Nothing in the app deletes a Calendar, so the row is removed here.
+  const database = new DatabaseSync(join(dataDir, 'outpost.db'));
+  try {
+    database.exec('PRAGMA busy_timeout = 5000');
+    database.prepare("DELETE FROM calendars WHERE slug = 'calendar'").run();
+  } finally {
+    database.close();
+  }
   await page.goto('/calendar?view=agenda&date=2027-03-14');
   await expect(page.getByRole('heading', { name: 'Agenda' })).toBeVisible();
 
@@ -828,7 +837,9 @@ test('changes and removes single and following Calendar occurrences', async ({ p
 
 test('manages a read-only Calendar subscription from Sync & DAV', async ({ page, context, origin, dataDir }) => {
   await post(context, origin, '/auth/setup', admin);
-  const local = await post<{ id: string }>(context, origin, '/calendars', { name: 'Personal' });
+  // The Workspace's starting Calendar is the only one a copy can go to.
+  const listed = await (await context.request.get(origin + '/api/v1/calendars')).json() as { items: { id: string }[] };
+  const local = listed.items[0]!;
   const feed = await post<{ id: string }>(context, origin, '/calendars', { name: 'Published schedule' });
   const event = await post<{ id: string }>(context, origin, '/calendar/events', {
     calendar_id: feed.id, summary: 'Community concert', start: '2027-03-14',
@@ -865,7 +876,7 @@ test('manages a read-only Calendar subscription from Sync & DAV', async ({ page,
   await page.getByRole('menuitem', { name: 'Copy to Calendar' }).click();
   const copy = page.getByRole('dialog', { name: 'Copy to Calendar' });
   await expect(copy.getByRole('combobox', { name: 'Calendar' })).toHaveValue(local.id);
-  await expect(copy.getByRole('option')).toHaveText('Personal');
+  await expect(copy.getByRole('option')).toHaveText('Calendar');
   await copy.getByRole('button', { name: 'Copy to Calendar' }).click();
   await expect(eventButton).toHaveCount(2);
 

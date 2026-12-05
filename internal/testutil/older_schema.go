@@ -45,6 +45,29 @@ var startupColumns = []startupColumn{
 		tableFrom: "local_contacts", columnFrom: "contact_sort_keys"},
 }
 
+// startupTables is the same loan for whole tables. Creating an account gives
+// the new Workspace a Calendar and an Address Book, so today's sign-up code
+// writes to both tables. A database from before either existed has neither.
+// The harness lends each as the migration that creates it first made it, and
+// drops it before the upgrade, with its rows and the change-log entries that
+// name them. That matches a real older database: its Workspaces had no
+// Calendar or Address Book, and the migration creates the table empty.
+var startupTables = []startupTable{
+	{table: "calendars", from: "calendar", resourceType: "calendar",
+		definition: "(id TEXT PRIMARY KEY, workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE, slug TEXT NOT NULL, name TEXT NOT NULL, version INTEGER NOT NULL DEFAULT 1, UNIQUE (workspace_id, slug))"},
+	{table: "address_books", from: "local_contacts", resourceType: "address_book",
+		definition: "(id TEXT PRIMARY KEY, workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE, name TEXT NOT NULL, slug TEXT NOT NULL, UNIQUE (workspace_id, slug))"},
+}
+
+type startupTable struct {
+	table      string
+	definition string
+	// from is the migration that creates the table.
+	from string
+	// resourceType is what the Workspace change log calls a row of the table.
+	resourceType string
+}
+
 type startupColumn struct {
 	table      string
 	column     string
@@ -57,8 +80,8 @@ type startupColumn struct {
 
 // lendStartupColumns makes the database in dataDir fit for today's Instance
 // to start on the migrations in fsys. For an older schema it applies the
-// migrations and lends the startup columns. For the full schema it takes back
-// any column lent earlier, so the upgrade adds it for real.
+// migrations and lends the startup columns and tables. For the full schema it
+// takes back anything lent earlier, so the upgrade adds it for real.
 func lendStartupColumns(t testing.TB, dataDir string, fsys fs.FS, clk clock.Clock) {
 	t.Helper()
 	if fsys == nil {
@@ -76,6 +99,61 @@ func lendStartupColumns(t testing.TB, dataDir string, fsys fs.FS, clk clock.Cloc
 		} else if _, ok := stems[col.tableFrom]; ok {
 			lendColumn(t, dataDir, fsys, clk, col)
 		}
+	}
+	for _, table := range startupTables {
+		if version, ok := stems[table.from]; ok {
+			takeBackTable(t, dataDir, table, version)
+		} else {
+			lendTable(t, dataDir, fsys, clk, table)
+		}
+	}
+}
+
+func lendTable(t testing.TB, dataDir string, fsys fs.FS, clk clock.Clock, table startupTable) {
+	t.Helper()
+	ctx := context.Background()
+	store, err := db.Open(ctx, db.OpenOptions{DataDir: dataDir, MigrationsFS: fsys, Clock: clk})
+	if err != nil {
+		return // The Instance reports it.
+	}
+	defer func() { _ = store.Close() }()
+	// As in lendColumn: the Instance would run these migrations at start.
+	if err := store.Migrate(ctx); err != nil {
+		return // A test of a failing migration: the Instance reports it.
+	}
+	ddl := fmt.Sprintf("CREATE TABLE IF NOT EXISTS %s %s", table.table, table.definition)
+	if _, err := store.Writer().ExecContext(ctx, ddl); err != nil {
+		t.Fatalf("testutil: lend %s to the older schema: %v", table.table, err)
+	}
+}
+
+// takeBackTable drops table when the database has it on loan: the table is
+// there, and the migration that creates it (version) has not run.
+func takeBackTable(t testing.TB, dataDir string, table startupTable, version int64) {
+	t.Helper()
+	path := filepath.Join(dataDir, "outpost.db")
+	if _, err := os.Stat(path); errors.Is(err, os.ErrNotExist) {
+		return
+	}
+	ctx := context.Background()
+	conn, err := sql.Open("sqlite", path)
+	if err != nil {
+		return // The Instance reports it.
+	}
+	defer func() { _ = conn.Close() }()
+	var lent int
+	if err := conn.QueryRowContext(ctx, `
+		SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = ?1
+		AND NOT EXISTS (SELECT 1 FROM goose_db_version WHERE version_id = ?2 AND is_applied = 1)`,
+		table.table, version,
+	).Scan(&lent); err != nil || lent == 0 {
+		return // No database yet, or the real migration made the table.
+	}
+	if _, err := conn.ExecContext(ctx, "DELETE FROM workspace_changes WHERE resource_type = ?", table.resourceType); err != nil {
+		t.Fatalf("testutil: take back the %s changes before the upgrade: %v", table.resourceType, err)
+	}
+	if _, err := conn.ExecContext(ctx, "DROP TABLE "+table.table); err != nil {
+		t.Fatalf("testutil: take back %s before the upgrade: %v", table.table, err)
 	}
 }
 
