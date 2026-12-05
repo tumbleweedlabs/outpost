@@ -6,7 +6,7 @@ import { apiClient } from '../api/client';
 import { APIError, requireData } from '../api/result';
 import type { components, operations } from '../api/schema';
 import { Menu as BaseMenu } from '@base-ui/react/menu';
-import { IconButton } from '../components/ui/icon-button';
+import { IconButton, Tip } from '../components/ui/icon-button';
 import { Menu, MenuTrigger } from '../components/ui/menu';
 import { DriveEntryCheckbox, DriveEntryContextMenu, driveEntrySelectionProps, DriveRowMenu, type DriveEntrySelection } from './entries';
 import { isIndexing } from './listing';
@@ -233,7 +233,7 @@ export function DriveSearchBar({
       <form className="drive-search-form" onSubmit={handleSubmit}>
         <label htmlFor="pillar-filter" className="sr-only">{searchLabel}</label>
         <div className="drive-search-input-wrap">
-          <Search size={16} aria-hidden="true" />
+          <Search size={16} strokeWidth={1.5} aria-hidden="true" />
           <input
             ref={inputRef}
             id="pillar-filter"
@@ -253,9 +253,11 @@ export function DriveSearchBar({
             }}
           />
           {(draft || active) && (
-            <button type="button" className="icon-button drive-search-clear" aria-label="Clear search" title="Clear search" onClick={handleClear}>
-              <X size={15} aria-hidden="true" />
-            </button>
+            <Tip label="Clear search">
+              <button type="button" className="icon-button drive-search-clear" aria-label="Clear search" onClick={handleClear}>
+                <X size={14} strokeWidth={1.75} aria-hidden="true" />
+              </button>
+            </Tip>
           )}
         </div>
       </form>

@@ -2,7 +2,7 @@ import { Link } from '@tanstack/react-router';
 import { ChevronRight, Ellipsis, Folder, Pin } from 'lucide-react';
 import { lazy, Suspense, useLayoutEffect, useRef, useState, type DragEvent, type ReactNode } from 'react';
 import { APIError } from '../api/result';
-import { IconButton } from '../components/ui/icon-button';
+import { IconButton, Tip } from '../components/ui/icon-button';
 import { Menu, MenuItem, MenuSeparator, MenuTrigger } from '../components/ui/menu';
 import { RelativeTime } from '../components/ui/relative-time';
 import { isIndexing, useListing } from '../drive/listing';
@@ -56,19 +56,21 @@ function NoteFolderBranch({ folder, nav, top }: { folder: NoteFolder; nav: Folde
     <li>
       <div className="notes-folder-row" aria-current={current || undefined} data-menu={rename || remove ? true : undefined}
         onDragOver={(event) => nav.dragOver(event, folder)} onDrop={(event) => nav.drop(event, folder)}>
-        <button type="button" className="notes-folder-disclosure" aria-expanded={expanded}
-          aria-label={(expanded ? 'Collapse ' : 'Expand ') + folder.name} data-empty={empty || undefined}
-          onClick={() => nav.toggle(folder, !expanded)}>
-          <ChevronRight size={14} aria-hidden="true" />
-        </button>
+        <Tip label={(expanded ? 'Collapse ' : 'Expand ') + folder.name}>
+          <button type="button" className="notes-folder-disclosure" aria-expanded={expanded}
+            aria-label={(expanded ? 'Collapse ' : 'Expand ') + folder.name} data-empty={empty || undefined}
+            onClick={() => nav.toggle(folder, !expanded)}>
+            <ChevronRight size={14} strokeWidth={1.75} aria-hidden="true" />
+          </button>
+        </Tip>
         {renaming && rename ? <RenameFolder folder={folder} rename={rename} done={() => setRenaming(false)} /> : <>
           <button type="button" className="notes-folder-button" aria-current={current || undefined}
             aria-description={count === 1 ? '1 note' : `${count} notes`} onClick={() => nav.select(folder)}>
-            <Folder size={15} aria-hidden="true" /><bdi>{folder.name}</bdi>
+            <Folder size={16} strokeWidth={1.5} aria-hidden="true" /><bdi>{folder.name}</bdi>
             {count > 0 && <span className="notes-count" aria-hidden="true">{count}</span>}
           </button>
           {(rename || remove) && <Menu side="bottom" align="start" label={`Actions for folder ${folder.name}`}
-            trigger={<MenuTrigger render={<IconButton icon={Ellipsis} label="More actions" size={15}
+            trigger={<MenuTrigger render={<IconButton icon={Ellipsis} label="More actions" size={14}
               aria-label={`Actions for folder ${folder.name}`} className="notes-folder-menu" />} />}>
             {rename && <MenuItem className="menu-item" onClick={() => setRenaming(true)}>Rename</MenuItem>}
             {remove && <>
@@ -157,20 +159,22 @@ export function NoteRows({
           </Suspense>
         </span>
         {view.kind === 'all' && <span className="notes-list-folder">
-          <Folder size={12} aria-hidden="true" /><bdi>{folderName(note.path)}</bdi>
+          <Folder size={12} strokeWidth={1.75} aria-hidden="true" /><bdi>{folderName(note.path)}</bdi>
         </span>}
       </Link>
       <NoteMenuButton title={note.title} actions={actions(note)} className="notes-row-menu" row=".notes-list-row" />
-      <button type="button" className="icon-button notes-pin"
-        aria-label={note.pinned ? `Unpin ${note.title}` : `Pin ${note.title}`}
-        aria-pressed={note.pinned} aria-disabled={pinPending}
-        onClick={(event) => {
-          if (pinPending) return;
-          if (event.currentTarget === document.activeElement) moving.current = { id: note.id, pinned: !note.pinned };
-          pin(note);
-        }}>
-        <Pin size={15} aria-hidden="true" fill={note.pinned ? 'currentColor' : 'none'} />
-      </button>
+      <Tip label={note.pinned ? 'Unpin' : 'Pin'}>
+        <button type="button" className="icon-button notes-pin"
+          aria-label={note.pinned ? `Unpin ${note.title}` : `Pin ${note.title}`}
+          aria-pressed={note.pinned} aria-disabled={pinPending}
+          onClick={(event) => {
+            if (pinPending) return;
+            if (event.currentTarget === document.activeElement) moving.current = { id: note.id, pinned: !note.pinned };
+            pin(note);
+          }}>
+          <Pin size={16} strokeWidth={1.5} aria-hidden="true" fill={note.pinned ? 'currentColor' : 'none'} />
+        </button>
+      </Tip>
     </li>
   );
   return (
@@ -256,7 +260,7 @@ function RenameFolder({ folder, rename, done }: {
   }
   return (
     <form className="notes-new-folder-form notes-rename-folder" onSubmit={(event) => { event.preventDefault(); void save(); }}>
-      <Folder size={15} aria-hidden="true" />
+      <Folder size={16} strokeWidth={1.5} aria-hidden="true" />
       <input autoFocus aria-label={`Rename folder ${folder.name}`} value={name} maxLength={255} disabled={pending}
         aria-invalid={error ? true : undefined}
         onFocus={(event) => event.currentTarget.select()}
