@@ -1,7 +1,7 @@
 import { useCallback, useContext, useEffect, useMemo, useRef, useState, type FormEvent, type TouchEvent } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
-import { CalendarSearch as CalendarSearchIcon, Check, ChevronDown, ChevronLeft, ChevronRight, Ellipsis, Plus, Settings2 } from 'lucide-react';
+import { Check, ChevronDown, ChevronLeft, ChevronRight, Ellipsis, Plus, Settings2 } from 'lucide-react';
 import { preferencesQuery } from '../api/queries';
 import { apiClient } from '../api/client';
 import { APIError, requireData } from '../api/result';
@@ -29,7 +29,7 @@ import { QuickCreate, type CreateDraft } from './quick-create';
 import { showToast } from '../components/ui/toast';
 import { deletePending, deleteWithUndo, usePendingDeletes, type PendingDelete } from './pending-deletes';
 import { wallTime } from './quick-time';
-import { CalendarSearchField, CalendarSearchPanel, hitKey, type CalendarSearchHit } from './search';
+import { CalendarSearchPanel, hitKey, type CalendarSearchHit } from './search';
 import { Popover } from '../components/ui/popover';
 import { IconButton, Tip } from '../components/ui/icon-button';
 import { Sheet } from '../components/ui/sheet';
@@ -187,24 +187,9 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
     },
   });
   const subscriptions = useSyncConnections(userID);
-  // The toolbar's search text and whether its results show beside the grid.
-  // A link with ?q= (Ctrl+K's "See all in Calendar") opens them with that text.
-  const [searchText, setSearchText] = useState(search.q ?? '');
-  const [searchOpen, setSearchOpen] = useState(search.q !== undefined);
-  const searchInput = useRef<HTMLInputElement>(null);
-  // On a phone the field shows only after the search button is tapped.
-  const [phoneSearch, setPhoneSearch] = useState(false);
-  const focusSearch = useRef(false);
-  useEffect(() => {
-    if (!focusSearch.current) return;
-    focusSearch.current = false;
-    searchInput.current?.focus();
-  }, [phoneSearch]);
-  useEffect(() => {
-    if (search.q === undefined) return;
-    setSearchText(search.q);
-    setSearchOpen(true);
-  }, [search.q]);
+  // Calendar search results open whenever the Workspace Header search sets ?q=.
+  const searchText = search.q ?? '';
+  const searchOpen = searchText.trim() !== '';
   // The mini month and the calendar list, in a sheet on a phone.
   const [calendarsSheet, setCalendarsSheet] = useState(false);
   const monthButton = useRef<HTMLButtonElement>(null);
@@ -351,11 +336,9 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
     setError('');
   }
 
-  // Closing the results keeps the text in the field and the period showing.
+  // Closing the results clears ?q= while keeping the shown period.
   const closeSearch = useCallback(() => {
-    setSearchOpen(false);
     if (search.q !== undefined) onNavigate({ view: search.view, date: search.date, event: search.event, occurrence: search.occurrence, occurrenceDate: search.occurrenceDate });
-    searchInput.current?.focus();
   }, [onNavigate, search.view, search.date, search.q, search.event, search.occurrence, search.occurrenceDate]);
 
   // Escape closes an unavailable link first, then the search results.
@@ -443,14 +426,7 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
   const goToView = useCallback((next: CalendarView, nextDate = date) => onNavigate({ view: next, date: nextDate }), [onNavigate, date]);
   const onShortcut = useCallback((action: ShortcutActionId) => {
     if (importOpen) return;
-    if (action === 'shell.focusFilter') {
-      if (eventForm || calendarForm) return;
-      if (narrow && !phoneSearch) {
-        focusSearch.current = true;
-        setPhoneSearch(true);
-      } else searchInput.current?.focus();
-      return;
-    }
+    if (action === 'shell.focusFilter' && (eventForm || calendarForm)) return;
     if (!action.startsWith('calendar.')) {
       shellAction(action);
       return;
@@ -467,7 +443,7 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
       case 'calendar.agenda': goToView('agenda'); break;
       case 'calendar.delete': deleteSelectedKey.current(); break;
     }
-  }, [shellAction, pending, eventForm, calendarForm, importOpen, canCreate, openEvent, goToDate, goToView, today, date, view, narrow, phoneSearch]);
+  }, [shellAction, pending, eventForm, calendarForm, importOpen, canCreate, openEvent, goToDate, goToView, today, date, view, narrow]);
   useShortcuts(onShortcut, false, shortcuts);
 
   async function save(action: () => Promise<void>, scope: 'editor' | 'calendar' | 'preferences' | 'grid' | 'response' = 'editor') {
@@ -675,7 +651,7 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
     selectedEvent.current = undefined;
     revealSelected.current = true;
     setDraft(undefined);
-    onNavigate({ view: search.view, date: clock.project(hit.start).slice(0, 10) });
+    onNavigate({ view: search.view, date: clock.project(hit.start).slice(0, 10), q: search.q });
   }
   useEffect(() => {
     if (!revealSelected.current || !selected) return;
@@ -833,15 +809,6 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
         <button type="button" className="secondary-button" onClick={() => goToDate(todayForView(today, view))}>Today</button>
         <IconButton icon={ChevronRight} label="Next period" onClick={() => goToDate(stepDate(date, view, 1))} />
       </div>
-      <IconButton icon={CalendarSearchIcon} label="Search events" aria-expanded={phoneSearch || searchOpen} onClick={() => {
-        if (phoneSearch || searchOpen) {
-          setPhoneSearch(false);
-          if (searchOpen) closeSearch();
-          return;
-        }
-        focusSearch.current = true;
-        setPhoneSearch(true);
-      }} />
       <Menu side="bottom" align="end" trigger={<MenuTrigger className="secondary-button calendar-view-menu" aria-label={'View: ' + viewNames[view]}>
         {viewNames[view]}<ChevronDown size={16} strokeWidth={1.5} aria-hidden="true" /></MenuTrigger>}>
         <MenuRadioGroup value={view} onValueChange={(next) => goToView(next as CalendarView)} aria-label="Calendar view">
@@ -890,8 +857,6 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
           </MenuRadioItem>)}
         </MenuRadioGroup>
       </Menu>
-      <CalendarSearchField value={searchText} inputRef={searchInput} open={searchOpen}
-        onChange={setSearchText} onOpen={() => setSearchOpen(true)} onClose={closeSearch} />
       <Tip side="bottom" label="New event" shortcut={shortcutBinding('calendar.newEvent', shortcuts)}>
         <button type="button" className="primary-button calendar-new-event" ref={newEventButton}
           disabled={!canCreate || pending} onClick={() => openEvent('new')}>
@@ -907,8 +872,6 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
   return (
     <PillarLayout pillar={pillar} sidebar={narrow ? undefined : sidebar} sidebarFooter={narrow ? undefined : settingsLink} bar={bar}>
       <section className="work-surface calendar-workspace" data-view={view} aria-labelledby="calendar-view-heading" {...swipeHandlers}>
-        {narrow && (phoneSearch || searchOpen) && <CalendarSearchField value={searchText} inputRef={searchInput} open={searchOpen}
-          onChange={setSearchText} onOpen={() => setSearchOpen(true)} onClose={closeSearch} />}
         {narrow && !canCreate && calendars.isSuccess && (
           <button type="button" className="secondary-button" disabled={pending} onClick={() => openCalendar('new')}>Create calendar</button>
         )}

@@ -203,7 +203,8 @@ test('shows recent mail with a Contact on the card, each opening in Mail', async
   await page.goto('/contacts?contact=' + quinn.id);
   await recent.getByRole('link', { name: 'Show all in Mail' }).click();
   await expect(page).toHaveURL(/\/mail\?q=/);
-  await expect(page.getByRole('searchbox').first()).toHaveValue('with:"Quinn@Harper.example"');
+  await expect(page.getByTestId('header-search-input')).toHaveValue('with:"Quinn@Harper.example"');
+  await expect(page.getByTestId('header-search-scope')).toContainText('In: Email');
   // Mail lists the same messages as the card.
   await expect(page.getByTestId('mail-list-pane').getByRole('button', { name: /Garden committee/ })).toBeVisible();
   await expect(page.getByTestId('mail-list-pane').getByRole('button', { name: /Forwarding quinn/ })).toHaveCount(0);

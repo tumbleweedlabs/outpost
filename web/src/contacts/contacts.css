@@ -402,41 +402,6 @@
   gap: .375rem;
   margin-block-end: .5rem;
 }
-.contacts-search form {
-  display: grid;
-  gap: .375rem;
-}
-/* The box says what it searches, so its label is for screen readers only. */
-.contacts-search-label {
-  position: absolute;
-  inline-size: 1px;
-  block-size: 1px;
-  overflow: hidden;
-  clip-path: inset(50%);
-  white-space: nowrap;
-}
-.contacts-search-input {
-  position: relative;
-  display: flex;
-}
-.contacts-surface .contacts-search-input input {
-  flex: 1;
-  min-inline-size: 0;
-  padding-inline-end: 2.25rem;
-}
-/* One clear button: ours, not the browser's. */
-.contacts-search-input input::-webkit-search-cancel-button {
-  appearance: none;
-}
-.contacts-surface .contacts-search-clear {
-  position: absolute;
-  inset-block: 0;
-  inset-inline-end: .25rem;
-  margin-block: auto;
-  min-height: 0;
-  block-size: 1.75rem;
-  inline-size: 1.75rem;
-}
 .contacts-search-filters {
   display: flex;
   flex-wrap: wrap;
@@ -977,15 +942,6 @@
    full-screen card. The page scrolls, not a box inside it, so the list gets
    the whole screen under one row of controls. */
 @layer components.contacts {
-  .contacts-search-row {
-    display: flex;
-    align-items: center;
-    gap: .25rem;
-  }
-  .contacts-search-row .contacts-search-input {
-    flex: 1;
-    min-inline-size: 0;
-  }
   .contacts-surface .contacts-lists-button {
     display: inline-flex;
     flex: none;

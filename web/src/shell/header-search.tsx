@@ -1,18 +1,23 @@
 /*
  * The Workspace Header's persistent Unified Search combobox (Option A).
  *
- * Replaces the old modal CommandPalette and Navigation Rail Search button.
- * On desktop (>= 768px) it stays visible in the center of the Workspace Header;
- * on phones (< 768px) it collapses to a Search icon button that opens a
- * full-width search bar over the header.
+ * Replaces the old modal CommandPalette, Navigation Rail Search button, and
+ * all five per-Pillar search inputs.
+ * - Desktop (>= 768px): persistent search bar in the Workspace Header.
+ * - Phone (< 768px): collapses to a Search icon button opening a full-width
+ *   48px search bar over the header.
+ * - Typing opens a floating dropdown with one-click Pillar scope chips and an
+ *   explicit "See all in [Pillar]" default Enter row (index 0).
+ * - Pressing Enter (or clicking "See all in [Pillar]") opens full paginated
+ *   Pillar results while keeping the query and `In: <Pillar>` scope chip in
+ *   the header bar; subsequent edits refine results live in place.
  *
- * Designed so #482 ("See all in [Pillar]" Enter default, scope chips, `/`
- * pre-scoping) and #483 / #485 (typed operators, autocomplete, `create:`) can
- * build directly on `parseSearchQuery`, `scope`, and the modular group builders.
+ * Designed so #483 (typed operators & autocomplete) and #485 (`create:`) can
+ * extend `parseSearchQuery` and the dropdown groups cleanly.
  */
 import { Combobox } from '@base-ui/react/combobox';
 import { skipToken, useQuery } from '@tanstack/react-query';
-import { useNavigate } from '@tanstack/react-router';
+import { useLocation, useNavigate, useParams } from '@tanstack/react-router';
 import {
   ArrowLeft,
   ArrowUpRight,
@@ -37,13 +42,14 @@ import { preferencesQuery } from '../api/queries';
 import { formatDate, preferredCalendarClock, validateCalendarSearch } from '../calendar/dates';
 import { calendarResultLocation, searchCalendarRequest } from '../calendar/search';
 import { useHeldDeletes } from '../contacts/held-deletes';
-import { searchContactsRequest } from '../contacts/search';
+import { searchContactsRequest, validateContactSearch } from '../contacts/search';
 import { isIndexing } from '../drive/listing';
-import { HighlightedTextView, searchDriveRequest } from '../drive/search';
+import type { DriveRouteView } from '../drive/browser';
+import { HighlightedTextView, searchDriveRequest, type DriveSearchScope, type DriveSearchSort } from '../drive/search';
 import { useDriveCapabilities } from '../drive/uploads';
-import { searchMailRequest } from '../mail/search';
+import { joinMailQuery, searchMailRequest, splitMailQuery, validateMailSearch } from '../mail/search';
 import { isMarkdownFile, isPathInNoteFolders, useNoteFolders } from '../notes/api';
-import { searchNotesRequest } from '../notes/search';
+import { focusSearchHit, searchNotesRequest, validateNoteSearch } from '../notes/search';
 import { settingsControls, settingsSearchText, settingsSection, settingsSections } from '../settings/sections';
 import type { HeaderSlotProps } from './header-slots';
 import { pillars } from './pillars';
@@ -51,8 +57,11 @@ import { clearRecentSearches, recordRecentSearch, useRecentSearches } from './re
 import {
   SEARCH_PILLAR_LABELS,
   activePillarForPath,
+  extractPillarSearchQuery,
+  isPillarResultsOpen,
   orderPillarGroups,
   parseSearchQuery,
+  resolveSeeAllPillar,
   type SearchEntry,
   type SearchGroup,
   type SearchPillar,
@@ -64,33 +73,54 @@ import './header-search.css';
 const SEARCH_RESULT_LIMIT = 5;
 const DEBOUNCE_MS = 180;
 
+function isPhoneViewport(): boolean {
+  return typeof window !== 'undefined' && window.matchMedia('(width < 768px)').matches;
+}
+
 export function HeaderSearch({ user, path, pillar: currentPillar }: HeaderSlotProps) {
   const navigate = useNavigate();
+  const locationSearch = useLocation({ select: (location) => location.search as Record<string, unknown> });
+  const { noteId: routeNoteID } = useParams({ strict: false });
   const runAction = useContext(ShellShortcutActions);
   const today = useContext(ShellToday);
 
   const sidebarOpen = useShellState((s) => s.sidebarOpen);
   const toggleRail = useShellState((s) => s.toggleRail);
   const setShortcutCardOpen = useShellState((s) => s.setShortcutCardOpen);
-  const searchFocusRequest = useShellState((s) => s.searchFocusRequest);
-  const searchRequestedScope = useShellState((s) => s.searchRequestedScope);
 
   const { data: capabilities } = useDriveCapabilities(user.id);
   const { data: prefs } = useQuery(preferencesQuery(user.id));
   const recentSearches = useRecentSearches(user.id);
 
+  const activePillar = activePillarForPath(path);
+  const splitMailText = useCallback((raw: string) => splitMailQuery(raw).text, []);
+  const pillarUrlQuery = useMemo(
+    () => extractPillarSearchQuery(activePillar, locationSearch, splitMailText),
+    [activePillar, locationSearch, splitMailText],
+  );
+  const pillarResultsOpen = useMemo(
+    () => isPillarResultsOpen(activePillar, locationSearch, splitMailText),
+    [activePillar, locationSearch, splitMailText],
+  );
+
   const [open, setOpen] = useState(false);
-  const [phoneOpen, setPhoneOpen] = useState(false);
-  const [search, setSearch] = useState('');
-  const [scope, setScope] = useState<SearchPillar | undefined>(undefined);
+  const [phoneOpen, setPhoneOpen] = useState(
+    () => Boolean(activePillar && pillarUrlQuery && isPhoneViewport()),
+  );
+  const [search, setSearch] = useState(() => pillarUrlQuery);
+  const [scope, setScope] = useState<SearchPillar | undefined>(
+    () => (activePillar && pillarUrlQuery ? activePillar : undefined),
+  );
   const [settledQuery, setSettledQuery] = useState('');
 
   const inputRef = useRef<HTMLInputElement>(null);
   const fieldRef = useRef<HTMLDivElement>(null);
-  const lastFocusRequest = useRef(searchFocusRequest);
   const keepOpenOnItemPress = useRef(false);
+  const pendingDropdownOpenRef = useRef(false);
+  const highlightedEntryRef = useRef<SearchEntry | null>(null);
+  const lastSynced = useRef({ pillar: activePillar, query: pillarUrlQuery });
+  const selfDrivenUrl = useRef<string | null>(null);
 
-  const activePillar = activePillarForPath(path);
   const canSearchDrive = !!capabilities?.features.drive;
   const canSearchContacts = !!capabilities?.features.contacts;
   const canSearchCalendar = !!capabilities?.features.calendar;
@@ -110,18 +140,92 @@ export function HeaderSearch({ user, path, pillar: currentPillar }: HeaderSlotPr
   );
   const { term, commandsOnly, typedPillar, effectiveScope, q } = parsed;
   const lowerQ = q.toLowerCase();
+  const seeAllPillar = useMemo(
+    () => resolveSeeAllPillar(
+      parsed,
+      activePillar,
+      capabilities === undefined && activePillar ? [activePillar] : searchablePillars,
+    ),
+    [parsed, activePillar, capabilities, searchablePillars],
+  );
 
-  // Respond to Cmd/Ctrl+K (and future `/` pre-scoping) via shell state.
+  // True when viewing full paginated results for the active Pillar and the
+  // header bar is scoped to it (so edits refine live without popping the dropdown).
+  const inLiveRefinement = Boolean(
+    activePillar
+    && pillarResultsOpen
+    && !open
+    && !commandsOnly
+    && effectiveScope === activePillar,
+  );
+
+  // Sync URL `?q=` into the header bar on navigation, Back/Forward, reload, or
+  // external clear (e.g. clicking Clear search inside a Pillar or navigating away).
   useEffect(() => {
-    if (searchFocusRequest === lastFocusRequest.current) return;
-    lastFocusRequest.current = searchFocusRequest;
-    const requested = searchRequestedScope && searchablePillars.includes(searchRequestedScope)
-      ? searchRequestedScope
+    const prev = lastSynced.current;
+    if (prev.pillar === activePillar && prev.query === pillarUrlQuery) return;
+    lastSynced.current = { pillar: activePillar, query: pillarUrlQuery };
+
+    if (prev.pillar !== activePillar) {
+      selfDrivenUrl.current = null;
+      if (activePillar && pillarUrlQuery !== '') {
+        setSearch(pillarUrlQuery);
+        setScope(activePillar);
+        setOpen(false);
+        if (isPhoneViewport()) setPhoneOpen(true);
+      } else {
+        setSearch('');
+        setScope(undefined);
+        setOpen(false);
+        setPhoneOpen(false);
+      }
+      return;
+    }
+
+    if (selfDrivenUrl.current !== null && selfDrivenUrl.current === pillarUrlQuery) {
+      selfDrivenUrl.current = null;
+      return;
+    }
+    selfDrivenUrl.current = null;
+
+    if (pillarUrlQuery !== '') {
+      setSearch(pillarUrlQuery);
+      setScope(activePillar);
+      setOpen(false);
+      if (isPhoneViewport()) setPhoneOpen(true);
+    } else if (!open && !pillarResultsOpen) {
+      setSearch('');
+      setScope(undefined);
+      setPhoneOpen(false);
+    }
+  }, [activePillar, pillarUrlQuery, pillarResultsOpen, open]);
+
+  // Respond synchronously to Cmd/Ctrl+K, `/` pre-scoping, and Pillar focus-return
+  // requests so an immediate keystroke or fill sees the new dropdown state before
+  // React finishes a post-paint effect cycle.
+  const focusDepsRef = useRef({ capabilities, searchablePillars, activePillar, pillarResultsOpen });
+  focusDepsRef.current = { capabilities, searchablePillars, activePillar, pillarResultsOpen };
+  useEffect(() => useShellState.subscribe((state, prev) => {
+    if (state.searchFocusRequest === prev.searchFocusRequest) return;
+    const {
+      capabilities: capabilitiesNow,
+      searchablePillars: pillarsNow,
+      activePillar: activeNow,
+      pillarResultsOpen: resultsNow,
+    } = focusDepsRef.current;
+    const requested = state.searchRequestedScope
+      && (capabilitiesNow === undefined || pillarsNow.includes(state.searchRequestedScope))
+      ? state.searchRequestedScope
       : undefined;
     setScope(requested);
-    const isPhone = typeof window !== 'undefined' && window.matchMedia('(width < 768px)').matches;
+    const isPhone = isPhoneViewport();
     if (isPhone) setPhoneOpen(true);
-    setOpen(true);
+    const alreadyRefiningSamePillar = Boolean(
+      requested && requested === activeNow && resultsNow,
+    );
+    const nextOpen = state.searchFocusOpen && !alreadyRefiningSamePillar;
+    pendingDropdownOpenRef.current = nextOpen;
+    setOpen(nextOpen);
     const focusInput = () => {
       const el = inputRef.current;
       if (!el) return;
@@ -130,7 +234,11 @@ export function HeaderSearch({ user, path, pillar: currentPillar }: HeaderSlotPr
     };
     if (isPhone) requestAnimationFrame(focusInput);
     else focusInput();
-  }, [searchFocusRequest, searchRequestedScope, searchablePillars]);
+  }), []);
+
+  useEffect(() => {
+    if (open) pendingDropdownOpenRef.current = false;
+  }, [open]);
 
   // Close phone overlay if viewport grows back to desktop.
   useEffect(() => {
@@ -142,6 +250,192 @@ export function HeaderSearch({ user, path, pillar: currentPillar }: HeaderSlotPr
     media.addEventListener('change', onChange);
     return () => media.removeEventListener('change', onChange);
   }, [phoneOpen]);
+
+  const navigateToPillarResults = useCallback((
+    targetPillar: SearchPillar,
+    rawQuery: string,
+    { replace = false, recordRecent = false }: { replace?: boolean; recordRecent?: boolean } = {},
+  ) => {
+    const trimmed = rawQuery.trim();
+    if (recordRecent && trimmed) {
+      recordRecentSearch(user.id, trimmed, targetPillar);
+    }
+
+    const samePillar = activePillar === targetPillar;
+    if (targetPillar === 'mail') {
+      const existingFilters = samePillar && typeof locationSearch.q === 'string'
+        ? splitMailQuery(locationSearch.q).filters
+        : [];
+      const { text, filters: typedFilters } = splitMailQuery(rawQuery);
+      let finalQ: string | undefined;
+      if (text.trim() === '' && typedFilters.length === 0) {
+        const kept = existingFilters.filter((f) => f !== 'in:anywhere');
+        finalQ = joinMailQuery('', kept) || undefined;
+      } else {
+        const merged = [...existingFilters];
+        for (const f of typedFilters) {
+          if (!merged.includes(f)) merged.push(f);
+        }
+        finalQ = joinMailQuery(text, merged) || undefined;
+      }
+      selfDrivenUrl.current = text;
+      setSearch(text);
+      setScope('mail');
+      setOpen(false);
+      if (isPhoneViewport() && (text.trim() || finalQ)) setPhoneOpen(true);
+      void navigate({
+        to: '/mail',
+        search: (previous) => (samePillar
+          ? { ...validateMailSearch(previous as Record<string, unknown>), q: finalQ }
+          : { q: finalQ }),
+        replace,
+        resetScroll: false,
+      });
+      return;
+    }
+
+    const nextQ = trimmed ? rawQuery : undefined;
+    selfDrivenUrl.current = nextQ ?? '';
+    setSearch(rawQuery);
+    setScope(targetPillar);
+    setOpen(false);
+    if (isPhoneViewport() && trimmed) setPhoneOpen(true);
+
+    switch (targetPillar) {
+      case 'drive':
+        void navigate({
+          to: '/drive',
+          search: (previous) => {
+            if (!samePillar) return { q: nextQ };
+            const prev = previous as Record<string, unknown>;
+            const folder = typeof prev.folder === 'string' && prev.folder ? prev.folder : undefined;
+            const view = (prev.view === 'recent' || prev.view === 'starred' || prev.view === 'trash' || prev.view === 'shared')
+              ? (prev.view as DriveRouteView)
+              : undefined;
+            const type = typeof prev.type === 'string' && prev.type ? prev.type : undefined;
+            const driveScope = (prev.scope === 'folder' || prev.scope === 'trash')
+              ? (prev.scope as DriveSearchScope)
+              : undefined;
+            const hidden = prev.hidden === true ? true : undefined;
+            const sort = (prev.sort === 'relevance' || prev.sort === 'newest' || prev.sort === 'oldest' || prev.sort === 'name' || prev.sort === 'size')
+              ? (prev.sort as DriveSearchSort)
+              : undefined;
+            return { folder, view, type, scope: driveScope, hidden, sort, q: nextQ };
+          },
+          replace,
+          resetScroll: false,
+        });
+        break;
+      case 'notes':
+        void navigate({
+          to: samePillar && routeNoteID ? '/notes/$noteId' : '/notes',
+          params: samePillar && routeNoteID ? { noteId: routeNoteID } : undefined,
+          search: (previous) => {
+            if (!samePillar) return { q: nextQ };
+            const valid = validateNoteSearch(previous as Record<string, unknown>);
+            return { ...valid, in: valid.in === 'deleted' ? undefined : valid.in, q: nextQ };
+          },
+          replace,
+          resetScroll: false,
+        });
+        break;
+      case 'calendar':
+        void navigate({
+          to: '/calendar',
+          search: (previous) => {
+            if (!samePillar) return { q: nextQ };
+            const valid = validateCalendarSearch(previous as Record<string, unknown>);
+            return { ...valid, q: nextQ };
+          },
+          replace,
+          resetScroll: false,
+        });
+        break;
+      case 'contacts':
+        void navigate({
+          to: '/contacts',
+          search: (previous) => (samePillar
+            ? { ...validateContactSearch(previous as Record<string, unknown>), q: nextQ }
+            : { q: nextQ, books: 'all' as const }),
+          replace,
+          resetScroll: false,
+        });
+        break;
+    }
+  }, [activePillar, locationSearch.q, navigate, routeNoteID, user.id]);
+
+  const clearActivePillarSearch = useCallback(() => {
+    if (!activePillar) return;
+    selfDrivenUrl.current = '';
+    switch (activePillar) {
+      case 'mail': {
+        const existingFilters = typeof locationSearch.q === 'string'
+          ? splitMailQuery(locationSearch.q).filters
+          : [];
+        const kept = existingFilters.filter((f) => f !== 'in:anywhere');
+        const nextQ = joinMailQuery('', kept) || undefined;
+        void navigate({
+          to: '/mail',
+          search: (previous) => ({ ...validateMailSearch(previous as Record<string, unknown>), q: nextQ }),
+          replace: true,
+          resetScroll: false,
+        });
+        break;
+      }
+      case 'drive':
+        void navigate({
+          to: '/drive',
+          search: (previous) => {
+            const prev = previous as Record<string, unknown>;
+            const folder = typeof prev.folder === 'string' && prev.folder ? prev.folder : undefined;
+            const view = (prev.view === 'recent' || prev.view === 'starred' || prev.view === 'trash' || prev.view === 'shared')
+              ? (prev.view as DriveRouteView)
+              : undefined;
+            return { folder, view };
+          },
+          replace: true,
+          resetScroll: false,
+        });
+        break;
+      case 'notes':
+        void navigate({
+          to: routeNoteID ? '/notes/$noteId' : '/notes',
+          params: routeNoteID ? { noteId: routeNoteID } : undefined,
+          search: (previous) => {
+            const valid = validateNoteSearch(previous as Record<string, unknown>);
+            return { in: valid.in === 'deleted' ? undefined : valid.in };
+          },
+          replace: true,
+          resetScroll: false,
+        });
+        break;
+      case 'calendar':
+        void navigate({
+          to: '/calendar',
+          search: (previous) => {
+            const valid = validateCalendarSearch(previous as Record<string, unknown>);
+            return {
+              view: valid.view,
+              date: valid.date,
+              event: valid.event,
+              occurrence: valid.occurrence,
+              occurrenceDate: valid.occurrenceDate,
+            };
+          },
+          replace: true,
+          resetScroll: false,
+        });
+        break;
+      case 'contacts':
+        void navigate({
+          to: '/contacts',
+          search: (previous) => ({ contact: validateContactSearch(previous as Record<string, unknown>).contact }),
+          replace: true,
+          resetScroll: false,
+        });
+        break;
+    }
+  }, [activePillar, locationSearch.q, navigate, routeNoteID]);
 
   const searching = open && canSearch && !commandsOnly && q !== '';
   const ready = searching && q === settledQuery;
@@ -205,7 +499,7 @@ export function HeaderSearch({ user, path, pillar: currentPillar }: HeaderSlotPr
     || (!!mailQ && mail.isPending)
   );
 
-  // Navigation and command entries — zero keyboard shortcut hints per AC2.
+  // Navigation and command entries — zero keyboard shortcut hints.
   const navigationEntries = useMemo<SearchEntry[]>(() => {
     const items: SearchEntry[] = pillars.map(({ path: targetPath, title, icon, action }) => ({
       id: targetPath,
@@ -296,6 +590,15 @@ export function HeaderSearch({ user, path, pillar: currentPillar }: HeaderSlotPr
     return items;
   }, [canSearchDrive, currentPillar, runAction, setShortcutCardOpen, sidebarOpen, today, toggleRail]);
 
+  const makeSeeAllEntry = useCallback((targetPillar: SearchPillar): SearchEntry => ({
+    id: 'all-' + targetPillar,
+    label: `See all in ${SEARCH_PILLAR_LABELS[targetPillar]}`,
+    kind: 'see-all',
+    pillar: targetPillar,
+    icon: Search,
+    run: () => navigateToPillarResults(targetPillar, q, { recordRecent: true }),
+  }), [navigateToPillarResults, q]);
+
   // Pillar search result groups (preserving Notes/Drive deduplication).
   const noteHits = driveNotesPending ? [] : notes.data?.items ?? [];
   const noteIDs = new Set(noteHits.map((hit) => hit.id));
@@ -310,15 +613,10 @@ export function HeaderSearch({ user, path, pillar: currentPillar }: HeaderSlotPr
     snippet: hit.snippet,
     run: () => void navigate({ to: '/notes/$noteId', params: { noteId: hit.id }, search: {} }),
   }));
-  if (noteHits.length) {
-    noteEntries.push({
-      id: 'all-notes',
-      label: 'See all in Notes',
-      kind: 'navigation',
-      pillar: 'notes',
-      icon: Search,
-      run: () => void navigate({ to: '/notes', search: { q } }),
-    });
+  if (seeAllPillar === 'notes') {
+    noteEntries.unshift(makeSeeAllEntry('notes'));
+  } else if (noteHits.length) {
+    noteEntries.push(makeSeeAllEntry('notes'));
   }
 
   const uniqueDriveHits = driveNotesPending
@@ -349,15 +647,10 @@ export function HeaderSearch({ user, path, pillar: currentPillar }: HeaderSlotPr
       }
     },
   }));
-  if (!driveNotesPending && driveHits.length) {
-    driveEntries.push({
-      id: 'all-drive',
-      label: 'See all in Drive',
-      kind: 'navigation',
-      pillar: 'drive',
-      icon: Search,
-      run: () => void navigate({ to: '/drive', search: { q } }),
-    });
+  if (seeAllPillar === 'drive') {
+    driveEntries.unshift(makeSeeAllEntry('drive'));
+  } else if (!driveNotesPending && driveHits.length) {
+    driveEntries.push(makeSeeAllEntry('drive'));
   }
 
   const contactEntries: SearchEntry[] = (contacts.data?.items ?? [])
@@ -373,15 +666,10 @@ export function HeaderSearch({ user, path, pillar: currentPillar }: HeaderSlotPr
       snippet: hit.snippet,
       run: () => void navigate({ to: '/contacts', search: { contact: hit.id } }),
     }));
-  if (contactEntries.length) {
-    contactEntries.push({
-      id: 'all-contacts',
-      label: 'See all in Contacts',
-      kind: 'navigation',
-      pillar: 'contacts',
-      icon: Search,
-      run: () => void navigate({ to: '/contacts', search: { q, books: 'all' } }),
-    });
+  if (seeAllPillar === 'contacts') {
+    contactEntries.unshift(makeSeeAllEntry('contacts'));
+  } else if (contactEntries.length) {
+    contactEntries.push(makeSeeAllEntry('contacts'));
   }
 
   const clock = useMemo(
@@ -402,21 +690,10 @@ export function HeaderSearch({ user, path, pillar: currentPillar }: HeaderSlotPr
       run: () => void navigate({ to: '/calendar', search: calendarResultLocation(hit, { view: 'agenda', date }) }),
     };
   });
-  if (calendarEntries.length) {
-    calendarEntries.push({
-      id: 'all-calendar',
-      label: 'See all in Calendar',
-      kind: 'navigation',
-      pillar: 'calendar',
-      icon: Search,
-      run: () => void navigate({
-        to: '/calendar',
-        search: (previous) => {
-          const { view, date } = validateCalendarSearch(previous);
-          return { view, date, q };
-        },
-      }),
-    });
+  if (seeAllPillar === 'calendar') {
+    calendarEntries.unshift(makeSeeAllEntry('calendar'));
+  } else if (calendarEntries.length) {
+    calendarEntries.push(makeSeeAllEntry('calendar'));
   }
 
   const mailEntries: SearchEntry[] = (mail.data?.items ?? []).map((hit) => ({
@@ -430,15 +707,10 @@ export function HeaderSearch({ user, path, pillar: currentPillar }: HeaderSlotPr
     snippet: hit.excerpt,
     run: () => void navigate({ to: '/mail', search: { q, message: hit.id } }),
   }));
-  if (mailEntries.length) {
-    mailEntries.push({
-      id: 'all-mail',
-      label: 'See all in Email',
-      kind: 'navigation',
-      pillar: 'mail',
-      icon: Search,
-      run: () => void navigate({ to: '/mail', search: { q } }),
-    });
+  if (seeAllPillar === 'mail') {
+    mailEntries.unshift(makeSeeAllEntry('mail'));
+  } else if (mailEntries.length) {
+    mailEntries.push(makeSeeAllEntry('mail'));
   }
 
   const matchesQuery = (entry: SearchEntry) =>
@@ -448,7 +720,8 @@ export function HeaderSearch({ user, path, pillar: currentPillar }: HeaderSlotPr
   // Build ordered dropdown groups:
   // - Empty focus: Recent searches, Quick links, Commands
   // - `>` mode: Commands only
-  // - Typed query: Active Pillar first, other Pillars below, Go to / Settings, Commands underneath
+  // - Typed query: Scoped / Active Pillar first (with "See all in [Pillar]" at
+  //   index 0 for default Enter), other Pillars below, Go to / Settings, Commands
   const groups: SearchGroup[] = [];
   if (commandsOnly) {
     const matchedCommands = commandEntries.filter(matchesQuery);
@@ -487,7 +760,7 @@ export function HeaderSearch({ user, path, pillar: currentPillar }: HeaderSlotPr
       { id: 'pillar-contacts', title: 'Contacts', pillar: 'contacts', entries: contactEntries },
       { id: 'pillar-calendar', title: 'Calendar', pillar: 'calendar', entries: calendarEntries },
     ];
-    for (const group of orderPillarGroups(rawPillarGroups, activePillar)) {
+    for (const group of orderPillarGroups(rawPillarGroups, seeAllPillar ?? activePillar)) {
       if (group.entries.length) groups.push(group);
     }
     if (!typedPillar && !effectiveScope) {
@@ -503,6 +776,7 @@ export function HeaderSearch({ user, path, pillar: currentPillar }: HeaderSlotPr
   }
 
   const visible = groups.flatMap((group) => group.entries);
+  const hasResultEntries = visible.some((entry) => entry.kind === 'result');
 
   const errorText = [
     driveQ && drive.isError ? (isIndexing(drive.error) ? 'Indexing Drive…' : 'Could not search Drive.') : '',
@@ -532,7 +806,12 @@ export function HeaderSearch({ user, path, pillar: currentPillar }: HeaderSlotPr
       inputRef.current?.focus();
       return;
     }
-    if ((entry.kind === 'result' || entry.id.startsWith('all-')) && q) {
+    if (entry.kind === 'see-all') {
+      entry.run();
+      inputRef.current?.focus();
+      return;
+    }
+    if (entry.kind === 'result' && q) {
       recordRecentSearch(user.id, term.trim(), scope);
     }
     setSearch('');
@@ -563,7 +842,7 @@ export function HeaderSearch({ user, path, pillar: currentPillar }: HeaderSlotPr
         aria-expanded={phoneOpen}
         onClick={() => {
           setPhoneOpen(true);
-          setOpen(true);
+          if (!inLiveRefinement) setOpen(true);
           requestAnimationFrame(() => inputRef.current?.focus());
         }}
       >
@@ -578,6 +857,7 @@ export function HeaderSearch({ user, path, pillar: currentPillar }: HeaderSlotPr
         onMouseDown={(event) => event.preventDefault()}
         onClick={() => {
           setSearch('');
+          if (activePillar && pillarResultsOpen) clearActivePillarSearch();
           closeAndBlur();
         }}
       >
@@ -590,11 +870,30 @@ export function HeaderSearch({ user, path, pillar: currentPillar }: HeaderSlotPr
         open={open}
         value={null}
         autoHighlight
-        openOnInputClick
+        openOnInputClick={!inLiveRefinement}
         inputValue={search}
+        isItemEqualToValue={(a, b) => Boolean(a && b && a.id === b.id)}
         itemToStringLabel={(entry) => entry.label}
+        onItemHighlighted={(entry) => {
+          highlightedEntryRef.current = entry ?? null;
+        }}
         onInputValueChange={(next, details) => {
-          if (details.reason === 'item-press') return;
+          if (details.reason !== 'input-change') return;
+          const openingFromShortcut = pendingDropdownOpenRef.current;
+          pendingDropdownOpenRef.current = false;
+          const nextParsed = parseSearchQuery(next, searchablePillars, scope);
+          const liveRefining = Boolean(
+            activePillar
+            && pillarResultsOpen
+            && !open
+            && !openingFromShortcut
+            && !nextParsed.commandsOnly
+            && nextParsed.effectiveScope === activePillar,
+          );
+          if (liveRefining && activePillar) {
+            navigateToPillarResults(activePillar, nextParsed.q, { replace: true });
+            return;
+          }
           setSearch(next);
           if (!open) setOpen(true);
         }}
@@ -604,17 +903,22 @@ export function HeaderSearch({ user, path, pillar: currentPillar }: HeaderSlotPr
             details.cancel();
             return;
           }
+          if (nextOpen && inLiveRefinement && (details.reason === 'input-press' || details.reason === 'input-change')) {
+            details.cancel();
+            return;
+          }
           if (!nextOpen && details.reason === 'escape-key') {
-            if (search !== '') {
+            if (search !== '' || (activePillar && pillarResultsOpen)) {
               details.cancel();
               setSearch('');
+              if (activePillar && pillarResultsOpen) clearActivePillarSearch();
               return;
             }
             closeAndBlur();
             return;
           }
           setOpen(nextOpen);
-          if (!nextOpen) {
+          if (!nextOpen && details.reason !== 'item-press' && !pillarResultsOpen) {
             setPhoneOpen(false);
           }
         }}
@@ -631,6 +935,7 @@ export function HeaderSearch({ user, path, pillar: currentPillar }: HeaderSlotPr
               onMouseDown={(event) => event.preventDefault()}
               onClick={() => {
                 setScope(undefined);
+                setOpen(true);
                 inputRef.current?.focus();
               }}
             >
@@ -652,10 +957,18 @@ export function HeaderSearch({ user, path, pillar: currentPillar }: HeaderSlotPr
             aria-description={canSearch
               ? `Use ${searchablePillars.map((name) => name + ':').join(', ')} to search one pillar. Type > for commands.`
               : 'Type > for commands.'}
-            onFocus={() => setOpen(true)}
+            onFocus={() => {
+              if (!inLiveRefinement) setOpen(true);
+            }}
             onKeyDown={(event) => {
               if (event.nativeEvent.isComposing) {
                 if (event.key === 'Enter' || event.key === 'Escape') event.preventBaseUIHandler();
+                return;
+              }
+              if (event.key === 'Enter' && open && !highlightedEntryRef.current && search.trim() !== '' && visible.length > 0) {
+                event.preventDefault();
+                event.preventBaseUIHandler();
+                handleSelect(visible[0]!);
                 return;
               }
               if (event.key === 'Escape') {
@@ -664,7 +977,15 @@ export function HeaderSearch({ user, path, pillar: currentPillar }: HeaderSlotPr
                 event.preventBaseUIHandler();
                 if (search !== '') {
                   setSearch('');
-                  setOpen(true);
+                  if (activePillar && pillarResultsOpen) {
+                    clearActivePillarSearch();
+                  } else {
+                    setOpen(true);
+                  }
+                  return;
+                }
+                if (activePillar && pillarResultsOpen) {
+                  clearActivePillarSearch();
                   return;
                 }
                 closeAndBlur();
@@ -672,6 +993,20 @@ export function HeaderSearch({ user, path, pillar: currentPillar }: HeaderSlotPr
               }
               if (event.key === 'Backspace' && scope && search === '') {
                 setScope(undefined);
+                return;
+              }
+              if (event.key === 'ArrowDown' && !open && activePillar && pillarResultsOpen) {
+                if (activePillar === 'notes' && focusSearchHit(null, 1)) {
+                  event.preventDefault();
+                  event.preventBaseUIHandler();
+                } else if (activePillar === 'calendar') {
+                  const first = document.querySelector<HTMLElement>('.calendar-search-pick');
+                  if (first) {
+                    event.preventDefault();
+                    event.preventBaseUIHandler();
+                    first.focus();
+                  }
+                }
               }
             }}
           />
@@ -684,7 +1019,11 @@ export function HeaderSearch({ user, path, pillar: currentPillar }: HeaderSlotPr
               onMouseDown={(event) => event.preventDefault()}
               onClick={() => {
                 setSearch('');
-                setOpen(true);
+                if (activePillar && pillarResultsOpen) {
+                  clearActivePillarSearch();
+                } else {
+                  setOpen(true);
+                }
                 inputRef.current?.focus();
               }}
             >
@@ -708,9 +1047,42 @@ export function HeaderSearch({ user, path, pillar: currentPillar }: HeaderSlotPr
               initialFocus={false}
               finalFocus={false}
             >
+              {!commandsOnly && searchablePillars.length > 0 && (
+                <div
+                  className="header-search-scopes"
+                  role="group"
+                  aria-label="Filter by Pillar"
+                  data-testid="header-search-scopes"
+                >
+                  {searchablePillars.map((pillar) => {
+                    const active = effectiveScope === pillar;
+                    return (
+                      <button
+                        key={pillar}
+                        type="button"
+                        className="header-search-scope-chip"
+                        data-testid={`header-search-scope-${pillar}`}
+                        aria-pressed={active}
+                        onMouseDown={(event) => event.preventDefault()}
+                        onClick={() => {
+                          if (typedPillar) setSearch(q);
+                          setScope(active ? undefined : pillar);
+                          setOpen(true);
+                          inputRef.current?.focus();
+                        }}
+                      >
+                        {SEARCH_PILLAR_LABELS[pillar]}
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
               <div className="header-search-status" role="status">{errorText}</div>
-              {pending && !visible.length && !errorText && (
+              {pending && !hasResultEntries && !errorText && (
                 <div className="header-search-status">Searching…</div>
+              )}
+              {!pending && !errorText && !hasResultEntries && visible.length > 0 && visible.every((entry) => entry.kind === 'see-all') && (
+                <div className="header-search-status">No matches</div>
               )}
               <Combobox.Empty className="header-search-status">
                 {!pending && !errorText ? emptyText : null}
@@ -750,7 +1122,12 @@ function HeaderSearchOption({ entry }: { entry: SearchEntry }) {
   const Icon = entry.icon;
   const KindIcon = entry.kind === 'command' ? Command : entry.kind === 'recent' ? null : ArrowUpRight;
   return (
-    <Combobox.Item value={entry} className="header-search-item">
+    <Combobox.Item
+      value={entry}
+      className="header-search-item"
+      data-kind={entry.kind}
+      data-testid={entry.kind === 'see-all' && entry.pillar ? `header-search-see-all-${entry.pillar}` : undefined}
+    >
       <Icon size={16} strokeWidth={1.75} aria-hidden="true" />
       <span className="header-search-item-text">
         <bdi>{entry.highlight ? <HighlightedTextView value={entry.highlight} /> : entry.label}</bdi>

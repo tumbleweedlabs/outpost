@@ -1,12 +1,12 @@
 import { useInfiniteQuery, type InfiniteData, type QueryKey } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
-import { Folder, ListFilter, Search, X } from 'lucide-react';
-import { Fragment, useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
+import { Folder, ListFilter } from 'lucide-react';
+import { Fragment, useEffect, useState, type ReactNode } from 'react';
 import { apiClient } from '../api/client';
 import { APIError, requireData } from '../api/result';
 import type { components, operations } from '../api/schema';
 import { Menu as BaseMenu } from '@base-ui/react/menu';
-import { IconButton, Tip } from '../components/ui/icon-button';
+import { IconButton } from '../components/ui/icon-button';
 import { Menu, MenuTrigger } from '../components/ui/menu';
 import { DriveEntryCheckbox, DriveEntryContextMenu, driveEntrySelectionProps, DriveRowMenu, type DriveEntrySelection } from './entries';
 import { isIndexing } from './listing';
@@ -139,7 +139,7 @@ function HitFolderPath({ hit }: { hit: SearchHit }) {
   );
 }
 
-export function DriveSearchBar({
+export function DriveSearchFilterMenu({
   params, inTrash, allowTrash, onChange, onClear,
 }: {
   params: DriveSearchParams;
@@ -148,50 +148,9 @@ export function DriveSearchBar({
   onChange: (next: DriveSearchParams) => void;
   onClear: () => void;
 }) {
-  const [draft, setDraft] = useState(params.q ?? '');
-  const inputRef = useRef<HTMLInputElement>(null);
-  const debounceRef = useRef<number | undefined>(undefined);
-  const latestParams = useRef(params);
-  latestParams.current = params;
-  const active = isDriveSearchActive(params);
-  const searchLabel = inTrash ? 'Search Trash' : 'Search Drive';
-
-  useEffect(() => {
-    setDraft(params.q ?? '');
-  }, [params.q]);
-
-  useEffect(() => () => {
-    window.clearTimeout(debounceRef.current);
-  }, []);
-
-  function commitQuery(value: string) {
-    window.clearTimeout(debounceRef.current);
-    const trimmed = value.trim();
-    const next: DriveSearchParams = { ...latestParams.current, q: trimmed || undefined };
-    if (!isDriveSearchActive(next)) {
-      onClear();
-      return;
-    }
-    onChange(next);
-  }
-
-  function handleInputChange(value: string) {
-    setDraft(value);
-    window.clearTimeout(debounceRef.current);
-    debounceRef.current = window.setTimeout(() => {
-      commitQuery(value);
-    }, 180);
-  }
-
-  function handleSubmit(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    commitQuery(draft);
-  }
-
   function toggleType(value: string) {
-    window.clearTimeout(debounceRef.current);
     const nextType = params.type === value ? undefined : value;
-    const next: DriveSearchParams = { ...params, q: draft.trim() || undefined, type: nextType };
+    const next: DriveSearchParams = { ...params, type: nextType };
     if (!isDriveSearchActive(next)) {
       onClear();
       return;
@@ -200,9 +159,8 @@ export function DriveSearchBar({
   }
 
   function toggleScope(scope: DriveSearchScope) {
-    window.clearTimeout(debounceRef.current);
     const nextScope = params.scope === scope ? undefined : scope;
-    const next: DriveSearchParams = { ...params, q: draft.trim() || undefined, scope: nextScope };
+    const next: DriveSearchParams = { ...params, scope: nextScope };
     if (!isDriveSearchActive(next)) {
       onClear();
       return;
@@ -211,9 +169,8 @@ export function DriveSearchBar({
   }
 
   function toggleHidden() {
-    window.clearTimeout(debounceRef.current);
     const nextHidden = params.hidden ? undefined : true;
-    const next: DriveSearchParams = { ...params, q: draft.trim() || undefined, hidden: nextHidden };
+    const next: DriveSearchParams = { ...params, hidden: nextHidden };
     if (!isDriveSearchActive(next)) {
       onClear();
       return;
@@ -221,65 +178,37 @@ export function DriveSearchBar({
     onChange(next);
   }
 
-  function handleClear() {
-    window.clearTimeout(debounceRef.current);
-    setDraft('');
-    onClear();
-    inputRef.current?.focus();
-  }
-
   return (
-    <search aria-label={searchLabel} className="drive-search">
-      <form className="drive-search-form" onSubmit={handleSubmit}>
-        <label htmlFor="pillar-filter" className="sr-only">{searchLabel}</label>
-        <div className="drive-search-input-wrap">
-          <Search size={16} strokeWidth={1.5} aria-hidden="true" />
-          <input
-            ref={inputRef}
-            id="pillar-filter"
-            data-testid="drive-search-input"
-            type="search"
-            name="q"
-            title={`${searchLabel} (/)`}
-            value={draft}
-            placeholder={searchLabel}
-            autoComplete="off"
-            onChange={(event) => handleInputChange(event.currentTarget.value)}
-            onKeyDown={(event) => {
-              if (event.key === 'Escape' && (draft || active)) {
-                event.preventDefault();
-                handleClear();
-              }
-            }}
-          />
-          {(draft || active) && (
-            <Tip label="Clear search">
-              <button type="button" className="icon-button drive-search-clear" aria-label="Clear search" onClick={handleClear}>
-                <X size={14} strokeWidth={1.75} aria-hidden="true" />
-              </button>
-            </Tip>
-          )}
-        </div>
-      </form>
-      <Menu side="bottom" trigger={<MenuTrigger render={<IconButton icon={ListFilter} label="Search filters" className="drive-search-filters"
-        data-active={!!(params.type || params.scope === 'trash' || params.hidden) || undefined} />} />}>
-        {typeChips.map((chip) => (
-          <BaseMenu.CheckboxItem key={chip.value} className="menu-item drive-search-filter" checked={params.type === chip.value}
-            closeOnClick onCheckedChange={() => toggleType(chip.value)}>{chip.label}</BaseMenu.CheckboxItem>
-        ))}
-        {allowTrash && !inTrash && <BaseMenu.CheckboxItem className="menu-item drive-search-filter"
-          checked={params.scope === 'trash'} closeOnClick onCheckedChange={() => toggleScope('trash')}>In Trash</BaseMenu.CheckboxItem>}
-        <BaseMenu.CheckboxItem className="menu-item drive-search-filter" checked={!!params.hidden}
-          closeOnClick onCheckedChange={toggleHidden}>Include hidden</BaseMenu.CheckboxItem>
-      </Menu>
-    </search>
+    <Menu side="bottom" trigger={<MenuTrigger render={<IconButton icon={ListFilter} label="Search filters" className="drive-search-filters"
+      data-active={!!(params.type || params.scope === 'trash' || params.hidden) || undefined} />} />}>
+      {typeChips.map((chip) => (
+        <BaseMenu.CheckboxItem key={chip.value} className="menu-item drive-search-filter" checked={params.type === chip.value}
+          closeOnClick onCheckedChange={() => toggleType(chip.value)}>{chip.label}</BaseMenu.CheckboxItem>
+      ))}
+      {allowTrash && !inTrash && <BaseMenu.CheckboxItem className="menu-item drive-search-filter"
+        checked={params.scope === 'trash'} closeOnClick onCheckedChange={() => toggleScope('trash')}>In Trash</BaseMenu.CheckboxItem>}
+      <BaseMenu.CheckboxItem className="menu-item drive-search-filter" checked={!!params.hidden}
+        closeOnClick onCheckedChange={toggleHidden}>Include hidden</BaseMenu.CheckboxItem>
+    </Menu>
   );
 }
 
 export function useDriveSearchResults(userID: string, params: DriveSearchParams, folder: string | undefined, inTrash: boolean, enabled: boolean) {
   const sort: DriveSearchSort = params.sort ?? 'relevance';
+  const rawQ = params.q?.trim() || undefined;
+  const [settledQ, setSettledQ] = useState(rawQ);
+  useEffect(() => {
+    if (!enabled || !rawQ || !settledQ) {
+      setSettledQ(rawQ);
+      return;
+    }
+    if (rawQ === settledQ) return;
+    const timer = window.setTimeout(() => setSettledQ(rawQ), 150);
+    return () => window.clearTimeout(timer);
+  }, [enabled, rawQ, settledQ]);
+
   const queryParams: Omit<SearchQuery, 'cursor'> = {
-    q: params.q?.trim() || undefined,
+    q: settledQ,
     type: params.type || undefined,
     folder_id: params.scope === 'folder' ? folder : undefined,
     in_trash: inTrash || params.scope === 'trash' ? true : undefined,

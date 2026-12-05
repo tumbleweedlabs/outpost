@@ -25,11 +25,16 @@ interface ShellState {
    * Cmd/Ctrl+K; a SearchPillar pre-scopes the bar for `/`).
    */
   searchRequestedScope: SearchPillar | null;
+  /**
+   * Whether the latest `focusHeaderSearch` request wants the dropdown opened
+   * (true for Cmd/Ctrl+K and `/`; false when returning focus from results).
+   */
+  searchFocusOpen: boolean;
   toggleRail: () => void;
   setSidebarOpen: (open: boolean) => void;
   setShortcutCardOpen: (open: boolean) => void;
   toggleShortcutCard: () => void;
-  focusHeaderSearch: (scope?: SearchPillar | null) => void;
+  focusHeaderSearch: (scope?: SearchPillar | null, options?: { open?: boolean }) => void;
 }
 
 export const useShellState = create<ShellState>()(persist(
@@ -39,13 +44,15 @@ export const useShellState = create<ShellState>()(persist(
     shortcutCardOpen: false,
     searchFocusRequest: 0,
     searchRequestedScope: null,
+    searchFocusOpen: true,
     toggleRail: () => set((state) => ({ railPinned: !state.railPinned })),
     setSidebarOpen: (sidebarOpen) => set({ sidebarOpen }),
     setShortcutCardOpen: (shortcutCardOpen) => set({ shortcutCardOpen }),
     toggleShortcutCard: () => set((state) => ({ shortcutCardOpen: !state.shortcutCardOpen })),
-    focusHeaderSearch: (scope = null) => set((state) => ({
+    focusHeaderSearch: (scope = null, options) => set((state) => ({
       searchFocusRequest: state.searchFocusRequest + 1,
       searchRequestedScope: scope,
+      searchFocusOpen: options?.open ?? true,
       shortcutCardOpen: false,
     })),
   }),

@@ -109,15 +109,12 @@ export function ScheduledView({
   userID,
   accounts,
   zone,
-  search,
   mailboxes,
   lead,
 }: {
   userID: string;
   accounts: MailAccount[];
   zone: string;
-  /** The Search mail field, at the end of the header. */
-  search?: ReactNode;
   /** On a phone, the way back to the mailboxes, at the start of the header. */
   mailboxes?: ReactNode;
   /** Pillar bar lead shown when the sidebar is closed on desktop. */
@@ -140,7 +137,6 @@ export function ScheduledView({
             {total ?? ''}
           </span>
         </div>
-        {search && <div className="mail-list-search-slot">{search}</div>}
       </PillarBar>
       <div className="scheduled-scroll">
         {query.isPending ? (
