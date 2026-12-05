@@ -49,12 +49,15 @@ type PreviewToolCapabilities struct {
 	VideoMetadata bool `json:"video_metadata" doc:"The isolated video metadata reader is installed."`
 }
 
-func (s *Service) PreviewToolCapabilities() PreviewToolCapabilities {
-	tools := s.previewTools
+func (tools previewTools) capabilities() PreviewToolCapabilities {
 	return PreviewToolCapabilities{
 		HEICTIFF: tools.vips != "" && tools.vipsHeader != "",
 		PDFCover: tools.pdf != "", VideoPoster: tools.ffmpeg != "", VideoMetadata: tools.ffprobe != "",
 	}
+}
+
+func (s *Service) PreviewToolCapabilities() PreviewToolCapabilities {
+	return s.previews.Capabilities()
 }
 
 func (tools previewTools) run(ctx context.Context, dir, tool string, args ...string) ([]byte, error) {
