@@ -7464,7 +7464,7 @@ export interface components {
             /** @enum {string} */
             surface?: "inset" | "hybrid" | "flat";
             /** @enum {string} */
-            theme?: "graphite" | "cobalt" | "crimson" | "stone" | "evergreen" | "tokyo-night" | "catppuccin" | "nordic";
+            theme?: "graphite" | "cobalt" | "crimson" | "stone" | "evergreen" | "tokyo-night" | "catppuccin" | "nordic" | "starship" | "retro-82" | "lumon" | "jade-horse" | "hackerman" | "ethereal";
         };
         Preferences: {
             /** @description Hide the local read-only Birthdays Calendar. */
