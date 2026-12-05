@@ -19,7 +19,6 @@ import {
   type ShortcutDefinition,
 } from '../shortcuts/registry';
 import { useShortcutCardGuard } from '../shortcuts/use-shortcuts';
-import { useShellState } from './state';
 import './shortcut-card.css';
 
 interface FixedShortcut {
@@ -74,7 +73,6 @@ export function ShortcutCard({
   const openerRef = useRef<HTMLElement | null>(null);
   const restoreFocusRef = useRef(true);
   const initialPath = useRef(path);
-  const railPinned = useShellState((s) => s.railPinned);
   const activePillar = pillarScopeForPath(path);
   const groups = useMemo(() => contextualShortcutGroups(shortcuts, activePillar), [shortcuts, activePillar]);
   const pillarGroup = groups.find((group) => group.key === 'pillar');
@@ -87,7 +85,10 @@ export function ShortcutCard({
 
   // Focus the card container on open and return focus when explicitly dismissed.
   useEffect(() => {
-    openerRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    const active = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    openerRef.current = active?.closest('[role="menu"]')
+      ? document.querySelector<HTMLElement>('[data-testid="profile-menu"]')
+      : active;
     cardRef.current?.focus({ preventScroll: true });
     return () => {
       if (!restoreFocusRef.current) return;
@@ -128,8 +129,6 @@ export function ShortcutCard({
       const target = event.target instanceof Element ? event.target : null;
       if (!target) return;
       if (cardRef.current?.contains(target)) return;
-      // Let the Rail `?` button toggle closed via its own click handler.
-      if (target.closest('[data-testid="rail-shortcuts"]')) return;
       closeWithoutRestore();
     };
     window.addEventListener('pointerdown', onPointerDown, true);
@@ -146,7 +145,6 @@ export function ShortcutCard({
       tabIndex={-1}
       className="shortcut-card"
       data-testid="shortcut-guide"
-      data-rail-pinned={railPinned}
       data-has-pillar={Boolean(pillarGroup)}
     >
       <header className="shortcut-card-head">
