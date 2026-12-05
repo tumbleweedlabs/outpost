@@ -134,15 +134,18 @@ func invitationMessage(ctx context.Context, deps Dependencies, workspaceID, mess
 }
 
 func mailInvitationError(ctx context.Context, deps Dependencies, err error) error {
+	var invErr calendar.InvalidRecipientError
 	switch {
-	case errors.Is(err, mail.ErrMessageNotFound), errors.Is(err, mail.ErrBlobNotFound), errors.Is(err, mail.ErrAccountNotFound):
+	case errors.Is(err, mail.ErrMessageNotFound), errors.Is(err, mail.ErrBlobNotFound), errors.Is(err, mail.ErrAccountNotFound), errors.Is(err, calendar.ErrAccountNotFound):
 		return NewProblem(404, "not_found", "Mail message not found.")
 	case errors.Is(err, mail.ErrMessageBodyUnavailable):
 		return NewProblem(503, "mail_body_unavailable", err.Error())
-	case errors.Is(err, mail.ErrSMTPNotConfigured):
+	case errors.Is(err, mail.ErrSMTPNotConfigured), errors.Is(err, calendar.ErrSMTPNotConfigured):
 		return NewProblem(422, "smtp_not_configured", "This account can't send mail, so it can't answer invitations.")
 	case errors.Is(err, mail.ErrInvalidCompose):
 		return NewProblem(422, "validation_failed", err.Error())
+	case errors.As(err, &invErr):
+		return NewProblem(422, "validation_failed", invErr.Detail)
 	}
 	return calendarError(ctx, deps, err)
 }
@@ -204,7 +207,7 @@ func invitationCopies(ctx context.Context, q *sqlcgen.Queries, workspaceID strin
 		if cal.ReadOnly {
 			continue
 		}
-		address, err := calendarAccountAddress(ctx, q, workspaceID, row.CalendarID)
+		address, err := calendar.AccountAddressTx(ctx, q, workspaceID, row.CalendarID)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -476,7 +479,7 @@ func invitationClashes(ctx context.Context, q *sqlcgen.Queries, workspaceID stri
 }
 
 func respondToMailInvitation(ctx context.Context, deps Dependencies, messageID, status, calendarID string) (*mailInvitationOutput, error) {
-	_, p, err := calendarStore(ctx, deps)
+	calSvc, p, err := calendarService(ctx, deps)
 	if err != nil {
 		return nil, err
 	}
@@ -508,7 +511,7 @@ func respondToMailInvitation(ctx context.Context, deps Dependencies, messageID, 
 			if err != nil {
 				return struct{}{}, calendarFieldsError(err)
 			}
-			_, err = replaceCalendarEventTx(ctx, deps, q, synced.row, synced.row.CalendarID, payload)
+			_, err = calSvc.ReplaceEventTx(ctx, q, calendar.OriginInvitation(), synced.row, synced.row.CalendarID, payload)
 			return struct{}{}, err
 		}
 		view := MailInvitation{State: "new"}
@@ -533,7 +536,7 @@ func respondToMailInvitation(ctx context.Context, deps Dependencies, messageID, 
 					return struct{}{}, calendarFieldsError(err)
 				}
 				if !deleted {
-					if row, err = replaceCalendarEventTx(ctx, deps, q, row, row.CalendarID, applied); err != nil {
+					if row, err = calSvc.ReplaceEventTx(ctx, q, calendar.OriginInvitation(), row, row.CalendarID, applied); err != nil {
 						return struct{}{}, err
 					}
 				}
@@ -551,7 +554,7 @@ func respondToMailInvitation(ctx context.Context, deps Dependencies, messageID, 
 			if err != nil {
 				return struct{}{}, err
 			}
-			if row, err = createCalendarEventTx(ctx, deps, q, workspace, cal.ID, eventID, "", payload); err != nil {
+			if row, err = calSvc.InsertEventTx(ctx, q, calendar.OriginInvitation(), workspace, cal.ID, eventID, "", payload); err != nil {
 				return struct{}{}, err
 			}
 			address, remember = msg.AccountEmail, true
@@ -562,7 +565,7 @@ func respondToMailInvitation(ctx context.Context, deps Dependencies, messageID, 
 		if calendar.Participation(row.Ical, address) == status {
 			return struct{}{}, nil
 		}
-		_, err = answerLocalInvitationTx(ctx, deps, q, p.UserID, row, msg.AccountID, address, status, msg.MessageIDHeader, msg.References)
+		_, err = calSvc.AnswerLocalInvitationTx(ctx, q, calendar.OriginInvitation(), p.UserID, row, msg.AccountID, address, status, msg.MessageIDHeader, msg.References)
 		return struct{}{}, err
 	})
 	if err != nil {
@@ -624,74 +627,8 @@ func rememberInvitation(ctx context.Context, deps Dependencies, q *sqlcgen.Queri
 	})
 }
 
-// answerLocalInvitationTx records the answer on a local copy and queues the
-// iMIP REPLY to the organizer through the Outbox, sent at once.
-func answerLocalInvitationTx(ctx context.Context, deps Dependencies, q *sqlcgen.Queries, userID string, row sqlcgen.CalendarEvent, accountID, address, status, inReplyTo string, references []string) (sqlcgen.CalendarEvent, error) {
-	if deps.Mail == nil || deps.Mail() == nil {
-		return row, NewProblem(503, "service_unavailable", "Mail is unavailable.")
-	}
-	payload, err := calendar.Respond(row.Ical, address, status)
-	if errors.Is(err, calendar.ErrNotInvited) {
-		return row, NewProblem(409, "not_invited", "This address is not invited to the event.")
-	}
-	if err != nil {
-		return row, calendarFieldsError(err)
-	}
-	result, err := replaceCalendarEventTx(ctx, deps, q, row, row.CalendarID, payload)
-	if err != nil {
-		return row, err
-	}
-	saved, err := calendar.SavedInvitation(result.Ical)
-	if err != nil {
-		return row, NewProblem(409, "not_invited", "This event has no organizer to answer.")
-	}
-	attendee, _ := saved.Attendee(address)
-	reply, err := calendar.BuildReply(saved, attendee, status, deps.Clock.Now())
-	if err != nil {
-		return row, calendarFieldsError(err)
-	}
-	refs := references
-	if inReplyTo != "" && (len(refs) == 0 || refs[len(refs)-1] != inReplyTo) {
-		refs = append(append([]string{}, refs...), inReplyTo)
-	}
-	_, err = deps.Mail().QueueInvitationReplyTx(ctx, q, mail.InvitationReply{
-		WorkspaceID: row.WorkspaceID, UserID: userID, AccountID: accountID,
-		To:     mail.MailAddress{Name: saved.Organizer.Name, Address: saved.Organizer.Address},
-		Status: status, Summary: result.Summary, Calendar: reply,
-		InReplyTo: inReplyTo, References: refs,
-		IdempotencyKey: "imip:" + result.ID + ":" + calendarETag(result.ID, result.Version),
-	})
-	return result, err
-}
-
-// localInvitationAnswer handles an answer given in Calendar for a local copy
-// saved from an email invitation. ok is false when the event has none.
-func localInvitationAnswer(ctx context.Context, deps Dependencies, q *sqlcgen.Queries, row sqlcgen.CalendarEvent, status string) (sqlcgen.CalendarEvent, string, bool, error) {
-	invited, err := q.GetCalendarEventInvitation(ctx, sqlcgen.GetCalendarEventInvitationParams{WorkspaceID: row.WorkspaceID, EventID: row.ID})
-	if errors.Is(err, sql.ErrNoRows) {
-		return row, "", false, nil
-	}
-	if err != nil {
-		return row, "", false, err
-	}
-	if calendar.Participation(row.Ical, invited.AttendeeAddress) == status {
-		return row, invited.AttendeeAddress, true, nil
-	}
-	if strings.TrimSpace(invited.AccountSmtpHost) == "" {
-		return row, "", true, NewProblem(422, "smtp_not_configured", "Set up sending for "+invited.AccountEmail+" in Mail settings to answer invitations.")
-	}
-	p, err := requirePrincipal(ctx)
-	if err != nil {
-		return row, "", true, err
-	}
-	var refs []string
-	_ = json.Unmarshal([]byte(invited.ReferencesJson), &refs)
-	result, err := answerLocalInvitationTx(ctx, deps, q, p.UserID, row, invited.MailAccountID, invited.AttendeeAddress, status, invited.MessageIDHeader, refs)
-	return result, invited.AttendeeAddress, true, err
-}
-
 func applyMailInvitation(ctx context.Context, deps Dependencies, messageID string) (*mailInvitationOutput, error) {
-	_, p, err := calendarStore(ctx, deps)
+	calSvc, p, err := calendarService(ctx, deps)
 	if err != nil {
 		return nil, err
 	}
@@ -722,7 +659,7 @@ func applyMailInvitation(ctx context.Context, deps Dependencies, messageID strin
 			if err != nil {
 				return struct{}{}, calendarFieldsError(err)
 			}
-			_, err = replaceCalendarEventTx(ctx, deps, q, local.row, local.row.CalendarID, payload)
+			_, err = calSvc.ReplaceEventTx(ctx, q, calendar.OriginInvitation(), local.row, local.row.CalendarID, payload)
 			return struct{}{}, err
 		}
 		payload, deleted, err := calendar.ApplyInvitation(local.row.Ical, inv)
@@ -730,12 +667,12 @@ func applyMailInvitation(ctx context.Context, deps Dependencies, messageID strin
 			return struct{}{}, calendarFieldsError(err)
 		}
 		if deleted {
-			if err := deleteCalendarEventTx(ctx, deps, q, local.row); err != nil {
+			if err := calSvc.DeleteEventTx(ctx, q, calendar.OriginInvitation(), local.row); err != nil {
 				return struct{}{}, err
 			}
 			return struct{}{}, rememberCancellation(ctx, deps, q, workspace, inv)
 		}
-		_, err = replaceCalendarEventTx(ctx, deps, q, local.row, local.row.CalendarID, payload)
+		_, err = calSvc.ReplaceEventTx(ctx, q, calendar.OriginInvitation(), local.row, local.row.CalendarID, payload)
 		return struct{}{}, err
 	})
 	if err != nil {

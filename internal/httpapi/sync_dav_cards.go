@@ -33,9 +33,6 @@ func isCard(kind string) bool {
 // cardTarget is the followed collection behind a synced Address Book, whose
 // card changes go to its provider.
 func cardTarget(ctx context.Context, q *sqlcgen.Queries, workspace, bookID string) (sqlcgen.DavCollection, bool, error) {
-	if off, _ := ctx.Value(davPushOff{}).(bool); off {
-		return sqlcgen.DavCollection{}, false, nil
-	}
 	collection, err := q.GetDAVCollectionForAddressBook(ctx, sqlcgen.GetDAVCollectionForAddressBookParams{
 		WorkspaceID: workspace, AddressBookID: sql.NullString{String: bookID, Valid: true},
 	})

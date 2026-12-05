@@ -461,8 +461,14 @@ func deleteContact(ctx context.Context, deps Dependencies, q *sqlcgen.Queries, r
 }
 
 func deleteContactRow(ctx context.Context, deps Dependencies, q *sqlcgen.Queries, row sqlcgen.Contact) error {
-	if err := noteCardDelete(ctx, deps, q, contactCard(row)); err != nil {
-		return err
+	return deleteContactRowWithPush(ctx, deps, q, row, true)
+}
+
+func deleteContactRowWithPush(ctx context.Context, deps Dependencies, q *sqlcgen.Queries, row sqlcgen.Contact, push bool) error {
+	if push {
+		if err := noteCardDelete(ctx, deps, q, contactCard(row)); err != nil {
+			return err
+		}
 	}
 	if err := q.DeleteContact(ctx, sqlcgen.DeleteContactParams{WorkspaceID: row.WorkspaceID, ID: row.ID}); err != nil {
 		return err
@@ -475,12 +481,19 @@ func deleteContactRow(ctx context.Context, deps Dependencies, q *sqlcgen.Queries
 // card added to a synced Address Book takes that book's vCard version and is
 // queued for upload.
 func insertContactCard(ctx context.Context, deps Dependencies, q *sqlcgen.Queries, workspace, bookID, contactID, uid, davName, card string) (sqlcgen.Contact, error) {
+	return insertContactCardWithPush(ctx, deps, q, workspace, bookID, contactID, uid, davName, card, true)
+}
+
+func insertContactCardWithPush(ctx context.Context, deps Dependencies, q *sqlcgen.Queries, workspace, bookID, contactID, uid, davName, card string, push bool) (sqlcgen.Contact, error) {
 	if err := refuseGooglePhoto(ctx, q, workspace, bookID, "", card); err != nil {
 		return sqlcgen.Contact{}, err
 	}
-	card, err := nativeContactCard(ctx, q, workspace, bookID, card)
-	if err != nil {
-		return sqlcgen.Contact{}, err
+	if push {
+		var err error
+		card, err = nativeContactCard(ctx, q, workspace, bookID, card)
+		if err != nil {
+			return sqlcgen.Contact{}, err
+		}
 	}
 	fields, _ := contacts.Project(card)
 	row, err := q.CreateContact(ctx, sqlcgen.CreateContactParams{
@@ -491,13 +504,19 @@ func insertContactCard(ctx context.Context, deps Dependencies, q *sqlcgen.Querie
 	if err != nil {
 		return row, err
 	}
-	if err := noteCardPut(ctx, deps, q, contactCard(row)); err != nil {
-		return row, err
+	if push {
+		if err := noteCardPut(ctx, deps, q, contactCard(row)); err != nil {
+			return row, err
+		}
 	}
 	return row, recordContact(ctx, deps, q, row, wsync.OpUpsert)
 }
 
 func replaceContactCard(ctx context.Context, deps Dependencies, q *sqlcgen.Queries, current sqlcgen.Contact, card string) (sqlcgen.Contact, error) {
+	return replaceContactCardWithPush(ctx, deps, q, current, card, true)
+}
+
+func replaceContactCardWithPush(ctx context.Context, deps Dependencies, q *sqlcgen.Queries, current sqlcgen.Contact, card string, push bool) (sqlcgen.Contact, error) {
 	if card == current.Card {
 		return current, nil
 	}
@@ -512,8 +531,10 @@ func replaceContactCard(ctx context.Context, deps Dependencies, q *sqlcgen.Queri
 	if err != nil {
 		return row, err
 	}
-	if err := noteCardPut(ctx, deps, q, contactCard(row)); err != nil {
-		return row, err
+	if push {
+		if err := noteCardPut(ctx, deps, q, contactCard(row)); err != nil {
+			return row, err
+		}
 	}
 	return row, recordContact(ctx, deps, q, row, wsync.OpUpsert)
 }

@@ -19,6 +19,7 @@ import (
 	"github.com/tumbleweedlabs/outpost/internal/auth"
 	"github.com/tumbleweedlabs/outpost/internal/authctx"
 	"github.com/tumbleweedlabs/outpost/internal/backup"
+	"github.com/tumbleweedlabs/outpost/internal/calendar"
 	"github.com/tumbleweedlabs/outpost/internal/clock"
 	"github.com/tumbleweedlabs/outpost/internal/config"
 	"github.com/tumbleweedlabs/outpost/internal/crypto"
@@ -127,6 +128,7 @@ type Instance struct {
 	settingsSvc            *settings.Service
 	providerOAuthSvc       *provideroauth.Service
 	driveSvc               *drive.Service
+	calendarSvc            *calendar.Service
 	mailSvc                *mail.Service
 	sharesSvc              *shares.Service
 	syncSvc                *wsync.Service
@@ -212,6 +214,7 @@ func New(opts Options) (*Instance, error) {
 		Settings:        inst.Settings,
 		ProviderOAuth:   inst.ProviderOAuth,
 		Drive:           inst.Drive,
+		Calendar:        inst.Calendar,
 		Mail:            inst.Mail,
 		Shares:          inst.Shares,
 		Store:           inst.DB,
@@ -505,6 +508,7 @@ func (i *Instance) Start(ctx context.Context) error {
 		Logger:          i.logger,
 		Clock:           i.clock,
 		Auth:            i.Auth,
+		Calendar:        i.Calendar,
 		ProviderOAuth:   func() *provideroauth.Service { return providerOAuthSvc },
 		Store:           i.DB,
 		Crypto:          i.Crypto,
@@ -570,12 +574,12 @@ func (i *Instance) Start(ctx context.Context) error {
 		return fmt.Errorf("app: register Contact import job: %w", err)
 	}
 	// Jobs lets a sync run queue the next one for a change saved meanwhile.
-	if err := httpapi.RegisterCalendarSubscriptionJobs(jobsMgr, httpapi.Dependencies{
-		Store: i.DB, Clock: i.clock, Crypto: i.Crypto, ProviderOAuth: i.ProviderOAuth, SSE: i.SSE, ProviderNetwork: i.opts.ProviderNetwork, Config: i.Config,
+	if err := httpapi.RegisterDAVJobs(jobsMgr, httpapi.Dependencies{
+		Store: i.DB, Clock: i.clock, Crypto: i.Crypto, Calendar: i.Calendar, ProviderOAuth: i.ProviderOAuth, SSE: i.SSE, ProviderNetwork: i.opts.ProviderNetwork, Config: i.Config,
 		Jobs: i.Jobs, SystemCounters: i.systemCounters,
 	}); err != nil {
 		_ = i.Close()
-		return fmt.Errorf("app: register Calendar subscription jobs: %w", err)
+		return fmt.Errorf("app: register DAV sync jobs: %w", err)
 	}
 	if err := driveSvc.RegisterS3Jobs(jobsMgr); err != nil {
 		_ = i.Close()
@@ -665,6 +669,54 @@ func (i *Instance) Start(ctx context.Context) error {
 		_ = i.Close()
 		return fmt.Errorf("app: register mail jobs: %w", err)
 	}
+	calendarSvc, err := calendar.NewService(calendar.Options{
+		Store:  store,
+		Crypto: cryptoSvc,
+		Jobs:   jobsMgr,
+		Clock:  i.clock,
+		Logger: logging.WithSubsystem(i.logger, "calendar"),
+		AuthorizeMutation: func(ctx context.Context, q *sqlcgen.Queries, p *authctx.Principal, admin, stepUp bool) error {
+			svc := i.Auth()
+			if svc == nil {
+				return authctx.ErrUnauthenticated
+			}
+			return svc.AuthorizeMutation(ctx, q, p, admin, stepUp)
+		},
+		ProviderOutbox: httpapi.NewCalendarProviderOutbox(httpapi.Dependencies{
+			Store: i.DB, Clock: i.clock, SSE: i.SSE, Jobs: i.Jobs,
+		}),
+		InvitationMailer:  mailInvitationAdapter{mailFn: i.Mail},
+		FeedFetcher:       providerFeedFetcher{},
+		ProviderNetwork:   i.opts.ProviderNetwork,
+		OnWorkspaceChange: syncSvc.NotifyChange,
+		OnSyncStatus: func(workspaceID, connectionID, state, detail string) {
+			sseHub.PublishSyncStatus(workspaceID, sse.SyncStatusEvent{
+				Pillar:       "calendar",
+				ConnectionID: connectionID,
+				State:        state,
+				Detail:       detail,
+			})
+		},
+		OnSyncActivity: func(items, errs int64) {
+			if errs > 0 {
+				i.systemCounters.AddSyncErrors(errs)
+			}
+			if items > 0 {
+				i.systemCounters.AddSyncItems(system.SyncPillarCalendar, items)
+			}
+		},
+	})
+	if err != nil {
+		_ = i.Close()
+		return fmt.Errorf("app: init calendar service: %w", err)
+	}
+	i.mu.Lock()
+	i.calendarSvc = calendarSvc
+	i.mu.Unlock()
+	if err := calendarSvc.RegisterJobs(jobsMgr); err != nil {
+		_ = i.Close()
+		return fmt.Errorf("app: register Calendar jobs: %w", err)
+	}
 	if i.opts.RegisterJobs != nil {
 		if err := i.opts.RegisterJobs(jobsMgr); err != nil {
 			_ = i.Close()
@@ -707,13 +759,6 @@ func (i *Instance) Start(ctx context.Context) error {
 		}
 	}
 
-	// Jobs lets an import into a provider Calendar queue its uploads.
-	if err := httpapi.RegisterCalendarImportJob(jobsMgr, httpapi.Dependencies{
-		Store: i.DB, Clock: i.clock, SSE: i.SSE, Jobs: i.Jobs,
-	}); err != nil {
-		_ = i.Close()
-		return fmt.Errorf("app: register Calendar import job: %w", err)
-	}
 	if err := i.registerRestoreReconcileJob(ctx, jobsMgr, driveSvc, cfg.DataDir); err != nil {
 		_ = i.Close()
 		return fmt.Errorf("app: register restore reconcile job: %w", err)
@@ -917,6 +962,13 @@ func (i *Instance) Drive() *drive.Service {
 	i.mu.Lock()
 	defer i.mu.Unlock()
 	return i.driveSvc
+}
+
+// Calendar returns the Calendar domain Service (nil before Start).
+func (i *Instance) Calendar() *calendar.Service {
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	return i.calendarSvc
 }
 
 // Mail returns the Email domain Service (nil before Start).
@@ -1171,6 +1223,7 @@ func (i *Instance) Close() error {
 	i.settingsSvc = nil
 	i.providerOAuthSvc = nil
 	i.driveSvc = nil
+	i.calendarSvc = nil
 	i.mailSvc = nil
 	i.sharesSvc = nil
 	i.syncSvc = nil
