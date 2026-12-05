@@ -1,7 +1,6 @@
 import { useDriveCapabilities } from '../drive/uploads';
 import { useQuery } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
-import { TriangleAlert } from 'lucide-react';
 import { useState } from 'react';
 import { ActionError } from '../account/controls';
 import { apiClient } from '../api/client';
@@ -163,23 +162,5 @@ export function UserStorageSettings({ userID }: { userID: string }) {
         Stored in {capabilities.drive.backend === 's3' ? 'S3-compatible storage' : 'a folder on the server'} · Managed by your Admin
       </p>}
     </section>
-  );
-}
-
-export function WorkspaceStorageNotice({ userID }: { userID: string }) {
-  const { data } = useStorageUsage(userID);
-  const warning = data?.status === 'warning' || data?.status === 'exceeded';
-  return (
-    <div role="status" className={warning ? 'shell-notice' : 'sr-only'} data-testid="workspace-storage-notice">
-      {warning && (
-        <>
-          <TriangleAlert size={18} aria-hidden="true" />
-          <div>
-            <p>{data.status === 'warning' ? 'You’re approaching your storage threshold.' : 'You’ve reached your storage threshold.'} You can continue uploading.</p>
-            <Link to="/settings/storage" className="text-button">Review storage usage</Link>
-    </div>
-        </>
-      )}
-    </div>
   );
 }
