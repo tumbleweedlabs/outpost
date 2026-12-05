@@ -19,6 +19,7 @@ import {
   type ShortcutDefinition,
 } from '../shortcuts/registry';
 import { useShortcutCardGuard } from '../shortcuts/use-shortcuts';
+import { shellNavigationProps } from './chrome';
 import { useShellState } from './state';
 import './shortcut-card.css';
 
@@ -148,6 +149,7 @@ export function ShortcutCard({
       data-testid="shortcut-guide"
       data-rail-pinned={railPinned}
       data-has-pillar={Boolean(pillarGroup)}
+      {...shellNavigationProps}
     >
       <header className="shortcut-card-head">
         <h2 id={titleID}>Keyboard shortcuts</h2>

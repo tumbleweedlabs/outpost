@@ -1,4 +1,4 @@
-import { admin, expect, post, searchIn, test } from './instance';
+import { admin, expect, openUserMenu, post, searchIn, test } from './instance';
 import type { BrowserContext } from '@playwright/test';
 
 // Every new Workspace starts with one Address Book, and Contacts opens on it.
@@ -1465,4 +1465,46 @@ test('resizes the list-to-detail split pane with drag and keyboard and persists 
   await page.getByTestId('nav-contacts').click();
   await page.setViewportSize({ width: 390, height: 844 });
   await expect(separator).toBeHidden();
+});
+
+test('completes a held Contact delete when signing out before its Undo toast closes', async ({ page, context, origin }) => {
+  await post(context, origin, '/auth/setup', admin);
+  const book = await startingAddressBook(context, origin, 'Friends');
+  const ada = await post<{ id: string }>(context, origin, '/address-books/' + book.id + '/contacts', { first_name: 'Ada', last_name: 'Lovelace' });
+  const grace = await post<{ id: string }>(context, origin, '/address-books/' + book.id + '/contacts', { first_name: 'Grace', last_name: 'Hopper' });
+  const deleteRequests: string[] = [];
+  page.on('request', (request) => {
+    if (request.method() === 'DELETE' && request.url().includes('/api/v1/contacts/')) {
+      deleteRequests.push(request.url());
+    }
+  });
+
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto('/contacts');
+  const list = page.locator('.contacts-list-scroll');
+  await list.getByRole('button', { name: 'Ada Lovelace' }).click();
+  await page.getByRole('button', { name: 'Actions for this contact' }).click();
+  await page.getByRole('menuitem', { name: 'Delete' }).click();
+
+  // Contact disappears immediately while the delete is still held behind the Undo toast.
+  await expect(list.getByRole('button', { name: 'Ada Lovelace' })).toHaveCount(0);
+  await expect(page.getByTestId('toast').filter({ hasText: 'Deleted Ada Lovelace' })).toBeVisible();
+  expect(deleteRequests).toEqual([]);
+
+  // Signing out while the Undo toast is still open flushes the held Contact delete before revoking the session.
+  const userMenu = await openUserMenu(page);
+  await expect(page.getByTestId('toast').filter({ hasText: 'Deleted Ada Lovelace' })).toBeVisible();
+  expect(deleteRequests).toEqual([]);
+  await userMenu.getByRole('menuitem', { name: 'Sign out' }).click();
+  await expect(page).toHaveURL(/\/login/);
+  expect(deleteRequests).toHaveLength(1);
+
+  // Signing back in confirms Ada Lovelace was deleted on the server while Grace Hopper remains.
+  await post(context, origin, '/auth/login', { identifier: admin.email, password: admin.password });
+  expect((await context.request.get(origin + '/api/v1/contacts/' + ada.id)).status()).toBe(404);
+  expect((await context.request.get(origin + '/api/v1/contacts/' + grace.id)).status()).toBe(200);
+
+  await page.goto('/contacts');
+  await expect(list.getByRole('button', { name: 'Grace Hopper' })).toBeVisible();
+  await expect(list.getByRole('button', { name: 'Ada Lovelace' })).toHaveCount(0);
 });
