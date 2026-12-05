@@ -231,17 +231,17 @@ func TestAutomaticRevocationAndPreservationOnDriveChanges(t *testing.T) {
 	doc := h.uploadFile(alice, "", "draft.txt", []byte("v1"))
 	link, tok := h.createShare(alice, shares.CreateInput{ItemID: doc.ID, Label: "Living doc"})
 
-	renamed, err := h.drive.Rename(ctx, alice.WorkspaceID, doc.ID, "final.txt", false)
-	if err != nil {
-		t.Fatalf("drive.Rename: %v", err)
+	renamed, err := h.drive.Rename(ctx, alice.WorkspaceID, doc.ID, "final.txt")
+	if err != nil || renamed.Queued() {
+		t.Fatalf("drive.Rename = (%+v, %v), want immediate success", renamed, err)
 	}
 	view, err := h.shares.Get(ctx, alice.WorkspaceID, alice.UserID, link.ID)
 	if err != nil || view.Status != shares.StatusActive || view.ItemName != "final.txt" || view.ItemPath != "final.txt" {
 		t.Fatalf("Get after rename = (%+v, %v)", view, err)
 	}
 
-	if _, err := h.drive.Transfer(ctx, alice.WorkspaceID, destFolder.ID, []string{renamed.Item.ID}, false, false); err != nil {
-		t.Fatalf("drive.Transfer (move): %v", err)
+	if moved, err := h.drive.Transfer(ctx, alice.WorkspaceID, destFolder.ID, []string{renamed.Immediate.Item.ID}, false); err != nil || moved.Queued() {
+		t.Fatalf("drive.Transfer (move) = (%+v, %v), want immediate success", moved, err)
 	}
 	view, err = h.shares.Get(ctx, alice.WorkspaceID, alice.UserID, link.ID)
 	if err != nil || view.Status != shares.StatusActive || view.ItemPath != "archive-dir/final.txt" {
@@ -299,8 +299,8 @@ func TestAutomaticRevocationAndPreservationOnDriveChanges(t *testing.T) {
 	// 3. Trashing the parent folder atomically revokes both the folder share and descendant file share,
 	//    and restoring from Trash does NOT reactivate revoked links.
 	h.resetChanges()
-	if err := h.drive.Trash(ctx, alice.WorkspaceID, []string{parent.ID}); err != nil {
-		t.Fatalf("drive.Trash(parent): %v", err)
+	if trashed, err := h.drive.Trash(ctx, alice.WorkspaceID, []string{parent.ID}); err != nil || trashed.Queued() {
+		t.Fatalf("drive.Trash(parent) = (%+v, %v), want immediate success", trashed, err)
 	}
 	for _, tc := range []struct {
 		id, tok string
@@ -338,8 +338,8 @@ func TestAutomaticRevocationAndPreservationOnDriveChanges(t *testing.T) {
 		t.Fatalf("share delete sync changes = %v, want %v", deletedShareIDs, wantDeleted)
 	}
 
-	if _, err := h.drive.Restore(ctx, alice.WorkspaceID, parent.ID); err != nil {
-		t.Fatalf("drive.Restore(parent): %v", err)
+	if restored, err := h.drive.Restore(ctx, alice.WorkspaceID, parent.ID); err != nil || restored.Queued() {
+		t.Fatalf("drive.Restore(parent) = (%+v, %v), want immediate success", restored, err)
 	}
 	afterRestore, err := h.shares.Get(ctx, alice.WorkspaceID, alice.UserID, childActive.ID)
 	if err != nil || afterRestore.Status != shares.StatusRevoked {
