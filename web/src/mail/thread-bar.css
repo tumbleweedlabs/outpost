@@ -44,13 +44,6 @@
     .mail-bar-labelled .ui-icon-button-label { display: inline; }
   }
 
-  @media (pointer: coarse) {
-    .mail-thread-bar .ui-icon-button {
-      min-inline-size: 2.75rem;
-      min-block-size: 2.75rem;
-    }
-  }
-
   /* On a phone the actions sit along the bottom, like the tab bar they
      replace: Archive, Trash, Snooze, Reply, and More for the rest. */
   .mail-phone-bar {

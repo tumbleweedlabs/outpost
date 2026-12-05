@@ -9,6 +9,7 @@ import {
 } from './api';
 import { MailAttachments } from './attachments';
 import { MailBackButton } from './back-button';
+import { PillarBar } from '../shell/pillar-frame';
 import { MessageRecipients, SenderAddress } from './message-header';
 import { InlineReply, MessageReplyButtons, ReplyShortcuts, useInlineHost, useInlineReplyFor, type ReplySource } from './compose/reply';
 import { formatAddressDisplay, formatFullDate, formatShortDate, senderInitial } from './format';
@@ -49,6 +50,10 @@ interface ConversationReaderProps {
    * and a way to open the source.
    */
   bar?: (reader: ConversationBarContext) => ReactNode;
+  /** Optional Pillar bar lead (sidebar toggle + title) when the reader is the sole visible pane. */
+  lead?: ReactNode;
+  /** True while a surface-wide selection bar temporarily replaces the reader header. */
+  barReplaced?: boolean;
   /** Set to this reader's read toggle, so the U shortcut does what its button does. */
   toggleReadRef?: RefObject<(() => void) | null>;
   onBack: () => void;
@@ -70,6 +75,8 @@ export function ConversationReader({
   accountsByID,
   showAccount,
   bar,
+  lead,
+  barReplaced,
   toggleReadRef,
   onBack,
   backTo,
@@ -162,7 +169,8 @@ export function ConversationReader({
 
   return (
     <article className="mail-reader">
-      <header className="mail-reader-toolbar">
+      <PillarBar className="mail-reader-toolbar" replaced={barReplaced}>
+        {lead}
         <MailBackButton to={backTo} onClick={onBack} />
         {bar?.({
           messages,
@@ -172,7 +180,7 @@ export function ConversationReader({
           onPrint: printReader,
         })}
         <ReplyShortcuts userID={userID} threadID={threadID} messages={messages} />
-      </header>
+      </PillarBar>
 
       {conversationQuery.isPending ? (
         <div className="mail-reader-empty" role="status">

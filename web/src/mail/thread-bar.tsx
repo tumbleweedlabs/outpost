@@ -157,19 +157,19 @@ function MailDesktopBar({
                 disabled={pending}
                 onClick={() => onAction(slot.action)}
               >
-                <slot.icon size={15} aria-hidden="true" />
+                <slot.icon size={16} strokeWidth={1.5} aria-hidden="true" />
                 {slot.label}
               </MenuItem>
             ))}
             {onViewSource && (
               <MenuItem className="menu-item" onClick={onViewSource}>
-                <Code2 size={15} aria-hidden="true" />
+                <Code2 size={16} strokeWidth={1.5} aria-hidden="true" />
                 View source
               </MenuItem>
             )}
             {onPrint && (
               <MenuItem className="menu-item" onClick={onPrint}>
-                <Printer size={15} aria-hidden="true" />
+                <Printer size={16} strokeWidth={1.5} aria-hidden="true" />
                 Print
               </MenuItem>
             )}
