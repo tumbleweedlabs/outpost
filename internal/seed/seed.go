@@ -430,7 +430,10 @@ func ensureSeedUser(ctx context.Context, inst *app.Instance, opts Options) (seed
 
 // ensureWorkspaceEmpty refuses to seed into a Workspace that already holds
 // user data, preventing duplicate events, colliding contact UIDs, or duplicate
-// Mail Accounts on a second run.
+// Mail Accounts on a second run. The Calendar and Address Book every new
+// Workspace starts with do not count, and the seed adds its own beside them.
+// Any other one does: the seed reuses a collection whose slug matches its own,
+// so it would put demo data into a Calendar or Address Book the User made.
 func ensureWorkspaceEmpty(ctx context.Context, store *db.Store, workspaceID string) error {
 	r := store.Reader()
 	checks := []struct {
@@ -438,9 +441,9 @@ func ensureWorkspaceEmpty(ctx context.Context, store *db.Store, workspaceID stri
 		query string
 	}{
 		{"drive files", `SELECT COUNT(*) FROM drive_items WHERE workspace_id = ? AND kind = 'file'`},
-		{"calendars", `SELECT COUNT(*) FROM calendars WHERE workspace_id = ?`},
+		{"calendars", `SELECT COUNT(*) FROM calendars WHERE workspace_id = ? AND slug <> 'calendar'`},
 		{"calendar events", `SELECT COUNT(*) FROM calendar_events WHERE workspace_id = ?`},
-		{"address books", `SELECT COUNT(*) FROM address_books WHERE workspace_id = ?`},
+		{"address books", `SELECT COUNT(*) FROM address_books WHERE workspace_id = ? AND slug <> 'contacts'`},
 		{"contacts", `SELECT COUNT(*) FROM contacts WHERE workspace_id = ?`},
 		{"mail accounts", `SELECT COUNT(*) FROM mail_accounts WHERE workspace_id = ?`},
 	}

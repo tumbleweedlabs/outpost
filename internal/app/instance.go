@@ -411,6 +411,7 @@ func (i *Instance) Start(ctx context.Context) error {
 		Store:          store,
 		Crypto:         cryptoSvc,
 		Drive:          driveSvc,
+		Provisioners:   startingCollections(i.clock),
 		Clock:          i.clock,
 		Config:         i.Config,
 		ReloadConfig:   i.ReloadConfig,

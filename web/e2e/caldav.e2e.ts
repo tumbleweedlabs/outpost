@@ -15,8 +15,10 @@ test('shows persistent CalDAV calendar properties in the open Calendar', async (
 
   await page.goto('/calendar');
   const rows = page.locator('.calendar-collection-row');
-  await expect(rows.nth(0).getByRole('checkbox')).toHaveAccessibleName('Show Personal');
-  await expect(rows.nth(1).getByRole('checkbox')).toHaveAccessibleName('Show Work');
+  // The Workspace's starting Calendar comes first, then the two made here.
+  await expect(rows.nth(0).getByRole('checkbox')).toHaveAccessibleName('Show Calendar');
+  await expect(rows.nth(1).getByRole('checkbox')).toHaveAccessibleName('Show Personal');
+  await expect(rows.nth(2).getByRole('checkbox')).toHaveAccessibleName('Show Work');
 
   const href = new URL(server_url).pathname + 'calendars/' + work.slug + '/';
   const response = await fetch(origin + href, {
@@ -34,7 +36,8 @@ test('shows persistent CalDAV calendar properties in the open Calendar', async (
   expect(await response.text()).toContain('HTTP/1.1 200 OK');
 
   await expect(rows.nth(0).getByRole('checkbox')).toHaveAccessibleName('Show Client Work');
-  await expect(rows.nth(1).getByRole('checkbox')).toHaveAccessibleName('Show Personal');
+  await expect(rows.nth(1).getByRole('checkbox')).toHaveAccessibleName('Show Calendar');
+  await expect(rows.nth(2).getByRole('checkbox')).toHaveAccessibleName('Show Personal');
   await expect(rows.nth(0).locator('.calendar-swatch')).toHaveCSS('background-color', 'rgb(171, 52, 0)');
 
   await page.reload();

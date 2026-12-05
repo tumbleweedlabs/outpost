@@ -18,7 +18,11 @@ test('shows live read-only Birthdays and opens the source Contact', async ({ pag
   const visibility = page.getByRole('checkbox', { name: 'Show Birthdays', exact: true });
   await expect(visibility).toBeChecked();
   await expect(page.getByText('Read only', { exact: true })).toBeVisible();
-  await expect(page.getByRole('button', { name: 'New event', exact: true })).toBeDisabled();
+  // New events go to the Workspace's starting Calendar, never to Birthdays.
+  await page.getByRole('button', { name: 'New event', exact: true }).click();
+  const quick = page.getByRole('dialog', { name: 'New event' });
+  await expect(quick.getByRole('combobox', { name: 'Calendar' }).locator('option')).toHaveText(['Calendar']);
+  await quick.getByRole('button', { name: 'Cancel' }).click();
   await expect(page.getByText('No events in this period.')).toBeVisible();
 
   const contact = await post<{ id: string; details: components['schemas']['Detail'][] }>(context, origin,

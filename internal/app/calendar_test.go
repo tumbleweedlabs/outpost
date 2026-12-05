@@ -127,12 +127,16 @@ func TestCalendarAgendaHTTP(t *testing.T) {
 	resp, body = doJSONReq(t, f.ti, http.MethodGet, path, nil, f.aliceCookie, nil)
 	assertAccountStatus(t, resp, body, 404, "not_found")
 
-	for _, path := range []string{calendarsPath, calendarEventsPath} {
-		resp, body = doJSONReq(t, f.ti, http.MethodGet, path, nil, f.bobCookie, nil)
-		assertAccountStatus(t, resp, body, 200, "")
-		if !strings.Contains(string(body), `"items":[]`) {
-			t.Fatalf("unexpected cross-Workspace list: %s", body)
-		}
+	// Bob sees the Calendar his own Workspace started with, and nothing of Alice's.
+	resp, body = doJSONReq(t, f.ti, http.MethodGet, calendarsPath, nil, f.bobCookie, nil)
+	assertAccountStatus(t, resp, body, 200, "")
+	if bobs := decodeIsolation[struct{ Items []httpapi.CalendarResource }](t, body).Items; len(bobs) != 1 || bobs[0].ID == cal.ID || bobs[0].Name != "Calendar" {
+		t.Fatalf("unexpected cross-Workspace list: %s", body)
+	}
+	resp, body = doJSONReq(t, f.ti, http.MethodGet, calendarEventsPath, nil, f.bobCookie, nil)
+	assertAccountStatus(t, resp, body, 200, "")
+	if !strings.Contains(string(body), `"items":[]`) {
+		t.Fatalf("unexpected cross-Workspace list: %s", body)
 	}
 	resp, body = doJSONReq(t, f.ti, http.MethodGet, "/api/v1/sync/changes?pillars=calendar", nil, f.aliceCookie, nil)
 	assertAccountStatus(t, resp, body, 200, "")
@@ -142,7 +146,8 @@ func TestCalendarAgendaHTTP(t *testing.T) {
 			Op         string `json:"op"`
 		}
 	}](t, body)
-	if len(changes.Items) != 6 || changes.Items[5].ResourceID != first.ID || changes.Items[5].Op != "delete" {
+	// The first change is the Calendar the Workspace started with.
+	if len(changes.Items) != 7 || changes.Items[6].ResourceID != first.ID || changes.Items[6].Op != "delete" {
 		t.Fatalf("unexpected Calendar delta: %s", body)
 	}
 }
@@ -204,11 +209,18 @@ func TestCalendarViewSettingsHTTP(t *testing.T) {
 	assertAccountStatus(t, resp, body, 200, "")
 	list := decodeIsolation[struct {
 		Items []struct {
-			Color  string
-			Hidden bool
+			ID, Color string
+			Hidden    bool
 		}
 	}](t, body)
-	if len(list.Items) != 1 || list.Items[0].Color != "#a21caf" || list.Items[0].Hidden {
+	// The list also holds the Calendar the Workspace started with, unchanged.
+	saved := 0
+	for _, item := range list.Items {
+		if item.ID == cal.ID && item.Color == "#a21caf" && !item.Hidden {
+			saved++
+		}
+	}
+	if len(list.Items) != 2 || saved != 1 {
 		t.Fatalf("unexpected Calendar settings on reload: %s", body)
 	}
 
