@@ -1,9 +1,7 @@
 import { ExternalLink, Maximize2, Minimize2, Minus, Trash2, X } from 'lucide-react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type KeyboardEvent } from 'react';
-import { apiClient } from '../../api/client';
-import { preferencesQuery } from '../../api/queries';
-import { requireData } from '../../api/result';
+import { preferencesQuery, useCapabilities } from '../../api/queries';
 import type { Item } from '../../drive/listing';
 import type { ShareLink } from '../../drive/shares';
 import { formatSize } from '../../drive/views';
@@ -125,10 +123,7 @@ export function ComposeSheet({
       cancels.clear();
     };
   }, []);
-  const capabilities = useQuery({
-    queryKey: ['capabilities', userID],
-    queryFn: async ({ signal }) => requireData(await apiClient.GET('/api/v1/me/capabilities', { signal })),
-  }).data;
+  const capabilities = useCapabilities(userID).data;
   const queryClient = useQueryClient();
   const prefs = useQuery(preferencesQuery(userID)).data;
   const zone = userTimeZone(prefs?.calendar_timezone);

@@ -1,0 +1,20 @@
+@reference "../../styles.css";
+
+@layer components.ui {
+  .search-highlight-mark {
+    background: var(--accent-soft);
+    color: var(--text-primary);
+    text-decoration: underline;
+    text-decoration-color: var(--accent-text);
+    text-underline-offset: 0.15em;
+    border-radius: 0.2em;
+    padding-inline: 0.1em;
+  }
+
+  @media (forced-colors: active) {
+    .search-highlight-mark {
+      background: Mark;
+      color: MarkText;
+    }
+  }
+}

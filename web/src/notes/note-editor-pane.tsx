@@ -1,4 +1,3 @@
-import { useDriveCapabilities } from '../drive/uploads';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link, useBlocker, useNavigate } from '@tanstack/react-router';
 import type { EditorView } from '@codemirror/view';
@@ -9,7 +8,7 @@ import {
 } from 'react';
 import { APIError } from '../api/result';
 import { IconButton, Tip } from '../components/ui/icon-button';
-import { preferencesQuery } from '../api/queries';
+import { preferencesQuery, useCapabilities } from '../api/queries';
 import { useCreateRegistry } from '../shell/create-actions';
 import { PillarBar } from '../shell/pillar-frame';
 import { toMarkdownFilename, type NoteDocument } from './api';
@@ -90,7 +89,7 @@ export function NoteEditorPane({
 }: NoteEditorPaneProps) {
   const queryClient = useQueryClient();
   const navigate = useNavigate();
-  const { data: capabilities } = useDriveCapabilities(userID);
+  const { data: capabilities } = useCapabilities(userID);
   const canDelete = Boolean(capabilities?.features.drive_write && capabilities.drive.can_delete);
   const session = useNoteSession(userID, itemID);
   const { doc, problem, working } = session;
