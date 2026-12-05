@@ -1,5 +1,10 @@
 import type { LucideIcon } from 'lucide-react';
 import type { HighlightedText } from '../drive/search';
+import {
+  parseQueryOperators,
+  type OperatorSuggestion,
+  type ParsedOperator,
+} from './search-operators';
 
 export type SearchPillar = 'mail' | 'drive' | 'notes' | 'calendar' | 'contacts';
 
@@ -16,7 +21,7 @@ export const SEARCH_PILLAR_LABELS: Record<SearchPillar, string> = {
 export interface SearchEntry {
   id: string;
   label: string;
-  kind: 'command' | 'navigation' | 'result' | 'recent' | 'see-all';
+  kind: 'command' | 'navigation' | 'result' | 'recent' | 'see-all' | 'operator';
   icon: LucideIcon;
   highlight?: HighlightedText;
   path?: string;
@@ -31,6 +36,8 @@ export interface SearchEntry {
   recentQuery?: string;
   /** Optional scope to restore when picking a recent search entry. */
   recentScope?: SearchPillar;
+  /** Inline operator autocomplete payload when `kind === 'operator'`. */
+  operatorSuggestion?: OperatorSuggestion;
   run: () => void;
 }
 
@@ -41,11 +48,17 @@ export interface SearchGroup {
   entries: SearchEntry[];
 }
 
+export type SearchScopeSource = 'typed' | 'manual' | 'auto';
+
 export interface ParsedSearchQuery {
   term: string;
   commandsOnly: boolean;
   typedPillar: SearchPillar | undefined;
+  autoScope: SearchPillar | undefined;
   effectiveScope: SearchPillar | undefined;
+  scopeSource: SearchScopeSource | undefined;
+  allowedPillars: SearchPillar[] | undefined;
+  operators: ParsedOperator[];
   q: string;
 }
 
@@ -69,13 +82,63 @@ export function parseSearchQuery(
 ): ParsedSearchQuery {
   const term = raw.trimStart();
   const commandsOnly = term.startsWith('>');
-  const candidate = term.match(/^(mail|drive|notes|contacts|calendar):/i)?.[1]?.toLowerCase();
+  const candidate = !commandsOnly
+    ? term.match(/^(mail|drive|notes|contacts|calendar):/i)?.[1]?.toLowerCase()
+    : undefined;
   const typedPillar = candidate && isSearchPillar(candidate) && searchablePillars.includes(candidate)
     ? candidate
     : undefined;
-  const effectiveScope = commandsOnly ? undefined : (typedPillar ?? scope);
   const q = term.slice(commandsOnly ? 1 : typedPillar ? typedPillar.length + 1 : 0).trim();
-  return { term, commandsOnly, typedPillar, effectiveScope, q };
+  if (commandsOnly) {
+    return {
+      term,
+      commandsOnly: true,
+      typedPillar: undefined,
+      autoScope: undefined,
+      effectiveScope: undefined,
+      scopeSource: undefined,
+      allowedPillars: undefined,
+      operators: [],
+      q,
+    };
+  }
+  const { operators, allowedPillars, autoScope } = parseQueryOperators(q, searchablePillars);
+  const effectiveScope = typedPillar ?? scope ?? autoScope;
+  const scopeSource: SearchScopeSource | undefined = typedPillar
+    ? 'typed'
+    : scope
+      ? 'manual'
+      : autoScope
+        ? 'auto'
+        : undefined;
+  return {
+    term,
+    commandsOnly: false,
+    typedPillar,
+    autoScope,
+    effectiveScope,
+    scopeSource,
+    allowedPillars: effectiveScope ? [effectiveScope] : allowedPillars,
+    operators,
+    q,
+  };
+}
+
+/**
+ * True when `pillar` should be queried for `parsed` in the Unified Search
+ * dropdown. Respects explicit scope chips, typed pillar prefixes, operator
+ * auto-scoping, and shared-operator Pillar narrowing (e.g. `in:trash` queries
+ * Mail and Drive only, skipping Notes, Calendar, and Contacts).
+ */
+export function shouldQueryPillar(
+  parsed: ParsedSearchQuery,
+  pillar: SearchPillar,
+  searchablePillars: readonly SearchPillar[],
+): boolean {
+  if (parsed.commandsOnly || parsed.q === '' || !searchablePillars.includes(pillar)) return false;
+  if (parsed.effectiveScope) return parsed.effectiveScope === pillar;
+  if (parsed.allowedPillars) return parsed.allowedPillars.includes(pillar);
+  return true;
 }
 
 export function orderPillarGroups<T extends { pillar: SearchPillar }>(
