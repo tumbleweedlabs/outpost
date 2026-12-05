@@ -51,31 +51,32 @@ test.describe('Settings at desktop size', () => {
     await page.goto('/settings/profile');
     await expect(page.getByTestId('profile-settings')).toBeVisible();
     await page.keyboard.press('Control+k');
-    const palette = page.getByTestId('command-palette');
-    // Settings stay out of the empty palette.
-    await expect(palette.getByRole('option', { name: /Undo send/ })).toHaveCount(0);
-    await palette.getByTestId('command-input').fill('undo send');
-    await palette.getByRole('option', { name: /Undo send/ }).click();
+    const dropdown = page.getByTestId('header-search-dropdown');
+    const searchInput = page.getByTestId('header-search-input');
+    // Settings stay out of the empty search dropdown.
+    await expect(dropdown.getByRole('option', { name: /Undo send/ })).toHaveCount(0);
+    await searchInput.fill('undo send');
+    await dropdown.getByRole('option', { name: /Undo send/ }).click();
     await expect(page).toHaveURL(origin + '/settings/mail#undo-send');
     await expect(page.getByTestId('mail-undo-send-seconds')).toBeFocused();
     await expect(page.getByTestId('mail-undo-send-seconds')).toBeInViewport();
 
     await page.keyboard.press('Control+k');
-    await palette.getByTestId('command-input').fill('caldav');
-    await palette.getByRole('option', { name: /Use on other devices/ }).click();
+    await searchInput.fill('caldav');
+    await dropdown.getByRole('option', { name: /Use on other devices/ }).click();
     await expect(page).toHaveURL(origin + '/settings/calendar-contacts#dav-address');
 
     await page.keyboard.press('Control+k');
-    await palette.getByTestId('command-input').fill('week starts');
-    await palette.getByRole('option', { name: /Week starts on/ }).click();
+    await searchInput.fill('week starts');
+    await dropdown.getByRole('option', { name: /Week starts on/ }).click();
     await expect(page).toHaveURL(origin + '/settings/calendar#calendar-week-start');
     const weekStart = page.getByRole('combobox', { name: 'Week starts on', exact: true });
     await expect(weekStart).toBeFocused();
     await expect(weekStart).toBeInViewport();
 
     await page.keyboard.press('Control+k');
-    await palette.getByTestId('command-input').fill('settings: calendar');
-    await palette.getByRole('option', { name: 'Settings: Calendar', exact: true }).click();
+    await searchInput.fill('settings: calendar');
+    await dropdown.getByRole('option', { name: 'Settings: Calendar', exact: true }).click();
     await expect(page).toHaveURL(origin + '/settings/calendar');
     await expect(page.getByRole('heading', { level: 1, name: 'Calendar', exact: true })).toBeVisible();
   });
@@ -85,8 +86,9 @@ test.describe('Settings at desktop size', () => {
     await page.goto('/settings/shortcuts');
     const nav = sections(page);
     await expect(nav.getByRole('link', { name: 'Keyboard shortcuts' })).toHaveAttribute('aria-current', 'page');
+    await expect(page.getByRole('heading', { level: 1, name: 'Keyboard shortcuts', exact: true })).toBeVisible();
     // The page is taller than the window, so scrolling to its end moves the content.
-    expect(await page.evaluate(() => document.documentElement.scrollHeight)).toBeGreaterThan(900);
+    await expect.poll(() => page.evaluate(() => document.documentElement.scrollHeight)).toBeGreaterThan(900);
     await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
     await expect.poll(() => page.evaluate(() => window.scrollY)).toBeGreaterThan(0);
     await expect(nav.getByRole('link', { name: 'Profile & Appearance' })).toBeInViewport();

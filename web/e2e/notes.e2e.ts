@@ -965,17 +965,17 @@ test.describe('Notes and standalone Drive Markdown', () => {
     await page.goto('/settings');
     await expect(page.getByTestId('workspace-shell')).toBeVisible();
 
-    const palette = page.getByRole('dialog', { name: 'Search and commands' });
-    const input = palette.getByRole('combobox');
-    const notes = palette.getByRole('group', { name: 'Notes', exact: true });
-    const drive = palette.getByRole('group', { name: 'Drive', exact: true });
+    const dropdown = page.getByTestId('header-search-dropdown');
+    const input = page.getByTestId('header-search-input');
+    const notes = dropdown.getByRole('group', { name: 'Notes', exact: true });
+    const drive = dropdown.getByRole('group', { name: 'Drive', exact: true });
     await page.keyboard.press('ControlOrMeta+k');
     await expect(input).toBeFocused();
     await input.fill('ridgeline');
     const note = notes.getByRole('option', { name: /Ridgeline Log/ });
     await expect(note).toBeVisible();
     await expect(drive.getByRole('option', { name: /Ridgeline\.txt/ })).toBeVisible();
-    await expect(palette.getByRole('option', { name: /Ridgeline Log/ })).toHaveCount(1);
+    await expect(dropdown.getByRole('option', { name: /Ridgeline Log/ })).toHaveCount(1);
     await input.press('Enter');
     await expect(page.getByTestId('note-path')).toHaveText('Notes/Ridgeline Log.md');
 
@@ -1017,17 +1017,18 @@ test.describe('Notes and standalone Drive Markdown', () => {
     await page.goto('/settings');
     await expect(page.getByTestId('workspace-shell')).toBeVisible();
 
-    const palette = page.getByRole('dialog', { name: 'Search and commands' });
-    const input = palette.getByRole('combobox');
+    const dropdown = page.getByTestId('header-search-dropdown');
+    const input = page.getByTestId('header-search-input');
     const openSearch = async (q: string) => {
       await page.keyboard.press('ControlOrMeta+k');
       await expect(input).toBeFocused();
       await input.fill(q);
     };
     await openSearch('observatory');
-    await expect(palette.getByRole('option', { name: /Private Observatory\.txt/ })).toBeVisible();
-    await expect(palette.getByRole('group', { name: 'Notes', exact: true })
+    await expect(dropdown.getByRole('option', { name: /Private Observatory\.txt/ })).toBeVisible();
+    await expect(dropdown.getByRole('group', { name: 'Notes', exact: true })
       .getByRole('option', { name: /Private Observatory/ })).toBeVisible();
+    await input.press('Escape');
     await input.press('Escape');
 
     await (await openUserMenu(page)).getByRole('menuitem', { name: 'Sign out' }).click();
@@ -1039,17 +1040,17 @@ test.describe('Notes and standalone Drive Markdown', () => {
     await post(context, origin, '/notes', { name: 'Public-facing log.md', content: 'An observatory is visible from here.' });
 
     await openSearch('observatory');
-    await expect(palette.getByRole('option', { name: /Public-facing log/ })).toBeVisible();
-    await expect(palette.getByRole('option', { name: /Private Observatory/ })).toHaveCount(0);
+    await expect(dropdown.getByRole('option', { name: /Public-facing log/ })).toBeVisible();
+    await expect(dropdown.getByRole('option', { name: /Private Observatory/ })).toHaveCount(0);
     await input.fill('notes: observatory');
-    await expect(palette.getByRole('group', { name: 'Drive', exact: true })).toHaveCount(0);
-    await palette.getByRole('option', { name: 'See all in Notes' }).click();
+    await expect(dropdown.getByRole('group', { name: 'Drive', exact: true })).toHaveCount(0);
+    await dropdown.getByRole('option', { name: 'See all in Notes' }).click();
     await expect(page.getByRole('searchbox', { name: 'Search Notes', exact: true })).toHaveValue('observatory');
     await expect(page.getByRole('region', { name: 'Notes search results' })
       .getByRole('link', { name: 'Public-facing log' })).toBeVisible();
 
     await openSearch('> keyboard');
-    await expect(palette.getByRole('option')).toHaveCount(1);
+    await expect(dropdown.getByRole('option')).toHaveCount(1);
     await input.press('Enter');
     await expect(page.getByRole('dialog', { name: 'Keyboard shortcuts' })).toBeVisible();
   });

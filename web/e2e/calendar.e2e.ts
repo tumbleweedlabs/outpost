@@ -1023,18 +1023,18 @@ test('searches Calendar immediately, opens a moved occurrence, and restores the 
   await expect(page.getByRole('button', { name: 'Month', exact: true })).toHaveAttribute('aria-pressed', 'true');
 
   await page.goto('/notes');
-  const openPalette = () => page.getByRole('button', { name: 'Search and commands' }).click();
+  const dropdown = page.getByTestId('header-search-dropdown');
+  const paletteInput = page.getByTestId('header-search-input');
+  const openPalette = () => paletteInput.click();
   await openPalette();
-  const palette = page.getByRole('dialog', { name: 'Search and commands' });
-  const paletteInput = palette.getByRole('combobox', { name: 'Search and commands' });
   await paletteInput.fill('calendar:hazelnut');
-  const paletteResult = palette.getByRole('option', { name: /Moved studio booking/ });
+  const paletteResult = dropdown.getByRole('option', { name: /Moved studio booking/ });
   await paletteResult.click();
   await expect(details.getByText('Print shop')).toBeVisible();
   await page.keyboard.press('Escape');
   await openPalette();
   await paletteInput.fill('calendar:hazelnut');
-  await palette.getByRole('option', { name: 'See all in Calendar' }).click();
+  await dropdown.getByRole('option', { name: 'See all in Calendar' }).click();
   await expect(input).toHaveValue('hazelnut');
   await expect(result).toBeVisible();
   await page.keyboard.press('Escape');
@@ -1054,10 +1054,10 @@ test('searches Calendar immediately, opens a moved occurrence, and restores the 
   await page.reload();
   await openPalette();
   await paletteInput.fill('calendar:hazelnut');
-  await expect(palette.getByText('No matches')).toBeVisible();
+  await expect(dropdown.getByText('No matches')).toBeVisible();
   await paletteInput.fill('calendar:cafe');
-  await expect(palette.getByRole('option', { name: /Café local session/ })).toBeVisible();
-  await expect(palette.getByRole('option', { name: /Café private entry/ })).toHaveCount(0);
+  await expect(dropdown.getByRole('option', { name: /Café local session/ })).toBeVisible();
+  await expect(dropdown.getByRole('option', { name: /Café private entry/ })).toHaveCount(0);
 });
 
 test('names the period in one toolbar row, flags another time zone, and moves around by key', async ({ browser, origin }) => {
