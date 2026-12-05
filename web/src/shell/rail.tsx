@@ -7,7 +7,7 @@
  * goes away.
  */
 import { Link } from '@tanstack/react-router';
-import { Pin, PinOff } from 'lucide-react';
+import { CircleHelp, Pin, PinOff } from 'lucide-react';
 import { Tip } from '../components/ui/icon-button';
 import { MailRailBadge, useMailRailAriaLabel } from '../mail/shell-slots';
 import { shortcutBinding, type ShortcutDefinition } from '../shortcuts/registry';
@@ -18,6 +18,8 @@ import './rail.css';
 export function Rail({ shortcuts }: { shortcuts: readonly ShortcutDefinition[] }) {
   const pinned = useShellState((s) => s.railPinned);
   const toggleRail = useShellState((s) => s.toggleRail);
+  const shortcutCardOpen = useShellState((s) => s.shortcutCardOpen);
+  const toggleShortcutCard = useShellState((s) => s.toggleShortcutCard);
   const PinIcon = pinned ? PinOff : Pin;
   const pinLabel = pinned ? 'Unpin navigation rail (icons only)' : 'Pin navigation rail open (show labels)';
   const mailAriaLabel = useMailRailAriaLabel('Mail');
@@ -40,6 +42,14 @@ export function Rail({ shortcuts }: { shortcuts: readonly ShortcutDefinition[] }
       </nav>
       {/* The rail's foot: quiet controls that belong to the rail itself. */}
       <div className="rail-foot">
+        <Tip side="right" label="Keyboard shortcuts" shortcut={shortcutBinding('shell.cheatSheet', shortcuts)} disabled={shortcutCardOpen}>
+          <button type="button" className="rail-entry rail-toggle rail-shortcuts"
+            aria-label="Keyboard shortcuts" aria-expanded={shortcutCardOpen}
+            aria-controls={shortcutCardOpen ? 'shortcut-guide' : undefined}
+            data-testid="rail-shortcuts" onClick={toggleShortcutCard}>
+            <CircleHelp size={18} aria-hidden="true" /><span className="rail-label">Shortcuts</span>
+          </button>
+        </Tip>
         <Tip side="right" label={pinLabel} shortcut={shortcutBinding('shell.toggleRail', shortcuts)}>
           <button type="button" className="rail-entry rail-toggle"
             aria-label={pinLabel} aria-expanded={pinned} data-testid="rail-toggle" onClick={toggleRail}>
