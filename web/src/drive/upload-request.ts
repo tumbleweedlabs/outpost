@@ -1,3 +1,4 @@
+import { newIdempotencyKey } from '../api/idempotency';
 import type { components, operations, paths } from '../api/schema';
 
 const uploadPath = '/api/v1/drive/items/upload' satisfies keyof paths;
@@ -14,13 +15,7 @@ export type UploadOutcome =
   | { kind: 'error'; detail: string; retryable: boolean; httpStatus?: number; resetSession?: boolean };
 
 export function uploadAttempt(policy?: UploadAttempt['policy'], etag?: string): UploadAttempt {
-  // getRandomValues also works for self-hosted Instances served over HTTP.
-  const random = crypto.getRandomValues(new Uint8Array(16));
-  random[6] = (random[6]! & 15) | 64;
-  random[8] = (random[8]! & 63) | 128;
-  const hex = Array.from(random, (byte) => byte.toString(16).padStart(2, '0')).join('');
-  const key = [hex.slice(0, 8), hex.slice(8, 12), hex.slice(12, 16), hex.slice(16, 20), hex.slice(20)].join('-');
-  return { key, policy, etag };
+  return { key: newIdempotencyKey(), policy, etag };
 }
 
 export function sendUpload(

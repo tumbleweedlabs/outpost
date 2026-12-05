@@ -7,9 +7,9 @@ import { requireData } from '../api/result';
 import type { components, operations } from '../api/schema';
 import type { MailAccount } from './api';
 import type { MailSelection } from './unified-nav';
+import { HighlightedTextView } from '../components/ui/highlighted-text';
 import { IconButton } from '../components/ui/icon-button';
 import { Popover } from '../components/ui/popover';
-import { HighlightedTextView } from '../drive/search';
 import {
   formatOperatorChipLabel,
   hasCanonicalOperator,

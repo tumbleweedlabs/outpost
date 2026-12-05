@@ -1,6 +1,7 @@
 import { useInfiniteQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { useId, useRef, useState, type FormEvent, type ReactNode, type RefObject } from 'react';
 import { apiClient } from '../api/client';
+import { newIdempotencyKey } from '../api/idempotency';
 import { APIError, checkResponse, requireData } from '../api/result';
 import type { components } from '../api/schema';
 import { Ellipsis, Plus, Users, X } from 'lucide-react';
@@ -9,7 +10,6 @@ import { Menu, MenuItem, MenuSeparator, MenuTrigger } from '../components/ui/men
 import { IconButton, Tip } from '../components/ui/icon-button';
 import { closeToast, showToast } from '../components/ui/toast';
 import { openCompose } from '../mail/compose/store';
-import { newIdempotencyKey } from '../notes/api';
 import { useHeldCount } from './held-deletes';
 import './contact-groups.css';
 

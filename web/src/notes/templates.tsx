@@ -1,9 +1,10 @@
 import { useMutation } from '@tanstack/react-query';
 import { useId, useRef, useState } from 'react';
+import { newIdempotencyKey } from '../api/idempotency';
 import { Dialog } from '../components/ui/dialog';
 import { SettingName } from '../components/ui/switch-row';
 import { useListing } from '../drive/listing';
-import { createNoteRequest, isMarkdownFile, newIdempotencyKey, renderNoteTemplate, toMarkdownFilename, type NoteDocument } from './api';
+import { createNoteRequest, isMarkdownFile, renderNoteTemplate, toMarkdownFilename, type NoteDocument } from './api';
 
 export function TemplateSelect({ userID, folderID, label, value, onChange, emptyLabel, disabled, saved }: {
   userID: string; folderID: string; label: string; value: string;

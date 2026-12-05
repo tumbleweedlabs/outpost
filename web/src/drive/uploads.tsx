@@ -2,6 +2,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { ChevronDown, ChevronUp, Upload } from 'lucide-react';
 import { createContext, useCallback, useContext, useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react';
 import { apiClient } from '../api/client';
+import { useCapabilities } from '../api/queries';
 import { APIError, checkResponse, requireData } from '../api/result';
 import type { components } from '../api/schema';
 import { formatLinkUpdates } from '../notes/link-updates';
@@ -61,16 +62,9 @@ export function useDriveUploads() {
   return uploads;
 }
 
-export function useDriveCapabilities(userID: string) {
-  return useQuery({
-    queryKey: ['capabilities', userID],
-    queryFn: async ({ signal }) => requireData(await apiClient.GET('/api/v1/me/capabilities', { signal })),
-  });
-}
-
 export function DriveUploads({ userID, children }: { userID: string; children: ReactNode }) {
   const client = useQueryClient();
-  const { data: capabilities, isPending: loading } = useDriveCapabilities(userID);
+  const { data: capabilities, isPending: loading } = useCapabilities(userID);
   const backend = capabilities?.drive.backend;
   const readOnly = Boolean(capabilities && (capabilities.drive.read_only || !capabilities.features.drive_write));
   const canWrite = Boolean(capabilities?.features.drive_write && !capabilities?.drive.read_only);

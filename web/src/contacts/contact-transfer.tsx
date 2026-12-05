@@ -1,10 +1,10 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useId, useImperativeHandle, useRef, useState, type FormEvent, type Ref } from 'react';
 import { apiClient } from '../api/client';
+import { newIdempotencyKey } from '../api/idempotency';
 import { checkResponse, requireData } from '../api/result';
 import type { components } from '../api/schema';
 import { showToast } from '../components/ui/toast';
-import { newIdempotencyKey } from '../notes/api';
 
 type AddressBook = components['schemas']['AddressBook'];
 type ImportSource = components['schemas']['ContactImportSource'];

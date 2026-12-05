@@ -1,5 +1,5 @@
 import type { LucideIcon } from 'lucide-react';
-import type { HighlightedText } from '../drive/search';
+import type { HighlightedText } from '../components/ui/highlighted-text';
 import { isCreateQuery, type CreateActionDefinition } from './create-actions';
 import {
   parseQueryOperators,

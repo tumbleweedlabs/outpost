@@ -2,6 +2,7 @@ import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, u
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
 import { Check, ChevronDown, ChevronLeft, ChevronRight, Ellipsis, Plus, Settings2 } from 'lucide-react';
+import { newIdempotencyKey } from '../api/idempotency';
 import { preferencesQuery } from '../api/queries';
 import { apiClient } from '../api/client';
 import { APIError, requireData } from '../api/result';
@@ -100,16 +101,6 @@ function rangeLabel(date: string, view: CalendarView, days: string[]) {
   if (view === 'month') return formatDate(date, { month: 'long', year: 'numeric' });
   const compact = { month: 'short', day: 'numeric' } as const;
   return formatDate(days[0]!, compact) + ' – ' + formatDate(days.at(-1)!, { ...compact, year: 'numeric' });
-}
-
-function newRetryKey() {
-  if (crypto.randomUUID) return crypto.randomUUID();
-  // getRandomValues also works on private Instances served over plain HTTP.
-  const bytes = crypto.getRandomValues(new Uint8Array(16));
-  bytes[6] = (bytes[6]! & 0x0f) | 0x40;
-  bytes[8] = (bytes[8]! & 0x3f) | 0x80;
-  const hex = Array.from(bytes, (byte) => byte.toString(16).padStart(2, '0')).join('');
-  return [hex.slice(0, 8), hex.slice(8, 12), hex.slice(12, 16), hex.slice(16, 20), hex.slice(20)].join('-');
 }
 
 // The search panel floats over the grid on a wide screen. When a picked
@@ -618,7 +609,7 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
 
   function retryKey(body: object) {
     const serialized = JSON.stringify(body);
-    if (retry.current?.body !== serialized) retry.current = { body: serialized, key: newRetryKey() };
+    if (retry.current?.body !== serialized) retry.current = { body: serialized, key: newIdempotencyKey() };
     return retry.current.key;
   }
 
