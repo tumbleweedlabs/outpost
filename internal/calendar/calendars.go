@@ -1,0 +1,199 @@
+package calendar
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"regexp"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/tumbleweedlabs/outpost/internal/authctx"
+	"github.com/tumbleweedlabs/outpost/internal/db/sqlcgen"
+	"github.com/tumbleweedlabs/outpost/internal/httpx"
+	"github.com/tumbleweedlabs/outpost/internal/id"
+	"github.com/tumbleweedlabs/outpost/internal/pagination"
+	wsync "github.com/tumbleweedlabs/outpost/internal/sync"
+)
+
+var calendarSlugSeparator = regexp.MustCompile("[^a-z0-9]+")
+
+// CalendarPatch specifies optional updates to a Calendar's display or DAV
+// settings.
+type CalendarPatch struct {
+	Name       *string
+	Color      *string
+	Hidden     *bool
+	DAVExposed *bool
+}
+
+// ListCalendars returns one cursor-paginated page of Calendars in workspaceID.
+func (s *Service) ListCalendars(ctx context.Context, workspaceID, after string, limit int) (pagination.Page[sqlcgen.Calendar], error) {
+	cursor, err := ReadCursor(after, id.PrefixCalendar)
+	if err != nil {
+		return pagination.Page[sqlcgen.Calendar]{}, err
+	}
+	rows, err := s.store.Queries().ListCalendars(ctx, sqlcgen.ListCalendarsParams{
+		WorkspaceID: workspaceID,
+		AfterID:     cursor.ID,
+		PageSize:    int64(limit + 1),
+	})
+	if err != nil {
+		return pagination.Page[sqlcgen.Calendar]{}, MapError(err)
+	}
+	page, err := pagination.BuildPage(rows, limit, func(row sqlcgen.Calendar) pagination.Cursor {
+		// The UUIDv7 ID is itself the sortable key for collection listing.
+		return pagination.Cursor{Timestamp: row.ID, ID: row.ID}
+	})
+	return page, MapError(err)
+}
+
+// GetCalendar reads a single Calendar in workspaceID.
+func (s *Service) GetCalendar(ctx context.Context, workspaceID, calendarID string) (sqlcgen.Calendar, error) {
+	row, err := s.store.Queries().GetCalendar(ctx, sqlcgen.GetCalendarParams{
+		WorkspaceID: workspaceID,
+		ID:          calendarID,
+	})
+	return row, MapError(err)
+}
+
+// CreateCalendarTx creates a new local Calendar inside the caller's write
+// transaction (such as the transactional creation middleware) and records the
+// Workspace change.
+func (s *Service) CreateCalendarTx(ctx context.Context, q *sqlcgen.Queries, workspaceID, rawName, rawColor string) (sqlcgen.Calendar, error) {
+	name := strings.TrimSpace(rawName)
+	if name == "" {
+		return sqlcgen.Calendar{}, httpx.NewProblem(422, "invalid_calendar_name", "Enter a Calendar name.")
+	}
+	entityID, err := id.New(id.PrefixCalendar)
+	if err != nil {
+		return sqlcgen.Calendar{}, MapError(err)
+	}
+	row, err := CreateCalendarRowTx(ctx, q, workspaceID, entityID, name, strings.ToLower(rawColor))
+	if err != nil {
+		return sqlcgen.Calendar{}, MapError(err)
+	}
+	err = s.RecordChangeTx(ctx, q, workspaceID, "calendar", row.ID, "", CollectionETag(row.ID, row.Version), wsync.OpUpsert)
+	return row, MapError(err)
+}
+
+// CreateCalendarRowTx inserts a Calendar row with a unique slug. An empty color
+// selects the next unused palette colour in workspaceID.
+func CreateCalendarRowTx(ctx context.Context, q *sqlcgen.Queries, workspaceID, entityID, name, color string) (sqlcgen.Calendar, error) {
+	if color == "" {
+		next, err := NextColorTx(ctx, q, workspaceID)
+		if err != nil {
+			return sqlcgen.Calendar{}, err
+		}
+		color = next
+	}
+	base := strings.Trim(calendarSlugSeparator.ReplaceAllString(strings.ToLower(name), "-"), "-")
+	if base == "" {
+		base = "calendar"
+	}
+	slug := base
+	for suffix := 2; ; suffix++ {
+		row, err := q.CreateCalendar(ctx, sqlcgen.CreateCalendarParams{
+			ID:          entityID,
+			WorkspaceID: workspaceID,
+			Name:        name,
+			Slug:        slug,
+			Color:       color,
+		})
+		if !errors.Is(err, sql.ErrNoRows) {
+			return row, err
+		}
+		slug = base + "-" + strconv.Itoa(suffix)
+	}
+}
+
+// UpdateCalendar updates a Calendar's local display or DAV settings with ETag
+// checking and sync-preference tracking.
+func (s *Service) UpdateCalendar(ctx context.Context, p *authctx.Principal, calendarID, ifMatch string, patch CalendarPatch) (sqlcgen.Calendar, error) {
+	var updated sqlcgen.Calendar
+	err := s.writeTx(ctx, p, func(ctx context.Context, q *sqlcgen.Queries, workspace string) error {
+		row, err := q.GetCalendar(ctx, sqlcgen.GetCalendarParams{WorkspaceID: workspace, ID: calendarID})
+		if err != nil {
+			return err
+		}
+		if err := CheckETag(ifMatch, CollectionETag(row.ID, row.Version)); err != nil {
+			return err
+		}
+		if patch.Name != nil {
+			row.Name = strings.TrimSpace(*patch.Name)
+			if row.Name == "" {
+				return httpx.NewProblem(422, "invalid_calendar_name", "Enter a Calendar name.")
+			}
+		}
+		if patch.Color != nil {
+			row.Color = strings.ToLower(*patch.Color)
+		}
+		if patch.Hidden != nil {
+			row.Hidden = *patch.Hidden
+		}
+		if patch.DAVExposed != nil {
+			row.DavExposed = *patch.DAVExposed
+		}
+		if patch.Name == nil && patch.Color == nil && patch.Hidden == nil && patch.DAVExposed == nil {
+			return httpx.NewProblem(422, "invalid_calendar_settings", "Supply a Calendar name, color, visibility, or DAV access setting.")
+		}
+		before, err := q.GetCalendar(ctx, sqlcgen.GetCalendarParams{WorkspaceID: workspace, ID: row.ID})
+		if err != nil {
+			return err
+		}
+		row, err = q.UpdateCalendar(ctx, sqlcgen.UpdateCalendarParams{
+			WorkspaceID: workspace,
+			ID:          row.ID,
+			Name:        row.Name,
+			Color:       row.Color,
+			Hidden:      row.Hidden,
+			DavExposed:  row.DavExposed,
+		})
+		if err != nil {
+			return err
+		}
+		if row.SyncConnectionID.Valid && (row.Name != before.Name || row.Color != before.Color) {
+			// A synced collection keeps the User's name and color as Outpost
+			// preferences instead of following later provider changes.
+			if err := q.SetDAVCollectionPreferences(ctx, sqlcgen.SetDAVCollectionPreferencesParams{
+				WorkspaceID:     workspace,
+				CalendarID:      sql.NullString{String: row.ID, Valid: true},
+				NamePreference:  row.Name != before.Name,
+				ColorPreference: row.Color != before.Color,
+			}); err != nil {
+				return err
+			}
+		}
+		if row.SyncConnectionID.Valid && row.DavExposed != before.DavExposed {
+			// Settings shows the same switch with the provider account.
+			if err := s.RecordChangeTx(ctx, q, workspace, "sync_connection", row.SyncConnectionID.String, "", "", wsync.OpUpsert); err != nil {
+				return err
+			}
+		}
+		updated = row
+		return s.RecordChangeTx(ctx, q, workspace, "calendar", row.ID, "", CollectionETag(row.ID, row.Version), wsync.OpUpsert)
+	})
+	return updated, err
+}
+
+// CountUpcomingOrganizedEventsTx counts upcoming local Calendar events in
+// workspaceID whose organizer address is in lostAddressKeys and that have at
+// least one guest.
+func (s *Service) CountUpcomingOrganizedEvents(ctx context.Context, workspaceID string, lostAddressKeys map[string]bool, payloads []string, now time.Time) (int, error) {
+	count := 0
+	for _, raw := range payloads {
+		key := OrganizerAddressKey(raw)
+		if key == "" || !lostAddressKeys[key] || !HasGuests(raw) {
+			continue
+		}
+		upcoming, err := HasUpcomingOccurrence(ctx, raw, now)
+		if err != nil {
+			return 0, MapError(err)
+		}
+		if upcoming {
+			count++
+		}
+	}
+	return count, nil
+}

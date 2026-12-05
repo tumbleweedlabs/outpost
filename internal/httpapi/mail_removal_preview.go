@@ -59,7 +59,7 @@ func registerMailAccountRemovalPreview(api huma.API, deps Dependencies) {
 }
 
 func countUpcomingOrganizedEventsForAccount(ctx context.Context, deps Dependencies, accountID string) (int, error) {
-	store, p, err := calendarStore(ctx, deps)
+	calSvc, p, err := calendarService(ctx, deps)
 	if err != nil {
 		return 0, err
 	}
@@ -71,7 +71,7 @@ func countUpcomingOrganizedEventsForAccount(ctx context.Context, deps Dependenci
 		lost     map[string]bool
 		payloads []string
 	)
-	err = store.ReadTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
+	err = calSvc.Store().ReadTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
 		if _, err := q.GetMailAccount(ctx, sqlcgen.GetMailAccountParams{
 			WorkspaceID: p.WorkspaceID,
 			ID:          accountID,
@@ -85,7 +85,7 @@ func countUpcomingOrganizedEventsForAccount(ctx context.Context, deps Dependenci
 		if err != nil {
 			return err
 		}
-		lost = lostIdentityAddressKeys(identities, accountID)
+		lost = calendar.LostIdentityAddressKeys(identities, accountID)
 		if len(lost) == 0 {
 			return nil
 		}
@@ -98,19 +98,9 @@ func countUpcomingOrganizedEventsForAccount(ctx context.Context, deps Dependenci
 	if err != nil {
 		return 0, calendarError(ctx, deps, err)
 	}
-	count := 0
-	for _, raw := range payloads {
-		key := organizerAddressKey(raw)
-		if key == "" || !lost[key] || !calendar.HasGuests(raw) {
-			continue
-		}
-		upcoming, err := calendar.HasUpcomingOccurrence(ctx, raw, now)
-		if err != nil {
-			return 0, calendarError(ctx, deps, err)
-		}
-		if upcoming {
-			count++
-		}
+	count, err := calSvc.CountUpcomingOrganizedEvents(ctx, p.WorkspaceID, lost, payloads, now)
+	if err != nil {
+		return 0, calendarError(ctx, deps, err)
 	}
 	return count, nil
 }
