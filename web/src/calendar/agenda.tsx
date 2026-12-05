@@ -11,7 +11,6 @@ import { SyncNowButton, syncConnectionStatus, useSyncConnections } from '../sett
 import { PillarLayout, PillarViewSwitcher } from '../shell/pillar-frame';
 import type { Pillar } from '../shell/pillars';
 import { ShellShortcutActions } from '../shell/shortcut-actions';
-import { useShellState } from '../shell/state';
 import { savePreferences } from '../settings/save-preferences';
 import { useShortcuts } from '../shortcuts/use-shortcuts';
 import { configuredShortcuts, shortcutBinding, type ShortcutActionId } from '../shortcuts/registry';
@@ -152,7 +151,6 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
   onNavigate: (search: CalendarSearch) => void;
 }) {
   const client = useQueryClient();
-  const overlay = useShellState((state) => state.overlay);
   const shellAction = useContext(ShellShortcutActions);
   const { data: prefs, isError: preferencesError } = useQuery(preferencesQuery(userID));
   const shortcuts = useMemo(() => configuredShortcuts(prefs?.shortcuts)
@@ -362,7 +360,7 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
 
   // Escape closes an unavailable link first, then the search results.
   useEffect(() => {
-    if (overlay || eventForm || calendarForm || importOpen || (!searchOpen && !search.event)) return;
+    if (eventForm || calendarForm || importOpen || (!searchOpen && !search.event)) return;
     const onEscape = (event: KeyboardEvent) => {
       if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing) return;
       event.preventDefault();
@@ -371,7 +369,7 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
     };
     window.addEventListener('keydown', onEscape);
     return () => window.removeEventListener('keydown', onEscape);
-  }, [overlay, eventForm, calendarForm, importOpen, searchOpen, search.event, closeLinkedEvent, closeSearch]);
+  }, [eventForm, calendarForm, importOpen, searchOpen, search.event, closeLinkedEvent, closeSearch]);
 
   function closeForms() {
     setCalendarForm(undefined);
@@ -470,7 +468,7 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
       case 'calendar.delete': deleteSelectedKey.current(); break;
     }
   }, [shellAction, pending, eventForm, calendarForm, importOpen, canCreate, openEvent, goToDate, goToView, today, date, view, narrow, phoneSearch]);
-  useShortcuts(onShortcut, overlay !== null, shortcuts);
+  useShortcuts(onShortcut, false, shortcuts);
 
   async function save(action: () => Promise<void>, scope: 'editor' | 'calendar' | 'preferences' | 'grid' | 'response' = 'editor') {
     if (busy.current) return;

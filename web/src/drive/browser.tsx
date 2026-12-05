@@ -15,7 +15,6 @@ import { showToast } from '../components/ui/toast';
 const driveUndoToast = 'drive-undo';
 import { PillarLayout } from '../shell/pillar-frame';
 import { pillars } from '../shell/pillars';
-import { useShellState } from '../shell/state';
 import { shortcutBinding } from '../shortcuts/registry';
 import { useShortcuts } from '../shortcuts/use-shortcuts';
 import { downloadItemURL, downloadSelectionURL, useDriveDownload } from './download';
@@ -200,7 +199,6 @@ export function DriveBrowser({ userID, folder, view, file, preview, select: sele
   const previewItem = activePreviewID ? previewFiles.find((item) => item.id === activePreviewID) : undefined;
   const detailsID = useId();
   const detailsButton = useRef<HTMLButtonElement>(null);
-  const overlay = useShellState((state) => state.overlay);
   const folderLayout = folder ? query.data?.pages[0]?.folder_layout ?? 'default' : prefs.rootLayout;
   const fallbackLayout = inheritedLayout(crumbs, prefs.fallback);
   const layout = view || folderLayout === 'default' ? fallbackLayout : folderLayout;
@@ -252,7 +250,7 @@ export function DriveBrowser({ userID, folder, view, file, preview, select: sele
     if (inTrash || inShared || editingMarkdown || searchActive) return;
     if (action === 'drive.details') toggleDetails();
     if (action === 'drive.hiddenFiles' && prefs.canSave) setHidden(!prefs.showHidden);
-  }, overlay !== null, prefs.shortcuts);
+  }, false, prefs.shortcuts);
 
   function select(id: string, mode: 'replace' | 'toggle' | 'range') {
     const previous = selection.location === selectionLocation ? selection.anchor : undefined;

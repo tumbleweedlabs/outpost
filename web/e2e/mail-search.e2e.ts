@@ -99,18 +99,16 @@ test('searches Email from the / field with filters and from the Command Palette'
   await expect(results).toHaveCount(0);
   await expect(listPane.getByRole('button', { name: /Workshop lunch/ })).toBeVisible();
 
-  // The Command Palette shows an Email group, and mail: limits it to Email.
+  // Workspace Header search shows an Email group, and mail: limits it to Email.
   await page.keyboard.press('ControlOrMeta+k');
-  const palette = page.getByRole('dialog', { name: 'Search and commands' });
-  const command = palette.getByRole('combobox');
-  const email = palette.getByRole('group', { name: 'Email', exact: true });
-  // Opened from Mail, it searches Mail until the scope is removed.
-  await palette.getByRole('button', { name: /Searching Mail only/ }).click();
+  const dropdown = page.getByTestId('header-search-dropdown');
+  const command = page.getByTestId('header-search-input');
+  const email = dropdown.getByRole('group', { name: 'Email', exact: true });
   await command.fill('hazelnut');
   await expect(email.getByRole('option', { name: /Quarterly permit renewal/ })).toBeVisible();
   await command.fill('mail:permit');
   await expect(email.getByRole('option', { name: /Workshop lunch/ })).toBeVisible();
-  await expect(palette.getByRole('group', { name: /^(Notes|Drive|Contacts|Calendar)$/ })).toHaveCount(0);
+  await expect(dropdown.getByRole('group', { name: /^(Notes|Drive|Contacts|Calendar)$/ })).toHaveCount(0);
   await email.getByRole('option', { name: /Workshop lunch/ }).click();
   await expect(page).toHaveURL((url) => url.pathname === '/mail' && url.searchParams.get('q') === 'permit');
   await expect(readingPane.getByRole('heading', { name: 'Workshop lunch', exact: true })).toBeVisible();
@@ -312,17 +310,17 @@ test('keeps search and filters in one row above the list, with Trash and Spam on
   await expect(search).toHaveValue('');
   await expect(results).toHaveCount(0);
 
-  // Ctrl+K from Mail starts out searching Mail; Backspace widens it.
+  // Ctrl+K from Mail focuses the persistent header search unscoped with Email hits pinned first.
   await page.keyboard.press('ControlOrMeta+k');
-  const palette = page.getByRole('dialog', { name: 'Search and commands' });
-  const command = palette.getByRole('combobox');
-  const scope = palette.getByRole('button', { name: /Searching Mail only/ });
-  await expect(scope).toBeVisible();
-  await expect(command).toHaveAttribute('placeholder', 'Search mail, or type > for commands');
-  await command.fill('october');
-  await expect(palette.getByRole('group', { name: 'Email', exact: true }).getByRole('option', { name: /Your October invoice/ })).toBeVisible();
-  await command.fill('');
-  await command.press('Backspace');
-  await expect(scope).toHaveCount(0);
+  const dropdown = page.getByTestId('header-search-dropdown');
+  const command = page.getByTestId('header-search-input');
+  await expect(command).toBeFocused();
   await expect(command).toHaveAttribute('placeholder', 'Search or type > for commands');
+  await command.fill('october');
+  await expect(dropdown.getByRole('group', { name: 'Email', exact: true }).getByRole('option', { name: /Your October invoice/ })).toBeVisible();
+  await command.press('Escape');
+  await expect(command).toHaveValue('');
+  await expect(command).toBeFocused();
+  await command.press('Escape');
+  await expect(dropdown).toHaveCount(0);
 });

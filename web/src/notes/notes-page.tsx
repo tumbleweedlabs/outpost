@@ -16,7 +16,6 @@ import { canTransferTo } from '../drive/transfer';
 import { useDriveUploads } from '../drive/uploads';
 import { PillarBar, PillarBarLead, PillarLayout } from '../shell/pillar-frame';
 import { pillars } from '../shell/pillars';
-import { useShellState } from '../shell/state';
 import { configuredShortcuts, shortcutBinding } from '../shortcuts/registry';
 import { useShortcuts } from '../shortcuts/use-shortcuts';
 import {
@@ -100,7 +99,6 @@ export function NotesPage({ userID, search }: { userID: string; search: NoteSear
   // New folder stays in the folders pane while Recently deleted shows, and makes a top-level folder.
   const folderParent = deletedView ? root : createParent;
 
-  const overlay = useShellState((state) => state.overlay);
   const { data: userPreferences } = useQuery(preferencesQuery(userID));
   const noteShortcuts = useMemo(() => configuredShortcuts(userPreferences?.shortcuts)
     .filter(({ scope }) => scope === 'Notes'), [userPreferences?.shortcuts]);
@@ -224,7 +222,7 @@ export function NotesPage({ userID, search }: { userID: string; search: NoteSear
 
   useShortcuts((action) => {
     if (action === 'notes.new' && canWrite && createParent && !createNote.isPending) createNote.mutate(createParent.id);
-  }, overlay !== null || Boolean(moving) || Boolean(templateParent), noteShortcuts);
+  }, Boolean(moving) || Boolean(templateParent), noteShortcuts);
 
   const pin = useMutation({
     mutationFn: async (note: Pick<ListedNote, 'id' | 'pinned'>) => {

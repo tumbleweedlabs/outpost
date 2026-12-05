@@ -113,7 +113,7 @@ test('search opens over the header and stays as it was after reading a result', 
 
   await expect(search).toBeHidden();
   // The list's own search is the only one: the top row's is gone in Mail.
-  await expect(page.getByTestId('command-trigger')).toBeHidden();
+  await expect(page.getByTestId('header-search-trigger')).toBeHidden();
   await listPane.getByRole('button', { name: 'Search mail' }).click();
   await expect(search).toBeFocused();
   await search.fill('note 03');
