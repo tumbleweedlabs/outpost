@@ -17,7 +17,7 @@ import { apiClient } from '../api/client';
 import { instanceQuery } from '../api/queries';
 import { requireData } from '../api/result';
 import type { components } from '../api/schema';
-import { ActionError, Field, useAction } from '../account/controls';
+import { ActionError, Field, SecretField, useAction } from '../account/controls';
 import { CopyValue } from '../account/secret';
 import { followProvider, useStepUp } from '../account/step-up';
 import { ConfirmDialog } from '../components/ui/confirm-dialog';
@@ -269,8 +269,8 @@ function SetupDialog({ settings, step, setStep, tested, linked, locked, testFail
                   <button type="button" className="text-button" onClick={() => setChangeSecret(true)}>Change</button>
                 </div>
               ) : (
-                <Field label={settings.client_secret_set ? 'New client secret' : 'Client secret'} name="client_secret"
-                  type="password" autoComplete="off"
+                <SecretField label={settings.client_secret_set ? 'New client secret' : 'Client secret'} name="client_secret"
+                  reveal="client secret" autoComplete="off"
                   hint={settings.client_secret_set ? 'Leave blank to remove the saved secret.' : 'Leave blank if your provider gives none.'} />
               )}
             <details className="admin-setting-details">
