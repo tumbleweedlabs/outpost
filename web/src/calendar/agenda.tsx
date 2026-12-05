@@ -1,4 +1,4 @@
-import { useCallback, useContext, useEffect, useMemo, useRef, useState, type FormEvent, type TouchEvent } from 'react';
+import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent, type TouchEvent } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
 import { Check, ChevronDown, ChevronLeft, ChevronRight, Ellipsis, Plus, Settings2 } from 'lucide-react';
@@ -8,6 +8,7 @@ import { APIError, requireData } from '../api/result';
 import type { components } from '../api/schema';
 import { accountKinds, collectionStatus, hasSyncChanges, SyncChanges } from '../settings/sync-accounts';
 import { SyncNowButton, syncConnectionStatus, useSyncConnections } from '../settings/sync-dav';
+import { registerCreateHandlers, useCreateRegistry } from '../shell/create-actions';
 import { PillarLayout, PillarViewSwitcher } from '../shell/pillar-frame';
 import type { Pillar } from '../shell/pillars';
 import { ShellShortcutActions } from '../shell/shortcut-actions';
@@ -255,7 +256,6 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
   const [pending, setPending] = useState(false);
   const [error, setError] = useState('');
   const returnFocus = useRef<HTMLElement | null>(null);
-  const newEventButton = useRef<HTMLButtonElement>(null);
   const manageButton = useRef<HTMLButtonElement>(null);
   const retry = useRef<{ body: string; key: string } | undefined>(undefined);
   const busy = useRef(false);
@@ -279,8 +279,20 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
     if (!request || pending || formOpen) return;
     focusRequest.current = undefined;
     const { target } = request;
-    if (target?.isConnected && target !== document.body) target.focus();
-    else newEventButton.current?.focus();
+    const destination = target?.isConnected && target !== document.body
+      ? target
+      : document.querySelector<HTMLElement>('[data-testid="header-new-primary"]');
+    if (!destination) return;
+    if (destination instanceof HTMLButtonElement && destination.disabled) {
+      // Only move focus on the next frame if the user has not focused another control meanwhile.
+      const frame = requestAnimationFrame(() => {
+        if (!document.activeElement || document.activeElement === document.body) {
+          destination.focus();
+        }
+      });
+      return () => cancelAnimationFrame(frame);
+    }
+    destination.focus();
   }, [focusRequests, pending, formOpen]);
 
   const linkSettled = events.isSuccess;
@@ -424,6 +436,50 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
   }
   const goToDate = useCallback((next: string) => onNavigate({ view: search.view, date: next }), [onNavigate, search.view]);
   const goToView = useCallback((next: CalendarView, nextDate = date) => onNavigate({ view: next, date: nextDate }), [onNavigate, date]);
+
+  const calendarCreateRef = useRef({
+    newEvent: () => {},
+    newCalendar: () => {},
+  });
+  calendarCreateRef.current = {
+    newEvent: () => {
+      if (!canCreate || pending || eventForm || calendarForm) return;
+      if (narrow) {
+        if (!draft) newOnPhone();
+      } else {
+        openEvent('new');
+      }
+    },
+    newCalendar: () => {
+      if (pending) return;
+      openCalendar('new');
+    },
+  };
+  useEffect(() => registerCreateHandlers({
+    'calendar.newEvent': () => calendarCreateRef.current.newEvent(),
+    'calendar.newCalendar': () => calendarCreateRef.current.newCalendar(),
+  }), []);
+
+  useLayoutEffect(() => {
+    useCreateRegistry.getState().setPillarAvailability('calendar', {
+      'calendar.newEvent': { disabled: !canCreate || pending || (narrow && !!draft) },
+      'calendar.newCalendar': { disabled: pending },
+    });
+  }, [canCreate, pending, narrow, draft]);
+  useEffect(() => () => useCreateRegistry.getState().clearPillarAvailability('calendar'), []);
+
+  const pendingCreate = useCreateRegistry((s) => s.pendingRequest);
+  useEffect(() => {
+    if (!pendingCreate || !calendars.isSuccess) return;
+    if (pendingCreate.action === 'calendar.newEvent') {
+      useCreateRegistry.getState().clearPendingCreate(pendingCreate.id);
+      calendarCreateRef.current.newEvent();
+    } else if (pendingCreate.action === 'calendar.newCalendar') {
+      useCreateRegistry.getState().clearPendingCreate(pendingCreate.id);
+      calendarCreateRef.current.newCalendar();
+    }
+  }, [pendingCreate, calendars.isSuccess]);
+
   const onShortcut = useCallback((action: ShortcutActionId) => {
     if (importOpen) return;
     if (action === 'shell.focusFilter' && (eventForm || calendarForm)) return;
@@ -857,12 +913,6 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
           </MenuRadioItem>)}
         </MenuRadioGroup>
       </Menu>
-      <Tip side="bottom" label="New event" shortcut={shortcutBinding('calendar.newEvent', shortcuts)}>
-        <button type="button" className="primary-button calendar-new-event" ref={newEventButton}
-          disabled={!canCreate || pending} onClick={() => openEvent('new')}>
-          <Plus size={16} strokeWidth={1.5} aria-hidden="true" />New event
-        </button>
-      </Tip>
       {!canCreate && calendars.isSuccess && (
         <button type="button" className="secondary-button" disabled={pending} onClick={() => openCalendar('new')}>Create calendar</button>
       )}
@@ -914,7 +964,7 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
           return narrow
             ? <Sheet title={title} testID="calendar-form" close={() => { if (!pending) closeForms(); }} finalFocus={() => false}>{form}</Sheet>
             : <Popover label={title} title={title} open side="right" align="start" className="calendar-form-popover" testID="calendar-form"
-              anchor={() => calendarAnchor.current?.isConnected ? calendarAnchor.current : newEventButton.current}
+              anchor={() => calendarAnchor.current?.isConnected ? calendarAnchor.current : document.querySelector<HTMLElement>('[data-testid="header-new-chevron"], [data-testid="header-new-primary"]')}
               finalFocus={() => false} onOpenChange={(open) => { if (!open && !pending) closeForms(); }}>{form}</Popover>;
         })()}
         {narrow && calendarsSheet && <Sheet title="Calendars" testID="calendar-sheet" close={() => setCalendarsSheet(false)} finalFocus={monthButton}>
@@ -924,8 +974,6 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
             <div className="sidebar-settings-footer">{settingsLink}</div>
           </div>
         </Sheet>}
-        {narrow && <button type="button" className="primary-button calendar-fab" ref={newEventButton} aria-label="New event"
-          disabled={!canCreate || pending || !!draft} onClick={newOnPhone}><Plus size={24} aria-hidden="true" /></button>}
         <CalendarImportDialog open={importOpen} userID={userID} calendars={writableCalendars}
           onClose={() => { setImportOpen(false); (manageButton.current ?? monthButton.current)?.focus(); }} retryKey={retryKey} />
         {eventForm && <EventDialog key={eventFormKey(eventForm)} {...eventForm} userID={userID} calendars={calendars.data ?? []}

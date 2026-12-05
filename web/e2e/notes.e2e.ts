@@ -792,7 +792,7 @@ test.describe('Notes and standalone Drive Markdown', () => {
 
     // A new note: typing a title replaces the empty "Untitled", and it shows once.
     await page.goto('/notes');
-    await page.getByTestId('new-note-button').click();
+    await page.getByTestId('header-new-primary').click();
     const titleInput = page.getByTestId('note-title-input');
     const editor = page.getByRole('textbox', { name: 'Note editor' });
     await expect(titleInput).toBeFocused();
@@ -1175,7 +1175,7 @@ test.describe('Notes and standalone Drive Markdown', () => {
     await expect(notesList.getByText('ignored')).toHaveCount(0);
     await expect(notesList.getByText('.hidden')).toHaveCount(0);
 
-    await page.getByTestId('new-note-button').click();
+    await page.getByTestId('header-new-primary').click();
     const titleInput = page.getByTestId('note-title-input');
     // A new note's title is empty, so typing replaces the "Untitled" placeholder.
     await expect(page.getByTestId('note-path')).toHaveText('Notes/Untitled.md');
@@ -1190,10 +1190,10 @@ test.describe('Notes and standalone Drive Markdown', () => {
     await expect(page.getByTestId('note-path')).toHaveText('Notes/Quick Capture.md');
     await expect(notesList.getByRole('link', { name: 'Quick Capture' })).toBeVisible();
 
-    await page.getByTestId('new-note-button').click();
+    await page.getByTestId('header-new-primary').click();
     await expect(page.getByTestId('note-path')).toHaveText('Notes/Untitled.md');
     await expect(titleInput).toHaveValue('');
-    await page.getByTestId('new-note-button').click();
+    await page.getByTestId('header-new-primary').click();
     await expect(page.getByTestId('note-path')).toHaveText('Notes/Untitled 2.md');
     await expect(titleInput).toHaveValue('');
 
@@ -1552,7 +1552,7 @@ test.describe('Notes and standalone Drive Markdown', () => {
     for (const el of [
       page.getByTestId('sidebar-toggle'),
       page.getByTestId('notes-view-menu'),
-      page.getByTestId('new-note-button'),
+      page.getByTestId('header-new-primary'),
       page.getByRole('button', { name: 'Bold', exact: true }),
       page.getByRole('button', { name: 'Note info', exact: true }),
       page.getByRole('group', { name: 'Editor mode', exact: true }),
@@ -1565,9 +1565,9 @@ test.describe('Notes and standalone Drive Markdown', () => {
 
     // Hover-and-focus tooltips show labels (and existing shortcut badges where bound).
     const tip = (text: string) => page.locator('.ui-tooltip').filter({ hasText: text });
-    await page.getByTestId('new-note-button').hover();
+    await page.getByTestId('header-new-primary').hover();
     await expect(tip('New note')).toBeVisible();
-    await expect(tip('New note').locator('kbd')).toHaveText('N');
+    await expect(tip('New note').locator('kbd')).toHaveText('C');
     await page.getByTestId('notes-view-menu').hover();
     await expect(tip('View options')).toBeVisible();
     await page.getByRole('button', { name: 'Bold', exact: true }).hover();

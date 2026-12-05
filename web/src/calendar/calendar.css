@@ -81,7 +81,6 @@
   @media (forced-colors: active) {
     .calendar-search-panel { border-color: CanvasText; }
   }
-  .calendar-new-event { @apply inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap; }
   .calendar-day-headings button:hover, .calendar-date-button:hover { background: var(--bg-subtle); }
 
   .calendar-mini-heading, .calendar-sidebar-heading { @apply flex items-center gap-0.5; }
@@ -492,12 +491,6 @@
   }
   .calendar-sheet { @apply grid gap-4; }
   .calendar-sheet .calendar-mini { max-inline-size: 20rem; }
-  .calendar-fab {
-    @apply fixed z-20 grid size-14 place-items-center rounded-full p-0;
-    inset-inline-end: 1rem;
-    inset-block-end: calc(var(--tab-bar-size, 0px) + 1rem);
-    box-shadow: var(--shadow-overlay);
-  }
 
   @media (width < 768px) {
     /* The month button names the period, so the desktop lead stays screen-reader-only on phones. */
@@ -513,23 +506,15 @@
       clip-path: inset(50%);
       white-space: nowrap;
     }
-    /* Edge to edge, as Contacts is; room below the last event for the
-       floating button. */
+    /* Edge to edge, as Contacts is. */
     .calendar-workspace.work-surface { margin: 0; border-radius: 0; box-shadow: none; }
-    .calendar-workspace { @apply gap-2 px-3 pt-2; padding-block-end: 5.5rem; touch-action: pan-y pinch-zoom; }
+    .calendar-workspace { @apply gap-2 px-3 pt-2; padding-block-end: 0.5rem; touch-action: pan-y pinch-zoom; }
     .calendar-phone-toolbar { @apply gap-0.5; }
     .calendar-phone-toolbar > .calendar-month-button { @apply ps-0; }
     .calendar-phone-toolbar .calendar-period { @apply flex-nowrap gap-0.5; }
     .calendar-phone-toolbar .calendar-period .secondary-button { @apply px-1.5 text-xs; }
     /* A held finger creates; it should not select text or open the browser's menu. */
     .calendar-time-column { -webkit-touch-callout: none; user-select: none; }
-
-    /* Above the Activity strip when it shows; toasts stack above the button. */
-    :root:has(.upload-tray) .calendar-fab { inset-block-end: calc(var(--tab-bar-size, 0px) + var(--tray-strip-size, 0px) + 1rem); }
-    :root:has(.calendar-fab) .toast-viewport { --toast-bottom: calc(var(--tab-bar-size, 0px) + 5.5rem); }
-    @supports (anchor-name: --a) {
-      :root:has(.calendar-fab):has(.upload-tray) .toast-viewport { inset-block-end: calc(anchor(top) + 5rem); }
-    }
 
     /* The full event form rises from the bottom like a sheet, and its buttons
        stay in view while the keyboard is open. */

@@ -631,10 +631,6 @@
   }
 
   @media (width >= 768px) {
-    .mail-compose-icon {
-      display: none;
-    }
-
     /* Select all sits in the rows' checkbox column without taking room in
        the row, and shows on hover or while selecting (see triage.css). The
        name lines up with the senders below it. */

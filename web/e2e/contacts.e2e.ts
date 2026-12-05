@@ -1302,11 +1302,14 @@ test('aligns Contacts Pillar bars across panes, uses Lucide icons with tooltips,
   await expect(page.getByTestId('pillar-sidebar')).toBeVisible();
 
   // Compact 30-32px desktop icon buttons use Lucide 16px / 1.5 stroke with hover-and-focus tooltips.
-  const newBtn = page.locator('.contacts-list-bar').getByRole('button', { name: 'New contact', exact: true });
+  const newBtn = page.getByTestId('header-new-primary');
   const moreListBtn = page.locator('.contacts-list-bar').getByRole('button', { name: 'More contact actions', exact: true });
   const editBtn = page.locator('.contacts-detail-bar').getByRole('button', { name: 'Edit', exact: true });
   const moreCardBtn = page.locator('.contacts-detail-bar').getByRole('button', { name: 'Actions for this contact', exact: true });
-  for (const btn of [newBtn, moreListBtn, editBtn, moreCardBtn]) {
+  const newBtnBox = (await newBtn.boundingBox())!;
+  expect(newBtnBox.height).toBeGreaterThanOrEqual(30);
+  expect(newBtnBox.height).toBeLessThanOrEqual(32);
+  for (const btn of [moreListBtn, editBtn, moreCardBtn]) {
     const box = (await btn.boundingBox())!;
     expect(box.height).toBeGreaterThanOrEqual(30);
     expect(box.height).toBeLessThanOrEqual(32);
@@ -1319,7 +1322,7 @@ test('aligns Contacts Pillar bars across panes, uses Lucide icons with tooltips,
   const tip = (text: string) => page.locator('.ui-tooltip').filter({ hasText: text });
   await newBtn.hover();
   await expect(tip('New contact')).toBeVisible();
-  await expect(tip('New contact').locator('kbd')).toHaveText('N');
+  await expect(tip('New contact').locator('kbd')).toHaveText('C');
   await moreListBtn.hover();
   await expect(tip('More contact actions')).toBeVisible();
   await page.keyboard.press('Tab');

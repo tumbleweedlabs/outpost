@@ -97,7 +97,7 @@ test.describe('Drive', () => {
       await route.continue();
     }, { times: 1 });
     const chooser = page.waitForEvent('filechooser');
-    await page.getByRole('group', { name: 'Drive controls' }).getByRole('button', { name: 'Upload', exact: true }).click();
+    await page.getByRole('button', { name: 'Upload', exact: true }).click();
     await (await chooser).setFiles({ name: 'Launch.txt', mimeType: 'text/plain', buffer: Buffer.from('hello from the picker') });
     try {
       await expect(row.getByRole('progressbar', { name: 'Upload progress for Launch.txt' })).toBeVisible();
@@ -650,9 +650,9 @@ test.describe('Drive', () => {
     const files = page.getByRole('table', { name: 'Files list', exact: true });
     await expect(files).toBeVisible();
     await oneRow();
-    // Upload is one click away.
+    // Upload is one click away in the Workspace Header.
     const chooser = page.waitForEvent('filechooser');
-    await controls.getByRole('button', { name: 'Upload', exact: true }).click();
+    await page.getByRole('button', { name: 'Upload', exact: true }).click();
     expect((await chooser).isMultiple()).toBe(true);
 
     await files.getByRole('checkbox', { name: 'Select Reports', exact: true }).check();
@@ -661,13 +661,13 @@ test.describe('Drive', () => {
     for (const name of ['Download folder', 'Share', 'Move to…', 'Move to Trash', 'More', 'Clear selection']) {
       await expect(selection.getByRole('button', { name, exact: true })).toBeVisible();
     }
-    await expect(controls.getByRole('button', { name: 'Upload', exact: true })).toHaveCount(0);
+    await expect(controls.getByRole('button', { name: 'View', exact: true })).toHaveCount(0);
     await oneRow();
     const rowTop = () => files.getByRole('row').nth(1).evaluate((row) => Math.round(row.getBoundingClientRect().top));
     const selectedTop = await rowTop();
     await selection.getByRole('button', { name: 'Clear selection', exact: true }).click();
     await expect(selection).toHaveCount(0);
-    await expect(controls.getByRole('button', { name: 'Upload', exact: true })).toBeVisible();
+    await expect(controls.getByRole('button', { name: 'View', exact: true })).toBeVisible();
     expect(await rowTop()).toBe(selectedTop);
 
     // List view sorts from its headers; grid view gets its own sort control.
@@ -743,18 +743,21 @@ test.describe('Drive', () => {
     const files = page.getByRole('table', { name: 'All files list' }).getByRole('link', { name: 'Files', exact: true });
     await files.press('Enter');
     await expect(page.getByRole('table', { name: 'Files list' })).toBeVisible();
-    for (const name of ['Upload', 'New', 'View', 'Details', 'More', 'Search filters']) {
+    for (const name of ['View', 'Details', 'More', 'Search filters']) {
       await expect(controls.getByRole('button', { name, exact: true })).toBeInViewport();
+    }
+    for (const name of ['Upload', 'New']) {
+      await expect(page.getByRole('button', { name, exact: true })).toBeInViewport();
     }
     const search = page.getByTestId('header-search-input');
 
     const fileChooser = page.waitForEvent('filechooser');
-    await controls.getByRole('button', { name: 'Upload', exact: true }).click();
+    await page.getByRole('button', { name: 'Upload', exact: true }).click();
     expect((await fileChooser).isMultiple()).toBe(true);
-    await controls.getByRole('button', { name: 'New', exact: true }).press('Enter');
+    await page.getByRole('button', { name: 'New', exact: true }).press('Enter');
     const folderChoice = page.getByRole('menuitem', { name: 'Upload folder', exact: true });
     await expect(folderChoice).toBeInViewport();
-    await expect(page.getByRole('menuitem', { name: 'Folder', exact: true })).toBeInViewport();
+    await expect(page.getByRole('menuitem', { name: 'New folder', exact: true })).toBeInViewport();
     const folderChooser = page.waitForEvent('filechooser');
     await folderChoice.click();
     expect(await (await folderChooser).element().getAttribute('webkitdirectory')).toBe('');
@@ -898,7 +901,8 @@ test.describe('Drive', () => {
     await expect(hit).toBeVisible();
     await expect(page.getByRole('heading', { name: 'Search results', exact: true })).toBeVisible();
     const controls = page.getByRole('group', { name: 'Drive controls' });
-    for (const name of ['Upload', 'New', 'View', 'Details', 'More', 'Search filters']) await expect(controls.getByRole('button', { name, exact: true })).toBeVisible();
+    for (const name of ['View', 'Details', 'More', 'Search filters']) await expect(controls.getByRole('button', { name, exact: true })).toBeVisible();
+    for (const name of ['Upload', 'New']) await expect(page.getByRole('button', { name, exact: true })).toBeVisible();
     // View, Details, More and Search filters stay docked together.
     const moreBox = (await controls.getByRole('button', { name: 'More', exact: true }).boundingBox())!;
     const filtersBox = (await controls.getByRole('button', { name: 'Search filters', exact: true }).boundingBox())!;
@@ -1161,7 +1165,10 @@ test.describe('Drive', () => {
     const create = page.getByRole('button', { name: 'New', exact: true });
     await create.focus();
     await page.keyboard.press('Enter');
-    await expect(page.getByRole('menuitem', { name: 'Folder', exact: true })).toBeFocused();
+    await expect(page.getByRole('menuitem', { name: 'Upload files', exact: true })).toBeFocused();
+    await page.keyboard.press('ArrowDown');
+    await page.keyboard.press('ArrowDown');
+    await expect(page.getByRole('menuitem', { name: 'New folder', exact: true })).toBeFocused();
     await page.keyboard.press('Enter');
     // New folder is a draft row named in place; it exists only once saved.
     const name = page.getByRole('textbox', { name: 'New folder name', exact: true });
@@ -1177,7 +1184,7 @@ test.describe('Drive', () => {
     await currentTable('All files').getByRole('link', { name: 'Files', exact: true }).click();
     await currentTable('Files').getByRole('link', { name: 'Reports', exact: true }).click();
     const reports = currentTable('Reports');
-    await (await driveMenuItem(page, 'New', 'Folder')).click();
+    await (await driveMenuItem(page, 'New', 'New folder')).click();
     await expect(name).toBeFocused();
     await page.goBack();
     await expect(currentTable('Files')).toBeVisible();
@@ -1185,7 +1192,7 @@ test.describe('Drive', () => {
     await expect(reports).toBeVisible();
     await expect(name).toHaveCount(0);
     // Escape on a new folder leaves nothing behind.
-    await (await driveMenuItem(page, 'New', 'Folder')).click();
+    await (await driveMenuItem(page, 'New', 'New folder')).click();
     await name.fill('Never made');
     await page.keyboard.press('Escape');
     await expect(name).toHaveCount(0);
@@ -1833,8 +1840,8 @@ test.describe('Drive', () => {
     const controls = page.getByRole('group', { name: 'Drive controls' });
     for (const button of [
       page.getByTestId('sidebar-toggle'),
-      controls.getByRole('button', { name: 'Upload', exact: true }),
-      controls.getByRole('button', { name: 'New', exact: true }),
+      page.getByRole('button', { name: 'Upload', exact: true }),
+      page.getByRole('button', { name: 'New', exact: true }),
       controls.getByRole('button', { name: 'View', exact: true }),
       controls.getByRole('button', { name: 'Details', exact: true }),
       controls.getByRole('button', { name: 'More', exact: true }),
@@ -1862,7 +1869,7 @@ test.describe('Drive', () => {
     await expect(tip('Details').locator('kbd')).toHaveText('I');
     await controls.getByRole('button', { name: 'View', exact: true }).hover();
     await expect(tip('View')).toBeVisible();
-    await controls.getByRole('button', { name: 'Upload', exact: true }).hover();
+    await page.getByRole('button', { name: 'Upload', exact: true }).hover();
     await expect(tip('Upload files')).toBeVisible();
     await page.keyboard.press('Tab');
     await controls.getByRole('button', { name: 'More', exact: true }).focus();

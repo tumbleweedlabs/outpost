@@ -224,8 +224,8 @@ test.describe('S3-compatible storage', () => {
       await userPage.goto('/drive');
 
       const driveControls = userPage.getByRole('group', { name: 'Drive controls' });
-      await expect(driveControls.getByRole('button', { name: 'Upload', exact: true })).toBeVisible();
-      await expect(driveControls.getByRole('button', { name: 'New', exact: true })).toBeVisible();
+      await expect(userPage.getByRole('button', { name: 'Upload', exact: true })).toBeVisible();
+      await expect(userPage.getByRole('button', { name: 'New', exact: true })).toBeVisible();
       await driveControls.getByRole('button', { name: 'Details', exact: true }).click();
       const storageSync = userPage.getByRole('region', { name: 'Storage sync' });
       await expect(storageSync.getByText('Polling for changes', { exact: true })).toBeVisible();
