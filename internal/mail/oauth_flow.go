@@ -2,35 +2,19 @@ package mail
 
 import (
 	"context"
-	"crypto/rand"
-	"crypto/sha256"
 	"database/sql"
-	"encoding/base64"
-	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net/url"
 	"strings"
-	"time"
 
-	"golang.org/x/oauth2"
-
-	"github.com/tumbleweedlabs/outpost/internal/db"
 	"github.com/tumbleweedlabs/outpost/internal/db/sqlcgen"
 	"github.com/tumbleweedlabs/outpost/internal/id"
+	"github.com/tumbleweedlabs/outpost/internal/provideroauth"
 )
 
-const (
-	// mailOAuthGrantTTL is how long a started sign-in, and the token it
-	// returns, waits for the account to be saved.
-	mailOAuthGrantTTL = 15 * time.Minute
-	// Purposes that bind a grant's sealed PKCE verifier and token to it.
-	mailOAuthVerifierPurpose = "mail_oauth_grant_verifier"
-	mailOAuthTokenPurpose    = "mail_oauth_grant_token"
-	// mailSettingsPath is where a provider sign-in returns the User.
-	mailSettingsPath = "/settings/mail"
-)
+// mailSettingsPath is where a provider sign-in returns the User.
+const mailSettingsPath = "/settings/mail"
 
 // ErrOAuthGrantExpired means the sign-in the request names has expired, was
 // already used, or belongs to someone else.
@@ -47,11 +31,11 @@ type OAuthApplicationChoice struct {
 // OAuthApplicationsForMail lists the OAuth applications Mail Accounts can
 // sign in through: Google ones for Gmail, Microsoft 365 ones for Microsoft.
 func (s *Service) OAuthApplicationsForMail(ctx context.Context) ([]OAuthApplicationChoice, error) {
-	apps, err := s.store.Queries().ListSyncOAuthApplications(ctx)
+	apps, err := s.providerOAuth.ListApplicationsForPurpose(ctx, provideroauth.PurposeMail)
 	if err != nil {
 		return nil, err
 	}
-	choices := []OAuthApplicationChoice{}
+	choices := make([]OAuthApplicationChoice, 0, len(apps))
 	for _, app := range apps {
 		for provider := range oauthMailScopes {
 			if oauthAppProvider(provider) == app.Provider {
@@ -76,7 +60,7 @@ type OAuthStartParams struct {
 func (s *Service) StartOAuth(ctx context.Context, workspaceID, userID string, in OAuthStartParams) (string, error) {
 	provider := strings.ToLower(strings.TrimSpace(in.Provider))
 	appID := strings.TrimSpace(in.ApplicationID)
-	var account sql.NullString
+	accountID := ""
 	if in.AccountID != "" {
 		if !id.IsValid(id.PrefixMailAccount, in.AccountID) {
 			return "", ErrAccountNotFound
@@ -98,7 +82,7 @@ func (s *Service) StartOAuth(ctx context.Context, workspaceID, userID string, in
 		if appID == "" && row.OauthApplicationID.Valid {
 			appID = row.OauthApplicationID.String
 		}
-		account = sql.NullString{String: row.ID, Valid: true}
+		accountID = row.ID
 	}
 	scopes, ok := oauthMailScopes[provider]
 	if !ok {
@@ -108,73 +92,51 @@ func (s *Service) StartOAuth(ctx context.Context, workspaceID, userID string, in
 	if err != nil {
 		return "", err
 	}
-	cfg, err := s.oauthConfig(ctx, app, scopes)
-	if err != nil {
-		return "", fmt.Errorf("%w: %v", ErrInvalidAccount, err)
-	}
-	if cfg.RedirectURL == "" || !strings.HasPrefix(cfg.RedirectURL, "http") {
-		return "", fmt.Errorf("%w: the Instance has no public address for the provider to return to", ErrInvalidAccount)
-	}
-
-	stateBytes := make([]byte, 32)
-	if _, err := rand.Read(stateBytes); err != nil {
-		return "", err
-	}
-	state := base64.RawURLEncoding.EncodeToString(stateBytes)
-	verifier := oauth2.GenerateVerifier()
-	grantID, err := id.New(id.PrefixOAuthGrant)
-	if err != nil {
-		return "", err
-	}
-	verifierCipher, err := s.crypto.EncryptWithExistingUserDEK(ctx, userID, grantID, mailOAuthVerifierPurpose, []byte(verifier))
-	if err != nil {
-		return "", err
-	}
-	err = s.store.WriteTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
-		if err := ensureActiveWorkspaceTx(ctx, q, userID, workspaceID); err != nil {
-			return err
-		}
-		return q.CreateMailOAuthGrant(ctx, sqlcgen.CreateMailOAuthGrantParams{
-			ID:             grantID,
-			WorkspaceID:    workspaceID,
-			ApplicationID:  app.ID,
-			MailProvider:   provider,
-			MailAccountID:  account,
-			StateHash:      OAuthStateHash(state),
-			VerifierCipher: verifierCipher,
-			ExpiresAt:      db.FormatTime(s.clock.Now().Add(mailOAuthGrantTTL).UTC()),
-		})
+	res, err := s.providerOAuth.StartAuthorization(ctx, provideroauth.StartRequest{
+		Purpose:                 provideroauth.PurposeMail,
+		WorkspaceID:             workspaceID,
+		UserID:                  userID,
+		ApplicationID:           app.ID,
+		Scopes:                  scopes,
+		MailProvider:            provider,
+		MailAccountID:           accountID,
+		LoginHint:               in.LoginHint,
+		RequireAbsoluteRedirect: true,
+		BeforeWrite: func(ctx context.Context, q *sqlcgen.Queries) error {
+			return ensureActiveWorkspaceTx(ctx, q, userID, workspaceID)
+		},
 	})
 	if err != nil {
-		return "", err
+		switch {
+		case errors.Is(err, provideroauth.ErrSecretUnreadable):
+			return "", fmt.Errorf("%w: the OAuth application's secret could not be read; ask an Admin to enter it again", ErrInvalidAccount)
+		case errors.Is(err, provideroauth.ErrRedirectURLRequired):
+			return "", fmt.Errorf("%w: the Instance has no public address for the provider to return to", ErrInvalidAccount)
+		case errors.Is(err, provideroauth.ErrApplicationNotFound), errors.Is(err, provideroauth.ErrProviderIneligible):
+			return "", fmt.Errorf("%w: an Admin has not set up sign-in for %s yet", ErrInvalidAccount, providerDisplayName(provider))
+		default:
+			return "", err
+		}
 	}
-	options := []oauth2.AuthCodeOption{oauth2.AccessTypeOffline, oauth2.S256ChallengeOption(verifier)}
-	if provider == ProviderGmail {
-		// Google returns a refresh token only when the User consents again.
-		options = append(options, oauth2.SetAuthURLParam("prompt", "consent"))
-	}
-	if hint := strings.TrimSpace(in.LoginHint); hint != "" && len(hint) <= 320 {
-		options = append(options, oauth2.SetAuthURLParam("login_hint", hint))
-	}
-	return cfg.AuthCodeURL(state, options...), nil
+	return res.AuthorizationURL, nil
 }
 
 // mailOAuthApplication picks the OAuth application a sign-in to provider
 // uses: the one named, or the first set up for that provider.
-func (s *Service) mailOAuthApplication(ctx context.Context, provider, appID string) (sqlcgen.SyncOauthApplication, error) {
+func (s *Service) mailOAuthApplication(ctx context.Context, provider, appID string) (provideroauth.Application, error) {
 	want := oauthAppProvider(provider)
 	if appID != "" {
-		app, err := s.store.Queries().GetSyncOAuthApplication(ctx, appID)
+		app, err := s.providerOAuth.GetApplication(ctx, appID)
 		if err == nil && app.Provider == want {
 			return app, nil
 		}
-		if err != nil && !errors.Is(err, sql.ErrNoRows) {
-			return sqlcgen.SyncOauthApplication{}, err
+		if err != nil && !errors.Is(err, provideroauth.ErrApplicationNotFound) {
+			return provideroauth.Application{}, err
 		}
 	} else {
-		apps, err := s.store.Queries().ListSyncOAuthApplications(ctx)
+		apps, err := s.providerOAuth.ListApplicationsForPurpose(ctx, provideroauth.PurposeMail)
 		if err != nil {
-			return sqlcgen.SyncOauthApplication{}, err
+			return provideroauth.Application{}, err
 		}
 		for _, app := range apps {
 			if app.Provider == want {
@@ -182,7 +144,7 @@ func (s *Service) mailOAuthApplication(ctx context.Context, provider, appID stri
 			}
 		}
 	}
-	return sqlcgen.SyncOauthApplication{}, fmt.Errorf("%w: an Admin has not set up sign-in for %s yet", ErrInvalidAccount, providerDisplayName(provider))
+	return provideroauth.Application{}, fmt.Errorf("%w: an Admin has not set up sign-in for %s yet", ErrInvalidAccount, providerDisplayName(provider))
 }
 
 func providerDisplayName(provider string) string {
@@ -192,122 +154,52 @@ func providerDisplayName(provider string) string {
 	return provider
 }
 
-// OAuthStateHash is how a sign-in's state is stored: only its hash, so a
-// leaked database row cannot complete a sign-in.
-func OAuthStateHash(state string) string {
-	sum := sha256.Sum256([]byte(state))
-	return hex.EncodeToString(sum[:])
-}
-
-// OAuthCallback is a provider's return to the shared OAuth callback for a
-// Mail Account sign-in. The callback has already matched the state to the
-// grant and checked it belongs to the signed-in User's Workspace.
-type OAuthCallback struct {
-	WorkspaceID string
-	UserID      string
-	GrantID     string
-	StateHash   string
-	Code        string
-	Error       string
-}
-
-// OAuthFailurePage is where a Mail Account sign-in that failed for reason
-// returns the User.
-func OAuthFailurePage(reason string) string {
+func mailOAuthFailurePage(reason string) string {
 	return mailSettingsPath + "?" + url.Values{"oauth_error": {reason}}.Encode()
 }
 
-// CompleteOAuth exchanges the provider's code for a token and returns the
-// page to send the User to. A new account's token waits on the grant for
-// the account to be created with it; Reconnect saves it on the account at
-// once.
-// completeMailOAuthGrant saves a sign-in's token on its grant and retires
-// the state. It reports whether this call was the one that did.
-func (s *Service) completeMailOAuthGrant(ctx context.Context, arg sqlcgen.CompleteMailOAuthGrantParams) bool {
-	var n int64
-	err := s.store.WriteTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
-		var err error
-		n, err = q.CompleteMailOAuthGrant(ctx, arg)
-		return err
-	})
-	return err == nil && n == 1
+type mailOAuthCompleter struct {
+	svc *Service
 }
 
-// deleteMailOAuthGrant removes a finished or abandoned sign-in. A grant left
-// behind expires by itself, so a failure here is not reported.
-func (s *Service) deleteMailOAuthGrant(ctx context.Context, workspaceID, grantID string) {
-	_ = s.store.WriteTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
-		_, err := q.DeleteMailOAuthGrant(ctx, sqlcgen.DeleteMailOAuthGrantParams{WorkspaceID: workspaceID, ID: grantID})
-		return err
-	})
+func (s *Service) oauthCompleter() provideroauth.Completer {
+	return mailOAuthCompleter{svc: s}
 }
 
-func (s *Service) CompleteOAuth(ctx context.Context, cb OAuthCallback) string {
-	q := s.store.Queries()
-	grant, err := q.GetMailOAuthGrant(ctx, sqlcgen.GetMailOAuthGrantParams{WorkspaceID: cb.WorkspaceID, ID: cb.GrantID})
-	if err != nil || grant.StateHash != cb.StateHash || grant.ExpiresAt <= db.FormatTime(s.clock.Now().UTC()) {
-		return OAuthFailurePage("expired")
-	}
-	if cb.Error != "" || cb.Code == "" {
-		s.deleteMailOAuthGrant(ctx, cb.WorkspaceID, grant.ID)
-		return OAuthFailurePage("denied")
-	}
-	verifier, err := s.crypto.DecryptForUser(ctx, cb.UserID, grant.ID, mailOAuthVerifierPurpose, grant.VerifierCipher)
-	if err != nil {
-		return OAuthFailurePage("expired")
-	}
-	defer clear(verifier)
-	app, err := q.GetSyncOAuthApplication(ctx, grant.ApplicationID)
-	if err != nil || app.Provider != oauthAppProvider(grant.MailProvider) {
-		return OAuthFailurePage("unavailable")
-	}
-	scopes := oauthMailScopes[grant.MailProvider]
-	cfg, err := s.oauthConfig(ctx, app, scopes)
-	if err != nil {
-		return OAuthFailurePage("unavailable")
-	}
-	exchangeCtx, cancel := context.WithTimeout(ctx, oauthTokenTimeout)
-	defer cancel()
-	httpCtx, err := s.oauthContext(exchangeCtx)
-	if err != nil {
-		return OAuthFailurePage("unavailable")
-	}
-	issued, err := cfg.Exchange(httpCtx, cb.Code, oauth2.VerifierOption(string(verifier)))
-	if err != nil || issued.AccessToken == "" {
-		// The response may echo the code or secrets, so only the fact is logged.
-		s.logger.Warn("mail: provider sign-in could not be completed", "grant_id", grant.ID)
-		return OAuthFailurePage("exchange")
-	}
-	token := oauthTokenFrom(issued, scopes, s.clock.Now())
+func (c mailOAuthCompleter) FailureRedirect(reason string) string {
+	return mailOAuthFailurePage(reason)
+}
 
-	if !grant.MailAccountID.Valid {
-		raw, err := json.Marshal(token)
+func (c mailOAuthCompleter) ExchangeScopes(grant provideroauth.Grant, app provideroauth.Application) ([]string, error) {
+	scopes, ok := oauthMailScopes[grant.MailProvider]
+	if !ok || app.Provider != oauthAppProvider(grant.MailProvider) {
+		return nil, provideroauth.ErrProviderIneligible
+	}
+	return scopes, nil
+}
+
+func (c mailOAuthCompleter) Complete(ctx context.Context, cb provideroauth.CompletedCallback) string {
+	s := c.svc
+	if cb.Grant.MailAccountID == "" {
+		err := s.providerOAuth.CompleteGrant(ctx, provideroauth.PurposeMail, cb.Grant.WorkspaceID, cb.Principal.UserID, cb.Grant.ID, cb.Grant.StateHash, cb.Token)
+		if errors.Is(err, provideroauth.ErrGrantExpired) {
+			return mailOAuthFailurePage("expired")
+		}
 		if err != nil {
-			return OAuthFailurePage("unavailable")
+			return mailOAuthFailurePage("unavailable")
 		}
-		sealed, err := s.crypto.EncryptWithExistingUserDEK(ctx, cb.UserID, grant.ID, mailOAuthTokenPurpose, raw)
-		clear(raw)
-		if err != nil {
-			return OAuthFailurePage("unavailable")
-		}
-		if !s.completeMailOAuthGrant(ctx, sqlcgen.CompleteMailOAuthGrantParams{
-			TokenCipher: sealed, WorkspaceID: cb.WorkspaceID, ID: grant.ID, StateHash: grant.StateHash,
-		}) {
-			return OAuthFailurePage("expired")
-		}
-		return mailSettingsPath + "?" + url.Values{"oauth_grant": {grant.ID}, "provider": {grant.MailProvider}}.Encode()
+		return mailSettingsPath + "?" + url.Values{"oauth_grant": {cb.Grant.ID}, "provider": {cb.Grant.MailProvider}}.Encode()
 	}
 
 	// Reconnect: retire the state first, so the same return cannot be
 	// replayed while the new sign-in is checked.
-	if !s.completeMailOAuthGrant(ctx, sqlcgen.CompleteMailOAuthGrantParams{
-		WorkspaceID: cb.WorkspaceID, ID: grant.ID, StateHash: grant.StateHash,
-	}) {
-		return OAuthFailurePage("expired")
+	if err := s.providerOAuth.RetireGrantState(ctx, provideroauth.PurposeMail, cb.Grant.WorkspaceID, cb.Grant.ID, cb.Grant.StateHash); err != nil {
+		return mailOAuthFailurePage("expired")
 	}
-	defer s.deleteMailOAuthGrant(context.WithoutCancel(ctx), cb.WorkspaceID, grant.ID)
-	accountID := grant.MailAccountID.String
-	if _, err := s.reconnectOAuthAccount(ctx, cb.WorkspaceID, cb.UserID, accountID, app.ID, token); err != nil {
+	defer s.providerOAuth.DeleteGrant(context.WithoutCancel(ctx), provideroauth.PurposeMail, cb.Grant.WorkspaceID, cb.Grant.ID)
+
+	accountID := cb.Grant.MailAccountID
+	if _, err := s.reconnectOAuthAccount(ctx, cb.Grant.WorkspaceID, cb.Principal.UserID, accountID, cb.Application.ID, cb.Token); err != nil {
 		reason := "refused"
 		switch {
 		case errors.Is(err, ErrAccountNotFound):
@@ -325,31 +217,21 @@ func (s *Service) CompleteOAuth(ctx context.Context, cb OAuthCallback) string {
 // claimOAuthGrant opens the token a completed sign-in left on grantID for a
 // new account to provider. It does not use the grant up: the account's
 // transaction deletes it.
-func (s *Service) claimOAuthGrant(ctx context.Context, q *sqlcgen.Queries, workspaceID, userID, grantID, provider string) (OAuthToken, sqlcgen.SyncOauthGrant, error) {
-	if !id.IsValid(id.PrefixOAuthGrant, grantID) {
-		return OAuthToken{}, sqlcgen.SyncOauthGrant{}, ErrOAuthGrantExpired
-	}
-	grant, err := q.GetMailOAuthGrant(ctx, sqlcgen.GetMailOAuthGrantParams{WorkspaceID: workspaceID, ID: grantID})
-	if errors.Is(err, sql.ErrNoRows) {
-		return OAuthToken{}, grant, ErrOAuthGrantExpired
+func (s *Service) claimOAuthGrant(ctx context.Context, q *sqlcgen.Queries, workspaceID, userID, grantID, provider string) (OAuthToken, provideroauth.Grant, error) {
+	claimed, err := s.providerOAuth.ClaimGrant(ctx, q, provideroauth.ClaimRequest{
+		Purpose:      provideroauth.PurposeMail,
+		WorkspaceID:  workspaceID,
+		UserID:       userID,
+		GrantID:      grantID,
+		MailProvider: provider,
+	})
+	if errors.Is(err, provideroauth.ErrGrantExpired) || errors.Is(err, provideroauth.ErrGrantUnreadable) {
+		return OAuthToken{}, provideroauth.Grant{}, ErrOAuthGrantExpired
 	}
 	if err != nil {
-		return OAuthToken{}, grant, err
+		return OAuthToken{}, provideroauth.Grant{}, err
 	}
-	if grant.TokenCipher == "" || grant.MailAccountID.Valid || grant.MailProvider != provider ||
-		grant.ExpiresAt <= db.FormatTime(s.clock.Now().UTC()) {
-		return OAuthToken{}, grant, ErrOAuthGrantExpired
-	}
-	raw, err := s.crypto.DecryptForUser(ctx, userID, grant.ID, mailOAuthTokenPurpose, grant.TokenCipher)
-	if err != nil {
-		return OAuthToken{}, grant, ErrOAuthGrantExpired
-	}
-	defer clear(raw)
-	var token OAuthToken
-	if err := json.Unmarshal(raw, &token); err != nil || token.AccessToken == "" {
-		return OAuthToken{}, grant, ErrOAuthGrantExpired
-	}
-	return token, grant, nil
+	return claimed.Token, claimed.Grant, nil
 }
 
 // checkOAuthSignIn signs in to the IMAP server, and the SMTP server when

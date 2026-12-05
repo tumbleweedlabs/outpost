@@ -31,6 +31,7 @@ import (
 	"github.com/tumbleweedlabs/outpost/internal/mail"
 	"github.com/tumbleweedlabs/outpost/internal/mailer"
 	"github.com/tumbleweedlabs/outpost/internal/outbound"
+	"github.com/tumbleweedlabs/outpost/internal/provideroauth"
 	"github.com/tumbleweedlabs/outpost/internal/search"
 	"github.com/tumbleweedlabs/outpost/internal/settings"
 	"github.com/tumbleweedlabs/outpost/internal/shares"
@@ -124,6 +125,7 @@ type Instance struct {
 	cryptoSvc              *crypto.Service
 	authSvc                *auth.Service
 	settingsSvc            *settings.Service
+	providerOAuthSvc       *provideroauth.Service
 	driveSvc               *drive.Service
 	mailSvc                *mail.Service
 	sharesSvc              *shares.Service
@@ -208,6 +210,7 @@ func New(opts Options) (*Instance, error) {
 		Authenticator:   inst.Authenticator,
 		Auth:            inst.Auth,
 		Settings:        inst.Settings,
+		ProviderOAuth:   inst.ProviderOAuth,
 		Drive:           inst.Drive,
 		Mail:            inst.Mail,
 		Shares:          inst.Shares,
@@ -471,6 +474,41 @@ func (i *Instance) Start(ctx context.Context) error {
 		_ = i.Close()
 		return fmt.Errorf("app: init auth service: %w", err)
 	}
+	providerOAuthSvc, err := provideroauth.NewService(provideroauth.Options{
+		Store:           store,
+		Crypto:          cryptoSvc,
+		Clock:           i.clock,
+		Config:          i.Config,
+		Logger:          logging.WithSubsystem(i.logger, "provideroauth"),
+		ProviderNetwork: i.opts.ProviderNetwork,
+		AuthorizeMutation: func(ctx context.Context, q *sqlcgen.Queries, p *authctx.Principal, admin, stepUp bool) error {
+			svc := i.Auth()
+			if svc == nil {
+				return authctx.ErrUnauthenticated
+			}
+			return svc.AuthorizeMutation(ctx, q, p, admin, stepUp)
+		},
+	})
+	if err != nil {
+		_ = i.Close()
+		return fmt.Errorf("app: init provider oauth service: %w", err)
+	}
+	httpapi.RegisterSyncOAuthCompleter(providerOAuthSvc, httpapi.Dependencies{
+		Config:          i.Config,
+		Logger:          i.logger,
+		Clock:           i.clock,
+		Auth:            i.Auth,
+		ProviderOAuth:   func() *provideroauth.Service { return providerOAuthSvc },
+		Store:           i.DB,
+		Crypto:          i.Crypto,
+		Jobs:            i.Jobs,
+		Sync:            i.Sync,
+		SSE:             i.SSE,
+		ProviderNetwork: i.opts.ProviderNetwork,
+	})
+	i.mu.Lock()
+	i.providerOAuthSvc = providerOAuthSvc
+	i.mu.Unlock()
 
 	jobsMgr, err := jobs.NewManager(jobs.Options{
 		Store:         store,
@@ -526,7 +564,7 @@ func (i *Instance) Start(ctx context.Context) error {
 	}
 	// Jobs lets a sync run queue the next one for a change saved meanwhile.
 	if err := httpapi.RegisterCalendarSubscriptionJobs(jobsMgr, httpapi.Dependencies{
-		Store: i.DB, Clock: i.clock, Crypto: i.Crypto, SSE: i.SSE, ProviderNetwork: i.opts.ProviderNetwork, Config: i.Config,
+		Store: i.DB, Clock: i.clock, Crypto: i.Crypto, ProviderOAuth: i.ProviderOAuth, SSE: i.SSE, ProviderNetwork: i.opts.ProviderNetwork, Config: i.Config,
 		Jobs: i.Jobs, SystemCounters: i.systemCounters,
 	}); err != nil {
 		_ = i.Close()
@@ -601,6 +639,7 @@ func (i *Instance) Start(ctx context.Context) error {
 		SSE:                sseHub,
 		Drive:              driveSvc,
 		Shares:             sharesSvc,
+		ProviderOAuth:      providerOAuthSvc,
 		ProviderNetwork:    i.opts.ProviderNetwork,
 		RemoteImageTimeout: i.opts.MailRemoteImageTimeout,
 		OnSyncActivity: func(items, errs int64) {
@@ -857,6 +896,13 @@ func (i *Instance) Settings() *settings.Service {
 	i.mu.Lock()
 	defer i.mu.Unlock()
 	return i.settingsSvc
+}
+
+// ProviderOAuth returns the external Provider OAuth Service (nil before Start).
+func (i *Instance) ProviderOAuth() *provideroauth.Service {
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	return i.providerOAuthSvc
 }
 
 // Drive returns the local Drive Service (nil before Start).
@@ -1116,6 +1162,7 @@ func (i *Instance) Close() error {
 	i.cryptoSvc = nil
 	i.authSvc = nil
 	i.settingsSvc = nil
+	i.providerOAuthSvc = nil
 	i.driveSvc = nil
 	i.mailSvc = nil
 	i.sharesSvc = nil
