@@ -3,7 +3,6 @@ import { useQuery } from '@tanstack/react-query';
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { preferencesQuery } from '../../api/queries';
 import { useMailAccounts } from '../../settings/mail';
-import { useShellState } from '../../shell/state';
 import { configuredShortcuts, type ShortcutActionId } from '../../shortcuts/registry';
 import { useShortcuts } from '../../shortcuts/use-shortcuts';
 import { IconButton } from '../../components/ui/icon-button';
@@ -84,7 +83,6 @@ export function ReplyShortcuts({
 }) {
   const { canSend, start, failed } = useReplyStarter(userID, threadID);
   const target = replyTarget(messages);
-  const overlay = useShellState((s) => s.overlay);
   const { data: prefs } = useQuery(preferencesQuery(userID));
   const definitions = useMemo(() => configuredShortcuts(prefs?.shortcuts)
     .filter(({ id }) => id in replyShortcuts), [prefs?.shortcuts]);
@@ -92,7 +90,7 @@ export function ReplyShortcuts({
     const kind = replyShortcuts[action];
     if (kind && canSend && target) start(kind, target);
   }, [canSend, start, target]);
-  useShortcuts(onAction, overlay !== null, definitions);
+  useShortcuts(onAction, false, definitions);
   return failed ? <span role="alert" className="mail-reply-note">Could not start the reply. Try again.</span> : null;
 }
 

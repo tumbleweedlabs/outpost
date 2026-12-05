@@ -24,7 +24,7 @@ test.describe('with Drive available', () => {
 
     // Mark on the left, search in the middle, the User menu at the right end.
     const mark = (await header.locator('.brand-mark').boundingBox())!;
-    const search = (await header.getByRole('button', { name: 'Search and commands' }).boundingBox())!;
+    const search = (await header.getByTestId('header-search').boundingBox())!;
     const userMenu = (await header.getByRole('button', { name: 'User menu' }).boundingBox())!;
     expect(mark.x + mark.width).toBeLessThan(search.x);
     expect(search.x + search.width).toBeLessThan(userMenu.x);
@@ -35,10 +35,11 @@ test.describe('with Drive available', () => {
       .evaluateAll((slots) => slots.map((slot) => slot.getAttribute('data-testid'))))
       .toEqual(['header-new-slot', 'header-notifications-slot', 'profile-menu']);
 
-    // Search opens from the header.
-    await header.getByRole('button', { name: 'Search and commands' }).click();
-    await expect(page.getByRole('dialog', { name: 'Search and commands' })).toBeVisible();
+    // Search opens from the persistent header combobox.
+    await header.getByRole('combobox', { name: 'Search' }).click();
+    await expect(page.getByTestId('header-search-dropdown')).toBeVisible();
     await page.keyboard.press('Escape');
+    await expect(page.getByTestId('header-search-dropdown')).toHaveCount(0);
 
     // A long page scrolls under the header; the header and the rail stay put.
     await page.goto('/settings/shortcuts');
@@ -119,7 +120,7 @@ test('on a phone the header fits the screen above the page, with the Pillars alo
   const tabBar = page.getByRole('navigation', { name: 'Workspace navigation' });
   for (const [path, ready] of [
     ['/calendar', page.getByRole('button', { name: 'Today', exact: true })],
-    ['/contacts', page.getByRole('heading', { level: 1, name: 'Contacts' })],
+    ['/contacts', page.getByRole('region', { name: 'Contact list' })],
     ['/settings', page.getByRole('heading', { level: 1, name: 'User Settings' })],
   ] as const) {
     await page.goto(path);
@@ -127,7 +128,7 @@ test('on a phone the header fits the screen above the page, with the Pillars alo
     // Nothing sticks out sideways.
     expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth), path).toBe(0);
     expect(await header.boundingBox(), path).toEqual({ x: 0, y: 0, width: 390, height: 48 });
-    for (const control of [header.getByRole('button', { name: 'Search and commands' }), header.getByRole('button', { name: 'User menu' })]) {
+    for (const control of [header.getByRole('button', { name: 'Search' }), header.getByRole('button', { name: 'User menu' })]) {
       const box = (await control.boundingBox())!;
       expect(box.x, path).toBeGreaterThanOrEqual(0);
       expect(box.x + box.width, path).toBeLessThanOrEqual(390);

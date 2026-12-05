@@ -688,7 +688,6 @@ export function MailPage({
     );
   }
 
-  const overlay = useShellState((state) => state.overlay);
   const triageShortcutIDs = useMemo(
     () => new Set<ShortcutActionId>(['mail.next', 'mail.previous', 'mail.archive', 'mail.trash', 'mail.flag', 'mail.toggleRead', 'mail.select', 'mail.move', 'mail.snooze']),
     [],
@@ -718,7 +717,7 @@ export function MailPage({
       case 'mail.move': openMovePicker(); break;
       case 'mail.snooze': (checked.ids.size > 0 ? bulkSnoozeRef : readerSnoozeRef).current?.open(); break;
     }
-  }, overlay !== null || outboxOpen || scheduledOpen || folderDialog !== null || moveRows !== null, emailShortcuts);
+  }, outboxOpen || scheduledOpen || folderDialog !== null || moveRows !== null, emailShortcuts);
 
   function selectView(next: MailSelection) {
     leavePhoneScreen('mailboxes');
