@@ -38,13 +38,30 @@
   align-items: center;
   min-width: 0;
   gap: .25rem;
-  padding-inline: .5rem;
+  padding-inline: .5rem .25rem;
+  min-block-size: 1.75rem;
   border: 1px solid var(--border-hairline);
   border-radius: 1rem;
+  font-size: .8125rem;
   overflow-wrap: anywhere;
 }
-.contacts-surface .contact-group-chips button {
-  padding-inline: .375rem;
+.contacts-surface .contact-group-chip-remove {
+  display: inline-grid;
+  place-items: center;
+  inline-size: 1.375rem;
+  block-size: 1.375rem;
+  border-radius: 999px;
+  color: var(--text-muted);
+}
+.contacts-surface .contact-group-chip-remove:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+@media (pointer: coarse) {
+  .contacts-surface .contact-group-chip-remove {
+    min-inline-size: 2.75rem;
+    min-block-size: 2.75rem;
+  }
 }
 .contact-group-chips li > span {
   min-width: 0;

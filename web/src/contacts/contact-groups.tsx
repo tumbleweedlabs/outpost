@@ -3,10 +3,10 @@ import { useId, useRef, useState, type FormEvent, type ReactNode, type RefObject
 import { apiClient } from '../api/client';
 import { APIError, checkResponse, requireData } from '../api/result';
 import type { components } from '../api/schema';
-import { Ellipsis, Plus, Users } from 'lucide-react';
+import { Ellipsis, Plus, Users, X } from 'lucide-react';
 import { Dialog } from '../components/ui/dialog';
 import { Menu, MenuItem, MenuSeparator, MenuTrigger } from '../components/ui/menu';
-import { IconButton } from '../components/ui/icon-button';
+import { IconButton, Tip } from '../components/ui/icon-button';
 import { closeToast, showToast } from '../components/ui/toast';
 import { openCompose } from '../mail/compose/store';
 import { newIdempotencyKey } from '../notes/api';
@@ -110,16 +110,15 @@ export function ContactGroupSidebar({ scope, groupID, disabled, readOnly, synced
           <li key={group.id} className="contacts-nav-row">
             <button type="button" className="contacts-nav-item" aria-current={groupID === group.id ? 'true' : undefined}
               aria-describedby={`${countID}-${group.id}`} disabled={disabled} onClick={() => select(group.id)}>
-              <Users size={15} aria-hidden="true" />
+              <Users size={16} strokeWidth={1.5} aria-hidden="true" />
               <span className="contacts-nav-label">{group.name}</span>
               {group.member_count !== undefined && <span className="contacts-nav-count" aria-hidden="true">
                 <span className="sr-only" id={`${countID}-${group.id}`}>{group.member_count === 1 ? '1 member' : `${group.member_count} members`}</span>
                 {group.member_count}
               </span>}
             </button>
-            <Menu side="bottom" trigger={<MenuTrigger className="ui-icon-button contacts-nav-more" aria-label={'More actions for ' + group.name}>
-              <Ellipsis size={16} aria-hidden="true" />
-            </MenuTrigger>}>
+            <Menu side="bottom" align="end" trigger={<MenuTrigger render={<IconButton icon={Ellipsis}
+              label={'More actions for ' + group.name} className="contacts-nav-more" />} />}>
               <MenuItem className="menu-item" disabled={disabled} onClick={() => void emailGroup(group)}>Email group</MenuItem>
               {!readOnly && <>
                 <MenuItem className="menu-item" disabled={disabled} onClick={() => addMembers(group.id)}>Add members…</MenuItem>
@@ -136,7 +135,7 @@ export function ContactGroupSidebar({ scope, groupID, disabled, readOnly, synced
       {query.hasNextPage && <button type="button" className="contacts-nav-item" disabled={query.isFetchingNextPage}
         onClick={() => void query.fetchNextPage()}>More groups</button>}
       {!readOnly && <button type="button" className="contacts-nav-item contacts-nav-add" disabled={disabled}
-        onClick={() => setAction({ kind: 'create' })}><Plus size={15} aria-hidden="true" />New group</button>}
+        onClick={() => setAction({ kind: 'create' })}><Plus size={16} strokeWidth={1.5} aria-hidden="true" />New group</button>}
       {action && <GroupDialog action={action} scope={scope} synced={synced} close={() => setAction(undefined)} deleted={() => {
         if (action.kind === 'delete' && groupID === action.group.id) select('');
       }} />}
@@ -348,10 +347,12 @@ export function ContactGroupChips({ scope, contactID, readOnly, assigning, doneA
         {memberships.map((group) => (
           <li key={group.id}>
             <span>{group.name}</span>
-            {!readOnly && <button type="button" aria-label={'Remove from ' + group.name} disabled={mutation.isPending}
-              onClick={() => mutation.mutate({ kind: 'edit', group, body: { remove_contact_ids: [contactID] } })}>
-              <span aria-hidden="true">×</span>
-            </button>}
+            {!readOnly && <Tip side="bottom" label={'Remove from ' + group.name}>
+              <button type="button" className="contact-group-chip-remove" aria-label={'Remove from ' + group.name} disabled={mutation.isPending}
+                onClick={() => mutation.mutate({ kind: 'edit', group, body: { remove_contact_ids: [contactID] } })}>
+                <X size={12} strokeWidth={1.75} aria-hidden="true" />
+              </button>
+            </Tip>}
           </li>
         ))}
       </ul>}

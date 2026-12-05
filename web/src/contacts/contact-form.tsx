@@ -1,9 +1,10 @@
-import { Plus, X } from 'lucide-react';
-import { useEffect, useId, useMemo, useRef, useState, useSyncExternalStore, type FormEvent, type KeyboardEvent, type ReactNode } from 'react';
+import { Check, Plus, X } from 'lucide-react';
+import { useEffect, useId, useMemo, useRef, useState, useSyncExternalStore, type FormEvent, type KeyboardEvent, type ReactNode, type Ref } from 'react';
 import type { components } from '../api/schema';
-import { IconButton } from '../components/ui/icon-button';
+import { IconButton, Tip } from '../components/ui/icon-button';
 import { Menu, MenuItem, MenuTrigger } from '../components/ui/menu';
 import { Sheet } from '../components/ui/sheet';
+import { PillarBar } from '../shell/pillar-frame';
 import { newIdempotencyKey } from '../notes/api';
 import { addressFields, detailName } from './contact-card';
 import { avatarLook } from './contact-list';
@@ -117,7 +118,7 @@ function changes(card: Card | undefined, names: Record<NameField, string>, rows:
   return body;
 }
 
-export function ContactForm({ card, etag, pending, changed, photos, save, cancel, onDirty, initial, extra, asSheet = false }: {
+export function ContactForm({ card, etag, pending, changed, photos, save, cancel, onDirty, initial, extra, asSheet = false, barReplaced, detailRef, staleNotice }: {
   card?: Card; etag: string; pending: boolean; changed: boolean; photos: boolean;
   save: (body: Edit, key: string, ifMatch: string) => void; cancel: () => void;
   /** Tells the page whether leaving would lose edits. */
@@ -128,6 +129,9 @@ export function ContactForm({ card, etag, pending, changed, photos, save, cancel
   extra?: ReactNode;
   /** Opens in a sheet on desktop too, as over Mail. */
   asSheet?: boolean;
+  barReplaced?: boolean;
+  detailRef?: Ref<HTMLDivElement>;
+  staleNotice?: ReactNode;
 }) {
   const [ifMatch] = useState(etag);
   const [original] = useState(card);
@@ -182,69 +186,95 @@ export function ContactForm({ card, etag, pending, changed, photos, save, cancel
   const sheet = phone || asSheet;
   const formID = useId();
   const title = card ? 'Edit contact' : 'New contact';
-  const cancelButton = <button type="button" className="secondary-button" onClick={cancel}>Cancel</button>;
-  const saveButton = <button type="submit" form={formID} className="primary-button" disabled={changed || pending} title="Save (Ctrl+Enter)">Save</button>;
+  const cancelButton = (
+    <Tip side="bottom" label="Cancel">
+      <button type="button" className="secondary-button" onClick={cancel}>
+        <X size={16} strokeWidth={1.5} aria-hidden="true" />Cancel
+      </button>
+    </Tip>
+  );
+  const saveButton = (
+    <Tip side="bottom" label="Save" shortcut="mod+Enter">
+      <button type="submit" form={formID} className="primary-button" disabled={changed || pending}>
+        <Check size={16} strokeWidth={1.5} aria-hidden="true" />Save
+      </button>
+    </Tip>
+  );
 
-  const form = (
-    <form id={formID} className="contact-edit" aria-label={title} noValidate onSubmit={submit} onKeyDown={saveShortcut}>
-      {!sheet && <header className="contact-edit-head">
-        {cancelButton}
-        <h2>{title}</h2>
-        {saveButton}
-      </header>}
-      <fieldset className="contact-edit-body" disabled={pending}>
-        {extra}
-        <div className="contact-edit-names">
-          <ContactPhotoEditor src={photo ?? original?.photo_url} editable={photos}
-            hasPhoto={photo === undefined ? !!original?.has_photo : !!photo} onChange={setPhoto}
-            {...avatarLook(original?.id ?? 'new', name)} />
-          <div className="contact-edit-fields">
-            {mainNames.map(([field, label, complete]) => (
+  const fields = (
+    <fieldset className="contact-edit-body" disabled={pending}>
+      {extra}
+      <div className="contact-edit-names">
+        <ContactPhotoEditor src={photo ?? original?.photo_url} editable={photos}
+          hasPhoto={photo === undefined ? !!original?.has_photo : !!photo} onChange={setPhoto}
+          {...avatarLook(original?.id ?? 'new', name)} />
+        <div className="contact-edit-fields">
+          {mainNames.map(([field, label, complete]) => (
+            <NameInput key={field} field={field} label={label} complete={complete} value={names[field]}
+              autoFocus={!card && field === 'first_name'}
+              onChange={(value) => setNames((all) => ({ ...all, [field]: value }))} />
+          ))}
+          <details className="contact-edit-more" open={moreOpen}>
+            <summary>More name fields</summary>
+            {moreNames.map(([field, label, complete]) => (
               <NameInput key={field} field={field} label={label} complete={complete} value={names[field]}
-                autoFocus={!card && field === 'first_name'}
                 onChange={(value) => setNames((all) => ({ ...all, [field]: value }))} />
             ))}
-            <details className="contact-edit-more" open={moreOpen}>
-              <summary>More name fields</summary>
-              {moreNames.map(([field, label, complete]) => (
-                <NameInput key={field} field={field} label={label} complete={complete} value={names[field]}
-                  onChange={(value) => setNames((all) => ({ ...all, [field]: value }))} />
-              ))}
-            </details>
-          </div>
+          </details>
         </div>
-        {growing.map((kind) => (
-          <div key={kind} className="contact-edit-rows" role="group" aria-label={kind === 'EMAIL' ? 'Email addresses' : 'Phone numbers'}>
-            <span className="contact-edit-group-name" aria-hidden="true">{kind === 'EMAIL' ? 'Email' : 'Phone'}</span>
-            {live.filter((row) => row.kind === kind).map((row) => (
-              <DetailRow key={row.key} row={row} focus={row.key === focusKey} update={update}
-                remove={blank(row) ? undefined : () => removeRow(row)} />
-            ))}
-          </div>
-        ))}
-        {rest.length > 0 && <div className="contact-edit-rows">
-          {rest.map((row) => <DetailRow key={row.key} row={row} focus={row.key === focusKey} update={update} remove={() => removeRow(row)} />)}
-        </div>}
-        <div className="contact-edit-add" role="group" aria-label="Add a field">
-          {common.filter(({ kind }) => kind !== 'BDAY' || !hasBirthday).map(({ kind, text }) => (
-            <button key={kind} type="button" className="contact-edit-add-button" onClick={() => add(kind)}>
-              <Plus size={14} aria-hidden="true" />{text}
-            </button>
+      </div>
+      {growing.map((kind) => (
+        <div key={kind} className="contact-edit-rows" role="group" aria-label={kind === 'EMAIL' ? 'Email addresses' : 'Phone numbers'}>
+          <span className="contact-edit-group-name" aria-hidden="true">{kind === 'EMAIL' ? 'Email' : 'Phone'}</span>
+          {live.filter((row) => row.kind === kind).map((row) => (
+            <DetailRow key={row.key} row={row} focus={row.key === focusKey} update={update}
+              remove={blank(row) ? undefined : () => removeRow(row)} />
           ))}
-          <Menu side="bottom" align="start" trigger={<MenuTrigger className="contact-edit-add-button">
-            <Plus size={14} aria-hidden="true" />More fields
-          </MenuTrigger>}>
-            {rare.map(({ kind, other, text }) => (
-              <MenuItem key={text} className="menu-item" onClick={() => add(kind, other)}>{text}</MenuItem>
-            ))}
-          </Menu>
         </div>
-      </fieldset>
+      ))}
+      {rest.length > 0 && <div className="contact-edit-rows">
+        {rest.map((row) => <DetailRow key={row.key} row={row} focus={row.key === focusKey} update={update} remove={() => removeRow(row)} />)}
+      </div>}
+      <div className="contact-edit-add" role="group" aria-label="Add a field">
+        {common.filter(({ kind }) => kind !== 'BDAY' || !hasBirthday).map(({ kind, text }) => (
+          <button key={kind} type="button" className="contact-edit-add-button" onClick={() => add(kind)}>
+            <Plus size={14} strokeWidth={1.75} aria-hidden="true" />{text}
+          </button>
+        ))}
+        <Menu side="bottom" align="start" trigger={<MenuTrigger className="contact-edit-add-button">
+          <Plus size={14} strokeWidth={1.75} aria-hidden="true" />More fields
+        </MenuTrigger>}>
+          {rare.map(({ kind, other, text }) => (
+            <MenuItem key={text} className="menu-item" onClick={() => add(kind, other)}>{text}</MenuItem>
+          ))}
+        </Menu>
+      </div>
+    </fieldset>
+  );
+
+  if (sheet) {
+    return (
+      <Sheet title={title} testID="contact-form-sheet" size={phone ? 'full' : 'auto'} close={cancel} leading={cancelButton} trailing={saveButton}>
+        <form id={formID} className="contact-edit" aria-label={title} noValidate onSubmit={submit} onKeyDown={saveShortcut}>
+          {staleNotice}
+          {fields}
+        </form>
+      </Sheet>
+    );
+  }
+  return (
+    <form id={formID} className="contact-edit-pane" aria-label={title} noValidate onSubmit={submit} onKeyDown={saveShortcut}>
+      <PillarBar className="contacts-detail-bar contact-edit-head" replaced={barReplaced}>
+        {cancelButton}
+        <h2 className="contact-edit-title">{title}</h2>
+        {saveButton}
+      </PillarBar>
+      <div className="contacts-detail-body" ref={detailRef}>
+        {staleNotice}
+        <div className="contact-edit">{fields}</div>
+      </div>
     </form>
   );
-  return sheet
-    ? <Sheet title={title} testID="contact-form-sheet" size={phone ? 'full' : 'auto'} close={cancel} leading={cancelButton} trailing={saveButton}>{form}</Sheet>
-    : form;
 
   function removeRow(row: Row) {
     if (row.line < 0) setRows((all) => withBlankRows(all.filter((item) => item.key !== row.key), newKey, pickedLabels.current));
@@ -298,7 +328,7 @@ function DetailRow({ row, focus, update, remove }: {
           onChange={(event) => update(row.key, { value: event.target.value })} />
       )}
       {remove
-        ? <IconButton icon={X} size={15} className="contact-edit-remove" label={'Remove ' + name.toLowerCase()} onClick={remove} />
+        ? <IconButton icon={X} className="contact-edit-remove" label={'Remove ' + name.toLowerCase()} onClick={remove} />
         : <span className="contact-edit-remove" aria-hidden="true" />}
     </div>
   );
