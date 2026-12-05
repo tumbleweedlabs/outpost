@@ -5,6 +5,7 @@ import { useEffect, useId, useRef, useState } from 'react';
 import { apiClient } from '../api/client';
 import { requireData } from '../api/result';
 import type { components, operations } from '../api/schema';
+import { IconButton, Tip } from '../components/ui/icon-button';
 import { Popover } from '../components/ui/popover';
 import { isIndexing } from '../drive/listing';
 import { HighlightedTextView } from '../drive/search';
@@ -106,7 +107,7 @@ export function NoteSearchBox({ params, folder, onChange, onClear }: {
       }}>
         <label className="sr-only" htmlFor="pillar-filter">Search Notes</label>
         <div className="drive-search-input-wrap">
-          <Search size={16} aria-hidden="true" />
+          <Search size={16} strokeWidth={1.5} aria-hidden="true" />
           <input id="pillar-filter" data-testid="pillar-filter" type="search" name="q" maxLength={1024} aria-describedby={propertyHelpID}
             aria-controls="notes-search-hits" enterKeyHint="search"
             value={draft} placeholder="Search Notes" autoComplete="off" autoCapitalize="none" spellCheck={false}
@@ -123,18 +124,18 @@ export function NoteSearchBox({ params, folder, onChange, onClear }: {
             onCompositionStart={() => { composing.current = true; window.clearTimeout(timer.current); }}
             onCompositionEnd={(event) => { composing.current = false; update(event.currentTarget.value); }} />
           <Popover label="Search tips" side="bottom" align="end" testID="notes-search-tips" trigger={
-            <button type="button" className="icon-button notes-search-help" aria-label="Search tips" title="Search tips">
-              <CircleHelp size={15} aria-hidden="true" />
-            </button>
+            <IconButton icon={CircleHelp} label="Search tips" className="notes-search-help" />
           }>
             <p className="notes-search-tip">Type words to find notes that contain them.</p>
             <p className="notes-search-tip">Filter by a property with <code>status = draft</code>.</p>
             <p className="notes-search-tip">Use the arrow keys to move through the results, and Escape to go back to your list.</p>
           </Popover>
           {active && (
-            <button type="button" className="icon-button drive-search-clear" aria-label="Clear search" onClick={clear}>
-              <X size={15} aria-hidden="true" />
-            </button>
+            <Tip label="Clear search">
+              <button type="button" className="icon-button drive-search-clear" aria-label="Clear search" onClick={clear}>
+                <X size={14} strokeWidth={1.75} aria-hidden="true" />
+              </button>
+            </Tip>
           )}
         </div>
       </form>

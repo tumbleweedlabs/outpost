@@ -8,14 +8,15 @@ import { APIError, checkResponse, requireData } from '../api/result';
 import { EmptyState } from '../components/ui/empty-state';
 import { IconButton } from '../components/ui/icon-button';
 import { Popover } from '../components/ui/popover';
+import { SidebarSettingsLink } from '../components/ui/sidebar-settings-link';
 import { showToast } from '../components/ui/toast';
 import { isIndexing, useListing } from '../drive/listing';
 import { canTransferTo } from '../drive/transfer';
 import { useDriveUploads } from '../drive/uploads';
-import { PillarLayout } from '../shell/pillar-frame';
+import { PillarBar, PillarBarLead, PillarLayout } from '../shell/pillar-frame';
 import { pillars } from '../shell/pillars';
 import { useShellState } from '../shell/state';
-import { configuredShortcuts } from '../shortcuts/registry';
+import { configuredShortcuts, shortcutBinding } from '../shortcuts/registry';
 import { useShortcuts } from '../shortcuts/use-shortcuts';
 import {
   createNoteRequest, getNoteRequest, newIdempotencyKey, toMarkdownFilename, useNoteFolderStatus,
@@ -517,22 +518,26 @@ export function NotesPage({ userID, search }: { userID: string; search: NoteSear
   const title = deletedView ? 'Recently deleted' : searching ? 'Search' : view.kind === 'all' ? 'All notes' : view.folder.name;
   const count = view.kind === 'all' ? totalCount : counts.get(view.folder.id) ?? 0;
   const error = today.error ?? createNote.error ?? pin.error ?? dropMove.error ?? duplicate.error ?? prefs.error;
+  const settingsFooter = <SidebarSettingsLink to="/settings/notes" label="Notes settings" testID="notes-settings-link" />;
+  const newNoteShortcut = shortcutBinding('notes.new', noteShortcuts);
   const listPane = (
     <section className="notes-list-pane" aria-labelledby="notes-list-heading" data-testid="notes-list-pane">
-      <header className="notes-list-header">
+      <PillarBar className="notes-list-header">
+        <PillarBarLead hideOnPhone />
         {phone ? <>
           <button type="button" className="notes-phone-back" onClick={showFolders}>
-            <ChevronLeft size={20} aria-hidden="true" /><span>Folders</span>
+            <ChevronLeft size={16} strokeWidth={1.5} aria-hidden="true" /><span>Folders</span>
           </button>
           <h2 id="notes-list-heading" className="notes-list-heading"><bdi>{title}</bdi></h2>
         </> : narrow ? (
           <Popover label="Note folders" side="bottom" align="start" open={pickerOpen} onOpenChange={setPickerOpen}
             className="notes-folder-picker" testID="notes-folder-picker" trigger={
               <button type="button" className="notes-list-picker" aria-label={`Folders: ${title || 'Notes'}`}>
-                <span id="notes-list-heading"><bdi>{title}</bdi></span><ChevronDown size={15} aria-hidden="true" />
+                <span id="notes-list-heading"><bdi>{title}</bdi></span><ChevronDown size={14} strokeWidth={1.75} aria-hidden="true" />
               </button>
             }>
             {folderPane}
+            <div className="sidebar-settings-footer">{settingsFooter}</div>
           </Popover>
         ) : (
           <h2 id="notes-list-heading" className="notes-list-heading"><bdi>{title}</bdi></h2>
@@ -543,11 +548,11 @@ export function NotesPage({ userID, search }: { userID: string; search: NoteSear
           {canWrite && prefs.templatesFolderID && createParent && <IconButton icon={LayoutTemplate} label="New from template"
             onClick={() => setTemplateParent(createParent.id)} />}
           {!deletedView && <NotesViewMenu prefs={prefs} />}
-          {canWrite && createParent && <IconButton icon={SquarePen} label="New note" data-testid="new-note-button"
+          {canWrite && createParent && <IconButton icon={SquarePen} label="New note" shortcut={newNoteShortcut} data-testid="new-note-button"
             className="notes-new-button" disabled={createNote.isPending || indexing}
             onClick={() => createNote.mutate(createParent.id)} />}
         </div>
-      </header>
+      </PillarBar>
       {!deletedView && <NoteSearchBox params={search} folder={insideNotes ? selectedFolder : undefined} onChange={updateSearch} onClear={clearSearch} />}
       {error && <p className="drive-error" role="alert">{error instanceof APIError ? error.message : error.message || 'The Notes change could not be saved.'}</p>}
       {searching && <NoteSearchResultList userID={userID} params={search} noteID={noteID} onClear={clearSearch}
@@ -582,14 +587,20 @@ export function NotesPage({ userID, search }: { userID: string; search: NoteSear
   const empty = foldersQuery.isSuccess && !root;
   const noNotes = Boolean(root) && foldersQuery.isSuccess && totalCount === 0;
   return (
-    <PillarLayout pillar={notesPillar} sidebar={narrow ? undefined : folderPane}>
+    <PillarLayout
+      pillar={notesPillar}
+      barLayout="panes"
+      sidebar={narrow ? undefined : folderPane}
+      sidebarFooter={narrow ? undefined : settingsFooter}
+    >
       <div className="notes-workspace" data-note-open={noteID ? true : undefined} data-phone-screen={phoneScreen}>
         {foldersScreen ? (
           <section className="notes-phone-folders" aria-labelledby="notes-folders-heading">
-            <header className="notes-list-header">
+            <PillarBar className="notes-list-header">
               <h2 id="notes-folders-heading" className="notes-list-heading">Notes</h2>
-            </header>
+            </PillarBar>
             {folderPane}
+            <div className="sidebar-settings-footer notes-phone-settings-footer">{settingsFooter}</div>
           </section>
         ) : listPane}
         {noteID ? (
@@ -598,17 +609,20 @@ export function NotesPage({ userID, search }: { userID: string; search: NoteSear
             autoFocusTitle={focusTitleID === noteID} onTitleFocused={() => setFocusTitleID(null)} handleRef={editor}
             menu={(doc) => menuFor(doc, listed(doc.id)?.pinned ?? false, false)} />
         ) : (
-          <section className="work-surface pillar-surface notes-empty-surface" aria-label="Notes">
-            {deletedView && root ? (
-              <EmptyState icon={Trash2} message="No note open" detail="Restore a note to open it again." />
-            ) : noNotes ? (
-              <EmptyState icon={SquarePen} message="No notes yet" detail="Write the first one."
-                action={canWrite && createParent && <button type="button" className="primary-button"
-                  disabled={createNote.isPending} onClick={() => createNote.mutate(createParent.id)}>New note</button>} />
-            ) : (
-              <EmptyState icon={BookOpen} message={empty ? 'Workspace Notes folder unavailable' : 'Select a note'}
-                detail={empty ? 'Open standalone Markdown in Drive.' : undefined} />
-            )}
+          <section className="work-surface notes-empty-surface" aria-label="Notes">
+            <PillarBar className="notes-empty-bar" aria-hidden="true" />
+            <div className="pillar-surface notes-empty-body">
+              {deletedView && root ? (
+                <EmptyState icon={Trash2} message="No note open" detail="Restore a note to open it again." />
+              ) : noNotes ? (
+                <EmptyState icon={SquarePen} message="No notes yet" detail="Write the first one."
+                  action={canWrite && createParent && <button type="button" className="primary-button"
+                    disabled={createNote.isPending} onClick={() => createNote.mutate(createParent.id)}>New note</button>} />
+              ) : (
+                <EmptyState icon={BookOpen} message={empty ? 'Workspace Notes folder unavailable' : 'Select a note'}
+                  detail={empty ? 'Open standalone Markdown in Drive.' : undefined} />
+              )}
+            </div>
           </section>
         )}
       </div>
