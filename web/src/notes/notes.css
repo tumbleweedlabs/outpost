@@ -2,29 +2,15 @@
 
 @layer components.notes {
   /* Three panes: folders (the pillar sidebar) | note list | editor. From
-     768px up the frame fills the window and each pane scrolls by itself. */
+     768px up the shared panes bar layout locks the workspace to 100dvh so each
+     pane scrolls by itself and all three headers align on one ~44px row. */
   @media (width >= 768px) {
-    [data-pillar="notes"].pillar-frame {
-      /* The shell's flex: 1 has a zero basis, which would size the frame to
-         its content and let a long list grow the page instead of scrolling. */
-      flex: none;
-      block-size: calc(100dvh - var(--workspace-header-size) - var(--upload-tray-offset));
-      min-block-size: 24rem;
-    }
-
     [data-pillar="notes"] .pillar-panes {
       grid-template-columns: 14rem minmax(0, 1fr);
-      grid-template-rows: minmax(0, 1fr);
-      min-block-size: 0;
     }
 
     [data-pillar="notes"] .pillar-panes[data-sidebar="closed"] {
       grid-template-columns: minmax(0, 1fr);
-    }
-
-    [data-pillar="notes"] .pillar-sidebar {
-      overflow-y: auto;
-      overscroll-behavior: contain;
     }
 
     .notes-workspace {
@@ -77,13 +63,12 @@
     @apply px-2;
   }
 
+  .notes-phone-settings-footer {
+    @apply mx-2;
+  }
+
   /* A phone shows one screen at a time: the folders, the list, or the note. */
   @media (width < 768px) {
-    /* The list's header names the folder, so the page heading goes. */
-    [data-pillar="notes"] .workspace-heading {
-      display: none;
-    }
-
     .notes-workspace {
       grid-template-columns: minmax(0, 1fr);
     }
@@ -110,8 +95,9 @@
       inset-block-start: 0;
       z-index: 2;
       display: grid;
-      /* Back and the note's controls on top, formatting below, so every
-         button is a full 44px touch target and Back keeps its label. */
+      block-size: auto;
+      /* Back and the note's controls on top, formatting below, so touch
+         targets stay roomy and Back keeps its label. */
       grid-template-columns: minmax(0, 1fr) auto;
       grid-template-areas: "back controls" "format format" "status status";
       align-items: center;
@@ -152,12 +138,6 @@
       overflow: hidden;
       clip-path: inset(50%);
       white-space: nowrap;
-    }
-
-    /* Every button in a phone note's header is a 44px touch target. */
-    .notes-workspace[data-phone-screen="note"] .notes-editor-header .ui-icon-button {
-      min-block-size: 2.75rem;
-      min-inline-size: 2.75rem;
     }
 
     .notes-workspace[data-phone-screen="note"] .notes-format-slot {
@@ -384,21 +364,26 @@
 
   /* The note list. */
   .notes-list-pane {
-    @apply flex min-h-0 min-w-0 flex-col gap-2 pt-2;
+    @apply flex min-h-0 min-w-0 flex-col gap-2;
     background: var(--bg-sidebar);
   }
 
   .notes-list-header {
-    @apply flex min-h-10 shrink-0 items-center gap-2 px-3;
+    @apply gap-2 px-3 py-0;
+  }
+
+  .notes-list-header:has(> .pillar-bar-lead) {
+    padding-inline-start: 0.5rem;
   }
 
   .notes-list-heading,
   .notes-list-picker {
-    @apply min-w-0 truncate text-[0.975rem] font-semibold tracking-tight;
+    @apply min-w-0 truncate text-[0.9375rem] font-semibold tracking-tight;
   }
 
   .notes-list-picker {
-    @apply inline-flex items-center gap-1 rounded-md px-1.5 py-1;
+    @apply inline-flex items-center gap-1 rounded-md px-1.5;
+    min-block-size: var(--control-size);
     margin-inline-start: -0.375rem;
   }
 
@@ -529,15 +514,10 @@
     @apply flex shrink-0 items-center gap-2;
   }
 
-  /* Restore and Delete permanently are 44px targets with room between them. */
-  @media (width < 768px), (pointer: coarse) {
+  /* Restore and Delete permanently keep roomy touch targets on coarse pointers. */
+  @media (pointer: coarse) {
     .notes-deleted-actions {
       gap: 1rem;
-    }
-
-    .notes-deleted-actions .ui-icon-button {
-      min-block-size: 2.75rem;
-      min-inline-size: 2.75rem;
     }
   }
 
@@ -707,7 +687,16 @@
   }
 
   .notes-search-help {
-    @apply size-7;
+    min-inline-size: 1.75rem;
+    min-block-size: 1.75rem;
+    padding-inline: 0.25rem;
+  }
+
+  @media (pointer: coarse) {
+    .notes-search-help {
+      min-inline-size: var(--control-size);
+      min-block-size: var(--control-size);
+    }
   }
 
   .notes-search-tip {
@@ -720,7 +709,11 @@
   }
 
   .notes-empty-surface {
-    @apply min-h-0;
+    @apply flex min-h-0 flex-col;
+  }
+
+  .notes-empty-body {
+    @apply min-h-0 flex-1;
   }
 
   .notes-editor-surface {
@@ -747,17 +740,17 @@
   }
 
   .notes-editor-header {
-    @apply flex flex-wrap items-center justify-between gap-2 px-4 py-2.5;
-    border-block-end: 1px solid var(--border-hairline);
+    @apply justify-between gap-2 px-3 py-0;
   }
 
   .notes-editor-meta {
-    @apply flex min-w-0 flex-wrap items-center gap-3 text-sm;
+    @apply flex min-w-0 shrink items-center gap-2 text-sm;
     color: var(--text-secondary);
   }
 
   .notes-back-link {
-    @apply inline-flex min-h-7 items-center gap-1.5 rounded-md px-2 font-medium;
+    @apply inline-flex shrink-0 items-center gap-1.5 rounded-md px-2 font-medium;
+    min-block-size: var(--control-size);
     color: var(--accent-text);
   }
 
@@ -769,9 +762,13 @@
   }
 
   .notes-folder-chip {
-    @apply inline-flex min-h-7 max-w-64 items-center gap-1.5 rounded-full px-2.5 text-xs font-medium;
+    @apply inline-flex min-h-7 max-w-44 min-w-0 items-center gap-1.5 rounded-full px-2.5 text-xs font-medium;
     background: var(--bg-subtle);
     color: var(--text-secondary);
+  }
+
+  .notes-folder-chip > svg {
+    flex: none;
   }
 
   .notes-folder-chip bdi {
@@ -802,52 +799,30 @@
   }
 
   .notes-editor-controls {
-    @apply flex flex-wrap items-center gap-3;
+    @apply flex shrink-0 items-center gap-2;
   }
 
   .notes-save-status {
-    @apply text-xs;
+    @apply shrink-0 text-xs;
     color: var(--text-muted);
-    min-inline-size: 3.5rem;
+    min-inline-size: 3rem;
     text-align: end;
+    white-space: nowrap;
   }
 
   .notes-toolbar {
-    @apply flex items-center gap-1;
-  }
-
-  .notes-mode-group {
-    @apply inline-flex items-center rounded-md p-0.5;
-    background: var(--bg-subtle);
-    border: 1px solid var(--border-hairline);
+    @apply flex shrink-0 items-center gap-1;
   }
 
   .notes-mode-button {
-    min-inline-size: 3.5rem;
-    min-block-size: 1.875rem;
-    @apply inline-flex items-center justify-center rounded px-2.5 text-xs font-medium;
-    color: var(--text-secondary);
-    border: 1px solid transparent;
-  }
-
-  @media (hover: hover) {
-    .notes-mode-button:hover {
-      color: var(--text-primary);
-    }
+    min-inline-size: 3.25rem;
   }
 
   .notes-mode-button[aria-pressed="true"] {
     background: var(--selection-bg);
-    border-color: var(--selection-border);
     color: var(--accent-text);
     font-weight: 600;
-  }
-
-  @media (pointer: coarse) {
-    .notes-mode-button {
-      min-block-size: 2.5rem;
-      min-inline-size: 4rem;
-    }
+    box-shadow: none;
   }
 
   .notes-conflict-banner {
@@ -1178,11 +1153,13 @@
 
   /* The slim formatting bar above the note. */
   .notes-format-slot {
-    @apply flex min-w-0 flex-1;
+    @apply flex min-w-0 flex-1 items-center;
+    overflow-x: auto;
+    scrollbar-width: none;
   }
 
   .notes-format-bar {
-    @apply flex items-center gap-0.5;
+    @apply flex shrink-0 items-center gap-0.5;
   }
 
   /* Without a header slot (Drive's Markdown view), the bar sits above the text. */

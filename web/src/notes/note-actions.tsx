@@ -27,7 +27,7 @@ export function NoteMenuItems({ title, actions }: { title?: string; actions: Not
       <MenuRadioGroup value={mode.value}>
         {(['styled', 'raw'] as const).map((value) => (
           <MenuRadioItem key={value} value={value} className="menu-item" closeOnClick onClick={() => mode.set(value)}>
-            <span className="menu-check"><MenuRadioIndicator><Check size={14} aria-hidden="true" /></MenuRadioIndicator></span>
+            <span className="menu-check"><MenuRadioIndicator><Check size={14} strokeWidth={1.75} aria-hidden="true" /></MenuRadioIndicator></span>
             {value === 'styled' ? 'Styled' : 'Raw Markdown'}
           </MenuRadioItem>
         ))}
