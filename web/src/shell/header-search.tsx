@@ -43,6 +43,7 @@ import {
 import { preferencesQuery, useCapabilities } from '../api/queries';
 import { HighlightedTextView } from '../components/ui/highlighted-text';
 import { settingsControls, settingsSearchText, settingsSection, settingsSections } from '../settings/sections';
+import { shellNavigationProps } from './chrome';
 import { matchCreateActions } from './create-actions';
 import type { HeaderSlotProps } from './header-slots';
 import { pillars } from './pillars';
@@ -690,6 +691,7 @@ export function HeaderSearch({ user, path, pillar: currentPillar }: HeaderSlotPr
             <Combobox.Popup
               className="header-search-popup"
               data-testid="header-search-dropdown"
+              {...shellNavigationProps}
               initialFocus={false}
               finalFocus={false}
             >

@@ -11,6 +11,7 @@ import { IconButton, Tip } from '../components/ui/icon-button';
 import { preferencesQuery, useCapabilities } from '../api/queries';
 import { useCreateRegistry } from '../shell/create-actions';
 import { PillarBar } from '../shell/pillar-frame';
+import { useUnloadBlocker } from '../shell/unload-guard';
 import { toMarkdownFilename, type NoteDocument } from './api';
 import { useNotesDraft } from './note-draft-store';
 import { useNoteSession } from './use-note-session';
@@ -217,6 +218,8 @@ export function NoteEditorPane({
     }
   }, [surface, userID, itemID]);
 
+  useUnloadBlocker(() => session.dirty() || session.pending() || titleDirty);
+
   const navBlocker = useBlocker({
     shouldBlockFn: async () => {
       let renameOk = true;
@@ -226,7 +229,7 @@ export function NoteEditorPane({
       await session.flushSave();
       return !renameOk || session.dirty();
     },
-    enableBeforeUnload: () => session.dirty() || session.pending() || titleDirty,
+    enableBeforeUnload: false,
     withResolver: true,
   });
 
