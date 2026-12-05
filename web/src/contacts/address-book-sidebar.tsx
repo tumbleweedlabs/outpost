@@ -87,7 +87,7 @@ export function AddressBookSidebar({ userID, books, activeBook, groupID, busy, m
                   <button type="button" className="contacts-nav-item"
                     aria-current={open && !groupID ? 'true' : undefined} aria-expanded={open} disabled={busy}
                     aria-describedby={`${listID}-${book.id}`} onClick={() => select('', book.id)}>
-                    <BookUser size={16} aria-hidden="true" />
+                    <BookUser size={16} strokeWidth={1.5} aria-hidden="true" />
                     <span className="contacts-nav-label">{book.name}{!book.writable && <small> · Read only</small>}</span>
                     {/* Read as the button's description, so its name stays the book's name. */}
                     <span className="contacts-nav-count" aria-hidden="true">
@@ -95,9 +95,8 @@ export function AddressBookSidebar({ userID, books, activeBook, groupID, busy, m
                       {count}
                     </span>
                   </button>
-                  <Menu side="bottom" trigger={<MenuTrigger className="ui-icon-button contacts-nav-more" aria-label={'More actions for ' + book.name}>
-                    <Ellipsis size={16} aria-hidden="true" />
-                  </MenuTrigger>}>
+                  <Menu side="bottom" align="end" trigger={<MenuTrigger render={<IconButton icon={Ellipsis}
+                    label={'More actions for ' + book.name} className="contacts-nav-more" />} />}>
                     {local && <MenuItem className="menu-item" disabled={busy} onClick={() => setDialog({ kind: 'rename', book })}>Rename…</MenuItem>}
                     <MenuCheckboxItem className="menu-item" checked={exposed} disabled={busy || exposure.isPending}
                       onCheckedChange={(checked) => {
@@ -105,7 +104,7 @@ export function AddressBookSidebar({ userID, books, activeBook, groupID, busy, m
                         setExposing(next);
                         exposure.mutate(next);
                       }}>
-                      <span className="menu-check"><MenuCheckboxIndicator><Check size={15} aria-hidden="true" /></MenuCheckboxIndicator></span>
+                      <span className="menu-check"><MenuCheckboxIndicator><Check size={14} strokeWidth={1.75} aria-hidden="true" /></MenuCheckboxIndicator></span>
                       Show {book.name} to DAV clients
                     </MenuCheckboxItem>
                     <MenuLinkItem className="menu-item" href={`/api/v1/address-books/${book.id}/export`} download>
