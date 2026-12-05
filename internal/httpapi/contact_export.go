@@ -2,7 +2,6 @@ package httpapi
 
 import (
 	"context"
-	"database/sql"
 	"errors"
 	"io"
 	"net/http"
@@ -10,8 +9,7 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/danielgtaylor/huma/v2/adapters/humachi"
-	"github.com/tumbleweedlabs/outpost/internal/db/sqlcgen"
-	"github.com/tumbleweedlabs/outpost/internal/id"
+	"github.com/tumbleweedlabs/outpost/internal/contacts"
 )
 
 type exportContactSelectionInput struct {
@@ -34,72 +32,23 @@ func registerContactExport(api huma.API, deps Dependencies) {
 		return operation
 	}
 	huma.Register(api, op("exportAddressBook", "GET", booksPath+"/{id}/export", "Export an Address Book"), func(ctx context.Context, in *ContactIDInput) (*huma.StreamResponse, error) {
-		return contactExport(ctx, deps, "address-book", func(ctx context.Context, tx *sql.Tx, ws string, w *cardExportWriter) error {
-			if err := checkAddressBook(ctx, sqlcgen.New(tx), ws, in.ID); err != nil {
-				return err
-			}
-			if err := writeCardRows(ctx, tx, w, "SELECT card FROM contacts WHERE workspace_id = ? AND address_book_id = ? ORDER BY id", ws, in.ID); err != nil {
-				return err
-			}
-			return writeCardRows(ctx, tx, w, "SELECT card FROM contact_groups WHERE workspace_id = ? AND address_book_id = ? ORDER BY id", ws, in.ID)
+		return contactExport(ctx, deps, "address-book", func(ctx context.Context, svc *contacts.Service, ws string, writeCard func(string) error) error {
+			return svc.ExportAddressBook(ctx, ws, in.ID, writeCard)
 		})
 	})
 	huma.Register(api, op("exportContactGroup", "GET", groupsPath+"/export", "Export a Contact Group with its members"), func(ctx context.Context, in *ContactIDInput) (*huma.StreamResponse, error) {
-		return contactExport(ctx, deps, "contact-group", func(ctx context.Context, tx *sql.Tx, ws string, w *cardExportWriter) error {
-			group, err := getContactGroup(ctx, sqlcgen.New(tx), ws, in.ID)
-			if err != nil {
-				return err
-			}
-			if err := w.write(group.Card); err != nil {
-				return err
-			}
-			return writeCardRows(ctx, tx, w, `
-				SELECT c.card FROM contact_group_members m
-				JOIN contacts c ON c.workspace_id = ? AND c.address_book_id = ? AND c.uid = m.member_uid
-				WHERE m.group_id = ? ORDER BY c.id`, ws, group.AddressBookID, group.ID)
+		return contactExport(ctx, deps, "contact-group", func(ctx context.Context, svc *contacts.Service, ws string, writeCard func(string) error) error {
+			return svc.ExportContactGroup(ctx, ws, in.ID, writeCard)
 		})
 	})
 	huma.Register(api, op("exportContact", "GET", cardsPath+"/export", "Export a Contact"), func(ctx context.Context, in *ContactIDInput) (*huma.StreamResponse, error) {
-		return contactExport(ctx, deps, "contact", func(ctx context.Context, tx *sql.Tx, ws string, w *cardExportWriter) error {
-			person, err := getContact(ctx, sqlcgen.New(tx), ws, in.ID)
-			if err != nil {
-				return err
-			}
-			return w.write(person.Card)
+		return contactExport(ctx, deps, "contact", func(ctx context.Context, svc *contacts.Service, ws string, writeCard func(string) error) error {
+			return svc.ExportContact(ctx, ws, in.ID, writeCard)
 		})
 	})
 	huma.Register(api, op("exportContactSelection", "POST", "/api/v1/contacts/export", "Export selected Contacts"), func(ctx context.Context, in *exportContactSelectionInput) (*huma.StreamResponse, error) {
-		return contactExport(ctx, deps, "contacts", func(ctx context.Context, tx *sql.Tx, ws string, w *cardExportWriter) error {
-			seen := map[string]bool{}
-			selected := make([]string, 0, len(in.Body.ContactIDs))
-			for _, contactID := range in.Body.ContactIDs {
-				if seen[contactID] {
-					continue
-				}
-				if !id.IsValid(id.PrefixContact, contactID) {
-					return NewProblem(404, "not_found", "Contact not found")
-				}
-				var exists int
-				if err := tx.QueryRowContext(ctx, "SELECT 1 FROM contacts WHERE workspace_id = ? AND id = ?", ws, contactID).Scan(&exists); err != nil {
-					if errors.Is(err, sql.ErrNoRows) {
-						return NewProblem(404, "not_found", "Contact not found")
-					}
-					return err
-				}
-				selected = append(selected, contactID)
-				seen[contactID] = true
-			}
-			q := sqlcgen.New(tx)
-			for _, contactID := range selected {
-				person, err := getContact(ctx, q, ws, contactID)
-				if err != nil {
-					return err
-				}
-				if err := w.write(person.Card); err != nil {
-					return err
-				}
-			}
-			return nil
+		return contactExport(ctx, deps, "contacts", func(ctx context.Context, svc *contacts.Service, ws string, writeCard func(string) error) error {
+			return svc.ExportContactSelection(ctx, ws, in.Body.ContactIDs, writeCard)
 		})
 	})
 }
@@ -135,17 +84,15 @@ func (w *cardExportWriter) write(card string) error {
 	return err
 }
 
-func contactExport(ctx context.Context, deps Dependencies, name string, write func(context.Context, *sql.Tx, string, *cardExportWriter) error) (*huma.StreamResponse, error) {
-	p, store, err := contactsStore(ctx, deps)
+func contactExport(ctx context.Context, deps Dependencies, name string, write func(context.Context, *contacts.Service, string, func(string) error) error) (*huma.StreamResponse, error) {
+	svc, p, err := contactsService(ctx, deps)
 	if err != nil {
 		return nil, err
 	}
 	return &huma.StreamResponse{Body: func(hc huma.Context) {
 		r, w := humachi.Unwrap(hc)
 		out := &cardExportWriter{response: w, filename: name}
-		err := store.ReadTxSQL(r.Context(), func(ctx context.Context, tx *sql.Tx) error {
-			return write(ctx, tx, p.WorkspaceID, out)
-		})
+		err := write(r.Context(), svc, p.WorkspaceID, out.write)
 		switch {
 		case err == nil:
 			out.start() // Empty Address Books still produce a downloadable file.
@@ -161,22 +108,4 @@ func contactExport(ctx context.Context, deps Dependencies, name string, write fu
 			WriteProblem(w, r, problem)
 		}
 	}}, nil
-}
-
-func writeCardRows(ctx context.Context, tx *sql.Tx, w *cardExportWriter, query string, args ...any) error {
-	rows, err := tx.QueryContext(ctx, query, args...)
-	if err != nil {
-		return err
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var card string
-		if err := rows.Scan(&card); err != nil {
-			return err
-		}
-		if err := w.write(card); err != nil {
-			return err
-		}
-	}
-	return rows.Err()
 }

@@ -101,7 +101,7 @@ func registerCardConflictResolutions(api huma.API, deps Dependencies) {
 			}
 			target = collection.AddressBookID.String
 		}
-		if err := writableAddressBook(ctx, q, p.WorkspaceID, target); err != nil {
+		if err := contacts.WritableAddressBookTx(ctx, q, p.WorkspaceID, target); err != nil {
 			return nil, err
 		}
 		entry, err := contacts.InspectDAV(row.LocalIcal)
@@ -110,10 +110,14 @@ func registerCardConflictResolutions(api huma.API, deps Dependencies) {
 		}
 		contactID := id.MustNew(id.PrefixContact)
 		uid := contacts.NormalizeUID(contactID)
-		if err := ensureAvailableAddressObjectUID(ctx, q, p.WorkspaceID, target, uid); err != nil {
+		if err := contacts.EnsureAvailableAddressObjectUIDTx(ctx, q, p.WorkspaceID, target, uid); err != nil {
 			return nil, err
 		}
-		created, err := insertContactCard(ctx, deps, q, p.WorkspaceID, target, contactID, uid, "",
+		contactsSvc, err := requireContactsService(deps)
+		if err != nil {
+			return nil, err
+		}
+		created, err := contactsSvc.InsertContactTx(ctx, q, contacts.OriginImport(), p.WorkspaceID, target, contactID, uid, "",
 			contacts.RewriteImportCard(entry.Card, "urn:uuid:"+uid, nil))
 		if err != nil {
 			return nil, err

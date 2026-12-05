@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/tumbleweedlabs/outpost/internal/contacts"
 	"github.com/tumbleweedlabs/outpost/internal/dav"
 	"github.com/tumbleweedlabs/outpost/internal/db/sqlcgen"
 	"github.com/tumbleweedlabs/outpost/internal/id"
@@ -135,16 +136,13 @@ func (o davAddressObject) etag() string {
 // Group the ID names, so listings and GET agree without loading the card.
 func davAddressObjectETag(objectID string, version int64) string {
 	if strings.HasPrefix(objectID, string(id.PrefixContactGroup)+"_") {
-		return contactGroupETag(objectID, version)
+		return contacts.GroupETag(objectID, version)
 	}
-	return contactVersionETag(objectID, version)
+	return contacts.ContactETag(objectID, version)
 }
 
 func davCardName(objectID string, name sql.NullString) string {
-	if name.Valid {
-		return name.String
-	}
-	return objectID + ".vcf"
+	return contacts.DAVCardName(objectID, name)
 }
 
 // object returns the card at the request's member URL.
