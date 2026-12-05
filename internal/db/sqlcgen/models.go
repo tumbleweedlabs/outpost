@@ -893,13 +893,14 @@ type NoteLinkSource struct {
 }
 
 type NoteMetadatum struct {
-	WorkspaceID    string `json:"workspace_id"`
-	ItemID         string `json:"item_id"`
-	ContentVersion string `json:"content_version"`
-	Title          string `json:"title"`
-	Headings       string `json:"headings"`
-	Tags           string `json:"tags"`
-	Aliases        string `json:"aliases"`
+	WorkspaceID     string         `json:"workspace_id"`
+	ItemID          string         `json:"item_id"`
+	ContentVersion  string         `json:"content_version"`
+	Title           string         `json:"title"`
+	Headings        string         `json:"headings"`
+	Tags            string         `json:"tags"`
+	Aliases         string         `json:"aliases"`
+	PreviewMarkdown sql.NullString `json:"preview_markdown"`
 }
 
 type NotePin struct {

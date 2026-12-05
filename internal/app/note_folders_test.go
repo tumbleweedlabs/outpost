@@ -273,3 +273,199 @@ func TestWorkspaceS3NotesTree(t *testing.T) {
 		})
 	}
 }
+
+func TestWorkspaceS3NotesListPreviews(t *testing.T) {
+	t.Parallel()
+	const bucket = "notes-previews"
+	s3 := newFakeS3Server(t, s3TestAccessKey, s3TestSecretKey, s3TestRegion, bucket)
+	largeFrontmatter := "---\n" + strings.Repeat("meta: hidden-yaml-value\n", 150) + "---\n\n# BigFM\n\nBody after large frontmatter.\n"
+	s3.Put(bucket, "ws/Notes/Scanned.md", []byte("---\nprivate: secret\n---\n# Scanned\n\nScanned S3 body preview.\n"), time.Time{})
+	s3.Put(bucket, "ws/Notes/BigFM.md", []byte(largeFrontmatter), time.Time{})
+	s3.Put(bucket, "ws/Notes/Empty.md", []byte(""), time.Time{})
+
+	f := newIsolationFixture(t, testutil.WithS3HTTPClient(s3.Client()))
+	attachWorkspaceS3(t, f.ti, f.adminCookie, f.alice.ID, s3, bucket, "ws")
+	eventuallyDrive(t, "S3 note previews indexed", func() bool {
+		var indexed int
+		err := f.ti.DB.Reader().QueryRowContext(t.Context(),
+			`SELECT COUNT(*) FROM note_metadata WHERE workspace_id = ? AND preview_markdown IS NOT NULL`,
+			f.alice.WorkspaceID).Scan(&indexed)
+		return err == nil && indexed == 3
+	})
+
+	listPreviews := func() map[string]drive.ListedNote {
+		t.Helper()
+		resp, raw := driveGetAfterIndex(t, f.ti, f.aliceCookie, notesBasePath+"?preview=true")
+		assertAccountStatus(t, resp, raw, http.StatusOK, "")
+		out := map[string]drive.ListedNote{}
+		for _, item := range decodeIsolation[drive.NoteList](t, raw).Items {
+			out[item.Title] = item
+		}
+		return out
+	}
+
+	// Indexed S3 notes return previews directly from SQLite with zero S3 GET calls.
+	s3.ResetStats()
+	got := listPreviews()
+	if got := s3.GetCount(); got != 0 {
+		t.Fatalf("indexed S3 preview listing made %d S3 GET requests, want 0", got)
+	}
+	if !strings.Contains(got["Scanned"].PreviewMarkdown, "Scanned S3 body preview.") {
+		t.Fatalf("Scanned preview = %q", got["Scanned"].PreviewMarkdown)
+	}
+	if strings.Contains(got["Scanned"].PreviewMarkdown, "private: secret") {
+		t.Fatalf("Scanned preview leaked frontmatter: %q", got["Scanned"].PreviewMarkdown)
+	}
+	if !strings.Contains(got["BigFM"].PreviewMarkdown, "Body after large frontmatter.") ||
+		strings.Contains(got["BigFM"].PreviewMarkdown, "hidden-yaml-value") {
+		t.Fatalf("BigFM preview = %q", got["BigFM"].PreviewMarkdown)
+	}
+	if got["Empty"].PreviewMarkdown != "" {
+		t.Fatalf("Empty preview = %q, want empty", got["Empty"].PreviewMarkdown)
+	}
+
+	assertStoredPreview := func(itemID, wantSubstring string) {
+		t.Helper()
+		var stored string
+		if err := f.ti.DB.Reader().QueryRowContext(t.Context(),
+			`SELECT preview_markdown FROM note_metadata WHERE workspace_id = ? AND item_id = ?`,
+			f.alice.WorkspaceID, itemID).Scan(&stored); err != nil {
+			t.Fatalf("read stored preview_markdown for %s: %v", itemID, err)
+		}
+		if !strings.Contains(stored, wantSubstring) {
+			t.Fatalf("stored preview_markdown for %s = %q, want substring %q", itemID, stored, wantSubstring)
+		}
+	}
+
+	// Creating and saving a note on S3 immediately updates preview_markdown with zero S3 GETs on list.
+	created := createNoteHTTP(t, f, map[string]any{
+		"name":    "Created.md",
+		"content": "# Created\n\nInitial S3 body line.\n",
+	}, nil)
+	assertStoredPreview(created.ID, "Initial S3 body line.")
+	// Drain the eager upload thumbnail probe so S3 GET counts reflect ListNotes alone.
+	_, _ = f.ti.Instance.Drive().OpenThumbnail(t.Context(), f.alice.WorkspaceID, created.ID, false)
+	s3.ResetStats()
+	got = listPreviews()
+	if s3.GetCount() != 0 {
+		t.Fatalf("listing after S3 create made %d S3 GETs, want 0", s3.GetCount())
+	}
+	if !strings.Contains(got["Created"].PreviewMarkdown, "Initial S3 body line.") {
+		t.Fatalf("Created preview = %q", got["Created"].PreviewMarkdown)
+	}
+
+	saveHeaders := sameOriginHeaders(f.ti)
+	saveHeaders["If-Match"] = created.ETag
+	resp, raw := doJSONReq(t, f.ti, http.MethodPut, notesBasePath+"/"+created.ID,
+		map[string]string{"content": "# Created\n\nUpdated S3 preview line.\n"}, f.aliceCookie, saveHeaders)
+	assertAccountStatus(t, resp, raw, http.StatusOK, "")
+	assertStoredPreview(created.ID, "Updated S3 preview line.")
+	_, _ = f.ti.Instance.Drive().OpenThumbnail(t.Context(), f.alice.WorkspaceID, created.ID, false)
+	s3.ResetStats()
+	got = listPreviews()
+	if s3.GetCount() != 0 {
+		t.Fatalf("listing after S3 save made %d S3 GETs, want 0", s3.GetCount())
+	}
+	if !strings.Contains(got["Created"].PreviewMarkdown, "Updated S3 preview line.") {
+		t.Fatalf("Updated Created preview = %q", got["Created"].PreviewMarkdown)
+	}
+
+	// Unindexed S3 rows fall back to a bounded Range GET without failing the listing.
+	if _, err := f.ti.DB.Writer().ExecContext(t.Context(),
+		`UPDATE note_metadata SET preview_markdown = NULL WHERE workspace_id = ? AND item_id = ?`,
+		f.alice.WorkspaceID, created.ID); err != nil {
+		t.Fatal(err)
+	}
+	s3.ResetStats()
+	got = listPreviews()
+	if s3.GetCount() != 1 {
+		t.Fatalf("unindexed S3 fallback made %d S3 GETs, want 1", s3.GetCount())
+	}
+	if ranges := s3.RangeHeaders(); len(ranges) != 1 || !strings.HasPrefix(ranges[0], "bytes=0-") {
+		t.Fatalf("expected bounded Range header on S3 fallback, got %v", ranges)
+	}
+	if !strings.Contains(got["Created"].PreviewMarkdown, "Updated S3 preview line.") {
+		t.Fatalf("S3 fallback preview = %q", got["Created"].PreviewMarkdown)
+	}
+
+	// Read-only S3 workspace also returns indexed previews.
+	roServer := newFakeS3Server(t, s3TestAccessKey, s3TestSecretKey, s3TestRegion, bucket)
+	roServer.FailWrite(http.MethodPut, "*", http.StatusForbidden)
+	roServer.Put(bucket, "ro/Notes/ReadOnly.md", []byte("# ReadOnly\n\nRead-only S3 preview.\n"), time.Time{})
+	roFixture := newIsolationFixture(t, testutil.WithS3HTTPClient(roServer.Client()))
+	attachWorkspaceS3(t, roFixture.ti, roFixture.adminCookie, roFixture.alice.ID, roServer, bucket, "ro", true)
+	eventuallyDrive(t, "read-only S3 note preview indexed", func() bool {
+		var indexed int
+		err := roFixture.ti.DB.Reader().QueryRowContext(t.Context(),
+			`SELECT COUNT(*) FROM note_metadata WHERE workspace_id = ? AND preview_markdown IS NOT NULL`,
+			roFixture.alice.WorkspaceID).Scan(&indexed)
+		return err == nil && indexed == 1
+	})
+	roServer.ResetStats()
+	resp, raw = driveGetAfterIndex(t, roFixture.ti, roFixture.aliceCookie, notesBasePath+"?preview=true")
+	assertAccountStatus(t, resp, raw, http.StatusOK, "")
+	if roServer.GetCount() != 0 {
+		t.Fatalf("read-only S3 preview listing made %d S3 GETs, want 0", roServer.GetCount())
+	}
+	roItems := decodeIsolation[drive.NoteList](t, raw).Items
+	if len(roItems) != 1 || !strings.Contains(roItems[0].PreviewMarkdown, "Read-only S3 preview.") {
+		t.Fatalf("read-only S3 items = %+v", roItems)
+	}
+}
+
+func TestNotesPreviewUpgradeBackfillsExistingNotes(t *testing.T) {
+	t.Parallel()
+	const bucket = "notes-preview-upgrade"
+	s3 := newFakeS3Server(t, s3TestAccessKey, s3TestSecretKey, s3TestRegion, bucket)
+	s3.Put(bucket, "ws/Notes/Remote.md", []byte("---\ntags: [upgrade]\n---\n# Remote\n\nBackfilled S3 preview.\n"), time.Time{})
+
+	migrations := testutil.MigrationsBefore(t, "note_preview_markdown")
+	dataDir := t.TempDir()
+	f := newIsolationFixture(t, testutil.WithDataDir(dataDir), testutil.WithMigrationsFS(migrations), testutil.WithS3HTTPClient(s3.Client()))
+	localNote := createNoteHTTP(t, f, map[string]any{
+		"name":    "Local.md",
+		"content": "---\ntags: [local]\n---\n# Local\n\nBackfilled local preview.\n",
+	}, nil)
+	attachWorkspaceS3(t, f.ti, f.adminCookie, f.bob.ID, s3, bucket, "ws")
+	// Wait for the pre-migration note_metadata rows to be populated for both Workspaces.
+	eventuallyDrive(t, "pre-migration note_metadata rows", func() bool {
+		var metaCount int
+		err := f.ti.DB.Reader().QueryRowContext(t.Context(),
+			`SELECT COUNT(*) FROM note_metadata WHERE workspace_id IN (?, ?)`,
+			f.alice.WorkspaceID, f.bob.WorkspaceID).Scan(&metaCount)
+		return err == nil && metaCount == 2
+	})
+	if err := f.ti.Instance.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	upgraded := testutil.NewTestInstance(t, testutil.WithDataDir(dataDir), testutil.WithS3HTTPClient(s3.Client()))
+	// Startup reconciliation backfills preview_markdown for existing local and S3 notes.
+	eventuallyDrive(t, "upgraded preview_markdown backfill", func() bool {
+		var backfilled int
+		err := upgraded.DB.Reader().QueryRowContext(t.Context(),
+			`SELECT COUNT(*) FROM note_metadata WHERE workspace_id IN (?, ?) AND preview_markdown IS NOT NULL`,
+			f.alice.WorkspaceID, f.bob.WorkspaceID).Scan(&backfilled)
+		return err == nil && backfilled == 2
+	})
+
+	// Local note retains tag metadata and has preview_markdown backfilled in SQLite.
+	resp, raw := driveGetAfterIndex(t, upgraded, f.aliceCookie, notesBasePath+"?tag=local&preview=true")
+	assertAccountStatus(t, resp, raw, http.StatusOK, "")
+	localItems := decodeIsolation[drive.NoteList](t, raw).Items
+	if len(localItems) != 1 || localItems[0].ID != localNote.ID || !strings.Contains(localItems[0].PreviewMarkdown, "Backfilled local preview.") {
+		t.Fatalf("upgraded local items = %+v", localItems)
+	}
+
+	// S3 note retains tag metadata and serves its backfilled preview with zero S3 GETs.
+	s3.ResetStats()
+	resp, raw = driveGetAfterIndex(t, upgraded, f.bobCookie, notesBasePath+"?tag=upgrade&preview=true")
+	assertAccountStatus(t, resp, raw, http.StatusOK, "")
+	if s3.GetCount() != 0 {
+		t.Fatalf("upgraded S3 preview listing made %d S3 GETs, want 0", s3.GetCount())
+	}
+	s3Items := decodeIsolation[drive.NoteList](t, raw).Items
+	if len(s3Items) != 1 || !strings.Contains(s3Items[0].PreviewMarkdown, "Backfilled S3 preview.") {
+		t.Fatalf("upgraded S3 items = %+v", s3Items)
+	}
+}
