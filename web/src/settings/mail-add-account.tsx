@@ -4,9 +4,9 @@ import { type ChangeEvent, type RefObject, useId, useRef, useState } from 'react
 import { flushSync } from 'react-dom';
 import { ActionError, Field, SecretField, useAction, value } from '../account/controls';
 import { apiClient } from '../api/client';
+import { newIdempotencyKey } from '../api/idempotency';
 import { requireData } from '../api/result';
 import { Sheet } from '../components/ui/sheet';
-import { newIdempotencyKey } from '../notes/api';
 import {
   type MailAccount, type ProviderID, type ProviderPreset, type SecurityMode, accountColorPresets, defaultIMAPPort,
   defaultProviderPresets, defaultSMTPPort, mailAccountsKey, mailAccountsPath, mailAccountsTestPath, plural,

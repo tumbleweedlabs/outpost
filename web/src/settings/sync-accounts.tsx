@@ -4,12 +4,12 @@ import { createPortal } from 'react-dom';
 import { ChevronRight, Ellipsis, Plus } from 'lucide-react';
 import { ActionError, Field, SecretField, submit, useAction, value } from '../account/controls';
 import { apiClient } from '../api/client';
+import { newIdempotencyKey } from '../api/idempotency';
 import { APIError, checkResponse, requireData } from '../api/result';
 import type { components } from '../api/schema';
 import { IconButton } from '../components/ui/icon-button';
 import { Menu, MenuItem, MenuTrigger } from '../components/ui/menu';
 import { SwitchRow } from '../components/ui/switch-row';
-import { newIdempotencyKey } from '../notes/api';
 import '../calendar/calendar.css';
 import './settings.css';
 

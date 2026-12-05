@@ -8,7 +8,7 @@ import { useQuery } from '@tanstack/react-query';
 import { useEffect, useMemo, useSyncExternalStore } from 'react';
 import { useInstanceUsage, warningCounts } from '../admin/storage-usage';
 import { apiClient } from '../api/client';
-import { instanceQuery } from '../api/queries';
+import { instanceQuery, useCapabilities } from '../api/queries';
 import { requireData } from '../api/result';
 import type { components } from '../api/schema';
 import {
@@ -17,7 +17,6 @@ import {
   useUnacknowledgedCalendarReminders,
   type CalendarReminderEntry,
 } from '../calendar/reminder-toasts';
-import { useDriveCapabilities } from '../drive/uploads';
 import type { MailAccount } from '../mail/api';
 import { mailAccountsKey } from '../settings/mail';
 import { reconnectHash } from '../settings/mail-reconnect';
@@ -406,7 +405,7 @@ function useOptionalSyncConnections(userID: string, enabled: boolean) {
 }
 
 export function useWorkspaceNotifications(userID: string, isAdmin: boolean) {
-  const { data: capabilities } = useDriveCapabilities(userID);
+  const { data: capabilities } = useCapabilities(userID);
   const instance = useQuery({ ...instanceQuery, enabled: isAdmin });
   const workspaceStorage = useStorageUsage(userID);
   const adminStorage = useInstanceUsage(userID, isAdmin);

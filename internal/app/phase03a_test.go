@@ -2,11 +2,9 @@ package app_test
 
 import (
 	"bufio"
-	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
-	"io"
 	"net/http"
 	"strconv"
 	"strings"
@@ -22,6 +20,7 @@ import (
 	"github.com/tumbleweedlabs/outpost/internal/jobs"
 	wsync "github.com/tumbleweedlabs/outpost/internal/sync"
 	"github.com/tumbleweedlabs/outpost/internal/testutil"
+	"github.com/tumbleweedlabs/outpost/internal/testutil/apiclient"
 )
 
 type rawRequestBody struct {
@@ -38,90 +37,30 @@ func doJSONReq(
 	headers map[string]string,
 ) (*http.Response, []byte) {
 	t.Helper()
-
-	var bodyReader io.Reader
-	contentType := "application/json"
-	if payload != nil {
-		if raw, ok := payload.(rawRequestBody); ok {
-			bodyReader, contentType = bytes.NewReader(raw.bytes), raw.contentType
-		} else {
-			b, err := json.Marshal(payload)
-			if err != nil {
-				t.Fatalf("marshal payload for %s %s: %v", method, path, err)
-			}
-			bodyReader = bytes.NewReader(b)
+	switch raw := payload.(type) {
+	case rawRequestBody:
+		payload = apiclient.RawBody{ContentType: raw.contentType, Bytes: raw.bytes}
+	case *rawRequestBody:
+		if raw != nil {
+			payload = apiclient.RawBody{ContentType: raw.contentType, Bytes: raw.bytes}
 		}
 	}
-	req, err := http.NewRequest(method, ti.URL+path, bodyReader)
-	if err != nil {
-		t.Fatalf("NewRequest %s %s: %v", method, path, err)
-	}
-	if payload != nil {
-		req.Header.Set("Content-Type", contentType)
-	}
-	if cookie != nil {
-		req.AddCookie(cookie)
-	}
-	for k, v := range headers {
-		req.Header.Set(k, v)
-	}
-	resp, err := ti.Client.Do(req)
-	if err != nil {
-		t.Fatalf("%s %s: %v", method, path, err)
-	}
-	body, err := io.ReadAll(resp.Body)
-	_ = resp.Body.Close()
-	if err != nil {
-		t.Fatalf("read response %s %s: %v", method, path, err)
-	}
-	return resp, body
+	return apiclient.DoJSON(t, ti, method, path, payload, cookie, headers)
 }
 
 func findCookie(resp *http.Response, name string) *http.Cookie {
-	for _, c := range resp.Cookies() {
-		if c.Name == name {
-			return c
-		}
-	}
-	return nil
+	return apiclient.FindCookie(resp, name)
 }
 
 // sameOriginHeaders marks a request as sent by the Outpost web app. An
 // Instance with an HTTPS public URL only trusts that origin.
 func sameOriginHeaders(ti *testutil.TestInstance) map[string]string {
-	origin := ti.URL
-	if cfg := ti.Instance.Config(); cfg != nil && cfg.IsHTTPS() {
-		u := cfg.ParsedPublicURL()
-		origin = u.Scheme + "://" + u.Host
-	}
-	return map[string]string{
-		"Origin":         origin,
-		"Sec-Fetch-Site": "same-origin",
-	}
+	return apiclient.SameOriginHeaders(ti)
 }
 
 func setupAdminHTTP(t *testing.T, ti *testutil.TestInstance, email, username, password string) (httpapi.UserProfileResponse, *http.Cookie) {
 	t.Helper()
-	resp, body := doJSONReq(t, ti, http.MethodPost, "/api/v1/auth/setup", map[string]any{
-		"email":        email,
-		"username":     username,
-		"display_name": "Admin User",
-		"password":     password,
-	}, nil, nil)
-	if resp.StatusCode != http.StatusCreated {
-		t.Fatalf("POST /api/v1/auth/setup status = %d, want 201 (body=%s)", resp.StatusCode, string(body))
-	}
-	cookie := findCookie(resp, auth.SessionCookieName)
-	if cookie == nil || cookie.Value == "" {
-		t.Fatalf("expected %s cookie on setup response", auth.SessionCookieName)
-	}
-	var out struct {
-		User httpapi.UserProfileResponse `json:"user"`
-	}
-	if err := json.Unmarshal(body, &out); err != nil {
-		t.Fatalf("decode setup response: %v (%s)", err, string(body))
-	}
-	return out.User, cookie
+	return apiclient.SetupAdmin(t, ti, email, username, password)
 }
 
 func TestConcurrentFirstRunSetupProducesExactlyOneAdminAndDisablesSetup(t *testing.T) {

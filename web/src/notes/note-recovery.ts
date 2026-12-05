@@ -1,4 +1,5 @@
-import { newIdempotencyKey, type createNoteRequest, type NoteDocument } from './api';
+import { newIdempotencyKey } from '../api/idempotency';
+import type { createNoteRequest, NoteDocument } from './api';
 
 export type RecoveryAction = 'copy' | 'recreate';
 export type RecoveryAttempt = {
