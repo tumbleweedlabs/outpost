@@ -390,7 +390,8 @@ test('follows a provider Address Book as a read-only copy that Contacts can be c
   await page.goto('/contacts');
   await page.getByRole('button', { name: 'People · Read only' }).click();
   await expect(page.getByText('This Address Book is read only.')).toBeVisible();
-  await expect(page.getByRole('button', { name: 'New Contact' })).toHaveCount(0);
+  await expect(page.getByRole('main').getByRole('button', { name: 'New Contact' })).toHaveCount(0);
+  await expect(page.getByTestId('header-new-primary')).toBeDisabled();
   await expect(page.getByRole('button', { name: 'New Group' })).toHaveCount(0);
   await page.getByRole('checkbox', { name: 'Select Ada Lovelace' }).check();
   await expect(page.getByRole('toolbar', { name: 'Selected contacts' }).getByRole('button', { name: 'Move to address book' })).toHaveCount(0);
