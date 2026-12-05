@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest';
-import { compactTimeRange, eventRange, createCalendarClock, layoutDayStrips, layoutTimedEvents, scheduleEvents, stepDate, visibleDays, type CalendarEvent, type CalendarResource } from './dates';
+import { compactTimeRange, eventRange, createCalendarClock, layoutDayStrips, layoutTimedEvents, scheduleEvents, stepDate, todayForView, validateCalendarSearch, visibleDays, type CalendarEvent, type CalendarResource } from './dates';
 
 const calendar: CalendarResource = {
   id: 'personal', name: 'Personal', slug: 'personal', color: '#3b82f6', hidden: false, dav_exposed: true, read_only: false, order: 0, etag: '1',
@@ -39,6 +39,45 @@ it('shows three days from the chosen date and steps by three', () => {
   expect(visibleDays('2027-02-27', '3day', 'sunday')).toEqual(['2027-02-27', '2027-02-28', '2027-03-01']);
   expect(stepDate('2027-02-27', '3day', 1)).toBe('2027-03-02');
   expect(stepDate('2027-02-27', '3day', -1)).toBe('2027-02-24');
+});
+
+it('shows Monday through Friday in Work Week regardless of week start and steps by seven', () => {
+  const workWeek = ['2027-03-15', '2027-03-16', '2027-03-17', '2027-03-18', '2027-03-19'];
+  // Every weekday (Mon–Fri) resolves to the same Mon–Fri window under both Sunday and Monday week starts.
+  for (const day of workWeek) {
+    expect(visibleDays(day, 'work-week', 'sunday')).toEqual(workWeek);
+    expect(visibleDays(day, 'work-week', 'monday')).toEqual(workWeek);
+  }
+  // Stepping forward and backward moves 7 days to the adjacent Mon–Fri work week.
+  expect(stepDate('2027-03-17', 'work-week', 1)).toBe('2027-03-24');
+  expect(stepDate('2027-03-17', 'work-week', -1)).toBe('2027-03-10');
+  expect(visibleDays(stepDate('2027-03-17', 'work-week', 1), 'work-week', 'sunday')).toEqual([
+    '2027-03-22', '2027-03-23', '2027-03-24', '2027-03-25', '2027-03-26',
+  ]);
+  expect(visibleDays(stepDate('2027-03-17', 'work-week', -1), 'work-week', 'sunday')).toEqual([
+    '2027-03-08', '2027-03-09', '2027-03-10', '2027-03-11', '2027-03-12',
+  ]);
+  // Search param validation accepts work-week.
+  expect(validateCalendarSearch({ view: 'work-week', date: '2027-03-17' })).toEqual({
+    view: 'work-week', date: '2027-03-17',
+  });
+});
+
+it('advances weekend Today and weekend dates in Work Week to the upcoming Monday–Friday week', () => {
+  const upcoming = ['2027-03-15', '2027-03-16', '2027-03-17', '2027-03-18', '2027-03-19'];
+  // Saturday (2027-03-13) and Sunday (2027-03-14) both show the upcoming Mon–Fri work week.
+  expect(visibleDays('2027-03-13', 'work-week', 'sunday')).toEqual(upcoming);
+  expect(visibleDays('2027-03-13', 'work-week', 'monday')).toEqual(upcoming);
+  expect(visibleDays('2027-03-14', 'work-week', 'sunday')).toEqual(upcoming);
+  expect(visibleDays('2027-03-14', 'work-week', 'monday')).toEqual(upcoming);
+
+  // Clicking Today on Saturday or Sunday in Work Week lands on the upcoming Monday;
+  // weekdays keep today's exact date, and other views always keep today unchanged.
+  expect(todayForView('2027-03-13', 'work-week')).toBe('2027-03-15');
+  expect(todayForView('2027-03-14', 'work-week')).toBe('2027-03-15');
+  expect(todayForView('2027-03-17', 'work-week')).toBe('2027-03-17');
+  expect(todayForView('2027-03-13', 'week')).toBe('2027-03-13');
+  expect(todayForView('2027-03-14', 'day')).toBe('2027-03-14');
 });
 
 it('projects absolute times across DST while keeping floating times and dates unchanged', () => {

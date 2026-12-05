@@ -128,9 +128,6 @@
   .calendar-collection-row label > :last-child { overflow-wrap: anywhere; }
   .calendar-collection-row input { accent-color: var(--accent); }
   .calendar-swatch { @apply size-2.5 shrink-0 rounded-full; background: var(--calendar-color); border: 1px solid var(--border-hairline); }
-  .calendar-preferences { @apply text-sm; }
-  .calendar-preferences fieldset { @apply grid gap-3; }
-  .calendar-preferences .primary-button { justify-self: end; }
   /* A row's menu shows on hover or focus, and always where there is no hover. */
   .calendar-row-menu { opacity: 0; }
   .calendar-collection-row:is(:hover, :focus-within) .calendar-row-menu, .calendar-row-menu[data-popup-open] { opacity: 1; }
@@ -144,8 +141,7 @@
   }
   .calendar-menu-color[data-highlighted] { outline: 2px solid var(--accent-text); outline-offset: 2px; }
   .calendar-manage { @apply inline-flex items-center gap-1.5 self-start; }
-  .calendar-preferences label { @apply grid gap-0.5; }
-  .calendar-preferences select, .calendar-editor input:not([type="checkbox"], [type="radio"], [type="color"]), .calendar-editor select {
+  .calendar-editor input:not([type="checkbox"], [type="radio"], [type="color"]), .calendar-editor select {
     @apply min-w-0 max-w-full rounded px-2 py-1;
     border: 1px solid var(--border-hairline);
     background: var(--bg-subtle);
@@ -500,6 +496,18 @@
   }
   .calendar-month-button:hover, .calendar-view-menu:hover { background: var(--bg-subtle); }
   .calendar-view-menu { @apply inline-flex shrink-0 items-center gap-0.5 whitespace-nowrap ps-2 pe-1 text-xs; }
+  /* On narrow desktop/tablet frames, collapse the 5-button view switcher into the compact view dropdown. */
+  .calendar-view-dropdown { display: none; }
+  @media (width >= 768px) {
+    [data-pillar="calendar"] {
+      container: calendar-frame / inline-size;
+    }
+  }
+  @container calendar-frame (width < 64rem) {
+    .calendar-view-switcher { display: none; }
+    .calendar-view-dropdown { display: inline-flex; }
+    .calendar-search-field { min-inline-size: 5rem; }
+  }
   .calendar-sheet { @apply grid gap-4; }
   .calendar-sheet .calendar-mini { max-inline-size: 20rem; }
   .calendar-fab {

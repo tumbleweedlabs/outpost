@@ -1,4 +1,4 @@
-import { Bell, CalendarSync, HardDrive, Keyboard, Mail, NotebookPen, Shield, UserRound, type LucideIcon } from 'lucide-react';
+import { Bell, CalendarDays, CalendarSync, HardDrive, Keyboard, Mail, NotebookPen, Shield, UserRound, type LucideIcon } from 'lucide-react';
 
 /*
  * The User Settings sections, in the order the section list shows them, and
@@ -10,6 +10,7 @@ export type SettingsPath =
   | '/settings/profile'
   | '/settings/security'
   | '/settings/mail'
+  | '/settings/calendar'
   | '/settings/calendar-contacts'
   | '/settings/notes'
   | '/settings/notifications'
@@ -46,6 +47,8 @@ export const settingsGroups: { label: string; sections: SettingsSection[] }[] = 
     label: 'Apps',
     sections: [
       { id: 'mail', label: 'Mail', icon: Mail, to: '/settings/mail', keywords: ['email', 'accounts', 'imap', 'smtp'] },
+      { id: 'calendar', label: 'Calendar', icon: CalendarDays, to: '/settings/calendar',
+        keywords: ['week start', 'monday', 'sunday', 'time format', '24 hour', '12 hour', 'time zone', 'timezone', 'birthdays', 'preferences'] },
       { id: 'calendar-contacts', label: 'Calendar & Contacts', title: 'Calendar & contacts accounts', icon: CalendarSync,
         to: '/settings/calendar-contacts', keywords: ['sync', 'dav', 'caldav', 'carddav', 'google', 'icloud'] },
       { id: 'notes', label: 'Notes', icon: NotebookPen, to: '/settings/notes', keywords: ['note folders', 'attachments'] },
@@ -72,6 +75,10 @@ export const settingsControls: SettingsControl[] = [
   { id: 'add-mail-account', label: 'Add a mail account', section: 'mail', hash: 'add-mail-account', keywords: ['imap', 'smtp', 'gmail', 'outlook', 'pop3'] },
   { id: 'undo-send', label: 'Undo send', section: 'mail', hash: 'undo-send', keywords: ['undo send', 'send delay', 'unsend'] },
   { id: 'remote-images', label: 'Senders whose images always load', section: 'mail', hash: 'remote-images', keywords: ['images', 'remote content', 'pictures'] },
+  { id: 'calendar-week-start', label: 'Week starts on', section: 'calendar', hash: 'calendar-week-start', keywords: ['week start', 'monday', 'sunday', 'calendar'] },
+  { id: 'calendar-time-format', label: 'Time format', section: 'calendar', hash: 'calendar-time-format', keywords: ['12 hour', '24 hour', 'clock', 'time format', 'calendar'] },
+  { id: 'calendar-time-zone', label: 'Time zone', section: 'calendar', hash: 'calendar-time-zone', keywords: ['timezone', 'time zone', 'utc', 'calendar'] },
+  { id: 'calendar-birthdays', label: 'Show Birthdays calendar', section: 'calendar', hash: 'calendar-birthdays', keywords: ['birthdays', 'contacts', 'calendar'] },
   { id: 'dav-address', label: 'Use on other devices', section: 'calendar-contacts', hash: 'dav-address', keywords: ['caldav', 'carddav', 'dav', 'server address', 'iphone', 'thunderbird'] },
   { id: 'calendar-subscription', label: 'Subscribe to a calendar', section: 'calendar-contacts', hash: 'calendar-subscription', keywords: ['ics', 'ical', 'webcal', 'feed', 'subscription'] },
   { id: 'calendar-reminders', label: 'Calendar reminders', section: 'notifications', hash: 'calendar-reminders', keywords: ['reminders', 'desktop notifications'] },
