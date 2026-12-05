@@ -1,6 +1,6 @@
 import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { admin, expect, post, test } from './instance';
+import { admin, connectLocalBridgeMailAccount, expect, post, setPreferences, test } from './instance';
 
 async function seedCrossPillarBeacon(
   context: Parameters<typeof post>[0],
@@ -250,6 +250,158 @@ test.describe('Unified Workspace Header search on desktop', () => {
       await expect(scopeChip).toContainText(label);
       await searchInput.press('Escape');
     }
+  });
+
+  test('supports typed operator autocomplete, auto-scoping, and bidirectional Pillar filter chips', async ({ page, context, origin, dataDir, fakeMail }) => {
+    const root = join(dataDir, 'storage', 'users', 'drive-smoke');
+    await writeFile(join(root, 'Notes', 'Beacon Tag Note.md'), '# Beacon Tag Note\nTagged #alpha for operator search.\n');
+    await writeFile(join(root, 'Files', 'Reports', 'Beacon Spec.txt'), 'Beacon plain text specification.');
+    await writeFile(join(root, 'Files', 'Reports', 'Beacon Report.pdf'), 'pdf bytes');
+    await post(context, origin, '/auth/login', { identifier: admin.email, password: admin.password });
+    await post(context, origin, '/drive/rescan');
+    await setPreferences(context, origin, { mail_mark_read_delay: 'manual' });
+
+    await fakeMail.deliverMessage({
+      from: 'Samira Chen <samira@studio.example>',
+      subject: 'Beacon invoice from Samira',
+      body: 'Unread beacon invoice.',
+    });
+    await fakeMail.deliverMessage({
+      from: 'Devon Ortiz <devon@workshop.example>',
+      subject: 'Beacon schedule from Devon',
+      body: 'Flagged beacon schedule.',
+      flags: ['\\Seen', '\\Flagged'],
+    });
+    await connectLocalBridgeMailAccount(context, origin, fakeMail, { name: 'Personal' });
+
+    await page.goto('/drive');
+    await expect(page.getByRole('heading', { level: 1, name: 'Drive', exact: true })).toBeVisible();
+
+    const searchInput = page.getByTestId('header-search-input');
+    const dropdown = page.getByTestId('header-search-dropdown');
+    const scopeChip = page.getByTestId('header-search-scope');
+
+    // 1. Inline operator autocomplete + Mail auto-scoping while starting on Drive.
+    await page.keyboard.press('ControlOrMeta+k');
+    await expect(dropdown).toBeVisible();
+    await searchInput.fill('is:un');
+    const filtersGroup = dropdown.getByRole('group', { name: 'Filters', exact: true });
+    await expect(filtersGroup.getByRole('option', { name: /is:unread/ })).toBeVisible();
+    await filtersGroup.getByRole('option', { name: /is:unread/ }).click();
+
+    await expect(searchInput).toHaveValue('is:unread ');
+    await expect(searchInput).toBeFocused();
+    await expect(dropdown).toBeVisible();
+    // Auto-scoped to Email with zero noisy groups from other Pillars.
+    await expect(scopeChip).toContainText('In: Email');
+    await expect(dropdown.getByTestId('header-search-scope-mail')).toHaveAttribute('aria-pressed', 'true');
+    await expect(dropdown.getByRole('group', { name: 'Email', exact: true }).getByRole('option', { name: /Beacon invoice from Samira/ })).toBeVisible();
+    await expect(dropdown.getByRole('group', { name: /^(Drive|Notes|Contacts|Calendar)$/ })).toHaveCount(0);
+    await expect(dropdown.getByTestId('header-search-see-all-mail')).toBeVisible();
+
+    // Dismissing an auto-scoped chip removes the exclusive operator and restores unscoped search.
+    await scopeChip.click();
+    await expect(scopeChip).toHaveCount(0);
+    await expect(searchInput).toHaveValue('');
+
+    // Typing from:samira auto-scopes to Email and opens full Email results on Enter.
+    await searchInput.fill('from:samira');
+    await expect(scopeChip).toContainText('In: Email');
+    await expect(dropdown.getByTestId('header-search-see-all-mail')).toBeVisible();
+    await expect(dropdown.getByRole('group', { name: /^(Drive|Notes|Contacts|Calendar)$/ })).toHaveCount(0);
+    await searchInput.press('Enter');
+    await expect(dropdown).toHaveCount(0);
+
+    // 2. Email full results: active operator chip + clickable quick filter chips synced bidirectionally.
+    const listPane = page.getByTestId('mail-list-pane');
+    const mailResults = page.getByTestId('mail-search-results');
+    const mailQuickChips = page.getByTestId('mail-search-chips');
+    const mailActiveFilters = listPane.getByRole('list', { name: 'Filters in use' });
+
+    await expect(page).toHaveURL((url) => url.pathname === '/mail' && url.searchParams.get('q') === 'from:samira');
+    await expect(mailResults.getByRole('button', { name: /Beacon invoice from Samira/ })).toBeVisible();
+    await expect(mailResults.getByRole('button', { name: /Beacon schedule from Devon/ })).toHaveCount(0);
+    await expect(mailActiveFilters.getByRole('button', { name: 'Remove filter: From: samira' })).toBeVisible();
+
+    // Clicking a quick filter chip updates URL ?q=, chip pressed state, active filters, and results.
+    const unreadChip = mailQuickChips.getByRole('button', { name: 'Unread', exact: true });
+    await expect(unreadChip).toHaveAttribute('aria-pressed', 'false');
+    await unreadChip.click();
+    await expect(unreadChip).toHaveAttribute('aria-pressed', 'true');
+    await expect(page).toHaveURL((url) => url.searchParams.get('q') === 'from:samira is:unread');
+    await expect(mailActiveFilters.getByRole('button', { name: 'Remove filter: Unread' })).toBeVisible();
+    await unreadChip.click();
+    await expect(unreadChip).toHaveAttribute('aria-pressed', 'false');
+
+    // Editing the operator in the Workspace Header bar live-updates the chip and results.
+    await searchInput.fill('from:devon');
+    await expect(mailActiveFilters.getByRole('button', { name: 'Remove filter: From: devon' })).toBeVisible();
+    await expect(mailResults.getByRole('button', { name: /Beacon schedule from Devon/ })).toBeVisible();
+    await expect(mailResults.getByRole('button', { name: /Beacon invoice from Samira/ })).toHaveCount(0);
+
+    // Clicking the removable chip updates the header bar back to empty and exits search.
+    await mailActiveFilters.getByRole('button', { name: 'Remove filter: From: devon' }).click();
+    await expect(mailResults).toHaveCount(0);
+    await expect(searchInput).toHaveValue('');
+
+    // 3. Drive operator autocomplete (`type:p` -> `type:pdf`) + auto-scoping from Email + bidirectional Drive chips.
+    await page.keyboard.press('ControlOrMeta+k');
+    await searchInput.fill('beacon type:p');
+    await expect(filtersGroup.getByRole('option', { name: /type:pdf/ })).toBeVisible();
+    await searchInput.press('Tab');
+    await expect(searchInput).toHaveValue('beacon type:pdf ');
+    await expect(scopeChip).toContainText('In: Drive');
+    await expect(dropdown.getByRole('group', { name: 'Drive', exact: true }).getByRole('option', { name: /Beacon Report\.pdf/ })).toBeVisible();
+    await expect(dropdown.getByRole('group', { name: /^(Email|Notes|Contacts|Calendar)$/ })).toHaveCount(0);
+
+    await searchInput.press('Enter');
+    await expect(dropdown).toHaveCount(0);
+    await expect(page).toHaveURL((url) => url.pathname === '/drive' && url.searchParams.get('q') === 'beacon type:pdf');
+
+    const driveTable = page.getByRole('table', { name: 'Drive search results' });
+    const driveChips = page.getByTestId('drive-search-chips');
+    const pdfChip = driveChips.getByRole('button', { name: 'PDF', exact: true });
+    await expect(pdfChip).toHaveAttribute('aria-pressed', 'true');
+    await expect(driveTable.getByRole('rowheader', { name: 'Beacon Report.pdf' })).toBeVisible();
+    await expect(driveTable.getByRole('rowheader', { name: 'Beacon Spec.txt' })).toHaveCount(0);
+
+    // Clicking active PDF chip removes `type:pdf` from header search and widens results.
+    await pdfChip.click();
+    await expect(pdfChip).toHaveAttribute('aria-pressed', 'false');
+    await expect(searchInput).toHaveValue('beacon');
+    await expect(driveTable.getByRole('rowheader', { name: 'Beacon Report.pdf' })).toBeVisible();
+    await expect(driveTable.getByRole('rowheader', { name: 'Beacon Spec.txt' })).toBeVisible();
+
+    // Clicking PDF chip again adds `type:pdf` back into the Workspace Header search input.
+    await pdfChip.click();
+    await expect(pdfChip).toHaveAttribute('aria-pressed', 'true');
+    await expect(searchInput).toHaveValue('beacon type:pdf');
+    await expect(driveTable.getByRole('rowheader', { name: 'Beacon Spec.txt' })).toHaveCount(0);
+
+    // Typing `beacon ext:txt` in the header bar clears PDF chip and exposes removable `Ext: .txt` chip.
+    await searchInput.fill('beacon ext:txt');
+    await expect(pdfChip).toHaveAttribute('aria-pressed', 'false');
+    const extChip = driveChips.getByRole('button', { name: 'Remove filter: Ext: .txt' });
+    await expect(extChip).toBeVisible();
+    await expect(driveTable.getByRole('rowheader', { name: 'Beacon Spec.txt' })).toBeVisible();
+    await expect(driveTable.getByRole('rowheader', { name: 'Beacon Report.pdf' })).toHaveCount(0);
+
+    await extChip.click();
+    await expect(searchInput).toHaveValue('beacon');
+    await expect(driveTable.getByRole('rowheader', { name: 'Beacon Report.pdf' })).toBeVisible();
+
+    // 4. Notes `tag:` auto-scoping + removable chip synced with header bar.
+    await page.keyboard.press('ControlOrMeta+k');
+    await searchInput.fill('tag:alpha');
+    await expect(scopeChip).toContainText('In: Notes');
+    await expect(dropdown.getByRole('group', { name: 'Notes', exact: true }).getByRole('option', { name: /Beacon Tag Note/ })).toBeVisible();
+    await expect(dropdown.getByRole('group', { name: /^(Email|Drive|Contacts|Calendar)$/ })).toHaveCount(0);
+    await searchInput.press('Enter');
+    await expect(page).toHaveURL((url) => url.pathname === '/notes' && url.searchParams.get('q') === 'tag:alpha');
+    const notesTagChip = page.getByTestId('notes-search-chips').getByRole('button', { name: 'Remove filter: #alpha' });
+    await expect(notesTagChip).toBeVisible();
+    await notesTagChip.click();
+    await expect(searchInput).toHaveValue('');
   });
 });
 
