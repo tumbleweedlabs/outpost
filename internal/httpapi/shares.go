@@ -12,6 +12,7 @@ import (
 	"github.com/tumbleweedlabs/outpost/internal/auth"
 	"github.com/tumbleweedlabs/outpost/internal/authctx"
 	"github.com/tumbleweedlabs/outpost/internal/drive"
+	"github.com/tumbleweedlabs/outpost/internal/httpx"
 	"github.com/tumbleweedlabs/outpost/internal/logging"
 	"github.com/tumbleweedlabs/outpost/internal/pagination"
 	"github.com/tumbleweedlabs/outpost/internal/shares"
@@ -101,7 +102,11 @@ func registerShares(authedAPI huma.API, deps Dependencies) {
 		if err != nil {
 			return nil, err
 		}
-		link, err := svc.CreateTx(ctx, creationQueries(ctx), principal, shares.CreateInput{
+		q, err := httpx.CreationTx(ctx, deps.Logger)
+		if err != nil {
+			return nil, err
+		}
+		link, err := svc.CreateTx(ctx, q, principal, shares.CreateInput{
 			ItemID:    input.Body.ItemID,
 			Label:     input.Body.Label,
 			Password:  input.Body.Password,

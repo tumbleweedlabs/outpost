@@ -16,6 +16,7 @@ import (
 	"github.com/tumbleweedlabs/outpost/internal/authctx"
 	"github.com/tumbleweedlabs/outpost/internal/db"
 	"github.com/tumbleweedlabs/outpost/internal/db/sqlcgen"
+	"github.com/tumbleweedlabs/outpost/internal/httpx"
 	"github.com/tumbleweedlabs/outpost/internal/id"
 	"github.com/tumbleweedlabs/outpost/internal/jobs"
 	"github.com/tumbleweedlabs/outpost/internal/logging"
@@ -270,9 +271,9 @@ func registerAdminJobs(_ chi.Router, api, adminAPI, _ huma.API, deps Dependencie
 		if !ok || principal == nil {
 			return nil, NewProblem(http.StatusUnauthorized, "unauthenticated", "authentication required")
 		}
-		q := creationQueries(ctx)
-		if q == nil {
-			return nil, internalAdminJobsError(ctx, deps.Logger, "missing retry transaction", errors.New("creationQueries returned nil"))
+		q, err := httpx.CreationTx(ctx, deps.Logger)
+		if err != nil {
+			return nil, err
 		}
 
 		retried, err := mgr.RetryJobTx(ctx, q, input.ID)
@@ -340,9 +341,9 @@ func registerAdminJobs(_ chi.Router, api, adminAPI, _ huma.API, deps Dependencie
 		if !ok || principal == nil {
 			return nil, NewProblem(http.StatusUnauthorized, "unauthenticated", "authentication required")
 		}
-		q := creationQueries(ctx)
-		if q == nil {
-			return nil, internalAdminJobsError(ctx, deps.Logger, "missing search reindex transaction", errors.New("creationQueries returned nil"))
+		q, err := httpx.CreationTx(ctx, deps.Logger)
+		if err != nil {
+			return nil, err
 		}
 
 		queued, pillar, err := search.EnqueueReindexTx(ctx, mgr, q, input.Body.Pillar)

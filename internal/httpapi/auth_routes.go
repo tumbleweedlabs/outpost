@@ -15,6 +15,7 @@ import (
 	"github.com/tumbleweedlabs/outpost/internal/authctx"
 	"github.com/tumbleweedlabs/outpost/internal/clock"
 	"github.com/tumbleweedlabs/outpost/internal/config"
+	"github.com/tumbleweedlabs/outpost/internal/httpx"
 	"github.com/tumbleweedlabs/outpost/internal/logging"
 	"github.com/tumbleweedlabs/outpost/internal/pagination"
 )
@@ -702,13 +703,7 @@ func registerAuthRoutes(api huma.API, authedAPI huma.API, stepUpAPI huma.API, de
 }
 
 func requirePrincipal(ctx context.Context) (*authctx.Principal, error) {
-	principal, ok := authctx.FromContext(ctx)
-	if !ok || principal == nil {
-		p := NewProblem(http.StatusUnauthorized, "unauthenticated", "authentication required")
-		p.RequestID = logging.RequestIDFromContext(ctx)
-		return nil, p
-	}
-	return principal, nil
+	return httpx.RequirePrincipal(ctx)
 }
 
 func pickAndValidateNext(queryNext, bodyNext string) (string, error) {

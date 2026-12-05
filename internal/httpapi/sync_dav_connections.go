@@ -15,6 +15,7 @@ import (
 	"github.com/tumbleweedlabs/outpost/internal/authctx"
 	"github.com/tumbleweedlabs/outpost/internal/db"
 	"github.com/tumbleweedlabs/outpost/internal/db/sqlcgen"
+	"github.com/tumbleweedlabs/outpost/internal/httpx"
 	"github.com/tumbleweedlabs/outpost/internal/id"
 	"github.com/tumbleweedlabs/outpost/internal/outbound"
 	"github.com/tumbleweedlabs/outpost/internal/providersync"
@@ -210,7 +211,10 @@ func registerDAVConnections(api huma.API, deps Dependencies) {
 		if err != nil {
 			return nil, err
 		}
-		q := creationQueries(ctx)
+		q, err := httpx.CreationTx(ctx, deps.Logger)
+		if err != nil {
+			return nil, err
+		}
 		body := in.Body
 		account, err := readDAVAccount(ctx, deps, q, p.WorkspaceID, p.UserID, davAccountInput{
 			Provider: body.Provider, ServerURL: body.ServerURL, Username: body.Username, Password: body.Password, OAuthGrantID: body.OAuthGrantID,
