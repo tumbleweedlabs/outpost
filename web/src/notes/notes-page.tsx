@@ -15,7 +15,7 @@ import { showToast } from '../components/ui/toast';
 import { isIndexing, useListing } from '../drive/listing';
 import { canTransferTo } from '../drive/transfer';
 import { useDriveUploads } from '../drive/uploads';
-import { registerCreateHandlers, useCreateRegistry } from '../shell/create-actions';
+import { registerCreateHandlers, useCreateRegistry, type CreateActionSeed } from '../shell/create-actions';
 import { PillarBar, PillarBarLead, PillarLayout } from '../shell/pillar-frame';
 import { pillars } from '../shell/pillars';
 import { useShellState } from '../shell/state';
@@ -69,6 +69,7 @@ export function NotesPage({ userID, search }: { userID: string; search: NoteSear
   const [pickerOpen, setPickerOpen] = useState(false);
   const [templateParent, setTemplateParent] = useState<string>();
   const [newFolderOpen, setNewFolderOpen] = useState(false);
+  const [newFolderSeed, setNewFolderSeed] = useState('');
   const draggedNote = useRef<ListedNote>(null);
 
   const foldersQuery = useNoteFolderStatus(userID);
@@ -212,12 +213,23 @@ export function NotesPage({ userID, search }: { userID: string; search: NoteSear
 
   // Notes made with New note, until each is opened and then left: one left
   // empty goes to Trash. `seen` waits for it to open, so a second New note
-  // made before the first one opened does not discard the first.
+  // made before the first one opened does not discard the first. Notes given
+  // an explicit title (via `create:note <title>`) are kept even if empty.
   const fresh = useRef<{ id: string; name: string; seen: boolean }[]>([]);
   const createNote = useMutation({
-    mutationFn: (parentID: string) => createNoteRequest({ parentID, idempotencyKey: newIdempotencyKey() }),
-    onSuccess: (created) => {
-      fresh.current = [...fresh.current, { id: created.id, name: created.name, seen: false }];
+    mutationFn: ({ parentID, title }: { parentID: string; title?: string }) => {
+      const trimmed = title?.trim();
+      return createNoteRequest({
+        parentID,
+        name: trimmed ? toMarkdownFilename(trimmed) : undefined,
+        autoNumber: Boolean(trimmed),
+        idempotencyKey: newIdempotencyKey(),
+      });
+    },
+    onSuccess: (created, variables) => {
+      if (!variables.title?.trim()) {
+        fresh.current = [...fresh.current, { id: created.id, name: created.name, seen: false }];
+      }
       setFocusTitleID(created.id);
       void refresh();
       void navigate({
@@ -226,25 +238,36 @@ export function NotesPage({ userID, search }: { userID: string; search: NoteSear
         search: { in: search.in === 'deleted' ? undefined : search.in },
       });
     },
+    onError: (reason) => {
+      showToast({
+        message: 'Could not create the note.',
+        detail: reason instanceof Error ? reason.message : undefined,
+        tone: 'error',
+      });
+    },
   });
 
   const noteTargetParent = createParent ?? root;
   const folderTargetParent = folderParent ?? root;
 
   const notesCreateRef = useRef({
-    newNote: () => {},
-    newFolder: () => {},
+    newNote: (_seed?: CreateActionSeed) => {},
+    newFolder: (_seed?: CreateActionSeed) => {},
     today: () => {},
     fromTemplate: () => {},
   });
   notesCreateRef.current = {
-    newNote: () => {
+    newNote: (seed?: CreateActionSeed) => {
       if (canWrite && noteTargetParent && !createNote.isPending && !indexing) {
-        createNote.mutate(noteTargetParent.id);
+        const title = seed?.title?.trim();
+        createNote.mutate({ parentID: noteTargetParent.id, title: title || undefined });
       }
     },
-    newFolder: () => {
-      if (canWrite && folderTargetParent && !indexing) setNewFolderOpen(true);
+    newFolder: (seed?: CreateActionSeed) => {
+      if (canWrite && folderTargetParent && !indexing) {
+        setNewFolderSeed(seed?.title?.trim() ?? '');
+        setNewFolderOpen(true);
+      }
     },
     today: () => {
       if ((canWrite || readOnly) && root && !today.isPending && !indexing) {
@@ -259,8 +282,8 @@ export function NotesPage({ userID, search }: { userID: string; search: NoteSear
     },
   };
   useEffect(() => registerCreateHandlers({
-    'notes.newNote': () => notesCreateRef.current.newNote(),
-    'notes.newFolder': () => notesCreateRef.current.newFolder(),
+    'notes.newNote': (seed) => notesCreateRef.current.newNote(seed),
+    'notes.newFolder': (seed) => notesCreateRef.current.newFolder(seed),
     'notes.today': () => notesCreateRef.current.today(),
     'notes.fromTemplate': () => notesCreateRef.current.fromTemplate(),
   }), []);
@@ -283,10 +306,10 @@ export function NotesPage({ userID, search }: { userID: string; search: NoteSear
     if (!pendingCreate || !foldersQuery.isSuccess) return;
     if (pendingCreate.action === 'notes.newNote') {
       useCreateRegistry.getState().clearPendingCreate(pendingCreate.id);
-      notesCreateRef.current.newNote();
+      notesCreateRef.current.newNote(pendingCreate.seed);
     } else if (pendingCreate.action === 'notes.newFolder') {
       useCreateRegistry.getState().clearPendingCreate(pendingCreate.id);
-      notesCreateRef.current.newFolder();
+      notesCreateRef.current.newFolder(pendingCreate.seed);
     } else if (pendingCreate.action === 'notes.today') {
       useCreateRegistry.getState().clearPendingCreate(pendingCreate.id);
       notesCreateRef.current.today();
@@ -297,7 +320,9 @@ export function NotesPage({ userID, search }: { userID: string; search: NoteSear
   }, [pendingCreate, foldersQuery.isSuccess]);
 
   useShortcuts((action) => {
-    if (action === 'notes.new' && canWrite && createParent && !createNote.isPending) createNote.mutate(createParent.id);
+    if (action === 'notes.new' && canWrite && createParent && !createNote.isPending) {
+      createNote.mutate({ parentID: createParent.id });
+    }
   }, Boolean(moving) || Boolean(templateParent) || newFolderOpen, noteShortcuts);
 
   const pin = useMutation({
@@ -705,7 +730,7 @@ export function NotesPage({ userID, search }: { userID: string; search: NoteSear
                 ) : noNotes ? (
                   <EmptyState icon={SquarePen} message="No notes yet" detail="Write the first one."
                     action={canWrite && createParent && <button type="button" className="primary-button"
-                      disabled={createNote.isPending} onClick={() => createNote.mutate(createParent.id)}>New note</button>} />
+                      disabled={createNote.isPending} onClick={() => createNote.mutate({ parentID: createParent.id })}>New note</button>} />
                 ) : (
                   <EmptyState icon={BookOpen} message={empty ? 'Workspace Notes folder unavailable' : 'Select a note'}
                     detail={empty ? 'Open standalone Markdown in Drive.' : undefined} />
@@ -718,9 +743,14 @@ export function NotesPage({ userID, search }: { userID: string; search: NoteSear
       {newFolderOpen && folderTargetParent && (
         <NotesNewFolderDialog
           parent={folderTargetParent}
-          close={() => setNewFolderOpen(false)}
+          initialName={newFolderSeed}
+          close={() => {
+            setNewFolderOpen(false);
+            setNewFolderSeed('');
+          }}
           onCreated={(created) => {
             setNewFolderOpen(false);
+            setNewFolderSeed('');
             void refresh();
             setOpenFolders((previous) => ({ ...previous, [folderTargetParent.id]: true }));
             showView(created.id);
@@ -742,14 +772,15 @@ export function NotesPage({ userID, search }: { userID: string; search: NoteSear
   );
 }
 
-function NotesNewFolderDialog({ parent, close, onCreated }: {
+function NotesNewFolderDialog({ parent, initialName = '', close, onCreated }: {
   parent: NoteFolder;
+  initialName?: string;
   close: () => void;
   onCreated: (folder: NoteFolder) => void;
 }) {
   const inputRef = useRef<HTMLInputElement>(null);
   const fieldID = useId();
-  const [name, setName] = useState('');
+  const [name, setName] = useState(initialName);
   const create = useMutation({
     mutationFn: async (value: string) => requireData(await apiClient.POST('/api/v1/drive/items/folders', {
       body: { name: value, parent_id: parent.id },
