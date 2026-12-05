@@ -14,6 +14,7 @@ import (
 
 	"github.com/tumbleweedlabs/outpost/internal/config"
 	"github.com/tumbleweedlabs/outpost/internal/db/sqlcgen"
+	"github.com/tumbleweedlabs/outpost/internal/httpx"
 	"github.com/tumbleweedlabs/outpost/internal/id"
 	"github.com/tumbleweedlabs/outpost/internal/outbound"
 	"github.com/tumbleweedlabs/outpost/internal/pagination"
@@ -221,7 +222,10 @@ func registerCalendarSubscriptionSetup(api huma.API, deps Dependencies) {
 		if err != nil {
 			return nil, calendarError(ctx, deps, err)
 		}
-		q := creationQueries(ctx)
+		q, err := httpx.CreationTx(ctx, deps.Logger)
+		if err != nil {
+			return nil, err
+		}
 		cipher, err := deps.Crypto().EncryptWithExistingUserDEK(ctx, p.UserID, connectionID, feedURLPurpose, []byte(source.String()))
 		if err != nil {
 			return nil, calendarError(ctx, deps, err)

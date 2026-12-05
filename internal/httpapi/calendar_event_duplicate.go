@@ -8,6 +8,7 @@ import (
 
 	"github.com/tumbleweedlabs/outpost/internal/calendar"
 	"github.com/tumbleweedlabs/outpost/internal/db/sqlcgen"
+	"github.com/tumbleweedlabs/outpost/internal/httpx"
 	"github.com/tumbleweedlabs/outpost/internal/id"
 )
 
@@ -26,7 +27,10 @@ func registerCalendarEventDuplicate(api huma.API, deps Dependencies) {
 		if err != nil {
 			return nil, err
 		}
-		q := creationQueries(ctx)
+		q, err := httpx.CreationTx(ctx, deps.Logger)
+		if err != nil {
+			return nil, err
+		}
 		source, err := q.GetCalendarEvent(ctx, sqlcgen.GetCalendarEventParams{WorkspaceID: p.WorkspaceID, ID: in.ID})
 		if err != nil {
 			return nil, calendarError(ctx, deps, err)

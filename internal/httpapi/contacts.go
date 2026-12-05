@@ -15,6 +15,7 @@ import (
 	"github.com/tumbleweedlabs/outpost/internal/contacts"
 	"github.com/tumbleweedlabs/outpost/internal/db"
 	"github.com/tumbleweedlabs/outpost/internal/db/sqlcgen"
+	"github.com/tumbleweedlabs/outpost/internal/httpx"
 	"github.com/tumbleweedlabs/outpost/internal/id"
 	"github.com/tumbleweedlabs/outpost/internal/pagination"
 	wsync "github.com/tumbleweedlabs/outpost/internal/sync"
@@ -119,7 +120,10 @@ func registerContacts(api huma.API, deps Dependencies) {
 			return nil, NewProblem(422, "invalid_address_book_name", "Enter an Address Book name")
 		}
 		bookID := id.MustNew(id.PrefixAddressBook)
-		q := creationQueries(ctx)
+		q, err := httpx.CreationTx(ctx, deps.Logger)
+		if err != nil {
+			return nil, err
+		}
 		row, err := createAddressBook(ctx, q, p.WorkspaceID, bookID, name)
 		if err != nil {
 			return nil, err
@@ -169,7 +173,10 @@ func registerContacts(api huma.API, deps Dependencies) {
 		if err != nil {
 			return nil, err
 		}
-		q := creationQueries(ctx)
+		q, err := httpx.CreationTx(ctx, deps.Logger)
+		if err != nil {
+			return nil, err
+		}
 		if err := writableAddressBook(ctx, q, p.WorkspaceID, in.ID); err != nil {
 			return nil, err
 		}
