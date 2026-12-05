@@ -1,4 +1,18 @@
 import { admin, expect, post, test } from './instance';
+import type { BrowserContext } from '@playwright/test';
+
+// Every new Workspace starts with one Address Book, and Contacts opens on it.
+// A scenario that calls it something else renames it, as its User may.
+async function startingAddressBook(context: BrowserContext, origin: string, name: string) {
+  const listed = await context.request.get(origin + '/api/v1/address-books');
+  await expect(listed).toBeOK();
+  const [book] = (await listed.json() as { items: { id: string; slug: string }[] }).items;
+  if (!book) throw new Error('the Workspace has no starting Address Book');
+  await expect(await context.request.patch(origin + '/api/v1/address-books/' + book.id, {
+    headers: { Origin: origin }, data: { name },
+  })).toBeOK();
+  return book;
+}
 
 test('creates, reads, edits and deletes a local Contact', async ({ page }) => {
   await page.goto('/setup');
@@ -169,7 +183,7 @@ test('crops, replaces, and removes a Contact photo', async ({ page, context, ori
 
 test('reloads a stale Contact before saving or deleting it', async ({ page, context, origin }) => {
   await post(context, origin, '/auth/setup', admin);
-  const book = await post<{ id: string }>(context, origin, '/address-books', { name: 'Friends' });
+  const book = await startingAddressBook(context, origin, 'Friends');
   const contact = await post<{ id: string }>(context, origin, '/address-books/' + book.id + '/contacts', {
     first_name: 'Ada', last_name: 'Lovelace',
   });
@@ -243,7 +257,7 @@ test('creates nickname-only and company-only Contacts with labeled dates', async
 
 test('manages Contact Groups from the sidebar and Contact card', async ({ page, context, origin }) => {
   await post(context, origin, '/auth/setup', admin);
-  const book = await post<{ id: string }>(context, origin, '/address-books', { name: 'Personal' });
+  const book = await startingAddressBook(context, origin, 'Personal');
   const work = await post<{ id: string }>(context, origin, '/address-books', { name: 'Work' });
   for (const first_name of ['Ada', 'Lin', 'Grace']) {
     await post(context, origin, '/address-books/' + book.id + '/contacts', { first_name });
@@ -308,7 +322,7 @@ test('manages Contact Groups from the sidebar and Contact card', async ({ page, 
 
 test('moves and deletes selected Contacts with conditional writes', async ({ page, context, origin }) => {
   await post(context, origin, '/auth/setup', admin);
-  const source = await post<{ id: string }>(context, origin, '/address-books', { name: 'Personal' });
+  const source = await startingAddressBook(context, origin, 'Personal');
   await post(context, origin, '/address-books', { name: 'Work' });
   const cards = '/address-books/' + source.id + '/contacts';
   const ada = await post<{ id: string; etag: string }>(context, origin, cards, { first_name: 'Ada' });
@@ -375,6 +389,9 @@ test('previews and imports vCards into a new Address Book and exports Contacts',
   await page.getByRole('button', { name: 'More contact actions' }).click();
   await page.getByRole('menuitem', { name: 'Import vCard' }).click();
   const dialog = page.getByRole('dialog', { name: 'Import vCard' });
+  // The Workspace's starting Address Book is offered first; this import makes its own.
+  await expect(dialog.getByLabel('Import into Address Book')).toHaveValue(/^abk_/);
+  await dialog.getByLabel('Import into Address Book').selectOption({ label: 'Create a new Address Book' });
   await dialog.getByLabel('New Address Book name').fill('Imported Friends');
   const card = 'BEGIN:VCARD\r\nVERSION:3.0\r\nFN:Ada Lovelace\r\nN:Lovelace;Ada;;;\r\nUID:ada\r\nitem1.EMAIL:ada@example.test\r\nitem1.X-ABLABEL:Personal\r\nEND:VCARD\r\n';
   const group = 'BEGIN:VCARD\r\nVERSION:3.0\r\nFN:Friends\r\nUID:friends\r\nX-ADDRESSBOOKSERVER-KIND:group\r\nX-ADDRESSBOOKSERVER-MEMBER:ada\r\nEND:VCARD\r\n';
@@ -430,7 +447,7 @@ test('previews and imports vCards into a new Address Book and exports Contacts',
 
 test('searches Contacts in place and opens a card from the Command Palette', async ({ page, context, origin }) => {
   await post(context, origin, '/auth/setup', admin);
-  const home = await post<{ id: string }>(context, origin, '/address-books', { name: 'Personal' });
+  const home = await startingAddressBook(context, origin, 'Personal');
   const work = await post<{ id: string }>(context, origin, '/address-books', { name: 'Work' });
   const ada = await post<{ id: string }>(context, origin, '/address-books/' + home.id + '/contacts', {
     first_name: 'Áda', last_name: 'Quartz', organization: 'Analytical Engines',
@@ -528,7 +545,7 @@ test('searches Contacts in place and opens a card from the Command Palette', asy
 
 test('merges selected Contacts only after choosing a survivor and confirming', async ({ page, context, origin }) => {
   await post(context, origin, '/auth/setup', admin);
-  const book = await post<{ id: string }>(context, origin, '/address-books', { name: 'Personal' });
+  const book = await startingAddressBook(context, origin, 'Personal');
   const path = '/address-books/' + book.id + '/contacts';
   const copy = await post<{ id: string }>(context, origin, path, {
     first_name: 'Ada', last_name: 'Copy',
@@ -627,7 +644,7 @@ test('merges selected Contacts only after choosing a survivor and confirming', a
 
 test('keeps Address Book actions in the sidebar menu and scrolls only the panes', async ({ page, context, origin }) => {
   await post(context, origin, '/auth/setup', admin);
-  const book = await post<{ id: string }>(context, origin, '/address-books', { name: 'Friends' });
+  const book = await startingAddressBook(context, origin, 'Friends');
   await post(context, origin, '/address-books', { name: 'Old club' });
   for (let i = 0; i < 40; i++) {
     await post(context, origin, '/address-books/' + book.id + '/contacts', { first_name: 'Person', last_name: String(i).padStart(2, '0') });
@@ -681,7 +698,7 @@ test('keeps Address Book actions in the sidebar menu and scrolls only the panes'
 
 test('lists Contacts with a second line, letter headers and checkboxes only when wanted', async ({ page, context, origin }) => {
   await post(context, origin, '/auth/setup', admin);
-  const book = await post<{ id: string }>(context, origin, '/address-books', { name: 'Friends' });
+  const book = await startingAddressBook(context, origin, 'Friends');
   const add = (body: object) => post(context, origin, '/address-books/' + book.id + '/contacts', body);
   await add({ first_name: 'Sam', last_name: 'Lee', organization: 'Acme' });
   await add({ first_name: 'Sam', last_name: 'Lee', details: [{ line: -1, kind: 'EMAIL', label: '', value: 'sam@example.test' }] });
@@ -764,7 +781,7 @@ test('lists Contacts with a second line, letter headers and checkboxes only when
 
 test('shows a Contact card with quick actions, links and copy buttons', async ({ page, context, origin }) => {
   await post(context, origin, '/auth/setup', admin);
-  const book = await post<{ id: string }>(context, origin, '/address-books', { name: 'Friends' });
+  const book = await startingAddressBook(context, origin, 'Friends');
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.goto('/contacts');
   // An empty book offers both ways in.
@@ -817,7 +834,7 @@ test('shows a Contact card with quick actions, links and copy buttons', async ({
 
 test('adds a Contact with a short form that grows as you type', async ({ page, context, origin }) => {
   await post(context, origin, '/auth/setup', admin);
-  const book = await post<{ id: string }>(context, origin, '/address-books', { name: 'Friends' });
+  const book = await startingAddressBook(context, origin, 'Friends');
   await post(context, origin, '/address-books/' + book.id + '/contacts', { first_name: 'Ada', last_name: 'Lovelace' });
   for (const [width, height] of [[1440, 900], [390, 844]] as const) {
     await page.setViewportSize({ width, height });
@@ -881,7 +898,7 @@ test('adds a Contact with a short form that grows as you type', async ({ page, c
 
 test('deletes a Contact at once and Undo brings it back untouched', async ({ page, context, origin }) => {
   await post(context, origin, '/auth/setup', admin);
-  const book = await post<{ id: string }>(context, origin, '/address-books', { name: 'Friends' });
+  const book = await startingAddressBook(context, origin, 'Friends');
   const ada = await post<{ id: string }>(context, origin, '/address-books/' + book.id + '/contacts', { first_name: 'Ada', last_name: 'Lovelace' });
   await post(context, origin, '/address-books/' + book.id + '/contacts', { first_name: 'Grace', last_name: 'Hopper' });
   const group = await post<{ id: string; etag: string }>(context, origin, '/address-books/' + book.id + '/groups', { name: 'Neighbors' });
@@ -960,7 +977,7 @@ test('deletes a Contact at once and Undo brings it back untouched', async ({ pag
 
 test('filters the Contact list in place as you type, without blanking it', async ({ page, context, origin }) => {
   await post(context, origin, '/auth/setup', admin);
-  const book = await post<{ id: string }>(context, origin, '/address-books', { name: 'Friends' });
+  const book = await startingAddressBook(context, origin, 'Friends');
   await post(context, origin, '/address-books/' + book.id + '/contacts', {
     first_name: 'Hedy', last_name: 'Lamarr',
     details: [{ line: -1, kind: 'TEL', label: 'mobile', value: '+1 (212) 555-0147' }],
@@ -1022,7 +1039,7 @@ test('filters the Contact list in place as you type, without blanking it', async
 
 test('tidies many Contacts from the selection bar and the keyboard', async ({ page, context, origin }) => {
   await post(context, origin, '/auth/setup', admin);
-  const book = await post<{ id: string }>(context, origin, '/address-books', { name: 'Friends' });
+  const book = await startingAddressBook(context, origin, 'Friends');
   for (const [first_name, last_name] of [['Ada', 'Lovelace'], ['Alan', 'Turing'], ['Grace', 'Hopper'], ['Hedy', 'Lamarr'], ['Katherine', 'Johnson'], ['Linus', 'Torvalds']]) {
     await post(context, origin, '/address-books/' + book.id + '/contacts', { first_name, last_name });
   }
@@ -1092,7 +1109,7 @@ test('tidies many Contacts from the selection bar and the keyboard', async ({ pa
 
 test('fills a phone with the Contact list and opens each card full screen', async ({ page, context, origin }) => {
   await post(context, origin, '/auth/setup', admin);
-  const book = await post<{ id: string }>(context, origin, '/address-books', { name: 'Friends' });
+  const book = await startingAddressBook(context, origin, 'Friends');
   await post(context, origin, '/address-books', { name: 'Work' });
   await post(context, origin, '/address-books/' + book.id + '/contacts', {
     first_name: 'Aaron', last_name: 'Quick', details: [
@@ -1214,7 +1231,7 @@ test('fills a phone with the Contact list and opens each card full screen', asyn
 
 test('groups card fields by type and keeps matching addresses apart in search', async ({ page, context, origin }) => {
   await post(context, origin, '/auth/setup', admin);
-  const book = await post<{ id: string }>(context, origin, '/address-books', { name: 'Friends' });
+  const book = await startingAddressBook(context, origin, 'Friends');
   await post(context, origin, '/address-books/' + book.id + '/contacts', {
     first_name: 'Ada', last_name: 'Lovelace', details: [
       { line: -1, kind: 'EMAIL', label: 'Home', value: 'ada@home.test' },

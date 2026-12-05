@@ -31,6 +31,9 @@ test('previews a Calendar import, resolves matching UIDs and downloads raw iCale
   await page.keyboard.press('Enter');
   await expect(dialog.getByLabel('iCalendar file')).toBeFocused();
   await dialog.getByLabel('iCalendar file').setInputFiles(file);
+  // The Workspace's starting Calendar is offered first; this import makes its own.
+  await expect(dialog.getByLabel('Destination calendar').locator('option')).toHaveText(['Calendar', 'Create a local calendar']);
+  await dialog.getByLabel('Destination calendar').selectOption({ label: 'Create a local calendar' });
   await dialog.getByLabel('New calendar name').fill('Workshops');
   await dialog.getByRole('button', { name: 'Preview import' }).click();
   await expect(dialog.getByText('1 event or series · 2 event components')).toBeVisible();
@@ -89,6 +92,7 @@ test('previews a Calendar import, resolves matching UIDs and downloads raw iCale
   await dialog.getByLabel('iCalendar file').setInputFiles({
     ...file, buffer: Buffer.from(calendarBytes.replace('Imported workshop', 'Updated workshop')),
   });
+  await dialog.getByLabel('Destination calendar').selectOption({ label: 'Workshops' });
   await dialog.getByRole('button', { name: 'Preview import' }).click();
   await dialog.getByLabel('Matching events').selectOption({ label: 'Update existing' });
   await importEvents.click();
@@ -100,6 +104,7 @@ test('previews a Calendar import, resolves matching UIDs and downloads raw iCale
 
   await openImport();
   await dialog.getByLabel('iCalendar file').setInputFiles(file);
+  await dialog.getByLabel('Destination calendar').selectOption({ label: 'Workshops' });
   await dialog.getByRole('button', { name: 'Preview import' }).click();
   await dialog.getByLabel('Matching events').selectOption({ label: 'Import as duplicates' });
   await importEvents.click();
