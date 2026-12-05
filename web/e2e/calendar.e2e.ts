@@ -1390,14 +1390,14 @@ test.describe('on a phone', () => {
     await page.goto('/calendar?view=day&date=2027-01-05');
     await expect(page.getByRole('heading', { name: /, Day$/ })).toBeAttached();
 
-    // The grid fills down to the tab bar, and the New event button floats over it.
+    // The grid fills down to the tab bar, and New event sits in the Workspace Header.
     const tabs = (await page.locator('.rail-pillars').boundingBox())!;
     const grid = (await page.locator('.calendar-time-scroll').boundingBox())!;
     expect(Math.abs(grid.y + grid.height - tabs.y)).toBeLessThan(2);
     const add = page.getByRole('button', { name: 'New event', exact: true });
     const addBox = (await add.boundingBox())!;
-    expect(addBox.y + addBox.height).toBeLessThanOrEqual(tabs.y);
-    expect(addBox.y).toBeGreaterThan(grid.y);
+    expect(addBox.y).toBeGreaterThanOrEqual(0);
+    expect(addBox.y + addBox.height).toBeLessThanOrEqual(grid.y);
     expect(addBox.x + addBox.width).toBeLessThanOrEqual(390);
 
     // It opens the short create sheet at the next round hour, one hour long.
@@ -1494,15 +1494,15 @@ test.describe('on a phone', () => {
     await expect(title).toHaveCSS('white-space', 'nowrap');
     expect(await standup.evaluate((card) => card.scrollHeight <= card.clientHeight + 1)).toBe(true);
     await expect(page.locator('.calendar-hour-label').getByText('9 AM', { exact: true })).toHaveCount(1);
-    // Scrolled to the end, the last hour sits clear of the floating New event button,
+    // Scrolled to the end, the last hour sits clear of the bottom tab bar,
     // and the day runs to the right edge.
     const scroller = page.locator('.calendar-time-scroll');
     await scroller.evaluate((element) => { element.scrollTop = element.scrollHeight; });
     const lastHour = page.locator('.calendar-hour-label').last();
     await expect.poll(async () => {
       const hour = (await lastHour.boundingBox())!;
-      const add = (await page.getByRole('button', { name: 'New event', exact: true }).boundingBox())!;
-      return hour.y + 56 <= add.y;
+      const tabs = (await page.locator('.rail-pillars').boundingBox())!;
+      return hour.y + hour.height <= tabs.y;
     }).toBe(true);
     const column = (await page.locator('.calendar-time-column').last().boundingBox())!;
     expect(Math.round(column.x + column.width)).toBeGreaterThanOrEqual(389);
@@ -1547,17 +1547,20 @@ test('uses one aligned 44px Pillar bar with tooltips and a quiet bottom-of-sideb
   expect(Math.round(barBox.height)).toBe(44);
   expect(Math.abs(barBox.y - frameBox.y)).toBeLessThanOrEqual(1);
 
-  // Compact 30-32px desktop buttons share the single bar row.
+  // Compact 30-32px desktop buttons share the single bar row, with New event in the Workspace Header.
   const prevBtn = bar.getByRole('button', { name: 'Previous period', exact: true });
   const todayBtn = bar.getByRole('button', { name: 'Today', exact: true });
   const nextBtn = bar.getByRole('button', { name: 'Next period', exact: true });
-  const newBtn = bar.getByRole('button', { name: 'New event', exact: true });
-  for (const btn of [prevBtn, todayBtn, nextBtn, newBtn]) {
+  const newBtn = page.getByRole('button', { name: 'New event', exact: true });
+  for (const btn of [prevBtn, todayBtn, nextBtn]) {
     const box = (await btn.boundingBox())!;
     expect(box.height).toBeGreaterThanOrEqual(30);
     expect(box.height).toBeLessThanOrEqual(32);
     expect(Math.abs((box.y + box.height / 2) - (barBox.y + barBox.height / 2))).toBeLessThanOrEqual(2);
   }
+  const newBtnBox = (await newBtn.boundingBox())!;
+  expect(newBtnBox.height).toBeGreaterThanOrEqual(30);
+  expect(newBtnBox.height).toBeLessThanOrEqual(32);
 
   // Hover-and-focus tooltips show labels and existing shortcut badges.
   const tip = (text: string) => page.locator('.ui-tooltip').filter({ hasText: text });
@@ -1566,7 +1569,7 @@ test('uses one aligned 44px Pillar bar with tooltips and a quiet bottom-of-sideb
   await expect(tip('Today').locator('kbd')).toHaveText('T');
   await newBtn.hover();
   await expect(tip('New event')).toBeVisible();
-  await expect(tip('New event').locator('kbd')).toHaveText('N');
+  await expect(tip('New event').locator('kbd')).toHaveText('C');
   await page.keyboard.press('Tab');
   await prevBtn.focus();
   await expect(tip('Previous period')).toBeVisible();

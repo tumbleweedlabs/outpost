@@ -238,10 +238,8 @@
   .drive-trash-table .drive-item-name { overflow-wrap: anywhere; }
   .drive-trash-table .drive-item-name svg { flex-shrink: 0; }
   .drive-trash-actions { @apply flex flex-wrap gap-2; }
-  /* One row inside the ~44px Pillar bar: create or selection actions on the left, view and filter controls on the right. */
+  /* One row inside the ~44px Pillar bar: selection actions on the left, view and filter controls on the right. */
   .drive-toolbar { @apply flex min-w-0 flex-1 items-center gap-2; }
-  .drive-create { @apply flex flex-none items-center gap-1.5; }
-  .drive-create :is(.secondary-button, .primary-button) { @apply inline-flex items-center gap-1.5 font-medium; }
   .drive-selection { @apply gap-1; }
   .drive-selection-count { @apply flex-none px-1; }
   .drive-toolbar-end { @apply ms-auto flex flex-none items-center gap-0.5; }
