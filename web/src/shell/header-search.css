@@ -136,6 +136,13 @@
     font-weight: 500;
   }
 
+  .header-search-item[data-kind="operator"] .header-search-item-text > bdi:first-child {
+    font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+    font-size: 0.8125rem;
+    font-weight: 500;
+    color: var(--accent-text);
+  }
+
   .header-search-results {
     @apply min-h-0 flex-1 overflow-y-auto p-1.5;
   }

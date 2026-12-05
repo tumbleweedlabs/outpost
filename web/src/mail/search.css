@@ -63,6 +63,43 @@
     outline-offset: 1px;
   }
 
+  .mail-search-chips {
+    @apply flex flex-wrap items-center gap-1.5 px-3.5 py-2;
+    border-block-end: 1px solid var(--border-hairline);
+  }
+
+  .mail-search-chip {
+    @apply inline-flex min-h-7 cursor-pointer items-center rounded-full px-2.5 py-0.5 text-xs font-medium;
+    background: var(--bg-subtle);
+    border: 1px solid var(--border-hairline);
+    color: var(--text-secondary);
+  }
+
+  .mail-search-chip:hover {
+    background: var(--bg-hover);
+    color: var(--text-primary);
+  }
+
+  .mail-search-chip[aria-pressed="true"] {
+    background: var(--selection-bg);
+    border-color: var(--accent-text);
+    color: var(--accent-text);
+    font-weight: 600;
+  }
+
+  .mail-search-chip:focus-visible {
+    outline: 2px solid var(--accent-text);
+    outline-offset: 1px;
+  }
+
+  @media (pointer: coarse) {
+    .mail-filter-chip,
+    .mail-search-chip {
+      min-block-size: 2.25rem;
+      padding-inline: 0.75rem;
+    }
+  }
+
   .mail-search-count {
     @apply px-4 py-2 text-xs;
     color: var(--text-muted);
