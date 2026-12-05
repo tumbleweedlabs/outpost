@@ -191,7 +191,8 @@ func TestDAVExposureConnectedCollectionsHTTP(t *testing.T) {
 	bob.put(t, peoplePath+"bob-probe.vcf", appleCard(zoeUID, "Probe"), map[string]string{"If-None-Match": "*"}, 404)
 	bob.call(t, http.MethodDelete, people[adaUID].Href, "", map[string]string{"If-Match": "*"}, 404)
 	bob.call(t, "REPORT", peoplePath, cardSyncReport("", cardSyncProps, ""), nil, 404)
-	if got := davChildren(t, bob.davFixtureClient, bob.contacts); slices.Contains(got, peoplePath) || len(got) != 0 {
+	// His home holds the Address Book his own Workspace started with, and no other.
+	if got := davChildren(t, bob.davFixtureClient, bob.contacts); !slices.Equal(got, []string{bob.contacts + "contacts/"}) {
 		t.Fatalf("Bob's home lists another Workspace's Address Book: %v", got)
 	}
 
@@ -405,8 +406,9 @@ func TestDAVExposureForwardUpgradeHTTP(t *testing.T) {
 		t.Fatalf("upgraded books: %+v", books)
 	}
 	cards := newCardDAVClient(t, f, f.aliceCookie, "")
-	if got := davChildren(t, cards.davFixtureClient, cards.contacts); !slices.Equal(got, []string{cards.contacts + "local/"}) {
-		t.Fatalf("native CardDAV after the upgrade should list only the local book: %v", got)
+	// The local books are the one the Workspace started with and "Local".
+	if got := davChildren(t, cards.davFixtureClient, cards.contacts); !slices.Equal(got, []string{cards.contacts + "contacts/", cards.contacts + "local/"}) {
+		t.Fatalf("native CardDAV after the upgrade should list only the local books: %v", got)
 	}
 	cards.call(t, "PROPFIND", cards.contacts+"mirror/", "", map[string]string{"Depth": "0"}, 404)
 	listed := listConnections(t, f, f.aliceCookie)

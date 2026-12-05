@@ -388,6 +388,23 @@ func (q *Queries) MoveContact(ctx context.Context, arg MoveContactParams) (Conta
 	return i, err
 }
 
+const provisionDefaultAddressBook = `-- name: ProvisionDefaultAddressBook :exec
+INSERT INTO address_books (id, workspace_id, slug, name) VALUES (?, ?, 'contacts', 'Contacts')
+`
+
+type ProvisionDefaultAddressBookParams struct {
+	ID          string `json:"id"`
+	WorkspaceID string `json:"workspace_id"`
+}
+
+// The Address Book a new Workspace starts with. It names only the columns
+// the table was created with; the rest take their defaults: writable and
+// offered to CardDAV.
+func (q *Queries) ProvisionDefaultAddressBook(ctx context.Context, arg ProvisionDefaultAddressBookParams) error {
+	_, err := q.db.ExecContext(ctx, provisionDefaultAddressBook, arg.ID, arg.WorkspaceID)
+	return err
+}
+
 const updateContact = `-- name: UpdateContact :one
 UPDATE contacts SET first_name = ?, last_name = ?, organization = ?, card = ?, version = version + 1
 WHERE workspace_id = ? AND id = ? RETURNING id, workspace_id, address_book_id, first_name, last_name, organization, card, version, uid, dav_name, sort_first, sort_last

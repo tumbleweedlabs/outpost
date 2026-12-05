@@ -160,7 +160,9 @@ test('emails a Contact, a Contact Group in Bcc, and Calendar attendees from the 
 
 test('shows recent mail with a Contact on the card, each opening in Mail', async ({ page, context, origin, fakeMail }) => {
   await post(context, origin, '/auth/setup', admin);
-  const friends = await post<Item>(context, origin, '/address-books', { name: 'Friends' });
+  // Contacts opens on the Address Book the Workspace starts with.
+  const books = await (await context.request.get(origin + '/api/v1/address-books')).json() as { items: Item[] };
+  const friends = books.items[0]!;
   // A second, malformed email is left out of the search rather than
   // searched as words.
   const quinn = await post<Item>(context, origin, `/address-books/${friends.id}/contacts`, {

@@ -1,14 +1,17 @@
 package seed_test
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/tumbleweedlabs/outpost/internal/app"
 	"github.com/tumbleweedlabs/outpost/internal/db"
+	"github.com/tumbleweedlabs/outpost/internal/db/sqlcgen"
 	"github.com/tumbleweedlabs/outpost/internal/fts"
 	"github.com/tumbleweedlabs/outpost/internal/mail/fakemail"
 	"github.com/tumbleweedlabs/outpost/internal/seed"
@@ -60,8 +63,9 @@ func TestRunSmallSeedAllPillars(t *testing.T) {
 	if c.NotesFTSRows != 10 {
 		t.Errorf("NotesFTSRows = %d, want 10", c.NotesFTSRows)
 	}
-	if c.Calendars != 3 {
-		t.Errorf("Calendars = %d, want 3", c.Calendars)
+	// The Calendar every new Workspace starts with, and the seed's three.
+	if c.Calendars != 4 {
+		t.Errorf("Calendars = %d, want 4", c.Calendars)
 	}
 	if c.CalendarEvents != 12 {
 		t.Errorf("CalendarEvents = %d, want 12", c.CalendarEvents)
@@ -69,8 +73,9 @@ func TestRunSmallSeedAllPillars(t *testing.T) {
 	if c.CalendarFTS < 12 {
 		t.Errorf("CalendarFTS = %d, want >= 12", c.CalendarFTS)
 	}
-	if c.AddressBooks != 2 {
-		t.Errorf("AddressBooks = %d, want 2", c.AddressBooks)
+	// The Address Book every new Workspace starts with, and the seed's two.
+	if c.AddressBooks != 3 {
+		t.Errorf("AddressBooks = %d, want 3", c.AddressBooks)
 	}
 	if c.ContactGroups == 0 {
 		t.Errorf("ContactGroups = 0, want > 0")
@@ -306,5 +311,62 @@ func TestRunRejectsInvalidOptions(t *testing.T) {
 	opts.MailLocalCopyWindow = "7d"
 	if _, err := seed.Run(t.Context(), opts); err == nil {
 		t.Fatal("expected error for invalid MailLocalCopyWindow")
+	}
+}
+
+// TestRunRefusesWorkspaceWithCollectionsItsUserMade: the starting Calendar and
+// Address Book do not stop a seed, but one the User added does. The seed
+// reuses a collection whose address matches its own, so it would fill a real
+// "Work" Calendar or Address Book with demo data.
+func TestRunRefusesWorkspaceWithCollectionsItsUserMade(t *testing.T) {
+	t.Parallel()
+	fastArgon := app.TestArgon2Params()
+	for _, tc := range []struct {
+		name, wantInError string
+		add               func(ctx context.Context, q *sqlcgen.Queries, workspaceID string) error
+	}{
+		{"Calendar", "calendars", func(ctx context.Context, q *sqlcgen.Queries, workspaceID string) error {
+			_, err := q.CreateCalendar(ctx, sqlcgen.CreateCalendarParams{ID: "cal_user_made", WorkspaceID: workspaceID, Slug: "work", Name: "Work", Color: "#16a34a"})
+			return err
+		}},
+		{"Address Book", "address books", func(ctx context.Context, q *sqlcgen.Queries, workspaceID string) error {
+			_, err := q.CreateAddressBook(ctx, sqlcgen.CreateAddressBookParams{ID: "abk_user_made", WorkspaceID: workspaceID, Slug: "work", Name: "Work"})
+			return err
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			opts := seed.DefaultOptions()
+			opts.DataDir = t.TempDir()
+			opts.Emails, opts.Files, opts.Notes, opts.Events, opts.Contacts = 0, 0, 0, 0, 0
+			opts.Argon2Params = &fastArgon
+
+			// A seed of nothing makes the account, which starts with one
+			// Calendar and one Address Book, and seeding it again is allowed.
+			first, err := seed.Run(t.Context(), opts)
+			if err != nil {
+				t.Fatalf("seed.Run on a new Instance: %v", err)
+			}
+			if _, err := seed.Run(t.Context(), opts); err != nil {
+				t.Fatalf("seed.Run on a Workspace holding only its starting collections: %v", err)
+			}
+
+			store, err := db.Open(t.Context(), db.OpenOptions{DataDir: opts.DataDir})
+			if err != nil {
+				t.Fatalf("db.Open: %v", err)
+			}
+			err = store.WriteTx(t.Context(), func(ctx context.Context, q *sqlcgen.Queries) error {
+				return tc.add(ctx, q, first.WorkspaceID)
+			})
+			if closeErr := store.Close(); err != nil || closeErr != nil {
+				t.Fatalf("add the %s: %v, close: %v", tc.name, err, closeErr)
+			}
+
+			opts.Events, opts.Contacts = 3, 3
+			_, err = seed.Run(t.Context(), opts)
+			if err == nil || !strings.Contains(err.Error(), tc.wantInError) {
+				t.Fatalf("seed.Run beside the %s its User made: got %v, want a refusal naming %s", tc.name, err, tc.wantInError)
+			}
+		})
 	}
 }
