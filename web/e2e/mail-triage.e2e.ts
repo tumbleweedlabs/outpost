@@ -174,31 +174,27 @@ test('marks spam and not spam from the reader, and offers Delete forever only in
   await rows.filter({ hasText: 'You won a canoe' }).click();
   await expect(openRow).toContainText('You won a canoe');
   const actions = readingPane.getByRole('toolbar', { name: 'Message actions' });
-  const more = actions.getByRole('button', { name: 'More actions' });
-  const menu = page.getByRole('menu');
-  // One row: Archive, Trash, Move | Snooze, Flag, Mark read | More.
+  // Wide reader: every available action fits inline in priority order with no overflow menu.
   await expect(actions.getByRole('button', { name: 'Archive' })).toBeVisible();
   await expect(actions.getByRole('button', { name: 'Move to folder' })).toBeVisible();
+  await expect(actions.getByRole('button', { name: 'Spam', exact: true })).toBeVisible();
+  await expect(actions.getByRole('button', { name: 'Print', exact: true })).toBeVisible();
+  await expect(actions.getByRole('button', { name: 'View source', exact: true })).toBeVisible();
   await expect(actions.getByRole('button', { name: 'Delete forever' })).toHaveCount(0);
   await expect(actions.getByRole('button', { name: 'Not spam' })).toHaveCount(0);
-  await more.click();
-  await expect(menu.getByRole('menuitem', { name: 'Delete forever' })).toHaveCount(0);
-  await expect(menu.getByRole('menuitem', { name: 'View source' })).toBeVisible();
-  await expect(menu.getByRole('menuitem', { name: 'Print' })).toBeVisible();
+  await expect(actions.getByRole('button', { name: 'More actions' })).toHaveCount(0);
 
   // Spam from the reader moves it out and opens the next message.
-  await menu.getByRole('menuitem', { name: 'Spam', exact: true }).click();
+  await actions.getByRole('button', { name: 'Spam', exact: true }).click();
   await expect(listPane.locator('.mail-message-row', { hasText: 'You won a canoe' })).toHaveCount(0);
   await expect(openRow).toContainText('Trail map');
 
   await accountNav.getByRole('button', { name: /^(Junk|Spam)\b/ }).click();
   await expect(rows).toHaveCount(1);
   await rows.first().click();
-  // In Spam, Not spam takes Archive's place and Delete forever is under More.
+  // In Spam, Not spam takes Archive's place and Delete forever is offered inline when wide.
   await expect(actions.getByRole('button', { name: 'Archive' })).toHaveCount(0);
-  await more.click();
-  await expect(menu.getByRole('menuitem', { name: 'Delete forever' })).toBeVisible();
-  await page.keyboard.press('Escape');
+  await expect(actions.getByRole('button', { name: 'Delete forever', exact: true })).toBeVisible();
 
   // Not spam puts it back in the Inbox.
   await actions.getByRole('button', { name: 'Not spam' }).click();
