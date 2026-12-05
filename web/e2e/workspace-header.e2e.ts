@@ -1,0 +1,209 @@
+import { admin, expect, openUserMenu, post, regularUser, test } from './instance';
+
+// The Workspace Header: one 48px bar across the top of the window, above the
+// Navigation Rail, with the User menu at its right end.
+
+test.describe('with Drive available', () => {
+  test.use({ driveSeed: admin });
+
+  test('the header spans the window above the rail and stays there while the page scrolls', async ({ page, context, origin }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await post(context, origin, '/auth/login', { identifier: admin.email, password: admin.password });
+    await page.goto('/drive');
+    const header = page.getByTestId('workspace-header');
+    const rail = page.getByTestId('navigation-rail');
+    await expect(header).toBeVisible();
+    await expect(header).toHaveRole('banner');
+
+    // One bar, edge to edge, with the rail starting right under it.
+    const pageWidth = await page.evaluate(() => document.documentElement.clientWidth);
+    expect(await header.boundingBox()).toEqual({ x: 0, y: 0, width: pageWidth, height: 48 });
+    expect(await rail.boundingBox()).toMatchObject({ x: 0, y: 48 });
+    const railColour = await rail.evaluate((element) => getComputedStyle(element).backgroundColor);
+    await expect(header).toHaveCSS('background-color', railColour);
+
+    // Mark on the left, search in the middle, the User menu at the right end.
+    const mark = (await header.locator('.brand-mark').boundingBox())!;
+    const search = (await header.getByRole('button', { name: 'Search and commands' }).boundingBox())!;
+    const userMenu = (await header.getByRole('button', { name: 'User menu' }).boundingBox())!;
+    expect(mark.x + mark.width).toBeLessThan(search.x);
+    expect(search.x + search.width).toBeLessThan(userMenu.x);
+    expect(Math.abs(search.x + search.width / 2 - pageWidth / 2)).toBeLessThanOrEqual(1);
+    expect(pageWidth - (userMenu.x + userMenu.width)).toBeLessThanOrEqual(16);
+    // + New and notifications have their places, in that order, before the User menu.
+    expect(await header.locator('.workspace-header-actions > [data-testid]')
+      .evaluateAll((slots) => slots.map((slot) => slot.getAttribute('data-testid'))))
+      .toEqual(['header-new-slot', 'header-notifications-slot', 'profile-menu']);
+
+    // Search opens from the header.
+    await header.getByRole('button', { name: 'Search and commands' }).click();
+    await expect(page.getByRole('dialog', { name: 'Search and commands' })).toBeVisible();
+    await page.keyboard.press('Escape');
+
+    // A long page scrolls under the header; the header and the rail stay put.
+    await page.goto('/settings/shortcuts');
+    await expect(page.getByRole('heading', { level: 1, name: 'Keyboard shortcuts' })).toBeVisible();
+    await page.mouse.move(720, 500);
+    await page.mouse.wheel(0, 600);
+    await expect.poll(() => page.evaluate(() => window.scrollY)).toBeGreaterThan(200);
+    expect(await header.boundingBox()).toMatchObject({ x: 0, y: 0, height: 48 });
+    expect(await rail.boundingBox()).toMatchObject({ x: 0, y: 48 });
+  });
+
+  test('the User menu holds Settings, Admin, activity, shortcuts and Sign out, and rings the avatar in Settings and Admin', async ({ page, context, browser, origin }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await post(context, origin, '/auth/login', { identifier: admin.email, password: admin.password });
+    await post(context, origin, '/admin/users', { ...regularUser, display_name: 'Samira Patel' });
+    await page.goto('/drive');
+    const trigger = page.getByRole('button', { name: 'User menu', exact: true });
+    const avatar = trigger.locator('.user-avatar');
+    await expect(trigger).toHaveAttribute('data-testid', 'profile-menu');
+    await expect(avatar).toHaveCSS('box-shadow', 'none');
+
+    let menu = await openUserMenu(page);
+    await expect(menu.getByRole('menuitem')).toHaveText([/^\s*User Settings/, /^\s*Admin$/, /^\s*Activity & uploads$/, /^\s*Keyboard shortcuts/, /^\s*Sign out$/]);
+    await expect(menu.getByTestId('user-menu-account')).toContainText(admin.email);
+    // Each item is one line, its shortcut beside its name.
+    await expect(menu.getByRole('menuitem', { name: 'User Settings' }).locator('kbd')).toHaveText(['G', 'S']);
+    expect((await menu.getByRole('menuitem', { name: 'User Settings' }).boundingBox())!.height)
+      .toBe((await menu.getByRole('menuitem', { name: 'Sign out' }).boundingBox())!.height);
+    // It drops down from the avatar, inside the window.
+    const popup = (await menu.boundingBox())!;
+    expect(popup.y).toBeGreaterThanOrEqual(48);
+    expect(popup.x + popup.width).toBeLessThanOrEqual(1440);
+
+    // The avatar wears a ring in User Settings and in Admin, the places the menu leads to.
+    await menu.getByRole('menuitem', { name: 'User Settings' }).click();
+    await expect(page).toHaveURL(/\/settings/);
+    await expect(menu).toHaveCount(0);
+    await expect(avatar).not.toHaveCSS('box-shadow', 'none');
+    menu = await openUserMenu(page);
+    await expect(menu.getByTestId('admin-nav')).toHaveText(/Admin/);
+    await menu.getByTestId('admin-nav').click();
+    await expect(page).toHaveURL(/\/admin/);
+    await expect(avatar).not.toHaveCSS('box-shadow', 'none');
+    await page.getByTestId('nav-calendar').click();
+    await expect(page).toHaveURL(/\/calendar/);
+    await expect(avatar).toHaveCSS('box-shadow', 'none');
+
+    menu = await openUserMenu(page);
+    await menu.getByRole('menuitem', { name: 'Keyboard shortcuts' }).click();
+    await expect(page.getByRole('dialog', { name: 'Keyboard shortcuts' })).toBeVisible();
+    await page.keyboard.press('Escape');
+
+    // Someone who is not an Admin: their own initials and name, and no Admin item.
+    const userContext = await browser.newContext({ baseURL: origin, serviceWorkers: 'block', viewport: { width: 1440, height: 900 } });
+    try {
+      await post(userContext, origin, '/auth/login', { identifier: regularUser.email, password: regularUser.password });
+      const userPage = await userContext.newPage();
+      await userPage.goto('/calendar');
+      await expect(userPage.getByRole('button', { name: 'User menu', exact: true })).toHaveText('SP');
+      const userMenu = await openUserMenu(userPage);
+      await expect(userMenu.getByTestId('user-menu-account')).toHaveText('Samira Patel' + regularUser.email);
+      await expect(userMenu.getByRole('menuitem', { name: 'User Settings' })).toBeVisible();
+      await expect(userMenu.getByRole('menuitem', { name: 'Admin' })).toHaveCount(0);
+      await expect(userMenu.getByTestId('admin-nav')).toHaveCount(0);
+      await userMenu.getByRole('menuitem', { name: 'Sign out' }).click();
+      await expect(userPage).toHaveURL(/\/login/);
+    } finally {
+      await userContext.close();
+    }
+  });
+});
+
+test('on a phone the header fits the screen above the page, with the Pillars along the bottom', async ({ page, context, origin }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await post(context, origin, '/auth/setup', admin);
+  const header = page.getByTestId('workspace-header');
+  const tabBar = page.getByRole('navigation', { name: 'Workspace navigation' });
+  for (const [path, ready] of [
+    ['/calendar', page.getByRole('button', { name: 'Today', exact: true })],
+    ['/contacts', page.getByRole('heading', { level: 1, name: 'Contacts' })],
+    ['/settings', page.getByRole('heading', { level: 1, name: 'User Settings' })],
+  ] as const) {
+    await page.goto(path);
+    await expect(ready, path).toBeVisible();
+    // Nothing sticks out sideways.
+    expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth), path).toBe(0);
+    expect(await header.boundingBox(), path).toEqual({ x: 0, y: 0, width: 390, height: 48 });
+    for (const control of [header.getByRole('button', { name: 'Search and commands' }), header.getByRole('button', { name: 'User menu' })]) {
+      const box = (await control.boundingBox())!;
+      expect(box.x, path).toBeGreaterThanOrEqual(0);
+      expect(box.x + box.width, path).toBeLessThanOrEqual(390);
+    }
+    // The Pillars stay in the bottom row, the full width of the screen.
+    const bar = (await tabBar.boundingBox())!;
+    expect(bar, path).toMatchObject({ x: 0, width: 390 });
+    expect(bar.y + bar.height, path).toBeLessThanOrEqual(844);
+    await expect(tabBar.getByRole('link'), path).toHaveCount(5);
+    await expect(page.getByTestId('rail-toggle'), path).toBeHidden();
+  }
+
+  // The menu opens inside the screen.
+  const menu = await openUserMenu(page);
+  const popup = (await menu.boundingBox())!;
+  expect(popup.x).toBeGreaterThanOrEqual(0);
+  expect(popup.x + popup.width).toBeLessThanOrEqual(390);
+  await expect(menu.getByRole('menuitem', { name: 'Sign out' })).toBeVisible();
+});
+
+test('every Pillar has the same rail pin, and the sidebar toggle names itself on hover and on focus', async ({ page, context, origin }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await post(context, origin, '/auth/setup', admin);
+  await page.goto('/mail');
+  const rail = page.getByTestId('navigation-rail');
+  const pin = page.getByTestId('rail-toggle');
+  const tooltip = page.locator('.ui-tooltip');
+  // One tooltip can still be fading out as the next one opens, so find each by what it says.
+  const tip = (text: string) => tooltip.filter({ hasText: text });
+
+  // Icons only everywhere, with one pin: same name, same 18px icon.
+  for (const pillar of ['mail', 'drive', 'notes', 'calendar', 'contacts']) {
+    await page.getByTestId('nav-' + pillar).click();
+    await expect(page, pillar).toHaveURL(new RegExp('/' + pillar));
+    await expect(rail, pillar).toHaveAttribute('data-expanded', 'false');
+    await expect(pin, pillar).toHaveAccessibleName('Pin navigation rail open (show labels)');
+    await expect(pin, pillar).toHaveAttribute('aria-expanded', 'false');
+    await expect(pin.locator('svg'), pillar).toHaveClass(/lucide-pin\b/);
+    await expect(pin.locator('svg'), pillar).toHaveAttribute('width', '18');
+  }
+
+  // Pinned open in Contacts, it is open in every Pillar, and unpins from any of them.
+  await pin.hover();
+  await expect(tip('Pin navigation rail open (show labels)')).toBeVisible();
+  await pin.click();
+  await expect(rail).toHaveAttribute('data-expanded', 'true');
+  await expect(pin).toHaveAccessibleName('Unpin navigation rail (icons only)');
+  await expect(pin.locator('svg')).toHaveClass(/lucide-pin-off\b/);
+  await expect(rail.getByText('Calendar', { exact: true })).toBeVisible();
+  for (const pillar of ['calendar', 'mail']) {
+    await page.getByTestId('nav-' + pillar).click();
+    await expect(page, pillar).toHaveURL(new RegExp('/' + pillar));
+    await expect(rail, pillar).toHaveAttribute('data-expanded', 'true');
+    await expect(pin, pillar).toHaveAccessibleName('Unpin navigation rail (icons only)');
+  }
+  await page.getByTestId('nav-calendar').click();
+  await pin.click();
+  await expect(rail).toHaveAttribute('data-expanded', 'false');
+  await page.getByTestId('nav-contacts').click();
+  await expect(page.getByRole('heading', { level: 1, name: 'Contacts' })).toBeVisible();
+  await expect(rail).toHaveAttribute('data-expanded', 'false');
+
+  // The sidebar toggle says what it does, with its shortcut: on hover...
+  const sidebarToggle = page.getByTestId('sidebar-toggle');
+  await sidebarToggle.hover();
+  await expect(tip('Hide sidebar')).toBeVisible();
+  await expect(tip('Hide sidebar').locator('kbd')).toHaveText('[');
+  await sidebarToggle.click();
+  await expect(page.getByTestId('pillar-sidebar')).toBeHidden();
+  await page.mouse.move(720, 600);
+  await expect(tooltip).toHaveCount(0);
+  // ...and when the keyboard lands on it.
+  await page.getByTestId('nav-calendar').click();
+  await expect(page.getByRole('button', { name: 'Today', exact: true })).toBeVisible();
+  await page.keyboard.press('Tab');
+  await sidebarToggle.focus();
+  await expect(sidebarToggle).toBeFocused();
+  await expect(tip('Show sidebar')).toBeVisible();
+  await expect(tip('Show sidebar').locator('kbd')).toHaveText('[');
+});

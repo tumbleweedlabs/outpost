@@ -21,22 +21,32 @@ const (
 
 var ErrInvalidPhoto = errors.New("Choose a valid square JPEG or PNG crop up to 512 pixels per side and 1 MiB")
 
-// photoProperty converts the validated editor crop to the card's native format.
-func photoProperty(photo, version string) (string, error) {
-	mediaType, data := photoDataURI(photo)
-	if len(data) == 0 || (mediaType != "image/jpeg" && mediaType != "image/png") {
-		return "", ErrInvalidPhoto
+// ValidatePhotoCrop checks a cropped photo: a square JPEG or PNG of at most
+// 512 pixels per side and 1 MiB that decodes as the format mediaType names.
+// Contact photos and User profile photos share these limits.
+func ValidatePhotoCrop(mediaType string, data []byte) error {
+	if len(data) == 0 || len(data) > maxPhotoBytes || (mediaType != "image/jpeg" && mediaType != "image/png") {
+		return ErrInvalidPhoto
 	}
 	cfg, format, err := image.DecodeConfig(bytes.NewReader(data))
 	if err != nil || mediaType != "image/"+format || cfg.Width != cfg.Height || cfg.Width < 1 || cfg.Width > maxCropSide {
-		return "", ErrInvalidPhoto
+		return ErrInvalidPhoto
 	}
 	if _, _, err := image.Decode(bytes.NewReader(data)); err != nil {
-		return "", ErrInvalidPhoto
+		return ErrInvalidPhoto
+	}
+	return nil
+}
+
+// photoProperty converts the validated editor crop to the card's native format.
+func photoProperty(photo, version string) (string, error) {
+	mediaType, data := photoDataURI(photo)
+	if err := ValidatePhotoCrop(mediaType, data); err != nil {
+		return "", err
 	}
 	payload := base64.StdEncoding.EncodeToString(data)
 	if version == "3.0" {
-		return "PHOTO;ENCODING=b;TYPE=" + strings.ToUpper(format) + ":" + payload, nil
+		return "PHOTO;ENCODING=b;TYPE=" + strings.ToUpper(strings.TrimPrefix(mediaType, "image/")) + ":" + payload, nil
 	}
 	return "PHOTO:data:" + mediaType + ";base64," + payload, nil
 }

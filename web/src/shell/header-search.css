@@ -1,0 +1,25 @@
+@reference "../styles.css";
+
+@layer components.shell {
+  .header-search-trigger {
+    @apply flex h-8 w-full min-w-0 items-center gap-2 rounded-md px-2.5 text-start;
+    background: var(--bg-canvas);
+    border: 1px solid var(--border-strong);
+    color: var(--text-muted);
+  }
+  .header-search-trigger:hover { color: var(--text-primary); }
+  .header-search-trigger > svg { flex: none; }
+  .header-search-hint { @apply min-w-0 flex-1 truncate; }
+  .header-search-trigger > kbd { color: var(--text-muted); }
+
+  @media (width < 768px) {
+    .header-search-trigger {
+      @apply size-10 justify-center p-0;
+      background: transparent;
+      border: 0;
+      color: var(--text-secondary);
+    }
+    .header-search-trigger:hover { background: var(--bg-hover); }
+    .header-search-trigger > :is(.header-search-hint, kbd) { display: none; }
+  }
+}

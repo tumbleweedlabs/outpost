@@ -13,8 +13,8 @@ type updateMeInput struct {
 	}
 }
 
-// registerProfile lets a User change their own display name. Username and
-// email stay with the Admin.
+// registerProfile lets a User change their own display name and profile
+// photo. Username and email stay with the Admin.
 func registerProfile(api huma.API, deps Dependencies) {
 	op := accountOperation("updateMe", http.MethodPatch, "/api/v1/me", "Change the authenticated User's display name", "Me")
 	op.Description = "Changes the display name of the authenticated User. Username and email can only be changed by an Admin."
@@ -28,6 +28,11 @@ func registerProfile(api huma.API, deps Dependencies) {
 		if err != nil {
 			return nil, mapAuthError(ctx, deps.Logger, err)
 		}
-		return &getMeOutput{Body: toUserProfile(user, svc.StepUpExpiresAt(p))}, nil
+		profile, err := userProfile(ctx, deps, svc, user, svc.StepUpExpiresAt(p))
+		if err != nil {
+			return nil, err
+		}
+		return &getMeOutput{Body: profile}, nil
 	})
+	registerProfilePhoto(api, deps)
 }
