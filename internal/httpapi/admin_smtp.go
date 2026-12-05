@@ -9,22 +9,22 @@ import (
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/go-chi/chi/v5"
 
-	"github.com/tumbleweedlabs/outpost/internal/auth"
 	"github.com/tumbleweedlabs/outpost/internal/crypto"
 	"github.com/tumbleweedlabs/outpost/internal/db"
 	"github.com/tumbleweedlabs/outpost/internal/logging"
 	"github.com/tumbleweedlabs/outpost/internal/mailer"
+	"github.com/tumbleweedlabs/outpost/internal/settings"
 )
 
 const smtpSettingsPath = "/api/v1/admin/settings/smtp"
 
 type smtpSettingsInput struct {
-	Body auth.SMTPSettingsPatch
+	Body settings.SMTPSettingsPatch
 }
 
 type smtpSettingsOutput struct {
 	CacheControl string `header:"Cache-Control"`
-	Body         auth.SMTPSettingsView
+	Body         settings.SMTPSettingsView
 }
 
 // SMTPTestEmailResult reports the outcome of POST /api/v1/admin/settings/smtp/test,
@@ -53,20 +53,20 @@ func registerAdminSMTP(_ chi.Router, _, adminAPI, adminStepUpAPI huma.API, deps 
 	huma.Register(adminAPI, get, func(_ context.Context, _ *struct{}) (*smtpSettingsOutput, error) {
 		return &smtpSettingsOutput{
 			CacheControl: "no-store",
-			Body:         auth.SMTPSettings(deps.Config()),
+			Body:         settings.SMTPSettings(deps.Config()),
 		}, nil
 	})
 
 	patch := accountOperation("patchSMTPSettings", http.MethodPatch, smtpSettingsPath, "Update Outbound SMTP settings", adminTag)
 	patch.Errors = []int{http.StatusConflict, http.StatusUnprocessableEntity}
 	huma.Register(adminStepUpAPI, patch, func(ctx context.Context, in *smtpSettingsInput) (*smtpSettingsOutput, error) {
-		svc, p, err := accountService(ctx, deps)
+		svc, p, err := settingsService(ctx, deps)
 		if err != nil {
 			return nil, err
 		}
 		view, err := svc.UpdateSMTPSettings(ctx, p, in.Body, ClientInfoFromContext(ctx).IP)
 		if err != nil {
-			return nil, mapAuthError(ctx, deps.Logger, err)
+			return nil, mapSettingsError(ctx, deps.Logger, err)
 		}
 		return &smtpSettingsOutput{
 			CacheControl: "no-store",

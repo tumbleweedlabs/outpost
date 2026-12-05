@@ -1,4 +1,4 @@
-package auth
+package settings
 
 import (
 	"context"
@@ -76,7 +76,7 @@ func StorageSettings(cfg *config.Config) StorageSettingsView {
 
 func (s *Service) UpdateStorageSettings(ctx context.Context, p *authctx.Principal, patch StorageSettingsPatch, clientIP string) (StorageSettingsView, error) {
 	if s.applyConfig == nil {
-		return StorageSettingsView{}, errors.New("auth: runtime configuration updates are unavailable")
+		return StorageSettingsView{}, errors.New("settings: runtime configuration updates are unavailable")
 	}
 	changes, err := patch.changes()
 	if err != nil {
@@ -84,7 +84,7 @@ func (s *Service) UpdateStorageSettings(ctx context.Context, p *authctx.Principa
 	}
 	s.settingsMu.Lock()
 	defer s.settingsMu.Unlock()
-	if err := s.AuthorizeMutation(ctx, s.store.Queries(), p, true, true); err != nil {
+	if err := s.authorizeMutation(ctx, s.store.Queries(), p, true, true); err != nil {
 		return StorageSettingsView{}, err
 	}
 	current := s.cfgFn()
@@ -134,7 +134,7 @@ func (s *Service) UpdateStorageSettings(ctx context.Context, p *authctx.Principa
 	}
 
 	err = s.store.WriteTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
-		if err := s.AuthorizeMutation(ctx, q, p, true, true); err != nil {
+		if err := s.authorizeMutation(ctx, q, p, true, true); err != nil {
 			return err
 		}
 		if next.StorageBackend == "s3" && s.drive != nil {

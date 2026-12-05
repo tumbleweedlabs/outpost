@@ -197,7 +197,7 @@ func newSharesHarness(t *testing.T, opts ...func(*harnessOptions)) *sharesHarnes
 		cfg:     cfg,
 	}
 
-	syncSvc.SetOnChange(func(ch wsync.Change) {
+	syncSvc.Subscribe(func(ch wsync.Change) {
 		h.changesMu.Lock()
 		h.changes = append(h.changes, ch)
 		h.changesMu.Unlock()

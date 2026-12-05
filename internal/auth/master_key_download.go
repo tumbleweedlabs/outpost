@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/tumbleweedlabs/outpost/internal/authctx"
+	"github.com/tumbleweedlabs/outpost/internal/crypto"
 	"github.com/tumbleweedlabs/outpost/internal/db"
 	"github.com/tumbleweedlabs/outpost/internal/db/sqlcgen"
 )
@@ -77,4 +78,27 @@ func (s *Service) MasterKeyDownload(ctx context.Context, p *authctx.Principal, c
 
 func (s *Service) GeneratedMasterKeyDownloadAvailable() bool {
 	return s.crypto.Ring().GeneratedBackupAvailable()
+}
+
+func (s *Service) MasterKeyBackupNotice(ctx context.Context) (crypto.MasterKeyBackupNotice, error) {
+	return s.crypto.MasterKeyBackupNotice(ctx)
+}
+
+func (s *Service) ConfirmMasterKeyBackup(ctx context.Context, p *authctx.Principal, clientIP string) (crypto.MasterKeyBackupNotice, error) {
+	var notice crypto.MasterKeyBackupNotice
+	err := s.store.WriteTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
+		if err := s.AuthorizeMutation(ctx, q, p, true, true); err != nil {
+			return err
+		}
+		var err error
+		notice, err = s.crypto.ConfirmMasterKeyBackupTx(ctx, q)
+		if err != nil || !notice.Confirmed {
+			return err
+		}
+		return insertAuditLog(ctx, q, db.FormatTime(s.clock.Now()), auditEntry{
+			WorkspaceID: p.WorkspaceID, ActorType: "user", ActorID: p.UserID,
+			Action: "admin.master_key_backup_confirmed", TargetType: "instance", ClientIP: clientIP,
+		})
+	})
+	return notice, err
 }

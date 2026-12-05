@@ -1,4 +1,4 @@
-package auth
+package settings
 
 import (
 	"context"
@@ -91,8 +91,6 @@ type PreferenceConflict struct {
 
 func (e *PreferenceConflict) Error() string { return "preferences have changed" }
 
-var ErrIfMatchRequired = errors.New("If-Match header is required")
-
 func readPreferences(ctx context.Context, q *sqlcgen.Queries, workspaceID string) (Preferences, int64, error) {
 	prefs := Preferences{
 		Theme: "graphite", Mode: "system", Surface: "inset", DriveLayout: "list", DriveRootLayout: "default",
@@ -151,7 +149,7 @@ func (s *Service) UpdatePreferences(ctx context.Context, p *authctx.Principal, i
 	var prefs Preferences
 	var change wsync.Change
 	err := s.store.WriteTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
-		if err := s.AuthorizeMutation(ctx, q, p, false, false); err != nil {
+		if err := s.authorizeMutation(ctx, q, p, false, false); err != nil {
 			return err
 		}
 		var revision int64

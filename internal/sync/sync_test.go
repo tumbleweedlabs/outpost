@@ -3,6 +3,9 @@ package sync_test
 import (
 	"context"
 	"errors"
+	"slices"
+	stdsync "sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -232,5 +235,105 @@ func TestPruneAdvancesHorizonAtomicallyAndTriggersCursorExpired(t *testing.T) {
 	}
 	if !repTooLarge.ResyncRequired || repTooLarge.ResyncReason != "gap_too_large" {
 		t.Fatalf("expected gap_too_large resync, got %+v", repTooLarge)
+	}
+}
+
+func TestSubscribeOrderedDeliveryUnsubscribeAndConcurrency(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	svc, _, _ := newTestSyncService(t)
+
+	// Nil subscriber is safely ignored.
+	unsubNil := svc.Subscribe(nil)
+	unsubNil()
+
+	var order []string
+	unsubFirst := svc.Subscribe(func(ch wsync.Change) {
+		order = append(order, "sse:"+ch.ResourceID)
+	})
+	unsubSecond := svc.Subscribe(func(ch wsync.Change) {
+		order = append(order, "warnings:"+ch.ResourceID)
+	})
+	unsubThird := svc.Subscribe(func(ch wsync.Change) {
+		order = append(order, "third:"+ch.ResourceID)
+	})
+
+	ch1, err := svc.AppendChange(ctx, wsync.AppendInput{
+		WorkspaceID:  "ws_a",
+		Pillar:       "drive",
+		ResourceType: "item",
+		ResourceID:   "itm_1",
+		Op:           wsync.OpUpsert,
+	})
+	if err != nil {
+		t.Fatalf("AppendChange: %v", err)
+	}
+	want := []string{"sse:itm_1", "warnings:itm_1", "third:itm_1"}
+	if !slices.Equal(order, want) {
+		t.Fatalf("order after AppendChange = %v, want %v", order, want)
+	}
+
+	// Unsubscribing middle listener preserves remaining order and is idempotent.
+	unsubSecond()
+	unsubSecond()
+	order = nil
+	svc.NotifyChange(ch1)
+	want = []string{"sse:itm_1", "third:itm_1"}
+	if !slices.Equal(order, want) {
+		t.Fatalf("order after unsubscribing middle = %v, want %v", order, want)
+	}
+
+	// Re-entrant unsubscribe inside a callback must not deadlock or disturb active dispatch.
+	var unsubSelf func()
+	unsubSelf = svc.Subscribe(func(ch wsync.Change) {
+		order = append(order, "self:"+ch.ResourceID)
+		unsubSelf()
+	})
+	order = nil
+	svc.NotifyChange(ch1)
+	want = []string{"sse:itm_1", "third:itm_1", "self:itm_1"}
+	if !slices.Equal(order, want) {
+		t.Fatalf("order with re-entrant unsubscribe = %v, want %v", order, want)
+	}
+	order = nil
+	svc.NotifyChange(ch1)
+	want = []string{"sse:itm_1", "third:itm_1"}
+	if !slices.Equal(order, want) {
+		t.Fatalf("order after re-entrant unsubscribe = %v, want %v", order, want)
+	}
+
+	unsubFirst()
+	unsubThird()
+
+	// Concurrent Subscribe, NotifyChange, and unsubscribe must be race-free.
+	var seen atomic.Int64
+	unsubPersistent := svc.Subscribe(func(wsync.Change) {
+		seen.Add(1)
+	})
+	defer unsubPersistent()
+
+	const workers = 8
+	const iterations = 25
+	var wg stdsync.WaitGroup
+	wg.Add(workers * 2)
+	for range workers {
+		go func() {
+			defer wg.Done()
+			for range iterations {
+				unsub := svc.Subscribe(func(wsync.Change) {})
+				unsub()
+			}
+		}()
+		go func() {
+			defer wg.Done()
+			for range iterations {
+				svc.NotifyChange(ch1)
+			}
+		}()
+	}
+	wg.Wait()
+	if got := seen.Load(); got != workers*iterations {
+		t.Fatalf("persistent subscriber received %d notifications, want %d", got, workers*iterations)
 	}
 }

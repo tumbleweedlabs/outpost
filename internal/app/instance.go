@@ -23,6 +23,7 @@ import (
 	"github.com/tumbleweedlabs/outpost/internal/config"
 	"github.com/tumbleweedlabs/outpost/internal/crypto"
 	"github.com/tumbleweedlabs/outpost/internal/db"
+	"github.com/tumbleweedlabs/outpost/internal/db/sqlcgen"
 	"github.com/tumbleweedlabs/outpost/internal/drive"
 	"github.com/tumbleweedlabs/outpost/internal/httpapi"
 	"github.com/tumbleweedlabs/outpost/internal/jobs"
@@ -31,6 +32,7 @@ import (
 	"github.com/tumbleweedlabs/outpost/internal/mailer"
 	"github.com/tumbleweedlabs/outpost/internal/outbound"
 	"github.com/tumbleweedlabs/outpost/internal/search"
+	"github.com/tumbleweedlabs/outpost/internal/settings"
 	"github.com/tumbleweedlabs/outpost/internal/shares"
 	"github.com/tumbleweedlabs/outpost/internal/sse"
 	wsync "github.com/tumbleweedlabs/outpost/internal/sync"
@@ -121,6 +123,7 @@ type Instance struct {
 	store                  *db.Store
 	cryptoSvc              *crypto.Service
 	authSvc                *auth.Service
+	settingsSvc            *settings.Service
 	driveSvc               *drive.Service
 	mailSvc                *mail.Service
 	sharesSvc              *shares.Service
@@ -204,6 +207,7 @@ func New(opts Options) (*Instance, error) {
 		IsInitialized:   inst.IsInitialized,
 		Authenticator:   inst.Authenticator,
 		Auth:            inst.Auth,
+		Settings:        inst.Settings,
 		Drive:           inst.Drive,
 		Mail:            inst.Mail,
 		Shares:          inst.Shares,
@@ -383,7 +387,7 @@ func (i *Instance) Start(ctx context.Context) error {
 	i.adminStream = adminStream
 	i.mu.Unlock()
 	i.logTail.SetOnEntry(adminStream.PublishLog)
-	syncSvc.SetOnChange(sseHub.PublishChange)
+	syncSvc.Subscribe(sseHub.PublishChange)
 	driveSvc.SetOnPreviewReady(sseHub.PublishPreviewReady)
 	driveSvc.SetHasActiveSession(func(workspaceID string) bool {
 		return sseHub.WorkspaceConnections(workspaceID) > 0
@@ -407,6 +411,28 @@ func (i *Instance) Start(ctx context.Context) error {
 		Logger:          logging.WithSubsystem(i.logger, "mailer"),
 		ProviderNetwork: i.opts.ProviderNetwork,
 	})
+	settingsSvc, err := settings.NewService(settings.Options{
+		Store:       store,
+		Crypto:      cryptoSvc,
+		Drive:       driveSvc,
+		Clock:       i.clock,
+		Config:      i.Config,
+		ApplyConfig: i.applyConfig,
+		Logger:      logging.WithSubsystem(i.logger, "settings"),
+		AuthorizeMutation: func(ctx context.Context, q *sqlcgen.Queries, p *authctx.Principal, admin, stepUp bool) error {
+			svc := i.Auth()
+			if svc == nil {
+				return authctx.ErrUnauthenticated
+			}
+			return svc.AuthorizeMutation(ctx, q, p, admin, stepUp)
+		},
+		OnWorkspaceChange: syncSvc.NotifyChange,
+		Mailer:            mailerSvc,
+	})
+	if err != nil {
+		_ = i.Close()
+		return fmt.Errorf("app: init settings service: %w", err)
+	}
 	authSvc, err := auth.NewService(auth.Options{
 		Store:          store,
 		Crypto:         cryptoSvc,
@@ -416,6 +442,7 @@ func (i *Instance) Start(ctx context.Context) error {
 		Config:         i.Config,
 		ReloadConfig:   i.ReloadConfig,
 		ApplyConfig:    i.applyConfig,
+		SettingsLock:   settingsSvc,
 		OIDCHTTPClient: i.oidcHTTPClient,
 		Logger:         logging.WithSubsystem(i.logger, "auth"),
 		Argon2Params: auth.Argon2Params{
@@ -439,7 +466,6 @@ func (i *Instance) Start(ctx context.Context) error {
 		},
 		OnAdminRevoked:    adminStream.DisconnectWorkspace,
 		OnWorkspaceChange: syncSvc.NotifyChange,
-		Mailer:            mailerSvc,
 	})
 	if err != nil {
 		_ = i.Close()
@@ -482,14 +508,13 @@ func (i *Instance) Start(ctx context.Context) error {
 		_ = i.Close()
 		return fmt.Errorf("app: register backup jobs: %w", err)
 	}
-	if err := authSvc.RegisterStorageWarningJobs(jobsMgr); err != nil {
+	if err := settingsSvc.RegisterStorageWarningJobs(jobsMgr); err != nil {
 		_ = i.Close()
 		return fmt.Errorf("app: register storage warning jobs: %w", err)
 	}
-	syncSvc.SetOnChange(func(ch wsync.Change) {
-		sseHub.PublishChange(ch)
-		authSvc.OnWorkspaceChange(ch)
-	})
+	// Subscribed after sseHub.PublishChange so SSE fan-out always runs before
+	// storage quota warning checks.
+	syncSvc.Subscribe(settingsSvc.OnWorkspaceChange)
 	if err := httpapi.RegisterContactImportJob(jobsMgr, store, httpapi.Dependencies{
 		Clock: i.clock,
 		Sync:  func() *wsync.Service { return syncSvc },
@@ -603,6 +628,7 @@ func (i *Instance) Start(ctx context.Context) error {
 
 	i.mu.Lock()
 	i.authSvc = authSvc
+	i.settingsSvc = settingsSvc
 	i.syncSvc = syncSvc
 	i.sseHub = sseHub
 	i.jobsMgr = jobsMgr
@@ -650,7 +676,7 @@ func (i *Instance) Start(ctx context.Context) error {
 		_ = i.Close()
 		return fmt.Errorf("app: start jobs manager: %w", err)
 	}
-	authSvc.CheckAllStorageWarnings(ctx)
+	settingsSvc.CheckAllStorageWarnings(ctx)
 	if err := mailSvc.Start(ctx); err != nil {
 		_ = i.Close()
 		return fmt.Errorf("app: start mail service: %w", err)
@@ -824,6 +850,13 @@ func (i *Instance) Auth() *auth.Service {
 	i.mu.Lock()
 	defer i.mu.Unlock()
 	return i.authSvc
+}
+
+// Settings returns the Instance operational settings and preferences Service (nil before Start).
+func (i *Instance) Settings() *settings.Service {
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	return i.settingsSvc
 }
 
 // Drive returns the local Drive Service (nil before Start).
@@ -1082,6 +1115,7 @@ func (i *Instance) Close() error {
 	i.jobsMgr = nil
 	i.cryptoSvc = nil
 	i.authSvc = nil
+	i.settingsSvc = nil
 	i.driveSvc = nil
 	i.mailSvc = nil
 	i.sharesSvc = nil
