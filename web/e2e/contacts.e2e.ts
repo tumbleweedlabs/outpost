@@ -508,14 +508,14 @@ test('searches Contacts in place and opens a card from the Command Palette', asy
   await page.goto('/settings');
   await expect(page.getByTestId('workspace-shell')).toBeVisible();
   await page.keyboard.press('ControlOrMeta+k');
-  const palette = page.getByRole('dialog', { name: 'Search and commands' });
-  const command = palette.getByRole('combobox');
-  const contacts = palette.getByRole('group', { name: 'Contacts', exact: true });
+  const dropdown = page.getByTestId('header-search-dropdown');
+  const command = page.getByTestId('header-search-input');
+  const contacts = dropdown.getByRole('group', { name: 'Contacts', exact: true });
   await command.fill('quartz');
   await expect(contacts.getByRole('option', { name: /Áda Quartz/ })).toBeVisible();
   await command.fill('contacts:ridge');
   await expect(contacts.getByRole('option', { name: /Áda Quartz/ })).toBeVisible();
-  await expect(palette.getByRole('group', { name: /^(Notes|Drive)$/ })).toHaveCount(0);
+  await expect(dropdown.getByRole('group', { name: /^(Notes|Drive)$/ })).toHaveCount(0);
   await contacts.getByRole('option', { name: 'See all in Contacts' }).click();
   await expect(search).toHaveValue('ridge');
   // "See all" searches every Address Book, as the palette did.

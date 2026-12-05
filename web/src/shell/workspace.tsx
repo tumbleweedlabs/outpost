@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Outlet, useLocation, useNavigate } from '@tanstack/react-router';
-import { CalendarDays, Keyboard, PanelLeft, Pin, Settings, Shield, WifiOff } from 'lucide-react';
+import { WifiOff } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef } from 'react';
 import { forgetHiddenNotices } from '../admin/hidden-notices';
 import { AdminNotices } from '../admin/notices';
@@ -16,14 +16,12 @@ import { clearNoteDrafts } from '../notes/note-recovery';
 import { useToday } from '../notes/today';
 import { useWorkspaceEvents } from '../realtime/use-workspace-events';
 import { validateNext } from '../routing/next';
-import { configuredShortcuts, shortcutBinding, type ShortcutActionId } from '../shortcuts/registry';
+import { configuredShortcuts, type ShortcutActionId } from '../shortcuts/registry';
 import { useShortcuts } from '../shortcuts/use-shortcuts';
 import { ToastHost } from '../components/ui/toast';
-import { CommandPalette, type PaletteEntry } from './overlays';
-import { settingsControls, settingsSearchText, settingsSection, settingsSections } from '../settings/sections';
 import { pillars } from './pillars';
 import { Rail } from './rail';
-import { ShellShortcutActions, ShellShortcuts } from './shortcut-actions';
+import { ShellShortcutActions, ShellShortcuts, ShellToday } from './shortcut-actions';
 import { ShortcutCard } from './shortcut-card';
 import { useShellState } from './state';
 import { WorkspaceHeader } from './workspace-header';
@@ -61,11 +59,10 @@ function WorkspaceChrome({ user }: { user: User }) {
   const { data: prefs } = useQuery(preferencesQuery(user.id));
   const shortcuts = useMemo(() => configuredShortcuts(prefs?.shortcuts), [prefs?.shortcuts]);
   const sidebarOpen = useShellState((s) => s.sidebarOpen);
-  const overlay = useShellState((s) => s.overlay);
-  const setOverlay = useShellState((s) => s.setOverlay);
   const shortcutCardOpen = useShellState((s) => s.shortcutCardOpen);
   const setShortcutCardOpen = useShellState((s) => s.setShortcutCardOpen);
   const toggleShortcutCard = useShellState((s) => s.toggleShortcutCard);
+  const focusHeaderSearch = useShellState((s) => s.focusHeaderSearch);
   const setSidebarOpen = useShellState((s) => s.setSidebarOpen);
   const toggleRail = useShellState((s) => s.toggleRail);
   const titleUnreadCount = useMailShellSlots((s) => s.titleUnreadCount);
@@ -78,10 +75,9 @@ function WorkspaceChrome({ user }: { user: User }) {
     document.title = mailTabTitle(page + ' | Outpost', titleUnreadCount);
   }, [currentPillar, path, titleUnreadCount]);
   useEffect(() => () => {
-    setOverlay(null);
     setShortcutCardOpen(false);
     useMailShellSlots.getState().resetMailShellSlots();
-  }, [setOverlay, setShortcutCardOpen]);
+  }, [setShortcutCardOpen]);
 
   const onAction = useCallback((action: ShortcutActionId) => {
     const target = pillars.find((pillar) => pillar.action === action);
@@ -90,7 +86,7 @@ function WorkspaceChrome({ user }: { user: User }) {
       return;
     }
     switch (action) {
-      case 'palette.open': setOverlay('palette'); break;
+      case 'palette.open': focusHeaderSearch(null); break;
       case 'shell.cheatSheet': toggleShortcutCard(); break;
       case 'shell.toggleRail': toggleRail(); break;
       case 'shell.toggleSidebar': if (currentPillar) setSidebarOpen(!sidebarOpen); break;
@@ -103,11 +99,11 @@ function WorkspaceChrome({ user }: { user: User }) {
         break;
       case 'nav.settings': void navigate({ to: '/settings' }); break;
     }
-  }, [currentPillar, navigate, setOverlay, setSidebarOpen, sidebarOpen, toggleRail, toggleShortcutCard]);
+  }, [currentPillar, focusHeaderSearch, navigate, setSidebarOpen, sidebarOpen, toggleRail, toggleShortcutCard]);
   const shellShortcuts = useMemo(() => shortcuts.filter(({ scope }) => scope !== 'Drive' && scope !== 'Calendar'), [shortcuts]);
   // Calendar shares one matcher with the shell so chords like G D take
   // precedence over a single D when the prefix is active.
-  useShortcuts(onAction, overlay !== null || currentPillar?.path === '/calendar', shellShortcuts);
+  useShortcuts(onAction, currentPillar?.path === '/calendar', shellShortcuts);
 
   const signOutForm = useRef<HTMLFormElement>(null);
   const signOut = useMutation({
@@ -135,43 +131,10 @@ function WorkspaceChrome({ user }: { user: User }) {
     },
   });
 
-  const entries: PaletteEntry[] = pillars.map(({ path, title, icon, action }) => ({
-    id: path, label: title, icon, kind: 'navigation', run: () => onAction(action),
-    binding: shortcutBinding(action, shortcuts),
-  }));
-  entries.push({
-    id: 'settings', label: 'User Settings', icon: Settings, kind: 'navigation', binding: shortcutBinding('nav.settings', shortcuts),
-    run: () => onAction('nav.settings'),
-  });
-  for (const section of settingsSections) {
-    entries.push({
-      id: 'settings-' + section.id, label: 'Settings: ' + section.label, icon: section.icon, kind: 'navigation',
-      keywords: settingsSearchText(section), searchOnly: true, run: () => { void navigate({ to: section.to }); },
-    });
-  }
-  for (const control of settingsControls) {
-    const section = settingsSection(control.section)!;
-    entries.push({
-      id: 'settings-control-' + control.id, label: control.label, path: 'Settings · ' + section.label, icon: section.icon, kind: 'navigation',
-      keywords: settingsSearchText(control), searchOnly: true, run: () => { void navigate({ to: section.to, hash: control.hash }); },
-    });
-  }
-  if (user.is_admin) {
-    entries.push({ id: 'admin', label: 'Admin', icon: Shield, kind: 'navigation', run: () => { void navigate({ to: '/admin' }); } });
-  }
-  if (capabilities?.features.drive && !today.isPending) {
-    entries.push({ id: 'notes-today', label: 'Today', icon: CalendarDays, kind: 'command', run: () => today.mutate() });
-  }
-  if (currentPillar) {
-    entries.push({
-      id: 'sidebar', label: sidebarOpen ? 'Hide sidebar' : 'Show sidebar', icon: PanelLeft, kind: 'command', binding: shortcutBinding('shell.toggleSidebar', shortcuts),
-      run: () => onAction('shell.toggleSidebar'),
-    });
-  }
-  entries.push(
-    { id: 'rail', label: 'Toggle navigation rail', icon: Pin, kind: 'command', binding: shortcutBinding('shell.toggleRail', shortcuts), run: () => toggleRail() },
-    { id: 'shortcuts', label: 'Keyboard shortcuts', icon: Keyboard, kind: 'command', binding: shortcutBinding('shell.cheatSheet', shortcuts), run: () => setShortcutCardOpen(true) },
-  );
+  const todayAction = useMemo(() => ({
+    open: () => today.mutate(),
+    isPending: today.isPending,
+  }), [today]);
 
   return (
     <StepUpProvider user={user}>
@@ -180,19 +143,21 @@ function WorkspaceChrome({ user }: { user: User }) {
           <a className="skip-link" href="#workspace-main">Skip to main content</a>
           <ShellShortcuts.Provider value={shortcuts}>
             <ShellShortcutActions.Provider value={onAction}>
-              <WorkspaceHeader user={user} path={path} pillar={currentPillar} shortcuts={shortcuts}
-                signingOut={signOut.isPending} signOut={() => signOut.mutate()} />
-              <Rail shortcuts={shortcuts} />
-              <form ref={signOutForm} method="post" action="/api/v1/auth/logout" hidden />
-              <main id="workspace-main" className="workspace-main" tabIndex={-1}>
-                {user.is_admin && <AdminNotices userID={user.id} />}
-                <Outlet />
-                {signOut.error && <p className="connection-notice" role="alert">{signOut.error.message}</p>}
-                {today.error && <p className="connection-notice" role="alert">{today.error.message}</p>}
-                <div role="status" className="connection-notice" data-testid="connection-status">
-                  {status === 'reconnecting' && <><WifiOff size={15} aria-hidden="true" /> Reconnecting…</>}
-                </div>
-              </main>
+              <ShellToday.Provider value={todayAction}>
+                <WorkspaceHeader user={user} path={path} pillar={currentPillar} shortcuts={shortcuts}
+                  signingOut={signOut.isPending} signOut={() => signOut.mutate()} />
+                <Rail shortcuts={shortcuts} />
+                <form ref={signOutForm} method="post" action="/api/v1/auth/logout" hidden />
+                <main id="workspace-main" className="workspace-main" tabIndex={-1}>
+                  {user.is_admin && <AdminNotices userID={user.id} />}
+                  <Outlet />
+                  {signOut.error && <p className="connection-notice" role="alert">{signOut.error.message}</p>}
+                  {today.error && <p className="connection-notice" role="alert">{today.error.message}</p>}
+                  <div role="status" className="connection-notice" data-testid="connection-status">
+                    {status === 'reconnecting' && <><WifiOff size={15} aria-hidden="true" /> Reconnecting…</>}
+                  </div>
+                </main>
+              </ShellToday.Provider>
             </ShellShortcutActions.Provider>
           </ShellShortcuts.Provider>
           <MailDockedComposerMount userID={user.id} />
@@ -200,10 +165,6 @@ function WorkspaceChrome({ user }: { user: User }) {
           {capabilities?.features.calendar && prefs && <CalendarReminderToasts userID={user.id}
             timezone={prefs.calendar_timezone || Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC'}
             desktop={prefs.calendar_desktop_notifications} />}
-          {overlay === 'palette' && <CommandPalette entries={entries} userID={user.id}
-            canSearchDrive={!!capabilities?.features.drive} canSearchContacts={!!capabilities?.features.contacts}
-            canSearchCalendar={!!capabilities?.features.calendar} canSearchMail={!!capabilities?.features.mail} calendarTimezone={prefs?.calendar_timezone}
-            scope={currentPillar?.path === '/mail' ? 'mail' : undefined} close={() => setOverlay(null)} />}
           <ToastHost shortcuts={shortcuts} />
           {shortcutCardOpen && <ShortcutCard shortcuts={shortcuts} path={path} close={() => setShortcutCardOpen(false)} />}
         </div>

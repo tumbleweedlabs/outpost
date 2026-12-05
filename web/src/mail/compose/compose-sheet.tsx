@@ -8,7 +8,6 @@ import type { Item } from '../../drive/listing';
 import type { ShareLink } from '../../drive/shares';
 import { formatSize } from '../../drive/views';
 import { useMailAccounts } from '../../settings/mail';
-import { useShellState } from '../../shell/state';
 import { configuredShortcuts, type ShortcutActionId } from '../../shortcuts/registry';
 import { useShortcuts } from '../../shortcuts/use-shortcuts';
 import { undoAndReopen } from '../outbox/outbox';
@@ -773,14 +772,13 @@ export function ComposeSheet({
 export function ComposeHost({ userID }: { userID: string }) {
   const session = useCompose((s) => s.session);
   const sending = useCompose((s) => s.sending);
-  const overlay = useShellState((s) => s.overlay);
   const { data: prefs } = useQuery(preferencesQuery(userID));
   const definitions = useMemo(() => configuredShortcuts(prefs?.shortcuts)
     .filter(({ id }) => id === 'email.compose'), [prefs?.shortcuts]);
   const onAction = useCallback((action: ShortcutActionId) => {
     if (action === 'email.compose') void openCompose();
   }, []);
-  useShortcuts(onAction, overlay !== null, definitions);
+  useShortcuts(onAction, false, definitions);
 
   return (
     <>

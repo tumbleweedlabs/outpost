@@ -1,5 +1,6 @@
 import { create } from 'zustand';
 import { createJSONStorage, persist } from 'zustand/middleware';
+import type { SearchPillar } from './search-entries';
 
 interface ShellState {
   /**
@@ -9,33 +10,44 @@ interface ShellState {
    */
   railPinned: boolean;
   sidebarOpen: boolean;
-  overlay: 'palette' | null;
   /**
-   * Whether the non-modal contextual `?` shortcut card is open. Kept separate
-   * from `overlay` so Pillar shortcuts remain live while the card is visible.
+   * Whether the non-modal contextual `?` shortcut card is open. Pillar
+   * shortcuts remain live while the card is visible.
    */
   shortcutCardOpen: boolean;
+  /**
+   * Monotonic counter incremented whenever a keyboard shortcut (Cmd/Ctrl+K or
+   * `/`) asks the persistent Workspace Header search combobox to focus & open.
+   */
+  searchFocusRequest: number;
+  /**
+   * Optional Pillar scope requested by `focusHeaderSearch` (null = unscoped
+   * Cmd/Ctrl+K; a SearchPillar pre-scopes the bar for `/`).
+   */
+  searchRequestedScope: SearchPillar | null;
   toggleRail: () => void;
   setSidebarOpen: (open: boolean) => void;
-  setOverlay: (overlay: ShellState['overlay']) => void;
   setShortcutCardOpen: (open: boolean) => void;
   toggleShortcutCard: () => void;
+  focusHeaderSearch: (scope?: SearchPillar | null) => void;
 }
 
 export const useShellState = create<ShellState>()(persist(
   (set) => ({
     railPinned: false,
     sidebarOpen: true,
-    overlay: null,
     shortcutCardOpen: false,
+    searchFocusRequest: 0,
+    searchRequestedScope: null,
     toggleRail: () => set((state) => ({ railPinned: !state.railPinned })),
     setSidebarOpen: (sidebarOpen) => set({ sidebarOpen }),
-    setOverlay: (overlay) => set((state) => ({
-      overlay,
-      shortcutCardOpen: overlay !== null ? false : state.shortcutCardOpen,
-    })),
     setShortcutCardOpen: (shortcutCardOpen) => set({ shortcutCardOpen }),
     toggleShortcutCard: () => set((state) => ({ shortcutCardOpen: !state.shortcutCardOpen })),
+    focusHeaderSearch: (scope = null) => set((state) => ({
+      searchFocusRequest: state.searchFocusRequest + 1,
+      searchRequestedScope: scope,
+      shortcutCardOpen: false,
+    })),
   }),
   {
     name: 'outpost.shell',

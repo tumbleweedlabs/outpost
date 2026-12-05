@@ -13,7 +13,6 @@ import { SidebarSettingsLink } from '../components/ui/sidebar-settings-link';
 import { SplitPane } from '../components/ui/split-pane';
 import { preferencesQuery } from '../api/queries';
 import { PillarBar, PillarBarLead, PillarLayout, PillarSelectionBar } from '../shell/pillar-frame';
-import { useShellState } from '../shell/state';
 import { useShortcuts } from '../shortcuts/use-shortcuts';
 import { configuredShortcuts, shortcutBinding, type ShortcutActionId } from '../shortcuts/registry';
 import { pillars } from '../shell/pillars';
@@ -397,7 +396,6 @@ export function ContactsPage({ userID, contactID, onSelectContact, query, onQuer
   function refocusMore() {
     requestAnimationFrame(() => moreForSelection.current?.focus());
   }
-  const overlay = useShellState((state) => state.overlay);
   const { data: prefs } = useQuery(preferencesQuery(userID));
   const contactShortcuts = useMemo(() => configuredShortcuts(prefs?.shortcuts)
     .filter(({ scope }) => scope === 'Contacts'), [prefs?.shortcuts]);
@@ -409,7 +407,7 @@ export function ContactsPage({ userID, contactID, onSelectContact, query, onQuer
       case 'contacts.new': if (!readOnlySource && activeBook && mode !== 'new') guard(() => { select(''); setMode('new'); }); break;
       case 'contacts.edit': if (card && !readOnlyCard && !mode) { save.reset(); setMode('edit'); } break;
     }
-  }, overlay !== null || mergeOpen || !!bulkAction || !!moving || !!leaving, contactShortcuts);
+  }, mergeOpen || !!bulkAction || !!moving || !!leaving, contactShortcuts);
 
   const settingsLink = (
     <SidebarSettingsLink to="/settings/calendar-contacts" label="Contacts settings" testID="contacts-settings-link" />

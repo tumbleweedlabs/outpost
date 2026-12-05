@@ -86,10 +86,10 @@ test('isolated Workspaces and shell behavior on deep-link reload', async ({ page
     await page.goto('/notes');
     await expect(page.getByRole('heading', { level: 1, name: 'Notes', exact: true })).toBeVisible();
     await page.keyboard.press('ControlOrMeta+k');
-    await expect(page.getByTestId('command-palette')).toBeVisible();
-    await expect(page.getByTestId('command-input')).toBeFocused();
+    await expect(page.getByTestId('header-search-dropdown')).toBeVisible();
+    await expect(page.getByTestId('header-search-input')).toBeFocused();
     await page.keyboard.press('Escape');
-    await expect(page.getByTestId('command-palette')).toHaveCount(0);
+    await expect(page.getByTestId('header-search-dropdown')).toHaveCount(0);
 
     await page.addInitScript(() => {
       document.addEventListener('DOMContentLoaded', () => {
