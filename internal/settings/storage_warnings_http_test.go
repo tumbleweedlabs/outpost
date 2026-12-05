@@ -1,4 +1,4 @@
-package app_test
+package settings_test
 
 import (
 	"net"
@@ -13,6 +13,7 @@ import (
 	"github.com/tumbleweedlabs/outpost/internal/mail/fakemail"
 	"github.com/tumbleweedlabs/outpost/internal/settings"
 	"github.com/tumbleweedlabs/outpost/internal/testutil"
+	"github.com/tumbleweedlabs/outpost/internal/testutil/apiclient"
 )
 
 func configureFakeSMTP(t *testing.T, ti *testutil.TestInstance, adminCookie *http.Cookie, host string, port int, security, username, password string) {
@@ -25,8 +26,8 @@ func configureFakeSMTP(t *testing.T, ti *testutil.TestInstance, adminCookie *htt
 		"username":     username,
 		"password":     password,
 	}
-	res, body := doJSONReq(t, ti, http.MethodPatch, adminSMTPPath, payload, adminCookie, sameOriginHeaders(ti))
-	assertAccountStatus(t, res, body, http.StatusOK, "")
+	res, body := apiclient.DoJSON(t, ti, http.MethodPatch, adminSMTPPath, payload, adminCookie, apiclient.SameOriginHeaders(ti))
+	apiclient.AssertStatus(t, res, body, http.StatusOK, "")
 }
 
 func storageWarningThresholdsInDB(t *testing.T, ti *testutil.TestInstance, workspaceID string) []int {
@@ -115,16 +116,16 @@ func assertIndividualMessages(t *testing.T, batch []fakemail.SMTPMessage, wantRe
 	}
 }
 
-func trashAndPurgeByName(t *testing.T, f isolationFixture, parentID string, names ...string) {
+func trashAndPurgeByName(t *testing.T, f settingsFixture, parentID string, names ...string) {
 	t.Helper()
-	headers := sameOriginHeaders(f.ti)
-	items := listDrive(t, f.ti, f.aliceCookie, "?parent_id="+parentID).Items
+	headers := apiclient.SameOriginHeaders(f.TI)
+	items := listDrive(t, f.TI, f.AliceCookie, "?parent_id="+parentID).Items
 	for _, name := range names {
 		item := driveItemNamed(t, items, name)
-		res, body := doJSONReq(t, f.ti, http.MethodPost, driveTrashPath, trashSelection(item.ID), f.aliceCookie, headers)
-		assertAccountStatus(t, res, body, http.StatusNoContent, "")
-		res, body = doJSONReq(t, f.ti, http.MethodDelete, driveTrashPath+"/"+item.ID, nil, f.aliceCookie, headers)
-		assertAccountStatus(t, res, body, http.StatusNoContent, "")
+		res, body := apiclient.DoJSON(t, f.TI, http.MethodPost, driveTrashPath, trashSelection(item.ID), f.AliceCookie, headers)
+		apiclient.AssertStatus(t, res, body, http.StatusNoContent, "")
+		res, body = apiclient.DoJSON(t, f.TI, http.MethodDelete, driveTrashPath+"/"+item.ID, nil, f.AliceCookie, headers)
+		apiclient.AssertStatus(t, res, body, http.StatusNoContent, "")
 	}
 }
 
@@ -147,49 +148,49 @@ func TestStorageWarningEmailsSentOncePerCrossingAndClearedOnDrop(t *testing.T) {
 		t.Fatalf("AddAccount: %v", err)
 	}
 
-	f := newIsolationFixture(t, testutil.WithProviderNetwork(fake.ProviderNetwork(true, "smtp.example.test")))
+	f := newSettingsFixture(t, testutil.WithProviderNetwork(fake.ProviderNetwork(true, "smtp.example.test")))
 	createOrdinaryDriveFolders(t, f)
 
 	// Add a second active Admin so we verify Alice and every active Admin each
 	// receive one individual email per crossing, while Bob does not.
-	admin2 := f.createUser(t, "admin2")
-	res, raw := doJSONReq(t, f.ti, http.MethodPatch, adminUserPath+"/"+admin2.ID,
-		map[string]any{"is_admin": true}, f.adminCookie, sameOriginHeaders(f.ti))
-	assertAccountStatus(t, res, raw, http.StatusOK, "")
-	wantRecipients := []string{f.alice.Email, f.admin.Email, admin2.Email}
+	admin2 := f.CreateUser(t, "admin2")
+	res, raw := apiclient.DoJSON(t, f.TI, http.MethodPatch, adminUserPath+"/"+admin2.ID,
+		map[string]any{"is_admin": true}, f.AdminCookie, apiclient.SameOriginHeaders(f.TI))
+	apiclient.AssertStatus(t, res, raw, http.StatusOK, "")
+	wantRecipients := []string{f.Alice.Email, f.Admin.Email, admin2.Email}
 
-	configureFakeSMTP(t, f.ti, f.adminCookie, "smtp.example.test", 587, "starttls", smtpUser, smtpPass)
+	configureFakeSMTP(t, f.TI, f.AdminCookie, "smtp.example.test", 587, "starttls", smtpUser, smtpPass)
 
 	// Set Alice's threshold to 20 bytes: 85% mark = 17 bytes, 100% mark = 20 bytes.
-	aliceThresholdPath := adminUserPath + "/" + f.alice.ID + "/storage/usage"
-	res, raw = doJSONReq(t, f.ti, http.MethodPatch, aliceThresholdPath,
-		map[string]int64{"threshold_bytes": 20}, f.adminCookie, sameOriginHeaders(f.ti))
-	assertAccountStatus(t, res, raw, http.StatusOK, "")
+	aliceThresholdPath := adminUserPath + "/" + f.Alice.ID + "/storage/usage"
+	res, raw = apiclient.DoJSON(t, f.TI, http.MethodPatch, aliceThresholdPath,
+		map[string]int64{"threshold_bytes": 20}, f.AdminCookie, apiclient.SameOriginHeaders(f.TI))
+	apiclient.AssertStatus(t, res, raw, http.StatusOK, "")
 
-	files := driveItemNamed(t, listDrive(t, f.ti, f.aliceCookie, "").Items, "Files")
-	headers := sameOriginHeaders(f.ti)
+	files := driveItemNamed(t, listDrive(t, f.TI, f.AliceCookie, "").Items, "Files")
+	headers := apiclient.SameOriginHeaders(f.TI)
 
 	upload := func(name, content string) {
 		t.Helper()
-		res, raw := uploadBytes(t, f.ti, uploadURL(files.ID, name, ""), []byte(content), f.aliceCookie, headers)
-		assertAccountStatus(t, res, raw, http.StatusCreated, "")
+		res, raw := uploadBytes(t, f.TI, uploadURL(files.ID, name, ""), []byte(content), f.AliceCookie, headers)
+		apiclient.AssertStatus(t, res, raw, http.StatusCreated, "")
 	}
 
 	// 1. Below 85% (16/20 = 80%): no warning recorded or sent.
 	upload("secret-base-file.txt", "0123456789abcdef")
-	if got := storageWarningThresholdsInDB(t, f.ti, f.alice.WorkspaceID); len(got) != 0 {
+	if got := storageWarningThresholdsInDB(t, f.TI, f.Alice.WorkspaceID); len(got) != 0 {
 		t.Fatalf("warnings below 85%% = %v, want empty", got)
 	}
-	if got := storageWarningJobCountInDB(t, f.ti, f.alice.WorkspaceID); got != 0 {
+	if got := storageWarningJobCountInDB(t, f.TI, f.Alice.WorkspaceID); got != 0 {
 		t.Fatalf("warning jobs below 85%% = %d, want 0", got)
 	}
 
 	// 2. Cross 85% (17/20 = 85%): one individual email each to Alice + both Admins, no private filenames.
 	upload("secret-crossing-85.txt", "a")
-	if got := storageWarningThresholdsInDB(t, f.ti, f.alice.WorkspaceID); !slices.Equal(got, []int{85}) {
+	if got := storageWarningThresholdsInDB(t, f.TI, f.Alice.WorkspaceID); !slices.Equal(got, []int{85}) {
 		t.Fatalf("warnings after crossing 85%% = %v, want [85]", got)
 	}
-	if got := storageWarningJobCountInDB(t, f.ti, f.alice.WorkspaceID); got != 1 {
+	if got := storageWarningJobCountInDB(t, f.TI, f.Alice.WorkspaceID); got != 1 {
 		t.Fatalf("warning jobs after crossing 85%% = %d, want 1", got)
 	}
 	msgs, err := fake.WaitSMTPMessages(t.Context(), 3)
@@ -203,7 +204,7 @@ func TestStorageWarningEmailsSentOncePerCrossingAndClearedOnDrop(t *testing.T) {
 
 	// 3. Stay between 85% and 100% (19/20 = 95%): upload succeeds, no repeat email.
 	upload("stay-in-warning.txt", "bc")
-	if got := storageWarningJobCountInDB(t, f.ti, f.alice.WorkspaceID); got != 1 {
+	if got := storageWarningJobCountInDB(t, f.TI, f.Alice.WorkspaceID); got != 1 {
 		t.Fatalf("warning jobs while staying at 95%% = %d, want 1", got)
 	}
 	if len(fake.SMTPMessages()) != 3 {
@@ -212,10 +213,10 @@ func TestStorageWarningEmailsSentOncePerCrossingAndClearedOnDrop(t *testing.T) {
 
 	// 4. Cross 100% (20/20 = 100%): upload succeeds, one 100% email per recipient.
 	upload("cross-100.txt", "d")
-	if got := storageWarningThresholdsInDB(t, f.ti, f.alice.WorkspaceID); !slices.Equal(got, []int{85, 100}) {
+	if got := storageWarningThresholdsInDB(t, f.TI, f.Alice.WorkspaceID); !slices.Equal(got, []int{85, 100}) {
 		t.Fatalf("warnings after crossing 100%% = %v, want [85 100]", got)
 	}
-	if got := storageWarningJobCountInDB(t, f.ti, f.alice.WorkspaceID); got != 2 {
+	if got := storageWarningJobCountInDB(t, f.TI, f.Alice.WorkspaceID); got != 2 {
 		t.Fatalf("warning jobs after crossing 100%% = %d, want 2", got)
 	}
 	msgs, err = fake.WaitSMTPMessages(t.Context(), 6)
@@ -229,26 +230,26 @@ func TestStorageWarningEmailsSentOncePerCrossingAndClearedOnDrop(t *testing.T) {
 
 	// 5. Stay above 100% (22/20 = 110%): upload is never blocked, no repeat email.
 	upload("over-100.txt", "ef")
-	if usage := getStorageUsage(t, f, myUsagePath, f.aliceCookie); usage.TotalBytes != 22 || usage.Status != "exceeded" {
+	if usage := getStorageUsage(t, f, myUsagePath, f.AliceCookie); usage.TotalBytes != 22 || usage.Status != "exceeded" {
 		t.Fatalf("usage above 100%% = %+v", usage)
 	}
-	if got := storageWarningJobCountInDB(t, f.ti, f.alice.WorkspaceID); got != 2 {
+	if got := storageWarningJobCountInDB(t, f.TI, f.Alice.WorkspaceID); got != 2 {
 		t.Fatalf("warning jobs while staying at 110%% = %d, want 2", got)
 	}
 
 	// 6. Drop below 100% while staying >= 85% (purge 3 bytes -> 19/20 = 95%):
 	//    100% is cleared, 85% stays recorded, no email is sent.
 	trashAndPurgeByName(t, f, files.ID, "cross-100.txt", "over-100.txt")
-	if got := storageWarningThresholdsInDB(t, f.ti, f.alice.WorkspaceID); !slices.Equal(got, []int{85}) {
+	if got := storageWarningThresholdsInDB(t, f.TI, f.Alice.WorkspaceID); !slices.Equal(got, []int{85}) {
 		t.Fatalf("warnings after dropping to 95%% = %v, want [85]", got)
 	}
-	if got := storageWarningJobCountInDB(t, f.ti, f.alice.WorkspaceID); got != 2 {
+	if got := storageWarningJobCountInDB(t, f.TI, f.Alice.WorkspaceID); got != 2 {
 		t.Fatalf("warning jobs after dropping to 95%% = %d, want 2", got)
 	}
 
 	// 7. Re-cross 100% (upload 1 byte -> 20/20 = 100%): sends a second 100% email (no duplicate 85%).
 	upload("recross-100.txt", "g")
-	if got := storageWarningJobCountInDB(t, f.ti, f.alice.WorkspaceID); got != 3 {
+	if got := storageWarningJobCountInDB(t, f.TI, f.Alice.WorkspaceID); got != 3 {
 		t.Fatalf("warning jobs after re-crossing 100%% = %d, want 3", got)
 	}
 	msgs, err = fake.WaitSMTPMessages(t.Context(), 9)
@@ -259,13 +260,13 @@ func TestStorageWarningEmailsSentOncePerCrossingAndClearedOnDrop(t *testing.T) {
 
 	// 8. Drop below 85% (purge 16 bytes -> 4/20 = 20%): both 85% and 100% are cleared.
 	trashAndPurgeByName(t, f, files.ID, "secret-base-file.txt")
-	if got := storageWarningThresholdsInDB(t, f.ti, f.alice.WorkspaceID); len(got) != 0 {
+	if got := storageWarningThresholdsInDB(t, f.TI, f.Alice.WorkspaceID); len(got) != 0 {
 		t.Fatalf("warnings after dropping below 85%% = %v, want empty", got)
 	}
 
 	// 9. Re-cross 85% (upload 13 bytes -> 17/20 = 85%): sends a second 85% email.
 	upload("recross-85.txt", "0123456789abc")
-	if got := storageWarningJobCountInDB(t, f.ti, f.alice.WorkspaceID); got != 4 {
+	if got := storageWarningJobCountInDB(t, f.TI, f.Alice.WorkspaceID); got != 4 {
 		t.Fatalf("warning jobs after re-crossing 85%% = %d, want 4", got)
 	}
 	msgs, err = fake.WaitSMTPMessages(t.Context(), 12)
@@ -276,7 +277,7 @@ func TestStorageWarningEmailsSentOncePerCrossingAndClearedOnDrop(t *testing.T) {
 
 	// 10. Re-cross 100% (upload 4 bytes -> 21/20 = 105%): sends another 100% email.
 	upload("recross-100-again.txt", "wxyz")
-	if got := storageWarningJobCountInDB(t, f.ti, f.alice.WorkspaceID); got != 5 {
+	if got := storageWarningJobCountInDB(t, f.TI, f.Alice.WorkspaceID); got != 5 {
 		t.Fatalf("warning jobs after second full climb = %d, want 5", got)
 	}
 	msgs, err = fake.WaitSMTPMessages(t.Context(), 15)
@@ -289,53 +290,53 @@ func TestStorageWarningEmailsSentOncePerCrossingAndClearedOnDrop(t *testing.T) {
 func TestStorageWarningsWithoutSMTPKeepBannersAndNeverBlockUploads(t *testing.T) {
 	t.Parallel()
 
-	f := newIsolationFixture(t)
+	f := newSettingsFixture(t)
 	createOrdinaryDriveFolders(t, f)
 
-	aliceThresholdPath := adminUserPath + "/" + f.alice.ID + "/storage/usage"
-	res, raw := doJSONReq(t, f.ti, http.MethodPatch, aliceThresholdPath,
-		map[string]int64{"threshold_bytes": 20}, f.adminCookie, sameOriginHeaders(f.ti))
-	assertAccountStatus(t, res, raw, http.StatusOK, "")
+	aliceThresholdPath := adminUserPath + "/" + f.Alice.ID + "/storage/usage"
+	res, raw := apiclient.DoJSON(t, f.TI, http.MethodPatch, aliceThresholdPath,
+		map[string]int64{"threshold_bytes": 20}, f.AdminCookie, apiclient.SameOriginHeaders(f.TI))
+	apiclient.AssertStatus(t, res, raw, http.StatusOK, "")
 
-	files := driveItemNamed(t, listDrive(t, f.ti, f.aliceCookie, "").Items, "Files")
-	headers := sameOriginHeaders(f.ti)
+	files := driveItemNamed(t, listDrive(t, f.TI, f.AliceCookie, "").Items, "Files")
+	headers := apiclient.SameOriginHeaders(f.TI)
 
 	// Cross 85% with no SMTP configured: banner state updates, no email job queued.
-	res, raw = uploadBytes(t, f.ti, uploadURL(files.ID, "warn.txt", ""), []byte("0123456789abcdefg"), f.aliceCookie, headers)
-	assertAccountStatus(t, res, raw, http.StatusCreated, "")
-	if u := getStorageUsage(t, f, myUsagePath, f.aliceCookie); u.TotalBytes != 17 || u.Status != "warning" {
+	res, raw = uploadBytes(t, f.TI, uploadURL(files.ID, "warn.txt", ""), []byte("0123456789abcdefg"), f.AliceCookie, headers)
+	apiclient.AssertStatus(t, res, raw, http.StatusCreated, "")
+	if u := getStorageUsage(t, f, myUsagePath, f.AliceCookie); u.TotalBytes != 17 || u.Status != "warning" {
 		t.Fatalf("usage at 85%% without SMTP = %+v", u)
 	}
-	res, raw = doJSONReq(t, f.ti, http.MethodGet, adminUsagePath, nil, f.adminCookie, nil)
-	assertAccountStatus(t, res, raw, http.StatusOK, "")
-	if inst := decodeIsolation[settings.InstanceStorageUsage](t, raw); inst.WarningWorkspaces != 1 || inst.ExceededWorkspaces != 0 {
+	res, raw = apiclient.DoJSON(t, f.TI, http.MethodGet, adminUsagePath, nil, f.AdminCookie, nil)
+	apiclient.AssertStatus(t, res, raw, http.StatusOK, "")
+	if inst := apiclient.Decode[settings.InstanceStorageUsage](t, raw); inst.WarningWorkspaces != 1 || inst.ExceededWorkspaces != 0 {
 		t.Fatalf("admin usage at 85%% without SMTP = %+v", inst)
 	}
-	if got := storageWarningJobCountInDB(t, f.ti, f.alice.WorkspaceID); got != 0 {
+	if got := storageWarningJobCountInDB(t, f.TI, f.Alice.WorkspaceID); got != 0 {
 		t.Fatalf("expected 0 warning email jobs without SMTP, got %d", got)
 	}
 
 	// Cross 100% and keep uploading: uploads are never blocked, banner shows exceeded.
-	res, raw = uploadBytes(t, f.ti, uploadURL(files.ID, "over.txt", ""), []byte("abcd"), f.aliceCookie, headers)
-	assertAccountStatus(t, res, raw, http.StatusCreated, "")
-	if u := getStorageUsage(t, f, myUsagePath, f.aliceCookie); u.TotalBytes != 21 || u.Status != "exceeded" {
+	res, raw = uploadBytes(t, f.TI, uploadURL(files.ID, "over.txt", ""), []byte("abcd"), f.AliceCookie, headers)
+	apiclient.AssertStatus(t, res, raw, http.StatusCreated, "")
+	if u := getStorageUsage(t, f, myUsagePath, f.AliceCookie); u.TotalBytes != 21 || u.Status != "exceeded" {
 		t.Fatalf("usage over 100%% without SMTP = %+v", u)
 	}
-	res, raw = doJSONReq(t, f.ti, http.MethodGet, adminUsagePath, nil, f.adminCookie, nil)
-	assertAccountStatus(t, res, raw, http.StatusOK, "")
-	if inst := decodeIsolation[settings.InstanceStorageUsage](t, raw); inst.WarningWorkspaces != 0 || inst.ExceededWorkspaces != 1 {
+	res, raw = apiclient.DoJSON(t, f.TI, http.MethodGet, adminUsagePath, nil, f.AdminCookie, nil)
+	apiclient.AssertStatus(t, res, raw, http.StatusOK, "")
+	if inst := apiclient.Decode[settings.InstanceStorageUsage](t, raw); inst.WarningWorkspaces != 0 || inst.ExceededWorkspaces != 1 {
 		t.Fatalf("admin usage over 100%% without SMTP = %+v", inst)
 	}
-	if got := storageWarningJobCountInDB(t, f.ti, f.alice.WorkspaceID); got != 0 {
+	if got := storageWarningJobCountInDB(t, f.TI, f.Alice.WorkspaceID); got != 0 {
 		t.Fatalf("expected 0 warning email jobs without SMTP at 100%%, got %d", got)
 	}
-	if got := storageWarningThresholdsInDB(t, f.ti, f.alice.WorkspaceID); !slices.Equal(got, []int{85, 100}) {
+	if got := storageWarningThresholdsInDB(t, f.TI, f.Alice.WorkspaceID); !slices.Equal(got, []int{85, 100}) {
 		t.Fatalf("recorded warnings without SMTP = %v, want [85 100]", got)
 	}
 
 	// Dropping back clears recorded warnings.
 	trashAndPurgeByName(t, f, files.ID, "warn.txt")
-	if got := storageWarningThresholdsInDB(t, f.ti, f.alice.WorkspaceID); len(got) != 0 {
+	if got := storageWarningThresholdsInDB(t, f.TI, f.Alice.WorkspaceID); len(got) != 0 {
 		t.Fatalf("warnings after drop without SMTP = %v, want empty", got)
 	}
 }
@@ -358,18 +359,18 @@ func TestStorageWarningsSingleJumpSlowSMTPRestartAndThresholdUpdates(t *testing.
 	}
 	plainPort, _ := strconv.Atoi(plainPortRaw)
 
-	f := newIsolationFixture(t)
+	f := newSettingsFixture(t)
 	createOrdinaryDriveFolders(t, f)
-	configureFakeSMTP(t, f.ti, f.adminCookie, plainHost, plainPort, "local_bridge", "", "")
+	configureFakeSMTP(t, f.TI, f.AdminCookie, plainHost, plainPort, "local_bridge", "", "")
 
 	// Set Instance default threshold to 20 bytes.
 	defaultThresholdPath := "/api/v1/admin/settings/storage/threshold"
-	res, raw := doJSONReq(t, f.ti, http.MethodPatch, defaultThresholdPath,
-		map[string]int64{"threshold_bytes": 20}, f.adminCookie, sameOriginHeaders(f.ti))
-	assertAccountStatus(t, res, raw, http.StatusOK, "")
+	res, raw := apiclient.DoJSON(t, f.TI, http.MethodPatch, defaultThresholdPath,
+		map[string]int64{"threshold_bytes": 20}, f.AdminCookie, apiclient.SameOriginHeaders(f.TI))
+	apiclient.AssertStatus(t, res, raw, http.StatusOK, "")
 
-	files := driveItemNamed(t, listDrive(t, f.ti, f.aliceCookie, "").Items, "Files")
-	headers := sameOriginHeaders(f.ti)
+	files := driveItemNamed(t, listDrive(t, f.TI, f.AliceCookie, "").Items, "Files")
+	headers := apiclient.SameOriginHeaders(f.TI)
 
 	// 1. Hold SMTP DATA so delivery pauses; upload crossing straight from 0% to 105%
 	//    must still return 201 Created immediately without blocking on SMTP, and
@@ -377,8 +378,8 @@ func TestStorageWarningsSingleJumpSlowSMTPRestartAndThresholdUpdates(t *testing.
 	entered, release := fake.HoldNextSMTPData()
 	defer release()
 
-	res, raw = uploadBytes(t, f.ti, uploadURL(files.ID, "big.txt", ""), []byte("0123456789abcdefghijk"), f.aliceCookie, headers)
-	assertAccountStatus(t, res, raw, http.StatusCreated, "")
+	res, raw = uploadBytes(t, f.TI, uploadURL(files.ID, "big.txt", ""), []byte("0123456789abcdefghijk"), f.AliceCookie, headers)
+	apiclient.AssertStatus(t, res, raw, http.StatusCreated, "")
 
 	select {
 	case <-entered:
@@ -391,59 +392,59 @@ func TestStorageWarningsSingleJumpSlowSMTPRestartAndThresholdUpdates(t *testing.
 	if err != nil {
 		t.Fatal(err)
 	}
-	assertIndividualMessages(t, msgs, []string{f.alice.Email, f.admin.Email}, []string{"100%"}, nil)
-	if got := storageWarningJobCountInDB(t, f.ti, f.alice.WorkspaceID); got != 1 {
+	assertIndividualMessages(t, msgs, []string{f.Alice.Email, f.Admin.Email}, []string{"100%"}, nil)
+	if got := storageWarningJobCountInDB(t, f.TI, f.Alice.WorkspaceID); got != 1 {
 		t.Fatalf("warning jobs after direct jump to 105%% = %d, want 1", got)
 	}
-	if got := storageWarningThresholdsInDB(t, f.ti, f.alice.WorkspaceID); !slices.Equal(got, []int{85, 100}) {
+	if got := storageWarningThresholdsInDB(t, f.TI, f.Alice.WorkspaceID); !slices.Equal(got, []int{85, 100}) {
 		t.Fatalf("warnings after direct jump to 105%% = %v, want [85 100]", got)
 	}
 
 	// 2. Raising default threshold to 100 bytes clears Alice's warnings (21/100 = 21%);
 	//    lowering it back to 24 bytes (21/24 = 87.5%) triggers a fresh 85% warning.
-	res, raw = doJSONReq(t, f.ti, http.MethodPatch, defaultThresholdPath,
-		map[string]int64{"threshold_bytes": 100}, f.adminCookie, headers)
-	assertAccountStatus(t, res, raw, http.StatusOK, "")
-	if got := storageWarningThresholdsInDB(t, f.ti, f.alice.WorkspaceID); len(got) != 0 {
+	res, raw = apiclient.DoJSON(t, f.TI, http.MethodPatch, defaultThresholdPath,
+		map[string]int64{"threshold_bytes": 100}, f.AdminCookie, headers)
+	apiclient.AssertStatus(t, res, raw, http.StatusOK, "")
+	if got := storageWarningThresholdsInDB(t, f.TI, f.Alice.WorkspaceID); len(got) != 0 {
 		t.Fatalf("warnings after raising default threshold = %v, want empty", got)
 	}
 
-	res, raw = doJSONReq(t, f.ti, http.MethodPatch, defaultThresholdPath,
-		map[string]int64{"threshold_bytes": 24}, f.adminCookie, headers)
-	assertAccountStatus(t, res, raw, http.StatusOK, "")
+	res, raw = apiclient.DoJSON(t, f.TI, http.MethodPatch, defaultThresholdPath,
+		map[string]int64{"threshold_bytes": 24}, f.AdminCookie, headers)
+	apiclient.AssertStatus(t, res, raw, http.StatusOK, "")
 	msgs, err = fake.WaitSMTPMessages(t.Context(), 4)
 	if err != nil {
 		t.Fatal(err)
 	}
-	assertIndividualMessages(t, msgs[2:], []string{f.alice.Email, f.admin.Email}, []string{"85%"}, nil)
+	assertIndividualMessages(t, msgs[2:], []string{f.Alice.Email, f.Admin.Email}, []string{"85%"}, nil)
 
 	// 3. Admin's own Workspace crossing 85% deduplicates recipient (Admin emailed once).
-	adminRoot := f.ti.WorkspaceStoragePath(t, f.admin.WorkspaceID)
-	driveFixtureFile(t, filepath.Join(adminRoot, "Files", "admin-file.txt"), []byte("0123456789abcdefghijk"))
+	adminRoot := f.TI.WorkspaceStoragePath(t, f.Admin.WorkspaceID)
+	apiclient.WriteFixtureFile(t, filepath.Join(adminRoot, "Files", "admin-file.txt"), []byte("0123456789abcdefghijk"))
 	msgs, err = fake.WaitSMTPMessages(t.Context(), 5)
 	if err != nil {
 		t.Fatal(err)
 	}
-	assertIndividualMessages(t, msgs[4:], []string{f.admin.Email}, []string{"85%"}, nil)
+	assertIndividualMessages(t, msgs[4:], []string{f.Admin.Email}, []string{"85%"}, nil)
 
 	// 4. Warning state survives Instance restart: neither startup nor uploading 1
 	//    more byte while Alice stays at 22/24 (91.6%) queues or sends a duplicate.
-	jobsBefore := storageWarningJobCountInDB(t, f.ti, f.alice.WorkspaceID)
+	jobsBefore := storageWarningJobCountInDB(t, f.TI, f.Alice.WorkspaceID)
 	msgsBefore := len(fake.SMTPMessages())
-	if err := f.ti.Instance.Close(); err != nil {
+	if err := f.TI.Instance.Close(); err != nil {
 		t.Fatalf("close instance: %v", err)
 	}
-	restarted := testutil.NewTestInstance(t, testutil.WithDataDir(f.ti.DataDir))
-	aliceCookie := loginAccount(t, restarted, f.alice.Email, isolationPassword)
-	restartHeaders := sameOriginHeaders(restarted)
+	restarted := testutil.NewTestInstance(t, testutil.WithDataDir(f.TI.DataDir))
+	aliceCookie := apiclient.Login(t, restarted, f.Alice.Email, testPassword)
+	restartHeaders := apiclient.SameOriginHeaders(restarted)
 	restartedFiles := driveItemNamed(t, listDrive(t, restarted, aliceCookie, "").Items, "Files")
 
-	if jobsAtStartup := storageWarningJobCountInDB(t, restarted, f.alice.WorkspaceID); jobsAtStartup != jobsBefore {
+	if jobsAtStartup := storageWarningJobCountInDB(t, restarted, f.Alice.WorkspaceID); jobsAtStartup != jobsBefore {
 		t.Fatalf("unexpected warning job queued on restart: before=%d after=%d", jobsBefore, jobsAtStartup)
 	}
 	res, raw = uploadBytes(t, restarted, uploadURL(restartedFiles.ID, "after-restart.txt", ""), []byte("z"), aliceCookie, restartHeaders)
-	assertAccountStatus(t, res, raw, http.StatusCreated, "")
-	if jobsAfter := storageWarningJobCountInDB(t, restarted, f.alice.WorkspaceID); jobsAfter != jobsBefore {
+	apiclient.AssertStatus(t, res, raw, http.StatusCreated, "")
+	if jobsAfter := storageWarningJobCountInDB(t, restarted, f.Alice.WorkspaceID); jobsAfter != jobsBefore {
 		t.Fatalf("expected no duplicate warning job after restart: before=%d after=%d", jobsBefore, jobsAfter)
 	}
 	if len(fake.SMTPMessages()) != msgsBefore {
@@ -469,58 +470,58 @@ func TestStorageWarningsIsolateRecipientFailuresAndRetryWithoutDuplicates(t *tes
 	}
 	plainPort, _ := strconv.Atoi(plainPortRaw)
 
-	f := newIsolationFixture(t, testutil.WithJobBaseBackoff(time.Second))
+	f := newSettingsFixture(t, testutil.WithJobBaseBackoff(time.Second))
 	createOrdinaryDriveFolders(t, f)
-	configureFakeSMTP(t, f.ti, f.adminCookie, plainHost, plainPort, "local_bridge", "", "")
+	configureFakeSMTP(t, f.TI, f.AdminCookie, plainHost, plainPort, "local_bridge", "", "")
 
-	aliceThresholdPath := adminUserPath + "/" + f.alice.ID + "/storage/usage"
-	res, raw := doJSONReq(t, f.ti, http.MethodPatch, aliceThresholdPath,
-		map[string]int64{"threshold_bytes": 20}, f.adminCookie, sameOriginHeaders(f.ti))
-	assertAccountStatus(t, res, raw, http.StatusOK, "")
+	aliceThresholdPath := adminUserPath + "/" + f.Alice.ID + "/storage/usage"
+	res, raw := apiclient.DoJSON(t, f.TI, http.MethodPatch, aliceThresholdPath,
+		map[string]int64{"threshold_bytes": 20}, f.AdminCookie, apiclient.SameOriginHeaders(f.TI))
+	apiclient.AssertStatus(t, res, raw, http.StatusOK, "")
 
-	files := driveItemNamed(t, listDrive(t, f.ti, f.aliceCookie, "").Items, "Files")
-	headers := sameOriginHeaders(f.ti)
+	files := driveItemNamed(t, listDrive(t, f.TI, f.AliceCookie, "").Items, "Files")
+	headers := apiclient.SameOriginHeaders(f.TI)
 
 	// 1. Permanent 550 refusal on the first recipient (Alice) still delivers to Admin.
 	fake.FailSMTP(fakemail.SMTPFailure{Stage: "rcpt", Code: 550, Message: "mailbox unavailable"})
-	res, raw = uploadBytes(t, f.ti, uploadURL(files.ID, "warn.txt", ""), []byte("0123456789abcdefg"), f.aliceCookie, headers)
-	assertAccountStatus(t, res, raw, http.StatusCreated, "")
+	res, raw = uploadBytes(t, f.TI, uploadURL(files.ID, "warn.txt", ""), []byte("0123456789abcdefg"), f.AliceCookie, headers)
+	apiclient.AssertStatus(t, res, raw, http.StatusCreated, "")
 
 	msgs, err := fake.WaitSMTPMessages(t.Context(), 1)
 	if err != nil {
 		t.Fatal(err)
 	}
-	assertIndividualMessages(t, msgs, []string{f.admin.Email}, []string{"85%"}, nil)
+	assertIndividualMessages(t, msgs, []string{f.Admin.Email}, []string{"85%"}, nil)
 	eventuallyDrive(t, "permanent recipient refusal marks job failed without retries", func() bool {
-		status, attempts := latestStorageWarningJobState(t, f.ti, f.alice.WorkspaceID)
+		status, attempts := latestStorageWarningJobState(t, f.TI, f.Alice.WorkspaceID)
 		return status == "failed" && attempts == 1
 	})
 
 	// 2. Temporary 451 failure on the first recipient (Alice) delivers to Admin on
 	//    attempt 1, then retries and delivers to Alice without duplicating Admin.
 	fake.FailSMTP(fakemail.SMTPFailure{Stage: "data", Code: 451, Message: "try again later"})
-	res, raw = uploadBytes(t, f.ti, uploadURL(files.ID, "exceed.txt", ""), []byte("abcd"), f.aliceCookie, headers)
-	assertAccountStatus(t, res, raw, http.StatusCreated, "")
+	res, raw = uploadBytes(t, f.TI, uploadURL(files.ID, "exceed.txt", ""), []byte("abcd"), f.AliceCookie, headers)
+	apiclient.AssertStatus(t, res, raw, http.StatusCreated, "")
 
 	// Admin gets the 100% message on attempt 1 while Alice waits for retry.
 	msgs, err = fake.WaitSMTPMessages(t.Context(), 2)
 	if err != nil {
 		t.Fatal(err)
 	}
-	assertIndividualMessages(t, msgs[1:], []string{f.admin.Email}, []string{"100%"}, nil)
+	assertIndividualMessages(t, msgs[1:], []string{f.Admin.Email}, []string{"100%"}, nil)
 	eventuallyDrive(t, "temporary failure requeues job for retry", func() bool {
-		status, attempts := latestStorageWarningJobState(t, f.ti, f.alice.WorkspaceID)
+		status, attempts := latestStorageWarningJobState(t, f.TI, f.Alice.WorkspaceID)
 		return status == "queued" && attempts == 1
 	})
 
-	f.ti.Clock.Advance(time.Minute)
+	f.TI.Clock.Advance(time.Minute)
 	msgs, err = fake.WaitSMTPMessages(t.Context(), 3)
 	if err != nil {
 		t.Fatal(err)
 	}
-	assertIndividualMessages(t, msgs[2:], []string{f.alice.Email}, []string{"100%"}, nil)
+	assertIndividualMessages(t, msgs[2:], []string{f.Alice.Email}, []string{"100%"}, nil)
 	eventuallyDrive(t, "retry succeeds without duplicating already-delivered recipient", func() bool {
-		status, _ := latestStorageWarningJobState(t, f.ti, f.alice.WorkspaceID)
+		status, _ := latestStorageWarningJobState(t, f.TI, f.Alice.WorkspaceID)
 		return status == "succeeded"
 	})
 	if len(fake.SMTPMessages()) != 3 {
@@ -532,25 +533,25 @@ func TestStorageWarningsUpgradeMigration(t *testing.T) {
 	t.Parallel()
 
 	previous := testutil.MigrationsBefore(t, "storage_warnings")
-	f := newIsolationFixture(t, testutil.WithMigrationsFS(previous))
+	f := newSettingsFixture(t, testutil.WithMigrationsFS(previous))
 	createOrdinaryDriveFolders(t, f)
-	files := driveItemNamed(t, listDrive(t, f.ti, f.aliceCookie, "").Items, "Files")
-	res, raw := uploadBytes(t, f.ti, uploadURL(files.ID, "pre-upgrade.txt", ""), []byte("0123456789abcdefg"), f.aliceCookie, sameOriginHeaders(f.ti))
-	assertAccountStatus(t, res, raw, http.StatusCreated, "")
+	files := driveItemNamed(t, listDrive(t, f.TI, f.AliceCookie, "").Items, "Files")
+	res, raw := uploadBytes(t, f.TI, uploadURL(files.ID, "pre-upgrade.txt", ""), []byte("0123456789abcdefg"), f.AliceCookie, apiclient.SameOriginHeaders(f.TI))
+	apiclient.AssertStatus(t, res, raw, http.StatusCreated, "")
 
-	if err := f.ti.Instance.Close(); err != nil {
+	if err := f.TI.Instance.Close(); err != nil {
 		t.Fatalf("close pre-upgrade instance: %v", err)
 	}
-	upgraded := testutil.NewTestInstance(t, testutil.WithDataDir(f.ti.DataDir))
-	adminCookie := loginAccount(t, upgraded, f.admin.Email, isolationPassword)
-	stepUpAccount(t, upgraded, adminCookie, isolationPassword)
+	upgraded := testutil.NewTestInstance(t, testutil.WithDataDir(f.TI.DataDir))
+	adminCookie := apiclient.Login(t, upgraded, f.Admin.Email, testPassword)
+	apiclient.StepUp(t, upgraded, adminCookie, testPassword)
 
-	aliceThresholdPath := adminUserPath + "/" + f.alice.ID + "/storage/usage"
-	res, raw = doJSONReq(t, upgraded, http.MethodPatch, aliceThresholdPath,
-		map[string]int64{"threshold_bytes": 20}, adminCookie, sameOriginHeaders(upgraded))
-	assertAccountStatus(t, res, raw, http.StatusOK, "")
+	aliceThresholdPath := adminUserPath + "/" + f.Alice.ID + "/storage/usage"
+	res, raw = apiclient.DoJSON(t, upgraded, http.MethodPatch, aliceThresholdPath,
+		map[string]int64{"threshold_bytes": 20}, adminCookie, apiclient.SameOriginHeaders(upgraded))
+	apiclient.AssertStatus(t, res, raw, http.StatusOK, "")
 
-	if got := storageWarningThresholdsInDB(t, upgraded, f.alice.WorkspaceID); !slices.Equal(got, []int{85}) {
+	if got := storageWarningThresholdsInDB(t, upgraded, f.Alice.WorkspaceID); !slices.Equal(got, []int{85}) {
 		t.Fatalf("warnings after upgrade and setting threshold = %v, want [85]", got)
 	}
 }
