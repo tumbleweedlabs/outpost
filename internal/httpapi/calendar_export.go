@@ -5,8 +5,6 @@ import (
 	"net/http"
 
 	"github.com/danielgtaylor/huma/v2"
-	"github.com/tumbleweedlabs/outpost/internal/calendar"
-	"github.com/tumbleweedlabs/outpost/internal/db/sqlcgen"
 )
 
 type calendarExportOutput struct {
@@ -31,33 +29,26 @@ func registerCalendarExport(api huma.API, deps Dependencies) {
 		return op
 	}
 	huma.Register(api, operation("exportCalendarEvent", eventsPath+"/{id}", "Download an event or series as iCalendar"), func(ctx context.Context, in *CalendarPath) (*calendarExportOutput, error) {
-		store, p, err := calendarStore(ctx, deps)
+		svc, p, err := calendarService(ctx, deps)
 		if err != nil {
 			return nil, err
 		}
-		row, err := store.Queries().GetCalendarEvent(ctx, sqlcgen.GetCalendarEventParams{WorkspaceID: p.WorkspaceID, ID: in.ID})
+		raw, err := svc.ExportEvent(ctx, p.WorkspaceID, in.ID)
 		if err != nil {
 			return nil, calendarError(ctx, deps, err)
 		}
-		return calendarAttachment("event.ics", row.Ical), nil
+		return calendarAttachment("event.ics", raw), nil
 	})
 	huma.Register(api, operation("exportCalendar", calendarsPath+"/{id}", "Download a Calendar as iCalendar"), func(ctx context.Context, in *CalendarPath) (*calendarExportOutput, error) {
-		store, p, err := calendarStore(ctx, deps)
+		svc, p, err := calendarService(ctx, deps)
 		if err != nil {
 			return nil, err
 		}
-		var payloads []string
-		err = store.ReadTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
-			if _, err := q.GetCalendar(ctx, sqlcgen.GetCalendarParams{WorkspaceID: p.WorkspaceID, ID: in.ID}); err != nil {
-				return err
-			}
-			payloads, err = q.ListCalendarExportPayloads(ctx, sqlcgen.ListCalendarExportPayloadsParams{WorkspaceID: p.WorkspaceID, CalendarID: in.ID})
-			return err
-		})
+		raw, err := svc.ExportCalendar(ctx, p.WorkspaceID, in.ID)
 		if err != nil {
 			return nil, calendarError(ctx, deps, err)
 		}
-		return calendarAttachment("calendar.ics", calendar.Export(payloads)), nil
+		return calendarAttachment("calendar.ics", raw), nil
 	})
 }
 

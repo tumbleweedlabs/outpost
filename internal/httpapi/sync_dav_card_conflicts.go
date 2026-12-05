@@ -156,7 +156,6 @@ func overwriteRemoteCard(ctx context.Context, deps Dependencies, q *sqlcgen.Quer
 	// The local writes below must not queue uploads of their own: the one
 	// upload is queued explicitly against the member and version the conflict
 	// shows.
-	local := withoutDAVPush(ctx)
 	push := sqlcgen.UpsertDAVPushParams{
 		Href: row.Href, BaseEtag: mirror.Etag, ItemKind: row.ItemKind, Op: row.LocalOp, Ical: row.LocalIcal, Summary: row.Summary,
 	}
@@ -167,7 +166,7 @@ func overwriteRemoteCard(ctx context.Context, deps Dependencies, q *sqlcgen.Quer
 			if err != nil {
 				return err
 			}
-			if err := removeSyncedCard(local, deps, q, row.WorkspaceID, row.ItemKind, item.id); err != nil {
+			if err := removeSyncedCard(ctx, deps, q, row.WorkspaceID, row.ItemKind, item.id); err != nil {
 				return err
 			}
 			push.EventID, push.Ical = item.id, contacts.WireCard(card)
@@ -181,7 +180,7 @@ func overwriteRemoteCard(ctx context.Context, deps Dependencies, q *sqlcgen.Quer
 	if mirror.Href != "" {
 		stored[row.Href] = mirror
 	}
-	usable, err := applyRemoteCard(local, deps, q, collection, bookID, stored,
+	usable, err := applyRemoteCard(ctx, deps, q, collection, bookID, stored,
 		providersync.Object{Href: row.Href, ETag: mirror.Etag, Data: row.LocalIcal}, map[string]bool{})
 	if err != nil {
 		return err

@@ -1,0 +1,161 @@
+package calendar
+
+import (
+	"errors"
+	"strings"
+)
+
+// ErrInvalidOrigin is returned when a Calendar event write receives a zero or
+// otherwise invalid Origin. Every event write must supply an explicit Origin
+// constructed by one of the Origin* functions.
+var ErrInvalidOrigin = errors.New("calendar: missing or invalid write origin")
+
+// OriginKind identifies which subsystem is performing a Calendar event write.
+// The zero value is invalid and rejected by every write method.
+type OriginKind uint8
+
+const (
+	originInvalid OriginKind = iota
+
+	// OriginKindUser is a User's direct create, edit, or delete through the
+	// Calendar API. It versions events the User organizes, optionally queues
+	// organizer iMIP emails, pushes synced Calendars to their provider, and
+	// rejects read-only Calendars.
+	OriginKindUser
+
+	// OriginKindDAV is an embedded CalDAV client PUT or DELETE. It pushes
+	// synced Calendars to their provider, rejects read-only Calendars, and
+	// never runs organizer versioning or organizer emails.
+	OriginKindDAV
+
+	// OriginKindImport is an iCalendar import, event duplication, or conflict
+	// copy. It pushes synced Calendars to their provider, rejects read-only
+	// Calendars, and never runs organizer versioning or organizer emails.
+	OriginKindImport
+
+	// OriginKindInvitation is an email invitation response or application
+	// (iMIP). It pushes synced Calendars to their provider, rejects read-only
+	// Calendars, and never runs organizer versioning or organizer emails.
+	OriginKindInvitation
+
+	// OriginKindProviderMirror is a provider sync pull, remote conflict
+	// reconciliation, explicit-push conflict resolution, or disconnect cleanup.
+	// It never echoes pushes back to the provider, allows read-only Calendars,
+	// and never runs organizer versioning or organizer emails.
+	OriginKindProviderMirror
+
+	// OriginKindSubscription is a read-only iCalendar feed subscription sync.
+	// It writes to the subscription's read-only Calendar without pushing to a
+	// provider or running organizer versioning/emails.
+	OriginKindSubscription
+)
+
+// InvitationOptions configures optional organizer iMIP emailing for a User API
+// create, edit, or delete.
+type InvitationOptions struct {
+	// SendFrom is the Sending Identity ID (sid_...) to email attendees from.
+	// Empty saves without emailing anyone.
+	SendFrom string
+	// SendTo restricts emails to these attendee addresses. Nil emails every
+	// affected attendee; a non-nil empty slice emails nobody.
+	SendTo []string
+}
+
+// Origin describes why a Calendar event write is happening and governs write
+// side effects (organizer versioning/emailing, provider outbox queueing, and
+// read-only Calendar enforcement). Its zero value is invalid and rejected.
+type Origin struct {
+	kind        OriginKind
+	userID      string
+	invitations InvitationOptions
+}
+
+// OriginUser builds the write Origin for a User's direct Calendar API create,
+// edit, or delete. userID must be non-empty.
+func OriginUser(userID string, invitations InvitationOptions) Origin {
+	var sendTo []string
+	if invitations.SendTo != nil {
+		sendTo = append([]string{}, invitations.SendTo...)
+	}
+	return Origin{
+		kind:   OriginKindUser,
+		userID: userID,
+		invitations: InvitationOptions{
+			SendFrom: invitations.SendFrom,
+			SendTo:   sendTo,
+		},
+	}
+}
+
+// OriginDAV builds the write Origin for an embedded CalDAV PUT or DELETE.
+func OriginDAV() Origin {
+	return Origin{kind: OriginKindDAV}
+}
+
+// OriginImport builds the write Origin for an iCalendar import, event
+// duplication, or conflict-copy creation.
+func OriginImport() Origin {
+	return Origin{kind: OriginKindImport}
+}
+
+// OriginInvitation builds the write Origin for answering or applying an email
+// invitation (iMIP) or synced Calendar invitation response.
+func OriginInvitation() Origin {
+	return Origin{kind: OriginKindInvitation}
+}
+
+// OriginProviderMirror builds the write Origin for provider sync pulls,
+// conflict resolution that mirrors remote or explicit-push state, and
+// disconnect cleanup.
+func OriginProviderMirror() Origin {
+	return Origin{kind: OriginKindProviderMirror}
+}
+
+// OriginSubscription builds the write Origin for read-only iCalendar feed
+// subscription refreshes.
+func OriginSubscription() Origin {
+	return Origin{kind: OriginKindSubscription}
+}
+
+// Kind returns the Origin's kind (or 0 for an invalid zero Origin).
+func (o Origin) Kind() OriginKind {
+	return o.kind
+}
+
+// Validate rejects a zero or malformed Origin.
+func (o Origin) Validate() error {
+	switch o.kind {
+	case OriginKindUser:
+		if strings.TrimSpace(o.userID) == "" {
+			return ErrInvalidOrigin
+		}
+		return nil
+	case OriginKindDAV, OriginKindImport, OriginKindInvitation, OriginKindProviderMirror, OriginKindSubscription:
+		return nil
+	default:
+		return ErrInvalidOrigin
+	}
+}
+
+// Organizes reports whether writes with this Origin run organizer versioning
+// and optional organizer iMIP emailing.
+func (o Origin) Organizes() bool {
+	return o.kind == OriginKindUser
+}
+
+// PushesToProvider reports whether writes on synced Calendars with this Origin
+// enqueue outbound provider sync pushes.
+func (o Origin) PushesToProvider() bool {
+	switch o.kind {
+	case OriginKindUser, OriginKindDAV, OriginKindImport, OriginKindInvitation:
+		return true
+	default:
+		return false
+	}
+}
+
+// AllowsReadOnlyCalendar reports whether this Origin may write to a Calendar
+// marked read_only (provider mirrors and feed subscriptions).
+func (o Origin) AllowsReadOnlyCalendar() bool {
+	return o.kind == OriginKindProviderMirror || o.kind == OriginKindSubscription
+}
