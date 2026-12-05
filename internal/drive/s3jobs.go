@@ -173,9 +173,7 @@ func (s *Service) queueS3Mutation(ctx context.Context, workspaceID string, req s
 	if !s.canRunS3Action(ctx, target, req.Action) {
 		return "", ErrReadOnly
 	}
-	m := &storageMutation{workspaceID: workspaceID, queries: s.store.Queries(), s3: &s3Mutation{
-		target: target, client: s.s3WriteClient(target),
-	}}
+	m := s.newS3Mutation(workspaceID, target, s.store.Queries())
 	plans, err := s.planS3Mutation(ctx, m, req)
 	if err != nil {
 		return "", err
@@ -245,7 +243,7 @@ func (s *Service) planS3Mutation(ctx context.Context, m *storageMutation, req s3
 		if err != nil {
 			return nil, err
 		}
-		if err := m.s3.requireFolder(ctx, dest); err != nil {
+		if err := m.backend.RequireFolder(ctx, dest); err != nil {
 			return nil, err
 		}
 	}
@@ -285,11 +283,11 @@ func (s *Service) planS3Mutation(ctx context.Context, m *storageMutation, req s3
 			}
 			return nil, &TransferNameError{Path: row.RelPath, Cause: err}
 		}
-		child, err := m.s3.equivalentChild(ctx, parent, name, except)
+		child, err := m.backend.LookupEquivalentChild(ctx, parent, name, except)
 		if err != nil {
 			return nil, err
 		}
-		if child.name != "" || names[equivalentName(name)] {
+		if child.Name != "" || names[equivalentName(name)] {
 			return nil, ErrNameTaken
 		}
 		names[equivalentName(name)] = true
@@ -319,7 +317,7 @@ func s3PurgePlans(rows []sqlcgen.DriveTrashItem) []s3MutationPlan {
 	return plans
 }
 
-func (m *s3Mutation) restoreParents(ctx context.Context, desired string) (string, []string, error) {
+func (m *s3StorageBackend) restoreParents(ctx context.Context, desired string) (string, []string, error) {
 	parent := "."
 	var parents []string
 	if desired == "." {

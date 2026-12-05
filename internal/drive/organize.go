@@ -28,9 +28,6 @@ func (e *TransferNameError) Error() string { return e.Cause.Error() }
 func (e *TransferNameError) Unwrap() error { return e.Cause }
 
 func (m *storageMutation) createFolder(ctx context.Context, parentID, rawName string, reuseExisting bool) (*foundItem, error) {
-	if m.s3 != nil {
-		return m.createS3Folder(ctx, parentID, rawName, reuseExisting)
-	}
 	name, err := normalizeName(rawName)
 	if err != nil {
 		return nil, err
@@ -39,51 +36,15 @@ func (m *storageMutation) createFolder(ctx context.Context, parentID, rawName st
 	if err != nil {
 		return nil, err
 	}
-	parent, err := m.openFolder(parentPath)
+	res, err := m.backend.CreateFolder(ctx, parentPath, name, reuseExisting)
+	if res.Created != nil {
+		m.createdFolderToken = res.DeleteToken
+		m.applied = append(m.applied, appliedMutation{entries: []foundItem{*res.Created}})
+	}
 	if err != nil {
 		return nil, err
 	}
-	defer parent.Close()
-	existing, err := findEquivalentName(parent, name)
-	if err != nil {
-		return nil, err
-	}
-	if existing != "" {
-		if !reuseExisting {
-			return nil, ErrNameTaken
-		}
-		info, err := parent.Lstat(existing)
-		if err != nil {
-			return nil, err
-		}
-		if !info.IsDir() {
-			return nil, ErrNameTaken
-		}
-		return &foundItem{
-			relPath: itemPath(parentPath, existing), info: info, class: classify(existing, true, visible),
-			localID: localIdentityIn(parent, existing, info),
-		}, nil
-	}
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	if err := parent.Mkdir(name, 0o750); errors.Is(err, fs.ErrExist) {
-		return nil, ErrNameTaken
-	} else if err != nil {
-		return nil, err
-	}
-	info, err := parent.Lstat(name)
-	if err != nil {
-		return nil, err
-	}
-	if !info.IsDir() {
-		return nil, ErrUnsafePath
-	}
-	m.applied = append(m.applied, appliedMutation{entries: []foundItem{{
-		relPath: itemPath(parentPath, name), info: info, class: classify(name, true, visible),
-		localID: localIdentityIn(parent, name, info),
-	}}})
-	return nil, syncDirectory(parent)
+	return res.Existing, nil
 }
 
 type RenameResult struct {

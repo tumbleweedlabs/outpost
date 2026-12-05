@@ -305,14 +305,13 @@ func (s *Service) publishLinkSource(ctx context.Context, m *storageMutation, row
 	}
 
 	write := &storageMutation{
-		root: m.root, s3: m.s3, queries: m.queries, workspaceID: m.workspaceID, noteProjections: s.noteProjectionOptions(),
+		backend: m.backend, root: m.root, s3: m.s3, queries: m.queries, workspaceID: m.workspaceID, noteProjections: s.noteProjectionOptions(),
 	}
 	var etag string
 	if write.s3 != nil {
 		etag, err = s.commitS3LinkSource(ctx, write, row, doc.ETag, content.String())
 	} else {
-		rewrite := &localLinkRewrite{before: doc.Content, after: content.String()}
-		etag, err = write.commitLocalNote(ctx, row, doc.ETag, nil, "", rewrite)
+		etag, err = write.commitLocalLinkSource(ctx, row, doc.ETag, localLinkRewrite{before: doc.Content, after: content.String()})
 	}
 	if len(write.applied) == 0 {
 		if write.needsScan {
@@ -344,10 +343,10 @@ func (s *Service) commitS3LinkSource(ctx context.Context, write *storageMutation
 		return "", err
 	}
 	defer staging.Remove(stage)
-	return write.commitS3File(ctx, staging, stage, path.Dir(row.RelPath), row.Name, FileCommitOptions{IfMatch: etag, exactName: true})
+	return write.commitStagedAt(ctx, staging, stage, stage, path.Dir(row.RelPath), row.Name, FileCommitOptions{IfMatch: etag, exactName: true})
 }
 
-func (s *Service) collectS3LinkUpdates(ctx context.Context, workspaceID string, remote *s3Mutation, payload *s3MutationPayload) error {
+func (s *Service) collectS3LinkUpdates(ctx context.Context, workspaceID string, remote *s3StorageBackend, payload *s3MutationPayload) error {
 	if !s.noteLinksEnabled {
 		return nil
 	}
@@ -356,7 +355,7 @@ func (s *Service) collectS3LinkUpdates(ctx context.Context, workspaceID string, 
 	}
 	unlock := s.lockWorkspace(workspaceID)
 	defer unlock()
-	m := &storageMutation{workspaceID: workspaceID, queries: s.store.Queries(), s3: remote}
+	m := &storageMutation{backend: remote, workspaceID: workspaceID, queries: s.store.Queries(), s3: remote}
 	for _, plan := range payload.Plans {
 		row, err := findVisibleItem(ctx, m.queries, workspaceID, plan.ItemID)
 		if err != nil || row.RelPath != plan.Source {
@@ -371,10 +370,10 @@ func (s *Service) collectS3LinkUpdates(ctx context.Context, workspaceID string, 
 	return nil
 }
 
-func (s *Service) rewriteS3JobLinks(ctx context.Context, job jobs.Job, remote *s3Mutation, payload *s3MutationPayload, partial bool) error {
+func (s *Service) rewriteS3JobLinks(ctx context.Context, job jobs.Job, remote *s3StorageBackend, payload *s3MutationPayload, partial bool) error {
 	unlock := s.lockWorkspace(job.WorkspaceID)
 	defer unlock()
-	m := &storageMutation{workspaceID: job.WorkspaceID, queries: s.store.Queries(), s3: remote}
+	m := &storageMutation{backend: remote, workspaceID: job.WorkspaceID, queries: s.store.Queries(), s3: remote}
 	var retained []incomingLinkUpdate
 	upcoming := payload.LinkUpdates
 	for len(upcoming) > 0 {

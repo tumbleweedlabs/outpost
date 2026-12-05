@@ -3,8 +3,6 @@ package drive
 import (
 	"context"
 	"errors"
-	"os"
-	"path"
 
 	"github.com/tumbleweedlabs/outpost/internal/db/sqlcgen"
 	wsync "github.com/tumbleweedlabs/outpost/internal/sync"
@@ -34,18 +32,11 @@ func (s *Service) WriteFolderCreation(ctx context.Context, workspaceID string, w
 		s.notifyChanges(creation.changes)
 		return nil
 	}
-	if m.s3 != nil {
-		if len(m.applied) != 0 {
-			if rollbackErr := m.s3.rollbackFolder(ctx, m.applied[0].entries[0].relPath); rollbackErr != nil {
-				s.queueS3Scan(workspaceID)
-				return errors.Join(err, rollbackErr)
-			}
-		}
-		return err
-	}
 	if len(m.applied) != 0 {
-		if rollbackErr := rollbackFolder(m.root, m.applied[0].entries[0]); rollbackErr != nil {
-			s.logger.ErrorContext(ctx, "could not roll back Drive folder creation", "workspace_id", m.workspaceID, "error", rollbackErr)
+		if rollbackErr := m.rollbackCreatedFolder(ctx); rollbackErr != nil {
+			if s.logger != nil {
+				s.logger.ErrorContext(ctx, "could not roll back Drive folder creation", "workspace_id", m.workspaceID, "error", rollbackErr)
+			}
 			return errors.Join(err, rollbackErr, s.recoverMutation(ctx, m))
 		}
 	}
@@ -80,20 +71,4 @@ func (s *Service) CreateFolderTx(ctx context.Context, q *sqlcgen.Queries, worksp
 	items, changes, err := s.indexMutation(ctx, q, m)
 	creation.changes = changes
 	return firstItem(items), false, err
-}
-
-func rollbackFolder(root *os.Root, created foundItem) error {
-	parent, err := openRelativeDirectory(root, path.Dir(created.relPath))
-	if err != nil {
-		return err
-	}
-	defer parent.Close()
-	name := path.Base(created.relPath)
-	info, err := parent.Lstat(name)
-	if err != nil || !os.SameFile(info, created.info) {
-		return ErrUnsafePath
-	}
-	// Remove only our empty directory. An external writer can have already
-	// placed bytes here, in which case a scan will recover the folder.
-	return parent.Remove(name)
 }
