@@ -14,7 +14,7 @@ test.describe('Settings at desktop size', () => {
       await expect(nav.getByRole('heading', { name: group, exact: true })).toBeVisible();
     }
     await expect(nav.getByRole('link')).toHaveText([
-      'Profile & Appearance', 'Security', 'Mail', 'Calendar & Contacts', 'Notes', 'Notifications', 'Storage', 'Keyboard shortcuts',
+      'Profile & Appearance', 'Security', 'Mail', 'Calendar', 'Calendar & Contacts', 'Notes', 'Notifications', 'Storage', 'Keyboard shortcuts',
     ]);
     // The list route shows Profile beside the list on desktop.
     await expect(page.getByTestId('profile-settings')).toBeVisible();
@@ -38,7 +38,7 @@ test.describe('Settings at desktop size', () => {
     await expect(page.getByTestId('security-activity')).toBeVisible();
     await expect(nav.getByRole('link', { name: 'Security' })).toHaveAttribute('aria-current', 'page');
     for (const [path, heading] of [
-      ['/settings/storage', 'Storage'], ['/settings/mail', 'Mail'], ['/settings/notes', 'Notes'],
+      ['/settings/storage', 'Storage'], ['/settings/mail', 'Mail'], ['/settings/calendar', 'Calendar'], ['/settings/notes', 'Notes'],
       ['/settings/notifications', 'Notifications'], ['/settings/security', 'Security'], ['/settings/shortcuts', 'Keyboard shortcuts'],
     ] as const) {
       await page.goto(path);
@@ -64,6 +64,20 @@ test.describe('Settings at desktop size', () => {
     await palette.getByTestId('command-input').fill('caldav');
     await palette.getByRole('option', { name: /Use on other devices/ }).click();
     await expect(page).toHaveURL(origin + '/settings/calendar-contacts#dav-address');
+
+    await page.keyboard.press('Control+k');
+    await palette.getByTestId('command-input').fill('week starts');
+    await palette.getByRole('option', { name: /Week starts on/ }).click();
+    await expect(page).toHaveURL(origin + '/settings/calendar#calendar-week-start');
+    const weekStart = page.getByRole('combobox', { name: 'Week starts on', exact: true });
+    await expect(weekStart).toBeFocused();
+    await expect(weekStart).toBeInViewport();
+
+    await page.keyboard.press('Control+k');
+    await palette.getByTestId('command-input').fill('settings: calendar');
+    await palette.getByRole('option', { name: 'Settings: Calendar', exact: true }).click();
+    await expect(page).toHaveURL(origin + '/settings/calendar');
+    await expect(page.getByRole('heading', { level: 1, name: 'Calendar', exact: true })).toBeVisible();
   });
 
   test('the section list stays in view on a tall section', async ({ page, context, origin }) => {

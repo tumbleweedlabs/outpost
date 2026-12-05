@@ -92,3 +92,10 @@ export function convertWall(wall: string, from: string, to: string) {
   if (!from || !to || from === to || wall.length === 10) return wall;
   return instantToWall(wallToInstant(wall, from), to);
 }
+
+/** Sorted IANA time zones including UTC, the browser zone, and any saved choice. */
+export function calendarTimeZones(browserZone: string, ...extra: (string | undefined)[]) {
+  return [...new Set([
+    'UTC', browserZone, ...extra.filter((zone): zone is string => Boolean(zone)), ...Intl.supportedValuesOf('timeZone'),
+  ])].sort();
+}
