@@ -13,6 +13,14 @@ A self-hosted personal cloud for individuals, families, and small teams. Outpost
 - **Works alongside the apps you already use.** Outpost speaks open standards — CalDAV, CardDAV, IMAP, POP3, and SMTP — and syncs with Google, iCloud, Fastmail, and Microsoft 365. Your phone and desktop apps keep working right next to the web workspace.
 - **Private and self-contained by default.** Outpost ships as a single Go binary (or one Docker container) backed by SQLite. All fonts, icons, and scripts are served by your Instance with zero external tracking, remote images in email are blocked until you choose to load them, and every User gets a private Workspace that even the server Admin cannot read.
 
+## Inside Outpost
+
+| Mail | Drive |
+| :---: | :---: |
+| ![Outpost Mail showing a multi-message conversation with attachments](docs/images/outpost-mail.png) | ![Outpost Drive showing folder navigation, file list, and Details inspector](docs/images/outpost-drive.png) |
+| **Calendar** | **Contacts** |
+| ![Outpost Calendar showing a multi-calendar Week view with Birthdays](docs/images/outpost-calendar.png) | ![Outpost Contacts showing Address Books, Contact Groups, and Recent mail](docs/images/outpost-contacts.png) |
+
 ## Documentation
 
 - **Using Outpost:** Read the [User Guide](https://github.com/tumbleweedlabs/outpost/wiki) for step-by-step documentation on Mail, Drive, Notes, Calendar, Contacts, Search, Share Links, native app sync, and User Settings.
