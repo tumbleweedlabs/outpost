@@ -208,7 +208,7 @@ function MoveBranch({ folder, nav, top }: { folder: NoteFolder; nav: MoveTreeNav
 
   return (
     <li>
-      <div className="notes-folder-row notes-move-row" data-current={current || undefined}>
+      <div className="notes-tree-row notes-move-row" data-current={current || undefined}>
         <button type="button" className="notes-folder-disclosure" aria-expanded={expanded} tabIndex={-1}
           aria-label={(expanded ? 'Collapse ' : 'Expand ') + folder.name} data-empty={empty || undefined}
           onClick={() => nav.toggle(folder, !expanded)}>

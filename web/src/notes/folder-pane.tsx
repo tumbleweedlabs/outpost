@@ -36,7 +36,7 @@ export function NotesFolderPane({
       <nav aria-label="Note Folders" className="notes-folders-nav">
         <ul className="notes-tree">
           <li>
-            <div className="notes-folder-row" aria-current={allSelected || undefined}>
+            <div className="notes-tree-row" aria-current={allSelected || undefined}>
               <button type="button" className="notes-folder-button notes-folder-top" aria-current={allSelected || undefined} onClick={onAll}>
                 <Notebook size={16} strokeWidth={1.5} aria-hidden="true" /><span>All notes</span>
                 {totalCount > 0 && <span className="notes-count" aria-hidden="true">{totalCount}</span>}
@@ -44,7 +44,7 @@ export function NotesFolderPane({
             </div>
           </li>
           {today && <li>
-            <div className="notes-folder-row">
+            <div className="notes-tree-row">
               <button type="button" className="notes-folder-button notes-folder-top" disabled={todayPending} onClick={today}>
                 <CalendarDays size={16} strokeWidth={1.5} aria-hidden="true" /><span>Today</span>
               </button>
@@ -60,7 +60,7 @@ export function NotesFolderPane({
       {tags}
       {onDeleted && <ul className="notes-tree notes-deleted-folder">
         <li>
-          <div className="notes-folder-row" aria-current={deletedSelected || undefined}>
+          <div className="notes-tree-row" aria-current={deletedSelected || undefined}>
             <button type="button" className="notes-folder-button notes-folder-top" aria-current={deletedSelected || undefined} onClick={onDeleted}>
               <Trash2 size={16} strokeWidth={1.5} aria-hidden="true" /><span>Recently deleted</span>
             </button>

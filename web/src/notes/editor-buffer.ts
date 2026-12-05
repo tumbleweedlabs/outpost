@@ -129,6 +129,33 @@ const styledTheme = EditorView.theme({
 });
 const rawTheme = EditorView.theme({
   '.cm-scroller': { fontFamily: 'var(--font-mono)', fontSize: '0.875rem', lineHeight: '1.65' },
+  // Override CodeMirror's unlayered light/dark gutter band and border so only
+  // halftoned line numbers render transparently in both light and dark themes.
+  '.cm-gutters': {
+    backgroundColor: 'transparent',
+    border: 'none',
+    color: 'color-mix(in srgb, var(--text-muted) 65%, transparent)',
+    userSelect: 'none',
+  },
+  '.cm-gutters.cm-gutters-before': {
+    borderRightWidth: '0',
+    paddingInlineEnd: '0.5rem',
+  },
+  '.cm-gutters.cm-gutters-after': {
+    borderLeftWidth: '0',
+  },
+  '.cm-lineNumbers .cm-gutterElement': {
+    paddingInline: '0.25rem 0.5rem',
+    minWidth: '2.25rem',
+    fontVariantNumeric: 'tabular-nums',
+  },
+  '.cm-activeLineGutter': {
+    backgroundColor: 'transparent',
+    color: 'var(--text-secondary)',
+  },
+  '.cm-activeLine': {
+    backgroundColor: 'color-mix(in srgb, var(--bg-hover) 70%, transparent)',
+  },
 });
 
 export function createRawExtension(): Extension {
