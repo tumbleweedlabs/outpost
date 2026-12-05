@@ -379,6 +379,12 @@ test.describe('Drive', () => {
   test('browses, previews and returns to the row with only the keyboard', async ({ page, context, origin, dataDir }) => {
     await writeFile(join(dataDir, 'storage', 'users', 'drive-smoke', 'Files', 'Reports', 'tool.go'), 'package main\n\nfunc main() {}\n');
     await post(context, origin, '/auth/login', { identifier: admin.email, password: admin.password });
+    // The Instance indexes a file written straight to disk a moment after it lands. Wait for
+    // that, so the folder opens with the file already in it.
+    await expect.poll(async () => {
+      const recent = await context.request.get(origin + '/api/v1/drive/items', { params: { view: 'recent' } });
+      return recent.ok() ? ((await recent.json()) as { items: { name: string }[] }).items.map(({ name }) => name) : [];
+    }).toContain('tool.go');
     await page.setViewportSize({ width: 1440, height: 900 });
     await page.goto('/drive');
     // Opening a folder from the keyboard moves focus to its title, which keeps a visible ring.
