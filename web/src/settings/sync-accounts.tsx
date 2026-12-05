@@ -2,7 +2,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Fragment, useEffect, useId, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { ChevronRight, Ellipsis, Plus } from 'lucide-react';
-import { ActionError, Field, submit, useAction, value } from '../account/controls';
+import { ActionError, Field, SecretField, submit, useAction, value } from '../account/controls';
 import { apiClient } from '../api/client';
 import { APIError, checkResponse, requireData } from '../api/result';
 import type { components } from '../api/schema';
@@ -207,7 +207,7 @@ export function ConnectAccountForm({ userID, grant, grantProvider, connected }: 
           autoComplete="off" autoCapitalize="none" autoCorrect="off" spellCheck={false} />}
         <Field label="Username" name="username" required maxLength={320} autoComplete="off"
           autoCapitalize="none" autoCorrect="off" spellCheck={false} />
-        <Field label="App password" name="password" type="password" required maxLength={1024} autoComplete="off" />
+        <SecretField label="App password" name="password" required maxLength={1024} autoComplete="off" />
       </fieldset>}
       <button className="primary-button" type="submit" disabled={action.pending || !method}>
         {method === 'password' ? 'Find calendars and address books' : 'Continue to sign-in'}
@@ -853,7 +853,7 @@ function ReauthorizeForm({ connection, userID, done }: { connection: Connection;
       <legend className="sr-only">New credentials</legend>
       <Field label="Username" name="username" required maxLength={320} defaultValue={connection.account_label}
         autoComplete="off" autoCapitalize="none" autoCorrect="off" spellCheck={false} />
-      <Field label="New app password" name="password" type="password" required maxLength={1024} autoComplete="off" />
+      <SecretField label="New app password" name="password" required maxLength={1024} autoComplete="off" />
     </fieldset>}
     <ActionError error={action.error} />
     <div className="calendar-event-actions">

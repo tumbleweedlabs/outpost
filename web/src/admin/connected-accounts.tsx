@@ -10,7 +10,7 @@
 import { useQueryClient, useSuspenseQuery } from '@tanstack/react-query';
 import { AtSign, CalendarSync, Mail, Plus, Server } from 'lucide-react';
 import { useId, useState, type ReactNode } from 'react';
-import { ActionError, Field, useAction } from '../account/controls';
+import { ActionError, Field, SecretField, useAction } from '../account/controls';
 import { CopyValue } from '../account/secret';
 import { useStepUp } from '../account/step-up';
 import { apiClient } from '../api/client';
@@ -378,8 +378,8 @@ function AppDialog({ info, app, redirect, saved, close }: {
               <button type="button" className="text-button" onClick={() => setChangeSecret(true)}>Change</button>
             </div>
           ) : (
-            <Field label={app?.client_secret_set ? 'New client secret' : 'Client secret'} name="client_secret" type="password"
-              maxLength={2048} autoComplete="off"
+            <SecretField label={app?.client_secret_set ? 'New client secret' : 'Client secret'} name="client_secret"
+              reveal="client secret" maxLength={2048} autoComplete="off"
               hint={app?.client_secret_set ? 'Leave blank to keep the saved one.' : 'Leave blank if the provider gives none.'} />
           )}
           {fixed ? (
