@@ -20,6 +20,7 @@ import (
 	"github.com/tumbleweedlabs/outpost/internal/httpapi"
 	"github.com/tumbleweedlabs/outpost/internal/outbound"
 	"github.com/tumbleweedlabs/outpost/internal/testutil"
+	"github.com/tumbleweedlabs/outpost/internal/testutil/apiclient"
 )
 
 const (
@@ -505,11 +506,7 @@ func newIsolationFixture(t *testing.T, opts ...testutil.Option) isolationFixture
 
 func (f isolationFixture) createUser(t *testing.T, username string) auth.User {
 	t.Helper()
-	resp, body := doJSONReq(t, f.ti, http.MethodPost, adminUserPath,
-		map[string]string{"email": username + "@example.test", "username": username, "password": isolationPassword},
-		f.adminCookie, sameOriginHeaders(f.ti))
-	assertAccountStatus(t, resp, body, http.StatusCreated, "")
-	return decodeIsolation[auth.User](t, body)
+	return apiclient.CreateUser(t, f.ti, f.adminCookie, username+"@example.test", username, isolationPassword)
 }
 
 func (f isolationFixture) loginAlice(t *testing.T) (*http.Cookie, string) {
@@ -560,9 +557,5 @@ func (f isolationFixture) assertAppPasswordUnchanged(t *testing.T, credential au
 
 func decodeIsolation[T any](t *testing.T, body []byte) T {
 	t.Helper()
-	var value T
-	if err := json.Unmarshal(body, &value); err != nil {
-		t.Fatalf("decode %T: %v", value, err)
-	}
-	return value
+	return apiclient.Decode[T](t, body)
 }
