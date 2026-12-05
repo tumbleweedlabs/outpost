@@ -7,9 +7,7 @@ import (
 	"github.com/danielgtaylor/huma/v2"
 
 	"github.com/tumbleweedlabs/outpost/internal/calendar"
-	"github.com/tumbleweedlabs/outpost/internal/db/sqlcgen"
 	"github.com/tumbleweedlabs/outpost/internal/httpx"
-	"github.com/tumbleweedlabs/outpost/internal/id"
 )
 
 func registerCalendarEventDuplicate(api huma.API, deps Dependencies) {
@@ -23,7 +21,7 @@ func registerCalendarEventDuplicate(api huma.API, deps Dependencies) {
 			CalendarID string `json:"calendar_id"`
 		}
 	}) (*calendarEventOutput, error) {
-		p, err := requirePrincipal(ctx)
+		svc, p, err := calendarService(ctx, deps)
 		if err != nil {
 			return nil, err
 		}
@@ -31,25 +29,7 @@ func registerCalendarEventDuplicate(api huma.API, deps Dependencies) {
 		if err != nil {
 			return nil, err
 		}
-		source, err := q.GetCalendarEvent(ctx, sqlcgen.GetCalendarEventParams{WorkspaceID: p.WorkspaceID, ID: in.ID})
-		if err != nil {
-			return nil, calendarError(ctx, deps, err)
-		}
-		if err := calendarMatch(in.IfMatch, calendarETag(source.ID, source.Version)); err != nil {
-			return nil, err
-		}
-		if err := requireEventCalendar(ctx, q, p.WorkspaceID, in.Body.CalendarID); err != nil {
-			return nil, calendarError(ctx, deps, err)
-		}
-		entityID, err := id.New(id.PrefixEvent)
-		if err != nil {
-			return nil, calendarError(ctx, deps, err)
-		}
-		payload, err := calendar.Duplicate(source.Ical, entityID)
-		if err != nil {
-			return nil, calendarFieldsError(err)
-		}
-		row, err := createCalendarEventTx(ctx, deps, q, p.WorkspaceID, in.Body.CalendarID, entityID, "", payload)
+		row, err := svc.DuplicateEventTx(ctx, q, calendar.OriginImport(), p.WorkspaceID, in.ID, in.IfMatch, in.Body.CalendarID)
 		if err != nil {
 			return nil, calendarError(ctx, deps, err)
 		}

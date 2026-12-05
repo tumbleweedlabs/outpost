@@ -12,6 +12,7 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 
+	"github.com/tumbleweedlabs/outpost/internal/calendar"
 	"github.com/tumbleweedlabs/outpost/internal/config"
 	"github.com/tumbleweedlabs/outpost/internal/db/sqlcgen"
 	"github.com/tumbleweedlabs/outpost/internal/httpx"
@@ -226,11 +227,11 @@ func registerCalendarSubscriptionSetup(api huma.API, deps Dependencies) {
 		if err != nil {
 			return nil, err
 		}
-		cipher, err := deps.Crypto().EncryptWithExistingUserDEK(ctx, p.UserID, connectionID, feedURLPurpose, []byte(source.String()))
+		cipher, err := deps.Crypto().EncryptWithExistingUserDEK(ctx, p.UserID, connectionID, calendar.FeedURLPurpose, []byte(source.String()))
 		if err != nil {
 			return nil, calendarError(ctx, deps, err)
 		}
-		err = q.CreateSyncConnection(ctx, sqlcgen.CreateSyncConnectionParams{ID: connectionID, WorkspaceID: p.WorkspaceID, Kind: feedKind})
+		err = q.CreateSyncConnection(ctx, sqlcgen.CreateSyncConnectionParams{ID: connectionID, WorkspaceID: p.WorkspaceID, Kind: calendar.FeedKind})
 		if err != nil {
 			return nil, calendarError(ctx, deps, err)
 		}
@@ -238,7 +239,7 @@ func registerCalendarSubscriptionSetup(api huma.API, deps Dependencies) {
 		if err != nil {
 			return nil, calendarError(ctx, deps, err)
 		}
-		if _, err := createCalendar(ctx, q, p.WorkspaceID, calendarID, name, ""); err != nil {
+		if _, err := calendar.CreateCalendarRowTx(ctx, q, p.WorkspaceID, calendarID, name, ""); err != nil {
 			return nil, calendarError(ctx, deps, err)
 		}
 		row, err := q.LinkSubscriptionCalendar(ctx, sqlcgen.LinkSubscriptionCalendarParams{
@@ -247,7 +248,7 @@ func registerCalendarSubscriptionSetup(api huma.API, deps Dependencies) {
 		if err != nil {
 			return nil, calendarError(ctx, deps, err)
 		}
-		job, err := enqueueFeed(ctx, q, deps.Jobs(), p.WorkspaceID, connectionID)
+		job, err := calendar.EnqueueFeedTx(ctx, q, deps.Jobs(), p.WorkspaceID, connectionID)
 		if err != nil {
 			return nil, calendarError(ctx, deps, err)
 		}
@@ -294,7 +295,7 @@ func registerSyncConnectionActions(api huma.API, deps Dependencies) {
 			if row.SourceCipher == "" {
 				return nil, NewProblem(409, "feed_url_unavailable", "The feed URL could not be recovered. Disconnect and add the subscription again.")
 			}
-			job, err := enqueueFeed(ctx, q, deps.Jobs(), workspace, in.ID)
+			job, err := calendar.EnqueueFeedTx(ctx, q, deps.Jobs(), workspace, in.ID)
 			if err != nil {
 				return nil, err
 			}
@@ -385,8 +386,10 @@ func registerSyncConnectionActions(api huma.API, deps Dependencies) {
 }
 
 func disconnectSubscriptionCalendar(ctx context.Context, deps Dependencies, q *sqlcgen.Queries, workspace, calendarID string, keep bool) error {
-	// Removing local copies must never remove the provider's events.
-	ctx = withoutDAVPush(ctx)
+	calSvc, err := requireCalendarService(deps)
+	if err != nil {
+		return err
+	}
 	rows, err := q.ListSubscriptionEvents(ctx, sqlcgen.ListSubscriptionEventsParams{WorkspaceID: workspace, CalendarID: calendarID})
 	if err != nil {
 		return err
@@ -397,14 +400,15 @@ func disconnectSubscriptionCalendar(ctx context.Context, deps Dependencies, q *s
 			return err
 		}
 		for _, event := range rows {
-			if err := recordCalendarEventUpsert(ctx, deps, q, event); err != nil {
+			if err := calSvc.RecordEventUpsertTx(ctx, q, event); err != nil {
 				return err
 			}
 		}
 		return recordCalendarChange(ctx, deps, q, workspace, "calendar", cal.ID, "", calendarETag(cal.ID, cal.Version), wsync.OpUpsert)
 	}
+	// Removing local copies must never remove the provider's events.
 	for _, event := range rows {
-		if err := deleteCalendarEventTx(ctx, deps, q, event); err != nil {
+		if err := calSvc.DeleteEventTx(ctx, q, calendar.OriginProviderMirror(), event); err != nil {
 			return err
 		}
 	}
@@ -466,9 +470,7 @@ func syncProviderSettingsJSON(deps Dependencies, row sqlcgen.SyncProviderSetting
 }
 
 func providerPolicy(row sqlcgen.SyncProviderSetting, network outbound.Network) (outbound.Policy, error) {
-	policy := outbound.Policy{Network: network}
-	err := json.Unmarshal([]byte(row.PrivateOriginsJson), &policy.PrivateOrigins)
-	return policy, err
+	return calendar.ProviderPolicy(row, network)
 }
 
 func registerSyncProviderSettings(adminAPI, adminStepUpAPI huma.API, deps Dependencies) {

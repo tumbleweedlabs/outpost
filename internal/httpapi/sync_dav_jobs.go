@@ -32,8 +32,8 @@ const googleJob = "sync.google"
 const oauthRenewMargin = provideroauth.DefaultRenewMargin
 const pollDAVJob = "maintenance.poll_dav_connections"
 
-// registerDAVJobs adds the CalDAV sync job and its adaptive poller.
-func registerDAVJobs(manager *jobs.Manager, deps Dependencies) error {
+// RegisterDAVJobs adds the CalDAV/Google sync jobs and adaptive poller.
+func RegisterDAVJobs(manager *jobs.Manager, deps Dependencies) error {
 	for _, kind := range []string{davJob, googleJob} {
 		if err := manager.Register(kind, jobs.PoolIO, func(ctx context.Context, rc jobs.RunContext) error {
 			return runDAVJob(ctx, deps, rc)
@@ -644,8 +644,6 @@ type davSyncCounts struct {
 // Books need the User's attention, plus aggregate counts of applied items and
 // collection errors for Instance monitoring.
 func applyDAVFetch(ctx context.Context, deps Dependencies, q *sqlcgen.Queries, row sqlcgen.GetDAVConnectionRow, fetched davFetch) (int, int, davSyncCounts, error) {
-	// Provider changes are mirrored, never sent back.
-	ctx = withoutDAVPush(ctx)
 	if fetched.label != "" && fetched.label != row.AccountLabel {
 		if err := q.SetDAVAccountLabel(ctx, sqlcgen.SetDAVAccountLabelParams{AccountLabel: fetched.label, ConnectionID: row.ID}); err != nil {
 			return 0, 0, davSyncCounts{}, err
@@ -880,7 +878,11 @@ func applyFetchedCollection(ctx context.Context, deps Dependencies, q *sqlcgen.Q
 		if err != nil {
 			return "", err
 		}
-		if err := deleteCalendarEventTx(ctx, deps, q, event); err != nil {
+		calSvc, err := requireCalendarService(deps)
+		if err != nil {
+			return "", err
+		}
+		if err := calSvc.DeleteEventTx(ctx, q, calendar.OriginProviderMirror(), event); err != nil {
 			return "", err
 		}
 	}
@@ -933,6 +935,10 @@ func applyRemoteObject(ctx context.Context, deps Dependencies, q *sqlcgen.Querie
 	if event.ID != "" && attached[event.ID] {
 		return false, q.UpsertDAVObject(ctx, record) // Another member already claimed this event.
 	}
+	calSvc, err := requireCalendarService(deps)
+	if err != nil {
+		return false, err
+	}
 	if event.ID == "" || event.Uid != payload.UID {
 		// Match by UID so a refreshed or renamed member keeps its identity.
 		match, err := q.GetCalendarEventByUID(ctx, sqlcgen.GetCalendarEventByUIDParams{WorkspaceID: collection.WorkspaceID, CalendarID: calendarID, Uid: payload.UID})
@@ -942,14 +948,14 @@ func applyRemoteObject(ctx context.Context, deps Dependencies, q *sqlcgen.Querie
 				return false, q.UpsertDAVObject(ctx, record) // Two members share a UID.
 			}
 			if event.ID != "" && event.ID != match.ID {
-				if err := deleteCalendarEventTx(ctx, deps, q, event); err != nil {
+				if err := calSvc.DeleteEventTx(ctx, q, calendar.OriginProviderMirror(), event); err != nil {
 					return false, err
 				}
 			}
 			event = match
 		case errors.Is(err, sql.ErrNoRows):
 			if event.ID != "" {
-				if err := deleteCalendarEventTx(ctx, deps, q, event); err != nil {
+				if err := calSvc.DeleteEventTx(ctx, q, calendar.OriginProviderMirror(), event); err != nil {
 					return false, err
 				}
 				event = sqlcgen.CalendarEvent{}
@@ -963,11 +969,11 @@ func applyRemoteObject(ctx context.Context, deps Dependencies, q *sqlcgen.Querie
 		if err != nil {
 			return false, err
 		}
-		if event, err = createCalendarEventTx(ctx, deps, q, collection.WorkspaceID, calendarID, eventID, "", payload); err != nil {
+		if event, err = calSvc.InsertEventTx(ctx, q, calendar.OriginProviderMirror(), collection.WorkspaceID, calendarID, eventID, "", payload); err != nil {
 			return false, err
 		}
 	} else if event.Ical != payload.Raw {
-		if event, err = replaceCalendarEventTx(ctx, deps, q, event, calendarID, payload); err != nil {
+		if event, err = calSvc.ReplaceEventTx(ctx, q, calendar.OriginProviderMirror(), event, calendarID, payload); err != nil {
 			return false, err
 		}
 	}

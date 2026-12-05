@@ -19,6 +19,7 @@ import (
 	"github.com/tumbleweedlabs/outpost/internal/adminstream"
 	"github.com/tumbleweedlabs/outpost/internal/auth"
 	"github.com/tumbleweedlabs/outpost/internal/authctx"
+	"github.com/tumbleweedlabs/outpost/internal/calendar"
 	"github.com/tumbleweedlabs/outpost/internal/clock"
 	"github.com/tumbleweedlabs/outpost/internal/config"
 	"github.com/tumbleweedlabs/outpost/internal/crypto"
@@ -52,6 +53,7 @@ type Dependencies struct {
 	Settings        func() *settings.Service
 	ProviderOAuth   func() *provideroauth.Service
 	Drive           func() *drive.Service
+	Calendar        func() *calendar.Service
 	Mail            func() *mail.Service
 	Shares          func() *shares.Service
 	Store           func() *db.Store
