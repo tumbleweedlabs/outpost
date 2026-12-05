@@ -2,9 +2,8 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useId, useState } from 'react';
 import { SavedMark, SwitchRow, useSavedMarks } from '../components/ui/switch-row';
 import { apiClient } from '../api/client';
-import { preferencesQuery } from '../api/queries';
+import { preferencesQuery, useCapabilities } from '../api/queries';
 import type { components } from '../api/schema';
-import { useDriveCapabilities } from '../drive/uploads';
 import type { MailBadgeMode } from '../mail/shell-slots';
 import { savePreferences } from './save-preferences';
 import '../calendar/calendar.css';
@@ -64,7 +63,7 @@ function useNotificationPermission() {
 }
 
 export function NotificationSettings({ userID }: { userID: string }) {
-  const { data: capabilities } = useDriveCapabilities(userID);
+  const { data: capabilities } = useCapabilities(userID);
   const notifPermission = useNotificationPermission();
   return (
     <>
