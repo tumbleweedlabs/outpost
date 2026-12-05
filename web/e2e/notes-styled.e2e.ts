@@ -233,3 +233,47 @@ test('Styled mode hides Markdown markers beside the caret and draws list bullets
   await expect(editor).toContainText('~~Plain~~ **bol**');
   await expect(editor).toContainText('- Ship the new **onboarding** flow');
 });
+
+test('keeps checklist items rendered as checkboxes when the cursor sits at the start of the line', async ({ page, context, origin, dataDir }) => {
+  const path = join(dataDir, 'storage', 'users', 'drive-smoke', 'Notes', 'Checklist.md');
+  await writeFile(path, '- [ ] First item\n- [ ] Second item\n');
+  await post(context, origin, '/auth/login', { identifier: account.email, password: account.password });
+  await post(context, origin, '/drive/rescan');
+  await page.goto('/notes');
+  await page.getByRole('navigation', { name: 'Notes list' }).getByRole('link', { name: /^Checklist/ }).click();
+
+  const editor = page.getByRole('textbox', { name: 'Note editor' });
+  const saved = () => readFile(path, 'utf8');
+  await expect(editor.getByRole('checkbox', { name: 'First item' })).toBeVisible();
+  await expect(editor.getByRole('checkbox', { name: 'Second item' })).toBeVisible();
+
+  // Cursor at the very start of the first checklist line keeps the checkbox rendered.
+  await editor.click();
+  await editor.press('ControlOrMeta+Home');
+  await expect(editor.getByRole('checkbox', { name: 'First item' })).toBeVisible();
+  await expect(editor).not.toContainText('- [ ]');
+
+  // Typing at the start inserts into the item's text without breaking the checkbox.
+  await page.keyboard.type('Urgent: ');
+  await expect.poll(saved).toBe('- [ ] Urgent: First item\n- [ ] Second item\n');
+  await expect(editor.getByRole('checkbox', { name: 'Urgent: First item' })).toBeVisible();
+  await expect(editor).not.toContainText('- [ ]');
+
+  // Moving to the start of the second checklist line keeps its checkbox rendered too.
+  await editor.press('ArrowDown');
+  await editor.press('Home');
+  await expect(editor.getByRole('checkbox', { name: 'Second item' })).toBeVisible();
+  await expect(editor).not.toContainText('- [ ]');
+
+  // Checking works while the cursor is at the start of the line.
+  await editor.getByRole('checkbox', { name: 'Second item' }).check();
+  await expect.poll(saved).toBe('- [ ] Urgent: First item\n- [x] Second item\n');
+  await expect(editor.getByRole('checkbox', { name: 'Second item' })).toBeChecked();
+  await expect(editor).not.toContainText('- [x]');
+
+  // Backspace at the start of the item text turns the checklist line back into plain text.
+  await editor.press('Home');
+  await editor.press('Backspace');
+  await expect.poll(saved).toBe('- [ ] Urgent: First item\nSecond item\n');
+  await expect(editor.getByRole('checkbox', { name: 'Second item' })).toHaveCount(0);
+});
