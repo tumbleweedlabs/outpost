@@ -9,6 +9,7 @@ import (
 
 	"github.com/tumbleweedlabs/outpost/internal/auth"
 	"github.com/tumbleweedlabs/outpost/internal/drive"
+	"github.com/tumbleweedlabs/outpost/internal/httpx"
 	"github.com/tumbleweedlabs/outpost/internal/pagination"
 )
 
@@ -237,7 +238,11 @@ func registerAdminInvites(adminAPI huma.API, deps Dependencies) {
 		if err != nil {
 			return nil, err
 		}
-		invite, err := svc.CreateInviteTx(ctx, creationQueries(ctx), p, input.Body.Email, ClientInfoFromContext(ctx).IP)
+		q, err := httpx.CreationTx(ctx, deps.Logger)
+		if err != nil {
+			return nil, err
+		}
+		invite, err := svc.CreateInviteTx(ctx, q, p, input.Body.Email, ClientInfoFromContext(ctx).IP)
 		if err != nil {
 			return nil, mapAuthError(ctx, deps.Logger, err)
 		}

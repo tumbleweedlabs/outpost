@@ -10,6 +10,7 @@ import (
 
 	"github.com/tumbleweedlabs/outpost/internal/calendar"
 	"github.com/tumbleweedlabs/outpost/internal/db/sqlcgen"
+	"github.com/tumbleweedlabs/outpost/internal/httpx"
 	"github.com/tumbleweedlabs/outpost/internal/id"
 	wsync "github.com/tumbleweedlabs/outpost/internal/sync"
 )
@@ -68,7 +69,10 @@ func registerConflictResolutions(api huma.API, deps Dependencies) {
 		if err != nil {
 			return nil, err
 		}
-		q := creationQueries(ctx)
+		q, err := httpx.CreationTx(ctx, deps.Logger)
+		if err != nil {
+			return nil, err
+		}
 		row, err := q.GetSyncConflict(ctx, sqlcgen.GetSyncConflictParams{WorkspaceID: p.WorkspaceID, ID: in.ID})
 		if err != nil {
 			return nil, calendarError(ctx, deps, err)

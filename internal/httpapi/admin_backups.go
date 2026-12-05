@@ -17,6 +17,7 @@ import (
 	"github.com/tumbleweedlabs/outpost/internal/backup"
 	"github.com/tumbleweedlabs/outpost/internal/config"
 	"github.com/tumbleweedlabs/outpost/internal/db"
+	"github.com/tumbleweedlabs/outpost/internal/httpx"
 	"github.com/tumbleweedlabs/outpost/internal/id"
 	"github.com/tumbleweedlabs/outpost/internal/jobs"
 	"github.com/tumbleweedlabs/outpost/internal/logging"
@@ -241,9 +242,9 @@ func registerAdminBackups(_ chi.Router, _, adminAPI, _ huma.API, deps Dependenci
 		if mgr == nil {
 			return nil, NewProblem(http.StatusServiceUnavailable, "service_unavailable", "job runner unavailable")
 		}
-		q := creationQueries(ctx)
-		if q == nil {
-			return nil, NewProblem(http.StatusServiceUnavailable, "service_unavailable", "storage unavailable")
+		q, err := httpx.CreationTx(ctx, deps.Logger)
+		if err != nil {
+			return nil, err
 		}
 
 		payloadBytes, err := json.Marshal(backup.ManualJobPayload{

@@ -15,6 +15,8 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/go-chi/chi/v5"
+
+	"github.com/tumbleweedlabs/outpost/internal/httpx"
 )
 
 const draftAttachmentPath = draftAttachmentsPath + "/{attachment_id}"
@@ -39,39 +41,39 @@ func uploadDraftAttachment(w http.ResponseWriter, r *http.Request, deps RouteDep
 	w.Header().Set("Cache-Control", privateNoStore)
 	svc, principal, err := requireMailService(ctx, deps)
 	if err != nil {
-		writeRawProblem(w, err)
+		writeRawProblem(w, r, err)
 		return
 	}
 	query := r.URL.Query()
 	inline := query.Get("inline")
 	if inline != "" && inline != "true" && inline != "false" {
-		writeRawProblem(w, newProblem(ctx, http.StatusUnprocessableEntity, "validation_failed", "inline must be true or false"))
+		writeRawProblem(w, r, newProblem(ctx, http.StatusUnprocessableEntity, "validation_failed", "inline must be true or false"))
 		return
 	}
 	limit := svc.MaxSimpleUploadBytes()
 	if r.ContentLength > limit {
-		writeRawProblem(w, mapComposeError(ctx, deps, ErrAttachmentTooLarge))
+		writeRawProblem(w, r, mapComposeError(ctx, deps, ErrAttachmentTooLarge))
 		return
 	}
 	data, err := io.ReadAll(io.LimitReader(r.Body, limit+1))
 	if err != nil {
-		writeRawProblem(w, newProblem(ctx, http.StatusBadRequest, "bad_request", "The upload did not arrive in full."))
+		writeRawProblem(w, r, newProblem(ctx, http.StatusBadRequest, "bad_request", "The upload did not arrive in full."))
 		return
 	}
 	if int64(len(data)) > limit {
-		writeRawProblem(w, mapComposeError(ctx, deps, ErrAttachmentTooLarge))
+		writeRawProblem(w, r, mapComposeError(ctx, deps, ErrAttachmentTooLarge))
 		return
 	}
 	att, err := svc.UploadDraftAttachment(ctx, principal.WorkspaceID, principal.UserID, chi.URLParam(r, "id"), AttachmentUpload{
 		Filename: query.Get("name"), ContentType: r.Header.Get("Content-Type"), Inline: inline == "true", Data: data,
 	})
 	if err != nil {
-		writeRawProblem(w, mapComposeError(ctx, deps, err))
+		writeRawProblem(w, r, mapComposeError(ctx, deps, err))
 		return
 	}
 	body, err := json.Marshal(att)
 	if err != nil {
-		writeRawProblem(w, err)
+		writeRawProblem(w, r, err)
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")
@@ -85,12 +87,12 @@ func serveDraftAttachment(w http.ResponseWriter, r *http.Request, deps RouteDeps
 	w.Header().Set("Cache-Control", privateNoStore)
 	svc, principal, err := requireMailService(ctx, deps)
 	if err != nil {
-		writeRawProblem(w, err)
+		writeRawProblem(w, r, err)
 		return
 	}
 	att, err := svc.GetDraftAttachment(ctx, principal.WorkspaceID, chi.URLParam(r, "id"), chi.URLParam(r, "attachment_id"))
 	if err != nil {
-		writeRawProblem(w, mapComposeError(ctx, deps, err))
+		writeRawProblem(w, r, mapComposeError(ctx, deps, err))
 		return
 	}
 	sum := sha256.Sum256(att.Data)
@@ -122,7 +124,7 @@ func documentDraftAttachmentRoutes(api huma.API) {
 		return &huma.Header{Description: description, Schema: stringSchema}
 	}
 	binary := map[string]*huma.MediaType{"application/octet-stream": {Schema: &huma.Schema{Type: huma.TypeString, Format: "binary"}}}
-	problem := map[string]*huma.MediaType{problemContentType: {Schema: &huma.Schema{Ref: "#/components/schemas/Problem"}}}
+	problem := map[string]*huma.MediaType{httpx.ProblemContentType: {Schema: &huma.Schema{Ref: "#/components/schemas/Problem"}}}
 	pathParams := []*huma.Param{
 		{Name: "id", In: "path", Required: true, Description: "Draft identifier (drf_...).", Schema: stringSchema},
 	}
