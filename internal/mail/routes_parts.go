@@ -8,6 +8,8 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/go-chi/chi/v5"
+
+	"github.com/tumbleweedlabs/outpost/internal/httpx"
 )
 
 const messagePartPath = mailMessagesPath + "/{id}/parts/{part_id}"
@@ -30,18 +32,18 @@ func serveMessagePart(w http.ResponseWriter, r *http.Request, deps RouteDeps) {
 	w.Header().Set("Cache-Control", privateNoStore)
 	svc, principal, err := requireMailService(ctx, deps)
 	if err != nil {
-		writeRawProblem(w, err)
+		writeRawProblem(w, r, err)
 		return
 	}
 	disposition := r.URL.Query().Get("disposition")
 	if disposition != "" && disposition != "inline" && disposition != "attachment" {
-		writeRawProblem(w, newProblem(ctx, http.StatusUnprocessableEntity, "validation_failed",
+		writeRawProblem(w, r, newProblem(ctx, http.StatusUnprocessableEntity, "validation_failed",
 			"disposition must be inline or attachment"))
 		return
 	}
 	part, err := svc.OpenMessagePart(ctx, principal.WorkspaceID, chi.URLParam(r, "id"), chi.URLParam(r, "part_id"))
 	if err != nil {
-		writeRawProblem(w, mapMessagePartError(r, deps, err))
+		writeRawProblem(w, r, mapMessagePartError(r, deps, err))
 		return
 	}
 	defer func() { _ = part.Close() }()
@@ -57,7 +59,7 @@ func serveMessagePart(w http.ResponseWriter, r *http.Request, deps RouteDeps) {
 		// Previews follow the Drive rules, decided from the bytes.
 		meta, err := part.PreviewDetails()
 		if err != nil {
-			writeRawProblem(w, mapMessagePartError(r, deps, err))
+			writeRawProblem(w, r, mapMessagePartError(r, deps, err))
 			return
 		}
 		contentType, contentDisposition = meta.InlineContentType(), "inline"
@@ -108,7 +110,7 @@ func documentMessagePartRoute(api huma.API) {
 	for k, v := range partHeaders {
 		partialHeaders[k] = v
 	}
-	problem := map[string]*huma.MediaType{problemContentType: {Schema: &huma.Schema{Ref: "#/components/schemas/Problem"}}}
+	problem := map[string]*huma.MediaType{httpx.ProblemContentType: {Schema: &huma.Schema{Ref: "#/components/schemas/Problem"}}}
 
 	op := mailOperation("getMailMessagePart", http.MethodGet, messagePartPath,
 		"Download an attachment or inline part of a mail message")

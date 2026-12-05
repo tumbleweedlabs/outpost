@@ -3,7 +3,6 @@ package httpapi
 import (
 	"context"
 	"crypto/sha256"
-	"database/sql"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -18,9 +17,9 @@ import (
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/go-chi/chi/v5"
 
-	"github.com/tumbleweedlabs/outpost/internal/db"
 	"github.com/tumbleweedlabs/outpost/internal/db/sqlcgen"
 	"github.com/tumbleweedlabs/outpost/internal/drive"
+	"github.com/tumbleweedlabs/outpost/internal/httpx"
 	"github.com/tumbleweedlabs/outpost/internal/logging"
 )
 
@@ -62,7 +61,7 @@ func registerDriveUpload(root chi.Router, api huma.API, deps Dependencies) {
 			problem(http.StatusUnprocessableEntity, "invalid_if_match", "Supply one strong ETag for replacement.")
 			return
 		}
-		key, valid := idempotencyKey(r.Header.Values("Idempotency-Key"))
+		key, valid := httpx.ParseIdempotencyKey(r.Header.Values("Idempotency-Key"))
 		if !valid {
 			problem(http.StatusUnprocessableEntity, "invalid_idempotency_key", "Supply one Idempotency-Key in UUID format.")
 			return
@@ -106,7 +105,7 @@ func registerDriveUpload(root chi.Router, api huma.API, deps Dependencies) {
 			_, _ = digest.Write(metadata)
 			_, _ = digest.Write([]byte{0})
 			source = io.TeeReader(source, digest)
-			cacheKey := sqlcgen.GetIdempotencyKeyParams{WorkspaceID: principal.WorkspaceID, Method: r.Method, Path: r.URL.Path, Key: key}
+			cacheKey := httpx.IdempotencyKey{WorkspaceID: principal.WorkspaceID, Method: r.Method, Path: r.URL.Path, Key: key}
 			authorize := options.Before
 			options.Before = func(ctx context.Context) (*drive.UploadResult, error) {
 				if _, err := authorize(ctx); err != nil {
@@ -170,48 +169,34 @@ func uploadProblem(ctx context.Context, deps Dependencies, err error) *Problem {
 	return problem
 }
 
-func replayDriveUpload(ctx context.Context, deps Dependencies, userID string, cacheKey sqlcgen.GetIdempotencyKeyParams, hash string) (*drive.UploadResult, error) {
-	row, err := deps.Store().Queries().GetIdempotencyKey(ctx, cacheKey)
-	if errors.Is(err, sql.ErrNoRows) || err == nil && row.ExpiresAt <= db.FormatTime(deps.Clock.Now()) {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, err
-	}
-	if row.RequestHash != hash {
-		return nil, NewProblem(http.StatusUnprocessableEntity, "idempotency_key_reused", "Idempotency-Key was already used with a different upload.")
-	}
-	body, err := deps.Crypto().DecryptForUser(ctx, userID, retryRecordID(cacheKey), retryResponsePurpose, string(row.ResponseBody))
-	if err != nil {
+func replayDriveUpload(ctx context.Context, deps Dependencies, userID string, cacheKey httpx.IdempotencyKey, hash string) (*drive.UploadResult, error) {
+	replay, err := idempotencyEngine(deps).LoadReplay(ctx, deps.Store().Queries(), httpx.ReplayRequest{
+		UserID:      userID,
+		Key:         cacheKey,
+		RequestHash: hash,
+		ReuseDetail: "Idempotency-Key was already used with a different upload.",
+	})
+	if err != nil || replay == nil {
 		return nil, err
 	}
 	var result drive.UploadResult
-	if err := json.Unmarshal(body, &result); err != nil {
+	if err := json.Unmarshal(replay.Body, &result); err != nil {
 		return nil, err
 	}
 	return &result, nil
 }
 
-func rememberDriveUpload(ctx context.Context, deps Dependencies, q *sqlcgen.Queries, cacheKey sqlcgen.GetIdempotencyKeyParams, userID, hash string, status int, result drive.UploadResult) error {
-	now := deps.Clock.Now()
-	nowStr := db.FormatTime(now)
+func rememberDriveUpload(ctx context.Context, deps Dependencies, q *sqlcgen.Queries, cacheKey httpx.IdempotencyKey, userID, hash string, status int, result drive.UploadResult) error {
 	raw, err := json.Marshal(result)
 	if err != nil {
 		return err
 	}
-	body, err := deps.Crypto().EncryptWithExistingUserDEK(ctx, userID, retryRecordID(cacheKey), retryResponsePurpose, raw)
-	if err != nil {
-		return err
-	}
-	if err := q.DeleteExpiredIdempotencyKey(ctx, sqlcgen.DeleteExpiredIdempotencyKeyParams{
-		WorkspaceID: cacheKey.WorkspaceID, Method: cacheKey.Method, Path: cacheKey.Path, Key: cacheKey.Key, ExpiresAt: nowStr,
-	}); err != nil {
-		return err
-	}
-	return q.InsertIdempotencyKey(ctx, sqlcgen.InsertIdempotencyKeyParams{
-		WorkspaceID: cacheKey.WorkspaceID, Method: cacheKey.Method, Path: cacheKey.Path, Key: cacheKey.Key, RequestHash: hash,
-		ResponseStatus: int64(status), ResponseHeadersJson: "{}", ResponseBody: []byte(body),
-		CreatedAt: nowStr, ExpiresAt: db.FormatTime(now.Add(idempotencyTTL)),
+	return idempotencyEngine(deps).Remember(ctx, q, httpx.RememberRequest{
+		UserID:      userID,
+		Key:         cacheKey,
+		RequestHash: hash,
+		Status:      status,
+		Body:        raw,
 	})
 }
 

@@ -17,6 +17,7 @@ import (
 	agenda "github.com/tumbleweedlabs/outpost/internal/calendar"
 	"github.com/tumbleweedlabs/outpost/internal/db"
 	"github.com/tumbleweedlabs/outpost/internal/db/sqlcgen"
+	"github.com/tumbleweedlabs/outpost/internal/httpx"
 	"github.com/tumbleweedlabs/outpost/internal/id"
 	"github.com/tumbleweedlabs/outpost/internal/pagination"
 	wsync "github.com/tumbleweedlabs/outpost/internal/sync"
@@ -322,7 +323,10 @@ func registerCalendars(api huma.API, deps Dependencies) {
 		if err != nil {
 			return nil, calendarError(ctx, deps, err)
 		}
-		q := creationQueries(ctx)
+		q, err := httpx.CreationTx(ctx, deps.Logger)
+		if err != nil {
+			return nil, err
+		}
 		row, err := createCalendar(ctx, q, p.WorkspaceID, entityID, name, strings.ToLower(in.Body.Color))
 		if err != nil {
 			return nil, calendarError(ctx, deps, err)
@@ -475,7 +479,10 @@ func registerCalendarEvents(api huma.API, deps Dependencies) {
 		if err != nil {
 			return nil, err
 		}
-		q := creationQueries(ctx)
+		q, err := httpx.CreationTx(ctx, deps.Logger)
+		if err != nil {
+			return nil, err
+		}
 		if err := requireEventCalendar(ctx, q, p.WorkspaceID, in.Body.CalendarID); err != nil {
 			return nil, calendarError(ctx, deps, err)
 		}
