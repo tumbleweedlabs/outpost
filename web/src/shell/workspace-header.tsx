@@ -8,6 +8,7 @@
  * its file; this file stays as it is.
  */
 import { Compass } from 'lucide-react';
+import { shellNavigationProps } from './chrome';
 import { HeaderNew } from './header-new';
 import { HeaderNotifications } from './header-notifications';
 import { HeaderSearch } from './header-search';
@@ -20,7 +21,7 @@ export function WorkspaceHeader({ signingOut, signOut, ...slot }: HeaderSlotProp
   signOut: () => void;
 }) {
   return (
-    <header className="workspace-header" data-testid="workspace-header">
+    <header className="workspace-header" data-testid="workspace-header" {...shellNavigationProps}>
       <div className="workspace-header-brand">
         <span className="brand-mark"><Compass aria-hidden="true" size={21} strokeWidth={1.8} /></span>
         <span className="brand-label">Outpost</span>

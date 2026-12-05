@@ -6,6 +6,7 @@ import { useCapabilities } from '../api/queries';
 import { APIError, checkResponse, requireData } from '../api/result';
 import type { components } from '../api/schema';
 import { formatLinkUpdates } from '../notes/link-updates';
+import { useUnloadBlocker } from '../shell/unload-guard';
 import { sendTusUpload, terminateTusUpload } from './tus-upload';
 import { resolveUploadFolder, type UploadSelectionEntry, type UploadSource } from './upload-folders';
 import { sendUpload, uploadAttempt, type Collision, type CollisionChoice, type UploadAttempt, type UploadOutcome, type UploadProgress } from './upload-request';
@@ -260,15 +261,7 @@ export function DriveUploads({ userID, children }: { userID: string; children: R
 
   const hasPaused = jobs.some((job) => job.status === 'paused');
   const hasPending = next !== undefined || hasPaused;
-  useEffect(() => {
-    if (!hasPending) return;
-    const guard = (event: BeforeUnloadEvent) => {
-      event.preventDefault();
-      event.returnValue = true;
-    };
-    window.addEventListener('beforeunload', guard);
-    return () => window.removeEventListener('beforeunload', guard);
-  }, [hasPending]);
+  useUnloadBlocker(() => hasPending);
 
   function resolve(job: UploadJob, choice: CollisionChoice, apply: boolean) {
     if (job.tusURL) terminateTusUpload(job.tusURL);
