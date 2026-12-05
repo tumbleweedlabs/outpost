@@ -24,6 +24,7 @@ import (
 	"github.com/tumbleweedlabs/outpost/internal/db/sqlcgen"
 	"github.com/tumbleweedlabs/outpost/internal/drive"
 	"github.com/tumbleweedlabs/outpost/internal/httpapi"
+	"github.com/tumbleweedlabs/outpost/internal/settings"
 	"github.com/tumbleweedlabs/outpost/internal/testutil"
 )
 
@@ -263,7 +264,7 @@ func TestLocalStorageSettingUsesExistingPrecedence(t *testing.T) {
 		res, raw := doJSONReq(t, ti, http.MethodGet, settingsPath, nil, cookie, nil)
 		assertAccountStatus(t, res, raw, http.StatusOK, "")
 		settings := decodeIsolation[struct {
-			Settings []auth.GeneralSetting `json:"settings"`
+			Settings []settings.GeneralSetting `json:"settings"`
 		}](t, raw).Settings
 		for _, setting := range settings {
 			if setting.Key == "storage.local_root" {

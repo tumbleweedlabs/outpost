@@ -1,4 +1,4 @@
-package auth
+package settings
 
 import (
 	"context"
@@ -74,7 +74,7 @@ func SMTPSettings(cfg *config.Config) SMTPSettingsView {
 // entry. Requires Admin role and fresh Step-up Re-authentication.
 func (s *Service) UpdateSMTPSettings(ctx context.Context, p *authctx.Principal, patch SMTPSettingsPatch, clientIP string) (SMTPSettingsView, error) {
 	if s.applyConfig == nil {
-		return SMTPSettingsView{}, errors.New("auth: runtime configuration updates are unavailable")
+		return SMTPSettingsView{}, errors.New("settings: runtime configuration updates are unavailable")
 	}
 	changes, err := patch.changes()
 	if err != nil {
@@ -83,7 +83,7 @@ func (s *Service) UpdateSMTPSettings(ctx context.Context, p *authctx.Principal, 
 	s.settingsMu.Lock()
 	defer s.settingsMu.Unlock()
 
-	if err := s.AuthorizeMutation(ctx, s.store.Queries(), p, true, true); err != nil {
+	if err := s.authorizeMutation(ctx, s.store.Queries(), p, true, true); err != nil {
 		return SMTPSettingsView{}, err
 	}
 	current := s.cfgFn()
@@ -130,7 +130,7 @@ func (s *Service) UpdateSMTPSettings(ctx context.Context, p *authctx.Principal, 
 	slices.Sort(changedFields)
 
 	err = s.store.WriteTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
-		if err := s.AuthorizeMutation(ctx, q, p, true, true); err != nil {
+		if err := s.authorizeMutation(ctx, q, p, true, true); err != nil {
 			return err
 		}
 		if len(changes) == 0 {

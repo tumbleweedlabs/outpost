@@ -4,7 +4,7 @@ import (
 	"net/http"
 	"testing"
 
-	"github.com/tumbleweedlabs/outpost/internal/auth"
+	"github.com/tumbleweedlabs/outpost/internal/settings"
 )
 
 // Mail cross-Workspace isolation cases live in per-area files named
@@ -32,7 +32,7 @@ func TestMailPreferencesCalendarIsolation(t *testing.T) {
 
 			checkResp, checkBody := doJSONReq(t, f.ti, http.MethodGet, "/api/v1/me/preferences", nil, cookie, nil)
 			assertAccountStatus(t, checkResp, checkBody, http.StatusOK, "")
-			prefs := decodeIsolation[auth.Preferences](t, checkBody)
+			prefs := decodeIsolation[settings.Preferences](t, checkBody)
 			if prefs.MailInviteCalendarID != "" {
 				t.Fatalf("%s persisted Alice's Calendar ID: %q", name, prefs.MailInviteCalendarID)
 			}

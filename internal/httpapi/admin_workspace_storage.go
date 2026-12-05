@@ -7,9 +7,9 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 
-	"github.com/tumbleweedlabs/outpost/internal/auth"
 	"github.com/tumbleweedlabs/outpost/internal/drive"
 	"github.com/tumbleweedlabs/outpost/internal/logging"
+	"github.com/tumbleweedlabs/outpost/internal/settings"
 )
 
 type workspaceStorageInput struct {
@@ -32,7 +32,7 @@ func registerAdminWorkspaceStorage(adminAPI, stepUpAPI huma.API, deps Dependenci
 	get := accountOperation("getAdminWorkspaceStorage", http.MethodGet, path, "Get Workspace storage setup and config lock", adminTag)
 	get.Errors = []int{http.StatusNotFound, http.StatusServiceUnavailable}
 	huma.Register(adminAPI, get, func(ctx context.Context, input *resourceIDInput) (*workspaceStorageOutput, error) {
-		svc, _, err := accountService(ctx, deps)
+		svc, _, err := settingsService(ctx, deps)
 		if err != nil {
 			return nil, err
 		}
@@ -47,7 +47,7 @@ func registerAdminWorkspaceStorage(adminAPI, stepUpAPI huma.API, deps Dependenci
 	update.Description = "S3 assignments require ListBucket and GetObject at the effective prefix. Write and Delete are optional, and Delete requires Write. Capability failures leave the current assignment active. An empty override prefix selects the bucket root. Reassignment changes the location used by Drive and Notes. Existing bytes stay in the old location."
 	update.Errors = []int{http.StatusNotFound, http.StatusConflict, http.StatusUnprocessableEntity, http.StatusBadGateway, http.StatusServiceUnavailable}
 	huma.Register(stepUpAPI, update, func(ctx context.Context, input *workspaceStorageInput) (*workspaceStorageOutput, error) {
-		svc, p, err := accountService(ctx, deps)
+		svc, p, err := settingsService(ctx, deps)
 		if err != nil {
 			return nil, err
 		}
@@ -68,7 +68,7 @@ func mapWorkspaceStorageError(ctx context.Context, deps Dependencies, err error)
 	var permissionError drive.S3PermissionError
 	switch {
 	case errors.Is(err, drive.ErrNotFound):
-		return mapAuthError(ctx, deps.Logger, auth.ErrNotFound)
+		return mapSettingsError(ctx, deps.Logger, settings.ErrNotFound)
 	case errors.Is(err, drive.ErrUnavailable), errors.Is(err, drive.ErrStorageBusy):
 		return mapDriveError(ctx, deps, err)
 	case errors.Is(err, drive.ErrStoragePath), errors.Is(err, drive.ErrStorageS3Config):
@@ -80,7 +80,7 @@ func mapWorkspaceStorageError(ctx context.Context, deps Dependencies, err error)
 	case errors.Is(err, drive.ErrStorageS3Connect):
 		problem = NewProblem(http.StatusBadGateway, "storage_connection_failed", "Could not connect to S3-compatible storage with those settings.")
 	default:
-		return mapAuthError(ctx, deps.Logger, err)
+		return mapSettingsError(ctx, deps.Logger, err)
 	}
 	problem.RequestID = logging.RequestIDFromContext(ctx)
 	return problem
