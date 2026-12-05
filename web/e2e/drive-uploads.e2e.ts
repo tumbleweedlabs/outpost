@@ -110,9 +110,10 @@ test.describe('Resumable Drive uploads', () => {
     await pickFolder();
     await conflict.getByRole('checkbox', { name: 'Apply to all remaining conflicts in this batch' }).check();
     await conflict.getByRole('button', { name: 'Replace', exact: true }).click();
+    await expect(trayToggle).toHaveAttribute('aria-expanded', 'false');
+    await expect(trayToggle).toContainText('uploads done');
     for (const { folder, bytes } of examples) {
-      await expect(row(`Project/${folder}/Report.txt`).getByText('Uploaded', { exact: true })).toBeVisible();
-      expect(await readFile(join(destination, folder, 'Report.txt'))).toEqual(Buffer.concat([bytes, Buffer.from(' revised')]));
+      await expect.poll(() => readFile(join(destination, folder, 'Report.txt'))).toEqual(Buffer.concat([bytes, Buffer.from(' revised')]));
     }
   });
 
@@ -224,12 +225,14 @@ test.describe('Resumable Drive uploads', () => {
     });
 
     const tray = page.getByRole('complementary', { name: 'Activity and uploads' });
+    const trayToggle = tray.getByRole('button', { name: 'Activity & Uploads', exact: true });
     const row = tray.getByRole('listitem').filter({ hasText: 'Resumed.bin' });
     const finishedRow = tray.getByRole('listitem').filter({ hasText: 'Finished.txt' });
     await page.getByLabel('Files to upload').setInputFiles({
       name: 'Finished.txt', mimeType: 'text/plain', buffer: Buffer.from('finished'),
     });
-    await expect(finishedRow.getByText('Uploaded', { exact: true })).toBeVisible();
+    await expect(trayToggle).toHaveAttribute('aria-expanded', 'false');
+    await expect(trayToggle).toContainText('1 upload done');
 
     await page.route((url) => url.pathname === '/api/v1/drive/items/upload'
       && url.searchParams.get('name') === 'Interrupted.txt', (route) => route.abort('failed'), { times: 1 });
@@ -275,5 +278,109 @@ test.describe('Resumable Drive uploads', () => {
     await expect(reports.getByRole('cell', { name: 'Resumed.bin', exact: true })).toBeVisible();
     const persisted = await readFile(join(dataDir, 'storage', 'users', 'drive-smoke', 'Files', 'Reports', 'Resumed.bin'));
     expect(persisted.equals(payload)).toBe(true);
+  });
+
+  test('Activity panel closes by itself on success and stays open on failure or cancel, including background storage jobs', async ({ page, context, origin }) => {
+    await post(context, origin, '/auth/login', { identifier: admin.email, password: admin.password });
+
+    type MockStorageJob = {
+      id: string;
+      name: string;
+      operation: 'move' | 'copy';
+      status: 'queued' | 'running' | 'succeeded' | 'failed' | 'cancelled';
+      attempts: number;
+      error?: string;
+    };
+    let storageJobs: MockStorageJob[] = [];
+
+    await page.route(origin + '/api/v1/me/capabilities', async (route) => {
+      const upstream = await route.fetch();
+      const json = await upstream.json() as { drive: Record<string, unknown> };
+      json.drive.backend = 's3';
+      await route.fulfill({ response: upstream, json });
+    });
+    await page.route(origin + '/api/v1/drive/jobs', async (route) => {
+      await route.fulfill({ status: 200, contentType: 'application/json', json: { jobs: storageJobs } });
+    });
+
+    await page.goto('/drive');
+    await page.getByRole('table', { name: 'All files list' }).getByRole('link', { name: 'Files', exact: true }).click();
+    await expect(page.getByRole('table', { name: 'Files list' })).toBeVisible();
+
+    const tray = page.getByRole('complementary', { name: 'Activity and uploads' });
+    const toggle = tray.getByRole('button', { name: 'Activity & Uploads', exact: true });
+
+    // 1. A successful file upload closes the panel automatically.
+    await page.getByLabel('Files to upload').setInputFiles({
+      name: 'AutoClose.txt', mimeType: 'text/plain', buffer: Buffer.from('done'),
+    });
+    await expect(toggle).toHaveAttribute('aria-expanded', 'false');
+    await expect(toggle).toContainText('1 upload done');
+
+    // 2. Cancelling an upload does not count as success: the panel stays open.
+    let arrived!: () => void;
+    const uploadStarted = new Promise<void>((resolve) => { arrived = resolve; });
+    let release!: () => void;
+    const uploadHeld = new Promise<void>((resolve) => { release = resolve; });
+    await page.route((url) => url.pathname === '/api/v1/drive/items/upload' && url.searchParams.get('name') === 'Cancelled.txt', async (route) => {
+      arrived();
+      await uploadHeld;
+      await route.continue().catch(() => {});
+    }, { times: 1 });
+    await page.getByLabel('Files to upload').setInputFiles({
+      name: 'Cancelled.txt', mimeType: 'text/plain', buffer: Buffer.from('cancel me'),
+    });
+    await uploadStarted;
+    await expect(toggle).toHaveAttribute('aria-expanded', 'true');
+    await tray.getByRole('button', { name: 'Cancel Cancelled.txt', exact: true }).click();
+    release();
+    await expect(tray.getByText('Canceled', { exact: true })).toBeVisible();
+    await expect(toggle).toHaveAttribute('aria-expanded', 'true');
+    await tray.getByRole('button', { name: 'Clear finished', exact: true }).click();
+    await expect(tray).toHaveCount(0);
+
+    // 3. Background storage job: running -> succeeded closes the open panel by itself.
+    storageJobs = [{ id: 'job_ok', name: 'Archive', operation: 'move', status: 'running', attempts: 1 }];
+    await page.goto('/drive');
+    await expect(toggle).toContainText('Storage job active');
+    await toggle.click();
+    await expect(toggle).toHaveAttribute('aria-expanded', 'true');
+    await expect(tray.getByText('In progress', { exact: true })).toBeVisible();
+
+    storageJobs = [{ id: 'job_ok', name: 'Archive', operation: 'move', status: 'succeeded', attempts: 1 }];
+    await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+    await expect(toggle).toHaveAttribute('aria-expanded', 'false', { timeout: 12_000 });
+    await expect(toggle).toContainText('Done');
+
+    // 4. Background storage job: running -> failed keeps the panel open with Retry.
+    storageJobs = [
+      { id: 'job_fail', name: 'Photos', operation: 'copy', status: 'running', attempts: 1 },
+      { id: 'job_ok', name: 'Archive', operation: 'move', status: 'succeeded', attempts: 1 },
+    ];
+    await page.goto('/drive');
+    await expect(toggle).toContainText('Storage job active');
+    await toggle.click();
+    await expect(toggle).toHaveAttribute('aria-expanded', 'true');
+
+    storageJobs = [
+      { id: 'job_fail', name: 'Photos', operation: 'copy', status: 'failed', attempts: 3, error: 'S3 timeout' },
+      { id: 'job_ok', name: 'Archive', operation: 'move', status: 'succeeded', attempts: 1 },
+    ];
+    await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+    await expect(tray.getByText('S3 timeout', { exact: true })).toBeVisible({ timeout: 12_000 });
+    await expect(toggle).toHaveAttribute('aria-expanded', 'true');
+    await expect(tray.getByRole('button', { name: 'Retry', exact: true })).toBeVisible();
+
+    // 5. Background storage job: running -> cancelled keeps the panel open.
+    storageJobs = [{ id: 'job_cancel', name: 'Drafts', operation: 'move', status: 'running', attempts: 1 }];
+    await page.goto('/drive');
+    await expect(toggle).toContainText('Storage job active');
+    await toggle.click();
+    await expect(toggle).toHaveAttribute('aria-expanded', 'true');
+
+    storageJobs = [{ id: 'job_cancel', name: 'Drafts', operation: 'move', status: 'cancelled', attempts: 1 }];
+    await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+    await expect(tray.getByText('Canceled', { exact: true })).toBeVisible({ timeout: 12_000 });
+    await expect(toggle).toHaveAttribute('aria-expanded', 'true');
   });
 });
