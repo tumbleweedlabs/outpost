@@ -242,7 +242,11 @@
       flex-wrap: nowrap;
       overflow-x: auto;
       overscroll-behavior-inline: contain;
-      scrollbar-width: thin;
+      scrollbar-width: none;
+    }
+
+    .compose-toolbar::-webkit-scrollbar {
+      display: none;
     }
 
     .compose-toolbar > :not(.compose-link-form) { flex: none; }
