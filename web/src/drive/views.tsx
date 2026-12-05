@@ -90,7 +90,7 @@ export function DriveViewChoices({
     </BaseMenu.RadioGroup>
     <BaseMenu.Separator className="drive-menu-separator" />
     <BaseMenu.CheckboxItem className="menu-item drive-menu-choice" checked={showHidden} disabled={disabled} closeOnClick onCheckedChange={setHidden}>
-      <span className="drive-menu-indicator"><BaseMenu.CheckboxItemIndicator><Check size={15} aria-hidden="true" /></BaseMenu.CheckboxItemIndicator></span>
+      <span className="drive-menu-indicator"><BaseMenu.CheckboxItemIndicator><Check size={14} strokeWidth={1.75} aria-hidden="true" /></BaseMenu.CheckboxItemIndicator></span>
       Show hidden files
     </BaseMenu.CheckboxItem>
   </>;
@@ -132,21 +132,21 @@ export function DriveSortChoices({ sort, order, setSort }: DriveSortProps) {
 
 function Choice({ value, children }: { value: string; children: ReactNode }) {
   return <BaseMenu.RadioItem value={value} className="menu-item drive-menu-choice" closeOnClick>
-    <span className="drive-menu-indicator"><BaseMenu.RadioItemIndicator><Check size={15} aria-hidden="true" /></BaseMenu.RadioItemIndicator></span>
+    <span className="drive-menu-indicator"><BaseMenu.RadioItemIndicator><Check size={14} strokeWidth={1.75} aria-hidden="true" /></BaseMenu.RadioItemIndicator></span>
     {children}
   </BaseMenu.RadioItem>;
 }
 
-export function DetailsButton({ detailsID, detailsOpen, toggleDetails, detailsButton }: {
-  detailsID: string; detailsOpen: boolean; toggleDetails: () => void; detailsButton: Ref<HTMLButtonElement>;
+export function DetailsButton({ detailsID, detailsOpen, toggleDetails, detailsButton, shortcut = 'i' }: {
+  detailsID: string; detailsOpen: boolean; toggleDetails: () => void; detailsButton: Ref<HTMLButtonElement>; shortcut?: string;
 }) {
-  return <IconButton ref={detailsButton} icon={Info} label="Details" shortcut="i" aria-expanded={detailsOpen}
+  return <IconButton ref={detailsButton} icon={Info} label="Details" shortcut={shortcut} aria-expanded={detailsOpen}
     aria-controls={detailsOpen ? detailsID : undefined} onClick={toggleDetails} />;
 }
 
 function LayoutChoice({ value, disabled, children }: { value: FolderLayout; disabled: boolean; children: ReactNode }) {
   return <BaseMenu.RadioItem value={value} className="menu-item drive-menu-choice" disabled={disabled} closeOnClick>
-    <span className="drive-menu-indicator"><BaseMenu.RadioItemIndicator><Check size={15} aria-hidden="true" /></BaseMenu.RadioItemIndicator></span>
+    <span className="drive-menu-indicator"><BaseMenu.RadioItemIndicator><Check size={14} strokeWidth={1.75} aria-hidden="true" /></BaseMenu.RadioItemIndicator></span>
     {children}
   </BaseMenu.RadioItem>;
 }
@@ -182,9 +182,7 @@ export function DetailsInspector({ id, userID, item, close, onShare, footer }: {
     <aside id={id} className="drive-details" aria-labelledby={id + '-title'}>
       <header>
         <h3 id={id + '-title'} tabIndex={-1} ref={heading}>Details</h3>
-        <button type="button" className="icon-button" aria-label="Close Details" onClick={close}>
-          <X size={16} aria-hidden="true" />
-        </button>
+        <IconButton icon={X} label="Close Details" onClick={close} />
       </header>
       {item ? (
         <>
