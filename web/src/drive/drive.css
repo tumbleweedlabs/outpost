@@ -238,19 +238,13 @@
   .drive-trash-table .drive-item-name { overflow-wrap: anywhere; }
   .drive-trash-table .drive-item-name svg { flex-shrink: 0; }
   .drive-trash-actions { @apply flex flex-wrap gap-2; }
-  /* One row inside the ~44px Pillar bar: create or selection actions on the left, view controls and search on the right. */
+  /* One row inside the ~44px Pillar bar: create or selection actions on the left, view and filter controls on the right. */
   .drive-toolbar { @apply flex min-w-0 flex-1 items-center gap-2; }
   .drive-create { @apply flex flex-none items-center gap-1.5; }
   .drive-create :is(.secondary-button, .primary-button) { @apply inline-flex items-center gap-1.5 font-medium; }
   .drive-selection { @apply gap-1; }
   .drive-selection-count { @apply flex-none px-1; }
   .drive-toolbar-end { @apply ms-auto flex flex-none items-center gap-0.5; }
-  .drive-toolbar .drive-search { @apply flex min-w-0 items-center gap-1; flex: 0 1 16rem; min-inline-size: 8.5rem; }
-  /* Trash has no create or end controls, so its search box sits at the end on its own. */
-  .drive-toolbar[data-mode="trash"] .drive-search { margin-inline-start: auto; }
-  .drive-selection ~ .drive-search, .drive-selection ~ .drive-toolbar-end ~ .drive-search { flex-basis: 14rem; }
-  /* Filters change what the search finds, not the selection: they step aside while something is selected. */
-  .drive-selection ~ .drive-search .drive-search-filters, .drive-selection ~ .drive-toolbar-end ~ .drive-search .drive-search-filters { display: none; }
   .drive-entry-list { @apply w-full min-w-0; }
   .drive-menu-separator { @apply my-1; border-block-start: 1px solid var(--border-hairline); }
   .drive-menu-danger { color: var(--status-err); }
@@ -634,47 +628,13 @@
     color: var(--text-secondary);
   }
 
-  .drive-search { @apply grid w-full gap-2; }
-  .drive-search-form { @apply flex w-full flex-wrap items-center gap-2; }
-  .drive-toolbar .drive-search { @apply flex min-w-0 items-center gap-1; grid-area: search; }
-  .drive-toolbar .drive-search-form { @apply w-auto min-w-0 flex-1 flex-nowrap gap-0; }
-  .drive-search-input-wrap {
-    @apply flex min-w-0 flex-1 items-center gap-2 rounded-md px-2.5;
-    min-block-size: var(--control-size);
-    background: var(--bg-elevated);
-    border: 1px solid var(--border-strong);
-    color: var(--text-secondary);
-  }
-  .drive-search-input-wrap:focus-within {
-    outline: 2px solid var(--accent-text);
-    outline-offset: 1px;
-  }
-  .drive-search-input-wrap input {
-    @apply w-full min-w-0 bg-transparent text-sm;
-    min-block-size: calc(var(--control-size) - 0.125rem);
-    color: var(--text-primary);
-    outline: none;
-  }
-  .drive-search-clear {
-    @apply shrink-0;
-    min-inline-size: 1.75rem;
-    min-block-size: 1.75rem;
-  }
-  @media (pointer: coarse) {
-    .drive-search-clear {
-      min-inline-size: var(--control-size);
-      min-block-size: var(--control-size);
-    }
-  }
-  /* One clear control: the browser's own × in a search field is hidden. */
-  .drive-search-input-wrap input::-webkit-search-cancel-button { appearance: none; display: none; }
   .drive-search-scope { @apply flex flex-wrap items-center gap-1.5; }
   .drive-search-scope .drive-chip svg { flex: none; }
   /* Same height as the sort control beside them. */
   .drive-search-scope .drive-chip { @apply min-h-9 px-3 text-sm; }
   .drive-search-path .drive-row-link { color: inherit; text-decoration: none; border-radius: 0.25rem; }
   .drive-search-chips { @apply flex flex-wrap items-center gap-1.5; }
-  .drive-search-filter[data-checked], .drive-search [data-active] { color: var(--accent-text); background: var(--selection-bg); }
+  .drive-search-filter[data-checked], .drive-search-filters[data-active] { color: var(--accent-text); background: var(--selection-bg); }
   .drive-chip {
     @apply inline-flex min-h-7 items-center gap-1 rounded-full px-2.5 py-1 text-xs font-medium;
     background: var(--bg-subtle);
@@ -788,9 +748,6 @@
       font-weight: 600;
     }
     .drive-phone-back { color: var(--text-primary); }
-    .drive-phone-search { @apply w-full px-1; }
-    .drive-phone-search .drive-search { @apply flex min-w-0 items-center gap-1; }
-    .drive-phone-search .drive-search-form { @apply w-auto min-w-0 flex-1 flex-nowrap gap-0; }
 
     .drive-table[data-compact] { table-layout: fixed; }
     /* The column headers stay for the column widths only; sorting is in the header menu. */

@@ -1,12 +1,12 @@
 import { skipToken, useInfiniteQuery } from '@tanstack/react-query';
-import { ListFilter, Paperclip, Search, Star, X } from 'lucide-react';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { ListFilter, Paperclip, Star, X } from 'lucide-react';
+import { useEffect, useMemo, useState } from 'react';
 import { apiClient } from '../api/client';
 import { requireData } from '../api/result';
 import type { components, operations } from '../api/schema';
 import type { MailAccount } from './api';
 import type { MailSelection } from './unified-nav';
-import { IconButton, Tip } from '../components/ui/icon-button';
+import { IconButton } from '../components/ui/icon-button';
 import { Popover } from '../components/ui/popover';
 import { HighlightedTextView } from '../drive/search';
 import { checkOnClick, keepTextOnShift, RowCheckbox, type RowSelection } from './triage';
@@ -91,7 +91,7 @@ export function splitMailQuery(query: string): { text: string; filters: string[]
   return { text: text.trimStart(), filters };
 }
 
-function joinMailQuery(text: string, filters: string[]): string {
+export function joinMailQuery(text: string, filters: string[]): string {
   if (filters.length === 0) return text;
   return text ? `${text} ${filters.join(' ')}` : filters.join(' ');
 }
@@ -167,66 +167,6 @@ export function useMailSearch(userID: string, query: string) {
 }
 
 export type MailSearchState = ReturnType<typeof useMailSearch>;
-
-/**
- * The "Search mail" field at the top of the message list. `/` focuses it
- * through #pillar-filter. It has one clear button: the browser's own is hidden.
- * Escape empties it, and a second Escape leaves it.
- */
-export function MailSearchBox({ value, onChange }: { value: string; onChange: (value: string) => void }) {
-  const input = useRef<HTMLInputElement>(null);
-  const { text, filters } = splitMailQuery(value);
-  const setText = (next: string) => onChange(joinMailQuery(next, filters));
-  return (
-    <search aria-label="Search mail" className="mail-search">
-      <form
-        onSubmit={(event) => event.preventDefault()}
-        onKeyDown={(event) => {
-          if (event.key !== 'Escape' || event.nativeEvent.isComposing) return;
-          event.preventDefault();
-          if (text) setText('');
-          else input.current?.blur();
-        }}
-      >
-        <label htmlFor="pillar-filter" className="sr-only">Search mail</label>
-        <div className="filter-field mail-search-field">
-          <Search aria-hidden="true" size={14} strokeWidth={1.75} />
-          <input
-            ref={input}
-            id="pillar-filter"
-            data-testid="pillar-filter"
-            type="search"
-            name="q"
-            placeholder="Search"
-            maxLength={1024}
-            autoComplete="off"
-            autoCorrect="off"
-            autoCapitalize="none"
-            spellCheck={false}
-            enterKeyHint="search"
-            value={text}
-            onChange={(event) => setText(event.currentTarget.value)}
-          />
-          {text && (
-            <Tip label="Clear search">
-              <button
-                type="button"
-                className="mail-search-clear"
-                aria-label="Clear search"
-                onClick={() => {
-                  setText('');
-                  input.current?.focus();
-                }}
-              >
-                <X size={14} strokeWidth={1.75} aria-hidden="true" />
-              </button>
-            </Tip>
-          )}
-        </div>
-      </form>
-    </search>
-  );
-}
 
 /**
  * The Filter button: Unread, Flagged and Has attachment, plus Include Trash

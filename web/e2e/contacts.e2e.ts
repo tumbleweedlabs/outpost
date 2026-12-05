@@ -1,4 +1,4 @@
-import { admin, expect, post, test } from './instance';
+import { admin, expect, post, searchIn, test } from './instance';
 import type { BrowserContext } from '@playwright/test';
 
 // Every new Workspace starts with one Address Book, and Contacts opens on it.
@@ -465,11 +465,13 @@ test('searches Contacts in place and opens a card from the Command Palette', asy
   })).toBeOK();
 
   await page.goto('/contacts');
-  const search = page.getByRole('searchbox', { name: 'Search Contacts' });
+  const search = page.getByTestId('header-search-input');
   await expect(search).toBeVisible();
   await page.keyboard.press('/');
   await expect(search).toBeFocused();
+  await expect(page.getByTestId('header-search-scope')).toContainText('In: Contacts');
   await search.fill('quar');
+  await search.press('Enter');
   const contactsSearch = page.getByRole('search', { name: 'Search Contacts' });
   // A search starts in the open Address Book.
   await expect(contactsSearch.getByLabel('Address Book').locator('option:checked')).toHaveText('Personal');
@@ -525,8 +527,7 @@ test('searches Contacts in place and opens a card from the Command Palette', asy
   await hit.click();
   await page.getByRole('button', { name: 'Edit', exact: true }).click();
   await page.getByLabel('First name').fill('Draft name');
-  await search.fill('');
-  await search.pressSequentially('quartz');
+  await search.fill('quartz');
   await expect(page).toHaveURL((url) => url.searchParams.get('q') === 'quartz');
   await search.press('Escape');
   await expect(page).toHaveURL((url) => !url.searchParams.has('q') && url.searchParams.get('contact') === ada.id);
@@ -633,9 +634,8 @@ test('merges selected Contacts only after choosing a survivor and confirming', a
   expect((await page.request.get('/api/v1/contacts/' + copy.id)).status()).toBe(404);
 
   // Search finds the survivor by the merged phone and forgets the retired copy.
-  const search = page.getByRole('searchbox', { name: 'Search Contacts' });
+  const search = await searchIn(page, 'contacts', '15550100');
   const status = page.getByRole('search', { name: 'Search Contacts' }).getByRole('status');
-  await search.fill('15550100');
   await expect(status).toHaveText('1 matching contact');
   await expect(page.getByRole('search', { name: 'Search Contacts' }).getByRole('button', { name: /Augusta Lovelace/ })).toBeVisible();
   await search.fill('copy');
@@ -988,18 +988,21 @@ test('filters the Contact list in place as you type, without blanking it', async
   });
   await post(context, origin, '/address-books/' + book.id + '/contacts', { first_name: 'Ada', last_name: 'Lovelace', organization: 'Analytical Engines' });
 
-  // Each search answer waits until the test lets it through.
+  // Each full-results search answer waits until the test lets it through.
   const held: Array<() => Promise<void>> = [];
   await page.route('**/api/v1/contacts/search?*', (route) => {
+    if (new URL(route.request().url()).searchParams.has('limit')) {
+      void route.continue();
+      return;
+    }
     held.push(() => route.continue());
   });
   await page.goto('/contacts');
   const list = page.getByRole('region', { name: 'Contact list' });
-  const search = list.getByRole('searchbox', { name: 'Search Contacts' });
   const box = list.getByRole('search', { name: 'Search Contacts' });
   await expect(list.getByRole('button', { name: /Hedy Lamarr/ })).toBeVisible();
   // One Address Book: no book filter.
-  await search.fill('2125550147');
+  const search = await searchIn(page, 'contacts', '2125550147');
   await expect(box.getByRole('combobox', { name: 'Address Book' })).toHaveCount(0);
 
   // The list stays while the answer is on its way, and typing keeps focus.
@@ -1021,20 +1024,20 @@ test('filters the Contact list in place as you type, without blanking it', async
   await expect(box.getByRole('button', { name: /Ada Lovelace/ })).toBeVisible();
   await expect(hit).toHaveCount(0);
 
-  // One clear button, and Escape clears too.
-  await expect(box.getByRole('button', { name: 'Clear search' })).toHaveCount(1);
-  await box.getByRole('button', { name: 'Clear search' }).click();
+  // One clear button in the header, and Escape clears too.
+  await expect(page.getByTestId('header-search-clear')).toHaveCount(1);
+  await page.getByTestId('header-search-clear').click();
   await expect(search).toHaveValue('');
   await expect(search).toBeFocused();
   await expect(list.getByRole('button', { name: /Hedy Lamarr/ })).toBeVisible();
 
   await page.unroute('**/api/v1/contacts/search?*');
   for (const release of held.splice(0)) await release();
-  await search.fill('nobody-here');
+  await searchIn(page, 'contacts', 'nobody-here');
   await expect(box.getByText('No contacts match')).toBeVisible();
-  await box.getByRole('button', { name: 'Clear search' }).last().click();
+  await box.getByRole('button', { name: 'Clear search' }).click();
   await expect(search).toHaveValue('');
-  await search.fill('lamarr');
+  await searchIn(page, 'contacts', 'lamarr');
   await expect(box.getByRole('button', { name: /Hedy Lamarr/ })).toBeVisible();
   await search.press('Escape');
   await expect(search).toHaveValue('');
@@ -1100,7 +1103,8 @@ test('tidies many Contacts from the selection bar and the keyboard', async ({ pa
   await expect(page.getByRole('form', { name: 'New contact' })).toBeVisible();
   await page.getByRole('button', { name: 'Cancel', exact: true }).click();
   await page.keyboard.press('/');
-  await expect(page.getByRole('searchbox', { name: 'Search Contacts' })).toBeFocused();
+  await expect(page.getByTestId('header-search-input')).toBeFocused();
+  await expect(page.getByTestId('header-search-scope')).toContainText('In: Contacts');
   await page.keyboard.press('Escape');
   await page.locator('body').click({ position: { x: 5, y: 5 } });
 
@@ -1229,12 +1233,12 @@ test.describe('on a phone', () => {
     await page.getByRole('button', { name: 'Back to Contacts' }).click();
 
     // Back keeps the search too.
-    await page.getByRole('searchbox', { name: 'Search Contacts' }).fill('Person 3');
+    const search = await searchIn(page, 'contacts', 'Person 3');
     const hit = page.locator('.contacts-hits').getByRole('button', { name: /Person 3/ }).first();
     await hit.click();
     await expect(page.getByRole('heading', { name: /Person 3/ })).toBeVisible();
     await page.getByRole('button', { name: 'Back to Contacts' }).click();
-    await expect(page.getByRole('searchbox', { name: 'Search Contacts' })).toHaveValue('Person 3');
+    await expect(search).toHaveValue('Person 3');
     await expect(hit).toBeVisible();
   });
 });
@@ -1258,10 +1262,10 @@ test('groups card fields by type and keeps matching addresses apart in search', 
   await expect(page.locator('.contact-field dt')).toHaveText(['Email · Home', 'Email · Work', 'Phone · Mobile', 'Phone · Work', 'Website']);
 
   // Two matching addresses each get their own place on the second line.
-  await page.getByRole('searchbox', { name: 'Search Contacts' }).fill('ada');
+  const search = await searchIn(page, 'contacts', 'ada');
   const hit = page.locator('.contacts-hits').getByRole('button', { name: /Ada Lovelace/ });
   await expect(hit).toBeVisible();
-  await page.getByRole('searchbox', { name: 'Search Contacts' }).fill('test');
+  await search.fill('test');
   await expect(hit.locator('.contacts-hit-separator')).toHaveCount(1);
   await expect(hit.locator('.contact-list-detail').first()).toHaveText('ada@home.test · ada@engines.test');
 });

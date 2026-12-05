@@ -156,7 +156,7 @@ export const shortcuts: readonly ShortcutDefinition[] = [
   { id: 'shell.undo', label: 'Undo', scope: 'Global', description: 'Undo the action in the latest notice', binding: 'z' },
   { id: 'shell.toggleSidebar', label: 'Toggle sidebar', scope: 'Shell', description: 'Show or hide the app sidebar', binding: '[' },
   { id: 'shell.toggleRail', label: 'Toggle navigation rail', scope: 'Shell', description: 'Show or hide navigation labels', binding: '\\' },
-  { id: 'shell.focusFilter', label: 'Focus filter', scope: 'Shell', description: 'Focus the current app’s filter', binding: '/' },
+  { id: 'shell.focusFilter', label: 'Focus filter', scope: 'Shell', description: 'Focus Workspace search scoped to the current Pillar', binding: '/' },
   { id: 'nav.email', label: 'Go to Mail', scope: 'Navigation', description: 'Open Mail', binding: 'alt+shift+e' },
   { id: 'nav.drive', label: 'Go to Drive', scope: 'Navigation', description: 'Open Drive', binding: 'alt+shift+d' },
   { id: 'nav.notes', label: 'Go to Notes', scope: 'Navigation', description: 'Open Notes', binding: 'alt+shift+n' },

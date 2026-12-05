@@ -21,6 +21,7 @@ import { useShortcuts } from '../shortcuts/use-shortcuts';
 import { ToastHost } from '../components/ui/toast';
 import { pillars } from './pillars';
 import { Rail } from './rail';
+import { activePillarForPath } from './search-entries';
 import { ShellShortcutActions, ShellShortcuts, ShellToday } from './shortcut-actions';
 import { ShortcutCard } from './shortcut-card';
 import { useShellState } from './state';
@@ -92,14 +93,12 @@ function WorkspaceChrome({ user }: { user: User }) {
       case 'shell.toggleSidebar': if (currentPillar) setSidebarOpen(!sidebarOpen); break;
       case 'shell.focusFilter':
         if (currentPillar) {
-          const existing = document.getElementById('pillar-filter');
-          if (!existing || existing.closest('#pillar-sidebar')) setSidebarOpen(true);
-          requestAnimationFrame(() => document.getElementById('pillar-filter')?.focus());
+          focusHeaderSearch(activePillarForPath(path) ?? null);
         }
         break;
       case 'nav.settings': void navigate({ to: '/settings' }); break;
     }
-  }, [currentPillar, focusHeaderSearch, navigate, setSidebarOpen, sidebarOpen, toggleRail, toggleShortcutCard]);
+  }, [currentPillar, focusHeaderSearch, navigate, path, setSidebarOpen, sidebarOpen, toggleRail, toggleShortcutCard]);
   const shellShortcuts = useMemo(() => shortcuts.filter(({ scope }) => scope !== 'Drive' && scope !== 'Calendar'), [shortcuts]);
   // Calendar shares one matcher with the shell so chords like G D take
   // precedence over a single D when the prefix is active.

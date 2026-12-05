@@ -1,7 +1,7 @@
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { admin, blockExternalRequests, driveMenuItem, expect, openAdminUser, openUserMenu, post, regularUser, test } from './instance';
+import { admin, blockExternalRequests, driveMenuItem, expect, openAdminUser, openUserMenu, post, regularUser, searchIn, test } from './instance';
 import { FakeS3Fixture } from './s3-fixture';
 import type { components } from '../src/api/schema';
 
@@ -239,8 +239,7 @@ test.describe('S3-compatible storage', () => {
       await expect(reports.getByRole('cell', { name: 'Quarterly.txt', exact: true })).toBeVisible();
       await expect(reports.getByRole('cell', { name: '.hidden.txt', exact: true })).toHaveCount(0);
 
-      const search = userPage.getByRole('searchbox', { name: 'Search Drive' });
-      await search.fill('Quarterly');
+      const search = await searchIn(userPage, 'drive', 'Quarterly');
       await expect(userPage.getByRole('table', { name: 'Drive search results' })
         .getByRole('link', { name: 'Quarterly.txt', exact: true })).toBeVisible();
       await search.press('Escape');

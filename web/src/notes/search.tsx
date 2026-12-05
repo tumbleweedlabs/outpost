@@ -1,14 +1,13 @@
 import { keepPreviousData, useInfiniteQuery, type InfiniteData, type QueryKey } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
-import { CircleHelp, Search, X } from 'lucide-react';
-import { useEffect, useId, useRef, useState } from 'react';
+import { X } from 'lucide-react';
+import { useEffect, useState } from 'react';
 import { apiClient } from '../api/client';
 import { requireData } from '../api/result';
 import type { components, operations } from '../api/schema';
-import { IconButton, Tip } from '../components/ui/icon-button';
-import { Popover } from '../components/ui/popover';
 import { isIndexing } from '../drive/listing';
 import { HighlightedTextView } from '../drive/search';
+import { useShellState } from '../shell/state';
 
 type SearchQuery = NonNullable<operations['searchNotes']['parameters']['query']>;
 type NoteSearchSort = NonNullable<SearchQuery['sort']>;
@@ -46,142 +45,54 @@ export function isNoteSearchActive(params: NoteSearchParams): boolean {
   return Boolean(params.q?.trim() || params.tag || params.folder);
 }
 
-/** Moves focus between the search box and the result links with the arrow keys. */
+/** Moves focus between the Workspace Header search bar and the result links with the arrow keys. */
 export function focusSearchHit(from: Element | null, step: 1 | -1): boolean {
   const links = [...document.querySelectorAll<HTMLAnchorElement>('#notes-search-hits .notes-search-title')];
   if (links.length === 0) return false;
   const index = from instanceof HTMLAnchorElement ? links.indexOf(from) : -1;
   const next = index + step;
-  if (next < 0) document.getElementById('pillar-filter')?.focus();
+  if (next < 0) useShellState.getState().focusHeaderSearch('notes', { open: false });
   else links[Math.min(next, links.length - 1)]?.focus();
   return true;
 }
 
-export function NoteSearchBox({ params, folder, onChange, onClear }: {
+export function NoteSearchResultList({ userID, params, folder, noteID, onChange, onSort, onClear }: {
+  userID: string;
   params: NoteSearchParams;
   /** The folder the list shows; offers the "This folder" scope while searching. */
   folder?: { id: string; name: string };
-  onChange: (next: NoteSearchParams, replace?: boolean) => void;
-  onClear: () => void;
-}) {
-  const propertyHelpID = useId();
-  const [draft, setDraft] = useState(params.q ?? '');
-  const timer = useRef<number | undefined>(undefined);
-  const composing = useRef(false);
-  const current = useRef({ params, onChange });
-  current.current = { params, onChange };
-
-  useEffect(() => {
-    window.clearTimeout(timer.current);
-    setDraft(params.q ?? '');
-  }, [params.q]);
-  useEffect(() => () => window.clearTimeout(timer.current), []);
-
-  function commit(value: string) {
-    window.clearTimeout(timer.current);
-    const { onChange, params } = current.current;
-    if ((params.q ?? '') === (value.trim() ? value : '')) return;
-    onChange({ ...params, q: value.trim() ? value : undefined }, isNoteSearchActive(params));
-  }
-
-  function update(value: string) {
-    setDraft(value);
-    window.clearTimeout(timer.current);
-    if (!composing.current) timer.current = window.setTimeout(() => commit(value), 180);
-  }
-
-  function clear() {
-    window.clearTimeout(timer.current);
-    setDraft('');
-    onClear();
-  }
-
-  const active = isNoteSearchActive(params) || Boolean(draft.trim());
-  const scoped = Boolean(params.folder);
-  const scopeFolder = scoped ? undefined : folder?.id;
-  return (
-    <search aria-label="Search Notes" className="drive-search notes-search">
-      <form className="drive-search-form" action="/notes" method="get" onSubmit={(event) => {
-        event.preventDefault();
-        if (!composing.current) commit(draft);
-      }}>
-        <label className="sr-only" htmlFor="pillar-filter">Search Notes</label>
-        <div className="drive-search-input-wrap">
-          <Search size={16} strokeWidth={1.5} aria-hidden="true" />
-          <input id="pillar-filter" data-testid="pillar-filter" type="search" name="q" maxLength={1024} aria-describedby={propertyHelpID}
-            aria-controls="notes-search-hits" enterKeyHint="search"
-            value={draft} placeholder="Search Notes" autoComplete="off" autoCapitalize="none" spellCheck={false}
-            onChange={(event) => update(event.currentTarget.value)}
-            onKeyDown={(event) => {
-              if (event.nativeEvent.isComposing) return;
-              if (event.key === 'Escape' && active) {
-                event.preventDefault();
-                clear();
-              } else if (event.key === 'ArrowDown' && focusSearchHit(null, 1)) {
-                event.preventDefault();
-              }
-            }}
-            onCompositionStart={() => { composing.current = true; window.clearTimeout(timer.current); }}
-            onCompositionEnd={(event) => { composing.current = false; update(event.currentTarget.value); }} />
-          <Popover label="Search tips" side="bottom" align="end" testID="notes-search-tips" trigger={
-            <IconButton icon={CircleHelp} label="Search tips" className="notes-search-help" />
-          }>
-            <p className="notes-search-tip">Type words to find notes that contain them.</p>
-            <p className="notes-search-tip">Filter by a property with <code>status = draft</code>.</p>
-            <p className="notes-search-tip">Use the arrow keys to move through the results, and Escape to go back to your list.</p>
-          </Popover>
-          {active && (
-            <Tip label="Clear search">
-              <button type="button" className="icon-button drive-search-clear" aria-label="Clear search" onClick={clear}>
-                <X size={14} strokeWidth={1.75} aria-hidden="true" />
-              </button>
-            </Tip>
-          )}
-        </div>
-      </form>
-      <p id={propertyHelpID} className="sr-only">Filter by property with status = draft.</p>
-      {active && (folder || scoped || params.tag) && <div className="drive-search-chips notes-search-scope" role="group" aria-label="Notes search filters">
-        {(folder || scoped) && <div className="notes-scope-switch" role="group" aria-label="Search in">
-          <button type="button" aria-pressed={!scoped} onClick={() => {
-            if (scoped) onChange({ ...params, q: draft.trim() ? draft : undefined, folder: undefined }, true);
-          }}>All notes</button>
-          <button type="button" aria-pressed={scoped} disabled={!scoped && !folder}
-            title={folder && (!scoped || params.folder === folder.id) ? folder.name : undefined}
-            onClick={() => {
-              if (!scoped && scopeFolder) onChange({ ...params, q: draft.trim() ? draft : undefined, folder: scopeFolder }, true);
-            }}>This folder</button>
-        </div>}
-        {params.tag && <button type="button" className="drive-chip" aria-label={`Remove tag #${params.tag}`}
-          onClick={() => {
-            window.clearTimeout(timer.current);
-            onChange({ ...params, q: draft.trim() ? draft : undefined, tag: undefined });
-          }}><bdi>#{params.tag}</bdi><X aria-hidden="true" size={13} /></button>}
-      </div>}
-    </search>
-  );
-}
-
-export function NoteSearchResultList({ userID, params, noteID, onSort, onClear }: {
-  userID: string;
-  params: NoteSearchParams;
   noteID?: string;
+  onChange: (next: NoteSearchParams, replace?: boolean) => void;
   onSort: (sort: NoteSearchSort) => void;
   onClear: () => void;
 }) {
-  const { q, tag, folder, sort = 'relevance' } = params;
+  const { q, tag, folder: scopedFolder, sort = 'relevance' } = params;
+  const [settledQ, setSettledQ] = useState(q);
+  useEffect(() => {
+    if (!q || !settledQ) {
+      setSettledQ(q);
+      return;
+    }
+    if (q === settledQ) return;
+    const timer = window.setTimeout(() => setSettledQ(q), 150);
+    return () => window.clearTimeout(timer);
+  }, [q, settledQ]);
+
   const query = useInfiniteQuery<NoteSearchResults, Error, InfiniteData<NoteSearchResults>, QueryKey, string | undefined>({
-    queryKey: ['notes', userID, 'search', q, tag, folder, sort],
+    queryKey: ['notes', userID, 'search', settledQ, tag, scopedFolder, sort],
     initialPageParam: undefined,
     // Keep the last results on screen while the next keystroke's results load.
     placeholderData: keepPreviousData,
     retry: (count, error) => !isIndexing(error) && count < 1,
     refetchInterval: (query) => isIndexing(query.state.error) ? 1000 : false,
     getNextPageParam: (page) => page.next_cursor ?? undefined,
-    queryFn: ({ signal, pageParam }) => searchNotesRequest({ q, tag, folder_id: folder, sort, cursor: pageParam }, signal),
+    queryFn: ({ signal, pageParam }) => searchNotesRequest({ q: settledQ, tag, folder_id: scopedFolder, sort, cursor: pageParam }, signal),
   });
   const items = query.data?.pages.flatMap((page) => page.items ?? []) ?? [];
   const count = query.data?.pages[0]?.total_count ?? 0;
   const indexing = isIndexing(query.error);
+  const scoped = Boolean(scopedFolder);
+  const scopeFolder = scoped ? undefined : folder?.id;
 
   return (
     <section className="notes-search-results" aria-labelledby="notes-search-heading" data-stale={query.isPlaceholderData || undefined}
@@ -195,6 +106,28 @@ export function NoteSearchResultList({ userID, params, noteID, onSort, onClear }
         }
       }}>
       <h2 id="notes-search-heading" className="sr-only">Notes search results</h2>
+      {(folder || scoped || tag) && (
+        <div className="drive-search-chips notes-search-scope" role="group" aria-label="Notes search filters">
+          {(folder || scoped) && (
+            <div className="notes-scope-switch" role="group" aria-label="Search in">
+              <button type="button" aria-pressed={!scoped} onClick={() => {
+                if (scoped) onChange({ ...params, folder: undefined }, true);
+              }}>All notes</button>
+              <button type="button" aria-pressed={scoped} disabled={!scoped && !folder}
+                title={folder && (!scoped || scopedFolder === folder.id) ? folder.name : undefined}
+                onClick={() => {
+                  if (!scoped && scopeFolder) onChange({ ...params, folder: scopeFolder }, true);
+                }}>This folder</button>
+            </div>
+          )}
+          {tag && (
+            <button type="button" className="drive-chip" aria-label={`Remove tag #${tag}`}
+              onClick={() => onChange({ ...params, tag: undefined })}>
+              <bdi>#{tag}</bdi><X aria-hidden="true" size={13} />
+            </button>
+          )}
+        </div>
+      )}
       <div className="notes-search-bar">
         <p className="notes-search-summary" role="status">
           {indexing ? 'Indexing notes…' : query.isPending ? 'Searching Notes…' : query.data

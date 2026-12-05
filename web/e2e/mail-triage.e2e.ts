@@ -1,4 +1,4 @@
-import { admin, connectLocalBridgeMailAccount, expect, hoursAgo, post, setPreferences, test, type FakeMailServer } from './instance';
+import { admin, connectLocalBridgeMailAccount, expect, hoursAgo, post, searchIn, setPreferences, test, type FakeMailServer } from './instance';
 
 type Context = Parameters<typeof post>[0];
 
@@ -52,11 +52,13 @@ test('triages with the keyboard, row checkboxes and the bulk bar', async ({ page
   await row('Alder report').click();
   await expect(openRow).toContainText('Alder report');
 
-  // Shortcuts stay quiet while typing in Search mail.
-  const searchBox = page.getByRole('searchbox', { name: 'Search mail' });
+  // Shortcuts stay quiet while typing in Workspace Header search.
+  const searchBox = page.getByTestId('header-search-input');
+  await searchBox.click();
   await searchBox.pressSequentially('ejy');
   await expect(searchBox).toHaveValue('ejy');
-  await searchBox.fill('');
+  await searchBox.press('Escape');
+  await searchBox.press('Escape');
   await expect(rows).toHaveCount(5);
   await expect(openRow).toContainText('Alder report');
   await row('Alder report').click();
@@ -243,8 +245,7 @@ test('triages rows in All Inboxes and in search results', async ({ page, context
   await expect(rows).toHaveCount(4);
 
   // Search for a message and flag it straight from the search results list.
-  const searchBox = page.getByRole('searchbox', { name: 'Search mail' });
-  await searchBox.fill('invoice');
+  await searchIn(page, 'mail', 'invoice');
   await expect(page.getByTestId('mail-search-results')).toBeVisible();
   await expect(row('Cedar invoice')).toBeVisible();
   await listPane.getByRole('checkbox', { name: 'Select Cedar invoice' }).check();

@@ -16,7 +16,7 @@ export const SEARCH_PILLAR_LABELS: Record<SearchPillar, string> = {
 export interface SearchEntry {
   id: string;
   label: string;
-  kind: 'command' | 'navigation' | 'result' | 'recent';
+  kind: 'command' | 'navigation' | 'result' | 'recent' | 'see-all';
   icon: LucideIcon;
   highlight?: HighlightedText;
   path?: string;
@@ -86,4 +86,67 @@ export function orderPillarGroups<T extends { pillar: SearchPillar }>(
   const active = groups.filter((group) => group.pillar === activePillar);
   const others = groups.filter((group) => group.pillar !== activePillar);
   return [...active, ...others];
+}
+
+/**
+ * Returns the Pillar whose explicit "See all in [Pillar]" row should be
+ * promoted to the default Enter option (index 0) for the current query.
+ */
+export function resolveSeeAllPillar(
+  parsed: ParsedSearchQuery,
+  activePillar: SearchPillar | undefined,
+  searchablePillars: readonly SearchPillar[],
+): SearchPillar | undefined {
+  if (parsed.commandsOnly || parsed.q === '') return undefined;
+  const candidate = parsed.effectiveScope ?? activePillar;
+  return candidate && searchablePillars.includes(candidate) ? candidate : undefined;
+}
+
+/**
+ * Reads the active full-results search text from the current Pillar's URL
+ * search parameters (empty string when not in a text search).
+ */
+export function extractPillarSearchQuery(
+  pillar: SearchPillar | undefined,
+  searchParams: Record<string, unknown>,
+  splitMailText?: (raw: string) => string,
+): string {
+  if (!pillar) return '';
+  if (pillar === 'drive' && (searchParams.file || searchParams.preview)) return '';
+  const raw = typeof searchParams.q === 'string' ? searchParams.q : '';
+  if (!raw) return '';
+  if (pillar === 'mail') return splitMailText ? splitMailText(raw) : raw;
+  return raw;
+}
+
+/**
+ * True when the active Pillar is currently showing its full paginated search
+ * results view (including filter-only Drive or Notes searches).
+ */
+export function isPillarResultsOpen(
+  pillar: SearchPillar | undefined,
+  searchParams: Record<string, unknown>,
+  splitMailText?: (raw: string) => string,
+): boolean {
+  if (!pillar) return false;
+  if (pillar === 'drive') {
+    if (searchParams.file || searchParams.preview) return false;
+    return Boolean(
+      (typeof searchParams.q === 'string' && searchParams.q.trim())
+      || searchParams.type
+      || searchParams.scope
+      || searchParams.hidden,
+    );
+  }
+  if (pillar === 'notes') {
+    return Boolean(
+      (typeof searchParams.q === 'string' && searchParams.q.trim())
+      || searchParams.tag
+      || searchParams.folder,
+    );
+  }
+  if (pillar === 'mail') {
+    return typeof searchParams.q === 'string' && searchParams.q.trim() !== '';
+  }
+  return extractPillarSearchQuery(pillar, searchParams, splitMailText).trim() !== '';
 }

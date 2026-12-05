@@ -556,8 +556,7 @@ export function ContactsPage({ userID, contactID, onSelectContact, query, onQuer
               <ContactSearch userID={userID} activeBook={activeBook} draft={query} books={addressBooks} setDraft={onQueryChange}
                 allBooks={allBooks} onAllBooksTaken={onAllBooksTaken}
                 moreBooks={books.hasNextPage && !books.isFetchingNextPage ? () => void books.fetchNextPage() : undefined}
-                selected={contactID} disabled={busy} onSelect={selectSearchHit} onShowing={setSearchShowing}
-                placeholder={phone ? 'Search' : undefined} />
+                selected={contactID} disabled={busy} onSelect={selectSearchHit} onShowing={setSearchShowing} />
               {!searchShowing && activeBook && <>
                 {readOnlySource && <p>This Address Book is read only. {syncedSource
                   ? 'Its provider does not allow changes, or they are turned off in Settings.'

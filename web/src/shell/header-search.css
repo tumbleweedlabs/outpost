@@ -95,6 +95,47 @@
     @apply py-3;
   }
 
+  .header-search-scopes {
+    @apply flex flex-wrap items-center gap-1.5 px-3 py-2;
+    border-block-end: 1px solid var(--border-hairline);
+  }
+
+  .header-search-scope-chip {
+    @apply inline-flex cursor-pointer items-center rounded-full px-2.5 py-0.5 text-xs font-medium;
+    min-block-size: 1.625rem;
+    background: var(--bg-subtle);
+    border: 1px solid var(--border-hairline);
+    color: var(--text-secondary);
+  }
+
+  .header-search-scope-chip:hover {
+    background: var(--bg-hover);
+    color: var(--text-primary);
+  }
+
+  .header-search-scope-chip[aria-pressed="true"] {
+    background: var(--selection-bg);
+    border-color: var(--accent-text);
+    color: var(--accent-text);
+    font-weight: 600;
+  }
+
+  .header-search-scope-chip:focus-visible {
+    outline: 2px solid var(--accent-text);
+    outline-offset: 1px;
+  }
+
+  @media (pointer: coarse) {
+    .header-search-scope-chip {
+      min-block-size: 2.25rem;
+      padding-inline: 0.75rem;
+    }
+  }
+
+  .header-search-item[data-kind="see-all"] {
+    font-weight: 500;
+  }
+
   .header-search-results {
     @apply min-h-0 flex-1 overflow-y-auto p-1.5;
   }

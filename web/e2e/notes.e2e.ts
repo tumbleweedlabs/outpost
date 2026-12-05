@@ -1,7 +1,7 @@
 import { mkdir, readFile, readdir, rename, rm, utimes, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { Frame } from '@playwright/test';
-import { admin, expect, openUserMenu, post, regularUser, setPreferences, test } from './instance';
+import { admin, expect, openUserMenu, post, regularUser, searchIn, setPreferences, test } from './instance';
 import type { components } from '../src/api/schema';
 
 test.describe('Notes and standalone Drive Markdown', () => {
@@ -117,9 +117,7 @@ test.describe('Notes and standalone Drive Markdown', () => {
     expect(sizes.scroll).toBe(sizes.client);
     expect(sizes.editor).toBeGreaterThanOrEqual(640);
     await expect(page.getByTestId('pillar-sidebar')).toBeVisible();
-    const pane = (await page.getByTestId('notes-list-pane').boundingBox())!;
-    const search = (await page.getByRole('searchbox', { name: 'Search Notes', exact: true }).boundingBox())!;
-    expect(search.x + search.width).toBeLessThanOrEqual(pane.x + pane.width);
+    await expect(page.getByTestId('notes-list-pane').getByRole('searchbox')).toHaveCount(0);
 
     await page.reload();
     await expect(heading).toHaveText('Work');
@@ -606,12 +604,12 @@ test.describe('Notes and standalone Drive Markdown', () => {
     await expect(row).toBeVisible();
 
     // A search survives a trip into a note and back.
-    await page.getByRole('searchbox', { name: 'Search Notes', exact: true }).fill('note 7');
+    const search = await searchIn(page, 'notes', 'note 7');
     const hits = page.getByRole('region', { name: 'Notes search results' });
     await hits.getByRole('link', { name: /Note 07/ }).click();
     await expect(page.getByTestId('note-path')).toHaveText('Notes/Work/Note 07.md');
     await page.getByRole('button', { name: 'Back to Search' }).click();
-    await expect(page.getByRole('searchbox', { name: 'Search Notes', exact: true })).toHaveValue('note 7');
+    await expect(search).toHaveValue('note 7');
     await expect(hits.getByRole('link', { name: /Note 07/ })).toBeVisible();
 
     // With the keyboard up (a shorter screen), the header and the line being typed stay in view.
@@ -866,11 +864,13 @@ test.describe('Notes and standalone Drive Markdown', () => {
     await post(context, origin, '/drive/rescan');
 
     await page.goto('/notes');
-    const search = page.getByRole('searchbox', { name: 'Search Notes', exact: true });
+    const search = page.getByTestId('header-search-input');
     await expect(search).toBeVisible();
     await page.keyboard.press('/');
     await expect(search).toBeFocused();
+    await expect(page.getByTestId('header-search-scope')).toContainText('In: Notes');
     await search.fill('needle');
+    await search.press('Enter');
 
     const results = page.getByRole('region', { name: 'Notes search results' });
     const map = results.getByRole('listitem').filter({ has: page.getByRole('link', { name: 'Café Map', exact: true }) });
@@ -915,9 +915,8 @@ test.describe('Notes and standalone Drive Markdown', () => {
     await expect.poll(() => list.evaluate((element) => element.scrollTop)).toBeGreaterThan(0);
     const scrolled = await list.evaluate((element) => element.scrollTop);
 
-    // Results come in as you type, with no Enter, and the open note stays.
-    const search = page.getByRole('searchbox', { name: 'Search Notes', exact: true });
-    await search.pressSequentially('zebra');
+    // Pressing / + Enter opens full Notes search results in the list pane while keeping the open note.
+    const search = await searchIn(page, 'notes', 'zebra');
     const results = page.getByRole('region', { name: 'Notes search results' });
     await expect(results.getByRole('link', { name: 'Target', exact: true })).toBeVisible();
     await expect(page.locator('#notes-list-heading')).toHaveText('Search');
@@ -925,7 +924,6 @@ test.describe('Notes and standalone Drive Markdown', () => {
     await expect(page.getByTestId('note-path')).toHaveText('Notes/Many/Note 01.md');
     expect(page.url().split('?')[0]).toBe(noteURL);
     await expect(tree.getByRole('button', { name: 'Many', exact: true })).toBeVisible();
-    await expect(page.getByRole('button', { name: 'Search', exact: true })).toHaveCount(0);
     await expect(page.getByRole('button', { name: 'Clear search' })).toHaveCount(1);
 
     // The scope switch narrows the search to the folder the list shows.
@@ -991,7 +989,8 @@ test.describe('Notes and standalone Drive Markdown', () => {
     await input.fill('Drive: file contents');
     await expect(drive.getByRole('option', { name: /Ridgeline\.txt/ })).toBeVisible();
     await drive.getByRole('option', { name: 'See all in Drive' }).click();
-    await expect(page.getByRole('searchbox', { name: 'Search Drive', exact: true })).toHaveValue('file contents');
+    await expect(input).toHaveValue('file contents');
+    await expect(page.getByTestId('header-search-scope')).toContainText('In: Drive');
     await expect(page.getByRole('table', { name: 'Drive search results' }).getByRole('link', { name: 'Ridgeline.txt' })).toBeVisible();
 
     await page.keyboard.press('ControlOrMeta+k');
@@ -1045,7 +1044,8 @@ test.describe('Notes and standalone Drive Markdown', () => {
     await input.fill('notes: observatory');
     await expect(dropdown.getByRole('group', { name: 'Drive', exact: true })).toHaveCount(0);
     await dropdown.getByRole('option', { name: 'See all in Notes' }).click();
-    await expect(page.getByRole('searchbox', { name: 'Search Notes', exact: true })).toHaveValue('observatory');
+    await expect(input).toHaveValue('observatory');
+    await expect(page.getByTestId('header-search-scope')).toContainText('In: Notes');
     await expect(page.getByRole('region', { name: 'Notes search results' })
       .getByRole('link', { name: 'Public-facing log' })).toBeVisible();
 
@@ -1141,14 +1141,12 @@ test.describe('Notes and standalone Drive Markdown', () => {
     await expect.poll(() => readFile(target, 'utf8')).toBe(expected.replace('---\nBody', 'CustomField: frontmatteronly\n---\nBody'));
 
     await page.goto('/notes');
-    const search = page.getByRole('searchbox', { name: 'Search Notes' });
     const results = page.getByRole('region', { name: 'Notes search results' });
     for (const [query, title] of [
       ['customfield', 'Target'], ['frontmatteronly', 'Target'],
       ['reviewstatus = draft', 'Target'], ['tags = draft', 'Template'],
     ] as const) {
-      await search.fill(query);
-      await search.press('Enter');
+      await searchIn(page, 'notes', query);
       await expect(results.getByRole('link')).toHaveText([title]);
     }
   });
@@ -1312,7 +1310,8 @@ test.describe('Notes and standalone Drive Markdown', () => {
     await page.getByRole('link', { name: 'Back to folder' }).click();
     await page.getByRole('heading', { name: 'Files', exact: true }).focus();
     await page.keyboard.press('/');
-    await expect(page.getByRole('searchbox', { name: 'Search Drive', exact: true })).toBeFocused();
+    await expect(page.getByTestId('header-search-input')).toBeFocused();
+    await expect(page.getByTestId('header-search-scope')).toContainText('In: Drive');
   });
 
   test('follows an external Markdown move and recovers a disconnected draft', async ({ page, context, origin, dataDir }) => {
