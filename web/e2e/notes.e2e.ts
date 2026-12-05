@@ -1718,4 +1718,100 @@ test.describe('Notes and standalone Drive Markdown', () => {
       await touchContext.close();
     }
   });
+
+  test('resizes the list-to-editor split pane with drag and keyboard and persists width per Pillar', async ({ page, context, origin, dataDir }) => {
+    const root = join(dataDir, 'storage', 'users', 'drive-smoke', 'Notes');
+    await mkdir(join(root, 'Split'), { recursive: true });
+    await writeFile(join(root, 'Split', 'Layout.md'), '# Layout\n\nResizable pane test.\n');
+    await post(context, origin, '/auth/login', { identifier: admin.email, password: admin.password });
+    await post(context, origin, '/drive/rescan');
+
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto('/notes');
+    await page.getByRole('navigation', { name: 'Note Folders' }).getByRole('button', { name: 'Split', exact: true }).click();
+    await page.getByRole('navigation', { name: 'Notes list' }).getByRole('link', { name: /^Layout/ }).click();
+    await expect(page.getByTestId('note-path')).toHaveText('Notes/Split/Layout.md');
+
+    const split = page.getByTestId('notes-split');
+    const listPane = page.getByTestId('notes-list-pane');
+    const editorPane = page.getByTestId('note-editor-pane');
+    const separator = split.getByRole('separator', { name: 'Resize notes list' });
+    const box = async (locator: typeof listPane) => (await locator.boundingBox())!;
+
+    await expect(separator).toBeVisible();
+    await expect(separator).toHaveAttribute('aria-orientation', 'vertical');
+
+    const defaultWidth = Math.round((await box(listPane)).width);
+    expect(defaultWidth).toBe(320);
+
+    // Drag the divider right with the pointer.
+    const handle = await box(separator);
+    await page.mouse.move(handle.x + handle.width / 2, handle.y + handle.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(handle.x + 100, handle.y + handle.height / 2, { steps: 5 });
+    await page.mouse.up();
+    await expect.poll(async () => Math.round((await box(listPane)).width)).toBe(defaultWidth + 100);
+
+    // Resize with keyboard arrows and verify Home/End clamping.
+    await separator.focus();
+    await page.keyboard.press('Shift+ArrowRight');
+    await expect.poll(async () => Math.round((await box(listPane)).width)).toBe(defaultWidth + 164);
+    await page.keyboard.press('ArrowLeft');
+    await expect.poll(async () => Math.round((await box(listPane)).width)).toBe(defaultWidth + 148);
+
+    await page.keyboard.press('Home');
+    await expect.poll(async () => Math.round((await box(listPane)).width)).toBe(240);
+
+    await page.keyboard.press('End');
+    await expect.poll(async () => Math.round((await box(editorPane)).width)).toBeGreaterThanOrEqual(352);
+
+    // Choose a distinctive width (240 + 3 * 64 = 432 px) and confirm bars remain aligned.
+    await page.keyboard.press('Home');
+    await page.keyboard.press('Shift+ArrowRight');
+    await page.keyboard.press('Shift+ArrowRight');
+    await page.keyboard.press('Shift+ArrowRight');
+    await expect.poll(async () => Math.round((await box(listPane)).width)).toBe(432);
+
+    const sidebarBar = await box(page.locator('.pillar-sidebar-bar'));
+    const listBar = await box(page.locator('.notes-list-header'));
+    const editorBar = await box(page.locator('.notes-editor-header'));
+    expect(Math.abs(listBar.y - sidebarBar.y)).toBeLessThanOrEqual(1);
+    expect(Math.abs(editorBar.y - sidebarBar.y)).toBeLessThanOrEqual(1);
+
+    // Width persists across a full reload.
+    await page.reload();
+    await expect(page.getByTestId('note-path')).toHaveText('Notes/Split/Layout.md');
+    await expect.poll(async () => Math.round((await box(listPane)).width)).toBe(432);
+
+    // Switching to Contacts uses Contacts' own independent width, and changing it does not disturb Notes.
+    await page.getByTestId('nav-contacts').click();
+    const contactsSplit = page.getByTestId('contacts-split');
+    const contactsList = contactsSplit.locator('.contacts-list');
+    const contactsSeparator = contactsSplit.getByRole('separator', { name: 'Resize contact list' });
+    await expect(contactsSeparator).toBeVisible();
+    await expect.poll(async () => Math.round((await box(contactsList)).width)).toBe(352);
+
+    await contactsSeparator.focus();
+    await page.keyboard.press('Home');
+    await page.keyboard.press('Shift+ArrowRight');
+    await expect.poll(async () => Math.round((await box(contactsList)).width)).toBe(288);
+
+    await page.getByTestId('nav-notes').click();
+    await expect(separator).toBeVisible();
+    await expect.poll(async () => Math.round((await box(listPane)).width)).toBe(432);
+
+    // Enter resets Notes back to its default width.
+    await separator.focus();
+    await page.keyboard.press('Enter');
+    await expect.poll(async () => Math.round((await box(listPane)).width)).toBe(defaultWidth);
+
+    // Contacts still keeps its own persisted width after Notes reset.
+    await page.getByTestId('nav-contacts').click();
+    await expect.poll(async () => Math.round((await box(contactsList)).width)).toBe(288);
+
+    // Phone viewport hides the separator.
+    await page.getByTestId('nav-notes').click();
+    await page.setViewportSize({ width: 390, height: 844 });
+    await expect(separator).toBeHidden();
+  });
 });
