@@ -91,6 +91,65 @@ export function isScopeActive(scope: ShortcutScope, activePillar: PillarShortcut
   return isSharedShortcutScope(scope) || (activePillar !== null && scope === activePillar);
 }
 
+/**
+ * Single-key mutations that trash or archive items immediately (Email Archive `e`,
+ * Email Move to Trash `#`, Calendar Delete `Delete`). Blocked while the
+ * non-modal `?` shortcut card is open so glancing at keys never triggers them.
+ */
+export const destructiveShortcutActions: ReadonlySet<ShortcutActionId> = new Set([
+  'mail.archive',
+  'mail.trash',
+  'calendar.delete',
+]);
+
+const pillarGroupTitles: Record<PillarShortcutScope, string> = {
+  Email: 'Mail',
+  Drive: 'Drive',
+  Notes: 'Notes',
+  Calendar: 'Calendar',
+  Contacts: 'Contacts',
+};
+
+export interface ContextualShortcutGroup<Id extends string = ShortcutActionId> {
+  key: 'pillar' | 'global' | 'navigation';
+  title: string;
+  pillar?: PillarShortcutScope;
+  entries: ShortcutDefinition<Id>[];
+}
+
+/**
+ * Groups shortcuts for the contextual `?` card: the active Pillar (when inside
+ * one), followed by Global (Global + Shell) and Navigation. Unfocused Pillars
+ * are omitted so the card stays compact and relevant.
+ */
+export function contextualShortcutGroups<Id extends string = ShortcutActionId>(
+  definitions: readonly ShortcutDefinition<Id>[],
+  activePillar: PillarShortcutScope | null,
+): ContextualShortcutGroup<Id>[] {
+  const groups: ContextualShortcutGroup<Id>[] = [];
+  if (activePillar) {
+    groups.push({
+      key: 'pillar',
+      title: pillarGroupTitles[activePillar],
+      pillar: activePillar,
+      entries: definitions.filter((entry) => entry.scope === activePillar),
+    });
+  }
+  groups.push(
+    {
+      key: 'global',
+      title: 'Global',
+      entries: definitions.filter((entry) => entry.scope === 'Global' || entry.scope === 'Shell'),
+    },
+    {
+      key: 'navigation',
+      title: 'Navigation',
+      entries: definitions.filter((entry) => entry.scope === 'Navigation'),
+    },
+  );
+  return groups;
+}
+
 export const shortcuts: readonly ShortcutDefinition[] = [
   { id: 'palette.open', label: 'Search and commands', scope: 'Global', description: 'Open the command palette', binding: 'mod+k' },
   { id: 'shell.cheatSheet', label: 'Keyboard shortcuts', scope: 'Global', description: 'Open the shortcut guide', binding: '?' },

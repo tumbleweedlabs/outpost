@@ -1,0 +1,162 @@
+@reference "../styles.css";
+
+/*
+ * Non-modal contextual `?` shortcut card, anchored beside the desktop
+ * Navigation Rail's foot so the workspace stays visible and live shortcuts
+ * run directly. On phones (< 768px) it floats above the bottom tab bar.
+ */
+@layer components.shell {
+  .shortcut-card {
+    position: fixed;
+    z-index: 25;
+    inset-block-end: 0.75rem;
+    inset-inline-start: calc(3.5rem + 0.75rem);
+    display: flex;
+    flex-direction: column;
+    inline-size: min(38rem, calc(100vw - 5rem));
+    max-block-size: min(34rem, calc(100dvh - var(--workspace-header-size, 3rem) - 1.5rem));
+    border-radius: 0.75rem;
+    background: var(--bg-elevated);
+    color: var(--text-primary);
+    border: 1px solid var(--border-hairline);
+    box-shadow: var(--shadow-overlay);
+    transition: opacity 0.14s ease, transform 0.14s ease;
+  }
+
+  .shortcut-card:focus { outline: none; }
+  .shortcut-card:focus-visible { outline: 2px solid var(--accent-text); outline-offset: -2px; }
+
+  .shortcut-card[data-rail-pinned="true"] {
+    inset-inline-start: calc(11rem + 0.75rem);
+    inline-size: min(38rem, calc(100vw - 12.5rem));
+  }
+
+  @starting-style {
+    .shortcut-card {
+      opacity: 0;
+      transform: translateY(4px);
+    }
+  }
+
+  .shortcut-card-head {
+    @apply flex shrink-0 items-center justify-between gap-2 px-3.5 py-2.5;
+    border-block-end: 1px solid var(--border-hairline);
+  }
+
+  .shortcut-card-head h2 {
+    @apply text-sm font-semibold;
+    margin: 0;
+  }
+
+  .shortcut-card-close {
+    @apply inline-grid size-7 place-items-center rounded-md;
+    color: var(--text-secondary);
+  }
+
+  .shortcut-card-close:hover {
+    background: var(--bg-hover);
+    color: var(--text-primary);
+  }
+
+  .shortcut-card-body {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 1rem 1.25rem;
+    min-block-size: 0;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    padding: 0.75rem 0.875rem;
+  }
+
+  .shortcut-card[data-has-pillar="false"] .shortcut-card-body {
+    display: block;
+  }
+
+  .shortcut-card[data-has-pillar="false"] .shortcut-card-shared {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 1rem 1.25rem;
+  }
+
+  .shortcut-card-shared {
+    display: grid;
+    align-content: start;
+    gap: 0.875rem;
+  }
+
+  .shortcut-card-section {
+    min-inline-size: 0;
+  }
+
+  .shortcut-card-section h3 {
+    @apply mb-1.5 text-xs font-semibold;
+    color: var(--text-muted);
+  }
+
+  .shortcut-card-section dl {
+    margin: 0;
+  }
+
+  .shortcut-card-row {
+    @apply flex items-center justify-between gap-2 py-1 text-xs;
+    min-block-size: 1.75rem;
+    border-block-end: 1px solid var(--border-hairline);
+  }
+
+  .shortcut-card-row:last-child {
+    border-block-end: 0;
+  }
+
+  .shortcut-card-row dt {
+    @apply min-w-0 truncate;
+    color: var(--text-primary);
+  }
+
+  .shortcut-card-row dd {
+    margin: 0;
+    flex: none;
+  }
+
+  .shortcut-card-foot {
+    @apply flex shrink-0 flex-wrap items-center justify-between gap-2 px-3.5 py-2 text-xs;
+    border-block-start: 1px solid var(--border-hairline);
+    color: var(--text-muted);
+  }
+
+  .shortcut-card-settings {
+    @apply inline-flex items-center gap-1 font-medium;
+    color: var(--accent-text);
+  }
+
+  .shortcut-card-settings:hover {
+    text-decoration: underline;
+  }
+
+  @media (width < 768px) {
+    .shortcut-card,
+    .shortcut-card[data-rail-pinned="true"] {
+      inset-inline: 0.75rem;
+      inset-block-end: calc(var(--tab-bar-size, 4.25rem) + 0.5rem);
+      inline-size: auto;
+      max-block-size: calc(100dvh - var(--workspace-header-size, 3rem) - var(--tab-bar-size, 4.25rem) - 1rem);
+    }
+
+    .shortcut-card-body,
+    .shortcut-card[data-has-pillar="false"] .shortcut-card-shared {
+      grid-template-columns: minmax(0, 1fr);
+    }
+
+    .shortcut-card-hint {
+      display: none;
+    }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .shortcut-card { transition: none; }
+  }
+
+  @media (forced-colors: active) {
+    .shortcut-card { border-color: CanvasText; }
+    .shortcut-card-settings { color: LinkText; }
+  }
+}
