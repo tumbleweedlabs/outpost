@@ -14,7 +14,7 @@ import { MailLiveHost, mailTabTitle } from '../mail/live-mail';
 import { MailDockedComposerMount, useMailShellSlots } from '../mail/shell-slots';
 import { clearNoteDrafts } from '../notes/note-recovery';
 import { useToday } from '../notes/today';
-import { useWorkspaceEvents } from '../realtime/use-workspace-events';
+import { useWorkspaceEvents, WorkspaceEventsProvider } from '../realtime/use-workspace-events';
 import { validateNext } from '../routing/next';
 import { configuredShortcuts, type ShortcutActionId } from '../shortcuts/registry';
 import { useShortcuts } from '../shortcuts/use-shortcuts';
@@ -57,7 +57,7 @@ function WorkspaceChrome({ user }: { user: User }) {
   const queryClient = useQueryClient();
   const path = useLocation({ select: (location) => location.pathname });
   const currentPillar = pillars.find((pillar) => path === pillar.path || path.startsWith(pillar.path + '/'));
-  const status = useWorkspaceEvents(user.id);
+  const { status, dispatcher } = useWorkspaceEvents(user.id);
   const { data: capabilities } = useCapabilities(user.id);
   const today = useToday(user.id);
   const { data: prefs } = useQuery(preferencesQuery(user.id));
@@ -157,38 +157,40 @@ function WorkspaceChrome({ user }: { user: User }) {
   }), [today]);
 
   return (
-    <StepUpProvider user={user}>
-      <DriveUploads userID={user.id}>
-        <div className="workspace" data-testid="workspace-shell">
-          <a className="skip-link" href="#workspace-main">Skip to main content</a>
-          <ShellShortcuts.Provider value={shortcuts}>
-            <ShellShortcutActions.Provider value={onAction}>
-              <ShellToday.Provider value={todayAction}>
-                <WorkspaceHeader user={user} path={path} pillar={currentPillar} shortcuts={shortcuts}
-                  signingOut={signOut.isPending} signOut={() => signOut.mutate()} />
-                <Rail userID={user.id} shortcuts={shortcuts} />
-                <form ref={signOutForm} method="post" action="/api/v1/auth/logout" hidden />
-                <main id="workspace-main" className="workspace-main" tabIndex={-1}>
-                  {user.is_admin && <AdminNotices userID={user.id} />}
-                  <Outlet />
-                  {signOut.error && <p className="connection-notice" role="alert">{signOut.error.message}</p>}
-                  {today.error && <p className="connection-notice" role="alert">{today.error.message}</p>}
-                  <div role="status" className="connection-notice" data-testid="connection-status">
-                    {status === 'reconnecting' && <><WifiOff size={15} aria-hidden="true" /> Reconnecting…</>}
-                  </div>
-                </main>
-              </ShellToday.Provider>
-            </ShellShortcutActions.Provider>
-          </ShellShortcuts.Provider>
-          <MailDockedComposerMount userID={user.id} />
-          {capabilities?.features.mail && <MailLiveHost userID={user.id} />}
-          {capabilities?.features.calendar && prefs && <CalendarReminderToasts userID={user.id}
-            timezone={prefs.calendar_timezone || Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC'}
-            desktop={prefs.calendar_desktop_notifications} />}
-          <ToastHost shortcuts={shortcuts} />
-          {shortcutCardOpen && <ShortcutCard shortcuts={shortcuts} path={path} close={() => setShortcutCardOpen(false)} />}
-        </div>
-      </DriveUploads>
-    </StepUpProvider>
+    <WorkspaceEventsProvider value={dispatcher}>
+      <StepUpProvider user={user}>
+        <DriveUploads userID={user.id}>
+          <div className="workspace" data-testid="workspace-shell">
+            <a className="skip-link" href="#workspace-main">Skip to main content</a>
+            <ShellShortcuts.Provider value={shortcuts}>
+              <ShellShortcutActions.Provider value={onAction}>
+                <ShellToday.Provider value={todayAction}>
+                  <WorkspaceHeader user={user} path={path} pillar={currentPillar} shortcuts={shortcuts}
+                    signingOut={signOut.isPending} signOut={() => signOut.mutate()} />
+                  <Rail userID={user.id} shortcuts={shortcuts} />
+                  <form ref={signOutForm} method="post" action="/api/v1/auth/logout" hidden />
+                  <main id="workspace-main" className="workspace-main" tabIndex={-1}>
+                    {user.is_admin && <AdminNotices userID={user.id} />}
+                    <Outlet />
+                    {signOut.error && <p className="connection-notice" role="alert">{signOut.error.message}</p>}
+                    {today.error && <p className="connection-notice" role="alert">{today.error.message}</p>}
+                    <div role="status" className="connection-notice" data-testid="connection-status">
+                      {status === 'reconnecting' && <><WifiOff size={15} aria-hidden="true" /> Reconnecting…</>}
+                    </div>
+                  </main>
+                </ShellToday.Provider>
+              </ShellShortcutActions.Provider>
+            </ShellShortcuts.Provider>
+            <MailDockedComposerMount userID={user.id} />
+            {capabilities?.features.mail && <MailLiveHost userID={user.id} />}
+            {capabilities?.features.calendar && prefs && <CalendarReminderToasts userID={user.id}
+              timezone={prefs.calendar_timezone || Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC'}
+              desktop={prefs.calendar_desktop_notifications} />}
+            <ToastHost shortcuts={shortcuts} />
+            {shortcutCardOpen && <ShortcutCard shortcuts={shortcuts} path={path} close={() => setShortcutCardOpen(false)} />}
+          </div>
+        </DriveUploads>
+      </StepUpProvider>
+    </WorkspaceEventsProvider>
   );
 }

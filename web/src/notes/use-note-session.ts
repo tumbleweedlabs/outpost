@@ -3,7 +3,7 @@ import { useQueryClient } from '@tanstack/react-query';
 import { newIdempotencyKey } from '../api/idempotency';
 import { APIError } from '../api/result';
 import { isIndexing } from '../drive/listing';
-import { listenForNoteRefresh } from '../realtime/note-refresh';
+import { useWorkspaceEventDispatcher } from '../realtime/use-workspace-events';
 import {
   createNoteRequest, getNoteRequest, NoteConflictError, renameNoteRequest, saveNoteRequest,
   type NoteDocument,
@@ -68,6 +68,7 @@ function fileCopyName(doc: NoteDocument, conflict: boolean) {
 
 export function useNoteSession(userID: string, itemID: string) {
   const queryClient = useQueryClient();
+  const dispatcher = useWorkspaceEventDispatcher();
   const [view, setView] = useState<View>({
     doc: null, source: { content: '', revision: 0 }, loading: 'opening', problem: null, comparisonDraft: '',
     offline: false, local: 'pending', status: 'idle', isDirty: false, notice: '', error: '', working: false,
@@ -313,7 +314,6 @@ export function useNoteSession(userID: string, itemID: string) {
   useEffect(() => {
     session.active = true;
     session.recovery = accessDraft().then(readNoteDraft).catch(() => undefined);
-    const stop = listenForNoteRefresh(userID, itemID, refreshFromEvent);
     const reconnect = () => refreshFromEvent(true);
     const offline = () => {
       session.offline = true;
@@ -328,7 +328,6 @@ export function useNoteSession(userID: string, itemID: string) {
     refreshFromEvent(true);
     return () => {
       session.active = false;
-      stop();
       window.removeEventListener('online', reconnect);
       window.removeEventListener('offline', offline);
       document.removeEventListener('visibilitychange', persistHiddenDraft);
@@ -341,6 +340,11 @@ export function useNoteSession(userID: string, itemID: string) {
       clearTimeout(session.noticeTimer);
     };
   }, [itemID, session, userID]);
+
+  useEffect(() => {
+    if (!dispatcher || dispatcher.userID !== userID) return;
+    return dispatcher.subscribeNoteRefresh(itemID, (reconnect) => refreshFromEvent(reconnect));
+  }, [dispatcher, itemID, userID]);
 
   function runOperation<T>(action: () => Promise<T>): Promise<T> | undefined {
     if (session.operation || !session.active) return;
