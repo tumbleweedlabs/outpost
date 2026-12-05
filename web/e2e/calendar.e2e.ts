@@ -141,8 +141,7 @@ test('navigates Calendar views, lays out timed overlaps and keeps the view on a 
   await expect(page.getByLabel('Calendar name')).toHaveValue('Renamed elsewhere');
   await page.getByRole('button', { name: 'Cancel', exact: true }).click();
   await expect(page.getByRole('button', { name: 'Options for Renamed elsewhere', exact: true })).toBeFocused();
-  await page.keyboard.press('g');
-  await page.keyboard.press('d');
+  await page.keyboard.press('Alt+Shift+KeyD');
   await expect(page).toHaveURL(/\/drive$/);
 });
 
