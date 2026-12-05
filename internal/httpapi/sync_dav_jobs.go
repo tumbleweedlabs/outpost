@@ -16,6 +16,7 @@ import (
 	"github.com/tumbleweedlabs/outpost/internal/id"
 	"github.com/tumbleweedlabs/outpost/internal/jobs"
 	"github.com/tumbleweedlabs/outpost/internal/outbound"
+	"github.com/tumbleweedlabs/outpost/internal/provideroauth"
 	"github.com/tumbleweedlabs/outpost/internal/providersync"
 	"github.com/tumbleweedlabs/outpost/internal/sse"
 	wsync "github.com/tumbleweedlabs/outpost/internal/sync"
@@ -28,7 +29,7 @@ const davJob = "sync.caldav"
 const googleJob = "sync.google"
 
 // oauthRenewMargin renews an access token shortly before it expires.
-const oauthRenewMargin = time.Minute
+const oauthRenewMargin = provideroauth.DefaultRenewMargin
 const pollDAVJob = "maintenance.poll_dav_connections"
 
 // registerDAVJobs adds the CalDAV sync job and its adaptive poller.
@@ -42,7 +43,11 @@ func registerDAVJobs(manager *jobs.Manager, deps Dependencies) error {
 	}
 	if err := manager.Register(pollDAVJob, jobs.PoolMaintenance, func(ctx context.Context, _ jobs.RunContext) error {
 		return deps.Store().WriteTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
-			if err := q.DeleteExpiredSyncOAuthGrants(ctx, davNow(deps)); err != nil {
+			if deps.ProviderOAuth != nil && deps.ProviderOAuth() != nil {
+				if err := deps.ProviderOAuth().PruneExpiredGrantsTx(ctx, q); err != nil {
+					return err
+				}
+			} else if err := q.DeleteExpiredSyncOAuthGrants(ctx, davNow(deps)); err != nil {
 				return err
 			}
 			settings, err := q.GetSyncProviderSettings(ctx)
@@ -414,7 +419,7 @@ type davSession struct {
 	row        sqlcgen.GetDAVConnectionRow
 	policy     outbound.Policy
 	server     *url.URL
-	app        sqlcgen.SyncOauthApplication
+	app        provideroauth.Application
 	credential davCredential
 	cipher     string
 	renewed    bool
@@ -438,10 +443,17 @@ func openDAVSession(ctx context.Context, deps Dependencies, settings sqlcgen.Syn
 		if !row.OauthApplicationID.Valid {
 			return s, providersync.ErrUnauthorized
 		}
-		if s.app, err = deps.Store().Queries().GetSyncOAuthApplication(ctx, row.OauthApplicationID.String); err != nil {
-			return s, providersync.ErrUnauthorized
+		oauthSvc, err := availableProviderOAuth(deps)
+		if err != nil {
+			return s, errors.New("The OAuth service is unavailable.")
 		}
-		if !credential.Expiry.IsZero() && !credential.Expiry.After(deps.Clock.Now().Add(oauthRenewMargin)) {
+		if s.app, err = oauthSvc.GetApplication(ctx, row.OauthApplicationID.String); err != nil {
+			if errors.Is(err, provideroauth.ErrApplicationNotFound) {
+				return s, providersync.ErrUnauthorized
+			}
+			return s, err
+		}
+		if credential.oauthToken().ExpiresSoon(deps.Clock.Now(), oauthRenewMargin) {
 			if err := s.renew(ctx); err != nil {
 				return s, err
 			}

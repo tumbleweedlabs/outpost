@@ -3,7 +3,6 @@ package httpapi
 import (
 	"context"
 	"crypto/sha256"
-	"database/sql"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -16,6 +15,7 @@ import (
 
 	"github.com/tumbleweedlabs/outpost/internal/db/sqlcgen"
 	"github.com/tumbleweedlabs/outpost/internal/httpx"
+	"github.com/tumbleweedlabs/outpost/internal/provideroauth"
 	"github.com/tumbleweedlabs/outpost/internal/providersync"
 )
 
@@ -140,7 +140,7 @@ func googleAppAsksForContacts(scopes string) bool {
 
 // googleContactsAccess checks whether a signed-in Google account lets Outpost
 // read its contacts. Contacts are optional: Calendars connect either way.
-func googleContactsAccess(ctx context.Context, client *providersync.GoogleClient, app *sqlcgen.SyncOauthApplication) (string, string) {
+func googleContactsAccess(ctx context.Context, client *providersync.GoogleClient, app *provideroauth.Application) (string, string) {
 	if app == nil || !googleAppAsksForContacts(app.Scopes) {
 		return contactsAdminRequired, ""
 	}
@@ -171,15 +171,19 @@ func googleConnectionContactsAccess(kind, appScopes string, scopeMissing bool) s
 
 // requireGoogleContactsAccess refuses to follow a Google account's Contacts
 // while Google does not let Outpost read them. Other accounts pass.
-func requireGoogleContactsAccess(ctx context.Context, q *sqlcgen.Queries, workspace, connectionID string) error {
+func requireGoogleContactsAccess(ctx context.Context, deps Dependencies, q *sqlcgen.Queries, workspace, connectionID string) error {
 	row, err := q.GetDAVConnection(ctx, sqlcgen.GetDAVConnectionParams{WorkspaceID: workspace, ID: connectionID})
 	if err != nil || row.Kind != googleKind {
 		return err
 	}
 	scopes := ""
 	if row.OauthApplicationID.Valid {
-		app, err := q.GetSyncOAuthApplication(ctx, row.OauthApplicationID.String)
-		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		oauthSvc, err := availableProviderOAuth(deps)
+		if err != nil {
+			return err
+		}
+		app, err := oauthSvc.GetApplicationTx(ctx, q, row.OauthApplicationID.String)
+		if err != nil && !errors.Is(err, provideroauth.ErrApplicationNotFound) {
 			return err
 		}
 		scopes = app.Scopes
