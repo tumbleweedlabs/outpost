@@ -33,7 +33,7 @@ const (
 	S3Empty   S3Action = "empty"
 )
 
-type S3MutationRequest struct {
+type s3MutationRequest struct {
 	Action        S3Action
 	ItemIDs       []string
 	DestinationID string
@@ -95,6 +95,10 @@ type S3JobActivity struct {
 }
 
 func (s *Service) RegisterS3Jobs(manager *jobs.Manager) error {
+	if manager == nil {
+		return nil
+	}
+	s.jobs = manager
 	if err := manager.Register(s3MutationJobKind, jobs.PoolIO, s.runS3Mutation); err != nil {
 		return err
 	}
@@ -154,9 +158,9 @@ func (s *Service) canRunS3Action(ctx context.Context, target s3WorkspaceTarget, 
 	return s.s3Deletable(ctx, target)
 }
 
-// QueueS3Mutation validates scoped IDs and the destination before accepting a
-// durable operation. A blank job ID delegates to the existing local operation.
-func (s *Service) QueueS3Mutation(ctx context.Context, workspaceID string, req S3MutationRequest) (string, error) {
+// queueS3Mutation validates scoped IDs and the destination before accepting a
+// durable operation. A blank job ID delegates to the local operation.
+func (s *Service) queueS3Mutation(ctx context.Context, workspaceID string, req s3MutationRequest) (string, error) {
 	unlock := s.lockWorkspace(workspaceID)
 	defer unlock()
 	target, remote, err := s.resolveS3WorkspaceForRead(ctx, workspaceID)
@@ -214,7 +218,7 @@ func (s *Service) enqueueS3Mutation(ctx context.Context, workspaceID string, tar
 	return job.ID, err
 }
 
-func (s *Service) planS3Mutation(ctx context.Context, m *storageMutation, req S3MutationRequest) ([]s3MutationPlan, error) {
+func (s *Service) planS3Mutation(ctx context.Context, m *storageMutation, req s3MutationRequest) ([]s3MutationPlan, error) {
 	if req.Action == S3Empty {
 		rows, err := m.queries.ListDriveTrashForEmpty(ctx, m.workspaceID)
 		if err != nil {
