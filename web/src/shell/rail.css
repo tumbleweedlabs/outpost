@@ -61,7 +61,6 @@
   }
 
   .rail-toggle { color: var(--text-muted); font-weight: 400; }
-  .rail-shortcuts[aria-expanded="true"] { background: var(--selection-bg); color: var(--accent-text); }
   .rail[data-expanded="false"] .rail-label { display: none; }
   .rail[data-expanded="false"] .rail-entry { @apply justify-center px-0; }
 

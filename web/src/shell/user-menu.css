@@ -9,7 +9,11 @@
   /* The profile photo fills the circle. */
   .user-avatar > img { @apply size-full rounded-full object-cover; }
 
-  .user-menu-trigger { @apply grid size-9 shrink-0 place-items-center rounded-full; }
+  .user-menu-trigger {
+    @apply grid size-9 shrink-0 place-items-center rounded-full;
+    min-inline-size: var(--control-size);
+    min-block-size: var(--control-size);
+  }
   .user-menu-trigger:hover .user-avatar,
   .user-menu-trigger[data-popup-open] .user-avatar { background: var(--bg-active); color: var(--text-primary); }
   /* The ring: the User is in User Settings or Admin, which the menu leads to. */
