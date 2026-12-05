@@ -176,7 +176,7 @@
     overflow-wrap: anywhere;
   }
 
-  /* Four charts sit in a 2×2 grid, one column on a narrow screen. */
+  /* Seven single-metric charts sit in a two-column grid, one column on a narrow screen. */
   .admin-system-charts {
     display: grid;
     grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -208,10 +208,29 @@
     color: var(--accent-text);
   }
 
+  .admin-system-chart-value[data-tone="err"] {
+    color: var(--status-err);
+  }
+
+  .admin-system-chart-plot {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    align-items: stretch;
+    gap: 0.5rem;
+    min-inline-size: 0;
+  }
+
+  .admin-system-chart-y-axis {
+    @apply flex flex-col justify-between text-end font-mono text-[0.68rem] leading-none tabular-nums;
+    color: var(--text-muted);
+    padding-block: 0.25rem;
+    min-inline-size: 3rem;
+  }
+
   .admin-system-chart-svg {
     display: block;
     inline-size: 100%;
-    block-size: 5.5rem;
+    block-size: 6rem;
     border-radius: 0.375rem;
     background: var(--bg-subtle);
   }
@@ -219,6 +238,7 @@
   .admin-system-chart-axis {
     @apply flex items-baseline justify-between gap-2 font-mono text-[0.7rem] tabular-nums;
     color: var(--text-muted);
+    padding-inline-start: 3.5rem;
   }
 
   .admin-system-chart-summary {
