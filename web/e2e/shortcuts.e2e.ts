@@ -1,5 +1,5 @@
 import type { Locator, Page } from '@playwright/test';
-import { admin, expect, post, test } from './instance';
+import { admin, connectLocalBridgeMailAccount, expect, openUserMenu, post, test } from './instance';
 
 /** One shortcut row in User Settings, found by its group and action. */
 function shortcutRow(page: Page, group: string, label: string) {
@@ -278,5 +278,179 @@ test.describe('keyboard shortcuts', () => {
     await expect(page).toHaveURL(/\/contacts$/);
     expect(await macKeyPress(body, { key: 'Í', code: 'KeyS', altKey: true, shiftKey: true })).toBe(true);
     await expect(page).toHaveURL(/\/settings$/);
+  });
+});
+
+test.describe('contextual ? shortcuts card', () => {
+  test('bottom-of-rail ? button, contextual Mail/Calendar/Notes/Settings card, live safe shortcuts, and blocked # / e mutations', async ({ page, context, origin, fakeMail }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await post(context, origin, '/auth/setup', admin);
+    await fakeMail.deliverMessage({
+      from: 'Samira Chen <samira@studio.example>',
+      to: ['alice@example.test'],
+      subject: 'Shortcut safety check',
+      body: 'This message should stay in Inbox when e or # is pressed with ? open.',
+    });
+    await connectLocalBridgeMailAccount(context, origin, fakeMail, { name: 'Personal' });
+
+    await page.goto('/mail');
+    const listPane = page.getByTestId('mail-list-pane');
+    const reading = page.getByTestId('mail-reading-pane');
+    await listPane.getByRole('button', { name: /Shortcut safety check/ }).click();
+    await expect(reading.getByRole('heading', { name: 'Shortcut safety check', exact: true })).toBeVisible();
+
+    // Subtle ? button sits at the bottom of the desktop Navigation Rail with hover and focus tooltips.
+    const railShortcuts = page.getByTestId('rail-shortcuts');
+    await expect(railShortcuts).toBeVisible();
+    const contactsNavBox = (await page.getByTestId('nav-contacts').boundingBox())!;
+    const railShortcutsBox = (await railShortcuts.boundingBox())!;
+    expect(railShortcutsBox.y).toBeGreaterThan(contactsNavBox.y + contactsNavBox.height);
+
+    await railShortcuts.hover();
+    const hoverTip = page.locator('.ui-tooltip').filter({ hasText: 'Keyboard shortcuts' });
+    await expect(hoverTip).toBeVisible();
+    await expect(hoverTip.locator('kbd')).toHaveText(['?']);
+
+    await page.mouse.move(700, 450);
+    await expect(hoverTip).toHaveCount(0);
+    await page.keyboard.press('Tab');
+    await railShortcuts.focus();
+    const focusTip = page.locator('.ui-tooltip').filter({ hasText: 'Keyboard shortcuts' });
+    await expect(focusTip).toBeVisible();
+    await expect(focusTip.locator('kbd')).toHaveText(['?']);
+
+    // Clicking the ? button opens the non-modal contextual card for Mail + Global/Navigation only.
+    await railShortcuts.click();
+    const card = page.getByTestId('shortcut-guide');
+    await expect(card).toBeVisible();
+    await expect(railShortcuts).toHaveAttribute('aria-expanded', 'true');
+    // Clicking the ? button again toggles it closed cleanly.
+    await railShortcuts.click();
+    await expect(card).toHaveCount(0);
+    await expect(railShortcuts).toHaveAttribute('aria-expanded', 'false');
+
+    await railShortcuts.click();
+    await expect(card).toBeVisible();
+    await expect(card).toHaveAttribute('role', 'dialog');
+    await expect(card).toHaveAttribute('aria-modal', 'false');
+    await expect(page.locator('.dialog-backdrop')).toHaveCount(0);
+    await expect(card.getByRole('heading', { level: 3 })).toHaveText(['Mail', 'Global', 'Navigation']);
+    await expect(card.getByText('Archive', { exact: true })).toBeVisible();
+    await expect(card.getByText('Move to Trash', { exact: true })).toBeVisible();
+    await expect(card.getByText('Day view', { exact: true })).toHaveCount(0);
+    await expect(card.getByText('Toggle Details', { exact: true })).toHaveCount(0);
+
+    // Destructive single-key actions (e and #) do not fire while the card is open.
+    await page.keyboard.press('e');
+    await page.keyboard.press('#');
+    await expect(card).toBeVisible();
+    await expect(listPane.getByRole('button', { name: /Shortcut safety check/ })).toBeVisible();
+    await expect(reading.getByRole('heading', { name: 'Shortcut safety check', exact: true })).toBeVisible();
+
+    // Pressing ? dismisses the card without side effects.
+    await page.keyboard.press('?');
+    await expect(card).toHaveCount(0);
+    await expect(listPane.getByRole('button', { name: /Shortcut safety check/ })).toBeVisible();
+
+    // Pressing a safe navigation shortcut while the card is open runs it immediately and closes the card.
+    await page.keyboard.press('?');
+    await expect(card).toBeVisible();
+    await page.keyboard.press('Alt+Shift+KeyC');
+    await expect(page).toHaveURL(/\/calendar/);
+    await expect(card).toHaveCount(0);
+
+    // On Calendar, the card shows only Calendar + Global/Navigation; safe view switching fires and closes it.
+    await expect(page.getByRole('button', { name: 'Today', exact: true })).toBeVisible();
+    await page.keyboard.press('?');
+    await expect(card).toBeVisible();
+    await expect(card.getByRole('heading', { level: 3 })).toHaveText(['Calendar', 'Global', 'Navigation']);
+    await expect(card.getByText('Archive', { exact: true })).toHaveCount(0);
+    await page.keyboard.press('d');
+    await expect(page).toHaveURL(/view=day/);
+    await expect(card).toHaveCount(0);
+
+    // Escape dismisses without side effects.
+    await page.keyboard.press('?');
+    await expect(card).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(card).toHaveCount(0);
+    await expect(page).toHaveURL(/view=day/);
+
+    // On Notes, the card shows Notes + Global/Navigation and links to User Settings → Keyboard shortcuts.
+    await page.keyboard.press('Alt+Shift+KeyN');
+    await expect(page).toHaveURL(/\/notes/);
+    await page.keyboard.press('?');
+    await expect(card).toBeVisible();
+    await expect(card.getByRole('heading', { level: 3 })).toHaveText(['Notes', 'Global', 'Navigation']);
+    await card.getByTestId('shortcut-card-settings-link').click();
+    await expect(page).toHaveURL(/\/settings\/shortcuts$/);
+    await expect(card).toHaveCount(0);
+    await expect(page.getByTestId('shortcut-settings')).toBeVisible();
+
+    // Outside any Pillar (User Settings), the card shows Global and Navigation only.
+    await page.keyboard.press('?');
+    await expect(card).toBeVisible();
+    await expect(card.getByRole('heading', { level: 3 })).toHaveText(['Global', 'Navigation']);
+    await page.keyboard.press('Escape');
+    await expect(card).toHaveCount(0);
+  });
+
+  test.describe('in Drive', () => {
+    test.use({ driveSeed: admin });
+
+    test('blocks Delete on a selected file while open and executes safe Drive shortcuts directly', async ({ page, context, origin }) => {
+      await page.setViewportSize({ width: 1440, height: 900 });
+      await post(context, origin, '/auth/login', { identifier: admin.email, password: admin.password });
+
+      await page.goto('/drive');
+      await page.getByRole('table', { name: 'All files list' }).getByRole('link', { name: 'Files', exact: true }).click();
+      await page.getByRole('table', { name: 'Files list' }).getByRole('link', { name: 'Reports', exact: true }).click();
+      const reports = page.getByRole('table', { name: 'Reports list' });
+      const fileCell = reports.getByRole('cell', { name: 'Budget [draft].txt', exact: true });
+      await expect(fileCell).toBeVisible();
+      await reports.getByRole('checkbox', { name: 'Select Budget [draft].txt', exact: true }).check();
+
+      // Open the ? card and press Delete: the selected file must not be trashed.
+      await page.keyboard.press('?');
+      const card = page.getByTestId('shortcut-guide');
+      await expect(card).toBeVisible();
+      await expect(card.getByRole('heading', { level: 3 })).toHaveText(['Drive', 'Global', 'Navigation']);
+      await expect(card.getByText('New event', { exact: true })).toHaveCount(0);
+
+      await page.keyboard.press('Delete');
+      await expect(card).toBeVisible();
+      await expect(fileCell).toBeVisible();
+      await expect(page.getByTestId('toast')).toHaveCount(0);
+
+      // Pressing a safe Drive shortcut (i -> Toggle Details) executes immediately and closes the card.
+      const details = page.getByRole('complementary', { name: 'Details', exact: true });
+      await expect(details).toHaveCount(0);
+      await page.keyboard.press('i');
+      await expect(card).toHaveCount(0);
+      await expect(details.getByRole('heading', { name: 'Details' })).toBeVisible();
+    });
+  });
+
+  test('on phones (< 768px), omits the rail ? button while Keyboard shortcuts stays in the User menu', async ({ page, context, origin }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await post(context, origin, '/auth/setup', admin);
+
+    await page.goto('/contacts');
+    await expect(page.getByRole('heading', { name: 'Contacts' })).toBeVisible();
+
+    // Desktop rail ? button is omitted on phones.
+    await expect(page.getByTestId('rail-shortcuts')).toBeHidden();
+
+    // Keyboard shortcuts remains accessible from the User menu and opens the contextual card cleanly.
+    const menu = await openUserMenu(page);
+    await menu.getByRole('menuitem', { name: /Keyboard shortcuts/ }).click();
+    const card = page.getByTestId('shortcut-guide');
+    await expect(card).toBeVisible();
+    await expect(card.getByRole('heading', { level: 3 })).toHaveText(['Contacts', 'Global', 'Navigation']);
+    await expect(card.getByTestId('shortcut-card-settings-link')).toBeVisible();
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+
+    await card.getByRole('button', { name: 'Close keyboard shortcuts' }).click();
+    await expect(card).toHaveCount(0);
   });
 });
