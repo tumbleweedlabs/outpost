@@ -12,11 +12,12 @@ import { Menu, MenuItem, MenuLinkItem, MenuTrigger } from '../components/ui/menu
 import { SidebarSettingsLink } from '../components/ui/sidebar-settings-link';
 import { SplitPane } from '../components/ui/split-pane';
 import { preferencesQuery } from '../api/queries';
+import { registerCreateHandlers, useCreateRegistry } from '../shell/create-actions';
 import { PillarBar, PillarBarLead, PillarLayout, PillarSelectionBar } from '../shell/pillar-frame';
 import { useShortcuts } from '../shortcuts/use-shortcuts';
 import { configuredShortcuts, shortcutBinding, type ShortcutActionId } from '../shortcuts/registry';
 import { pillars } from '../shell/pillars';
-import { AddressBookSidebar, contactCount } from './address-book-sidebar';
+import { AddressBookSidebar, BookNameDialog, contactCount } from './address-book-sidebar';
 import { AddToGroupMenu, GroupAssignment, groupSelectionLimit, refreshContactGroups, useBookGroups } from './contact-groups';
 import { ContactCard } from './contact-card';
 import { ContactForm, usePhone } from './contact-form';
@@ -426,7 +427,45 @@ export function ContactsPage({ userID, contactID, onSelectContact, query, onQuer
       }} />
   );
   const newContact = () => guard(() => { select(''); setMode('new'); });
-  const newContactShortcut = shortcutBinding('contacts.new', contactShortcuts);
+  const [newBookOpen, setNewBookOpen] = useState(false);
+
+  const contactsCreateRef = useRef({
+    newContact: () => {},
+    newAddressBook: () => {},
+  });
+  contactsCreateRef.current = {
+    newContact: () => {
+      if (!readOnlySource && activeBook && !busy && mode !== 'new') newContact();
+    },
+    newAddressBook: () => {
+      if (!busy) setNewBookOpen(true);
+    },
+  };
+  useEffect(() => registerCreateHandlers({
+    'contacts.newContact': () => contactsCreateRef.current.newContact(),
+    'contacts.newAddressBook': () => contactsCreateRef.current.newAddressBook(),
+  }), []);
+
+  useEffect(() => {
+    useCreateRegistry.getState().setPillarAvailability('contacts', {
+      'contacts.newContact': { disabled: readOnlySource || !activeBook || busy },
+      'contacts.newAddressBook': { disabled: busy },
+    });
+  }, [readOnlySource, activeBook, busy]);
+  useEffect(() => () => useCreateRegistry.getState().clearPillarAvailability('contacts'), []);
+
+  const pendingCreate = useCreateRegistry((s) => s.pendingRequest);
+  useEffect(() => {
+    if (!pendingCreate || !books.isSuccess) return;
+    if (pendingCreate.action === 'contacts.newContact') {
+      useCreateRegistry.getState().clearPendingCreate(pendingCreate.id);
+      contactsCreateRef.current.newContact();
+    } else if (pendingCreate.action === 'contacts.newAddressBook') {
+      useCreateRegistry.getState().clearPendingCreate(pendingCreate.id);
+      contactsCreateRef.current.newAddressBook();
+    }
+  }, [pendingCreate, books.isSuccess]);
+
   const editContactShortcut = shortcutBinding('contacts.edit', contactShortcuts);
   const moreMenu = (
     <Menu side="bottom" align="end" trigger={<MenuTrigger render={<IconButton icon={Ellipsis} label="More contact actions" disabled={busy} />} />}>
@@ -532,9 +571,6 @@ export function ContactsPage({ userID, contactID, onSelectContact, query, onQuer
               )}
               {listName && <span className="contacts-bar-title">{listName}</span>}
               <div className="pillar-bar-actions">
-                {!readOnlySource && activeBook && (
-                  <IconButton icon={UserPlus} label="New contact" shortcut={newContactShortcut} disabled={busy} onClick={newContact} />
-                )}
                 {moreMenu}
               </div>
             </PillarBar>
@@ -670,6 +706,17 @@ export function ContactsPage({ userID, contactID, onSelectContact, query, onQuer
             if (bulkAction === 'delete') deleteContacts(selection);
             else bulk.mutate({ action: bulkAction, destination });
           }} />}
+        {newBookOpen && (
+          <BookNameDialog
+            userID={userID}
+            close={() => setNewBookOpen(false)}
+            saved={(book) => {
+              setNewBookOpen(false);
+              setListsOpen(false);
+              selectGroup('', book.id);
+            }}
+          />
+        )}
         {phone && listsOpen && <Sheet title="Lists" testID="contacts-lists" close={() => setListsOpen(false)}>
           {sidebar}
           <div className="sidebar-settings-footer">{settingsLink}</div>

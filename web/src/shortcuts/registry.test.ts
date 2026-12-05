@@ -16,7 +16,7 @@ import {
   type ShortcutActionId,
   type ShortcutDefinition,
 } from './registry';
-import { createShortcutCoordinator } from './use-shortcuts';
+import { createShortcutCoordinator, shouldIgnoreShortcutKeyEvent } from './use-shortcuts';
 
 type TestActionId = (typeof shortcuts)[number]['id'] | 'email.replyAll';
 
@@ -115,21 +115,21 @@ describe('workspace shortcuts', () => {
       expect(scopesConflict(shared, 'Shell')).toBe(true);
     }
 
-    // Calendar and Email can share A; Drive can share Email's C and Calendar's N.
+    // Calendar and Email can share A; Drive can share Email's R and Calendar's N.
     expect(validateBindings({}, shortcutsWithEmail)).toEqual({});
-    expect(validateBindings({ 'drive.details': 'c' }, shortcutsWithEmail)).toEqual({});
+    expect(validateBindings({ 'drive.details': 'r' }, shortcutsWithEmail)).toEqual({});
     expect(validateBindings({ 'drive.details': 'n' }, shortcutsWithEmail)).toEqual({});
 
     // Same-pillar conflicts are still rejected.
-    const samePillar = validateBindings({ 'email.replyAll': 'c' }, shortcutsWithEmail);
+    const samePillar = validateBindings({ 'email.replyAll': 'r' }, shortcutsWithEmail);
     expect(samePillar['email.replyAll']).toMatch(/conflicts with/i);
-    expect(samePillar['email.compose']).toMatch(/conflicts with/i);
+    expect(samePillar['email.reply']).toMatch(/conflicts with/i);
     expect(samePillar['calendar.newEvent']).toBeUndefined();
 
     // Shell and Navigation still conflict with every pillar.
-    const shellConflict = validateBindings({ 'shell.toggleSidebar': 'c' }, shortcutsWithEmail);
+    const shellConflict = validateBindings({ 'shell.toggleSidebar': 'r' }, shortcutsWithEmail);
     expect(shellConflict['shell.toggleSidebar']).toMatch(/conflicts with/i);
-    expect(shellConflict['email.compose']).toMatch(/conflicts with/i);
+    expect(shellConflict['email.reply']).toMatch(/conflicts with/i);
     expect(validateBindings({ 'shell.toggleSidebar': 'n' }, shortcutsWithEmail)['calendar.newEvent']).toMatch(/conflicts with/i);
 
     const navConflict = validateBindings({ 'nav.notes': 'a' }, shortcutsWithEmail);
@@ -138,21 +138,21 @@ describe('workspace shortcuts', () => {
     expect(navConflict['email.replyAll']).toMatch(/conflicts with/i);
 
     // Pillar shortcuts conflict with Shell and Navigation shortcuts and chord prefixes.
-    expect(validateBindings({ 'email.compose': '/' }, shortcutsWithEmail)['email.compose']).toMatch(/conflicts with/i);
-    expect(validateBindings({ 'email.compose': 'g' }, sequenceShortcutsWithEmail)['email.compose']).toMatch(/conflicts with/i);
-    expect(validateBindings({ 'email.compose': '?' }, shortcutsWithEmail)['email.compose']).toMatch(/conflicts with/i);
+    expect(validateBindings({ 'email.reply': '/' }, shortcutsWithEmail)['email.reply']).toMatch(/conflicts with/i);
+    expect(validateBindings({ 'email.reply': 'g' }, sequenceShortcutsWithEmail)['email.reply']).toMatch(/conflicts with/i);
+    expect(validateBindings({ 'email.reply': '?' }, shortcutsWithEmail)['email.reply']).toMatch(/conflicts with/i);
   });
 
   it('keeps cross-pillar overrides in configuredShortcuts and falls back on same-pillar or shared collisions', () => {
     const definitions = configuredShortcuts({
-      'drive.details': 'c',
-      'email.compose': 'q',
+      'drive.details': 'r',
+      'email.reply': 'q',
       'calendar.newEvent': 'q',
       'email.replyAll': 'g',
     }, sequenceShortcutsWithEmail);
     const byId = new Map(definitions.map((d) => [d.id, d.binding]));
-    expect(byId.get('drive.details')).toBe('c');
-    expect(byId.get('email.compose')).toBe('q');
+    expect(byId.get('drive.details')).toBe('r');
+    expect(byId.get('email.reply')).toBe('q');
     expect(byId.get('calendar.newEvent')).toBe('q');
     // Collides with Navigation chord prefix `g *` -> falls back to default `a`.
     expect(byId.get('email.replyAll')).toBe('a');
@@ -181,7 +181,8 @@ describe('workspace shortcuts', () => {
     expect(calendarMatcher.press('alt+shift+c', 400)).toEqual({ action: 'nav.calendar' });
 
     const emailMatcher = createShortcutMatcher(shortcutsWithEmail, 'Email');
-    expect(emailMatcher.press('c', 0)).toEqual({ action: 'email.compose' });
+    expect(emailMatcher.press('c', 0)).toEqual({ action: 'shell.create' });
+    expect(emailMatcher.press('r', 50)).toEqual({ action: 'email.reply' });
     expect(emailMatcher.press('a', 100)).toEqual({ action: 'email.replyAll' });
     expect(emailMatcher.press('d', 200)).toBeNull();
     expect(emailMatcher.press('i', 300)).toBeNull();
@@ -189,11 +190,12 @@ describe('workspace shortcuts', () => {
 
     const driveMatcher = createShortcutMatcher(shortcutsWithEmail, 'Drive');
     expect(driveMatcher.press('i', 0)).toEqual({ action: 'drive.details' });
-    expect(driveMatcher.press('c', 100)).toBeNull();
+    expect(driveMatcher.press('c', 100)).toEqual({ action: 'shell.create' });
+    expect(driveMatcher.press('r', 150)).toBeNull();
     expect(driveMatcher.press('a', 200)).toBeNull();
 
     const outsidePillarMatcher = createShortcutMatcher(shortcutsWithEmail);
-    expect(outsidePillarMatcher.press('c', 0)).toBeNull();
+    expect(outsidePillarMatcher.press('r', 0)).toBeNull();
     expect(outsidePillarMatcher.press('a', 100)).toBeNull();
     expect(outsidePillarMatcher.press('i', 200)).toBeNull();
     expect(outsidePillarMatcher.press('?', 300)).toEqual({ action: 'shell.cheatSheet' });
@@ -204,7 +206,7 @@ describe('workspace shortcuts', () => {
     const coordinator = createShortcutCoordinator<TestActionId>();
     const fired: string[] = [];
     const shellDefs = sequenceShortcutsWithEmail.filter(({ scope }) => scope === 'Global' || scope === 'Shell' || scope === 'Navigation');
-    const driveDefs = configuredShortcuts({ 'drive.details': 'c' }, shortcutsWithEmail).filter(({ scope }) => scope === 'Drive');
+    const driveDefs = configuredShortcuts({ 'drive.details': 'r' }, shortcutsWithEmail).filter(({ scope }) => scope === 'Drive');
     const emailDefs = shortcutsWithEmail.filter(({ scope }) => scope === 'Email');
 
     const unregShell = coordinator.register({
@@ -220,19 +222,21 @@ describe('workspace shortcuts', () => {
       onAction: (action) => fired.push('drive:' + action),
     });
 
-    // Single `c` fires Drive's customized shortcut, not Email's or Calendar's.
-    expect(coordinator.dispatch('c', 0, false)).toBe(true);
+    // Single `r` fires Drive's customized shortcut, not Email's Reply.
+    expect(coordinator.dispatch('r', 0, false)).toBe(true);
     expect(fired).toEqual(['drive:drive.details']);
 
-    // Chord `g c` takes precedence over Drive's single `c` and dispatches to the shell.
+    // Chord `g c` takes precedence over single `c` and dispatches to the shell.
     expect(coordinator.dispatch('g', 100, false)).toBe(true);
     expect(coordinator.dispatch('c', 250, false)).toBe(true);
     expect(fired).toEqual(['drive:drive.details', 'shell:nav.calendar']);
 
-    // While editing text, only `palette.open` fires; pillar shortcuts do not.
-    expect(coordinator.dispatch('c', 400, true)).toBe(false);
+    // While editing text, `palette.open` and `shell.newMenu` fire; single-key shortcuts do not.
+    expect(coordinator.dispatch('r', 400, true)).toBe(false);
+    expect(coordinator.dispatch('c', 420, true)).toBe(false);
     expect(coordinator.dispatch('ctrl+k', 450, true)).toBe(true);
-    expect(fired).toEqual(['drive:drive.details', 'shell:nav.calendar', 'shell:palette.open']);
+    expect(coordinator.dispatch('ctrl+alt+n', 460, true)).toBe(true);
+    expect(fired).toEqual(['drive:drive.details', 'shell:nav.calendar', 'shell:palette.open', 'shell:shell.newMenu']);
 
     // Switching to Email lets Email's handler win over an ancestor registration with the same ID.
     unregDrive();
@@ -252,9 +256,9 @@ describe('workspace shortcuts', () => {
       onAction: (action) => fired.push('email:' + action),
     });
 
-    expect(coordinator.dispatch('c', 600, false)).toBe(true);
+    expect(coordinator.dispatch('r', 600, false)).toBe(true);
     expect(coordinator.dispatch('a', 700, false)).toBe(true);
-    expect(fired).toEqual(['email:email.compose', 'email:email.replyAll']);
+    expect(fired).toEqual(['email:email.reply', 'email:email.replyAll']);
 
     unregEmail();
     unregShellEmail();
@@ -303,10 +307,10 @@ describe('Pillar navigation shortcuts', () => {
 
   it('matches the physical key when macOS Option turns a letter into a dead key', () => {
     // Option+E and Option+N start an accent on a Mac, so the browser reports "Dead".
-    const definitions = configuredShortcuts({ 'nav.email': 'alt+e', 'calendar.newEvent': 'mod+alt+n' });
+    const definitions = configuredShortcuts({ 'nav.email': 'alt+e', 'calendar.newEvent': 'mod+alt+o' });
     const matcher = createShortcutMatcher(definitions, 'Calendar');
     expect(matcher.press(keyboardStrokes(keyPress('Dead', 'KeyE', { alt: true })), 0)).toEqual({ action: 'nav.email' });
-    expect(matcher.press(keyboardStrokes(keyPress('Dead', 'KeyN', { alt: true, meta: true })), 1)).toEqual({ action: 'calendar.newEvent' });
+    expect(matcher.press(keyboardStrokes(keyPress('Dead', 'KeyN', { alt: true, meta: true })), 1)).toEqual({ action: 'shell.newMenu' });
     expect(matcher.press(keyboardStrokes(keyPress('Dead', 'KeyU', { alt: true })), 2)).toBeNull();
   });
 
@@ -404,7 +408,7 @@ describe('contextual ? shortcut card', () => {
   it('shows Global/Navigation shortcuts plus only the active Pillar', () => {
     const mailGroups = contextualShortcutGroups(shortcuts, 'Email');
     expect(mailGroups.map((g) => g.title)).toEqual(['Mail', 'Global', 'Navigation']);
-    expect(mailGroups[0]!.entries.some((e) => e.id === 'email.compose')).toBe(true);
+    expect(mailGroups[0]!.entries.some((e) => e.id === 'email.reply')).toBe(true);
     expect(mailGroups[0]!.entries.every((e) => e.scope === 'Email')).toBe(true);
     expect(mailGroups.flatMap((g) => g.entries).some((e) => e.scope === 'Drive' || e.scope === 'Calendar' || e.scope === 'Notes' || e.scope === 'Contacts')).toBe(false);
 
@@ -481,5 +485,78 @@ describe('contextual ? shortcut card', () => {
     expect(fired).toEqual(['nav.drive', 'calendar.day', 'nav.notes']);
     expect(completed).toEqual(['nav.drive', 'calendar.day', 'nav.notes']);
     unregSeq();
+  });
+});
+
+describe('Universal Create shortcuts (Ctrl+Alt+N / ⌘⌥N and unified c)', () => {
+  it('binds mod+alt+n and c globally with zero conflicts while keeping quiet n aliases', () => {
+    expect(validateBindings({})).toEqual({});
+    expect(shortcutLabel('mod+alt+n', false)).toBe('Ctrl+Alt+N');
+    expect(shortcutLabel('mod+alt+n', true)).toBe('⌘⌥N');
+
+    for (const pillar of ['Email', 'Drive', 'Notes', 'Calendar', 'Contacts'] as const) {
+      const matcher = createShortcutMatcher(shortcuts, pillar);
+      expect(matcher.press('c', 0)).toEqual({ action: 'shell.create' });
+      expect(matcher.press('ctrl+alt+n', 10)).toEqual({ action: 'shell.newMenu' });
+      expect(matcher.press('meta+alt+n', 20)).toEqual({ action: 'shell.newMenu' });
+    }
+
+    // Quiet `n` alias remains active in Notes, Calendar, and Contacts without conflicting with `c`.
+    expect(createShortcutMatcher(shortcuts, 'Notes').press('n', 0)).toEqual({ action: 'notes.new' });
+    expect(createShortcutMatcher(shortcuts, 'Calendar').press('n', 0)).toEqual({ action: 'calendar.newEvent' });
+    expect(createShortcutMatcher(shortcuts, 'Contacts').press('n', 0)).toEqual({ action: 'contacts.new' });
+    expect(createShortcutMatcher(shortcuts, 'Email').press('n', 0)).toBeNull();
+  });
+
+  it('matches macOS dead keys for ⌘⌥N even while editing text', () => {
+    const coordinator = createShortcutCoordinator();
+    const fired: ShortcutActionId[] = [];
+    const unregister = coordinator.register({
+      order: 1,
+      definitions: shortcuts,
+      activePillar: 'Notes',
+      onAction: (action) => fired.push(action),
+    });
+
+    const macDeadCmdOptN = keyboardStrokes(keyPress('Dead', 'KeyN', { meta: true, alt: true }));
+    expect(macDeadCmdOptN).toEqual(['meta+alt+dead', 'meta+alt+n']);
+    expect(coordinator.dispatch(macDeadCmdOptN, 0, true)).toBe(true);
+    expect(fired).toEqual(['shell.newMenu']);
+
+    // Single-key `c` stays blocked while editing text.
+    expect(coordinator.dispatch('c', 10, true)).toBe(false);
+    expect(fired).toEqual(['shell.newMenu']);
+
+    // Outside text fields, single-key `c` runs default create.
+    expect(coordinator.dispatch('c', 20, false)).toBe(true);
+    expect(fired).toEqual(['shell.newMenu', 'shell.create']);
+    unregister();
+  });
+
+  it('skips Ctrl+Alt+N whenever AltGraph is active so Polish/European keyboards keep typing ń', () => {
+    // Polish AltGr+N reports Ctrl+Alt+AltGraph with key "ń" and physical code KeyN.
+    const polishAltGrN = keyPress('ń', 'KeyN', { ctrl: true, alt: true, altGraph: true });
+    expect(keyboardStrokes(polishAltGrN)).toEqual(['ctrl+alt+ń']);
+    expect(createShortcutMatcher(shortcuts, 'Email').press(keyboardStrokes(polishAltGrN), 0)).toBeNull();
+
+    // Global keydown guard ignores every AltGraph key press outright, even if event.key were "n".
+    expect(shouldIgnoreShortcutKeyEvent({
+      defaultPrevented: false,
+      isComposing: false,
+      repeat: false,
+      getModifierState: (name) => name === 'AltGraph',
+    })).toBe(true);
+
+    // Non-AltGraph Ctrl+Alt+N is NOT ignored and matches `shell.newMenu`.
+    expect(shouldIgnoreShortcutKeyEvent({
+      defaultPrevented: false,
+      isComposing: false,
+      repeat: false,
+      getModifierState: () => false,
+    })).toBe(false);
+    expect(createShortcutMatcher(shortcuts, 'Email').press(
+      keyboardStrokes(keyPress('n', 'KeyN', { ctrl: true, alt: true })),
+      0,
+    )).toEqual({ action: 'shell.newMenu' });
   });
 });

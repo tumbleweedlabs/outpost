@@ -8,8 +8,6 @@ import type { Item } from '../../drive/listing';
 import type { ShareLink } from '../../drive/shares';
 import { formatSize } from '../../drive/views';
 import { useMailAccounts } from '../../settings/mail';
-import { configuredShortcuts, type ShortcutActionId } from '../../shortcuts/registry';
-import { useShortcuts } from '../../shortcuts/use-shortcuts';
 import { undoAndReopen } from '../outbox/outbox';
 import { AttachButton, AttachmentChips, encodedSize, messageLimit, SizeWarning, useFileDrop, type PendingUpload } from './attachments';
 import { attachFromDrive, attachmentFromDraft, sendDraft, uploadAttachment, type ComposeFields, type DraftRef, type DriveAttachOutcome } from './drafts';
@@ -765,20 +763,12 @@ export function ComposeSheet({
   );
 }
 
-// ComposeHost lives in the workspace shell. It owns the C shortcut (Email
-// scope) and renders the open message when it is docked. An inline reply is
-// rendered by its conversation (reply.tsx). It registers only that shortcut,
-// so the Email page's own shortcuts keep their handlers.
+// ComposeHost lives in the workspace shell and renders the open message when
+// it is docked. An inline reply is rendered by its conversation (reply.tsx).
+// The unified `c` shortcut is owned by the workspace shell (`shell.create`).
 export function ComposeHost({ userID }: { userID: string }) {
   const session = useCompose((s) => s.session);
   const sending = useCompose((s) => s.sending);
-  const { data: prefs } = useQuery(preferencesQuery(userID));
-  const definitions = useMemo(() => configuredShortcuts(prefs?.shortcuts)
-    .filter(({ id }) => id === 'email.compose'), [prefs?.shortcuts]);
-  const onAction = useCallback((action: ShortcutActionId) => {
-    if (action === 'email.compose') void openCompose();
-  }, []);
-  useShortcuts(onAction, false, definitions);
 
   return (
     <>

@@ -8,15 +8,13 @@ import {
   Mail,
   Paperclip,
   RefreshCw,
-  SquarePen,
   Star,
 } from 'lucide-react';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { preferencesQuery } from '../api/queries';
 import { useMailAccounts } from '../settings/mail';
 import { AccountReconnectHint } from './account-reconnect-hint';
-import { ComposeButton } from './compose/compose-button';
-import { openCompose, openDraft, setComposeAccount, useCompose } from './compose/store';
+import { openDraft, setComposeAccount, useCompose } from './compose/store';
 import { cannotSendReason } from './identities';
 import { PillarBar, PillarBarLead, PillarLayout } from '../shell/pillar-frame';
 import { SidebarSettingsLink } from '../components/ui/sidebar-settings-link';
@@ -877,8 +875,6 @@ export function MailPage({
       sidebarFooter={<SidebarSettingsLink to="/settings/mail" label="Mail settings" testID="mail-settings-link" />}
       sidebar={
         <div className="mail-sidebar" data-testid="mail-sidebar">
-          <ComposeButton />
-
           <MailUnifiedNav
             selected={
               outboxOpen
@@ -1078,13 +1074,6 @@ export function MailPage({
                       className={syncAccount.isPending ? 'mail-sync-button mail-spinning' : 'mail-sync-button'}
                       disabled={syncAccount.isPending || accounts.length === 0}
                       onClick={handleSyncAll}
-                    />
-                    <IconButton
-                      icon={SquarePen}
-                      label="Compose"
-                      shortcut={shortcutBindings['email.compose']}
-                      className="mail-compose-icon"
-                      onClick={() => void openCompose()}
                     />
                   </PillarBar>
                   <MailActiveFilters value={filter} onChange={setFilter} />

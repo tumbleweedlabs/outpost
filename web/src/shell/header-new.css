@@ -1,0 +1,139 @@
+@reference "../styles.css";
+
+/*
+ * Workspace Header Split + New Universal Create button.
+ *
+ * Compact 32px (--control-size) desktop split button on the right side of the
+ * Workspace Header, collapsing its label to + on phones (< 768px) and growing
+ * to 44px on coarse touch pointers via --control-size.
+ */
+@layer components.shell {
+  .header-new-split {
+    @apply inline-flex shrink-0 items-stretch;
+    block-size: var(--control-size);
+    border-radius: 0.375rem;
+  }
+
+  .header-new-primary,
+  .header-new-chevron,
+  .header-new-single {
+    @apply inline-flex items-center justify-center whitespace-nowrap text-sm font-medium;
+    block-size: var(--control-size);
+    background: var(--accent);
+    color: var(--accent-fg);
+    transition: background-color 0.12s, box-shadow 0.12s;
+  }
+
+  .header-new-primary {
+    @apply gap-1.5 px-2.5;
+    border-start-start-radius: 0.375rem;
+    border-end-start-radius: 0.375rem;
+  }
+
+  .header-new-chevron {
+    @apply px-1.5;
+    min-inline-size: 1.75rem;
+    border-start-end-radius: 0.375rem;
+    border-end-end-radius: 0.375rem;
+    border-inline-start: 1px solid color-mix(in oklab, var(--accent-fg) 26%, transparent);
+  }
+
+  .header-new-single {
+    @apply gap-1.5 rounded-md px-2.5;
+  }
+
+  .header-new-primary:not(:disabled):hover,
+  .header-new-chevron:not(:disabled):hover,
+  .header-new-single:not(:disabled):hover,
+  .header-new-chevron[data-popup-open],
+  .header-new-single[data-popup-open] {
+    background: color-mix(in oklab, var(--accent) 88%, var(--accent-fg));
+  }
+
+  .header-new-primary:not(:disabled):active,
+  .header-new-chevron:not(:disabled):active,
+  .header-new-single:not(:disabled):active {
+    background: color-mix(in oklab, var(--accent) 80%, var(--accent-fg));
+  }
+
+  .header-new-primary:disabled,
+  .header-new-chevron:disabled,
+  .header-new-single:disabled {
+    opacity: 0.55;
+    cursor: default;
+  }
+
+  .header-new-primary:focus-visible,
+  .header-new-chevron:focus-visible,
+  .header-new-single:focus-visible {
+    position: relative;
+    z-index: 1;
+  }
+
+  /* Menu popup sizing and item layout. */
+  .menu-popup.header-new-menu {
+    inline-size: 16rem;
+    max-inline-size: calc(100vw - 1rem);
+  }
+
+  .header-new-menu-item {
+    @apply flex items-center gap-2 whitespace-nowrap;
+  }
+
+  .header-new-menu-item > svg {
+    flex: none;
+    color: var(--text-secondary);
+  }
+
+  .header-new-menu-item[data-highlighted] > svg {
+    color: var(--accent-text);
+  }
+
+  .header-new-menu-item-text {
+    @apply flex min-w-0 flex-1 flex-col;
+  }
+
+  .header-new-menu-item-hint {
+    @apply truncate text-xs font-normal;
+    color: var(--text-muted);
+  }
+
+  .header-new-shortcut {
+    margin-inline-start: auto;
+    padding-inline-start: 0.75rem;
+  }
+
+  @media (width < 768px) {
+    .header-new-label {
+      display: none;
+    }
+
+    .header-new-primary {
+      padding-inline: 0.5rem;
+      min-inline-size: var(--control-size);
+    }
+
+    .header-new-single {
+      padding-inline: 0;
+      min-inline-size: var(--control-size);
+    }
+
+    .header-new-single .header-new-chevron-icon {
+      display: none;
+    }
+  }
+
+  @media (pointer: coarse) {
+    .header-new-chevron {
+      min-inline-size: 2rem;
+    }
+  }
+
+  @media (forced-colors: active) {
+    .header-new-primary,
+    .header-new-chevron,
+    .header-new-single {
+      border: 1px solid ButtonText;
+    }
+  }
+}

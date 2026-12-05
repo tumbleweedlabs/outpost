@@ -1,7 +1,7 @@
 import { Menu as BaseMenu } from '@base-ui/react/menu';
 import { skipToken, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link, useRouter } from '@tanstack/react-router';
-import { ChevronLeft, Clock, Download, Ellipsis, HardDrive, FolderInput, FolderPlus, FolderUp, Library, Link2, Plus, Star, Trash2, Upload, X } from 'lucide-react';
+import { ChevronLeft, Clock, Download, Ellipsis, HardDrive, FolderInput, Library, Link2, Star, Trash2, X } from 'lucide-react';
 import { Fragment, useEffect, useId, useRef, useState, type DragEvent, type KeyboardEvent, type ReactNode, type Ref } from 'react';
 import { apiClient } from '../api/client';
 import { APIError, checkResponse, requireData } from '../api/result';
@@ -13,6 +13,7 @@ import { showToast } from '../components/ui/toast';
 
 /** Drive's trash and move toasts share one id, so the newest replaces the last. */
 const driveUndoToast = 'drive-undo';
+import { registerCreateHandlers, useCreateRegistry } from '../shell/create-actions';
 import { PillarLayout } from '../shell/pillar-frame';
 import { pillars } from '../shell/pillars';
 import { useShellState } from '../shell/state';
@@ -20,6 +21,7 @@ import { shortcutBinding } from '../shortcuts/registry';
 import { useShortcuts } from '../shortcuts/use-shortcuts';
 import { downloadItemURL, downloadSelectionURL, useDriveDownload } from './download';
 import { DriveEntries, type DropTarget } from './entries';
+import { DriveFolderDialog } from './folder-picker';
 import { arrowDirections, nearestInDirection } from './list-keys';
 import { DriveLightbox } from './lightbox';
 import { DriveFolderTree } from './folder-tree';
@@ -165,6 +167,8 @@ export function DriveBrowser({ userID, folder, view, file, preview, select: sele
   const title = useRef<HTMLHeadingElement>(null);
   const filePicker = useRef<HTMLInputElement>(null);
   const folderPicker = useRef<HTMLInputElement>(null);
+  const uploadDestinationRef = useRef<{ folder?: string } | null>(null);
+  const [destinationPrompt, setDestinationPrompt] = useState<'files' | 'folder' | 'new-folder'>();
   const queryClient = useQueryClient();
   const [selection, setSelection] = useState<{ location?: string; ids: Set<string>; anchor?: string }>({ ids: new Set() });
   const selected = selection.location === selectionLocation ? selection.ids : new Set<string>();
@@ -649,7 +653,84 @@ export function DriveBrowser({ userID, folder, view, file, preview, select: sele
   const canDownloadFolder = !searchActive && !!folder && crumbs.at(-1)?.id === folder && !currentFolderHidden;
   const canCreate = canWrite && !!showListing && storageDestination;
   const canUpload = canCreate && !!limit;
+  const canUploadAnywhere = canWrite && !!limit;
+  const needsDestination = Boolean(view) || !storageDestination;
   const selectionBar = selectedItems.length > 0 && (!inTrash && !searchActive || selectableSearch);
+
+  function openFilePickerFor(targetFolder?: string) {
+    if (!canUploadAnywhere) return;
+    uploadDestinationRef.current = { folder: targetFolder };
+    filePicker.current?.click();
+  }
+
+  function openFolderPickerFor(targetFolder?: string) {
+    if (!canUploadAnywhere) return;
+    uploadDestinationRef.current = { folder: targetFolder };
+    folderPicker.current?.click();
+  }
+
+  // Register Drive's Universal Create handlers (used by Workspace Header Split + New and `c`).
+  const driveCreateRef = useRef({
+    uploadFiles: () => {},
+    uploadFolder: () => {},
+    newFolder: () => {},
+  });
+  driveCreateRef.current = {
+    uploadFiles: () => {
+      if (!canUploadAnywhere) return;
+      if (canUpload && !needsDestination) openFilePickerFor(folder);
+      else setDestinationPrompt('files');
+    },
+    uploadFolder: () => {
+      if (!canUploadAnywhere) return;
+      if (canUpload && !needsDestination) openFolderPickerFor(folder);
+      else setDestinationPrompt('folder');
+    },
+    newFolder: () => {
+      if (!canWrite || busy) return;
+      if (canCreate && !needsDestination) startNewFolder();
+      else setDestinationPrompt('new-folder');
+    },
+  };
+  useEffect(() => registerCreateHandlers({
+    'drive.upload': () => driveCreateRef.current.uploadFiles(),
+    'drive.uploadFolder': () => driveCreateRef.current.uploadFolder(),
+    'drive.newFolder': () => driveCreateRef.current.newFolder(),
+  }), []);
+
+  useEffect(() => {
+    const uploadDisabled = readOnly || !canWrite || !limit;
+    const writeDisabled = readOnly || !canWrite || busy;
+    const uploadHint = !uploadDisabled && needsDestination ? 'Choose destination folder' : undefined;
+    const folderHint = !writeDisabled && needsDestination ? 'Choose destination folder' : undefined;
+    useCreateRegistry.getState().setPillarAvailability('drive', {
+      'drive.upload': { disabled: uploadDisabled, hint: uploadHint },
+      'drive.uploadFolder': { disabled: uploadDisabled, hint: uploadHint },
+      'drive.newFolder': { disabled: writeDisabled, hint: folderHint },
+    });
+  }, [readOnly, canWrite, limit, busy, needsDestination]);
+  useEffect(() => () => useCreateRegistry.getState().clearPillarAvailability('drive'), []);
+
+  // Cross-Pillar create requests landing on Drive prompt for the destination folder
+  // so browser file-chooser activation runs inside the user's confirm click.
+  const pendingCreate = useCreateRegistry((s) => s.pendingRequest);
+  useEffect(() => {
+    if (!pendingCreate || uploadsLoading) return;
+    if (pendingCreate.action === 'drive.upload') {
+      useCreateRegistry.getState().clearPendingCreate(pendingCreate.id);
+      if (canUploadAnywhere) setDestinationPrompt('files');
+    } else if (pendingCreate.action === 'drive.uploadFolder') {
+      useCreateRegistry.getState().clearPendingCreate(pendingCreate.id);
+      if (canUploadAnywhere) setDestinationPrompt('folder');
+    } else if (pendingCreate.action === 'drive.newFolder') {
+      useCreateRegistry.getState().clearPendingCreate(pendingCreate.id);
+      if (canWrite && !busy) {
+        if (canCreate && !needsDestination) startNewFolder();
+        else setDestinationPrompt('new-folder');
+      }
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [pendingCreate, uploadsLoading, canUploadAnywhere, canWrite, canCreate, busy, needsDestination]);
   function changeSort(nextSort: DriveSort, nextOrder: DriveOrder) {
     setSorting({ location, sort: nextSort, order: nextOrder });
   }
@@ -816,18 +897,6 @@ export function DriveBrowser({ userID, folder, view, file, preview, select: sele
         <bdi>{searchActive ? 'Search results' : label}</bdi>
       </h2>
       {!inShared && searchFilterMenu}
-      {canCreate && !inTrash && !searchActive && <Menu side="bottom" finalFocus={nameEditorFocus}
-        trigger={<MenuTrigger render={<IconButton icon={Plus} label="New" />} />}>
-        <MenuItem className="menu-item" disabled={busy} onClick={startNewFolder}>
-          <FolderPlus size={16} strokeWidth={1.5} aria-hidden="true" />New folder
-        </MenuItem>
-        {canUpload && <MenuItem className="menu-item" onClick={() => filePicker.current?.click()}>
-          <Upload size={16} strokeWidth={1.5} aria-hidden="true" />Upload files
-        </MenuItem>}
-        {canUpload && <MenuItem className="menu-item" onClick={() => folderPicker.current?.click()}>
-          <FolderUp size={16} strokeWidth={1.5} aria-hidden="true" />Upload folder
-        </MenuItem>}
-      </Menu>}
       {!inTrash && !inShared && !searchActive && <Menu side="bottom" label="Folder options"
         trigger={<MenuTrigger render={<IconButton icon={Ellipsis} label="Folder options" />} />}>
         <DriveSortChoices sort={sort} order={order} setSort={changeSort} />
@@ -844,36 +913,6 @@ export function DriveBrowser({ userID, folder, view, file, preview, select: sele
     </div>
   ) : !inShared ? (
     <div className="drive-toolbar" data-mode={inTrash ? 'trash' : searchActive ? 'search' : undefined} role="group" aria-label="Drive controls">
-      {!inTrash && (
-        <div className="drive-create">
-          {canUpload && (
-            <Tip side="bottom" label="Upload files">
-              <button type="button" className="primary-button drive-upload" onClick={() => filePicker.current?.click()}>
-                <Upload size={16} strokeWidth={1.5} aria-hidden="true" />Upload
-              </button>
-            </Tip>
-          )}
-          {canCreate && (
-            <Menu side="bottom" finalFocus={nameEditorFocus} trigger={
-              <Tip side="bottom" label="New folder or upload">
-                <MenuTrigger className="secondary-button drive-new">
-                  <Plus size={16} strokeWidth={1.5} aria-hidden="true" />New
-                </MenuTrigger>
-              </Tip>
-            }>
-              <MenuItem className="menu-item" disabled={busy} onClick={startNewFolder}>
-                <FolderPlus size={16} strokeWidth={1.5} aria-hidden="true" />Folder
-              </MenuItem>
-              {canUpload && <MenuItem className="menu-item" onClick={() => filePicker.current?.click()}>
-                <Upload size={16} strokeWidth={1.5} aria-hidden="true" />Upload files
-              </MenuItem>}
-              {canUpload && <MenuItem className="menu-item" onClick={() => folderPicker.current?.click()}>
-                <FolderUp size={16} strokeWidth={1.5} aria-hidden="true" />Upload folder
-              </MenuItem>}
-            </Menu>
-          )}
-        </div>
-      )}
       <div className="drive-toolbar-end">
         {!inTrash && !searchActive && layout === 'grid' && <DriveSortMenu sort={sort} order={order} setSort={changeSort} />}
         {!inTrash && (
@@ -921,6 +960,49 @@ export function DriveBrowser({ userID, folder, view, file, preview, select: sele
       bar={driveBar}
       selectionBar={driveSelectionBar}
     >
+      {canUploadAnywhere && <>
+        <input ref={filePicker} type="file" multiple hidden aria-label="Files to upload" onChange={(event) => {
+          const explicit = uploadDestinationRef.current;
+          uploadDestinationRef.current = null;
+          const destination = explicit ? explicit.folder : (!view ? folder : undefined);
+          enqueue(pickedUploads(event.currentTarget.files), destination);
+          event.currentTarget.value = '';
+        }} />
+        <input ref={folderPicker} type="file" webkitdirectory="" hidden aria-label="Folder to upload" onChange={(event) => {
+          const explicit = uploadDestinationRef.current;
+          uploadDestinationRef.current = null;
+          const destination = explicit ? explicit.folder : (!view ? folder : undefined);
+          enqueue(pickedUploads(event.currentTarget.files), destination);
+          event.currentTarget.value = '';
+        }} />
+      </>}
+      {destinationPrompt && (
+        <DriveFolderDialog
+          userID={userID}
+          title={
+            destinationPrompt === 'files'
+              ? 'Upload files to folder'
+              : destinationPrompt === 'folder'
+                ? 'Upload folder to…'
+                : 'New folder location'
+          }
+          confirmLabel={
+            destinationPrompt === 'files'
+              ? 'Choose files…'
+              : destinationPrompt === 'folder'
+                ? 'Choose folder…'
+                : 'Continue'
+          }
+          testID="drive-upload-destination-dialog"
+          close={() => setDestinationPrompt(undefined)}
+          submit={(chosenFolder) => {
+            if (destinationPrompt === 'files') openFilePickerFor(chosenFolder);
+            else if (destinationPrompt === 'folder') openFolderPickerFor(chosenFolder);
+            else open({ kind: 'new-folder', parent: chosenFolder });
+            return Promise.resolve();
+          }}
+        />
+      )}
       {inTrash && !canDelete ? <DriveTrash userID={userID} title={title} readOnly /> : editingMarkdown ? (
         <NoteEditorPane key={editingMarkdown} userID={userID} itemID={editingMarkdown} surface="drive" backFolder={folder} />
       ) : <section className="work-surface drive-browser" aria-labelledby="drive-folder-title"
@@ -930,16 +1012,6 @@ export function DriveBrowser({ userID, folder, view, file, preview, select: sele
             <bdi>{searchActive ? 'Search results' : label}</bdi>
           </h2>
         ))}
-        {canUpload && !inTrash && <>
-          <input ref={filePicker} type="file" multiple hidden aria-label="Files to upload" onChange={(event) => {
-            enqueue(pickedUploads(event.currentTarget.files), folder);
-            event.currentTarget.value = '';
-          }} />
-          <input ref={folderPicker} type="file" webkitdirectory="" hidden aria-label="Folder to upload" onChange={(event) => {
-            enqueue(pickedUploads(event.currentTarget.files), folder);
-            event.currentTarget.value = '';
-          }} />
-        </>}
         {previewFileID && !previewItem && (previewQuery.isPending || isIndexing(previewQuery.error)
           ? <p>Opening file…</p>
           : <p role="status">Could not open this file.</p>)}
