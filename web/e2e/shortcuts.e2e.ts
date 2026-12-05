@@ -436,7 +436,7 @@ test.describe('contextual ? shortcuts card', () => {
     await post(context, origin, '/auth/setup', admin);
 
     await page.goto('/contacts');
-    await expect(page.getByRole('heading', { name: 'Contacts' })).toBeVisible();
+    await expect(page.getByRole('region', { name: 'Contact list' })).toBeVisible();
 
     // Desktop rail ? button is omitted on phones.
     await expect(page.getByTestId('rail-shortcuts')).toBeHidden();

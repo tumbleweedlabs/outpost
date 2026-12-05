@@ -139,6 +139,10 @@ test.describe('Drive sidebar folder tree', () => {
     await writeFile(join(rootDir, 'Files', 'Reports', 'Notes.md'), '# Notes');
 
     await post(context, origin, '/auth/login', { identifier: admin.email, password: admin.password });
+    await expect.poll(async () => {
+      const recent = await context.request.get(origin + '/api/v1/drive/items', { params: { view: 'recent' } });
+      return recent.ok() ? ((await recent.json()) as { items: { name: string }[] }).items.map(({ name }) => name) : [];
+    }).toContain('Notes.md');
     await page.goto('/drive');
 
     const tree = page.getByTestId('drive-folder-tree');

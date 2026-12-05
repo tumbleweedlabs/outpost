@@ -118,7 +118,7 @@ test('edits Calendar alarms and links recurring toasts and desktop notifications
   await expect(desktopSwitch).toBeChecked();
   expect(await notificationCounts(page)).toEqual({ prompts: 1, alerts: [] });
   await expect(reminderTray).toBeHidden();
-  await page.getByRole('link', { name: 'Calendar', exact: true }).click();
+  await page.getByRole('navigation', { name: 'Workspace' }).getByRole('link', { name: 'Calendar', exact: true }).click();
   // Advance to the next reminder while the Workspace stays open.
   await advanceToReminder(page, 86_400_000);
   await expect(reminderTray.getByRole('link', { name: series.summary })).toBeVisible();

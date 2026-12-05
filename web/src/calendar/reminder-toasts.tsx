@@ -83,7 +83,7 @@ function writeReminderState(key: string, state: Map<string, ReminderState>) {
 }
 
 function reminderBlocked() {
-  return document.querySelector('dialog:modal, .calendar-editor') !== null;
+  return document.querySelector('dialog:modal, dialog[open][data-draft-editor], .calendar-editor') !== null;
 }
 
 export function CalendarReminderToasts({ userID, timezone, desktop }: {
