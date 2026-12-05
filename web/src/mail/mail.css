@@ -730,18 +730,14 @@
       display: none;
     }
 
-    /* The list has its own search, so the top row's goes. */
-    :root:has(.mail-surface[data-mail-screen="list"]) .rail-search {
+    /* The list has its own search, so the Workspace Header's goes. */
+    :root:has(.mail-surface[data-mail-screen="list"]) .workspace-header-search > * {
       display: none;
     }
 
-    /* A message gets the whole screen: no tab bar, no top row. */
-    :root:has(.mail-surface[data-mail-screen="message"]) :is(.rail-brand, .rail-search, .rail-account, .rail-pillars) {
+    /* A message gets the whole screen: no tab bar, no Workspace Header. */
+    :root:has(.mail-surface[data-mail-screen="message"]) :is(.workspace-header, .rail-pillars) {
       display: none;
-    }
-
-    :root:has(.mail-surface[data-mail-screen="message"]) .workspace-main {
-      border-block-start: 0;
     }
 
     /* The action bar meets the bottom edge, where the tab bar was. */

@@ -14,8 +14,9 @@
   }
   /* The list stays in view while a tall section scrolls the page. */
   .section-layout-nav-list {
-    @apply sticky top-3 grid content-start gap-4 overflow-y-auto;
-    max-block-size: calc(100dvh - 1.5rem);
+    @apply sticky grid content-start gap-4 overflow-y-auto;
+    inset-block-start: calc(var(--workspace-sticky-top) + 0.75rem);
+    max-block-size: calc(100dvh - var(--workspace-sticky-top) - 1.5rem);
     overscroll-behavior: contain;
   }
   .section-layout-group ul { @apply grid gap-0.5; }

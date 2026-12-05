@@ -1,7 +1,7 @@
 import { mkdir, readFile, readdir, rename, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { Locator, Page } from '@playwright/test';
-import { admin, driveMenuItem, expect, post, previewPDF, test } from './instance';
+import { admin, driveMenuItem, expect, openUserMenu, post, previewPDF, test } from './instance';
 import type { components } from '../src/api/schema';
 
 test.describe('Drive downloads', () => {
@@ -379,6 +379,12 @@ test.describe('Drive', () => {
   test('browses, previews and returns to the row with only the keyboard', async ({ page, context, origin, dataDir }) => {
     await writeFile(join(dataDir, 'storage', 'users', 'drive-smoke', 'Files', 'Reports', 'tool.go'), 'package main\n\nfunc main() {}\n');
     await post(context, origin, '/auth/login', { identifier: admin.email, password: admin.password });
+    // The Instance indexes a file written straight to disk a moment after it lands. Wait for
+    // that, so the folder opens with the file already in it.
+    await expect.poll(async () => {
+      const recent = await context.request.get(origin + '/api/v1/drive/items', { params: { view: 'recent' } });
+      return recent.ok() ? ((await recent.json()) as { items: { name: string }[] }).items.map(({ name }) => name) : [];
+    }).toContain('tool.go');
     await page.setViewportSize({ width: 1440, height: 900 });
     await page.goto('/drive');
     // Opening a folder from the keyboard moves focus to its title, which keeps a visible ring.
@@ -1223,6 +1229,8 @@ test.describe('Drive', () => {
     await page.keyboard.press('Escape');
     await expect(page.getByRole('button', { name: 'More', exact: true })).toBeFocused();
     await (await driveMenuItem(page, 'More', 'Copy to…')).click();
+    // The dialog takes focus as it opens; a key pressed before that lands on Cancel.
+    await expect(picker.getByRole('button', { name: 'Cancel' })).toBeFocused();
     await picker.getByRole('button', { name: 'Archive', exact: true }).focus();
     await page.keyboard.press('Enter');
     const confirm = picker.getByRole('button', { name: 'Copy here' });
@@ -1370,8 +1378,7 @@ test.describe('Drive', () => {
     });
     await hiddenFolder.dispatchEvent('drop', { dataTransfer: rejectedDrop });
     await expect(page.getByRole('complementary', { name: 'Activity and uploads' })).toHaveCount(0);
-    await page.getByTestId('profile-menu').click();
-    await page.getByRole('menuitem', { name: 'Activity & uploads' }).click();
+    await (await openUserMenu(page)).getByRole('menuitem', { name: 'Activity & uploads' }).click();
     await expect(page.getByText('No upload activity.', { exact: true })).toBeVisible();
     await page.getByRole('button', { name: 'Activity & Uploads', exact: true }).click();
     await expect(page.getByRole('complementary', { name: 'Activity and uploads' })).toHaveCount(0);

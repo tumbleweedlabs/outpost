@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Outlet, useLocation, useNavigate } from '@tanstack/react-router';
-import { CalendarDays, Keyboard, PanelLeft, PanelLeftClose, Settings, Shield, WifiOff } from 'lucide-react';
+import { CalendarDays, Keyboard, PanelLeft, Pin, Settings, Shield, WifiOff } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef } from 'react';
 import { forgetHiddenNotices } from '../admin/hidden-notices';
 import { AdminNotices } from '../admin/notices';
@@ -25,8 +25,9 @@ import { CommandPalette, ShortcutGuide, type PaletteEntry } from './overlays';
 import { settingsControls, settingsSearchText, settingsSection, settingsSections } from '../settings/sections';
 import { pillars } from './pillars';
 import { Rail } from './rail';
-import { ShellShortcutActions } from './shortcut-actions';
+import { ShellShortcutActions, ShellShortcuts } from './shortcut-actions';
 import { useShellState } from './state';
+import { WorkspaceHeader } from './workspace-header';
 import type { components } from '../api/schema';
 import { sendPendingDeletes } from '../calendar/pending-deletes';
 
@@ -88,7 +89,7 @@ function WorkspaceChrome({ user }: { user: User }) {
     switch (action) {
       case 'palette.open': setOverlay('palette'); break;
       case 'shell.cheatSheet': setOverlay('shortcuts'); break;
-      case 'shell.toggleRail': toggleRail(path); break;
+      case 'shell.toggleRail': toggleRail(); break;
       case 'shell.toggleSidebar': if (currentPillar) setSidebarOpen(!sidebarOpen); break;
       case 'shell.focusFilter':
         if (currentPillar) {
@@ -99,7 +100,7 @@ function WorkspaceChrome({ user }: { user: User }) {
         break;
       case 'nav.settings': void navigate({ to: '/settings' }); break;
     }
-  }, [currentPillar, navigate, path, setOverlay, setSidebarOpen, sidebarOpen, toggleRail]);
+  }, [currentPillar, navigate, setOverlay, setSidebarOpen, sidebarOpen, toggleRail]);
   const shellShortcuts = useMemo(() => shortcuts.filter(({ scope }) => scope !== 'Drive' && scope !== 'Calendar'), [shortcuts]);
   // Calendar shares one matcher with the shell so chords like G D take
   // precedence over a single D when the prefix is active.
@@ -165,7 +166,7 @@ function WorkspaceChrome({ user }: { user: User }) {
     });
   }
   entries.push(
-    { id: 'rail', label: 'Toggle navigation rail', icon: PanelLeftClose, kind: 'command', binding: shortcutBinding('shell.toggleRail', shortcuts), run: () => toggleRail(path) },
+    { id: 'rail', label: 'Toggle navigation rail', icon: Pin, kind: 'command', binding: shortcutBinding('shell.toggleRail', shortcuts), run: () => toggleRail() },
     { id: 'shortcuts', label: 'Keyboard shortcuts', icon: Keyboard, kind: 'command', binding: shortcutBinding('shell.cheatSheet', shortcuts), run: () => setOverlay('shortcuts') },
   );
 
@@ -174,22 +175,25 @@ function WorkspaceChrome({ user }: { user: User }) {
       <DriveUploads userID={user.id}>
         <div className="workspace" data-testid="workspace-shell">
           <a className="skip-link" href="#workspace-main">Skip to main content</a>
-          <Rail userID={user.id} path={path} shortcuts={shortcuts} userName={user.display_name || user.username} email={user.email} isAdmin={user.is_admin}
-            signingOut={signOut.isPending} signOut={() => signOut.mutate()} />
-          <form ref={signOutForm} method="post" action="/api/v1/auth/logout" hidden />
-          <main id="workspace-main" className="workspace-main" tabIndex={-1}>
-            {user.is_admin && <AdminNotices userID={user.id} />}
-            <WorkspaceStorageNotice userID={user.id} />
-            {user.is_admin && <AdminStorageNotice userID={user.id} />}
+          <ShellShortcuts.Provider value={shortcuts}>
             <ShellShortcutActions.Provider value={onAction}>
-              <Outlet />
+              <WorkspaceHeader user={user} path={path} pillar={currentPillar} shortcuts={shortcuts}
+                signingOut={signOut.isPending} signOut={() => signOut.mutate()} />
+              <Rail shortcuts={shortcuts} />
+              <form ref={signOutForm} method="post" action="/api/v1/auth/logout" hidden />
+              <main id="workspace-main" className="workspace-main" tabIndex={-1}>
+                {user.is_admin && <AdminNotices userID={user.id} />}
+                <WorkspaceStorageNotice userID={user.id} />
+                {user.is_admin && <AdminStorageNotice userID={user.id} />}
+                <Outlet />
+                {signOut.error && <p className="connection-notice" role="alert">{signOut.error.message}</p>}
+                {today.error && <p className="connection-notice" role="alert">{today.error.message}</p>}
+                <div role="status" className="connection-notice" data-testid="connection-status">
+                  {status === 'reconnecting' && <><WifiOff size={15} aria-hidden="true" /> Reconnecting…</>}
+                </div>
+              </main>
             </ShellShortcutActions.Provider>
-            {signOut.error && <p className="connection-notice" role="alert">{signOut.error.message}</p>}
-            {today.error && <p className="connection-notice" role="alert">{today.error.message}</p>}
-            <div role="status" className="connection-notice" data-testid="connection-status">
-              {status === 'reconnecting' && <><WifiOff size={15} aria-hidden="true" /> Reconnecting…</>}
-            </div>
-          </main>
+          </ShellShortcuts.Provider>
           <MailDockedComposerMount userID={user.id} />
           {capabilities?.features.mail && <MailLiveHost userID={user.id} />}
           {capabilities?.features.calendar && prefs && <CalendarReminderToasts userID={user.id}
