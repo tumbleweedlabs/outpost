@@ -45,7 +45,7 @@
   }
   @media (width < 768px) {
     :root { --tray-strip-size: 2.75rem; }
-    :root:has(.upload-tray) .workspace-main { padding-block-end: var(--tray-strip-size); }
+    :root:has(.upload-tray) { --upload-tray-offset: var(--tray-strip-size); }
     .upload-tray {
       inset-inline: 0;
       inset-block-end: var(--tab-bar-size);

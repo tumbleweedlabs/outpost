@@ -8,7 +8,7 @@
       /* The shell's flex: 1 has a zero basis, which would size the frame to
          its content and let a long list grow the page instead of scrolling. */
       flex: none;
-      block-size: calc(100dvh - 3.75rem - var(--workspace-header-size));
+      block-size: calc(100dvh - var(--workspace-header-size) - var(--upload-tray-offset));
       min-block-size: 24rem;
     }
 

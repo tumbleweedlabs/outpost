@@ -1,6 +1,7 @@
 import { CircleAlert, Clock, Loader2, Send } from 'lucide-react';
 import { useQueryClient } from '@tanstack/react-query';
 import { useState, type ReactNode } from 'react';
+import { PillarBar } from '../../shell/pillar-frame';
 import {
   discardOutboxEntry, outboxKey, retrySend, sendNow, undoAndReopen, useOutbox, type OutboxEntry,
 } from './outbox';
@@ -97,18 +98,19 @@ function OutboxRow({ userID, entry }: { userID: string; entry: OutboxEntry }) {
 
 // The Outbox fills the work surface with the messages still waiting to
 // leave. A failed one stays here until the User retries, edits or discards it.
-export function OutboxView({ userID, search, mailboxes }: { userID: string; search?: ReactNode; mailboxes?: ReactNode }) {
+export function OutboxView({ userID, search, mailboxes, lead }: { userID: string; search?: ReactNode; mailboxes?: ReactNode; lead?: ReactNode }) {
   const entries = useOutbox(userID).data ?? [];
   return (
     <section className="mail-list-pane outbox-pane" aria-label="Outbox" data-testid="mail-outbox">
-      <header className="mail-list-header">
+      <PillarBar className="mail-list-header">
+        {lead}
         {mailboxes}
         <div className="mail-list-title">
           <h2>Outbox</h2>
           <span className="mail-list-count">{entries.length}</span>
         </div>
         {search && <div className="mail-list-search-slot">{search}</div>}
-      </header>
+      </PillarBar>
       <div className="outbox-scroll">
         {entries.length === 0 ? (
           <div className="mail-list-empty">

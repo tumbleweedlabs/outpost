@@ -53,12 +53,28 @@
        scrolls: what sticks below it starts here. Zero on a phone, where the
        header scrolls away with the page. */
     --workspace-sticky-top: var(--workspace-header-size);
+    /* Shared compact control height (32px desktop; 44px on coarse touch pointers). */
+    --control-size: 2rem;
+    /* Shared aligned Pillar bar height (~44px desktop; grows on coarse pointers). */
+    --pillar-bar-size: 2.75rem;
+    /* Bottom room reserved for the Activity pill only while it is mounted. */
+    --upload-tray-offset: 0px;
   }
+  :root:has(.upload-tray) { --upload-tray-offset: 3.75rem; }
   /* Focus and in-page links land below the header, never under it. */
   :root:has(.workspace-header) { scroll-padding-block-start: var(--workspace-sticky-top); }
 
   @media (width < 768px) {
     :root { --workspace-sticky-top: 0px; }
+  }
+
+  /* Touch hit targets follow the pointer capability, not screen width, so a
+     touch screen keeps 44px targets even at desktop width. */
+  @media (pointer: coarse) {
+    :root {
+      --control-size: 2.75rem;
+      --pillar-bar-size: 3.25rem;
+    }
   }
 }
 
@@ -87,7 +103,9 @@
   .brand-label { @apply text-[0.9375rem] font-semibold tracking-tight; }
 
   .icon-button {
-    @apply inline-grid size-8 shrink-0 place-items-center rounded-md;
+    @apply inline-grid shrink-0 place-items-center rounded-md;
+    min-inline-size: var(--control-size);
+    min-block-size: var(--control-size);
     color: var(--text-secondary);
   }
   .icon-button:hover { background: var(--bg-hover); color: var(--text-primary); }
@@ -97,16 +115,16 @@
     display: flex;
     min-inline-size: 0;
     flex-direction: column;
+    padding-block-end: var(--upload-tray-offset);
   }
-  /* Room for the Activity pill, only while it shows (drive.css). */
-  :root:has(.upload-tray) .workspace-main { padding-block-end: 3.75rem; }
 
   .workspace-heading {
-    @apply flex min-h-14 shrink-0 items-center gap-3 px-4;
+    @apply flex shrink-0 items-center gap-3 px-4;
+    min-block-size: var(--pillar-bar-size);
     border-block-end: 1px solid var(--border-hairline);
   }
 
-  .workspace-heading h1 { @apply text-[0.975rem] font-semibold tracking-tight; }
+  .workspace-heading h1 { @apply text-[0.9375rem] font-semibold tracking-tight; }
   .heading-divider { block-size: 1rem; border-inline-start: 1px solid var(--border-hairline); }
   .pillar-frame { @apply flex min-h-0 flex-1 flex-col; }
   .pillar-panes {
@@ -117,16 +135,17 @@
 
   .pillar-panes[data-sidebar="closed"] { grid-template-columns: minmax(0, 1fr); }
   .pillar-sidebar {
-    @apply space-y-4 p-3;
+    @apply flex flex-col gap-4 p-3;
     min-inline-size: 0;
     background: var(--bg-sidebar);
     border-inline-end: 1px solid var(--border-hairline);
   }
 
   .filter-field {
-    @apply flex min-h-9 items-center gap-2 rounded-md px-2.5;
+    @apply flex items-center gap-2 rounded-md px-2.5;
+    min-block-size: var(--control-size);
     background: var(--bg-canvas);
-    border: 1px solid var(--text-muted);
+    border: 1px solid var(--border-hairline);
     color: var(--text-muted);
   }
 
@@ -168,10 +187,15 @@
   .empty-state p { color: var(--text-muted); }
 
   .secondary-button {
-    @apply min-h-9 rounded-md px-2.5;
+    @apply inline-flex items-center justify-center gap-1.5 rounded-md px-2.5 py-1 text-sm font-medium;
+    min-block-size: var(--control-size);
     background: var(--bg-elevated);
-    border: 1px solid var(--text-muted);
+    border: 1px solid var(--border-hairline);
     color: var(--text-primary);
+  }
+  .secondary-button:not(:disabled):hover {
+    background: var(--bg-hover);
+    border-color: var(--border-strong);
   }
   .inline-error { @apply mt-3; color: var(--status-err); }
   .connection-notice:not(:empty) {
@@ -264,7 +288,10 @@
   }
   .menu-account > * { @apply truncate; }
   .menu-account span { @apply text-xs; color: var(--text-muted); }
-  .menu-item { @apply flex min-h-9 cursor-pointer items-center gap-2 rounded-md px-2; }
+  .menu-item {
+    @apply flex cursor-pointer items-center gap-2 rounded-md px-2;
+    min-block-size: var(--control-size);
+  }
   .menu-item[data-disabled] { cursor: default; opacity: .55; }
   .menu-item[data-tone="danger"] { color: var(--status-err); }
   .menu-check { display: inline-grid; place-items: center; inline-size: 1rem; flex: none; }
@@ -307,15 +334,14 @@
   }
   .account-field > :is(input, select, textarea):disabled { background: var(--bg-subtle); color: var(--text-secondary); }
   .account-field > :is(input, select, textarea)[aria-invalid="true"] { border-color: var(--status-err); }
-  .password-field { @apply relative grid justify-items-start gap-1; }
-  .password-field .account-field { inline-size: 100%; }
   .check-field { @apply flex items-start gap-2; }
   .check-field input { @apply mt-1; accent-color: var(--accent); }
   .account-actions { @apply flex flex-wrap items-center gap-2; }
   search .account-actions { align-items: end; }
   .account-actions .account-field { flex: 1 1 13rem; }
   .primary-button, .secondary-button.provider-button {
-    @apply inline-flex min-h-10 w-fit items-center justify-center rounded-md px-3 py-2 text-center font-medium;
+    @apply inline-flex w-fit items-center justify-center gap-1.5 rounded-md px-3 py-1 text-center text-sm font-medium;
+    min-block-size: var(--control-size);
   }
   .primary-button { background: var(--accent); color: var(--accent-fg); }
   /* A destructive confirm (delete, remove) is red wherever it appears. */

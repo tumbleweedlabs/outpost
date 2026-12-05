@@ -80,17 +80,6 @@
   }
 
   /* Email pillar frame and sidebar. */
-  [data-pillar="mail"] .pillar-panes {
-    grid-template-rows: minmax(0, 1fr);
-    min-block-size: 0;
-  }
-
-  [data-pillar="mail"] .pillar-sidebar {
-    @apply flex flex-col;
-    overflow-y: auto;
-    overscroll-behavior: contain;
-  }
-
   .mail-sidebar {
     @apply flex min-h-0 flex-1 flex-col gap-4;
   }
@@ -203,25 +192,9 @@
     color: var(--text-muted);
   }
 
-  .mail-sidebar-footer {
-    margin-block-start: auto;
-    padding-block-start: 0.75rem;
-    border-block-start: 1px solid var(--border-hairline);
-  }
-
-  .mail-settings-link {
-    @apply flex min-h-9 items-center gap-2 rounded-md px-2 text-sm font-medium;
-    color: var(--text-secondary);
-  }
-
-  .mail-settings-link:hover {
-    background: var(--bg-hover);
-    color: var(--text-primary);
-  }
-
   /* Main work surface. */
   .mail-surface {
-    @apply flex min-h-0 min-w-0 flex-1 flex-col;
+    @apply relative flex min-h-0 min-w-0 flex-1 flex-col;
     overflow: clip;
   }
 
@@ -231,15 +204,7 @@
   }
 
   .mail-list-header {
-    @apply flex min-h-12 shrink-0 items-center justify-between gap-1.5 px-3.5 py-2;
-    border-block-end: 1px solid var(--border-hairline);
-  }
-
-  /* The list's top row is one line: the folder's name and unread count, the
-     search, Filter, layout and sync. Clicking into the search widens it over
-     the name, layout and sync; it stays wide while it holds a query. */
-  .mail-list-header .ui-icon-button:not(.mail-layout-option) {
-    @apply min-h-7 min-w-7 px-1;
+    @apply justify-between gap-1.5 px-3.5 py-0;
   }
 
   /* Drafts, Scheduled and Outbox keep their name, with the search at the end. */
@@ -420,8 +385,7 @@
   }
 
   .mail-reader-toolbar {
-    @apply flex min-h-12 shrink-0 items-center justify-between gap-2 px-4 py-2;
-    border-block-end: 1px solid var(--border-hairline);
+    @apply justify-between gap-2 px-4 py-0;
   }
 
   /* Reply, Reply all and Forward on each message. Reply shows its name. */
@@ -684,17 +648,32 @@
       position: relative;
     }
 
-    .mail-list-header .mail-row-check.mail-select-all {
+    .mail-list-header:not(:has(> .pillar-bar-lead)) .mail-row-check.mail-select-all {
       position: absolute;
       inset-block: 0;
       inset-inline-start: 0;
       padding-inline-start: 0.625rem;
     }
 
-    .mail-list-header:not([data-searching]) .mail-list-title {
+    .mail-list-header:has(> .pillar-bar-lead) {
+      padding-inline-start: 0.5rem;
+    }
+
+    .mail-list-header:has(> .pillar-bar-lead) .mail-row-check.mail-select-all {
+      position: static;
+      min-inline-size: auto;
+      padding-inline-start: 0;
+    }
+
+    .mail-list-header:not([data-searching]):not(:has(> .pillar-bar-lead)) .mail-list-title {
       flex: none;
       max-inline-size: 45%;
       padding-inline-start: 1.375rem;
+    }
+
+    .mail-list-header:has(> .pillar-bar-lead) .mail-list-title {
+      flex: 0 1 auto;
+      padding-inline-start: 0;
     }
 
     .mail-list-header[data-searching]:not([data-selecting]) .mail-select-all,
@@ -710,9 +689,10 @@
       max-inline-size: calc(100% - 1rem);
     }
 
-    /* One screen at a time: the mailboxes, the list, or a message. The
-       list's header names the folder, so the page heading goes. */
-    [data-pillar="mail"] .workspace-heading {
+    /* One screen at a time: the mailboxes, the list, or a message. */
+    [data-pillar="mail"] .pillar-sidebar-bar :is(.pillar-sidebar-toggle, .heading-divider),
+    .mail-reader-toolbar-empty,
+    .mail-empty-bar {
       display: none;
     }
 
@@ -751,6 +731,9 @@
        bottom where a thumb reaches them, the message between. */
     .mail-reader-toolbar {
       display: contents;
+      block-size: auto;
+      min-block-size: 0;
+      border-block-end: 0;
     }
 
     .mail-back-button {
@@ -813,10 +796,6 @@
     /* No room for the count beside Mailboxes and the buttons. */
     .mail-list-header .mail-list-count {
       display: none;
-    }
-
-    .mail-list-header .ui-icon-button:not(.mail-layout-option) {
-      @apply min-h-11 min-w-11;
     }
 
     .mail-list-header:not([data-selecting]) .mail-select-all,
