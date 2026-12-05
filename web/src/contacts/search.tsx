@@ -171,7 +171,7 @@ export function ContactSearch({ userID, activeBook, draft, setDraft, books, more
               placeholder={placeholder}
               autoComplete="off" autoCorrect="off" autoCapitalize="none" spellCheck={false}
               onChange={(event) => setDraft(event.currentTarget.value)} />
-            {draft && <IconButton icon={X} label="Clear search" size={15} className="contacts-search-clear" onClick={() => {
+            {draft && <IconButton icon={X} label="Clear search" size={14} className="contacts-search-clear" onClick={() => {
               clear();
               document.getElementById('pillar-filter')?.focus();
             }} />}
