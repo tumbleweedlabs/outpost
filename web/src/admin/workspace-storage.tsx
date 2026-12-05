@@ -1,6 +1,6 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useId, useRef, useState } from 'react';
-import { ActionError, Field, submit, SubmitButton, useAction, value } from '../account/controls';
+import { ActionError, Field, SecretField, submit, SubmitButton, useAction, value } from '../account/controls';
 import { useStepUp } from '../account/step-up';
 import { apiClient } from '../api/client';
 import { APIError, requireData } from '../api/result';
@@ -296,10 +296,10 @@ function WorkspaceStorageForm({ userID, storage, saved, clearSaved, onSaved }: {
                   ? 'Leave blank to keep the saved access key ID when endpoint and bucket are unchanged.'
                   : 'Required for authenticating to S3.'}
               />
-              <Field
+              <SecretField
                 label="Secret access key (applicationKey)"
                 name="s3_secret_access_key"
-                type="password"
+                reveal="secret access key"
                 required={!storage.s3?.secret_access_key_set}
                 disabled={action.pending}
                 autoComplete="off"
