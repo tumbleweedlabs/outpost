@@ -5,7 +5,7 @@
  */
 import { useParams } from '@tanstack/react-router';
 import {
-  Archive, Bell, CalendarDays, Clock, Inbox, Keyboard, MessageSquare, PanelRight, Reply, ReplyAll, Square, Trash2,
+  Archive, Bell, CalendarDays, Clock, Columns2, Inbox, Keyboard, List, MessageSquare, PanelRight, Reply, ReplyAll, Rows2, Square, Trash2,
 } from 'lucide-react';
 import { useRef, useState } from 'react';
 import { ConfirmDialog } from './confirm-dialog';
@@ -16,7 +16,9 @@ import { Popover } from './popover';
 import { RelativeTime } from './relative-time';
 import { SectionLayout, type SectionGroup } from './section-layout';
 import { Sheet } from './sheet';
+import { SidebarSettingsLink } from './sidebar-settings-link';
 import { showToast } from './toast';
+import { PillarBar, PillarSelectionBar, PillarViewSwitcher } from '../../shell/pillar-frame';
 
 const groups: SectionGroup[] = [
   {
@@ -140,6 +142,8 @@ function SheetDemo() {
 
 function ButtonsDemo() {
   const [last, setLast] = useState('');
+  const [view, setView] = useState<'list' | 'split' | 'rows'>('split');
+  const [selecting, setSelecting] = useState(false);
   return (
     <div className="grid gap-4">
       <div className="flex" data-testid="kit-toolbar-row">
@@ -153,6 +157,41 @@ function ButtonsDemo() {
       <div className="flex items-center gap-2">
         <IconButton icon={Square} label="Select" shortcut="g e" onClick={() => setLast('Select')} />
         <span>Search: <KeyChips binding="mod+k" /></span>
+      </div>
+      <div className="flex flex-wrap items-center gap-2" data-testid="kit-compact-buttons">
+        <button type="button" className="primary-button" onClick={() => setLast('Primary')}>Primary</button>
+        <button type="button" className="secondary-button" onClick={() => setSelecting((v) => !v)}>
+          {selecting ? 'Exit selection' : 'Toggle selection'}
+        </button>
+      </div>
+      <div className="relative rounded-md border border-[var(--border-hairline)]" data-testid="kit-pillar-bar-demo">
+        <PillarBar selecting={selecting} data-testid="kit-pillar-bar">
+          {selecting ? (
+            <PillarSelectionBar count={2} onClear={() => setSelecting(false)} testID="kit-selection-bar">
+              <IconButton icon={Archive} label="Archive selected" onClick={() => setLast('Archive selected')} />
+            </PillarSelectionBar>
+          ) : (
+            <>
+              <span className="pillar-bar-title">Sample bar</span>
+              <div className="pillar-bar-actions">
+                <PillarViewSwitcher
+                  label="Sample view"
+                  mode="icons"
+                  value={view}
+                  onChange={(next) => { setView(next); setLast(next); }}
+                  options={[
+                    { id: 'split', label: 'Right split', icon: Columns2 },
+                    { id: 'rows', label: 'Bottom split', icon: Rows2 },
+                    { id: 'list', label: 'Full list', icon: List },
+                  ]}
+                />
+              </div>
+            </>
+          )}
+        </PillarBar>
+      </div>
+      <div className="max-w-56" data-testid="kit-sidebar-footer">
+        <SidebarSettingsLink to="/settings/mail" label="Mail settings" testID="kit-settings-link" />
       </div>
       <p role="status">{last}</p>
     </div>

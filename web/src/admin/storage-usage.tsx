@@ -1,6 +1,5 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
-import { TriangleAlert } from 'lucide-react';
 import { useId, useState } from 'react';
 import { ActionError, submit, SubmitButton, useAction, value } from '../account/controls';
 import { useStepUp } from '../account/step-up';
@@ -20,34 +19,17 @@ const userURL = '/api/v1/admin/users/{id}/storage/usage' as const;
 
 type UserUsage = components['schemas']['AdminStorageUsage'];
 
-function useInstanceUsage(userID: string) {
+export function useInstanceUsage(userID: string, enabled = true) {
   return useQuery({
     queryKey: ['admin', 'storage-usage', 'instance', userID],
+    enabled,
     queryFn: async ({ signal }) => requireData(await apiClient.GET(instanceURL, { signal })),
     refetchInterval: 5_000,
   });
 }
 
-function warningCounts(warning: number, exceeded: number) {
+export function warningCounts(warning: number, exceeded: number) {
   return [warning > 0 && (warning + ' approaching'), exceeded > 0 && (exceeded + ' reached')].filter(Boolean).join(' · ');
-}
-
-export function AdminStorageNotice({ userID }: { userID: string }) {
-  const { data } = useInstanceUsage(userID);
-  const warnings = data && warningCounts(data.warning_workspaces, data.exceeded_workspaces);
-  return (
-    <div role="status" className={warnings ? 'shell-notice' : 'sr-only'} data-testid="admin-storage-notice">
-      {warnings && (
-        <>
-          <TriangleAlert size={18} aria-hidden="true" />
-          <div>
-            <p>Workspace storage thresholds · {warnings}</p>
-            <Link to="/admin/storage" className="text-button">Review Instance storage</Link>
-          </div>
-        </>
-      )}
-    </div>
-  );
 }
 
 export function AdminStorageUsage({ userID }: { userID: string }) {

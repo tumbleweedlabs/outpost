@@ -153,6 +153,73 @@ test.describe('shared interface pieces', () => {
     await expect(page.getByTestId('key-chips').filter({ hasText: 'Ctrl' }).locator('kbd')).toHaveText(['Ctrl', 'K']);
   });
 
+  test('compact desktop controls are 30–32px, coarse touch pointers keep 44px targets even on wide screens, and PillarBar replaces in place', async ({ page, browser, origin }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await openKit(page, 'buttons');
+
+    // Desktop (fine pointer): compact 30–32px action buttons and ~44px PillarBar.
+    const primaryBox = (await page.getByTestId('kit-compact-buttons').getByRole('button', { name: 'Primary', exact: true }).boundingBox())!;
+    const secondaryBox = (await page.getByTestId('kit-compact-buttons').getByRole('button', { name: 'Toggle selection', exact: true }).boundingBox())!;
+    const iconBox = (await page.getByRole('button', { name: 'Select', exact: true }).boundingBox())!;
+    expect(primaryBox.height).toBeGreaterThanOrEqual(30);
+    expect(primaryBox.height).toBeLessThanOrEqual(32);
+    expect(secondaryBox.height).toBeGreaterThanOrEqual(30);
+    expect(secondaryBox.height).toBeLessThanOrEqual(32);
+    expect(iconBox.height).toBeGreaterThanOrEqual(30);
+    expect(iconBox.height).toBeLessThanOrEqual(32);
+
+    const bar = page.getByTestId('kit-pillar-bar');
+    const barBefore = (await bar.boundingBox())!;
+    expect(Math.round(barBefore.height)).toBe(44);
+
+    // Selection mode replaces the bar at the exact same height without stacking a row.
+    await page.getByRole('button', { name: 'Toggle selection', exact: true }).click();
+    await expect(page.getByTestId('kit-selection-bar')).toContainText('2 selected');
+    const barSelecting = (await bar.boundingBox())!;
+    expect(Math.round(barSelecting.height)).toBe(Math.round(barBefore.height));
+    await page.getByRole('button', { name: 'Clear selection', exact: true }).click();
+    await expect(page.getByTestId('kit-selection-bar')).toHaveCount(0);
+
+    // View switcher updates pressed state inside the bar.
+    const listBtn = bar.getByRole('button', { name: 'Full list', exact: true });
+    await listBtn.click();
+    await expect(listBtn).toHaveAttribute('aria-pressed', 'true');
+
+    // Narrow viewport with a fine pointer still stays compact (not viewport-gated).
+    await page.setViewportSize(phone);
+    const narrowFineBox = (await page.getByTestId('kit-compact-buttons').getByRole('button', { name: 'Primary', exact: true }).boundingBox())!;
+    expect(narrowFineBox.height).toBeLessThanOrEqual(32);
+
+    // SidebarSettingsLink jumps straight to its User Settings target.
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.getByTestId('kit-settings-link').click();
+    await expect(page).toHaveURL(origin + '/settings/mail');
+
+    // Wide screen with a coarse pointer keeps 44px touch targets.
+    const touchContext = await browser.newContext({
+      baseURL: origin,
+      serviceWorkers: 'block',
+      viewport: { width: 1280, height: 800 },
+      hasTouch: true,
+    });
+    try {
+      await post(touchContext, origin, '/auth/login', { identifier: admin.email, password: admin.password });
+      const touchPage = await touchContext.newPage();
+      await openKit(touchPage, 'buttons');
+      const isCoarse = await touchPage.evaluate(() => window.matchMedia('(pointer: coarse)').matches);
+      expect(isCoarse).toBe(true);
+      const touchPrimary = (await touchPage.getByTestId('kit-compact-buttons').getByRole('button', { name: 'Primary', exact: true }).boundingBox())!;
+      const touchSecondary = (await touchPage.getByTestId('kit-compact-buttons').getByRole('button', { name: 'Toggle selection', exact: true }).boundingBox())!;
+      const touchIcon = (await touchPage.getByRole('button', { name: 'Select', exact: true }).boundingBox())!;
+      expect(touchPrimary.height).toBeGreaterThanOrEqual(44);
+      expect(touchSecondary.height).toBeGreaterThanOrEqual(44);
+      expect(touchIcon.height).toBeGreaterThanOrEqual(44);
+      expect(touchIcon.width).toBeGreaterThanOrEqual(44);
+    } finally {
+      await touchContext.close();
+    }
+  });
+
   test('relative time reads naturally and shows the exact time on hover', async ({ page }) => {
     await openKit(page, 'time');
     const times = page.getByTestId('relative-time');

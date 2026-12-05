@@ -1,5 +1,5 @@
 import type { Page } from '@playwright/test';
-import { admin, connectLocalBridgeMailAccount, expect, hoursAgo, post, setPreferences, test, type FakeMailServer } from './instance';
+import { admin, connectLocalBridgeMailAccount, expect, hoursAgo, post, searchIn, setPreferences, test, type FakeMailServer } from './instance';
 
 // Mail on a phone: one screen at a time, a bar of actions along the bottom of
 // a message, and touch gestures on the list.
@@ -105,18 +105,16 @@ test('goes Mailboxes, list, message and back, keeping the list where it was', as
   await expect.poll(scrollY).toBe(scrolled);
 });
 
-test('search opens over the header and stays as it was after reading a result', async ({ page, context, origin, fakeMail }) => {
+test('search opens in the Workspace Header and stays as it was after reading a result', async ({ page, context, origin, fakeMail }) => {
   await openMail(page, context, origin, fakeMail, 4);
   const listPane = page.getByTestId('mail-list-pane');
   const readingPane = page.getByTestId('mail-reading-pane');
-  const search = listPane.getByRole('searchbox', { name: 'Search mail' });
+  const search = page.getByTestId('header-search-input');
 
   await expect(search).toBeHidden();
-  // The list's own search is the only one: the top row's is gone in Mail.
-  await expect(page.getByTestId('command-trigger')).toBeHidden();
-  await listPane.getByRole('button', { name: 'Search mail' }).click();
-  await expect(search).toBeFocused();
-  await search.fill('note 03');
+  // Workspace Header search trigger is visible on Mail's phone list screen.
+  await expect(page.getByTestId('header-search-trigger')).toBeVisible();
+  await searchIn(page, 'mail', 'note 03');
   const hits = page.getByTestId('mail-search-results').locator('.mail-message-row');
   await expect(hits).toHaveCount(1);
 
@@ -136,8 +134,8 @@ test('search opens over the header and stays as it was after reading a result', 
   await listPane.getByRole('button', { name: 'Remove filter: Unread' }).click();
   await expect(search).toHaveValue('note 03');
 
-  // Cancel clears the search and closes it.
-  await listPane.getByRole('button', { name: 'Cancel' }).click();
+  // Close search clears the search and dismisses the phone search bar.
+  await page.getByTestId('header-search-close').click();
   await expect(search).toBeHidden();
   await expect(listPane.locator('.mail-message-row')).toHaveCount(4);
 });

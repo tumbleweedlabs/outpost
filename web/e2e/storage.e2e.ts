@@ -1,7 +1,7 @@
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { admin, blockExternalRequests, driveMenuItem, expect, openAdminUser, post, regularUser, test } from './instance';
+import { admin, blockExternalRequests, driveMenuItem, expect, openAdminUser, openUserMenu, post, regularUser, searchIn, test } from './instance';
 import { FakeS3Fixture } from './s3-fixture';
 import type { components } from '../src/api/schema';
 
@@ -53,7 +53,8 @@ test.describe('Workspace storage', () => {
       const folderLink = await reports.getAttribute('href');
       await reports.click();
       await expect(userPage.getByRole('cell', { name: 'Private report.txt', exact: true })).toBeVisible();
-      await expect(userPage.getByTestId('admin-nav')).toHaveCount(0);
+      await expect((await openUserMenu(userPage)).getByTestId('admin-nav')).toHaveCount(0);
+      await userPage.keyboard.press('Escape');
       await page.goto(folderLink!);
       await expect(page.getByText('This folder is no longer available.')).toBeVisible();
       expect(externalRequests).toEqual([]);
@@ -91,6 +92,9 @@ test('updates storage warnings and shows private folder usage only to its owner'
   await dialog.getByRole('button', { name: 'Save threshold' }).click();
   await expect(dialog.getByText('Threshold saved.')).toBeVisible();
   await page.keyboard.press('Escape');
+  await expect(dialog).toHaveCount(0);
+  await page.keyboard.press('Escape');
+  await expect(owner).toHaveCount(0);
 
   const userContext = await browser.newContext({ baseURL: origin, serviceWorkers: 'block' });
   try {
@@ -98,8 +102,7 @@ test('updates storage warnings and shows private folder usage only to its owner'
     await post(userContext, origin, '/auth/login', { identifier: regularUser.email, password: regularUser.password });
     const userPage = await userContext.newPage();
     await userPage.goto('/drive');
-    const storage = userPage.getByTestId('drive-storage-usage');
-    await expect(storage.getByRole('meter')).toHaveAttribute('max', '1000000');
+    await expect(userPage.getByTestId('drive-storage-usage')).toHaveCount(0);
 
     const privateFolder = 'Private Ledger';
     const hiddenFolder = '.Hidden Ledger';
@@ -110,23 +113,42 @@ test('updates storage warnings and shows private folder usage only to its owner'
     // 0.9 MB of a 1 MB threshold is past the 85% warning line.
     await writeFile(join(source, 'budget.txt'), Buffer.alloc(900_000, 'a'));
     await writeFile(join(root, hiddenFolder, 'hidden.txt'), 'x');
-    await expect(userPage.getByTestId('workspace-storage-notice')).toContainText('approaching your storage threshold');
-    await expect(page.getByTestId('admin-storage-notice')).toContainText('1 approaching', { timeout: 10_000 });
-    await storage.getByText('Usage by category', { exact: true }).click();
+    // Storage warnings live in the Workspace Header Notification Bell instead of inline banners.
+    await expect(userPage.getByTestId('workspace-storage-notice')).toHaveCount(0);
+    await expect(page.getByTestId('admin-storage-notice')).toHaveCount(0);
+    await expect(userPage.getByTestId('notification-bell-indicator')).toBeVisible({ timeout: 10_000 });
+    await userPage.getByTestId('notification-bell').click();
+    await expect(userPage.getByTestId('notification-workspace-storage')).toContainText('approaching your storage threshold');
+    await userPage.keyboard.press('Escape');
+    await expect(page.getByTestId('notification-bell-indicator')).toBeVisible({ timeout: 10_000 });
+    await page.getByTestId('notification-bell').click();
+    await expect(page.getByTestId('notification-admin-storage')).toContainText('1 approaching', { timeout: 10_000 });
+    await page.keyboard.press('Escape');
+    await userPage.getByTestId('drive-settings-link').click();
+    await expect(userPage).toHaveURL(origin + '/settings/storage');
+    const storage = userPage.getByTestId('storage-settings');
+    await expect(storage.getByTestId('storage-total')).toContainText('of 1 MB');
     await expect(storage.getByText(privateFolder, { exact: true })).toBeVisible();
     await expect(storage.getByText(hiddenFolder, { exact: true })).toHaveCount(0);
     await expect(storage.getByText('Other folders', { exact: true })).toBeVisible();
+    await userPage.goto('/drive');
+    await expect(userPage.getByRole('table', { name: 'All files list' })).toBeVisible();
     await userPage.keyboard.press('ControlOrMeta+.');
-    await expect(storage.getByText(hiddenFolder, { exact: true })).toBeVisible();
-    await storage.getByRole('link', { name: 'Storage usage' }).click();
+    await expect(userPage.getByRole('table', { name: 'All files list' }).getByRole('link', { name: hiddenFolder, exact: true })).toBeVisible();
+    await userPage.getByTestId('drive-settings-link').click();
     await expect(userPage).toHaveURL(origin + '/settings/storage');
-    await expect(userPage.getByText(privateFolder, { exact: true })).toBeVisible();
-    await expect(userPage.getByText(hiddenFolder, { exact: true })).toBeVisible();
+    await expect(storage.getByText(privateFolder, { exact: true })).toBeVisible();
+    await expect(storage.getByText(hiddenFolder, { exact: true })).toBeVisible();
 
     await writeFile(join(source, 'budget.txt'), Buffer.alloc(1_000_000, 'a'));
-    await expect(userPage.getByTestId('workspace-storage-notice')).toContainText('reached your storage threshold');
-    await expect(page.getByTestId('admin-storage-notice')).toContainText('1 reached', { timeout: 10_000 });
-    await owner.getByRole('button', { name: 'Space used', exact: true }).click();
+    await userPage.getByTestId('notification-bell').click();
+    await expect(userPage.getByTestId('notification-workspace-storage')).toContainText('reached your storage threshold', { timeout: 10_000 });
+    await userPage.keyboard.press('Escape');
+    await page.getByTestId('notification-bell').click();
+    await expect(page.getByTestId('notification-admin-storage')).toContainText('1 reached', { timeout: 10_000 });
+    await page.keyboard.press('Escape');
+    const reopenedOwner = await openAdminUser(page, regularUser.email);
+    await reopenedOwner.getByRole('button', { name: 'Space used', exact: true }).click();
     await expect(dialog.getByText('Other folders', { exact: true })).toBeVisible();
     await expect(dialog.getByText(privateFolder, { exact: true })).toHaveCount(0);
     await expect(dialog.getByText(hiddenFolder, { exact: true })).toHaveCount(0);
@@ -202,8 +224,8 @@ test.describe('S3-compatible storage', () => {
       await userPage.goto('/drive');
 
       const driveControls = userPage.getByRole('group', { name: 'Drive controls' });
-      await expect(driveControls.getByRole('button', { name: 'Upload', exact: true })).toBeVisible();
-      await expect(driveControls.getByRole('button', { name: 'New', exact: true })).toBeVisible();
+      await expect(userPage.getByRole('button', { name: 'Upload', exact: true })).toBeVisible();
+      await expect(userPage.getByRole('button', { name: 'New', exact: true })).toBeVisible();
       await driveControls.getByRole('button', { name: 'Details', exact: true }).click();
       const storageSync = userPage.getByRole('region', { name: 'Storage sync' });
       await expect(storageSync.getByText('Polling for changes', { exact: true })).toBeVisible();
@@ -217,8 +239,7 @@ test.describe('S3-compatible storage', () => {
       await expect(reports.getByRole('cell', { name: 'Quarterly.txt', exact: true })).toBeVisible();
       await expect(reports.getByRole('cell', { name: '.hidden.txt', exact: true })).toHaveCount(0);
 
-      const search = userPage.getByRole('searchbox', { name: 'Search Drive' });
-      await search.fill('Quarterly');
+      const search = await searchIn(userPage, 'drive', 'Quarterly');
       await expect(userPage.getByRole('table', { name: 'Drive search results' })
         .getByRole('link', { name: 'Quarterly.txt', exact: true })).toBeVisible();
       await search.press('Escape');

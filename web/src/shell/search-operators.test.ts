@@ -1,0 +1,317 @@
+import { describe, expect, it } from 'vitest';
+import type { SearchPillar } from './search-entries';
+import {
+  applyOperatorSuggestion,
+  formatOperatorChipLabel,
+  getOperatorSuggestions,
+  lexSearchTokens,
+  parseQueryOperators,
+  removeOperatorToken,
+  stripPillarExclusiveOperators,
+  toggleOperatorToken,
+} from './search-operators';
+
+const ALL_PILLARS: SearchPillar[] = ['mail', 'drive', 'notes', 'calendar', 'contacts'];
+
+describe('search-operators', () => {
+  describe('lexSearchTokens', () => {
+    it('tokenizes words, quoted phrases, negations, and operators with quoted values while preserving offsets', () => {
+      const raw = 'from:"Samira Chen" -is:unread "is:flagged permit" -folder:"Project notes" hazelnut';
+      const tokens = lexSearchTokens(raw);
+      expect(tokens).toEqual([
+        { raw: 'from:"Samira Chen"', text: 'from:"Samira Chen"', quoted: false, negated: false, start: 0, end: 18 },
+        { raw: '-is:unread', text: 'is:unread', quoted: false, negated: true, start: 19, end: 29 },
+        { raw: '"is:flagged permit"', text: 'is:flagged permit', quoted: true, negated: false, start: 30, end: 49 },
+        { raw: '-folder:"Project notes"', text: 'folder:"Project notes"', quoted: false, negated: true, start: 50, end: 73 },
+        { raw: 'hazelnut', text: 'hazelnut', quoted: false, negated: false, start: 74, end: 82 },
+      ]);
+      for (const token of tokens) {
+        expect(raw.slice(token.start, token.end)).toBe(token.raw);
+      }
+    });
+
+    it('treats a standalone hyphen as plain text rather than a negation prefix', () => {
+      expect(lexSearchTokens('a - b')).toEqual([
+        { raw: 'a', text: 'a', quoted: false, negated: false, start: 0, end: 1 },
+        { raw: '-', text: '-', quoted: false, negated: false, start: 2, end: 3 },
+        { raw: 'b', text: 'b', quoted: false, negated: false, start: 4, end: 5 },
+      ]);
+    });
+  });
+
+  describe('parseQueryOperators', () => {
+    it('parses Mail operators and auto-scopes to mail', () => {
+      const parsed = parseQueryOperators(
+        'from:samira to:devon has:attachment is:unread is:flagged account:Personal before:2026-12-01 after:2026/01/15 in:sent permit',
+        ALL_PILLARS,
+      );
+      expect(parsed.operators.map((op) => `${op.key}:${op.canonicalValue}`)).toEqual([
+        'from:samira',
+        'to:devon',
+        'has:attachment',
+        'is:unread',
+        'is:flagged',
+        'account:Personal',
+        'before:2026-12-01',
+        'after:2026/01/15',
+        'in:sent',
+      ]);
+      expect(parsed.autoScope).toBe('mail');
+      expect(parsed.allowedPillars).toEqual(['mail']);
+    });
+
+    it('parses Drive operators and auto-scopes to drive', () => {
+      const parsed = parseQueryOperators(
+        'type:pdf ext:.md folder:Reports include:hidden is:hidden in:hidden beacon',
+        ALL_PILLARS,
+      );
+      expect(parsed.operators.map((op) => `${op.key}:${op.canonicalValue}`)).toEqual([
+        'type:pdf',
+        'ext:md',
+        'folder:Reports',
+        'include:hidden',
+        'is:hidden',
+        'in:hidden',
+      ]);
+      expect(parsed.autoScope).toBe('drive');
+      expect(parsed.allowedPillars).toEqual(['drive']);
+    });
+
+    it('normalizes Drive type aliases and accepts MIME types', () => {
+      const parsed = parseQueryOperators('type:photos type:docs type:image/png', ALL_PILLARS);
+      expect(parsed.operators.map((op) => op.canonicalValue)).toEqual(['image', 'document', 'image/png']);
+      expect(parsed.autoScope).toBe('drive');
+    });
+
+    it('parses Notes tag: operator and auto-scopes to notes', () => {
+      const parsed = parseQueryOperators('tag:#field/wood -tag:archive roadmap', ALL_PILLARS);
+      expect(parsed.operators).toHaveLength(2);
+      expect(parsed.operators[0]).toMatchObject({ key: 'tag', canonicalValue: 'field/wood', negated: false, exclusivePillar: 'notes' });
+      expect(parsed.operators[1]).toMatchObject({ key: 'tag', canonicalValue: 'archive', negated: true, exclusivePillar: 'notes' });
+      expect(parsed.autoScope).toBe('notes');
+    });
+
+    it('handles negation rules accurately across Mail and Drive', () => {
+      // Mail negations supported
+      const mailNeg = parseQueryOperators('-from:bob -is:unread -has:attachment -before:2026-05-01 -in:sent', ALL_PILLARS);
+      expect(mailNeg.operators).toHaveLength(5);
+      expect(mailNeg.operators.every((op) => op.negated && op.exclusivePillar === 'mail')).toBe(true);
+      expect(mailNeg.autoScope).toBe('mail');
+
+      // -in:anywhere is NOT accepted by Mail backend
+      expect(parseQueryOperators('-in:anywhere', ALL_PILLARS).operators).toEqual([]);
+
+      // -in:trash and -is:starred are Mail-only (Drive ignores negated in:/is:)
+      const negTrash = parseQueryOperators('-in:trash', ALL_PILLARS);
+      expect(negTrash.operators[0]).toMatchObject({ key: 'in', canonicalValue: 'trash', negated: true, pillars: ['mail'] });
+      expect(negTrash.autoScope).toBe('mail');
+
+      const negStarred = parseQueryOperators('-is:starred', ALL_PILLARS);
+      expect(negStarred.operators[0]).toMatchObject({ key: 'is', canonicalValue: 'starred', negated: true, pillars: ['mail'] });
+      expect(negStarred.autoScope).toBe('mail');
+
+      // Drive negations for type:, ext:, folder:
+      const driveNeg = parseQueryOperators('-type:image -ext:tmp -folder:Archive', ALL_PILLARS);
+      expect(driveNeg.operators).toHaveLength(3);
+      expect(driveNeg.operators.every((op) => op.negated)).toBe(true);
+      expect(driveNeg.autoScope).toBe('drive');
+
+      // Drive does not support negated include:hidden or is:hidden
+      expect(parseQueryOperators('-include:hidden -is:hidden', ALL_PILLARS).operators).toEqual([]);
+    });
+
+    it('narrows allowedPillars for shared operators without forcing a single autoScope', () => {
+      const trash = parseQueryOperators('in:trash invoice', ALL_PILLARS);
+      expect(trash.autoScope).toBeUndefined();
+      expect(trash.allowedPillars).toEqual(['mail', 'drive']);
+
+      const folder = parseQueryOperators('folder:Reports', ALL_PILLARS);
+      expect(folder.autoScope).toBeUndefined();
+      expect(folder.allowedPillars).toEqual(['mail', 'drive', 'notes']);
+
+      // Intersecting a shared operator with an exclusive operator auto-scopes to that pillar.
+      const combined = parseQueryOperators('in:trash type:pdf', ALL_PILLARS);
+      expect(combined.autoScope).toBe('drive');
+      expect(combined.allowedPillars).toEqual(['drive']);
+
+      // If only one supporting pillar is enabled, shared operator auto-scopes to it.
+      const driveOnly = parseQueryOperators('in:trash', ['drive', 'notes']);
+      expect(driveOnly.autoScope).toBe('drive');
+      expect(driveOnly.allowedPillars).toEqual(['drive']);
+    });
+
+    it('never parses quoted phrases as operators and ignores invalid values', () => {
+      const quoted = parseQueryOperators('"from:samira is:unread type:pdf"', ALL_PILLARS);
+      expect(quoted.operators).toEqual([]);
+      expect(quoted.autoScope).toBeUndefined();
+
+      const invalid = parseQueryOperators('with:no-at-sign before:2026-02-31 has:nothing is:bogus unknown:foo', ALL_PILLARS);
+      expect(invalid.operators).toEqual([]);
+      expect(invalid.autoScope).toBeUndefined();
+    });
+
+    it('auto-scopes incomplete exclusive operator keys while typing (e.g. from:, has:, type:)', () => {
+      expect(parseQueryOperators('from:', ALL_PILLARS).autoScope).toBe('mail');
+      expect(parseQueryOperators('has:', ALL_PILLARS).autoScope).toBe('mail');
+      expect(parseQueryOperators('before:', ALL_PILLARS).autoScope).toBe('mail');
+      expect(parseQueryOperators('type:', ALL_PILLARS).autoScope).toBe('drive');
+      expect(parseQueryOperators('ext:', ALL_PILLARS).autoScope).toBe('drive');
+      expect(parseQueryOperators('include:', ALL_PILLARS).autoScope).toBe('drive');
+      expect(parseQueryOperators('tag:', ALL_PILLARS).autoScope).toBe('notes');
+      // Shared keys do not force a single autoScope
+      expect(parseQueryOperators('in:', ALL_PILLARS).autoScope).toBeUndefined();
+      expect(parseQueryOperators('is:', ALL_PILLARS).autoScope).toBeUndefined();
+      expect(parseQueryOperators('folder:', ALL_PILLARS).autoScope).toBeUndefined();
+    });
+
+    it('returns undefined autoScope when conflicting exclusive operators appear together', () => {
+      const conflict = parseQueryOperators('from:samira type:pdf', ALL_PILLARS);
+      expect(conflict.autoScope).toBeUndefined();
+      expect(conflict.allowedPillars).toBeUndefined();
+    });
+
+    it('respects searchablePillars when deciding autoScope', () => {
+      expect(parseQueryOperators('from:samira', ['drive', 'notes']).autoScope).toBeUndefined();
+      expect(parseQueryOperators('type:pdf', ['mail']).autoScope).toBeUndefined();
+    });
+  });
+
+  describe('getOperatorSuggestions & applyOperatorSuggestion', () => {
+    it('suggests enum values when typing key: or partial key:val and marks mode as value', () => {
+      const isAll = getOperatorSuggestions('is:', { searchablePillars: ALL_PILLARS, scope: 'mail' });
+      expect(isAll.mode).toBe('value');
+      expect(isAll.suggestions.map((s) => s.insertText)).toEqual([
+        'is:unread ',
+        'is:read ',
+        'is:flagged ',
+      ]);
+
+      const isPartial = getOperatorSuggestions('permit is:un', { searchablePillars: ALL_PILLARS });
+      expect(isPartial.mode).toBe('value');
+      expect(isPartial.suggestions.map((s) => s.insertText)).toEqual(['is:unread ']);
+      expect(applyOperatorSuggestion('permit is:un', isPartial.suggestions[0]!)).toBe('permit is:unread ');
+
+      const hasEmpty = getOperatorSuggestions('has:', { searchablePillars: ALL_PILLARS });
+      expect(hasEmpty.mode).toBe('value');
+      expect(hasEmpty.suggestions.map((s) => s.insertText)).toEqual(['has:attachment ']);
+
+      const typePartial = getOperatorSuggestions('type:p', { searchablePillars: ALL_PILLARS });
+      expect(typePartial.mode).toBe('value');
+      expect(typePartial.suggestions.map((s) => s.insertText)).toEqual(['type:pdf ', 'type:presentation ']);
+    });
+
+    it('does not hijack completed operators so Enter opens full results', () => {
+      expect(getOperatorSuggestions('is:unread', { searchablePillars: ALL_PILLARS }).suggestions).toEqual([]);
+      expect(getOperatorSuggestions('has:attachment', { searchablePillars: ALL_PILLARS }).suggestions).toEqual([]);
+      expect(getOperatorSuggestions('type:pdf', { searchablePillars: ALL_PILLARS }).suggestions).toEqual([]);
+      expect(getOperatorSuggestions('from:samira', { searchablePillars: ALL_PILLARS }).suggestions).toEqual([]);
+      expect(getOperatorSuggestions('in:trash', { searchablePillars: ALL_PILLARS }).suggestions).toEqual([]);
+      expect(getOperatorSuggestions('beacon', { searchablePillars: ALL_PILLARS }).suggestions).toEqual([]);
+    });
+
+    it('filters negated suggestions to backend-supported negations only', () => {
+      const negIs = getOperatorSuggestions('-is:', { searchablePillars: ALL_PILLARS });
+      expect(negIs.mode).toBe('value');
+      expect(negIs.suggestions.map((s) => s.insertText)).toEqual([
+        '-is:unread ',
+        '-is:read ',
+        '-is:flagged ',
+      ]);
+
+      const negIn = getOperatorSuggestions('-in:', { searchablePillars: ALL_PILLARS });
+      expect(negIn.suggestions.some((s) => s.insertText.includes('anywhere'))).toBe(false);
+      expect(negIn.suggestions.some((s) => s.insertText.includes('hidden'))).toBe(false);
+      expect(negIn.suggestions.some((s) => s.insertText === '-in:sent ')).toBe(true);
+
+      const negInclude = getOperatorSuggestions('-include:', { searchablePillars: ALL_PILLARS });
+      expect(negInclude.suggestions).toEqual([]);
+    });
+
+    it('suggests operator keys for partial prefixes in key mode and inserts without trailing space for value keys', () => {
+      const fro = getOperatorSuggestions('fro', { searchablePillars: ALL_PILLARS });
+      expect(fro.mode).toBe('key');
+      expect(fro.suggestions[0]?.insertText).toBe('from:');
+      expect(applyOperatorSuggestion('fro', fro.suggestions[0]!)).toBe('from:');
+
+      const typ = getOperatorSuggestions('beacon typ', { searchablePillars: ALL_PILLARS });
+      expect(typ.mode).toBe('key');
+      expect(typ.suggestions[0]?.insertText).toBe('type:');
+      expect(applyOperatorSuggestion('beacon typ', typ.suggestions[0]!)).toBe('beacon type:');
+    });
+
+    it('offers starter filter suggestions when scoped to Mail, Drive, or Notes with an empty input', () => {
+      const mailStarters = getOperatorSuggestions('', { searchablePillars: ALL_PILLARS, scope: 'mail' });
+      expect(mailStarters.mode).toBe('starter');
+      expect(mailStarters.suggestions.some((s) => s.insertText === 'from:')).toBe(true);
+      expect(mailStarters.suggestions.some((s) => s.insertText === 'has:attachment ')).toBe(true);
+      expect(mailStarters.suggestions.some((s) => s.insertText === 'is:unread ')).toBe(true);
+
+      const driveStarters = getOperatorSuggestions('', { searchablePillars: ALL_PILLARS, scope: 'drive' });
+      expect(driveStarters.mode).toBe('starter');
+      expect(driveStarters.suggestions.some((s) => s.insertText === 'type:pdf ')).toBe(true);
+      expect(driveStarters.suggestions.some((s) => s.insertText === 'is:starred ')).toBe(true);
+
+      const notesStarters = getOperatorSuggestions('', { searchablePillars: ALL_PILLARS, scope: 'notes' });
+      expect(notesStarters.mode).toBe('starter');
+      expect(notesStarters.suggestions.some((s) => s.insertText === 'tag:')).toBe(true);
+
+      // Unscoped empty input does not emit starter suggestions (leaves room for Recent + Quick links).
+      expect(getOperatorSuggestions('', { searchablePillars: ALL_PILLARS }).suggestions).toEqual([]);
+    });
+  });
+
+  describe('operator token editing helpers', () => {
+    it('removes a single operator cleanly without touching quoted phrases or other words', () => {
+      const raw = 'from:samira "from:samira" permit is:unread';
+      const parsed = parseQueryOperators(raw, ALL_PILLARS);
+      expect(removeOperatorToken(raw, parsed.operators[0]!)).toBe('"from:samira" permit is:unread');
+      expect(removeOperatorToken(raw, parsed.operators[1]!)).toBe('from:samira "from:samira" permit');
+    });
+
+    it('toggles canonical Drive/Mail operators in and out of a query string', () => {
+      expect(toggleOperatorToken('beacon', 'type:pdf', 'drive')).toBe('beacon type:pdf');
+      expect(toggleOperatorToken('beacon type:pdf', 'type:pdf', 'drive')).toBe('beacon');
+      expect(toggleOperatorToken('beacon type:pdfs', 'type:pdf', 'drive')).toBe('beacon');
+      expect(toggleOperatorToken('beacon', 'is:starred', 'drive')).toBe('beacon is:starred');
+      expect(toggleOperatorToken('beacon is:starred', 'is:starred', 'drive')).toBe('beacon');
+      expect(toggleOperatorToken('', 'type:pdf', 'drive')).toBe('type:pdf');
+    });
+
+    it('strips only exclusive operators for a pillar when dismissing auto-scope', () => {
+      expect(stripPillarExclusiveOperators('from:samira invoice', 'mail')).toBe('invoice');
+      expect(stripPillarExclusiveOperators('from:samira has:attachment', 'mail')).toBe('');
+      expect(stripPillarExclusiveOperators('type:pdf beacon', 'drive')).toBe('beacon');
+      expect(stripPillarExclusiveOperators('from:samira folder:Work', 'mail')).toBe('folder:Work');
+    });
+
+    it('formats human-readable chip labels for Mail, Drive, and Notes operators', () => {
+      const mailOps = parseQueryOperators('from:samira -from:bob is:unread -is:unread has:attachment in:sent before:2026-12-01', ALL_PILLARS).operators;
+      expect(mailOps.map((op) => formatOperatorChipLabel(op, 'mail'))).toEqual([
+        'From: samira',
+        'Not from: bob',
+        'Unread',
+        'Not unread',
+        'Has attachment',
+        'In: Sent',
+        'Before: 2026-12-01',
+      ]);
+
+      const driveOps = parseQueryOperators('type:pdf -type:image ext:txt folder:Reports is:starred include:hidden', ALL_PILLARS).operators;
+      expect(driveOps.map((op) => formatOperatorChipLabel(op, 'drive'))).toEqual([
+        'PDF',
+        'Not type: Images',
+        'Ext: .txt',
+        'Folder: Reports',
+        'Starred',
+        'Include hidden',
+      ]);
+
+      const notesOps = parseQueryOperators('tag:field/wood -tag:archive folder:Journal', ALL_PILLARS).operators;
+      expect(notesOps.map((op) => formatOperatorChipLabel(op, 'notes'))).toEqual([
+        '#field/wood',
+        'Not #archive',
+        'Folder: Journal',
+      ]);
+    });
+  });
+});

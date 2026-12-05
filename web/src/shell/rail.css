@@ -1,0 +1,106 @@
+@reference "../styles.css";
+
+/*
+ * The Navigation Rail sits below the Workspace Header and stays in view
+ * while the page scrolls. Below 768px its box goes away: the Pillars become
+ * the bottom tab bar and the foot is hidden.
+ */
+@layer components.shell {
+  .rail {
+    grid-area: rail;
+    @apply sticky flex flex-col gap-1 p-2;
+    inset-block-start: var(--workspace-sticky-top);
+    inline-size: 11rem;
+    block-size: calc(100dvh - var(--workspace-sticky-top));
+    background: var(--bg-rail);
+    border-inline-end: 1px solid var(--border-hairline);
+    overflow: auto;
+  }
+
+  .rail[data-expanded="false"] { inline-size: 3.5rem; }
+  .rail, .rail-pillars, .rail-foot { scrollbar-width: none; }
+  .rail::-webkit-scrollbar,
+  .rail-pillars::-webkit-scrollbar,
+  .rail-foot::-webkit-scrollbar { display: none; }
+  .rail-pillars, .rail-foot { @apply grid gap-1; }
+  .rail-foot { margin-block-start: auto; padding-block-start: 1rem; }
+
+  .rail-entry {
+    @apply relative flex min-h-9 min-w-0 items-center gap-2.5 rounded-md px-2.5 text-start font-medium;
+    color: var(--text-secondary);
+  }
+
+  .rail-entry > svg { flex: none; }
+  .rail-icon-wrap { @apply relative inline-flex shrink-0 items-center justify-center; }
+  .rail-draft-dot {
+    @apply pointer-events-none absolute rounded-full;
+    inset-block-end: -0.125rem;
+    inset-inline-end: -0.1875rem;
+    inline-size: 0.4375rem;
+    block-size: 0.4375rem;
+    background: var(--accent);
+    box-shadow: 0 0 0 1.5px var(--bg-rail);
+  }
+  .rail-entry[aria-current="page"] .rail-draft-dot {
+    box-shadow: 0 0 0 1.5px var(--selection-bg);
+  }
+  .rail-entry:hover { background: var(--bg-hover); color: var(--text-primary); }
+  .rail-entry[aria-current="page"] {
+    background: var(--selection-bg);
+    color: var(--accent-text);
+    font-weight: 650;
+  }
+
+  .rail-entry[aria-current="page"]::before {
+    content: "";
+    position: absolute;
+    inset-block: 0.55rem;
+    inset-inline-start: 0;
+    border-inline-start: 2px solid currentColor;
+    border-radius: 1px;
+  }
+
+  .rail-toggle { color: var(--text-muted); font-weight: 400; }
+  .rail-shortcuts[aria-expanded="true"] { background: var(--selection-bg); color: var(--accent-text); }
+  .rail[data-expanded="false"] .rail-label { display: none; }
+  .rail[data-expanded="false"] .rail-entry { @apply justify-center px-0; }
+
+  @media (width < 768px) {
+    .rail { display: contents; }
+    .rail-foot { display: none; }
+    .rail-pillars {
+      grid-area: pillars;
+      position: sticky;
+      inset-block-end: 0;
+      z-index: 5;
+      grid-template-columns: repeat(5, minmax(0, 1fr));
+      gap: 0.25rem;
+      padding: 0.375rem 0.375rem max(0.375rem, env(safe-area-inset-bottom));
+      background: var(--bg-rail);
+      border-block-start: 1px solid var(--border-hairline);
+    }
+    .rail-pillars .rail-entry {
+      flex-direction: column;
+      justify-content: center;
+      gap: 0.2rem;
+      min-block-size: 3rem;
+      padding: 0.15rem;
+      font-size: 0.6875rem;
+    }
+    .rail-pillars .rail-entry[aria-current="page"]::before {
+      inset: 0 30% auto;
+      border-inline-start: 0;
+      border-block-start: 2px solid currentColor;
+    }
+    .rail[data-expanded="false"] .rail-pillars .rail-label { display: inline; }
+    .rail-pillars .rail-draft-dot {
+      inset-block-end: -0.0625rem;
+      inset-inline-end: -0.1875rem;
+    }
+  }
+
+  @media (forced-colors: active) {
+    .rail-entry[aria-current="page"] { color: LinkText; }
+    .rail-draft-dot { background: Highlight; box-shadow: none; border: 1px solid Canvas; }
+  }
+}

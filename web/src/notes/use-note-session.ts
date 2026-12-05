@@ -24,6 +24,7 @@ type View = {
   offline: boolean;
   local: 'pending' | 'stored' | 'failed';
   status: SaveStatus;
+  isDirty: boolean;
   notice: string;
   error: string;
   working: boolean;
@@ -68,7 +69,7 @@ export function useNoteSession(userID: string, itemID: string) {
   const queryClient = useQueryClient();
   const [view, setView] = useState<View>({
     doc: null, source: { content: '', revision: 0 }, loading: 'opening', problem: null, comparisonDraft: '',
-    offline: false, local: 'pending', status: 'idle', notice: '', error: '', working: false,
+    offline: false, local: 'pending', status: 'idle', isDirty: false, notice: '', error: '', working: false,
   });
   const session = useRef({
     active: false,
@@ -80,6 +81,7 @@ export function useNoteSession(userID: string, itemID: string) {
     validating: false,
     refreshQueued: false,
     reader: null as AbortController | null,
+    refreshPromise: null as Promise<void> | null,
     recovery: null as Promise<NoteDraft | undefined> | null,
     draftAccess: null as ReturnType<typeof noteDraftAccess> | null,
     attempt: undefined as RecoveryAttempt | undefined,
@@ -94,13 +96,13 @@ export function useNoteSession(userID: string, itemID: string) {
     storageRevision: 0,
   }).current;
 
-  const update = (changes: Partial<View>) => {
-    if (session.active) setView((current) => ({ ...current, ...changes }));
-  };
   const dirty = () => Boolean(session.base && (
     session.draft !== session.base.content ||
     (session.attemptedSave !== undefined && session.draft !== session.attemptedSave)
   ));
+  const update = (changes: Partial<View>) => {
+    if (session.active) setView((current) => ({ ...current, ...changes, isDirty: dirty() }));
+  };
   const draft = () => session.draft;
 
   function accessDraft() {
@@ -200,101 +202,106 @@ export function useNoteSession(userID: string, itemID: string) {
     const previous = session.base;
     let resumeSave = false;
 
-    try {
-      const recovery = session.recovery;
-      const [latest, restored] = await Promise.all([
-        getNoteRequest(itemID, reader.signal).catch((error: unknown) => error),
-        recovery,
-      ]);
-      if (!session.active || reader.signal.aborted) return;
-      if (restored && (!previous && (isMissing(latest) || isDisconnected(latest) || isNoteDocument(latest)))) {
-        session.base = restored.base;
-        session.draft = restored.content;
-        session.attempt = restored.attempt;
-        session.attemptedSave = restored.attemptedSave;
-        update({ local: 'stored' });
-        if (restored.conflicted) setProblem({ kind: 'conflict' });
-        showDraft();
-      }
-      if (isNoteDocument(latest)) {
-        session.recovery = null;
-        session.offline = false;
-        update({ offline: false });
-        // Storage can commit a write even when the response never reaches
-        // the browser. New edits then belong on top of that committed version.
-        const attemptedSave = session.attemptedSave;
-        const acknowledged = attemptedSave === latest.content;
-        session.attemptedSave = undefined;
-        if (acknowledged) {
-          session.base = latest;
-          session.saveFailed = false;
-          setProblem(null);
+    const run = (async () => {
+      try {
+        const recovery = session.recovery;
+        const [latest, restored] = await Promise.all([
+          getNoteRequest(itemID, reader.signal).catch((error: unknown) => error),
+          recovery,
+        ]);
+        if (!session.active || reader.signal.aborted) return;
+        if (restored && (!previous && (isMissing(latest) || isDisconnected(latest) || isNoteDocument(latest)))) {
+          session.base = restored.base;
+          session.draft = restored.content;
+          session.attempt = restored.attempt;
+          session.attemptedSave = restored.attemptedSave;
+          update({ local: 'stored' });
+          if (restored.conflicted) setProblem({ kind: 'conflict' });
+          showDraft();
         }
-        const base = session.base;
-        const moved = Boolean(previous && previous.path !== latest.path);
-        const changed = Boolean(previous && previous.content !== latest.content);
-        const problem = session.problem;
-        if ((problem?.kind === 'conflict' && session.draft !== latest.content) ||
-            (dirty() && base?.content !== latest.content && session.draft !== latest.content &&
-            (mustValidate || restored || session.saveFailed || problem?.kind === 'missing'))) {
-          setProblem({ kind: 'conflict', latest });
-          // Follow the item's live location while keeping the base bytes and
-          // ETag against which local changes were made.
-          session.base = base ? { ...latest, content: base.content, etag: base.etag } : latest;
-          update({ doc: session.base, error: '' });
-          if (dirty()) persistDraft();
-        } else if (!dirty() || session.draft === latest.content) {
-          const wasDirty = dirty();
-          adopt(latest);
-          if (restored || wasDirty || attemptedSave !== undefined) persistDraft();
-          if (moved) announce(`Moved to ${latest.path}`);
-          else if (changed && !acknowledged) announce('Updated from storage');
-        } else if (base) {
-          // A move or metadata-only edit can change the ETag. With the same
-          // bytes it is safe to keep writing against the new location.
-          const sameBytes = latest.content === base.content;
-          session.base = sameBytes ? latest : { ...latest, content: base.content, etag: base.etag };
-          setProblem(null);
-          update({ doc: session.base });
-          if (moved) announce(`Moved to ${latest.path}`);
-          if (attemptedSave !== undefined || (sameBytes && (latest.etag !== base.etag || moved))) persistDraft();
-          resumeSave = sameBytes || mustValidate || Boolean(restored) || problem?.kind === 'missing';
+        if (isNoteDocument(latest)) {
+          session.recovery = null;
+          session.offline = false;
+          update({ offline: false });
+          // Storage can commit a write even when the response never reaches
+          // the browser. New edits then belong on top of that committed version.
+          const attemptedSave = session.attemptedSave;
+          const acknowledged = attemptedSave === latest.content;
+          session.attemptedSave = undefined;
+          if (acknowledged) {
+            session.base = latest;
+            session.saveFailed = false;
+            setProblem(null);
+          }
+          const base = session.base;
+          const moved = Boolean(previous && previous.path !== latest.path);
+          const changed = Boolean(previous && previous.content !== latest.content);
+          const problem = session.problem;
+          if ((problem?.kind === 'conflict' && session.draft !== latest.content) ||
+              (dirty() && base?.content !== latest.content && session.draft !== latest.content &&
+              (mustValidate || restored || session.saveFailed || problem?.kind === 'missing'))) {
+            setProblem({ kind: 'conflict', latest });
+            // Follow the item's live location while keeping the base bytes and
+            // ETag against which local changes were made.
+            session.base = base ? { ...latest, content: base.content, etag: base.etag } : latest;
+            update({ doc: session.base, error: '' });
+            if (dirty()) persistDraft();
+          } else if (!dirty() || session.draft === latest.content) {
+            const wasDirty = dirty();
+            adopt(latest);
+            if (restored || wasDirty || attemptedSave !== undefined) persistDraft();
+            if (moved) announce(`Moved to ${latest.path}`);
+            else if (changed && !acknowledged) announce('Updated from storage');
+          } else if (base) {
+            // A move or metadata-only edit can change the ETag. With the same
+            // bytes it is safe to keep writing against the new location.
+            const sameBytes = latest.content === base.content;
+            session.base = sameBytes ? latest : { ...latest, content: base.content, etag: base.etag };
+            setProblem(null);
+            update({ doc: session.base });
+            if (moved) announce(`Moved to ${latest.path}`);
+            if (attemptedSave !== undefined || (sameBytes && (latest.etag !== base.etag || moved))) persistDraft();
+            resumeSave = sameBytes || mustValidate || Boolean(restored) || problem?.kind === 'missing';
+          }
+          return;
         }
-        return;
-      }
-      if (isMissing(latest)) {
-        session.recovery = null;
-        session.offline = false;
-        setProblem({ kind: 'missing' });
-        update({ offline: false, loading: 'ready', error: '' });
-        if (session.base && !dirty()) showDraft();
-      } else if (isDisconnected(latest) || isIndexing(latest)) {
-        if (!session.base) {
+        if (isMissing(latest)) {
+          session.recovery = null;
+          session.offline = false;
+          setProblem({ kind: 'missing' });
+          update({ offline: false, loading: 'ready', error: '' });
+          if (session.base && !dirty()) showDraft();
+        } else if (isDisconnected(latest) || isIndexing(latest)) {
+          if (!session.base) {
+            update({
+              loading: isIndexing(latest) ? 'indexing' : 'error',
+              error: errorMessage(latest, 'Could not connect to storage.'),
+            });
+          }
+          disconnected();
+        } else {
+          session.offline = false;
           update({
-            loading: isIndexing(latest) ? 'indexing' : 'error',
-            error: errorMessage(latest, 'Could not connect to storage.'),
+            loading: session.base ? 'ready' : 'error',
+            offline: false,
+            error: errorMessage(latest, 'Could not open this Markdown file.'),
           });
         }
-        disconnected();
-      } else {
-        session.offline = false;
-        update({
-          loading: session.base ? 'ready' : 'error',
-          offline: false,
-          error: errorMessage(latest, 'Could not open this Markdown file.'),
-        });
-      }
-    } finally {
-      if (session.reader === reader) {
-        session.reader = null;
-        session.validating = false;
-        if (session.refreshQueued) {
-          session.refreshQueued = false;
-          requestRefresh();
+      } finally {
+        if (session.reader === reader) {
+          session.reader = null;
+          session.refreshPromise = null;
+          session.validating = false;
+          if (session.refreshQueued) {
+            session.refreshQueued = false;
+            requestRefresh();
+          }
+          if (resumeSave) scheduleSave();
         }
-        if (resumeSave) scheduleSave();
       }
-    }
+    })();
+    session.refreshPromise = run;
+    await run;
   }
 
   const refreshFromEvent = useEffectEvent((validate: boolean) => requestRefresh(validate));
@@ -367,7 +374,7 @@ export function useNoteSession(userID: string, itemID: string) {
     if (content !== session.draft) session.attempt = undefined;
     session.draft = content;
     ++session.storageRevision;
-    if (!session.recoveryTimer) update({ local: 'pending' });
+    update(!session.recoveryTimer ? { local: 'pending' } : {});
     clearTimeout(session.recoveryTimer);
     session.recoveryTimer = setTimeout(() => void persistDraft(), recoveryDelay);
     if (session.problem?.kind === 'conflict') update({ comparisonDraft: content });
@@ -429,8 +436,12 @@ export function useNoteSession(userID: string, itemID: string) {
 
   async function flushSave() {
     await session.operation?.catch(() => undefined);
-    if (!session.problem && !session.offline && !session.validate && !session.validating && session.base && dirty()) {
+    if (session.validating && session.refreshPromise) {
+      await session.refreshPromise.catch(() => undefined);
+    }
+    while (!session.problem && !session.offline && !session.validate && !session.validating && session.base && dirty()) {
       await save(session.base.etag);
+      if (!session.active || session.saveFailed || session.problem || session.offline) break;
     }
   }
 

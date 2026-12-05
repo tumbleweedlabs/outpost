@@ -87,13 +87,17 @@ test('connects a CalDAV account from Settings, shows its calendars, and disconne
   await homeSwitch.check();
   await expect(homeSwitch).toBeChecked();
   await expect(homeRow.getByText('Following', { exact: true })).toBeVisible();
+  // A switch ignores clicks until its last change is saved.
+  await expect(homeSwitch).not.toHaveAttribute('aria-busy', 'true');
   await homeSwitch.uncheck();
   await expect(homeSwitch).not.toBeChecked();
   const accountSwitch = card.getByRole('switch', { name: 'Make the whole account read only' });
+  await expect(accountSwitch).not.toHaveAttribute('aria-busy', 'true');
   await accountSwitch.check();
   await expect(card).toContainText('jane@example.test · Read only');
   await expect(homeRow).toContainText('Following · Read only for this account');
   await expect(homeSwitch).toBeDisabled();
+  await expect(accountSwitch).not.toHaveAttribute('aria-busy', 'true');
   await accountSwitch.uncheck();
   await expect(homeRow.getByText('Following', { exact: true })).toBeVisible();
   await expect(homeSwitch).toBeEnabled();
@@ -143,7 +147,9 @@ test('connects a CalDAV account from Settings, shows its calendars, and disconne
 
   // The change counts and the conflicts come from routes. The backend's side
   // is covered by TestSyncConflictOverwriteHTTP and its siblings.
-  const personal = await post<{ id: string }>(context, origin, '/calendars', { name: 'Personal' });
+  // A copy is offered the first writable Calendar: the Workspace's starting one.
+  const calendars = await (await context.request.get(origin + '/api/v1/calendars')).json() as { items: { id: string; name: string }[] };
+  const starting = calendars.items.find(({ name }) => name === 'Calendar')!;
   const remote = 'BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:garden\r\nSUMMARY:Garden club (provider)\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n';
   const local = 'BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:garden\r\nSUMMARY:Garden club (mine)\r\nLOCATION:Allotment\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n';
   const conflictFixture = (id: string, summary: string, reason = 'changed_remotely') => ({
@@ -235,11 +241,11 @@ test('connects a CalDAV account from Settings, shows its calendars, and disconne
   const book = item('Book club');
   await book.locator('summary').first().click();
   await expect(book.getByRole('button', { name: 'Overwrite remote with my edit' })).toBeDisabled();
-  await expect(book.getByRole('combobox', { name: 'Calendar for the copy' })).toHaveValue(personal.id);
+  await expect(book.getByRole('combobox', { name: 'Calendar for the copy' })).toHaveValue(starting.id);
   await book.getByRole('button', { name: 'Duplicate as a separate item' }).click();
   await expect(drawer.getByText('Saved your edit of Book club as a separate event.')).toBeVisible();
   const copied = resolutions.at(-1)!;
-  expect(copied).toMatchObject({ action: 'duplicate', id: 'sco_book', body: { target_id: personal.id } });
+  expect(copied).toMatchObject({ action: 'duplicate', id: 'sco_book', body: { target_id: starting.id } });
   expect(copied.headers['idempotency-key']).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
 
   // One Keep remote, then Keep remote for the rest up to the last one listed.
@@ -384,7 +390,8 @@ test('follows a provider Address Book as a read-only copy that Contacts can be c
   await page.goto('/contacts');
   await page.getByRole('button', { name: 'People · Read only' }).click();
   await expect(page.getByText('This Address Book is read only.')).toBeVisible();
-  await expect(page.getByRole('button', { name: 'New Contact' })).toHaveCount(0);
+  await expect(page.getByRole('main').getByRole('button', { name: 'New Contact' })).toHaveCount(0);
+  await expect(page.getByTestId('header-new-primary')).toBeDisabled();
   await expect(page.getByRole('button', { name: 'New Group' })).toHaveCount(0);
   await page.getByRole('checkbox', { name: 'Select Ada Lovelace' }).check();
   await expect(page.getByRole('toolbar', { name: 'Selected contacts' }).getByRole('button', { name: 'Move to address book' })).toHaveCount(0);

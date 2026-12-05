@@ -88,7 +88,7 @@ export function MailUnifiedNav({
                 aria-current={selected === id ? 'page' : undefined}
                 onClick={() => onSelect(id)}
               >
-                <Icon size={16} aria-hidden="true" />
+                <Icon size={16} strokeWidth={1.5} aria-hidden="true" />
                 <span className="mail-nav-label">{label}</span>
                 {count > 0 ? <span className="mail-nav-count">{count}</span> : null}
               </button>

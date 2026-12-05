@@ -159,10 +159,17 @@ export function useDraft(sessionKey: number, initial: DraftRef | undefined, init
   }, [keeper, setState]);
 
   const currentRef = useCallback(() => keeper.ref, [keeper]);
+  const isUnsaved = useCallback((fields: ComposeFields, sig?: MailIdentity) => {
+    if (keeper.discarded) return false;
+    const snapshot = JSON.stringify(fields);
+    if (keeper.ref && snapshot === keeper.savedFields) return false;
+    if (isBlank(fields, sig ?? signatureRef.current)) return false;
+    return keeper.ref !== null || snapshot !== keeper.openedWith;
+  }, [keeper]);
 
   return useMemo(
-    () => ({ save, autosave, discard, keepMine, loadTheirs, currentRef, state }),
-    [save, autosave, discard, keepMine, loadTheirs, currentRef, state],
+    () => ({ save, autosave, discard, keepMine, loadTheirs, currentRef, isUnsaved, state }),
+    [save, autosave, discard, keepMine, loadTheirs, currentRef, isUnsaved, state],
   );
 }
 

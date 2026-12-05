@@ -1,5 +1,5 @@
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { ChevronLeft, Ellipsis, FolderInput, Library, Plus, Trash2, UserRound } from 'lucide-react';
+import { Ellipsis, FolderInput, Library, ListChecks, Trash2, Upload, UserPlus, UserRound } from 'lucide-react';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useBlocker } from '@tanstack/react-router';
 import { apiClient } from '../api/client';
@@ -7,17 +7,28 @@ import { APIError, checkResponse, requireData } from '../api/result';
 import type { components } from '../api/schema';
 import { ConfirmDialog } from '../components/ui/confirm-dialog';
 import { Sheet } from '../components/ui/sheet';
-import { IconButton } from '../components/ui/icon-button';
+import { IconButton, Tip } from '../components/ui/icon-button';
 import { Menu, MenuItem, MenuLinkItem, MenuTrigger } from '../components/ui/menu';
+import { SidebarSettingsLink } from '../components/ui/sidebar-settings-link';
+import { SplitPane } from '../components/ui/split-pane';
 import { preferencesQuery } from '../api/queries';
-import { PillarLayout } from '../shell/pillar-frame';
-import { useShellState } from '../shell/state';
+import { registerCreateHandlers, useCreateRegistry, type CreateActionSeed } from '../shell/create-actions';
+import { PillarBar, PillarBarLead, PillarLayout, PillarSelectionBar } from '../shell/pillar-frame';
 import { useShortcuts } from '../shortcuts/use-shortcuts';
-import { configuredShortcuts, type ShortcutActionId } from '../shortcuts/registry';
+import { configuredShortcuts, shortcutBinding, type ShortcutActionId } from '../shortcuts/registry';
 import { pillars } from '../shell/pillars';
-import { AddressBookSidebar, contactCount } from './address-book-sidebar';
+import { splitName } from './add-contact-sheet';
+import { AddressBookSidebar, BookNameDialog, contactCount } from './address-book-sidebar';
 import { AddToGroupMenu, GroupAssignment, groupSelectionLimit, refreshContactGroups, useBookGroups } from './contact-groups';
 import { ContactCard } from './contact-card';
+import {
+  createContactDraftSession,
+  hasContactDraftForUser,
+  useContactDraft,
+  type ContactDraftFields,
+  type ContactDraftInitial,
+  type ContactDraftSession,
+} from './contact-draft-store';
 import { ContactForm, usePhone } from './contact-form';
 import { BulkContactDialog, selectionLabel, type AddressBook, type BulkAction } from './contact-bulk-dialog';
 import { ContactImport, useExportSelectedContacts, type ContactImportHandle } from './contact-transfer';
@@ -47,7 +58,13 @@ export function ContactsPage({ userID, contactID, onSelectContact, query, onQuer
 }) {
   const cache = useQueryClient();
   const root = ['contacts', userID];
-  const [bookID, setBookID] = useState('');
+  const [initialDraft] = useState<ContactDraftSession | undefined>(() => {
+    const saved = useContactDraft.getState().session;
+    if (!hasContactDraftForUser(saved, userID)) return undefined;
+    if (contactID && saved!.contactID !== contactID) return undefined;
+    return saved!;
+  });
+  const [bookID, setBookID] = useState(() => initialDraft?.bookID ?? '');
   const [groupID, setGroupID] = useState('');
   const [selection, setSelection] = useState<SelectedContact[]>([]);
   const [bulkAction, setBulkAction] = useState<BulkAction>();
@@ -57,7 +74,9 @@ export function ContactsPage({ userID, contactID, onSelectContact, query, onQuer
   const [sort, setSort] = useState<ContactSort>('first');
   const [selecting, setSelecting] = useState(false);
   const [formRevision, setFormRevision] = useState(0);
-  const [mode, setMode] = useState<'new' | 'edit'>();
+  const [mode, setMode] = useState<'new' | 'edit' | undefined>(() => initialDraft?.mode);
+  const [restoredDraft, setRestoredDraft] = useState<ContactDraftSession | undefined>(() => initialDraft);
+  const [seedInitial, setSeedInitial] = useState<ContactDraftInitial | undefined>(undefined);
   // A phone shows the list or the card full screen, and the Address Books in a sheet.
   const phone = usePhone();
   const [listsOpen, setListsOpen] = useState(false);
@@ -107,22 +126,57 @@ export function ContactsPage({ userID, contactID, onSelectContact, query, onQuer
     getNextPageParam: (page) => page.next_cursor ?? undefined,
   });
 
-  // Leaving a form with edits asks first.
-  const formDirty = useRef(false);
+  // Leaving a form for another Contact or cancelling asks first; switching to
+  // another Pillar preserves the draft in `useContactDraft` without blocking.
+  const formDirty = useRef(Boolean(initialDraft?.dirty));
   const [leaving, setLeaving] = useState<() => void>();
   const trackDirty = useCallback((dirty: boolean) => { formDirty.current = dirty; }, []);
+  const clearDraft = useCallback(() => {
+    formDirty.current = false;
+    setRestoredDraft(undefined);
+    setSeedInitial(undefined);
+    useContactDraft.getState().clear(userID);
+  }, [userID]);
+  useEffect(() => () => {
+    useContactDraft.getState().clearIfClean(userID);
+  }, [userID]);
+  useEffect(() => {
+    if (restoredDraft?.mode === 'edit' && restoredDraft.contactID && !contactID) {
+      onSelectContact(restoredDraft.contactID);
+    }
+  }, [restoredDraft, contactID, onSelectContact]);
+  useEffect(() => {
+    if (contactID || mode) return;
+    const saved = useContactDraft.getState().session;
+    if (!hasContactDraftForUser(saved, userID)) return;
+    setRestoredDraft(saved!);
+    if (saved!.bookID) setBookID(saved!.bookID);
+    setMode(saved!.mode);
+    formDirty.current = saved!.dirty;
+  }, [contactID, mode, userID]);
   function guard(action: () => void) {
-    if (formDirty.current) setLeaving(() => action);
+    const saved = useContactDraft.getState().session;
+    if (formDirty.current || hasContactDraftForUser(saved, userID)) setLeaving(() => action);
     else action();
   }
   const navBlocker = useBlocker({
-    // Search and other in-place changes keep the form; leaving the page or the contact asks.
-    shouldBlockFn: ({ current, next }) => formDirty.current && (current.pathname !== next.pathname ||
-      (current.search as { contact?: string }).contact !== (next.search as { contact?: string }).contact),
-    enableBeforeUnload: () => formDirty.current,
+    // Switching Pillars preserves the draft without blocking; switching to
+    // another Contact inside Contacts still asks before discarding edits.
+    shouldBlockFn: ({ current, next }) => {
+      if (!formDirty.current || current.pathname !== next.pathname) return false;
+      const currentContact = (current.search as { contact?: string }).contact ?? '';
+      const nextContact = (next.search as { contact?: string }).contact ?? '';
+      if (currentContact === nextContact) return false;
+      const draftContact = useContactDraft.getState().session?.contactID ?? '';
+      if (draftContact && nextContact === draftContact) return false;
+      return true;
+    },
+    // Tab refresh/close warning runs at the workspace shell level so it stays
+    // active even after switching to another Pillar.
+    enableBeforeUnload: false,
     withResolver: true,
   });
-  const detailPane = useRef<HTMLElement>(null);
+  const detailPane = useRef<HTMLDivElement>(null);
   function select(id: string, book = activeBook) {
     if (formDirty.current) {
       guard(() => select(id, book));
@@ -131,6 +185,8 @@ export function ContactsPage({ userID, contactID, onSelectContact, query, onQuer
     save.reset();
     setBookID(book);
     onSelectContact(id);
+    setRestoredDraft(undefined);
+    setSeedInitial(undefined);
     setMode(undefined);
   }
   function selectGroup(id: string, book = activeBook) {
@@ -168,18 +224,20 @@ export function ContactsPage({ userID, contactID, onSelectContact, query, onQuer
   const refreshCounts = () => cache.invalidateQueries({ queryKey: [...root, 'books'] });
   const save = useMutation({
     mutationFn: async ({ body, key, ifMatch }: { body: Edit; key: string; ifMatch: string }) => {
+      const targetBook = activeBook || restoredDraft?.bookID || '';
+      const targetContactID = contactID || restoredDraft?.contactID || '';
       const result = mode === 'new'
         ? await apiClient.POST('/api/v1/address-books/{id}/contacts', {
-          params: { path: { id: activeBook } }, headers: { 'Idempotency-Key': key }, body,
+          params: { path: { id: targetBook } }, headers: { 'Idempotency-Key': key }, body,
         })
         : await apiClient.PATCH('/api/v1/contacts/{id}', {
-          params: { path: { id: contactID } }, headers: { 'If-Match': ifMatch }, body,
+          params: { path: { id: targetContactID } }, headers: { 'If-Match': ifMatch }, body,
         });
       return { card: requireData(result), etag: result.response.headers.get('ETag') ?? '' };
     },
     onError: refreshAfterConflict,
     onSuccess: (result) => {
-      formDirty.current = false;
+      clearDraft();
       detailPane.current?.scrollTo({ top: 0 });
       cache.setQueryData([...root, 'card', result.card.id], result);
       setSelection((current) => current.map((item) => item.id === result.card.id
@@ -361,6 +419,7 @@ export function ContactsPage({ userID, contactID, onSelectContact, query, onQuer
   async function reloadContact() {
     const latest = detail.isSuccess ? detail : await detail.refetch();
     if (!latest.isSuccess) return;
+    clearDraft();
     setFormRevision((revision) => revision + 1);
     save.reset();
   }
@@ -395,7 +454,6 @@ export function ContactsPage({ userID, contactID, onSelectContact, query, onQuer
   function refocusMore() {
     requestAnimationFrame(() => moreForSelection.current?.focus());
   }
-  const overlay = useShellState((state) => state.overlay);
   const { data: prefs } = useQuery(preferencesQuery(userID));
   const contactShortcuts = useMemo(() => configuredShortcuts(prefs?.shortcuts)
     .filter(({ scope }) => scope === 'Contacts'), [prefs?.shortcuts]);
@@ -404,11 +462,14 @@ export function ContactsPage({ userID, contactID, onSelectContact, query, onQuer
     switch (action) {
       case 'contacts.next': if (!mode && !searchShowing) listHandle.current?.step(1); break;
       case 'contacts.previous': if (!mode && !searchShowing) listHandle.current?.step(-1); break;
-      case 'contacts.new': if (!readOnlySource && activeBook && mode !== 'new') guard(() => { select(''); setMode('new'); }); break;
-      case 'contacts.edit': if (card && !readOnlyCard && !mode) { save.reset(); setMode('edit'); } break;
+      case 'contacts.new': if (!readOnlySource && activeBook && mode !== 'new') newContact(); break;
+      case 'contacts.edit': if (card && !readOnlyCard && !mode) { clearDraft(); save.reset(); setMode('edit'); } break;
     }
-  }, overlay !== null || mergeOpen || !!bulkAction || !!moving || !!leaving, contactShortcuts);
+  }, mergeOpen || !!bulkAction || !!moving || !!leaving, contactShortcuts);
 
+  const settingsLink = (
+    <SidebarSettingsLink to="/settings/calendar-contacts" label="Contacts settings" testID="contacts-settings-link" />
+  );
   const sidebar = (
     <AddressBookSidebar userID={userID} books={addressBooks} activeBook={activeBook} groupID={groupID} busy={busy}
       moreBooks={books.hasNextPage ? { pending: books.isFetchingNextPage, load: () => void books.fetchNextPage() } : undefined}
@@ -422,11 +483,97 @@ export function ContactsPage({ userID, contactID, onSelectContact, query, onQuer
         select('', '');
       }} />
   );
-  const newContact = () => guard(() => { select(''); setMode('new'); });
+  const startNewContact = (seed?: CreateActionSeed) => {
+    const seededName = seed?.title?.trim();
+    guard(() => {
+      clearDraft();
+      save.reset();
+      onSelectContact('');
+      if (seededName) {
+        const { first, last } = splitName(seededName);
+        setSeedInitial({ first_name: first, last_name: last });
+        setFormRevision((revision) => revision + 1);
+      }
+      setMode('new');
+    });
+  };
+  const newContact = () => startNewContact();
+  const [newBookOpen, setNewBookOpen] = useState(false);
+  const [newBookSeed, setNewBookSeed] = useState('');
+
+  const contactsCreateRef = useRef({
+    newContact: (_seed?: CreateActionSeed) => {},
+    newAddressBook: (_seed?: CreateActionSeed) => {},
+  });
+  contactsCreateRef.current = {
+    newContact: (seed?: CreateActionSeed) => {
+      if (readOnlySource || !activeBook || busy) return;
+      if (mode === 'new' && !seed?.title?.trim()) return;
+      startNewContact(seed);
+    },
+    newAddressBook: (seed?: CreateActionSeed) => {
+      if (!busy) {
+        setNewBookSeed(seed?.title?.trim() ?? '');
+        setNewBookOpen(true);
+      }
+    },
+  };
+  useEffect(() => registerCreateHandlers({
+    'contacts.newContact': (seed) => contactsCreateRef.current.newContact(seed),
+    'contacts.newAddressBook': (seed) => contactsCreateRef.current.newAddressBook(seed),
+  }), []);
+
+  useEffect(() => {
+    useCreateRegistry.getState().setPillarAvailability('contacts', {
+      'contacts.newContact': { disabled: readOnlySource || !activeBook || busy },
+      'contacts.newAddressBook': { disabled: busy },
+    });
+  }, [readOnlySource, activeBook, busy]);
+  useEffect(() => () => useCreateRegistry.getState().clearPillarAvailability('contacts'), []);
+
+  const pendingCreate = useCreateRegistry((s) => s.pendingRequest);
+  useEffect(() => {
+    if (!pendingCreate || !books.isSuccess) return;
+    if (pendingCreate.action === 'contacts.newContact') {
+      useCreateRegistry.getState().clearPendingCreate(pendingCreate.id);
+      contactsCreateRef.current.newContact(pendingCreate.seed);
+    } else if (pendingCreate.action === 'contacts.newAddressBook') {
+      useCreateRegistry.getState().clearPendingCreate(pendingCreate.id);
+      contactsCreateRef.current.newAddressBook(pendingCreate.seed);
+    }
+  }, [pendingCreate, books.isSuccess]);
+
+  const handleDraftChange = useCallback((fields: ContactDraftFields) => {
+    const targetMode = mode ?? restoredDraft?.mode;
+    if (!targetMode) return;
+    const targetOriginal = targetMode === 'edit' ? (restoredDraft?.original ?? card) : undefined;
+    const targetContactID = targetMode === 'edit' ? (restoredDraft?.contactID || contactID) : '';
+    const targetEtag = targetMode === 'edit' ? (restoredDraft?.ifMatch || detail.data?.etag || '') : '';
+    const targetBookID = restoredDraft?.bookID || activeBook;
+    const current = useContactDraft.getState().session;
+    if (
+      current &&
+      current.userID === userID &&
+      current.mode === targetMode &&
+      current.contactID === targetContactID
+    ) {
+      useContactDraft.getState().updateFields(userID, fields);
+    } else {
+      useContactDraft.getState().setSession(createContactDraftSession({
+        userID,
+        mode: targetMode,
+        bookID: targetBookID,
+        contactID: targetContactID,
+        ifMatch: targetEtag,
+        original: targetOriginal,
+        fields,
+      }));
+    }
+  }, [activeBook, card, contactID, detail.data?.etag, mode, restoredDraft, userID]);
+
+  const editContactShortcut = shortcutBinding('contacts.edit', contactShortcuts);
   const moreMenu = (
-    <Menu side="bottom" trigger={<MenuTrigger className="ui-icon-button" aria-label="More contact actions">
-      <Ellipsis size={17} aria-hidden="true" />
-    </MenuTrigger>}>
+    <Menu side="bottom" align="end" trigger={<MenuTrigger render={<IconButton icon={Ellipsis} label="More contact actions" disabled={busy} />} />}>
       <MenuItem className="menu-item" disabled={busy} onClick={() => importer.current?.open()}>
         {importer.current?.running ? 'View vCard import…' : 'Import vCard…'}
       </MenuItem>
@@ -437,21 +584,25 @@ export function ContactsPage({ userID, contactID, onSelectContact, query, onQuer
     </Menu>
   );
   const listName = shownGroup?.name ?? sourceBook?.name;
+  const selectionBarActive = inSelection && !assignmentGroupID && (!phone || !detailShown);
+  const staleNotice = changed ? (
+    <div className="contact-stale-notice">
+      <p role="alert">
+        This Contact changed. Reload it to see the latest version.
+        {mode === 'edit' && ' Reloading discards your unsaved edits.'}
+      </p>
+      <button type="button" className="secondary-button" disabled={detail.isFetching} onClick={() => void reloadContact()}>Reload Contact</button>
+    </div>
+  ) : undefined;
 
   return (
-    <PillarLayout pillar={pillar} sidebar={phone ? undefined : sidebar}>
+    <PillarLayout
+      pillar={pillar}
+      barLayout="panes"
+      sidebar={phone ? undefined : sidebar}
+      sidebarFooter={phone ? undefined : settingsLink}
+    >
       <div className="work-surface contacts-surface">
-        {error && <p role="alert">{error.message}</p>}
-        {bulk.error && <p className="contact-bulk-feedback" role="alert">{bulkFailure}</p>}
-        <p className="contact-bulk-feedback" role="status">
-          {bulk.data && (bulk.variables?.destination
-            ? `${bulk.variables.action === 'copy' ? 'Copied' : 'Moved'} ${selectionLabel(bulk.data.count)} to ${bulk.variables.destination.name}.`
-            : `Deleted ${selectionLabel(bulk.data.count)}.`)}
-        </p>
-        {merge.error && <p role="alert">{isStale(merge.error)
-          ? 'A selected Contact changed. Select the current Contacts and try again.'
-          : merge.error.message}</p>}
-        {merge.data && <p role="status">Merged into {displayName(merge.data.card)}.</p>}
         {mergeOpen && <ContactMergeDialog choices={selection} userID={userID} synced={syncedSource}
           close={(selectionChanged) => {
             setMergeOpen(false);
@@ -462,36 +613,29 @@ export function ContactsPage({ userID, contactID, onSelectContact, query, onQuer
             }
           }}
           confirm={(id) => merge.mutate(id)} />}
-        <div className="contacts-panes" data-detail={detailShown}>
-          <section className="contacts-list" aria-label="Contact list">
-            <ContactImport handle={importer} userID={userID} books={addressBooks.filter(({ writable }) => writable)} activeBook={activeBook}
-              loadBooks={books.hasNextPage ? () => void books.fetchNextPage() : undefined}
-              imported={(id) => selectGroup('', id)} />
-            {!phone && <div className="contacts-list-head">
-              {!readOnlySource && activeBook && <button type="button" className="primary-button" disabled={busy}
-                onClick={newContact}>New contact</button>}
-              {moreMenu}
-            </div>}
-            <ContactSearch userID={userID} activeBook={activeBook} draft={query} books={addressBooks} setDraft={onQueryChange}
-              allBooks={allBooks} onAllBooksTaken={onAllBooksTaken}
-              moreBooks={books.hasNextPage && !books.isFetchingNextPage ? () => void books.fetchNextPage() : undefined}
-              selected={contactID} disabled={busy} onSelect={selectSearchHit} onShowing={setSearchShowing}
-              placeholder={phone ? 'Search' : undefined}
-              leading={phone && <button type="button" className="contacts-lists-button" disabled={busy}
-                aria-haspopup="dialog" onClick={() => setListsOpen(true)}>
-                <Library size={17} aria-hidden="true" />Lists
-              </button>}
-              trailing={phone && <>
-                {!readOnlySource && activeBook && <IconButton icon={Plus} label="New contact" disabled={busy} onClick={newContact} />}
-                {moreMenu}
-              </>} />
-            {!searchShowing && activeBook && <>
-              {readOnlySource && <p>This Address Book is read only. {syncedSource
-                ? 'Its provider does not allow changes, or they are turned off in Settings.'
-                : ''} To change a Contact, select it and copy it to another Address Book.</p>}
-              {inSelection && !assignmentGroupID ? (
-                <div className="contact-bulk-bar" role="toolbar" aria-label="Selected contacts">
-                  <p role="status">{selection.length ? `${selection.length} selected` : 'Select contacts'}</p>
+        <SplitPane
+          className="contacts-panes"
+          testID="contacts-split"
+          orientation="vertical"
+          storageKey="outpost.contacts.split"
+          minPrimaryRem={14}
+          minSecondaryRem={20}
+          defaultSize="22rem"
+          separatorLabel="Resize contact list"
+          dataAttributes={{ 'data-detail': detailShown }}
+          primary={
+            <section className="contacts-list" aria-label="Contact list">
+            {selectionBarActive && (
+              <PillarSelectionBar
+                overlay
+                count={selection.length}
+                countLabel={selection.length ? `${selection.length} selected` : 'Select contacts'}
+                leading={<PillarBarLead hideOnPhone />}
+                onClear={endSelection}
+                testID="contacts-bulk-bar"
+                className="contact-bulk-bar"
+              >
+                <div className="contact-bulk-toolbar" role="toolbar" aria-label="Selected contacts">
                   {writableSource && <AddToGroupMenu scope={groupScope} contactIDs={selectedIDs} disabled={busy}
                     complete={() => setSelection([])} />}
                   {writableSource && <IconButton icon={FolderInput} aria-label="Move to address book"
@@ -504,7 +648,7 @@ export function ContactsPage({ userID, contactID, onSelectContact, query, onQuer
                     }} />}
                   {writableSource && <IconButton icon={Trash2} label="Delete" tone="danger" disabled={busy || !selection.length}
                     onClick={() => { bulk.reset(); setBulkAction('delete'); }} />}
-                  <Menu side="bottom" trigger={<MenuTrigger render={<IconButton ref={moreForSelection} icon={Ellipsis}
+                  <Menu side="bottom" align="end" trigger={<MenuTrigger render={<IconButton ref={moreForSelection} icon={Ellipsis}
                     label="More for selected contacts" disabled={busy} />} />}>
                     <MenuItem className="menu-item" disabled={allSelected || list.isFetchingNextPage} onClick={() => void selectAll()}>Select all</MenuItem>
                     <MenuItem className="menu-item" disabled={!selection.length || exportSelected.isPending} onClick={() => exportSelected.mutate()}>
@@ -517,87 +661,156 @@ export function ContactsPage({ userID, contactID, onSelectContact, query, onQuer
                     {writableSource && selection.length >= 2 && <MenuItem className="menu-item" disabled={!!mode}
                       onClick={() => { bulk.reset(); merge.reset(); setMergeOpen(true); }}>Merge</MenuItem>}
                   </Menu>
-                  <button type="button" className="contact-bulk-done" disabled={busy} onClick={endSelection}>Done</button>
                 </div>
-              ) : (
-                <div className="contacts-list-meta">
-                  {phone && listName && <span className="contacts-list-title">{listName}</span>}
-                  <span role="status">{shownCount !== undefined && contactCount(shownCount)}</span>
-                  {!assignmentGroupID && <button type="button" className="contacts-select-toggle" disabled={busy || rows.length === 0}
-                    onClick={() => setSelecting(true)}>Select</button>}
-                  <select aria-label="Sort contacts" value={sort} disabled={busy}
-                    onChange={(e) => setSort(e.target.value === 'last' ? 'last' : 'first')}>
-                    <option value="first">By first name</option><option value="last">By last name</option>
-                  </select>
-                </div>
+              </PillarSelectionBar>
+            )}
+            <PillarBar className="contacts-list-bar" replaced={selectionBarActive}>
+              <PillarBarLead hideOnPhone />
+              {phone && (
+                <Tip side="bottom" label="Address books and groups">
+                  <button type="button" className="contacts-lists-button" disabled={busy}
+                    aria-haspopup="dialog" onClick={() => setListsOpen(true)}>
+                    <Library size={16} strokeWidth={1.5} aria-hidden="true" /><span>Lists</span>
+                  </button>
+                </Tip>
               )}
-              {assignmentGroupID && (
-                <div className="contact-bulk-assignment">
-                  <p role="status">{selection.length ? `${selection.length} selected` : 'Select Contacts to add to the Group.'}</p>
-                  {writableSource && <GroupAssignment key={assignmentGroupID} scope={groupScope} contactIDs={selectedIDs} bulk disabled={busy}
-                    initialGroupID={assignmentGroupID} complete={(assigned) => {
-                      setSelection((current) => current.filter(({ id }) => !assigned.includes(id)));
-                      setAssignmentGroupID('');
-                    }} />}
-                  <button type="button" disabled={busy} onClick={() => {
-                    setSelection([]);
-                    setAssignmentGroupID('');
-                  }}>Cancel</button>
-                </div>
-              )}
-              {list.isSuccess && rows.length === 0 && (groupID
-                ? <p>No Contacts in this Group</p>
-                : <EmptyContacts title="No contacts in this Address Book" create={readOnlySource ? undefined : newContact}
-                  importing={() => importer.current?.open()} disabled={busy} />)}
-              <ContactList key={activeBook + sort + groupID} rows={rows} sort={sort} selected={contactID} disabled={busy || list.isRefetching}
-                selection={selectedIDs} selecting={selecting} handle={listHandle} pageScroll={phone} onToggle={(row) => {
-                  bulk.reset();
-                  merge.reset();
-                  setSelection((current) => current.some(({ id }) => id === row.id)
-                    ? current.filter(({ id }) => id !== row.id)
-                    : current.length < groupSelectionLimit
-                      ? [...current, { id: row.id, if_match: row.etag, name: displayName(row) }]
-                      : current);
-                }} onSelect={select} />
-              {list.hasNextPage && <button type="button" disabled={list.isFetchingNextPage}
-                onClick={() => void list.fetchNextPage()}>Load more Contacts</button>}
-            </>}
-            {!searchShowing && books.isSuccess && !activeBook && !contactID && <p>Create an Address Book to add Contacts.</p>}
-          </section>
-          <section className="contacts-detail" aria-label="Contact details" ref={detailPane}>
-            {detailShown && phone && <IconButton icon={ChevronLeft} label="Back to Contacts" className="contacts-back" disabled={busy} onClick={back} />}
-            {changed && <>
-              <p role="alert">
-                This Contact changed. Reload it to see the latest version.
-                {mode === 'edit' && ' Reloading discards your unsaved edits.'}
+              {listName && <span className="contacts-bar-title">{listName}</span>}
+              <div className="pillar-bar-actions">
+                {moreMenu}
+              </div>
+            </PillarBar>
+            <div className="contacts-list-body">
+              {error && <p role="alert">{error.message}</p>}
+              {bulk.error && <p className="contact-bulk-feedback" role="alert">{bulkFailure}</p>}
+              <p className="contact-bulk-feedback" role="status">
+                {bulk.data && (bulk.variables?.destination
+                  ? `${bulk.variables.action === 'copy' ? 'Copied' : 'Moved'} ${selectionLabel(bulk.data.count)} to ${bulk.variables.destination.name}.`
+                  : `Deleted ${selectionLabel(bulk.data.count)}.`)}
               </p>
-              <button type="button" disabled={detail.isFetching} onClick={() => void reloadContact()}>Reload Contact</button>
-            </>}
-            {mode === 'new' || (mode === 'edit' && card) ? (
-              <ContactForm key={mode + contactID + ':' + formRevision} card={mode === 'new' ? undefined : card}
-                etag={detail.data?.etag ?? ''} pending={busy} changed={changed}
+              {merge.error && <p role="alert">{isStale(merge.error)
+                ? 'A selected Contact changed. Select the current Contacts and try again.'
+                : merge.error.message}</p>}
+              {merge.data && <p role="status">Merged into {displayName(merge.data.card)}.</p>}
+              <ContactImport handle={importer} userID={userID} books={addressBooks.filter(({ writable }) => writable)} activeBook={activeBook}
+                loadBooks={books.hasNextPage ? () => void books.fetchNextPage() : undefined}
+                imported={(id) => selectGroup('', id)} />
+              <ContactSearch userID={userID} activeBook={activeBook} draft={query} books={addressBooks} setDraft={onQueryChange}
+                allBooks={allBooks} onAllBooksTaken={onAllBooksTaken}
+                moreBooks={books.hasNextPage && !books.isFetchingNextPage ? () => void books.fetchNextPage() : undefined}
+                selected={contactID} disabled={busy} onSelect={selectSearchHit} onShowing={setSearchShowing} />
+              {!searchShowing && activeBook && <>
+                {readOnlySource && <p>This Address Book is read only. {syncedSource
+                  ? 'Its provider does not allow changes, or they are turned off in Settings.'
+                  : ''} To change a Contact, select it and copy it to another Address Book.</p>}
+                <div className="contacts-list-meta">
+                  <span role="status">{shownCount !== undefined && contactCount(shownCount)}</span>
+                  {!inSelection && !assignmentGroupID && (
+                    <Tip side="bottom" label="Select contacts">
+                      <button type="button" className="contacts-select-toggle" disabled={busy || rows.length === 0}
+                        onClick={() => setSelecting(true)}>
+                        <ListChecks size={16} strokeWidth={1.5} aria-hidden="true" /><span>Select</span>
+                      </button>
+                    </Tip>
+                  )}
+                  {!inSelection && !assignmentGroupID && (
+                    <select aria-label="Sort contacts" value={sort} disabled={busy}
+                      onChange={(e) => setSort(e.target.value === 'last' ? 'last' : 'first')}>
+                      <option value="first">By first name</option><option value="last">By last name</option>
+                    </select>
+                  )}
+                </div>
+                {assignmentGroupID && (
+                  <div className="contact-bulk-assignment">
+                    <p role="status">{selection.length ? `${selection.length} selected` : 'Select Contacts to add to the Group.'}</p>
+                    {writableSource && <GroupAssignment key={assignmentGroupID} scope={groupScope} contactIDs={selectedIDs} bulk disabled={busy}
+                      initialGroupID={assignmentGroupID} complete={(assigned) => {
+                        setSelection((current) => current.filter(({ id }) => !assigned.includes(id)));
+                        setAssignmentGroupID('');
+                      }} />}
+                    <button type="button" className="secondary-button" disabled={busy} onClick={() => {
+                      setSelection([]);
+                      setAssignmentGroupID('');
+                    }}>Cancel</button>
+                  </div>
+                )}
+                {list.isSuccess && rows.length === 0 && (groupID
+                  ? <p>No Contacts in this Group</p>
+                  : <EmptyContacts title="No contacts in this Address Book" create={readOnlySource ? undefined : newContact}
+                    importing={() => importer.current?.open()} disabled={busy} />)}
+                <ContactList key={activeBook + sort + groupID} rows={rows} sort={sort} selected={contactID} disabled={busy || list.isRefetching}
+                  selection={selectedIDs} selecting={selecting} handle={listHandle} pageScroll={phone} onToggle={(row) => {
+                    bulk.reset();
+                    merge.reset();
+                    setSelection((current) => current.some(({ id }) => id === row.id)
+                      ? current.filter(({ id }) => id !== row.id)
+                      : current.length < groupSelectionLimit
+                        ? [...current, { id: row.id, if_match: row.etag, name: displayName(row) }]
+                        : current);
+                  }} onSelect={select} />
+                {list.hasNextPage && <button type="button" className="secondary-button" disabled={list.isFetchingNextPage}
+                  onClick={() => void list.fetchNextPage()}>Load more Contacts</button>}
+              </>}
+              {!searchShowing && books.isSuccess && !activeBook && !contactID && <p>Create an Address Book to add Contacts.</p>}
+            </div>
+            </section>
+          }
+          secondary={
+            <section className="contacts-detail" aria-label="Contact details">
+            {mode === 'new' || (mode === 'edit' && (card ?? (restoredDraft?.mode === 'edit' ? restoredDraft.original : undefined))) ? (
+              <ContactForm key={mode + (contactID || restoredDraft?.contactID || '') + ':' + formRevision}
+                card={mode === 'new' ? undefined : (card ?? restoredDraft?.original)}
+                etag={restoredDraft?.mode === 'edit' ? restoredDraft.ifMatch : (detail.data?.etag ?? '')}
+                pending={busy} changed={changed}
                 photos={photosWritable} onDirty={trackDirty}
-                cancel={() => guard(() => { formDirty.current = false; save.reset(); setMode(undefined); })}
+                restoredDraft={restoredDraft?.mode === mode ? restoredDraft : undefined}
+                initial={mode === 'new' ? seedInitial : undefined}
+                onDraftChange={handleDraftChange}
+                detailRef={detailPane} staleNotice={staleNotice}
+                cancel={() => guard(() => { clearDraft(); save.reset(); setMode(undefined); })}
                 save={(body, key, ifMatch) => save.mutate({ body, key, ifMatch })} />
             ) : card ? (
               <ContactCard userID={userID} card={card} readOnly={readOnlyCard} busy={busy}
-                edit={() => { save.reset(); setMode('edit'); }}
+                back={phone ? back : undefined} editShortcut={editContactShortcut}
+                detailRef={detailPane} staleNotice={staleNotice}
+                edit={() => guard(() => { clearDraft(); save.reset(); setMode('edit'); })}
                 remove={() => deleteContacts([{ id: card.id, if_match: detail.data!.etag, name: displayName(card) }], card.address_book_id)}
                 move={readOnlyCard || (!destinations.length && !books.hasNextPage) ? undefined : () => {
                   bulk.reset();
                   setMoving({ id: card.id, if_match: detail.data!.etag, name: displayName(card) });
                 }} />
-            ) : !contactID && !mode && activeBook && <EmptyContacts title="Select a contact"
-              create={readOnlySource ? undefined : newContact}
-              importing={() => importer.current?.open()} disabled={busy} />}
-          </section>
-        </div>
+            ) : (
+              <>
+                <PillarBar className="contacts-detail-bar" aria-hidden="true" />
+                <div className="contacts-detail-body" ref={detailPane}>
+                  {staleNotice}
+                  {!contactID && !mode && activeBook && <EmptyContacts title="Select a contact"
+                    create={readOnlySource ? undefined : newContact}
+                    importing={() => importer.current?.open()} disabled={busy} />}
+                </div>
+              </>
+            )}
+            </section>
+          }
+        />
         {leaving && <ConfirmDialog title="Discard your changes?" message="The changes to this contact are not saved."
           confirmLabel="Discard changes" cancelLabel="Keep editing" destructive testID="discard-contact"
-          onConfirm={() => { formDirty.current = false; setLeaving(undefined); leaving(); }} close={() => setLeaving(undefined)} />}
+          onConfirm={() => { clearDraft(); setLeaving(undefined); leaving(); }} close={() => {
+            setLeaving(undefined);
+            if (!mode) {
+              const saved = useContactDraft.getState().session;
+              if (hasContactDraftForUser(saved, userID)) {
+                setRestoredDraft(saved!);
+                if (saved!.bookID) setBookID(saved!.bookID);
+                if (saved!.mode === 'edit' && saved!.contactID) onSelectContact(saved!.contactID);
+                else if (saved!.mode === 'new') onSelectContact('');
+                setMode(saved!.mode);
+                formDirty.current = saved!.dirty;
+              }
+            }
+          }} />}
         {navBlocker.status === 'blocked' && <ConfirmDialog title="Discard your changes?" message="The changes to this contact are not saved."
           confirmLabel="Discard changes" cancelLabel="Keep editing" destructive testID="discard-contact"
-          onConfirm={() => { formDirty.current = false; navBlocker.proceed(); }} close={() => navBlocker.reset()} />}
+          onConfirm={() => { clearDraft(); navBlocker.proceed(); }} close={() => navBlocker.reset()} />}
         {moving && <BulkContactDialog action="move" count={1} synced={syncedSource} destinations={destinations}
           moreBooks={books.hasNextPage ? {
             pending: books.isFetchingNextPage, load: () => void books.fetchNextPage(),
@@ -616,8 +829,25 @@ export function ContactsPage({ userID, contactID, onSelectContact, query, onQuer
             if (bulkAction === 'delete') deleteContacts(selection);
             else bulk.mutate({ action: bulkAction, destination });
           }} />}
+        {newBookOpen && (
+          <BookNameDialog
+            userID={userID}
+            initialName={newBookSeed}
+            close={() => {
+              setNewBookOpen(false);
+              setNewBookSeed('');
+            }}
+            saved={(book) => {
+              setNewBookOpen(false);
+              setNewBookSeed('');
+              setListsOpen(false);
+              selectGroup('', book.id);
+            }}
+          />
+        )}
         {phone && listsOpen && <Sheet title="Lists" testID="contacts-lists" close={() => setListsOpen(false)}>
           {sidebar}
+          <div className="sidebar-settings-footer">{settingsLink}</div>
         </Sheet>}
       </div>
     </PillarLayout>
@@ -630,11 +860,15 @@ function EmptyContacts({ title, create, importing, disabled }: {
 }) {
   return (
     <div className="contacts-empty">
-      <UserRound size={32} aria-hidden="true" />
+      <UserRound size={32} strokeWidth={1.5} aria-hidden="true" />
       <p>{title}</p>
       <div>
-        {create && <button type="button" className="primary-button" disabled={disabled} onClick={create}>New contact</button>}
-        <button type="button" className="secondary-button" disabled={disabled} onClick={importing}>Import vCard…</button>
+        {create && <button type="button" className="primary-button" disabled={disabled} onClick={create}>
+          <UserPlus size={16} strokeWidth={1.5} aria-hidden="true" />New contact
+        </button>}
+        <button type="button" className="secondary-button" disabled={disabled} onClick={importing}>
+          <Upload size={16} strokeWidth={1.5} aria-hidden="true" />Import vCard…
+        </button>
       </div>
     </div>
   );

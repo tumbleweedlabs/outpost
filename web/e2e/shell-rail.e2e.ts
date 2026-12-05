@@ -1,8 +1,8 @@
 import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { admin, connectLocalBridgeMailAccount, expect, post, test } from './instance';
+import { admin, connectLocalBridgeMailAccount, expect, post, setPreferences, test } from './instance';
 
-// The navigation rail: icons only in Mail, Notes and Drive unless pinned open.
+// The navigation rail: icons only on every page unless pinned open.
 
 test('Mail gets the width: the rail shows icons with tooltips and a badge, and pinning it open is remembered', async ({ page, context, origin, fakeMail }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
@@ -45,10 +45,11 @@ test('Mail gets the width: the rail shows icons with tooltips and a badge, and p
   await expect(page).toHaveURL(/\/drive/);
   await expect(rail).toHaveAttribute('data-expanded', 'false');
 
-  // Other apps keep labels by default; their choice is separate.
+  // Calendar and Contacts are icons only too: the rail is the same on every page.
   await page.getByTestId('nav-calendar').click();
-  await expect(rail).toHaveAttribute('data-expanded', 'true');
-  await expect(rail.getByText('Contacts', { exact: true })).toBeVisible();
+  await expect(page).toHaveURL(/\/calendar/);
+  await expect(rail).toHaveAttribute('data-expanded', 'false');
+  await expect(rail.getByText('Contacts', { exact: true })).toBeHidden();
 
   // Pinning in Mail sticks across a reload.
   await page.getByTestId('nav-mail').click();
@@ -63,7 +64,8 @@ test('Mail gets the width: the rail shows icons with tooltips and a badge, and p
   await page.keyboard.press('\\');
   await expect(rail).toHaveAttribute('data-expanded', 'false');
   await page.getByTestId('nav-calendar').click();
-  await expect(rail).toHaveAttribute('data-expanded', 'true');
+  await expect(page).toHaveURL(/\/calendar/);
+  await expect(rail).toHaveAttribute('data-expanded', 'false');
 });
 
 test.describe('Notes', () => {
@@ -85,6 +87,7 @@ test.describe('Notes', () => {
     await expect(page.getByTestId('navigation-rail')).toHaveAttribute('data-expanded', 'false');
     const surface = page.locator('.notes-editor-surface');
     expect((await surface.boundingBox())!.width).toBeGreaterThanOrEqual(700);
+    await expect(page.locator('.notes-format-slot')).toHaveCSS('scrollbar-width', 'none');
   });
 });
 
@@ -115,4 +118,73 @@ test('on phone, with nothing running, the page runs down to the tab bar', async 
     const box = (await surface.boundingBox())!;
     expect(bar.y - (box.y + box.height), path).toBeLessThanOrEqual(13);
   }
+});
+
+test('hides scrollbars on navigation chrome and reveals thin themed scrollbars on scrollable panes in light and dark modes', async ({ page, context, origin, fakeMail }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await post(context, origin, '/auth/setup', admin);
+  await fakeMail.deliverMessage({
+    from: 'Samira Chen <samira@studio.example>',
+    to: ['alice@example.test'],
+    subject: 'Scrollbar check message',
+    body: 'Checking calm thin scrollbars.',
+  });
+  await connectLocalBridgeMailAccount(context, origin, fakeMail, { name: 'Personal' });
+
+  await page.goto('/mail');
+  const rail = page.getByTestId('navigation-rail');
+  const header = page.getByTestId('workspace-header');
+  const listScroll = page.locator('.mail-message-list-scroll');
+  const sidebarBody = page.locator('.pillar-sidebar-body');
+  await expect(listScroll).toBeVisible();
+  await expect(sidebarBody).toBeVisible();
+
+  // Navigation chrome hides scrollbars completely on desktop.
+  await expect(rail).toHaveCSS('scrollbar-width', 'none');
+  await expect(rail.locator('.rail-pillars')).toHaveCSS('scrollbar-width', 'none');
+  await expect(rail.locator('.rail-foot')).toHaveCSS('scrollbar-width', 'none');
+  await expect(header).toHaveCSS('scrollbar-width', 'none');
+  await expect(page.locator('.pillar-bar').first()).toHaveCSS('scrollbar-width', 'none');
+  await expect(sidebarBody).toHaveCSS('scrollbar-width', 'none');
+
+  const revealedColors: Record<'light' | 'dark', string> = { light: '', dark: '' };
+
+  for (const mode of ['light', 'dark'] as const) {
+    await setPreferences(context, origin, { mode });
+    await page.reload();
+    await expect(page.locator('html')).toHaveAttribute('data-mode', mode);
+    await expect(listScroll).toBeVisible();
+
+    // Scrollable content panes use pure CSS thin transparent tracks.
+    await expect(listScroll, mode).toHaveCSS('scrollbar-width', 'thin');
+
+    // At rest (no hover or focus inside), both thumb and track are transparent.
+    await page.evaluate(() => {
+      if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
+    });
+    await page.mouse.move(10, 10);
+    await expect(listScroll, `${mode} rest`).toHaveCSS('scrollbar-color', 'rgba(0, 0, 0, 0) rgba(0, 0, 0, 0)');
+
+    // Hovering a pane reveals a subtle thumb on a transparent track without revealing sibling panes.
+    await listScroll.hover({ position: { x: 40, y: 40 } });
+    const hoveredColor = await listScroll.evaluate((element) => getComputedStyle(element).scrollbarColor);
+    expect(hoveredColor, `${mode} hovered track transparent`).toMatch(/ rgba\(0, 0, 0, 0\)$/);
+    expect(hoveredColor, `${mode} hovered thumb visible`).not.toBe('rgba(0, 0, 0, 0) rgba(0, 0, 0, 0)');
+    await expect(sidebarBody, `${mode} sibling stays calm`).toHaveCSS('scrollbar-color', 'rgba(0, 0, 0, 0) rgba(0, 0, 0, 0)');
+    revealedColors[mode] = hoveredColor;
+
+    // Focusing an element inside a pane also reveals its scrollbar thumb while the pointer is away.
+    await page.mouse.move(10, 10);
+    await listScroll.getByRole('button', { name: /Scrollbar check message/ }).focus();
+    const focusedColor = await listScroll.evaluate((element) => getComputedStyle(element).scrollbarColor);
+    expect(focusedColor, `${mode} focused thumb visible`).toBe(hoveredColor);
+  }
+
+  // Light and dark themes resolve distinct thumb colors from theme tokens.
+  expect(revealedColors.dark).not.toBe(revealedColors.light);
+
+  // On phones, bottom navigation chrome keeps scrollbars hidden too.
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect(page.getByRole('navigation', { name: 'Workspace navigation' })).toHaveCSS('scrollbar-width', 'none');
+  await expect(header).toHaveCSS('scrollbar-width', 'none');
 });

@@ -36,17 +36,17 @@ export function NotesFolderPane({
       <nav aria-label="Note Folders" className="notes-folders-nav">
         <ul className="notes-tree">
           <li>
-            <div className="notes-folder-row" aria-current={allSelected || undefined}>
+            <div className="notes-tree-row" aria-current={allSelected || undefined}>
               <button type="button" className="notes-folder-button notes-folder-top" aria-current={allSelected || undefined} onClick={onAll}>
-                <Notebook size={15} aria-hidden="true" /><span>All notes</span>
+                <Notebook size={16} strokeWidth={1.5} aria-hidden="true" /><span>All notes</span>
                 {totalCount > 0 && <span className="notes-count" aria-hidden="true">{totalCount}</span>}
               </button>
             </div>
           </li>
           {today && <li>
-            <div className="notes-folder-row">
+            <div className="notes-tree-row">
               <button type="button" className="notes-folder-button notes-folder-top" disabled={todayPending} onClick={today}>
-                <CalendarDays size={15} aria-hidden="true" /><span>Today</span>
+                <CalendarDays size={16} strokeWidth={1.5} aria-hidden="true" /><span>Today</span>
               </button>
             </div>
           </li>}
@@ -60,9 +60,9 @@ export function NotesFolderPane({
       {tags}
       {onDeleted && <ul className="notes-tree notes-deleted-folder">
         <li>
-          <div className="notes-folder-row" aria-current={deletedSelected || undefined}>
+          <div className="notes-tree-row" aria-current={deletedSelected || undefined}>
             <button type="button" className="notes-folder-button notes-folder-top" aria-current={deletedSelected || undefined} onClick={onDeleted}>
-              <Trash2 size={15} aria-hidden="true" /><span>Recently deleted</span>
+              <Trash2 size={16} strokeWidth={1.5} aria-hidden="true" /><span>Recently deleted</span>
             </button>
           </div>
         </li>
@@ -87,7 +87,7 @@ function NewFolderRow({ parent, onCreated }: { parent: NoteFolder; onCreated: (f
   if (!editing) {
     return (
       <button type="button" className="notes-new-folder" onClick={() => { create.reset(); setEditing(true); }}>
-        <FolderPlus size={15} aria-hidden="true" />New folder
+        <FolderPlus size={16} strokeWidth={1.5} aria-hidden="true" />New folder
       </button>
     );
   }
@@ -96,7 +96,7 @@ function NewFolderRow({ parent, onCreated }: { parent: NoteFolder; onCreated: (f
       event.preventDefault();
       if (name.trim() && !create.isPending) create.mutate(name.trim());
     }}>
-      <FolderPlus size={15} aria-hidden="true" />
+      <FolderPlus size={16} strokeWidth={1.5} aria-hidden="true" />
       <input autoFocus aria-label={`New folder name in ${parent.name}`} value={name} placeholder="Folder name"
         maxLength={255} disabled={create.isPending} aria-invalid={create.isError || undefined}
         onChange={(event) => { setName(event.currentTarget.value); if (create.isError) create.reset(); }}

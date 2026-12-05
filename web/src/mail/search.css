@@ -1,34 +1,6 @@
 @reference "../styles.css";
 
 @layer components.mail {
-  /* "Search mail" at the top of the message list, with Filter beside it. The browser's own clear button is hidden: ours is the one. */
-  .mail-search {
-    @apply min-w-0 flex-1;
-  }
-
-  .mail-search-field {
-    @apply min-h-8 gap-1.5 px-2;
-  }
-
-  .mail-search-field input {
-    @apply min-w-0 py-1 text-sm;
-  }
-
-  .mail-search-field input::-webkit-search-cancel-button {
-    appearance: none;
-    display: none;
-  }
-
-  .mail-search-clear {
-    @apply grid size-6 flex-none place-items-center rounded;
-    color: var(--text-muted);
-  }
-
-  .mail-search-clear:hover {
-    color: var(--text-primary);
-    background: var(--selection-bg);
-  }
-
   /* On while a filter is in use: tinted, with a dot at its corner. */
   .mail-filter-trigger {
     position: relative;
@@ -89,6 +61,43 @@
   .mail-filter-chip:focus-visible {
     outline: 2px solid var(--accent-text);
     outline-offset: 1px;
+  }
+
+  .mail-search-chips {
+    @apply flex flex-wrap items-center gap-1.5 px-3.5 py-2;
+    border-block-end: 1px solid var(--border-hairline);
+  }
+
+  .mail-search-chip {
+    @apply inline-flex min-h-7 cursor-pointer items-center rounded-full px-2.5 py-0.5 text-xs font-medium;
+    background: var(--bg-subtle);
+    border: 1px solid var(--border-hairline);
+    color: var(--text-secondary);
+  }
+
+  .mail-search-chip:hover {
+    background: var(--bg-hover);
+    color: var(--text-primary);
+  }
+
+  .mail-search-chip[aria-pressed="true"] {
+    background: var(--selection-bg);
+    border-color: var(--accent-text);
+    color: var(--accent-text);
+    font-weight: 600;
+  }
+
+  .mail-search-chip:focus-visible {
+    outline: 2px solid var(--accent-text);
+    outline-offset: 1px;
+  }
+
+  @media (pointer: coarse) {
+    .mail-filter-chip,
+    .mail-search-chip {
+      min-block-size: 2.25rem;
+      padding-inline: 0.75rem;
+    }
   }
 
   .mail-search-count {

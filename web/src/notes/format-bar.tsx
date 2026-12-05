@@ -59,13 +59,13 @@ export function FormatBar({ viewRef, active, disabled }: {
     <div ref={barRef} role="toolbar" aria-label="Formatting" className="notes-format-bar"
       {...{ focusgroup: 'toolbar wrap' }} data-testid="notes-format-bar">
       <Menu side="bottom" align="start" label="Text style" finalFocus={editorFocus}
-        trigger={<MenuTrigger render={<IconButton icon={CaseSensitive} label="Text style" size={18}
+        trigger={<MenuTrigger render={<IconButton icon={CaseSensitive} label="Text style"
           disabled={disabled} onMouseDown={keepFocus} />} />}>
         <MenuRadioGroup value={menuStyles.includes(active.block) ? active.block : 'body'}>
           {menuStyles.map((style) => (
             <MenuRadioItem key={style} value={style} className="menu-item notes-style-item" data-style={style}
               closeOnClick onClick={() => run(setBlockStyle(style))}>
-              <span className="menu-check"><MenuRadioIndicator><Check size={14} aria-hidden="true" /></MenuRadioIndicator></span>
+              <span className="menu-check"><MenuRadioIndicator><Check size={14} strokeWidth={1.75} aria-hidden="true" /></MenuRadioIndicator></span>
               {blockStyles[style].label}
             </MenuRadioItem>
           ))}
@@ -73,7 +73,7 @@ export function FormatBar({ viewRef, active, disabled }: {
         <MenuSeparator className="menu-separator" />
         <MenuCheckboxItem checked={active.strike} className="menu-item notes-style-item" data-style="strike"
           closeOnClick onClick={() => run(formatSelection('strike'))}>
-          <span className="menu-check"><MenuCheckboxIndicator><Check size={14} aria-hidden="true" /></MenuCheckboxIndicator></span>
+          <span className="menu-check"><MenuCheckboxIndicator><Check size={14} strokeWidth={1.75} aria-hidden="true" /></MenuCheckboxIndicator></span>
           <s>Strikethrough</s>
         </MenuCheckboxItem>
       </Menu>

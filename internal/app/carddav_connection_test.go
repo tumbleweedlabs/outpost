@@ -421,12 +421,15 @@ func TestCardDAVConnectionDisconnectRemovesHTTP(t *testing.T) {
 		}
 		return hrefs
 	}
-	if hrefs := listNative(); !slices.Equal(hrefs, []string{native.contacts + local.Slug + "/"}) {
-		t.Fatalf("native CardDAV should list only the local book: %v", hrefs)
+	// The local books are the one the Workspace started with and the one made here.
+	starting := native.contacts + "contacts/"
+	if hrefs := listNative(); len(hrefs) != 2 || !slices.Contains(hrefs, starting) || !slices.Contains(hrefs, native.contacts+local.Slug+"/") {
+		t.Fatalf("native CardDAV should list only the local books: %v", hrefs)
 	}
 	resp, body = f.post(t, addressBooksPath+"/"+familyBook+"/dav-exposure", map[string]bool{"dav_exposed": true})
 	assertAccountStatus(t, resp, body, 200, "")
-	if hrefs := listNative(); len(hrefs) != 2 || !slices.Contains(hrefs, native.contacts+local.Slug+"/") || !strings.HasSuffix(hrefs[0], "/family/") {
+	if hrefs := listNative(); len(hrefs) != 3 || !slices.Contains(hrefs, starting) || !slices.Contains(hrefs, native.contacts+local.Slug+"/") ||
+		!slices.ContainsFunc(hrefs, func(href string) bool { return strings.HasSuffix(href, "/family/") }) {
 		t.Fatalf("native CardDAV should list the local and exposed kept books but not the mirror: %v", hrefs)
 	}
 

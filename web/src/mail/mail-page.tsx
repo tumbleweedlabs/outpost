@@ -1,5 +1,5 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { Link } from '@tanstack/react-router';
+import { Link, useLocation } from '@tanstack/react-router';
 import {
   AlertTriangle,
   ChevronDown,
@@ -8,19 +8,16 @@ import {
   Mail,
   Paperclip,
   RefreshCw,
-  Search,
-  Settings,
-  SquarePen,
   Star,
 } from 'lucide-react';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { preferencesQuery } from '../api/queries';
 import { useMailAccounts } from '../settings/mail';
 import { AccountReconnectHint } from './account-reconnect-hint';
-import { ComposeButton } from './compose/compose-button';
-import { openCompose, openDraft, setComposeAccount, useCompose } from './compose/store';
+import { openDraft, setComposeAccount, useCompose } from './compose/store';
 import { cannotSendReason } from './identities';
-import { PillarLayout } from '../shell/pillar-frame';
+import { PillarBar, PillarBarLead, PillarLayout } from '../shell/pillar-frame';
+import { SidebarSettingsLink } from '../components/ui/sidebar-settings-link';
 import { pillars } from '../shell/pillars';
 import {
   useMailConversations,
@@ -46,11 +43,9 @@ import { IconButton } from '../components/ui/icon-button';
 import {
   MailActiveFilters,
   MailFilterButton,
-  MailSearchBox,
   MailSearchResults,
   isFilterOnlyQuery,
   mailListScope,
-  splitMailQuery,
   useMailSearch,
   type MailPhoneScreen,
   type MailSearchLink,
@@ -173,6 +168,25 @@ function messageRow(m: MailMessageSummary): ListRow {
   };
 }
 
+interface SavedMailView {
+  selection: MailSelection | null;
+  selectedMessageID: string | null;
+  outboxOpen: boolean;
+}
+
+// Preserves the active folder/view and open message per browser history entry so
+// navigating to Mail settings and hitting Back returns to the exact same view.
+const savedMailViews = new Map<string, SavedMailView>();
+
+function rememberMailView(key: string, view: SavedMailView) {
+  savedMailViews.delete(key);
+  savedMailViews.set(key, view);
+  if (savedMailViews.size > 20) {
+    const oldest = savedMailViews.keys().next().value;
+    if (oldest !== undefined) savedMailViews.delete(oldest);
+  }
+}
+
 export function MailPage({
   userID,
   query: filter,
@@ -188,14 +202,16 @@ export function MailPage({
   /** Shows a phone screen as a new history entry, or leaves one. */
   onPhoneScreen: (screen: MailPhoneScreen | undefined, how: 'push' | 'replace' | 'back') => void;
 } & MailSearchLink) {
+  const location = useLocation();
+  const historyKey = location.state.__TSR_key ?? location.state.key ?? 'default';
+  const viewCacheKey = `${userID}:${historyKey}`;
+  const restored = savedMailViews.get(viewCacheKey);
+
   // Below 768px Mail shows one screen at a time: mailboxes, list, message.
   const phone = useStackedViewport();
-  // The search opens over the list header: on a phone from its button, on a
-  // wider screen when the field takes focus. It stays open while it holds a query.
-  const [searchOpen, setSearchOpen] = useState(() => filter.trim() !== '');
   // null until the User picks a view, so Mail opens on the default one.
-  const [pickedSelection, setSelection] = useState<MailSelection | null>(null);
-  const [selectedMessageID, setSelectedMessageID] = useState<string | null>(null);
+  const [pickedSelection, setSelection] = useState<MailSelection | null>(() => restored?.selection ?? null);
+  const [selectedMessageID, setSelectedMessageID] = useState<string | null>(() => restored?.selectedMessageID ?? null);
   // A message opened from search or a link stays open when it leaves the
   // results, as when reading it takes it out of is:unread.
   const [pinnedMessageID, setPinnedMessageID] = useState<string | null>(null);
@@ -205,7 +221,11 @@ export function MailPage({
   const [openedPassively, setOpenedPassively] = useState(false);
   const [collapsedAccounts, setCollapsedAccounts] = useState<Record<string, boolean>>({});
   const [sourceOpen, setSourceOpen] = useState(false);
-  const [outboxOpen, setOutboxOpen] = useState(false);
+  const [outboxOpen, setOutboxOpen] = useState(() => restored?.outboxOpen ?? false);
+
+  useEffect(() => {
+    rememberMailView(viewCacheKey, { selection: pickedSelection, selectedMessageID, outboxOpen });
+  }, [viewCacheKey, pickedSelection, selectedMessageID, outboxOpen]);
 
   const accountsQuery = useMailAccounts(userID);
   const foldersQuery = useMailFolders(userID);
@@ -301,7 +321,6 @@ export function MailPage({
   const filterOnly = isFilterOnlyQuery(filter);
   const listScope = filterOnly ? mailListScope(selection, accounts) : null;
   const filtersOnList = listScope !== null;
-  const searchText = splitMailQuery(filter).text.trim();
   const search = useMailSearch(userID, listScope ? `${filter} ${listScope}` : filter);
   const searchRows = useMemo(
     () => search.hits.map((hit) => ({ ...messageRow(hit), folderRole: hit.folder_role || undefined })),
@@ -633,6 +652,7 @@ export function MailPage({
       <SnoozeMenu
         ref={variant === 'icon' ? bulkSnoozeRef : readerSnoozeRef}
         variant={variant}
+        shortcut={shortcutBindings['mail.snooze']}
         zone={zone}
         snoozedUntil={rows.length === 1 ? rows[0]?.snoozedUntil : undefined}
         canUnsnooze={inSnoozed}
@@ -659,7 +679,6 @@ export function MailPage({
     );
   }
 
-  const overlay = useShellState((state) => state.overlay);
   const triageShortcutIDs = useMemo(
     () => new Set<ShortcutActionId>(['mail.next', 'mail.previous', 'mail.archive', 'mail.trash', 'mail.flag', 'mail.toggleRead', 'mail.select', 'mail.move', 'mail.snooze']),
     [],
@@ -689,7 +708,7 @@ export function MailPage({
       case 'mail.move': openMovePicker(); break;
       case 'mail.snooze': (checked.ids.size > 0 ? bulkSnoozeRef : readerSnoozeRef).current?.open(); break;
     }
-  }, overlay !== null || outboxOpen || scheduledOpen || folderDialog !== null || moveRows !== null, emailShortcuts);
+  }, outboxOpen || scheduledOpen || folderDialog !== null || moveRows !== null, emailShortcuts);
 
   function selectView(next: MailSelection) {
     leavePhoneScreen('mailboxes');
@@ -754,7 +773,6 @@ export function MailPage({
   const showMultipleAccounts = accounts.length > 1;
   const activeAccount = activeMessage ? accountsByID.get(activeMessage.account_id) : undefined;
   const isReading = selectedSummary !== null;
-  const searchBox = <MailSearchBox value={filter} onChange={setFilter} />;
 
   // Each phone screen over the list is a history entry, so the header arrow,
   // the browser's Back and the back gesture all return to the list as it was.
@@ -844,16 +862,19 @@ export function MailPage({
     },
     onLongPress: (id) => checked.toggle(id, false),
   });
+  const selecting = checked.ids.size > 0;
+  const readerSolePane = readingLayout.layout === 'list' && isReading;
+  const readerBarReplaced = selecting && readingLayout.layout === 'right_split' && !phone;
   const phoneBar = (messages: readonly ReplySource[]) =>
     phone && selectedSummary ? { userID, threadID: selectedSummary.id, messages } : undefined;
 
   return (
     <PillarLayout
       pillar={mailPillar}
+      barLayout="panes"
+      sidebarFooter={<SidebarSettingsLink to="/settings/mail" label="Mail settings" testID="mail-settings-link" />}
       sidebar={
         <div className="mail-sidebar" data-testid="mail-sidebar">
-          <ComposeButton />
-
           <MailUnifiedNav
             selected={
               outboxOpen
@@ -893,9 +914,9 @@ export function MailPage({
                       }
                     >
                       {expanded ? (
-                        <ChevronDown size={14} aria-hidden="true" />
+                        <ChevronDown size={14} strokeWidth={1.75} aria-hidden="true" />
                       ) : (
-                        <ChevronRight size={14} aria-hidden="true" />
+                        <ChevronRight size={14} strokeWidth={1.75} aria-hidden="true" />
                       )}
                       <span className="mail-account-dot" style={{ background: account.color }} aria-hidden="true" />
                       <span className="mail-account-label">
@@ -905,6 +926,7 @@ export function MailPage({
                       {(account.state === 'error' || account.state === 'reauthorization_required') && (
                         <AlertTriangle
                           size={14}
+                          strokeWidth={1.75}
                           className="mail-account-warn-icon"
                           aria-label={account.last_error || 'Sync error'}
                         />
@@ -950,417 +972,403 @@ export function MailPage({
             leavePhoneScreen('mailboxes');
             setOutboxOpen(true);
           }} />
-
-          <div className="mail-sidebar-footer">
-            <Link to="/settings/mail" className="mail-settings-link" data-testid="mail-settings-link">
-              <Settings size={15} aria-hidden="true" />
-              <span>Mail settings</span>
-            </Link>
-          </div>
         </div>
       }
     >
-      <div className="work-surface mail-surface" data-testid="mail-surface" data-mail-screen={screen}>
+      <div
+        className="work-surface mail-surface"
+        data-testid="mail-surface"
+        data-mail-screen={screen}
+        data-selecting={selecting ? '' : undefined}
+      >
         {accountsQuery.isSuccess && accounts.length === 0 ? (
-          <div className="mail-empty-onboarding" data-testid="mail-no-accounts">
-            <div className="empty-state">
-              <span className="empty-icon">
-                <Mail size={24} strokeWidth={1.5} aria-hidden="true" />
-              </span>
-              <h2>Connect a Mail Account</h2>
-              <p>Connect an IMAP Mail Account in Settings to read your Inbox here.</p>
-              <Link to="/settings/mail" className="primary-button">
-                Open Mail settings
-              </Link>
+          <>
+            <PillarBar className="mail-empty-bar">
+              <PillarBarLead hideOnPhone divider={false} />
+            </PillarBar>
+            <div className="mail-empty-onboarding" data-testid="mail-no-accounts">
+              <div className="empty-state">
+                <span className="empty-icon">
+                  <Mail size={24} strokeWidth={1.5} aria-hidden="true" />
+                </span>
+                <h2>Connect a Mail Account</h2>
+                <p>Connect an IMAP Mail Account in Settings to read your Inbox here.</p>
+                <Link to="/settings/mail" className="primary-button">
+                  Open Mail settings
+                </Link>
+              </div>
             </div>
-          </div>
+          </>
         ) : outboxOpen && !search.active ? (
-          <OutboxView userID={userID} search={searchBox} mailboxes={mailboxesButton} />
+          <OutboxView userID={userID} mailboxes={mailboxesButton} lead={<PillarBarLead hideOnPhone />} />
         ) : scheduledOpen ? (
-          <ScheduledView userID={userID} accounts={accounts} zone={zone} search={searchBox} mailboxes={mailboxesButton} />
+          <ScheduledView userID={userID} accounts={accounts} zone={zone} mailboxes={mailboxesButton} lead={<PillarBarLead hideOnPhone />} />
         ) : draftsOpen ? (
-          <DraftsView userID={userID} accounts={accounts} title={headingLabel} search={searchBox} mailboxes={mailboxesButton}
+          <DraftsView userID={userID} accounts={accounts} title={headingLabel} mailboxes={mailboxesButton}
+            lead={<PillarBarLead hideOnPhone />}
             accountID={selection.kind === 'folder' ? folders.find((f) => f.id === selection.id)?.account_id : undefined} />
         ) : (
-          <MailReadingSplit
-            layout={readingLayout.layout}
-            reading={isReading}
-            list={
-              <section className="mail-list-pane" aria-label="Message list" data-testid="mail-list-pane">
-                <header
-                  className="mail-list-header"
-                  data-selecting={checked.ids.size > 0 ? '' : undefined}
-                  data-searching={searchOpen || searchText !== '' ? '' : undefined}
-                  onFocus={(event) => {
-                    if (event.target.id === 'pillar-filter') setSearchOpen(true);
-                  }}
-                  onBlur={(event) => {
-                    // On a wider screen an empty search folds away once focus
-                    // leaves the header and its Filter menu.
-                    const next = event.relatedTarget;
-                    if (phone || searchText !== '') return;
-                    if (next instanceof Node && (event.currentTarget.contains(next) || (next instanceof Element && next.closest('.mail-filter-popover')))) return;
-                    setSearchOpen(false);
-                  }}
-                >
-                  {mailboxesButton}
-                  <SelectAllCheckbox
-                    selected={checked.ids.size}
-                    total={visibleRows.length}
-                    onSelectAll={checked.selectAll}
-                    onClear={checked.clear}
-                  />
-                  <div className="mail-list-title">
-                    <h2 className="mail-list-heading">{listTitle}</h2>
-                    {(!search.active || filtersOnList) && headingUnread > 0 && (
-                      <span className="mail-list-count">{headingUnread}<span className="sr-only"> unread</span></span>
-                    )}
-                  </div>
-                  {searchBox}
-                  <button
-                    type="button"
-                    className="mail-search-cancel"
-                    onClick={() => {
-                      setFilter('');
-                      setSearchOpen(false);
-                    }}
-                  >
-                    Cancel
-                  </button>
-                  <IconButton
-                    icon={Search}
-                    label="Search mail"
-                    size={18}
-                    className="mail-search-open"
-                    onClick={() => {
-                      setSearchOpen(true);
-                      requestAnimationFrame(() => document.getElementById('pillar-filter')?.focus());
-                    }}
-                  />
-                  <MailFilterButton value={filter} onChange={setFilter} />
-                  <MailLayoutPicker
-                    prefs={readingLayout}
-                    onChange={(next) => {
-                      // Switching to Full-width List shows the list, not the open message.
-                      if (next === 'list') {
-                        setSelectedMessageID(null);
-                        setSourceOpen(false);
-                      }
-                    }}
-                  />
-                  <IconButton
-                    icon={RefreshCw}
-                    label="Sync now"
-                    size={15}
-                    className={syncAccount.isPending ? 'mail-sync-button mail-spinning' : 'mail-sync-button'}
-                    disabled={syncAccount.isPending || accounts.length === 0}
-                    onClick={handleSyncAll}
-                  />
-                  <IconButton
-                    icon={SquarePen}
-                    label="Compose"
-                    size={18}
-                    className="mail-compose-icon"
-                    onClick={() => void openCompose()}
-                  />
-                </header>
-                <MailActiveFilters value={filter} onChange={setFilter} />
-
-                {checked.ids.size > 0 && (
-                  <MailBulkBar
-                    count={checked.ids.size}
-                    available={bulkActions}
-                    flagged={checkedRows.every((row) => row.isFlagged)}
-                    unread={checkedRows.some((row) => !row.isRead)}
-                    pending={mailAction.isPending}
-                    shortcuts={shortcutBindings}
-                    onAction={(action) => runAction(action, actionTargets(), bulkActions)}
-                    onClear={checked.clear}
-                    onMove={openMovePicker}
-                    snooze={snoozeMenu('icon', actionTargets())}
-                  />
-                )}
-
-                {(mailAction.error ?? mailSnooze.error ?? mailUnsnooze.error) && (
-                  <div className="mail-sync-banner" role="alert" data-testid="mail-action-error">
-                    <AlertTriangle size={15} aria-hidden="true" />
-                    <span>{(mailAction.error ?? mailSnooze.error ?? mailUnsnooze.error)?.message}</span>
-                  </div>
-                )}
-
-                {accounts.some((a) => a.state === 'reauthorization_required' || a.state === 'error') && (
-                  <div className="mail-sync-banner" role="alert">
-                    <AlertTriangle size={15} aria-hidden="true" />
-                    <span>
-                      {accounts.find((a) => a.last_error)?.last_error ?? 'A Mail Account could not sync.'}{' '}
-                      <Link to="/settings/mail">Mail settings</Link>
-                    </span>
-                  </div>
-                )}
-
-                {search.active ? (
-                  <MailSearchResults
-                    search={search}
-                    scope={filtersOnList ? 'list' : filterOnly ? 'all mail' : 'all'}
-                    selectedID={selectedSummary?.id ?? null}
-                    checked={checked}
-                    onSelect={(id) => {
-                      // A hit on an Outpost draft opens it in the composer:
-                      // the reader only shows synced messages.
-                      if (id.startsWith('drf_')) {
-                        void openDraft(id).catch(() => undefined);
-                        return;
-                      }
-                      handleSelectMessage(id);
-                      setPinnedMessageID(id);
-                    }}
-                  />
-                ) : listQuery.isPending ? (
-                  <div className="mail-list-empty" role="status">
-                    <p>Loading messages…</p>
-                  </div>
-                ) : listQuery.isError && !listQuery.data ? (
-                  // Only with nothing loaded: when a later page fails, the
-                  // rows stay and the end of the list offers Try again.
-                  <div className="mail-list-empty" role="alert">
-                    <p>Could not load messages.</p>
-                  </div>
-                ) : visibleRows.length === 0 ? (
-                  <div className="mail-list-empty" role="status">
-                    <p>No messages in this folder yet.</p>
-                  </div>
-                ) : (
-                  <div className="mail-message-list-scroll">
-                    <ul className="mail-message-list" role="list" data-selecting={checked.ids.size > 0 ? '' : undefined}>
-                      {visibleRows.map((row) => {
-                        const isSelected = selectedSummary?.id === row.id;
-                        const msgAccount = accountsByID.get(row.accountID);
-                        return (
-                          <li
-                            key={row.id}
-                            className="mail-row-item"
-                            data-row-id={row.id}
-                            data-selected={checked.has(row.id) ? 'true' : undefined}
-                            {...rowGestures(row.id, availableActions(row.folderRole ?? actionScopeRole).has('archive'))}
-                            draggable={!phone}
-                            onDragStart={(e) => {
-                              // The row item is what drags: Chromium starts no drag from a
-                              // button. Dragging a checked row moves every checked row.
-                              const rows = checked.has(row.id) ? visibleRows.filter((r) => checked.has(r.id)) : [row];
-                              e.dataTransfer.effectAllowed = 'move';
-                              e.dataTransfer.setData(MAIL_ROWS_DRAG_TYPE, rows.map((r) => r.id).join(','));
-                              e.dataTransfer.setData('text/plain', rows.length === 1 ? row.subject || '(No subject)' : `${rows.length} messages`);
-                              setDragRows(rows);
-                            }}
-                            onDragEnd={() => setDragRows(null)}
-                          >
-                            <RowCheckbox
-                              checked={checked.has(row.id)}
-                              label={`Select ${row.subject || '(No subject)'}`}
-                              unread={!row.isRead}
-                              onToggle={(range) => checked.toggle(row.id, range)}
-                            />
-                            <button
-                              type="button"
-                              className="mail-message-row"
-                              data-message-id={row.messageID}
-                              data-conversation-id={grouping ? row.id : undefined}
-                              data-unread={row.isRead ? 'false' : 'true'}
-                              aria-current={isSelected ? 'true' : undefined}
-                              onMouseDown={keepTextOnShift}
-                              onClick={(event) => {
-                                if (checkOnClick(event, row.id, checked, selectedSummary?.id ?? null)) return;
-                                // While selecting on a phone, a tap checks the row.
-                                if (phone && checked.ids.size > 0) checked.toggle(row.id, false);
-                                else handleSelectMessage(row.id);
-                              }}
-                            >
-                              <span className="mail-row-top">
-                                <span className="mail-row-sender">
-                                  <span className="mail-unread-dot" aria-hidden="true" />
-                                  {showMultipleAccounts && msgAccount && (
-                                    <span
-                                      className="mail-account-dot"
-                                      style={{ background: msgAccount.color }}
-                                      title={msgAccount.name}
-                                      aria-hidden="true"
-                                    />
-                                  )}
-                                  <span className="mail-row-senders">{row.senders}</span>
-                                  {row.count > 1 && (
-                                    <span className="mail-row-count" title={`${row.count} messages`}>
-                                      {row.count}
-                                    </span>
-                                  )}
-                                </span>
-                                <span className="mail-row-meta">
-                                  {row.isFlagged && <Star size={13} className="mail-flag-icon" aria-label="Flagged" />}
-                                  {row.hasAttachments && <Paperclip size={13} aria-label="Has attachment" />}
-                                  {row.snoozedUntil && <SnoozedUntil at={row.snoozedUntil} zone={zone} />}
-                                  <time dateTime={row.receivedAt}>{formatShortDate(row.receivedAt)}</time>
-                                </span>
-                              </span>
-                              <span className="mail-row-subject">{row.subject || '(No subject)'}</span>
-                              {row.snippet && <span className="mail-row-snippet">{row.snippet}</span>}
-                            </button>
-                          </li>
-                        );
-                      })}
-                    </ul>
-                    <MailListEnd
-                      list={listQuery}
-                      loading="Loading older mail…"
-                      end={(listQuery.data?.pages.length ?? 0) > 1 ? 'No more mail' : undefined}
+          <>
+            {selecting && (!phone || screen === 'list') && (
+              <MailBulkBar
+                count={checked.ids.size}
+                leading={
+                  <>
+                    <PillarBarLead hideOnPhone />
+                    <SelectAllCheckbox
+                      selected={checked.ids.size}
+                      total={visibleRows.length}
+                      onSelectAll={checked.selectAll}
+                      onClear={checked.clear}
                     />
-                  </div>
-                )}
-              </section>
-            }
-            reader={
-              <section
-                className="mail-reading-pane"
-                aria-label="Reading pane"
-                data-testid="mail-reading-pane"
-                onPointerDown={armRead}
-                onWheel={armRead}
-                onScrollCapture={armRead}
-              >
-                {selectedSummary && readingConversation ? (
-                  <ConversationReader
-                    key={selectedSummary.id}
-                    userID={userID}
-                    threadID={selectedSummary.id}
-                    includeTrash={includeTrash}
-                    selectionSeq={selectionSeq}
-                    markReadDelay={markReadDelay}
-                    readArmed={readArmed}
-                    accountsByID={accountsByID}
-                    showAccount={showMultipleAccounts}
-                    backTo={backTo}
-                    bar={(reader) => (
-                      <MailThreadBar
-                        phone={phoneBar(reader.messages)}
-                        label="Conversation actions"
-                        available={selectedRow ? readerActions : new Set()}
-                        flagged={selectedRow?.isFlagged ?? false}
-                        unread={reader.unread}
-                        pending={mailAction.isPending}
-                        shortcuts={shortcutBindings}
-                        onAction={(action) => selectedRow && runAction(action, [selectedRow], readerActions)}
-                        onToggleRead={reader.onToggleRead}
-                        onMove={selectedRow ? () => setMoveRows([selectedRow]) : undefined}
-                        snooze={selectedRow ? snoozeMenu('toolbar', [selectedRow]) : undefined}
-                        onViewSource={reader.onViewSource}
-                        onPrint={reader.onPrint}
-                      />
-                    )}
-                    toggleReadRef={conversationToggleReadRef}
-                    onBack={() => {
-                      setSelectedMessageID(null);
-                      setSourceOpen(false);
-                    }}
-                  />
-                ) : selectedSummary ? (
-                  <article className="mail-reader">
-                    <header className="mail-reader-toolbar">
-                      <MailBackButton
-                        to={backTo}
-                        onClick={() => {
+                  </>
+                }
+                available={bulkActions}
+                flagged={checkedRows.every((row) => row.isFlagged)}
+                unread={checkedRows.some((row) => !row.isRead)}
+                pending={mailAction.isPending}
+                shortcuts={shortcutBindings}
+                onAction={(action) => runAction(action, actionTargets(), bulkActions)}
+                onClear={checked.clear}
+                onMove={openMovePicker}
+                snooze={snoozeMenu('icon', actionTargets())}
+              />
+            )}
+            <MailReadingSplit
+              layout={readingLayout.layout}
+              reading={isReading}
+              list={
+                <section className="mail-list-pane" aria-label="Message list" data-testid="mail-list-pane">
+                  <PillarBar
+                    className="mail-list-header"
+                    replaced={selecting}
+                  >
+                    {!readerSolePane && !selecting && <PillarBarLead hideOnPhone />}
+                    {mailboxesButton}
+                    <SelectAllCheckbox
+                      selected={checked.ids.size}
+                      total={visibleRows.length}
+                      onSelectAll={checked.selectAll}
+                      onClear={checked.clear}
+                    />
+                    <div className="mail-list-title">
+                      <h2 className="mail-list-heading">{listTitle}</h2>
+                      {(!search.active || filtersOnList) && headingUnread > 0 && (
+                        <span className="mail-list-count">{headingUnread}<span className="sr-only"> unread</span></span>
+                      )}
+                    </div>
+                    <MailFilterButton value={filter} onChange={setFilter} />
+                    <MailLayoutPicker
+                      prefs={readingLayout}
+                      onChange={(next) => {
+                        // Switching to Full-width List shows the list, not the open message.
+                        if (next === 'list') {
                           setSelectedMessageID(null);
                           setSourceOpen(false);
-                        }}
-                      />
-                      <MailThreadBar
-                        phone={phoneBar(activeMessage ? [activeMessage] : [])}
-                        label="Message actions"
-                        available={selectedRow || activeMessage ? readerActions : new Set()}
-                        flagged={activeMessage?.is_flagged ?? selectedRow?.isFlagged ?? false}
-                        unread={activeMessage ? !activeMessage.is_read : false}
-                        pending={mailAction.isPending || updateRead.isPending}
-                        shortcuts={shortcutBindings}
-                        onAction={(action) => {
-                          const target = selectedRow ?? (activeMessage ? messageRow(activeMessage) : null);
-                          if (target) runAction(action, [target], readerActions);
-                        }}
-                        onToggleRead={handleToggleRead}
-                        onMove={() => {
-                          const target = selectedRow ?? (activeMessage ? messageRow(activeMessage) : null);
-                          if (target) setMoveRows([target]);
-                        }}
-                        snooze={snoozeMenu('toolbar', selectedRow ? [selectedRow] : activeMessage ? [messageRow(activeMessage)] : [])}
-                        onViewSource={activeMessage ? () => setSourceOpen(true) : undefined}
-                        onPrint={activeMessage ? printReader : undefined}
-                      />
-                      <ReplyShortcuts
-                        userID={userID}
-                        threadID={selectedSummary.id}
-                        messages={activeMessage ? [activeMessage] : []}
-                      />
-                    </header>
+                        }
+                      }}
+                    />
+                    <IconButton
+                      icon={RefreshCw}
+                      label="Sync now"
+                      className={syncAccount.isPending ? 'mail-sync-button mail-spinning' : 'mail-sync-button'}
+                      disabled={syncAccount.isPending || accounts.length === 0}
+                      onClick={handleSyncAll}
+                    />
+                  </PillarBar>
+                  <MailActiveFilters value={filter} onChange={setFilter} />
 
-                    {activeMessageQuery.isPending ? (
-                      <div className="mail-reader-empty" role="status">
-                        <p className="muted">Loading message…</p>
-                      </div>
-                    ) : activeMessageQuery.isError || !activeMessage ? (
-                      <div className="mail-reader-empty" role="alert">
-                        <p className="inline-error">Could not load this message.</p>
-                      </div>
-                    ) : (
-                      <div className="mail-reader-body">
-                        <header className="mail-message-header">
-                          <h2 className="mail-message-subject">{activeMessage.subject || '(No subject)'}</h2>
-                          <div className="mail-sender-bar">
-                            <span className="mail-sender-avatar" aria-hidden="true">
-                              {senderInitial(activeMessage.from)}
-                            </span>
-                            <div className="mail-sender-details">
-                              <MessageSender userID={userID} message={activeMessage} />
-                              <MessageRecipients
-                                userID={userID}
-                                message={activeMessage}
-                                account={showMultipleAccounts ? activeAccount : null}
-                              />
-                            </div>
-                            <MessageReplyButtons userID={userID} threadID={selectedSummary.id} message={activeMessage} />
-                          </div>
-                        </header>
-
-                        {activeMessage.has_html ? (
-                          <MailHTMLBody
-                            userID={userID}
-                            messageID={activeMessage.id}
-                            subject={activeMessage.subject}
-                            textBody={activeMessage.text_body}
-                          />
-                        ) : activeMessage.text_body ? (
-                          <div className="mail-message-prose" data-testid="mail-message-body">
-                            {activeMessage.text_body}
-                          </div>
-                        ) : (
-                          <div className="mail-message-prose muted" data-testid="mail-message-body">
-                            (Empty message body)
-                          </div>
-                        )}
-                        <MailAttachments userID={userID} messageID={activeMessage.id} attachments={activeMessage.attachments} />
-                        <InlineReply userID={userID} threadID={selectedSummary.id} />
-                      </div>
-                    )}
-                  </article>
-                ) : (
-                  <div className="mail-reader-empty">
-                    <div className="empty-state">
-                      <span className="empty-icon">
-                        <Mail size={24} strokeWidth={1.5} aria-hidden="true" />
-                      </span>
-                      <h2>Select a message</h2>
-                      <p>Choose a message from the list to read it here.</p>
+                  {(mailAction.error ?? mailSnooze.error ?? mailUnsnooze.error) && (
+                    <div className="mail-sync-banner" role="alert" data-testid="mail-action-error">
+                      <AlertTriangle size={14} strokeWidth={1.75} aria-hidden="true" />
+                      <span>{(mailAction.error ?? mailSnooze.error ?? mailUnsnooze.error)?.message}</span>
                     </div>
-                  </div>
-                )}
-              </section>
-            }
-          />
+                  )}
+
+                  {accounts.some((a) => a.state === 'reauthorization_required' || a.state === 'error') && (
+                    <div className="mail-sync-banner" role="alert">
+                      <AlertTriangle size={14} strokeWidth={1.75} aria-hidden="true" />
+                      <span>
+                        {accounts.find((a) => a.last_error)?.last_error ?? 'A Mail Account could not sync.'}{' '}
+                        <Link to="/settings/mail">Mail settings</Link>
+                      </span>
+                    </div>
+                  )}
+
+                  {search.active ? (
+                    <MailSearchResults
+                      search={search}
+                      scope={filtersOnList ? 'list' : filterOnly ? 'all mail' : 'all'}
+                      selectedID={selectedSummary?.id ?? null}
+                      checked={checked}
+                      onSelect={(id) => {
+                        // A hit on an Outpost draft opens it in the composer:
+                        // the reader only shows synced messages.
+                        if (id.startsWith('drf_')) {
+                          void openDraft(id).catch(() => undefined);
+                          return;
+                        }
+                        handleSelectMessage(id);
+                        setPinnedMessageID(id);
+                      }}
+                    />
+                  ) : listQuery.isPending ? (
+                    <div className="mail-list-empty" role="status">
+                      <p>Loading messages…</p>
+                    </div>
+                  ) : listQuery.isError && !listQuery.data ? (
+                    // Only with nothing loaded: when a later page fails, the
+                    // rows stay and the end of the list offers Try again.
+                    <div className="mail-list-empty" role="alert">
+                      <p>Could not load messages.</p>
+                    </div>
+                  ) : visibleRows.length === 0 ? (
+                    <div className="mail-list-empty" role="status">
+                      <p>No messages in this folder yet.</p>
+                    </div>
+                  ) : (
+                    <div className="mail-message-list-scroll">
+                      <ul className="mail-message-list" role="list" data-selecting={selecting ? '' : undefined}>
+                        {visibleRows.map((row) => {
+                          const isSelected = selectedSummary?.id === row.id;
+                          const msgAccount = accountsByID.get(row.accountID);
+                          return (
+                            <li
+                              key={row.id}
+                              className="mail-row-item"
+                              data-row-id={row.id}
+                              data-selected={checked.has(row.id) ? 'true' : undefined}
+                              {...rowGestures(row.id, availableActions(row.folderRole ?? actionScopeRole).has('archive'))}
+                              draggable={!phone}
+                              onDragStart={(e) => {
+                                // The row item is what drags: Chromium starts no drag from a
+                                // button. Dragging a checked row moves every checked row.
+                                const rows = checked.has(row.id) ? visibleRows.filter((r) => checked.has(r.id)) : [row];
+                                e.dataTransfer.effectAllowed = 'move';
+                                e.dataTransfer.setData(MAIL_ROWS_DRAG_TYPE, rows.map((r) => r.id).join(','));
+                                e.dataTransfer.setData('text/plain', rows.length === 1 ? row.subject || '(No subject)' : `${rows.length} messages`);
+                                setDragRows(rows);
+                              }}
+                              onDragEnd={() => setDragRows(null)}
+                            >
+                              <RowCheckbox
+                                checked={checked.has(row.id)}
+                                label={`Select ${row.subject || '(No subject)'}`}
+                                unread={!row.isRead}
+                                onToggle={(range) => checked.toggle(row.id, range)}
+                              />
+                              <button
+                                type="button"
+                                className="mail-message-row"
+                                data-message-id={row.messageID}
+                                data-conversation-id={grouping ? row.id : undefined}
+                                data-unread={row.isRead ? 'false' : 'true'}
+                                aria-current={isSelected ? 'true' : undefined}
+                                onMouseDown={keepTextOnShift}
+                                onClick={(event) => {
+                                  if (checkOnClick(event, row.id, checked, selectedSummary?.id ?? null)) return;
+                                  // While selecting on a phone, a tap checks the row.
+                                  if (phone && selecting) checked.toggle(row.id, false);
+                                  else handleSelectMessage(row.id);
+                                }}
+                              >
+                                <span className="mail-row-top">
+                                  <span className="mail-row-sender">
+                                    <span className="mail-unread-dot" aria-hidden="true" />
+                                    {showMultipleAccounts && msgAccount && (
+                                      <span
+                                        className="mail-account-dot"
+                                        style={{ background: msgAccount.color }}
+                                        title={msgAccount.name}
+                                        aria-hidden="true"
+                                      />
+                                    )}
+                                    <span className="mail-row-senders">{row.senders}</span>
+                                    {row.count > 1 && (
+                                      <span className="mail-row-count" title={`${row.count} messages`}>
+                                        {row.count}
+                                      </span>
+                                    )}
+                                  </span>
+                                  <span className="mail-row-meta">
+                                    {row.isFlagged && <Star size={13} strokeWidth={1.75} className="mail-flag-icon" aria-label="Flagged" />}
+                                    {row.hasAttachments && <Paperclip size={13} strokeWidth={1.75} aria-label="Has attachment" />}
+                                    {row.snoozedUntil && <SnoozedUntil at={row.snoozedUntil} zone={zone} />}
+                                    <time dateTime={row.receivedAt}>{formatShortDate(row.receivedAt)}</time>
+                                  </span>
+                                </span>
+                                <span className="mail-row-subject">{row.subject || '(No subject)'}</span>
+                                {row.snippet && <span className="mail-row-snippet">{row.snippet}</span>}
+                              </button>
+                            </li>
+                          );
+                        })}
+                      </ul>
+                      <MailListEnd
+                        list={listQuery}
+                        loading="Loading older mail…"
+                        end={(listQuery.data?.pages.length ?? 0) > 1 ? 'No more mail' : undefined}
+                      />
+                    </div>
+                  )}
+                </section>
+              }
+              reader={
+                <section
+                  className="mail-reading-pane"
+                  aria-label="Reading pane"
+                  data-testid="mail-reading-pane"
+                  onPointerDown={armRead}
+                  onWheel={armRead}
+                  onScrollCapture={armRead}
+                >
+                  {selectedSummary && readingConversation ? (
+                    <ConversationReader
+                      key={selectedSummary.id}
+                      userID={userID}
+                      threadID={selectedSummary.id}
+                      includeTrash={includeTrash}
+                      selectionSeq={selectionSeq}
+                      markReadDelay={markReadDelay}
+                      readArmed={readArmed}
+                      accountsByID={accountsByID}
+                      showAccount={showMultipleAccounts}
+                      backTo={backTo}
+                      lead={readerSolePane && !selecting ? <PillarBarLead hideOnPhone /> : undefined}
+                      barReplaced={readerBarReplaced}
+                      bar={(reader) => (
+                        <MailThreadBar
+                          phone={phoneBar(reader.messages)}
+                          label="Conversation actions"
+                          available={selectedRow ? readerActions : new Set()}
+                          flagged={selectedRow?.isFlagged ?? false}
+                          unread={reader.unread}
+                          pending={mailAction.isPending}
+                          shortcuts={shortcutBindings}
+                          onAction={(action) => selectedRow && runAction(action, [selectedRow], readerActions)}
+                          onToggleRead={reader.onToggleRead}
+                          onMove={selectedRow ? () => setMoveRows([selectedRow]) : undefined}
+                          snooze={selectedRow ? snoozeMenu('toolbar', [selectedRow]) : undefined}
+                          onViewSource={reader.onViewSource}
+                          onPrint={reader.onPrint}
+                        />
+                      )}
+                      toggleReadRef={conversationToggleReadRef}
+                      onBack={() => {
+                        setSelectedMessageID(null);
+                        setSourceOpen(false);
+                      }}
+                    />
+                  ) : selectedSummary ? (
+                    <article className="mail-reader">
+                      <PillarBar className="mail-reader-toolbar" replaced={readerBarReplaced}>
+                        {readerSolePane && !selecting && <PillarBarLead hideOnPhone />}
+                        <MailBackButton
+                          to={backTo}
+                          onClick={() => {
+                            setSelectedMessageID(null);
+                            setSourceOpen(false);
+                          }}
+                        />
+                        <MailThreadBar
+                          phone={phoneBar(activeMessage ? [activeMessage] : [])}
+                          label="Message actions"
+                          available={selectedRow || activeMessage ? readerActions : new Set()}
+                          flagged={activeMessage?.is_flagged ?? selectedRow?.isFlagged ?? false}
+                          unread={activeMessage ? !activeMessage.is_read : false}
+                          pending={mailAction.isPending || updateRead.isPending}
+                          shortcuts={shortcutBindings}
+                          onAction={(action) => {
+                            const target = selectedRow ?? (activeMessage ? messageRow(activeMessage) : null);
+                            if (target) runAction(action, [target], readerActions);
+                          }}
+                          onToggleRead={handleToggleRead}
+                          onMove={() => {
+                            const target = selectedRow ?? (activeMessage ? messageRow(activeMessage) : null);
+                            if (target) setMoveRows([target]);
+                          }}
+                          snooze={snoozeMenu('toolbar', selectedRow ? [selectedRow] : activeMessage ? [messageRow(activeMessage)] : [])}
+                          onViewSource={activeMessage ? () => setSourceOpen(true) : undefined}
+                          onPrint={activeMessage ? printReader : undefined}
+                        />
+                        <ReplyShortcuts
+                          userID={userID}
+                          threadID={selectedSummary.id}
+                          messages={activeMessage ? [activeMessage] : []}
+                        />
+                      </PillarBar>
+
+                      {activeMessageQuery.isPending ? (
+                        <div className="mail-reader-empty" role="status">
+                          <p className="muted">Loading message…</p>
+                        </div>
+                      ) : activeMessageQuery.isError || !activeMessage ? (
+                        <div className="mail-reader-empty" role="alert">
+                          <p className="inline-error">Could not load this message.</p>
+                        </div>
+                      ) : (
+                        <div className="mail-reader-body">
+                          <header className="mail-message-header">
+                            <h2 className="mail-message-subject">{activeMessage.subject || '(No subject)'}</h2>
+                            <div className="mail-sender-bar">
+                              <span className="mail-sender-avatar" aria-hidden="true">
+                                {senderInitial(activeMessage.from)}
+                              </span>
+                              <div className="mail-sender-details">
+                                <MessageSender userID={userID} message={activeMessage} />
+                                <MessageRecipients
+                                  userID={userID}
+                                  message={activeMessage}
+                                  account={showMultipleAccounts ? activeAccount : null}
+                                />
+                              </div>
+                              <MessageReplyButtons userID={userID} threadID={selectedSummary.id} message={activeMessage} />
+                            </div>
+                          </header>
+
+                          {activeMessage.has_html ? (
+                            <MailHTMLBody
+                              userID={userID}
+                              messageID={activeMessage.id}
+                              subject={activeMessage.subject}
+                              textBody={activeMessage.text_body}
+                            />
+                          ) : activeMessage.text_body ? (
+                            <div className="mail-message-prose" data-testid="mail-message-body">
+                              {activeMessage.text_body}
+                            </div>
+                          ) : (
+                            <div className="mail-message-prose muted" data-testid="mail-message-body">
+                              (Empty message body)
+                            </div>
+                          )}
+                          <MailAttachments userID={userID} messageID={activeMessage.id} attachments={activeMessage.attachments} />
+                          <InlineReply userID={userID} threadID={selectedSummary.id} />
+                        </div>
+                      )}
+                    </article>
+                  ) : (
+                    <>
+                      <PillarBar
+                        className="mail-reader-toolbar mail-reader-toolbar-empty"
+                        aria-hidden="true"
+                        replaced={readerBarReplaced}
+                      />
+                      <div className="mail-reader-empty">
+                        <div className="empty-state">
+                          <span className="empty-icon">
+                            <Mail size={24} strokeWidth={1.5} aria-hidden="true" />
+                          </span>
+                          <h2>Select a message</h2>
+                          <p>Choose a message from the list to read it here.</p>
+                        </div>
+                      </div>
+                    </>
+                  )}
+                </section>
+              }
+            />
+          </>
         )}
       </div>
 

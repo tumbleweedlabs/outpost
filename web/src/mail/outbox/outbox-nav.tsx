@@ -20,7 +20,7 @@ export function OutboxNavItem({ userID, active, onSelect }: { userID: string; ac
             aria-current={active ? 'page' : undefined}
             onClick={onSelect}
           >
-            <Send size={16} aria-hidden="true" />
+            <Send size={16} strokeWidth={1.5} aria-hidden="true" />
             <span className="mail-nav-label">Outbox</span>
             <span className="mail-nav-count" aria-label={failed > 0 ? `${failed} failed` : `${entries.length} waiting`}>
               {failed > 0 ? failed : entries.length}

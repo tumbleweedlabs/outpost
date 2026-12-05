@@ -83,8 +83,7 @@ test('syncs INBOX, reads plain-text body and metadata, writes read state back to
   await expect.poll(async () => (await fakeMail.messageFlags(first.uid)).flags).not.toContain('\\Seen');
 
   // View original source and headers in the native <dialog>.
-  await readingPane.getByRole('button', { name: 'More actions' }).click();
-  await page.getByRole('menuitem', { name: 'View source' }).click();
+  await readingPane.getByRole('button', { name: 'View source', exact: true }).click();
   const dialog = page.getByTestId('mail-source-dialog');
   await expect(dialog).toBeVisible();
   await expect(dialog.getByTestId('mail-source-headers')).toContainText('X-Outpost-Probe');
@@ -447,4 +446,142 @@ test('shows who sent a message on one line and who got it on the next, with ever
   await expect(details).toContainText(`Alice <${work.username}>`);
   await expect(details).toContainText('Lee Park <lee@example.test>');
   await expect(details).toContainText(`Work (${work.username})`);
+});
+
+test('adapts the reader toolbar priority overflow when resizing the split pane', async ({ page, context, origin, fakeMail }) => {
+  await post(context, origin, '/auth/setup', admin);
+  await setMarkReadDelay(context, origin, 'manual');
+  await fakeMail.deliverMessage({
+    from: 'Samira Chen <samira@studio.example>',
+    to: ['Alice <alice@example.test>'],
+    subject: 'Toolbar resize check',
+    body: 'Checking responsive toolbar overflow across split widths.',
+    headers: { 'X-Outpost-Probe': 'overflow-resize-check' },
+  });
+  await connectLocalBridgeMailAccount(context, origin, fakeMail, { name: 'Personal' });
+
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await page.goto('/mail');
+
+  const split = page.getByTestId('mail-split');
+  const listPane = page.getByTestId('mail-list-pane');
+  const readingPane = page.getByTestId('mail-reading-pane');
+  const bar = readingPane.getByRole('toolbar', { name: 'Conversation actions' });
+  const separator = split.getByRole('separator', { name: 'Resize message list' });
+
+  await listPane.getByRole('button', { name: /Toolbar resize check/ }).click();
+  await expect(bar).toBeVisible();
+
+  const buttonNames = () =>
+    bar.getByRole('button').evaluateAll((buttons) =>
+      buttons.map((b) => b.getAttribute('aria-label') ?? b.textContent?.trim() ?? ''),
+    );
+
+  const expectSingleRowNoClip = async () => {
+    await expect
+      .poll(async () => {
+        const barBox = await bar.boundingBox();
+        if (!barBox) return false;
+        const boxes = await bar.getByRole('button').evaluateAll((buttons) =>
+          buttons.map((b) => {
+            const r = b.getBoundingClientRect();
+            return { top: Math.round(r.top), height: r.height, right: r.right, left: r.left };
+          }),
+        );
+        if (boxes.length === 0) return false;
+        const singleRow = new Set(boxes.map((b) => b.top)).size === 1;
+        const fitsHorizontally = boxes.every((b) => b.left >= barBox.x - 1 && b.right <= barBox.x + barBox.width + 1);
+        const fitsVertically = boxes.every((b) => b.height <= 44);
+        return singleRow && fitsHorizontally && fitsVertically;
+      })
+      .toBe(true);
+  };
+
+  // Wide reader pane: every action renders inline in fixed priority order with no overflow menu.
+  const fullOrder = ['Archive', 'Trash', 'Move to folder', 'Snooze', 'Flag', 'Mark read', 'Spam', 'Print', 'View source'];
+  await expect.poll(buttonNames).toEqual(fullOrder);
+  await expect(bar).toHaveAttribute('data-labelled', 'true');
+  await expect(bar.getByRole('button', { name: 'More actions' })).toHaveCount(0);
+  await expectSingleRowNoClip();
+
+  // Inline icon buttons keep hover-and-focus tooltips.
+  const viewSource = bar.getByRole('button', { name: 'View source', exact: true });
+  await viewSource.hover();
+  await expect(page.locator('.ui-tooltip')).toContainText('View source');
+  await page.mouse.move(0, 0);
+  await expect(page.locator('.ui-tooltip')).toHaveCount(0);
+  await bar.getByRole('button', { name: 'Print', exact: true }).focus();
+  await page.keyboard.press('Tab');
+  await expect(viewSource).toBeFocused();
+  await expect(page.locator('.ui-tooltip')).toContainText('View source');
+
+  // Drag the split pane handle right to an intermediate reader width: primary labels fold away while all actions remain inline.
+  const handle = (await separator.boundingBox())!;
+  await page.mouse.move(handle.x + handle.width / 2, handle.y + handle.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(handle.x + 220, handle.y + handle.height / 2, { steps: 6 });
+  await page.mouse.up();
+
+  await expect(bar).not.toHaveAttribute('data-labelled', 'true');
+  await expect.poll(buttonNames).toEqual(fullOrder);
+  await expect(bar.getByRole('button', { name: 'More actions' })).toHaveCount(0);
+  await expectSingleRowNoClip();
+
+  // Resize the split pane to the minimum reader width: lower-priority actions fold into More actions.
+  await separator.focus();
+  await page.keyboard.press('End');
+
+  const more = bar.getByRole('button', { name: 'More actions' });
+  await expect(more).toBeVisible();
+  await expect(bar.getByRole('button', { name: 'View source' })).toHaveCount(0);
+  await expect(bar.getByRole('button', { name: 'Print' })).toHaveCount(0);
+  await expect.poll(buttonNames).toEqual([
+    'Archive',
+    'Trash',
+    'Move to folder',
+    'Snooze',
+    'Flag',
+    'Mark read',
+    'Spam',
+    'More actions',
+  ]);
+  await expectSingleRowNoClip();
+
+  // Overflowed actions work directly from the More actions menu.
+  await more.click();
+  const menu = page.getByRole('menu');
+  await expect(menu.getByRole('menuitem', { name: 'Print', exact: true })).toBeVisible();
+  await expect(menu.getByRole('menuitem', { name: 'View source', exact: true })).toBeVisible();
+  await menu.getByRole('menuitem', { name: 'View source', exact: true }).click();
+  const dialog = page.getByTestId('mail-source-dialog');
+  await expect(dialog).toBeVisible();
+  await expect(dialog.getByTestId('mail-source-headers')).toContainText('overflow-resize-check');
+  await dialog.getByRole('button', { name: 'Close original message', exact: true }).click();
+  await expect(dialog).toBeHidden();
+
+  // Narrower desktop viewport pushes additional lower-priority actions into overflow without wrapping or clipping.
+  await page.setViewportSize({ width: 800, height: 900 });
+  await expect(bar.getByRole('button', { name: 'Spam' })).toHaveCount(0);
+  await expect(bar.getByRole('button', { name: 'Mark read' })).toHaveCount(0);
+  await expect(bar.getByRole('button', { name: 'Archive' })).toBeVisible();
+  await expect(bar.getByRole('button', { name: 'Trash' })).toBeVisible();
+  await expect(bar.getByRole('button', { name: 'Move to folder' })).toBeVisible();
+  await expect(more).toBeVisible();
+  await expectSingleRowNoClip();
+
+  await more.click();
+  await expect(menu.getByRole('menuitem', { name: 'Mark read', exact: true })).toBeVisible();
+  await expect(menu.getByRole('menuitem', { name: 'Spam', exact: true })).toBeVisible();
+  await expect(menu.getByRole('menuitem', { name: 'Print', exact: true })).toBeVisible();
+  await expect(menu.getByRole('menuitem', { name: 'View source', exact: true })).toBeVisible();
+  await page.keyboard.press('Escape');
+
+  // Expanding back out restores every action inline in priority order and hides More actions.
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await separator.focus();
+  await page.keyboard.press('Home');
+  await expect.poll(buttonNames).toEqual(fullOrder);
+  await expect(bar).toHaveAttribute('data-labelled', 'true');
+  await expect(more).toHaveCount(0);
+  await expectSingleRowNoClip();
 });

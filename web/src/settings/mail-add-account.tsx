@@ -2,7 +2,7 @@ import { useQueryClient } from '@tanstack/react-query';
 import { AlertTriangle, CheckCircle2, ChevronLeft, ChevronRight, Info, Loader2, Search, ShieldAlert, SlidersHorizontal } from 'lucide-react';
 import { type ChangeEvent, type RefObject, useId, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
-import { ActionError, Field, useAction, value } from '../account/controls';
+import { ActionError, Field, SecretField, useAction, value } from '../account/controls';
 import { apiClient } from '../api/client';
 import { requireData } from '../api/result';
 import { Sheet } from '../components/ui/sheet';
@@ -91,8 +91,6 @@ export function AddMailAccountDialog({ userID, presets, close, onCreated, finalF
   const [pinnedCertPEM, setPinnedCertPEM] = useState('');
   const [certReadError, setCertReadError] = useState('');
   const [color, setColor] = useState('#3b82f6');
-  const [showPassword, setShowPassword] = useState(false);
-  const [showSMTPPassword, setShowSMTPPassword] = useState(false);
   const [testResult, setTestResult] = useState('');
   const [phase, setPhase] = useState<'testing' | 'adding' | null>(null);
   const [signInMethod, setSignInMethod] = useState<'oauth' | 'password'>('oauth');
@@ -554,13 +552,8 @@ export function AddMailAccountDialog({ userID, presets, close, onCreated, finalF
             <Field label="SMTP username (optional)" name="smtp_username" hint={`Uses your ${incoming} username if left blank.`}
               value={smtpUsername} onChange={(e) => setSMTPUsername(e.currentTarget.value)}
               maxLength={320} autoComplete="off" autoCapitalize="none" autoCorrect="off" spellCheck={false} />
-            <div className="password-field">
-              <Field label="SMTP password (optional)" name="smtp_password" hint="Uses your password if left blank."
-                type={showSMTPPassword ? 'text' : 'password'} maxLength={1024} autoComplete="off" />
-              <button type="button" className="text-button" aria-pressed={showSMTPPassword} onClick={() => setShowSMTPPassword((prev) => !prev)}>
-                {showSMTPPassword ? 'Hide password' : 'Show password'}
-              </button>
-            </div>
+            <SecretField label="SMTP password (optional)" name="smtp_password" hint="Uses your password if left blank."
+              maxLength={1024} autoComplete="off" />
           </>
         )}
         <label className="check-field">
@@ -655,13 +648,8 @@ export function AddMailAccountDialog({ userID, presets, close, onCreated, finalF
               <MailLookupStatus lookup={lookup} onEdit={() => setServersOpen(true)} />
             )}
             {!oauthMode && (
-              <div className="password-field">
-                <Field label={selectedPreset.app_password_required ? 'App password' : 'Password'} name="imap_password"
-                  type={showPassword ? 'text' : 'password'} required maxLength={1024} autoComplete="off" />
-                <button type="button" className="text-button" aria-pressed={showPassword} onClick={() => setShowPassword((prev) => !prev)}>
-                  {showPassword ? 'Hide password' : 'Show password'}
-                </button>
-              </div>
+              <SecretField label={selectedPreset.app_password_required ? 'App password' : 'Password'} name="imap_password"
+                required maxLength={1024} autoComplete="off" />
             )}
           </fieldset>
 
