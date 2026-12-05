@@ -5,7 +5,7 @@
 import { useQueryClient, useSuspenseQuery } from '@tanstack/react-query';
 import { AlertTriangle, CheckCircle2, Mail, Send } from 'lucide-react';
 import { useId, useRef, useState } from 'react';
-import { ActionError, Field, useAction } from '../account/controls';
+import { ActionError, Field, SecretField, useAction } from '../account/controls';
 import { useStepUp } from '../account/step-up';
 import { apiClient } from '../api/client';
 import { requireData } from '../api/result';
@@ -262,7 +262,7 @@ function SMTPDialog({ settings, adminEmail, locked, save, close }: {
                       <button type="button" className="text-button" onClick={() => setChangePassword(true)}>Change</button>
                     </div>
                   ) : (
-                    <Field label={settings.password_set ? 'New password' : 'Password'} name="smtp_password" type="password"
+                    <SecretField label={settings.password_set ? 'New password' : 'Password'} name="smtp_password"
                       autoComplete="new-password" hint={settings.password_set ? 'Leave blank to remove the saved password.' : undefined} />
                   )}
               </div>
