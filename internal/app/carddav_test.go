@@ -256,8 +256,9 @@ func TestCardDAVDiscoveryHTTP(t *testing.T) {
 	_, raw = dav.call(t, "PROPFIND", dav.contacts, `<D:propfind`+cardFixtureNS+`><D:prop><D:resourcetype/><D:displayname/><CS:getctag/>`+
 		`<D:sync-token/><D:supported-report-set/><D:current-user-privilege-set/><C:supported-address-data/><C:max-resource-size/></D:prop></D:propfind>`,
 		map[string]string{"Depth": "1"}, 207)
+	// The home lists itself, the Address Book the Workspace started with, then this one.
 	listing := readCardMultistatus(t, raw)
-	if len(listing.Responses) != 2 || listing.Responses[1].Href != collection {
+	if len(listing.Responses) != 3 || listing.Responses[1].Href != dav.contacts+"contacts/" || listing.Responses[2].Href != collection {
 		t.Fatalf("home listing: %s", raw)
 	}
 	for _, want := range []string{`<addressbook xmlns="urn:ietf:params:xml:ns:carddav">`, "Friends &amp; Family", "addressbook-multiget",
@@ -266,7 +267,7 @@ func TestCardDAVDiscoveryHTTP(t *testing.T) {
 			t.Fatalf("collection properties lack %q: %s", want, raw)
 		}
 	}
-	props := listing.Responses[1].props(t)
+	props := listing.Responses[2].props(t)
 	if props.CTag == "" || props.CTag != props.SyncToken || !strings.HasPrefix(props.SyncToken, "urn:outpost:carddav:sync:"+book.ID+":") {
 		t.Fatalf("invalid collection validators: %+v", props)
 	}
@@ -735,8 +736,9 @@ func TestCardDAVIsolationHTTP(t *testing.T) {
 	bob.call(t, "REPORT", alicePath, cardSyncReport("", cardSyncProps, ""), nil, 404)
 	bob.call(t, "REPORT", alicePath, cardSyncReport(aliceToken, cardSyncProps, ""), nil, 404)
 	bob.query(t, alicePath, `<C:filter/>`, "", 404)
+	// Bob's home lists itself, the Address Book his Workspace started with and the one he made.
 	if _, raw := bob.call(t, "PROPFIND", bob.contacts, "", map[string]string{"Depth": "1"}, 207); strings.Contains(raw, aliceBook.ID) ||
-		len(readCardMultistatus(t, raw).Responses) != 2 {
+		len(readCardMultistatus(t, raw).Responses) != 3 {
 		t.Fatalf("Bob's home listed another Workspace's Address Book: %s", raw)
 	}
 

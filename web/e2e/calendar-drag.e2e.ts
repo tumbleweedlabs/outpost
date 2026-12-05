@@ -354,12 +354,13 @@ test('keeps read-only Calendar events out of drag and edit actions', async ({ pa
   await createEvent(context, origin, personal.id, 'Lunch', '20270310T120000', '20270310T130000');
   // Fixture: subscriptions are not built yet, so the Calendar list marks one
   // Calendar read-only the way a feed will.
-  let readOnly = new Set([holidays.id]);
+  const readOnly = new Set([holidays.id]);
+  let everyCalendarReadOnly = false;
   await page.route((url) => url.pathname === '/api/v1/calendars', async (route) => {
     if (route.request().method() !== 'GET') return route.continue();
     const response = await route.fetch();
     const page = await response.json() as { items: components['schemas']['CalendarResource'][] };
-    for (const item of page.items) item.read_only = readOnly.has(item.id);
+    for (const item of page.items) item.read_only = everyCalendarReadOnly || readOnly.has(item.id);
     await route.fulfill({ response, json: page });
   });
   const writes: string[] = [];
@@ -398,12 +399,13 @@ test('keeps read-only Calendar events out of drag and edit actions', async ({ pa
   await page.keyboard.press('n');
   const quick = page.getByRole('dialog', { name: 'New event' });
   await expect(quick).toBeVisible();
-  await expect(quick.getByRole('combobox', { name: 'Calendar' }).locator('option')).toHaveText(['Personal']);
+  await expect(quick.getByRole('combobox', { name: 'Calendar' }).locator('option')).toHaveText(['Calendar', 'Personal']);
   await quick.getByRole('button', { name: 'Cancel' }).click();
   await expect(quick).toHaveCount(0);
 
   // With every Calendar read-only, empty slots no longer start an event.
-  readOnly = new Set([holidays.id, personal.id]);
+  // The Workspace's starting Calendar counts too.
+  everyCalendarReadOnly = true;
   await page.reload();
   await expect(page.getByRole('button', { name: 'New event', exact: true })).toBeDisabled();
   const lunch = wednesday.getByRole('button', { name: 'Lunch' });
