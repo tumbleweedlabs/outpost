@@ -30,10 +30,26 @@ test.describe('with Drive available', () => {
     expect(search.x + search.width).toBeLessThan(userMenu.x);
     expect(Math.abs(search.x + search.width / 2 - pageWidth / 2)).toBeLessThanOrEqual(1);
     expect(pageWidth - (userMenu.x + userMenu.width)).toBeLessThanOrEqual(16);
-    // + New and notifications have their places, in that order, before the User menu.
+    // + New and notifications have their places, in that order, before the User menu,
+    // with breathing room between them and a circular Notification Bell matching the avatar.
     expect(await header.locator('.workspace-header-actions > [data-testid]')
       .evaluateAll((slots) => slots.map((slot) => slot.getAttribute('data-testid'))))
       .toEqual(['header-new-slot', 'header-notifications-slot', 'profile-menu']);
+    const newSlot = (await header.getByTestId('header-new-slot').boundingBox())!;
+    const bell = header.getByTestId('notification-bell');
+    const bellBox = (await bell.boundingBox())!;
+    const bellCircle = bell.locator('.header-notifications-circle');
+    const bellCircleBox = (await bellCircle.boundingBox())!;
+    const avatarBox = (await header.getByTestId('profile-menu').locator('.user-avatar').boundingBox())!;
+    expect(bellBox.x - (newSlot.x + newSlot.width)).toBeGreaterThanOrEqual(8);
+    expect(userMenu.x - (bellBox.x + bellBox.width)).toBeGreaterThanOrEqual(8);
+    expect(bellBox.width).toBe(bellBox.height);
+    expect(bellBox.width).toBe(userMenu.width);
+    expect(bellBox.height).toBe(userMenu.height);
+    expect(bellCircleBox.width).toBe(avatarBox.width);
+    expect(bellCircleBox.height).toBe(avatarBox.height);
+    const bellRadius = await bellCircle.evaluate((el) => parseFloat(getComputedStyle(el).borderTopLeftRadius));
+    expect(bellRadius).toBeGreaterThanOrEqual(bellCircleBox.width / 2);
 
     // Search opens from the persistent header combobox.
     await header.getByRole('combobox', { name: 'Search' }).click();
@@ -59,9 +75,21 @@ test.describe('with Drive available', () => {
     const trigger = page.getByRole('button', { name: 'User menu', exact: true });
     const avatar = trigger.locator('.user-avatar');
     await expect(trigger).toHaveAttribute('data-testid', 'profile-menu');
+    await expect(trigger).not.toHaveAttribute('title');
     await expect(avatar).toHaveCSS('box-shadow', 'none');
 
+    // Hovering and focusing the avatar shows Outpost's own tooltip, not a browser title tooltip.
+    await trigger.hover();
+    const userTip = page.locator('.ui-tooltip').filter({ hasText: 'User menu' });
+    await expect(userTip).toBeVisible();
+    await page.mouse.move(720, 500);
+    await expect(userTip).toHaveCount(0);
+    await page.keyboard.press('Tab');
+    await trigger.focus();
+    await expect(userTip).toBeVisible();
+
     let menu = await openUserMenu(page);
+    await expect(userTip).toHaveCount(0);
     await expect(menu.getByRole('menuitem')).toHaveText([/^\s*User Settings/, /^\s*Admin$/, /^\s*Activity & uploads$/, /^\s*Keyboard shortcuts/, /^\s*Sign out$/]);
     await expect(menu.getByTestId('user-menu-account')).toContainText(admin.email);
     // Each item is one line, its shortcut beside its name.
