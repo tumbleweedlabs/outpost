@@ -4,6 +4,8 @@
 
 A self-hosted personal cloud for individuals, families, and small teams. Outpost brings **Mail**, **Drive**, **Notes**, **Calendar**, and **Contacts** together in one private workspace you run on your own hardware.
 
+**[User Guide (GitHub Wiki)](https://github.com/tumbleweedlabs/outpost/wiki)** · **[Install](docs/install.md)** · **[Changelog](CHANGELOG.md)**
+
 ![Outpost workspace showing Notes alongside Mail, Drive, Calendar, and Contacts](docs/images/outpost-workspace.png)
 
 ## Why Outpost
@@ -15,24 +17,32 @@ A self-hosted personal cloud for individuals, families, and small teams. Outpost
 
 ## Inside Outpost
 
-| Mail | Drive |
+| [Mail](https://github.com/tumbleweedlabs/outpost/wiki/Mail) | [Drive](https://github.com/tumbleweedlabs/outpost/wiki/Drive) |
 | :---: | :---: |
 | ![Outpost Mail showing a multi-message conversation with attachments](docs/images/outpost-mail.png) | ![Outpost Drive showing folder navigation, file list, and Details inspector](docs/images/outpost-drive.png) |
-| **Calendar** | **Contacts** |
+| **[Calendar](https://github.com/tumbleweedlabs/outpost/wiki/Calendar)** | **[Contacts](https://github.com/tumbleweedlabs/outpost/wiki/Contacts)** |
 | ![Outpost Calendar showing a multi-calendar Week view with Birthdays](docs/images/outpost-calendar.png) | ![Outpost Contacts showing Address Books, Contact Groups, and Recent mail](docs/images/outpost-contacts.png) |
 
 ## Documentation
 
-- **Using Outpost:** Read the [User Guide](https://github.com/tumbleweedlabs/outpost/wiki) for step-by-step documentation on Mail, Drive, Notes, Calendar, Contacts, Search, Share Links, native app sync, and User Settings.
-- **Running an Instance:**
-  - [Install](docs/install.md) with Docker Compose or on bare metal with systemd, including the reverse proxy and TLS
-  - [Upgrade](docs/upgrade.md) and the [changelog](CHANGELOG.md)
-  - [Back up and restore](docs/backup-and-restore.md)
-  - [Settings reference](docs/configuration.md), every setting with its environment variable and default
-  - [Metrics and health checks](docs/metrics.md)
-  - [Outbound SMTP and storage warnings](docs/outbound-smtp.md)
-  - [Account API and Admin recovery guide](docs/account-api.md)
-  - [Release checklist](docs/release-checklist.md), for maintainers
+### User Guide (GitHub Wiki)
+
+For detailed, end-user documentation on how to use Outpost day to day, see the **[Outpost User Guide on the GitHub Wiki](https://github.com/tumbleweedlabs/outpost/wiki)**:
+
+- [Getting Started & Workspace Tour](https://github.com/tumbleweedlabs/outpost/wiki/Getting-Started), [Search & Command Palette](https://github.com/tumbleweedlabs/outpost/wiki/Search-and-Command-Palette), and [Keyboard Shortcuts](https://github.com/tumbleweedlabs/outpost/wiki/Keyboard-Shortcuts)
+- Apps: [Mail](https://github.com/tumbleweedlabs/outpost/wiki/Mail), [Drive](https://github.com/tumbleweedlabs/outpost/wiki/Drive), [Share Links](https://github.com/tumbleweedlabs/outpost/wiki/Share-Links), [Notes](https://github.com/tumbleweedlabs/outpost/wiki/Notes), [Calendar](https://github.com/tumbleweedlabs/outpost/wiki/Calendar), and [Contacts](https://github.com/tumbleweedlabs/outpost/wiki/Contacts)
+- Account & devices: [Sync & Native Apps (CalDAV & CardDAV)](https://github.com/tumbleweedlabs/outpost/wiki/Sync-and-Native-Apps), [User Settings](https://github.com/tumbleweedlabs/outpost/wiki/User-Settings), and [Admin Guide (In-App)](https://github.com/tumbleweedlabs/outpost/wiki/Admin-Guide)
+
+### Running an Instance
+
+- [Install](docs/install.md) with Docker Compose or on bare metal with systemd, including the reverse proxy and TLS
+- [Upgrade](docs/upgrade.md) and the [changelog](CHANGELOG.md)
+- [Back up and restore](docs/backup-and-restore.md)
+- [Settings reference](docs/configuration.md), every setting with its environment variable and default
+- [Metrics and health checks](docs/metrics.md)
+- [Outbound SMTP and storage warnings](docs/outbound-smtp.md)
+- [Account API and Admin recovery guide](docs/account-api.md)
+- [Release checklist](docs/release-checklist.md), for maintainers
 
 Created in [T3 Code](https://t3.codes).
 
