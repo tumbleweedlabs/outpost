@@ -1,7 +1,6 @@
 package drive
 
 import (
-	"archive/zip"
 	"context"
 	"database/sql"
 	"errors"
@@ -139,13 +138,12 @@ func (s *Service) ensureS3Notes(ctx context.Context, workspaceID string, target 
 		s.recordNotesAvailability(workspaceID, location, ErrReadOnly)
 		return seen
 	}
-	m := &storageMutation{workspaceID: workspaceID, s3: &s3Mutation{target: target, client: s.s3WriteClient(target)}}
-	_, err := m.createS3Folder(ctx, "", notesRoot, false)
+	res, err := s.newS3WriteBackend(target).CreateFolder(ctx, ".", notesRoot, false)
 	s.recordNotesAvailability(workspaceID, location, err)
 	if err != nil {
 		return seen
 	}
-	return append(seen, m.applied[0].entries[0])
+	return append(seen, *res.Created)
 }
 
 // prepareS3Scan validates the binding and captures the index sequence under the
@@ -344,24 +342,39 @@ func (s *Service) resolveS3WorkspaceForRead(ctx context.Context, workspaceID str
 	return target, ok, nil
 }
 
-// validateS3File performs read-through HeadObject validation on an indexed S3 file,
-// reconciling external edits or deletions immediately into SQLite and SSE.
-func (s *Service) validateS3File(ctx context.Context, workspaceID string, target s3WorkspaceTarget, row sqlcgen.DriveItem) (sqlcgen.DriveItem, s3ObjectMeta, error) {
-	client := s.newS3Client(target.cfg)
-	meta, err := client.HeadObject(ctx, target.objectKey(row.RelPath))
+func (s *Service) reconcileS3ReadStat(ctx context.Context, workspaceID string, row sqlcgen.DriveItem, entry storageEntry, err error) sqlcgen.DriveItem {
 	if errors.Is(err, ErrNotFound) {
 		s.recordReadThroughMissing(ctx, workspaceID, row)
-		return sqlcgen.DriveItem{}, s3ObjectMeta{}, ErrNotFound
+		return row
 	}
 	if err != nil {
-		return sqlcgen.DriveItem{}, s3ObjectMeta{}, err
+		return row
 	}
+	return s.reconcileS3ReadMeta(ctx, workspaceID, row, s3ObjectMeta{
+		Size: entry.Size, LastModified: entry.ModifiedAt, ETag: entry.RawETag,
+	})
+}
+
+func (s *Service) reconcileS3ReadContent(ctx context.Context, workspaceID string, row sqlcgen.DriveItem, content *Content, err error) sqlcgen.DriveItem {
+	if errors.Is(err, ErrNotFound) {
+		s.recordReadThroughMissing(ctx, workspaceID, row)
+		return row
+	}
+	if err != nil || content == nil {
+		return row
+	}
+	return s.reconcileS3ReadMeta(ctx, workspaceID, row, s3ObjectMeta{
+		Size: content.Size, LastModified: content.ModifiedAt, ETag: content.thumbnailS3Tag,
+	})
+}
+
+func (s *Service) reconcileS3ReadMeta(ctx context.Context, workspaceID string, row sqlcgen.DriveItem, meta s3ObjectMeta) sqlcgen.DriveItem {
 	modNs := meta.LastModified.UTC().UnixNano()
 	version := s3Version(meta.Size, modNs, meta.ETag)
 	if row.SizeBytes != meta.Size || row.ModifiedNs != modNs || s3RowETag(row) != meta.ETag || row.LocalVersion != version {
-		row = s.recordReadThroughUpdated(ctx, workspaceID, row, meta, modNs, version)
+		return s.recordReadThroughUpdated(ctx, workspaceID, row, meta, modNs, version)
 	}
-	return row, meta, nil
+	return row
 }
 
 func (s *Service) recordReadThroughMissing(ctx context.Context, workspaceID string, row sqlcgen.DriveItem) {
@@ -437,17 +450,6 @@ func (s *Service) recordReadThroughUpdated(ctx context.Context, workspaceID stri
 		s.sync.NotifyChange(change)
 	}
 	return updatedRow
-}
-
-func (s *Service) openS3Content(ctx context.Context, workspaceID string, target s3WorkspaceTarget, row sqlcgen.DriveItem) (*Content, error) {
-	if row.Kind != "file" {
-		return nil, ErrNotFound
-	}
-	row, meta, err := s.validateS3File(ctx, workspaceID, target, row)
-	if err != nil {
-		return nil, err
-	}
-	return makeS3Content(ctx, s.newS3Client(target.cfg), target, row, meta), nil
 }
 
 func makeS3Content(ctx context.Context, client *s3Client, target s3WorkspaceTarget, row sqlcgen.DriveItem, meta s3ObjectMeta) *Content {
@@ -643,51 +645,6 @@ func (r *s3ContentReader) closeBody() error {
 	return err
 }
 
-// inspectS3 validates a file or folder entry on S3 during ZIP planning.
-func (a *readStorage) inspectS3(ctx context.Context, row sqlcgen.DriveItem) (archiveEntryMeta, error) {
-	if row.Kind == "folder" {
-		return archiveEntryMeta{modified: time.Unix(0, 0).UTC()}, nil
-	}
-	meta, err := a.s3.HeadObject(ctx, a.s3Target.objectKey(row.RelPath))
-	if err != nil {
-		return archiveEntryMeta{}, err
-	}
-	return archiveEntryMeta{
-		size:     meta.Size,
-		modified: meta.LastModified.UTC(),
-		version:  s3Version(meta.Size, meta.LastModified.UTC().UnixNano(), meta.ETag),
-		rawETag:  meta.ETag,
-	}, nil
-}
-
-func (a *Archive) writeS3File(ctx context.Context, writer *zip.Writer, header *zip.FileHeader, entry archiveEntry) error {
-	resp, err := a.s3.GetObject(ctx, a.s3Target.objectKey(entry.row.RelPath), s3GetOptions{
-		IfMatch: entry.rawETag,
-	})
-	if errors.Is(err, ErrNotFound) {
-		return ErrContentChanged
-	}
-	if err != nil {
-		return err
-	}
-	defer resp.Body.Close()
-	if entry.rawETag != "" && resp.ETag != "" && resp.ETag != entry.rawETag {
-		return ErrContentChanged
-	}
-	if resp.ContentLength >= 0 && resp.ContentLength != entry.size {
-		return ErrContentChanged
-	}
-	header.SetMode(0o644)
-	out, err := writer.CreateHeader(header)
-	if err != nil {
-		return err
-	}
-	if _, err := io.CopyN(out, cancelableCopy{ctx: ctx, input: resp.Body}, entry.size); err != nil {
-		return err
-	}
-	return nil
-}
-
 // ParseSingleByteRange parses a single HTTP Range header of the form "bytes=..."
 // against totalSize so S3 streaming can request exact bounded byte ranges.
 func ParseSingleByteRange(header string, totalSize int64) (start, end int64, ok bool) {
@@ -728,14 +685,6 @@ func ParseSingleByteRange(header string, totalSize int64) (start, end int64, ok 
 		e = totalSize - 1
 	}
 	return s, e, true
-}
-
-// helper type so archive.go handles both local and S3 uniformly.
-type archiveEntryMeta struct {
-	size     int64
-	modified time.Time
-	version  string
-	rawETag  string
 }
 
 // Ensure compile-time check that *s3ContentReader satisfies io.ReadSeekCloser.

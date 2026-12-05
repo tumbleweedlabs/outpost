@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
-	"os"
 	"strings"
 	"time"
 	"unicode"
@@ -81,58 +80,27 @@ func (s *Service) sharedStorage(ctx context.Context, loc SharedLocation) (*readS
 	if err != nil {
 		return nil, root, item, err
 	}
-	target, isS3, err := s.resolveS3WorkspaceForRead(ctx, loc.WorkspaceID)
-	if err != nil {
-		return nil, root, item, err
-	}
-	if isS3 {
-		return &readStorage{s3: s.newS3Client(target.cfg), s3Target: target}, root, item, nil
-	}
-	local, err := s.openWorkspaceStorage(ctx, q, loc.WorkspaceID)
+	backend, err := s.openReadBackend(ctx, q, loc.WorkspaceID)
 	if err != nil {
 		return nil, root, item, readPathError(err)
 	}
-	return &readStorage{root: local}, root, item, nil
+	return &readStorage{backend: backend}, root, item, nil
 }
 
 func (a *readStorage) inspectSharedFolder(ctx context.Context, row sqlcgen.DriveItem) (time.Time, error) {
 	if row.Kind != "folder" {
 		return time.Time{}, ErrNotFound
 	}
-	if a.s3 != nil {
-		prefix := a.s3Target.objectKey(row.RelPath) + "/"
-		page, err := a.s3.ListObjectsV2(ctx, prefix, "", 1)
-		if err != nil {
-			return time.Time{}, err
-		}
-		if len(page.Objects) == 0 || !strings.HasPrefix(page.Objects[0].Key, prefix) {
-			return time.Time{}, ErrNotFound
-		}
-		return time.Unix(0, row.ModifiedNs).UTC(), nil
-	}
-	folder, info, err := a.openSharedLocalFolder(row)
+	entry, err := a.backend.Stat(ctx, row.RelPath, storageStatOptions{
+		Kind:                 "folder",
+		LocalIdentity:        row.LocalIdentity,
+		FallbackModifiedNs:   row.ModifiedNs,
+		VerifyFolderPresence: true,
+	})
 	if err != nil {
 		return time.Time{}, err
 	}
-	_ = folder.Close()
-	return info.ModTime().UTC(), nil
-}
-
-func (a *readStorage) openSharedLocalFolder(row sqlcgen.DriveItem) (*os.Root, fs.FileInfo, error) {
-	folder, err := openRelativeDirectory(a.root, row.RelPath)
-	if err != nil {
-		return nil, nil, readPathError(err)
-	}
-	info, err := folder.Stat(".")
-	if err != nil {
-		_ = folder.Close()
-		return nil, nil, readPathError(err)
-	}
-	if row.LocalIdentity != "" && !matchesLocalInode(row.LocalIdentity, localIdentityIn(folder, ".", info)) {
-		_ = folder.Close()
-		return nil, nil, ErrNotFound
-	}
-	return folder, info, nil
+	return entry.ModifiedAt, nil
 }
 
 func (s *Service) InspectSharedFolder(ctx context.Context, loc SharedLocation) (name string, modified time.Time, err error) {
@@ -219,22 +187,12 @@ func (s *Service) ListSharedFolder(ctx context.Context, loc SharedLocation, filt
 		if row.RelPath != folder.RelPath+"/"+row.Name || !shareablePath(row.Name) {
 			continue
 		}
-		var size int64
-		var err error
-		switch {
-		case row.Kind == "folder":
-			_, err = a.inspectSharedFolder(ctx, row)
-		case a.s3 != nil:
-			var meta s3ObjectMeta
-			meta, err = a.s3.HeadObject(ctx, a.s3Target.objectKey(row.RelPath))
-			size = meta.Size
-		default:
-			var info fs.FileInfo
-			info, err = a.inspect(row)
-			if err == nil {
-				size = info.Size()
-			}
-		}
+		entry, err := a.backend.Stat(ctx, row.RelPath, storageStatOptions{
+			Kind:                 row.Kind,
+			LocalIdentity:        row.LocalIdentity,
+			FallbackModifiedNs:   row.ModifiedNs,
+			VerifyFolderPresence: true,
+		})
 		if errors.Is(err, ErrNotFound) || errors.Is(err, ErrUnsafePath) {
 			continue
 		}
@@ -242,7 +200,7 @@ func (s *Service) ListSharedFolder(ctx context.Context, loc SharedLocation, filt
 			return pagination.Page[SharedEntry]{}, err
 		}
 		relative := strings.TrimPrefix(row.RelPath, root.RelPath+"/")
-		result.Items = append(result.Items, SharedEntry{Name: row.Name, Kind: row.Kind, Path: relative, SizeBytes: size})
+		result.Items = append(result.Items, SharedEntry{Name: row.Name, Kind: row.Kind, Path: relative, SizeBytes: entry.Size})
 	}
 	return result, nil
 }
@@ -264,22 +222,16 @@ func (a *readStorage) openSharedFile(ctx context.Context, root, item sqlcgen.Dri
 	if item.Kind != "file" {
 		return nil, ErrNotFound
 	}
-	if a.s3 != nil {
-		// A live object under the root's exact prefix establishes the root
-		// and file's presence together.
-		meta, err := a.s3.HeadObject(ctx, a.s3Target.objectKey(item.RelPath))
-		if err != nil {
-			return nil, err
-		}
-		return makeS3Content(ctx, a.s3, a.s3Target, item, meta), nil
-	}
-	// Pin the verified directory so swapping the Workspace path between
-	// verification and the file open cannot switch the subtree being read.
-	folder, _, err := a.openSharedLocalFolder(root)
+	res, err := a.backend.OpenRead(ctx, item.RelPath, storageReadOptions{
+		ItemID:         item.ID,
+		Name:           item.Name,
+		LocalVersion:   item.LocalVersion,
+		ContentHash:    item.ContentHash,
+		SharedRoot:     &root,
+		SharedRelative: relative,
+	})
 	if err != nil {
 		return nil, err
 	}
-	defer folder.Close()
-	item.RelPath = relative
-	return openLocalContent(folder, item)
+	return res.Content, nil
 }

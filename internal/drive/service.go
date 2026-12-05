@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"path"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -65,8 +66,7 @@ type Service struct {
 	clock          clock.Clock
 	sync           *wsync.Service
 	jobs           *jobs.Manager
-	thumbnails     *thumbnailPool
-	previewTools   previewTools
+	previews       *previewWorkerPool
 	searchEnabled  bool
 	logger         *slog.Logger
 
@@ -221,14 +221,18 @@ func OpenWithOptions(ctx context.Context, opts Options) (*Service, error) {
 		}
 		return nil, fmt.Errorf("clean up upload staging: %w", err)
 	}
-	s.previewTools = detectPreviewTools()
-	s.startThumbnailPool(cfg.DrivePreviewWorkers, cfg.DrivePreviewCacheBytes)
+	s.previews = newPreviewWorkerPool(previewPoolOptions{
+		cacheDir:    filepath.Join(s.dataDir, "cache", "previews"),
+		cacheBytes:  cfg.DrivePreviewCacheBytes,
+		workers:     cfg.DrivePreviewWorkers,
+		logger:      s.logger,
+		openContent: s.openThumbnailInput,
+	})
 	return s, nil
 }
 
 func (s *Service) Close() error {
-	s.thumbnails.cancel()
-	s.thumbnails.wg.Wait()
+	s.previews.Close()
 	s.scanMu.Lock()
 	if s.scanCancel != nil {
 		s.scanCancel()

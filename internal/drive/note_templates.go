@@ -85,7 +85,7 @@ func (s *Service) OpenTodayNote(ctx context.Context, workspaceID, parentID strin
 	if err != nil {
 		return NoteDocument{}, err
 	}
-	m := &storageMutation{workspaceID: workspaceID, queries: q, s3: &s3Mutation{target: target, client: s.s3WriteClient(target)}}
+	m := s.newS3Mutation(workspaceID, target, q)
 	existing, err := s.findDailyNote(ctx, m, destination, name, folders)
 	if err != nil {
 		return NoteDocument{}, err
@@ -198,33 +198,19 @@ func (s *Service) findDailyNote(ctx context.Context, m *storageMutation, parentP
 }
 
 func (m *storageMutation) dailyNoteName(ctx context.Context, parentPath, name string) (string, error) {
-	if m.s3 != nil {
-		child, err := m.s3.equivalentChild(ctx, parentPath, name, "")
-		if err == nil && child.folder {
-			return "", ErrNameTaken
-		}
-		return child.name, err
-	}
-	parent, err := m.openFolder(parentPath)
-	if errors.Is(err, ErrNotFound) {
+	if err := m.backend.RequireFolder(ctx, parentPath); errors.Is(err, ErrNotFound) {
 		return "", ErrDailyNoteFolderUnavailable
-	}
-	if err != nil {
+	} else if err != nil {
 		return "", err
 	}
-	defer parent.Close()
-	existing, err := findEquivalentName(parent, name)
-	if err != nil || existing == "" {
+	child, err := m.backend.LookupEquivalentChild(ctx, parentPath, name, "")
+	if err != nil || child.Name == "" {
 		return "", err
 	}
-	info, err := parent.Lstat(existing)
-	if err != nil {
-		return "", readPathError(err)
-	}
-	if !info.Mode().IsRegular() {
+	if child.Kind != storageEntryFile {
 		return "", ErrNameTaken
 	}
-	return existing, nil
+	return child.Name, nil
 }
 
 func (s *Service) indexExistingDailyNote(ctx context.Context, m *storageMutation, key sqlcgen.GetDriveItemByPathParams) (sqlcgen.DriveItem, error) {
@@ -238,14 +224,13 @@ func (s *Service) indexExistingDailyNote(ctx context.Context, m *storageMutation
 	if err := s.RequireIdleS3StorageTx(ctx, m.queries, m.workspaceID); err != nil {
 		return sqlcgen.DriveItem{}, err
 	}
-	meta, err := m.s3.client.HeadObject(ctx, m.s3.target.objectKey(key.RelPath))
+	entry, err := m.backend.Stat(ctx, key.RelPath, storageStatOptions{Kind: "file", RequireETag: true})
 	if err != nil {
 		return sqlcgen.DriveItem{}, err
 	}
-	if meta.ETag == "" {
-		return sqlcgen.DriveItem{}, ErrUnavailable
-	}
-	found := s3FileObservation(key.RelPath, s3Class(key.RelPath, false), meta)
+	found := s3FileObservation(key.RelPath, s3Class(key.RelPath, false), s3ObjectMeta{
+		Size: entry.Size, LastModified: entry.ModifiedAt, ETag: entry.RawETag,
+	})
 	var row sqlcgen.DriveItem
 	var changes []wsync.Change
 	err = s.store.WriteTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
