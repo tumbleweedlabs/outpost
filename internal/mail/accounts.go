@@ -20,6 +20,7 @@ import (
 	"github.com/tumbleweedlabs/outpost/internal/id"
 	"github.com/tumbleweedlabs/outpost/internal/outbound"
 	"github.com/tumbleweedlabs/outpost/internal/pagination"
+	"github.com/tumbleweedlabs/outpost/internal/provideroauth"
 	wsync "github.com/tumbleweedlabs/outpost/internal/sync"
 )
 
@@ -345,17 +346,12 @@ func (s *Service) createAccountWithIdempotency(
 				return ErrOAuthGrantExpired
 			}
 			// The grant is used up here, so one sign-in makes one account.
-			grant, err := q.GetMailOAuthGrant(ctx, sqlcgen.GetMailOAuthGrantParams{WorkspaceID: workspaceID, ID: normalized.OAuthGrantID})
-			if errors.Is(err, sql.ErrNoRows) {
+			grant, err := s.providerOAuth.ConsumeGrantTx(ctx, q, provideroauth.PurposeMail, workspaceID, normalized.OAuthGrantID)
+			if errors.Is(err, provideroauth.ErrGrantExpired) {
 				return ErrOAuthGrantExpired
 			}
 			if err != nil {
 				return err
-			}
-			if n, err := q.DeleteMailOAuthGrant(ctx, sqlcgen.DeleteMailOAuthGrantParams{WorkspaceID: workspaceID, ID: grant.ID}); err != nil {
-				return err
-			} else if n == 0 {
-				return ErrOAuthGrantExpired
 			}
 			creds = AccountCredentials{OAuth: oauthToken}
 			authKind = authKindOAuth

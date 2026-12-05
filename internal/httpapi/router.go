@@ -29,6 +29,7 @@ import (
 	"github.com/tumbleweedlabs/outpost/internal/logging"
 	"github.com/tumbleweedlabs/outpost/internal/mail"
 	"github.com/tumbleweedlabs/outpost/internal/outbound"
+	"github.com/tumbleweedlabs/outpost/internal/provideroauth"
 	"github.com/tumbleweedlabs/outpost/internal/settings"
 	"github.com/tumbleweedlabs/outpost/internal/shares"
 	"github.com/tumbleweedlabs/outpost/internal/sse"
@@ -49,6 +50,7 @@ type Dependencies struct {
 	Authenticator   func() authctx.Authenticator
 	Auth            func() *auth.Service
 	Settings        func() *settings.Service
+	ProviderOAuth   func() *provideroauth.Service
 	Drive           func() *drive.Service
 	Mail            func() *mail.Service
 	Shares          func() *shares.Service
