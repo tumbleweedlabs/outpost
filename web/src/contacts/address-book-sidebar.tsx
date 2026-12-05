@@ -138,8 +138,8 @@ export function AddressBookSidebar({ userID, books, activeBook, groupID, busy, m
   );
 }
 
-export function BookNameDialog({ userID, book, close, saved }: {
-  userID: string; book?: AddressBook; close: () => void; saved: (book: AddressBook) => void;
+export function BookNameDialog({ userID, book, initialName, close, saved }: {
+  userID: string; book?: AddressBook; initialName?: string; close: () => void; saved: (book: AddressBook) => void;
 }) {
   const cache = useQueryClient();
   const field = useRef<HTMLInputElement>(null);
@@ -169,7 +169,7 @@ export function BookNameDialog({ userID, book, close, saved }: {
       <form className="account-form" onSubmit={submit}>
         <div className="account-field">
           <label htmlFor={fieldID}>Name</label>
-          <input id={fieldID} ref={field} required maxLength={128} autoComplete="off" defaultValue={book?.name}
+          <input id={fieldID} ref={field} required maxLength={128} autoComplete="off" defaultValue={book?.name ?? initialName}
             disabled={save.isPending} />
         </div>
         {save.error && <p role="alert">{save.error.message}</p>}

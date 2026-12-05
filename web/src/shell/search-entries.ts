@@ -1,5 +1,6 @@
 import type { LucideIcon } from 'lucide-react';
 import type { HighlightedText } from '../drive/search';
+import { isCreateQuery, type CreateActionDefinition } from './create-actions';
 import {
   parseQueryOperators,
   type OperatorSuggestion,
@@ -21,7 +22,7 @@ export const SEARCH_PILLAR_LABELS: Record<SearchPillar, string> = {
 export interface SearchEntry {
   id: string;
   label: string;
-  kind: 'command' | 'navigation' | 'result' | 'recent' | 'see-all' | 'operator';
+  kind: 'command' | 'navigation' | 'result' | 'recent' | 'see-all' | 'operator' | 'create';
   icon: LucideIcon;
   highlight?: HighlightedText;
   path?: string;
@@ -38,6 +39,10 @@ export interface SearchEntry {
   recentScope?: SearchPillar;
   /** Inline operator autocomplete payload when `kind === 'operator'`. */
   operatorSuggestion?: OperatorSuggestion;
+  /** Universal Create action payload when `kind === 'create'`. */
+  createAction?: CreateActionDefinition;
+  /** True when the entry is currently unavailable (e.g. read-only storage). */
+  disabled?: boolean;
   run: () => void;
 }
 
@@ -53,6 +58,7 @@ export type SearchScopeSource = 'typed' | 'manual' | 'auto';
 export interface ParsedSearchQuery {
   term: string;
   commandsOnly: boolean;
+  createMode: boolean;
   typedPillar: SearchPillar | undefined;
   autoScope: SearchPillar | undefined;
   effectiveScope: SearchPillar | undefined;
@@ -82,26 +88,39 @@ export function parseSearchQuery(
 ): ParsedSearchQuery {
   const term = raw.trimStart();
   const commandsOnly = term.startsWith('>');
-  const candidate = !commandsOnly
-    ? term.match(/^(mail|drive|notes|contacts|calendar):/i)?.[1]?.toLowerCase()
-    : undefined;
-  const typedPillar = candidate && isSearchPillar(candidate) && searchablePillars.includes(candidate)
-    ? candidate
-    : undefined;
-  const q = term.slice(commandsOnly ? 1 : typedPillar ? typedPillar.length + 1 : 0).trim();
   if (commandsOnly) {
     return {
       term,
       commandsOnly: true,
+      createMode: false,
       typedPillar: undefined,
       autoScope: undefined,
       effectiveScope: undefined,
       scopeSource: undefined,
       allowedPillars: undefined,
       operators: [],
-      q,
+      q: term.slice(1).trim(),
     };
   }
+  if (isCreateQuery(term)) {
+    return {
+      term,
+      commandsOnly: false,
+      createMode: true,
+      typedPillar: undefined,
+      autoScope: undefined,
+      effectiveScope: undefined,
+      scopeSource: undefined,
+      allowedPillars: undefined,
+      operators: [],
+      q: term.slice(7).trim(),
+    };
+  }
+  const candidate = term.match(/^(mail|drive|notes|contacts|calendar):/i)?.[1]?.toLowerCase();
+  const typedPillar = candidate && isSearchPillar(candidate) && searchablePillars.includes(candidate)
+    ? candidate
+    : undefined;
+  const q = term.slice(typedPillar ? typedPillar.length + 1 : 0).trim();
   const { operators, allowedPillars, autoScope } = parseQueryOperators(q, searchablePillars);
   const effectiveScope = typedPillar ?? scope ?? autoScope;
   const scopeSource: SearchScopeSource | undefined = typedPillar
@@ -114,6 +133,7 @@ export function parseSearchQuery(
   return {
     term,
     commandsOnly: false,
+    createMode: false,
     typedPillar,
     autoScope,
     effectiveScope,
@@ -135,7 +155,7 @@ export function shouldQueryPillar(
   pillar: SearchPillar,
   searchablePillars: readonly SearchPillar[],
 ): boolean {
-  if (parsed.commandsOnly || parsed.q === '' || !searchablePillars.includes(pillar)) return false;
+  if (parsed.commandsOnly || parsed.createMode || parsed.q === '' || !searchablePillars.includes(pillar)) return false;
   if (parsed.effectiveScope) return parsed.effectiveScope === pillar;
   if (parsed.allowedPillars) return parsed.allowedPillars.includes(pillar);
   return true;
@@ -160,7 +180,7 @@ export function resolveSeeAllPillar(
   activePillar: SearchPillar | undefined,
   searchablePillars: readonly SearchPillar[],
 ): SearchPillar | undefined {
-  if (parsed.commandsOnly || parsed.q === '') return undefined;
+  if (parsed.commandsOnly || parsed.createMode || parsed.q === '') return undefined;
   const candidate = parsed.effectiveScope ?? activePillar;
   return candidate && searchablePillars.includes(candidate) ? candidate : undefined;
 }

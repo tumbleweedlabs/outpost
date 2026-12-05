@@ -9,7 +9,7 @@ import type { Item } from './listing';
 import { canTransferTo } from './transfer';
 import './drive.css';
 
-type NameAction = { kind: 'new-folder'; parent?: string } | { kind: 'rename'; item: Item };
+type NameAction = { kind: 'new-folder'; parent?: string; initialName?: string } | { kind: 'rename'; item: Item };
 type TransferAction = { kind: 'move' | 'copy'; items: Pick<Item, 'id' | 'parent_id'>[] };
 export type OrganizeAction = NameAction | TransferAction;
 export type DriveAction = OrganizeAction | { kind: 'trash'; items: Item[] };
@@ -163,7 +163,9 @@ export function DriveOrganizeDialog({ userID, action, close, submit, refresh, sh
 }) {
   const [pending, setPending] = useState(false);
   const [error, setError] = useState('');
-  const [hiddenName, setHiddenName] = useState(false);
+  const [hiddenName, setHiddenName] = useState(
+    () => (action.kind === 'new-folder' ? (action.initialName ?? '') : action.kind === 'rename' ? action.item.name : '').startsWith('.'),
+  );
   const firstField = useRef<HTMLInputElement>(null);
   const firstPickerControl = useRef<HTMLButtonElement>(null);
   const nameID = useId();
@@ -199,7 +201,11 @@ export function DriveOrganizeDialog({ userID, action, close, submit, refresh, sh
   }
 
   const title = action.kind === 'rename' ? 'Rename' : 'New folder';
-  const originalName = action.kind === 'rename' ? action.item.name : '';
+  const originalName = action.kind === 'rename'
+    ? action.item.name
+    : action.kind === 'new-folder'
+      ? (action.initialName ?? '')
+      : '';
   const lastDot = action.kind === 'rename' && action.item.kind === 'file' ? originalName.lastIndexOf('.') : -1;
   const hasExtension = lastDot > 0 && lastDot < originalName.length - 1;
   const basename = hasExtension ? originalName.slice(0, lastDot) : originalName;
