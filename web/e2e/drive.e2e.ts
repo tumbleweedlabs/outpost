@@ -712,13 +712,13 @@ test.describe('Drive', () => {
     // Inside a folder, All files stays marked as where you are.
     await expect(sidebar.getByRole('link', { name: 'All files', exact: true })).toHaveAttribute('aria-current', 'location');
 
-    // The path sits above the toolbar, with its middle folded into a menu.
+    // The Pillar bar sits above the breadcrumbs, with the path's middle folded into a menu.
     const breadcrumbs = page.getByRole('navigation', { name: 'Drive breadcrumbs' });
     await expect(breadcrumbs.getByRole('link')).toHaveText(['All files', 'B', 'C']);
     await expect(breadcrumbs.getByRole('heading', { name: 'C', level: 2 })).toBeVisible();
     const trailBox = await breadcrumbs.boundingBox();
     const toolbarBox = await page.getByRole('group', { name: 'Drive controls' }).boundingBox();
-    expect(trailBox!.y + trailBox!.height).toBeLessThanOrEqual(toolbarBox!.y);
+    expect(toolbarBox!.y + toolbarBox!.height).toBeLessThanOrEqual(trailBox!.y);
     await breadcrumbs.getByRole('button', { name: 'Show 3 more folders in the path' }).click();
     await expect(page.getByRole('menuitem')).toHaveText(['Files', 'Deep', 'A']);
     await page.getByRole('menuitem', { name: 'Deep', exact: true }).click();
@@ -1804,5 +1804,77 @@ test.describe('Drive', () => {
     await expect(results.getByRole('row').nth(1)).toContainText('Café Quarterly Report.pdf');
     await results.getByRole('link', { name: 'Café Quarterly Report.pdf' }).click();
     await expect(page.getByTestId('drive-lightbox').getByRole('heading', { name: 'Café Quarterly Report.pdf', exact: true })).toBeVisible();
+  });
+
+  test('aligns Drive into one 44px Pillar bar with compact controls, tooltips, and a Drive settings footer that returns on Back', async ({ page, context, origin }) => {
+    await post(context, origin, '/auth/login', { identifier: admin.email, password: admin.password });
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto('/drive');
+    await page.getByRole('table', { name: 'All files list' }).getByRole('link', { name: 'Files', exact: true }).click();
+    await page.getByRole('table', { name: 'Files list' }).getByRole('link', { name: 'Reports', exact: true }).click();
+    const reports = page.getByRole('table', { name: 'Reports list' });
+    await expect(reports).toBeVisible();
+    const reportsURL = page.url();
+
+    // One ~44px Pillar bar sits at the top of the Pillar frame below the Workspace Header (no separate workspace-heading row).
+    await expect(page.locator('.workspace-heading')).toHaveCount(0);
+    const headerBox = (await page.locator('.workspace-header').boundingBox())!;
+    const frameBox = (await page.getByTestId('pillar-frame').boundingBox())!;
+    const pillarBar = page.locator('.pillar-bar-top');
+    const barBox = (await pillarBar.boundingBox())!;
+    expect(Math.round(barBox.height)).toBe(44);
+    expect(barBox.y).toBeGreaterThanOrEqual(headerBox.y + headerBox.height - 1);
+    expect(Math.abs(barBox.y - frameBox.y)).toBeLessThanOrEqual(1);
+
+    // Desktop toolbar buttons use compact 30–32px heights.
+    const controls = page.getByRole('group', { name: 'Drive controls' });
+    for (const button of [
+      page.getByTestId('sidebar-toggle'),
+      controls.getByRole('button', { name: 'Upload', exact: true }),
+      controls.getByRole('button', { name: 'New', exact: true }),
+      controls.getByRole('button', { name: 'View', exact: true }),
+      controls.getByRole('button', { name: 'Details', exact: true }),
+      controls.getByRole('button', { name: 'More', exact: true }),
+    ]) {
+      const box = (await button.boundingBox())!;
+      expect(box.height).toBeGreaterThanOrEqual(30);
+      expect(box.height).toBeLessThanOrEqual(32);
+    }
+
+    // Selection mode replaces the single 44px Pillar bar in place without shifting rows.
+    const rowTopBefore = (await reports.getByRole('row').nth(1).boundingBox())!.y;
+    await reports.getByRole('checkbox', { name: 'Select Summary.txt', exact: true }).check();
+    await expect(pillarBar).toHaveAttribute('data-selecting', 'true');
+    const selectingBox = (await pillarBar.boundingBox())!;
+    expect(Math.round(selectingBox.height)).toBe(44);
+    expect(Math.abs(selectingBox.y - barBox.y)).toBeLessThanOrEqual(1);
+    expect(Math.abs((await reports.getByRole('row').nth(1).boundingBox())!.y - rowTopBefore)).toBeLessThanOrEqual(1);
+    await controls.getByRole('button', { name: 'Clear selection', exact: true }).click();
+    await expect(pillarBar).not.toHaveAttribute('data-selecting', 'true');
+
+    // Hover-and-focus tooltips show labels (and existing shortcut badges where bound).
+    const tip = (text: string) => page.locator('.ui-tooltip').filter({ hasText: text });
+    await controls.getByRole('button', { name: 'Details', exact: true }).hover();
+    await expect(tip('Details')).toBeVisible();
+    await expect(tip('Details').locator('kbd')).toHaveText('I');
+    await controls.getByRole('button', { name: 'View', exact: true }).hover();
+    await expect(tip('View')).toBeVisible();
+    await controls.getByRole('button', { name: 'Upload', exact: true }).hover();
+    await expect(tip('Upload files')).toBeVisible();
+    await page.keyboard.press('Tab');
+    await controls.getByRole('button', { name: 'More', exact: true }).focus();
+    await expect(tip('More')).toBeVisible();
+
+    // Sidebar footer links quietly to User Settings → Storage, pinned at bottom, and Back returns to Reports.
+    const sidebarBox = (await page.getByTestId('pillar-sidebar').boundingBox())!;
+    const settingsLink = page.getByTestId('drive-settings-link');
+    await expect(settingsLink).toBeVisible();
+    await expect(settingsLink).toHaveText('Drive settings');
+    expect(Math.abs(sidebarBox.y + sidebarBox.height - 900)).toBeLessThanOrEqual(2);
+    await settingsLink.click();
+    await expect(page).toHaveURL(origin + '/settings/storage');
+    await page.goBack();
+    await expect(page).toHaveURL(reportsURL);
+    await expect(reports).toBeVisible();
   });
 });
