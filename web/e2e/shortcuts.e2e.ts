@@ -282,7 +282,7 @@ test.describe('keyboard shortcuts', () => {
 });
 
 test.describe('contextual ? shortcuts card', () => {
-  test('bottom-of-rail ? button, contextual Mail/Calendar/Notes/Settings card, live safe shortcuts, and blocked # / e mutations', async ({ page, context, origin, fakeMail }) => {
+  test('no rail ? button; User menu and ? open the top-right contextual card with live safe shortcuts and blocked # / e mutations', async ({ page, context, origin, fakeMail }) => {
     await page.setViewportSize({ width: 1440, height: 900 });
     await post(context, origin, '/auth/setup', admin);
     await fakeMail.deliverMessage({
@@ -299,41 +299,27 @@ test.describe('contextual ? shortcuts card', () => {
     await listPane.getByRole('button', { name: /Shortcut safety check/ }).click();
     await expect(reading.getByRole('heading', { name: 'Shortcut safety check', exact: true })).toBeVisible();
 
-    // Subtle ? button sits at the bottom of the desktop Navigation Rail with hover and focus tooltips.
-    const railShortcuts = page.getByTestId('rail-shortcuts');
-    await expect(railShortcuts).toBeVisible();
-    const contactsNavBox = (await page.getByTestId('nav-contacts').boundingBox())!;
-    const railShortcutsBox = (await railShortcuts.boundingBox())!;
-    expect(railShortcutsBox.y).toBeGreaterThan(contactsNavBox.y + contactsNavBox.height);
+    // The ? trigger is gone from the Navigation Rail.
+    await expect(page.getByTestId('rail-shortcuts')).toHaveCount(0);
 
-    await railShortcuts.hover();
-    const hoverTip = page.locator('.ui-tooltip').filter({ hasText: 'Keyboard shortcuts' });
-    await expect(hoverTip).toBeVisible();
-    await expect(hoverTip.locator('kbd')).toHaveText(['?']);
-
-    await page.mouse.move(700, 450);
-    await expect(hoverTip).toHaveCount(0);
-    await page.keyboard.press('Tab');
-    await railShortcuts.focus();
-    const focusTip = page.locator('.ui-tooltip').filter({ hasText: 'Keyboard shortcuts' });
-    await expect(focusTip).toBeVisible();
-    await expect(focusTip.locator('kbd')).toHaveText(['?']);
-
-    // Clicking the ? button opens the non-modal contextual card for Mail + Global/Navigation only.
-    await railShortcuts.click();
+    // Opening from the User menu anchors the non-modal card top-right under the User menu.
+    const menu = await openUserMenu(page);
+    await menu.getByRole('menuitem', { name: /Keyboard shortcuts/ }).click();
     const card = page.getByTestId('shortcut-guide');
     await expect(card).toBeVisible();
-    await expect(railShortcuts).toHaveAttribute('aria-expanded', 'true');
-    // Clicking the ? button again toggles it closed cleanly.
-    await railShortcuts.click();
-    await expect(card).toHaveCount(0);
-    await expect(railShortcuts).toHaveAttribute('aria-expanded', 'false');
-
-    await railShortcuts.click();
-    await expect(card).toBeVisible();
+    await expect(card).toBeFocused();
     await expect(card).toHaveAttribute('role', 'dialog');
     await expect(card).toHaveAttribute('aria-modal', 'false');
     await expect(page.locator('.dialog-backdrop')).toHaveCount(0);
+
+    const headerBox = (await page.getByTestId('workspace-header').boundingBox())!;
+    const userMenuBox = (await page.getByTestId('profile-menu').boundingBox())!;
+    const cardBox = (await card.boundingBox())!;
+    expect(cardBox.y).toBeGreaterThanOrEqual(headerBox.y + headerBox.height);
+    expect(cardBox.y).toBeLessThanOrEqual(headerBox.y + headerBox.height + 16);
+    expect(1440 - (cardBox.x + cardBox.width)).toBeLessThanOrEqual(16);
+    expect(cardBox.x + cardBox.width).toBeGreaterThanOrEqual(userMenuBox.x);
+
     await expect(card.getByRole('heading', { level: 3 })).toHaveText(['Mail', 'Global', 'Navigation']);
     await expect(card.getByText('Archive', { exact: true })).toBeVisible();
     await expect(card.getByText('Move to Trash', { exact: true })).toBeVisible();
@@ -395,6 +381,77 @@ test.describe('contextual ? shortcuts card', () => {
     await expect(card).toHaveCount(0);
   });
 
+  test('Unified Search lists Pillars in rail order and integrates cleanly with the top-right ? card', async ({ page, context, origin }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await post(context, origin, '/auth/setup', admin);
+
+    await page.goto('/calendar');
+    await expect(page.getByRole('button', { name: 'Today', exact: true })).toBeVisible();
+
+    const searchInput = page.getByTestId('header-search-input');
+    const dropdown = page.getByTestId('header-search-dropdown');
+    const card = page.getByTestId('shortcut-guide');
+
+    // Quick links in Unified Search follow the Mail, Calendar, Contacts, Drive, Notes order.
+    await page.keyboard.press('ControlOrMeta+k');
+    await expect(dropdown).toBeVisible();
+    const quickLinks = dropdown.getByRole('group', { name: 'Quick links', exact: true });
+    await expect(quickLinks.getByRole('option')).toHaveText([
+      'Mail',
+      'Calendar',
+      'Contacts',
+      'Drive',
+      'Notes',
+      'User Settings',
+      'Admin',
+    ]);
+    await expect(quickLinks.getByRole('option', { name: 'Notes', exact: true }).locator('svg').first()).toHaveClass(/lucide-notebook-pen\b/);
+
+    // Running > Keyboard shortcuts from Unified Search closes search and opens the card top-right.
+    await searchInput.fill('>shortcuts');
+    await dropdown.getByRole('group', { name: 'Commands', exact: true }).getByRole('option', { name: 'Keyboard shortcuts' }).click();
+    await expect(dropdown).toHaveCount(0);
+    await expect(card).toBeVisible();
+    await expect(card.getByRole('heading', { level: 3 })).toHaveText(['Calendar', 'Global', 'Navigation']);
+    const headerBox = (await page.getByTestId('workspace-header').boundingBox())!;
+    const cardBox = (await card.boundingBox())!;
+    expect(cardBox.y).toBeGreaterThanOrEqual(headerBox.y + headerBox.height);
+    expect(cardBox.y).toBeLessThanOrEqual(headerBox.y + headerBox.height + 16);
+    expect(1440 - (cardBox.x + cardBox.width)).toBeLessThanOrEqual(16);
+
+    // Pressing Ctrl/Cmd+K while the ? card is open closes the card and focuses Unified Search.
+    await page.keyboard.press('ControlOrMeta+k');
+    await expect(card).toHaveCount(0);
+    await expect(dropdown).toBeVisible();
+    await expect(searchInput).toBeFocused();
+
+    // Pressing ? while a non-input control in Unified Search has focus opens the card above the dropdown.
+    const mailChip = dropdown.getByTestId('header-search-scope-mail');
+    await mailChip.focus();
+    await expect(mailChip).toBeFocused();
+    await page.keyboard.press('?');
+    await expect(card).toBeVisible();
+    const cardZ = await card.evaluate((el) => Number(getComputedStyle(el).zIndex));
+    const searchZ = await dropdown.locator('..').evaluate((el) => Number(getComputedStyle(el).zIndex));
+    expect(cardZ).toBeGreaterThan(searchZ);
+
+    // Escape dismisses the ? card first, then closes Unified Search cleanly.
+    await page.keyboard.press('Escape');
+    await expect(card).toHaveCount(0);
+    await searchInput.focus();
+    await searchInput.press('Escape');
+    await expect(dropdown).toHaveCount(0);
+
+    // Pressing / while the ? card is open closes the card and opens pre-scoped Unified Search.
+    await page.keyboard.press('?');
+    await expect(card).toBeVisible();
+    await page.keyboard.press('/');
+    await expect(card).toHaveCount(0);
+    await expect(dropdown).toBeVisible();
+    await expect(searchInput).toBeFocused();
+    await expect(page.getByTestId('header-search-scope')).toContainText('In: Calendar');
+  });
+
   test.describe('in Drive', () => {
     test.use({ driveSeed: admin });
 
@@ -431,15 +488,15 @@ test.describe('contextual ? shortcuts card', () => {
     });
   });
 
-  test('on phones (< 768px), omits the rail ? button while Keyboard shortcuts stays in the User menu', async ({ page, context, origin }) => {
+  test('on phones (< 768px), Keyboard shortcuts opens cleanly from the User menu', async ({ page, context, origin }) => {
     await page.setViewportSize({ width: 390, height: 844 });
     await post(context, origin, '/auth/setup', admin);
 
     await page.goto('/contacts');
     await expect(page.getByRole('region', { name: 'Contact list' })).toBeVisible();
 
-    // Desktop rail ? button is omitted on phones.
-    await expect(page.getByTestId('rail-shortcuts')).toBeHidden();
+    // No rail ? button exists.
+    await expect(page.getByTestId('rail-shortcuts')).toHaveCount(0);
 
     // Keyboard shortcuts remains accessible from the User menu and opens the contextual card cleanly.
     const menu = await openUserMenu(page);
