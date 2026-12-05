@@ -94,6 +94,96 @@ test.describe('Settings at desktop size', () => {
     await expect(nav.getByRole('link', { name: 'Profile & Appearance' })).toBeInViewport();
     await expect(nav.getByRole('link', { name: 'Keyboard shortcuts' })).toBeInViewport();
   });
+
+  test('themes work across Light, Dark, System modes, keep saved nordic as Nord, and persist after reload', async ({ page, context, origin }) => {
+    await post(context, origin, '/auth/setup', admin);
+    // Simulate a User who previously saved "nordic" before the rename to "Nord".
+    const saveNordic = await context.request.patch(origin + '/api/v1/me/preferences', {
+      headers: { Origin: origin },
+      data: { theme: 'nordic', mode: 'dark' },
+    });
+    expect(saveNordic.ok()).toBe(true);
+
+    await page.goto('/settings/profile');
+    const html = page.locator('html');
+    const modeGroup = page.getByRole('group', { name: 'Color mode' });
+    const paletteGroup = page.getByRole('group', { name: 'Palette' });
+
+    const expectedLabels = [
+      'Graphite', 'Cobalt', 'Crimson Studio', 'Stone', 'Evergreen', 'Tokyo Night', 'Catppuccin', 'Nord',
+      'Starship', 'Retro 82', 'Lumon', 'Jade Horse', 'Hackerman', 'Ethereal',
+    ];
+    await expect(paletteGroup.locator('.swatch-label')).toHaveText(expectedLabels);
+    await expect(paletteGroup.getByRole('radio', { name: 'Nord', exact: true })).toBeChecked();
+    await expect(html).toHaveAttribute('data-theme', 'nordic');
+    await expect(html).toHaveAttribute('data-mode', 'dark');
+
+    const readColors = () => page.evaluate(() => {
+      const checked = document.querySelector<HTMLElement>('[data-testid="appearance-theme"] .swatch:has(:checked)');
+      const preview = checked?.querySelector<HTMLElement>('.palette-preview');
+      const canvasEl = preview?.children.item(1) as HTMLElement | null;
+      const accentEl = preview?.children.item(2) as HTMLElement | null;
+      return {
+        chrome: getComputedStyle(document.body).backgroundColor,
+        canvas: canvasEl ? getComputedStyle(canvasEl).backgroundColor : '',
+        accent: accentEl ? getComputedStyle(accentEl).backgroundColor : '',
+      };
+    });
+
+    // Each new Omarchy-inspired theme applies its own Dark accent and distinct Light and Dark colours.
+    for (const [id, label, darkAccent] of [
+      ['starship', 'Starship', 'rgb(255, 159, 10)'],
+      ['retro-82', 'Retro 82', 'rgb(250, 169, 104)'],
+      ['lumon', 'Lumon', 'rgb(139, 201, 235)'],
+      ['jade-horse', 'Jade Horse', 'rgb(139, 203, 177)'],
+      ['hackerman', 'Hackerman', 'rgb(130, 251, 156)'],
+      ['ethereal', 'Ethereal', 'rgb(125, 130, 217)'],
+    ] as const) {
+      await paletteGroup.getByRole('radio', { name: label, exact: true }).click();
+      await expect(html).toHaveAttribute('data-theme', id);
+
+      await modeGroup.getByRole('radio', { name: 'Light', exact: true }).click();
+      await expect(html).toHaveAttribute('data-mode', 'light');
+      const lightColors = await readColors();
+
+      await modeGroup.getByRole('radio', { name: 'Dark', exact: true }).click();
+      await expect(html).toHaveAttribute('data-mode', 'dark');
+      const darkColors = await readColors();
+
+      expect(darkColors.accent).toBe(darkAccent);
+      expect(lightColors.chrome).not.toBe(darkColors.chrome);
+      expect(lightColors.canvas).not.toBe(darkColors.canvas);
+      expect(lightColors.accent).not.toBe(darkColors.accent);
+    }
+
+    // Switch to Retro 82 in System mode and verify it follows the OS colour scheme and survives reload.
+    await paletteGroup.getByRole('radio', { name: 'Retro 82', exact: true }).click();
+    await modeGroup.getByRole('radio', { name: 'System', exact: true }).click();
+    await page.emulateMedia({ colorScheme: 'dark' });
+    await expect(html).toHaveAttribute('data-theme', 'retro-82');
+    await expect(html).toHaveAttribute('data-mode', 'dark');
+    const systemDark = await readColors();
+
+    await page.emulateMedia({ colorScheme: 'light' });
+    await expect(html).toHaveAttribute('data-mode', 'light');
+    const systemLight = await readColors();
+    expect(systemLight.chrome).not.toBe(systemDark.chrome);
+    expect(systemLight.canvas).not.toBe(systemDark.canvas);
+    expect(systemLight.accent).not.toBe(systemDark.accent);
+
+    await expect.poll(async () => {
+      const saved = await (await page.request.get('/api/v1/me/preferences')).json();
+      return [saved.theme, saved.mode];
+    }).toEqual(['retro-82', 'system']);
+
+    await page.emulateMedia({ colorScheme: 'dark' });
+    await page.reload();
+    await expect(html).toHaveAttribute('data-theme', 'retro-82');
+    await expect(html).toHaveAttribute('data-mode', 'dark');
+    await expect(paletteGroup.getByRole('radio', { name: 'Retro 82', exact: true })).toBeChecked();
+    await expect(modeGroup.getByRole('radio', { name: 'System', exact: true })).toBeChecked();
+    await expect.poll(readColors).toEqual(systemDark);
+  });
 });
 
 test.describe('Settings at phone size', () => {
