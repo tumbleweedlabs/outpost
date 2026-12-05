@@ -22,7 +22,7 @@ import { downloadItemURL, downloadSelectionURL, useDriveDownload } from './downl
 import { DriveEntries, type DropTarget } from './entries';
 import { arrowDirections, nearestInDirection } from './list-keys';
 import { DriveLightbox } from './lightbox';
-import { DriveStorageUsage } from '../settings/storage';
+import { DriveFolderTree } from './folder-tree';
 import { isIndexing, useListing, type Breadcrumb, type DriveOrder, type DriveSort, type DriveView, type Item } from './listing';
 import { DriveOrganizeDialog, runDriveAction, type DriveAction } from './organize';
 import { DriveSearchBar, DriveSearchResults, isDriveSearchActive, useDriveSearchResults, type DriveSearchParams, type DriveSearchSort } from './search';
@@ -48,8 +48,8 @@ export type DriveRouteView = DriveView | 'trash' | 'shared';
 
 const viewLabels = { recent: 'Recent', starred: 'Starred', shared: 'Shared' } as const;
 
-function FolderLink({ folder, view, className, children, dropTarget, ancestors, current, label }: {
-  folder?: string; view?: DriveRouteView; className?: string; children: ReactNode; dropTarget?: DropTarget; ancestors?: readonly string[];
+function FolderLink({ folder, view, className, children, dropTarget, dropScope, ancestors, current, label }: {
+  folder?: string; view?: DriveRouteView; className?: string; children: ReactNode; dropTarget?: DropTarget; dropScope?: string; ancestors?: readonly string[];
   /** The link's name, when its content is drawn in parts (see ItemName). */
   label?: string;
   /**
@@ -60,7 +60,7 @@ function FolderLink({ folder, view, className, children, dropTarget, ancestors, 
 }) {
   return (
     <Link to="/drive" search={view ? { view } : { folder }} className={className} aria-current={current} aria-label={label}
-      draggable={false} {...dropTarget?.(folder, ancestors)}
+      draggable={false} {...dropTarget?.(folder, ancestors, dropScope)}
       activeOptions={{ exact: true, includeSearch: true, explicitUndefined: true }}>
       {children}
     </Link>
@@ -87,7 +87,7 @@ function DriveTitle({ crumbs, dropTarget, titleRef }: {
   const shown = folded.length ? [ancestors[0]!, ancestors.at(-1)!] : ancestors;
   const above = (id?: string) => crumbs.slice(0, Math.max(0, crumbs.findIndex((crumb) => crumb.id === id))).map((crumb) => crumb.id);
   const link = (part: typeof current) => (
-    <FolderLink folder={part.id} dropTarget={part.hidden ? undefined : dropTarget} ancestors={above(part.id)}>
+    <FolderLink folder={part.id} dropTarget={part.hidden ? undefined : dropTarget} dropScope="crumb" ancestors={above(part.id)}>
       <bdi>{part.name}</bdi>
     </FolderLink>
   );
@@ -492,12 +492,12 @@ export function DriveBrowser({ userID, folder, view, file, preview, select: sele
     setDialog({ location: selectionLocation, action });
   }
 
-  function startDrag(event: DragEvent, item: Item) {
-    if (readOnly || !canWrite || busy || dialogAction || item.hidden || (selected.has(item.id) && !canOrganize)) {
+  function startDrag(event: DragEvent, item: Item, standalone = false) {
+    if (readOnly || !canWrite || busy || dialogAction || item.hidden || (!standalone && selected.has(item.id) && !canOrganize)) {
       event.preventDefault();
       return;
     }
-    dragItems.current = selected.has(item.id) ? selectedItems : [item];
+    dragItems.current = !standalone && selected.has(item.id) ? selectedItems : [item];
     event.dataTransfer.effectAllowed = 'copyMove';
     event.dataTransfer.setData('application/x-outpost-drive-items', '');
   }
@@ -507,14 +507,14 @@ export function DriveBrowser({ userID, folder, view, file, preview, select: sele
     setDropHighlight(undefined);
   }
 
-  function dropTarget(destination?: string, ancestors: readonly string[] = []): DropTargetProps {
-    const key = destination ?? '';
+  function dropTarget(destination?: string, ancestors: readonly string[] = [], scope = ''): DropTargetProps {
+    const key = `${scope}:${destination ?? ''}`;
     function operation(event: DragEvent) {
       return !canDelete || event.altKey || event.ctrlKey ? 'copy' : 'move';
     }
     function accepts(event: DragEvent) {
       return canWrite && event.dataTransfer.types.includes('application/x-outpost-drive-items') &&
-        canTransferTo(dragItems.current, destination, ancestors);
+        canTransferTo(dragItems.current, destination, ancestors, operation(event));
     }
     function hasFiles(event: DragEvent) {
       return event.dataTransfer.types.includes('Files');
@@ -685,8 +685,8 @@ export function DriveBrowser({ userID, folder, view, file, preview, select: sele
     }
     if (editMarkdown(item)) {
       return isPathInNoteFolders(item.path, noteFolders)
-        ? <Link to="/notes/$noteId" params={{ noteId: item.id }} className="drive-item-name" aria-label={item.name}>{content}</Link>
-        : <Link to="/drive" search={{ folder: item.parent_id || undefined, file: item.id }} className="drive-item-name" aria-label={item.name}>{content}</Link>;
+        ? <Link to="/notes/$noteId" params={{ noteId: item.id }} className="drive-item-name" aria-label={item.name} draggable={false}>{content}</Link>
+        : <Link to="/drive" search={{ folder: item.parent_id || undefined, file: item.id }} className="drive-item-name" aria-label={item.name} draggable={false}>{content}</Link>;
     }
     return (
       <Link to="/drive" search={{ folder: item.parent_id || undefined, preview: item.id, hidden: item.hidden || undefined }}
@@ -739,15 +739,29 @@ export function DriveBrowser({ userID, folder, view, file, preview, select: sele
     });
   }
 
+  const activeFolderID = !view && !searchActive ? folder : undefined;
+  const activeAncestors = activeFolderID ? crumbs.filter((crumb) => crumb.id !== activeFolderID).map((crumb) => crumb.id) : [];
+
   const viewsNav = (
-    <nav className="drive-sidebar" aria-label="Drive views">
-      <FolderLink className="drive-tree-link drive-tree-root" dropTarget={dropTarget} current={view || searchActive ? undefined : folder ? 'location' : 'page'}><HardDrive size={16} strokeWidth={1.5} aria-hidden="true" />All files</FolderLink>
-      <FolderLink view="recent" className="drive-tree-link drive-tree-root"><Clock size={16} strokeWidth={1.5} aria-hidden="true" />Recent</FolderLink>
-      <FolderLink view="starred" className="drive-tree-link drive-tree-root"><Star size={16} strokeWidth={1.5} aria-hidden="true" />Starred</FolderLink>
-      <FolderLink view="shared" className="drive-tree-link drive-tree-root"><Link2 size={16} strokeWidth={1.5} aria-hidden="true" />Shared</FolderLink>
-      {canDelete && <FolderLink view="trash" className="drive-tree-link drive-tree-root"><Trash2 size={16} strokeWidth={1.5} aria-hidden="true" />Trash</FolderLink>}
-      <DriveStorageUsage userID={userID} showHidden={prefs.showHidden} />
-    </nav>
+    <div className="drive-sidebar">
+      <nav className="drive-views" aria-label="Drive views">
+        <FolderLink className="drive-tree-link drive-tree-root" dropTarget={dropTarget} dropScope="views" current={view || searchActive ? undefined : folder ? 'location' : 'page'}><HardDrive size={16} strokeWidth={1.5} aria-hidden="true" />All files</FolderLink>
+        <FolderLink view="recent" className="drive-tree-link drive-tree-root"><Clock size={16} strokeWidth={1.5} aria-hidden="true" />Recent</FolderLink>
+        <FolderLink view="starred" className="drive-tree-link drive-tree-root"><Star size={16} strokeWidth={1.5} aria-hidden="true" />Starred</FolderLink>
+        <FolderLink view="shared" className="drive-tree-link drive-tree-root"><Link2 size={16} strokeWidth={1.5} aria-hidden="true" />Shared</FolderLink>
+        {canDelete && <FolderLink view="trash" className="drive-tree-link drive-tree-root"><Trash2 size={16} strokeWidth={1.5} aria-hidden="true" />Trash</FolderLink>}
+      </nav>
+      <DriveFolderTree
+        userID={userID}
+        activeFolderID={activeFolderID}
+        activeAncestors={activeAncestors}
+        showHidden={prefs.showHidden}
+        dropTarget={dropTarget}
+        startDrag={(event, item) => startDrag(event, item, true)}
+        endDrag={endDrag}
+        readOnly={readOnly}
+      />
+    </div>
   );
   const settingsFooter = <SidebarSettingsLink to="/settings/storage" label="Drive settings" testID="drive-settings-link" />;
   const detailsShortcut = shortcutBinding('drive.details', prefs.shortcuts);
@@ -920,7 +934,7 @@ export function DriveBrowser({ userID, folder, view, file, preview, select: sele
       {inTrash && !canDelete ? <DriveTrash userID={userID} title={title} readOnly /> : editingMarkdown ? (
         <NoteEditorPane key={editingMarkdown} userID={userID} itemID={editingMarkdown} surface="drive" backFolder={folder} />
       ) : <section className="work-surface drive-browser" aria-labelledby="drive-folder-title"
-        {...(storageDestination && !searchActive ? dropTarget(folder, [...trail]) : undefined)}>
+        {...(storageDestination && !searchActive ? dropTarget(folder, [...trail], 'surface') : undefined)}>
         {!phone && (!view && !searchActive ? <DriveTitle crumbs={crumbs} dropTarget={dropTarget} titleRef={title} /> : (
           <h2 id="drive-folder-title" ref={title} tabIndex={-1}>
             <bdi>{searchActive ? 'Search results' : label}</bdi>
