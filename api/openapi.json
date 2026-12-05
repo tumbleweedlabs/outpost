@@ -13888,6 +13888,10 @@
             "description": "True if this User holds Admin privileges.",
             "type": "boolean"
           },
+          "photo_etag": {
+            "description": "Tag of the User's profile photo, present only when a photo is set. It changes with every new photo: read the photo at /api/v1/me/photo?v=\u003cphoto_etag\u003e.",
+            "type": "string"
+          },
           "status": {
             "description": "User status.",
             "enum": [
@@ -42810,6 +42814,310 @@
         "summary": "Start linking an OIDC identity",
         "tags": [
           "Auth"
+        ]
+      }
+    },
+    "/api/v1/me/photo": {
+      "delete": {
+        "description": "Removes the photo. Succeeds when no photo is set.",
+        "operationId": "deleteMyPhoto",
+        "responses": {
+          "204": {
+            "description": "No Content"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "oauthBearer": []
+          }
+        ],
+        "summary": "Remove the authenticated User's profile photo",
+        "tags": [
+          "Me"
+        ]
+      },
+      "get": {
+        "description": "Returns the photo as it was uploaded. Answers 404 when no photo is set: read photo_etag on the profile first to know whether one exists.",
+        "operationId": "getMyPhoto",
+        "parameters": [
+          {
+            "description": "Answer 304 with no body when the photo still has this ETag.",
+            "in": "header",
+            "name": "If-None-Match",
+            "schema": {
+              "description": "Answer 304 with no body when the photo still has this ETag.",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Optional photo_etag from the profile. The server ignores it: it only gives each photo its own URL.",
+            "explode": false,
+            "in": "query",
+            "name": "v",
+            "schema": {
+              "description": "Optional photo_etag from the profile. The server ignores it: it only gives each photo its own URL.",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "image/jpeg": {
+                "schema": {
+                  "contentMediaType": "application/octet-stream",
+                  "format": "binary",
+                  "type": "string"
+                }
+              },
+              "image/png": {
+                "schema": {
+                  "contentMediaType": "application/octet-stream",
+                  "format": "binary",
+                  "type": "string"
+                }
+              }
+            },
+            "description": "The profile photo, with a strong ETag and Cache-Control: private, no-cache.",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "Content-Disposition": {
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "Content-Security-Policy": {
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "Content-Type": {
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "Cross-Origin-Resource-Policy": {
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "ETag": {
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "X-Content-Type-Options": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "304": {
+            "description": "The photo still matches If-None-Match.",
+            "headers": {
+              "Cache-Control": {
+                "description": "private, no-cache: only the User's own browser keeps the photo, and it revalidates before reuse.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "ETag": {
+                "description": "Strong validator for this photo. The profile's photo_etag is the same value without the quotes.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "oauthBearer": []
+          }
+        ],
+        "summary": "Get the authenticated User's profile photo",
+        "tags": [
+          "Me"
+        ]
+      },
+      "put": {
+        "description": "The request body is the photo itself: a square JPEG or PNG of at most 512 pixels per side and 1 MiB, with a Content-Type that names its format. The client crops and scales the photo before upload, and the server stores the bytes as sent. Returns the updated profile with the new photo_etag.",
+        "operationId": "putMyPhoto",
+        "parameters": [
+          {
+            "description": "image/jpeg or image/png. It must name the format the bytes are in.",
+            "in": "header",
+            "name": "Content-Type",
+            "schema": {
+              "description": "image/jpeg or image/png. It must name the format the bytes are in.",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "image/jpeg": {
+              "schema": {
+                "contentMediaType": "application/octet-stream",
+                "format": "binary",
+                "type": "string"
+              }
+            },
+            "image/png": {
+              "schema": {
+                "contentMediaType": "application/octet-stream",
+                "format": "binary",
+                "type": "string"
+              }
+            }
+          },
+          "description": "The photo bytes.",
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UserProfileResponse"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "413": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Request Entity Too Large"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "oauthBearer": []
+          }
+        ],
+        "summary": "Set or replace the authenticated User's profile photo",
+        "tags": [
+          "Me"
         ]
       }
     },
