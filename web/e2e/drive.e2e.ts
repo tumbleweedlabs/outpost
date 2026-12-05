@@ -498,10 +498,10 @@ test.describe('Drive', () => {
       await expect(rootRow('Videos').locator('.drive-row-meta')).toHaveText(/^1 item · (Today|Yesterday), /);
       const folderRowHeight = (await rootRow('Music').boundingBox())!.height;
 
-      // Recent, Starred, Shared, Trash and storage are in a sheet; choosing one closes it.
+      // Recent, Starred, Shared, Trash and Drive settings are in a sheet; choosing one closes it.
       await page.getByRole('button', { name: 'Drive views', exact: true }).tap();
       const views = page.getByTestId('drive-views');
-      for (const name of ['All files', 'Recent', 'Starred', 'Shared', 'Trash', 'Storage usage']) {
+      for (const name of ['All files', 'Recent', 'Starred', 'Shared', 'Trash', 'Drive settings']) {
         await expect(views.getByRole('link', { name, exact: true })).toBeVisible();
       }
       await views.getByRole('link', { name: 'Starred', exact: true }).tap();
