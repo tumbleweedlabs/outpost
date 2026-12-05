@@ -5,6 +5,7 @@ import { useEffect, useId, useRef, useState } from 'react';
 import { ActionError, Field, submit, useAction, value } from '../account/controls';
 import { CopyValue } from '../account/secret';
 import { apiClient } from '../api/client';
+import { newIdempotencyKey } from '../api/idempotency';
 import { APIError, checkResponse, requireData } from '../api/result';
 import type { components } from '../api/schema';
 import { EmptyState } from '../components/ui/empty-state';
@@ -13,7 +14,6 @@ import { Menu, MenuItem, MenuTrigger } from '../components/ui/menu';
 import { RelativeTime } from '../components/ui/relative-time';
 import { Sheet } from '../components/ui/sheet';
 import { showToast } from '../components/ui/toast';
-import { newIdempotencyKey } from '../notes/api';
 import { CreateAppPasswordDialog } from './app-passwords';
 import {
   AccountCollections, AccountStatusNotes, accountKinds, ConflictPolicy, ConnectAccountForm, oauthReturnNotice, reauthorizeShown, refreshSynced,

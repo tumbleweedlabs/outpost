@@ -1,10 +1,9 @@
-import { useDriveCapabilities } from '../drive/uploads';
 import { useQuery } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
 import { useState } from 'react';
 import { ActionError } from '../account/controls';
 import { apiClient } from '../api/client';
-import { preferencesQuery } from '../api/queries';
+import { preferencesQuery, useCapabilities } from '../api/queries';
 import { requireData } from '../api/result';
 import type { components } from '../api/schema';
 import { formatSize } from '../drive/views';
@@ -123,7 +122,7 @@ export function UsageMeter({ usage }: { usage: Usage }) {
 
 export function UserStorageSettings({ userID }: { userID: string }) {
   const query = useStorageUsage(userID);
-  const { data: capabilities } = useDriveCapabilities(userID);
+  const { data: capabilities } = useCapabilities(userID);
   const { data: preferences } = useQuery(preferencesQuery(userID));
   const usage = query.data;
   return (
