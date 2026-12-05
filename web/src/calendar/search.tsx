@@ -1,11 +1,12 @@
 import { skipToken, useInfiniteQuery } from '@tanstack/react-query';
 import { ChevronDown, ListFilter, X } from 'lucide-react';
-import { useEffect, useId, useState, type KeyboardEvent } from 'react';
+import { useEffect, useId, useRef, useState, type KeyboardEvent } from 'react';
 import { apiClient } from '../api/client';
 import { APIError, requireData } from '../api/result';
 import type { components, operations } from '../api/schema';
 import { HighlightedTextView } from '../components/ui/highlighted-text';
 import { IconButton } from '../components/ui/icon-button';
+import { registerSearchFocusFirstResult } from '../shell/search-adapter';
 import { useShellState } from '../shell/state';
 import { addDays, compactTimeRange, formatDate, wallMinutes, type CalendarResource, type CalendarSearch as CalendarLocation, type TimeFormat } from './dates';
 import { calendarColor } from './schedule';
@@ -83,6 +84,13 @@ export function CalendarSearchPanel({ userID, timezone, calendars, query, format
   const [through, setThrough] = useState('');
   const [filtersOpen, setFiltersOpen] = useState(false);
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(new Set());
+  const panelRef = useRef<HTMLElement>(null);
+  useEffect(() => registerSearchFocusFirstResult('calendar', () => {
+    const first = panelRef.current?.querySelector<HTMLElement>('.calendar-search-pick');
+    if (!first) return false;
+    first.focus();
+    return true;
+  }), []);
   const q = query.trim();
   const [settled, setSettled] = useState(q);
   const rangeError = Boolean(start && through && (through < start || addDays(through, 1) > addDays(start, 93)));
@@ -161,7 +169,7 @@ export function CalendarSearchPanel({ userID, timezone, calendars, query, format
   }
 
   return (
-    <section id="calendar-search-results" className="calendar-search-panel" data-side={side} aria-labelledby={title}>
+    <section ref={panelRef} id="calendar-search-results" className="calendar-search-panel" data-side={side} aria-labelledby={title}>
       <header>
         <h2 id={title}>Matching events</h2>
         <IconButton icon={ListFilter} label="Filter by calendar or dates" aria-label="Filter"
