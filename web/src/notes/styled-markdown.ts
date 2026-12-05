@@ -92,14 +92,6 @@ const idleWidgets = idleSourceDecorations((state) => {
         decorations.push(Decoration.replace({ widget: new CommentWidget(from) }).range(from, to));
         return false;
       }
-      if (name === 'TaskMarker') {
-        const line = state.doc.lineAt(from);
-        const listMarker = node.parent?.parent?.getChild('ListMark');
-        const start = listMarker && listMarker.from >= line.from ? listMarker.from : from;
-        const label = readText(state, node.parent!, to, line.to).trim() || 'Task';
-        const widget = new TaskWidget(from + 1, /[xX]/.test(state.sliceDoc(from + 1, from + 2)), label);
-        decorations.push(Decoration.replace({ widget }).range(start, to));
-      }
     },
   });
   return decorations;
@@ -168,10 +160,19 @@ function inlineDecorations(view: EditorView): StyledDecorations {
         lineStyles(from, to, codeLine);
         return false;
       }
-      if (name === 'TaskMarker' && /[xX]/.test(state.sliceDoc(from + 1, from + 2))) {
+      if (name === 'TaskMarker') {
         const line = state.doc.lineAt(from);
-        const start = to + /^[ \t]*/.exec(state.sliceDoc(to, line.to))![0].length;
-        if (start < line.to) decorations.push(doneTask.range(start, line.to));
+        const listMarker = node.parent?.parent?.getChild('ListMark');
+        const start = listMarker && listMarker.from >= line.from ? listMarker.from : from;
+        const space = /[ \t]/.test(state.sliceDoc(to, to + 1)) ? 1 : 0;
+        const label = readText(state, node.parent!, to, line.to).trim() || 'Task';
+        const checked = /[xX]/.test(state.sliceDoc(from + 1, from + 2));
+        const widget = new TaskWidget(from + 1, checked, label);
+        conceal(start, to + space, false, Decoration.replace({ widget }));
+        if (checked) {
+          const textStart = to + /^[ \t]*/.exec(state.sliceDoc(to, line.to))![0].length;
+          if (textStart < line.to) decorations.push(doneTask.range(textStart, line.to));
+        }
       }
       if (name === 'HorizontalRule' && !selectionTouches(state, from, to)) {
         decorations.push(dividerLine.range(state.doc.lineAt(from).from), hiddenMark.range(from, to));
@@ -283,6 +284,17 @@ function skipMarks(side: -1 | 1) {
     const { state } = view;
     const range = state.selection.main;
     if (!plugin || state.readOnly || !range.empty || state.selection.ranges.length > 1) return false;
+    if (side < 0) {
+      const marker = lineMarker(state, range.head);
+      if (marker && range.head === marker.end && marker.end > marker.start) {
+        view.dispatch({
+          changes: { from: marker.start, to: marker.end },
+          selection: EditorSelection.cursor(marker.start),
+          userEvent: 'delete.backward',
+        });
+        return true;
+      }
+    }
     const marks = plugin.value.inlineMarks;
     const before = touching(marks, range.head, -1);
     const after = touching(marks, range.head, 1);
@@ -309,24 +321,43 @@ function skipMarks(side: -1 | 1) {
   };
 }
 
-/** Where a line's hidden heading or bullet marker starts and the text after it begins. */
+/** Where a line's hidden heading, bullet, or task marker starts and the text after it begins. */
 function lineMarker(state: EditorState, position: number) {
   const line = state.doc.lineAt(position);
   const indent = /^[ \t]*/.exec(line.text)![0].length;
   if (line.from + indent >= line.to || line.from < frontmatterEnd(state)) return null;
   const node = syntaxTree(state).resolveInner(line.from + indent, 1);
   const isHeading = node.name === 'HeaderMark' && node.parent?.name.startsWith('ATXHeading');
+  const taskMarker = node.name === 'ListMark' ? node.parent?.getChild('Task')?.getChild('TaskMarker') : null;
+  const isTask = Boolean(taskMarker && taskMarker.from >= line.from);
   const isList = node.name === 'ListMark' && !node.parent?.getChild('Task')
     && /^(Bullet|Ordered)List$/.test(node.parent?.parent?.name ?? '');
-  if (node.from !== line.from + indent || !(isHeading || isList)) return null;
-  const spaces = /^[ \t]*/.exec(state.sliceDoc(node.to, line.to))![0].length;
-  return { line, start: node.from, end: isHeading ? node.to + spaces : node.to + Math.min(spaces, 1) };
+  if (node.from !== line.from + indent || !(isHeading || isList || isTask)) return null;
+  const markerEnd = isTask ? taskMarker!.to : node.to;
+  const spaces = /^[ \t]*/.exec(state.sliceDoc(markerEnd, line.to))![0].length;
+  return { line, start: node.from, end: isHeading ? markerEnd + spaces : markerEnd + Math.min(spaces, 1) };
+}
+
+/**
+ * Moving left from the text right after a hidden line marker goes to the end
+ * of the line above (unlike `Home`, which keeps the caret at the text start).
+ */
+function leaveLineMarkerBack(view: EditorView) {
+  const { state } = view;
+  const range = state.selection.main;
+  if (!range.empty || state.selection.ranges.length > 1) return false;
+  const marker = lineMarker(state, range.head);
+  if (!marker || range.head !== marker.end || marker.end <= marker.start) return false;
+  if (marker.line.number === 1) return true;
+  const above = state.doc.line(marker.line.number - 1);
+  if (above.from < frontmatterEnd(state)) return false;
+  view.dispatch({ selection: EditorSelection.cursor(above.to), scrollIntoView: true, userEvent: 'select' });
+  return true;
 }
 
 /**
  * Keeps a bare caret out of the gap before a hidden line marker, where typing
- * would break the heading or list. Moving left from the text start goes to
- * the line above instead.
+ * would break the heading, list, or task.
  */
 const caretAfterLineMarker = State.transactionFilter.of((transaction: Transaction) => {
   const selection = transaction.selection;
@@ -335,18 +366,12 @@ const caretAfterLineMarker = State.transactionFilter.of((transaction: Transactio
   const head = selection.main.head;
   const marker = lineMarker(state, head);
   if (!marker || head > marker.start || marker.end <= marker.start) return transaction;
-  const before = transaction.startState.selection.main;
-  const previous = transaction.docChanged ? -1 : before.head;
-  if (previous === marker.end && before.empty) {
-    // Leaving the marker backwards goes to the end of the line above, unless that
-    // line is hidden properties: then the caret may rest at the line's start.
-    if (marker.line.number === 1) return [transaction, { selection: EditorSelection.cursor(marker.end), sequential: true }];
-    const above = state.doc.line(marker.line.number - 1);
-    if (above.from < frontmatterEnd(state)) return transaction;
-    return [transaction, { selection: EditorSelection.cursor(above.to), sequential: true }];
+  if (marker.line.number > 1 && state.doc.line(marker.line.number - 1).from < frontmatterEnd(state)
+    && !transaction.docChanged && transaction.startState.selection.main.empty
+    && transaction.startState.selection.main.head === marker.end) {
+    return transaction;
   }
-  const target = marker.end;
-  return [transaction, { selection: EditorSelection.cursor(target), sequential: true }];
+  return [transaction, { selection: EditorSelection.cursor(marker.end), sequential: true }];
 });
 
 const inlinePreview = ViewPlugin.fromClass(class {
@@ -368,7 +393,8 @@ export const styledMarkdown = [
   inlinePreview,
   caretAfterLineMarker,
   EditorView.atomicRanges.of((view) => view.plugin(inlinePreview)?.value.atomic ?? Decoration.none),
-  Prec.high(keymap.of([
+  Prec.highest(keymap.of([
+    { key: 'ArrowLeft', run: leaveLineMarkerBack },
     { key: 'Backspace', run: skipMarks(-1) },
     { key: 'Delete', run: skipMarks(1) },
   ])),
