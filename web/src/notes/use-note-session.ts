@@ -1,10 +1,11 @@
 import { useEffect, useEffectEvent, useRef, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
+import { newIdempotencyKey } from '../api/idempotency';
 import { APIError } from '../api/result';
 import { isIndexing } from '../drive/listing';
 import { listenForNoteRefresh } from '../realtime/note-refresh';
 import {
-  createNoteRequest, getNoteRequest, newIdempotencyKey, NoteConflictError, renameNoteRequest, saveNoteRequest,
+  createNoteRequest, getNoteRequest, NoteConflictError, renameNoteRequest, saveNoteRequest,
   type NoteDocument,
 } from './api';
 import { formatLinkUpdates } from './link-updates';

@@ -6,6 +6,7 @@ import { apiClient } from '../api/client';
 import { APIError, requireData } from '../api/result';
 import type { components, operations } from '../api/schema';
 import { Menu as BaseMenu } from '@base-ui/react/menu';
+import { HighlightedTextView, splitHighlightedSegments } from '../components/ui/highlighted-text';
 import { IconButton } from '../components/ui/icon-button';
 import { Menu, MenuTrigger } from '../components/ui/menu';
 import {
@@ -28,8 +29,6 @@ import './drive.css';
 
 export type SearchResults = components['schemas']['SearchResults'];
 export type SearchHit = components['schemas']['SearchHit'];
-export type HighlightedText = components['schemas']['HighlightedText'];
-export type HighlightSpan = components['schemas']['HighlightSpan'];
 type SearchQuery = NonNullable<operations['searchDriveItems']['parameters']['query']>;
 
 export async function searchDriveRequest(query: SearchQuery, signal: AbortSignal): Promise<SearchResults> {
@@ -67,49 +66,6 @@ export function isDriveSearchActive(params: DriveSearchParams): boolean {
   );
 }
 
-export function splitHighlightedSegments(value: HighlightedText): Array<{ text: string; highlighted: boolean }> {
-  const chars = Array.from(value.text);
-  const validSpans = [...(value.spans ?? [])]
-    .filter((span) => Number.isInteger(span.start) && Number.isInteger(span.end) && span.start >= 0 && span.end > span.start && span.end <= chars.length)
-    .sort((a, b) => a.start - b.start);
-
-  if (validSpans.length === 0) {
-    return value.text ? [{ text: value.text, highlighted: false }] : [];
-  }
-
-  // Spans that touch or overlap are one match, so they draw as one mark.
-  const merged: Array<{ start: number; end: number }> = [];
-  for (const span of validSpans) {
-    const last = merged.at(-1);
-    if (last && span.start <= last.end) last.end = Math.max(last.end, span.end);
-    else merged.push({ start: span.start, end: span.end });
-  }
-  const segments: Array<{ text: string; highlighted: boolean }> = [];
-  let cursor = 0;
-  for (const span of merged) {
-    if (span.start > cursor) {
-      segments.push({ text: chars.slice(cursor, span.start).join(''), highlighted: false });
-    }
-    segments.push({ text: chars.slice(span.start, span.end).join(''), highlighted: true });
-    cursor = span.end;
-  }
-  if (cursor < chars.length) {
-    segments.push({ text: chars.slice(cursor).join(''), highlighted: false });
-  }
-  return segments;
-}
-
-export function HighlightedTextView({ value, markClassName = 'drive-search-mark' }: { value: HighlightedText; markClassName?: string }) {
-  const segments = splitHighlightedSegments(value);
-  return (
-    <>
-      {segments.map((segment, index) => segment.highlighted
-        ? <mark key={index} className={markClassName}>{segment.text}</mark>
-        : <Fragment key={index}>{segment.text}</Fragment>)}
-    </>
-  );
-}
-
 /**
  * A hit's kind as the file list words it. For a name the list cannot place,
  * the search's own category, so the row agrees with the type filter.
@@ -142,7 +98,7 @@ function HitFolderPath({ hit }: { hit: SearchHit }) {
       {folders.map((segment, index) => {
         const text = segment.text.replaceAll('/', ' › ');
         return segment.highlighted
-          ? <mark key={index} className="drive-search-mark">{text}</mark>
+          ? <mark key={index} className="search-highlight-mark">{text}</mark>
           : <Fragment key={index}>{text}</Fragment>;
       })}
     </>

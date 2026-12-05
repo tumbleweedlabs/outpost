@@ -1,11 +1,11 @@
 import { Check, Plus, X } from 'lucide-react';
 import { useEffect, useId, useMemo, useRef, useState, useSyncExternalStore, type FormEvent, type KeyboardEvent, type ReactNode, type Ref } from 'react';
+import { newIdempotencyKey } from '../api/idempotency';
 import type { components } from '../api/schema';
 import { IconButton, Tip } from '../components/ui/icon-button';
 import { Menu, MenuItem, MenuTrigger } from '../components/ui/menu';
 import { Sheet } from '../components/ui/sheet';
 import { PillarBar } from '../shell/pillar-frame';
-import { newIdempotencyKey } from '../notes/api';
 import { addressFields, detailName } from './contact-card';
 import {
   buildContactChanges,
