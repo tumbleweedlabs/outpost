@@ -1,20 +1,64 @@
 import { useQuery } from '@tanstack/react-query';
 import { Link, useNavigate } from '@tanstack/react-router';
 import { X } from 'lucide-react';
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { apiClient } from '../api/client';
 import { requireData } from '../api/result';
 import type { components } from '../api/schema';
 import './calendar.css';
 
 type Reminder = components['schemas']['CalendarReminderResource'];
-type Toast = { reminder: Reminder; key: string; due: number };
+export interface CalendarReminderEntry {
+  reminder: Reminder;
+  key: string;
+  due: number;
+}
+type Toast = CalendarReminderEntry;
 type ReminderState = { due: number; dismissed: boolean };
 const pollInterval = 15_000;
 const overlap = 2 * 60_000;
 const maxCatchUp = 60 * 60_000;
 
-function target(reminder: Reminder) {
+const emptyReminders: readonly CalendarReminderEntry[] = [];
+const activeRemindersByUser = new Map<string, readonly CalendarReminderEntry[]>();
+const dismissHandlersByUser = new Map<string, (key: string) => void>();
+const reminderListeners = new Set<() => void>();
+
+function publishActiveReminders(userID: string, entries: readonly CalendarReminderEntry[]) {
+  activeRemindersByUser.set(userID, entries.length === 0 ? emptyReminders : entries);
+  reminderListeners.forEach((listener) => listener());
+}
+
+/** Live list of unacknowledged due Calendar reminders for the Workspace Header Notification Bell. */
+export function useUnacknowledgedCalendarReminders(userID: string): readonly CalendarReminderEntry[] {
+  return useSyncExternalStore(
+    (listener) => {
+      reminderListeners.add(listener);
+      return () => reminderListeners.delete(listener);
+    },
+    () => activeRemindersByUser.get(userID) ?? emptyReminders,
+  );
+}
+
+/** Dismisses a Calendar reminder from both the live toast tray and the Notification Bell. */
+export function dismissCalendarReminder(userID: string, key: string) {
+  const handler = dismissHandlersByUser.get(userID);
+  if (handler) {
+    handler(key);
+    return;
+  }
+  const storageKey = 'outpost.calendar.reminder-state.' + userID;
+  const remembered = readReminderState(storageKey);
+  const previous = remembered.get(key);
+  if (previous) {
+    remembered.set(key, { ...previous, dismissed: true });
+    writeReminderState(storageKey, remembered);
+  }
+  const current = activeRemindersByUser.get(userID) ?? emptyReminders;
+  publishActiveReminders(userID, current.filter((entry) => entry.key !== key));
+}
+
+export function calendarReminderTarget(reminder: Reminder) {
   return { date: reminder.date, view: 'agenda' as const, event: reminder.event_id, occurrence: reminder.recurrence_id };
 }
 
@@ -24,7 +68,7 @@ function title(reminder: Reminder) {
 
 function readReminderState(key: string): Map<string, ReminderState> {
   try {
-    return new Map(JSON.parse(sessionStorage.getItem(key) ?? '[]'));
+    return new Map(JSON.parse(localStorage.getItem(key) ?? '[]'));
   } catch {
     return new Map();
   }
@@ -32,7 +76,7 @@ function readReminderState(key: string): Map<string, ReminderState> {
 
 function writeReminderState(key: string, state: Map<string, ReminderState>) {
   try {
-    sessionStorage.setItem(key, JSON.stringify([...state]));
+    localStorage.setItem(key, JSON.stringify([...state]));
   } catch {
     // In-memory state is still available when storage is disabled.
   }
@@ -112,6 +156,21 @@ export function CalendarReminderToasts({ userID, timezone, desktop }: {
   }, [remembered, storageKey]);
 
   useEffect(() => {
+    dismissHandlersByUser.set(userID, (key) => dismiss(key));
+    return () => {
+      dismissHandlersByUser.delete(userID);
+    };
+  }, [userID, dismiss]);
+
+  useEffect(() => {
+    publishActiveReminders(userID, active);
+  }, [userID, active]);
+
+  useEffect(() => () => {
+    publishActiveReminders(userID, emptyReminders);
+  }, [userID]);
+
+  useEffect(() => {
     if (!data) return;
     const cutoff = Date.now() - maxCatchUp;
     const fresh: Toast[] = [];
@@ -147,7 +206,7 @@ export function CalendarReminderToasts({ userID, timezone, desktop }: {
           // Leave the in-app reminder available once the current editor closes.
           if (reminderBlocked()) return;
           dismiss(key);
-          void navigate({ to: '/calendar', search: target(reminder) });
+          void navigate({ to: '/calendar', search: calendarReminderTarget(reminder) });
         };
         notifications.current.set(key, notification);
       } catch {
@@ -199,7 +258,7 @@ export function CalendarReminderToasts({ userID, timezone, desktop }: {
           <div key={key} className="calendar-reminder-toast">
             <div>
               <p>Calendar reminder</p>
-              <Link to="/calendar" search={target(reminder)} onClick={(event) => {
+              <Link to="/calendar" search={calendarReminderTarget(reminder)} onClick={(event) => {
                 if (!event.ctrlKey && !event.metaKey && !event.shiftKey && !event.altKey) dismiss(key);
               }}>{title(reminder)}</Link>
             </div>

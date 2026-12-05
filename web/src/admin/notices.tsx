@@ -1,15 +1,15 @@
 /*
- * Notices for Admins above every screen: an insecure HTTP warning, and a
- * one-line reminder to back up the generated Master Key. The reminder's
- * details (where the file is, how to store it, download, confirm) open in a
- * dialog. Hiding the reminder lasts until the next sign-in; confirming the
- * backup ends it for good.
+ * Critical Admin notice above every screen: a one-line reminder to back up the
+ * generated Master Key. Routine notices (such as insecure HTTP) live in the
+ * Workspace Header Notification Bell so they never push page content down.
+ * The reminder's details (where the file is, how to store it, download,
+ * confirm) open in a dialog. Hiding the reminder lasts until the next sign-in;
+ * confirming the backup ends it for good.
  */
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Copy, TriangleAlert, X } from 'lucide-react';
 import { useRef, useState } from 'react';
 import { apiClient } from '../api/client';
-import { instanceQuery } from '../api/queries';
 import { checkResponse, requireData } from '../api/result';
 import { ActionError, useAction } from '../account/controls';
 import { useStepUp } from '../account/step-up';
@@ -19,7 +19,6 @@ import { hideNotice, useHiddenNotice } from './hidden-notices';
 import './notices.css';
 
 export function AdminNotices({ userID }: { userID: string }) {
-  const { data: instance } = useQuery(instanceQuery);
   const backup = useQuery({
     queryKey: ['admin', 'master-key-backup', userID],
     queryFn: async ({ signal }) => requireData(await apiClient.GET('/api/v1/admin/master-key/backup-notice', { signal })),
@@ -27,15 +26,10 @@ export function AdminNotices({ userID }: { userID: string }) {
   const hiddenKey = 'master-key.' + userID;
   const hidden = useHiddenNotice(hiddenKey);
 
+  if (!backup.data?.show_warning || hidden) return null;
   return (
-    <>
-      {instance?.insecure_http_warning && <aside className="shell-notice" aria-label="Insecure HTTP" data-testid="insecure-http-notice">
-        <TriangleAlert size={18} aria-hidden="true" />
-        <div><strong>Insecure HTTP</strong><p>Outpost is using unencrypted HTTP on a non-loopback address. Configure an HTTPS public URL to protect credentials and sessions in transit.</p></div>
-      </aside>}
-      {backup.data?.show_warning && !hidden && <MasterKeyNotice userID={userID} keyFilePath={backup.data.key_file_path}
-        downloadAvailable={backup.data.download_available} hide={() => hideNotice(hiddenKey)} />}
-    </>
+    <MasterKeyNotice userID={userID} keyFilePath={backup.data.key_file_path}
+      downloadAvailable={backup.data.download_available} hide={() => hideNotice(hiddenKey)} />
   );
 }
 

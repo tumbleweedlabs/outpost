@@ -1,0 +1,134 @@
+@reference "../styles.css";
+
+@layer components.shell {
+  .header-notifications-trigger {
+    @apply relative inline-grid shrink-0 place-items-center rounded-md;
+    min-inline-size: var(--control-size);
+    min-block-size: var(--control-size);
+    color: var(--text-secondary);
+  }
+  .header-notifications-trigger:hover,
+  .header-notifications-trigger[data-popup-open] {
+    background: var(--bg-hover);
+    color: var(--text-primary);
+  }
+  .header-notifications-trigger:active {
+    background: var(--bg-active);
+    color: var(--text-primary);
+  }
+
+  /* Quiet attention dot tucked onto the bell icon's top-right corner. */
+  .header-notifications-dot {
+    @apply pointer-events-none absolute rounded-full;
+    inset-block-start: calc(50% - 0.5rem);
+    inset-inline-end: calc(50% - 0.5rem);
+    inline-size: 0.4375rem;
+    block-size: 0.4375rem;
+    background: var(--accent);
+    box-shadow: 0 0 0 1.5px var(--bg-rail);
+  }
+  .header-notifications-dot[data-tone="warn"] { background: var(--status-warn); }
+  .header-notifications-dot[data-tone="error"] { background: var(--status-err); }
+
+  /* Popover layout: compact, readable, and safe on narrow phone screens. */
+  .popover.notifications-popover {
+    @apply gap-0 p-0;
+    inline-size: min(23rem, calc(100vw - 1rem));
+    max-inline-size: calc(100vw - 1rem);
+  }
+
+  .notifications-header {
+    @apply flex items-center justify-between gap-2 px-3 py-2;
+    border-block-end: 1px solid var(--border-hairline);
+  }
+  .notifications-title { @apply text-sm font-semibold; color: var(--text-primary); }
+  .notifications-clear {
+    @apply rounded px-1.5 py-0.5 text-xs font-medium;
+    color: var(--text-secondary);
+  }
+  .notifications-clear:hover { background: var(--bg-hover); color: var(--text-primary); }
+
+  .notifications-body {
+    @apply grid gap-1 p-1.5;
+    max-block-size: min(26rem, calc(var(--available-height, 26rem) - 4rem));
+    overflow-y: auto;
+  }
+
+  .notifications-group { @apply grid gap-0.5; }
+  .notifications-group + .notifications-group {
+    padding-block-start: 0.375rem;
+    margin-block-start: 0.125rem;
+    border-block-start: 1px solid var(--border-hairline);
+  }
+  .notifications-group-heading {
+    @apply px-2 py-1 text-[0.6875rem] font-semibold uppercase tracking-wide;
+    color: var(--text-muted);
+  }
+  .notifications-list { @apply grid gap-0.5; }
+
+  .notifications-item {
+    @apply flex items-start gap-1.5 rounded-md p-1.5;
+    transition: background-color 0.12s;
+  }
+  .notifications-item:hover { background: var(--bg-hover); }
+
+  .notifications-item-link {
+    @apply flex min-w-0 flex-1 items-start gap-2 rounded-sm text-start;
+    color: inherit;
+    text-decoration: none;
+  }
+  .notifications-item-icon {
+    @apply mt-0.5 grid size-5 shrink-0 place-items-center rounded;
+    color: var(--accent-text);
+  }
+  .notifications-item[data-tone="warn"] .notifications-item-icon { color: var(--status-warn); }
+  .notifications-item[data-tone="error"] .notifications-item-icon { color: var(--status-err); }
+
+  .notifications-item-text { @apply grid min-w-0 flex-1 gap-0.5; }
+  .notifications-item-title {
+    @apply truncate text-sm font-medium;
+    color: var(--text-primary);
+  }
+  .notifications-item-detail {
+    @apply text-xs leading-snug;
+    color: var(--text-secondary);
+    overflow-wrap: anywhere;
+  }
+  .notifications-item-action {
+    @apply mt-0.5 inline-flex items-center gap-0.5 text-xs font-medium;
+    color: var(--accent-text);
+  }
+  .notifications-item-link:hover .notifications-item-action { text-decoration: underline; }
+
+  .notifications-item-dismiss {
+    @apply inline-grid shrink-0 place-items-center rounded;
+    min-inline-size: 1.75rem;
+    min-block-size: 1.75rem;
+    color: var(--text-muted);
+  }
+  .notifications-item-dismiss:hover { background: var(--bg-active); color: var(--text-primary); }
+
+  .notifications-empty {
+    @apply grid justify-items-center gap-1 px-4 py-6 text-center;
+    color: var(--text-secondary);
+  }
+  .notifications-empty > svg { color: var(--text-muted); }
+  .notifications-empty > strong { @apply text-sm font-medium; color: var(--text-primary); }
+  .notifications-empty > p { @apply text-xs; color: var(--text-muted); }
+
+  .notifications-footer {
+    @apply flex items-center justify-end px-3 py-1.5;
+    border-block-start: 1px solid var(--border-hairline);
+  }
+
+  @media (pointer: coarse) {
+    .notifications-item-dismiss {
+      min-inline-size: var(--control-size);
+      min-block-size: var(--control-size);
+    }
+  }
+
+  @media (forced-colors: active) {
+    .header-notifications-dot { background: Highlight; box-shadow: none; border: 1px solid Canvas; }
+  }
+}

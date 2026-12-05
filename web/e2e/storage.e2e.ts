@@ -92,6 +92,9 @@ test('updates storage warnings and shows private folder usage only to its owner'
   await dialog.getByRole('button', { name: 'Save threshold' }).click();
   await expect(dialog.getByText('Threshold saved.')).toBeVisible();
   await page.keyboard.press('Escape');
+  await expect(dialog).toHaveCount(0);
+  await page.keyboard.press('Escape');
+  await expect(owner).toHaveCount(0);
 
   const userContext = await browser.newContext({ baseURL: origin, serviceWorkers: 'block' });
   try {
@@ -111,8 +114,17 @@ test('updates storage warnings and shows private folder usage only to its owner'
     // 0.9 MB of a 1 MB threshold is past the 85% warning line.
     await writeFile(join(source, 'budget.txt'), Buffer.alloc(900_000, 'a'));
     await writeFile(join(root, hiddenFolder, 'hidden.txt'), 'x');
-    await expect(userPage.getByTestId('workspace-storage-notice')).toContainText('approaching your storage threshold');
-    await expect(page.getByTestId('admin-storage-notice')).toContainText('1 approaching', { timeout: 10_000 });
+    // Storage warnings live in the Workspace Header Notification Bell instead of inline banners.
+    await expect(userPage.getByTestId('workspace-storage-notice')).toHaveCount(0);
+    await expect(page.getByTestId('admin-storage-notice')).toHaveCount(0);
+    await expect(userPage.getByTestId('notification-bell-indicator')).toBeVisible({ timeout: 10_000 });
+    await userPage.getByTestId('notification-bell').click();
+    await expect(userPage.getByTestId('notification-workspace-storage')).toContainText('approaching your storage threshold');
+    await userPage.keyboard.press('Escape');
+    await expect(page.getByTestId('notification-bell-indicator')).toBeVisible({ timeout: 10_000 });
+    await page.getByTestId('notification-bell').click();
+    await expect(page.getByTestId('notification-admin-storage')).toContainText('1 approaching', { timeout: 10_000 });
+    await page.keyboard.press('Escape');
     await storage.getByText('Usage by category', { exact: true }).click();
     await expect(storage.getByText(privateFolder, { exact: true })).toBeVisible();
     await expect(storage.getByText(hiddenFolder, { exact: true })).toHaveCount(0);
@@ -125,9 +137,14 @@ test('updates storage warnings and shows private folder usage only to its owner'
     await expect(userPage.getByText(hiddenFolder, { exact: true })).toBeVisible();
 
     await writeFile(join(source, 'budget.txt'), Buffer.alloc(1_000_000, 'a'));
-    await expect(userPage.getByTestId('workspace-storage-notice')).toContainText('reached your storage threshold');
-    await expect(page.getByTestId('admin-storage-notice')).toContainText('1 reached', { timeout: 10_000 });
-    await owner.getByRole('button', { name: 'Space used', exact: true }).click();
+    await userPage.getByTestId('notification-bell').click();
+    await expect(userPage.getByTestId('notification-workspace-storage')).toContainText('reached your storage threshold', { timeout: 10_000 });
+    await userPage.keyboard.press('Escape');
+    await page.getByTestId('notification-bell').click();
+    await expect(page.getByTestId('notification-admin-storage')).toContainText('1 reached', { timeout: 10_000 });
+    await page.keyboard.press('Escape');
+    const reopenedOwner = await openAdminUser(page, regularUser.email);
+    await reopenedOwner.getByRole('button', { name: 'Space used', exact: true }).click();
     await expect(dialog.getByText('Other folders', { exact: true })).toBeVisible();
     await expect(dialog.getByText(privateFolder, { exact: true })).toHaveCount(0);
     await expect(dialog.getByText(hiddenFolder, { exact: true })).toHaveCount(0);
