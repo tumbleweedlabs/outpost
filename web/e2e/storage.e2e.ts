@@ -102,8 +102,7 @@ test('updates storage warnings and shows private folder usage only to its owner'
     await post(userContext, origin, '/auth/login', { identifier: regularUser.email, password: regularUser.password });
     const userPage = await userContext.newPage();
     await userPage.goto('/drive');
-    const storage = userPage.getByTestId('drive-storage-usage');
-    await expect(storage.getByRole('meter')).toHaveAttribute('max', '1000000');
+    await expect(userPage.getByTestId('drive-storage-usage')).toHaveCount(0);
 
     const privateFolder = 'Private Ledger';
     const hiddenFolder = '.Hidden Ledger';
@@ -125,16 +124,21 @@ test('updates storage warnings and shows private folder usage only to its owner'
     await page.getByTestId('notification-bell').click();
     await expect(page.getByTestId('notification-admin-storage')).toContainText('1 approaching', { timeout: 10_000 });
     await page.keyboard.press('Escape');
-    await storage.getByText('Usage by category', { exact: true }).click();
+    await userPage.getByTestId('drive-settings-link').click();
+    await expect(userPage).toHaveURL(origin + '/settings/storage');
+    const storage = userPage.getByTestId('storage-settings');
+    await expect(storage.getByTestId('storage-total')).toContainText('of 1 MB');
     await expect(storage.getByText(privateFolder, { exact: true })).toBeVisible();
     await expect(storage.getByText(hiddenFolder, { exact: true })).toHaveCount(0);
     await expect(storage.getByText('Other folders', { exact: true })).toBeVisible();
+    await userPage.goto('/drive');
+    await expect(userPage.getByRole('table', { name: 'All files list' })).toBeVisible();
     await userPage.keyboard.press('ControlOrMeta+.');
-    await expect(storage.getByText(hiddenFolder, { exact: true })).toBeVisible();
-    await storage.getByRole('link', { name: 'Storage usage' }).click();
+    await expect(userPage.getByRole('table', { name: 'All files list' }).getByRole('link', { name: hiddenFolder, exact: true })).toBeVisible();
+    await userPage.getByTestId('drive-settings-link').click();
     await expect(userPage).toHaveURL(origin + '/settings/storage');
-    await expect(userPage.getByText(privateFolder, { exact: true })).toBeVisible();
-    await expect(userPage.getByText(hiddenFolder, { exact: true })).toBeVisible();
+    await expect(storage.getByText(privateFolder, { exact: true })).toBeVisible();
+    await expect(storage.getByText(hiddenFolder, { exact: true })).toBeVisible();
 
     await writeFile(join(source, 'budget.txt'), Buffer.alloc(1_000_000, 'a'));
     await userPage.getByTestId('notification-bell').click();
