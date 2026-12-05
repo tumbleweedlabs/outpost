@@ -2,20 +2,42 @@ import { EventSourceParserStream, type EventSourceMessage } from 'eventsource-pa
 
 export type ConnectionStatus = 'connecting' | 'connected' | 'reconnecting' | 'closed';
 
-interface Connection {
+export interface EventStreamConnection {
   signal: AbortSignal;
   lastEventID?: string;
   onOpen: () => void;
   onEvent: (event: EventSourceMessage) => void;
 }
 
-type Connect = (connection: Connection) => Promise<void>;
+export type EventStreamConnect = (connection: EventStreamConnection) => Promise<void>;
 
-interface EventStreamListener {
+export interface EventStreamListener {
   status: (status: ConnectionStatus) => void;
   opened: (reconnected: boolean) => void;
   event: (event: EventSourceMessage) => void;
   ended: () => void;
+}
+
+export interface SSEConnectorOptions {
+  url: string;
+  unavailableMessage?: string;
+  sendLastEventID?: boolean;
+  fetchImpl?: typeof fetch;
+}
+
+/**
+ * Terminal authentication/authorization failure for an SSE stream (HTTP 401/403).
+ * Throwing this from a connector stops reconnection permanently and notifies
+ * the stream listener via `status('closed')` and `ended()`.
+ */
+export class StreamAuthError extends Error {
+  readonly status?: number;
+
+  constructor(status?: number, message = 'Event stream authentication ended') {
+    super(message);
+    this.name = 'StreamAuthError';
+    this.status = status;
+  }
 }
 
 const initialDelay = 1000;
@@ -23,39 +45,64 @@ const maximumDelay = 30_000;
 // A stream can send headers successfully and still drop on every attempt.
 const healthyConnectionTime = 30_000;
 
-class SessionExpired extends Error {}
+export function createEventStreamConnector(options: SSEConnectorOptions): EventStreamConnect {
+  const {
+    url,
+    unavailableMessage = 'Event stream unavailable',
+    sendLastEventID = false,
+    fetchImpl,
+  } = options;
 
-export async function connectEvents({ signal, lastEventID, onOpen, onEvent }: Connection) {
-  const headers = new Headers({ Accept: 'text/event-stream' });
-  if (lastEventID) headers.set('Last-Event-ID', lastEventID);
-  const response = await fetch('/api/v1/events', {
-    headers, signal, credentials: 'same-origin', redirect: 'error', cache: 'no-store',
-  });
+  return async function connect({ signal, lastEventID, onOpen, onEvent }: EventStreamConnection): Promise<void> {
+    const headers = new Headers({ Accept: 'text/event-stream' });
+    if (sendLastEventID && lastEventID) headers.set('Last-Event-ID', lastEventID);
+    const response = await (fetchImpl ?? fetch)(url, {
+      headers,
+      signal,
+      credentials: 'same-origin',
+      redirect: 'error',
+      cache: 'no-store',
+    });
 
-  if (response.status === 401 || response.status === 403) throw new SessionExpired();
-  if (!response.ok || !response.body ||
-      response.headers.get('Content-Type')?.split(';', 1)[0]?.trim() !== 'text/event-stream') {
-    await response.body?.cancel();
-    throw new Error('Workspace events unavailable');
-  }
-  onOpen();
-  const reader = response.body
-    .pipeThrough(new TextDecoderStream())
-    .pipeThrough(new EventSourceParserStream({ maxBufferSize: 64 * 1024 }))
-    .getReader();
-  try {
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done || signal.aborted) return;
-      onEvent(value);
+    if (response.status === 401 || response.status === 403) {
+      await response.body?.cancel().catch(() => {});
+      throw new StreamAuthError(response.status);
     }
-  } finally {
-    await reader.cancel().catch(() => {});
-    reader.releaseLock();
-  }
+    if (
+      !response.ok
+      || !response.body
+      || response.headers.get('Content-Type')?.split(';', 1)[0]?.trim().toLowerCase() !== 'text/event-stream'
+    ) {
+      await response.body?.cancel().catch(() => {});
+      throw new Error(unavailableMessage);
+    }
+
+    onOpen();
+    const reader = response.body
+      .pipeThrough(new TextDecoderStream())
+      .pipeThrough(new EventSourceParserStream({ maxBufferSize: 64 * 1024 }))
+      .getReader();
+    try {
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done || signal.aborted) return;
+        onEvent(value);
+        if (signal.aborted) return;
+      }
+    } finally {
+      await reader.cancel().catch(() => {});
+      reader.releaseLock();
+    }
+  };
 }
 
-export function startEventStream(connect: Connect, listener: EventStreamListener): () => void {
+export const connectEvents: EventStreamConnect = createEventStreamConnector({
+  url: '/api/v1/events',
+  unavailableMessage: 'Workspace events unavailable',
+  sendLastEventID: true,
+});
+
+export function startEventStream(connect: EventStreamConnect, listener: EventStreamListener): () => void {
   const controller = new AbortController();
   let timer: ReturnType<typeof setTimeout> | undefined;
   let delay = initialDelay;
@@ -71,6 +118,7 @@ export function startEventStream(connect: Connect, listener: EventStreamListener
   function stop() {
     controller.abort();
     clearTimeout(timer);
+    timer = undefined;
   }
 
   function expire() {
@@ -105,7 +153,7 @@ export function startEventStream(connect: Connect, listener: EventStreamListener
       });
     } catch (error) {
       if (controller.signal.aborted) return;
-      if (error instanceof SessionExpired) {
+      if (error instanceof StreamAuthError) {
         expire();
         return;
       }

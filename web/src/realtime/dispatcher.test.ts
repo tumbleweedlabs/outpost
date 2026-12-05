@@ -1,0 +1,675 @@
+import { QueryClient, QueryObserver } from '@tanstack/react-query';
+import type { EventSourceMessage } from 'eventsource-parser/stream';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { startAdminEventStream } from '../admin/events';
+import { mailFoldersKey, type MailFolder } from '../mail/api';
+import { createWorkspaceEventDispatcher, type WorkspaceEventDispatcher } from './dispatcher';
+import {
+  createEventStreamConnector,
+  StreamAuthError,
+  type EventStreamConnect,
+  type EventStreamConnection,
+} from './events';
+
+interface FakeConnectionHandle {
+  connection: EventStreamConnection;
+  open: () => void;
+  emit: (event: string, data?: unknown, id?: string) => void;
+  close: () => void;
+  fail: (error: Error) => void;
+}
+
+function createFakeTransport() {
+  const handles: FakeConnectionHandle[] = [];
+  const connect: EventStreamConnect = (connection) =>
+    new Promise<void>((resolve, reject) => {
+      const handle: FakeConnectionHandle = {
+        connection,
+        open: () => connection.onOpen(),
+        emit: (event, data = {}, id) => {
+          const message: EventSourceMessage = {
+            event,
+            data: typeof data === 'string' ? data : JSON.stringify(data),
+            ...(id !== undefined ? { id } : {}),
+          };
+          connection.onEvent(message);
+        },
+        close: () => resolve(),
+        fail: (error) => reject(error),
+      };
+      connection.signal.addEventListener('abort', () => resolve(), { once: true });
+      handles.push(handle);
+    });
+
+  return {
+    connect,
+    handles,
+    latest: () => {
+      const handle = handles[handles.length - 1];
+      if (!handle) throw new Error('Expected at least one connection attempt');
+      return handle;
+    },
+  };
+}
+
+function createDeferred<T>() {
+  let resolve!: (value: T) => void;
+  let reject!: (reason?: unknown) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
+function createTestQueryClient() {
+  return new QueryClient({
+    defaultOptions: {
+      queries: {
+        retry: false,
+        gcTime: Infinity,
+      },
+    },
+  });
+}
+
+const cleanups: Array<() => void> = [];
+
+afterEach(() => {
+  while (cleanups.length > 0) {
+    cleanups.pop()?.();
+  }
+  vi.useRealTimers();
+});
+
+function setupDispatcher(options?: {
+  userID?: string;
+  queryClient?: QueryClient;
+  onSessionEnded?: () => void;
+}) {
+  const userID = options?.userID ?? 'user-1';
+  const queryClient = options?.queryClient ?? createTestQueryClient();
+  const transport = createFakeTransport();
+  const onSessionEnded = options?.onSessionEnded ?? vi.fn();
+  const dispatcher: WorkspaceEventDispatcher = createWorkspaceEventDispatcher({
+    userID,
+    queryClient,
+    connect: transport.connect,
+    onSessionEnded,
+  });
+  cleanups.push(() => {
+    dispatcher.stop();
+    queryClient.clear();
+  });
+  return { userID, queryClient, transport, dispatcher, onSessionEnded };
+}
+
+function observeQuery<T>(
+  queryClient: QueryClient,
+  queryKey: readonly unknown[],
+  queryFn: (context: { signal: AbortSignal }) => Promise<T>,
+) {
+  const observer = new QueryObserver<T>(queryClient, { queryKey, queryFn });
+  const unsubscribe = observer.subscribe(() => {});
+  cleanups.push(unsubscribe);
+  return observer;
+}
+
+describe('WorkspaceEventDispatcher — terminal auth stops & Admin isolation', () => {
+  it('ends the Workspace session on auth.expired and cancels pending refresh timers', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
+    const { userID, queryClient, transport, dispatcher, onSessionEnded } = setupDispatcher();
+    const mailFetch = vi.fn(async () => 'mail-v1');
+    const usageFetch = vi.fn(async () => 'usage-v1');
+    const searchFetch = vi.fn(async () => 'search-v1');
+
+    observeQuery(queryClient, ['mail', userID, 'messages'], mailFetch);
+    observeQuery(queryClient, ['storage-usage', userID], usageFetch);
+    observeQuery(queryClient, ['drive', userID, 'search'], searchFetch);
+    await vi.advanceTimersByTimeAsync(0);
+
+    dispatcher.start();
+    const conn = transport.latest();
+    conn.open();
+    // Drain the initial queueIfStarted mail refresh before testing teardown cancellation.
+    await vi.advanceTimersByTimeAsync(120);
+    mailFetch.mockClear();
+    usageFetch.mockClear();
+    searchFetch.mockClear();
+
+    // Arm mail (120ms), storage-usage (200ms), and search (100ms) timers right before auth failure.
+    conn.emit('item.changed', { pillar: 'mail' });
+    conn.emit('item.changed', { pillar: 'drive', resource_type: 'item', resource_id: 'item-1' });
+    await vi.advanceTimersByTimeAsync(0);
+    // Clear the immediate ['drive'] invalidation so we specifically verify the 100ms search timer is canceled.
+    searchFetch.mockClear();
+    conn.emit('job.updated', { kind: 'drive.search.extract', status: 'succeeded' });
+    conn.emit('auth.expired', {});
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(dispatcher.getStatus()).toBe('closed');
+    expect(onSessionEnded).toHaveBeenCalledOnce();
+
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(transport.handles).toHaveLength(1);
+    expect(mailFetch).not.toHaveBeenCalled();
+    expect(usageFetch).not.toHaveBeenCalled();
+    expect(searchFetch).not.toHaveBeenCalled();
+  });
+
+  it('closes only the Admin stream without retrying on Admin HTTP 403 while Workspace stays connected', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
+    const { dispatcher, transport, onSessionEnded } = setupDispatcher();
+    dispatcher.start();
+    transport.latest().open();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(dispatcher.getStatus()).toBe('connected');
+
+    const adminFetch = vi.fn<typeof fetch>(async () => new Response('forbidden', { status: 403 }));
+    const adminConnect = createEventStreamConnector({
+      url: '/api/v1/admin/events',
+      unavailableMessage: 'Admin event stream unavailable',
+      sendLastEventID: false,
+      fetchImpl: adminFetch,
+    });
+    const adminStatuses: string[] = [];
+    const adminOpened = vi.fn();
+    const adminEvent = vi.fn();
+    const adminEnded = vi.fn();
+    const stopAdmin = startAdminEventStream(
+      {
+        status: (next) => adminStatuses.push(next),
+        opened: adminOpened,
+        event: adminEvent,
+        ended: adminEnded,
+      },
+      adminConnect,
+    );
+    cleanups.push(stopAdmin);
+
+    await vi.advanceTimersByTimeAsync(0);
+    expect(adminFetch).toHaveBeenCalledTimes(1);
+    expect(adminStatuses).toEqual(['closed']);
+    expect(adminOpened).not.toHaveBeenCalled();
+    expect(adminEvent).not.toHaveBeenCalled();
+    expect(adminEnded).toHaveBeenCalledOnce();
+    expect(dispatcher.getStatus()).toBe('connected');
+    expect(onSessionEnded).not.toHaveBeenCalled();
+
+    // Admin stream must stay closed with zero retries over the backoff window.
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(adminFetch).toHaveBeenCalledTimes(1);
+    expect(dispatcher.getStatus()).toBe('connected');
+    expect(onSessionEnded).not.toHaveBeenCalled();
+
+    // Workspace stream keeps working and still ends when its own 401 arrives.
+    transport.latest().fail(new StreamAuthError(401));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(dispatcher.getStatus()).toBe('closed');
+    expect(onSessionEnded).toHaveBeenCalledOnce();
+  });
+});
+
+describe('WorkspaceEventDispatcher — coalescedRefresher cancel-and-rerun semantics', () => {
+  it('cancels an in-flight query before invalidating and coalesces bursts within 120ms', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
+    const { userID, queryClient, transport, dispatcher } = setupDispatcher();
+
+    const firstDeferred = createDeferred<string>();
+    const secondDeferred = createDeferred<string>();
+    const signals: AbortSignal[] = [];
+    let callCount = 0;
+
+    const observer = observeQuery(queryClient, ['mail', userID, 'messages'], ({ signal }) => {
+      signals.push(signal);
+      callCount += 1;
+      if (callCount === 1) return firstDeferred.promise;
+      if (callCount === 2) return secondDeferred.promise;
+      return Promise.resolve(`v${callCount}`);
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(callCount).toBe(1);
+    expect(signals[0]?.aborted).toBe(false);
+
+    dispatcher.start();
+    const conn = transport.latest();
+    conn.open();
+    // Initial open triggers queueIfStarted (120ms), and extra events reset the 120ms window.
+    await vi.advanceTimersByTimeAsync(80);
+    conn.emit('item.changed', { pillar: 'mail' });
+    await vi.advanceTimersByTimeAsync(80);
+    conn.emit('item.changed', { pillar: 'mail' });
+    await vi.advanceTimersByTimeAsync(119);
+    // Still debouncing: in-flight query has not been canceled yet.
+    expect(signals[0]?.aborted).toBe(false);
+    expect(callCount).toBe(1);
+
+    await vi.advanceTimersByTimeAsync(1);
+    // Pre-change query was canceled before the coalesced refetch started.
+    expect(signals[0]?.aborted).toBe(true);
+    expect(callCount).toBe(2);
+
+    secondDeferred.resolve('fresh-after-burst');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(observer.getCurrentResult().data).toBe('fresh-after-burst');
+  });
+
+  it('re-runs immediately when an overlapping burst settles while a refresh is already in flight', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
+    const { userID, queryClient, transport, dispatcher } = setupDispatcher();
+
+    const refreshOne = createDeferred<string>();
+    const refreshTwo = createDeferred<string>();
+    let callCount = 0;
+
+    observeQuery(queryClient, ['mail', userID, 'messages'], () => {
+      callCount += 1;
+      if (callCount === 1) return Promise.resolve('initial');
+      if (callCount === 2) return refreshOne.promise;
+      return refreshTwo.promise;
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(callCount).toBe(1);
+
+    dispatcher.start();
+    const conn = transport.latest();
+    conn.open();
+    // First open queues a refresh via queueIfStarted because the initial fetch already completed.
+    await vi.advanceTimersByTimeAsync(120);
+    expect(callCount).toBe(2);
+
+    // Overlapping burst arrives while refreshOne is in flight, and its 120ms debounce finishes
+    // BEFORE refreshOne resolves.
+    conn.emit('item.changed', { pillar: 'mail' });
+    await vi.advanceTimersByTimeAsync(120);
+    // Must not start a concurrent third fetch while refreshOne is still in flight.
+    expect(callCount).toBe(2);
+
+    // Once refreshOne finishes, coalescedRefresher must re-run immediately without another 120ms wait.
+    refreshOne.resolve('from-burst-1');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(callCount).toBe(3);
+
+    refreshTwo.resolve('from-burst-2');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(queryClient.getQueryData(['mail', userID, 'messages'])).toBe('from-burst-2');
+  });
+
+  it('re-runs after the debounce timer when an overlapping burst timer finishes after the active refresh', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
+    const { userID, queryClient, transport, dispatcher } = setupDispatcher();
+
+    const refreshOne = createDeferred<string>();
+    let callCount = 0;
+    observeQuery(queryClient, ['mail', userID, 'messages'], () => {
+      callCount += 1;
+      if (callCount === 1) return Promise.resolve('initial');
+      if (callCount === 2) return refreshOne.promise;
+      return Promise.resolve(`v${callCount}`);
+    });
+    await vi.advanceTimersByTimeAsync(0);
+
+    dispatcher.start();
+    const conn = transport.latest();
+    conn.open();
+    await vi.advanceTimersByTimeAsync(120);
+    expect(callCount).toBe(2);
+
+    // Overlapping event arrives while refreshOne is in flight, then refreshOne finishes 50ms later
+    // (before the 120ms debounce expires).
+    conn.emit('item.changed', { pillar: 'mail' });
+    await vi.advanceTimersByTimeAsync(50);
+    refreshOne.resolve('from-burst-1');
+    await vi.advanceTimersByTimeAsync(0);
+    // Should still wait the remaining 70ms of the debounce window.
+    expect(callCount).toBe(2);
+
+    await vi.advanceTimersByTimeAsync(70);
+    expect(callCount).toBe(3);
+  });
+
+  it('does not queue on initial open when no mail or birthday query has started', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
+    const { userID, queryClient, transport, dispatcher } = setupDispatcher();
+
+    // Seed inactive cache entry (not observed, so not active) and start dispatcher.
+    queryClient.setQueryData(['mail', userID, 'messages'], 'cached');
+    const invalidateSpy = vi.spyOn(queryClient, 'invalidateQueries');
+
+    dispatcher.start();
+    transport.latest().open();
+    await vi.advanceTimersByTimeAsync(500);
+
+    expect(invalidateSpy).not.toHaveBeenCalled();
+  });
+});
+
+describe('WorkspaceEventDispatcher — Mail count patching & preview readiness predicates', () => {
+  it('patches Mail folder counts in place without refetching and ignores malformed payloads', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
+    const { userID, queryClient, transport, dispatcher } = setupDispatcher();
+
+    const initialFolders: MailFolder[] = [
+      {
+        id: 'inbox',
+        account_id: 'acc-1',
+        delimiter: '/',
+        display_name: 'Inbox',
+        imap_name: 'INBOX',
+        role: 'inbox',
+        selectable: true,
+        unread_count: 2,
+        total_count: 10,
+      },
+      {
+        id: 'archive',
+        account_id: 'acc-1',
+        delimiter: '/',
+        display_name: 'Archive',
+        imap_name: 'Archive',
+        role: 'archive',
+        selectable: true,
+        unread_count: 0,
+        total_count: 40,
+      },
+    ];
+    const foldersFetch = vi.fn(async () => initialFolders);
+    observeQuery(queryClient, mailFoldersKey(userID), foldersFetch);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(foldersFetch).toHaveBeenCalledTimes(1);
+
+    dispatcher.start();
+    const conn = transport.latest();
+    conn.open();
+    // Drain initial queueIfStarted refresh.
+    await vi.advanceTimersByTimeAsync(120);
+    foldersFetch.mockClear();
+
+    conn.emit('mail.counts_updated', {
+      folders: [{ folder_id: 'inbox', unread_count: 5, total_count: 13 }],
+    });
+    await vi.advanceTimersByTimeAsync(500);
+
+    expect(foldersFetch).not.toHaveBeenCalled();
+    expect(queryClient.getQueryData<MailFolder[]>(mailFoldersKey(userID))).toEqual([
+      expect.objectContaining({ id: 'inbox', unread_count: 5, total_count: 13 }),
+      expect.objectContaining({ id: 'archive', unread_count: 0, total_count: 40 }),
+    ]);
+
+    // Malformed payloads must not throw or alter cached folders.
+    conn.emit('mail.counts_updated', '{not-json');
+    conn.emit('mail.counts_updated', { folders: 'invalid' });
+    expect(queryClient.getQueryData<MailFolder[]>(mailFoldersKey(userID))?.[0]?.unread_count).toBe(5);
+  });
+
+  it('invalidates Drive previews and video metadata only when readiness predicates match', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
+    const { userID, queryClient, transport, dispatcher } = setupDispatcher();
+
+    const pendingThumbFetch = vi.fn(async () => ({ retryAfter: 2 }));
+    const readyThumbFetch = vi.fn(async () => ({ url: 'blob:ready' }));
+    const pendingPreviewFetch = vi.fn(async () => ({ retryAfter: 3 }));
+    const pendingVideoMetaFetch = vi.fn(async () => ({ video_metadata_pending: true }));
+    const readyVideoMetaFetch = vi.fn(async () => ({ video_metadata_pending: false }));
+
+    observeQuery(queryClient, ['drive', 'thumbnail', userID, 'item-pending'], pendingThumbFetch);
+    observeQuery(queryClient, ['drive', 'thumbnail', userID, 'item-ready'], readyThumbFetch);
+    observeQuery(queryClient, ['drive', 'preview', userID, 'item-display'], pendingPreviewFetch);
+    observeQuery(queryClient, ['drive', 'preview-metadata', userID, 'item-pending'], pendingVideoMetaFetch);
+    observeQuery(queryClient, ['drive', 'preview-metadata', userID, 'item-ready'], readyVideoMetaFetch);
+    await vi.advanceTimersByTimeAsync(0);
+
+    pendingThumbFetch.mockClear();
+    readyThumbFetch.mockClear();
+    pendingPreviewFetch.mockClear();
+    pendingVideoMetaFetch.mockClear();
+    readyVideoMetaFetch.mockClear();
+
+    dispatcher.start();
+    const conn = transport.latest();
+    conn.open();
+
+    // Thumbnail ready for item-pending: invalidates pending thumbnail AND pending video metadata.
+    conn.emit('preview.ready', { item_id: 'item-pending', variant: 'thumb', display_preview: false });
+    // Thumbnail ready for item-ready: neither thumbnail (no retryAfter) nor video metadata (pending=false) invalidates.
+    conn.emit('preview.ready', { item_id: 'item-ready', variant: 'thumb', display_preview: false });
+    // Display preview ready: invalidates ['drive', 'preview', ...] only, NOT preview-metadata.
+    conn.emit('preview.ready', { item_id: 'item-display', variant: 'thumb', display_preview: true });
+    // Non-thumb variant or malformed JSON: ignored.
+    conn.emit('preview.ready', { item_id: 'item-pending', variant: 'pdf' });
+    conn.emit('preview.ready', '{bad');
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(pendingThumbFetch).toHaveBeenCalledTimes(1);
+    expect(readyThumbFetch).not.toHaveBeenCalled();
+    expect(pendingPreviewFetch).toHaveBeenCalledTimes(1);
+    expect(pendingVideoMetaFetch).toHaveBeenCalledTimes(1);
+    expect(readyVideoMetaFetch).not.toHaveBeenCalled();
+  });
+});
+
+describe('WorkspaceEventDispatcher — cross-Pillar invalidation, jobs, reconnects & Note subscriptions', () => {
+  it('handles Drive↔Notes cross-invalidation, storage-usage coalescing, attachment filtering, and typed Note refreshes', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
+    const { userID, queryClient, transport, dispatcher } = setupDispatcher();
+
+    const driveFetch = vi.fn(async () => 'drive');
+    const notesFetch = vi.fn(async () => 'notes');
+    const usageFetch = vi.fn(async () => 'usage');
+    const capabilitiesFetch = vi.fn(async () => 'caps');
+    const selfAttachmentsFetch = vi.fn(async () => 'self-att');
+    const otherAttachmentsFetch = vi.fn(async () => 'other-att');
+    const contactsFetch = vi.fn(async () => 'contacts');
+    const birthdaysFetch = vi.fn(async () => 'birthdays');
+
+    observeQuery(queryClient, ['drive', userID, 'list'], driveFetch);
+    observeQuery(queryClient, ['notes', userID, 'list'], notesFetch);
+    observeQuery(queryClient, ['storage-usage', userID], usageFetch);
+    observeQuery(queryClient, ['capabilities', userID], capabilitiesFetch);
+    observeQuery(queryClient, ['note-attachments', userID, 'note-1'], selfAttachmentsFetch);
+    observeQuery(queryClient, ['note-attachments', userID, 'note-2'], otherAttachmentsFetch);
+    observeQuery(queryClient, ['contacts', userID, 'list'], contactsFetch);
+    observeQuery(queryClient, ['calendar-birthdays', userID], birthdaysFetch);
+    await vi.advanceTimersByTimeAsync(0);
+
+    const note1Signals: boolean[] = [];
+    const note2Signals: boolean[] = [];
+    const unsub1 = dispatcher.subscribeNoteRefresh('note-1', (reconnect) => note1Signals.push(reconnect));
+    const unsub2 = dispatcher.subscribeNoteRefresh('note-2', (reconnect) => note2Signals.push(reconnect));
+    cleanups.push(unsub1, unsub2);
+
+    dispatcher.start();
+    const conn = transport.latest();
+    conn.open();
+    // Initial open notifies all note subscribers with reconnect=false and drains birthday queueIfStarted.
+    await vi.advanceTimersByTimeAsync(120);
+    expect(note1Signals).toEqual([false]);
+    expect(note2Signals).toEqual([false]);
+
+    driveFetch.mockClear();
+    notesFetch.mockClear();
+    usageFetch.mockClear();
+    capabilitiesFetch.mockClear();
+    selfAttachmentsFetch.mockClear();
+    otherAttachmentsFetch.mockClear();
+    contactsFetch.mockClear();
+    birthdaysFetch.mockClear();
+    note1Signals.length = 0;
+    note2Signals.length = 0;
+
+    // 1. Drive item.changed for note-1: cross-invalidates Drive + Notes, skips note-1's own attachments,
+    // invalidates note-2's attachments, coalesces storage-usage over 200ms, and notifies only note-1.
+    conn.emit('item.changed', { pillar: 'drive', resource_type: 'item', resource_id: 'note-1' });
+    conn.emit('item.changed', { pillar: 'drive', resource_type: 'item', resource_id: 'note-1' });
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(driveFetch).toHaveBeenCalled();
+    expect(notesFetch).toHaveBeenCalled();
+    expect(selfAttachmentsFetch).not.toHaveBeenCalled();
+    expect(otherAttachmentsFetch).toHaveBeenCalled();
+    expect(usageFetch).not.toHaveBeenCalled();
+    expect(note1Signals).toEqual([false, false]);
+    expect(note2Signals).toEqual([]);
+
+    await vi.advanceTimersByTimeAsync(200);
+    expect(usageFetch).toHaveBeenCalledTimes(1);
+
+    // 2. Drive storage change invalidates capabilities, queues storage-usage, and broadcasts reconnect=true to all notes.
+    usageFetch.mockClear();
+    note1Signals.length = 0;
+    note2Signals.length = 0;
+    conn.emit('item.changed', { pillar: 'drive', resource_type: 'storage' });
+    await vi.advanceTimersByTimeAsync(200);
+    expect(capabilitiesFetch).toHaveBeenCalledTimes(1);
+    expect(usageFetch).toHaveBeenCalledTimes(1);
+    expect(note1Signals).toEqual([true]);
+    expect(note2Signals).toEqual([true]);
+
+    // 3. Drive sync.status cross-invalidates Drive + Notes without touching storage-usage or Note refresh.
+    driveFetch.mockClear();
+    notesFetch.mockClear();
+    usageFetch.mockClear();
+    note1Signals.length = 0;
+    note2Signals.length = 0;
+    conn.emit('sync.status', { pillar: 'drive' });
+    await vi.advanceTimersByTimeAsync(250);
+    expect(driveFetch).toHaveBeenCalledTimes(1);
+    expect(notesFetch).toHaveBeenCalledTimes(1);
+    expect(usageFetch).not.toHaveBeenCalled();
+    expect(note1Signals).toEqual([]);
+    expect(note2Signals).toEqual([]);
+
+    // 4. Notes note_folder change cross-invalidates Notes + Drive and broadcasts reconnect=false to all notes.
+    driveFetch.mockClear();
+    notesFetch.mockClear();
+    conn.emit('item.changed', { pillar: 'notes', resource_type: 'note_folder' });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(notesFetch).toHaveBeenCalledTimes(1);
+    expect(driveFetch).toHaveBeenCalledTimes(1);
+    expect(note1Signals).toEqual([false]);
+    expect(note2Signals).toEqual([false]);
+
+    // 5. Contacts change invalidates contacts and queues coalesced birthday refresh.
+    conn.emit('item.changed', { pillar: 'contacts' });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(contactsFetch).toHaveBeenCalledTimes(1);
+    expect(birthdaysFetch).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(120);
+    expect(birthdaysFetch).toHaveBeenCalledTimes(1);
+
+    // 6. Unsubscribing stops further note signals; prototype pillar names are safely ignored/treated as query keys.
+    unsub1();
+    note1Signals.length = 0;
+    note2Signals.length = 0;
+    conn.emit('item.changed', { pillar: 'constructor' });
+    conn.emit('item.changed', { pillar: 'notes', resource_type: 'note_folder' });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(note1Signals).toEqual([]);
+    expect(note2Signals).toEqual([false]);
+  });
+
+  it('handles job.updated search debouncing and calendar feed invalidation', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
+    const { userID, queryClient, transport, dispatcher } = setupDispatcher();
+
+    const jobsFetch = vi.fn(async () => 'jobs');
+    const calSyncFetch = vi.fn(async () => 'cal-sync');
+    const driveSearchFetch = vi.fn(async () => 'search');
+
+    observeQuery(queryClient, ['jobs', userID], jobsFetch);
+    observeQuery(queryClient, ['calendar', userID, 'sync-connections'], calSyncFetch);
+    observeQuery(queryClient, ['drive', userID, 'search', 'foo'], driveSearchFetch);
+    await vi.advanceTimersByTimeAsync(0);
+
+    jobsFetch.mockClear();
+    calSyncFetch.mockClear();
+    driveSearchFetch.mockClear();
+
+    dispatcher.start();
+    const conn = transport.latest();
+    conn.open();
+
+    conn.emit('job.updated', { kind: 'sync.calendar_feed', status: 'running' });
+    conn.emit('job.updated', { kind: 'drive.search.extract', status: 'running' });
+    conn.emit('job.updated', { kind: 'drive.search.extract', status: 'succeeded' });
+    await vi.advanceTimersByTimeAsync(60);
+    conn.emit('job.updated', { kind: 'drive.search.rebuild', status: 'succeeded' });
+    await vi.advanceTimersByTimeAsync(99);
+
+    expect(jobsFetch).toHaveBeenCalled();
+    expect(calSyncFetch).toHaveBeenCalledTimes(1);
+    expect(driveSearchFetch).not.toHaveBeenCalled();
+
+    await vi.advanceTimersByTimeAsync(1);
+    expect(driveSearchFetch).toHaveBeenCalledTimes(1);
+  });
+
+  it('broadcasts reconnect and resync.required refreshes and supports StrictMode stop/restart', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
+    const { userID, queryClient, transport, dispatcher } = setupDispatcher();
+
+    const mailFetch = vi.fn(async () => 'mail');
+    const birthdaysFetch = vi.fn(async () => 'birthdays');
+    const driveFetch = vi.fn(async () => 'drive');
+
+    observeQuery(queryClient, ['mail', userID, 'list'], mailFetch);
+    observeQuery(queryClient, ['calendar-birthdays', userID], birthdaysFetch);
+    observeQuery(queryClient, ['drive', userID, 'list'], driveFetch);
+    await vi.advanceTimersByTimeAsync(0);
+
+    const noteSignals: boolean[] = [];
+    const unsub = dispatcher.subscribeNoteRefresh('note-1', (reconnect) => noteSignals.push(reconnect));
+    cleanups.push(unsub);
+
+    // Simulate StrictMode start -> stop -> start while preserving subscriptions.
+    dispatcher.start();
+    dispatcher.stop();
+    dispatcher.start();
+    expect(transport.handles).toHaveLength(2);
+    expect(transport.handles[0]?.connection.signal.aborted).toBe(true);
+
+    const conn1 = transport.latest();
+    conn1.open();
+    await vi.advanceTimersByTimeAsync(120);
+
+    mailFetch.mockClear();
+    birthdaysFetch.mockClear();
+    driveFetch.mockClear();
+    noteSignals.length = 0;
+
+    // Trigger resync.required: active non-coalesced queries invalidate immediately;
+    // mail & birthdays go through 120ms coalescedRefresher; note subscribers get reconnect=true.
+    conn1.emit('resync.required', {});
+    await vi.advanceTimersByTimeAsync(0);
+    expect(driveFetch).toHaveBeenCalledTimes(1);
+    expect(mailFetch).not.toHaveBeenCalled();
+    expect(birthdaysFetch).not.toHaveBeenCalled();
+    expect(noteSignals).toEqual([true]);
+
+    await vi.advanceTimersByTimeAsync(120);
+    expect(mailFetch).toHaveBeenCalledTimes(1);
+    expect(birthdaysFetch).toHaveBeenCalledTimes(1);
+
+    // Drop connection and reconnect after backoff.
+    mailFetch.mockClear();
+    birthdaysFetch.mockClear();
+    driveFetch.mockClear();
+    noteSignals.length = 0;
+
+    conn1.close();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(dispatcher.getStatus()).toBe('reconnecting');
+
+    await vi.advanceTimersByTimeAsync(1000);
+    const conn2 = transport.latest();
+    conn2.open();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(dispatcher.getStatus()).toBe('connected');
+    expect(driveFetch).toHaveBeenCalledTimes(1);
+    expect(noteSignals).toEqual([true]);
+
+    await vi.advanceTimersByTimeAsync(120);
+    expect(mailFetch).toHaveBeenCalledTimes(1);
+    expect(birthdaysFetch).toHaveBeenCalledTimes(1);
+  });
+});
