@@ -426,14 +426,31 @@ func TestDriveMutationStagesBytesAndRecordsOneChange(t *testing.T) {
 		t.Fatalf("external edit was suppressed: %+v, error %v", row, err)
 	}
 
+	// Stop the running Instance before replacing dir with a symlink so its
+	// background file watcher cannot follow the renamed folder by inode and
+	// update files.ID's rel_path before CreateFile runs.
+	cfg := f.TI.Instance.Config()
 	otherRoot := f.TI.WorkspaceStoragePath(t, f.Bob.WorkspaceID)
+	if err := f.TI.Instance.Close(); err != nil {
+		t.Fatal(err)
+	}
+	store, err := db.Open(ctx, db.OpenOptions{DataDir: f.TI.DataDir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	quietService, err := drive.Open(ctx, cfg, store, f.TI.Clock, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer quietService.Close()
 	if err := os.Rename(dir, dir+"-renamed"); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.Symlink(filepath.Join(otherRoot, "Files"), dir); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := service.CreateFile(ctx, f.Alice.WorkspaceID, files.ID, "escape.txt", strings.NewReader("private")); !errors.Is(err, drive.ErrUnsafePath) {
+	if _, err := quietService.CreateFile(ctx, f.Alice.WorkspaceID, files.ID, "escape.txt", strings.NewReader("private")); !errors.Is(err, drive.ErrUnsafePath) {
 		t.Fatalf("symlink path mutation: %v", err)
 	}
 	if _, err := os.Stat(filepath.Join(otherRoot, "Files", "escape.txt")); !errors.Is(err, fs.ErrNotExist) {
