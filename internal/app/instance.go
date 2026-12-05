@@ -436,6 +436,13 @@ func (i *Instance) Start(ctx context.Context) error {
 		_ = i.Close()
 		return fmt.Errorf("app: init settings service: %w", err)
 	}
+	driveSvc.SetNoteAutoUpdateLinks(func(ctx context.Context, workspaceID string) (bool, error) {
+		prefs, err := settingsSvc.Preferences(ctx, workspaceID)
+		if err != nil {
+			return false, err
+		}
+		return prefs.NotesAutoUpdateLinks, nil
+	})
 	authSvc, err := auth.NewService(auth.Options{
 		Store:          store,
 		Crypto:         cryptoSvc,

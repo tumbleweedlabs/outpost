@@ -107,7 +107,22 @@ func (s *Service) ListTrash(ctx context.Context, workspaceID, under, rawCursor s
 	return listing, err
 }
 
-func (s *Service) Trash(ctx context.Context, workspaceID string, ids []string) error {
+// Trash moves a selection to Workspace Trash. Local Workspaces complete
+// immediately; S3 Workspaces queue a durable background storage job.
+func (s *Service) Trash(ctx context.Context, workspaceID string, ids []string) (MutationOutcome[struct{}], error) {
+	jobID, err := s.queueS3Mutation(ctx, workspaceID, s3MutationRequest{
+		Action: S3Trash, ItemIDs: ids,
+	})
+	if err != nil {
+		return MutationOutcome[struct{}]{}, err
+	}
+	if jobID != "" {
+		return MutationOutcome[struct{}]{JobID: jobID}, nil
+	}
+	return MutationOutcome[struct{}]{}, s.trashLocal(ctx, workspaceID, ids)
+}
+
+func (s *Service) trashLocal(ctx context.Context, workspaceID string, ids []string) error {
 	if len(ids) == 0 || len(ids) > MaxTransferItems {
 		return ErrInvalidSelection
 	}
@@ -239,7 +254,23 @@ func trashSize(ctx context.Context, item transferItem) (int64, error) {
 	return size, err
 }
 
-func (s *Service) Restore(ctx context.Context, workspaceID, itemID string) (RestoreResult, error) {
+// Restore recovers a trashed item to its original path (or a collision-suffixed
+// sibling). Local Workspaces complete immediately; S3 Workspaces queue a durable job.
+func (s *Service) Restore(ctx context.Context, workspaceID, itemID string) (MutationOutcome[RestoreResult], error) {
+	jobID, err := s.queueS3Mutation(ctx, workspaceID, s3MutationRequest{
+		Action: S3Restore, ItemIDs: []string{itemID},
+	})
+	if err != nil {
+		return MutationOutcome[RestoreResult]{}, err
+	}
+	if jobID != "" {
+		return MutationOutcome[RestoreResult]{JobID: jobID}, nil
+	}
+	res, err := s.restoreLocal(ctx, workspaceID, itemID)
+	return MutationOutcome[RestoreResult]{Immediate: res}, err
+}
+
+func (s *Service) restoreLocal(ctx context.Context, workspaceID, itemID string) (RestoreResult, error) {
 	var restoredPath string
 	items, err := s.mutate(ctx, workspaceID, func(m *storageMutation) error {
 		trash, err := s.findRestorableTrash(ctx, m, itemID)

@@ -732,10 +732,14 @@ func (m *storageMutation) commitLocalNote(ctx context.Context, row sqlcgen.Drive
 	return "", err
 }
 
-func (s *Service) RenameNote(ctx context.Context, workspaceID, itemID, rawName, ifMatch string, updateLinks bool, authorize func(context.Context, *sqlcgen.Queries) error) (NoteRenameResult, error) {
+func (s *Service) RenameNote(ctx context.Context, workspaceID, itemID, rawName, ifMatch string, authorize func(context.Context, *sqlcgen.Queries) error) (NoteRenameResult, error) {
 	name, err := normalizeName(rawName)
 	if err != nil || !IsMarkdownName(name) {
 		return NoteRenameResult{}, ErrInvalidName
+	}
+	updateLinks, err := s.shouldAutoUpdateNoteLinks(ctx, workspaceID)
+	if err != nil {
+		return NoteRenameResult{}, err
 	}
 	var unchanged *NoteSaveResult
 	var links moveLinkReport
