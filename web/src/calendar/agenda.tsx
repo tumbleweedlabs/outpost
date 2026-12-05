@@ -8,7 +8,7 @@ import { APIError, requireData } from '../api/result';
 import type { components } from '../api/schema';
 import { accountKinds, collectionStatus, hasSyncChanges, SyncChanges } from '../settings/sync-accounts';
 import { SyncNowButton, syncConnectionStatus, useSyncConnections } from '../settings/sync-dav';
-import { registerCreateHandlers, useCreateRegistry } from '../shell/create-actions';
+import { registerCreateHandlers, useCreateRegistry, type CreateActionSeed } from '../shell/create-actions';
 import { PillarLayout, PillarViewSwitcher } from '../shell/pillar-frame';
 import type { Pillar } from '../shell/pillars';
 import { ShellShortcutActions } from '../shell/shortcut-actions';
@@ -20,6 +20,7 @@ import {
   type BirthdayOccurrence, type CalendarEvent as Event, type CalendarResource as Calendar, type CalendarSearch, type CalendarView, type ScheduledEvent,
 } from './dates';
 import { EventDialog, type CreateDetails } from './event-dialog';
+import { hasCalendarDraftForUser, useCalendarEventDraft, type CalendarEventDraftSession } from './event-draft-store';
 import { changeEventTiming, getCalendarEvent, patchCalendarEvent } from './event-mutation';
 import type { GridCreateTime, GridTimeChange } from './event-timing';
 import { CalendarColorChoice } from './color-choice';
@@ -46,7 +47,13 @@ const viewNames: Record<CalendarView, string> = { day: 'Day', 'work-week': 'Work
 const viewShortcuts: Partial<Record<CalendarView, ShortcutActionId>> = {
   day: 'calendar.day', week: 'calendar.week', '3day': 'calendar.week', month: 'calendar.month', agenda: 'calendar.agenda',
 };
-type EventTiming = { createTime?: GridCreateTime; timeChange?: GridTimeChange; createDetails?: CreateDetails };
+type EventTiming = {
+  createTime?: GridCreateTime;
+  timeChange?: GridTimeChange;
+  createDetails?: CreateDetails;
+  restoredDraft?: CalendarEventDraftSession;
+  seedTitle?: string;
+};
 type EventForm = { selection: Event | 'new'; anchor?: HTMLElement | null; startAction?: 'edit' | 'delete' } & EventTiming;
 
 function eventFormKey({ selection, timeChange, startAction }: EventForm) {
@@ -222,7 +229,19 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
   const [calendarForm, setCalendarForm] = useState<Calendar | 'new'>();
   // The button the calendar form opened from; its popover sits beside it.
   const calendarAnchor = useRef<HTMLElement | null>(null);
-  const [localEvent, setEventForm] = useState<EventForm>();
+  const [localEvent, setEventForm] = useState<EventForm | undefined>(() => {
+    const saved = useCalendarEventDraft.getState().session;
+    if (!hasCalendarDraftForUser(saved, userID)) return undefined;
+    return {
+      selection: saved!.selection,
+      createTime: saved!.createTime,
+      createDetails: saved!.createDetails,
+      restoredDraft: saved!,
+    };
+  });
+  useEffect(() => () => {
+    useCalendarEventDraft.getState().clearIfClean(userID);
+  }, [userID]);
   // A new event placed on the time grid, edited in a popover beside it.
   const [draft, setDraft] = useState<CreateDraft>();
   // The event last opened, created or picked from search, highlighted on the
@@ -315,6 +334,20 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
       setError('');
     }
   }, [search.event, search.occurrence]);
+
+  // If a preserved event draft exists and any linked event or calendar form
+  // closes, bring the draft editor back automatically.
+  useEffect(() => {
+    if (search.event || localEvent || calendarForm) return;
+    const saved = useCalendarEventDraft.getState().session;
+    if (!hasCalendarDraftForUser(saved, userID)) return;
+    setEventForm({
+      selection: saved!.selection,
+      createTime: saved!.createTime,
+      createDetails: saved!.createDetails,
+      restoredDraft: saved!,
+    });
+  }, [search.event, localEvent, calendarForm, userID]);
 
   // Leaving a link keeps the period and any active search behind it.
   const closeLinkedEvent = useCallback(() => {
@@ -438,13 +471,16 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
   const goToView = useCallback((next: CalendarView, nextDate = date) => onNavigate({ view: next, date: nextDate }), [onNavigate, date]);
 
   const calendarCreateRef = useRef({
-    newEvent: () => {},
+    newEvent: (_seed?: CreateActionSeed) => {},
     newCalendar: () => {},
   });
   calendarCreateRef.current = {
-    newEvent: () => {
+    newEvent: (seed?: CreateActionSeed) => {
       if (!canCreate || pending || eventForm || calendarForm) return;
-      if (narrow) {
+      const seedTitle = seed?.title?.trim();
+      if (seedTitle) {
+        openEvent('new', { seedTitle });
+      } else if (narrow) {
         if (!draft) newOnPhone();
       } else {
         openEvent('new');
@@ -456,7 +492,7 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
     },
   };
   useEffect(() => registerCreateHandlers({
-    'calendar.newEvent': () => calendarCreateRef.current.newEvent(),
+    'calendar.newEvent': (seed) => calendarCreateRef.current.newEvent(seed),
     'calendar.newCalendar': () => calendarCreateRef.current.newCalendar(),
   }), []);
 
@@ -473,7 +509,7 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
     if (!pendingCreate || !calendars.isSuccess) return;
     if (pendingCreate.action === 'calendar.newEvent') {
       useCreateRegistry.getState().clearPendingCreate(pendingCreate.id);
-      calendarCreateRef.current.newEvent();
+      calendarCreateRef.current.newEvent(pendingCreate.seed);
     } else if (pendingCreate.action === 'calendar.newCalendar') {
       useCreateRegistry.getState().clearPendingCreate(pendingCreate.id);
       calendarCreateRef.current.newCalendar();
@@ -510,7 +546,10 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
     try {
       await action();
       if (scope !== 'preferences') await client.invalidateQueries({ queryKey: ['calendar', userID] });
-      if (scope === 'editor') closeForms();
+      if (scope === 'editor') {
+        useCalendarEventDraft.getState().clear(userID);
+        closeForms();
+      }
     } catch (failure) {
       if (failure instanceof APIError && failure.status === 412) {
         await client.invalidateQueries({ queryKey: ['calendar', userID] });
@@ -584,6 +623,10 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
   // Undo toast closes. The selection goes first, so nothing asks for the
   // deleted event again.
   function deleteEvent(item: PendingDelete) {
+    const activeDraft = useCalendarEventDraft.getState().session;
+    if (activeDraft?.userID === userID && activeDraft.selection !== 'new' && activeDraft.selection.id === item.id) {
+      useCalendarEventDraft.getState().clear(userID);
+    }
     setSelected(undefined);
     selectedEvent.current = undefined;
     closeForms();

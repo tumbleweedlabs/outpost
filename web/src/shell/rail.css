@@ -27,6 +27,19 @@
   }
 
   .rail-entry > svg { flex: none; }
+  .rail-icon-wrap { @apply relative inline-flex shrink-0 items-center justify-center; }
+  .rail-draft-dot {
+    @apply pointer-events-none absolute rounded-full;
+    inset-block-end: -0.125rem;
+    inset-inline-end: -0.1875rem;
+    inline-size: 0.4375rem;
+    block-size: 0.4375rem;
+    background: var(--accent);
+    box-shadow: 0 0 0 1.5px var(--bg-rail);
+  }
+  .rail-entry[aria-current="page"] .rail-draft-dot {
+    box-shadow: 0 0 0 1.5px var(--selection-bg);
+  }
   .rail-entry:hover { background: var(--bg-hover); color: var(--text-primary); }
   .rail-entry[aria-current="page"] {
     background: var(--selection-bg);
@@ -76,9 +89,14 @@
       border-block-start: 2px solid currentColor;
     }
     .rail[data-expanded="false"] .rail-pillars .rail-label { display: inline; }
+    .rail-pillars .rail-draft-dot {
+      inset-block-end: -0.0625rem;
+      inset-inline-end: -0.1875rem;
+    }
   }
 
   @media (forced-colors: active) {
     .rail-entry[aria-current="page"] { color: LinkText; }
+    .rail-draft-dot { background: Highlight; box-shadow: none; border: 1px solid Canvas; }
   }
 }

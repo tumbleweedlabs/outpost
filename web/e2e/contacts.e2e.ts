@@ -884,7 +884,8 @@ test('adds a Contact with a short form that grows as you type', async ({ page, c
     }
   }
 
-  // The same form edits, and leaving with changes asks first.
+  // The same form edits: switching to another Contact asks first, while
+  // switching to another Pillar preserves the draft across the session.
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.locator('.contacts-list-scroll').getByRole('button', { name: 'Grace1440 Hopper' }).click();
   await page.getByRole('button', { name: 'Edit', exact: true }).click();
@@ -896,8 +897,14 @@ test('adds a Contact with a short form that grows as you type', async ({ page, c
   await discard.getByRole('button', { name: 'Keep editing' }).click();
   await expect(form.getByLabel('Last name')).toHaveValue('Murray');
   await page.getByRole('link', { name: 'Calendar' }).first().click();
-  await discard.getByRole('button', { name: 'Discard changes' }).click();
+  await expect(discard).toHaveCount(0);
   await expect(page).toHaveURL(/\/calendar/);
+  await expect(page.getByTestId('nav-contacts-draft-dot')).toBeVisible();
+  await page.getByTestId('nav-contacts').click();
+  await expect(page.getByRole('form', { name: 'Edit contact' }).getByLabel('Last name')).toHaveValue('Murray');
+  await page.getByRole('button', { name: 'Cancel', exact: true }).click();
+  await discard.getByRole('button', { name: 'Discard changes' }).click();
+  await expect(page.getByTestId('nav-contacts-draft-dot')).toHaveCount(0);
 });
 
 test('deletes a Contact at once and Undo brings it back untouched', async ({ page, context, origin }) => {
