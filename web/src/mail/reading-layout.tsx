@@ -5,6 +5,7 @@ import { IconButton } from '../components/ui/icon-button';
 import { Menu, MenuRadioGroup, MenuRadioIndicator, MenuRadioItem, MenuTrigger } from '../components/ui/menu';
 import { preferencesQuery } from '../api/queries';
 import { savePreferences } from '../settings/save-preferences';
+import { PillarViewSwitcher } from '../shell/pillar-frame';
 import type { MailLayout } from './reading-split';
 import './reading-split.css';
 
@@ -56,35 +57,30 @@ export function MailLayoutPicker({
       {/* A narrow list has room for one Layout button; a wide one shows all three. */}
       <Menu
         side="bottom"
-        trigger={<MenuTrigger render={<IconButton icon={current.icon} label="Reading layout" size={15} className="mail-layout-menu" disabled={prefs.disabled} />} />}
+        trigger={<MenuTrigger render={<IconButton icon={current.icon} label="Reading layout" className="mail-layout-menu" disabled={prefs.disabled} />} />}
       >
         <MenuRadioGroup value={prefs.layout} onValueChange={(id: MailLayout) => { prefs.setLayout(id); onChange?.(id); }}>
           {layoutOptions.map(({ id, label, icon: Icon }) => (
             <MenuRadioItem key={id} value={id} className="menu-item" closeOnClick>
-              <span className="menu-check"><MenuRadioIndicator><Check size={14} aria-hidden="true" /></MenuRadioIndicator></span>
-              <Icon size={15} aria-hidden="true" />
+              <span className="menu-check"><MenuRadioIndicator><Check size={14} strokeWidth={1.75} aria-hidden="true" /></MenuRadioIndicator></span>
+              <Icon size={16} strokeWidth={1.5} aria-hidden="true" />
               {label}
             </MenuRadioItem>
           ))}
         </MenuRadioGroup>
       </Menu>
-      <div className="mail-layout-options" role="group" aria-label="Reading layout">
-        {layoutOptions.map(({ id, label, icon: Icon }) => (
-          <IconButton
-            key={id}
-            icon={Icon}
-            label={label}
-            size={15}
-            className="mail-layout-option"
-            aria-pressed={prefs.layout === id}
-            disabled={prefs.disabled}
-            onClick={() => {
-              prefs.setLayout(id);
-              onChange?.(id);
-            }}
-          />
-        ))}
-      </div>
+      <PillarViewSwitcher
+        label="Reading layout"
+        mode="icons"
+        className="mail-layout-options"
+        options={layoutOptions}
+        value={prefs.layout}
+        disabled={prefs.disabled}
+        onChange={(id) => {
+          prefs.setLayout(id);
+          onChange?.(id);
+        }}
+      />
       {prefs.error && (
         <p className="mail-layout-error" role="alert">
           Could not save the layout. {prefs.error.message}

@@ -1,6 +1,5 @@
-import { X } from 'lucide-react';
-import { useCallback, useEffect, useMemo, useRef, useState, type ComponentProps, type MouseEvent as ReactMouseEvent } from 'react';
-import { IconButton } from '../components/ui/icon-button';
+import { useCallback, useEffect, useMemo, useRef, useState, type ComponentProps, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react';
+import { PillarSelectionBar } from '../shell/pillar-frame';
 import { MailThreadBar } from './thread-bar';
 import type { MailMessageAction } from './triage-api';
 import './triage.css';
@@ -188,28 +187,34 @@ export function SelectAllCheckbox({
 }
 
 /**
- * The bar above the list while rows are checked: how many, the same toolbar
- * the reader has, acting on all of them, and a way to clear the selection.
+ * The selection bar that replaces the Pillar bar at the exact same ~44px height
+ * while rows are checked: how many, the same toolbar the reader has, acting on
+ * all of them, and a way to clear the selection.
  */
 export function MailBulkBar({
   count,
+  leading,
   onClear,
   ...bar
 }: {
   count: number;
+  leading?: ReactNode;
   onClear: () => void;
 } & Omit<ComponentProps<typeof MailThreadBar>, 'label' | 'onToggleRead'>) {
   return (
-    <div className="mail-bulk-bar" data-testid="mail-bulk-bar">
-      <span className="mail-bulk-count" aria-live="polite">
-        {count} selected
-      </span>
+    <PillarSelectionBar
+      overlay
+      count={count}
+      leading={leading}
+      onClear={onClear}
+      testID="mail-bulk-bar"
+      className="mail-bulk-bar"
+    >
       <MailThreadBar
         {...bar}
         label="Selected messages"
         onToggleRead={() => bar.onAction(bar.unread ? 'mark_read' : 'mark_unread')}
       />
-      <IconButton icon={X} label="Clear selection" className="mail-bulk-clear" onClick={onClear} />
-    </div>
+    </PillarSelectionBar>
   );
 }

@@ -2,12 +2,15 @@
 
 @layer components.ui {
   .ui-icon-button {
-    @apply inline-flex min-h-8 min-w-8 shrink-0 items-center justify-center gap-1.5 rounded-md px-1.5 font-medium;
+    @apply inline-flex shrink-0 items-center justify-center gap-1.5 rounded-md px-1.5 text-sm font-medium;
+    min-block-size: var(--control-size);
+    min-inline-size: var(--control-size);
     color: var(--text-secondary);
     white-space: nowrap;
   }
   .ui-icon-button > svg { flex: none; }
   .ui-icon-button:not(:disabled, [aria-disabled="true"]):hover { background: var(--bg-hover); color: var(--text-primary); }
+  .ui-icon-button:not(:disabled, [aria-disabled="true"]):active { background: var(--bg-active); color: var(--text-primary); }
   /* aria-disabled keeps the tooltip, for a button that says why it is off. */
   .ui-icon-button:is(:disabled, [aria-disabled="true"]) { opacity: 0.5; }
   .ui-icon-button[aria-pressed="true"] { background: var(--selection-bg); color: var(--accent-text); }

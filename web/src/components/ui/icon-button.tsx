@@ -34,11 +34,25 @@ interface IconButtonProps extends Omit<ComponentPropsWithRef<'button'>, 'childre
   label: string;
   shortcut?: string;
   tone?: 'default' | 'danger';
-  /** Icon size in pixels. */
+  /** Icon size in pixels (16px toolbar default). */
   size?: number;
+  /** Lucide stroke width (defaults to 1.5, or 1.75 for 12–14px micro-icons). */
+  strokeWidth?: number;
 }
 
-export function IconButton({ icon: Icon, label, shortcut, tone = 'default', size = 17, className, type = 'button', disabled, ...props }: IconButtonProps) {
+export function IconButton({
+  icon: Icon,
+  label,
+  shortcut,
+  tone = 'default',
+  size = 16,
+  strokeWidth,
+  className,
+  type = 'button',
+  disabled,
+  ...props
+}: IconButtonProps) {
+  const iconStroke = strokeWidth ?? (size <= 14 ? 1.75 : 1.5);
   return (
     <Tooltip.Root>
       <Tooltip.Trigger
@@ -49,7 +63,7 @@ export function IconButton({ icon: Icon, label, shortcut, tone = 'default', size
         className={'ui-icon-button' + (className ? ' ' + className : '')}
         data-tone={tone}
         aria-label={props['aria-label'] ?? label}>
-        <Icon size={size} aria-hidden="true" />
+        <Icon size={size} strokeWidth={iconStroke} aria-hidden="true" />
         <span className="ui-icon-button-label" aria-hidden="true">{label}</span>
       </Tooltip.Trigger>
       <Tooltip.Portal>

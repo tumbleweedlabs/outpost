@@ -4,15 +4,16 @@ import {
   ChevronDown,
   ChevronRight,
   Clock,
+  Ellipsis,
   FileText,
   Folder,
   FolderPlus,
   Inbox,
-  MoreHorizontal,
   Send,
   ShieldAlert,
   Trash2,
 } from 'lucide-react';
+import { Tip } from '../components/ui/icon-button';
 import type { MailFolder } from './api';
 import { MAIL_ROWS_DRAG_TYPE, folderIsProtected } from './folder-manage';
 
@@ -192,39 +193,42 @@ export function MailFolderTree({
                   manage?.onDropRows(folder);
                 }}
               >
-                <Icon size={16} aria-hidden="true" />
+                <Icon size={16} strokeWidth={1.5} aria-hidden="true" />
                 <span className="mail-nav-label">{label}</span>
                 {count}
               </button>
             ) : (
               <span className="mail-nav-item mail-nav-item-static">
-                <Icon size={16} aria-hidden="true" />
+                <Icon size={16} strokeWidth={1.5} aria-hidden="true" />
                 <span className="mail-nav-label">{label}</span>
               </span>
             )}
             {children.length > 0 && (
-              <button
-                type="button"
-                className="mail-folder-disclosure"
-                aria-expanded={expanded}
-                aria-controls={branchID}
-                aria-label={`${expanded ? 'Collapse' : 'Expand'} ${label}`}
-                onClick={() => setToggled((prev) => ({ ...prev, [folder.id]: !expanded }))}
-              >
-                {expanded ? <ChevronDown size={14} aria-hidden="true" /> : <ChevronRight size={14} aria-hidden="true" />}
-              </button>
+              <Tip label={`${expanded ? 'Collapse' : 'Expand'} ${label}`}>
+                <button
+                  type="button"
+                  className="mail-folder-disclosure"
+                  aria-expanded={expanded}
+                  aria-controls={branchID}
+                  aria-label={`${expanded ? 'Collapse' : 'Expand'} ${label}`}
+                  onClick={() => setToggled((prev) => ({ ...prev, [folder.id]: !expanded }))}
+                >
+                  {expanded ? <ChevronDown size={14} strokeWidth={1.75} aria-hidden="true" /> : <ChevronRight size={14} strokeWidth={1.75} aria-hidden="true" />}
+                </button>
+              </Tip>
             )}
             {manage && (
               <>
-                <button
-                  type="button"
-                  className="mail-folder-more"
-                  popoverTarget={menuID}
-                  aria-label={`Folder actions for ${label}`}
-                  title="Folder actions"
-                >
-                  <MoreHorizontal size={14} aria-hidden="true" />
-                </button>
+                <Tip label="Folder actions">
+                  <button
+                    type="button"
+                    className="mail-folder-more"
+                    popoverTarget={menuID}
+                    aria-label={`Folder actions for ${label}`}
+                  >
+                    <Ellipsis size={14} strokeWidth={1.75} aria-hidden="true" />
+                  </button>
+                </Tip>
                 <div id={menuID} popover="auto" className="mail-folder-menu" aria-label={`Folder actions for ${label}`} role="group">
                   {takesChecked && (
                     <button type="button" onClick={runMenu(() => manage.onMoveChecked(folder))}>
@@ -264,7 +268,7 @@ export function MailFolderTree({
       {manage && (
         <li className="mail-folder-node">
           <button type="button" className="mail-folder-new" onClick={() => manage.onNewFolder()}>
-            <FolderPlus size={16} aria-hidden="true" />
+            <FolderPlus size={16} strokeWidth={1.5} aria-hidden="true" />
             <span>New folder</span>
           </button>
         </li>
