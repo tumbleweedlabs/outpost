@@ -16,6 +16,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Tip } from '../components/ui/icon-button';
 import { KeyChips } from '../components/ui/key-chips';
 import { shortcutBinding } from '../shortcuts/registry';
+import { shellNavigationProps } from './chrome';
 import {
   getCreateMenuSections,
   primaryCreateAction,
@@ -113,6 +114,7 @@ export function HeaderNew({ path, shortcuts }: HeaderSlotProps) {
           className="menu-popup header-new-menu"
           aria-label="Create new"
           data-testid="header-new-menu"
+          {...shellNavigationProps}
           finalFocus={finalFocus}
         >
           {sections.active.map((action, index) => renderMenuItem(action, index === 0))}
@@ -133,6 +135,7 @@ export function HeaderNew({ path, shortcuts }: HeaderSlotProps) {
             className="header-new-single"
             aria-label="New"
             data-testid="header-new-chevron"
+            data-shell-create-trigger="menu"
           >
             <Plus size={15} strokeWidth={1.75} aria-hidden="true" />
             <span className="header-new-label">New</span>
@@ -154,6 +157,7 @@ export function HeaderNew({ path, shortcuts }: HeaderSlotProps) {
           className="header-new-primary"
           aria-label={primaryLabel}
           data-testid="header-new-primary"
+          data-shell-create-trigger="primary"
           disabled={primaryState?.disabled}
           onClick={() => triggerAction(primary)}
         >
@@ -167,6 +171,7 @@ export function HeaderNew({ path, shortcuts }: HeaderSlotProps) {
             className="header-new-chevron"
             aria-label="New"
             data-testid="header-new-chevron"
+            data-shell-create-trigger="menu"
           >
             <ChevronDown size={14} strokeWidth={1.75} aria-hidden="true" />
           </BaseMenu.Trigger>

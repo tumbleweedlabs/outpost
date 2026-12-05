@@ -36,6 +36,7 @@ import { MiniMonth } from './mini-month';
 import { AgendaList, calendarColor, MonthGrid, TimeGrid } from './schedule';
 import { QuickCreate, type CreateDraft } from './quick-create';
 import { showToast } from '../components/ui/toast';
+import { findShellCreateMenuAnchor, findShellPrimaryCreateTrigger } from '../shell/chrome';
 import { deletePending, deleteWithUndo, usePendingDeletes, type PendingDelete } from './pending-deletes';
 import { wallTime } from './quick-time';
 import { CalendarSearchPanel, hitKey, type CalendarSearchHit } from './search';
@@ -315,7 +316,7 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
     const { target } = request;
     const destination = target?.isConnected && target !== document.body
       ? target
-      : document.querySelector<HTMLElement>('[data-testid="header-new-primary"]');
+      : findShellPrimaryCreateTrigger();
     if (!destination) return;
     if (destination instanceof HTMLButtonElement && destination.disabled) {
       // Only move focus on the next frame if the user has not focused another control meanwhile.
@@ -1065,7 +1066,7 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
             return narrow
               ? <Sheet title={title} testID="calendar-form" close={() => { if (!pending) closeForms(); }} finalFocus={() => false}>{form}</Sheet>
               : <Popover label={title} title={title} open side="right" align="start" className="calendar-form-popover" testID="calendar-form"
-                anchor={() => calendarAnchor.current?.isConnected ? calendarAnchor.current : document.querySelector<HTMLElement>('[data-testid="header-new-chevron"], [data-testid="header-new-primary"]')}
+                anchor={() => calendarAnchor.current?.isConnected ? calendarAnchor.current : findShellCreateMenuAnchor()}
                 finalFocus={() => false} onOpenChange={(open) => { if (!open && !pending) closeForms(); }}>{form}</Popover>;
           })()}
           {narrow && calendarsSheet && <Sheet title="Calendars" testID="calendar-sheet" close={() => setCalendarsSheet(false)} finalFocus={monthButton}>

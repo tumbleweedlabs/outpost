@@ -37,9 +37,10 @@ const addressFieldKeys = [
   'country',
 ] as const;
 
-const growingKinds = ['EMAIL', 'TEL'] as const;
+/** Email and Phone always keep one empty row at the bottom to type into. */
+export const contactGrowingKinds = ['EMAIL', 'TEL'] as const;
 
-const labelChoices: Partial<Record<Detail['kind'], string[]>> = {
+export const contactLabelChoices: Partial<Record<Detail['kind'], string[]>> = {
   EMAIL: ['Home', 'Work', 'Other'],
   TEL: ['Mobile', 'Home', 'Work', 'Main', 'Other'],
   ADR: ['Home', 'Work', 'Other'],
@@ -85,19 +86,23 @@ export interface ContactDraftSession {
   dirty: boolean;
 }
 
-function isBlankGrowingRow(row: ContactDraftRow): boolean {
+export function isBlankGrowingRow(row: ContactDraftRow): boolean {
   return row.line < 0 && !row.value && !row.removed;
 }
 
-function nextLabelForKind(kind: Detail['kind'], rows: ContactDraftRow[]): string {
+/**
+ * Picks the first unused label for `kind` (usual default first), ignoring the
+ * trailing blank Email/Phone row waiting at the bottom.
+ */
+export function nextLabelForKind(kind: Detail['kind'], rows: ContactDraftRow[]): string {
   const usual = defaultLabels[kind];
   const choices = [
     ...(usual ? [usual] : []),
-    ...(labelChoices[kind] ?? []).filter((choice) => choice !== usual),
+    ...(contactLabelChoices[kind] ?? []).filter((choice) => choice !== usual),
   ];
   if (!choices.length) return '';
   const waiting = (row: ContactDraftRow) =>
-    (growingKinds as readonly string[]).includes(row.kind) && isBlankGrowingRow(row);
+    (contactGrowingKinds as readonly string[]).includes(row.kind) && isBlankGrowingRow(row);
   const used = new Set(
     rows
       .filter((row) => row.kind === kind && !row.removed && !waiting(row))
@@ -106,17 +111,21 @@ function nextLabelForKind(kind: Detail['kind'], rows: ContactDraftRow[]): string
   return choices.find((choice) => !used.has(choice.toLowerCase())) ?? choices.at(-1)!;
 }
 
-function ensureBlankGrowingRows(
+/**
+ * Keeps one trailing blank Email and Phone row at the bottom. Each trailing
+ * row's label tracks the other rows until the User edits it (`picked`).
+ */
+export function ensureBlankGrowingRows(
   rows: ContactDraftRow[],
   allocKey: () => number,
   picked: Set<number>,
 ): ContactDraftRow[] {
   let out = rows.map((row) =>
-    (growingKinds as readonly string[]).includes(row.kind) && isBlankGrowingRow(row) && !picked.has(row.key)
+    (contactGrowingKinds as readonly string[]).includes(row.kind) && isBlankGrowingRow(row) && !picked.has(row.key)
       ? { ...row, label: nextLabelForKind(row.kind, rows) }
       : row,
   );
-  for (const kind of growingKinds) {
+  for (const kind of contactGrowingKinds) {
     if (!out.some((row) => row.kind === kind && isBlankGrowingRow(row))) {
       out = [...out, { kind, line: -1, label: nextLabelForKind(kind, out), value: '', key: allocKey(), removed: false }];
     }
