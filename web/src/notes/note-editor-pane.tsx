@@ -10,8 +10,10 @@ import {
 import { APIError } from '../api/result';
 import { IconButton, Tip } from '../components/ui/icon-button';
 import { preferencesQuery } from '../api/queries';
+import { useCreateRegistry } from '../shell/create-actions';
 import { PillarBar } from '../shell/pillar-frame';
 import { toMarkdownFilename, type NoteDocument } from './api';
+import { useNotesDraft } from './note-draft-store';
 import { useNoteSession } from './use-note-session';
 import { NoteConflictDiff } from './note-conflict-diff';
 import { leadingHeading, leadingHeadingRange } from './frontmatter';
@@ -203,8 +205,22 @@ export function NoteEditorPane({
 
   useEffect(() => () => clearTimeout(copyTimerRef.current), []);
 
+  useEffect(() => {
+    if (surface !== 'notes') return;
+    useNotesDraft.getState().setActive(userID, itemID, session.isDirty);
+  }, [surface, userID, itemID, session.isDirty]);
+
+  useEffect(() => () => {
+    if (surface === 'notes') {
+      useNotesDraft.getState().clearItem(userID, itemID);
+    }
+  }, [surface, userID, itemID]);
+
   const navBlocker = useBlocker({
     shouldBlockFn: async () => {
+      if (!titleInBody && doc && titleValue !== shownTitle(doc.title)) {
+        await commitRename(false);
+      }
       await session.flushSave();
       return session.dirty();
     },
@@ -639,6 +655,7 @@ export function NoteEditorPane({
         data-testid="leave-unsaved-dialog"
         onCancel={(event) => {
           event.preventDefault();
+          useCreateRegistry.getState().clearPendingCreate();
           navBlocker.reset?.();
         }}
       >
@@ -652,7 +669,10 @@ export function NoteEditorPane({
               ref={stayButtonRef}
               type="button"
               className="secondary-button"
-              onClick={() => navBlocker.reset?.()}
+              onClick={() => {
+                useCreateRegistry.getState().clearPendingCreate();
+                navBlocker.reset?.();
+              }}
             >
               Stay on note
             </button>

@@ -1,0 +1,124 @@
+import { beforeEach, describe, expect, it } from 'vitest';
+import {
+  createCalendarDraftFields,
+  createCalendarEventDraftSession,
+  hasCalendarDraftForUser,
+  isCalendarDraftDirty,
+  useCalendarEventDraft,
+} from './event-draft-store';
+
+describe('calendar event draft store', () => {
+  beforeEach(() => {
+    useCalendarEventDraft.getState().clear();
+  });
+
+  it('detects dirty changes across fields and quick-edit state', () => {
+    const baseline = createCalendarDraftFields('2027-03-14', 'cal-1', 'UTC');
+    expect(isCalendarDraftDirty(baseline, baseline, 'quick')).toBe(false);
+
+    expect(isCalendarDraftDirty({ ...baseline, summary: 'Team sync' }, baseline, 'quick')).toBe(true);
+    expect(isCalendarDraftDirty({ ...baseline, location: 'Room 4' }, baseline, 'create')).toBe(true);
+    expect(isCalendarDraftDirty({ ...baseline, attendees: ['ada@example.test'] }, baseline, 'create')).toBe(true);
+    expect(isCalendarDraftDirty({ ...baseline, attendeeText: 'grace@example.test' }, baseline, 'create')).toBe(true);
+    expect(isCalendarDraftDirty({ ...baseline, attendeeText: '   ' }, baseline, 'create')).toBe(false);
+    expect(isCalendarDraftDirty({
+      ...baseline,
+      alarms: [{ key: 1, position: 0, minutes: '15' }],
+    }, baseline, 'create')).toBe(true);
+
+    const quickBefore = { day: '2027-03-14', start: 540, end: 600, allDay: false, summary: 'Standup', calendar_id: 'cal-1' };
+    expect(isCalendarDraftDirty(baseline, baseline, 'quickEdit', { draft: quickBefore, before: quickBefore })).toBe(false);
+    expect(isCalendarDraftDirty(baseline, baseline, 'quickEdit', {
+      draft: { ...quickBefore, summary: 'Standup updated' },
+      before: quickBefore,
+    })).toBe(true);
+  });
+
+  it('marks a seeded new event draft dirty against its blank baseline', () => {
+    const baseline = createCalendarDraftFields('2027-03-14', 'cal-1', 'UTC');
+    const fields = { ...baseline, summary: 'Launch review' };
+    const session = createCalendarEventDraftSession({
+      userID: 'user-a',
+      selection: 'new',
+      mode: 'quick',
+      fields,
+      baseline,
+      scope: 'occurrence',
+    });
+    expect(session.dirty).toBe(true);
+    useCalendarEventDraft.getState().setSession(session);
+    expect(hasCalendarDraftForUser(useCalendarEventDraft.getState().session, 'user-a')).toBe(true);
+  });
+
+  it('tracks updates, clears cleanly on save or discard, and preserves dirty drafts on clearIfClean', () => {
+    const baseline = createCalendarDraftFields('2027-03-14', 'cal-1', 'UTC');
+    useCalendarEventDraft.getState().setSession(createCalendarEventDraftSession({
+      userID: 'user-a',
+      selection: 'new',
+      mode: 'quick',
+      fields: baseline,
+      baseline,
+      scope: 'occurrence',
+    }));
+
+    expect(hasCalendarDraftForUser(useCalendarEventDraft.getState().session, 'user-a')).toBe(false);
+
+    // Clean session clears when leaving Calendar.
+    useCalendarEventDraft.getState().clearIfClean('user-a');
+    expect(useCalendarEventDraft.getState().session).toBeNull();
+
+    // Dirty session survives clearIfClean and updates dirty state reactively.
+    useCalendarEventDraft.getState().setSession(createCalendarEventDraftSession({
+      userID: 'user-a',
+      selection: 'new',
+      mode: 'quick',
+      fields: baseline,
+      baseline,
+      scope: 'occurrence',
+    }));
+    useCalendarEventDraft.getState().updateSession('user-a', (current) => ({
+      ...current,
+      mode: 'create',
+      fields: { ...current.fields, summary: 'Budget review', location: 'Studio B' },
+    }));
+
+    expect(useCalendarEventDraft.getState().session?.dirty).toBe(true);
+    expect(useCalendarEventDraft.getState().session?.mode).toBe('create');
+    expect(hasCalendarDraftForUser(useCalendarEventDraft.getState().session, 'user-a')).toBe(true);
+
+    useCalendarEventDraft.getState().clearIfClean('user-a');
+    expect(useCalendarEventDraft.getState().session?.fields.summary).toBe('Budget review');
+
+    // Clearing for save/discard removes the draft.
+    useCalendarEventDraft.getState().clear('user-a');
+    expect(useCalendarEventDraft.getState().session).toBeNull();
+    expect(hasCalendarDraftForUser(useCalendarEventDraft.getState().session, 'user-a')).toBe(false);
+  });
+
+  it('isolates drafts by userID and prevents cross-user leakage or mutation', () => {
+    const baseline = createCalendarDraftFields('2027-03-14', 'cal-1', 'UTC');
+    useCalendarEventDraft.getState().setSession(createCalendarEventDraftSession({
+      userID: 'user-a',
+      selection: 'new',
+      mode: 'quick',
+      fields: { ...baseline, summary: 'Private meeting' },
+      baseline,
+      scope: 'occurrence',
+    }));
+
+    expect(hasCalendarDraftForUser(useCalendarEventDraft.getState().session, 'user-a')).toBe(true);
+    expect(hasCalendarDraftForUser(useCalendarEventDraft.getState().session, 'user-b')).toBe(false);
+
+    // Updating or clearing with another user's ID leaves user-a's draft untouched.
+    useCalendarEventDraft.getState().updateSession('user-b', (current) => ({
+      ...current,
+      fields: { ...current.fields, summary: 'Tampered' },
+    }));
+    useCalendarEventDraft.getState().clear('user-b');
+    expect(useCalendarEventDraft.getState().session?.fields.summary).toBe('Private meeting');
+
+    // Global clear on sign-out wipes the session completely.
+    useCalendarEventDraft.getState().clear();
+    expect(useCalendarEventDraft.getState().session).toBeNull();
+  });
+});
