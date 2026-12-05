@@ -24,7 +24,7 @@ export type CalendarEventEditSource = Pick<CalendarEvent, 'start' | 'summary' | 
 /** What the grid's quick create carries into the full editor. */
 export type CalendarCreateDetails = { summary: string; calendar_id: string; allDay: boolean };
 
-export type CalendarDraftMode = 'quick' | 'create' | 'edit' | 'quickEdit';
+export type CalendarDraftMode = 'quick' | 'create' | 'edit' | 'quickEdit' | 'quickCreate';
 
 export type CalendarEventDraftFields = {
   summary: string;
@@ -65,6 +65,8 @@ export interface CalendarEventDraftSession {
   scope: RecurrenceScope;
   /** Short popover edit state when `mode === 'quickEdit'`. */
   quick?: CalendarQuickEditState;
+  /** Grid / phone quick-create state when `mode === 'quickCreate'`. */
+  quickCreate?: CalendarQuickEditState;
   /** Original grid time range if started from the time grid. */
   createTime?: GridCreateTime;
   /** Original quick-create details if expanded from the time grid. */
@@ -107,7 +109,19 @@ export function isCalendarDraftDirty(
   baseline: CalendarEventDraftFields,
   mode: CalendarDraftMode = 'quick',
   quick?: CalendarQuickEditState,
+  quickCreate?: CalendarQuickEditState,
 ): boolean {
+  if (mode === 'quickCreate' && quickCreate) {
+    const { draft, before } = quickCreate;
+    return (
+      draft.summary.trim() !== '' ||
+      draft.calendar_id !== before.calendar_id ||
+      draft.day !== before.day ||
+      draft.allDay !== before.allDay ||
+      draft.start !== before.start ||
+      draft.end !== before.end
+    );
+  }
   if (mode === 'quickEdit' && quick) {
     const { draft, before } = quick;
     return (
@@ -142,8 +156,39 @@ export function createCalendarEventDraftSession(
 ): CalendarEventDraftSession {
   return {
     ...input,
-    dirty: isCalendarDraftDirty(input.fields, input.baseline, input.mode, input.quick),
+    dirty: isCalendarDraftDirty(input.fields, input.baseline, input.mode, input.quick, input.quickCreate),
   };
+}
+
+export function isSameCalendarDraftTarget(
+  a: CalendarEvent | 'new',
+  b: CalendarEvent | 'new',
+): boolean {
+  if (a === 'new' || b === 'new') return a === b;
+  return a.id === b.id && (a.recurrence_id ?? '') === (b.recurrence_id ?? '');
+}
+
+const shellNavigationSelector =
+  '.workspace-header, .rail, .rail-pillars, [data-testid="header-search-dropdown"], [data-testid="header-new-menu"], [data-testid="notifications-popover"]';
+
+export function isShellNavigationTarget(target: EventTarget | null | undefined): boolean {
+  return target instanceof Element && target.closest(shellNavigationSelector) !== null;
+}
+
+export function isShellNavigationEvent(
+  reason: string | undefined,
+  event: Event | undefined,
+): boolean {
+  if (reason === 'outside-press') {
+    return isShellNavigationTarget(event?.target);
+  }
+  if (reason === 'focus-out') {
+    const next = typeof FocusEvent !== 'undefined' && event instanceof FocusEvent
+      ? event.relatedTarget
+      : undefined;
+    return isShellNavigationTarget(next ?? (typeof document !== 'undefined' ? document.activeElement : null));
+  }
+  return false;
 }
 
 export function hasCalendarDraftForUser(
@@ -169,7 +214,7 @@ export const useCalendarEventDraft = create<CalendarEventDraftState>((set) => ({
   setSession: (session) => set({
     session: {
       ...session,
-      dirty: isCalendarDraftDirty(session.fields, session.baseline, session.mode, session.quick),
+      dirty: isCalendarDraftDirty(session.fields, session.baseline, session.mode, session.quick, session.quickCreate),
     },
   }),
   updateSession: (userID, updater) => set((state) => {
@@ -178,7 +223,7 @@ export const useCalendarEventDraft = create<CalendarEventDraftState>((set) => ({
     return {
       session: {
         ...next,
-        dirty: isCalendarDraftDirty(next.fields, next.baseline, next.mode, next.quick),
+        dirty: isCalendarDraftDirty(next.fields, next.baseline, next.mode, next.quick, next.quickCreate),
       },
     };
   }),

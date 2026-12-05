@@ -155,7 +155,8 @@ export function ContactsPage({ userID, contactID, onSelectContact, query, onQuer
     formDirty.current = saved!.dirty;
   }, [contactID, mode, userID]);
   function guard(action: () => void) {
-    if (formDirty.current) setLeaving(() => action);
+    const saved = useContactDraft.getState().session;
+    if (formDirty.current || hasContactDraftForUser(saved, userID)) setLeaving(() => action);
     else action();
   }
   const navBlocker = useBlocker({
@@ -771,7 +772,7 @@ export function ContactsPage({ userID, contactID, onSelectContact, query, onQuer
               <ContactCard userID={userID} card={card} readOnly={readOnlyCard} busy={busy}
                 back={phone ? back : undefined} editShortcut={editContactShortcut}
                 detailRef={detailPane} staleNotice={staleNotice}
-                edit={() => { clearDraft(); save.reset(); setMode('edit'); }}
+                edit={() => guard(() => { clearDraft(); save.reset(); setMode('edit'); })}
                 remove={() => deleteContacts([{ id: card.id, if_match: detail.data!.etag, name: displayName(card) }], card.address_book_id)}
                 move={readOnlyCard || (!destinations.length && !books.hasNextPage) ? undefined : () => {
                   bulk.reset();
@@ -793,7 +794,20 @@ export function ContactsPage({ userID, contactID, onSelectContact, query, onQuer
         />
         {leaving && <ConfirmDialog title="Discard your changes?" message="The changes to this contact are not saved."
           confirmLabel="Discard changes" cancelLabel="Keep editing" destructive testID="discard-contact"
-          onConfirm={() => { clearDraft(); setLeaving(undefined); leaving(); }} close={() => setLeaving(undefined)} />}
+          onConfirm={() => { clearDraft(); setLeaving(undefined); leaving(); }} close={() => {
+            setLeaving(undefined);
+            if (!mode) {
+              const saved = useContactDraft.getState().session;
+              if (hasContactDraftForUser(saved, userID)) {
+                setRestoredDraft(saved!);
+                if (saved!.bookID) setBookID(saved!.bookID);
+                if (saved!.mode === 'edit' && saved!.contactID) onSelectContact(saved!.contactID);
+                else if (saved!.mode === 'new') onSelectContact('');
+                setMode(saved!.mode);
+                formDirty.current = saved!.dirty;
+              }
+            }
+          }} />}
         {navBlocker.status === 'blocked' && <ConfirmDialog title="Discard your changes?" message="The changes to this contact are not saved."
           confirmLabel="Discard changes" cancelLabel="Keep editing" destructive testID="discard-contact"
           onConfirm={() => { clearDraft(); navBlocker.proceed(); }} close={() => navBlocker.reset()} />}

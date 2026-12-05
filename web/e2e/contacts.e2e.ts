@@ -473,14 +473,11 @@ test('searches Contacts in place and opens a card from the Command Palette', asy
   await search.fill('quar');
   await search.press('Enter');
   const contactsSearch = page.getByRole('search', { name: 'Search Contacts' });
-  // A search starts in the open Address Book.
-  await expect(contactsSearch.getByLabel('Address Book').locator('option:checked')).toHaveText('Personal');
-  await expect(contactsSearch.getByRole('status')).toHaveText('2 matching contacts');
+  // "See all in Contacts" carries the dropdown's all-books scope into full results.
+  await expect(contactsSearch.getByLabel('Address Book').locator('option:checked')).toHaveText('All Address Books');
+  await expect(contactsSearch.getByRole('status')).toHaveText('3 matching contacts');
   // A hit keeps the list's second line, the company, and names its Address Book only across all of them.
   const quartz = contactsSearch.getByRole('button', { name: /Áda Quartz/ });
-  await expect(quartz.locator('.contact-list-detail')).toHaveText(['Analytical Engines']);
-  await contactsSearch.getByLabel('Address Book').selectOption({ label: 'All Address Books' });
-  await expect(contactsSearch.getByRole('status')).toHaveText('3 matching contacts');
   await expect(quartz.locator('.contact-list-detail')).toHaveText(['Analytical Engines', 'Personal']);
   await expect(contactsSearch.getByLabel('Contact Group')).toHaveCount(0);
   await contactsSearch.getByLabel('Address Book').selectOption({ label: 'Personal' });
@@ -490,6 +487,7 @@ test('searches Contacts in place and opens a card from the Command Palette', asy
     expect(await filter.evaluate((node) => node.scrollWidth <= node.clientWidth)).toBe(true);
   }
   await expect(contactsSearch.getByRole('status')).toHaveText('2 matching contacts');
+  await expect(quartz.locator('.contact-list-detail')).toHaveText(['Analytical Engines']);
   await contactsSearch.getByLabel('Contact Group').selectOption({ label: 'Neighbors' });
   await expect(contactsSearch.getByRole('status')).toHaveText('1 matching contact');
   await search.fill('ridge');

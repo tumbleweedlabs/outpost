@@ -32,10 +32,16 @@ export function hasUnloadBlockingDraft(userID: string): boolean {
   return false;
 }
 
+let unloadGuardSuppressed = false;
+
+export function setUnloadGuardSuppressed(suppressed: boolean) {
+  unloadGuardSuppressed = suppressed;
+}
+
 export function useCrossPillarUnloadGuard(userID: string) {
   useEffect(() => {
     const onBeforeUnload = (event: BeforeUnloadEvent) => {
-      if (!hasUnloadBlockingDraft(userID)) return;
+      if (unloadGuardSuppressed || !hasUnloadBlockingDraft(userID)) return;
       event.preventDefault();
       event.returnValue = '';
     };

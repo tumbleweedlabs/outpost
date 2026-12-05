@@ -205,10 +205,12 @@ export function NoteEditorPane({
 
   useEffect(() => () => clearTimeout(copyTimerRef.current), []);
 
+  const titleDirty = !titleInBody && !!doc && titleValue !== shownTitle(doc.title);
+
   useEffect(() => {
     if (surface !== 'notes') return;
-    useNotesDraft.getState().setActive(userID, itemID, session.isDirty);
-  }, [surface, userID, itemID, session.isDirty]);
+    useNotesDraft.getState().setActive(userID, itemID, session.isDirty || titleDirty);
+  }, [surface, userID, itemID, session.isDirty, titleDirty]);
 
   useEffect(() => () => {
     if (surface === 'notes') {
@@ -218,13 +220,14 @@ export function NoteEditorPane({
 
   const navBlocker = useBlocker({
     shouldBlockFn: async () => {
+      let renameOk = true;
       if (!titleInBody && doc && titleValue !== shownTitle(doc.title)) {
-        await commitRename(false);
+        renameOk = await commitRename(false);
       }
       await session.flushSave();
-      return session.dirty();
+      return !renameOk || session.dirty();
     },
-    enableBeforeUnload: () => session.dirty() || session.pending(),
+    enableBeforeUnload: () => session.dirty() || session.pending() || titleDirty,
     withResolver: true,
   });
 
@@ -242,29 +245,36 @@ export function NoteEditorPane({
     setMode((prev) => (prev === 'styled' ? 'raw' : 'styled'));
   }, []);
 
-  async function commitRename(focusBodyAfter = false) {
-    if (!canDelete || !doc || problem || session.offline) return;
+  async function commitRename(focusBodyAfter = false): Promise<boolean> {
+    if (!canDelete || !doc || problem) return true;
+    if (session.offline) {
+      setRenameError('Could not rename this note while offline.');
+      return false;
+    }
     if (!titleValue.trim() && placeholderTitle.test(doc.title)) {
       setRenameError('');
       if (focusBodyAfter) editorViewRef.current?.focus();
-      return;
+      return true;
     }
     const nextFileName = toMarkdownFilename(titleValue);
     if (!nextFileName) {
       setRenameError('Enter a note title.');
-      return;
+      return false;
     }
     if (nextFileName === doc.name) {
       setTitleValue(shownTitle(doc.title));
       setRenameError('');
       if (focusBodyAfter) editorViewRef.current?.focus();
-      return;
+      return true;
     }
     setRenameError('');
     try {
-      if (await session.rename(nextFileName) && focusBodyAfter) editorViewRef.current?.focus();
+      const renamed = await session.rename(nextFileName);
+      if (renamed && focusBodyAfter) editorViewRef.current?.focus();
+      return Boolean(renamed);
     } catch (error) {
       setRenameError(error instanceof APIError ? error.message : 'Could not rename this note.');
+      return false;
     }
   }
 
