@@ -1354,3 +1354,103 @@ test('aligns Contacts Pillar bars across panes, uses Lucide icons with tooltips,
   await expect(page).toHaveURL(origin + '/contacts?contact=' + ada.id);
   await expect(page.getByRole('heading', { name: 'Ada Lovelace', exact: true })).toBeVisible();
 });
+
+test('resizes the list-to-detail split pane with drag and keyboard and persists width per Pillar', async ({ page, context, origin }) => {
+  await post(context, origin, '/auth/setup', admin);
+  const book = await startingAddressBook(context, origin, 'Friends');
+  await post(context, origin, '/address-books/' + book.id + '/contacts', { first_name: 'Ada', last_name: 'Lovelace' });
+  await post(context, origin, '/address-books/' + book.id + '/contacts', { first_name: 'Grace', last_name: 'Hopper' });
+
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto('/contacts');
+  await page.getByRole('button', { name: 'Ada Lovelace' }).click();
+  await expect(page.getByRole('heading', { name: 'Ada Lovelace', exact: true })).toBeVisible();
+
+  const split = page.getByTestId('contacts-split');
+  const listPane = split.locator('.contacts-list');
+  const detailPane = split.locator('.contacts-detail');
+  const separator = split.getByRole('separator', { name: 'Resize contact list' });
+  const box = async (locator: typeof listPane) => (await locator.boundingBox())!;
+
+  await expect(separator).toBeVisible();
+  await expect(separator).toHaveAttribute('aria-orientation', 'vertical');
+
+  const defaultWidth = Math.round((await box(listPane)).width);
+  expect(defaultWidth).toBe(352);
+
+  // Drag the divider right with the pointer.
+  const handle = await box(separator);
+  await page.mouse.move(handle.x + handle.width / 2, handle.y + handle.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(handle.x + 96, handle.y + handle.height / 2, { steps: 5 });
+  await page.mouse.up();
+  await expect.poll(async () => Math.round((await box(listPane)).width)).toBe(defaultWidth + 96);
+
+  // Resize with keyboard arrows and verify Home/End clamping.
+  await separator.focus();
+  await page.keyboard.press('Shift+ArrowLeft');
+  await expect.poll(async () => Math.round((await box(listPane)).width)).toBe(defaultWidth + 32);
+  await page.keyboard.press('ArrowRight');
+  await expect.poll(async () => Math.round((await box(listPane)).width)).toBe(defaultWidth + 48);
+
+  await page.keyboard.press('Home');
+  await expect.poll(async () => Math.round((await box(listPane)).width)).toBe(224);
+
+  await page.keyboard.press('End');
+  await expect.poll(async () => Math.round((await box(detailPane)).width)).toBeGreaterThanOrEqual(320);
+
+  // Choose a distinctive width (224 + 3 * 64 = 416 px).
+  await page.keyboard.press('Home');
+  await page.keyboard.press('Shift+ArrowRight');
+  await page.keyboard.press('Shift+ArrowRight');
+  await page.keyboard.press('Shift+ArrowRight');
+  await expect.poll(async () => Math.round((await box(listPane)).width)).toBe(416);
+
+  // Aligned 44px bars stay flush and selection overlay covers only the list pane.
+  const sidebarBar = await box(page.locator('.pillar-sidebar-bar'));
+  const listBar = await box(page.locator('.contacts-list-bar'));
+  const detailBar = await box(page.locator('.contacts-detail-bar'));
+  expect(Math.abs(listBar.y - sidebarBar.y)).toBeLessThanOrEqual(1);
+  expect(Math.abs(detailBar.y - sidebarBar.y)).toBeLessThanOrEqual(1);
+
+  await page.getByRole('button', { name: 'Select', exact: true }).click();
+  const bulkBar = page.getByTestId('contacts-bulk-bar');
+  await expect(bulkBar).toBeVisible();
+  const bulkBox = await box(bulkBar);
+  const listBox = await box(listPane);
+  expect(Math.abs(bulkBox.width - listBox.width)).toBeLessThanOrEqual(2);
+  await bulkBar.getByRole('button', { name: 'Clear selection', exact: true }).click();
+
+  // Width persists across a full reload.
+  await page.reload();
+  await expect(page.getByRole('heading', { name: 'Ada Lovelace', exact: true })).toBeVisible();
+  await expect.poll(async () => Math.round((await box(listPane)).width)).toBe(416);
+
+  // Switching to Notes uses Notes' own width, and changing it does not interfere with Contacts.
+  await page.getByTestId('nav-notes').click();
+  const notesSplit = page.getByTestId('notes-split');
+  const notesList = page.getByTestId('notes-list-pane');
+  const notesSeparator = notesSplit.getByRole('separator', { name: 'Resize notes list' });
+  await expect(notesSeparator).toBeVisible();
+  await expect.poll(async () => Math.round((await box(notesList)).width)).toBe(320);
+
+  await notesSeparator.focus();
+  await page.keyboard.press('Home');
+  await expect.poll(async () => Math.round((await box(notesList)).width)).toBe(240);
+
+  await page.getByTestId('nav-contacts').click();
+  await expect(separator).toBeVisible();
+  await expect.poll(async () => Math.round((await box(listPane)).width)).toBe(416);
+
+  // Double-clicking the divider resets Contacts to default without changing Notes.
+  await separator.dblclick();
+  await expect.poll(async () => Math.round((await box(listPane)).width)).toBe(defaultWidth);
+
+  await page.getByTestId('nav-notes').click();
+  await expect.poll(async () => Math.round((await box(notesList)).width)).toBe(240);
+
+  // Phone viewport hides the separator.
+  await page.getByTestId('nav-contacts').click();
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect(separator).toBeHidden();
+});

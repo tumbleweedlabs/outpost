@@ -9,6 +9,7 @@ import { EmptyState } from '../components/ui/empty-state';
 import { IconButton } from '../components/ui/icon-button';
 import { Popover } from '../components/ui/popover';
 import { SidebarSettingsLink } from '../components/ui/sidebar-settings-link';
+import { SplitPane } from '../components/ui/split-pane';
 import { showToast } from '../components/ui/toast';
 import { isIndexing, useListing } from '../drive/listing';
 import { canTransferTo } from '../drive/transfer';
@@ -593,39 +594,55 @@ export function NotesPage({ userID, search }: { userID: string; search: NoteSear
       sidebar={narrow ? undefined : folderPane}
       sidebarFooter={narrow ? undefined : settingsFooter}
     >
-      <div className="notes-workspace" data-note-open={noteID ? true : undefined} data-phone-screen={phoneScreen}>
-        {foldersScreen ? (
-          <section className="notes-phone-folders" aria-labelledby="notes-folders-heading">
-            <PillarBar className="notes-list-header">
-              <h2 id="notes-folders-heading" className="notes-list-heading">Notes</h2>
-            </PillarBar>
-            {folderPane}
-            <div className="sidebar-settings-footer notes-phone-settings-footer">{settingsFooter}</div>
-          </section>
-        ) : listPane}
-        {noteID ? (
-          <NoteEditorPane key={noteID} userID={userID} itemID={noteID} surface="notes" onOpen={revealNote} highlight={search.q}
-            back={phone ? { label: deletedView ? 'Recently deleted' : searching ? 'Search' : title || 'Notes', onBack: backToList } : undefined}
-            autoFocusTitle={focusTitleID === noteID} onTitleFocused={() => setFocusTitleID(null)} handleRef={editor}
-            menu={(doc) => menuFor(doc, listed(doc.id)?.pinned ?? false, false)} />
-        ) : (
-          <section className="work-surface notes-empty-surface" aria-label="Notes">
-            <PillarBar className="notes-empty-bar" aria-hidden="true" />
-            <div className="pillar-surface notes-empty-body">
-              {deletedView && root ? (
-                <EmptyState icon={Trash2} message="No note open" detail="Restore a note to open it again." />
-              ) : noNotes ? (
-                <EmptyState icon={SquarePen} message="No notes yet" detail="Write the first one."
-                  action={canWrite && createParent && <button type="button" className="primary-button"
-                    disabled={createNote.isPending} onClick={() => createNote.mutate(createParent.id)}>New note</button>} />
-              ) : (
-                <EmptyState icon={BookOpen} message={empty ? 'Workspace Notes folder unavailable' : 'Select a note'}
-                  detail={empty ? 'Open standalone Markdown in Drive.' : undefined} />
-              )}
-            </div>
-          </section>
-        )}
-      </div>
+      <SplitPane
+        className="notes-workspace"
+        testID="notes-split"
+        orientation="vertical"
+        storageKey="outpost.notes.split"
+        minPrimaryRem={15}
+        minSecondaryRem={22}
+        defaultSize="20rem"
+        separatorLabel="Resize notes list"
+        dataAttributes={{
+          'data-note-open': noteID ? true : undefined,
+          'data-phone-screen': phoneScreen,
+        }}
+        primary={
+          foldersScreen ? (
+            <section className="notes-phone-folders" aria-labelledby="notes-folders-heading">
+              <PillarBar className="notes-list-header">
+                <h2 id="notes-folders-heading" className="notes-list-heading">Notes</h2>
+              </PillarBar>
+              {folderPane}
+              <div className="sidebar-settings-footer notes-phone-settings-footer">{settingsFooter}</div>
+            </section>
+          ) : listPane
+        }
+        secondary={
+          noteID ? (
+            <NoteEditorPane key={noteID} userID={userID} itemID={noteID} surface="notes" onOpen={revealNote} highlight={search.q}
+              back={phone ? { label: deletedView ? 'Recently deleted' : searching ? 'Search' : title || 'Notes', onBack: backToList } : undefined}
+              autoFocusTitle={focusTitleID === noteID} onTitleFocused={() => setFocusTitleID(null)} handleRef={editor}
+              menu={(doc) => menuFor(doc, listed(doc.id)?.pinned ?? false, false)} />
+          ) : (
+            <section className="work-surface notes-empty-surface" aria-label="Notes">
+              <PillarBar className="notes-empty-bar" aria-hidden="true" />
+              <div className="pillar-surface notes-empty-body">
+                {deletedView && root ? (
+                  <EmptyState icon={Trash2} message="No note open" detail="Restore a note to open it again." />
+                ) : noNotes ? (
+                  <EmptyState icon={SquarePen} message="No notes yet" detail="Write the first one."
+                    action={canWrite && createParent && <button type="button" className="primary-button"
+                      disabled={createNote.isPending} onClick={() => createNote.mutate(createParent.id)}>New note</button>} />
+                ) : (
+                  <EmptyState icon={BookOpen} message={empty ? 'Workspace Notes folder unavailable' : 'Select a note'}
+                    detail={empty ? 'Open standalone Markdown in Drive.' : undefined} />
+                )}
+              </div>
+            </section>
+          )
+        }
+      />
       {templateParent && prefs.templatesFolderID && <NoteTemplateDialog userID={userID} folderID={prefs.templatesFolderID}
         close={() => setTemplateParent(undefined)} action={{
           kind: 'create', parentID: templateParent,

@@ -1,0 +1,122 @@
+@reference "../../styles.css";
+
+@layer components.shared {
+  .split-pane {
+    display: grid;
+    flex: 1;
+    min-block-size: 0;
+    min-inline-size: 0;
+  }
+
+  .split-pane[data-orientation="vertical"] {
+    grid-template-columns: clamp(
+      var(--split-min-primary, 15rem),
+      var(--split-size, var(--split-default-size, 20rem)),
+      calc(100% - var(--split-min-secondary, 22rem))
+    ) 1px minmax(0, 1fr);
+    grid-template-rows: minmax(0, 1fr);
+  }
+
+  .split-pane[data-orientation="horizontal"] {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: clamp(
+      var(--split-min-primary, 8rem),
+      var(--split-size, var(--split-default-size, 40%)),
+      calc(100% - var(--split-min-secondary, 10rem))
+    ) 1px minmax(0, 1fr);
+  }
+
+  .split-pane[data-resizable="false"] {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: minmax(0, 1fr);
+  }
+
+  .split-pane-panel {
+    @apply flex min-h-0 min-w-0 flex-col;
+    outline: none;
+  }
+
+  .split-pane-panel > * {
+    flex: 1;
+  }
+
+  /* The separator is a 1px hairline with a wider grab area around it. */
+  .split-pane-separator {
+    position: relative;
+    z-index: 1;
+    background: var(--border-hairline);
+    touch-action: none;
+    -webkit-user-select: none;
+    user-select: none;
+    outline: none;
+  }
+
+  .split-pane-separator::before {
+    content: "";
+    position: absolute;
+  }
+
+  .split-pane-separator::after {
+    content: "";
+    position: absolute;
+    background: var(--accent);
+    opacity: 0;
+    transition: opacity 120ms ease;
+  }
+
+  .split-pane-separator[aria-orientation="vertical"] {
+    cursor: col-resize;
+  }
+
+  .split-pane-separator[aria-orientation="vertical"]::before {
+    inset-block: 0;
+    inset-inline: -0.3rem;
+  }
+
+  .split-pane-separator[aria-orientation="vertical"]::after {
+    inset-block: 0;
+    inset-inline: -1px;
+  }
+
+  .split-pane-separator[aria-orientation="horizontal"] {
+    cursor: row-resize;
+  }
+
+  .split-pane-separator[aria-orientation="horizontal"]::before {
+    inset-inline: 0;
+    inset-block: -0.3rem;
+  }
+
+  .split-pane-separator[aria-orientation="horizontal"]::after {
+    inset-inline: 0;
+    inset-block: -1px;
+  }
+
+  .split-pane-separator:hover::after,
+  .split-pane-separator:focus-visible::after,
+  .split-pane[data-dragging="true"] .split-pane-separator::after {
+    opacity: 1;
+  }
+
+  .split-pane[data-dragging="true"] {
+    -webkit-user-select: none;
+    user-select: none;
+  }
+
+  /* While dragging, keep pointer events away from embedded frames. */
+  .split-pane[data-dragging="true"] iframe {
+    pointer-events: none;
+  }
+
+  /* Below 768px the panes stack to a single column and the divider hides. */
+  @media (width < 768px) {
+    .split-pane[data-orientation] {
+      grid-template-columns: minmax(0, 1fr);
+      grid-template-rows: minmax(0, 1fr);
+    }
+
+    .split-pane-separator {
+      display: none;
+    }
+  }
+}
