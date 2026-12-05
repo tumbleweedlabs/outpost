@@ -103,7 +103,7 @@ test.describe('Drive sidebar folder tree', () => {
     await expect(reportsLink).toBeVisible();
 
     // Folder creation, rename, and deletion keep the sidebar tree in sync.
-    await (await driveMenuItem(page, 'New', 'Folder')).click();
+    await (await driveMenuItem(page, 'New', 'New folder')).click();
     const nameInput = page.getByRole('textbox', { name: 'New folder name', exact: true });
     await nameInput.fill('Projects');
     await page.keyboard.press('Enter');

@@ -138,7 +138,7 @@ export function AddressBookSidebar({ userID, books, activeBook, groupID, busy, m
   );
 }
 
-function BookNameDialog({ userID, book, close, saved }: {
+export function BookNameDialog({ userID, book, close, saved }: {
   userID: string; book?: AddressBook; close: () => void; saved: (book: AddressBook) => void;
 }) {
   const cache = useQueryClient();

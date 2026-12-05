@@ -1,5 +1,7 @@
 export type ShortcutActionId =
   | 'palette.open'
+  | 'shell.newMenu'
+  | 'shell.create'
   | 'shell.toggleSidebar'
   | 'shell.toggleRail'
   | 'shell.focusFilter'
@@ -27,7 +29,6 @@ export type ShortcutActionId =
   | 'notes.new'
   | 'drive.hiddenFiles'
   | 'drive.details'
-  | 'email.compose'
   | 'email.reply'
   | 'email.replyAll'
   | 'email.forward'
@@ -152,11 +153,13 @@ export function contextualShortcutGroups<Id extends string = ShortcutActionId>(
 
 export const shortcuts: readonly ShortcutDefinition[] = [
   { id: 'palette.open', label: 'Search and commands', scope: 'Global', description: 'Open the command palette', binding: 'mod+k' },
+  { id: 'shell.newMenu', label: 'Create menu', scope: 'Global', description: 'Open the + New menu from anywhere', binding: 'mod+alt+n' },
   { id: 'shell.cheatSheet', label: 'Keyboard shortcuts', scope: 'Global', description: 'Open the shortcut guide', binding: '?' },
   { id: 'shell.undo', label: 'Undo', scope: 'Global', description: 'Undo the action in the latest notice', binding: 'z' },
+  { id: 'shell.create', label: 'New item', scope: 'Shell', description: 'Create a new item in the current app', binding: 'c' },
   { id: 'shell.toggleSidebar', label: 'Toggle sidebar', scope: 'Shell', description: 'Show or hide the app sidebar', binding: '[' },
   { id: 'shell.toggleRail', label: 'Toggle navigation rail', scope: 'Shell', description: 'Show or hide navigation labels', binding: '\\' },
-  { id: 'shell.focusFilter', label: 'Focus filter', scope: 'Shell', description: 'Focus Workspace search scoped to the current Pillar', binding: '/' },
+  { id: 'shell.focusFilter', label: 'Focus filter', scope: 'Shell', description: 'Focus Workspace search scoped to the current app', binding: '/' },
   { id: 'nav.email', label: 'Go to Mail', scope: 'Navigation', description: 'Open Mail', binding: 'alt+shift+e' },
   { id: 'nav.drive', label: 'Go to Drive', scope: 'Navigation', description: 'Open Drive', binding: 'alt+shift+d' },
   { id: 'nav.notes', label: 'Go to Notes', scope: 'Navigation', description: 'Open Notes', binding: 'alt+shift+n' },
@@ -179,7 +182,6 @@ export const shortcuts: readonly ShortcutDefinition[] = [
   { id: 'notes.new', label: 'New note', scope: 'Notes', description: 'Create a note in the selected folder', binding: 'n' },
   { id: 'drive.hiddenFiles', label: 'Toggle hidden files', scope: 'Drive', description: 'Show or hide dotfiles in Drive', binding: 'mod+.' },
   { id: 'drive.details', label: 'Toggle Details', scope: 'Drive', description: 'Show or hide the Drive item inspector', binding: 'i' },
-  { id: 'email.compose', label: 'Compose', scope: 'Email', description: 'Write a new message', binding: 'c' },
   { id: 'email.reply', label: 'Reply', scope: 'Email', description: 'Reply to the open conversation', binding: 'r' },
   { id: 'email.replyAll', label: 'Reply all', scope: 'Email', description: 'Reply to everyone in the open conversation', binding: 'a' },
   { id: 'email.forward', label: 'Forward', scope: 'Email', description: 'Forward the open conversation’s newest message', binding: 'f' },

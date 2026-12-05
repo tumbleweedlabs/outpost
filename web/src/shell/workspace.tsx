@@ -19,6 +19,8 @@ import { validateNext } from '../routing/next';
 import { configuredShortcuts, type ShortcutActionId } from '../shortcuts/registry';
 import { useShortcuts } from '../shortcuts/use-shortcuts';
 import { ToastHost } from '../components/ui/toast';
+import { openCompose } from '../mail/compose/store';
+import { createPillarForPath, primaryCreateAction, runRegisteredCreateHandler, useCreateRegistry } from './create-actions';
 import { pillars } from './pillars';
 import { Rail } from './rail';
 import { activePillarForPath } from './search-entries';
@@ -88,6 +90,15 @@ function WorkspaceChrome({ user }: { user: User }) {
     }
     switch (action) {
       case 'palette.open': focusHeaderSearch(null); break;
+      case 'shell.newMenu': useCreateRegistry.getState().openCreateMenu(); break;
+      case 'shell.create': {
+        const active = createPillarForPath(path);
+        if (!active) break;
+        const primary = primaryCreateAction(active);
+        if (runRegisteredCreateHandler(primary.id)) break;
+        if (primary.id === 'mail.compose') void openCompose();
+        break;
+      }
       case 'shell.cheatSheet': toggleShortcutCard(); break;
       case 'shell.toggleRail': toggleRail(); break;
       case 'shell.toggleSidebar': if (currentPillar) setSidebarOpen(!sidebarOpen); break;

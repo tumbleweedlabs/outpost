@@ -1,10 +1,11 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Outlet, useNavigate, useParams, useRouter } from '@tanstack/react-router';
 import { BookOpen, ChevronDown, ChevronLeft, LayoutTemplate, SquarePen, Trash2 } from 'lucide-react';
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { apiClient } from '../api/client';
 import { preferencesQuery } from '../api/queries';
 import { APIError, checkResponse, requireData } from '../api/result';
+import { Dialog } from '../components/ui/dialog';
 import { EmptyState } from '../components/ui/empty-state';
 import { IconButton } from '../components/ui/icon-button';
 import { Popover } from '../components/ui/popover';
@@ -14,10 +15,11 @@ import { showToast } from '../components/ui/toast';
 import { isIndexing, useListing } from '../drive/listing';
 import { canTransferTo } from '../drive/transfer';
 import { useDriveUploads } from '../drive/uploads';
+import { registerCreateHandlers, useCreateRegistry } from '../shell/create-actions';
 import { PillarBar, PillarBarLead, PillarLayout } from '../shell/pillar-frame';
 import { pillars } from '../shell/pillars';
 import { useShellState } from '../shell/state';
-import { configuredShortcuts, shortcutBinding } from '../shortcuts/registry';
+import { configuredShortcuts } from '../shortcuts/registry';
 import { useShortcuts } from '../shortcuts/use-shortcuts';
 import {
   createNoteRequest, getNoteRequest, newIdempotencyKey, toMarkdownFilename, useNoteFolderStatus,
@@ -66,6 +68,7 @@ export function NotesPage({ userID, search }: { userID: string; search: NoteSear
   const [openFolders, setOpenFolders] = useState<Record<string, boolean>>({});
   const [pickerOpen, setPickerOpen] = useState(false);
   const [templateParent, setTemplateParent] = useState<string>();
+  const [newFolderOpen, setNewFolderOpen] = useState(false);
   const draggedNote = useRef<ListedNote>(null);
 
   const foldersQuery = useNoteFolderStatus(userID);
@@ -217,13 +220,85 @@ export function NotesPage({ userID, search }: { userID: string; search: NoteSear
       fresh.current = [...fresh.current, { id: created.id, name: created.name, seen: false }];
       setFocusTitleID(created.id);
       void refresh();
-      void navigate({ to: '/notes/$noteId', params: { noteId: created.id }, search: { in: search.in } });
+      void navigate({
+        to: '/notes/$noteId',
+        params: { noteId: created.id },
+        search: { in: search.in === 'deleted' ? undefined : search.in },
+      });
     },
   });
 
+  const noteTargetParent = createParent ?? root;
+  const folderTargetParent = folderParent ?? root;
+
+  const notesCreateRef = useRef({
+    newNote: () => {},
+    newFolder: () => {},
+    today: () => {},
+    fromTemplate: () => {},
+  });
+  notesCreateRef.current = {
+    newNote: () => {
+      if (canWrite && noteTargetParent && !createNote.isPending && !indexing) {
+        createNote.mutate(noteTargetParent.id);
+      }
+    },
+    newFolder: () => {
+      if (canWrite && folderTargetParent && !indexing) setNewFolderOpen(true);
+    },
+    today: () => {
+      if ((canWrite || readOnly) && root && !today.isPending && !indexing) {
+        setPickerOpen(false);
+        today.mutate();
+      }
+    },
+    fromTemplate: () => {
+      if (canWrite && prefs.templatesFolderID && noteTargetParent && !indexing) {
+        setTemplateParent(noteTargetParent.id);
+      }
+    },
+  };
+  useEffect(() => registerCreateHandlers({
+    'notes.newNote': () => notesCreateRef.current.newNote(),
+    'notes.newFolder': () => notesCreateRef.current.newFolder(),
+    'notes.today': () => notesCreateRef.current.today(),
+    'notes.fromTemplate': () => notesCreateRef.current.fromTemplate(),
+  }), []);
+
+  useEffect(() => {
+    useCreateRegistry.getState().setPillarAvailability('notes', {
+      'notes.newNote': { disabled: !canWrite || !noteTargetParent || createNote.isPending || indexing },
+      'notes.newFolder': { disabled: !canWrite || !folderTargetParent || indexing },
+      'notes.today': { disabled: !(canWrite || readOnly) || !root || today.isPending || indexing },
+      'notes.fromTemplate': {
+        hidden: !prefs.templatesFolderID,
+        disabled: !canWrite || !noteTargetParent || indexing,
+      },
+    });
+  }, [canWrite, readOnly, root, noteTargetParent, folderTargetParent, createNote.isPending, today.isPending, indexing, prefs.templatesFolderID]);
+  useEffect(() => () => useCreateRegistry.getState().clearPillarAvailability('notes'), []);
+
+  const pendingCreate = useCreateRegistry((s) => s.pendingRequest);
+  useEffect(() => {
+    if (!pendingCreate || !foldersQuery.isSuccess) return;
+    if (pendingCreate.action === 'notes.newNote') {
+      useCreateRegistry.getState().clearPendingCreate(pendingCreate.id);
+      notesCreateRef.current.newNote();
+    } else if (pendingCreate.action === 'notes.newFolder') {
+      useCreateRegistry.getState().clearPendingCreate(pendingCreate.id);
+      notesCreateRef.current.newFolder();
+    } else if (pendingCreate.action === 'notes.today') {
+      useCreateRegistry.getState().clearPendingCreate(pendingCreate.id);
+      notesCreateRef.current.today();
+    } else if (pendingCreate.action === 'notes.fromTemplate') {
+      useCreateRegistry.getState().clearPendingCreate(pendingCreate.id);
+      notesCreateRef.current.fromTemplate();
+    }
+  }, [pendingCreate, foldersQuery.isSuccess]);
+
   useShortcuts((action) => {
     if (action === 'notes.new' && canWrite && createParent && !createNote.isPending) createNote.mutate(createParent.id);
-  }, Boolean(moving) || Boolean(templateParent), noteShortcuts);
+  }, Boolean(moving) || Boolean(templateParent) || newFolderOpen, noteShortcuts);
 
   const pin = useMutation({
     mutationFn: async (note: Pick<ListedNote, 'id' | 'pinned'>) => {
@@ -270,6 +345,8 @@ export function NotesPage({ userID, search }: { userID: string; search: NoteSear
   useEffect(() => {
     if (resumed.current || !foldersQuery.isSuccess) return;
     resumed.current = true;
+    const pending = useCreateRegistry.getState().pendingRequest;
+    if (pending && pending.action.startsWith('notes.')) return;
     if (!arrivedBare || narrow || !root) return;
     const abort = new AbortController();
     void noteToResume(userID, abort.signal).then((last) => {
@@ -519,7 +596,6 @@ export function NotesPage({ userID, search }: { userID: string; search: NoteSear
   const count = view.kind === 'all' ? totalCount : counts.get(view.folder.id) ?? 0;
   const error = today.error ?? createNote.error ?? pin.error ?? dropMove.error ?? duplicate.error ?? prefs.error;
   const settingsFooter = <SidebarSettingsLink to="/settings/notes" label="Notes settings" testID="notes-settings-link" />;
-  const newNoteShortcut = shortcutBinding('notes.new', noteShortcuts);
   const listPane = (
     <section className="notes-list-pane" aria-labelledby="notes-list-heading" data-testid="notes-list-pane">
       <PillarBar className="notes-list-header">
@@ -548,9 +624,6 @@ export function NotesPage({ userID, search }: { userID: string; search: NoteSear
           {canWrite && prefs.templatesFolderID && createParent && <IconButton icon={LayoutTemplate} label="New from template"
             onClick={() => setTemplateParent(createParent.id)} />}
           {!deletedView && <NotesViewMenu prefs={prefs} />}
-          {canWrite && createParent && <IconButton icon={SquarePen} label="New note" shortcut={newNoteShortcut} data-testid="new-note-button"
-            className="notes-new-button" disabled={createNote.isPending || indexing}
-            onClick={() => createNote.mutate(createParent.id)} />}
         </div>
       </PillarBar>
       {error && <p className="drive-error" role="alert">{error instanceof APIError ? error.message : error.message || 'The Notes change could not be saved.'}</p>}
@@ -642,6 +715,18 @@ export function NotesPage({ userID, search }: { userID: string; search: NoteSear
           )
         }
       />
+      {newFolderOpen && folderTargetParent && (
+        <NotesNewFolderDialog
+          parent={folderTargetParent}
+          close={() => setNewFolderOpen(false)}
+          onCreated={(created) => {
+            setNewFolderOpen(false);
+            void refresh();
+            setOpenFolders((previous) => ({ ...previous, [folderTargetParent.id]: true }));
+            showView(created.id);
+          }}
+        />
+      )}
       {templateParent && prefs.templatesFolderID && <NoteTemplateDialog userID={userID} folderID={prefs.templatesFolderID}
         close={() => setTemplateParent(undefined)} action={{
           kind: 'create', parentID: templateParent,
@@ -654,5 +739,62 @@ export function NotesPage({ userID, search }: { userID: string; search: NoteSear
         move={(destination, destinationName) => moveNoteWithUndo({ note: moving, destination, destinationName, after: refresh })} />}
       <Outlet />
     </PillarLayout>
+  );
+}
+
+function NotesNewFolderDialog({ parent, close, onCreated }: {
+  parent: NoteFolder;
+  close: () => void;
+  onCreated: (folder: NoteFolder) => void;
+}) {
+  const inputRef = useRef<HTMLInputElement>(null);
+  const fieldID = useId();
+  const [name, setName] = useState('');
+  const create = useMutation({
+    mutationFn: async (value: string) => requireData(await apiClient.POST('/api/v1/drive/items/folders', {
+      body: { name: value, parent_id: parent.id },
+    })),
+    onSuccess: (item) => {
+      onCreated({ id: item.id, name: item.name, path: item.path });
+    },
+  });
+
+  function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const trimmed = name.trim();
+    if (trimmed && !create.isPending) create.mutate(trimmed);
+  }
+
+  return (
+    <Dialog title="New folder" testID="notes-new-folder-dialog" variant="account"
+      initialFocus={inputRef} close={() => { if (!create.isPending) close(); }}>
+      <form className="account-form" onSubmit={submit}>
+        <div className="account-field">
+          <label htmlFor={fieldID}>Name</label>
+          <input
+            id={fieldID}
+            ref={inputRef}
+            required
+            maxLength={255}
+            autoComplete="off"
+            value={name}
+            disabled={create.isPending}
+            onChange={(event) => {
+              setName(event.currentTarget.value);
+              if (create.isError) create.reset();
+            }}
+          />
+        </div>
+        {create.isError && (
+          <p role="alert">
+            {create.error instanceof APIError ? create.error.message : 'Could not create the folder.'}
+          </p>
+        )}
+        <div className="account-actions">
+          <button type="button" className="secondary-button" disabled={create.isPending} onClick={close}>Cancel</button>
+          <button type="submit" className="primary-button" disabled={create.isPending}>Create folder</button>
+        </div>
+      </form>
+    </Dialog>
   );
 }

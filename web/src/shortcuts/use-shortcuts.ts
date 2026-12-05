@@ -35,6 +35,25 @@ export interface ShortcutRegistration<Id extends string = ShortcutActionId> {
   onAction: (action: Id) => void;
 }
 
+/**
+ * Actions allowed to run even while focus is inside an editable field.
+ * `palette.open` (Ctrl/⌘+K) and `shell.newMenu` (Ctrl+Alt+N / ⌘⌥N) work from anywhere.
+ */
+const editingAllowedActions: ReadonlySet<string> = new Set(['palette.open', 'shell.newMenu']);
+
+/**
+ * Returns true when a global keydown event must be ignored by the shortcut
+ * coordinator, including whenever `AltGraph` is active so European/Polish
+ * keyboards (such as AltGr+N -> ń) keep typing accented letters unobstructed.
+ */
+export function shouldIgnoreShortcutKeyEvent(
+  event: Pick<KeyboardEvent, 'defaultPrevented' | 'isComposing' | 'repeat'> & {
+    getModifierState?: (key: string) => boolean;
+  },
+): boolean {
+  return Boolean(event.defaultPrevented || event.isComposing || event.repeat || event.getModifierState?.('AltGraph'));
+}
+
 export function createShortcutCoordinator<Id extends string = ShortcutActionId>() {
   const registrations = new Set<ShortcutRegistration<Id>>();
   let handlers = new Map<Id, (action: Id) => void>();
@@ -86,7 +105,7 @@ export function createShortcutCoordinator<Id extends string = ShortcutActionId>(
       if (editing) matcher.reset();
       const match = matcher.press(strokes, now);
       if (!match) return false;
-      if (editing && (!('action' in match) || match.action !== 'palette.open')) {
+      if (editing && (!('action' in match) || !editingAllowedActions.has(match.action))) {
         matcher.reset();
         return false;
       }
@@ -114,7 +133,7 @@ let activeShortcutGuard: ShortcutGuard | null = null;
 let nextOrder = 0;
 
 function onGlobalKeyDown(event: KeyboardEvent) {
-  if (event.defaultPrevented || event.isComposing || event.repeat || event.getModifierState('AltGraph')) return;
+  if (shouldIgnoreShortcutKeyEvent(event)) return;
   if (event.key === 'Alt') refreshKeyboardLayout();
   if (['Control', 'Meta', 'Alt', 'Shift'].includes(event.key)) return;
   if (document.querySelector('.dialog[data-open], dialog[open]')) {
