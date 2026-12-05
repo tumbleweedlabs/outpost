@@ -9,15 +9,16 @@ import { Standalone } from '../account/standalone';
 import { instanceQuery, profileQuery } from '../api/queries';
 import { useAppearance } from '../appearance/use-appearance';
 import { MailPage } from '../mail/mail-page';
-import { validateMailSearch, type MailPhoneScreen } from '../mail/search';
-import { DriveBrowser, type DriveRouteView } from '../drive/browser';
-import type { DriveSearchParams, DriveSearchSort } from '../drive/search';
+import type { MailPhoneScreen } from '../mail/search';
+import { mailSearchAdapter } from '../mail/search-adapter';
+import { DriveBrowser } from '../drive/browser';
+import { driveSearchAdapter } from '../drive/search-adapter';
 import { NotesPage } from '../notes/notes-page';
+import { notesSearchAdapter } from '../notes/search-adapter';
 import { CalendarPage } from '../calendar/agenda';
-import { validateCalendarSearch } from '../calendar/dates';
+import { calendarSearchAdapter } from '../calendar/search-adapter';
 import { ContactsPage } from '../contacts/contacts-page';
-import { validateContactSearch } from '../contacts/search';
-import { validateNoteSearch } from '../notes/search';
+import { contactsSearchAdapter } from '../contacts/search-adapter';
 import { pillars } from '../shell/pillars';
 import { AdminAudit } from '../admin/audit';
 import { AdminBackups } from '../admin/backups';
@@ -94,7 +95,7 @@ const home = createRoute({
 const mail = createRoute({
   getParentRoute: () => workspace,
   path: '/mail',
-  validateSearch: validateMailSearch,
+  validateSearch: mailSearchAdapter.validateSearch,
   component: function MailRoute() {
     const navigate = mail.useNavigate();
     const router = useRouter();
@@ -118,7 +119,7 @@ const mail = createRoute({
 const calendar = createRoute({
   getParentRoute: () => workspace,
   path: '/calendar',
-  validateSearch: validateCalendarSearch,
+  validateSearch: calendarSearchAdapter.validateSearch,
   component: () => {
     const navigate = calendar.useNavigate();
     return <CalendarPage pillar={pillars.find((pillar) => pillar.path === '/calendar')!}
@@ -130,7 +131,7 @@ const calendar = createRoute({
 const contacts = createRoute({
   getParentRoute: () => workspace,
   path: '/contacts',
-  validateSearch: validateContactSearch,
+  validateSearch: contactsSearchAdapter.validateSearch,
   component: () => {
     const navigate = contacts.useNavigate();
     const { contact, q, books } = contacts.useSearch();
@@ -151,7 +152,7 @@ const contacts = createRoute({
 const notes = createRoute({
   getParentRoute: () => workspace,
   path: '/notes',
-  validateSearch: validateNoteSearch,
+  validateSearch: notesSearchAdapter.validateSearch,
   component: () => <NotesPage userID={notes.useRouteContext().user.id} search={notes.useSearch()} />,
 });
 
@@ -171,38 +172,10 @@ const noteDetail = createRoute({
   component: () => null,
 });
 
-type DriveRouteParams = DriveSearchParams & { folder?: string; view?: DriveRouteView; file?: string; preview?: string; select?: string };
-const validDriveSearchSorts = new Set<DriveSearchSort>(['relevance', 'newest', 'oldest', 'name', 'size']);
-
 const drive = createRoute({
   getParentRoute: () => workspace,
   path: '/drive',
-  validateSearch: (search: Record<string, unknown>): DriveRouteParams => {
-    const out: DriveRouteParams = {};
-    if (typeof search.folder === 'string' && search.folder) {
-      out.folder = search.folder;
-    }
-    if (typeof search.file === 'string' && search.file) {
-      return { ...out, file: search.file };
-    }
-    if (search.hidden === true || search.hidden === 'true') out.hidden = true;
-    if (typeof search.preview === 'string' && search.preview) {
-      return { ...out, preview: search.preview };
-    }
-    if (!out.folder && (search.view === 'recent' || search.view === 'starred' || search.view === 'trash' || search.view === 'shared')) {
-      out.view = search.view;
-    }
-    // A search result's path opens its folder with that item selected.
-    if (typeof search.select === 'string' && search.select && !out.view) out.select = search.select;
-    if (typeof search.q === 'string' && search.q.trim()) out.q = search.q;
-    if (typeof search.type === 'string' && search.type.trim()) out.type = search.type.trim();
-    if (search.scope === 'trash' && out.view !== 'trash') out.scope = 'trash';
-    if (search.scope === 'folder' && out.folder) out.scope = 'folder';
-    if (typeof search.sort === 'string' && validDriveSearchSorts.has(search.sort as DriveSearchSort)) {
-      out.sort = search.sort as DriveSearchSort;
-    }
-    return out;
-  },
+  validateSearch: driveSearchAdapter.validateSearch,
   component: () => {
     const { folder, view, file, preview, select, q, type, scope, hidden, sort } = drive.useSearch();
     return (

@@ -44,13 +44,17 @@ export function toMarkdownFilename(rawTitle: string): string {
   return trimmed + '.md';
 }
 
+export async function getNoteFoldersRequest(signal?: AbortSignal): Promise<components['schemas']['NoteFolderList']> {
+  return requireData(await apiClient.GET('/api/v1/notes/folders', { signal }));
+}
+
 export function useNoteFolderStatus(userID: string, enabled = true) {
   return useQuery<components["schemas"]["NoteFolderList"]>({
     queryKey: ['notes', userID, 'folders'],
     enabled,
     retry: (failureCount, error) => !isIndexing(error) && failureCount < 1,
     refetchInterval: (query) => (isIndexing(query.state.error) ? 1000 : false),
-    queryFn: async ({ signal }) => requireData(await apiClient.GET('/api/v1/notes/folders', { signal })),
+    queryFn: ({ signal }) => getNoteFoldersRequest(signal),
   });
 }
 
