@@ -21,16 +21,17 @@ import { useShortcuts } from '../shortcuts/use-shortcuts';
 import { ToastHost } from '../components/ui/toast';
 import { openCompose } from '../mail/compose/store';
 import { createPillarForPath, primaryCreateAction, runRegisteredCreateHandler, useCreateRegistry } from './create-actions';
-import { clearAllDraftsForUser, setUnloadGuardSuppressed, useCrossPillarUnloadGuard } from './drafts';
+import { clearAllDraftsForUser, useCrossPillarUnloadGuard } from './drafts';
+import { flushHeldDeletes } from './held-deletes';
 import { pillars } from './pillars';
 import { Rail } from './rail';
 import { activePillarForPath } from './search-entries';
 import { ShellShortcutActions, ShellShortcuts, ShellToday } from './shortcut-actions';
 import { ShortcutCard } from './shortcut-card';
 import { useShellState } from './state';
+import { setUnloadGuardSuppressed } from './unload-guard';
 import { WorkspaceHeader } from './workspace-header';
 import type { components } from '../api/schema';
-import { sendPendingDeletes } from '../calendar/pending-deletes';
 
 type User = components['schemas']['UserProfileResponse'];
 
@@ -79,10 +80,14 @@ function WorkspaceChrome({ user }: { user: User }) {
     document.title = mailTabTitle(page + ' | Outpost', titleUnreadCount);
   }, [currentPillar, path, titleUnreadCount]);
   useCrossPillarUnloadGuard(user.id);
-  useEffect(() => () => {
-    setShortcutCardOpen(false);
-    useMailShellSlots.getState().resetMailShellSlots();
-    clearAllDraftsForUser(user.id);
+  useEffect(() => {
+    setUnloadGuardSuppressed(false);
+    return () => {
+      setUnloadGuardSuppressed(false);
+      setShortcutCardOpen(false);
+      useMailShellSlots.getState().resetMailShellSlots();
+      clearAllDraftsForUser(user.id);
+    };
   }, [setShortcutCardOpen, user.id]);
 
   const onAction = useCallback((action: ShortcutActionId) => {
@@ -121,8 +126,8 @@ function WorkspaceChrome({ user }: { user: User }) {
   const signOutForm = useRef<HTMLFormElement>(null);
   const signOut = useMutation({
     mutationFn: async () => {
-      // Calendar deletes waiting on Undo go now, while the session can send them.
-      await sendPendingDeletes();
+      // Held deletes waiting on Undo across Pillars go now, while the session can send them.
+      await flushHeldDeletes();
       const instance = await queryClient.ensureQueryData(instanceQuery);
       if (instance.oidc.available) {
         // A browser form follows the provider's logout redirect as a navigation.
