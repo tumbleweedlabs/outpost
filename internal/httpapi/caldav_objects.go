@@ -29,10 +29,7 @@ func davEventSegment(id string, name sql.NullString) string {
 func davMemberSegment(name string) string { return url.PathEscape(name) }
 
 func davEventName(id string, name sql.NullString) string {
-	if name.Valid {
-		return name.String
-	}
-	return id + ".ics"
+	return calendar.DAVEventName(id, name)
 }
 
 func (d calDAVRequest) readEvent(w http.ResponseWriter, r *http.Request) error {
@@ -110,19 +107,23 @@ func (d calDAVRequest) writeEvent(w http.ResponseWriter, r *http.Request) error 
 		if status := davPreconditionStatus(r, tag, true, ifMatch); status != 0 {
 			return davFailure{status: status}
 		}
+		calSvc, err := requireCalendarService(d.deps)
+		if err != nil {
+			return err
+		}
 		if r.Method == http.MethodDelete {
-			return deleteCalendarEventTx(ctx, d.deps, q, current)
+			return calSvc.DeleteEventTx(ctx, q, calendar.OriginDAV(), current)
 		}
 		if payloadErr != nil {
 			return payloadErr
 		}
 		if created {
-			row, err = d.createEvent(ctx, q, cal.ID, payload)
+			row, err = d.createEvent(ctx, q, calSvc, cal.ID, payload)
 		} else {
 			if current.Uid != payload.UID {
 				return calDAVError(http.StatusForbidden, "no-uid-conflict")
 			}
-			row, err = replaceCalendarEventTx(ctx, d.deps, q, current, cal.ID, payload)
+			row, err = calSvc.ReplaceEventTx(ctx, q, calendar.OriginDAV(), current, cal.ID, payload)
 		}
 		return err
 	})
@@ -155,7 +156,7 @@ func (d calDAVRequest) authorizeWrite(ctx context.Context, q *sqlcgen.Queries) e
 	return nil
 }
 
-func (d calDAVRequest) createEvent(ctx context.Context, q *sqlcgen.Queries, calendarID string, payload calendar.Payload) (sqlcgen.CalendarEvent, error) {
+func (d calDAVRequest) createEvent(ctx context.Context, q *sqlcgen.Queries, calSvc *calendar.Service, calendarID string, payload calendar.Payload) (sqlcgen.CalendarEvent, error) {
 	other, err := q.GetDAVEventUIDConflict(ctx, sqlcgen.GetDAVEventUIDConflictParams{
 		WorkspaceID: d.caller.workspaceID, CalendarID: calendarID, Uid: payload.UID,
 	})
@@ -170,7 +171,7 @@ func (d calDAVRequest) createEvent(ctx context.Context, q *sqlcgen.Queries, cale
 	if err != nil {
 		return sqlcgen.CalendarEvent{}, err
 	}
-	return createCalendarEventTx(ctx, d.deps, q, d.caller.workspaceID, calendarID, eventID, d.target.name, payload)
+	return calSvc.InsertEventTx(ctx, q, calendar.OriginDAV(), d.caller.workspaceID, calendarID, eventID, d.target.name, payload)
 }
 
 func readDAVEvent(w http.ResponseWriter, r *http.Request) (calendar.Payload, error) {

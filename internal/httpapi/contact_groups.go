@@ -174,6 +174,10 @@ func registerContactGroups(api huma.API, deps Dependencies) {
 }
 
 func insertContactGroupCard(ctx context.Context, deps Dependencies, q *sqlcgen.Queries, workspace, bookID, groupID, davName, card string, projected contacts.GroupCard) (sqlcgen.ContactGroup, error) {
+	return insertContactGroupCardWithPush(ctx, deps, q, workspace, bookID, groupID, davName, card, projected, true)
+}
+
+func insertContactGroupCardWithPush(ctx context.Context, deps Dependencies, q *sqlcgen.Queries, workspace, bookID, groupID, davName, card string, projected contacts.GroupCard, push bool) (sqlcgen.ContactGroup, error) {
 	row, err := q.CreateContactGroup(ctx, sqlcgen.CreateContactGroupParams{
 		ID: groupID, WorkspaceID: workspace, AddressBookID: bookID,
 		Uid: projected.UID, Name: projected.Name, Card: card, DavName: sql.NullString{String: davName, Valid: davName != ""},
@@ -184,8 +188,10 @@ func insertContactGroupCard(ctx context.Context, deps Dependencies, q *sqlcgen.Q
 	if err := updateGroupMembers(ctx, q, row.ID, projected.MemberUIDs, nil); err != nil {
 		return row, err
 	}
-	if err := noteCardPut(ctx, deps, q, groupCard(row)); err != nil {
-		return row, err
+	if push {
+		if err := noteCardPut(ctx, deps, q, groupCard(row)); err != nil {
+			return row, err
+		}
 	}
 	return row, recordContactGroup(ctx, deps, q, row, wsync.OpUpsert, projected.MemberUIDs)
 }
@@ -272,8 +278,14 @@ func mutateContactGroup(ctx context.Context, deps Dependencies, in ChangeContact
 
 // deleteContactGroupRow removes a group card and keeps its member Contacts.
 func deleteContactGroupRow(ctx context.Context, deps Dependencies, q *sqlcgen.Queries, row sqlcgen.ContactGroup) error {
-	if err := noteCardDelete(ctx, deps, q, groupCard(row)); err != nil {
-		return err
+	return deleteContactGroupRowWithPush(ctx, deps, q, row, true)
+}
+
+func deleteContactGroupRowWithPush(ctx context.Context, deps Dependencies, q *sqlcgen.Queries, row sqlcgen.ContactGroup, push bool) error {
+	if push {
+		if err := noteCardDelete(ctx, deps, q, groupCard(row)); err != nil {
+			return err
+		}
 	}
 	if err := q.DeleteContactGroup(ctx, sqlcgen.DeleteContactGroupParams{WorkspaceID: row.WorkspaceID, ID: row.ID}); err != nil {
 		return err
@@ -448,6 +460,10 @@ func updateContactGroup(ctx context.Context, deps Dependencies, q *sqlcgen.Queri
 }
 
 func persistContactGroupUpdate(ctx context.Context, deps Dependencies, q *sqlcgen.Queries, current sqlcgen.ContactGroup, name, card string, add, remove []string) (sqlcgen.ContactGroup, error) {
+	return persistContactGroupUpdateWithPush(ctx, deps, q, current, name, card, add, remove, true)
+}
+
+func persistContactGroupUpdateWithPush(ctx context.Context, deps Dependencies, q *sqlcgen.Queries, current sqlcgen.ContactGroup, name, card string, add, remove []string, push bool) (sqlcgen.ContactGroup, error) {
 	row, err := q.UpdateContactGroup(ctx, sqlcgen.UpdateContactGroupParams{
 		WorkspaceID: current.WorkspaceID, ID: current.ID, Name: name, Card: card,
 	})
@@ -465,8 +481,10 @@ func persistContactGroupUpdate(ctx context.Context, deps Dependencies, q *sqlcge
 		}
 		affected = slices.Concat(projected.MemberUIDs, remove)
 	}
-	if err := noteCardPut(ctx, deps, q, groupCard(row)); err != nil {
-		return row, err
+	if push {
+		if err := noteCardPut(ctx, deps, q, groupCard(row)); err != nil {
+			return row, err
+		}
 	}
 	return row, recordContactGroup(ctx, deps, q, row, wsync.OpUpsert, affected)
 }

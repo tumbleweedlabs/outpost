@@ -3,17 +3,11 @@ package httpapi
 import (
 	"context"
 	"net/http"
-	"time"
 
 	"github.com/danielgtaylor/huma/v2"
 
-	"github.com/tumbleweedlabs/outpost/internal/calendar"
-	"github.com/tumbleweedlabs/outpost/internal/db/sqlcgen"
-	"github.com/tumbleweedlabs/outpost/internal/id"
 	"github.com/tumbleweedlabs/outpost/internal/pagination"
 )
-
-const occurrenceSourceBatch = 16
 
 type calendarOccurrenceInput struct {
 	CalendarPageInput
@@ -32,81 +26,30 @@ func registerCalendarOccurrences(api huma.API, deps Dependencies) {
 		CacheControl string `header:"Cache-Control"`
 		Body         CalendarOccurrencePage
 	}, error) {
-		store, p, err := calendarStore(ctx, deps)
+		svc, p, err := calendarService(ctx, deps)
 		if err != nil {
 			return nil, err
 		}
-		window, err := calendar.NewOccurrenceWindow(in.Start, in.End, in.Timezone)
-		if err != nil {
-			return nil, NewProblem(422, "invalid_calendar_range", err.Error())
-		}
-		cursor, err := readCalendarCursor(in.After, id.PrefixEvent)
-		if err != nil {
-			return nil, err
-		}
-		rows, err := store.Queries().ListCalendarOccurrenceSources(ctx, sqlcgen.ListCalendarOccurrenceSourcesParams{
-			WorkspaceID: p.WorkspaceID, AfterID: cursor.ID,
-			ResumeSeries: cursor.ID != "" && cursor.Timestamp != "end",
-			// The indexed projection may be UTC, a floating wall time, or a
-			// legacy end. The exact overlap test uses canonical data and the
-			// viewer zone below.
-			LatestStart: window.End.AddDate(0, 0, 2).Format(time.DateOnly),
-			EarliestEnd: window.Start.AddDate(0, 0, -2).Format(time.DateOnly),
-			PageSize:    occurrenceSourceBatch + 1,
-		})
+		page, err := svc.ListOccurrences(ctx, p.WorkspaceID, in.Start, in.End, in.Timezone, in.After, in.Limit)
 		if err != nil {
 			return nil, calendarError(ctx, deps, err)
 		}
-		page, err := projectOccurrencePage(ctx, window, rows, cursor, in.Limit)
-		if err != nil {
-			return nil, calendarError(ctx, deps, err)
+		items := make([]CalendarEventResource, 0, len(page.Items))
+		for _, item := range page.Items {
+			items = append(items, eventSummaryResource(item))
 		}
 		return &struct {
 			CacheControl string `header:"Cache-Control"`
 			Body         CalendarOccurrencePage
-		}{privateCalendar, page}, nil
+		}{privateCalendar, CalendarOccurrencePage{
+			Page: pagination.Page[CalendarEventResource]{
+				Items:      items,
+				NextCursor: page.NextCursor,
+				HasMore:    page.HasMore,
+			},
+			Incomplete: page.Incomplete,
+		}}, nil
 	})
-}
-
-func projectOccurrencePage(ctx context.Context, window calendar.OccurrenceWindow, rows []sqlcgen.CalendarEvent, cursor pagination.Cursor, limit int) (CalendarOccurrencePage, error) {
-	page := CalendarOccurrencePage{Page: pagination.Page[CalendarEventResource]{Items: make([]CalendarEventResource, 0, limit)}}
-	position := cursor
-	for i, row := range rows {
-		if i == occurrenceSourceBatch || len(page.Items) == limit {
-			page.HasMore = true
-			break
-		}
-		expansion, err := calendar.ExpandOccurrences(ctx, row.Ical, window)
-		if err != nil && ctx.Err() != nil {
-			return page, ctx.Err()
-		}
-		page.Incomplete = page.Incomplete || err != nil || expansion.Incomplete
-		position = pagination.Cursor{ID: row.ID, Timestamp: "end"}
-		for _, occurrence := range expansion.Occurrences {
-			if row.ID == cursor.ID && occurrence.RecurrenceID <= cursor.Timestamp {
-				continue
-			}
-			if len(page.Items) == limit {
-				page.HasMore = true
-				return occurrencePageCursor(page, position)
-			}
-			page.Items = append(page.Items, calendarOccurrenceResource(row, occurrence))
-			position.Timestamp = occurrence.RecurrenceID
-		}
-		position.Timestamp = "end"
-	}
-	return occurrencePageCursor(page, position)
-}
-
-func occurrencePageCursor(page CalendarOccurrencePage, position pagination.Cursor) (CalendarOccurrencePage, error) {
-	if page.HasMore {
-		encoded, err := pagination.EncodeCursor(position)
-		if err != nil {
-			return page, err
-		}
-		page.NextCursor = &encoded
-	}
-	return page, nil
 }
 
 func registerCalendarOccurrenceLookup(api huma.API, deps Dependencies) {
@@ -121,38 +64,14 @@ func registerCalendarOccurrenceLookup(api huma.API, deps Dependencies) {
 	}
 	op := calendarOperation("getCalendarOccurrence", http.MethodGet, eventsPath+"/{id}/occurrence", "Read a specific event occurrence")
 	huma.Register(api, op, func(ctx context.Context, in *input) (*output, error) {
-		store, p, err := calendarStore(ctx, deps)
+		svc, p, err := calendarService(ctx, deps)
 		if err != nil {
 			return nil, err
 		}
-		row, err := store.Queries().GetCalendarEvent(ctx, sqlcgen.GetCalendarEventParams{WorkspaceID: p.WorkspaceID, ID: in.ID})
+		item, err := svc.GetOccurrence(ctx, p.WorkspaceID, in.ID, in.Date, in.RecurrenceID)
 		if err != nil {
 			return nil, calendarError(ctx, deps, err)
 		}
-		date, err := time.Parse(time.DateOnly, in.Date)
-		if err != nil || date.Year() < 1 {
-			return nil, NewProblem(422, "invalid_calendar_range", "Supply the date of the occurrence as YYYY-MM-DD.")
-		}
-		occurrence, found, err := calendar.FindOccurrence(ctx, row.Ical, date, in.RecurrenceID)
-		if err != nil {
-			return nil, calendarError(ctx, deps, err)
-		}
-		if !found {
-			return nil, NewProblem(404, "not_found", "Calendar occurrence not found.")
-		}
-		return &output{privateCalendar, calendarOccurrenceResource(row, occurrence)}, nil
+		return &output{privateCalendar, eventSummaryResource(item)}, nil
 	})
-}
-
-func calendarOccurrenceResource(row sqlcgen.CalendarEvent, occurrence calendar.Occurrence) CalendarEventResource {
-	item := CalendarEventResource{
-		ID: row.ID, CalendarID: row.CalendarID, Summary: occurrence.Summary,
-		Start: occurrence.Start, StartZone: occurrence.StartZone, End: occurrence.End, EndZone: occurrence.EndZone,
-		Recurring: row.Recurring, EditableStart: row.EditableStart,
-		ETag: calendarETag(row.ID, row.Version), RecurrenceID: occurrence.RecurrenceID,
-	}
-	if occurrence.RecurrenceID != "" {
-		item.OccurrenceDetails = &occurrence.Details
-	}
-	return item
 }
