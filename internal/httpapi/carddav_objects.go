@@ -142,7 +142,7 @@ func readDAVCard(w http.ResponseWriter, r *http.Request) (contacts.ImportEntry, 
 func davGroupCard(card string) (contacts.GroupCard, error) {
 	projected, err := contacts.ParseGroupCard(card)
 	if err == nil {
-		projected.Name, err = validateGroupName(projected.Name)
+		projected.Name, err = contacts.ValidateGroupName(projected.Name)
 	}
 	if err != nil {
 		return projected, cardDAVError(http.StatusForbidden, "valid-address-data")
@@ -151,7 +151,7 @@ func davGroupCard(card string) (contacts.GroupCard, error) {
 }
 
 func (d cardDAVRequest) uidConflict(ctx context.Context, q *sqlcgen.Queries, book sqlcgen.AddressBook, uid string) error {
-	person, group, err := addressObjectWithUID(ctx, q, d.caller.workspaceID, book.ID, uid)
+	person, group, err := contacts.AddressObjectByUIDTx(ctx, q, d.caller.workspaceID, book.ID, uid)
 	if err != nil {
 		return err
 	}
@@ -167,6 +167,10 @@ func (d cardDAVRequest) uidConflict(ctx context.Context, q *sqlcgen.Queries, boo
 // person card in a synced Address Book takes that book's vCard version, as a
 // Contact created in the browser does. It returns the stored card.
 func (d cardDAVRequest) createCard(ctx context.Context, q *sqlcgen.Queries, book sqlcgen.AddressBook, entry contacts.ImportEntry) (etag, stored string, err error) {
+	svc, err := requireContactsService(d.deps)
+	if err != nil {
+		return "", "", err
+	}
 	if err := d.uidConflict(ctx, q, book, entry.UID); err != nil {
 		return "", "", err
 	}
@@ -179,20 +183,24 @@ func (d cardDAVRequest) createCard(ctx context.Context, q *sqlcgen.Queries, book
 		if err != nil {
 			return "", "", err
 		}
-		row, err := insertContactGroupCard(ctx, d.deps, q, d.caller.workspaceID, book.ID, groupID, d.target.name, entry.Card, projected)
-		return contactGroupETag(row.ID, row.Version), row.Card, err
+		row, err := svc.InsertContactGroupTx(ctx, q, contacts.OriginDAV(), d.caller.workspaceID, book.ID, groupID, d.target.name, entry.Card, projected)
+		return contacts.GroupETag(row.ID, row.Version), row.Card, err
 	}
 	contactID, err := id.New(id.PrefixContact)
 	if err != nil {
 		return "", "", err
 	}
-	row, err := insertContactCard(ctx, d.deps, q, d.caller.workspaceID, book.ID, contactID, entry.UID, d.target.name, entry.Card)
-	return contactETag(row), row.Card, err
+	row, err := svc.InsertContactTx(ctx, q, contacts.OriginDAV(), d.caller.workspaceID, book.ID, contactID, entry.UID, d.target.name, entry.Card)
+	return contacts.ContactETag(row.ID, row.Version), row.Card, err
 }
 
 // replaceCard keeps the card's identity. A Contact stays a Contact and a
 // Contact Group stays a Contact Group.
 func (d cardDAVRequest) replaceCard(ctx context.Context, q *sqlcgen.Queries, current davAddressObject, entry contacts.ImportEntry) (etag, stored string, err error) {
+	svc, err := requireContactsService(d.deps)
+	if err != nil {
+		return "", "", err
+	}
 	if current.uid() != entry.UID {
 		return "", "", cardDAVError(http.StatusForbidden, "no-uid-conflict", dav.TextProperty("href", d.target.href))
 	}
@@ -200,8 +208,8 @@ func (d cardDAVRequest) replaceCard(ctx context.Context, q *sqlcgen.Queries, cur
 		return "", "", cardDAVError(http.StatusForbidden, "valid-address-data")
 	}
 	if !entry.Group {
-		row, err := replaceContactCard(ctx, d.deps, q, current.contact, entry.Card)
-		return contactETag(row), row.Card, err
+		row, err := svc.ReplaceContactTx(ctx, q, contacts.OriginDAV(), current.contact, entry.Card)
+		return contacts.ContactETag(row.ID, row.Version), row.Card, err
 	}
 	if entry.Card == current.group.Card {
 		return current.etag(), current.group.Card, nil
@@ -214,16 +222,20 @@ func (d cardDAVRequest) replaceCard(ctx context.Context, q *sqlcgen.Queries, cur
 	if err != nil {
 		return "", "", err
 	}
-	row, err := persistContactGroupUpdate(ctx, d.deps, q, current.group, after.Name, entry.Card,
-		memberDifference(after.MemberUIDs, before.MemberUIDs), memberDifference(before.MemberUIDs, after.MemberUIDs))
-	return contactGroupETag(row.ID, row.Version), row.Card, err
+	row, err := svc.UpdateContactGroupTx(ctx, q, contacts.OriginDAV(), current.group, after.Name, entry.Card,
+		contacts.MemberDifference(after.MemberUIDs, before.MemberUIDs), contacts.MemberDifference(before.MemberUIDs, after.MemberUIDs))
+	return contacts.GroupETag(row.ID, row.Version), row.Card, err
 }
 
 // Deleting a Contact also removes it from its Contact Groups, as in the
 // browser. Deleting a Contact Group keeps its member Contacts.
 func (d cardDAVRequest) deleteCard(ctx context.Context, q *sqlcgen.Queries, current davAddressObject) error {
-	if current.isGroup() {
-		return deleteContactGroupRow(ctx, d.deps, q, current.group)
+	svc, err := requireContactsService(d.deps)
+	if err != nil {
+		return err
 	}
-	return deleteContact(ctx, d.deps, q, current.contact)
+	if current.isGroup() {
+		return svc.DeleteContactGroupTx(ctx, q, contacts.OriginDAV(), current.group)
+	}
+	return svc.DeleteContactTx(ctx, q, contacts.OriginDAV(), current.contact)
 }

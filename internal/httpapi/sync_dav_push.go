@@ -739,16 +739,11 @@ func davAccountReadOnly(readOnly, grantReadOnly bool) bool {
 // step with the provider's permissions and the User's switches.
 func applyDAVAccess(ctx context.Context, deps Dependencies, q *sqlcgen.Queries, collection sqlcgen.DavCollection, connectionReadOnly bool) error {
 	if collection.AddressBookID.Valid {
-		book, err := q.SetAddressBookReadOnly(ctx, sqlcgen.SetAddressBookReadOnlyParams{
-			WorkspaceID: collection.WorkspaceID, ID: collection.AddressBookID.String, ReadOnly: davReadOnly(collection, connectionReadOnly),
-		})
-		if errors.Is(err, sql.ErrNoRows) {
-			return nil // Unchanged.
-		}
+		svc, err := requireContactsService(deps)
 		if err != nil {
 			return err
 		}
-		return recordAddressBook(ctx, deps, q, book.WorkspaceID, book.ID, wsync.OpUpsert)
+		return svc.SetAddressBookReadOnlyTx(ctx, q, contacts.OriginProviderMirror(), collection.WorkspaceID, collection.AddressBookID.String, davReadOnly(collection, connectionReadOnly))
 	}
 	if !collection.CalendarID.Valid {
 		return nil
