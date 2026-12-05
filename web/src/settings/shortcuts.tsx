@@ -6,8 +6,9 @@ import { preferencesQuery } from '../api/queries';
 import { ConfirmDialog } from '../components/ui/confirm-dialog';
 import { KeyChips, keyChipText } from '../components/ui/key-chips';
 import { showToast } from '../components/ui/toast';
+import { keyboardLayout, refreshKeyboardLayout } from '../shortcuts/keyboard-layout';
 import {
-  configuredShortcuts, keyboardStroke, parseBinding, shortcuts, shortcutScopes, validateBindings,
+  configuredShortcuts, parseBinding, recordedKeyboardStroke, shortcuts, shortcutScopes, validateBindings,
   type ShortcutActionId, type ShortcutDefinition, type ShortcutScope,
 } from '../shortcuts/registry';
 import { savePreferences } from './save-preferences';
@@ -25,7 +26,7 @@ const groupNames: Record<ShortcutScope, string> = {
   Contacts: 'Contacts',
 };
 
-/** How long the recorder waits for the second key of a sequence such as G then E. */
+/** How long the recorder waits for the second key of a sequence such as Q then N. */
 const sequenceWait = 1200;
 const modifierKeys = new Set(['Control', 'Meta', 'Alt', 'Shift', 'AltGraph', 'CapsLock', 'Fn', 'OS']);
 
@@ -33,9 +34,12 @@ function isApple() {
   return /Mac|iPhone|iPad/u.test(navigator.platform);
 }
 
-/** A recorded key press in the registry's syntax, with Ctrl (or ⌘ on a Mac) written as mod. */
+/**
+ * A recorded key press in the registry's syntax, with Ctrl (or ⌘ on a Mac) written as mod.
+ * With Alt held it names the key itself, not the character Alt made of it (Î for Option+Shift+D).
+ */
 function recordedStroke(event: ReactKeyboardEvent) {
-  const stroke = keyboardStroke(event.nativeEvent);
+  const stroke = recordedKeyboardStroke(event.nativeEvent, keyboardLayout());
   const mod = isApple() ? 'meta+' : 'ctrl+';
   return stroke.startsWith(mod) ? 'mod+' + stroke.slice(mod.length) : stroke;
 }
@@ -169,6 +173,7 @@ export function ShortcutSettings({ userID }: { userID: string }) {
                       if (saving) return;
                       window.clearTimeout(timer.current);
                       setErrors((all) => ({ ...all, [entry.id]: undefined }));
+                      if (!listening) refreshKeyboardLayout();
                       setRecording(listening ? undefined : { id: entry.id });
                     }}
                     onBlur={() => { if (listening) stopRecording(); }}

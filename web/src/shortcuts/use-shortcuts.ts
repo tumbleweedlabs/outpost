@@ -1,9 +1,10 @@
 import { useLocation } from '@tanstack/react-router';
 import { useEffect, useRef, useState } from 'react';
+import { keyboardLayout, refreshKeyboardLayout } from './keyboard-layout';
 import {
   createShortcutMatcher,
   isScopeActive,
-  keyboardStroke,
+  keyboardStrokes,
   pillarScopeForPath,
   type PillarShortcutScope,
   type ShortcutActionId,
@@ -70,9 +71,10 @@ export function createShortcutCoordinator<Id extends string = ShortcutActionId>(
     reset() {
       matcher.reset();
     },
-    dispatch(stroke: string, now: number, editing: boolean, beforeAction?: () => void): boolean {
+    /** `strokes` is one key press: a stroke, or what `keyboardStrokes()` returned for it. */
+    dispatch(strokes: string | readonly string[], now: number, editing: boolean, beforeAction?: () => void): boolean {
       if (editing) matcher.reset();
-      const match = matcher.press(stroke, now);
+      const match = matcher.press(strokes, now);
       if (!match) return false;
       if (editing && (!('action' in match) || match.action !== 'palette.open')) {
         matcher.reset();
@@ -90,18 +92,19 @@ let nextOrder = 0;
 
 function onGlobalKeyDown(event: KeyboardEvent) {
   if (event.defaultPrevented || event.isComposing || event.repeat || event.getModifierState('AltGraph')) return;
+  if (event.key === 'Alt') refreshKeyboardLayout();
   if (['Control', 'Meta', 'Alt', 'Shift'].includes(event.key)) return;
   if (document.querySelector('.dialog[data-open], dialog[open]')) {
     globalCoordinator.reset();
     return;
   }
-  const stroke = keyboardStroke(event);
+  const strokes = keyboardStrokes(event, keyboardLayout());
   const editing = isEditingTarget(event.composedPath()[0]);
   if (editing && !event.ctrlKey && !event.metaKey) {
     globalCoordinator.reset();
     return;
   }
-  globalCoordinator.dispatch(stroke, performance.now(), editing, () => event.preventDefault());
+  globalCoordinator.dispatch(strokes, performance.now(), editing, () => event.preventDefault());
 }
 
 function resetGlobalCoordinator() {
@@ -109,6 +112,7 @@ function resetGlobalCoordinator() {
 }
 
 function attachGlobalListeners() {
+  refreshKeyboardLayout();
   window.addEventListener('keydown', onGlobalKeyDown);
   window.addEventListener('blur', resetGlobalCoordinator);
   document.addEventListener('focusin', resetGlobalCoordinator);
