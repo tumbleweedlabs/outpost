@@ -714,3 +714,70 @@ export function totp(secret: string, step: number) {
   const offset = digest.readUInt8(digest.length - 1) & 15;
   return ((digest.readUInt32BE(offset) & 0x7fff_ffff) % 1_000_000).toString().padStart(6, '0');
 }
+
+export type SearchPillarName = 'mail' | 'drive' | 'notes' | 'calendar' | 'contacts';
+
+const searchPillarLabels: Record<SearchPillarName, string> = {
+  mail: 'Email',
+  drive: 'Drive',
+  notes: 'Notes',
+  calendar: 'Calendar',
+  contacts: 'Contacts',
+};
+
+/**
+ * Runs a full Pillar search through the persistent Workspace Header search bar
+ * and returns the header search input locator for follow-up refinement or clearing.
+ *
+ * Works on desktop and phone viewports, both when starting a new search (scopes
+ * via the dropdown's one-click Pillar chip, fills the query, and presses Enter on
+ * the default "See all in [Pillar]" row) and when already refining live full
+ * results in that Pillar (updates the header bar directly without needing Enter).
+ */
+export async function searchIn(
+  page: Page,
+  pillar: SearchPillarName,
+  query: string,
+): Promise<Locator> {
+  const input = page.getByTestId('header-search-input');
+  const trigger = page.getByTestId('header-search-trigger');
+  const scopeChip = page.getByTestId('header-search-scope');
+  const expectedScope = `In: ${searchPillarLabels[pillar]}`;
+
+  await expect(page.getByTestId('header-search')).toBeVisible();
+  if (!(await input.isVisible())) {
+    await trigger.click();
+    await expect(input).toBeVisible();
+  }
+
+  const currentUrl = new URL(page.url());
+  const alreadyOnPillar = currentUrl.pathname === '/' + pillar || currentUrl.pathname.startsWith('/' + pillar + '/');
+  const alreadyRefining = alreadyOnPillar
+    && Boolean(currentUrl.searchParams.get('q'))
+    && (await scopeChip.isVisible())
+    && ((await scopeChip.textContent())?.includes(expectedScope) ?? false);
+
+  if (alreadyRefining) {
+    await input.fill(query);
+    return input;
+  }
+
+  const dropdown = page.getByTestId('header-search-dropdown');
+  if (!(await dropdown.isVisible())) {
+    await input.click();
+    await expect(dropdown).toBeVisible();
+  }
+  const chip = dropdown.getByTestId(`header-search-scope-${pillar}`);
+  await expect(chip).toBeVisible();
+  if ((await chip.getAttribute('aria-pressed')) !== 'true') {
+    await chip.click();
+  }
+  await expect(scopeChip).toContainText(expectedScope);
+  await input.fill(query);
+  if (query.trim() !== '') {
+    await expect(dropdown.getByTestId(`header-search-see-all-${pillar}`)).toBeVisible();
+    await input.press('Enter');
+    await expect(dropdown).toHaveCount(0);
+  }
+  return input;
+}

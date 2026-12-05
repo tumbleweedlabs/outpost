@@ -8,7 +8,6 @@ import {
   Mail,
   Paperclip,
   RefreshCw,
-  Search,
   SquarePen,
   Star,
 } from 'lucide-react';
@@ -46,11 +45,9 @@ import { IconButton } from '../components/ui/icon-button';
 import {
   MailActiveFilters,
   MailFilterButton,
-  MailSearchBox,
   MailSearchResults,
   isFilterOnlyQuery,
   mailListScope,
-  splitMailQuery,
   useMailSearch,
   type MailPhoneScreen,
   type MailSearchLink,
@@ -214,9 +211,6 @@ export function MailPage({
 
   // Below 768px Mail shows one screen at a time: mailboxes, list, message.
   const phone = useStackedViewport();
-  // The search opens over the list header: on a phone from its button, on a
-  // wider screen when the field takes focus. It stays open while it holds a query.
-  const [searchOpen, setSearchOpen] = useState(() => filter.trim() !== '');
   // null until the User picks a view, so Mail opens on the default one.
   const [pickedSelection, setSelection] = useState<MailSelection | null>(() => restored?.selection ?? null);
   const [selectedMessageID, setSelectedMessageID] = useState<string | null>(() => restored?.selectedMessageID ?? null);
@@ -329,7 +323,6 @@ export function MailPage({
   const filterOnly = isFilterOnlyQuery(filter);
   const listScope = filterOnly ? mailListScope(selection, accounts) : null;
   const filtersOnList = listScope !== null;
-  const searchText = splitMailQuery(filter).text.trim();
   const search = useMailSearch(userID, listScope ? `${filter} ${listScope}` : filter);
   const searchRows = useMemo(
     () => search.hits.map((hit) => ({ ...messageRow(hit), folderRole: hit.folder_role || undefined })),
@@ -782,7 +775,6 @@ export function MailPage({
   const showMultipleAccounts = accounts.length > 1;
   const activeAccount = activeMessage ? accountsByID.get(activeMessage.account_id) : undefined;
   const isReading = selectedSummary !== null;
-  const searchBox = <MailSearchBox value={filter} onChange={setFilter} />;
 
   // Each phone screen over the list is a history entry, so the header arrow,
   // the browser's Back and the back gesture all return to the list as it was.
@@ -1012,11 +1004,11 @@ export function MailPage({
             </div>
           </>
         ) : outboxOpen && !search.active ? (
-          <OutboxView userID={userID} search={searchBox} mailboxes={mailboxesButton} lead={<PillarBarLead hideOnPhone />} />
+          <OutboxView userID={userID} mailboxes={mailboxesButton} lead={<PillarBarLead hideOnPhone />} />
         ) : scheduledOpen ? (
-          <ScheduledView userID={userID} accounts={accounts} zone={zone} search={searchBox} mailboxes={mailboxesButton} lead={<PillarBarLead hideOnPhone />} />
+          <ScheduledView userID={userID} accounts={accounts} zone={zone} mailboxes={mailboxesButton} lead={<PillarBarLead hideOnPhone />} />
         ) : draftsOpen ? (
-          <DraftsView userID={userID} accounts={accounts} title={headingLabel} search={searchBox} mailboxes={mailboxesButton}
+          <DraftsView userID={userID} accounts={accounts} title={headingLabel} mailboxes={mailboxesButton}
             lead={<PillarBarLead hideOnPhone />}
             accountID={selection.kind === 'folder' ? folders.find((f) => f.id === selection.id)?.account_id : undefined} />
         ) : (
@@ -1054,18 +1046,6 @@ export function MailPage({
                   <PillarBar
                     className="mail-list-header"
                     replaced={selecting}
-                    data-searching={searchOpen || searchText !== '' ? '' : undefined}
-                    onFocus={(event) => {
-                      if (event.target.id === 'pillar-filter') setSearchOpen(true);
-                    }}
-                    onBlur={(event) => {
-                      // On a wider screen an empty search folds away once focus
-                      // leaves the header and its Filter menu.
-                      const next = event.relatedTarget;
-                      if (phone || searchText !== '') return;
-                      if (next instanceof Node && (event.currentTarget.contains(next) || (next instanceof Element && next.closest('.mail-filter-popover')))) return;
-                      setSearchOpen(false);
-                    }}
                   >
                     {!readerSolePane && !selecting && <PillarBarLead hideOnPhone />}
                     {mailboxesButton}
@@ -1081,26 +1061,6 @@ export function MailPage({
                         <span className="mail-list-count">{headingUnread}<span className="sr-only"> unread</span></span>
                       )}
                     </div>
-                    {searchBox}
-                    <button
-                      type="button"
-                      className="mail-search-cancel"
-                      onClick={() => {
-                        setFilter('');
-                        setSearchOpen(false);
-                      }}
-                    >
-                      Cancel
-                    </button>
-                    <IconButton
-                      icon={Search}
-                      label="Search mail"
-                      className="mail-search-open"
-                      onClick={() => {
-                        setSearchOpen(true);
-                        requestAnimationFrame(() => document.getElementById('pillar-filter')?.focus());
-                      }}
-                    />
                     <MailFilterButton value={filter} onChange={setFilter} />
                     <MailLayoutPicker
                       prefs={readingLayout}

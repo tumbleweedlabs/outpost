@@ -1,34 +1,6 @@
 @reference "../styles.css";
 
 @layer components.mail {
-  /* "Search mail" at the top of the message list, with Filter beside it. The browser's own clear button is hidden: ours is the one. */
-  .mail-search {
-    @apply min-w-0 flex-1;
-  }
-
-  .mail-search-field {
-    @apply min-h-8 gap-1.5 px-2;
-  }
-
-  .mail-search-field input {
-    @apply min-w-0 py-1 text-sm;
-  }
-
-  .mail-search-field input::-webkit-search-cancel-button {
-    appearance: none;
-    display: none;
-  }
-
-  .mail-search-clear {
-    @apply grid size-6 flex-none place-items-center rounded;
-    color: var(--text-muted);
-  }
-
-  .mail-search-clear:hover {
-    color: var(--text-primary);
-    background: var(--selection-bg);
-  }
-
   /* On while a filter is in use: tinted, with a dot at its corner. */
   .mail-filter-trigger {
     position: relative;
