@@ -13,23 +13,14 @@
       grid-template-columns: minmax(0, 1fr);
     }
 
-    .notes-workspace {
-      grid-template-columns: minmax(15rem, 20rem) minmax(0, 1fr);
-      grid-template-rows: minmax(0, 1fr);
-    }
-
-    .notes-list-pane {
-      border-inline-end: 1px solid var(--border-hairline);
-    }
-
     .notes-list-nav {
       overflow-y: auto;
       overscroll-behavior: contain;
     }
   }
 
+  /* The list and editor share the SplitPane grid (components/ui/split-pane.css). */
   .notes-workspace {
-    display: grid;
     min-block-size: 0;
     min-inline-size: 0;
   }
@@ -69,12 +60,8 @@
 
   /* A phone shows one screen at a time: the folders, the list, or the note. */
   @media (width < 768px) {
-    .notes-workspace {
-      grid-template-columns: minmax(0, 1fr);
-    }
-
-    .notes-workspace[data-phone-screen="note"] > .notes-list-pane,
-    .notes-workspace:not([data-phone-screen="note"]) > .notes-empty-surface {
+    .notes-workspace[data-phone-screen="note"] > .split-pane-primary,
+    .notes-workspace:not([data-phone-screen="note"]) > .split-pane-secondary {
       display: none;
     }
 
@@ -85,7 +72,7 @@
 
     /* The page scrolls the note, and the header stays at the top of what is
        visible, keyboard open or not. */
-    .notes-workspace[data-phone-screen="note"] > .notes-editor-surface {
+    .notes-workspace[data-phone-screen="note"] .notes-editor-surface {
       overflow: visible;
       border-inline-start: 0;
     }
@@ -745,11 +732,10 @@
 
   /* In Notes the editor is the page itself, not a card inside it; so is the
      empty state shown before a note opens. */
-  .notes-workspace > :is(.notes-editor-surface, .notes-empty-surface) {
+  .notes-workspace :is(.notes-editor-surface, .notes-empty-surface) {
     margin: 0;
     border-radius: 0;
     box-shadow: none;
-    border-inline-start: 1px solid var(--border-hairline);
   }
 
   .notes-drive-bar {
