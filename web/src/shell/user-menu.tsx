@@ -34,7 +34,7 @@ export function UserMenu({ user, path, shortcuts, signingOut, signOut }: HeaderS
     <Menu side="bottom" align="end" sideOffset={6} trigger={
       <MenuTrigger ref={trigger} className="user-menu-trigger" aria-label="User menu" title="User menu"
         data-testid="profile-menu" data-active={inSettings || inAdmin || undefined}>
-        <UserAvatar name={name} />
+        <UserAvatar name={name} photoETag={user.photo_etag} />
       </MenuTrigger>
     }>
       <div className="menu-account" data-testid="user-menu-account"><strong>{name}</strong><span>{user.email}</span></div>

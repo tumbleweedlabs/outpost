@@ -145,12 +145,13 @@ func assertQuietSync(t *testing.T, out string) {
 
 // TestInteropVdirsyncerCalDAV checks Outpost's CalDAV server with vdirsyncer:
 // discovery, the first download, changes in both directions and a quiet
-// repeat sync.
+// repeat sync. It syncs the Calendar a new Workspace starts with, which is the
+// only collection vdirsyncer finds.
 func TestInteropVdirsyncerCalDAV(t *testing.T) {
 	t.Parallel()
 	f := newIsolationFixture(t)
 	api := twoWayFixture{davConnectFixture: davConnectFixture{isolationFixture: f}}
-	cal := createCalendarHTTP(t, f)
+	cal, _ := requireStartingCollections(t, f.ti, f.aliceCookie)
 	made := createCalendarEventHTTP(t, f, map[string]string{"calendar_id": cal.ID, "icalendar": scopedCalendarFixture(
 		"UID:outpost-made@example.test", "DTSTART;VALUE=DATE:20270401", "SUMMARY:Made in Outpost",
 	)}, "")
@@ -196,12 +197,13 @@ func TestInteropVdirsyncerCalDAV(t *testing.T) {
 }
 
 // TestInteropVdirsyncerCardDAV checks Outpost's CardDAV server with
-// vdirsyncer in both directions.
+// vdirsyncer in both directions, on the Address Book a new Workspace starts
+// with.
 func TestInteropVdirsyncerCardDAV(t *testing.T) {
 	t.Parallel()
 	f := newIsolationFixture(t)
 	api := cardTwoWayFixture{twoWayFixture: twoWayFixture{davConnectFixture: davConnectFixture{isolationFixture: f}}}
-	book := createAddressBookFor(t, f, f.aliceCookie, "Friends")
+	_, book := requireStartingCollections(t, f.ti, f.aliceCookie)
 	ada := api.create(t, book.ID, "Ada")
 	v := newVdirsyncer(t, f, "carddav", ".vcf")
 	v.sync(t)

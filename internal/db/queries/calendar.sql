@@ -2,6 +2,13 @@
 INSERT INTO calendars (id, workspace_id, slug, name, color) VALUES (?, ?, ?, ?, ?)
 ON CONFLICT (workspace_id, slug) DO NOTHING RETURNING *;
 
+-- The Calendar a new Workspace starts with. It names only the columns the
+-- table was created with; the rest take their defaults: the first palette
+-- colour, writable, shown and offered to CalDAV.
+-- name: ProvisionDefaultCalendar :one
+INSERT INTO calendars (id, workspace_id, slug, name) VALUES (?, ?, 'calendar', 'Calendar')
+RETURNING version;
+
 -- name: ListCalendarColors :many
 SELECT color FROM calendars WHERE workspace_id = ?;
 

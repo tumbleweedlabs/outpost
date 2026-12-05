@@ -76,16 +76,16 @@ func TestContactGroupLifecycle(t *testing.T) {
 			ETag         string
 		}
 	}](t, body)
-	if len(changes.Items) != 4 {
-		t.Fatalf("expected one Address Book and three Group changes: %s", body)
+	if len(changes.Items) != 5 {
+		t.Fatalf("expected the starting Address Book, one new Address Book and three Group changes: %s", body)
 	}
 	for i, op := range []string{"upsert", "upsert", "delete"} {
-		change := changes.Items[i+1]
+		change := changes.Items[i+2]
 		if change.ResourceID != group.ID || change.ResourceType != "contact_group" || change.ParentID != book.ID || change.Op != op {
 			t.Fatalf("unexpected Group change: %+v", change)
 		}
 	}
-	if changes.Items[2].ETag != renamed.ETag {
+	if changes.Items[3].ETag != renamed.ETag {
 		t.Fatalf("rename delta did not report current Group ETag: %s", body)
 	}
 }

@@ -2,6 +2,12 @@
 INSERT INTO address_books (id, workspace_id, name, slug) VALUES (?, ?, ?, ?)
 ON CONFLICT (workspace_id, slug) DO NOTHING RETURNING *;
 
+-- The Address Book a new Workspace starts with. It names only the columns
+-- the table was created with; the rest take their defaults: writable and
+-- offered to CardDAV.
+-- name: ProvisionDefaultAddressBook :exec
+INSERT INTO address_books (id, workspace_id, slug, name) VALUES (?, ?, 'contacts', 'Contacts');
+
 -- name: GetAddressBook :one
 SELECT * FROM address_books WHERE workspace_id = ? AND id = ?;
 
