@@ -1,15 +1,25 @@
 import { useInfiniteQuery, type InfiniteData, type QueryKey } from '@tanstack/react-query';
-import { Link } from '@tanstack/react-router';
-import { Folder, ListFilter } from 'lucide-react';
-import { Fragment, useEffect, useState, type ReactNode } from 'react';
+import { Link, useNavigate } from '@tanstack/react-router';
+import { Folder, ListFilter, X } from 'lucide-react';
+import { Fragment, useEffect, useMemo, useState, type ReactNode } from 'react';
 import { apiClient } from '../api/client';
 import { APIError, requireData } from '../api/result';
 import type { components, operations } from '../api/schema';
 import { Menu as BaseMenu } from '@base-ui/react/menu';
 import { IconButton } from '../components/ui/icon-button';
 import { Menu, MenuTrigger } from '../components/ui/menu';
+import {
+  formatOperatorChipLabel,
+  hasCanonicalOperator,
+  parseQueryOperators,
+  removeCanonicalOperator,
+  removeOperatorToken,
+  toggleOperatorToken,
+} from '../shell/search-operators';
+import type { DriveRouteView } from './browser';
 import { DriveEntryCheckbox, DriveEntryContextMenu, driveEntrySelectionProps, DriveRowMenu, type DriveEntrySelection } from './entries';
 import { isIndexing } from './listing';
+import { useDriveUploads } from './uploads';
 import { folderPath, formatSize, listTime } from './views';
 import { ItemName } from './item-name';
 import { FileIcon } from './file-icon';
@@ -139,6 +149,26 @@ function HitFolderPath({ hit }: { hit: SearchHit }) {
   );
 }
 
+const driveQuickChips: readonly {
+  operator: string;
+  label: string;
+  typeValue?: string;
+  hiddenFlag?: boolean;
+  trashFlag?: boolean;
+}[] = [
+  { operator: 'type:pdf', typeValue: 'pdf', label: 'PDF' },
+  { operator: 'type:image', typeValue: 'image', label: 'Images' },
+  { operator: 'type:document', typeValue: 'document', label: 'Documents' },
+  { operator: 'type:markdown', typeValue: 'markdown', label: 'Markdown' },
+  { operator: 'type:folder', typeValue: 'folder', label: 'Folders' },
+  { operator: 'type:code', typeValue: 'code', label: 'Code' },
+  { operator: 'is:starred', label: 'Starred' },
+  { operator: 'include:hidden', hiddenFlag: true, label: 'Include hidden' },
+  { operator: 'in:trash', trashFlag: true, label: 'In Trash' },
+];
+
+const quickTypeValues = new Set(driveQuickChips.map((chip) => chip.typeValue).filter(Boolean));
+
 export function DriveSearchFilterMenu({
   params, inTrash, allowTrash, onChange, onClear,
 }: {
@@ -148,9 +178,22 @@ export function DriveSearchFilterMenu({
   onChange: (next: DriveSearchParams) => void;
   onClear: () => void;
 }) {
+  const rawQ = params.q ?? '';
+  const hasType = (value: string) => params.type === value || hasCanonicalOperator(rawQ, `type:${value}`, 'drive');
+  const hasTrash = params.scope === 'trash' || hasCanonicalOperator(rawQ, 'in:trash', 'drive');
+  const hasHidden = Boolean(params.hidden) || hasCanonicalOperator(rawQ, 'include:hidden', 'drive');
+  const anyActive = Boolean(
+    params.type
+    || params.scope === 'trash'
+    || params.hidden
+    || parseQueryOperators(rawQ, ['drive']).operators.length > 0,
+  );
+
   function toggleType(value: string) {
-    const nextType = params.type === value ? undefined : value;
-    const next: DriveSearchParams = { ...params, type: nextType };
+    const active = hasType(value);
+    const nextQ = active ? (removeCanonicalOperator(rawQ, `type:${value}`, 'drive').trim() || undefined) : params.q;
+    const nextType = active ? (params.type === value ? undefined : params.type) : value;
+    const next: DriveSearchParams = { ...params, q: nextQ, type: nextType };
     if (!isDriveSearchActive(next)) {
       onClear();
       return;
@@ -159,8 +202,12 @@ export function DriveSearchFilterMenu({
   }
 
   function toggleScope(scope: DriveSearchScope) {
-    const nextScope = params.scope === scope ? undefined : scope;
-    const next: DriveSearchParams = { ...params, scope: nextScope };
+    const active = scope === 'trash' ? hasTrash : params.scope === scope;
+    const nextQ = active && scope === 'trash'
+      ? (removeCanonicalOperator(rawQ, 'in:trash', 'drive').trim() || undefined)
+      : params.q;
+    const nextScope = active ? (params.scope === scope ? undefined : params.scope) : scope;
+    const next: DriveSearchParams = { ...params, q: nextQ, scope: nextScope };
     if (!isDriveSearchActive(next)) {
       onClear();
       return;
@@ -169,8 +216,12 @@ export function DriveSearchFilterMenu({
   }
 
   function toggleHidden() {
-    const nextHidden = params.hidden ? undefined : true;
-    const next: DriveSearchParams = { ...params, hidden: nextHidden };
+    const active = hasHidden;
+    const nextQ = active
+      ? (removeCanonicalOperator(rawQ, 'include:hidden', 'drive').trim() || undefined)
+      : params.q;
+    const nextHidden = active ? undefined : true;
+    const next: DriveSearchParams = { ...params, q: nextQ, hidden: nextHidden };
     if (!isDriveSearchActive(next)) {
       onClear();
       return;
@@ -180,14 +231,14 @@ export function DriveSearchFilterMenu({
 
   return (
     <Menu side="bottom" trigger={<MenuTrigger render={<IconButton icon={ListFilter} label="Search filters" className="drive-search-filters"
-      data-active={!!(params.type || params.scope === 'trash' || params.hidden) || undefined} />} />}>
+      data-active={anyActive || undefined} />} />}>
       {typeChips.map((chip) => (
-        <BaseMenu.CheckboxItem key={chip.value} className="menu-item drive-search-filter" checked={params.type === chip.value}
+        <BaseMenu.CheckboxItem key={chip.value} className="menu-item drive-search-filter" checked={hasType(chip.value)}
           closeOnClick onCheckedChange={() => toggleType(chip.value)}>{chip.label}</BaseMenu.CheckboxItem>
       ))}
       {allowTrash && !inTrash && <BaseMenu.CheckboxItem className="menu-item drive-search-filter"
-        checked={params.scope === 'trash'} closeOnClick onCheckedChange={() => toggleScope('trash')}>In Trash</BaseMenu.CheckboxItem>}
-      <BaseMenu.CheckboxItem className="menu-item drive-search-filter" checked={!!params.hidden}
+        checked={hasTrash} closeOnClick onCheckedChange={() => toggleScope('trash')}>In Trash</BaseMenu.CheckboxItem>}
+      <BaseMenu.CheckboxItem className="menu-item drive-search-filter" checked={hasHidden}
         closeOnClick onCheckedChange={toggleHidden}>Include hidden</BaseMenu.CheckboxItem>
     </Menu>
   );
@@ -229,6 +280,8 @@ export function useDriveSearchResults(userID: string, params: DriveSearchParams,
   const pages = query.data?.pages ?? [];
   return {
     query,
+    params,
+    inTrash,
     sort,
     hits: pages.flatMap((page) => page.items ?? []),
     totalCount: pages[0]?.total_count ?? 0,
@@ -249,7 +302,127 @@ export function DriveSearchResults({ results, selection, contextActions, renderN
   /** Where to search, when there is a current folder to narrow to. All of Drive is the default. */
   scope?: { folderLabel: string; inFolder: boolean; set: (inFolder: boolean) => void };
 }) {
-  const { query, sort, hits, totalCount } = results;
+  const { query, params, inTrash, sort, hits, totalCount } = results;
+  const navigate = useNavigate();
+  const { canDelete } = useDriveUploads();
+  const rawQ = params.q ?? '';
+
+  const updateDriveSearch = (updater: (current: DriveSearchParams) => DriveSearchParams) => {
+    void navigate({
+      to: '/drive',
+      search: (previous) => {
+        const prev = previous as Record<string, unknown>;
+        const folder = typeof prev.folder === 'string' && prev.folder ? prev.folder : undefined;
+        const view = (prev.view === 'recent' || prev.view === 'starred' || prev.view === 'trash' || prev.view === 'shared')
+          ? (prev.view as DriveRouteView)
+          : undefined;
+        const current: DriveSearchParams = {
+          q: typeof prev.q === 'string' && prev.q.trim() ? prev.q : undefined,
+          type: typeof prev.type === 'string' && prev.type.trim() ? prev.type.trim() : undefined,
+          scope: prev.scope === 'folder' || prev.scope === 'trash' ? (prev.scope as DriveSearchScope) : undefined,
+          hidden: prev.hidden === true ? true : undefined,
+          sort: (prev.sort === 'relevance' || prev.sort === 'newest' || prev.sort === 'oldest' || prev.sort === 'name' || prev.sort === 'size')
+            ? (prev.sort as DriveSearchSort)
+            : undefined,
+        };
+        const next = updater(current);
+        if (!isDriveSearchActive(next)) {
+          return { folder, view };
+        }
+        return { folder, view, ...next };
+      },
+      replace: true,
+      resetScroll: false,
+    });
+  };
+
+  const quickChips = useMemo(
+    () => driveQuickChips.filter((chip) => !chip.trashFlag || (canDelete && !inTrash)),
+    [canDelete, inTrash],
+  );
+
+  const isQuickChipActive = (chip: (typeof driveQuickChips)[number]): boolean => {
+    if (chip.typeValue) {
+      return params.type === chip.typeValue || hasCanonicalOperator(rawQ, chip.operator, 'drive');
+    }
+    if (chip.hiddenFlag) {
+      return Boolean(params.hidden) || hasCanonicalOperator(rawQ, 'include:hidden', 'drive');
+    }
+    if (chip.trashFlag) {
+      return params.scope === 'trash' || hasCanonicalOperator(rawQ, 'in:trash', 'drive');
+    }
+    return hasCanonicalOperator(rawQ, chip.operator, 'drive');
+  };
+
+  const toggleQuickChip = (chip: (typeof driveQuickChips)[number]) => {
+    updateDriveSearch((current) => {
+      const currentQ = current.q ?? '';
+      const active = chip.typeValue
+        ? (current.type === chip.typeValue || hasCanonicalOperator(currentQ, chip.operator, 'drive'))
+        : chip.hiddenFlag
+          ? (Boolean(current.hidden) || hasCanonicalOperator(currentQ, 'include:hidden', 'drive'))
+          : chip.trashFlag
+            ? (current.scope === 'trash' || hasCanonicalOperator(currentQ, 'in:trash', 'drive'))
+            : hasCanonicalOperator(currentQ, chip.operator, 'drive');
+      if (active) {
+        const cleanedQ = removeCanonicalOperator(currentQ, chip.operator, 'drive').trim() || undefined;
+        return {
+          ...current,
+          q: cleanedQ,
+          type: chip.typeValue && current.type === chip.typeValue ? undefined : current.type,
+          hidden: chip.hiddenFlag ? undefined : current.hidden,
+          scope: chip.trashFlag && current.scope === 'trash' ? undefined : current.scope,
+        };
+      }
+      const nextQ = toggleOperatorToken(currentQ, chip.operator, 'drive').trim() || undefined;
+      return {
+        ...current,
+        q: nextQ,
+        hidden: chip.hiddenFlag ? undefined : current.hidden,
+        scope: chip.trashFlag && current.scope === 'trash' ? undefined : current.scope,
+      };
+    });
+  };
+
+  // Extra removable chips for typed Drive operators not covered by the quick
+  // toggle chips (e.g. `ext:txt`, `folder:Reports`, `is:hidden`, `-type:image`,
+  // or additional types like `type:audio` / `type:video`).
+  const extraActiveChips = useMemo(() => {
+    const items: { key: string; label: string; remove: () => void }[] = [];
+    if (params.type && !quickTypeValues.has(params.type)) {
+      const label = typeChips.find((c) => c.value === params.type)?.label ?? params.type;
+      items.push({
+        key: `param-type-${params.type}`,
+        label,
+        remove: () => updateDriveSearch((current) => ({ ...current, type: undefined })),
+      });
+    }
+    const { operators } = parseQueryOperators(rawQ, ['drive']);
+    const seen = new Set<string>();
+    for (const op of operators) {
+      const coveredByQuick = !op.negated && (
+        (op.key === 'type' && quickTypeValues.has(op.canonicalValue))
+        || (op.key === 'is' && op.canonicalValue === 'starred')
+        || ((op.key === 'include' || op.key === 'in') && op.canonicalValue === 'hidden')
+        || ((op.key === 'in' || op.key === 'is' || op.key === 'include') && op.canonicalValue === 'trash' && canDelete && !inTrash)
+      );
+      if (coveredByQuick) continue;
+      const dedupeKey = `${op.negated ? '-' : ''}${op.key}:${op.canonicalValue.toLowerCase()}`;
+      if (seen.has(dedupeKey)) continue;
+      seen.add(dedupeKey);
+      const label = formatOperatorChipLabel(op, 'drive');
+      items.push({
+        key: `${dedupeKey}-${op.start}`,
+        label,
+        remove: () => updateDriveSearch((current) => ({
+          ...current,
+          q: removeOperatorToken(current.q ?? '', op).trim() || undefined,
+        })),
+      });
+    }
+    return items;
+  }, [canDelete, inTrash, params.type, rawQ]);
+
   const indexing = isIndexing(query.error);
   const unavailable = query.error instanceof APIError && query.error.code === 'storage_unavailable';
   const missingScope = query.error instanceof APIError && query.error.status === 404;
@@ -370,6 +543,36 @@ export function DriveSearchResults({ results, selection, contextActions, renderN
             </select>
           </label>
         </div>
+      </div>
+
+      <div className="drive-search-chips" role="group" aria-label="Drive search filters" data-testid="drive-search-chips">
+        {quickChips.map((chip) => {
+          const active = isQuickChipActive(chip);
+          return (
+            <button
+              key={chip.operator}
+              type="button"
+              className="drive-chip"
+              aria-pressed={active}
+              onClick={() => toggleQuickChip(chip)}
+            >
+              {chip.label}
+            </button>
+          );
+        })}
+        {extraActiveChips.map((chip) => (
+          <button
+            key={chip.key}
+            type="button"
+            className="drive-chip"
+            aria-pressed="true"
+            aria-label={`Remove filter: ${chip.label}`}
+            onClick={chip.remove}
+          >
+            <bdi>{chip.label}</bdi>
+            <X size={12} strokeWidth={1.75} aria-hidden="true" />
+          </button>
+        ))}
       </div>
 
       {query.isPending && <p>Searching Drive…</p>}
