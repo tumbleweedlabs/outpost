@@ -51,13 +51,30 @@ export type AddToTasksQuickAddExtra = Pick<
   'dueDate' | 'dueTime' | 'extraChips' | 'createExtras'
 >;
 
+export interface TaskSurfaceNotice {
+  message: string;
+  detail?: string;
+  undo?: () => void;
+}
+
 export interface AddToTasksControllerOptions {
   /** Extension slot for #602's "Shows" lead-time chip & follow payload on Calendar events/birthdays. */
   extraQuickAdd?: AddToTasksQuickAddExtra | (() => AddToTasksQuickAddExtra | undefined);
   /** Runs before focusing the floating Task List (e.g. closing an open lightbox or popover). */
   onBeforeNewTask?: () => void;
+  /** Runs before opening the "Add to a task…" picker (e.g. closing a phone Sheet or Popover). */
+  onBeforeExistingPicker?: () => void;
   /** Runs after a link is appended to an existing task. */
   onLinked?: (task: Task) => void;
+  /**
+   * Optional surface-local notice handler (used inside modal `<dialog>` top-layer
+   * surfaces such as DriveLightbox where `ToastHost` sits behind the backdrop).
+   */
+  onNotice?: (notice: TaskSurfaceNotice) => void;
+}
+
+export function isTaskPickerSearchSettled(query: string, debouncedQuery: string): boolean {
+  return query.trim() === debouncedQuery;
 }
 
 export interface AddToTasksMenuProps extends AddToTasksControllerOptions {
@@ -261,23 +278,29 @@ export function buildTaskPickerEmptyState(params: {
 
 export interface AddToExistingTaskDialogProps {
   userID: string;
-  target: AddToTasksTarget;
+  target: AddToTasksTarget | null;
   open: boolean;
+  returnFocusTo?: HTMLElement | null;
   onClose: () => void;
   onLinked?: (task: Task) => void;
+  onNotice?: (notice: TaskSurfaceNotice) => void;
 }
 
 export function AddToExistingTaskDialog({
   userID,
   target,
   open,
+  returnFocusTo,
   onClose,
   onLinked,
+  onNotice,
 }: AddToExistingTaskDialogProps) {
   const queryClient = useQueryClient();
   const dialogRef = useRef<HTMLDialogElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const pressedOutsideRef = useRef(false);
+  const wasOpenRef = useRef(false);
+  const returnFocusRef = useRef<HTMLElement | null>(null);
   const headingID = useId();
   const listboxID = useId();
 
@@ -291,13 +314,19 @@ export function AddToExistingTaskDialog({
   const [linkingID, setLinkingID] = useState<string | null>(null);
 
   useEffect(() => {
-    if (!open) {
+    if (open) {
+      returnFocusRef.current =
+        returnFocusTo ??
+        (document.activeElement instanceof HTMLElement && document.activeElement !== document.body
+          ? document.activeElement
+          : null);
+    } else {
       setQuery('');
       setDebouncedQuery('');
       setActiveIndex(0);
       setLinkingID(null);
     }
-  }, [open]);
+  }, [open, returnFocusTo]);
 
   useEffect(() => {
     const trimmed = query.trim();
@@ -313,36 +342,58 @@ export function AddToExistingTaskDialog({
     const dialog = dialogRef.current;
     if (!dialog) return;
     if (open && !dialog.open) {
+      wasOpenRef.current = true;
       dialog.showModal();
       requestAnimationFrame(() => inputRef.current?.focus());
-    } else if (!open && dialog.open) {
-      dialog.close();
+    } else if (!open) {
+      if (dialog.open) {
+        dialog.close();
+      }
+      if (wasOpenRef.current) {
+        wasOpenRef.current = false;
+        const restoreTarget = returnFocusRef.current;
+        returnFocusRef.current = null;
+        if (restoreTarget && restoreTarget.isConnected) {
+          requestAnimationFrame(() => {
+            if (restoreTarget.isConnected && (!document.activeElement || document.activeElement === document.body)) {
+              restoreTarget.focus();
+            }
+          });
+        }
+      }
     }
   }, [open]);
 
-  const linkedQuery = useLinkedTasks(userID, target.kind, target.id, { enabled: open });
-  const todayQuery = useTasksList(userID, 'today', { enabled: open });
-  const boardQuery = useTasksList(userID, 'board', { enabled: open });
+  const effectiveTarget = target;
+  const linkedQuery = useLinkedTasks(userID, effectiveTarget?.kind ?? 'note', effectiveTarget?.id, {
+    enabled: open && Boolean(effectiveTarget),
+  });
+  const todayQuery = useTasksList(userID, 'today', { enabled: open && Boolean(effectiveTarget) });
+  const boardQuery = useTasksList(userID, 'board', { enabled: open && Boolean(effectiveTarget) });
+
+  const trimmedQuery = query.trim();
+  const searchSettled = isTaskPickerSearchSettled(query, debouncedQuery);
 
   const searchQuery = useQuery({
     queryKey: ['tasks', userID, 'add-to-task-search', debouncedQuery, timezone],
-    enabled: open && debouncedQuery.length > 0,
+    enabled: open && Boolean(effectiveTarget) && debouncedQuery.length > 0,
     staleTime: 5_000,
     queryFn: ({ signal }) => searchTasksRequest({ q: debouncedQuery, timezone, limit: 20 }, signal),
   });
 
   const linkedTaskIDs = useMemo(() => {
     const set = new Set<string>();
+    if (!effectiveTarget) return set;
     for (const task of linkedQuery.data ?? []) {
       const hasDirectLink = (task.links ?? []).some(
-        (l) => l.kind === target.kind && l.target_id === target.id,
+        (l) => l.kind === effectiveTarget.kind && l.target_id === effectiveTarget.id,
       );
-      if (hasDirectLink || target.kind !== 'contact') {
+      if (hasDirectLink || effectiveTarget.kind !== 'contact') {
         set.add(task.id);
       }
     }
     return set;
-  }, [linkedQuery.data, target.id, target.kind]);
+  }, [effectiveTarget, linkedQuery.data]);
 
   const emptyState = useMemo(
     () =>
@@ -357,14 +408,19 @@ export function AddToExistingTaskDialog({
   );
 
   const searchCandidates = useMemo<TaskPickerCandidate[]>(() => {
-    if (!debouncedQuery) return [];
+    if (!debouncedQuery || !searchSettled) return [];
     const hits = searchQuery.data?.items ?? [];
     return hits
       .filter((hit) => !hit.archived_at && !hit.deleted_at)
       .map((hit) => hitToCandidate(hit, linkedTaskIDs));
-  }, [debouncedQuery, linkedTaskIDs, searchQuery.data?.items]);
+  }, [debouncedQuery, linkedTaskIDs, searchQuery.data?.items, searchSettled]);
+
+  const isLoading =
+    !searchSettled ||
+    (trimmedQuery.length > 0 ? searchQuery.isPending : todayQuery.isPending && boardQuery.isPending);
 
   const sections = useMemo(() => {
+    if (!searchSettled) return [];
     if (debouncedQuery) {
       return searchCandidates.length > 0
         ? [{ id: 'results', label: 'Matching tasks', items: searchCandidates }]
@@ -381,7 +437,7 @@ export function AddToExistingTaskDialog({
       groups.push({ id: 'active', label: 'Active tasks', items: emptyState.fallback });
     }
     return groups;
-  }, [debouncedQuery, emptyState, searchCandidates]);
+  }, [debouncedQuery, emptyState, searchCandidates, searchSettled]);
 
   const flatOptions = useMemo(
     () => sections.flatMap((section) => section.items),
@@ -394,21 +450,25 @@ export function AddToExistingTaskDialog({
 
   const handleSelect = useCallback(
     async (candidate: TaskPickerCandidate) => {
-      if (linkingID || candidate.alreadyLinked) return;
+      if (!effectiveTarget || linkingID || candidate.alreadyLinked) return;
       setLinkingID(candidate.id);
       try {
         const fresh = await getTaskRequest(candidate.id, timezone);
         const { links: nextLinks, alreadyPresent } = appendTaskLink(fresh.links ?? [], {
-          kind: target.kind,
-          target_id: target.id,
+          kind: effectiveTarget.kind,
+          target_id: effectiveTarget.id,
         });
         if (alreadyPresent) {
           onClose();
-          showToast({
-            id: 'tasks-add-link',
-            message: `Already linked to ${fresh.ref}`,
-            detail: fresh.title,
-          });
+          if (onNotice) {
+            onNotice({ message: `Already linked to ${fresh.ref}`, detail: fresh.title });
+          } else {
+            showToast({
+              id: 'tasks-add-link',
+              message: `Already linked to ${fresh.ref}`,
+              detail: fresh.title,
+            });
+          }
           return;
         }
         const updated = await patchTaskRequest(fresh.id, fresh.etag, { links: nextLinks }, timezone);
@@ -416,35 +476,45 @@ export function AddToExistingTaskDialog({
         onLinked?.(updated);
         onClose();
         const addedLink =
-          (updated.links ?? []).find((l) => l.kind === target.kind && l.target_id === target.id) ??
-          { kind: target.kind, target_id: target.id };
-        showToast({
-          id: 'tasks-add-link',
-          message: `Linked to ${updated.ref}`,
-          detail: updated.title,
-          action: {
-            label: 'Undo',
-            run: () => {
-              void (async () => {
-                try {
-                  const latest = await getTaskRequest(updated.id, timezone);
-                  const revertedLinks = removeTaskLink(latest.links ?? [], {
-                    kind: addedLink.kind,
-                    target_id: addedLink.target_id,
-                  });
-                  await patchTaskRequest(latest.id, latest.etag, { links: revertedLinks }, timezone);
-                  void queryClient.invalidateQueries({ queryKey: ['tasks', userID] });
-                } catch (err) {
-                  showToast({
-                    message: 'Could not undo link',
-                    detail: err instanceof Error ? err.message : undefined,
-                    tone: 'error',
-                  });
-                }
-              })();
+          (updated.links ?? []).find(
+            (l) => l.kind === effectiveTarget.kind && l.target_id === effectiveTarget.id,
+          ) ?? { kind: effectiveTarget.kind, target_id: effectiveTarget.id };
+        const undoLink = () => {
+          void (async () => {
+            try {
+              const latest = await getTaskRequest(updated.id, timezone);
+              const revertedLinks = removeTaskLink(latest.links ?? [], {
+                kind: addedLink.kind,
+                target_id: addedLink.target_id,
+              });
+              await patchTaskRequest(latest.id, latest.etag, { links: revertedLinks }, timezone);
+              void queryClient.invalidateQueries({ queryKey: ['tasks', userID] });
+            } catch (err) {
+              showToast({
+                message: 'Could not undo link',
+                detail: err instanceof Error ? err.message : undefined,
+                tone: 'error',
+              });
+            }
+          })();
+        };
+        if (onNotice) {
+          onNotice({
+            message: `Linked to ${updated.ref}`,
+            detail: updated.title,
+            undo: undoLink,
+          });
+        } else {
+          showToast({
+            id: 'tasks-add-link',
+            message: `Linked to ${updated.ref}`,
+            detail: updated.title,
+            action: {
+              label: 'Undo',
+              run: undoLink,
             },
-          },
-        });
+          });
+        }
       } catch (err) {
         showToast({
           message: 'Could not link to task',
@@ -455,11 +525,10 @@ export function AddToExistingTaskDialog({
         setLinkingID(null);
       }
     },
-    [linkingID, onClose, onLinked, queryClient, target.id, target.kind, timezone, userID],
+    [effectiveTarget, linkingID, onClose, onLinked, onNotice, queryClient, timezone, userID],
   );
 
   const activeCandidate = flatOptions[Math.min(activeIndex, Math.max(0, flatOptions.length - 1))];
-  const isLoading = debouncedQuery ? searchQuery.isPending : todayQuery.isPending && boardQuery.isPending;
 
   const isOutside = (event: React.PointerEvent<HTMLDialogElement>, dialog: HTMLDialogElement) => {
     const r = dialog.getBoundingClientRect();
@@ -488,14 +557,16 @@ export function AddToExistingTaskDialog({
         pressedOutsideRef.current = false;
       }}
     >
-      {open && (
+      {open && effectiveTarget && (
         <>
           <header className="add-to-task-dialog-head">
             <div className="add-to-task-dialog-title-wrap">
               <h2 id={headingID}>Add to a task</h2>
               <div className="add-to-task-dialog-target">
-                <TaskLinkIcon kind={target.kind} size={12} />
-                <span title={target.title}>{target.title || defaultTargetTitle(target.kind)}</span>
+                <TaskLinkIcon kind={effectiveTarget.kind} size={12} />
+                <span title={effectiveTarget.title}>
+                  {effectiveTarget.title || defaultTargetTitle(effectiveTarget.kind)}
+                </span>
               </div>
             </div>
             <button
@@ -531,7 +602,7 @@ export function AddToExistingTaskDialog({
                   } else if (event.key === 'ArrowUp' && flatOptions.length > 0) {
                     event.preventDefault();
                     setActiveIndex((idx) => (idx - 1 + flatOptions.length) % flatOptions.length);
-                  } else if (event.key === 'Enter' && activeCandidate) {
+                  } else if (event.key === 'Enter' && searchSettled && activeCandidate) {
                     event.preventDefault();
                     void handleSelect(activeCandidate);
                   } else if (event.key === 'Escape') {
@@ -551,7 +622,7 @@ export function AddToExistingTaskDialog({
             >
               {isLoading ? (
                 <p className="add-to-task-empty" role="status">
-                  Loading tasks…
+                  {trimmedQuery.length > 0 ? 'Searching tasks…' : 'Loading tasks…'}
                 </p>
               ) : sections.length === 0 ? (
                 <p className="add-to-task-empty" role="status">
@@ -560,10 +631,19 @@ export function AddToExistingTaskDialog({
                     : 'No active tasks yet.'}
                 </p>
               ) : (
-                sections.map((section) => (
-                  <div key={section.id} data-testid={`add-to-task-group-${section.id}`}>
-                    <div className="add-to-task-group-title">{section.label}</div>
-                    <ul className="add-to-task-list">
+                sections.map((section) => {
+                  const groupHeadingID = `${listboxID}-group-${section.id}`;
+                  return (
+                    <div
+                      key={section.id}
+                      role="group"
+                      aria-labelledby={groupHeadingID}
+                      className="add-to-task-list"
+                      data-testid={`add-to-task-group-${section.id}`}
+                    >
+                      <div id={groupHeadingID} className="add-to-task-group-title" role="presentation">
+                        {section.label}
+                      </div>
                       {section.items.map((candidate) => {
                         const idx = optionCursor++;
                         const isActive = idx === Math.min(activeIndex, flatOptions.length - 1);
@@ -577,39 +657,39 @@ export function AddToExistingTaskDialog({
                         ].filter(Boolean);
 
                         return (
-                          <li key={candidate.id}>
-                            <button
-                              type="button"
-                              id={`${listboxID}-${candidate.id}`}
-                              role="option"
-                              aria-selected={isActive}
-                              aria-disabled={candidate.alreadyLinked || Boolean(linkingID) || undefined}
-                              className="add-to-task-option"
-                              data-active={isActive ? 'true' : undefined}
-                              data-done={candidate.done ? 'true' : undefined}
-                              data-testid={`add-to-task-option-${candidate.ref}`}
-                              onMouseEnter={() => setActiveIndex(idx)}
-                              onClick={() => void handleSelect(candidate)}
-                            >
-                              <span className="add-to-task-option-ref">{candidate.ref}</span>
-                              <span className="add-to-task-option-main">
-                                <span className="add-to-task-option-title">{candidate.title}</span>
-                                {subParts.length > 0 && (
-                                  <span className="add-to-task-option-sub">{subParts.join(' · ')}</span>
-                                )}
-                              </span>
-                              {candidate.alreadyLinked ? (
-                                <span className="add-to-task-option-badge">Linked</span>
-                              ) : isBusy ? (
-                                <span className="add-to-task-option-badge">Linking…</span>
-                              ) : null}
-                            </button>
-                          </li>
+                          <button
+                            key={candidate.id}
+                            type="button"
+                            id={`${listboxID}-${candidate.id}`}
+                            role="option"
+                            tabIndex={-1}
+                            aria-selected={isActive}
+                            aria-disabled={candidate.alreadyLinked || Boolean(linkingID) || undefined}
+                            className="add-to-task-option"
+                            data-active={isActive ? 'true' : undefined}
+                            data-done={candidate.done ? 'true' : undefined}
+                            data-testid={`add-to-task-option-${candidate.ref}`}
+                            onMouseEnter={() => setActiveIndex(idx)}
+                            onClick={() => void handleSelect(candidate)}
+                          >
+                            <span className="add-to-task-option-ref">{candidate.ref}</span>
+                            <span className="add-to-task-option-main">
+                              <span className="add-to-task-option-title">{candidate.title}</span>
+                              {subParts.length > 0 && (
+                                <span className="add-to-task-option-sub">{subParts.join(' · ')}</span>
+                              )}
+                            </span>
+                            {candidate.alreadyLinked ? (
+                              <span className="add-to-task-option-badge">Linked</span>
+                            ) : isBusy ? (
+                              <span className="add-to-task-option-badge">Linking…</span>
+                            ) : null}
+                          </button>
                         );
                       })}
-                    </ul>
-                  </div>
-                ))
+                    </div>
+                  );
+                })
               )}
             </div>
           </div>
@@ -622,22 +702,49 @@ export function AddToExistingTaskDialog({
 interface AddToTaskPickerStoreState {
   target: AddToTasksTarget | null;
   onLinked?: (task: Task) => void;
-  open: (target: AddToTasksTarget, onLinked?: (task: Task) => void) => void;
+  onNotice?: (notice: TaskSurfaceNotice) => void;
+  returnFocusTo?: HTMLElement | null;
+  open: (
+    target: AddToTasksTarget,
+    options?: {
+      onLinked?: (task: Task) => void;
+      onNotice?: (notice: TaskSurfaceNotice) => void;
+      returnFocusTo?: HTMLElement | null;
+    },
+  ) => void;
   close: () => void;
 }
 
 const useAddToTaskPickerStore = create<AddToTaskPickerStoreState>((set) => ({
   target: null,
   onLinked: undefined,
-  open: (target, onLinked) => set({ target, onLinked }),
-  close: () => set({ target: null, onLinked: undefined }),
+  onNotice: undefined,
+  returnFocusTo: null,
+  open: (target, options) =>
+    set({
+      target,
+      onLinked: options?.onLinked,
+      onNotice: options?.onNotice,
+      returnFocusTo: options?.returnFocusTo ?? null,
+    }),
+  close: () =>
+    set({
+      target: null,
+      onLinked: undefined,
+      onNotice: undefined,
+      returnFocusTo: null,
+    }),
 }));
 
 export function openAddToExistingTaskPicker(
   target: AddToTasksTarget,
-  onLinked?: (task: Task) => void,
+  options?: {
+    onLinked?: (task: Task) => void;
+    onNotice?: (notice: TaskSurfaceNotice) => void;
+    returnFocusTo?: HTMLElement | null;
+  },
 ): void {
-  useAddToTaskPickerStore.getState().open(target, onLinked);
+  useAddToTaskPickerStore.getState().open(target, options);
 }
 
 export function closeAddToExistingTaskPicker(): void {
@@ -647,21 +754,25 @@ export function closeAddToExistingTaskPicker(): void {
 /**
  * Shell-level host for the "Add to a task…" modal picker so it stays mounted in
  * the top layer even when triggered from inside a Popover or context menu that
- * dismisses on outside clicks.
+ * dismisses on outside clicks. Keeping the dialog element mounted lets
+ * `dialog.close()` run cleanly and restore focus on dismissal.
  */
 export function AddToTaskPickerHost({ userID }: { userID: string }) {
   const target = useAddToTaskPickerStore((s) => s.target);
   const onLinked = useAddToTaskPickerStore((s) => s.onLinked);
+  const onNotice = useAddToTaskPickerStore((s) => s.onNotice);
+  const returnFocusTo = useAddToTaskPickerStore((s) => s.returnFocusTo);
   const close = useAddToTaskPickerStore((s) => s.close);
 
-  if (!target) return null;
   return (
     <AddToExistingTaskDialog
       userID={userID}
       target={target}
-      open
+      open={Boolean(target)}
+      returnFocusTo={returnFocusTo}
       onClose={close}
       onLinked={onLinked}
+      onNotice={onNotice}
     />
   );
 }
@@ -675,7 +786,7 @@ export function useAddToTasksController(
   target: AddToTasksTarget | null,
   options: AddToTasksControllerOptions = {},
 ) {
-  const { extraQuickAdd, onBeforeNewTask, onLinked } = options;
+  const { extraQuickAdd, onBeforeNewTask, onBeforeExistingPicker, onLinked, onNotice } = options;
 
   const startNewTask = useCallback(
     (overrideTarget?: AddToTasksTarget) => {
@@ -689,12 +800,17 @@ export function useAddToTasksController(
   );
 
   const openExistingPicker = useCallback(
-    (overrideTarget?: AddToTasksTarget) => {
+    (overrideTarget?: AddToTasksTarget, returnFocusTo?: HTMLElement | null) => {
       const effective = overrideTarget ?? target;
       if (!effective) return;
-      openAddToExistingTaskPicker(effective, onLinked);
+      onBeforeExistingPicker?.();
+      openAddToExistingTaskPicker(effective, {
+        onLinked,
+        onNotice,
+        returnFocusTo,
+      });
     },
-    [onLinked, target],
+    [onBeforeExistingPicker, onLinked, onNotice, target],
   );
 
   return {
@@ -717,17 +833,23 @@ export function AddToTasksMenu({
   portalContainer,
   extraQuickAdd,
   onBeforeNewTask,
+  onBeforeExistingPicker,
   onLinked,
+  onNotice,
 }: AddToTasksMenuProps) {
+  const triggerRef = useRef<HTMLButtonElement>(null);
   const { startNewTask, openExistingPicker, pickerDialog } = useAddToTasksController(userID, target, {
     extraQuickAdd,
     onBeforeNewTask,
+    onBeforeExistingPicker,
     onLinked,
+    onNotice,
   });
 
   const triggerElement =
     variant === 'icon' ? (
       <IconButton
+        ref={triggerRef}
         icon={ListTodo}
         label={label}
         disabled={disabled}
@@ -736,6 +858,7 @@ export function AddToTasksMenu({
       />
     ) : variant === 'compact' ? (
       <button
+        ref={triggerRef}
         type="button"
         disabled={disabled}
         className={className ? `add-to-tasks-trigger-compact ${className}` : 'add-to-tasks-trigger-compact'}
@@ -746,6 +869,7 @@ export function AddToTasksMenu({
       </button>
     ) : variant === 'contact-action' ? (
       <button
+        ref={triggerRef}
         type="button"
         disabled={disabled}
         className={className ? `contact-quick-action ${className}` : 'contact-quick-action'}
@@ -756,6 +880,7 @@ export function AddToTasksMenu({
       </button>
     ) : (
       <button
+        ref={triggerRef}
         type="button"
         disabled={disabled}
         className={className ? `secondary-button add-to-tasks-trigger-button ${className}` : 'secondary-button add-to-tasks-trigger-button'}
@@ -784,7 +909,7 @@ export function AddToTasksMenu({
               <BaseMenu.Item
                 className="menu-item"
                 data-testid="add-to-tasks-existing"
-                onClick={() => openExistingPicker()}
+                onClick={() => openExistingPicker(undefined, triggerRef.current)}
               >
                 <ListPlus size={15} strokeWidth={1.75} aria-hidden="true" />
                 Add to a task…

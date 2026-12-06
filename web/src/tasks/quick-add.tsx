@@ -60,7 +60,49 @@ export interface TaskQuickAddExtraChip {
   id: string;
   label: string;
   removable?: boolean;
+  /** Optional CreateTaskInput fields contributed only while this chip remains active. */
+  createExtras?: Partial<CreateTaskInput>;
+  /** Optional keys to omit from `prefill.createExtras` when this chip is removed. */
+  omitCreateExtras?: readonly (keyof CreateTaskInput)[];
+  /** Optional callback fired when the user removes this chip. */
+  onRemove?: () => void;
   render?: () => ReactNode;
+}
+
+export function resolveQuickAddCreateExtras(
+  prefill: Pick<TaskQuickAddPrefill, 'extraChips' | 'createExtras'> | null | undefined,
+  dismissedExtraChipIDs: readonly string[],
+): Partial<CreateTaskInput> | undefined {
+  if (!prefill) return undefined;
+  const dismissed = new Set(dismissedExtraChipIDs);
+  const omitted = new Set<keyof CreateTaskInput>();
+  const chipContributions: Partial<CreateTaskInput> = {};
+
+  for (const chip of prefill.extraChips ?? []) {
+    if (dismissed.has(chip.id)) {
+      for (const key of chip.omitCreateExtras ?? []) {
+        omitted.add(key);
+      }
+    } else if (chip.createExtras) {
+      Object.assign(chipContributions, chip.createExtras);
+    }
+  }
+
+  const merged: Record<string, unknown> = {};
+  if (prefill.createExtras) {
+    for (const [key, val] of Object.entries(prefill.createExtras)) {
+      if (!omitted.has(key as keyof CreateTaskInput)) {
+        merged[key] = val;
+      }
+    }
+  }
+  for (const [key, val] of Object.entries(chipContributions)) {
+    if (!omitted.has(key as keyof CreateTaskInput)) {
+      merged[key] = val;
+    }
+  }
+
+  return Object.keys(merged).length > 0 ? (merged as Partial<CreateTaskInput>) : undefined;
 }
 
 export interface TaskQuickAddPrefill {
@@ -708,6 +750,7 @@ export function TaskQuickAdd({
       );
       const effectiveDueDate = result.dueDate ?? prefilledDue?.dueDate;
       const effectiveDueTime = result.dueDate ? result.dueTime : prefilledDue?.dueTime;
+      const resolvedExtras = resolveQuickAddCreateExtras(prefill, dismissedExtraChipIDs);
       const ok = await onSubmit({
         title: cleanedTitle,
         tags: result.tags,
@@ -717,7 +760,7 @@ export function TaskQuickAdd({
         links: result.links,
         resolvedLinks,
         waitingOn,
-        createExtras: prefill?.createExtras,
+        createExtras: resolvedExtras,
         raw: value,
       });
       if (ok) {
@@ -1014,6 +1057,7 @@ export function TaskQuickAdd({
                       onMouseDown={(event) => event.preventDefault()}
                       onClick={() => {
                         setDismissedExtraChipIDs((prev) => [...prev, chip.id]);
+                        chip.onRemove?.();
                         requestAnimationFrame(() => effectiveRef.current?.focus());
                       }}
                     >

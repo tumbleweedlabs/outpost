@@ -144,6 +144,7 @@ function BirthdayPopoverButton({
                 : undefined
             }
             onBeforeNewTask={() => setOpen(false)}
+            onBeforeExistingPicker={() => setOpen(false)}
           />
         )}
       </div>

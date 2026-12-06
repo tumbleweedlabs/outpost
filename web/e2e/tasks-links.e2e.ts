@@ -688,12 +688,33 @@ test.describe('Cross-Pillar Add to Tasks & two-way linked tasks across Calendar,
     const driveDetailsLinked = page.getByTestId('drive-details-linked-tasks');
     await expect(driveDetailsLinked.getByTestId(`linked-task-row-${todayTask.ref}`)).toContainText('Daily triage');
 
-    // Open Drive Lightbox -> verify Details aside shows T-01, then click Lightbox Add to Tasks -> New task.
+    // Open Drive Lightbox -> verify Details aside shows T-01, live check-off + Undo works inside Lightbox,
+    // Add to a task… + Undo works inside Lightbox, then click Lightbox Add to Tasks -> New task.
     await fileRow.getByRole('cell').nth(1).dblclick();
     const lightbox = page.getByTestId('drive-lightbox');
     await expect(lightbox).toBeVisible();
     await lightbox.getByRole('button', { name: 'Details', exact: true }).click();
-    await expect(lightbox.getByTestId('drive-lightbox-linked-tasks').getByTestId(`linked-task-row-${todayTask.ref}`)).toBeVisible();
+    const lightboxLinked = lightbox.getByTestId('drive-lightbox-linked-tasks');
+    await expect(lightboxLinked.getByTestId(`linked-task-row-${todayTask.ref}`)).toBeVisible();
+
+    // Live check-off + Undo inside Lightbox top-layer notice.
+    await lightboxLinked.getByTestId(`linked-task-row-${todayTask.ref}`).getByTestId(`task-check-${todayTask.ref}`).click();
+    await expect(lightboxLinked.getByTestId(`linked-task-row-${todayTask.ref}`)).toHaveAttribute('data-done', 'true');
+    const lightboxNotice = lightbox.getByTestId('drive-lightbox-task-notice');
+    await expect(lightboxNotice).toContainText(`Checked off ${todayTask.ref}`);
+    await lightboxNotice.getByRole('button', { name: 'Undo' }).click();
+    await expect(lightboxLinked.getByTestId(`linked-task-row-${todayTask.ref}`)).not.toHaveAttribute('data-done', 'true');
+
+    // Add to a task… + Undo inside Lightbox top-layer notice.
+    await lightbox.getByTestId('drive-lightbox-add-to-tasks').click();
+    await lightbox.getByTestId('add-to-tasks-existing').click();
+    await expect(picker).toBeVisible();
+    await picker.getByTestId(`add-to-task-option-${recentTask.ref}`).click();
+    await expect(picker).toBeHidden();
+    await expect(lightboxLinked.getByTestId(`linked-task-row-${recentTask.ref}`)).toBeVisible();
+    await expect(lightboxNotice).toContainText(`Linked to ${recentTask.ref}`);
+    await lightboxNotice.getByRole('button', { name: 'Undo' }).click();
+    await expect(lightboxLinked.getByTestId(`linked-task-row-${recentTask.ref}`)).toHaveCount(0);
 
     await lightbox.getByTestId('drive-lightbox-add-to-tasks').click();
     await lightbox.getByTestId('add-to-tasks-new').click();

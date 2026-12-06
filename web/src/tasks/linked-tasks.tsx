@@ -13,6 +13,7 @@ import {
   type TaskLinkKind,
 } from './api';
 import { DueChip, TaskCheck } from './card';
+import type { TaskSurfaceNotice } from './add-to-tasks';
 import { openTaskDialog } from './task-float';
 import './add-to-tasks.css';
 
@@ -60,6 +61,8 @@ export interface LinkedTasksListProps {
   className?: string;
   testID?: string;
   onOpenTask?: (task: Task) => void;
+  /** Optional surface-local notice handler (used inside modal `<dialog>` surfaces like DriveLightbox). */
+  onNotice?: (notice: TaskSurfaceNotice) => void;
 }
 
 function LinkedTaskRow({
@@ -128,6 +131,7 @@ export function LinkedTasksList({
   className,
   testID = 'linked-tasks-section',
   onOpenTask,
+  onNotice,
 }: LinkedTasksListProps) {
   const { timezone, timeFormat } = useTasksCalendarPrefs(userID);
   const today = useLocalToday(userID, timezone);
@@ -165,33 +169,42 @@ export function LinkedTasksList({
                 `Also checked off ${cascaded.length} ${cascaded.length === 1 ? 'subtask' : 'subtasks'}`,
               );
             }
-            showToast({
-              id: 'tasks-check-off',
-              message: `Checked off ${task.ref}`,
-              detail: details.length > 0 ? details.join(' · ') : undefined,
-              action: {
-                label: 'Undo',
-                run: () => {
-                  toggleDone.mutate(
-                    {
-                      task: result,
-                      done: false,
-                      restoreSubtaskIDs: cascaded.length > 0 ? cascaded : undefined,
-                      skipIfMatch: true,
-                    },
-                    {
-                      onError: (err) => {
-                        showToast({
-                          message: 'Could not undo check-off',
-                          detail: err instanceof Error ? err.message : undefined,
-                          tone: 'error',
-                        });
-                      },
-                    },
-                  );
+            const undoCheckOff = () => {
+              toggleDone.mutate(
+                {
+                  task: result,
+                  done: false,
+                  restoreSubtaskIDs: cascaded.length > 0 ? cascaded : undefined,
+                  skipIfMatch: true,
                 },
-              },
-            });
+                {
+                  onError: (err) => {
+                    showToast({
+                      message: 'Could not undo check-off',
+                      detail: err instanceof Error ? err.message : undefined,
+                      tone: 'error',
+                    });
+                  },
+                },
+              );
+            };
+            if (onNotice) {
+              onNotice({
+                message: `Checked off ${task.ref}`,
+                detail: details.length > 0 ? details.join(' · ') : undefined,
+                undo: undoCheckOff,
+              });
+            } else {
+              showToast({
+                id: 'tasks-check-off',
+                message: `Checked off ${task.ref}`,
+                detail: details.length > 0 ? details.join(' · ') : undefined,
+                action: {
+                  label: 'Undo',
+                  run: undoCheckOff,
+                },
+              });
+            }
           },
           onError: (err) => {
             showToast({
@@ -203,7 +216,7 @@ export function LinkedTasksList({
         },
       );
     },
-    [today, toggleDone],
+    [onNotice, today, toggleDone],
   );
 
   const handleOpen = useCallback(
