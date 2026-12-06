@@ -2022,6 +2022,93 @@ test.describe('Notes and standalone Drive Markdown', () => {
     await expect(list.getByRole('link')).toHaveCount(4);
   });
 
+  test('drags the open note, several selected notes, and folders onto folders with Undo while refusing the Notes root', async ({ page, context, origin, dataDir }) => {
+    const notesRoot = join(dataDir, 'storage', 'users', 'drive-smoke', 'Notes');
+    const inboxDir = join(notesRoot, 'Inbox');
+    const targetDir = join(notesRoot, 'Target');
+    const subDir = join(inboxDir, 'Sub');
+    await mkdir(subDir, { recursive: true });
+    await mkdir(targetDir, { recursive: true });
+    await writeFile(join(inboxDir, 'OpenNote.md'), '# OpenNote\n\nInitial line.\n');
+    await writeFile(join(inboxDir, 'Second.md'), '# Second\n\nSecond body.\n');
+    await writeFile(join(subDir, 'Child.md'), '# Child\n\nInside sub.\n');
+    await post(context, origin, '/auth/login', { identifier: admin.email, password: admin.password });
+    await post(context, origin, '/drive/rescan');
+    await page.setViewportSize({ width: 1440, height: 900 });
+
+    await page.goto('/notes');
+    const tree = page.getByRole('navigation', { name: 'Note Folders' });
+    const list = page.getByRole('navigation', { name: 'Notes list' });
+    const notesRootBtn = tree.getByRole('button', { name: 'Notes', exact: true });
+    const inboxBtn = tree.getByRole('button', { name: 'Inbox', exact: true });
+    const targetBtn = tree.getByRole('button', { name: 'Target', exact: true });
+    await inboxBtn.click();
+    await expect(list.getByRole('link')).toHaveCount(2);
+
+    const rowOf = (title: string) => list.getByRole('listitem').filter({
+      has: page.locator('.notes-list-title', { hasText: new RegExp(`^${title}$`) }),
+    });
+    const linkOf = (title: string) => rowOf(title).getByRole('link');
+
+    // 1. Dragging the open note onto another folder flushes unsaved edits, moves it, and supports Undo.
+    await linkOf('OpenNote').click();
+    await expect(page.getByTestId('note-path')).toHaveText('Notes/Inbox/OpenNote.md');
+    const editor = page.getByRole('textbox', { name: 'Note editor' });
+    await editor.click();
+    await page.keyboard.press('End');
+    await page.keyboard.type(' Saved before drag.');
+    await linkOf('OpenNote').dragTo(targetBtn);
+    const openMoveToast = page.getByTestId('toast').filter({ hasText: 'Moved “OpenNote” to Target' });
+    await expect(openMoveToast).toBeVisible();
+    await expect(page.getByTestId('note-path')).toHaveText('Notes/Target/OpenNote.md');
+    await expect(list.getByRole('link')).toHaveCount(1);
+    expect(await readFile(join(targetDir, 'OpenNote.md'), 'utf8')).toContain('Saved before drag.');
+    await openMoveToast.getByRole('button', { name: 'Undo' }).click();
+    await expect(page.getByTestId('toast').filter({ hasText: 'Moved “OpenNote” back' })).toBeVisible();
+    await expect(page.getByTestId('note-path')).toHaveText('Notes/Inbox/OpenNote.md');
+    await expect(list.getByRole('link')).toHaveCount(2);
+
+    // 2. Dragging several selected notes moves all of them together with Undo.
+    await linkOf('OpenNote').click();
+    await linkOf('Second').click({ modifiers: ['ControlOrMeta'] });
+    await expect(page.getByTestId('notes-bulk-bar').getByRole('status')).toHaveText('2 selected');
+    await linkOf('Second').dragTo(targetBtn);
+    const batchMoveToast = page.getByTestId('toast').filter({ hasText: 'Moved 2 notes to Target' });
+    await expect(batchMoveToast).toBeVisible();
+    await expect(list.getByRole('link')).toHaveCount(0);
+    await expect(page.getByTestId('notes-bulk-bar')).toHaveCount(0);
+    await expect.poll(() => readdir(targetDir)).toEqual(expect.arrayContaining(['OpenNote.md', 'Second.md']));
+    await batchMoveToast.getByRole('button', { name: 'Undo' }).click();
+    await expect(page.getByTestId('toast').filter({ hasText: 'Moved 2 notes back' })).toBeVisible();
+    await expect(list.getByRole('link')).toHaveCount(2);
+
+    // 3. Dragging a folder onto another folder moves it with Undo; dropping onto its own descendant is refused.
+    await expect(notesRootBtn).toHaveAttribute('draggable', 'false');
+    await expect(inboxBtn).toHaveAttribute('draggable', 'true');
+    const subBtn = tree.getByRole('button', { name: 'Sub', exact: true });
+    await expect(subBtn).toBeVisible();
+    // Dropping Inbox onto its own descendant Sub is refused.
+    await inboxBtn.dragTo(subBtn);
+    await expect(page.getByTestId('toast').filter({ hasText: 'Moved “Inbox”' })).toHaveCount(0);
+    expect(await readdir(inboxDir)).toContain('Sub');
+
+    // Dragging Sub onto Target moves it into Target/Sub, and Undo puts it back under Inbox.
+    await subBtn.dragTo(targetBtn);
+    const folderMoveToast = page.getByTestId('toast').filter({ hasText: 'Moved “Sub” to Target' });
+    await expect(folderMoveToast).toBeVisible();
+    await expect.poll(() => readdir(targetDir)).toContain('Sub');
+    await expect.poll(() => readdir(inboxDir)).not.toContain('Sub');
+    await folderMoveToast.getByRole('button', { name: 'Undo' }).click();
+    await expect(page.getByTestId('toast').filter({ hasText: 'Moved “Sub” back' })).toBeVisible();
+    await expect.poll(() => readdir(inboxDir)).toContain('Sub');
+    await expect.poll(() => readdir(targetDir)).not.toContain('Sub');
+
+    // 4. Attempting to drag the Notes root folder onto Target is refused.
+    await notesRootBtn.dragTo(targetBtn);
+    await expect(page.getByTestId('toast').filter({ hasText: 'Moved “Notes”' })).toHaveCount(0);
+    await expect.poll(() => readdir(targetDir)).not.toContain('Notes');
+  });
+
   test.describe('touch multi-select on phone', () => {
     test.use({ hasTouch: true, isMobile: true, viewport: { width: 390, height: 844 } });
 

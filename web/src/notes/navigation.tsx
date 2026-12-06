@@ -23,10 +23,17 @@ export interface FolderNavigation {
   ancestors: ReadonlySet<string>;
   open: Record<string, boolean>;
   counts: ReadonlyMap<string, number>;
+  /** Whether the Workspace allows dragging folders to move them. */
+  canDrag?: boolean;
+  /** The folder currently hovered as a valid drop target. */
+  dropTargetID?: string;
   select: (folder: NoteFolder) => void;
   toggle: (folder: NoteFolder, expanded: boolean) => void;
-  dragOver: (event: DragEvent, folder: NoteFolder) => void;
-  drop: (event: DragEvent, folder: NoteFolder) => void;
+  startFolderDrag?: (event: DragEvent, folder: NoteFolder & { parent_id?: string }, top: boolean) => void;
+  endDrag?: () => void;
+  dragOver: (event: DragEvent, folder: NoteFolder, ancestors: readonly string[]) => void;
+  dragLeave?: (event: DragEvent, folder: NoteFolder) => void;
+  drop: (event: DragEvent, folder: NoteFolder, ancestors: readonly string[]) => void;
   /** Renames a folder; omitted when the Workspace is read-only. Rejects with the reason. */
   rename?: (folder: NoteFolder, name: string) => Promise<void>;
   /** Moves a folder to Trash, with Undo; omitted when the Workspace is read-only. */
@@ -34,15 +41,29 @@ export interface FolderNavigation {
 }
 
 /** `top` marks the registered Note Folders, which start open. */
-export function NoteFolderTree({ folders, nav, top = false }: { folders: readonly NoteFolder[]; nav: FolderNavigation; top?: boolean }) {
+export function NoteFolderTree({ folders, nav, top = false, parentID, branchAncestors = [] }: {
+  folders: readonly NoteFolder[];
+  nav: FolderNavigation;
+  top?: boolean;
+  parentID?: string;
+  branchAncestors?: readonly string[];
+}) {
   return (
     <ul className="notes-tree">
-      {folders.map((folder) => <NoteFolderBranch key={folder.id} folder={folder} nav={nav} top={top} />)}
+      {folders.map((folder) => (
+        <NoteFolderBranch key={folder.id} folder={folder} nav={nav} top={top} parentID={parentID} branchAncestors={branchAncestors} />
+      ))}
     </ul>
   );
 }
 
-function NoteFolderBranch({ folder, nav, top }: { folder: NoteFolder; nav: FolderNavigation; top: boolean }) {
+function NoteFolderBranch({ folder, nav, top, parentID, branchAncestors }: {
+  folder: NoteFolder;
+  nav: FolderNavigation;
+  top: boolean;
+  parentID?: string;
+  branchAncestors: readonly string[];
+}) {
   const current = nav.selectedID === folder.id;
   const expanded = nav.open[folder.id] ?? (top || nav.ancestors.has(folder.id));
   const query = useListing(nav.userID, folder.id, true, undefined, expanded);
@@ -51,12 +72,17 @@ function NoteFolderBranch({ folder, nav, top }: { folder: NoteFolder; nav: Folde
   const empty = expanded && query.isSuccess && children.length === 0 && !query.hasNextPage;
   const count = nav.counts.get(folder.id) ?? 0;
   const [renaming, setRenaming] = useState(false);
-  // The registered Note Folders stay put; folders inside them can be renamed and deleted.
+  // The registered Note Folders stay put; folders inside them can be renamed, dragged, and deleted.
   const { rename, remove } = top ? {} : nav;
+  const draggable = Boolean(nav.canDrag && !top && folder.path !== 'Notes');
+  const childAncestors = [...branchAncestors, folder.id];
   return (
     <li>
       <div className="notes-tree-row" aria-current={current || undefined} data-menu={rename || remove ? true : undefined}
-        onDragOver={(event) => nav.dragOver(event, folder)} onDrop={(event) => nav.drop(event, folder)}>
+        data-drive-drop={nav.dropTargetID === folder.id ? 'true' : undefined}
+        onDragOver={(event) => nav.dragOver(event, folder, branchAncestors)}
+        onDragLeave={(event) => nav.dragLeave?.(event, folder)}
+        onDrop={(event) => nav.drop(event, folder, branchAncestors)}>
         <Tip label={(expanded ? 'Collapse ' : 'Expand ') + folder.name}>
           <button type="button" className="notes-folder-disclosure" aria-expanded={expanded}
             aria-label={(expanded ? 'Collapse ' : 'Expand ') + folder.name} data-empty={empty || undefined}
@@ -66,7 +92,11 @@ function NoteFolderBranch({ folder, nav, top }: { folder: NoteFolder; nav: Folde
         </Tip>
         {renaming && rename ? <RenameFolder folder={folder} rename={rename} done={() => setRenaming(false)} /> : <>
           <button type="button" className="notes-folder-button" aria-current={current || undefined}
-            aria-description={count === 1 ? '1 note' : `${count} notes`} onClick={() => nav.select(folder)}>
+            aria-description={count === 1 ? '1 note' : `${count} notes`}
+            draggable={draggable}
+            onDragStart={(event) => nav.startFolderDrag?.(event, { ...folder, parent_id: parentID }, top)}
+            onDragEnd={() => nav.endDrag?.()}
+            onClick={() => nav.select(folder)}>
             <Folder size={16} strokeWidth={1.5} aria-hidden="true" /><bdi>{folder.name}</bdi>
             {count > 0 && <span className="notes-count" aria-hidden="true">{count}</span>}
           </button>
@@ -85,7 +115,7 @@ function NoteFolderBranch({ folder, nav, top }: { folder: NoteFolder; nav: Folde
         {query.isError && !query.data && <button type="button" className="secondary-button" onClick={() => void query.refetch()}>
           Reload subfolders
         </button>}
-        {children.length > 0 && <NoteFolderTree folders={children} nav={nav} />}
+        {children.length > 0 && <NoteFolderTree folders={children} nav={nav} parentID={folder.id} branchAncestors={childAncestors} />}
         {query.hasNextPage && <button type="button" className="secondary-button" disabled={query.isFetchingNextPage}
           onClick={() => void query.fetchNextPage()}>Load more folders</button>}
       </div>}
@@ -108,7 +138,7 @@ export interface NoteListProps {
   selection: SelectionController<ListedNote>;
   view: NotesView;
   comfortable: boolean;
-  noteID?: string;
+  canDrag: boolean;
   /** The `in` search value list links carry, so the list stays put when a note opens. */
   linkIn: string;
   pin: (note: ListedNote) => void;
@@ -128,7 +158,7 @@ export interface NoteListProps {
 
 export function NoteRows({
   notes, pinned, others, isPending, isError, error, hasData, hasNextPage, isFetchingNextPage, refetch, fetchNextPage,
-  selection, view, comfortable, noteID, linkIn, pin, pinPending, startDrag, endDrag, actions, batchActions, batchRemove,
+  selection, view, comfortable, canDrag, linkIn, pin, pinPending, startDrag, endDrag, actions, batchActions, batchRemove,
   focusID, onFocused,
 }: NoteListProps) {
   const groups = useRef<HTMLDivElement>(null);
@@ -163,7 +193,7 @@ export function NoteRows({
       <li key={note.id} className="notes-list-row" data-pinned={note.pinned || undefined} data-note-id={note.id} {...itemProps}>
         <Link to="/notes/$noteId" params={{ noteId: note.id }} search={{ in: linkIn }} className="notes-list-link"
           aria-labelledby={`note-row-${note.id}`} aria-describedby={`note-row-${note.id}-meta`}
-          activeProps={{ 'aria-current': 'page' }} draggable={note.id !== noteID}
+          activeProps={{ 'aria-current': 'page' }} draggable={canDrag}
           onClick={() => selection.setSingle(note.id)}
           onDragStart={(event) => startDrag(event, note)} onDragEnd={endDrag}>
           <span className="notes-list-title" id={`note-row-${note.id}`}><bdi>{note.title}</bdi></span>
@@ -225,8 +255,9 @@ export function NoteRows({
                 return;
               }
 
-              // Escape clears the active selection.
+              // Escape clears the active selection unless a menu or dialog is open to claim it.
               if (event.key === 'Escape' && !event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey && selection.hasSelection) {
+                if (document.querySelector('[role="menu"], [role="dialog"], [data-popup-open]')) return;
                 event.preventDefault();
                 selection.clear();
                 return;
