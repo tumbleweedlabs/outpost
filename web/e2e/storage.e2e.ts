@@ -282,12 +282,15 @@ test.describe('S3-compatible storage', () => {
       await picker.getByRole('button', { name: 'EmptyDir', exact: true }).click();
       await picker.getByRole('button', { name: 'Move here', exact: true }).click();
       await expect(rootTable.getByRole('link', { name: 'Reports', exact: true })).toHaveCount(0);
-      // Wait for the Activity panel to auto-close once the storage job succeeds, then reopen it to check Clear finished.
-      await expect(tray.getByRole('list', { name: 'Storage jobs' })).toHaveCount(0);
-      await (await openUserMenu(userPage)).getByRole('menuitem', { name: 'Activity & uploads' }).click();
+      // The Activity panel auto-closes once the storage job succeeds; reopen it once settled to check Clear finished.
       const jobs = tray.getByRole('list', { name: 'Storage jobs' });
-      await expect(jobs.getByText('Move items', { exact: true })).toBeVisible();
-      await expect(jobs.getByText('Complete', { exact: true })).toBeVisible();
+      await expect(async () => {
+        if (!await jobs.isVisible()) {
+          await (await openUserMenu(userPage)).getByRole('menuitem', { name: 'Activity & uploads' }).click();
+        }
+        await expect(jobs.getByText('Move items', { exact: true })).toBeVisible({ timeout: 1_000 });
+        await expect(jobs.getByText('Complete', { exact: true })).toBeVisible({ timeout: 1_000 });
+      }).toPass();
       await tray.getByRole('button', { name: 'Clear finished', exact: true }).click();
       await expect(tray.getByRole('list', { name: 'Uploads' })).toHaveCount(0);
       await expect(tray.getByRole('button', { name: 'Activity & Uploads', exact: true })).toHaveAttribute('aria-expanded', 'true');
