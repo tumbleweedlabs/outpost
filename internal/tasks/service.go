@@ -174,7 +174,45 @@ func (s *Service) GetTask(ctx context.Context, workspaceID, idOrRef string) (Tas
 			return err
 		}
 		out, err = taskResourceFromRow(row)
-		return err
+		if err != nil {
+			return err
+		}
+		if row.ParentID.Valid {
+			if parent, err := q.GetTaskByID(ctx, sqlcgen.GetTaskByIDParams{
+				WorkspaceID: workspaceID,
+				ID:          row.ParentID.String,
+			}); err == nil {
+				pt := parent.Title
+				out.ParentTitle = &pt
+			}
+		} else {
+			subRows, err := q.ListActiveTasksByParent(ctx, sqlcgen.ListActiveTasksByParentParams{
+				WorkspaceID: workspaceID,
+				ParentID:    sql.NullString{String: row.ID, Valid: true},
+			})
+			if err != nil {
+				return err
+			}
+			if len(subRows) > 0 {
+				subs := make([]TaskResource, 0, len(subRows))
+				for _, sr := range subRows {
+					if sr.ArchivedAt.Valid {
+						continue
+					}
+					subRes, err := taskResourceFromRow(sr)
+					if err != nil {
+						return err
+					}
+					pt := out.Title
+					subRes.ParentTitle = &pt
+					subs = append(subs, subRes)
+				}
+				if len(subs) > 0 {
+					out.Subtasks = subs
+				}
+			}
+		}
+		return nil
 	})
 	return out, err
 }
@@ -361,6 +399,9 @@ func (s *Service) ListTasks(ctx context.Context, workspaceID string, params List
 				return err
 			}
 			resources = append(resources, res)
+		}
+		if err := attachSubtasksAndParentTitles(rows, resources, view == "board" && filterParentID == ""); err != nil {
+			return err
 		}
 		page, err = pagination.BuildPage(resources, limit, func(t TaskResource) pagination.Cursor {
 			key := t.Position
@@ -631,6 +672,7 @@ func (s *Service) UpdateTask(ctx context.Context, principal *authctx.Principal, 
 		position := row.Position
 		completedAt := row.CompletedAt
 		nowStr := db.FormatTime(s.clock.Now().UTC())
+		movedIntoDone := false
 
 		if params.ColumnID != nil && strings.TrimSpace(*params.ColumnID) != "" && *params.ColumnID != row.ColumnID {
 			if row.ParentID.Valid {
@@ -659,6 +701,7 @@ func (s *Service) UpdateTask(ctx context.Context, principal *authctx.Principal, 
 			}
 			columnID = destCol.ID
 			if destCol.Role == ColumnRoleDone && oldCol.Role != ColumnRoleDone {
+				movedIntoDone = true
 				previousColumnID = sql.NullString{String: oldCol.ID, Valid: true}
 				if !completedAt.Valid {
 					completedAt = sql.NullString{String: nowStr, Valid: true}
@@ -695,6 +738,11 @@ func (s *Service) UpdateTask(ctx context.Context, principal *authctx.Principal, 
 		}
 		if err := s.recordTaskChangeTx(ctx, q, principal.WorkspaceID, updated.ID, updated.ParentID.String, out.ETag, wsync.OpUpsert); err != nil {
 			return err
+		}
+		if !row.ParentID.Valid && movedIntoDone {
+			if _, err := s.cascadeCompleteSubtasksTx(ctx, q, principal.WorkspaceID, row.ID, columnID, nowStr); err != nil {
+				return err
+			}
 		}
 		if !row.ParentID.Valid && columnID != row.ColumnID {
 			if err := s.syncSubtaskColumnsTx(ctx, q, principal.WorkspaceID, row.ID, columnID, nowStr); err != nil {
@@ -743,31 +791,35 @@ func (s *Service) DeleteTask(ctx context.Context, principal *authctx.Principal, 
 }
 
 // CompleteTaskTx checks off a task inside the caller's write transaction, moving top-level
-// tasks into Done while remembering previous_column_id.
-func (s *Service) CompleteTaskTx(ctx context.Context, q *sqlcgen.Queries, workspaceID, idOrRef, ifMatch string) (TaskResource, error) {
+// tasks into Done while remembering previous_column_id and cascading check-off to open Subtasks.
+func (s *Service) CompleteTaskTx(ctx context.Context, q *sqlcgen.Queries, workspaceID, idOrRef, ifMatch string) (CompleteTaskResource, error) {
 	row, err := resolveTaskTx(ctx, q, workspaceID, idOrRef)
 	if err != nil {
-		return TaskResource{}, err
+		return CompleteTaskResource{}, err
 	}
 	if row.DeletedAt.Valid {
-		return TaskResource{}, ErrNotFound
+		return CompleteTaskResource{}, ErrNotFound
 	}
 	if err := checkETag(ifMatch, TaskETag(row.ID, row.Version), false); err != nil {
-		return TaskResource{}, err
+		return CompleteTaskResource{}, err
 	}
 	doneCol, err := q.GetTaskColumnByRole(ctx, sqlcgen.GetTaskColumnByRoleParams{
 		WorkspaceID: workspaceID,
 		Role:        ColumnRoleDone,
 	})
 	if errors.Is(err, sql.ErrNoRows) {
-		return TaskResource{}, ErrNotFound
+		return CompleteTaskResource{}, ErrNotFound
 	}
 	if err != nil {
-		return TaskResource{}, err
+		return CompleteTaskResource{}, err
 	}
 
 	if row.CompletedAt.Valid && (row.ParentID.Valid || row.ColumnID == doneCol.ID) {
-		return taskResourceFromRow(row)
+		res, err := taskResourceFromRow(row)
+		if err != nil {
+			return CompleteTaskResource{}, err
+		}
+		return CompleteTaskResource{TaskResource: res}, nil
 	}
 
 	nowStr := db.FormatTime(s.clock.Now().UTC())
@@ -798,26 +850,37 @@ func (s *Service) CompleteTaskTx(ctx context.Context, q *sqlcgen.Queries, worksp
 		ID:               row.ID,
 	})
 	if err != nil {
-		return TaskResource{}, fmt.Errorf("tasks: complete task: %w", err)
+		return CompleteTaskResource{}, fmt.Errorf("tasks: complete task: %w", err)
 	}
 	out, err := taskResourceFromRow(updated)
 	if err != nil {
-		return TaskResource{}, err
+		return CompleteTaskResource{}, err
 	}
 	if err := s.recordTaskChangeTx(ctx, q, workspaceID, updated.ID, updated.ParentID.String, out.ETag, wsync.OpUpsert); err != nil {
-		return TaskResource{}, err
+		return CompleteTaskResource{}, err
 	}
-	if !row.ParentID.Valid && columnID != row.ColumnID {
-		if err := s.syncSubtaskColumnsTx(ctx, q, workspaceID, row.ID, columnID, nowStr); err != nil {
-			return TaskResource{}, err
+	var cascaded []string
+	if !row.ParentID.Valid {
+		cascaded, err = s.cascadeCompleteSubtasksTx(ctx, q, workspaceID, row.ID, columnID, nowStr)
+		if err != nil {
+			return CompleteTaskResource{}, err
+		}
+		if columnID != row.ColumnID {
+			if err := s.syncSubtaskColumnsTx(ctx, q, workspaceID, row.ID, columnID, nowStr); err != nil {
+				return CompleteTaskResource{}, err
+			}
 		}
 	}
-	return out, nil
+	return CompleteTaskResource{
+		TaskResource:       out,
+		CascadedSubtaskIDs: cascaded,
+	}, nil
 }
 
 // UncompleteTaskTx unchecks a task inside the caller's write transaction, restoring top-level
-// tasks to previous_column_id (or Inbox if that Column was deleted).
-func (s *Service) UncompleteTaskTx(ctx context.Context, q *sqlcgen.Queries, workspaceID, idOrRef, ifMatch string) (TaskResource, error) {
+// tasks to previous_column_id (or Inbox if that Column was deleted) and optionally reopening
+// cascaded Subtasks on Undo.
+func (s *Service) UncompleteTaskTx(ctx context.Context, q *sqlcgen.Queries, workspaceID, idOrRef string, params UncompleteTaskParams) (TaskResource, error) {
 	row, err := resolveTaskTx(ctx, q, workspaceID, idOrRef)
 	if err != nil {
 		return TaskResource{}, err
@@ -825,8 +888,11 @@ func (s *Service) UncompleteTaskTx(ctx context.Context, q *sqlcgen.Queries, work
 	if row.DeletedAt.Valid {
 		return TaskResource{}, ErrNotFound
 	}
-	if err := checkETag(ifMatch, TaskETag(row.ID, row.Version), false); err != nil {
+	if err := checkETag(params.IfMatch, TaskETag(row.ID, row.Version), false); err != nil {
 		return TaskResource{}, err
+	}
+	if row.ParentID.Valid && len(params.RestoreSubtaskIDs) > 0 {
+		return TaskResource{}, fmt.Errorf("%w: subtasks cannot restore child subtasks", ErrValidation)
 	}
 	doneCol, err := q.GetTaskColumnByRole(ctx, sqlcgen.GetTaskColumnByRoleParams{
 		WorkspaceID: workspaceID,
@@ -839,11 +905,16 @@ func (s *Service) UncompleteTaskTx(ctx context.Context, q *sqlcgen.Queries, work
 		return TaskResource{}, err
 	}
 
+	nowStr := db.FormatTime(s.clock.Now().UTC())
 	if !row.CompletedAt.Valid && (row.ParentID.Valid || row.ColumnID != doneCol.ID) {
+		if len(params.RestoreSubtaskIDs) > 0 {
+			if err := s.restoreCascadedSubtasksTx(ctx, q, workspaceID, row.ID, params.RestoreSubtaskIDs, nowStr); err != nil {
+				return TaskResource{}, err
+			}
+		}
 		return taskResourceFromRow(row)
 	}
 
-	nowStr := db.FormatTime(s.clock.Now().UTC())
 	columnID := row.ColumnID
 	position := row.Position
 
@@ -905,16 +976,24 @@ func (s *Service) UncompleteTaskTx(ctx context.Context, q *sqlcgen.Queries, work
 	if err := s.recordTaskChangeTx(ctx, q, workspaceID, updated.ID, updated.ParentID.String, out.ETag, wsync.OpUpsert); err != nil {
 		return TaskResource{}, err
 	}
-	if !row.ParentID.Valid && columnID != row.ColumnID {
-		if err := s.syncSubtaskColumnsTx(ctx, q, workspaceID, row.ID, columnID, nowStr); err != nil {
-			return TaskResource{}, err
+	if !row.ParentID.Valid {
+		if columnID != row.ColumnID {
+			if err := s.syncSubtaskColumnsTx(ctx, q, workspaceID, row.ID, columnID, nowStr); err != nil {
+				return TaskResource{}, err
+			}
+		}
+		if len(params.RestoreSubtaskIDs) > 0 {
+			if err := s.restoreCascadedSubtasksTx(ctx, q, workspaceID, row.ID, params.RestoreSubtaskIDs, nowStr); err != nil {
+				return TaskResource{}, err
+			}
 		}
 	}
 	return out, nil
 }
 
-// MoveTaskTx reorders a task within its Column or moves it to another Column,
-// syncing completion state when crossing into or out of Done.
+// MoveTaskTx reorders a task within its Column, moves it to another Column, or
+// reparents it (nesting at most 1 level deep or promoting a Subtask), syncing
+// completion state when crossing into or out of Done.
 func (s *Service) MoveTaskTx(ctx context.Context, q *sqlcgen.Queries, workspaceID, idOrRef string, params MoveTaskParams) (TaskResource, error) {
 	row, err := resolveTaskTx(ctx, q, workspaceID, idOrRef)
 	if err != nil {
@@ -925,6 +1004,19 @@ func (s *Service) MoveTaskTx(ctx context.Context, q *sqlcgen.Queries, workspaceI
 	}
 	if err := checkETag(params.IfMatch, TaskETag(row.ID, row.Version), false); err != nil {
 		return TaskResource{}, err
+	}
+
+	beforeID := ""
+	if params.BeforeID != nil {
+		beforeID = strings.TrimSpace(*params.BeforeID)
+	}
+	afterID := ""
+	if params.AfterID != nil {
+		afterID = strings.TrimSpace(*params.AfterID)
+	}
+
+	if params.ParentID != nil {
+		return s.moveTaskParentTx(ctx, q, workspaceID, row, *params.ParentID, params.ColumnID, beforeID, afterID)
 	}
 
 	if row.ParentID.Valid && params.ColumnID != nil && *params.ColumnID != "" && *params.ColumnID != row.ColumnID {
@@ -953,15 +1045,6 @@ func (s *Service) MoveTaskTx(ctx context.Context, q *sqlcgen.Queries, workspaceI
 		return TaskResource{}, err
 	}
 
-	beforeID := ""
-	if params.BeforeID != nil {
-		beforeID = strings.TrimSpace(*params.BeforeID)
-	}
-	afterID := ""
-	if params.AfterID != nil {
-		afterID = strings.TrimSpace(*params.AfterID)
-	}
-
 	placement := "bottom"
 	if destCol.ID != row.ColumnID {
 		placement = "top"
@@ -974,8 +1057,10 @@ func (s *Service) MoveTaskTx(ctx context.Context, q *sqlcgen.Queries, workspaceI
 	nowStr := db.FormatTime(s.clock.Now().UTC())
 	previousColumnID := row.PreviousColumnID
 	completedAt := row.CompletedAt
+	movedIntoDone := false
 	if !row.ParentID.Valid {
 		if destCol.Role == ColumnRoleDone && oldCol.Role != ColumnRoleDone {
+			movedIntoDone = true
 			previousColumnID = sql.NullString{String: oldCol.ID, Valid: true}
 			if !completedAt.Valid {
 				completedAt = sql.NullString{String: nowStr, Valid: true}
@@ -1012,6 +1097,11 @@ func (s *Service) MoveTaskTx(ctx context.Context, q *sqlcgen.Queries, workspaceI
 	}
 	if err := s.recordTaskChangeTx(ctx, q, workspaceID, updated.ID, updated.ParentID.String, out.ETag, wsync.OpUpsert); err != nil {
 		return TaskResource{}, err
+	}
+	if !row.ParentID.Valid && movedIntoDone {
+		if _, err := s.cascadeCompleteSubtasksTx(ctx, q, workspaceID, row.ID, destCol.ID, nowStr); err != nil {
+			return TaskResource{}, err
+		}
 	}
 	if !row.ParentID.Valid && destCol.ID != row.ColumnID {
 		if err := s.syncSubtaskColumnsTx(ctx, q, workspaceID, row.ID, destCol.ID, nowStr); err != nil {
