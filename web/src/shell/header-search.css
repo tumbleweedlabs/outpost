@@ -100,6 +100,15 @@
     border-block-end: 1px solid var(--border-hairline);
   }
 
+  .header-search-filters {
+    @apply flex flex-wrap items-center gap-1.5 px-3 py-1.5;
+    border-block-end: 1px solid var(--border-hairline);
+  }
+
+  .header-search-filter-chip-removable {
+    @apply gap-1;
+  }
+
   .header-search-scope-chip {
     @apply inline-flex cursor-pointer items-center rounded-full px-2.5 py-0.5 text-xs font-medium;
     min-block-size: 1.625rem;

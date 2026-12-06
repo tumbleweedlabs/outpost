@@ -9,6 +9,7 @@ import { createMailSearchAdapter, mailSearchAdapter } from '../mail/search-adapt
 import { validateMailSearch } from '../mail/search';
 import { createNotesSearchAdapter, notesSearchAdapter } from '../notes/search-adapter';
 import { validateNoteSearch } from '../notes/search';
+import { createTasksSearchAdapter, tasksSearchAdapter } from './tasks-search-adapter';
 import {
   focusFirstSearchResult,
   registerSearchFocusFirstResult,
@@ -32,24 +33,25 @@ function resolveSearch<TSearch extends object>(
 }
 
 describe('Pillar search adapter registry & focus-first-result', () => {
-  it('exposes all five Pillars with single-source validators and capability filtering', () => {
+  it('exposes all six Pillars with single-source validators, Rail chip order, and Tasks last in default results', () => {
     expect(pillarSearchAdapters.map((a) => a.pillar)).toEqual([
-      'mail', 'drive', 'notes', 'contacts', 'calendar',
+      'mail', 'calendar', 'contacts', 'tasks', 'drive', 'notes',
     ]);
     expect(pillarResultGroupOrder).toEqual([
-      'mail', 'notes', 'drive', 'contacts', 'calendar',
+      'mail', 'notes', 'drive', 'contacts', 'calendar', 'tasks',
     ]);
     expect(getPillarSearchAdapter('mail').validateSearch).toBe(validateMailSearch);
     expect(getPillarSearchAdapter('drive').validateSearch).toBe(validateDriveSearch);
     expect(getPillarSearchAdapter('notes').validateSearch).toBe(validateNoteSearch);
     expect(getPillarSearchAdapter('calendar').validateSearch).toBe(validateCalendarSearch);
     expect(getPillarSearchAdapter('contacts').validateSearch).toBe(validateContactSearch);
+    expect(getPillarSearchAdapter('tasks')).toBe(tasksSearchAdapter);
 
     expect(enabledSearchPillars(undefined)).toEqual([]);
     expect(enabledSearchPillars({ features: { drive: true } })).toEqual(['drive', 'notes']);
     expect(enabledSearchPillars({
       features: { mail: true, drive: true, contacts: true, calendar: true },
-    })).toEqual(['mail', 'drive', 'notes', 'contacts', 'calendar']);
+    })).toEqual(['mail', 'calendar', 'contacts', 'tasks', 'drive', 'notes']);
   });
 
   it('registers and invokes focusFirstResult callbacks with identity-guarded cleanup', () => {
@@ -587,5 +589,147 @@ describe('contactsSearchAdapter', () => {
     expect(entries[0]!.path).toBe('Work');
     entries[0]!.run();
     expect(navigate).toHaveBeenCalledWith({ to: '/contacts', search: { contact: 'cnt_live' } });
+  });
+});
+
+describe('tasksSearchAdapter', () => {
+  it('routes bare numbers through unscoped search when unscoped and /tasks/search when scoped', async () => {
+    const searchScoped = vi.fn(async () => ({ items: [] }));
+    const searchUnscoped = vi.fn(async () => ({ items: [] }));
+    const adapter = createTasksSearchAdapter({
+      searchScoped,
+      searchUnscoped,
+    });
+    const signal = new AbortController().signal;
+
+    // Unscoped bare number -> uses unscoped search so bare numbers never match by T- ref.
+    await adapter.search({ query: '12', limit: 5, timezone: 'UTC', scoped: false }, signal);
+    expect(searchUnscoped).toHaveBeenCalledTimes(1);
+    expect(searchScoped).not.toHaveBeenCalled();
+
+    // Scoped bare number -> uses /tasks/search so bare 12 matches T-12.
+    await adapter.search({ query: '12', limit: 5, timezone: 'UTC', scoped: true }, signal);
+    expect(searchScoped).toHaveBeenCalledTimes(1);
+
+    // Explicit T- ref unscoped -> uses /tasks/search (identical pinning behavior).
+    await adapter.search({ query: 'T-12', limit: 5, timezone: 'UTC', scoped: false }, signal);
+    expect(searchScoped).toHaveBeenCalledTimes(2);
+    expect(searchUnscoped).toHaveBeenCalledTimes(1);
+  });
+
+  it('maps top-level, pinned, Subtask, Archive, and Trash hits and opens parent Card for Subtasks', () => {
+    const navigate = vi.fn();
+    const adapter = createTasksSearchAdapter();
+
+    const entries = adapter.mapHits([
+      {
+        id: 'tsk_parent',
+        task_number: 12,
+        ref: 'T-12',
+        column_id: 'col_todo',
+        column_name: 'To Do',
+        title: 'Plan trip',
+        priority: 'high',
+        has_recurrence: false,
+        is_done: false,
+        pinned: true,
+        title_highlight: { text: 'Plan trip', spans: [{ start: 0, end: 4 }] },
+      },
+      {
+        id: 'tsk_sub',
+        task_number: 15,
+        ref: 'T-15',
+        parent_id: 'tsk_parent',
+        parent_ref: 'T-12',
+        parent_title: 'Plan trip',
+        column_id: 'col_todo',
+        column_name: 'To Do',
+        title: 'Book flights',
+        priority: 'none',
+        has_recurrence: false,
+        is_done: false,
+        title_highlight: { text: 'Book flights', spans: [{ start: 5, end: 12 }] },
+      },
+      {
+        id: 'tsk_arch',
+        task_number: 16,
+        ref: 'T-16',
+        column_id: 'col_done',
+        column_name: 'Done',
+        column_role: 'done',
+        title: 'Old receipt',
+        priority: 'none',
+        has_recurrence: false,
+        is_done: true,
+        archived_at: '2026-12-01T10:00:00Z',
+        title_highlight: { text: 'Old receipt', spans: [] },
+      },
+      {
+        id: 'tsk_trash',
+        task_number: 17,
+        ref: 'T-17',
+        column_id: 'col_inbox',
+        column_name: 'Inbox',
+        column_role: 'inbox',
+        title: 'Trashed draft',
+        priority: 'none',
+        has_recurrence: false,
+        is_done: false,
+        deleted_at: '2026-12-02T10:00:00Z',
+        title_highlight: { text: 'Trashed draft', spans: [] },
+      },
+    ], {
+      query: 'trip',
+      limit: 5,
+      browserTimezone: 'UTC',
+      navigate,
+    });
+
+    expect(entries).toHaveLength(4);
+    expect(entries[0]).toMatchObject({
+      id: 'task-tsk_parent',
+      label: 'Plan trip',
+      pillar: 'tasks',
+      pinned: true,
+      path: 'T-12 · To Do',
+    });
+    entries[0]!.run();
+    expect(navigate).toHaveBeenLastCalledWith({
+      to: '/tasks/$taskRef',
+      params: { taskRef: 'T-12' },
+      search: {},
+    });
+
+    // Subtask hit names its parent and opens the parent Card (/tasks/T-12).
+    expect(entries[1]).toMatchObject({
+      id: 'task-tsk_sub',
+      label: 'Book flights',
+      pillar: 'tasks',
+      pinned: false,
+      path: 'T-15 · Subtask of T-12 Plan trip · To Do',
+    });
+    entries[1]!.run();
+    expect(navigate).toHaveBeenLastCalledWith({
+      to: '/tasks/$taskRef',
+      params: { taskRef: 'T-12' },
+      search: {},
+    });
+
+    // Archive and Trash hits preserve their view context.
+    expect(entries[2]!.path).toBe('T-16 · Archive');
+    entries[2]!.run();
+    expect(navigate).toHaveBeenLastCalledWith({
+      to: '/tasks/$taskRef',
+      params: { taskRef: 'T-16' },
+      search: { view: 'archive' },
+    });
+
+    expect(entries[3]!.path).toBe('T-17 · Trash');
+    entries[3]!.run();
+    expect(navigate).toHaveBeenLastCalledWith({
+      to: '/tasks/$taskRef',
+      params: { taskRef: 'T-17' },
+      search: { view: 'trash' },
+    });
   });
 });
