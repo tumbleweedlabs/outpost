@@ -334,15 +334,15 @@
       inset-inline-end: calc(1rem + 20rem + 0.75rem);
     }
 
-    /* Folded Task List on narrow desktop windows (< 75rem): composer sits left of the 11rem bar and never overlaps. */
+    /* Folded Task List on narrow desktop windows (< 85rem): composer sits left of the 11rem bar and never overlaps. */
     :root:has(.task-float[data-folded="true"])
       .compose-sheet:not([data-view="expanded"], [data-view="window"], [data-view="inline"]) {
       inset-inline-end: calc(1rem + 11rem + 0.75rem);
       inline-size: min(36rem, calc(100vw - 13.75rem));
     }
 
-    /* On narrow desktop windows (< 75rem) when Task List is minimized and composer is docked, compact the minimized bar too so nothing overlaps. */
-    @media (width < 75rem) {
+    /* On narrow/standard desktop windows (< 85rem) when Task List is minimized and composer is docked, compact the minimized bar too so the composer clears the Mail list pane and never overlaps. */
+    @media (width < 85rem) {
       :root:has(.compose-sheet:popover-open:not([data-view="minimized"], [data-view="expanded"]))
         .task-float[data-view="minimized"] {
         --task-float-width: 11rem;
@@ -359,6 +359,19 @@
         .upload-tray {
         inset-inline-end: calc(1rem + 11rem + 0.75rem + var(--tray-end));
       }
+    }
+
+    /* Leave bottom scroll clearance in the Mail reading pane so an inline reply's
+       footer actions (such as Discard draft) never sit behind the fixed bottom-right Task List. */
+    :root:has(.task-float:not([data-view="expanded"], [data-view="window"])) .mail-reader-body {
+      padding-block-end: 4.5rem;
+    }
+
+    /* Leave bottom clearance below the centered Calendar draft editor so a minimized
+       Mail composer or Task List bar never overlaps its Save event button. */
+    :root:has(.compose-sheet:popover-open, .task-float:not([data-view="expanded"], [data-view="window"]))
+      .calendar-event-dialog-backdrop {
+      padding-block-end: 4.5rem;
     }
 
     /* Activity & Uploads tray lines up to the left of both the Task List and any open composer. */
