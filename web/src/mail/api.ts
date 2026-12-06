@@ -1,4 +1,5 @@
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useReportOpenNotificationTarget } from '../notifications/web-push';
 import { apiClient } from '../api/client';
 import { requireData } from '../api/result';
 import type { components, operations } from '../api/schema';
@@ -192,7 +193,7 @@ export function useUpdateMailMessagesRead(userID: string) {
 }
 
 export function useMailMessage(userID: string, messageID: string | null) {
-  return useQuery({
+  const query = useQuery({
     queryKey: mailMessageKey(userID, messageID ?? ''),
     enabled: !!messageID,
     queryFn: async ({ signal }) => {
@@ -204,6 +205,9 @@ export function useMailMessage(userID: string, messageID: string | null) {
       );
     },
   });
+  useReportOpenNotificationTarget(messageID);
+  useReportOpenNotificationTarget(query.data?.thread_id);
+  return query;
 }
 
 export function useMailMessageSource(userID: string, messageID: string | null, enabled: boolean) {
