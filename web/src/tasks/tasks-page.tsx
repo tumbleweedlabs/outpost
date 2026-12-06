@@ -46,6 +46,7 @@ import {
   isTaskEffectivelyDone,
   patchTaskRequest,
   restoreTaskRequest,
+  TASKS_VIEWS,
   unarchiveTaskRequest,
   useArchiveColumnDone,
   useArchiveTask,
@@ -139,10 +140,8 @@ export interface TasksSearch {
   tags?: string[];
 }
 
-const validViews: readonly TasksView[] = ['board', 'list', 'today', 'upcoming', 'archive', 'trash'];
-
 export function validateTasksSearch(search: Record<string, unknown>): TasksSearch {
-  const view = validViews.includes(search.view as TasksView) ? (search.view as TasksView) : undefined;
+  const view = TASKS_VIEWS.includes(search.view as TasksView) ? (search.view as TasksView) : undefined;
   const rawTags = Array.isArray(search.tags)
     ? search.tags
     : typeof search.tags === 'string'

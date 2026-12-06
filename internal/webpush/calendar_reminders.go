@@ -70,9 +70,24 @@ func (s *Service) PollCalendarReminders(ctx context.Context) (int, error) {
 	if !s.Enabled() || s.jobs == nil || s.calendarPrefsFn == nil {
 		return 0, nil
 	}
+	return s.pollWorkspaces(
+		ctx,
+		"calendar",
+		CalendarReminderLookback,
+		s.pollWorkspaceCalendarReminders,
+		s.pruneExpiredCalendarReminderPushes,
+	)
+}
 
+func (s *Service) pollWorkspaces(
+	ctx context.Context,
+	label string,
+	lookback time.Duration,
+	pollFn func(ctx context.Context, workspaceID string, from, now time.Time) (int, error),
+	pruneFn func(ctx context.Context, now time.Time) error,
+) (int, error) {
 	now := s.clock.Now().UTC()
-	from := now.Add(-CalendarReminderLookback)
+	from := now.Add(-lookback)
 
 	workspaces, err := s.store.Queries().ListWorkspacesWithActivePushSubscriptions(ctx)
 	if err != nil {
@@ -84,20 +99,22 @@ func (s *Service) PollCalendarReminders(ctx context.Context) (int, error) {
 		if ctx.Err() != nil {
 			return totalEnqueued, ctx.Err()
 		}
-		n, err := s.pollWorkspaceCalendarReminders(ctx, wsID, from, now)
+		n, err := pollFn(ctx, wsID, from, now)
 		if err != nil {
 			if ctx.Err() != nil {
 				return totalEnqueued, ctx.Err()
 			}
-			s.logger.WarnContext(ctx, "webpush: calendar reminder poll failed for workspace",
+			s.logger.WarnContext(ctx, "webpush: "+label+" reminder poll failed for workspace",
 				"workspace_id", wsID, "error", err)
 			continue
 		}
 		totalEnqueued += n
 	}
 
-	if err := s.pruneExpiredCalendarReminderPushes(ctx, now); err != nil && ctx.Err() == nil {
-		s.logger.WarnContext(ctx, "webpush: prune expired calendar reminder pushes failed", "error", err)
+	if pruneFn != nil {
+		if err := pruneFn(ctx, now); err != nil && ctx.Err() == nil {
+			s.logger.WarnContext(ctx, "webpush: prune expired "+label+" reminder pushes failed", "error", err)
+		}
 	}
 	return totalEnqueued, nil
 }

@@ -17,7 +17,6 @@ export interface SearchCapabilities {
     drive?: boolean;
     calendar?: boolean;
     contacts?: boolean;
-    tasks?: boolean;
   };
 }
 

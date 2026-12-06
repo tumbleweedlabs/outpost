@@ -67,36 +67,13 @@ func (s *Service) PollTaskReminders(ctx context.Context) (int, error) {
 	if !s.Enabled() || s.jobs == nil || s.tasksPrefsFn == nil || !s.taskReminderPushesEnabled {
 		return 0, nil
 	}
-
-	now := s.clock.Now().UTC()
-	from := now.Add(-TaskReminderLookback)
-
-	workspaces, err := s.store.Queries().ListWorkspacesWithActivePushSubscriptions(ctx)
-	if err != nil {
-		return 0, fmt.Errorf("webpush: list workspaces with push subscriptions: %w", err)
-	}
-
-	totalEnqueued := 0
-	for _, wsID := range workspaces {
-		if ctx.Err() != nil {
-			return totalEnqueued, ctx.Err()
-		}
-		n, err := s.pollWorkspaceTaskReminders(ctx, wsID, from, now)
-		if err != nil {
-			if ctx.Err() != nil {
-				return totalEnqueued, ctx.Err()
-			}
-			s.logger.WarnContext(ctx, "webpush: task reminder poll failed for workspace",
-				"workspace_id", wsID, "error", err)
-			continue
-		}
-		totalEnqueued += n
-	}
-
-	if err := s.pruneExpiredTaskReminderPushes(ctx, now); err != nil && ctx.Err() == nil {
-		s.logger.WarnContext(ctx, "webpush: prune expired task reminder pushes failed", "error", err)
-	}
-	return totalEnqueued, nil
+	return s.pollWorkspaces(
+		ctx,
+		"task",
+		TaskReminderLookback,
+		s.pollWorkspaceTaskReminders,
+		s.pruneExpiredTaskReminderPushes,
+	)
 }
 
 func (s *Service) pollWorkspaceTaskReminders(ctx context.Context, workspaceID string, from, now time.Time) (int, error) {
