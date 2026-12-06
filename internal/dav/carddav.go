@@ -1,4 +1,4 @@
-package httpapi
+package dav
 
 import (
 	"context"
@@ -8,19 +8,19 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/tumbleweedlabs/outpost/internal/calendar"
 	"github.com/tumbleweedlabs/outpost/internal/contacts"
-	"github.com/tumbleweedlabs/outpost/internal/dav"
 	"github.com/tumbleweedlabs/outpost/internal/db/sqlcgen"
 	"github.com/tumbleweedlabs/outpost/internal/id"
 )
 
 const cardDAVNamespace = "urn:ietf:params:xml:ns:carddav"
 
-func cardDAVProperty(name string, children ...dav.Element) dav.Element {
-	return dav.Element{XMLName: xml.Name{Space: cardDAVNamespace, Local: name}, Children: children}
+func cardDAVProperty(name string, children ...Element) Element {
+	return Element{XMLName: xml.Name{Space: cardDAVNamespace, Local: name}, Children: children}
 }
 
-func cardDAVError(status int, condition string, children ...dav.Element) davFailure {
+func cardDAVError(status int, condition string, children ...Element) davFailure {
 	return davFailure{status: status, condition: cardDAVProperty(condition, children...)}
 }
 
@@ -45,7 +45,7 @@ func (d cardDAVRequest) serve(w http.ResponseWriter, r *http.Request) error {
 	switch r.Method {
 	case http.MethodOptions:
 		if d.target.kind != davAddressBookHomeResource {
-			book, err := d.addressBook(r.Context(), d.store.Queries())
+			book, err := d.addressBook(r.Context(), d.handler.store.Queries())
 			if err != nil {
 				return err
 			}
@@ -122,9 +122,9 @@ func (o davAddressObject) uid() string {
 
 func (o davAddressObject) name() string {
 	if o.isGroup() {
-		return davCardName(o.group.ID, o.group.DavName)
+		return contacts.DAVCardName(o.group.ID, o.group.DavName)
 	}
-	return davCardName(o.contact.ID, o.contact.DavName)
+	return contacts.DAVCardName(o.contact.ID, o.contact.DavName)
 }
 
 // The DAV ETag is the browser ETag, so both identify the same card version.
@@ -139,10 +139,6 @@ func davAddressObjectETag(objectID string, version int64) string {
 		return contacts.GroupETag(objectID, version)
 	}
 	return contacts.ContactETag(objectID, version)
-}
-
-func davCardName(objectID string, name sql.NullString) string {
-	return contacts.DAVCardName(objectID, name)
 }
 
 // object returns the card at the request's member URL.
@@ -182,15 +178,15 @@ func (d cardDAVRequest) objectByID(ctx context.Context, q *sqlcgen.Queries, book
 }
 
 func addressBookETag(book sqlcgen.AddressBook) string {
-	return calendarETag(book.ID+"-dav", book.DavRevision)
+	return calendar.CollectionETag(book.ID+"-dav", book.DavRevision)
 }
 
 func (d cardDAVRequest) checkCardDAVIf(r *http.Request, q *sqlcgen.Queries, book sqlcgen.AddressBook, current string) (bool, error) {
-	self := dav.State{ETag: current}
+	self := State{ETag: current}
 	if d.target.kind == davAddressBookResource && book.ID != "" {
 		self.SyncToken = cardDAVSyncToken(book.ID, book.DavRevision)
 	}
-	return d.evaluateDAVIf(r, self, func(target davResource) (dav.State, error) {
+	return d.evaluateDAVIf(r, self, func(target davResource) (State, error) {
 		return d.addressBookState(r.Context(), q, target, book)
 	})
 }
@@ -216,9 +212,9 @@ func (d cardDAVRequest) checkReadCardDAVIf(r *http.Request, q *sqlcgen.Queries, 
 	return err
 }
 
-func (d cardDAVRequest) addressBookState(ctx context.Context, q *sqlcgen.Queries, target davResource, book sqlcgen.AddressBook) (dav.State, error) {
+func (d cardDAVRequest) addressBookState(ctx context.Context, q *sqlcgen.Queries, target davResource, book sqlcgen.AddressBook) (State, error) {
 	if target.kind != davAddressBookResource && target.kind != davCardResource {
-		return dav.State{}, sql.ErrNoRows
+		return State{}, sql.ErrNoRows
 	}
 	lookup := d
 	lookup.target = target
@@ -226,15 +222,15 @@ func (d cardDAVRequest) addressBookState(ctx context.Context, q *sqlcgen.Queries
 		var err error
 		book, err = lookup.addressBook(ctx, q)
 		if err != nil {
-			return dav.State{}, err
+			return State{}, err
 		}
 	}
 	if target.kind == davAddressBookResource {
-		return dav.State{ETag: addressBookETag(book), SyncToken: cardDAVSyncToken(book.ID, book.DavRevision)}, nil
+		return State{ETag: addressBookETag(book), SyncToken: cardDAVSyncToken(book.ID, book.DavRevision)}, nil
 	}
 	object, err := lookup.object(ctx, q, book.ID)
 	if err != nil {
-		return dav.State{}, err
+		return State{}, err
 	}
-	return dav.State{ETag: object.etag()}, nil
+	return State{ETag: object.etag()}, nil
 }

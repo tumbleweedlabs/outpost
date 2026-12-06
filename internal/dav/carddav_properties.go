@@ -1,4 +1,4 @@
-package httpapi
+package dav
 
 import (
 	"context"
@@ -8,7 +8,6 @@ import (
 	"strconv"
 
 	"github.com/tumbleweedlabs/outpost/internal/contacts"
-	"github.com/tumbleweedlabs/outpost/internal/dav"
 	"github.com/tumbleweedlabs/outpost/internal/db/sqlcgen"
 )
 
@@ -19,8 +18,8 @@ func (d cardDAVRequest) propfind(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	var responses []dav.Response
-	if err := d.store.ReadTx(r.Context(), func(ctx context.Context, q *sqlcgen.Queries) error {
+	var responses []Response
+	if err := d.handler.store.ReadTx(r.Context(), func(ctx context.Context, q *sqlcgen.Queries) error {
 		var book sqlcgen.AddressBook
 		if len(r.Header.Values("If")) != 0 && d.target.kind != davAddressBookHomeResource {
 			var err error
@@ -38,16 +37,16 @@ func (d cardDAVRequest) propfind(w http.ResponseWriter, r *http.Request) error {
 	}); err != nil {
 		return err
 	}
-	return dav.WriteXML(w, http.StatusMultiStatus, dav.MultiStatus{Responses: responses})
+	return WriteXML(w, http.StatusMultiStatus, MultiStatus{Responses: responses})
 }
 
-func (d cardDAVRequest) cardDAVProperties(ctx context.Context, q *sqlcgen.Queries, req dav.PropertyRequest, children bool) ([]dav.Response, error) {
-	var responses []dav.Response
+func (d cardDAVRequest) cardDAVProperties(ctx context.Context, q *sqlcgen.Queries, req PropertyRequest, children bool) ([]Response, error) {
+	var responses []Response
 	switch d.target.kind {
 	case davAddressBookHomeResource:
-		responses = append(responses, req.Response(d.target.href, []dav.Element{
-			dav.Property("current-user-principal", dav.TextProperty("href", davPrincipalPath(d.handle))),
-			dav.Property("resourcetype", dav.Property("collection")),
+		responses = append(responses, req.Response(d.target.href, []Element{
+			Property("current-user-principal", TextProperty("href", PrincipalPath(d.handle))),
+			Property("resourcetype", Property("collection")),
 		}))
 		if children {
 			rows, err := q.ListDAVAddressBooks(ctx, d.caller.workspaceID)
@@ -90,19 +89,19 @@ func (d cardDAVRequest) cardDAVProperties(ctx context.Context, q *sqlcgen.Querie
 	return responses, nil
 }
 
-func (d cardDAVRequest) addressBookProperties(req dav.PropertyRequest, book sqlcgen.AddressBook) dav.Response {
-	privileges := dav.Property("current-user-privilege-set", dav.Property("privilege", dav.Property("read")))
+func (d cardDAVRequest) addressBookProperties(req PropertyRequest, book sqlcgen.AddressBook) Response {
+	privileges := Property("current-user-privilege-set", Property("privilege", Property("read")))
 	if d.caller.canWrite && !book.ReadOnly {
 		// Address Book properties are managed in the browser, so DAV clients
 		// can write cards but not collection properties. A read-only mirror
 		// offers neither.
 		for _, name := range []string{"bind", "unbind", "write-content"} {
-			privileges.Children = append(privileges.Children, dav.Property("privilege", dav.Property(name)))
+			privileges.Children = append(privileges.Children, Property("privilege", Property(name)))
 		}
 	}
-	reports := dav.Property("supported-report-set")
-	for _, report := range []dav.Element{dav.Property("sync-collection"), cardDAVProperty("addressbook-query"), cardDAVProperty("addressbook-multiget")} {
-		reports.Children = append(reports.Children, dav.Property("supported-report", dav.Property("report", report)))
+	reports := Property("supported-report-set")
+	for _, report := range []Element{Property("sync-collection"), cardDAVProperty("addressbook-query"), cardDAVProperty("addressbook-multiget")} {
+		reports.Children = append(reports.Children, Property("supported-report", Property("report", report)))
 	}
 	data := cardDAVProperty("supported-address-data")
 	for _, version := range []string{"3.0", "4.0"} {
@@ -116,30 +115,30 @@ func (d cardDAVRequest) addressBookProperties(req dav.PropertyRequest, book sqlc
 	maxSize := cardDAVProperty("max-resource-size")
 	maxSize.Text = strconv.Itoa(contacts.MaxCardBytes)
 	token := cardDAVSyncToken(book.ID, book.DavRevision)
-	props := []dav.Element{
-		dav.Property("resourcetype", dav.Property("collection"), cardDAVProperty("addressbook")),
-		dav.TextProperty("displayname", book.Name),
-		dav.Property("current-user-principal", dav.TextProperty("href", davPrincipalPath(d.handle))),
+	props := []Element{
+		Property("resourcetype", Property("collection"), cardDAVProperty("addressbook")),
+		TextProperty("displayname", book.Name),
+		Property("current-user-principal", TextProperty("href", PrincipalPath(d.handle))),
 		privileges,
 		reports,
-		dav.TextProperty("getetag", addressBookETag(book)),
+		TextProperty("getetag", addressBookETag(book)),
 		collectionProperty(calendarServerNamespace, "getctag", token),
 		data,
 		maxSize,
 	}
-	sync := dav.TextProperty("sync-token", token)
+	sync := TextProperty("sync-token", token)
 	if !req.AllProperties() || req.Includes(sync.XMLName) {
 		props = append(props, sync)
 	}
 	return req.Response(davAddressBookPath(d.handle, book.Slug), props)
 }
 
-func (d cardDAVRequest) cardProperties(objectID string, version, byteLength int64) []dav.Element {
-	return []dav.Element{
-		dav.Property("resourcetype"),
-		dav.Property("current-user-principal", dav.TextProperty("href", davPrincipalPath(d.handle))),
-		dav.TextProperty("getetag", davAddressObjectETag(objectID, version)),
-		dav.TextProperty("getcontenttype", cardContentType),
-		dav.TextProperty("getcontentlength", strconv.FormatInt(byteLength, 10)),
+func (d cardDAVRequest) cardProperties(objectID string, version, byteLength int64) []Element {
+	return []Element{
+		Property("resourcetype"),
+		Property("current-user-principal", TextProperty("href", PrincipalPath(d.handle))),
+		TextProperty("getetag", davAddressObjectETag(objectID, version)),
+		TextProperty("getcontenttype", cardContentType),
+		TextProperty("getcontentlength", strconv.FormatInt(byteLength, 10)),
 	}
 }
