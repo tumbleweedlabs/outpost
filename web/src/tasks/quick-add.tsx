@@ -157,7 +157,12 @@ export function TaskQuickAdd({
   const localRef = useRef<HTMLInputElement>(null);
   const effectiveRef = inputRef ?? localRef;
   const pendingSelectionRef = useRef<number | null>(null);
+  const submitAbortRef = useRef<AbortController | null>(null);
   const listboxID = useId();
+
+  useEffect(() => () => {
+    submitAbortRef.current?.abort();
+  }, []);
   const [value, setValue] = useState(initialValue);
   const [caret, setCaret] = useState(initialValue.length);
   const [submitting, setSubmitting] = useState(false);
@@ -426,6 +431,7 @@ export function TaskQuickAdd({
 
   const resolveTypedTokensOnSubmit = async (
     rawValue: string,
+    signal: AbortSignal,
   ): Promise<{
     result: ReturnType<typeof parseQuickAddInput>;
     resolvedLinks: TaskLinkInput[];
@@ -433,66 +439,86 @@ export function TaskQuickAdd({
   }> => {
     const extraContacts: QuickAddKnownContact[] = [...pickedContacts];
     const extraLinks = new Map<string, PickedLinkEntry>(pickedLinksByLower);
+    const chipRanges = parsed.chips.map((c) => ({ start: c.start, end: c.end }));
+    const overlapsChip = (start: number, end: number) =>
+      chipRanges.some((r) => start < r.end && end > r.start);
 
-    // 1. Check any unpicked [[...]] tokens against Workspace search (exact title or T-ref match).
-    const rawWikiTokens = [...rawValue.matchAll(/\[\[([^\][|\r\n]+(?:\|[^\][\r\n]+)?)\]\]/g)]
-      .map((m) => m[1]!.trim())
-      .filter((inner) => inner.length > 0 && !extraLinks.has(inner.toLowerCase()));
-
-    for (const inner of rawWikiTokens) {
-      try {
-        const res = await searchWorkspaceLinks({ q: inner, kinds: WIKI_LINK_KINDS, limit: 5 });
-        const groups = mapSearchResultsToLinkCandidates(res, { filterKind: 'all' });
-        groups.sort((a, b) => WIKI_LINK_ORDER[a.kind] - WIKI_LINK_ORDER[b.kind]);
-        const candidates = groups.flatMap((g) => g.items);
-        const lower = inner.toLowerCase();
-        const exact = candidates.find(
-          (c) =>
-            c.title.trim().toLowerCase() === lower ||
-            (c.taskRef && c.taskRef.toLowerCase() === lower) ||
-            formatLinkDisplayTitle(c).toLowerCase() === lower,
-        );
-        if (exact) {
-          extraLinks.set(lower, {
-            kind: exact.kind,
-            targetId: exact.targetID,
-            label: exact.title,
-          });
-        }
-      } catch {
-        // Leave unresolved [[...]] untouched if search fails.
-      }
+    // 1. Collect unpicked [[...]] tokens and single-word @mentions outside existing chip spans.
+    const uniqueWikiTokens: string[] = [];
+    const seenWiki = new Set<string>();
+    for (const m of rawValue.matchAll(/\[\[([^\][|\r\n]+(?:\|[^\][\r\n]+)?)\]\]/g)) {
+      const start = m.index ?? 0;
+      const end = start + m[0].length;
+      if (overlapsChip(start, end)) continue;
+      const inner = m[1]!.trim();
+      const lower = inner.toLowerCase();
+      if (!inner || extraLinks.has(lower) || seenWiki.has(lower)) continue;
+      seenWiki.add(lower);
+      uniqueWikiTokens.push(inner);
     }
 
-    // 2. Check any unpicked single-word @mentions against existing Contacts ONLY (never creates a Contact).
-    const alreadyMatchedSpans = parsed.chips.filter((c) => c.kind === 'contact').map((c) => c.raw.toLowerCase());
-    const rawMentions = [...rawValue.matchAll(/(^|\s)(@[\p{L}\p{M}\p{N}._+-]+)/gu)]
-      .map((m) => m[2]!)
-      .filter((tok) => !alreadyMatchedSpans.includes(tok.toLowerCase()));
-
-    for (const rawTok of rawMentions) {
+    const uniqueMentions: string[] = [];
+    const seenMentions = new Set<string>();
+    for (const m of rawValue.matchAll(/(^|\s)(@[\p{L}\p{M}\p{N}._+-]+)/gu)) {
+      const start = (m.index ?? 0) + m[1]!.length;
+      const rawTok = m[2]!;
+      const end = start + rawTok.length;
+      if (overlapsChip(start, end)) continue;
       const q = rawTok.slice(1).trim();
-      if (!q) continue;
-      try {
-        const res = await searchContactsRequest({ q, limit: 5 }, new AbortController().signal);
-        const items = res.items ?? [];
-        const lower = q.toLowerCase();
-        const exactFull = items.find((c) => {
-          const name = (c.name_highlight?.text ?? '').trim().toLowerCase();
-          return name === lower || (c.emails ?? []).some((e) => e.trim().toLowerCase() === lower);
-        });
-        const firstNameMatches = items.filter((c) => {
-          const first = (c.name_highlight?.text ?? '').trim().split(/\s+/)[0]?.toLowerCase();
-          return first === lower;
-        });
-        const chosen = exactFull ?? (firstNameMatches.length === 1 ? firstNameMatches[0] : undefined);
-        if (chosen && !extraContacts.some((c) => c.id === chosen.id && c.label.toLowerCase() === lower)) {
-          extraContacts.push({ id: chosen.id, label: q });
-        }
-      } catch {
-        // Unknown @text stays plain text.
-      }
+      const lower = q.toLowerCase();
+      if (!q || seenMentions.has(lower)) continue;
+      seenMentions.add(lower);
+      uniqueMentions.push(q);
     }
+
+    // 2. Resolve unpicked [[...]] and @mention tokens in parallel (Contacts: existing only).
+    await Promise.all([
+      ...uniqueWikiTokens.map(async (inner) => {
+        try {
+          const res = await searchWorkspaceLinks({ q: inner, kinds: WIKI_LINK_KINDS, limit: 5 }, signal);
+          const groups = mapSearchResultsToLinkCandidates(res, { filterKind: 'all' });
+          groups.sort((a, b) => WIKI_LINK_ORDER[a.kind] - WIKI_LINK_ORDER[b.kind]);
+          const candidates = groups.flatMap((g) => g.items);
+          const lower = inner.toLowerCase();
+          const exact = candidates.find(
+            (c) =>
+              c.title.trim().toLowerCase() === lower ||
+              (c.taskRef && c.taskRef.toLowerCase() === lower) ||
+              formatLinkDisplayTitle(c).toLowerCase() === lower,
+          );
+          if (exact) {
+            extraLinks.set(lower, {
+              kind: exact.kind,
+              targetId: exact.targetID,
+              label: exact.title,
+            });
+          }
+        } catch {
+          // Leave unresolved [[...]] untouched if search fails or aborts.
+        }
+      }),
+      ...uniqueMentions.map(async (q) => {
+        try {
+          const res = await searchContactsRequest({ q, limit: 5 }, signal);
+          const items = res.items ?? [];
+          const lower = q.toLowerCase();
+          const exactFull = items.find((c) => {
+            const name = (c.name_highlight?.text ?? '').trim().toLowerCase();
+            return name === lower || (c.emails ?? []).some((e) => e.trim().toLowerCase() === lower);
+          });
+          const firstNameMatches = items.filter((c) => {
+            const first = (c.name_highlight?.text ?? '').trim().split(/\s+/)[0]?.toLowerCase();
+            return first === lower;
+          });
+          const chosen = exactFull ?? (firstNameMatches.length === 1 ? firstNameMatches[0] : undefined);
+          if (chosen && !extraContacts.some((c) => c.id === chosen.id && c.label.toLowerCase() === lower)) {
+            extraContacts.push({ id: chosen.id, label: q });
+          }
+        } catch {
+          // Unknown @text stays plain text.
+        }
+      }),
+    ]);
 
     const finalExtensions: QuickAddParserExtension = {
       knownContacts: [...(extensions?.knownContacts ?? []), ...extraContacts],
@@ -548,8 +574,15 @@ export function TaskQuickAdd({
     }
     setSubmitting(true);
     setTokenOnlyNotice(false);
+    submitAbortRef.current?.abort();
+    const controller = new AbortController();
+    submitAbortRef.current = controller;
     try {
-      const { result, resolvedLinks, bareSyntaxTokenOnly } = await resolveTypedTokensOnSubmit(value);
+      const { result, resolvedLinks, bareSyntaxTokenOnly } = await resolveTypedTokensOnSubmit(
+        value,
+        controller.signal,
+      );
+      if (controller.signal.aborted) return;
       if (result.tokenOnly || bareSyntaxTokenOnly || !result.title) {
         setTokenOnlyNotice(true);
         requestAnimationFrame(() => effectiveRef.current?.focus());
