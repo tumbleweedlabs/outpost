@@ -24,6 +24,7 @@ import { useFixedKeys, type FixedKeyResult } from '../shortcuts/fixed-keys';
 import { useShortcuts } from '../shortcuts/use-shortcuts';
 import { configuredShortcuts, shortcutBinding, type ShortcutActionId } from '../shortcuts/registry';
 import { pillars } from '../shell/pillars';
+import { deleteContactWithFollowingTasksLabel } from '../tasks/follow';
 import { splitName } from './add-contact-sheet';
 import { AddressBookSidebar, BookNameDialog, contactCount } from './address-book-sidebar';
 import { AddToGroupMenu, GroupAssignment, groupSelectionLimit, refreshContactGroups, useAddContactsToGroup, useBookGroups } from './contact-groups';
@@ -426,22 +427,69 @@ export function ContactsPage({ userID, contactID, onSelectContact, query, onQuer
   });
   const heldDeletes = useHeldDeletes();
   const [searchShowing, setSearchShowing] = useState(false);
+  const [followingDeleteChoice, setFollowingDeleteChoice] = useState<{
+    contact: SelectedContact;
+    bookID: string;
+    followingTaskCount: number;
+  }>();
   // A link or the browser's back button can point at a Contact being deleted.
   useEffect(() => {
     if (contactID && heldDeletes.has(contactID)) onSelectContact('');
   }, [contactID, heldDeletes, onSelectContact]);
   // A delete happens at once on screen and is sent when its Undo toast
   // closes. The card is closed first, so nothing asks for a Contact that is gone.
-  function deleteContacts(contacts: SelectedContact[], bookID = activeBook) {
+  function finishDeleteContacts(
+    contacts: SelectedContact[],
+    bookID: string,
+    followingTasksAction?: 'keep' | 'delete',
+  ) {
     const ids = contacts.map(({ id }) => id);
     // Unsaved edits to the open Contact ask first; "Keep editing" deletes nothing.
     if (ids.includes(contactID)) guard(() => {
       select('');
-      holdContacts(contacts, bookID);
+      holdContacts(contacts, bookID, followingTasksAction);
     });
-    else holdContacts(contacts, bookID);
+    else holdContacts(contacts, bookID, followingTasksAction);
   }
-  function holdContacts(contacts: SelectedContact[], bookID: string) {
+  function deleteContacts(
+    contacts: SelectedContact[],
+    bookID = activeBook,
+    knownFollowingTaskCount?: number,
+  ) {
+    if (contacts.length === 1) {
+      const only = contacts[0]!;
+      const cached = cache.getQueryData<{ card: components['schemas']['ContactOutputBody']; etag: string }>([
+        ...root,
+        'card',
+        only.id,
+      ]);
+      const count = knownFollowingTaskCount ?? cached?.card.following_task_count;
+      if (count !== undefined && count > 0) {
+        setFollowingDeleteChoice({ contact: only, bookID, followingTaskCount: count });
+        return;
+      }
+      void apiClient
+        .GET('/api/v1/contacts/{id}', { params: { path: { id: only.id } } })
+        .then((res) => {
+          const fetchedCount = res.data?.following_task_count ?? 0;
+          if (fetchedCount > 0) {
+            setFollowingDeleteChoice({ contact: only, bookID, followingTaskCount: fetchedCount });
+          } else {
+            finishDeleteContacts(contacts, bookID);
+          }
+        })
+        .catch(() => {
+          finishDeleteContacts(contacts, bookID);
+        });
+      return;
+    }
+    finishDeleteContacts(contacts, bookID);
+  }
+  function holdContacts(
+    contacts: SelectedContact[],
+    bookID: string,
+    followingTasksAction?: 'keep' | 'delete',
+  ) {
     const ids = contacts.map(({ id }) => id);
     for (const id of ids) selectionRef.current?.deselect(id);
     const only = contacts.length === 1 ? contacts[0] : undefined;
@@ -453,7 +501,12 @@ export function ContactsPage({ userID, contactID, onSelectContact, query, onQuer
       message: only ? `Deleted ${only.name}` : `Deleted ${selectionLabel(contacts.length)}`,
       send: async () => only
         ? checkResponse(await apiClient.DELETE('/api/v1/contacts/{id}', {
-          params: { path: { id: only.id } }, headers: { 'If-Match': only.if_match }, keepalive: true,
+          params: {
+            path: { id: only.id },
+            ...(followingTasksAction ? { query: { following_tasks_action: followingTasksAction } } : {}),
+          },
+          headers: { 'If-Match': only.if_match },
+          keepalive: true,
         }))
         : requireData(await apiClient.POST('/api/v1/address-books/{id}/contacts/bulk', {
           // At most 200 Contacts, well inside keepalive's 64 KB.
@@ -467,6 +520,7 @@ export function ContactsPage({ userID, contactID, onSelectContact, query, onQuer
         }
         void cache.invalidateQueries({ queryKey: [...root, 'list', bookID] });
         void cache.invalidateQueries({ queryKey: [...root, 'search'] });
+        void cache.invalidateQueries({ queryKey: ['tasks', userID] });
         await Promise.all([refreshCounts(), refreshContactGroups(cache, scope)]);
       },
       failed: (failure) => {
@@ -1492,7 +1546,11 @@ export function ContactsPage({ userID, contactID, onSelectContact, query, onQuer
                 back={phone ? back : undefined} editShortcut={editContactShortcut}
                 detailRef={detailPane} staleNotice={staleNotice}
                 edit={() => guard(() => { clearDraft(); save.reset(); setMode('edit'); })}
-                remove={() => deleteContacts([{ id: card.id, if_match: detail.data!.etag, name: displayName(card) }], card.address_book_id)}
+                remove={() => deleteContacts(
+                  [{ id: card.id, if_match: detail.data!.etag, name: displayName(card) }],
+                  card.address_book_id,
+                  card.following_task_count ?? 0,
+                )}
                 move={readOnlyCard || (!destinations.length && !books.hasNextPage) ? undefined : () => {
                   bulk.reset();
                   setBulkDialog({ action: 'move', contacts: [{ id: card.id, if_match: detail.data!.etag, name: displayName(card) }] });
@@ -1530,6 +1588,56 @@ export function ContactsPage({ userID, contactID, onSelectContact, query, onQuer
         {navBlocker.status === 'blocked' && <ConfirmDialog title="Discard your changes?" message="The changes to this contact are not saved."
           confirmLabel="Discard changes" cancelLabel="Keep editing" destructive testID="discard-contact"
           onConfirm={() => { clearDraft(); navBlocker.proceed(); }} close={() => navBlocker.reset()} />}
+        {followingDeleteChoice && (
+          <Dialog
+            title={`Delete ${followingDeleteChoice.contact.name}?`}
+            testID="contact-delete-following-dialog"
+            close={() => setFollowingDeleteChoice(undefined)}
+          >
+            <div className="confirm-dialog-body">
+              <p className="confirm-dialog-message">
+                {followingDeleteChoice.followingTaskCount === 1
+                  ? '1 task follows this contact’s birthday. Deleted tasks move to Trash.'
+                  : `${followingDeleteChoice.followingTaskCount} tasks follow this contact’s birthday. Deleted tasks move to Trash.`}
+              </p>
+              <div className="confirm-dialog-actions">
+                <button
+                  type="button"
+                  className="secondary-button"
+                  autoFocus
+                  onClick={() => setFollowingDeleteChoice(undefined)}
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  className="secondary-button"
+                  data-testid="contact-delete-only"
+                  onClick={() => {
+                    const choice = followingDeleteChoice;
+                    setFollowingDeleteChoice(undefined);
+                    finishDeleteContacts([choice.contact], choice.bookID, 'keep');
+                  }}
+                >
+                  Delete contact only
+                </button>
+                <button
+                  type="button"
+                  className="primary-button"
+                  data-tone="danger"
+                  data-testid="contact-delete-with-tasks"
+                  onClick={() => {
+                    const choice = followingDeleteChoice;
+                    setFollowingDeleteChoice(undefined);
+                    finishDeleteContacts([choice.contact], choice.bookID, 'delete');
+                  }}
+                >
+                  {deleteContactWithFollowingTasksLabel(followingDeleteChoice.followingTaskCount)}
+                </button>
+              </div>
+            </div>
+          </Dialog>
+        )}
         {bulkDialog && <BulkContactDialog action={bulkDialog.action} count={bulkDialog.contacts.length} synced={syncedSource} destinations={destinations}
           moreBooks={books.hasNextPage ? {
             pending: books.isFetchingNextPage, load: () => void books.fetchNextPage(),

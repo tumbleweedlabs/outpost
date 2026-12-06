@@ -25,6 +25,7 @@ import {
   X,
 } from 'lucide-react';
 import { useCallback, useContext, useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react';
+import { APIError } from '../api/result';
 import type { TimeFormat } from '../calendar/dates';
 import { useSelectionController, type SelectionController } from '../components/selection';
 import { Dialog } from '../components/ui/dialog';
@@ -54,6 +55,7 @@ import {
   useDeleteTask,
   useDeleteTaskColumn,
   useDismissDeletedBlocker,
+  useKeepTaskAfterEventDeleted,
   useEmptyTaskTrash,
   useLocalToday,
   useMoveTask,
@@ -255,6 +257,7 @@ export function TasksPage({
   const updateColumn = useUpdateTaskColumn(userID);
   const deleteColumn = useDeleteTaskColumn(userID);
   const dismissDeletedBlocker = useDismissDeletedBlocker(userID);
+  const keepAfterEventDeleted = useKeepTaskAfterEventDeleted(userID);
 
   const [addingColumnID, setAddingColumnID] = useState<string | null>(null);
   const [quickAddSeed, setQuickAddSeed] = useState('');
@@ -1195,7 +1198,7 @@ export function TasksPage({
   );
 
   const undoTrashTargets = useCallback(
-    async (targets: readonly Pick<Task, 'id' | 'parent_id'>[]) => {
+    async (targets: readonly Pick<Task, 'id' | 'parent_id' | 'follow_event_deleted'>[]) => {
       const { parents, subtasks } = partitionUndoTargets(targets);
       const total = parents.length + subtasks.length;
       if (total === 0) return;
@@ -1208,6 +1211,9 @@ export function TasksPage({
         (taskID) => restoreTaskRequest(taskID, { skipIfMatch: true }),
       );
       void queryClient.invalidateQueries({ queryKey: ['tasks', userID] });
+      if (targets.some((t) => t.follow_event_deleted)) {
+        void queryClient.invalidateQueries({ queryKey: ['task-event-deleted-notices', userID] });
+      }
       const failed = parentRes.failed + subRes.failed;
       if (failed > 0) {
         const firstErr = parentRes.firstError ?? subRes.firstError;
@@ -1759,6 +1765,34 @@ export function TasksPage({
     [dismissDeletedBlocker],
   );
 
+  const handleKeepAfterEventDeleted = useCallback(
+    (task: Task) => {
+      void keepAfterEventDeleted
+        .mutateAsync({ task })
+        .then(() => {
+          showToast({ message: `Kept ${task.ref}` });
+        })
+        .catch((err) => {
+          if (err instanceof APIError && err.status === 412) {
+            void queryClient.invalidateQueries({ queryKey: ['tasks', userID] });
+            void queryClient.invalidateQueries({ queryKey: ['task-event-deleted-notices', userID] });
+            showToast({
+              message: `${task.ref} changed elsewhere`,
+              detail: 'Refreshed the latest task state.',
+              tone: 'error',
+            });
+            return;
+          }
+          showToast({
+            message: 'Could not keep task',
+            detail: err instanceof Error ? err.message : undefined,
+            tone: 'error',
+          });
+        });
+    },
+    [keepAfterEventDeleted, queryClient, userID],
+  );
+
   const actionExtensions = useMemo<TaskActionExtensions>(
     () => ({
       onWaitingOn: (task) => setWaitingDialogTask(task),
@@ -2214,7 +2248,7 @@ export function TasksPage({
                 addingColumnID={effectiveAddingColumnID}
                 quickAddSeed={quickAddSeed}
                 quickAddInputRef={quickAddInputRef}
-                pendingToggle={toggleDone.isPending || dismissDeletedBlocker.isPending}
+                pendingToggle={toggleDone.isPending || dismissDeletedBlocker.isPending || keepAfterEventDeleted.isPending}
                 onOpen={openTask}
                 onToggleAdd={(colID) => {
                   setQuickAddSeed('');
@@ -2235,6 +2269,8 @@ export function TasksPage({
                 onDragReorderColumn={handleDragReorderColumn}
                 onRequestDeleteColumn={(column, cardCount) => setDeletingColumn({ column, cardCount })}
                 onDismissDeletedBlocker={handleDismissDeletedBlocker}
+                onKeepAfterEventDeleted={handleKeepAfterEventDeleted}
+                onDeleteTask={handleDeleteTask}
                 cardSlots={extensions?.cardSlots}
                 columnMenuExtra={mergedColumnMenuExtra}
               />
@@ -2251,10 +2287,12 @@ export function TasksPage({
                 onToggleDoneOpen={() => setListDoneOpen((open) => !open)}
                 activeID={activeID}
                 selection={selection}
-                pendingToggle={toggleDone.isPending || dismissDeletedBlocker.isPending}
+                pendingToggle={toggleDone.isPending || dismissDeletedBlocker.isPending || keepAfterEventDeleted.isPending}
                 onOpen={openTask}
                 onToggleDone={(task, nextDone) => handleToggleDone(task, nextDone)}
                 onDismissDeletedBlocker={handleDismissDeletedBlocker}
+                onKeepAfterEventDeleted={handleKeepAfterEventDeleted}
+                onDeleteTask={handleDeleteTask}
                 onDropMove={handleDropMoveTask}
               />
             ) : effectiveView === 'today' ? (
@@ -2266,10 +2304,12 @@ export function TasksPage({
                 loading={tasksLoading}
                 activeID={activeID}
                 selection={selection}
-                pendingToggle={toggleDone.isPending || dismissDeletedBlocker.isPending}
+                pendingToggle={toggleDone.isPending || dismissDeletedBlocker.isPending || keepAfterEventDeleted.isPending}
                 onOpen={openTask}
                 onToggleDone={(task, nextDone) => handleToggleDone(task, nextDone)}
                 onDismissDeletedBlocker={handleDismissDeletedBlocker}
+                onKeepAfterEventDeleted={handleKeepAfterEventDeleted}
+                onDeleteTask={handleDeleteTask}
               />
             ) : (
               <UpcomingView
@@ -2280,12 +2320,14 @@ export function TasksPage({
                 loading={tasksLoading}
                 activeID={activeID}
                 selection={selection}
-                pendingToggle={toggleDone.isPending || dismissDeletedBlocker.isPending}
+                pendingToggle={toggleDone.isPending || dismissDeletedBlocker.isPending || keepAfterEventDeleted.isPending}
                 pendingShowNow={showTaskNow.isPending}
                 onOpen={openTask}
                 onToggleDone={(task, nextDone) => handleToggleDone(task, nextDone)}
                 onShowNow={handleShowTaskNow}
                 onDismissDeletedBlocker={handleDismissDeletedBlocker}
+                onKeepAfterEventDeleted={handleKeepAfterEventDeleted}
+                onDeleteTask={handleDeleteTask}
               />
             )}
           </TasksContextMenu>
@@ -2786,6 +2828,8 @@ function Board({
   onDragReorderColumn,
   onRequestDeleteColumn,
   onDismissDeletedBlocker,
+  onKeepAfterEventDeleted,
+  onDeleteTask,
   cardSlots,
   columnMenuExtra,
 }: {
@@ -2822,6 +2866,8 @@ function Board({
   onDragReorderColumn: (column: TaskColumn, neighbor: { before_id?: string; after_id?: string }) => void;
   onRequestDeleteColumn: (column: TaskColumn, cardCount: number) => void;
   onDismissDeletedBlocker?: (task: Task, blocker: TaskWaitingOn) => void;
+  onKeepAfterEventDeleted?: (task: Task) => void;
+  onDeleteTask?: (task: Task) => void;
   cardSlots?: TaskCardSlots;
   columnMenuExtra?: (column: TaskColumn) => ReactNode;
 }) {
@@ -3180,6 +3226,8 @@ function Board({
             onReorderColumn={onReorderColumn}
             onRequestDeleteColumn={onRequestDeleteColumn}
             onDismissDeletedBlocker={onDismissDeletedBlocker}
+            onKeepAfterEventDeleted={onKeepAfterEventDeleted}
+            onDeleteTask={onDeleteTask}
             cardSlots={cardSlots}
             columnMenuExtra={columnMenuExtra}
           />
@@ -3303,6 +3351,8 @@ function BoardColumn({
   onReorderColumn,
   onRequestDeleteColumn,
   onDismissDeletedBlocker,
+  onKeepAfterEventDeleted,
+  onDeleteTask,
   cardSlots,
   columnMenuExtra,
 }: {
@@ -3350,6 +3400,8 @@ function BoardColumn({
   onReorderColumn: (column: TaskColumn, direction: 'left' | 'right') => void;
   onRequestDeleteColumn: (column: TaskColumn, cardCount: number) => void;
   onDismissDeletedBlocker?: (task: Task, blocker: TaskWaitingOn) => void;
+  onKeepAfterEventDeleted?: (task: Task) => void;
+  onDeleteTask?: (task: Task) => void;
   cardSlots?: TaskCardSlots;
   columnMenuExtra?: (column: TaskColumn) => ReactNode;
 }) {
@@ -3644,6 +3696,8 @@ function BoardColumn({
             onOpen={onOpen}
             onToggleDone={onToggleDone}
             onDismissDeletedBlocker={onDismissDeletedBlocker}
+            onKeepAfterEventDeleted={onKeepAfterEventDeleted}
+            onDeleteTask={onDeleteTask}
             slots={cardSlots}
           />
         ))}

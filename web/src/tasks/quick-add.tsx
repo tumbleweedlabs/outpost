@@ -53,13 +53,26 @@ export interface TaskQuickAddPrefillWaitingOn {
 }
 
 /**
+ * Selectable choice inside an interactive extra chip (e.g. "Shows" lead time).
+ */
+export interface TaskQuickAddExtraChipOption {
+  value: string;
+  label: string;
+  createExtras?: Partial<CreateTaskInput>;
+}
+
+/**
  * Extension chip slot for #602 (event/birthday-following "Shows" lead-time chip
  * or other contextual quick-add chips).
  */
 export interface TaskQuickAddExtraChip {
   id: string;
   label: string;
+  ariaLabel?: string;
   removable?: boolean;
+  /** Optional selectable choices rendered inline inside the chip (e.g. "Shows" lead time). */
+  options?: readonly TaskQuickAddExtraChipOption[];
+  defaultOptionValue?: string;
   /** Optional CreateTaskInput fields contributed only while this chip remains active. */
   createExtras?: Partial<CreateTaskInput>;
   /** Optional keys to omit from `prefill.createExtras` when this chip is removed. */
@@ -72,6 +85,7 @@ export interface TaskQuickAddExtraChip {
 export function resolveQuickAddCreateExtras(
   prefill: Pick<TaskQuickAddPrefill, 'extraChips' | 'createExtras'> | null | undefined,
   dismissedExtraChipIDs: readonly string[],
+  selectedExtraChipOptions?: Readonly<Record<string, string>>,
 ): Partial<CreateTaskInput> | undefined {
   if (!prefill) return undefined;
   const dismissed = new Set(dismissedExtraChipIDs);
@@ -83,8 +97,18 @@ export function resolveQuickAddCreateExtras(
       for (const key of chip.omitCreateExtras ?? []) {
         omitted.add(key);
       }
-    } else if (chip.createExtras) {
+      continue;
+    }
+    if (chip.createExtras) {
       Object.assign(chipContributions, chip.createExtras);
+    }
+    if (chip.options?.length) {
+      const selectedVal =
+        selectedExtraChipOptions?.[chip.id] ?? chip.defaultOptionValue ?? chip.options[0]!.value;
+      const matched = chip.options.find((opt) => opt.value === selectedVal) ?? chip.options[0]!;
+      if (matched.createExtras) {
+        Object.assign(chipContributions, matched.createExtras);
+      }
     }
   }
 
@@ -313,6 +337,15 @@ export function TaskQuickAdd({
     prefill?.dueDate ? { dueDate: prefill.dueDate, dueTime: prefill.dueTime } : null,
   );
   const [dismissedExtraChipIDs, setDismissedExtraChipIDs] = useState<string[]>([]);
+  const [selectedExtraChipOptions, setSelectedExtraChipOptions] = useState<Record<string, string>>(() => {
+    const init: Record<string, string> = {};
+    for (const chip of prefill?.extraChips ?? []) {
+      if (chip.options?.length) {
+        init[chip.id] = chip.defaultOptionValue ?? chip.options[0]!.value;
+      }
+    }
+    return init;
+  });
 
   useEffect(() => {
     const nextInitial = prefill?.title ?? initialValue;
@@ -327,6 +360,13 @@ export function TaskQuickAdd({
     setPrefilledWaitingOn(prefill?.waitingOn ? [...prefill.waitingOn] : []);
     setPrefilledDue(prefill?.dueDate ? { dueDate: prefill.dueDate, dueTime: prefill.dueTime } : null);
     setDismissedExtraChipIDs([]);
+    const nextOpts: Record<string, string> = {};
+    for (const chip of prefill?.extraChips ?? []) {
+      if (chip.options?.length) {
+        nextOpts[chip.id] = chip.defaultOptionValue ?? chip.options[0]!.value;
+      }
+    }
+    setSelectedExtraChipOptions(nextOpts);
   }, [initialValue, prefill]);
 
   const pickedLinksByLower = useMemo(() => {
@@ -750,7 +790,21 @@ export function TaskQuickAdd({
       );
       const effectiveDueDate = result.dueDate ?? prefilledDue?.dueDate;
       const effectiveDueTime = result.dueDate ? result.dueTime : prefilledDue?.dueTime;
-      const resolvedExtras = resolveQuickAddCreateExtras(prefill, dismissedExtraChipIDs);
+      const effectiveDismissedExtraChipIDs = result.dueDate
+        ? Array.from(
+            new Set([
+              ...dismissedExtraChipIDs,
+              ...(prefill?.extraChips ?? [])
+                .filter((chip) => chip.omitCreateExtras?.includes('follow'))
+                .map((chip) => chip.id),
+            ]),
+          )
+        : dismissedExtraChipIDs;
+      const resolvedExtras = resolveQuickAddCreateExtras(
+        prefill,
+        effectiveDismissedExtraChipIDs,
+        selectedExtraChipOptions,
+      );
       const ok = await onSubmit({
         title: cleanedTitle,
         tags: result.tags,
@@ -773,6 +827,7 @@ export function TaskQuickAdd({
         setPrefilledWaitingOn([]);
         setPrefilledDue(null);
         setDismissedExtraChipIDs([]);
+        setSelectedExtraChipOptions({});
         setDismissedKey(null);
         onPrefillConsumed?.();
         requestAnimationFrame(() => effectiveRef.current?.focus());
@@ -943,7 +998,9 @@ export function TaskQuickAdd({
       {(() => {
         const showPrefilledDue = Boolean(prefilledDue && !parsed.dueDate);
         const visibleExtraChips = (prefill?.extraChips ?? []).filter(
-          (chip) => !dismissedExtraChipIDs.includes(chip.id),
+          (chip) =>
+            !dismissedExtraChipIDs.includes(chip.id) &&
+            !(parsed.dueDate && chip.omitCreateExtras?.includes('follow')),
         );
         const hasAnyChips =
           previewChips.length > 0 ||
@@ -973,6 +1030,12 @@ export function TaskQuickAdd({
                   onMouseDown={(event) => event.preventDefault()}
                   onClick={() => {
                     setPrefilledDue(null);
+                    const followChipIDs = (prefill?.extraChips ?? [])
+                      .filter((chip) => chip.omitCreateExtras?.includes('follow'))
+                      .map((chip) => chip.id);
+                    if (followChipIDs.length > 0) {
+                      setDismissedExtraChipIDs((prev) => Array.from(new Set([...prev, ...followChipIDs])));
+                    }
                     requestAnimationFrame(() => effectiveRef.current?.focus());
                   }}
                 >
@@ -1036,24 +1099,53 @@ export function TaskQuickAdd({
                 </button>
               </span>
             ))}
-            {visibleExtraChips.map((chip) =>
-              chip.render ? (
-                <span key={`extra:${chip.id}`} className="tasks-quick-add-extra-chip" data-extra-chip={chip.id}>
-                  {chip.render()}
-                </span>
-              ) : (
+            {visibleExtraChips.map((chip) => {
+              if (chip.render) {
+                return (
+                  <span key={`extra:${chip.id}`} className="tasks-quick-add-extra-chip" data-extra-chip={chip.id}>
+                    {chip.render()}
+                  </span>
+                );
+              }
+              const activeValue = chip.options?.length
+                ? (selectedExtraChipOptions[chip.id] ?? chip.defaultOptionValue ?? chip.options[0]!.value)
+                : undefined;
+              const activeOption = chip.options?.find((opt) => opt.value === activeValue) ?? chip.options?.[0];
+              const displayLabel = activeOption?.label ?? chip.label;
+              return (
                 <span
                   key={`extra:${chip.id}`}
                   className="task-chip tasks-quick-add-chip"
                   data-kind="extra"
                   data-extra-chip={chip.id}
+                  data-testid={`tasks-quick-add-extra-${chip.id}`}
                 >
-                  <span>{chip.label}</span>
+                  {chip.options?.length ? (
+                    <select
+                      className="tasks-quick-add-chip-select"
+                      aria-label={chip.ariaLabel ?? chip.label}
+                      data-testid={`tasks-quick-add-extra-${chip.id}-select`}
+                      value={activeValue}
+                      onChange={(event) => {
+                        const nextVal = event.currentTarget.value;
+                        setSelectedExtraChipOptions((prev) => ({ ...prev, [chip.id]: nextVal }));
+                      }}
+                    >
+                      {chip.options.map((opt) => (
+                        <option key={opt.value} value={opt.value}>
+                          {opt.label}
+                        </option>
+                      ))}
+                    </select>
+                  ) : (
+                    <span>{displayLabel}</span>
+                  )}
                   {chip.removable && (
                     <button
                       type="button"
                       className="task-chip-remove"
-                      aria-label={`Remove ${chip.label}`}
+                      aria-label={`Remove ${displayLabel}`}
+                      data-testid={`tasks-quick-add-extra-${chip.id}-remove`}
                       onMouseDown={(event) => event.preventDefault()}
                       onClick={() => {
                         setDismissedExtraChipIDs((prev) => [...prev, chip.id]);
@@ -1065,8 +1157,8 @@ export function TaskQuickAdd({
                     </button>
                   )}
                 </span>
-              ),
-            )}
+              );
+            })}
             {previewChips.map((chip) => {
               const label =
                 chip.kind === 'due' && chip.dueDate

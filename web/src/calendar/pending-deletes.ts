@@ -26,6 +26,8 @@ export type PendingDelete = {
   recurrenceID?: string;
   sendFrom?: string;
   sendTo?: string[];
+  /** Present when the User chose whether to keep or delete tasks following the event. */
+  followingTasksAction?: 'keep' | 'delete';
 };
 
 export interface CalendarDeleteTransport {
@@ -68,11 +70,12 @@ export function deletePending(deletes: readonly PendingDelete[], item: Pick<Cale
   });
 }
 
-export function calendarDeleteQuery({ scope, recurrenceID, sendFrom, sendTo }: PendingDelete) {
+export function calendarDeleteQuery({ scope, recurrenceID, sendFrom, sendTo, followingTasksAction }: PendingDelete) {
   return {
     ...(scope ? { scope } : {}),
     ...(scope && scope !== 'series' && recurrenceID ? { recurrence_id: recurrenceID } : {}),
     ...(sendFrom ? { send_invitations_from: sendFrom, send_invitations_to: sendTo ?? [] } : {}),
+    ...(followingTasksAction ? { following_tasks_action: followingTasksAction } : {}),
   };
 }
 

@@ -5,6 +5,7 @@ import type { TimeFormat } from '../calendar/dates';
 import type { SelectionItemProps } from '../components/selection';
 import { formatDueDate, formatTaskTime, isTaskEffectivelyDone, type Task, type TaskCardSlots, type TaskWaitingOn } from './api';
 import type { TaskCardDragData, TaskSubtaskDragData } from './drag';
+import { eventDeletedBannerText } from './follow';
 import { isTaskBlocked, WaitingLine } from './waiting-picker';
 
 const MAX_INLINE_OPEN_SUBTASKS = 5;
@@ -63,6 +64,61 @@ export function DueChip({
   );
 }
 
+export function EventDeletedBanner({
+  task,
+  variant = 'card',
+  pending = false,
+  onKeep,
+  onDelete,
+}: {
+  task: Task;
+  variant?: 'card' | 'row';
+  pending?: boolean;
+  onKeep?: (task: Task) => void;
+  onDelete?: (task: Task) => void;
+}) {
+  if (!task.follow_event_deleted || task.deleted_at || task.archived_at) return null;
+  const text = eventDeletedBannerText(task);
+
+  return (
+    <div
+      className={variant === 'row' ? 'task-row-event-deleted' : 'task-card-event-deleted'}
+      role="status"
+      data-selection-ignore=""
+      data-testid={`task-event-deleted-banner-${task.ref}`}
+      onClick={(event) => event.stopPropagation()}
+      onDoubleClick={(event) => event.stopPropagation()}
+    >
+      <span className="task-card-event-deleted-text">{text}</span>
+      <span className="task-card-event-deleted-actions">
+        {onKeep && (
+          <button
+            type="button"
+            className="task-card-event-deleted-btn"
+            data-testid={`task-event-deleted-keep-${task.ref}`}
+            disabled={pending}
+            onClick={() => onKeep(task)}
+          >
+            Keep
+          </button>
+        )}
+        {onDelete && (
+          <button
+            type="button"
+            className="task-card-event-deleted-btn"
+            data-tone="danger"
+            data-testid={`task-event-deleted-delete-${task.ref}`}
+            disabled={pending}
+            onClick={() => onDelete(task)}
+          >
+            Delete
+          </button>
+        )}
+      </span>
+    </div>
+  );
+}
+
 export function Card({
   task,
   today,
@@ -81,6 +137,8 @@ export function Card({
   onOpen,
   onToggleDone,
   onDismissDeletedBlocker,
+  onKeepAfterEventDeleted,
+  onDeleteTask,
   slots,
 }: {
   task: Task;
@@ -100,6 +158,8 @@ export function Card({
   onOpen?: (task: Task) => void;
   onToggleDone: (task: Task, nextDone: boolean) => void;
   onDismissDeletedBlocker?: (task: Task, blocker: TaskWaitingOn) => void;
+  onKeepAfterEventDeleted?: (task: Task) => void;
+  onDeleteTask?: (task: Task) => void;
   slots?: TaskCardSlots;
 }) {
   const cardRef = useRef<HTMLElement | null>(null);
@@ -282,6 +342,15 @@ export function Card({
             variant="card"
             pendingDismiss={pending}
             onDismissDeletedBlocker={onDismissDeletedBlocker}
+          />
+        )}
+        {task.follow_event_deleted && (
+          <EventDeletedBanner
+            task={task}
+            variant="card"
+            pending={pending}
+            onKeep={onKeepAfterEventDeleted}
+            onDelete={onDeleteTask}
           />
         )}
         {footerSlot}

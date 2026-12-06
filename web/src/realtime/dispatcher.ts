@@ -26,6 +26,9 @@ export interface PillarEventContext {
   readonly queryClient: QueryClient;
   queueMailRefresh: () => void;
   queueBirthdayRefresh: () => void;
+  queueTasksRefresh: () => void;
+  queueEventDeletedNoticesRefresh: () => void;
+  queueEventDeletedNoticesIfFlagged: () => void;
   invalidateStorageUsage: () => void;
   notifyNoteRefresh: (signal: NoteRefreshSignal) => void;
 }
@@ -83,10 +86,12 @@ export function createDefaultPillarHandlers(): PillarEventHandlerRegistry {
     },
     calendar(_eventName, _payload, context) {
       void context.queryClient.invalidateQueries({ queryKey: ['calendar'] });
+      context.queueEventDeletedNoticesRefresh();
     },
     contacts(_eventName, _payload, context) {
       void context.queryClient.invalidateQueries({ queryKey: ['contacts'] });
       context.queueBirthdayRefresh();
+      context.queueEventDeletedNoticesRefresh();
     },
     drive(eventName, payload, context) {
       void context.queryClient.invalidateQueries({ queryKey: ['drive'] });
@@ -118,7 +123,8 @@ export function createDefaultPillarHandlers(): PillarEventHandlerRegistry {
       }
     },
     tasks(_eventName, _payload, context) {
-      void context.queryClient.invalidateQueries({ queryKey: ['tasks'] });
+      context.queueTasksRefresh();
+      context.queueEventDeletedNoticesIfFlagged();
       void context.queryClient.invalidateQueries({ queryKey: ['tags'] });
     },
   };
@@ -215,6 +221,8 @@ export function createWorkspaceEventDispatcher(
 
     const birthdays = coalescedRefresher(queryClient, ['calendar-birthdays', userID]);
     const mail = coalescedRefresher(queryClient, ['mail', userID]);
+    const tasks = coalescedRefresher(queryClient, ['tasks']);
+    const eventDeletedNotices = coalescedRefresher(queryClient, ['task-event-deleted-notices', userID]);
     let searchRefresh: ReturnType<typeof setTimeout> | undefined;
     let usageRefresh: ReturnType<typeof setTimeout> | undefined;
     let active = true;
@@ -227,15 +235,39 @@ export function createWorkspaceEventDispatcher(
       usageRefresh = undefined;
       birthdays.stop();
       mail.stop();
+      tasks.stop();
+      eventDeletedNotices.stop();
     }
 
     function refreshAll() {
       birthdays.queue();
       mail.queue();
+      tasks.queue();
+      eventDeletedNotices.queue();
       void queryClient.invalidateQueries({
         refetchType: 'active',
-        predicate: ({ queryKey }) => queryKey[0] !== 'calendar-birthdays' && queryKey[0] !== 'mail',
+        predicate: ({ queryKey }) =>
+          queryKey[0] !== 'calendar-birthdays'
+          && queryKey[0] !== 'mail'
+          && queryKey[0] !== 'tasks'
+          && queryKey[0] !== 'task-event-deleted-notices',
       });
+    }
+
+    function queueEventDeletedNoticesIfFlagged() {
+      const hasFlagged = queryClient
+        .getQueryCache()
+        .findAll({ queryKey: ['task-event-deleted-notices', userID], type: 'active' })
+        .some(({ state }) =>
+          Array.isArray(state.data)
+          && state.data.some(
+            (item) =>
+              item !== null
+              && typeof item === 'object'
+              && (item as { follow_event_deleted?: unknown }).follow_event_deleted === true,
+          ),
+        );
+      if (hasFlagged) eventDeletedNotices.queue();
     }
 
     function invalidateStorageUsage() {
@@ -253,6 +285,9 @@ export function createWorkspaceEventDispatcher(
       queryClient,
       queueMailRefresh: mail.queue,
       queueBirthdayRefresh: birthdays.queue,
+      queueTasksRefresh: tasks.queue,
+      queueEventDeletedNoticesRefresh: eventDeletedNotices.queue,
+      queueEventDeletedNoticesIfFlagged,
       invalidateStorageUsage,
       notifyNoteRefresh,
     };
@@ -369,6 +404,8 @@ export function createWorkspaceEventDispatcher(
           // A query that already started may have missed a change before the stream opened.
           birthdays.queueIfStarted();
           mail.queueIfStarted();
+          tasks.queueIfStarted();
+          eventDeletedNotices.queueIfStarted();
         }
         notifyNoteRefresh({ reconnect: reconnected });
       },

@@ -9,7 +9,18 @@ import {
   registerOpenNotificationTarget,
   useRespondOpenNotificationTargets,
 } from '../notifications/web-push';
-import { fetchTaskReminders, taskRemindersKey, type TaskReminderItem } from './api';
+import {
+  clearTaskNotifications,
+  publishTaskNotifications,
+} from '../shell/notifications';
+import {
+  fetchActiveTasks,
+  fetchTaskReminders,
+  taskEventDeletedNoticesKey,
+  taskRemindersKey,
+  type TaskReminderItem,
+} from './api';
+import { buildEventDeletedTaskNotices } from './follow';
 import './reminder-toasts.css';
 
 export interface TaskReminderEntry {
@@ -164,6 +175,29 @@ export function TaskReminderToasts({ userID, timezone, desktop }: {
       return { toasts, since, through: now };
     },
   });
+
+  // Surface externally deleted followed-event/birthday tasks in the Notification Bell's Tasks group.
+  // Stays stale-free across normal task edits & window focus; refreshed on Calendar/Contacts SSE,
+  // reconnects, and in-place when Keep/Delete resolves a notice.
+  const eventDeletedTasksQuery = useQuery({
+    queryKey: taskEventDeletedNoticesKey(userID, timezone),
+    staleTime: Infinity,
+    refetchOnWindowFocus: false,
+    queryFn: ({ signal }) => fetchActiveTasks(timezone, signal),
+  });
+
+  useEffect(() => {
+    if (!eventDeletedTasksQuery.isSuccess) return;
+    publishTaskNotifications(
+      userID,
+      'event-deleted',
+      buildEventDeletedTaskNotices(eventDeletedTasksQuery.data),
+    );
+  }, [eventDeletedTasksQuery.data, eventDeletedTasksQuery.isSuccess, userID]);
+
+  useEffect(() => () => {
+    clearTaskNotifications(userID, 'event-deleted');
+  }, [userID]);
 
   const dismiss = useCallback((key: string, restoreFocus = false) => {
     const previousState = remembered.get(key);
