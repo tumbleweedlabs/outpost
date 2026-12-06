@@ -11,8 +11,9 @@ import { Pin, PinOff } from 'lucide-react';
 import { Tip } from '../components/ui/icon-button';
 import { MailRailBadge, useMailRailAriaLabel } from '../mail/shell-slots';
 import { shortcutBinding, type ShortcutDefinition } from '../shortcuts/registry';
+import { TasksRailBadge, useTasksRailAriaLabel } from '../tasks/rail-badge';
 import { shellNavigationProps } from './chrome';
-import { usePillarDraftFlags, type DraftPillar } from './drafts';
+import { isDraftPillar, usePillarDraftFlags } from './drafts';
 import { pillars } from './pillars';
 import { useShellState } from './state';
 import './rail.css';
@@ -23,6 +24,7 @@ export function Rail({ userID, shortcuts }: { userID: string; shortcuts: readonl
   const PinIcon = pinned ? PinOff : Pin;
   const pinLabel = pinned ? 'Unpin navigation rail (icons only)' : 'Pin navigation rail open (show labels)';
   const mailAriaLabel = useMailRailAriaLabel('Mail');
+  const tasksAriaLabel = useTasksRailAriaLabel(userID, 'Tasks');
   const draftFlags = usePillarDraftFlags(userID);
 
   return (
@@ -30,8 +32,8 @@ export function Rail({ userID, shortcuts }: { userID: string; shortcuts: readonl
       <nav className="rail-pillars" aria-label="Workspace navigation">
         {pillars.map(({ path: to, title, icon: Icon, action }) => {
           const slug = to.slice(1);
-          const hasDraft = slug !== 'drive' && draftFlags[slug as DraftPillar];
-          const baseLabel = to === '/mail' ? mailAriaLabel : title;
+          const hasDraft = isDraftPillar(slug) && draftFlags[slug];
+          const baseLabel = to === '/mail' ? mailAriaLabel : to === '/tasks' ? tasksAriaLabel : title;
           const entryLabel = hasDraft ? `${baseLabel}, unsaved draft` : baseLabel;
           return (
             <Tip side="right" key={to} label={entryLabel} shortcut={shortcutBinding(action, shortcuts)} disabled={pinned}>
@@ -50,6 +52,7 @@ export function Rail({ userID, shortcuts }: { userID: string; shortcuts: readonl
                 </span>
                 <span className="rail-label">{title}</span>
                 {to === '/mail' && <MailRailBadge />}
+                {to === '/tasks' && <TasksRailBadge userID={userID} />}
               </Link>
             </Tip>
           );

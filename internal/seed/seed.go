@@ -445,6 +445,7 @@ func ensureWorkspaceEmpty(ctx context.Context, store *db.Store, workspaceID stri
 		{"calendar events", `SELECT COUNT(*) FROM calendar_events WHERE workspace_id = ?`},
 		{"address books", `SELECT COUNT(*) FROM address_books WHERE workspace_id = ? AND slug <> 'contacts'`},
 		{"contacts", `SELECT COUNT(*) FROM contacts WHERE workspace_id = ?`},
+		{"tasks", `SELECT COUNT(*) FROM tasks WHERE workspace_id = ?`},
 		{"mail accounts", `SELECT COUNT(*) FROM mail_accounts WHERE workspace_id = ?`},
 	}
 	for _, chk := range checks {

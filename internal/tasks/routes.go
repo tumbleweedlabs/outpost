@@ -1,0 +1,510 @@
+package tasks
+
+import (
+	"context"
+	"errors"
+	"log/slog"
+	"net/http"
+
+	"github.com/danielgtaylor/huma/v2"
+
+	"github.com/tumbleweedlabs/outpost/internal/authctx"
+	"github.com/tumbleweedlabs/outpost/internal/clock"
+	"github.com/tumbleweedlabs/outpost/internal/db/sqlcgen"
+	"github.com/tumbleweedlabs/outpost/internal/httpx"
+	"github.com/tumbleweedlabs/outpost/internal/logging"
+	"github.com/tumbleweedlabs/outpost/internal/pagination"
+)
+
+const (
+	tasksBasePath  = "/api/v1/tasks"
+	privateNoStore = "private, no-store"
+)
+
+// RouteDeps supplies the Huma API group and runtime accessors needed to mount
+// all Tasks HTTP routes from one entry point in internal/httpapi/router.go.
+type RouteDeps struct {
+	AuthedAPI huma.API
+	Service   func() *Service
+	Logger    *slog.Logger
+	Clock     clock.Clock
+}
+
+type taskOutput struct {
+	ETag         string `header:"ETag"`
+	CacheControl string `header:"Cache-Control"`
+	Body         TaskResource
+}
+
+type taskCreateOutput struct {
+	Location     string `header:"Location"`
+	ETag         string `header:"ETag"`
+	CacheControl string `header:"Cache-Control"`
+	Body         TaskResource
+}
+
+type taskPageOutput struct {
+	CacheControl string `header:"Cache-Control"`
+	Body         pagination.Page[TaskResource]
+}
+
+type columnsListOutput struct {
+	CacheControl string `header:"Cache-Control"`
+	Body         struct {
+		Items []ColumnResource `json:"items" doc:"Board Columns in display order."`
+	}
+}
+
+type countsOutput struct {
+	CacheControl string `header:"Cache-Control"`
+	Body         CountsResource
+}
+
+type listColumnsInput struct {
+	Timezone string `query:"timezone" maxLength:"64" required:"false" doc:"Optional browser IANA timezone fallback when calendar_timezone is unset."`
+}
+
+type countsInput struct {
+	Timezone string `query:"timezone" maxLength:"64" required:"false" doc:"Optional browser IANA timezone fallback when calendar_timezone is unset."`
+}
+
+type listTasksInput struct {
+	View     string `query:"view" required:"false" enum:"board,today,upcoming,archive,trash" doc:"Optional view filter (board, today, upcoming, archive, trash)."`
+	ColumnID string `query:"column_id" maxLength:"64" required:"false" doc:"Filter to tasks in a specific Column (col_...)."`
+	ParentID string `query:"parent_id" maxLength:"64" required:"false" doc:"Filter to Subtasks of a parent task (tsk_... or T-...)."`
+	Timezone string `query:"timezone" maxLength:"64" required:"false" doc:"Optional browser IANA timezone fallback when calendar_timezone is unset."`
+	After    string `query:"after" maxLength:"256" required:"false" doc:"Opaque pagination cursor from the previous page."`
+	Limit    int    `query:"limit" minimum:"1" maximum:"200" default:"50" doc:"Maximum tasks per page (default 50, max 200)."`
+}
+
+type createTaskInput struct {
+	IdempotencyKey string `header:"Idempotency-Key" required:"false" doc:"Optional UUID retry key retained for 24 hours."`
+	Body           struct {
+		Title       string  `json:"title" minLength:"1" maxLength:"500" doc:"Plain-text task title."`
+		Description string  `json:"description,omitempty" maxLength:"100000" doc:"Markdown task description."`
+		ColumnID    string  `json:"column_id,omitempty" maxLength:"64" doc:"Target Column ID (col_...); defaults to Inbox."`
+		ParentID    string  `json:"parent_id,omitempty" maxLength:"64" doc:"Optional parent task ID to create a 1-level Subtask."`
+		Priority    string  `json:"priority,omitempty" enum:"none,low,medium,high" doc:"Task priority (default none)."`
+		DueDate     *string `json:"due_date,omitempty" maxLength:"10" doc:"Due date (YYYY-MM-DD)."`
+		DueTime     *string `json:"due_time,omitempty" maxLength:"5" doc:"Optional floating local time (HH:MM); requires due_date."`
+		StartDate   *string `json:"start_date,omitempty" maxLength:"10" doc:"Optional 'Show on Board from' date (YYYY-MM-DD)."`
+		Position    string  `json:"position,omitempty" enum:"top,bottom" doc:"Insert placement in the target Column (default top, or bottom for Subtasks)."`
+		BeforeID    string  `json:"before_id,omitempty" maxLength:"64" doc:"Optional sibling task ID to insert immediately before."`
+		AfterID     string  `json:"after_id,omitempty" maxLength:"64" doc:"Optional sibling task ID to insert immediately after."`
+	}
+}
+
+type taskPathInput struct {
+	ID string `path:"id" doc:"Task ID (tsk_...) or T- reference (e.g. T-12, T-012, t-12)."`
+}
+
+type updateTaskInput struct {
+	ID      string `path:"id" doc:"Task ID (tsk_...) or T- reference."`
+	IfMatch string `header:"If-Match" required:"false" doc:"Required current ETag of the task."`
+	Body    struct {
+		Title       *string `json:"title,omitempty" maxLength:"500"`
+		Description *string `json:"description,omitempty" maxLength:"100000"`
+		Priority    *string `json:"priority,omitempty" enum:"none,low,medium,high"`
+		ColumnID    *string `json:"column_id,omitempty" maxLength:"64"`
+		DueDate     *string `json:"due_date,omitempty" maxLength:"10" doc:"YYYY-MM-DD, or empty string to clear."`
+		DueTime     *string `json:"due_time,omitempty" maxLength:"5" doc:"HH:MM, or empty string to clear."`
+		StartDate   *string `json:"start_date,omitempty" maxLength:"10" doc:"YYYY-MM-DD, or empty string to clear."`
+	}
+}
+
+type deleteTaskInput struct {
+	ID      string `path:"id" doc:"Task ID (tsk_...) or T- reference."`
+	IfMatch string `header:"If-Match" required:"false" doc:"Optional current ETag of the task."`
+}
+
+type taskActionInput struct {
+	ID             string `path:"id" doc:"Task ID (tsk_...) or T- reference."`
+	IfMatch        string `header:"If-Match" required:"false" doc:"Optional current ETag of the task."`
+	IdempotencyKey string `header:"Idempotency-Key" required:"false" doc:"Optional UUID retry key retained for 24 hours."`
+}
+
+type moveTaskInput struct {
+	ID             string `path:"id" doc:"Task ID (tsk_...) or T- reference."`
+	IfMatch        string `header:"If-Match" required:"false" doc:"Optional current ETag of the task."`
+	IdempotencyKey string `header:"Idempotency-Key" required:"false" doc:"Optional UUID retry key retained for 24 hours."`
+	Body           struct {
+		ColumnID *string `json:"column_id,omitempty" maxLength:"64" doc:"Target Column ID (col_...)."`
+		BeforeID *string `json:"before_id,omitempty" maxLength:"64" doc:"Sibling task ID to place immediately before."`
+		AfterID  *string `json:"after_id,omitempty" maxLength:"64" doc:"Sibling task ID to place immediately after."`
+	}
+}
+
+func tasksOperation(opID, method, path, summary string) huma.Operation {
+	op := httpx.AuthenticatedOperation(opID, method, path, summary, "Tasks")
+	op.Errors = []int{400, 401, 403, 404, 409, 412, 422, 428, 500, 503}
+	return op
+}
+
+func transactionalMiddleware(deps RouteDeps) func(huma.Context, func(huma.Context)) {
+	return httpx.TransactionalCreation(httpx.TransactionalCreationConfig{
+		PreCheck: func(ctx context.Context, _ *authctx.Principal) *httpx.Problem {
+			if deps.Service == nil || deps.Service() == nil {
+				return httpx.NewProblemWithContext(ctx, http.StatusServiceUnavailable, "service_unavailable", "tasks service unavailable")
+			}
+			return nil
+		},
+		Cipher: func() httpx.IdempotencyCipher {
+			if deps.Service != nil {
+				if svc := deps.Service(); svc != nil {
+					return svc.Crypto()
+				}
+			}
+			return nil
+		},
+		Clock: deps.Clock,
+		WriteTx: func(_ string) httpx.WriteTxFunc {
+			if deps.Service != nil {
+				if svc := deps.Service(); svc != nil && svc.Store() != nil {
+					return svc.Store().WriteTx
+				}
+			}
+			return nil
+		},
+		AuthorizeReplay: func(ctx context.Context, q *sqlcgen.Queries, p *authctx.Principal) error {
+			if deps.Service == nil {
+				return nil
+			}
+			if svc := deps.Service(); svc != nil {
+				return svc.authorizeMutationTx(ctx, q, p)
+			}
+			return nil
+		},
+		AuthorizeMutation: func(ctx context.Context, q *sqlcgen.Queries, p *authctx.Principal) error {
+			if deps.Service == nil {
+				return nil
+			}
+			if svc := deps.Service(); svc != nil {
+				return svc.authorizeMutationTx(ctx, q, p)
+			}
+			return nil
+		},
+		MapError: func(ctx context.Context, err error) *httpx.Problem {
+			return mapTasksError(ctx, deps.Logger, err)
+		},
+	})
+}
+
+// RegisterRoutes mounts all Tasks HTTP endpoints once from internal/httpapi/router.go.
+func RegisterRoutes(deps RouteDeps) {
+	if deps.AuthedAPI == nil {
+		return
+	}
+
+	txMW := transactionalMiddleware(deps)
+
+	huma.Register(deps.AuthedAPI, tasksOperation(
+		"listTaskColumns",
+		http.MethodGet,
+		tasksBasePath+"/columns",
+		"List Board Columns for the authenticated Workspace",
+	), func(ctx context.Context, in *listColumnsInput) (*columnsListOutput, error) {
+		svc, principal, err := requireTasksService(ctx, deps)
+		if err != nil {
+			return nil, err
+		}
+		items, err := svc.ListColumns(ctx, principal.WorkspaceID, in.Timezone)
+		if err != nil {
+			return nil, mapTasksError(ctx, deps.Logger, err)
+		}
+		out := &columnsListOutput{CacheControl: privateNoStore}
+		out.Body.Items = items
+		return out, nil
+	})
+
+	huma.Register(deps.AuthedAPI, tasksOperation(
+		"getTaskCounts",
+		http.MethodGet,
+		tasksBasePath+"/counts",
+		"Get Today and Overdue open task counts for the Rail badge",
+	), func(ctx context.Context, in *countsInput) (*countsOutput, error) {
+		svc, principal, err := requireTasksService(ctx, deps)
+		if err != nil {
+			return nil, err
+		}
+		counts, err := svc.GetCounts(ctx, principal.WorkspaceID, in.Timezone)
+		if err != nil {
+			return nil, mapTasksError(ctx, deps.Logger, err)
+		}
+		return &countsOutput{
+			CacheControl: privateNoStore,
+			Body:         counts,
+		}, nil
+	})
+
+	huma.Register(deps.AuthedAPI, tasksOperation(
+		"listTasks",
+		http.MethodGet,
+		tasksBasePath,
+		"List tasks for the authenticated Workspace",
+	), func(ctx context.Context, in *listTasksInput) (*taskPageOutput, error) {
+		svc, principal, err := requireTasksService(ctx, deps)
+		if err != nil {
+			return nil, err
+		}
+		page, err := svc.ListTasks(ctx, principal.WorkspaceID, ListTasksParams{
+			View:     in.View,
+			ColumnID: in.ColumnID,
+			ParentID: in.ParentID,
+			Timezone: in.Timezone,
+			After:    in.After,
+			Limit:    in.Limit,
+		})
+		if err != nil {
+			return nil, mapTasksError(ctx, deps.Logger, err)
+		}
+		return &taskPageOutput{
+			CacheControl: privateNoStore,
+			Body:         page,
+		}, nil
+	})
+
+	createOp := tasksOperation(
+		"createTask",
+		http.MethodPost,
+		tasksBasePath,
+		"Create a Task or 1-level Subtask",
+	)
+	createOp.DefaultStatus = http.StatusCreated
+	createOp.Middlewares = huma.Middlewares{txMW}
+	huma.Register(deps.AuthedAPI, createOp, func(ctx context.Context, in *createTaskInput) (*taskCreateOutput, error) {
+		svc, principal, err := requireTasksService(ctx, deps)
+		if err != nil {
+			return nil, err
+		}
+		q, err := httpx.CreationTx(ctx, deps.Logger)
+		if err != nil {
+			return nil, err
+		}
+		task, err := svc.CreateTaskTx(ctx, q, principal.WorkspaceID, CreateTaskParams{
+			Title:       in.Body.Title,
+			Description: in.Body.Description,
+			ColumnID:    in.Body.ColumnID,
+			ParentID:    in.Body.ParentID,
+			Priority:    in.Body.Priority,
+			DueDate:     in.Body.DueDate,
+			DueTime:     in.Body.DueTime,
+			StartDate:   in.Body.StartDate,
+			Placement:   in.Body.Position,
+			BeforeID:    in.Body.BeforeID,
+			AfterID:     in.Body.AfterID,
+		})
+		if err != nil {
+			return nil, mapTasksError(ctx, deps.Logger, err)
+		}
+		return &taskCreateOutput{
+			Location:     tasksBasePath + "/" + task.ID,
+			ETag:         task.ETag,
+			CacheControl: privateNoStore,
+			Body:         task,
+		}, nil
+	})
+
+	huma.Register(deps.AuthedAPI, tasksOperation(
+		"getTask",
+		http.MethodGet,
+		tasksBasePath+"/{id}",
+		"Get a single Task or Subtask by tsk_ ID or T- reference",
+	), func(ctx context.Context, in *taskPathInput) (*taskOutput, error) {
+		svc, principal, err := requireTasksService(ctx, deps)
+		if err != nil {
+			return nil, err
+		}
+		task, err := svc.GetTask(ctx, principal.WorkspaceID, in.ID)
+		if err != nil {
+			return nil, mapTasksError(ctx, deps.Logger, err)
+		}
+		return &taskOutput{
+			ETag:         task.ETag,
+			CacheControl: privateNoStore,
+			Body:         task,
+		}, nil
+	})
+
+	huma.Register(deps.AuthedAPI, tasksOperation(
+		"updateTask",
+		http.MethodPatch,
+		tasksBasePath+"/{id}",
+		"Update a Task or Subtask (requires If-Match)",
+	), func(ctx context.Context, in *updateTaskInput) (*taskOutput, error) {
+		svc, principal, err := requireTasksService(ctx, deps)
+		if err != nil {
+			return nil, err
+		}
+		task, err := svc.UpdateTask(ctx, principal, in.ID, UpdateTaskParams{
+			Title:       in.Body.Title,
+			Description: in.Body.Description,
+			Priority:    in.Body.Priority,
+			ColumnID:    in.Body.ColumnID,
+			DueDate:     in.Body.DueDate,
+			DueTime:     in.Body.DueTime,
+			StartDate:   in.Body.StartDate,
+			IfMatch:     in.IfMatch,
+		})
+		if err != nil {
+			return nil, mapTasksError(ctx, deps.Logger, err)
+		}
+		return &taskOutput{
+			ETag:         task.ETag,
+			CacheControl: privateNoStore,
+			Body:         task,
+		}, nil
+	})
+
+	deleteOp := tasksOperation(
+		"deleteTask",
+		http.MethodDelete,
+		tasksBasePath+"/{id}",
+		"Move a Task (and its Subtasks) to Trash",
+	)
+	deleteOp.DefaultStatus = http.StatusNoContent
+	huma.Register(deps.AuthedAPI, deleteOp, func(ctx context.Context, in *deleteTaskInput) (*struct{}, error) {
+		svc, principal, err := requireTasksService(ctx, deps)
+		if err != nil {
+			return nil, err
+		}
+		if err := svc.DeleteTask(ctx, principal, in.ID, in.IfMatch); err != nil {
+			return nil, mapTasksError(ctx, deps.Logger, err)
+		}
+		return nil, nil
+	})
+
+	completeOp := tasksOperation(
+		"completeTask",
+		http.MethodPost,
+		tasksBasePath+"/{id}/complete",
+		"Check off a Task and move it to Done",
+	)
+	completeOp.Middlewares = huma.Middlewares{txMW}
+	huma.Register(deps.AuthedAPI, completeOp, func(ctx context.Context, in *taskActionInput) (*taskOutput, error) {
+		svc, principal, err := requireTasksService(ctx, deps)
+		if err != nil {
+			return nil, err
+		}
+		q, err := httpx.CreationTx(ctx, deps.Logger)
+		if err != nil {
+			return nil, err
+		}
+		task, err := svc.CompleteTaskTx(ctx, q, principal.WorkspaceID, in.ID, in.IfMatch)
+		if err != nil {
+			return nil, mapTasksError(ctx, deps.Logger, err)
+		}
+		return &taskOutput{
+			ETag:         task.ETag,
+			CacheControl: privateNoStore,
+			Body:         task,
+		}, nil
+	})
+
+	uncompleteOp := tasksOperation(
+		"uncompleteTask",
+		http.MethodPost,
+		tasksBasePath+"/{id}/uncomplete",
+		"Uncheck a Task and restore it to its previous Column (or Inbox)",
+	)
+	uncompleteOp.Middlewares = huma.Middlewares{txMW}
+	huma.Register(deps.AuthedAPI, uncompleteOp, func(ctx context.Context, in *taskActionInput) (*taskOutput, error) {
+		svc, principal, err := requireTasksService(ctx, deps)
+		if err != nil {
+			return nil, err
+		}
+		q, err := httpx.CreationTx(ctx, deps.Logger)
+		if err != nil {
+			return nil, err
+		}
+		task, err := svc.UncompleteTaskTx(ctx, q, principal.WorkspaceID, in.ID, in.IfMatch)
+		if err != nil {
+			return nil, mapTasksError(ctx, deps.Logger, err)
+		}
+		return &taskOutput{
+			ETag:         task.ETag,
+			CacheControl: privateNoStore,
+			Body:         task,
+		}, nil
+	})
+
+	moveOp := tasksOperation(
+		"moveTask",
+		http.MethodPost,
+		tasksBasePath+"/{id}/move",
+		"Move a Task to another Column or reorder it relative to its neighbours",
+	)
+	moveOp.Middlewares = huma.Middlewares{txMW}
+	huma.Register(deps.AuthedAPI, moveOp, func(ctx context.Context, in *moveTaskInput) (*taskOutput, error) {
+		svc, principal, err := requireTasksService(ctx, deps)
+		if err != nil {
+			return nil, err
+		}
+		q, err := httpx.CreationTx(ctx, deps.Logger)
+		if err != nil {
+			return nil, err
+		}
+		task, err := svc.MoveTaskTx(ctx, q, principal.WorkspaceID, in.ID, MoveTaskParams{
+			ColumnID: in.Body.ColumnID,
+			BeforeID: in.Body.BeforeID,
+			AfterID:  in.Body.AfterID,
+			IfMatch:  in.IfMatch,
+		})
+		if err != nil {
+			return nil, mapTasksError(ctx, deps.Logger, err)
+		}
+		return &taskOutput{
+			ETag:         task.ETag,
+			CacheControl: privateNoStore,
+			Body:         task,
+		}, nil
+	})
+}
+
+func requireTasksService(ctx context.Context, deps RouteDeps) (*Service, *authctx.Principal, error) {
+	principal, err := httpx.RequirePrincipal(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	var svc *Service
+	if deps.Service != nil {
+		svc = deps.Service()
+	}
+	if svc == nil || svc.store == nil {
+		return nil, nil, httpx.NewProblemWithContext(ctx, http.StatusServiceUnavailable, "service_unavailable", "tasks service unavailable")
+	}
+	return svc, principal, nil
+}
+
+func mapTasksError(ctx context.Context, logger *slog.Logger, err error) *httpx.Problem {
+	var prob *httpx.Problem
+	if errors.As(err, &prob) {
+		return prob
+	}
+	var conflict *VersionConflictError
+	switch {
+	case errors.As(err, &conflict):
+		return httpx.NewProblemWithContext(ctx, http.StatusPreconditionFailed, "version_conflict", conflict.Error()).
+			WithExtension("current_etag", conflict.CurrentETag)
+	case errors.Is(err, authctx.ErrUnauthenticated):
+		return httpx.NewProblemWithContext(ctx, http.StatusUnauthorized, "unauthenticated", "authentication required")
+	case errors.Is(err, ErrNotFound):
+		return httpx.NewProblemWithContext(ctx, http.StatusNotFound, "not_found", "task or column not found")
+	case errors.Is(err, ErrNestingTooDeep):
+		return httpx.NewProblemWithContext(ctx, http.StatusUnprocessableEntity, "task_nesting_too_deep", err.Error())
+	case errors.Is(err, ErrDependencyCycle):
+		return httpx.NewProblemWithContext(ctx, http.StatusConflict, "task_dependency_cycle", err.Error())
+	case errors.Is(err, ErrColumnProtected):
+		return httpx.NewProblemWithContext(ctx, http.StatusConflict, "column_protected", err.Error())
+	case errors.Is(err, ErrPreconditionRequired):
+		return httpx.NewProblemWithContext(ctx, http.StatusPreconditionRequired, "precondition_required", err.Error())
+	case errors.Is(err, ErrInvalidCursor):
+		return httpx.NewProblemWithContext(ctx, http.StatusUnprocessableEntity, "invalid_cursor", err.Error())
+	case errors.Is(err, ErrValidation):
+		return httpx.NewProblemWithContext(ctx, http.StatusUnprocessableEntity, "validation_failed", err.Error())
+	default:
+		if logger != nil {
+			logging.FromContext(ctx, logger).ErrorContext(ctx, "tasks request failed", "error", err.Error())
+		}
+		return httpx.NewProblemWithContext(ctx, http.StatusInternalServerError, "internal_error", "an internal error occurred")
+	}
+}
