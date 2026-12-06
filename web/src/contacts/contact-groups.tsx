@@ -4,8 +4,9 @@ import { apiClient } from '../api/client';
 import { APIError, checkResponse, requireData } from '../api/result';
 import type { components } from '../api/schema';
 import { Ellipsis, Plus, Users, X } from 'lucide-react';
+import { ContextMenu, ContextMenuActionList, defineContextMenuActions } from '../components/ui/context-menu';
 import { Dialog } from '../components/ui/dialog';
-import { Menu, MenuItem, MenuSeparator, MenuTrigger } from '../components/ui/menu';
+import { Menu, MenuItem, MenuTrigger } from '../components/ui/menu';
 import { IconButton, Tip } from '../components/ui/icon-button';
 import { closeToast, showToast } from '../components/ui/toast';
 import { openCompose } from '../mail/compose/store';
@@ -86,7 +87,48 @@ function groupChanged(error: Error | null) {
 
 type DialogAction = { kind: 'create' } | { kind: 'rename' | 'delete'; group: Group };
 
-export function ContactGroupSidebar({ scope, groupID, disabled, readOnly, synced, select, addMembers }: {
+interface GroupMenuTarget {
+  disabled: boolean;
+  readOnly: boolean;
+  onEmail: () => void;
+  onAddMembers: () => void;
+  onRename: () => void;
+  onDelete: () => void;
+}
+
+const groupContextActions = defineContextMenuActions<GroupMenuTarget>([
+  {
+    id: 'email',
+    label: 'Email group',
+    disabled: ({ target }) => target.disabled,
+    onSelect: ({ target }) => target.onEmail(),
+  },
+  {
+    id: 'add-members',
+    label: 'Add members…',
+    visible: ({ target }) => !target.readOnly,
+    disabled: ({ target }) => target.disabled,
+    onSelect: ({ target }) => target.onAddMembers(),
+  },
+  {
+    id: 'rename',
+    label: 'Rename…',
+    visible: ({ target }) => !target.readOnly,
+    disabled: ({ target }) => target.disabled,
+    onSelect: ({ target }) => target.onRename(),
+  },
+  {
+    id: 'delete',
+    label: 'Delete…',
+    tone: 'danger',
+    separatorBefore: true,
+    visible: ({ target }) => !target.readOnly,
+    disabled: ({ target }) => target.disabled,
+    onSelect: ({ target }) => target.onDelete(),
+  },
+]);
+
+export function ContactGroupSidebar({ scope, groupID, disabled, readOnly, synced, suppressContextTouch = false, select, addMembers }: {
   scope: Scope;
   groupID: string;
   disabled: boolean;
@@ -94,6 +136,8 @@ export function ContactGroupSidebar({ scope, groupID, disabled, readOnly, synced
   readOnly?: boolean;
   /** Changes in a synced Address Book also reach its provider. */
   synced?: boolean;
+  /** Suppresses right-click menus on touch/phone surfaces where ⋯ is always visible. */
+  suppressContextTouch?: boolean;
   select: (id: string) => void;
   addMembers: (id: string) => void;
 }) {
@@ -101,36 +145,73 @@ export function ContactGroupSidebar({ scope, groupID, disabled, readOnly, synced
   const [action, setAction] = useState<DialogAction>();
   const countID = useId();
   const heldCount = useHeldCount();
+  const visibleGroups = groups.map(({ member_count, ...group }) => ({
+    ...group,
+    member_count: member_count === undefined ? undefined : Math.max(0, member_count - heldCount('group:' + group.id)),
+  }));
+  const groupMenuTarget = (group: Group): GroupMenuTarget => ({
+    disabled,
+    readOnly: Boolean(readOnly),
+    onEmail: () => void emailGroup(group),
+    onAddMembers: () => addMembers(group.id),
+    onRename: () => setAction({ kind: 'rename', group }),
+    onDelete: () => setAction({ kind: 'delete', group }),
+  });
   return (
     <div className="contact-groups-sidebar">
-      <ul aria-label="Contact Groups">
-        {groups.map(({ member_count, ...group }) => ({
-          ...group, member_count: member_count === undefined ? undefined : Math.max(0, member_count - heldCount('group:' + group.id)),
-        })).map((group) => (
-          <li key={group.id} className="contacts-nav-row">
-            <button type="button" className="contacts-nav-item" aria-current={groupID === group.id ? 'true' : undefined}
-              aria-describedby={`${countID}-${group.id}`} disabled={disabled} onClick={() => select(group.id)}>
-              <Users size={16} strokeWidth={1.5} aria-hidden="true" />
-              <span className="contacts-nav-label">{group.name}</span>
-              {group.member_count !== undefined && <span className="contacts-nav-count" aria-hidden="true">
-                <span className="sr-only" id={`${countID}-${group.id}`}>{group.member_count === 1 ? '1 member' : `${group.member_count} members`}</span>
-                {group.member_count}
-              </span>}
-            </button>
-            <Menu side="bottom" align="end" trigger={<MenuTrigger render={<IconButton icon={Ellipsis}
-              label={'More actions for ' + group.name} className="contacts-nav-more" />} />}>
-              <MenuItem className="menu-item" disabled={disabled} onClick={() => void emailGroup(group)}>Email group</MenuItem>
-              {!readOnly && <>
-                <MenuItem className="menu-item" disabled={disabled} onClick={() => addMembers(group.id)}>Add members…</MenuItem>
-                <MenuItem className="menu-item" disabled={disabled} onClick={() => setAction({ kind: 'rename', group })}>Rename…</MenuItem>
-                <MenuSeparator className="menu-separator" />
-                <MenuItem className="menu-item" data-tone="danger" disabled={disabled}
-                  onClick={() => setAction({ kind: 'delete', group })}>Delete…</MenuItem>
-              </>}
-            </Menu>
-          </li>
-        ))}
-      </ul>
+      <ContextMenu<Group>
+        triggerClassName="contact-groups-context"
+        markTarget
+        suppressTouch={suppressContextTouch}
+        ignoreTouchEvents
+        focusSelector=".contacts-nav-item"
+        finalFocus={(state) => {
+          if (document.querySelector('.dialog[data-open], dialog[open], [role="dialog"], [role="alertdialog"]')) {
+            return false;
+          }
+          const button = state?.element.querySelector<HTMLElement>('.contacts-nav-item');
+          return button?.isConnected ? button : true;
+        }}
+        label={(state) => (state ? 'More actions for ' + state.target.name : 'Contact group actions')}
+        resolveTarget={(event) => {
+          const target = event.target;
+          const el = target instanceof Element ? target : target instanceof Node ? target.parentElement : null;
+          const row = el?.closest<HTMLElement>('.contacts-nav-row[data-group-id]') ?? null;
+          const id = row?.dataset.groupId;
+          if (!row || !id) return null;
+          const group = visibleGroups.find((entry) => entry.id === id);
+          return group ? { id, element: row, target: group } : null;
+        }}
+        renderMenu={(state) => (
+          <ContextMenuActionList
+            entries={groupContextActions}
+            context={{ target: groupMenuTarget(state.target), count: 1 }}
+          />
+        )}
+      >
+        <ul aria-label="Contact Groups">
+          {visibleGroups.map((group) => (
+            <li key={group.id} className="contacts-nav-row" data-group-id={group.id}>
+              <button type="button" className="contacts-nav-item" aria-current={groupID === group.id ? 'true' : undefined}
+                aria-describedby={`${countID}-${group.id}`} disabled={disabled} onClick={() => select(group.id)}>
+                <Users size={16} strokeWidth={1.5} aria-hidden="true" />
+                <span className="contacts-nav-label">{group.name}</span>
+                {group.member_count !== undefined && <span className="contacts-nav-count" aria-hidden="true">
+                  <span className="sr-only" id={`${countID}-${group.id}`}>{group.member_count === 1 ? '1 member' : `${group.member_count} members`}</span>
+                  {group.member_count}
+                </span>}
+              </button>
+              <Menu side="bottom" align="end" trigger={<MenuTrigger render={<IconButton icon={Ellipsis}
+                label={'More actions for ' + group.name} className="contacts-nav-more" />} />}>
+                <ContextMenuActionList
+                  entries={groupContextActions}
+                  context={{ target: groupMenuTarget(group), count: 1 }}
+                />
+              </Menu>
+            </li>
+          ))}
+        </ul>
+      </ContextMenu>
       {query.error && <p role="alert">{query.error.message}</p>}
       {query.hasNextPage && <button type="button" className="contacts-nav-item" disabled={query.isFetchingNextPage}
         onClick={() => void query.fetchNextPage()}>More groups</button>}
