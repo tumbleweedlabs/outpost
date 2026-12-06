@@ -7938,10 +7938,13 @@ export interface components {
             next_cursor: string | null;
         };
         PreferencePatch: {
-            calendar_birthdays_hidden?: boolean;
+            calendar_birthdays_enabled?: boolean;
+            calendar_birthdays_visible?: boolean;
             /** @description Default Calendar ID for new events and email invitations. An empty string restores automatic selection. */
             calendar_default_id?: string;
             calendar_desktop_notifications?: boolean;
+            calendar_tasks_enabled?: boolean;
+            calendar_tasks_visible?: boolean;
             /** @enum {string} */
             calendar_time_format?: "12h" | "24h";
             /** @description IANA time zone name. An empty string restores the browser time zone. */
@@ -7992,15 +7995,34 @@ export interface components {
             /** @enum {string} */
             surface?: "inset" | "hybrid" | "flat";
             /** @enum {string} */
+            tasks_auto_archive?: "1w" | "2w" | "1m" | "never";
+            /** @enum {string} */
+            tasks_badge_mode?: "count" | "dot" | "off";
+            tasks_date_reminder_time?: string;
+            /** @enum {string} */
+            tasks_default_date_reminder?: "none" | "on_day" | "day_before";
+            /** @enum {string} */
+            tasks_default_timed_reminder?: "none" | "at_time" | "5m" | "15m" | "30m" | "60m" | "1d";
+            tasks_desktop_notifications?: boolean;
+            tasks_float_shown?: boolean;
+            /** @description List shown in the floating Task List: today, upcoming, inbox, or a Column ID (col_...) in this Workspace. */
+            tasks_float_source?: string;
+            /** @enum {string} */
             theme?: "graphite" | "cobalt" | "crimson" | "stone" | "evergreen" | "tokyo-night" | "catppuccin" | "nordic" | "starship" | "retro-82" | "lumon" | "jade-horse" | "hackerman" | "ethereal";
         };
         Preferences: {
-            /** @description Hide the local read-only Birthdays Calendar. */
-            calendar_birthdays_hidden: boolean;
+            /** @description Enable the local read-only Birthdays Calendar in Settings. */
+            calendar_birthdays_enabled: boolean;
+            /** @description Show the Birthdays Calendar on the Calendar grid when enabled. */
+            calendar_birthdays_visible: boolean;
             /** @description Default Calendar ID for new events and email invitations. Empty uses the first writable Calendar. */
             calendar_default_id?: string;
             /** @description Allow desktop Calendar reminders while an Outpost tab is open and browser permission is granted. */
             calendar_desktop_notifications: boolean;
+            /** @description Enable the local read-only Tasks Calendar in Settings. */
+            calendar_tasks_enabled: boolean;
+            /** @description Show the Tasks Calendar on the Calendar grid when enabled. */
+            calendar_tasks_visible: boolean;
             /** @enum {string} */
             calendar_time_format: "12h" | "24h";
             /** @description IANA time zone name. An empty string uses the browser time zone. */
@@ -8075,6 +8097,34 @@ export interface components {
             };
             show_hidden_files: boolean;
             surface: string;
+            /**
+             * @description Auto-archive finished tasks in Done after this duration, or never.
+             * @enum {string}
+             */
+            tasks_auto_archive: "1w" | "2w" | "1m" | "never";
+            /**
+             * @description Tasks rail due-today badge style.
+             * @enum {string}
+             */
+            tasks_badge_mode: "count" | "dot" | "off";
+            /** @description Floating local clock time (HH:MM) for date-only task reminders. */
+            tasks_date_reminder_time: string;
+            /**
+             * @description Default reminder for new date-only tasks.
+             * @enum {string}
+             */
+            tasks_default_date_reminder: "none" | "on_day" | "day_before";
+            /**
+             * @description Default reminder for new tasks with a due time.
+             * @enum {string}
+             */
+            tasks_default_timed_reminder: "none" | "at_time" | "5m" | "15m" | "30m" | "60m" | "1d";
+            /** @description Allow desktop Task reminders while an Outpost tab is open and browser permission is granted. */
+            tasks_desktop_notifications: boolean;
+            /** @description Show the floating Task List across other Pillars. */
+            tasks_float_shown: boolean;
+            /** @description List shown in the floating Task List: today, upcoming, inbox, or a Column ID (col_...) in this Workspace. */
+            tasks_float_source: string;
             theme: string;
             /** Format: date-time */
             updated_at?: string;

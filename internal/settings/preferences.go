@@ -13,6 +13,7 @@ import (
 	"github.com/tumbleweedlabs/outpost/internal/authctx"
 	"github.com/tumbleweedlabs/outpost/internal/db"
 	"github.com/tumbleweedlabs/outpost/internal/db/sqlcgen"
+	"github.com/tumbleweedlabs/outpost/internal/id"
 	wsync "github.com/tumbleweedlabs/outpost/internal/sync"
 )
 
@@ -38,7 +39,10 @@ type Preferences struct {
 	CalendarWeekStart            string                     `json:"calendar_week_start" enum:"sunday,monday"`
 	CalendarTimeFormat           string                     `json:"calendar_time_format" enum:"12h,24h"`
 	CalendarTimezone             string                     `json:"calendar_timezone" doc:"IANA time zone name. An empty string uses the browser time zone."`
-	CalendarBirthdaysHidden      bool                       `json:"calendar_birthdays_hidden" doc:"Hide the local read-only Birthdays Calendar."`
+	CalendarBirthdaysEnabled     bool                       `json:"calendar_birthdays_enabled" doc:"Enable the local read-only Birthdays Calendar in Settings."`
+	CalendarBirthdaysVisible     bool                       `json:"calendar_birthdays_visible" doc:"Show the Birthdays Calendar on the Calendar grid when enabled."`
+	CalendarTasksEnabled         bool                       `json:"calendar_tasks_enabled" doc:"Enable the local read-only Tasks Calendar in Settings."`
+	CalendarTasksVisible         bool                       `json:"calendar_tasks_visible" doc:"Show the Tasks Calendar on the Calendar grid when enabled."`
 	CalendarDesktopNotifications bool                       `json:"calendar_desktop_notifications" doc:"Allow desktop Calendar reminders while an Outpost tab is open and browser permission is granted."`
 	CalendarDefaultID            string                     `json:"calendar_default_id,omitempty" doc:"Default Calendar ID for new events and email invitations. Empty uses the first writable Calendar."`
 	MailLayout                   string                     `json:"mail_layout" enum:"right_split,bottom_split,list" doc:"Desktop Email reading-pane layout."`
@@ -51,6 +55,14 @@ type Preferences struct {
 	MailDesktopNotifications     bool                       `json:"mail_desktop_notifications" doc:"Allow desktop Email notifications while an Outpost tab is open and browser permission is granted."`
 	MailInviteCalendarID         string                     `json:"mail_invite_calendar_id,omitempty" doc:"Last Calendar chosen when answering an email invitation."`
 	MailStartupAccountID         string                     `json:"mail_startup_account_id,omitempty" doc:"Mail Account ID whose Inbox opens on fresh arrival in Email, and whose default identity is used for new messages. Empty means All Inboxes."`
+	TasksAutoArchive             string                     `json:"tasks_auto_archive" enum:"1w,2w,1m,never" doc:"Auto-archive finished tasks in Done after this duration, or never."`
+	TasksDefaultTimedReminder    string                     `json:"tasks_default_timed_reminder" enum:"none,at_time,5m,15m,30m,60m,1d" doc:"Default reminder for new tasks with a due time."`
+	TasksDefaultDateReminder     string                     `json:"tasks_default_date_reminder" enum:"none,on_day,day_before" doc:"Default reminder for new date-only tasks."`
+	TasksDateReminderTime        string                     `json:"tasks_date_reminder_time" pattern:"^([01][0-9]|2[0-3]):[0-5][0-9]$" doc:"Floating local clock time (HH:MM) for date-only task reminders."`
+	TasksFloatShown              bool                       `json:"tasks_float_shown" doc:"Show the floating Task List across other Pillars."`
+	TasksFloatSource             string                     `json:"tasks_float_source" doc:"List shown in the floating Task List: today, upcoming, inbox, or a Column ID (col_...) in this Workspace."`
+	TasksDesktopNotifications    bool                       `json:"tasks_desktop_notifications" doc:"Allow desktop Task reminders while an Outpost tab is open and browser permission is granted."`
+	TasksBadgeMode               string                     `json:"tasks_badge_mode" enum:"count,dot,off" doc:"Tasks rail due-today badge style."`
 	ShowHiddenFiles              bool                       `json:"show_hidden_files"`
 	Shortcuts                    map[string]string          `json:"shortcuts"`
 	ETag                         string                     `json:"etag"`
@@ -74,7 +86,10 @@ type PreferencePatch struct {
 	CalendarWeekStart            *string                     `json:"calendar_week_start,omitempty" enum:"sunday,monday"`
 	CalendarTimeFormat           *string                     `json:"calendar_time_format,omitempty" enum:"12h,24h"`
 	CalendarTimezone             *string                     `json:"calendar_timezone,omitempty" maxLength:"128" doc:"IANA time zone name. An empty string restores the browser time zone."`
-	CalendarBirthdaysHidden      *bool                       `json:"calendar_birthdays_hidden,omitempty"`
+	CalendarBirthdaysEnabled     *bool                       `json:"calendar_birthdays_enabled,omitempty"`
+	CalendarBirthdaysVisible     *bool                       `json:"calendar_birthdays_visible,omitempty"`
+	CalendarTasksEnabled         *bool                       `json:"calendar_tasks_enabled,omitempty"`
+	CalendarTasksVisible         *bool                       `json:"calendar_tasks_visible,omitempty"`
 	CalendarDesktopNotifications *bool                       `json:"calendar_desktop_notifications,omitempty"`
 	CalendarDefaultID            *string                     `json:"calendar_default_id,omitempty" maxLength:"64" doc:"Default Calendar ID for new events and email invitations. An empty string restores automatic selection."`
 	MailLayout                   *string                     `json:"mail_layout,omitempty" enum:"right_split,bottom_split,list"`
@@ -87,6 +102,14 @@ type PreferencePatch struct {
 	MailDesktopNotifications     *bool                       `json:"mail_desktop_notifications,omitempty"`
 	MailInviteCalendarID         *string                     `json:"mail_invite_calendar_id,omitempty" maxLength:"64" doc:"Calendar ID for email invitations. An empty string clears the saved choice."`
 	MailStartupAccountID         *string                     `json:"mail_startup_account_id,omitempty" maxLength:"64" doc:"Mail Account ID for startup inbox and default From address. An empty string restores All Inboxes."`
+	TasksAutoArchive             *string                     `json:"tasks_auto_archive,omitempty" enum:"1w,2w,1m,never"`
+	TasksDefaultTimedReminder    *string                     `json:"tasks_default_timed_reminder,omitempty" enum:"none,at_time,5m,15m,30m,60m,1d"`
+	TasksDefaultDateReminder     *string                     `json:"tasks_default_date_reminder,omitempty" enum:"none,on_day,day_before"`
+	TasksDateReminderTime        *string                     `json:"tasks_date_reminder_time,omitempty" pattern:"^([01][0-9]|2[0-3]):[0-5][0-9]$" maxLength:"5"`
+	TasksFloatShown              *bool                       `json:"tasks_float_shown,omitempty"`
+	TasksFloatSource             *string                     `json:"tasks_float_source,omitempty" maxLength:"64" doc:"List shown in the floating Task List: today, upcoming, inbox, or a Column ID (col_...) in this Workspace."`
+	TasksDesktopNotifications    *bool                       `json:"tasks_desktop_notifications,omitempty"`
+	TasksBadgeMode               *string                     `json:"tasks_badge_mode,omitempty" enum:"count,dot,off"`
 	ShowHiddenFiles              *bool                       `json:"show_hidden_files,omitempty"`
 }
 
@@ -106,12 +129,23 @@ func readPreferences(ctx context.Context, q *sqlcgen.Queries, workspaceID string
 		NotesAutoUpdateLinks:       true,
 		CalendarWeekStart:          "sunday",
 		CalendarTimeFormat:         "12h",
+		CalendarBirthdaysEnabled:   true,
+		CalendarBirthdaysVisible:   true,
+		CalendarTasksEnabled:       true,
+		CalendarTasksVisible:       true,
 		MailLayout:                 "right_split",
 		MailDensity:                "compact",
 		MailConversationGrouping:   true,
 		MailMarkReadDelay:          "short_pause",
 		MailUndoSendSeconds:        5,
 		MailBadgeMode:              "count",
+		TasksAutoArchive:           "2w",
+		TasksDefaultTimedReminder:  "at_time",
+		TasksDefaultDateReminder:   "none",
+		TasksDateReminderTime:      "09:00",
+		TasksFloatShown:            true,
+		TasksFloatSource:           "today",
+		TasksBadgeMode:             "count",
 		Shortcuts:                  map[string]string{}, ETag: preferenceETag(0),
 	}
 	row, err := q.GetPreferences(ctx, workspaceID)
@@ -123,6 +157,30 @@ func readPreferences(ctx context.Context, q *sqlcgen.Queries, workspaceID string
 	}
 	if err := json.Unmarshal([]byte(row.Document), &prefs); err != nil {
 		return prefs, 0, err
+	}
+	var legacy struct {
+		CalendarBirthdaysHidden  *bool `json:"calendar_birthdays_hidden"`
+		CalendarBirthdaysVisible *bool `json:"calendar_birthdays_visible"`
+		CalendarBirthdaysEnabled *bool `json:"calendar_birthdays_enabled"`
+	}
+	if err := json.Unmarshal([]byte(row.Document), &legacy); err != nil {
+		return prefs, 0, err
+	}
+	if legacy.CalendarBirthdaysVisible == nil && legacy.CalendarBirthdaysHidden != nil && *legacy.CalendarBirthdaysHidden {
+		prefs.CalendarBirthdaysVisible = false
+		if legacy.CalendarBirthdaysEnabled == nil {
+			prefs.CalendarBirthdaysEnabled = true
+		}
+	}
+	if strings.HasPrefix(prefs.TasksFloatSource, string(id.PrefixTaskColumn)+"_") {
+		if _, err := q.GetTaskColumn(ctx, sqlcgen.GetTaskColumnParams{
+			WorkspaceID: workspaceID,
+			ID:          prefs.TasksFloatSource,
+		}); errors.Is(err, sql.ErrNoRows) {
+			prefs.TasksFloatSource = "today"
+		} else if err != nil {
+			return prefs, 0, err
+		}
 	}
 	prefs.ETag = preferenceETag(row.Revision)
 	updatedAt, err := parseTimestamp(row.UpdatedAt)
@@ -243,8 +301,17 @@ func (s *Service) UpdatePreferences(ctx context.Context, p *authctx.Principal, i
 			}
 			prefs.CalendarTimezone = *zone
 		}
-		if patch.CalendarBirthdaysHidden != nil {
-			prefs.CalendarBirthdaysHidden = *patch.CalendarBirthdaysHidden
+		if patch.CalendarBirthdaysEnabled != nil {
+			prefs.CalendarBirthdaysEnabled = *patch.CalendarBirthdaysEnabled
+		}
+		if patch.CalendarBirthdaysVisible != nil {
+			prefs.CalendarBirthdaysVisible = *patch.CalendarBirthdaysVisible
+		}
+		if patch.CalendarTasksEnabled != nil {
+			prefs.CalendarTasksEnabled = *patch.CalendarTasksEnabled
+		}
+		if patch.CalendarTasksVisible != nil {
+			prefs.CalendarTasksVisible = *patch.CalendarTasksVisible
 		}
 		if patch.CalendarDesktopNotifications != nil {
 			prefs.CalendarDesktopNotifications = *patch.CalendarDesktopNotifications
@@ -338,6 +405,69 @@ func (s *Service) UpdatePreferences(ctx context.Context, p *authctx.Principal, i
 			}
 			prefs.MailStartupAccountID = *accountID
 		}
+		if patch.TasksAutoArchive != nil {
+			switch *patch.TasksAutoArchive {
+			case "1w", "2w", "1m", "never":
+				prefs.TasksAutoArchive = *patch.TasksAutoArchive
+			default:
+				return fmt.Errorf("%w: invalid Tasks auto-archive duration", ErrValidation)
+			}
+		}
+		if patch.TasksDefaultTimedReminder != nil {
+			switch *patch.TasksDefaultTimedReminder {
+			case "none", "at_time", "5m", "15m", "30m", "60m", "1d":
+				prefs.TasksDefaultTimedReminder = *patch.TasksDefaultTimedReminder
+			default:
+				return fmt.Errorf("%w: invalid Tasks default timed reminder", ErrValidation)
+			}
+		}
+		if patch.TasksDefaultDateReminder != nil {
+			switch *patch.TasksDefaultDateReminder {
+			case "none", "on_day", "day_before":
+				prefs.TasksDefaultDateReminder = *patch.TasksDefaultDateReminder
+			default:
+				return fmt.Errorf("%w: invalid Tasks default date reminder", ErrValidation)
+			}
+		}
+		if patch.TasksDateReminderTime != nil {
+			if !isValidClockTime(*patch.TasksDateReminderTime) {
+				return fmt.Errorf("%w: invalid Tasks date reminder time", ErrValidation)
+			}
+			prefs.TasksDateReminderTime = *patch.TasksDateReminderTime
+		}
+		if patch.TasksFloatShown != nil {
+			prefs.TasksFloatShown = *patch.TasksFloatShown
+		}
+		if src := patch.TasksFloatSource; src != nil {
+			switch *src {
+			case "today", "upcoming", "inbox":
+				prefs.TasksFloatSource = *src
+			default:
+				if !strings.HasPrefix(*src, string(id.PrefixTaskColumn)+"_") {
+					return fmt.Errorf("%w: invalid Tasks float source", ErrValidation)
+				}
+				if _, err := q.GetTaskColumn(ctx, sqlcgen.GetTaskColumnParams{
+					WorkspaceID: p.WorkspaceID,
+					ID:          *src,
+				}); errors.Is(err, sql.ErrNoRows) {
+					return ErrNotFound
+				} else if err != nil {
+					return err
+				}
+				prefs.TasksFloatSource = *src
+			}
+		}
+		if patch.TasksDesktopNotifications != nil {
+			prefs.TasksDesktopNotifications = *patch.TasksDesktopNotifications
+		}
+		if patch.TasksBadgeMode != nil {
+			switch *patch.TasksBadgeMode {
+			case "count", "dot", "off":
+				prefs.TasksBadgeMode = *patch.TasksBadgeMode
+			default:
+				return fmt.Errorf("%w: invalid Tasks badge mode", ErrValidation)
+			}
+		}
 		if patch.ShowHiddenFiles != nil {
 			prefs.ShowHiddenFiles = *patch.ShowHiddenFiles
 		}
@@ -366,6 +496,20 @@ func (s *Service) UpdatePreferences(ctx context.Context, p *authctx.Principal, i
 		s.onWorkspaceChange(change)
 	}
 	return prefs, err
+}
+
+func isValidClockTime(raw string) bool {
+	if len(raw) != 5 || raw[2] != ':' {
+		return false
+	}
+	for _, i := range []int{0, 1, 3, 4} {
+		if raw[i] < '0' || raw[i] > '9' {
+			return false
+		}
+	}
+	hh := int(raw[0]-'0')*10 + int(raw[1]-'0')
+	mm := int(raw[3]-'0')*10 + int(raw[4]-'0')
+	return hh <= 23 && mm <= 59
 }
 
 func isValidTheme(theme string) bool {

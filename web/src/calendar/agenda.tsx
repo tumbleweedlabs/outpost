@@ -212,7 +212,8 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
       return { items, incomplete };
     },
   });
-  const showBirthdays = prefs?.calendar_birthdays_hidden === false;
+  const birthdaysEnabled = prefs?.calendar_birthdays_enabled ?? true;
+  const showBirthdays = Boolean(prefs?.calendar_birthdays_enabled && prefs?.calendar_birthdays_visible);
   const from = days[0]!;
   const to = days.at(-1)!;
   const birthdays = useQuery({
@@ -687,11 +688,11 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
     }, 'calendar');
   }
 
-  function setBirthdaysVisibility(hidden: boolean) {
+  function setBirthdaysVisibility(visible: boolean) {
     if (!prefs) return;
     void save(async () => {
       await savePreferences(client, userID, await apiClient.PATCH('/api/v1/me/preferences', {
-        body: { calendar_birthdays_hidden: hidden }, params: { header: { 'If-Match': prefs.etag } },
+        body: { calendar_birthdays_visible: visible }, params: { header: { 'If-Match': prefs.etag } },
       }), 'Preferences changed in another session. Try again.');
     }, 'preferences');
   }
@@ -992,16 +993,16 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
           })}
         </div>}
       </ContextMenu>
-      <div className="calendar-collection-row">
+      {birthdaysEnabled && <div className="calendar-collection-row">
         <label>
           <input type="checkbox" aria-label="Show Birthdays" aria-describedby="birthdays-access"
             checked={showBirthdays} disabled={!prefs || pending}
-            onChange={(event) => setBirthdaysVisibility(!event.currentTarget.checked)} />
+            onChange={(event) => setBirthdaysVisibility(event.currentTarget.checked)} />
           <span className="calendar-swatch" style={calendarColor(birthdaysCalendar.color)} aria-hidden="true" />
           <span>{birthdaysCalendar.name}</span>
         </label>
         <span className="text-xs" id="birthdays-access">Read only</span>
-      </div>
+      </div>}
       {preferencesError && <p role="alert">Could not load Calendar preferences.</p>}
       {/* Setup that is not about one calendar: import and sync. */}
       <Menu side="bottom" align="start" finalFocus={menuFocus} trigger={<MenuTrigger ref={manageButton} className="secondary-button calendar-manage" disabled={pending}>
