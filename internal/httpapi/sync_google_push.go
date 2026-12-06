@@ -9,6 +9,7 @@ import (
 
 	"github.com/tumbleweedlabs/outpost/internal/db/sqlcgen"
 	"github.com/tumbleweedlabs/outpost/internal/providersync"
+	"github.com/tumbleweedlabs/outpost/internal/syncconn"
 )
 
 // googleSessionInfo is what a sync run learns once about a Google account
@@ -19,10 +20,10 @@ type googleSessionInfo struct {
 	account  string
 }
 
-// googleInfo lists the account's calendars once per sync run.
-func (s *davSession) googleInfo(ctx context.Context, client *providersync.GoogleClient) (*googleSessionInfo, error) {
-	if s.google != nil {
-		return s.google, nil
+// googleSessionInfoFor lists the account's calendars once per sync run.
+func googleSessionInfoFor(ctx context.Context, s *syncconn.Session, client *providersync.GoogleClient) (*googleSessionInfo, error) {
+	if cached, ok := s.GoogleData.(*googleSessionInfo); ok && cached != nil {
+		return cached, nil
 	}
 	calendars, err := client.Calendars(ctx)
 	if err != nil {
@@ -37,7 +38,7 @@ func (s *davSession) googleInfo(ctx context.Context, client *providersync.Google
 			info.account = c.ID
 		}
 	}
-	s.google = info
+	s.GoogleData = info
 	return info, nil
 }
 
@@ -122,16 +123,16 @@ func googlePieceUpdate(stored, now []providersync.GoogleEvent) *googleItemUpdate
 // a change made on Google in between is never overwritten. When Google
 // refuses, it reads Google's copy so recordPush can settle the change the
 // same way it settles a CalDAV one.
-func sendGooglePush(ctx context.Context, deps Dependencies, session *davSession, collection sqlcgen.DavCollection, push sqlcgen.DavPush) pushResult {
+func sendGooglePush(ctx context.Context, deps Dependencies, session *syncconn.Session, collection sqlcgen.DavCollection, push sqlcgen.DavPush) syncconn.PushResult {
 	stored, err := storedGooglePieces(ctx, deps.Store().Queries(), collection.ID, push.Href)
 	if err != nil {
-		return pushResult{err: err}
+		return syncconn.PushResult{Err: err}
 	}
 	pieces := stored
 	progress, replanned := false, false
-	var result pushResult
-	result.err = session.doGoogle(ctx, func(client *providersync.GoogleClient) error {
-		info, err := session.googleInfo(ctx, client)
+	var result syncconn.PushResult
+	result.Err = session.DoGoogle(ctx, func(client *providersync.GoogleClient) error {
+		info, err := googleSessionInfoFor(ctx, session, client)
 		if err != nil {
 			return err
 		}
@@ -149,14 +150,18 @@ func sendGooglePush(ctx context.Context, deps Dependencies, session *davSession,
 			return o.ETag
 		}
 		finish := func(err error) error {
-			result.etag = etagOf(object(pieces))
+			result.ETag = etagOf(object(pieces))
 			if progress || !sameGooglePieces(stored, pieces) {
-				result.google, result.progress = googlePieceUpdate(stored, pieces), progress
+				update := *googlePieceUpdate(stored, pieces)
+				result.AfterApplyTx = func(ctx context.Context, q *sqlcgen.Queries) error {
+					return applyGoogleItems(ctx, q, collection.ID, update)
+				}
+				result.Progress = progress
 			}
 			return err
 		}
 		local := push.Ical
-		deleting := push.Op == pushDelete
+		deleting := push.Op == syncconn.PushDelete
 		var rejected providersync.RejectedError
 		send := func() error {
 			steps, err := providersync.PlanGoogleWrite(pieces, push.Href, local, deleting, defaults, info.account)
@@ -185,7 +190,7 @@ func sendGooglePush(ctx context.Context, deps Dependencies, session *davSession,
 		if errors.As(sendErr, &rejected) && rejected.Status == 0 {
 			// Outpost cannot express the change on Google; nothing was sent
 			// for it, and the stored copy is Google's.
-			result.remote = object(pieces)
+			result.Remote = object(pieces)
 			return finish(sendErr)
 		}
 		before := etagOf(object(pieces))
@@ -211,7 +216,7 @@ func sendGooglePush(ctx context.Context, deps Dependencies, session *davSession,
 			}
 			sendErr = err
 		}
-		result.remote = object(pieces)
+		result.Remote = object(pieces)
 		return finish(sendErr)
 	})
 	return result
