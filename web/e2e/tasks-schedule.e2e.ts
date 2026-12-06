@@ -226,3 +226,123 @@ test('Task dialog MiniMonth & quick time pickers, Start date, and Snooze via men
   }).toBe(`${in3Days}|09:30|${today}`);
   await expect(dialog.getByTestId('task-dialog-scheduled-hint')).toContainText('Scheduled Today');
 });
+
+test('Recurrence editor, completion history footer, Done Back indicator, Undo, Show now, and Stop repeating', async ({
+  page,
+  context,
+  origin,
+}) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await post(context, origin, '/auth/setup', admin);
+
+  const colsRes = await context.request.get(`${origin}/api/v1/tasks/columns`);
+  const colsBody = (await colsRes.json()) as { items: Array<{ id: string; name: string; role?: string }> };
+  const todoID = colsBody.items.find((c) => c.name === 'To Do')!.id;
+
+  const today = localISO(0);
+
+  await post(context, origin, '/tasks', {
+    title: 'Pay rent',
+    column_id: todoID,
+    due_date: today,
+  });
+  await post(context, origin, '/tasks', {
+    title: 'Undated note task',
+    column_id: todoID,
+  });
+
+  await page.goto('/tasks');
+  await expect(page.getByTestId('task-card-T-01')).toBeVisible();
+
+  // Undated task cannot repeat until a due date is set.
+  await page.getByTestId('task-card-T-02').dblclick();
+  const undatedDialog = page.getByTestId('task-dialog');
+  await expect(undatedDialog).toBeVisible();
+  await expect(undatedDialog.getByTestId('task-recurrence-frequency')).toBeDisabled();
+  await expect(undatedDialog.getByTestId('task-recurrence-due-hint')).toContainText('Set a due date to repeat');
+  await undatedDialog.getByTestId('task-dialog-close').click();
+  await expect(undatedDialog).toBeHidden();
+
+  // Story 47 & 48: Configure weekly + weekdays, then switch to monthly + "Show 5 days before due".
+  await page.getByTestId('task-card-T-01').dblclick();
+  const dialog = page.getByTestId('task-dialog');
+  await expect(dialog).toBeVisible();
+
+  await dialog.getByTestId('task-recurrence-frequency').selectOption('weekly');
+  await expect(dialog.getByTestId('task-recurrence-weekdays')).toBeVisible();
+  await dialog.getByTestId('task-recurrence-day-MO').click();
+  await dialog.getByTestId('task-recurrence-day-FR').click();
+
+  await expect.poll(async () => {
+    const res = await context.request.get(`${origin}/api/v1/tasks/T-01`);
+    const body = (await res.json()) as {
+      has_recurrence?: boolean;
+      recurrence?: { frequency: string; interval: number; weekdays?: string[] };
+    };
+    return `${body.has_recurrence}|${body.recurrence?.frequency}|${(body.recurrence?.weekdays ?? []).join(',')}`;
+  }).toBe('true|weekly|MO,FR');
+
+  // Switch to Monthly and pick "Show 5 days before due".
+  await dialog.getByTestId('task-recurrence-frequency').selectOption('monthly');
+  await dialog.getByTestId('task-recurrence-show-mode').selectOption('days');
+  const showDaysInput = dialog.getByTestId('task-recurrence-show-days');
+  await showDaysInput.fill('5');
+  await showDaysInput.press('Enter');
+
+  await expect.poll(async () => {
+    const res = await context.request.get(`${origin}/api/v1/tasks/T-01`);
+    const body = (await res.json()) as {
+      recurrence?: { frequency: string; interval: number; show_days_before_due?: number };
+    };
+    return `${body.recurrence?.frequency}|${body.recurrence?.show_days_before_due}`;
+  }).toBe('monthly|5');
+
+  // Footer starts at "Done 0 times".
+  await expect(dialog.getByTestId('task-dialog-recurrence-history')).toHaveText('Done 0 times');
+  await dialog.getByTestId('task-dialog-close').click();
+  await expect(dialog).toBeHidden();
+
+  // Card displays repeat icon in To Do.
+  const todoCol = page.getByTestId('tasks-column-to-do');
+  await expect(todoCol.getByTestId('task-repeat-T-01')).toBeVisible();
+
+  // Check off T-01 -> moves to Done with "Back <date>", advances due date, and records history.
+  await todoCol.getByTestId('task-check-T-01').click();
+  const doneCol = page.getByTestId('tasks-column-done');
+  await expect(doneCol.getByTestId('task-card-T-01')).toBeVisible();
+  await expect(doneCol.getByTestId('task-back-T-01')).toContainText('Back ');
+
+  // Undo check-off -> returns unchecked to To Do and removes completion history entry cleanly!
+  await page.getByRole('button', { name: 'Undo' }).click();
+  await expect(todoCol.getByTestId('task-card-T-01')).toBeVisible();
+  await expect.poll(async () => {
+    const res = await context.request.get(`${origin}/api/v1/tasks/T-01`);
+    const body = (await res.json()) as { completion_count?: number; due_date?: string; return_date?: string };
+    return `${body.completion_count ?? 0}|${body.due_date ?? ''}|${body.return_date ?? ''}`;
+  }).toBe(`0|${today}|`);
+
+  // Check off again -> opens dialog from Done and verifies "Done 1 time · last on ..." footer + Upcoming Show now.
+  await todoCol.getByTestId('task-check-T-01').click();
+  await expect(doneCol.getByTestId('task-card-T-01')).toBeVisible();
+  await expect(doneCol.getByTestId('task-back-T-01')).toContainText('Back ');
+  await expect(page.getByTestId('tasks-side-upcoming-count')).toHaveText('1');
+
+  await doneCol.getByTestId('task-card-T-01').dblclick();
+  await expect(dialog).toBeVisible();
+  await expect(dialog.getByTestId('task-dialog-recurrence-history')).toContainText('Done 1 time · last on ');
+  await expect(dialog.getByTestId('task-dialog-upcoming-hint')).toContainText('Back ');
+
+  // Click Show now inside dialog -> returns unchecked to To Do while keeping history count = 1.
+  await dialog.getByTestId('task-dialog-show-now').click();
+  await expect(dialog.getByTestId('task-dialog-upcoming-hint')).toHaveCount(0);
+  await expect(dialog.getByTestId('task-dialog-recurrence-history')).toContainText('Done 1 time · last on ');
+
+  // Click Stop repeating -> ends series and leaves an ordinary task.
+  await dialog.getByTestId('task-recurrence-stop').click();
+  await expect(dialog.getByTestId('task-recurrence-frequency')).toHaveValue('none');
+  await expect(dialog.getByTestId('task-dialog-recurrence-history')).toHaveCount(0);
+  await dialog.getByTestId('task-dialog-close').click();
+
+  await expect(todoCol.getByTestId('task-card-T-01')).toBeVisible();
+  await expect(todoCol.getByTestId('task-repeat-T-01')).toHaveCount(0);
+});

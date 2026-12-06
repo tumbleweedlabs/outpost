@@ -4901,6 +4901,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/tasks/{id}/stop-repeating": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Stop repeating a recurring Task and leave an ordinary Task */
+        post: operations["stopTaskRepeating"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/tasks/{id}/unarchive": {
         parameters: {
             query?: never;
@@ -5830,6 +5847,11 @@ export interface components {
              * @description UTC timestamp when checked off.
              */
             completed_at?: string;
+            /**
+             * Format: int64
+             * @description Number of completed occurrences recorded in completion history.
+             */
+            completion_count?: number;
             /** Format: date-time */
             created_at: string;
             /**
@@ -5849,6 +5871,11 @@ export interface components {
             has_recurrence: boolean;
             /** @description Type-prefixed UUIDv7 task identifier (tsk_...). */
             id: string;
+            /**
+             * Format: date-time
+             * @description UTC timestamp of the most recent recorded completion in history.
+             */
+            last_completed_at?: string;
             /** @description Structured cross-Pillar links attached to this Task, resolved against live targets. */
             links?: components["schemas"]["TaskLinkResource"][] | null;
             /** @description Parent task ID when this row is a Subtask. */
@@ -5864,6 +5891,8 @@ export interface components {
              * @enum {string}
              */
             priority: "none" | "low" | "medium" | "high";
+            /** @description Schedule-based repeat rule when this task repeats. */
+            recurrence?: components["schemas"]["TaskRecurrence"];
             /** @description Permanent human-readable reference (T-01..T-99, then T-100+). */
             ref: string;
             /** @description Date a finished recurring task returns to its previous Column (YYYY-MM-DD). */
@@ -6239,6 +6268,8 @@ export interface components {
              * @enum {string}
              */
             priority?: "none" | "low" | "medium" | "high";
+            /** @description Optional schedule-based repeat rule; requires due_date. */
+            recurrence?: components["schemas"]["TaskRecurrenceInput"];
             /** @description Optional 'Show on Board from' date (YYYY-MM-DD). */
             start_date?: string;
             /** @description Plain-text task title. */
@@ -10172,6 +10203,44 @@ export interface components {
             /** @description Current live title (or last-known title snapshot when in Trash or deleted). */
             title: string;
         };
+        TaskRecurrence: {
+            /**
+             * @description Repeat frequency (daily, weekly, monthly, yearly).
+             * @enum {string}
+             */
+            frequency: "daily" | "weekly" | "monthly" | "yearly";
+            /**
+             * Format: int64
+             * @description Repeat every N units (1..999).
+             */
+            interval: number;
+            /**
+             * Format: int64
+             * @description For monthly or yearly repeats, return this many days before the next due date instead of at the start of the week it is due.
+             */
+            show_days_before_due?: number;
+            /** @description Optional canonical weekdays for weekly repeats (MO, TU, WE, TH, FR, SA, SU). */
+            weekdays?: string[] | null;
+        };
+        TaskRecurrenceInput: {
+            /**
+             * @description Repeat frequency (daily, weekly, monthly, yearly), or none to stop repeating.
+             * @enum {string}
+             */
+            frequency: "none" | "daily" | "weekly" | "monthly" | "yearly";
+            /**
+             * Format: int64
+             * @description Repeat every N units (default 1, max 999).
+             */
+            interval?: number;
+            /**
+             * Format: int64
+             * @description For monthly or yearly repeats, return this many days before the next due date.
+             */
+            show_days_before_due?: number;
+            /** @description Optional weekly weekdays (MO, TU, WE, TH, FR, SA, SU). */
+            weekdays?: string[] | null;
+        };
         TaskResource: {
             /**
              * Format: date-time
@@ -10185,6 +10254,11 @@ export interface components {
              * @description UTC timestamp when checked off.
              */
             completed_at?: string;
+            /**
+             * Format: int64
+             * @description Number of completed occurrences recorded in completion history.
+             */
+            completion_count?: number;
             /** Format: date-time */
             created_at: string;
             /**
@@ -10204,6 +10278,11 @@ export interface components {
             has_recurrence: boolean;
             /** @description Type-prefixed UUIDv7 task identifier (tsk_...). */
             id: string;
+            /**
+             * Format: date-time
+             * @description UTC timestamp of the most recent recorded completion in history.
+             */
+            last_completed_at?: string;
             /** @description Structured cross-Pillar links attached to this Task, resolved against live targets. */
             links?: components["schemas"]["TaskLinkResource"][] | null;
             /** @description Parent task ID when this row is a Subtask. */
@@ -10219,6 +10298,8 @@ export interface components {
              * @enum {string}
              */
             priority: "none" | "low" | "medium" | "high";
+            /** @description Schedule-based repeat rule when this task repeats. */
+            recurrence?: components["schemas"]["TaskRecurrence"];
             /** @description Permanent human-readable reference (T-01..T-99, then T-100+). */
             ref: string;
             /** @description Date a finished recurring task returns to its previous Column (YYYY-MM-DD). */
@@ -10539,6 +10620,8 @@ export interface components {
             links?: components["schemas"]["TaskLinkInput"][] | null;
             /** @enum {string} */
             priority?: "none" | "low" | "medium" | "high";
+            /** @description Set or update schedule-based repeat rule, or pass frequency='none' to stop repeating. */
+            recurrence?: components["schemas"]["TaskRecurrenceInput"];
             /** @description YYYY-MM-DD, or empty string to clear. */
             start_date?: string;
             title?: string;
@@ -39068,7 +39151,10 @@ export interface operations {
     };
     bulkTasks: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Optional browser IANA timezone fallback when calendar_timezone is unset. */
+                timezone?: string;
+            };
             header?: {
                 /** @description Optional UUID retry key retained for 24 hours. */
                 "Idempotency-Key"?: string;
@@ -40245,7 +40331,10 @@ export interface operations {
     };
     getTask: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Optional browser IANA timezone fallback when calendar_timezone is unset. */
+                timezone?: string;
+            };
             header?: never;
             path: {
                 /** @description Task ID (tsk_...) or T- reference (e.g. T-12, T-012, t-12). */
@@ -40474,7 +40563,10 @@ export interface operations {
     };
     updateTask: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Optional browser IANA timezone fallback when calendar_timezone is unset. */
+                timezone?: string;
+            };
             header?: {
                 /** @description Required current ETag of the task. */
                 "If-Match"?: string;
@@ -40596,7 +40688,10 @@ export interface operations {
     };
     archiveTask: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Optional browser IANA timezone fallback when calendar_timezone is unset. */
+                timezone?: string;
+            };
             header?: {
                 /** @description Optional current ETag of the task. */
                 "If-Match"?: string;
@@ -40716,7 +40811,10 @@ export interface operations {
     };
     completeTask: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Optional browser IANA timezone fallback when calendar_timezone is unset. */
+                timezone?: string;
+            };
             header?: {
                 /** @description Optional current ETag of the task. */
                 "If-Match"?: string;
@@ -40836,7 +40934,10 @@ export interface operations {
     };
     moveTask: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Optional browser IANA timezone fallback when calendar_timezone is unset. */
+                timezone?: string;
+            };
             header?: {
                 /** @description Optional current ETag of the task. */
                 "If-Match"?: string;
@@ -41195,7 +41296,10 @@ export interface operations {
     };
     restoreTask: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Optional browser IANA timezone fallback when calendar_timezone is unset. */
+                timezone?: string;
+            };
             header?: {
                 /** @description Optional current ETag of the task. */
                 "If-Match"?: string;
@@ -41315,7 +41419,10 @@ export interface operations {
     };
     showTaskNow: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Optional browser IANA timezone fallback when calendar_timezone is unset. */
+                timezone?: string;
+            };
             header?: {
                 /** @description Optional current ETag of the task. */
                 "If-Match"?: string;
@@ -41435,7 +41542,10 @@ export interface operations {
     };
     snoozeTask: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Optional browser IANA timezone fallback when calendar_timezone is unset. */
+                timezone?: string;
+            };
             header?: {
                 /** @description Optional current ETag of the task. */
                 "If-Match"?: string;
@@ -41557,9 +41667,135 @@ export interface operations {
             };
         };
     };
+    stopTaskRepeating: {
+        parameters: {
+            query?: {
+                /** @description Optional browser IANA timezone fallback when calendar_timezone is unset. */
+                timezone?: string;
+            };
+            header?: {
+                /** @description Optional current ETag of the task. */
+                "If-Match"?: string;
+                /** @description Optional UUID retry key retained for 24 hours. */
+                "Idempotency-Key"?: string;
+            };
+            path: {
+                /** @description Task ID (tsk_...) or T- reference. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    ETag?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskResource"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Precondition Failed */
+            412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Precondition Required */
+            428: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
     unarchiveTask: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Optional browser IANA timezone fallback when calendar_timezone is unset. */
+                timezone?: string;
+            };
             header?: {
                 /** @description Optional current ETag of the task. */
                 "If-Match"?: string;
@@ -41679,7 +41915,10 @@ export interface operations {
     };
     uncompleteTask: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Optional browser IANA timezone fallback when calendar_timezone is unset. */
+                timezone?: string;
+            };
             header?: {
                 /** @description Optional current ETag of the task. */
                 "If-Match"?: string;
