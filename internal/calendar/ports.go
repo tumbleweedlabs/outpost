@@ -5,7 +5,6 @@ import (
 	"errors"
 	"net/url"
 
-	"github.com/tumbleweedlabs/outpost/internal/authctx"
 	"github.com/tumbleweedlabs/outpost/internal/db/sqlcgen"
 	"github.com/tumbleweedlabs/outpost/internal/outbound"
 )
@@ -34,10 +33,6 @@ type InvalidRecipientError struct {
 func (e InvalidRecipientError) Error() string {
 	return e.Detail
 }
-
-// AuthorizeMutationFunc rechecks authentication and session state inside the
-// same SQLite write transaction as a Calendar mutation.
-type AuthorizeMutationFunc func(ctx context.Context, q *sqlcgen.Queries, p *authctx.Principal, admin, stepUp bool) error
 
 // ProviderOutbox records outbound provider sync pushes inside the same SQLite
 // write transaction as a Calendar event mutation and reports upload state on

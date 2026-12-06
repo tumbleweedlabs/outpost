@@ -27,7 +27,7 @@ type Options struct {
 	Jobs              JobQueue
 	Clock             clock.Clock
 	Logger            *slog.Logger
-	AuthorizeMutation AuthorizeMutationFunc
+	AuthorizeMutation httpx.AuthorizeMutationFunc
 	ProviderOutbox    ProviderOutbox
 	OnWorkspaceChange func(wsync.Change)
 }
@@ -40,7 +40,7 @@ type Service struct {
 	jobs              JobQueue
 	clock             clock.Clock
 	logger            *slog.Logger
-	authorize         AuthorizeMutationFunc
+	authorize         httpx.AuthorizeMutationFunc
 	outbox            ProviderOutbox
 	onWorkspaceChange func(wsync.Change)
 }

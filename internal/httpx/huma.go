@@ -11,7 +11,12 @@ import (
 	"github.com/danielgtaylor/huma/v2"
 
 	"github.com/tumbleweedlabs/outpost/internal/authctx"
+	"github.com/tumbleweedlabs/outpost/internal/db/sqlcgen"
 )
+
+// AuthorizeMutationFunc rechecks authentication, Admin role, and Step-up
+// Re-authentication inside the same SQLite write transaction as a mutation.
+type AuthorizeMutationFunc func(ctx context.Context, q *sqlcgen.Queries, p *authctx.Principal, requireAdmin, requireStepUp bool) error
 
 // AuthenticatedSecurity returns the OpenAPI security requirement allowing
 // either a session cookie or an OAuth bearer token.

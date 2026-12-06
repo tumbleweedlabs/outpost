@@ -5,7 +5,6 @@ import (
 	"io"
 	"net/http"
 	"net/url"
-	"slices"
 	"strings"
 	"testing"
 
@@ -27,10 +26,6 @@ const (
 	cardFixtureNS = ` xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:carddav" xmlns:CS="http://calendarserver.org/ns/"`
 	cardSyncProps = `<D:prop><D:getetag/><D:getcontenttype/></D:prop>`
 	cardDataProps = `<D:prop><D:getetag/><C:address-data/></D:prop>`
-
-	davPrivilegeProps = `<D:propfind xmlns:D="DAV:"><D:prop><D:current-user-privilege-set/></D:prop></D:propfind>`
-
-	zoeUID = "6f1f4a32-0000-4000-8000-0000000000e1"
 
 	appleAda = "BEGIN:VCARD\r\nVERSION:3.0\r\nPRODID:-//Apple Inc.//iOS 18.1//EN\r\nN:Lovelace;Ada;;;\r\nFN:Ada Lovelace\r\n" +
 		"ORG:Analytical Engines;\r\nitem1.EMAIL;type=INTERNET;type=pref:ada@example.test\r\nitem1.X-ABLABEL:_$!<Other>!$_\r\n" +
@@ -100,11 +95,6 @@ func assertDAVStatus(t *testing.T, resp *http.Response, body string, want int) {
 type davFixtureClient struct {
 	ti                       *testutil.TestInstance
 	username, password, home string
-}
-
-func newDAVFixtureClient(t *testing.T, f isolationFixture, access string) davFixtureClient {
-	t.Helper()
-	return newDAVFixtureClientFor(t, f, f.aliceCookie, access)
 }
 
 func newDAVFixtureClientFor(t *testing.T, f isolationFixture, cookie *http.Cookie, access string) davFixtureClient {
@@ -352,53 +342,4 @@ func davChildren(t *testing.T, c davFixtureClient, home string) []string {
 		}
 	}
 	return hrefs
-}
-
-func assertDAVHidden(t *testing.T, c davFixtureClient, home, collection, member, body string) {
-	t.Helper()
-	if slices.Contains(davChildren(t, c, home), collection) {
-		t.Fatalf("%s is still listed in %s", collection, home)
-	}
-	c.call(t, "PROPFIND", collection, "", map[string]string{"Depth": "0"}, 404)
-	c.call(t, http.MethodOptions, collection, "", nil, 404)
-	c.call(t, "REPORT", collection, `<D:sync-collection xmlns:D="DAV:"><D:sync-token/><D:sync-level>1</D:sync-level><D:prop><D:getetag/></D:prop></D:sync-collection>`, nil, 404)
-	c.call(t, http.MethodGet, collection+member, "", nil, 404)
-	contentType := "text/vcard"
-	if strings.HasPrefix(body, "BEGIN:VCALENDAR") {
-		contentType = "text/calendar"
-	}
-	c.call(t, http.MethodPut, collection+"probe-"+member, body, map[string]string{"Content-Type": contentType, "If-None-Match": "*"}, 404)
-	c.call(t, http.MethodDelete, collection+member, "", map[string]string{"If-Match": "*"}, 404)
-}
-
-type nativeCard struct {
-	Href string
-	cardFixtureProperties
-}
-
-func nativeCards(t *testing.T, c cardDAVClient, collection string) map[string]nativeCard {
-	t.Helper()
-	_, raw := c.call(t, "REPORT", collection, cardSyncReport("", cardDataProps, ""), nil, 207)
-	cards := map[string]nativeCard{}
-	for _, response := range readCardMultistatus(t, raw).Responses {
-		props := response.props(t)
-		uid := ""
-		props.Card = strings.ReplaceAll(strings.ReplaceAll(props.Card, "\r\n", "\n"), "\n", "\r\n")
-		for line := range strings.SplitSeq(props.Card, "\r\n") {
-			if value, ok := strings.CutPrefix(line, "UID:"); ok {
-				uid = strings.ToLower(value)
-			}
-		}
-		cards[uid] = nativeCard{Href: response.Href, cardFixtureProperties: props}
-	}
-	return cards
-}
-
-func calendarEventMember(t *testing.T, f isolationFixture, calendarID, summary string) string {
-	t.Helper()
-	event := subscriptionEvents(t, f)[summary]
-	if event.ID == "" || event.CalendarID != calendarID {
-		t.Fatalf("no %q event in Calendar %s: %+v", summary, calendarID, event)
-	}
-	return event.ID + ".ics"
 }
