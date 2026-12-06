@@ -1,13 +1,15 @@
 import { Menu as BaseMenu } from '@base-ui/react/menu';
+import { Popover as BasePopover } from '@base-ui/react/popover';
 import { useQueryClient } from '@tanstack/react-query';
 import { useNavigate } from '@tanstack/react-router';
-import { ChevronDown, ChevronRight, ChevronUp, MoreHorizontal, Plus, X } from 'lucide-react';
+import { Calendar, ChevronDown, ChevronRight, ChevronUp, MoreHorizontal, Plus, X } from 'lucide-react';
 import {
   lazy,
   Suspense,
   useCallback,
   useContext,
   useEffect,
+  useId,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -15,19 +17,28 @@ import {
   type MutableRefObject,
   type ReactNode,
 } from 'react';
+import '../calendar/calendar.css';
+import { addDays, type TimeFormat, type WeekStart } from '../calendar/dates';
+import { MiniMonth } from '../calendar/mini-month';
+import { parseClockTime, startSuggestions } from '../calendar/quick-time';
 import { APIError } from '../api/result';
 import { showToast } from '../components/ui/toast';
 import { ShellShortcuts } from '../shell/shortcut-actions';
 import { keyboardLayout } from '../shortcuts/keyboard-layout';
 import { createShortcutMatcher, keyboardStrokes } from '../shortcuts/registry';
 import {
+  formatDueDate,
+  formatTaskTime,
   getTaskRequest,
+  isTaskEffectivelyDone,
+  minutesToHHMM,
   patchTaskRequest,
   useCreateTask,
   useDeleteTask,
   useMoveTask,
+  useShowTaskNow,
   useTask,
-  useTasksTimezone,
+  useTasksCalendarPrefs,
   type Task,
   type TaskActionExtensions,
   type TaskColumn,
@@ -77,9 +88,12 @@ export function dialogSiblings(
     return subs.length > 0 ? subs : [task];
   }
   if (view === 'today') {
-    const overdue = contextTasks.filter((t) => !t.completed_at && t.due_date && t.due_date < today);
-    const dueToday = contextTasks.filter((t) => t.completed_at || t.due_date === today);
+    const overdue = contextTasks.filter((t) => !isTaskEffectivelyDone(t, today) && t.due_date && t.due_date < today);
+    const dueToday = contextTasks.filter((t) => isTaskEffectivelyDone(t, today) || t.due_date === today);
     return [...overdue, ...dueToday];
+  }
+  if (view === 'upcoming') {
+    return [...contextTasks];
   }
   if (view === 'list') {
     const visibleCols = listDoneOpen ? columns : columns.filter((c) => c.role !== 'done');
@@ -302,6 +316,8 @@ export function TaskDialogHost({
           userID={userID}
           columnID={draftColumnID}
           columns={columns}
+          today={today}
+          dialogEl={dialogEl}
           flushRef={flushRef}
           onCreated={onNavigateTask}
           onClose={() => onClose(null)}
@@ -377,10 +393,11 @@ function TaskDialogBody({
 }: TaskDialogBodyProps) {
   const queryClient = useQueryClient();
   const navigate = useNavigate();
-  const timezone = useTasksTimezone(userID);
+  const { timezone, weekStart, timeFormat } = useTasksCalendarPrefs(userID);
   const createTask = useCreateTask(userID);
   const moveTask = useMoveTask(userID);
   const deleteTask = useDeleteTask(userID);
+  const showTaskNow = useShowTaskNow(userID);
 
   const [title, setTitle] = useState(task.title);
   const [newSubTitle, setNewSubTitle] = useState('');
@@ -659,7 +676,8 @@ function TaskDialogBody({
         actionExtensions.onWaitingOn(latestTaskRef.current);
       } else if (match.action === 'tasks.snooze' && actionExtensions?.onSnooze) {
         event.preventDefault();
-        actionExtensions.onSnooze(latestTaskRef.current);
+        settleTitleAndFlush();
+        actionExtensions.onSnooze({ ...latestTaskRef.current, etag: latestEtagRef.current });
       } else if (match.action === 'tasks.archive' && actionExtensions?.onArchive) {
         event.preventDefault();
         actionExtensions.onArchive([latestTaskRef.current]);
@@ -964,7 +982,7 @@ function TaskDialogBody({
                         >
                           {subtask.title}
                         </button>
-                        <DueChip task={subtask} today={today} />
+                        <DueChip task={subtask} today={today} timeFormat={timeFormat} />
                         <span className="task-number">{subtask.ref}</span>
                       </li>
                     );
@@ -1045,43 +1063,85 @@ function TaskDialogBody({
             <div data-testid="task-dialog-schedule-slot">{slots.schedule(task)}</div>
           ) : (
             <>
-              <Field label="Due date">
-                <input
-                  type="date"
-                  aria-label="Due date"
-                  data-testid="task-dialog-due-date"
-                  value={task.due_date ?? ''}
-                  disabled={conflict}
-                  onChange={(event) => {
-                    const nextDate = event.target.value;
-                    if (!nextDate) {
-                      queuePatch({ due_date: '', due_time: '' }, true);
-                    } else {
-                      queuePatch({ due_date: nextDate }, true);
-                    }
-                  }}
-                />
-              </Field>
-              <Field label="Due time">
-                <input
-                  type="time"
-                  aria-label="Due time"
-                  data-testid="task-dialog-due-time"
-                  value={task.due_time ?? ''}
-                  disabled={!task.due_date || conflict}
-                  onChange={(event) => queuePatch({ due_time: event.target.value }, true)}
-                />
-              </Field>
-              <Field label="Show on Board from">
-                <input
-                  type="date"
-                  aria-label="Show on Board from"
-                  data-testid="task-dialog-start-date"
-                  value={task.start_date ?? ''}
-                  disabled={conflict}
-                  onChange={(event) => queuePatch({ start_date: event.target.value }, true)}
-                />
-              </Field>
+              <TaskDatePickerField
+                label="Due date"
+                value={task.due_date ?? ''}
+                today={today}
+                weekStart={weekStart}
+                placeholder="No due date"
+                disabled={conflict}
+                testID="task-dialog-due-date"
+                clearTestID="task-dialog-due-date-clear"
+                portalContainer={dialogEl}
+                onChange={(nextDate) => {
+                  if (!nextDate) {
+                    queuePatch({ due_date: '', due_time: '' }, true);
+                  } else {
+                    queuePatch({ due_date: nextDate }, true);
+                  }
+                }}
+                footer={
+                  task.scheduled_due_date && task.due_date && task.scheduled_due_date !== task.due_date ? (
+                    <span className="task-dialog-schedule-note" data-testid="task-dialog-scheduled-hint">
+                      Scheduled {formatDueDate(task.scheduled_due_date, today)}
+                    </span>
+                  ) : undefined
+                }
+              />
+              <TaskQuickTimeField
+                label="Due time"
+                value={task.due_time ?? ''}
+                timeFormat={timeFormat}
+                disabled={!task.due_date || conflict}
+                testID="task-dialog-due-time"
+                clearTestID="task-dialog-due-time-clear"
+                onChange={(nextTime) => queuePatch({ due_time: nextTime }, true)}
+              />
+              <TaskDatePickerField
+                label="Show on Board from"
+                value={task.start_date ?? ''}
+                today={today}
+                weekStart={weekStart}
+                placeholder="Immediately"
+                disabled={conflict}
+                testID="task-dialog-start-date"
+                clearTestID="task-dialog-start-date-clear"
+                portalContainer={dialogEl}
+                onChange={(nextStart) => queuePatch({ start_date: nextStart }, true)}
+                footer={
+                  task.start_date && task.start_date > today && !task.completed_at ? (
+                    <div className="task-dialog-upcoming-note" data-testid="task-dialog-upcoming-hint">
+                      <span>In Upcoming until {formatDueDate(task.start_date, today)}</span>
+                      <button
+                        type="button"
+                        className="task-dialog-show-now"
+                        data-testid="task-dialog-show-now"
+                        disabled={showTaskNow.isPending || conflict}
+                        onClick={() => {
+                          queueSerializedAction(async () => {
+                            try {
+                              const updated = await showTaskNow.mutateAsync({
+                                task: latestTaskRef.current,
+                                etag: latestEtagRef.current,
+                              });
+                              latestEtagRef.current = updated.etag;
+                              showToast({ message: `Moved ${task.ref} to Board` });
+                            } catch (err) {
+                              showToast({
+                                message: 'Could not show task on Board',
+                                detail: err instanceof Error ? err.message : undefined,
+                                tone: 'error',
+                              });
+                            }
+                          });
+                        }}
+                      >
+                        Show now
+                      </button>
+                    </div>
+                  ) : undefined
+                }
+              />
             </>
           )}
 
@@ -1136,6 +1196,8 @@ function NewTaskDialogBody({
   userID,
   columnID,
   columns,
+  today,
+  dialogEl,
   flushRef,
   onCreated,
   onClose,
@@ -1143,10 +1205,13 @@ function NewTaskDialogBody({
   userID: string;
   columnID: string;
   columns: readonly TaskColumn[];
+  today: string;
+  dialogEl: HTMLDialogElement | null;
   flushRef: MutableRefObject<() => void>;
   onCreated: (ref: string) => void;
   onClose: () => void;
 }) {
+  const { weekStart } = useTasksCalendarPrefs(userID);
   const createTask = useCreateTask(userID);
   const [title, setTitle] = useState('');
   const [description, setDescription] = useState('');
@@ -1270,9 +1335,17 @@ function NewTaskDialogBody({
               ))}
             </select>
           </Field>
-          <Field label="Due date">
-            <input type="date" aria-label="Due date" value={dueDate} onChange={(e) => setDueDate(e.target.value)} />
-          </Field>
+          <TaskDatePickerField
+            label="Due date"
+            value={dueDate}
+            today={today}
+            weekStart={weekStart}
+            placeholder="No due date"
+            testID="task-dialog-due-date"
+            clearTestID="task-dialog-due-date-clear"
+            portalContainer={dialogEl}
+            onChange={setDueDate}
+          />
           <Field label="Priority">
             <select aria-label="Priority" value={priority} onChange={(e) => setPriority(e.target.value as Task['priority'])}>
               <option value="none">None</option>
@@ -1286,6 +1359,268 @@ function NewTaskDialogBody({
       <footer className="task-dialog-footer">
         <span>Draft · closes without saving if empty</span>
       </footer>
+    </div>
+  );
+}
+
+function nextMondayISO(todayISO: string): string {
+  const [y, m, d] = todayISO.split('-').map(Number);
+  if (!y || !m || !d) return addDays(todayISO, 7);
+  const weekday = new Date(Date.UTC(y, m - 1, d)).getUTCDay();
+  const toMonday = ((8 - weekday) % 7) || 7;
+  return addDays(todayISO, toMonday);
+}
+
+function TaskDatePickerField({
+  label,
+  value,
+  today,
+  weekStart,
+  placeholder,
+  disabled = false,
+  testID,
+  clearTestID,
+  portalContainer,
+  onChange,
+  footer,
+}: {
+  label: string;
+  value: string;
+  today: string;
+  weekStart: WeekStart;
+  placeholder: string;
+  disabled?: boolean;
+  testID: string;
+  clearTestID: string;
+  portalContainer: HTMLElement | null;
+  onChange: (nextDate: string) => void;
+  footer?: ReactNode;
+}) {
+  const [open, setOpen] = useState(false);
+  const labelID = useId();
+  const display = value ? formatDueDate(value, today) : placeholder;
+
+  return (
+    <div className="task-field">
+      <span id={labelID} className="task-field-label">
+        {label}
+      </span>
+      <div className="task-date-control">
+        <BasePopover.Root open={open} onOpenChange={setOpen}>
+          <BasePopover.Trigger
+            type="button"
+            className="task-date-trigger"
+            data-empty={!value || undefined}
+            data-testid={testID}
+            aria-label={label}
+            aria-labelledby={labelID}
+            disabled={disabled}
+          >
+            <Calendar size={13} aria-hidden="true" />
+            <span>{display}</span>
+          </BasePopover.Trigger>
+          <BasePopover.Portal container={portalContainer ?? undefined}>
+            <BasePopover.Positioner
+              className="popover-positioner"
+              side="bottom"
+              align="end"
+              sideOffset={6}
+              collisionPadding={8}
+            >
+              <BasePopover.Popup
+                className="popover task-date-popover"
+                aria-label={`Choose ${label.toLowerCase()}`}
+                data-testid={`${testID}-popover`}
+              >
+                <div className="task-date-presets">
+                  <button
+                    type="button"
+                    className="secondary-button task-date-preset-btn"
+                    onClick={() => {
+                      onChange(today);
+                      setOpen(false);
+                    }}
+                  >
+                    Today
+                  </button>
+                  <button
+                    type="button"
+                    className="secondary-button task-date-preset-btn"
+                    onClick={() => {
+                      onChange(addDays(today, 1));
+                      setOpen(false);
+                    }}
+                  >
+                    Tomorrow
+                  </button>
+                  <button
+                    type="button"
+                    className="secondary-button task-date-preset-btn"
+                    onClick={() => {
+                      onChange(nextMondayISO(today));
+                      setOpen(false);
+                    }}
+                  >
+                    Next week
+                  </button>
+                </div>
+                <MiniMonth
+                  date={value || today}
+                  today={today}
+                  weekStart={weekStart}
+                  onDate={(day) => {
+                    onChange(day);
+                    setOpen(false);
+                  }}
+                />
+                {value && (
+                  <button
+                    type="button"
+                    className="menu-item tasks-due-clear"
+                    onClick={() => {
+                      onChange('');
+                      setOpen(false);
+                    }}
+                  >
+                    Clear date
+                  </button>
+                )}
+              </BasePopover.Popup>
+            </BasePopover.Positioner>
+          </BasePopover.Portal>
+        </BasePopover.Root>
+        {value && !disabled && (
+          <button
+            type="button"
+            className="task-inline-clear"
+            aria-label={`Clear ${label.toLowerCase()}`}
+            data-testid={clearTestID}
+            onClick={() => onChange('')}
+          >
+            <X size={13} aria-hidden="true" />
+          </button>
+        )}
+      </div>
+      {footer}
+    </div>
+  );
+}
+
+function TaskQuickTimeField({
+  label,
+  value,
+  timeFormat,
+  disabled = false,
+  testID,
+  clearTestID,
+  onChange,
+}: {
+  label: string;
+  value: string;
+  timeFormat: TimeFormat;
+  disabled?: boolean;
+  testID: string;
+  clearTestID: string;
+  onChange: (nextHHMM: string) => void;
+}) {
+  const listID = useId();
+  const options = useMemo(() => startSuggestions(timeFormat), [timeFormat]);
+  const optionSet = useMemo(() => new Set(options.map((o) => o.value)), [options]);
+  const shown = value ? formatTaskTime(value, timeFormat) : '';
+  const [draft, setDraft] = useState<string | undefined>(undefined);
+
+  useEffect(() => {
+    setDraft(undefined);
+  }, [value]);
+
+  const commit = (raw: string) => {
+    const trimmed = raw.trim();
+    if (!trimmed) {
+      setDraft(undefined);
+      if (value) onChange('');
+      return;
+    }
+    const mins = parseClockTime(trimmed);
+    if (mins === undefined || mins >= 24 * 60) {
+      setDraft(undefined);
+      return;
+    }
+    const hhmm = minutesToHHMM(mins);
+    setDraft(undefined);
+    if (hhmm !== value) {
+      onChange(hhmm);
+    }
+  };
+
+  const invalid =
+    draft !== undefined &&
+    draft.trim() !== '' &&
+    ((parseClockTime(draft) ?? 1440) >= 1440);
+
+  return (
+    <div className="task-field">
+      <label className="task-field-label" htmlFor={`${listID}-input`}>
+        {label}
+      </label>
+      <div className="task-time-input-wrap">
+        <input
+          id={`${listID}-input`}
+          type="text"
+          list={listID}
+          inputMode="text"
+          autoComplete="off"
+          enterKeyHint="done"
+          placeholder={disabled ? 'Set a due date first' : 'Add time (e.g. 5pm)'}
+          aria-label={label}
+          data-testid={testID}
+          disabled={disabled}
+          value={draft ?? shown}
+          aria-invalid={invalid || undefined}
+          onChange={(event) => {
+            const nextVal = event.currentTarget.value;
+            setDraft(nextVal);
+            if (optionSet.has(nextVal)) {
+              const mins = parseClockTime(nextVal);
+              if (mins !== undefined && mins < 24 * 60) {
+                const hhmm = minutesToHHMM(mins);
+                setDraft(undefined);
+                if (hhmm !== value) onChange(hhmm);
+              }
+            }
+          }}
+          onBlur={(event) => commit(event.currentTarget.value)}
+          onKeyDown={(event) => {
+            if (event.key === 'Enter') {
+              event.preventDefault();
+              commit(event.currentTarget.value);
+              event.currentTarget.blur();
+            } else if (event.key === 'Escape' && draft !== undefined) {
+              event.preventDefault();
+              event.stopPropagation();
+              setDraft(undefined);
+            }
+          }}
+        />
+        {value && !disabled && (
+          <button
+            type="button"
+            className="task-inline-clear"
+            aria-label={`Clear ${label.toLowerCase()}`}
+            data-testid={clearTestID}
+            onClick={() => {
+              setDraft(undefined);
+              onChange('');
+            }}
+          >
+            <X size={13} aria-hidden="true" />
+          </button>
+        )}
+      </div>
+      <datalist id={listID}>
+        {options.map((opt) => (
+          <option key={opt.value} value={opt.value} />
+        ))}
+      </datalist>
     </div>
   );
 }

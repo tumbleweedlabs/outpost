@@ -114,6 +114,9 @@ func (s *Service) resolveToday(ctx context.Context, workspaceID, queryTZ string)
 // ListColumns returns all Board Columns for workspaceID in display order,
 // along with each Column's active Board task count.
 func (s *Service) ListColumns(ctx context.Context, workspaceID, queryTZ string) ([]ColumnResource, error) {
+	if err := validateTimezoneParam(queryTZ); err != nil {
+		return nil, err
+	}
 	today, _ := s.resolveToday(ctx, workspaceID, queryTZ)
 	var out []ColumnResource
 	err := s.store.ReadTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
@@ -145,8 +148,11 @@ func (s *Service) ListColumns(ctx context.Context, workspaceID, queryTZ string) 
 	return out, err
 }
 
-// GetCounts returns the Today / Overdue open task counts for the Rail badge.
+// GetCounts returns the Today / Overdue / Upcoming task counts for the Rail badge and sidebar.
 func (s *Service) GetCounts(ctx context.Context, workspaceID, queryTZ string) (CountsResource, error) {
+	if err := validateTimezoneParam(queryTZ); err != nil {
+		return CountsResource{}, err
+	}
 	today, _ := s.resolveToday(ctx, workspaceID, queryTZ)
 	var out CountsResource
 	err := s.store.ReadTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
@@ -157,10 +163,18 @@ func (s *Service) GetCounts(ctx context.Context, workspaceID, queryTZ string) (C
 		if err != nil {
 			return err
 		}
+		upcomingCount, err := q.CountTasksUpcoming(ctx, sqlcgen.CountTasksUpcomingParams{
+			WorkspaceID: workspaceID,
+			Today:       sql.NullString{String: today, Valid: true},
+		})
+		if err != nil {
+			return err
+		}
 		out = CountsResource{
 			TodayCount:    row.OverdueCount + row.DueTodayCount,
 			OverdueCount:  row.OverdueCount,
 			DueTodayCount: row.DueTodayCount,
+			UpcomingCount: upcomingCount,
 		}
 		return nil
 	})
@@ -243,6 +257,28 @@ func (s *Service) ListTasks(ctx context.Context, workspaceID string, params List
 		return pagination.Page[TaskResource]{}, fmt.Errorf("%w: unknown view %q", ErrValidation, params.View)
 	}
 
+	if err := validateTimezoneParam(params.Timezone); err != nil {
+		return pagination.Page[TaskResource]{}, err
+	}
+
+	var dueFrom, dueTo string
+	if raw := strings.TrimSpace(params.DueFrom); raw != "" {
+		dueFrom, err = validateDate(raw)
+		if err != nil {
+			return pagination.Page[TaskResource]{}, err
+		}
+	}
+	if raw := strings.TrimSpace(params.DueTo); raw != "" {
+		dueTo, err = validateDate(raw)
+		if err != nil {
+			return pagination.Page[TaskResource]{}, err
+		}
+	}
+	if dueFrom != "" && dueTo != "" && dueFrom > dueTo {
+		return pagination.Page[TaskResource]{}, fmt.Errorf("%w: due_from must not be after due_to", ErrValidation)
+	}
+	hasDueRange := dueFrom != "" || dueTo != ""
+
 	today, loc := s.resolveToday(ctx, workspaceID, params.Timezone)
 
 	var page pagination.Page[TaskResource]
@@ -292,6 +328,12 @@ func (s *Service) ListTasks(ctx context.Context, workspaceID string, params List
 			rows, err = q.ListWorkspaceArchivedTasks(ctx, workspaceID)
 		case view == "trash":
 			rows, err = q.ListWorkspaceTrashedTasks(ctx, workspaceID)
+		case view == "" && hasDueRange:
+			rows, err = q.ListWorkspaceTasksByDueRange(ctx, sqlcgen.ListWorkspaceTasksByDueRangeParams{
+				WorkspaceID: workspaceID,
+				DueFrom:     dueFrom,
+				DueTo:       dueTo,
+			})
 		default:
 			rows, err = q.ListWorkspaceActiveTasks(ctx, workspaceID)
 		}
@@ -299,18 +341,29 @@ func (s *Service) ListTasks(ctx context.Context, workspaceID string, params List
 			return err
 		}
 
-		// Apply view and column filters.
+		// Apply view, column, and due-date range filters.
 		filtered := make([]sqlcgen.Task, 0, len(rows))
 		for _, r := range rows {
 			if filterColID != "" && r.ColumnID != filterColID {
 				continue
+			}
+			if hasDueRange {
+				if !r.DueDate.Valid {
+					continue
+				}
+				if dueFrom != "" && r.DueDate.String < dueFrom {
+					continue
+				}
+				if dueTo != "" && r.DueDate.String > dueTo {
+					continue
+				}
 			}
 			switch view {
 			case "board":
 				if filterParentID == "" && r.ParentID.Valid {
 					continue
 				}
-				if r.StartDate.Valid && r.StartDate.String > today {
+				if !r.CompletedAt.Valid && r.StartDate.Valid && r.StartDate.String > today {
 					continue
 				}
 				if r.ReturnDate.Valid && r.ReturnDate.String > today && r.ColumnID != doneColID {
@@ -321,9 +374,7 @@ func (s *Service) ListTasks(ctx context.Context, workspaceID string, params List
 					continue
 				}
 			case "upcoming":
-				isFutureStart := r.StartDate.Valid && r.StartDate.String > today && !r.CompletedAt.Valid
-				isWaitingReturn := r.ReturnDate.Valid && r.ReturnDate.String > today && r.CompletedAt.Valid
-				if !isFutureStart && !isWaitingReturn {
+				if !IsUpcomingTask(r, today) {
 					continue
 				}
 			}
@@ -331,8 +382,21 @@ func (s *Service) ListTasks(ctx context.Context, workspaceID string, params List
 		}
 
 		// Sort canonically for the requested view.
-		switch view {
-		case "board", "":
+		switch {
+		case view == "" && hasDueRange:
+			slices.SortFunc(filtered, func(a, b sqlcgen.Task) int {
+				if c := cmp.Compare(a.DueDate.String, b.DueDate.String); c != 0 {
+					return c
+				}
+				if c := cmp.Compare(a.DueTime.String, b.DueTime.String); c != 0 {
+					return c
+				}
+				if c := cmp.Compare(a.Position, b.Position); c != 0 {
+					return c
+				}
+				return cmp.Compare(a.ID, b.ID)
+			})
+		case view == "board" || view == "":
 			slices.SortFunc(filtered, func(a, b sqlcgen.Task) int {
 				if c := cmp.Compare(colIndex[a.ColumnID], colIndex[b.ColumnID]); c != 0 {
 					return c
@@ -343,22 +407,44 @@ func (s *Service) ListTasks(ctx context.Context, workspaceID string, params List
 					}
 					return cmp.Compare(b.ID, a.ID)
 				}
+				if view == "board" {
+					aArr, aArrDate := FreshArrivalDate(a, today, loc)
+					bArr, bArrDate := FreshArrivalDate(b, today, loc)
+					if aArr != bArr {
+						if aArr {
+							return -1
+						}
+						return 1
+					}
+					if aArr && aArrDate != bArrDate {
+						return cmp.Compare(bArrDate, aArrDate)
+					}
+				}
 				if c := cmp.Compare(a.Position, b.Position); c != 0 {
 					return c
 				}
 				return cmp.Compare(a.ID, b.ID)
 			})
-		case "today":
+		case view == "today":
 			slices.SortFunc(filtered, func(a, b sqlcgen.Task) int {
-				aDone := a.CompletedAt.Valid
-				bDone := b.CompletedAt.Valid
+				aDone := !IsTaskEffectivelyOpen(a, today)
+				bDone := !IsTaskEffectivelyOpen(b, today)
 				if aDone != bDone {
 					if aDone {
 						return 1
 					}
 					return -1
 				}
+				if aDone {
+					if c := cmp.Compare(b.CompletedAt.String, a.CompletedAt.String); c != 0 {
+						return c
+					}
+					return cmp.Compare(b.ID, a.ID)
+				}
 				if c := cmp.Compare(a.DueDate.String, b.DueDate.String); c != 0 {
+					return c
+				}
+				if c := cmp.Compare(a.DueTime.String, b.DueTime.String); c != 0 {
 					return c
 				}
 				if c := cmp.Compare(a.Position, b.Position); c != 0 {
@@ -366,17 +452,26 @@ func (s *Service) ListTasks(ctx context.Context, workspaceID string, params List
 				}
 				return cmp.Compare(a.ID, b.ID)
 			})
-		case "upcoming":
+		case view == "upcoming":
 			slices.SortFunc(filtered, func(a, b sqlcgen.Task) int {
-				aShow := a.StartDate.String
-				if a.ReturnDate.Valid && a.CompletedAt.Valid {
-					aShow = a.ReturnDate.String
-				}
-				bShow := b.StartDate.String
-				if b.ReturnDate.Valid && b.CompletedAt.Valid {
-					bShow = b.ReturnDate.String
-				}
+				aShow := EffectiveShowDate(a, today)
+				bShow := EffectiveShowDate(b, today)
 				if c := cmp.Compare(aShow, bShow); c != 0 {
+					return c
+				}
+				if a.DueDate.Valid != b.DueDate.Valid {
+					if a.DueDate.Valid {
+						return -1
+					}
+					return 1
+				}
+				if c := cmp.Compare(a.DueDate.String, b.DueDate.String); c != 0 {
+					return c
+				}
+				if c := cmp.Compare(a.DueTime.String, b.DueTime.String); c != 0 {
+					return c
+				}
+				if c := cmp.Compare(a.Position, b.Position); c != 0 {
 					return c
 				}
 				return cmp.Compare(a.ID, b.ID)
@@ -405,6 +500,33 @@ func (s *Service) ListTasks(ctx context.Context, workspaceID string, params List
 		if err := attachSubtasksAndParentTitles(rows, resources, view == "board" && filterParentID == ""); err != nil {
 			return err
 		}
+		// Resolve missing ParentTitle for Subtasks whose parent fell outside the query window
+		// (e.g. a dated Subtask returned by due_from/due_to whose parent has no due date).
+		missingParents := make(map[string]string)
+		for i := range resources {
+			if resources[i].ParentID == nil || resources[i].ParentTitle != nil {
+				continue
+			}
+			pid := *resources[i].ParentID
+			if title, cached := missingParents[pid]; cached {
+				if title != "" {
+					t := title
+					resources[i].ParentTitle = &t
+				}
+				continue
+			}
+			parentRow, err := q.GetTaskByID(ctx, sqlcgen.GetTaskByIDParams{
+				WorkspaceID: workspaceID,
+				ID:          pid,
+			})
+			if err == nil {
+				missingParents[pid] = parentRow.Title
+				t := parentRow.Title
+				resources[i].ParentTitle = &t
+			} else {
+				missingParents[pid] = ""
+			}
+		}
 		page, err = pagination.BuildPage(resources, limit, func(t TaskResource) pagination.Cursor {
 			key := t.Position
 			if key == "" {
@@ -418,7 +540,7 @@ func (s *Service) ListTasks(ctx context.Context, workspaceID string, params List
 }
 
 func isTodayTask(r sqlcgen.Task, today string, loc *time.Location) bool {
-	if !r.CompletedAt.Valid {
+	if IsTaskEffectivelyOpen(r, today) {
 		return r.DueDate.Valid && r.DueDate.String <= today
 	}
 	// Checked off today stays visible and crossed out until tomorrow.
