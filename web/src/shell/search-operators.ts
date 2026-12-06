@@ -2,9 +2,10 @@
  * Pure client-side parser, auto-scoping resolver, autocomplete engine, and
  * chip-synchronization helpers for Unified Search typed operators.
  *
- * Scoped strictly to the operators the Mail, Drive, and Notes backends
+ * Scoped strictly to the operators the Mail, Drive, Notes, and Tasks backends
  * actually parse (`internal/mail/search_query.go`,
- * `internal/drive/search_query.go`, `internal/drive/notes_search.go`).
+ * `internal/drive/search_query.go`, `internal/drive/notes_search.go`,
+ * `internal/tasks/search_query.go`).
  */
 import type { SearchPillar } from './search-entries';
 
@@ -221,9 +222,9 @@ export const OPERATOR_SPECS: readonly OperatorKeySpec[] = [
   },
   {
     key: 'is',
-    description: 'Message or file state',
-    pillars: ['mail', 'drive'],
-    negatablePillars: ['mail'],
+    description: 'Item state',
+    pillars: ['mail', 'drive', 'tasks'],
+    negatablePillars: ['mail', 'tasks'],
     values: [
       { value: 'unread', description: 'Unread messages', pillars: ['mail'], negatablePillars: ['mail'] },
       { value: 'read', description: 'Read messages', pillars: ['mail'], negatablePillars: ['mail'] },
@@ -231,19 +232,23 @@ export const OPERATOR_SPECS: readonly OperatorKeySpec[] = [
       { value: 'starred', description: 'Starred Drive items', pillars: ['drive'], negatablePillars: [] },
       { value: 'hidden', description: 'Hidden dotfiles only', pillars: ['drive'], negatablePillars: [] },
       { value: 'trash', description: 'Items in Drive Trash', pillars: ['drive'], negatablePillars: [] },
+      { value: 'open', description: 'Open tasks', pillars: ['tasks'], negatablePillars: ['tasks'] },
+      { value: 'done', description: 'Finished tasks', pillars: ['tasks'], negatablePillars: ['tasks'] },
+      { value: 'blocked', description: 'Blocked tasks', pillars: ['tasks'], negatablePillars: ['tasks'] },
+      { value: 'recurring', description: 'Repeating tasks', pillars: ['tasks'], negatablePillars: ['tasks'] },
     ],
   },
   {
     key: 'in',
-    description: 'Folder role or Trash scope',
-    pillars: ['mail', 'drive'],
-    negatablePillars: ['mail'],
+    description: 'Folder role, Archive, or Trash scope',
+    pillars: ['mail', 'drive', 'tasks'],
+    negatablePillars: ['mail', 'tasks'],
     values: [
       { value: 'inbox', description: 'Messages in Inbox', pillars: ['mail'], negatablePillars: ['mail'] },
       { value: 'sent', description: 'Messages in Sent', pillars: ['mail'], negatablePillars: ['mail'] },
       { value: 'drafts', description: 'Messages in Drafts', pillars: ['mail'], negatablePillars: ['mail'] },
-      { value: 'archive', description: 'Messages in Archive', pillars: ['mail'], negatablePillars: ['mail'] },
-      { value: 'trash', description: 'Items in Trash', pillars: ['mail', 'drive'], negatablePillars: ['mail'] },
+      { value: 'archive', description: 'Items in Archive', pillars: ['mail', 'tasks'], negatablePillars: ['mail', 'tasks'] },
+      { value: 'trash', description: 'Items in Trash', pillars: ['mail', 'drive', 'tasks'], negatablePillars: ['mail', 'tasks'] },
       { value: 'spam', description: 'Messages in Spam', pillars: ['mail'], negatablePillars: ['mail'] },
       { value: 'snoozed', description: 'Snoozed messages', pillars: ['mail'], negatablePillars: ['mail'] },
       { value: 'anywhere', description: 'Include Trash and Spam', pillars: ['mail'], negatablePillars: [] },
@@ -252,17 +257,17 @@ export const OPERATOR_SPECS: readonly OperatorKeySpec[] = [
   },
   {
     key: 'before',
-    description: 'Messages received before date (YYYY-MM-DD)',
+    description: 'Before date (YYYY-MM-DD)',
     placeholder: 'YYYY-MM-DD',
-    pillars: ['mail'],
-    negatablePillars: ['mail'],
+    pillars: ['mail', 'tasks'],
+    negatablePillars: ['mail', 'tasks'],
   },
   {
     key: 'after',
-    description: 'Messages received on or after date (YYYY-MM-DD)',
+    description: 'On or after date (YYYY-MM-DD)',
     placeholder: 'YYYY-MM-DD',
-    pillars: ['mail'],
-    negatablePillars: ['mail'],
+    pillars: ['mail', 'tasks'],
+    negatablePillars: ['mail', 'tasks'],
   },
   {
     key: 'account',
@@ -311,10 +316,43 @@ export const OPERATOR_SPECS: readonly OperatorKeySpec[] = [
   },
   {
     key: 'tag',
-    description: 'Notes tag filter',
+    description: 'Filter by #tag',
     placeholder: 'tag',
-    pillars: ['notes'],
-    negatablePillars: ['notes'],
+    pillars: ['notes', 'tasks'],
+    negatablePillars: ['notes', 'tasks'],
+  },
+  {
+    key: 'column',
+    description: 'Filter by Board Column',
+    placeholder: 'column',
+    pillars: ['tasks'],
+    negatablePillars: ['tasks'],
+  },
+  {
+    key: 'priority',
+    description: 'Task priority level',
+    pillars: ['tasks'],
+    negatablePillars: ['tasks'],
+    values: [
+      { value: 'high', description: 'High priority tasks', pillars: ['tasks'], negatablePillars: ['tasks'] },
+      { value: 'medium', description: 'Medium priority tasks', pillars: ['tasks'], negatablePillars: ['tasks'] },
+      { value: 'low', description: 'Low priority tasks', pillars: ['tasks'], negatablePillars: ['tasks'] },
+      { value: 'none', description: 'Tasks with no priority', pillars: ['tasks'], negatablePillars: ['tasks'] },
+    ],
+  },
+  {
+    key: 'due',
+    description: 'Task due date filter',
+    placeholder: 'YYYY-MM-DD',
+    pillars: ['tasks'],
+    negatablePillars: ['tasks'],
+    values: [
+      { value: 'today', description: 'Tasks due today', pillars: ['tasks'], negatablePillars: ['tasks'] },
+      { value: 'tomorrow', description: 'Tasks due tomorrow', pillars: ['tasks'], negatablePillars: ['tasks'] },
+      { value: 'overdue', description: 'Overdue tasks', pillars: ['tasks'], negatablePillars: ['tasks'] },
+      { value: 'week', description: 'Tasks due within 7 days', pillars: ['tasks'], negatablePillars: ['tasks'] },
+      { value: 'none', description: 'Tasks with no due date', pillars: ['tasks'], negatablePillars: ['tasks'] },
+    ],
   },
 ];
 
@@ -324,10 +362,11 @@ const SPEC_BY_KEY = new Map<string, OperatorKeySpec>(
 
 const PILLAR_LABELS: Record<SearchPillar, string> = {
   mail: 'Email',
-  drive: 'Drive',
-  notes: 'Notes',
   calendar: 'Calendar',
   contacts: 'Contacts',
+  tasks: 'Tasks',
+  drive: 'Drive',
+  notes: 'Notes',
 };
 
 const STARTERS_BY_PILLAR: Partial<Record<SearchPillar, readonly {
@@ -360,6 +399,21 @@ const STARTERS_BY_PILLAR: Partial<Record<SearchPillar, readonly {
   notes: [
     { label: 'tag:', insertText: 'tag:', description: 'Filter by #tag', complete: false },
     { label: 'folder:', insertText: 'folder:', description: 'Filter by Note folder', complete: false },
+  ],
+  tasks: [
+    { label: 'due:today', insertText: 'due:today ', description: 'Tasks due today', complete: true },
+    { label: 'due:overdue', insertText: 'due:overdue ', description: 'Overdue tasks', complete: true },
+    { label: 'due:week', insertText: 'due:week ', description: 'Tasks due within 7 days', complete: true },
+    { label: 'priority:high', insertText: 'priority:high ', description: 'High priority tasks', complete: true },
+    { label: 'is:open', insertText: 'is:open ', description: 'Open tasks', complete: true },
+    { label: 'is:done', insertText: 'is:done ', description: 'Finished tasks', complete: true },
+    { label: 'is:recurring', insertText: 'is:recurring ', description: 'Repeating tasks', complete: true },
+    { label: 'column:', insertText: 'column:', description: 'Filter by Board Column', complete: false },
+    { label: 'tag:', insertText: 'tag:', description: 'Filter by #tag', complete: false },
+    { label: 'before:', insertText: 'before:', description: 'Due before date (YYYY-MM-DD)', complete: false },
+    { label: 'after:', insertText: 'after:', description: 'Due on or after date (YYYY-MM-DD)', complete: false },
+    { label: 'in:archive', insertText: 'in:archive ', description: 'Search archived tasks', complete: true },
+    { label: 'in:trash', insertText: 'in:trash ', description: 'Search tasks in Trash', complete: true },
   ],
 };
 
@@ -506,7 +560,13 @@ function classifyOperator(lex: SearchLexeme): ParsedOperator | null {
       return make(trimmed, ['mail']);
     case 'before':
     case 'after':
-      return isValidSearchDate(trimmed) ? make(trimmed, ['mail']) : null;
+      if (isValidSearchDate(trimmed)) {
+        return make(trimmed, ['mail', 'tasks']);
+      }
+      if (lower === 'today' || lower === 'tomorrow') {
+        return make(lower, ['tasks']);
+      }
+      return null;
     case 'has':
       if (lower === 'attachment' || lower === 'attachments') {
         return make('attachment', ['mail']);
@@ -522,6 +582,9 @@ function classifyOperator(lex: SearchLexeme): ParsedOperator | null {
       if (!negated && (lower === 'hidden' || lower === 'trash')) {
         return make(lower, ['drive']);
       }
+      if (lower === 'open' || lower === 'done' || lower === 'blocked' || lower === 'recurring') {
+        return make(lower, ['tasks']);
+      }
       return null;
     case 'in':
       if (lower === 'anywhere' || lower === 'all') {
@@ -530,13 +593,28 @@ function classifyOperator(lex: SearchLexeme): ParsedOperator | null {
       if (lower === 'hidden') {
         return negated ? null : make('hidden', ['drive']);
       }
+      if (lower === 'archive') {
+        return make('archive', ['mail', 'tasks']);
+      }
       if (lower === 'trash') {
-        return make('trash', negated ? ['mail'] : ['mail', 'drive']);
+        return make('trash', negated ? ['mail', 'tasks'] : ['mail', 'drive', 'tasks']);
       }
       if (lower in MAIL_ROLE_ALIASES) {
         return make(MAIL_ROLE_ALIASES[lower]!, ['mail']);
       }
       return null;
+    case 'column':
+      return trimmed ? make(trimmed, ['tasks']) : null;
+    case 'priority':
+      if (lower === 'high' || lower === 'medium' || lower === 'low' || lower === 'none') {
+        return make(lower, ['tasks']);
+      }
+      return null;
+    case 'due':
+      if (lower === 'today' || lower === 'tomorrow' || lower === 'overdue' || lower === 'week' || lower === 'none') {
+        return make(lower, ['tasks']);
+      }
+      return isValidSearchDate(trimmed) ? make(trimmed, ['tasks']) : null;
     case 'type': {
       if (lower in DRIVE_TYPE_ALIASES) {
         return make(DRIVE_TYPE_ALIASES[lower]!, ['drive']);
@@ -563,7 +641,7 @@ function classifyOperator(lex: SearchLexeme): ParsedOperator | null {
     }
     case 'tag': {
       const tag = trimmed.replace(/^#+/, '').toLowerCase();
-      return tag ? make(tag, ['notes']) : null;
+      return tag ? make(tag, ['notes', 'tasks']) : null;
     }
     default:
       return null;
@@ -601,10 +679,30 @@ function classifyIncompleteKeyPillars(lex: SearchLexeme): readonly SearchPillar[
       return [...union];
     }
   }
-  if ((key === 'before' || key === 'after') && rest.length < 10 && /^[\d/-]+$/.test(rest)) {
-    return ['mail'];
+  if ((key === 'before' || key === 'after') && rest.length < 10) {
+    if (/^[\d/-]+$/.test(rest)) {
+      return ['mail', 'tasks'];
+    }
+    const lowerRest = rest.toLowerCase();
+    if ('today'.startsWith(lowerRest) || 'tomorrow'.startsWith(lowerRest)) {
+      return ['tasks'];
+    }
+  }
+  if (key === 'due' && rest.length < 10 && /^[\d/-]+$/.test(rest)) {
+    return ['tasks'];
   }
   return null;
+}
+
+/**
+ * True when `raw` contains an unquoted, non-negated bare positive integer token
+ * (e.g. `12` or `01`). Used to ensure unscoped Unified Search never matches bare
+ * numbers by `T-` ref while Tasks-scoped searches do.
+ */
+export function hasBarePositiveIntegerToken(raw: string): boolean {
+  return lexSearchTokens(raw).some(
+    (lex) => !lex.quoted && !lex.negated && /^[0-9]+$/.test(lex.text) && Number(lex.text) > 0,
+  );
 }
 
 /**
@@ -981,7 +1079,25 @@ export function formatOperatorChipLabel(op: ParsedOperator, pillar: SearchPillar
       }
       if (op.canonicalValue === 'hidden') return 'Hidden only';
       if (op.canonicalValue === 'trash') return 'In Trash';
+      if (op.canonicalValue === 'open') return neg ? 'Not open' : 'Open';
+      if (op.canonicalValue === 'done') return neg ? 'Not done' : 'Done';
+      if (op.canonicalValue === 'blocked') return neg ? 'Not blocked' : 'Blocked';
+      if (op.canonicalValue === 'recurring') return neg ? 'Not recurring' : 'Recurring';
       return op.raw;
+    case 'column':
+      return neg ? `Not column: ${op.value}` : `Column: ${op.value}`;
+    case 'priority': {
+      const label = op.canonicalValue.charAt(0).toUpperCase() + op.canonicalValue.slice(1);
+      return neg ? `Not priority: ${label}` : `Priority: ${label}`;
+    }
+    case 'due': {
+      if (op.canonicalValue === 'today') return neg ? 'Not due: Today' : 'Due: Today';
+      if (op.canonicalValue === 'tomorrow') return neg ? 'Not due: Tomorrow' : 'Due: Tomorrow';
+      if (op.canonicalValue === 'overdue') return neg ? 'Not due: Overdue' : 'Due: Overdue';
+      if (op.canonicalValue === 'week') return neg ? 'Not due: This week' : 'Due: This week';
+      if (op.canonicalValue === 'none') return neg ? 'Has due date' : 'No due date';
+      return neg ? `Not due: ${op.value}` : `Due: ${op.value}`;
+    }
     case 'in':
       if (op.canonicalValue === 'anywhere') return 'Include Trash and Spam';
       if (op.canonicalValue === 'hidden') return 'Include hidden';

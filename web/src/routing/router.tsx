@@ -53,6 +53,7 @@ import { MailAccountDetails } from '../settings/mail-account-details';
 import { Security } from '../settings/security';
 import { NotificationSettings } from '../settings/notifications';
 import { NotesSettings } from '../settings/notes';
+import { TasksSettings } from '../settings/tasks';
 import { SecurityActivity } from '../settings/activity';
 import { ShortcutSettings } from '../settings/shortcuts';
 import { SyncConnectionDetails, SyncDAVSettings } from '../settings/sync-dav';
@@ -373,6 +374,12 @@ const calendarSettings = createRoute({
   component: () => <CalendarSettings userID={calendarSettings.useRouteContext().user.id} />,
 });
 
+const tasksSettings = createRoute({
+  getParentRoute: () => settings,
+  path: '/tasks',
+  component: () => <TasksSettings userID={tasksSettings.useRouteContext().user.id} />,
+});
+
 // The old Sync & DAV address, which provider sign-in still returns to.
 const syncDAVRedirect = createRoute({
   getParentRoute: () => settings,
@@ -640,7 +647,7 @@ const uiKitSection = createRoute({
 const routeTree = root.addChildren([
   workspace.addChildren([
     home, mail, mailCompose, drive, calendar, calendarSubscribe, contacts, tasks.addChildren([tasksIndex, taskDetail]), notes.addChildren([notesIndex, noteDetail]),
-    settings.addChildren([appearance, profileSettings, storageSettings, mailSettings, mailAccountSettings, calendarSettings, notesSettings, notificationSettings, syncDAVRedirect, syncDAV, syncConnection, security, securityActivity, shortcutSettings]),
+    settings.addChildren([appearance, profileSettings, storageSettings, mailSettings, mailAccountSettings, calendarSettings, tasksSettings, notesSettings, notificationSettings, syncDAVRedirect, syncDAV, syncConnection, security, securityActivity, shortcutSettings]),
     uiKit.addChildren([uiKitSection]),
     admin.addChildren([adminIndex, adminUsers, adminUser, ...adminRedirectRoutes, adminSystem, adminJobs, adminLogs, adminAudit, adminBackups, adminGeneral, adminSignIn, adminConnectedAccounts, adminStorage, adminEmail]),
   ]),

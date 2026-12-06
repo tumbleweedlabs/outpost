@@ -10,7 +10,7 @@ import {
 } from './search-controller';
 import type { SearchEntry, SearchPillar } from './search-entries';
 
-const ALL_PILLARS: readonly SearchPillar[] = ['mail', 'drive', 'notes', 'contacts', 'calendar'];
+const ALL_PILLARS: readonly SearchPillar[] = ['mail', 'calendar', 'contacts', 'tasks', 'drive', 'notes'];
 
 function createHarness(overrides: {
   env?: Partial<SearchControllerEnvironment>;
@@ -423,5 +423,44 @@ describe('SearchController', () => {
     h.controller.closePhoneSearch();
     expect(h.controller.getSnapshot().phoneOpen).toBe(false);
     expect(h.navigations.at(-1)?.to).toBe('/calendar');
+  });
+
+  it('omits See all for Tasks, supports Tasks / pre-scoping, and toggles/removes operator filter chips immediately', () => {
+    const h = createHarness({
+      env: { activePillar: 'tasks', locationSearch: {} },
+    });
+
+    // `/` on /tasks scopes to Tasks with starter filters and no See all row.
+    h.controller.handleFocusRequest({ scope: 'tasks', open: true });
+    expect(h.controller.getSnapshot().scope).toBe('tasks');
+    expect(h.controller.getSnapshot().placeholder).toBe('Search Tasks…');
+    expect(h.controller.getSnapshot().operatorSuggestions.mode).toBe('starter');
+
+    // Clicking a Task operator filter chip toggles it on and settles immediately.
+    h.controller.toggleOperatorChip('due:today', 'tasks');
+    expect(h.controller.getSnapshot().search).toBe('due:today');
+    expect(h.controller.getSnapshot().settledQuery).toBe('due:today');
+    expect(h.controller.getSnapshot().ready).toBe(true);
+    expect(h.controller.getSnapshot().seeAllPillar).toBeUndefined();
+
+    // Toggling another chip appends it; toggling due:today off removes it cleanly.
+    h.controller.toggleOperatorChip('priority:high', 'tasks');
+    expect(h.controller.getSnapshot().search).toBe('due:today priority:high');
+    h.controller.toggleOperatorChip('due:today', 'tasks');
+    expect(h.controller.getSnapshot().search).toBe('priority:high');
+
+    // Typed tasks: prefix is preserved when toggling/removing chips.
+    h.controller.handleFocusRequest({ scope: null, open: true });
+    h.controller.handleInputValueChange('tasks:boiler column:"In Progress"', 'input-change');
+    expect(h.controller.getSnapshot().parsed.typedPillar).toBe('tasks');
+    h.controller.toggleOperatorChip('is:open', 'tasks');
+    expect(h.controller.getSnapshot().search).toBe('tasks: boiler column:"In Progress" is:open');
+    expect(h.controller.getSnapshot().settledQuery).toBe('boiler column:"In Progress" is:open');
+
+    const colOp = h.controller.getSnapshot().parsed.operators.find((op) => op.key === 'column')!;
+    expect(colOp).toBeDefined();
+    h.controller.removeOperatorChip(colOp);
+    expect(h.controller.getSnapshot().search).toBe('tasks: boiler is:open');
+    expect(h.controller.getSnapshot().settledQuery).toBe('boiler is:open');
   });
 });
