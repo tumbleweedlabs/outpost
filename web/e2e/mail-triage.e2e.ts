@@ -446,6 +446,7 @@ test('Up and Down arrows move selection without scrolling and wait for the norma
   const readingPane = page.getByTestId('mail-reading-pane');
   const row = (subject: string) => listPane.locator('.mail-message-row', { hasText: subject });
   const item = (subject: string) => listPane.locator('.mail-row-item', { hasText: subject });
+  await expect(listPane.getByRole('heading', { name: 'Inbox', exact: true })).toBeVisible();
   await expect(listPane.locator('.mail-message-row')).toHaveCount(5);
 
   const readRequests: string[] = [];
@@ -517,6 +518,7 @@ test('right-click context menu handles single vs batch actions, folder guards, a
   const row = (subject: string) => listPane.locator('.mail-message-row', { hasText: subject });
   const item = (subject: string) => listPane.locator('.mail-row-item', { hasText: subject });
   const menu = () => page.getByRole('menu').filter({ visible: true });
+  await expect(listPane.getByRole('heading', { name: 'Inbox', exact: true })).toBeVisible();
   await expect(listPane.locator('.mail-message-row')).toHaveCount(5);
 
   // Open Alder report, then right-click unselected Beech notes: selects Beech notes only while reading pane stays on Alder.
