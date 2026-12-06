@@ -139,6 +139,10 @@ _Avoid_: Blocker note, dependency tag, hold reason
 Putting a Mail conversation or a Task out of the way until a chosen time. A snoozed conversation is hidden and returns to its inbox at that time; a snoozed Task keeps its place on the Board and its due date moves to that time.
 _Avoid_: Postpone, defer, reschedule
 
+**Tasks calendar**:
+The read-only calendar in the Calendar sidebar that shows every open Task and Subtask with a due date, plus the ones finished that day, crossed out. It is built in, shown by default and can be switched off like Birthdays; it has no events of its own and can't be edited, shared or deleted. Every task on it is the same height as an all-day chip, timed or not.
+_Avoid_: Task overlay, due-date calendar, task layer
+
 **Spec Branch**:
 The shared git branch (`spec/<issue>-<slug>`) that every ticket of one spec is merged into as it finishes, and that lands on `master` as a single PR. The spec issue names it on its `Branch:` line.
 _Avoid_: Integration branch, feature branch, dev branch
