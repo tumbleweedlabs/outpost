@@ -329,6 +329,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/admin/jobs/export": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Export every uncleared failed background job as JSON or CSV
+         * @description Streams every uncleared failed background job across all queues (newest updated first) in the redacted AdminJob shape as a JSON array or CSV attachment.
+         */
+        get: operations["exportAdminFailedJobs"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/admin/jobs/queues": {
         parameters: {
             query?: never;
@@ -11376,6 +11396,85 @@ export interface operations {
             };
             /** @description Internal Server Error */
             500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    exportAdminFailedJobs: {
+        parameters: {
+            query?: {
+                /** @description Export file format (json or csv). Defaults to json. */
+                format?: "json" | "csv";
+                /** @description Validate authorization, availability, and format, returning 204 without streaming the export. */
+                check?: boolean;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Streamed JSON or CSV export of all uncleared failed background jobs. */
+            200: {
+                headers: {
+                    /** @description Always no-store. */
+                    "Cache-Control"?: string;
+                    /** @description Attachment filename for the requested format. */
+                    "Content-Disposition"?: string;
+                    /** @description Always nosniff. */
+                    "X-Content-Type-Options"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AdminJob"][];
+                    "text/csv": string;
+                };
+            };
+            /** @description Export pre-flight check succeeded (when check=true). No export body was streamed. */
+            204: {
+                headers: {
+                    /** @description Always no-store. */
+                    "Cache-Control"?: string;
+                    /** @description Always nosniff. */
+                    "X-Content-Type-Options"?: string;
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Invalid export format (RFC 9457 Problem Details). */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Authentication required (RFC 9457 Problem Details). */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Admin role required (RFC 9457 Problem Details). */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Job runner unavailable (RFC 9457 Problem Details). */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };

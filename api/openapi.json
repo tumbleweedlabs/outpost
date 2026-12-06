@@ -17201,6 +17201,146 @@
         ]
       }
     },
+    "/api/v1/admin/jobs/export": {
+      "get": {
+        "description": "Streams every uncleared failed background job across all queues (newest updated first) in the redacted AdminJob shape as a JSON array or CSV attachment.",
+        "operationId": "exportAdminFailedJobs",
+        "parameters": [
+          {
+            "description": "Export file format (json or csv). Defaults to json.",
+            "in": "query",
+            "name": "format",
+            "schema": {
+              "default": "json",
+              "enum": [
+                "json",
+                "csv"
+              ],
+              "type": "string"
+            }
+          },
+          {
+            "description": "Validate authorization, availability, and format, returning 204 without streaming the export.",
+            "in": "query",
+            "name": "check",
+            "schema": {
+              "type": "boolean"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/AdminJob"
+                  },
+                  "type": "array"
+                }
+              },
+              "text/csv": {
+                "schema": {
+                  "contentMediaType": "application/octet-stream",
+                  "format": "binary",
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Streamed JSON or CSV export of all uncleared failed background jobs.",
+            "headers": {
+              "Cache-Control": {
+                "description": "Always no-store.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "Content-Disposition": {
+                "description": "Attachment filename for the requested format.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "X-Content-Type-Options": {
+                "description": "Always nosniff.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "204": {
+            "description": "Export pre-flight check succeeded (when check=true). No export body was streamed.",
+            "headers": {
+              "Cache-Control": {
+                "description": "Always no-store.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "X-Content-Type-Options": {
+                "description": "Always nosniff.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Invalid export format (RFC 9457 Problem Details)."
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Authentication required (RFC 9457 Problem Details)."
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Admin role required (RFC 9457 Problem Details)."
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Job runner unavailable (RFC 9457 Problem Details)."
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "oauthBearer": []
+          }
+        ],
+        "summary": "Export every uncleared failed background job as JSON or CSV",
+        "tags": [
+          "Administration"
+        ]
+      }
+    },
     "/api/v1/admin/jobs/queues": {
       "get": {
         "description": "Returns per-queue background job counts grouped by lifecycle state (queued, running, failed, cancelled, succeeded).",
