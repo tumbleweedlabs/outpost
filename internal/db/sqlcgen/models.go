@@ -768,6 +768,8 @@ type MailMessage struct {
 	SortAt            string `json:"sort_at"`
 	PreMoveModseq     int64  `json:"pre_move_modseq"`
 	MoveModseqJson    string `json:"move_modseq_json"`
+	AuthDmarcPass     int64  `json:"auth_dmarc_pass"`
+	AuthBimiSelector  string `json:"auth_bimi_selector"`
 }
 
 type MailMessageRef struct {
