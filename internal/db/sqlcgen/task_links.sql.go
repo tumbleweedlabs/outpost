@@ -598,16 +598,13 @@ func (q *Queries) ListTaskLinksByTaskIDs(ctx context.Context, arg ListTaskLinksB
 	return items, nil
 }
 
-const listTasksLinkedToEmail = `-- name: ListTasksLinkedToEmail :many
+const listTasksLinkedToDriveItem = `-- name: ListTasksLinkedToDriveItem :many
 SELECT DISTINCT t.id, t.workspace_id, t.task_number, t.parent_id, t.column_id, t.previous_column_id, t.position, t.title, t.description, t.priority, t.due_date, t.due_time, t.scheduled_due_date, t.scheduled_due_time, t.start_date, t.recurrence_freq, t.recurrence_interval, t.recurrence_weekdays, t.show_days_before_due, t.return_date, t.reminder_kind, t.reminder_offset_minutes, t.reminder_time, t.follow_kind, t.follow_event_id, t.follow_event_uid, t.follow_contact_id, t.follow_show_days_before, t.follow_event_deleted, t.completed_at, t.archived_at, t.deleted_at, t.version, t.created_at, t.updated_at
 FROM tasks t
 JOIN task_links tl ON tl.workspace_id = t.workspace_id AND tl.task_id = t.id
 WHERE tl.workspace_id = ?1
-  AND tl.target_kind = 'email'
-  AND (
-      tl.target_id = ?2
-      OR (?3 <> '' AND tl.message_id_header = ?3)
-  )
+  AND tl.target_kind IN ('note', 'file')
+  AND tl.target_id = ?2
   AND t.archived_at IS NULL
   AND t.deleted_at IS NULL
 ORDER BY
@@ -616,10 +613,100 @@ ORDER BY
     t.id ASC
 `
 
+type ListTasksLinkedToDriveItemParams struct {
+	WorkspaceID string `json:"workspace_id"`
+	TargetID    string `json:"target_id"`
+}
+
+func (q *Queries) ListTasksLinkedToDriveItem(ctx context.Context, arg ListTasksLinkedToDriveItemParams) ([]Task, error) {
+	rows, err := q.db.QueryContext(ctx, listTasksLinkedToDriveItem, arg.WorkspaceID, arg.TargetID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []Task{}
+	for rows.Next() {
+		var i Task
+		if err := rows.Scan(
+			&i.ID,
+			&i.WorkspaceID,
+			&i.TaskNumber,
+			&i.ParentID,
+			&i.ColumnID,
+			&i.PreviousColumnID,
+			&i.Position,
+			&i.Title,
+			&i.Description,
+			&i.Priority,
+			&i.DueDate,
+			&i.DueTime,
+			&i.ScheduledDueDate,
+			&i.ScheduledDueTime,
+			&i.StartDate,
+			&i.RecurrenceFreq,
+			&i.RecurrenceInterval,
+			&i.RecurrenceWeekdays,
+			&i.ShowDaysBeforeDue,
+			&i.ReturnDate,
+			&i.ReminderKind,
+			&i.ReminderOffsetMinutes,
+			&i.ReminderTime,
+			&i.FollowKind,
+			&i.FollowEventID,
+			&i.FollowEventUid,
+			&i.FollowContactID,
+			&i.FollowShowDaysBefore,
+			&i.FollowEventDeleted,
+			&i.CompletedAt,
+			&i.ArchivedAt,
+			&i.DeletedAt,
+			&i.Version,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listTasksLinkedToEmail = `-- name: ListTasksLinkedToEmail :many
+SELECT t.id, t.workspace_id, t.task_number, t.parent_id, t.column_id, t.previous_column_id, t.position, t.title, t.description, t.priority, t.due_date, t.due_time, t.scheduled_due_date, t.scheduled_due_time, t.start_date, t.recurrence_freq, t.recurrence_interval, t.recurrence_weekdays, t.show_days_before_due, t.return_date, t.reminder_kind, t.reminder_offset_minutes, t.reminder_time, t.follow_kind, t.follow_event_id, t.follow_event_uid, t.follow_contact_id, t.follow_show_days_before, t.follow_event_deleted, t.completed_at, t.archived_at, t.deleted_at, t.version, t.created_at, t.updated_at
+FROM tasks t
+WHERE t.workspace_id = ?1
+  AND t.archived_at IS NULL
+  AND t.deleted_at IS NULL
+  AND t.id IN (
+      SELECT tl.task_id
+      FROM task_links tl
+      WHERE tl.workspace_id = ?1
+        AND tl.target_kind = 'email'
+        AND tl.target_id = ?2
+      UNION
+      SELECT tl.task_id
+      FROM task_links tl
+      WHERE tl.workspace_id = ?1
+        AND tl.target_kind = 'email'
+        AND tl.message_id_header <> ''
+        AND tl.message_id_header = ?3
+  )
+ORDER BY
+    CASE WHEN t.completed_at IS NULL THEN 0 ELSE 1 END ASC,
+    t.position ASC,
+    t.id ASC
+`
+
 type ListTasksLinkedToEmailParams struct {
-	WorkspaceID     string      `json:"workspace_id"`
-	TargetID        string      `json:"target_id"`
-	MessageIDHeader interface{} `json:"message_id_header"`
+	WorkspaceID     string `json:"workspace_id"`
+	TargetID        string `json:"target_id"`
+	MessageIDHeader string `json:"message_id_header"`
 }
 
 func (q *Queries) ListTasksLinkedToEmail(ctx context.Context, arg ListTasksLinkedToEmailParams) ([]Task, error) {
@@ -682,17 +769,25 @@ func (q *Queries) ListTasksLinkedToEmail(ctx context.Context, arg ListTasksLinke
 }
 
 const listTasksLinkedToEvent = `-- name: ListTasksLinkedToEvent :many
-SELECT DISTINCT t.id, t.workspace_id, t.task_number, t.parent_id, t.column_id, t.previous_column_id, t.position, t.title, t.description, t.priority, t.due_date, t.due_time, t.scheduled_due_date, t.scheduled_due_time, t.start_date, t.recurrence_freq, t.recurrence_interval, t.recurrence_weekdays, t.show_days_before_due, t.return_date, t.reminder_kind, t.reminder_offset_minutes, t.reminder_time, t.follow_kind, t.follow_event_id, t.follow_event_uid, t.follow_contact_id, t.follow_show_days_before, t.follow_event_deleted, t.completed_at, t.archived_at, t.deleted_at, t.version, t.created_at, t.updated_at
+SELECT t.id, t.workspace_id, t.task_number, t.parent_id, t.column_id, t.previous_column_id, t.position, t.title, t.description, t.priority, t.due_date, t.due_time, t.scheduled_due_date, t.scheduled_due_time, t.start_date, t.recurrence_freq, t.recurrence_interval, t.recurrence_weekdays, t.show_days_before_due, t.return_date, t.reminder_kind, t.reminder_offset_minutes, t.reminder_time, t.follow_kind, t.follow_event_id, t.follow_event_uid, t.follow_contact_id, t.follow_show_days_before, t.follow_event_deleted, t.completed_at, t.archived_at, t.deleted_at, t.version, t.created_at, t.updated_at
 FROM tasks t
-JOIN task_links tl ON tl.workspace_id = t.workspace_id AND tl.task_id = t.id
-WHERE tl.workspace_id = ?1
-  AND tl.target_kind = 'event'
-  AND (
-      tl.target_id = ?2
-      OR (?3 <> '' AND tl.calendar_event_uid = ?3)
-  )
+WHERE t.workspace_id = ?1
   AND t.archived_at IS NULL
   AND t.deleted_at IS NULL
+  AND t.id IN (
+      SELECT tl.task_id
+      FROM task_links tl
+      WHERE tl.workspace_id = ?1
+        AND tl.target_kind = 'event'
+        AND tl.target_id = ?2
+      UNION
+      SELECT tl.task_id
+      FROM task_links tl
+      WHERE tl.workspace_id = ?1
+        AND tl.target_kind = 'event'
+        AND tl.calendar_event_uid <> ''
+        AND tl.calendar_event_uid = ?3
+  )
 ORDER BY
     CASE WHEN t.completed_at IS NULL THEN 0 ELSE 1 END ASC,
     t.position ASC,
@@ -700,9 +795,9 @@ ORDER BY
 `
 
 type ListTasksLinkedToEventParams struct {
-	WorkspaceID      string      `json:"workspace_id"`
-	TargetID         string      `json:"target_id"`
-	CalendarEventUid interface{} `json:"calendar_event_uid"`
+	WorkspaceID      string `json:"workspace_id"`
+	TargetID         string `json:"target_id"`
+	CalendarEventUid string `json:"calendar_event_uid"`
 }
 
 func (q *Queries) ListTasksLinkedToEvent(ctx context.Context, arg ListTasksLinkedToEventParams) ([]Task, error) {

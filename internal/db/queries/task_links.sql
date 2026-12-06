@@ -189,16 +189,13 @@ ORDER BY
     t.position ASC,
     t.id ASC;
 
--- name: ListTasksLinkedToEmail :many
+-- name: ListTasksLinkedToDriveItem :many
 SELECT DISTINCT t.*
 FROM tasks t
 JOIN task_links tl ON tl.workspace_id = t.workspace_id AND tl.task_id = t.id
 WHERE tl.workspace_id = sqlc.arg(workspace_id)
-  AND tl.target_kind = 'email'
-  AND (
-      tl.target_id = sqlc.arg(target_id)
-      OR (sqlc.arg(message_id_header) <> '' AND tl.message_id_header = sqlc.arg(message_id_header))
-  )
+  AND tl.target_kind IN ('note', 'file')
+  AND tl.target_id = sqlc.arg(target_id)
   AND t.archived_at IS NULL
   AND t.deleted_at IS NULL
 ORDER BY
@@ -206,18 +203,51 @@ ORDER BY
     t.position ASC,
     t.id ASC;
 
--- name: ListTasksLinkedToEvent :many
-SELECT DISTINCT t.*
+-- name: ListTasksLinkedToEmail :many
+SELECT t.*
 FROM tasks t
-JOIN task_links tl ON tl.workspace_id = t.workspace_id AND tl.task_id = t.id
-WHERE tl.workspace_id = sqlc.arg(workspace_id)
-  AND tl.target_kind = 'event'
-  AND (
-      tl.target_id = sqlc.arg(target_id)
-      OR (sqlc.arg(calendar_event_uid) <> '' AND tl.calendar_event_uid = sqlc.arg(calendar_event_uid))
-  )
+WHERE t.workspace_id = sqlc.arg(workspace_id)
   AND t.archived_at IS NULL
   AND t.deleted_at IS NULL
+  AND t.id IN (
+      SELECT tl.task_id
+      FROM task_links tl
+      WHERE tl.workspace_id = sqlc.arg(workspace_id)
+        AND tl.target_kind = 'email'
+        AND tl.target_id = sqlc.arg(target_id)
+      UNION
+      SELECT tl.task_id
+      FROM task_links tl
+      WHERE tl.workspace_id = sqlc.arg(workspace_id)
+        AND tl.target_kind = 'email'
+        AND tl.message_id_header <> ''
+        AND tl.message_id_header = sqlc.arg(message_id_header)
+  )
+ORDER BY
+    CASE WHEN t.completed_at IS NULL THEN 0 ELSE 1 END ASC,
+    t.position ASC,
+    t.id ASC;
+
+-- name: ListTasksLinkedToEvent :many
+SELECT t.*
+FROM tasks t
+WHERE t.workspace_id = sqlc.arg(workspace_id)
+  AND t.archived_at IS NULL
+  AND t.deleted_at IS NULL
+  AND t.id IN (
+      SELECT tl.task_id
+      FROM task_links tl
+      WHERE tl.workspace_id = sqlc.arg(workspace_id)
+        AND tl.target_kind = 'event'
+        AND tl.target_id = sqlc.arg(target_id)
+      UNION
+      SELECT tl.task_id
+      FROM task_links tl
+      WHERE tl.workspace_id = sqlc.arg(workspace_id)
+        AND tl.target_kind = 'event'
+        AND tl.calendar_event_uid <> ''
+        AND tl.calendar_event_uid = sqlc.arg(calendar_event_uid)
+  )
 ORDER BY
     CASE WHEN t.completed_at IS NULL THEN 0 ELSE 1 END ASC,
     t.position ASC,

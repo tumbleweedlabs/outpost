@@ -400,6 +400,9 @@ func buildPreparedTaskLinkTx(
 				LastKnownTitle: title,
 			}, nil
 		}
+		if !hasExisting && item.Kind != "file" {
+			return preparedTaskLink{}, fmt.Errorf("%w: target %q is not a file", ErrValidation, targetID)
+		}
 		var title string
 		if trashed {
 			title = firstNonEmpty(existing.LastKnownTitle, path.Base(item.TrashOriginalPath))
@@ -883,9 +886,8 @@ func (s *Service) ListLinkedTasks(ctx context.Context, workspaceID, rawKind, raw
 			if dErr != nil {
 				return dErr
 			}
-			rows, err = q.ListTasksLinkedToTarget(ctx, sqlcgen.ListTasksLinkedToTargetParams{
+			rows, err = q.ListTasksLinkedToDriveItem(ctx, sqlcgen.ListTasksLinkedToDriveItemParams{
 				WorkspaceID: workspaceID,
-				TargetKind:  kind,
 				TargetID:    item.ID,
 			})
 		case LinkKindContact:
