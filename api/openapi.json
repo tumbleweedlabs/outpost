@@ -779,14 +779,15 @@
         "additionalProperties": false,
         "properties": {
           "pillar": {
-            "description": "Search pillar to rebuild (all, drive, notes, calendar, contacts, or mail). Omit or pass all to rebuild every pillar.",
+            "description": "Search pillar to rebuild (all, drive, notes, calendar, contacts, mail, or tasks). Omit or pass all to rebuild every pillar.",
             "enum": [
               "all",
               "drive",
               "notes",
               "calendar",
               "contacts",
-              "mail"
+              "mail",
+              "tasks"
             ],
             "type": "string"
           }
