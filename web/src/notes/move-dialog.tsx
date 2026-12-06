@@ -19,6 +19,14 @@ export interface MovableNote {
   parent_id?: string;
 }
 
+/** What a move needs to know about a Notes folder. */
+export interface MovableFolder {
+  id: string;
+  name: string;
+  path: string;
+  parent_id?: string;
+}
+
 // One toast for every note move, so an older Undo never reverses a newer move.
 const moveToast = 'notes-move';
 
@@ -70,6 +78,36 @@ export async function moveNoteWithUndo({ note, destination, destinationName, aft
   note: MovableNote; destination?: string; destinationName?: string; after: () => Promise<void> | void;
 }) {
   return moveNotesWithUndo({ notes: [note], destination, destinationName, after });
+}
+
+/**
+ * Moves a Notes folder into another folder and says so in one toast, with Undo
+ * when the move finished at once.
+ */
+export async function moveFolderWithUndo({ folder, destination, destinationName, after }: {
+  folder: MovableFolder; destination?: string; destinationName?: string; after: () => Promise<void> | void;
+}) {
+  const outcome = await runDriveAction({ kind: 'move', items: [folder] }, destination);
+  await after();
+  const undo = outcome.undo;
+  showToast({
+    id: moveToast,
+    message: undo ? `Moved “${folder.name}”${destinationName ? ` to ${destinationName}` : ''}` : outcome.message,
+    detail: outcome.detail,
+    action: undo && {
+      label: 'Undo',
+      run: () => void (async () => {
+        try {
+          await undo();
+          showToast({ id: moveToast, message: `Moved “${folder.name}” back` });
+        } catch (reason) {
+          showToast({ id: moveToast, tone: 'error', message: errorMessage(reason) });
+        } finally {
+          await after();
+        }
+      })(),
+    },
+  });
 }
 
 /**
