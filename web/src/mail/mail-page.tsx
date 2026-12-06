@@ -5,6 +5,7 @@ import {
   ChevronDown,
   ChevronLeft,
   ChevronRight,
+  GripVertical,
   Mail,
   Paperclip,
   Pin,
@@ -27,6 +28,7 @@ import {
   useMailFolders,
   useMailMessage,
   useMailMessages,
+  useReorderMailAccounts,
   useSyncMailAccount,
   useUpdateMailMessageRead,
   type MailAccount,
@@ -35,6 +37,13 @@ import {
   type MailFolder,
   type MailMessageSummary,
 } from './api';
+import {
+  MAIL_ACCOUNT_DRAG_TYPE,
+  computeAccountReorder,
+  isMailAccountDrag,
+  moveAccountByStep,
+  type AccountDropPlacement,
+} from './account-order';
 import { ConversationReader } from './conversation-reader';
 import { formatAddressDisplay, formatShortDate, senderInitial } from './format';
 import { MailFolderTree, folderLabel } from './folder-tree';
@@ -281,6 +290,7 @@ export function MailPage({
   const foldersQuery = useMailFolders(userID);
   const prefsQuery = useQuery(preferencesQuery(userID));
   const syncAccount = useSyncMailAccount(userID);
+  const reorderAccounts = useReorderMailAccounts(userID);
   const updateRead = useUpdateMailMessageRead(userID);
   const readingLayout = useMailLayout(userID);
   const rowDensity = useMailDensity(userID);
@@ -559,6 +569,14 @@ export function MailPage({
   const [dragRows, setDragRows] = useState<ListRow[] | null>(null);
   const dragRowsRef = useRef<ListRow[] | null>(null);
   const dragRowIDs = useMemo(() => new Set((dragRows ?? []).map((row) => row.id)), [dragRows]);
+  const [dragAccountID, setDragAccountID] = useState<string | null>(null);
+  const dragAccountIDRef = useRef<string | null>(null);
+  const [accountDropTarget, setAccountDropTarget] = useState<{ accountID: string; placement: AccountDropPlacement } | null>(null);
+  const accountDropTargetRef = useRef<{ accountID: string; placement: AccountDropPlacement } | null>(null);
+  const accountDropDepthRef = useRef({ accountID: '', depth: 0 });
+  const [accountOrderAnnouncement, setAccountOrderAnnouncement] = useState('');
+  const accountIDs = useMemo(() => accounts.map((account) => account.id), [accounts]);
+  const canReorderAccounts = !phone && accounts.length > 1;
   const conversationToggleReadRef = useRef<(() => void) | null>(null);
   const skipContextFinalFocusRef = useRef(false);
 
@@ -821,6 +839,41 @@ export function MailPage({
   function clearMailDrag() {
     dragRowsRef.current = null;
     setDragRows(null);
+  }
+
+  function updateAccountDropTarget(next: { accountID: string; placement: AccountDropPlacement } | null) {
+    accountDropTargetRef.current = next;
+    setAccountDropTarget((cur) => {
+      if (cur === null && next === null) return cur;
+      if (cur && next && cur.accountID === next.accountID && cur.placement === next.placement) return cur;
+      return next;
+    });
+  }
+
+  function startAccountDrag(e: DragEvent, account: MailAccount) {
+    if (!canReorderAccounts) return;
+    e.stopPropagation();
+    e.dataTransfer.effectAllowed = 'move';
+    e.dataTransfer.setData(MAIL_ACCOUNT_DRAG_TYPE, account.id);
+    e.dataTransfer.setData('text/plain', account.name);
+    dragAccountIDRef.current = account.id;
+    setDragAccountID(account.id);
+  }
+
+  function clearAccountDrag() {
+    dragAccountIDRef.current = null;
+    accountDropDepthRef.current = { accountID: '', depth: 0 };
+    setDragAccountID(null);
+    updateAccountDropTarget(null);
+  }
+
+  function commitAccountOrder(nextOrder: string[], movedAccountID: string) {
+    const movedAccount = accountsByID.get(movedAccountID);
+    if (movedAccount) {
+      const position = nextOrder.indexOf(movedAccountID) + 1;
+      setAccountOrderAnnouncement(`Moved ${movedAccount.name} to position ${position} of ${nextOrder.length}`);
+    }
+    reorderAccounts.mutate(nextOrder);
   }
 
   function allowedActionsForDrag(rows: ListRow[]): ReadonlySet<MailMessageAction> {
@@ -1297,15 +1350,97 @@ export function MailPage({
           {accounts.length > 0 && (
             <nav className="mail-nav-section" aria-label="Mail Accounts">
               <h2 className="mail-nav-heading">Accounts</h2>
+              <span className="sr-only" role="status" aria-live="polite">
+                {accountOrderAnnouncement}
+              </span>
               {accounts.map((account) => {
                 const expanded = !collapsedAccounts[account.id];
                 const acctFolders = foldersByAccount.get(account.id) ?? [];
+                const isAccountDragging = dragAccountID === account.id;
+                const dropPlacement = accountDropTarget?.accountID === account.id ? accountDropTarget.placement : undefined;
                 return (
-                  <div key={account.id} className="mail-account-group">
+                  <div
+                    key={account.id}
+                    className="mail-account-group"
+                    data-account-id={account.id}
+                    data-account-dragging={isAccountDragging ? 'true' : undefined}
+                    data-account-drop={dropPlacement}
+                    onDragEnter={(e) => {
+                      if (!canReorderAccounts || !isMailAccountDrag(e)) return;
+                      const d = accountDropDepthRef.current;
+                      accountDropDepthRef.current = {
+                        accountID: account.id,
+                        depth: d.accountID === account.id ? d.depth + 1 : 1,
+                      };
+                    }}
+                    onDragOver={(e) => {
+                      if (!canReorderAccounts || !isMailAccountDrag(e)) return;
+                      const sourceID = dragAccountIDRef.current ?? dragAccountID ?? e.dataTransfer.getData(MAIL_ACCOUNT_DRAG_TYPE);
+                      if (!sourceID) return;
+                      const rect = e.currentTarget.getBoundingClientRect();
+                      const placement: AccountDropPlacement = e.clientY < rect.top + rect.height / 2 ? 'before' : 'after';
+                      const next = computeAccountReorder(accountIDs, sourceID, account.id, placement);
+                      if (!next) {
+                        if (accountDropTargetRef.current?.accountID === account.id) updateAccountDropTarget(null);
+                        return;
+                      }
+                      e.preventDefault();
+                      e.dataTransfer.dropEffect = 'move';
+                      updateAccountDropTarget({ accountID: account.id, placement });
+                    }}
+                    onDragLeave={(e) => {
+                      if (!isMailAccountDrag(e)) return;
+                      if (e.relatedTarget instanceof Node && e.currentTarget.contains(e.relatedTarget)) return;
+                      const d = accountDropDepthRef.current;
+                      if (d.accountID === account.id && d.depth > 1) {
+                        d.depth -= 1;
+                        return;
+                      }
+                      if (d.accountID === account.id) accountDropDepthRef.current = { accountID: '', depth: 0 };
+                      if (accountDropTargetRef.current?.accountID === account.id) updateAccountDropTarget(null);
+                    }}
+                    onDrop={(e) => {
+                      if (!canReorderAccounts || !isMailAccountDrag(e)) return;
+                      const sourceID = dragAccountIDRef.current ?? dragAccountID ?? e.dataTransfer.getData(MAIL_ACCOUNT_DRAG_TYPE);
+                      const remembered = accountDropTargetRef.current?.accountID === account.id ? accountDropTargetRef.current.placement : undefined;
+                      clearAccountDrag();
+                      if (!sourceID) return;
+                      const rect = e.currentTarget.getBoundingClientRect();
+                      const placement: AccountDropPlacement =
+                        e.clientY === 0 && remembered
+                          ? remembered
+                          : e.clientY < rect.top + rect.height / 2
+                            ? 'before'
+                            : 'after';
+                      const next = computeAccountReorder(accountIDs, sourceID, account.id, placement);
+                      if (!next) return;
+                      e.preventDefault();
+                      commitAccountOrder(next, sourceID);
+                    }}
+                  >
                     <button
                       type="button"
                       className="mail-account-toggle"
                       aria-expanded={expanded}
+                      draggable={canReorderAccounts}
+                      data-reorderable={canReorderAccounts ? 'true' : undefined}
+                      onDragStart={(e) => startAccountDrag(e, account)}
+                      onDragEnd={clearAccountDrag}
+                      onKeyDown={(e) => {
+                        if (accounts.length < 2 || !e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
+                        if (e.key !== 'ArrowUp' && e.key !== 'ArrowDown') return;
+                        const next = moveAccountByStep(accountIDs, account.id, e.key === 'ArrowUp' ? -1 : 1);
+                        if (!next) return;
+                        e.preventDefault();
+                        commitAccountOrder(next, account.id);
+                        requestAnimationFrame(() => {
+                          const toggle = document.querySelector<HTMLElement>(
+                            `.mail-account-group[data-account-id="${CSS.escape(account.id)}"] > .mail-account-toggle`,
+                          );
+                          toggle?.closest('.mail-account-group')?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+                          toggle?.focus({ preventScroll: true });
+                        });
+                      }}
                       onClick={() =>
                         setCollapsedAccounts((prev) => ({
                           ...prev,
@@ -1330,6 +1465,9 @@ export function MailPage({
                           className="mail-account-warn-icon"
                           aria-label={account.last_error || 'Sync error'}
                         />
+                      )}
+                      {canReorderAccounts && (
+                        <GripVertical size={13} strokeWidth={1.75} className="mail-account-grip" aria-hidden="true" />
                       )}
                     </button>
                     <AccountReconnectHint account={account} />
