@@ -134,8 +134,13 @@ export function createDefaultPillarHandlers(): PillarEventHandlerRegistry {
 // A refetch started before a change can answer with data from before it, and TanStack
 // reuses such an in-flight request instead of starting another one. These refreshers
 // cancel it, refetch once the burst of events settles, and run again if more arrived.
-function coalescedRefresher(queryClient: QueryClient, queryKey: readonly unknown[]): CoalescedRefresher {
+function coalescedRefresher(
+  queryClient: QueryClient,
+  queryKey: readonly unknown[],
+  options?: { preservePagination?: boolean },
+): CoalescedRefresher {
   const filters = { queryKey };
+  const preservePagination = options?.preservePagination ?? false;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let needed = false;
   let refreshing = false;
@@ -146,15 +151,18 @@ function coalescedRefresher(queryClient: QueryClient, queryKey: readonly unknown
     needed = false;
     refreshing = true;
     try {
-      // Wait for any in-flight infinite-query pagination (fetchNextPage / fetchPreviousPage)
-      // so an SSE refresh never cancels a user's "Load more" click and drops the next page.
-      const paginating = queryClient
-        .getQueryCache()
-        .findAll({ ...filters, type: 'active' })
-        .filter((query) => query.state.fetchStatus === 'fetching' && Boolean(query.state.fetchMeta?.fetchMore));
-      if (paginating.length > 0) {
-        await Promise.allSettled(paginating.map((query) => query.promise));
-        if (stopped) return;
+      // For manual "Load more" infinite queries (such as Tasks Archive/Trash),
+      // wait for an in-flight fetchNextPage/fetchPreviousPage so an SSE refresh
+      // never cancels the user's click and drops the next page.
+      if (preservePagination) {
+        const paginating = queryClient
+          .getQueryCache()
+          .findAll({ ...filters, type: 'active' })
+          .filter((query) => query.state.fetchStatus === 'fetching' && Boolean(query.state.fetchMeta?.fetchMore));
+        if (paginating.length > 0) {
+          await Promise.allSettled(paginating.map((query) => query.promise));
+          if (stopped) return;
+        }
       }
       await queryClient.cancelQueries({ ...filters, type: 'active' });
       if (stopped) return;
@@ -232,7 +240,7 @@ export function createWorkspaceEventDispatcher(
 
     const birthdays = coalescedRefresher(queryClient, ['calendar-birthdays', userID]);
     const mail = coalescedRefresher(queryClient, ['mail', userID]);
-    const tasks = coalescedRefresher(queryClient, ['tasks']);
+    const tasks = coalescedRefresher(queryClient, ['tasks'], { preservePagination: true });
     const eventDeletedNotices = coalescedRefresher(queryClient, ['task-event-deleted-notices', userID]);
     let searchRefresh: ReturnType<typeof setTimeout> | undefined;
     let usageRefresh: ReturnType<typeof setTimeout> | undefined;
