@@ -1,0 +1,71 @@
+@reference "../styles.css";
+
+@layer components.tasks {
+  .task-reminder-tray {
+    position: fixed;
+    inset: auto 1rem 1rem auto;
+    inline-size: min(22rem, calc(100% - 2rem));
+    max-block-size: calc(100dvb - 2rem);
+    margin: 0;
+    padding: 0.25rem;
+    overflow: auto;
+    background: transparent;
+    color: var(--text-primary);
+    border: 0;
+    z-index: 10;
+  }
+
+  /* Keep task reminders clear of due Calendar reminder toasts when both fire at once. */
+  :root:has(.calendar-reminder-tray:popover-open) .task-reminder-tray {
+    inset-block-end: 6.25rem;
+    max-block-size: calc(100dvb - 7.25rem);
+  }
+
+  .task-reminder-toast {
+    @apply flex items-start justify-between gap-3 rounded-md p-3 text-sm;
+    background: var(--bg-canvas);
+    border: 1px solid var(--border-hairline);
+    box-shadow: 0 0.25rem 0.75rem rgb(0 0 0 / 0.2);
+  }
+
+  .task-reminder-toast + .task-reminder-toast {
+    margin-block-start: 0.5rem;
+  }
+
+  .task-reminder-toast-body {
+    @apply grid min-w-0 flex-1 gap-0.5;
+  }
+
+  .task-reminder-toast-label {
+    color: var(--text-secondary);
+    overflow-wrap: anywhere;
+  }
+
+  .task-reminder-toast-link {
+    @apply grid gap-0.5 text-start;
+    color: inherit;
+    text-decoration: none;
+    overflow-wrap: anywhere;
+  }
+
+  .task-reminder-toast-title {
+    font-weight: 600;
+    text-decoration: underline;
+    overflow-wrap: anywhere;
+  }
+
+  .task-reminder-toast-action {
+    @apply inline-flex items-center gap-0.5 text-xs font-medium;
+    color: var(--accent-text);
+  }
+
+  .task-reminder-toast-link:hover .task-reminder-toast-action {
+    text-decoration: underline;
+  }
+
+  @media (forced-colors: active) {
+    .task-reminder-toast {
+      border: 1px solid CanvasText;
+    }
+  }
+}
