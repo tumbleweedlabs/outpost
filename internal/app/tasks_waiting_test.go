@@ -298,7 +298,7 @@ func TestTasksWaitingTrashRestoreDismissPurgeAndDeletedContact(t *testing.T) {
 }
 
 // TestTasksWaitingSearchFTSAndIsBlocked verifies Stories 77 & 79:
-//   - tasks_fts indexes plain-text, Contact name, Tag, and blocking Task ref in waiting_on
+//   - tasks_fts indexes plain-text and Contact Waiting On text (not blocking Task T- refs or titles)
 //   - is:blocked and -is:blocked filter accurately
 //   - Clearing/completing a blocker updates tasks_fts synchronously so stale terms no longer match
 func TestTasksWaitingSearchFTSAndIsBlocked(t *testing.T) {
@@ -339,12 +339,16 @@ func TestTasksWaitingSearchFTSAndIsBlocked(t *testing.T) {
 		t.Fatalf("-is:blocked = %v, want 2 unblocked tasks (%s, %s)", negRefs, blocker.Ref, unblocked.Ref)
 	}
 
-	// Full-text matches Contact name, plain-text blocker, and Tag blocker in waiting_on.
-	for _, query := range []string{"Samira", "Notarized", "addendum", "signoff"} {
+	// Full-text matches Contact name and plain-text Waiting On text (Story 77).
+	for _, query := range []string{"Samira", "Notarized", "addendum"} {
 		refs := searchRefs(query)
 		if len(refs) != 1 || refs[0] != blockedTask.Ref {
 			t.Fatalf("search %q = %v, want [%s]", query, refs, blockedTask.Ref)
 		}
+	}
+	// Searching a blocking Task's T- ref finds ONLY that blocking Task, not every task waiting on it.
+	if refs := searchRefs(blocker.Ref); len(refs) != 1 || refs[0] != blocker.Ref {
+		t.Fatalf("search %q = %v, want only [%s]", blocker.Ref, refs, blocker.Ref)
 	}
 
 	// Clearing waiting_on updates tasks_fts synchronously so stale Waiting On text no longer matches.
@@ -357,6 +361,188 @@ func TestTasksWaitingSearchFTSAndIsBlocked(t *testing.T) {
 	}
 	if refs := searchRefs("Samira"); len(refs) != 0 {
 		t.Fatalf("search 'Samira' after clear = %v, want empty", refs)
+	}
+}
+
+// TestTasksWaitingSelfCascadeArchiveContactSyncAndMoveDone verifies edge cases:
+//   - Parent waiting on its own Subtask returns fresh ETag & cleared waiting_on on complete, PATCH to Done, and move to Done
+//   - Archiving an open blocker preserves the dependency as "deleted" and unarchiving heals it back
+//   - Contact rename refreshes waiting tasks + tasks_fts, Contact delete snapshots the latest name & bumps version
+//   - Contact merge rebinds duplicate Contact dependencies to survivor (deduplicating if already waiting on survivor)
+func TestTasksWaitingSelfCascadeArchiveContactSyncAndMoveDone(t *testing.T) {
+	t.Parallel()
+	f := newIsolationFixture(t, testutil.WithStartTime(time.Date(2026, 12, 6, 14, 0, 0, 0, time.UTC)))
+
+	cols := listTaskColumnsHTTP(t, f, f.aliceCookie)
+	var doneColID string
+	for _, c := range cols {
+		if c.Role == tasks.ColumnRoleDone {
+			doneColID = c.ID
+		}
+	}
+	if doneColID == "" {
+		t.Fatal("missing Done column")
+	}
+
+	// 1. Parent waiting on its own Subtask -> POST /complete returns fresh ETag & cleared waiting_on.
+	parent1 := createTaskHTTP(t, f, f.aliceCookie, map[string]any{"title": "Launch checklist"})
+	sub1 := createTaskHTTP(t, f, f.aliceCookie, map[string]any{"title": "Sign off QA", "parent_id": parent1.ID})
+	parent1 = patchTaskWaitingHTTP(t, f, f.aliceCookie, parent1.ID, parent1.ETag, []map[string]string{
+		{"kind": "task", "target_id": sub1.ID},
+	})
+	resp, body := doJSONReq(t, f.ti, http.MethodPost, tasksAPIPath+"/"+parent1.ID+"/complete", nil, f.aliceCookie, sameOriginHeaders(f.ti))
+	assertAccountStatus(t, resp, body, http.StatusOK, "")
+	completedParent := decodeIsolation[tasks.CompleteTaskResource](t, body)
+	if completedParent.IsBlocked || len(completedParent.WaitingOn) != 0 {
+		t.Fatalf("parent complete response still has stale waiting_on: %+v", completedParent)
+	}
+	// Follow-up PATCH using the returned ETag must succeed (no stale-ETag 412!).
+	patchHeaders := sameOriginHeaders(f.ti)
+	patchHeaders["If-Match"] = completedParent.ETag
+	resp, body = doJSONReq(t, f.ti, http.MethodPatch, tasksAPIPath+"/"+parent1.ID, map[string]any{"title": "Launch checklist done"}, f.aliceCookie, patchHeaders)
+	assertAccountStatus(t, resp, body, http.StatusOK, "")
+
+	// 2. PATCH column_id to Done & POST /move to Done clear dependencies (including self-subtask with fresh ETag).
+	parent2 := createTaskHTTP(t, f, f.aliceCookie, map[string]any{"title": "Patch to Done parent"})
+	sub2 := createTaskHTTP(t, f, f.aliceCookie, map[string]any{"title": "Patch to Done sub", "parent_id": parent2.ID})
+	parent2 = patchTaskWaitingHTTP(t, f, f.aliceCookie, parent2.ID, parent2.ETag, []map[string]string{
+		{"kind": "task", "target_id": sub2.ID},
+	})
+	p2Headers := sameOriginHeaders(f.ti)
+	p2Headers["If-Match"] = parent2.ETag
+	resp, body = doJSONReq(t, f.ti, http.MethodPatch, tasksAPIPath+"/"+parent2.ID, map[string]any{"column_id": doneColID}, f.aliceCookie, p2Headers)
+	assertAccountStatus(t, resp, body, http.StatusOK, "")
+	patchedParent2 := decodeIsolation[tasks.TaskResource](t, body)
+	if patchedParent2.IsBlocked || len(patchedParent2.WaitingOn) != 0 {
+		t.Fatalf("PATCH to Done response has stale waiting_on: %+v", patchedParent2)
+	}
+	p2Verify := sameOriginHeaders(f.ti)
+	p2Verify["If-Match"] = patchedParent2.ETag
+	resp, body = doJSONReq(t, f.ti, http.MethodPatch, tasksAPIPath+"/"+parent2.ID, map[string]any{"priority": "low"}, f.aliceCookie, p2Verify)
+	assertAccountStatus(t, resp, body, http.StatusOK, "")
+
+	moveBlocker := createTaskHTTP(t, f, f.aliceCookie, map[string]any{"title": "Move to Done blocker"})
+	moveWaiter := createTaskHTTP(t, f, f.aliceCookie, map[string]any{
+		"title":      "Waiting on move blocker",
+		"waiting_on": []map[string]string{{"kind": "task", "target_id": moveBlocker.ID}},
+	})
+	resp, body = doJSONReq(t, f.ti, http.MethodPost, tasksAPIPath+"/"+moveBlocker.ID+"/move", map[string]any{
+		"column_id": doneColID,
+	}, f.aliceCookie, sameOriginHeaders(f.ti))
+	assertAccountStatus(t, resp, body, http.StatusOK, "")
+	if got := getTaskHTTP(t, f, f.aliceCookie, moveWaiter.ID); got.IsBlocked || len(got.WaitingOn) != 0 {
+		t.Fatalf("move to Done did not clear waiter: %+v", got)
+	}
+
+	// 3. Archiving an open blocker shows "deleted" chip; unarchiving heals it back; Dismiss clears when archived.
+	archBlocker := createTaskHTTP(t, f, f.aliceCookie, map[string]any{"title": "Open archived blocker"})
+	archWaiter := createTaskHTTP(t, f, f.aliceCookie, map[string]any{
+		"title":      "Waits on open archived blocker",
+		"waiting_on": []map[string]string{{"kind": "task", "target_id": archBlocker.ID}},
+	})
+	resp, body = doJSONReq(t, f.ti, http.MethodPost, tasksAPIPath+"/"+archBlocker.ID+"/archive", nil, f.aliceCookie, sameOriginHeaders(f.ti))
+	assertAccountStatus(t, resp, body, http.StatusOK, "")
+	afterArch := getTaskHTTP(t, f, f.aliceCookie, archWaiter.ID)
+	if len(afterArch.WaitingOn) != 1 || afterArch.WaitingOn[0].Status != tasks.WaitingStatusDeleted {
+		t.Fatalf("after archiving open blocker: waiting_on = %+v, want deleted chip", afterArch.WaitingOn)
+	}
+	resp, body = doJSONReq(t, f.ti, http.MethodPost, tasksAPIPath+"/"+archBlocker.ID+"/unarchive", nil, f.aliceCookie, sameOriginHeaders(f.ti))
+	assertAccountStatus(t, resp, body, http.StatusOK, "")
+	afterUnarch := getTaskHTTP(t, f, f.aliceCookie, archWaiter.ID)
+	if len(afterUnarch.WaitingOn) != 1 || afterUnarch.WaitingOn[0].Status != tasks.WaitingStatusLive {
+		t.Fatalf("after unarchiving blocker: waiting_on = %+v, want live", afterUnarch.WaitingOn)
+	}
+
+	// 4. Contact rename updates waiting task version + tasks_fts; delete snapshots latest name & bumps version.
+	book := createAddressBookFor(t, f, f.aliceCookie, "Clients")
+	samiraID := createContactWithEmail(t, f, f.aliceCookie, book.ID, "Samira", "Nasser", "samira@example.test", http.StatusCreated, "")
+	cWaiter := createTaskHTTP(t, f, f.aliceCookie, map[string]any{
+		"title":      "Await legal review",
+		"waiting_on": []map[string]string{{"kind": "contact", "target_id": samiraID}},
+	})
+	resp, body = doJSONReq(t, f.ti, http.MethodGet, contactsPath+"/"+samiraID, nil, f.aliceCookie, nil)
+	assertAccountStatus(t, resp, body, http.StatusOK, "")
+	samiraDoc := decodeIsolation[struct {
+		ETag string `json:"etag"`
+	}](t, body)
+
+	renameHeaders := sameOriginHeaders(f.ti)
+	renameHeaders["If-Match"] = samiraDoc.ETag
+	resp, body = doJSONReq(t, f.ti, http.MethodPatch, contactsPath+"/"+samiraID, map[string]any{
+		"first_name": "Samira",
+		"last_name":  "Almansoor",
+	}, f.aliceCookie, renameHeaders)
+	assertAccountStatus(t, resp, body, http.StatusOK, "")
+	renamedContact := decodeIsolation[struct {
+		ETag string `json:"etag"`
+	}](t, body)
+
+	afterRename := getTaskHTTP(t, f, f.aliceCookie, cWaiter.ID)
+	if afterRename.Version <= cWaiter.Version {
+		t.Fatalf("expected version bump after contact rename: before=%d after=%d", cWaiter.Version, afterRename.Version)
+	}
+	if len(afterRename.WaitingOn) != 1 || afterRename.WaitingOn[0].Label != "Samira Almansoor" {
+		t.Fatalf("waiting_on after contact rename = %+v, want 'Samira Almansoor'", afterRename.WaitingOn)
+	}
+	if res := searchTasksHTTP(t, f, f.aliceCookie, url.Values{"q": {"Almansoor"}}); len(res.Items) != 1 || res.Items[0].ID != cWaiter.ID {
+		t.Fatalf("search for renamed contact 'Almansoor' = %+v, want [%s]", res.Items, cWaiter.ID)
+	}
+	if res := searchTasksHTTP(t, f, f.aliceCookie, url.Values{"q": {"Nasser"}}); len(res.Items) != 0 {
+		t.Fatalf("search for old contact surname 'Nasser' = %+v, want empty", res.Items)
+	}
+
+	delHeaders := sameOriginHeaders(f.ti)
+	delHeaders["If-Match"] = renamedContact.ETag
+	resp, body = doJSONReq(t, f.ti, http.MethodDelete, contactsPath+"/"+samiraID, nil, f.aliceCookie, delHeaders)
+	assertAccountStatus(t, resp, body, http.StatusNoContent, "")
+
+	afterDel := getTaskHTTP(t, f, f.aliceCookie, cWaiter.ID)
+	if afterDel.Version <= afterRename.Version {
+		t.Fatalf("expected version bump on contact delete for SSE refresh: before=%d after=%d", afterRename.Version, afterDel.Version)
+	}
+	if len(afterDel.WaitingOn) != 1 || afterDel.WaitingOn[0].Status != tasks.WaitingStatusDeleted || afterDel.WaitingOn[0].Label != "Samira Almansoor" {
+		t.Fatalf("deleted renamed contact chip = %+v, want deleted 'Samira Almansoor'", afterDel.WaitingOn)
+	}
+
+	// 5. Merging two Contacts rebinds duplicate dependencies to survivor (and deduplicates overlap).
+	survID := createContactWithEmail(t, f, f.aliceCookie, book.ID, "Maya", "Lin", "maya@example.test", http.StatusCreated, "")
+	dupID := createContactWithEmail(t, f, f.aliceCookie, book.ID, "Maya", "Duplicate", "maya2@example.test", http.StatusCreated, "")
+	resp, body = doJSONReq(t, f.ti, http.MethodGet, contactsPath+"/"+survID, nil, f.aliceCookie, nil)
+	assertAccountStatus(t, resp, body, http.StatusOK, "")
+	survDoc := decodeIsolation[struct{ ETag string `json:"etag"` }](t, body)
+	resp, body = doJSONReq(t, f.ti, http.MethodGet, contactsPath+"/"+dupID, nil, f.aliceCookie, nil)
+	assertAccountStatus(t, resp, body, http.StatusOK, "")
+	dupDoc := decodeIsolation[struct{ ETag string `json:"etag"` }](t, body)
+
+	waitDupOnly := createTaskHTTP(t, f, f.aliceCookie, map[string]any{
+		"title":      "Waits on duplicate contact",
+		"waiting_on": []map[string]string{{"kind": "contact", "target_id": dupID}},
+	})
+	waitBoth := createTaskHTTP(t, f, f.aliceCookie, map[string]any{
+		"title": "Waits on both contacts",
+		"waiting_on": []map[string]string{
+			{"kind": "contact", "target_id": survID},
+			{"kind": "contact", "target_id": dupID},
+		},
+	})
+
+	resp, body = doJSONReq(t, f.ti, http.MethodPost, addressBooksPath+"/"+book.ID+contactMergeSuffix, map[string]any{
+		"survivor_id": survID,
+		"confirmed":   true,
+		"contacts": []map[string]string{
+			{"id": survID, "if_match": survDoc.ETag},
+			{"id": dupID, "if_match": dupDoc.ETag},
+		},
+	}, f.aliceCookie, sameOriginHeaders(f.ti))
+	assertAccountStatus(t, resp, body, http.StatusOK, "")
+
+	gotDupOnly := getTaskHTTP(t, f, f.aliceCookie, waitDupOnly.ID)
+	if len(gotDupOnly.WaitingOn) != 1 || gotDupOnly.WaitingOn[0].TargetID != survID || gotDupOnly.WaitingOn[0].Status != tasks.WaitingStatusLive || gotDupOnly.WaitingOn[0].Label != "Maya Lin" {
+		t.Fatalf("after contact merge (dup only): waiting_on = %+v, want live survivor Maya Lin", gotDupOnly.WaitingOn)
+	}
+	gotBoth := getTaskHTTP(t, f, f.aliceCookie, waitBoth.ID)
+	if len(gotBoth.WaitingOn) != 1 || gotBoth.WaitingOn[0].TargetID != survID || gotBoth.WaitingOn[0].Status != tasks.WaitingStatusLive {
+		t.Fatalf("after contact merge (both): waiting_on = %+v, want deduplicated single live survivor", gotBoth.WaitingOn)
 	}
 }
 

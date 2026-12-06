@@ -241,12 +241,11 @@ test('Waiting On lifecycle: normal & recurring blocker auto-clear, Trash/restore
   await expect(trashWaiterCard).not.toHaveAttribute('data-blocked', 'true');
   await expect(page.getByTestId(`task-waiting-${trashWaiter.ref}`)).toBeHidden();
 
-  // 4. Delete Contact -> greyed deleted Contact chip keeps "Priya Patel" until removed via × in dialog (Story 76).
+  // 4. Delete Contact -> greyed deleted Contact chip updates live via SSE and keeps "Priya Patel" until removed via × in dialog (Story 76).
   const delContactRes = await context.request.delete(`${origin}/api/v1/contacts/${contact.id}`, {
     headers: { Origin: origin, 'If-Match': contact.etag },
   });
   await expect(delContactRes).toBeOK();
-  await page.reload();
   const deletedContactInline = page.getByTestId(`task-waiting-deleted-contact-${contactWaiter.ref}`);
   await expect(deletedContactInline).toBeVisible();
   await expect(deletedContactInline).toContainText('Priya Patel');

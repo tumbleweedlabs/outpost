@@ -135,7 +135,7 @@ func prepareTaskWaitingOnTx(
 				if liveRow, rErr := q.GetTaskByID(ctx, sqlcgen.GetTaskByIDParams{
 					WorkspaceID: workspaceID,
 					ID:          prev.TargetID,
-				}); rErr == nil && !liveRow.DeletedAt.Valid {
+				}); rErr == nil && !liveRow.DeletedAt.Valid && !liveRow.ArchivedAt.Valid {
 					label = firstNonEmpty(liveRow.Title, FormatRef(liveRow.TaskNumber), prev.LastKnownLabel)
 				}
 				item = preparedTaskWaitingOn{
@@ -154,7 +154,7 @@ func prepareTaskWaitingOnTx(
 				// Caller may have passed a T- ref for an already-existing trashed blocker.
 				if prev, ok := existingByKey[waitKey{kind: WaitingKindTask, targetID: target.ID}]; ok {
 					label := prev.LastKnownLabel
-					if !target.DeletedAt.Valid {
+					if !target.DeletedAt.Valid && !target.ArchivedAt.Valid {
 						label = firstNonEmpty(target.Title, FormatRef(target.TaskNumber), prev.LastKnownLabel)
 					}
 					item = preparedTaskWaitingOn{
@@ -457,7 +457,7 @@ func (s *Service) attachTaskWaitingOnTx(
 				if target, ok := tasksByID[r.TargetID]; ok {
 					ref := FormatRef(target.TaskNumber)
 					status := WaitingStatusLive
-					if target.DeletedAt.Valid {
+					if target.DeletedAt.Valid || target.ArchivedAt.Valid {
 						status = WaitingStatusDeleted
 					}
 					resolved = append(resolved, TaskWaitingOnResource{
@@ -514,8 +514,8 @@ func (s *Service) attachTaskWaitingOnTx(
 }
 
 // loadTaskSearchWaitingOnTx formats a Task's Waiting On blockers for tasks_fts.waiting_on
-// (ADR-0010, Story 77): plain text, Contact display names (falling back to snapshot),
-// Tag paths, and live blocking Task T- refs (never linked Task titles so renames don't drift).
+// (ADR-0010, Story 77): plain-text and Contact Waiting On text only (never linked
+// item titles or blocking Task T- refs so searching a T- ref stays focused on that task).
 func (s *Service) loadTaskSearchWaitingOnTx(ctx context.Context, q *sqlcgen.Queries, workspaceID, taskID string) (string, error) {
 	if !s.taskWaitingEnabled {
 		return "", nil
@@ -537,10 +537,6 @@ func (s *Service) loadTaskSearchWaitingOnTx(ctx context.Context, q *sqlcgen.Quer
 			if v := strings.TrimSpace(firstNonEmpty(r.LastKnownLabel, r.TargetID)); v != "" {
 				parts = append(parts, v)
 			}
-		case WaitingKindTag:
-			if v := strings.TrimSpace(r.TargetID); v != "" {
-				parts = append(parts, v)
-			}
 		case WaitingKindContact:
 			label := r.LastKnownLabel
 			if c, cErr := q.GetTaskLinkContactByID(ctx, sqlcgen.GetTaskLinkContactByIDParams{
@@ -552,30 +548,24 @@ func (s *Service) loadTaskSearchWaitingOnTx(ctx context.Context, q *sqlcgen.Quer
 			if v := strings.TrimSpace(label); v != "" {
 				parts = append(parts, v)
 			}
-		case WaitingKindTask:
-			if target, tErr := q.GetTaskByID(ctx, sqlcgen.GetTaskByIDParams{
-				WorkspaceID: workspaceID,
-				ID:          r.TargetID,
-			}); tErr == nil && !target.DeletedAt.Valid {
-				parts = append(parts, FormatTaskRefIndex(target.TaskNumber))
-			}
 		}
 	}
 	return strings.Join(parts, " "), nil
 }
 
 // clearWaitingOnBlockedByTasksTx removes all Task-kind Waiting On rows pointing
-// at any task in blockerTaskIDs (called on completion, archive, or permanent
-// purge), bumping versions, refreshing tasks_fts, and emitting workspace_changes
-// + SSE for every newly unblocked task.
+// at any task in blockerTaskIDs (called on completion or permanent purge),
+// bumping versions, refreshing tasks_fts, and emitting workspace_changes + SSE
+// for every newly unblocked task. Returns the bumped task rows keyed by ID so
+// callers can refresh their own response row if a self-cascaded task was touched.
 func (s *Service) clearWaitingOnBlockedByTasksTx(
 	ctx context.Context,
 	q *sqlcgen.Queries,
 	workspaceID, nowStr string,
 	blockerTaskIDs ...string,
-) error {
+) (map[string]sqlcgen.Task, error) {
 	if !s.taskWaitingEnabled || len(blockerTaskIDs) == 0 {
-		return nil
+		return nil, nil
 	}
 
 	seenBlockers := make(map[string]struct{}, len(blockerTaskIDs))
@@ -595,7 +585,7 @@ func (s *Service) clearWaitingOnBlockedByTasksTx(
 			TargetID:    bid,
 		})
 		if err != nil {
-			return fmt.Errorf("tasks: list tasks waiting on %s: %w", bid, err)
+			return nil, fmt.Errorf("tasks: list tasks waiting on %s: %w", bid, err)
 		}
 		if len(waiters) == 0 {
 			continue
@@ -605,7 +595,7 @@ func (s *Service) clearWaitingOnBlockedByTasksTx(
 			Kind:        WaitingKindTask,
 			TargetID:    bid,
 		}); err != nil {
-			return fmt.Errorf("tasks: clear waiting_on for blocker %s: %w", bid, err)
+			return nil, fmt.Errorf("tasks: clear waiting_on for blocker %s: %w", bid, err)
 		}
 		for _, wid := range waiters {
 			affectedSet[wid] = struct{}{}
@@ -613,22 +603,22 @@ func (s *Service) clearWaitingOnBlockedByTasksTx(
 	}
 
 	if len(affectedSet) == 0 {
-		return nil
+		return nil, nil
 	}
 	return s.refreshWaitingTasksTx(ctx, q, workspaceID, nowStr, affectedSet)
 }
 
 // notifyWaitingTasksForBlockersTx bumps version, refreshes tasks_fts, and emits
 // workspace_changes + SSE for every task waiting on any blocker in blockerTaskIDs
-// (called when a blocking Task moves to Trash or is restored from Trash).
+// (called when a blocking Task moves to Trash/Archive or is restored/unarchived).
 func (s *Service) notifyWaitingTasksForBlockersTx(
 	ctx context.Context,
 	q *sqlcgen.Queries,
 	workspaceID, nowStr string,
 	blockerTaskIDs ...string,
-) error {
+) (map[string]sqlcgen.Task, error) {
 	if !s.taskWaitingEnabled || len(blockerTaskIDs) == 0 {
-		return nil
+		return nil, nil
 	}
 
 	seenBlockers := make(map[string]struct{}, len(blockerTaskIDs))
@@ -648,16 +638,151 @@ func (s *Service) notifyWaitingTasksForBlockersTx(
 			TargetID:    bid,
 		})
 		if err != nil {
-			return fmt.Errorf("tasks: list tasks waiting on %s: %w", bid, err)
+			return nil, fmt.Errorf("tasks: list tasks waiting on %s: %w", bid, err)
 		}
 		for _, wid := range waiters {
 			affectedSet[wid] = struct{}{}
 		}
 	}
 	if len(affectedSet) == 0 {
-		return nil
+		return nil, nil
 	}
 	return s.refreshWaitingTasksTx(ctx, q, workspaceID, nowStr, affectedSet)
+}
+
+// onContactUpsertWaitingTx keeps last_known_label and tasks_fts in sync when a
+// Contact that tasks are Waiting On is renamed, without bumping tasks when the
+// Contact's display name did not change.
+func (s *Service) onContactUpsertWaitingTx(
+	ctx context.Context,
+	q *sqlcgen.Queries,
+	row sqlcgen.Contact,
+	nowStr string,
+) error {
+	if !s.taskWaitingEnabled {
+		return nil
+	}
+	displayName := strings.TrimSpace(contactDisplayTitle(row.FirstName, row.LastName, row.Organization, row.Card))
+	if displayName == "" {
+		return nil
+	}
+	taskIDs, err := q.UpdateTaskWaitingOnLabelIfChanged(ctx, sqlcgen.UpdateTaskWaitingOnLabelIfChangedParams{
+		NewLabel:    displayName,
+		UpdatedAt:   nowStr,
+		WorkspaceID: row.WorkspaceID,
+		Kind:        WaitingKindContact,
+		TargetID:    row.ID,
+	})
+	if err != nil {
+		return fmt.Errorf("tasks: update waiting_on contact label on upsert: %w", err)
+	}
+	if len(taskIDs) == 0 {
+		return nil
+	}
+	affected := make(map[string]struct{}, len(taskIDs))
+	for _, wid := range taskIDs {
+		affected[wid] = struct{}{}
+	}
+	_, err = s.refreshWaitingTasksTx(ctx, q, row.WorkspaceID, nowStr, affected)
+	return err
+}
+
+// onContactDeleteWaitingTx snapshots the deleted Contact's latest display name
+// into task_waiting_on.last_known_label and refreshes waiting tasks so open
+// clients flip to the greyed deleted-contact chip immediately via SSE (Story 76).
+func (s *Service) onContactDeleteWaitingTx(
+	ctx context.Context,
+	q *sqlcgen.Queries,
+	row sqlcgen.Contact,
+	nowStr string,
+) error {
+	if !s.taskWaitingEnabled {
+		return nil
+	}
+	waiters, err := q.ListTaskIDsWaitingOnContact(ctx, sqlcgen.ListTaskIDsWaitingOnContactParams{
+		WorkspaceID: row.WorkspaceID,
+		TargetID:    row.ID,
+	})
+	if err != nil {
+		return fmt.Errorf("tasks: list tasks waiting on deleted contact: %w", err)
+	}
+	if len(waiters) == 0 {
+		return nil
+	}
+	displayName := strings.TrimSpace(contactDisplayTitle(row.FirstName, row.LastName, row.Organization, row.Card))
+	if displayName != "" {
+		if _, err := q.UpdateTaskWaitingOnLabelByTarget(ctx, sqlcgen.UpdateTaskWaitingOnLabelByTargetParams{
+			LastKnownLabel: displayName,
+			UpdatedAt:      nowStr,
+			WorkspaceID:    row.WorkspaceID,
+			Kind:           WaitingKindContact,
+			TargetID:       row.ID,
+		}); err != nil {
+			return fmt.Errorf("tasks: snapshot deleted contact waiting_on label: %w", err)
+		}
+	}
+	affected := make(map[string]struct{}, len(waiters))
+	for _, wid := range waiters {
+		affected[wid] = struct{}{}
+	}
+	_, err = s.refreshWaitingTasksTx(ctx, q, row.WorkspaceID, nowStr, affected)
+	return err
+}
+
+// onContactsMergedWaitingTx rebinds Contact-kind Waiting On rows from merged
+// duplicates onto the surviving Contact (deduplicating when a task already waits
+// on the survivor) and refreshes affected tasks.
+func (s *Service) onContactsMergedWaitingTx(
+	ctx context.Context,
+	q *sqlcgen.Queries,
+	survivor sqlcgen.Contact,
+	duplicates []sqlcgen.Contact,
+	nowStr string,
+) error {
+	if !s.taskWaitingEnabled || len(duplicates) == 0 {
+		return nil
+	}
+	survivorLabel := strings.TrimSpace(contactDisplayTitle(survivor.FirstName, survivor.LastName, survivor.Organization, survivor.Card))
+	affected := make(map[string]struct{})
+	for _, dup := range duplicates {
+		if dup.ID == "" || dup.ID == survivor.ID {
+			continue
+		}
+		waiters, err := q.ListTaskIDsWaitingOnContact(ctx, sqlcgen.ListTaskIDsWaitingOnContactParams{
+			WorkspaceID: survivor.WorkspaceID,
+			TargetID:    dup.ID,
+		})
+		if err != nil {
+			return fmt.Errorf("tasks: list waiting tasks for merged duplicate contact: %w", err)
+		}
+		if len(waiters) == 0 {
+			continue
+		}
+		if _, err := q.DeleteDuplicateContactWaitingOnMerge(ctx, sqlcgen.DeleteDuplicateContactWaitingOnMergeParams{
+			WorkspaceID: survivor.WorkspaceID,
+			DuplicateID: dup.ID,
+			SurvivorID:  survivor.ID,
+		}); err != nil {
+			return fmt.Errorf("tasks: deduplicate merged contact waiting_on: %w", err)
+		}
+		if _, err := q.RebindContactWaitingOnMerge(ctx, sqlcgen.RebindContactWaitingOnMergeParams{
+			SurvivorID:    survivor.ID,
+			SurvivorLabel: survivorLabel,
+			UpdatedAt:     nowStr,
+			WorkspaceID:   survivor.WorkspaceID,
+			DuplicateID:   dup.ID,
+		}); err != nil {
+			return fmt.Errorf("tasks: rebind merged contact waiting_on: %w", err)
+		}
+		for _, wid := range waiters {
+			affected[wid] = struct{}{}
+		}
+	}
+	if len(affected) == 0 {
+		return nil
+	}
+	_, err := s.refreshWaitingTasksTx(ctx, q, survivor.WorkspaceID, nowStr, affected)
+	return err
 }
 
 func (s *Service) refreshWaitingTasksTx(
@@ -665,13 +790,14 @@ func (s *Service) refreshWaitingTasksTx(
 	q *sqlcgen.Queries,
 	workspaceID, nowStr string,
 	affectedSet map[string]struct{},
-) error {
+) (map[string]sqlcgen.Task, error) {
 	affected := make([]string, 0, len(affectedSet))
 	for wid := range affectedSet {
 		affected = append(affected, wid)
 	}
 	slices.Sort(affected)
 
+	touchedByID := make(map[string]sqlcgen.Task, len(affected))
 	for _, wid := range affected {
 		touched, err := q.TouchTaskRow(ctx, sqlcgen.TouchTaskRowParams{
 			UpdatedAt:   nowStr,
@@ -682,16 +808,17 @@ func (s *Service) refreshWaitingTasksTx(
 			continue
 		}
 		if err != nil {
-			return fmt.Errorf("tasks: bump version on waiting task %s: %w", wid, err)
+			return nil, fmt.Errorf("tasks: bump version on waiting task %s: %w", wid, err)
 		}
 		if err := s.indexTaskTx(ctx, q, touched); err != nil {
-			return err
+			return nil, err
 		}
 		if err := s.recordTaskChangeTx(ctx, q, workspaceID, touched.ID, touched.ParentID.String, TaskETag(touched.ID, touched.Version), wsync.OpUpsert); err != nil {
-			return err
+			return nil, err
 		}
+		touchedByID[touched.ID] = touched
 	}
-	return nil
+	return touchedByID, nil
 }
 
 // DismissDeletedBlockerTx dismisses one named deleted Task blocker (or all
@@ -755,7 +882,7 @@ func (s *Service) DismissDeletedBlockerTx(
 			WorkspaceID: workspaceID,
 			ID:          matched.TargetID,
 		})
-		if tErr == nil && !targetRow.DeletedAt.Valid {
+		if tErr == nil && !targetRow.DeletedAt.Valid && !targetRow.ArchivedAt.Valid {
 			return TaskResource{}, fmt.Errorf("%w: blocker task is still active", ErrValidation)
 		}
 		if tErr != nil && !errors.Is(tErr, sql.ErrNoRows) {
@@ -771,7 +898,7 @@ func (s *Service) DismissDeletedBlockerTx(
 				WorkspaceID: workspaceID,
 				ID:          w.TargetID,
 			})
-			if errors.Is(tErr, sql.ErrNoRows) || (tErr == nil && targetRow.DeletedAt.Valid) {
+			if errors.Is(tErr, sql.ErrNoRows) || (tErr == nil && (targetRow.DeletedAt.Valid || targetRow.ArchivedAt.Valid)) {
 				toDelete = append(toDelete, w.TargetID)
 			} else if tErr != nil {
 				return TaskResource{}, tErr

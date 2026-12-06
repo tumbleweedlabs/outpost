@@ -198,6 +198,7 @@ export function UpcomingView({
   onOpen,
   onToggleDone,
   onShowNow,
+  onDismissDeletedBlocker,
 }: {
   tasks: readonly Task[];
   today: string;
@@ -211,6 +212,7 @@ export function UpcomingView({
   onOpen: (task: Task) => void;
   onToggleDone: (task: Task, nextDone: boolean) => void;
   onShowNow: (task: Task) => void;
+  onDismissDeletedBlocker?: (task: Task, blocker: TaskWaitingOn) => void;
 }) {
   const groups = useMemo(() => {
     const map = new Map<string, Task[]>();
@@ -261,6 +263,7 @@ export function UpcomingView({
                 selectionProps={isPhone ? undefined : selection.getItemProps(task)}
                 onOpen={onOpen}
                 onToggleDone={onToggleDone}
+                onDismissDeletedBlocker={onDismissDeletedBlocker}
                 extra={
                   <button
                     type="button"

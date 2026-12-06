@@ -62,14 +62,7 @@ func (s *Service) ArchiveTaskTx(ctx context.Context, q *sqlcgen.Queries, workspa
 	if err := s.clearTaskReminderPushesTx(ctx, q, workspaceID, row.ID); err != nil {
 		return TaskResource{}, err
 	}
-	out, err := taskResourceFromRow(updated)
-	if err != nil {
-		return TaskResource{}, err
-	}
-	if err := s.enrichTaskResourcesTx(ctx, q, workspaceID, &out); err != nil {
-		return TaskResource{}, err
-	}
-	if err := s.recordTaskChangeTx(ctx, q, workspaceID, updated.ID, updated.ParentID.String, out.ETag, wsync.OpUpsert); err != nil {
+	if err := s.recordTaskChangeTx(ctx, q, workspaceID, updated.ID, updated.ParentID.String, TaskETag(updated.ID, updated.Version), wsync.OpUpsert); err != nil {
 		return TaskResource{}, err
 	}
 	archivedIDs := []string{row.ID}
@@ -80,7 +73,21 @@ func (s *Service) ArchiveTaskTx(ctx context.Context, q *sqlcgen.Queries, workspa
 		}
 		archivedIDs = append(archivedIDs, cascadedSubs...)
 	}
-	if err := s.clearWaitingOnBlockedByTasksTx(ctx, q, workspaceID, nowStr, archivedIDs...); err != nil {
+	// Completed blockers already cleared their dependencies on completion; for
+	// manually archived open blockers, preserve the row so waiting tasks show
+	// "Blocker deleted" and heal back if unarchived.
+	touched, err := s.notifyWaitingTasksForBlockersTx(ctx, q, workspaceID, nowStr, archivedIDs...)
+	if err != nil {
+		return TaskResource{}, err
+	}
+	if tRow, ok := touched[updated.ID]; ok {
+		updated = tRow
+	}
+	out, err := taskResourceFromRow(updated)
+	if err != nil {
+		return TaskResource{}, err
+	}
+	if err := s.enrichTaskResourcesTx(ctx, q, workspaceID, &out); err != nil {
 		return TaskResource{}, err
 	}
 	return out, nil
@@ -180,16 +187,10 @@ func (s *Service) UnarchiveTaskTx(ctx context.Context, q *sqlcgen.Queries, works
 	if err != nil {
 		return TaskResource{}, err
 	}
-	out, err := taskResourceFromRow(updated)
-	if err != nil {
+	if err := s.recordTaskChangeTx(ctx, q, workspaceID, updated.ID, updated.ParentID.String, TaskETag(updated.ID, updated.Version), wsync.OpUpsert); err != nil {
 		return TaskResource{}, err
 	}
-	if err := s.enrichTaskResourcesTx(ctx, q, workspaceID, &out); err != nil {
-		return TaskResource{}, err
-	}
-	if err := s.recordTaskChangeTx(ctx, q, workspaceID, updated.ID, updated.ParentID.String, out.ETag, wsync.OpUpsert); err != nil {
-		return TaskResource{}, err
-	}
+	unarchivedIDs := []string{updated.ID}
 	if !row.ParentID.Valid {
 		subs, err := q.UnarchiveSubtasksByParentArchivedAt(ctx, sqlcgen.UnarchiveSubtasksByParentArchivedAtParams{
 			ColumnID:    updated.ColumnID,
@@ -202,10 +203,25 @@ func (s *Service) UnarchiveTaskTx(ctx context.Context, q *sqlcgen.Queries, works
 			return TaskResource{}, fmt.Errorf("tasks: unarchive subtasks: %w", err)
 		}
 		for _, sub := range subs {
+			unarchivedIDs = append(unarchivedIDs, sub.ID)
 			if err := s.recordTaskChangeTx(ctx, q, workspaceID, sub.ID, sub.ParentID.String, TaskETag(sub.ID, sub.Version), wsync.OpUpsert); err != nil {
 				return TaskResource{}, err
 			}
 		}
+	}
+	touched, err := s.notifyWaitingTasksForBlockersTx(ctx, q, workspaceID, nowStr, unarchivedIDs...)
+	if err != nil {
+		return TaskResource{}, err
+	}
+	if tRow, ok := touched[updated.ID]; ok {
+		updated = tRow
+	}
+	out, err := taskResourceFromRow(updated)
+	if err != nil {
+		return TaskResource{}, err
+	}
+	if err := s.enrichTaskResourcesTx(ctx, q, workspaceID, &out); err != nil {
+		return TaskResource{}, err
 	}
 	return out, nil
 }
@@ -256,7 +272,7 @@ func (s *Service) ArchiveDoneColumnTx(ctx context.Context, q *sqlcgen.Queries, w
 		}
 		allArchivedIDs = append(allArchivedIDs, cascadedSubs...)
 	}
-	if err := s.clearWaitingOnBlockedByTasksTx(ctx, q, workspaceID, nowStr, allArchivedIDs...); err != nil {
+	if _, err := s.clearWaitingOnBlockedByTasksTx(ctx, q, workspaceID, nowStr, allArchivedIDs...); err != nil {
 		return ArchiveDoneResult{}, err
 	}
 	return ArchiveDoneResult{
@@ -411,14 +427,7 @@ func (s *Service) RestoreTaskTx(ctx context.Context, q *sqlcgen.Queries, workspa
 	if err != nil {
 		return TaskResource{}, err
 	}
-	out, err := taskResourceFromRow(updated)
-	if err != nil {
-		return TaskResource{}, err
-	}
-	if err := s.enrichTaskResourcesTx(ctx, q, workspaceID, &out); err != nil {
-		return TaskResource{}, err
-	}
-	if err := s.recordTaskChangeTx(ctx, q, workspaceID, updated.ID, updated.ParentID.String, out.ETag, wsync.OpUpsert); err != nil {
+	if err := s.recordTaskChangeTx(ctx, q, workspaceID, updated.ID, updated.ParentID.String, TaskETag(updated.ID, updated.Version), wsync.OpUpsert); err != nil {
 		return TaskResource{}, err
 	}
 	restoredIDs := []string{updated.ID}
@@ -440,7 +449,18 @@ func (s *Service) RestoreTaskTx(ctx context.Context, q *sqlcgen.Queries, workspa
 			}
 		}
 	}
-	if err := s.notifyWaitingTasksForBlockersTx(ctx, q, workspaceID, nowStr, restoredIDs...); err != nil {
+	touched, err := s.notifyWaitingTasksForBlockersTx(ctx, q, workspaceID, nowStr, restoredIDs...)
+	if err != nil {
+		return TaskResource{}, err
+	}
+	if tRow, ok := touched[updated.ID]; ok {
+		updated = tRow
+	}
+	out, err := taskResourceFromRow(updated)
+	if err != nil {
+		return TaskResource{}, err
+	}
+	if err := s.enrichTaskResourcesTx(ctx, q, workspaceID, &out); err != nil {
 		return TaskResource{}, err
 	}
 	return out, nil
@@ -531,7 +551,7 @@ func (s *Service) PermanentDeleteTask(ctx context.Context, principal *authctx.Pr
 				return err
 			}
 		}
-		if err := s.clearWaitingOnBlockedByTasksTx(ctx, q, principal.WorkspaceID, nowStr, purgedIDs...); err != nil {
+		if _, err := s.clearWaitingOnBlockedByTasksTx(ctx, q, principal.WorkspaceID, nowStr, purgedIDs...); err != nil {
 			return err
 		}
 		return nil
@@ -560,7 +580,7 @@ func (s *Service) EmptyTrashTx(ctx context.Context, q *sqlcgen.Queries, workspac
 			return EmptyTrashResult{}, err
 		}
 	}
-	if err := s.clearWaitingOnBlockedByTasksTx(ctx, q, workspaceID, nowStr, purgedIDs...); err != nil {
+	if _, err := s.clearWaitingOnBlockedByTasksTx(ctx, q, workspaceID, nowStr, purgedIDs...); err != nil {
 		return EmptyTrashResult{}, err
 	}
 	return EmptyTrashResult{DeletedCount: int64(len(trashed))}, nil
