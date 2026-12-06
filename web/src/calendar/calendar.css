@@ -104,17 +104,23 @@
   .calendar-month-day[data-picked] > .calendar-date-button[aria-current="date"] {
     box-shadow: 0 0 0 2px var(--bg-elevated), 0 0 0 4px var(--accent);
   }
+  .calendar-sidebar-context { @apply flex min-w-0 flex-col gap-4; }
+  .calendar-schedule-context { @apply flex min-w-0 flex-1 flex-col gap-3; }
   .calendar-collection-row, .calendar-collection-row label { @apply flex min-w-0 items-center gap-2; }
-  .calendar-collection-row { @apply justify-between; }
+  .calendar-collection-row { @apply justify-between rounded-sm; }
+  .calendar-collection-row[data-menu-target] { background: var(--bg-subtle); }
   .calendar-collection-row label { @apply min-h-7 cursor-pointer text-sm; }
   .calendar-collection-row label > :last-child { overflow-wrap: anywhere; }
   .calendar-collection-row input { accent-color: var(--accent); }
   .calendar-swatch { @apply size-2.5 shrink-0 rounded-full; background: var(--calendar-color); border: 1px solid var(--border-hairline); }
-  /* A row's menu shows on hover or focus, and always where there is no hover. */
+  /* A row's menu shows on hover, focus, or right-click, and always where there is no hover. */
   .calendar-row-menu { opacity: 0; }
-  .calendar-collection-row:is(:hover, :focus-within) .calendar-row-menu, .calendar-row-menu[data-popup-open] { opacity: 1; }
+  .calendar-collection-row:is(:hover, :focus-within, [data-menu-target]) .calendar-row-menu, .calendar-row-menu[data-popup-open] { opacity: 1; }
   @media (hover: none) { .calendar-row-menu { opacity: 1; } }
   .calendar-menu-label { @apply px-2 pb-1 pt-2 text-xs font-medium; color: var(--text-muted); }
+  .calendar-menu-heading { @apply px-2 py-1 text-xs font-medium; color: var(--text-muted); }
+  .calendar-context-join { @apply justify-between gap-3; }
+  .calendar-context-join-host { @apply max-w-36 truncate text-xs font-normal; color: var(--text-muted); }
   .calendar-menu-colors { @apply flex flex-wrap gap-1.5 px-2 pb-2 pt-1; max-inline-size: 12rem; }
   .calendar-menu-color {
     @apply grid size-6 cursor-pointer place-items-center rounded-full;
@@ -234,7 +240,12 @@
     outline-offset: 1px;
     box-shadow: 0 0 0 4px color-mix(in oklab, var(--accent) 25%, transparent);
   }
-  .calendar-time-column > .calendar-event[data-selected] { z-index: 5 !important; }
+  .calendar-event[data-menu-target]:not([data-selected]) {
+    background: color-mix(in oklab, var(--calendar-tint) 22%, var(--bg-canvas));
+    outline: 1.5px solid var(--accent);
+    outline-offset: 1px;
+  }
+  .calendar-time-column > .calendar-event:is([data-selected], [data-menu-target]) { z-index: 5 !important; }
   /* A new event being placed, before it is saved. */
   .calendar-draft {
     @apply flex min-w-0 flex-col items-start rounded px-1.5 py-0.5 text-xs font-medium;
@@ -351,6 +362,7 @@
   .calendar-month-day > .calendar-date-button { @apply justify-self-start; }
   .calendar-month-day[data-outside] { background: var(--bg-subtle); }
   .calendar-month-day[data-picked] { background: var(--selection-bg); }
+  .calendar-month-day[data-menu-target]:not([data-picked]) { background: var(--bg-subtle); }
   .calendar-month-day > .calendar-date-button { @apply rounded-full; }
   .calendar-month-marks { @apply grid gap-0.5; }
   .calendar-month-mark { @apply block h-1 rounded-full; background: var(--calendar-color); }
@@ -488,13 +500,14 @@
   .workspace-main:has(.calendar-time-scroll) { min-block-size: 0; padding-block-end: 0; }
   :is(.pillar-frame, .pillar-panes):has(.calendar-time-scroll) { min-block-size: 0; }
   .pillar-panes:has(.calendar-time-scroll) { grid-template-rows: minmax(0, 1fr); }
-  .calendar-workspace:has(> .calendar-time-scroll) { display: flex; flex-direction: column; min-block-size: 0; }
-  .calendar-workspace > .calendar-time-scroll { flex: 1 1 0; max-block-size: none; }
+  .calendar-workspace:has(.calendar-time-scroll) { display: flex; flex-direction: column; min-block-size: 0; }
+  .calendar-schedule-context:has(.calendar-time-scroll) { flex: 1 1 0; min-block-size: 0; }
+  .calendar-workspace .calendar-time-scroll { flex: 1 1 0; max-block-size: none; }
   @media (width < 768px) {
     .workspace:has(.calendar-time-scroll) { grid-template-rows: auto minmax(0, 1fr) auto; }
     /* The grid runs to the tab bar and the New event button floats over it. */
-    .calendar-workspace.work-surface:has(> .calendar-time-scroll) { padding-block-end: 0; }
-    .calendar-workspace > .calendar-time-scroll {
+    .calendar-workspace.work-surface:has(.calendar-time-scroll) { padding-block-end: 0; }
+    .calendar-workspace .calendar-time-scroll {
       border-radius: 0; border-inline: 0; border-block-end: 0; margin-inline: -0.75rem;
       /* The last hour scrolls clear of the floating New event button. */
       padding-block-end: 5.5rem;
@@ -502,7 +515,7 @@
       scrollbar-gutter: auto;
       scrollbar-width: none;
     }
-    .calendar-workspace > .calendar-time-scroll > .calendar-time-header {
+    .calendar-workspace .calendar-time-scroll > .calendar-time-header {
       scrollbar-gutter: auto;
     }
   }
