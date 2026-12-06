@@ -4,13 +4,8 @@ import (
 	"context"
 	"errors"
 
-	"github.com/tumbleweedlabs/outpost/internal/authctx"
 	"github.com/tumbleweedlabs/outpost/internal/db/sqlcgen"
 )
-
-// AuthorizeMutationFunc rechecks authentication and session state inside the
-// same SQLite write transaction as a Contacts mutation.
-type AuthorizeMutationFunc func(ctx context.Context, q *sqlcgen.Queries, p *authctx.Principal, admin, stepUp bool) error
 
 // ProviderOutbox records outbound provider sync pushes inside the same SQLite
 // write transaction as a Contact or Contact Group mutation.

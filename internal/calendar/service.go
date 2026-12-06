@@ -37,7 +37,7 @@ type Options struct {
 	Jobs              *jobs.Manager
 	Clock             clock.Clock
 	Logger            *slog.Logger
-	AuthorizeMutation AuthorizeMutationFunc
+	AuthorizeMutation httpx.AuthorizeMutationFunc
 	ProviderOutbox    ProviderOutbox
 	InvitationMailer  InvitationMailer
 	FeedFetcher       FeedFetcher
@@ -55,7 +55,7 @@ type Service struct {
 	jobs              *jobs.Manager
 	clock             clock.Clock
 	logger            *slog.Logger
-	authorize         AuthorizeMutationFunc
+	authorize         httpx.AuthorizeMutationFunc
 	outbox            ProviderOutbox
 	mailer            InvitationMailer
 	feedFetcher       FeedFetcher

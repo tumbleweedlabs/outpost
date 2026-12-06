@@ -8,7 +8,6 @@ import (
 
 	"github.com/tumbleweedlabs/outpost/internal/authctx"
 	agenda "github.com/tumbleweedlabs/outpost/internal/calendar"
-	"github.com/tumbleweedlabs/outpost/internal/db"
 	"github.com/tumbleweedlabs/outpost/internal/db/sqlcgen"
 	"github.com/tumbleweedlabs/outpost/internal/httpx"
 	"github.com/tumbleweedlabs/outpost/internal/id"
@@ -201,40 +200,6 @@ func requireCalendarService(deps Dependencies) (*agenda.Service, error) {
 		}
 	}
 	return nil, NewProblem(503, "service_unavailable", "Calendar storage unavailable.")
-}
-
-func calendarStore(ctx context.Context, deps Dependencies) (*db.Store, *authctx.Principal, error) {
-	p, err := requirePrincipal(ctx)
-	if err != nil {
-		return nil, nil, err
-	}
-	if deps.Store != nil {
-		if store := deps.Store(); store != nil {
-			return store, p, nil
-		}
-	}
-	return nil, nil, NewProblem(503, "service_unavailable", "Calendar storage unavailable.")
-}
-
-func calendarWrite[T any](ctx context.Context, deps Dependencies, work func(context.Context, *sqlcgen.Queries, string) (T, error)) (T, error) {
-	var result T
-	store, p, err := calendarStore(ctx, deps)
-	if err != nil {
-		return result, err
-	}
-	accounts, err := availableAuth(deps)
-	if err != nil {
-		return result, err
-	}
-	err = store.WriteTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
-		if err := accounts.AuthorizeMutation(ctx, q, p, false, false); err != nil {
-			return err
-		}
-		var err error
-		result, err = work(ctx, q, p.WorkspaceID)
-		return err
-	})
-	return result, calendarError(ctx, deps, err)
 }
 
 func calendarOperation(name, method, path, summary string) huma.Operation {

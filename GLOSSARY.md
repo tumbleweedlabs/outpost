@@ -102,3 +102,11 @@ _Avoid_: Integration branch, feature branch, dev branch
 **Critic Review**:
 The one review each ticket gets before it joins its Spec Branch, done by a capable model from a different provider than the one that wrote the code.
 _Avoid_: Ticket review, Opus review, code review
+
+**Write Origin** (`Origin`):
+An explicit value passed to every Calendar or Contacts mutation that says who initiated the change (a User edit, an import, a DAV client, an email invitation, or a provider mirror). It decides whether the write triggers outbound provider sync, organizer invitation emails, or neither, so mirrored provider updates never echo back to the upstream server.
+_Avoid_: Write source, sync flag, echo flag
+
+**Provider Outbox** (`ProviderOutbox`):
+The transactional seam (`calendar.ProviderOutbox` / `contacts.ProviderOutbox`, implemented by `syncconn.Service`) that records outbound CalDAV, CardDAV, or Google push rows inside the same SQLite write transaction as the local Calendar or Contacts change. Keeping both in one transaction guarantees a local edit and its queued upstream push commit or roll back together.
+_Avoid_: Push hook, sync callback, event listener

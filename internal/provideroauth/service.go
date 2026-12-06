@@ -32,6 +32,7 @@ import (
 	"github.com/tumbleweedlabs/outpost/internal/crypto"
 	"github.com/tumbleweedlabs/outpost/internal/db"
 	"github.com/tumbleweedlabs/outpost/internal/db/sqlcgen"
+	"github.com/tumbleweedlabs/outpost/internal/httpx"
 	"github.com/tumbleweedlabs/outpost/internal/outbound"
 )
 
@@ -160,10 +161,6 @@ var (
 	ErrEmptyAccessToken = errors.New("provideroauth: provider returned no access token")
 )
 
-// AuthorizeMutationFunc rechecks authentication, Admin role, and Step-up
-// Re-authentication inside the same SQLite transaction as a mutation or check.
-type AuthorizeMutationFunc func(ctx context.Context, q *sqlcgen.Queries, p *authctx.Principal, admin, stepUp bool) error
-
 // Token is an external provider OAuth token returned by code exchange or token
 // refresh. Its JSON representation is shared by Sync and Mail grants and Mail's
 // stored OAuth credentials.
@@ -221,7 +218,7 @@ type Options struct {
 	Config            func() *config.Config
 	Logger            *slog.Logger
 	ProviderNetwork   outbound.Network
-	AuthorizeMutation AuthorizeMutationFunc
+	AuthorizeMutation httpx.AuthorizeMutationFunc
 	TokenTimeout      time.Duration
 }
 
@@ -235,7 +232,7 @@ type Service struct {
 	config          func() *config.Config
 	logger          *slog.Logger
 	providerNetwork outbound.Network
-	authorize       AuthorizeMutationFunc
+	authorize       httpx.AuthorizeMutationFunc
 	tokenTimeout    time.Duration
 
 	completersMu sync.RWMutex

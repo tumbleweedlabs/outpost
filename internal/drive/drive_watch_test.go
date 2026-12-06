@@ -26,7 +26,7 @@ func TestDriveFollowsExternalMovesAndReplaysAfterRestart(t *testing.T) {
 	since := apiclient.LatestWorkspaceChange(t, f.TI, f.Alice.WorkspaceID)
 	bobSince := apiclient.LatestWorkspaceChange(t, f.TI, f.Bob.WorkspaceID)
 
-	streamCtx, disconnect := context.WithTimeout(t.Context(), 15*time.Second)
+	streamCtx, disconnect := context.WithTimeout(t.Context(), driveWaitLimit)
 	defer disconnect()
 	live := apiclient.OpenWorkspaceStream(t, streamCtx, f.TI, f.AliceCookie, nil, since)
 	bob := apiclient.OpenWorkspaceStream(t, streamCtx, f.TI, f.BobCookie, nil, bobSince)
@@ -84,7 +84,7 @@ func TestDriveFollowsExternalMovesAndReplaysAfterRestart(t *testing.T) {
 	apiclient.WriteFixtureFile(t, filepath.Join(root, "Offline.txt"), []byte("created while Outpost was stopped"))
 	restarted := testutil.NewTestInstance(t, testutil.WithDataDir(f.TI.DataDir))
 	waitDriveWatch(t, restarted, f.AliceCookie, "watch", "ready", time.Time{})
-	replayCtx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	replayCtx, cancel := context.WithTimeout(t.Context(), driveWaitLimit)
 	defer cancel()
 	replay := apiclient.OpenWorkspaceStream(t, replayCtx, restarted, f.AliceCookie, nil, recovered.Seq)
 	catchup := []httpapi.SyncChangeItem{apiclient.ReadWorkspaceEvent(t, replay), apiclient.ReadWorkspaceEvent(t, replay)}

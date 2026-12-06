@@ -1349,3 +1349,288 @@ func TestOAuthDAVStartCallbackRefreshAndReauthorize(t *testing.T) {
 		t.Fatalf("post-reauth sync failed: %s %v", j.Status, j.LastError)
 	}
 }
+
+func TestOverwriteRemoteConflictAtomicity(t *testing.T) {
+	t.Parallel()
+
+	davSrv := newFakeDAVServer(basicHeader("alice", "pw1"))
+	davSrv.calObjects["/calendars/work/ev-atomic.ics"] = fakeDAVItem{
+		etag: `"ev-v1"`,
+		data: makeEventICS("atomic-ev-1@example.test", "Initial Remote Event"),
+	}
+	davSrv.cardObjects["/addressbooks/team/card-atomic.vcf"] = fakeDAVItem{
+		etag: `"card-v1"`,
+		data: makeContactVCF("urn:uuid:atomic-card-1", "Initial Remote Contact"),
+	}
+
+	var (
+		gateMu  sync.Mutex
+		putGate chan struct{}
+	)
+	blockPuts := func() {
+		gateMu.Lock()
+		putGate = make(chan struct{})
+		gateMu.Unlock()
+	}
+	releasePuts := func() {
+		gateMu.Lock()
+		if putGate != nil {
+			close(putGate)
+			putGate = nil
+		}
+		gateMu.Unlock()
+	}
+
+	gatedDAV := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPut {
+			gateMu.Lock()
+			ch := putGate
+			gateMu.Unlock()
+			if ch != nil {
+				select {
+				case <-ch:
+				case <-r.Context().Done():
+					return
+				}
+			}
+		}
+		davSrv.ServeHTTP(w, r)
+	})
+
+	env := newTestEnv(t, map[string]http.Handler{testDAVHost: gatedDAV})
+	t.Cleanup(releasePuts)
+
+	in := syncconn.AccountInput{
+		Provider:  providersync.ProviderGeneric,
+		ServerURL: "https://" + testDAVHost + "/",
+		Username:  "alice",
+		Password:  "pw1",
+	}
+	found, err := env.svc.DiscoverCalDAV(env.ctx, env.principal, in)
+	if err != nil {
+		t.Fatalf("discover: %v", err)
+	}
+	var initJob string
+	err = env.store.WriteTx(env.ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
+		account, err := env.svc.ReadAccountTx(ctx, q, env.workspaceID, env.userID, in)
+		if err != nil {
+			return err
+		}
+		initJob, err = env.svc.ConnectAccountTx(ctx, q, env.principal, syncconn.KindDAV, account, found.Calendars, found.AddressBooks)
+		return err
+	})
+	if err != nil {
+		t.Fatalf("connect: %v", err)
+	}
+	if j := env.waitForJob(initJob); j.Status != jobs.StatusSucceeded {
+		t.Fatalf("initial sync failed: %s %v", j.Status, j.LastError)
+	}
+
+	conns, err := env.svc.ListConnections(env.ctx, env.workspaceID, "", 50)
+	if err != nil || len(conns.Items) != 1 {
+		t.Fatalf("list connections: %+v err=%v", conns.Items, err)
+	}
+	conn := conns.Items[0]
+	var calCol, cardCol syncconn.CollectionResource
+	for _, c := range conn.Collections {
+		if c.Pillar == "calendar" && c.Followed {
+			calCol = c
+		}
+		if c.Pillar == "contacts" && c.Followed {
+			cardCol = c
+		}
+	}
+
+	// Trigger concurrent remote + local edits for both the event and Contact so
+	// both produce Sync Conflicts.
+	eventsPage, err := env.cal.ListEvents(env.ctx, env.workspaceID, "", 50)
+	if err != nil || len(eventsPage.Items) != 1 {
+		t.Fatalf("list events: %+v err=%v", eventsPage.Items, err)
+	}
+	ev := eventsPage.Items[0]
+
+	contactsPage, err := env.contacts.ListContacts(env.ctx, env.workspaceID, contacts.ListContactsParams{AddressBookID: cardCol.AddressBookID, Limit: 50})
+	if err != nil || len(contactsPage.Items) != 1 {
+		t.Fatalf("list contacts: %+v err=%v", contactsPage.Items, err)
+	}
+	person, err := env.store.Queries().GetContact(env.ctx, sqlcgen.GetContactParams{WorkspaceID: env.workspaceID, ID: contactsPage.Items[0].ID})
+	if err != nil {
+		t.Fatalf("get contact: %v", err)
+	}
+
+	// 1. Trigger a Calendar event Sync Conflict.
+	davSrv.mu.Lock()
+	davSrv.calObjects["/calendars/work/ev-atomic.ics"] = fakeDAVItem{
+		etag: `"ev-remote-winner"`,
+		data: makeEventICS("atomic-ev-1@example.test", "Remote Event Winner"),
+	}
+	davSrv.calCTag = "cal-ctag-atomic-conflict"
+	davSrv.mu.Unlock()
+
+	localEvSummary := "Local Event Keep"
+	if _, err := env.cal.EditEvent(env.ctx, env.principal, calendar.OriginUser(env.userID, calendar.InvitationOptions{}),
+		ev.ID, ev.ETag, calendar.EventScope{}, calendar.Fields{Summary: &localEvSummary}, nil); err != nil {
+		t.Fatalf("conflicting event edit: %v", err)
+	}
+	connRow, err := env.store.Queries().GetDAVConnection(env.ctx, sqlcgen.GetDAVConnectionParams{WorkspaceID: env.workspaceID, ID: conn.ID})
+	if err != nil || !connRow.JobID.Valid {
+		t.Fatalf("expected sync job after conflicting event edit")
+	}
+	if j := env.waitForJob(connRow.JobID.String); j.Status != jobs.StatusSucceeded {
+		t.Fatalf("event conflict sync failed: %s %v", j.Status, j.LastError)
+	}
+
+	// 2. Trigger a Contact Sync Conflict.
+	davSrv.mu.Lock()
+	davSrv.cardObjects["/addressbooks/team/card-atomic.vcf"] = fakeDAVItem{
+		etag: `"card-remote-winner"`,
+		data: makeContactVCF(person.Uid, "Remote Contact Winner"),
+	}
+	davSrv.cardCTag = "card-ctag-atomic-conflict"
+	davSrv.mu.Unlock()
+
+	localContactFirst := "LocalContactKeep"
+	if _, err := env.contacts.EditContact(env.ctx, env.principal, contacts.OriginUser(env.userID),
+		person.ID, contacts.ContactETag(person.ID, person.Version), contacts.Edit{FirstName: &localContactFirst}); err != nil {
+		t.Fatalf("conflicting contact edit: %v", err)
+	}
+	connRow, err = env.store.Queries().GetDAVConnection(env.ctx, sqlcgen.GetDAVConnectionParams{WorkspaceID: env.workspaceID, ID: conn.ID})
+	if err != nil || !connRow.JobID.Valid {
+		t.Fatalf("expected sync job after conflicting contact edit")
+	}
+	if j := env.waitForJob(connRow.JobID.String); j.Status != jobs.StatusSucceeded {
+		t.Fatalf("contact conflict sync failed: %s %v", j.Status, j.LastError)
+	}
+
+	conflictsPage, err := env.svc.ListConflicts(env.ctx, env.workspaceID, conn.ID, "", 50)
+	if err != nil || len(conflictsPage.Items) != 2 {
+		t.Fatalf("expected 2 conflicts (event + contact), got %+v (err=%v)", conflictsPage.Items, err)
+	}
+	var eventConflict, cardConflict syncconn.ConflictResource
+	for _, c := range conflictsPage.Items {
+		if c.Kind == syncconn.ItemEvent {
+			eventConflict = c
+		} else if c.Kind == syncconn.ItemContact {
+			cardConflict = c
+		}
+	}
+	if eventConflict.ID == "" || cardConflict.ID == "" {
+		t.Fatalf("missing expected conflict kinds: %+v", conflictsPage.Items)
+	}
+
+	// 1. Rollback atomicity: inject a failure on dav_pushes insert and prove
+	// that both the local entity write (OriginProviderMirror) and the conflict
+	// deletion roll back together for both events and Contacts.
+	if _, err := env.store.Writer().ExecContext(env.ctx, `
+		CREATE TRIGGER test_abort_dav_push BEFORE INSERT ON dav_pushes
+		BEGIN
+			SELECT RAISE(ABORT, 'injected dav_pushes failure');
+		END;
+	`); err != nil {
+		t.Fatalf("create abort trigger: %v", err)
+	}
+
+	if err := env.svc.OverwriteRemoteConflict(env.ctx, env.principal, eventConflict.ID, eventConflict.ETag); err == nil || !strings.Contains(err.Error(), "injected dav_pushes failure") {
+		t.Fatalf("expected injected trigger failure on event overwrite, got %v", err)
+	}
+	gotEv, err := env.cal.GetEvent(env.ctx, env.workspaceID, ev.ID)
+	if err != nil {
+		t.Fatalf("get event after rollback: %v", err)
+	}
+	if gotEv.Row.Summary != "Remote Event Winner" {
+		t.Fatalf("event write was not rolled back with push failure: summary=%q", gotEv.Row.Summary)
+	}
+	if pushes := env.pushCount(calCol.ID); pushes != 0 {
+		t.Fatalf("expected 0 event pushes after rollback, got %d", pushes)
+	}
+	if _, _, err := env.svc.GetConflict(env.ctx, env.workspaceID, eventConflict.ID); err != nil {
+		t.Fatalf("event conflict row was not rolled back: %v", err)
+	}
+
+	if err := env.svc.OverwriteRemoteConflict(env.ctx, env.principal, cardConflict.ID, cardConflict.ETag); err == nil || !strings.Contains(err.Error(), "injected dav_pushes failure") {
+		t.Fatalf("expected injected trigger failure on contact overwrite, got %v", err)
+	}
+	gotCard, err := env.store.Queries().GetContact(env.ctx, sqlcgen.GetContactParams{WorkspaceID: env.workspaceID, ID: person.ID})
+	if err != nil {
+		t.Fatalf("get contact after rollback: %v", err)
+	}
+	if !strings.Contains(gotCard.Card, "Remote Contact Winner") {
+		t.Fatalf("contact write was not rolled back with push failure: card=%s", gotCard.Card)
+	}
+	if pushes := env.pushCount(cardCol.ID); pushes != 0 {
+		t.Fatalf("expected 0 contact pushes after rollback, got %d", pushes)
+	}
+	if _, _, err := env.svc.GetConflict(env.ctx, env.workspaceID, cardConflict.ID); err != nil {
+		t.Fatalf("contact conflict row was not rolled back: %v", err)
+	}
+
+	if _, err := env.store.Writer().ExecContext(env.ctx, `DROP TRIGGER test_abort_dav_push`); err != nil {
+		t.Fatalf("drop abort trigger: %v", err)
+	}
+
+	// 2. Commit atomicity: hold upstream PUTs so we can observe the committed
+	// local entity and the single queued outbox row before the sync worker drains it.
+	blockPuts()
+	if err := env.svc.OverwriteRemoteConflict(env.ctx, env.principal, eventConflict.ID, eventConflict.ETag); err != nil {
+		t.Fatalf("overwrite event conflict: %v", err)
+	}
+	gotEv, err = env.cal.GetEvent(env.ctx, env.workspaceID, ev.ID)
+	if err != nil {
+		t.Fatalf("get event after overwrite: %v", err)
+	}
+	if gotEv.Row.Summary != localEvSummary {
+		t.Fatalf("local event summary = %q, want %q", gotEv.Row.Summary, localEvSummary)
+	}
+	evPushes, err := env.store.Queries().ListCollectionPushes(env.ctx, calCol.ID)
+	if err != nil || len(evPushes) != 1 {
+		t.Fatalf("expected exactly 1 event push queued atomically, got %+v (err=%v)", evPushes, err)
+	}
+	if evPushes[0].Op != syncconn.PushPut || evPushes[0].BaseEtag != `"ev-remote-winner"` || evPushes[0].EventID != ev.ID {
+		t.Fatalf("unexpected event push row: %+v", evPushes[0])
+	}
+	releasePuts()
+	connRow, err = env.store.Queries().GetDAVConnection(env.ctx, sqlcgen.GetDAVConnectionParams{WorkspaceID: env.workspaceID, ID: conn.ID})
+	if err != nil || !connRow.JobID.Valid {
+		t.Fatalf("expected sync job after event overwrite")
+	}
+	if j := env.waitForJob(connRow.JobID.String); j.Status != jobs.StatusSucceeded {
+		t.Fatalf("event overwrite sync job failed: %s %v", j.Status, j.LastError)
+	}
+	if !strings.Contains(davSrv.calData("/calendars/work/ev-atomic.ics"), localEvSummary) {
+		t.Fatalf("upstream event did not receive overwrite: %s", davSrv.calData("/calendars/work/ev-atomic.ics"))
+	}
+
+	blockPuts()
+	if err := env.svc.OverwriteRemoteConflict(env.ctx, env.principal, cardConflict.ID, cardConflict.ETag); err != nil {
+		t.Fatalf("overwrite contact conflict: %v", err)
+	}
+	gotCard, err = env.store.Queries().GetContact(env.ctx, sqlcgen.GetContactParams{WorkspaceID: env.workspaceID, ID: person.ID})
+	if err != nil {
+		t.Fatalf("get contact after overwrite: %v", err)
+	}
+	if !strings.Contains(gotCard.Card, localContactFirst) {
+		t.Fatalf("local contact card did not restore local edit: %s", gotCard.Card)
+	}
+	cardPushes, err := env.store.Queries().ListCollectionPushes(env.ctx, cardCol.ID)
+	if err != nil || len(cardPushes) != 1 {
+		t.Fatalf("expected exactly 1 contact push queued atomically, got %+v (err=%v)", cardPushes, err)
+	}
+	if cardPushes[0].Op != syncconn.PushPut || cardPushes[0].BaseEtag != `"card-remote-winner"` || cardPushes[0].ItemKind != syncconn.ItemContact {
+		t.Fatalf("unexpected contact push row: %+v", cardPushes[0])
+	}
+	remaining, err := env.svc.ListConflicts(env.ctx, env.workspaceID, conn.ID, "", 50)
+	if err != nil || len(remaining.Items) != 0 {
+		t.Fatalf("expected 0 remaining conflicts after both overwrites, got %+v (err=%v)", remaining.Items, err)
+	}
+	releasePuts()
+	connRow, err = env.store.Queries().GetDAVConnection(env.ctx, sqlcgen.GetDAVConnectionParams{WorkspaceID: env.workspaceID, ID: conn.ID})
+	if err != nil || !connRow.JobID.Valid {
+		t.Fatalf("expected sync job after contact overwrite")
+	}
+	if j := env.waitForJob(connRow.JobID.String); j.Status != jobs.StatusSucceeded {
+		t.Fatalf("contact overwrite sync job failed: %s %v", j.Status, j.LastError)
+	}
+	if !strings.Contains(davSrv.cardData("/addressbooks/team/card-atomic.vcf"), localContactFirst) {
+		t.Fatalf("upstream contact did not receive overwrite: %s", davSrv.cardData("/addressbooks/team/card-atomic.vcf"))
+	}
+}
