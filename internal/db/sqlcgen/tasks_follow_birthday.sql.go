@@ -220,6 +220,92 @@ func (q *Queries) ListActiveTasksFollowingContact(ctx context.Context, arg ListA
 	return items, nil
 }
 
+const listAllTasksFollowingContacts = `-- name: ListAllTasksFollowingContacts :many
+SELECT id, workspace_id, task_number, parent_id, column_id, previous_column_id, position, title, description, priority, due_date, due_time, scheduled_due_date, scheduled_due_time, start_date, recurrence_freq, recurrence_interval, recurrence_weekdays, show_days_before_due, return_date, reminder_kind, reminder_offset_minutes, reminder_time, follow_kind, follow_event_id, follow_event_uid, follow_contact_id, follow_show_days_before, follow_event_deleted, completed_at, archived_at, deleted_at, version, created_at, updated_at, recurrence_anchor_date, follow_timezone
+FROM tasks
+WHERE workspace_id = ?1
+  AND follow_kind = 'birthday'
+  AND follow_contact_id IN (/*SLICE:contact_ids*/?)
+ORDER BY id ASC
+`
+
+type ListAllTasksFollowingContactsParams struct {
+	WorkspaceID string           `json:"workspace_id"`
+	ContactIds  []sql.NullString `json:"contact_ids"`
+}
+
+func (q *Queries) ListAllTasksFollowingContacts(ctx context.Context, arg ListAllTasksFollowingContactsParams) ([]Task, error) {
+	query := listAllTasksFollowingContacts
+	var queryParams []interface{}
+	queryParams = append(queryParams, arg.WorkspaceID)
+	if len(arg.ContactIds) > 0 {
+		for _, v := range arg.ContactIds {
+			queryParams = append(queryParams, v)
+		}
+		query = strings.Replace(query, "/*SLICE:contact_ids*/?", strings.Repeat(",?", len(arg.ContactIds))[1:], 1)
+	} else {
+		query = strings.Replace(query, "/*SLICE:contact_ids*/?", "NULL", 1)
+	}
+	rows, err := q.db.QueryContext(ctx, query, queryParams...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []Task{}
+	for rows.Next() {
+		var i Task
+		if err := rows.Scan(
+			&i.ID,
+			&i.WorkspaceID,
+			&i.TaskNumber,
+			&i.ParentID,
+			&i.ColumnID,
+			&i.PreviousColumnID,
+			&i.Position,
+			&i.Title,
+			&i.Description,
+			&i.Priority,
+			&i.DueDate,
+			&i.DueTime,
+			&i.ScheduledDueDate,
+			&i.ScheduledDueTime,
+			&i.StartDate,
+			&i.RecurrenceFreq,
+			&i.RecurrenceInterval,
+			&i.RecurrenceWeekdays,
+			&i.ShowDaysBeforeDue,
+			&i.ReturnDate,
+			&i.ReminderKind,
+			&i.ReminderOffsetMinutes,
+			&i.ReminderTime,
+			&i.FollowKind,
+			&i.FollowEventID,
+			&i.FollowEventUid,
+			&i.FollowContactID,
+			&i.FollowShowDaysBefore,
+			&i.FollowEventDeleted,
+			&i.CompletedAt,
+			&i.ArchivedAt,
+			&i.DeletedAt,
+			&i.Version,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+			&i.RecurrenceAnchorDate,
+			&i.FollowTimezone,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listFollowContactsByIDs = `-- name: ListFollowContactsByIDs :many
 SELECT id,
        first_name,
@@ -282,6 +368,72 @@ func (q *Queries) ListFollowContactsByIDs(ctx context.Context, arg ListFollowCon
 		return nil, err
 	}
 	return items, nil
+}
+
+const rebindBirthdayFollowingTaskContact = `-- name: RebindBirthdayFollowingTaskContact :one
+UPDATE tasks
+SET follow_contact_id = ?,
+    version = version + 1,
+    updated_at = ?
+WHERE workspace_id = ? AND id = ?
+RETURNING id, workspace_id, task_number, parent_id, column_id, previous_column_id, position, title, description, priority, due_date, due_time, scheduled_due_date, scheduled_due_time, start_date, recurrence_freq, recurrence_interval, recurrence_weekdays, show_days_before_due, return_date, reminder_kind, reminder_offset_minutes, reminder_time, follow_kind, follow_event_id, follow_event_uid, follow_contact_id, follow_show_days_before, follow_event_deleted, completed_at, archived_at, deleted_at, version, created_at, updated_at, recurrence_anchor_date, follow_timezone
+`
+
+type RebindBirthdayFollowingTaskContactParams struct {
+	FollowContactID sql.NullString `json:"follow_contact_id"`
+	UpdatedAt       string         `json:"updated_at"`
+	WorkspaceID     string         `json:"workspace_id"`
+	ID              string         `json:"id"`
+}
+
+func (q *Queries) RebindBirthdayFollowingTaskContact(ctx context.Context, arg RebindBirthdayFollowingTaskContactParams) (Task, error) {
+	row := q.db.QueryRowContext(ctx, rebindBirthdayFollowingTaskContact,
+		arg.FollowContactID,
+		arg.UpdatedAt,
+		arg.WorkspaceID,
+		arg.ID,
+	)
+	var i Task
+	err := row.Scan(
+		&i.ID,
+		&i.WorkspaceID,
+		&i.TaskNumber,
+		&i.ParentID,
+		&i.ColumnID,
+		&i.PreviousColumnID,
+		&i.Position,
+		&i.Title,
+		&i.Description,
+		&i.Priority,
+		&i.DueDate,
+		&i.DueTime,
+		&i.ScheduledDueDate,
+		&i.ScheduledDueTime,
+		&i.StartDate,
+		&i.RecurrenceFreq,
+		&i.RecurrenceInterval,
+		&i.RecurrenceWeekdays,
+		&i.ShowDaysBeforeDue,
+		&i.ReturnDate,
+		&i.ReminderKind,
+		&i.ReminderOffsetMinutes,
+		&i.ReminderTime,
+		&i.FollowKind,
+		&i.FollowEventID,
+		&i.FollowEventUid,
+		&i.FollowContactID,
+		&i.FollowShowDaysBefore,
+		&i.FollowEventDeleted,
+		&i.CompletedAt,
+		&i.ArchivedAt,
+		&i.DeletedAt,
+		&i.Version,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.RecurrenceAnchorDate,
+		&i.FollowTimezone,
+	)
+	return i, err
 }
 
 const syncBirthdayFollowingTaskSchedule = `-- name: SyncBirthdayFollowingTaskSchedule :one

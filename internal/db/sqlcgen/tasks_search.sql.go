@@ -40,6 +40,7 @@ SELECT
     t.due_time,
     t.start_date,
     t.recurrence_freq,
+    t.follow_kind,
     t.return_date,
     t.completed_at,
     t.archived_at,
@@ -71,6 +72,7 @@ type ListTaskSearchRowsByIDsRow struct {
 	DueTime          sql.NullString `json:"due_time"`
 	StartDate        sql.NullString `json:"start_date"`
 	RecurrenceFreq   sql.NullString `json:"recurrence_freq"`
+	FollowKind       string         `json:"follow_kind"`
 	ReturnDate       sql.NullString `json:"return_date"`
 	CompletedAt      sql.NullString `json:"completed_at"`
 	ArchivedAt       sql.NullString `json:"archived_at"`
@@ -101,6 +103,7 @@ func (q *Queries) ListTaskSearchRowsByIDs(ctx context.Context, arg ListTaskSearc
 			&i.DueTime,
 			&i.StartDate,
 			&i.RecurrenceFreq,
+			&i.FollowKind,
 			&i.ReturnDate,
 			&i.CompletedAt,
 			&i.ArchivedAt,

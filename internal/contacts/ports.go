@@ -89,6 +89,7 @@ const (
 // provider sync.
 type ContactFollowHook interface {
 	OnContactUpsertTx(ctx context.Context, q *sqlcgen.Queries, origin Origin, row sqlcgen.Contact) error
+	OnContactsMergedTx(ctx context.Context, q *sqlcgen.Queries, origin Origin, survivor sqlcgen.Contact, duplicates []sqlcgen.Contact) error
 	OnContactDeleteTx(ctx context.Context, q *sqlcgen.Queries, origin Origin, row sqlcgen.Contact, action ContactFollowAction) error
 	CountBirthdayFollowingTasksTx(ctx context.Context, q *sqlcgen.Queries, workspaceID, contactID string) (int64, error)
 }

@@ -2,17 +2,19 @@ package app_test
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/tumbleweedlabs/outpost/internal/adminstream"
 	"github.com/tumbleweedlabs/outpost/internal/contacts"
 	"github.com/tumbleweedlabs/outpost/internal/db/sqlcgen"
+	"github.com/tumbleweedlabs/outpost/internal/httpapi"
 	"github.com/tumbleweedlabs/outpost/internal/jobs"
 	"github.com/tumbleweedlabs/outpost/internal/tasks"
 	"github.com/tumbleweedlabs/outpost/internal/testutil"
-	"github.com/tumbleweedlabs/outpost/internal/testutil/apiclient"
 )
 
 type contactDocResp struct {
@@ -370,9 +372,25 @@ func TestTasksFollowBirthdayAnnualRepeatLeapDayAndAutoArchive(t *testing.T) {
 	assertAccountStatus(t, resp, body, http.StatusOK, "")
 	completed = decodeIsolation[tasks.CompleteTaskResource](t, body)
 
-	// Advance 30 days (past default 2-week auto-archive window): neither archive-done nor auto_archive_tasks archives it!
+	// Also create a birthday-following task directly in Done (completed_at set,
+	// return_date NULL) so archive-done and maintenance.auto_archive_tasks
+	// genuinely exercise the follow_kind <> 'birthday' SQL guard too.
+	doneDirectTask := createTaskHTTP(t, f, f.aliceCookie, map[string]any{
+		"title":     "Birthday task created in Done",
+		"column_id": completed.ColumnID,
+		"follow": map[string]any{
+			"kind":       "birthday",
+			"contact_id": leap.ID,
+		},
+	})
+	if doneDirectTask.CompletedAt == nil || doneDirectTask.ReturnDate != nil {
+		t.Fatalf("expected direct-in-Done task to have completed_at set and return_date nil: %+v", doneDirectTask)
+	}
+
+	// Advance 30 days (past default 2-week auto-archive window): neither archive-done nor auto_archive_tasks archives either task!
 	f.ti.Clock.Set(time.Date(2027, 3, 27, 12, 0, 0, 0, time.UTC))
 	f.aliceCookie = loginAccount(t, f.ti, "alice", isolationPassword)
+	f.adminCookie = loginAccount(t, f.ti, "admin", isolationPassword)
 
 	resp, body = doJSONReq(t, f.ti, http.MethodPost, tasksAPIPath+"/columns/"+completed.ColumnID+"/archive-done", nil, f.aliceCookie, sameOriginHeaders(f.ti))
 	assertAccountStatus(t, resp, body, http.StatusOK, "")
@@ -381,6 +399,12 @@ func TestTasksFollowBirthdayAnnualRepeatLeapDayAndAutoArchive(t *testing.T) {
 		t.Fatalf("archive-done archived birthday-following task: %+v", archRes)
 	}
 
+	// Wait on Admin SSE EventJobUpdated (no wall-clock deadline).
+	adminStreamCtx, cancelAdminStream := context.WithCancel(t.Context())
+	defer cancelAdminStream()
+	adminResp, adminReader := openSSEWithCookie(t, f.ti, adminStreamCtx, adminEventsPath, f.adminCookie)
+	defer adminResp.Body.Close()
+
 	job, err := f.ti.Instance.Jobs().Enqueue(t.Context(), jobs.EnqueueInput{
 		Kind: jobs.KindAutoArchiveTasks,
 		Pool: jobs.PoolMaintenance,
@@ -388,13 +412,35 @@ func TestTasksFollowBirthdayAnnualRepeatLeapDayAndAutoArchive(t *testing.T) {
 	if err != nil {
 		t.Fatalf("enqueue auto-archive job: %v", err)
 	}
-	apiclient.EventuallyDesc(t, 15*time.Second, func() string { return "auto-archive job to succeed" }, func() bool {
-		j, jErr := f.ti.Instance.Jobs().GetJob(t.Context(), job.ID)
-		return jErr == nil && j.Status == jobs.StatusSucceeded
-	})
+	for {
+		ev, err := readAdminSSEEvent(adminReader)
+		if err != nil {
+			t.Fatalf("read admin SSE waiting for auto-archive job %s: %v", job.ID, err)
+		}
+		if ev.Event != adminstream.EventJobUpdated {
+			continue
+		}
+		var payload httpapi.AdminJobUpdatedEvent
+		if err := json.Unmarshal([]byte(ev.Data), &payload); err != nil {
+			continue
+		}
+		if payload.Job.ID != job.ID {
+			continue
+		}
+		if payload.Job.Status == "succeeded" {
+			break
+		}
+		if payload.Job.Status == "failed" || payload.Job.Status == "cancelled" {
+			t.Fatalf("auto-archive job %s ended unexpectedly: %+v", job.ID, payload.Job)
+		}
+	}
 	stillInDone := getTaskHTTP(t, f, f.aliceCookie, task.ID)
 	if stillInDone.ArchivedAt != nil || stillInDone.CompletedAt == nil || strPtrVal(stillInDone.ReturnDate) != "2028-02-22" {
-		t.Fatalf("auto-archive should skip birthday-following task: %+v", stillInDone)
+		t.Fatalf("auto-archive should skip resting birthday-following task: %+v", stillInDone)
+	}
+	directStillInDone := getTaskHTTP(t, f, f.aliceCookie, doneDirectTask.ID)
+	if directStillInDone.ArchivedAt != nil || directStillInDone.CompletedAt == nil {
+		t.Fatalf("auto-archive should skip return_date-NULL birthday-following task: %+v", directStillInDone)
 	}
 
 	// While resting in Done, edit Contact birthday to --0410 -> updates due_date=2027-04-10, return_date=2027-04-03!
@@ -798,4 +844,115 @@ func TestTasksFollowBirthdayLocalCardDAVAndProviderSync(t *testing.T) {
 			t.Fatalf("after Google mirror contact delete = %+v, want follow_event_deleted=true due 2027-07-12", got)
 		}
 	})
+}
+
+// TestTasksFollowBirthdayCriticRegressionCases verifies edge cases caught during
+// critic review:
+//   - Unarchiving or restoring a birthday-following task reconciles against the
+//     live Contact (detaching + flagging follow_event_deleted if deleted/removed,
+//     or syncing to the updated birthday if moved while inactive).
+//   - Merging Contacts rebinds tasks following a duplicate Contact onto the
+//     surviving Contact (absorbing its birthday and linking survivor) instead of
+//     falsely marking them deleted.
+//   - Tasks search reports has_recurrence = true for birthday-following tasks.
+func TestTasksFollowBirthdayCriticRegressionCases(t *testing.T) {
+	t.Parallel()
+	f := newIsolationFixture(t, testutil.WithStartTime(time.Date(2027, 5, 1, 9, 0, 0, 0, time.UTC)))
+	bookPath := groupBook(t, f, "Critic Regressions")
+
+	// 1. Archived task whose Contact is deleted while archived -> detached + flagged on unarchive.
+	cDeletedWhileArchived := createContactWithBirthdayHTTP(t, f, bookPath, "Arch", "Deleted", "1990-06-10")
+	tArchDel := createTaskHTTP(t, f, f.aliceCookie, map[string]any{
+		"title":  "Archived then contact deleted",
+		"follow": map[string]any{"kind": "birthday", "contact_id": cDeletedWhileArchived.ID, "show_days_before": 3},
+	})
+	resp, body := doJSONReq(t, f.ti, http.MethodPost, tasksAPIPath+"/"+tArchDel.ID+"/archive", nil, f.aliceCookie, sameOriginHeaders(f.ti))
+	assertAccountStatus(t, resp, body, http.StatusOK, "")
+
+	delHeaders := sameOriginHeaders(f.ti)
+	delHeaders["If-Match"] = cDeletedWhileArchived.ETag
+	resp, body = doJSONReq(t, f.ti, http.MethodDelete, contactsPath+"/"+cDeletedWhileArchived.ID, nil, f.aliceCookie, delHeaders)
+	assertAccountStatus(t, resp, body, http.StatusNoContent, "")
+
+	resp, body = doJSONReq(t, f.ti, http.MethodPost, tasksAPIPath+"/"+tArchDel.ID+"/unarchive", nil, f.aliceCookie, sameOriginHeaders(f.ti))
+	assertAccountStatus(t, resp, body, http.StatusOK, "")
+	unarchivedDel := decodeIsolation[tasks.TaskResource](t, body)
+	if !unarchivedDel.FollowEventDeleted || unarchivedDel.Follow != nil || unarchivedDel.HasRecurrence || strPtrVal(unarchivedDel.DueDate) != "2027-06-10" {
+		t.Fatalf("unarchived task after contact delete = %+v, want follow_event_deleted=true detached due 2027-06-10", unarchivedDel)
+	}
+
+	// 2. Trashed task whose Contact's birthday moves while trashed -> synced on restore!
+	cMovedWhileTrashed := createContactWithBirthdayHTTP(t, f, bookPath, "Trash", "Moved", "1990-06-12")
+	tTrashMove := createTaskHTTP(t, f, f.aliceCookie, map[string]any{
+		"title":  "Trashed then birthday moved",
+		"follow": map[string]any{"kind": "birthday", "contact_id": cMovedWhileTrashed.ID, "show_days_before": 5},
+	})
+	resp, body = doJSONReq(t, f.ti, http.MethodDelete, tasksAPIPath+"/"+tTrashMove.ID, nil, f.aliceCookie, sameOriginHeaders(f.ti))
+	assertAccountStatus(t, resp, body, http.StatusNoContent, "")
+
+	movedBday := cMovedWhileTrashed.Details[0]
+	movedBday.Value = "1990-08-25"
+	editHeaders := sameOriginHeaders(f.ti)
+	editHeaders["If-Match"] = cMovedWhileTrashed.ETag
+	resp, body = doJSONReq(t, f.ti, http.MethodPatch, contactsPath+"/"+cMovedWhileTrashed.ID, map[string]any{
+		"details": []contacts.Detail{movedBday},
+	}, f.aliceCookie, editHeaders)
+	assertAccountStatus(t, resp, body, http.StatusOK, "")
+
+	resp, body = doJSONReq(t, f.ti, http.MethodPost, tasksAPIPath+"/"+tTrashMove.ID+"/restore", nil, f.aliceCookie, sameOriginHeaders(f.ti))
+	assertAccountStatus(t, resp, body, http.StatusOK, "")
+	restoredMoved := decodeIsolation[tasks.TaskResource](t, body)
+	if restoredMoved.FollowEventDeleted || restoredMoved.Follow == nil || strPtrVal(restoredMoved.DueDate) != "2027-08-25" || strPtrVal(restoredMoved.StartDate) != "2027-08-20" {
+		t.Fatalf("restored task after birthday move = %+v, want active follow due 2027-08-25 start 2027-08-20", restoredMoved)
+	}
+
+	// 3. Merging duplicate Contact into survivor rebinds following task to survivor instead of flagging deleted!
+	survivor := createContactWithBirthdayHTTP(t, f, bookPath, "Maya", "Survivor", "")
+	duplicate := createContactWithBirthdayHTTP(t, f, bookPath, "Maya", "Duplicate", "1995-09-18")
+	tMerged := createTaskHTTP(t, f, f.aliceCookie, map[string]any{
+		"title":  "Celebrate Maya's birthday",
+		"follow": map[string]any{"kind": "birthday", "contact_id": duplicate.ID, "show_days_before": 7},
+	})
+	if strPtrVal(tMerged.DueDate) != "2027-09-18" {
+		t.Fatalf("pre-merge task = %+v", tMerged)
+	}
+
+	resp, body = doJSONReq(t, f.ti, http.MethodPost, bookPath+contactMergeSuffix, map[string]any{
+		"survivor_id": survivor.ID,
+		"confirmed":   true,
+		"contacts": []map[string]string{
+			{"id": survivor.ID, "if_match": survivor.ETag},
+			{"id": duplicate.ID, "if_match": duplicate.ETag},
+		},
+	}, f.aliceCookie, sameOriginHeaders(f.ti))
+	assertAccountStatus(t, resp, body, http.StatusOK, "")
+
+	afterMerge := getTaskHTTP(t, f, f.aliceCookie, tMerged.ID)
+	if afterMerge.FollowEventDeleted || afterMerge.Follow == nil ||
+		strPtrVal(afterMerge.Follow.ContactID) != survivor.ID ||
+		strPtrVal(afterMerge.DueDate) != "2027-09-18" ||
+		strPtrVal(afterMerge.StartDate) != "2027-09-11" {
+		t.Fatalf("task after merging duplicate into survivor = %+v, want rebound to %s due 2027-09-18", afterMerge, survivor.ID)
+	}
+	hasSurvivorLink := false
+	for _, l := range afterMerge.Links {
+		if l.Kind == tasks.LinkKindContact && l.TargetID == survivor.ID && l.Status == tasks.LinkStatusLive {
+			hasSurvivorLink = true
+			break
+		}
+	}
+	if !hasSurvivorLink {
+		t.Fatalf("expected live link to surviving Contact %s after merge, got %+v", survivor.ID, afterMerge.Links)
+	}
+	if doc := readContactDoc(t, f, survivor.ID); doc.FollowingTaskCount != 1 {
+		t.Fatalf("survivor following_task_count = %d, want 1", doc.FollowingTaskCount)
+	}
+
+	// 4. Tasks search reports has_recurrence = true for birthday-following tasks.
+	resp, body = doJSONReq(t, f.ti, http.MethodGet, tasksAPIPath+"/search?q=Celebrate", nil, f.aliceCookie, nil)
+	assertAccountStatus(t, resp, body, http.StatusOK, "")
+	searchRes := decodeIsolation[tasks.TaskSearchResults](t, body)
+	if len(searchRes.Items) != 1 || searchRes.Items[0].ID != tMerged.ID || !searchRes.Items[0].HasRecurrence {
+		t.Fatalf("search result for birthday-following task = %+v, want has_recurrence=true", searchRes.Items)
+	}
 }
