@@ -107,6 +107,9 @@ export interface ComposeSession {
   key: number;
   seed: ComposeSeed;
   placement: ComposePlacement;
+  // True when an inline reply/forward moved to the docked sheet, so remounting
+  // does not steal focus from whatever the User just clicked.
+  movedFromInline?: boolean;
 }
 
 interface ComposeState {
@@ -125,9 +128,9 @@ interface ComposeState {
   // open draft failed so the old composer stayed open.
   open: (seed?: ComposeSeed, placement?: ComposePlacement) => Promise<boolean>;
   // Moves an inline reply to the docked sheet, carrying what was typed, when
-  // the user leaves its conversation. The seed keeps the conversation's ID,
-  // so the reply goes back inline when the user returns.
-  dock: (key: number, seed: ComposeSeed) => void;
+  // the user leaves its conversation or minimises it. The seed keeps the
+  // conversation's ID, so the reply goes back inline when the user returns.
+  dock: (key: number, seed: ComposeSeed, view?: ComposeView) => void;
   // Puts a reply that was docked on leaving its conversation back inline
   // when that conversation shows again, with what was typed meanwhile.
   undock: (threadID: string) => void;
@@ -186,16 +189,16 @@ export const useCompose = create<ComposeState>((set, get) => ({
     });
     return true;
   },
-  dock: (key, seed) => {
+  dock: (key, seed, view = 'docked') => {
     const { session } = get();
     if (session?.key !== key || session.placement === 'docked') return;
-    set({ session: { key, seed, placement: 'docked' }, view: 'docked' });
+    set({ session: { key, seed, placement: 'docked', movedFromInline: true }, view });
   },
   undock: (threadID) => {
-    const { session, capture } = get();
-    if (!session || session.placement !== 'docked' || !threadID || session.seed.reply?.threadID !== threadID) return;
+    const { session, capture, view } = get();
+    if (!session || session.placement !== 'docked' || view === 'minimized' || !threadID || session.seed.reply?.threadID !== threadID) return;
     if (!hasInlineHost(threadID)) return;
-    set({ session: { key: session.key, seed: capture?.() ?? session.seed, placement: 'inline' }, capture: null });
+    set({ session: { key: session.key, seed: capture?.() ?? session.seed, placement: 'inline', movedFromInline: false }, capture: null });
   },
   setDraftStatus: (key, hasDraft, hasUnsavedChanges) => {
     const state = get();

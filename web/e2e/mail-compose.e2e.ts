@@ -192,3 +192,249 @@ test('holds a sent message for the Undo delay, and Undo brings it back as the dr
   expect(sent.data).toContain('Maybe not yet.');
   expect(await drafts(page)).toEqual([]);
 });
+
+test('focuses To from every compose entry point, styles Send like + New, and blurs behind expanded compose', async ({ page, context, origin, fakeMail }) => {
+  await connectSendingAccount(context, origin, fakeMail);
+  await page.goto('/mail');
+  const sheet = page.getByTestId('compose-sheet');
+  const toInput = sheet.getByRole('combobox', { name: 'To', exact: true });
+
+  // 1) Keyboard shortcut `c` focuses To.
+  await expect(page.getByRole('button', { name: 'Compose', exact: true })).toBeVisible();
+  await page.keyboard.press('c');
+  await expect(sheet).toBeVisible();
+  await expect(toInput).toBeFocused();
+
+  // Send button has no inline shortcut hint, carries the shortcut in its tooltip,
+  // and rounds all four outer corners of the split control like + New.
+  const sendButton = sheet.getByRole('button', { name: 'Send', exact: true });
+  const scheduleToggle = sheet.getByTestId('compose-schedule-send');
+  await expect(sendButton).toHaveText('Send');
+  await expect(sendButton.locator('kbd')).toHaveCount(0);
+  await expect(sendButton).toHaveAttribute('title', /^Send \((?:⌘↵|Ctrl\+Enter)\)$/u);
+
+  const headerNewRadii = await page.getByTestId('header-new-primary').evaluate((el) => {
+    const s = getComputedStyle(el);
+    return { tl: s.borderTopLeftRadius, bl: s.borderBottomLeftRadius };
+  });
+  const sendRadii = await sendButton.evaluate((el) => {
+    const s = getComputedStyle(el);
+    return {
+      tl: s.borderTopLeftRadius,
+      bl: s.borderBottomLeftRadius,
+      tr: s.borderTopRightRadius,
+      br: s.borderBottomRightRadius,
+    };
+  });
+  const toggleRadii = await scheduleToggle.evaluate((el) => {
+    const s = getComputedStyle(el);
+    return {
+      tl: s.borderTopLeftRadius,
+      bl: s.borderBottomLeftRadius,
+      tr: s.borderTopRightRadius,
+      br: s.borderBottomRightRadius,
+    };
+  });
+  expect(parseFloat(sendRadii.tl)).toBeGreaterThan(0);
+  expect(sendRadii.tl).toBe(headerNewRadii.tl);
+  expect(sendRadii.bl).toBe(headerNewRadii.bl);
+  expect(sendRadii.tr).toBe('0px');
+  expect(sendRadii.br).toBe('0px');
+  expect(toggleRadii.tl).toBe('0px');
+  expect(toggleRadii.bl).toBe('0px');
+  expect(toggleRadii.tr).toBe(sendRadii.tl);
+  expect(toggleRadii.br).toBe(sendRadii.bl);
+
+  // Backdrop is transparent and unblurred while docked, dimmed and blurred while expanded.
+  const backdropStyle = () => sheet.evaluate((el) => {
+    const s = getComputedStyle(el, '::backdrop');
+    return { bg: s.backgroundColor, filter: s.backdropFilter };
+  });
+  const dockedBackdrop = await backdropStyle();
+  expect(dockedBackdrop.bg).toBe('rgba(0, 0, 0, 0)');
+  expect(dockedBackdrop.filter).toBe('none');
+
+  await sheet.getByRole('button', { name: 'Expand', exact: true }).click();
+  await expect(sheet).toHaveAttribute('data-view', 'expanded');
+  const expandedBackdrop = await backdropStyle();
+  expect(expandedBackdrop.bg).not.toBe('rgba(0, 0, 0, 0)');
+  expect(expandedBackdrop.filter).toContain('blur(');
+
+  await sheet.getByRole('button', { name: 'Shrink', exact: true }).click();
+  await expect(sheet).toHaveAttribute('data-view', 'docked');
+  const shrunkBackdrop = await backdropStyle();
+  expect(shrunkBackdrop.bg).toBe('rgba(0, 0, 0, 0)');
+  expect(shrunkBackdrop.filter).toBe('none');
+
+  await page.keyboard.press('Escape');
+  await expect(sheet).toHaveCount(0);
+
+  // 2) Workspace header Compose button focuses To, and Escape on untouched returns focus to it.
+  const composeBtn = page.getByTestId('header-new-primary');
+  await composeBtn.click();
+  await expect(sheet).toBeVisible();
+  await expect(toInput).toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(sheet).toHaveCount(0);
+  await expect(composeBtn).toBeFocused();
+
+  // 3) + New dropdown menu -> Compose from Mail focuses To.
+  await page.getByTestId('header-new-chevron').click();
+  await page.getByTestId('header-new-item-mail.compose').click();
+  await expect(sheet).toBeVisible();
+  await expect(toInput).toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(sheet).toHaveCount(0);
+
+  // 4) + New dropdown menu -> Compose from another pillar (Drive) focuses To.
+  await page.getByTestId('nav-drive').click();
+  await expect(page.getByRole('heading', { name: 'Drive', level: 1, exact: true })).toBeVisible();
+  await page.getByTestId('header-new-chevron').click();
+  await page.getByTestId('header-new-item-mail.compose').click();
+  await expect(sheet).toBeVisible();
+  await expect(page).toHaveURL(/\/mail/u);
+  await expect(toInput).toBeFocused();
+
+  // 5) Opening a new Compose while one is already open focuses To on the new sheet.
+  await sheet.getByLabel('Subject', { exact: true }).fill('Save first');
+  await page.getByTestId('header-new-primary').click();
+  await expect(sheet.getByLabel('Subject', { exact: true })).toHaveValue('');
+  await expect(toInput).toBeFocused();
+});
+
+test('Escape closes untouched drafts without saving, minimises edited/reopened/reply/forward, and closes pickers first', async ({ page, context, origin, fakeMail }) => {
+  await fakeMail.deliverMessage({
+    from: 'Samira Chen <samira@studio.example>',
+    to: ['Alice <alice@example.test>'],
+    subject: 'Trailhead plan',
+    body: 'Meet at 7am.',
+    headers: { 'Message-ID': '<trail-1@studio.example>' },
+  });
+  await connectSendingAccount(context, origin, fakeMail);
+  await page.goto('/mail');
+  await expect(page.getByRole('button', { name: 'Compose', exact: true })).toBeVisible();
+
+  const sheet = page.getByTestId('compose-sheet');
+  const toInput = sheet.getByRole('combobox', { name: 'To', exact: true });
+
+  // Track draft creation calls to confirm untouched Escape saves nothing.
+  let draftPosts = 0;
+  page.on('request', (req) => {
+    if (req.method() === 'POST' && req.url().endsWith('/api/v1/mail/drafts')) draftPosts += 1;
+  });
+
+  // 1) Untouched new message (docked) closes without saving anything.
+  await page.keyboard.press('c');
+  await expect(sheet).toBeVisible();
+  await expect(toInput).toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(sheet).toHaveCount(0);
+  expect(draftPosts).toBe(0);
+  expect(await drafts(page)).toEqual([]);
+
+  // 2) Untouched new message (expanded) also closes without saving anything.
+  await page.keyboard.press('c');
+  await sheet.getByRole('button', { name: 'Expand', exact: true }).click();
+  await expect(sheet).toHaveAttribute('data-view', 'expanded');
+  await page.keyboard.press('Escape');
+  await expect(sheet).toHaveCount(0);
+  expect(draftPosts).toBe(0);
+  expect(await drafts(page)).toEqual([]);
+
+  // 3) Escape inside the recipient suggestion list closes ONLY the list;
+  //    a second Escape minimises because text was typed in To.
+  await page.keyboard.press('c');
+  await expect(toInput).toBeFocused();
+  await toInput.fill('sam');
+  const suggestions = page.getByRole('listbox', { name: 'To suggestions' });
+  await expect(suggestions).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(suggestions).toBeHidden();
+  await expect(sheet).toBeVisible();
+  await expect(sheet).toHaveAttribute('data-view', 'docked');
+  await expect(toInput).toHaveValue('sam');
+
+  await page.keyboard.press('Escape');
+  await expect(sheet).toHaveAttribute('data-view', 'minimized');
+  await sheet.getByRole('button', { name: 'Restore', exact: true }).click();
+  await expect(sheet.getByRole('list', { name: 'To recipients' })).toContainText('sam');
+  await sheet.getByRole('button', { name: 'Discard draft', exact: true }).click();
+  await expect(sheet).toHaveCount(0);
+
+  // 4) Escape inside the Schedule send menu and Drive picker closes ONLY that picker.
+  await page.keyboard.press('c');
+  await sheet.getByTestId('compose-schedule-send').click();
+  const scheduleMenu = page.getByRole('menu', { name: 'Schedule send' });
+  await expect(scheduleMenu).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(scheduleMenu).toBeHidden();
+  await expect(sheet).toBeVisible();
+  await expect(sheet).toHaveAttribute('data-view', 'docked');
+
+  await sheet.getByTestId('compose-attach-drive').click();
+  const driveDialog = page.getByTestId('compose-drive-dialog');
+  await expect(driveDialog).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(driveDialog).toBeHidden();
+  await expect(sheet).toBeVisible();
+  await expect(sheet).toHaveAttribute('data-view', 'docked');
+
+  // 5) Edited new message (typed in body) minimises on Escape and saves the draft.
+  await sheet.getByLabel('Subject', { exact: true }).fill('Packing list');
+  await sheet.getByTestId('compose-body').click();
+  await page.keyboard.type('Headlamp and map.');
+  await page.keyboard.press('Escape');
+  await expect(sheet).toHaveAttribute('data-view', 'minimized');
+  await expect.poll(async () => (await drafts(page)).map(({ subject }) => subject)).toEqual(['Packing list']);
+  await sheet.getByRole('button', { name: 'Restore', exact: true }).click();
+  await sheet.getByRole('button', { name: 'Close', exact: true }).click();
+  await expect(sheet).toHaveCount(0);
+
+  // 6) Reopened draft ALWAYS minimises on Escape even when untouched after reopening.
+  const unifiedNav = page.getByRole('navigation', { name: 'Unified views' });
+  await unifiedNav.getByRole('button', { name: /^Drafts/u }).click();
+  await page.getByTestId('mail-drafts-view').getByRole('button', { name: /Packing list/ }).click();
+  await expect(sheet).toBeVisible();
+  await expect(sheet).toHaveAttribute('data-view', 'docked');
+  await sheet.getByLabel('Subject', { exact: true }).focus();
+  await page.keyboard.press('Escape');
+  await expect(sheet).toHaveAttribute('data-view', 'minimized');
+  await sheet.getByRole('button', { name: 'Restore', exact: true }).click();
+  await sheet.getByRole('button', { name: 'Discard draft', exact: true }).click();
+  await expect(sheet).toHaveCount(0);
+
+  // 7) Reply and Forward ALWAYS minimise on Escape even when untouched.
+  await unifiedNav.getByRole('button', { name: /^All Inboxes/u }).click();
+  await page.getByTestId('mail-list-pane').getByRole('button', { name: /Trailhead plan/ }).click();
+  const reading = page.getByTestId('mail-reading-pane');
+  await expect(reading).toContainText('Meet at 7am.');
+
+  await reading.getByRole('button', { name: 'Reply', exact: true }).click();
+  await expect(sheet).toHaveAttribute('data-view', 'inline');
+  await expect(sheet.getByTestId('compose-body')).toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(sheet).toHaveAttribute('data-view', 'minimized');
+  // Restoring while the conversation is still on screen puts the reply back inline.
+  await sheet.getByRole('button', { name: 'Restore', exact: true }).click();
+  await expect(sheet).toHaveAttribute('data-view', 'inline');
+  await sheet.getByRole('button', { name: 'Discard draft', exact: true }).click();
+  await expect(sheet).toHaveCount(0);
+
+  await reading.getByRole('button', { name: 'Forward', exact: true }).click();
+  await expect(sheet).toHaveAttribute('data-view', 'inline');
+  await expect(toInput).toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(sheet).toHaveAttribute('data-view', 'minimized');
+  await sheet.getByRole('button', { name: 'Restore', exact: true }).click();
+  await expect(sheet).toHaveAttribute('data-view', 'inline');
+  await sheet.getByRole('button', { name: 'Discard draft', exact: true }).click();
+  await expect(sheet).toHaveCount(0);
+
+  // 8) Entry point with a prefilled recipient ("Write email") still focuses To.
+  await reading.getByRole('button', { name: /^to me/ }).click();
+  await page.getByTestId('mail-message-details').getByRole('button', { name: 'Samira Chen <samira@studio.example>', exact: true }).click();
+  await page.getByRole('menuitem', { name: 'Write email' }).click();
+  await expect(sheet).toBeVisible();
+  await expect(sheet.getByRole('list', { name: 'To recipients' })).toContainText('samira@studio.example');
+  await expect(toInput).toBeFocused();
+});

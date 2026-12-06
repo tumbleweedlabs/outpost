@@ -416,6 +416,7 @@ func (s *Service) commitPOP3Message(ctx context.Context, bs *BlobStore, acct sql
 	if err := syncBlobToDisk(bs, acct.WorkspaceID, meta.SHA256); err != nil {
 		return sqlcgen.MailPop3Seen{}, err
 	}
+	auth := ParseTrustedAuthResults(raw, AuthservMatcherForAccount(acct.Provider, acct.ImapHost))
 	now := s.clock.Now().UTC()
 	nowStr := db.FormatTime(now)
 	var row sqlcgen.MailPop3Seen
@@ -434,7 +435,7 @@ func (s *Service) commitPOP3Message(ctx context.Context, bs *BlobStore, acct sql
 			return gerr
 		}
 		msgID, err := s.storeLocalMessageTx(ctx, q, acct.WorkspaceID, acct.ID, inbox, localMessage{
-			raw: raw, blob: meta, receivedAt: now, sizeBytes: l.Size,
+			raw: raw, blob: meta, auth: auth, receivedAt: now, sizeBytes: l.Size,
 		})
 		if err != nil {
 			return err

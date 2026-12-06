@@ -3,13 +3,16 @@ package drive
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
 	"os"
 	"path"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -24,6 +27,8 @@ const (
 	MaxNoteBytes          = 10 << 20
 	maxAutoNumberAttempts = 10000
 	notePreviewBytes      = 2048
+	maxS3FallbackPreviews = 16
+	s3PreviewConcurrency  = 4
 )
 
 var (
@@ -284,7 +289,9 @@ func (s *Service) ListNotes(ctx context.Context, workspaceID string, opts NoteLi
 
 	var list NoteList
 	var previewRoot *os.Root
+	var previewS3 *s3WorkspaceTarget
 	var previewRows []sqlcgen.ListNotesInRegisteredFoldersRow
+	var missingPreview []int
 	unlock := func() {}
 	if opts.Preview {
 		unlock = s.lockWorkspace(workspaceID)
@@ -332,24 +339,147 @@ func (s *Service) ListNotes(ctx context.Context, workspaceID string, opts NoteLi
 			HasMore:    page.HasMore,
 		}
 		if opts.Preview && len(items) > 0 {
-			// Pair the indexed items with the same storage binding. A preview
-			// is best-effort and a missing file does not fail navigation.
-			previewRoot, _ = s.openWorkspaceStorage(ctx, q, workspaceID)
-			previewRows = page.Items
+			var cached map[string]string
+			if s.notePreviewEnabled {
+				cached, err = s.loadCachedNotePreviews(ctx, q, workspaceID, items)
+				if err != nil {
+					return err
+				}
+			}
+			for i, item := range items {
+				if preview, ok := cached[item.ID]; ok {
+					list.Items[i].PreviewMarkdown = preview
+				} else {
+					missingPreview = append(missingPreview, i)
+				}
+			}
+			if len(missingPreview) > 0 {
+				// Pair the indexed items with the same storage binding. A preview
+				// is best-effort and a missing file does not fail navigation.
+				previewRoot, _ = s.openWorkspaceStorage(ctx, q, workspaceID)
+				if previewRoot == nil {
+					if slug, slugErr := q.GetDriveStorageSlug(ctx, workspaceID); slugErr == nil {
+						if target, ok := s.resolveS3Target(workspaceID, slug); ok {
+							previewS3 = &target
+						}
+					}
+				}
+				previewRows = page.Items
+			}
 		}
 		return nil
 	})
 	unlock()
 	if previewRoot != nil {
 		defer previewRoot.Close()
-		for i, row := range previewRows {
+		for _, i := range missingPreview {
 			if ctx.Err() != nil {
 				break
 			}
-			list.Items[i].PreviewMarkdown = readNotePreview(previewRoot, row.DriveItem)
+			list.Items[i].PreviewMarkdown = readNotePreview(previewRoot, previewRows[i].DriveItem)
 		}
+	} else if previewS3 != nil && len(missingPreview) > 0 {
+		s.fillS3NotePreviews(ctx, *previewS3, previewRows, missingPreview, list.Items)
 	}
 	return list, err
+}
+
+func (s *Service) loadCachedNotePreviews(ctx context.Context, q *sqlcgen.Queries, workspaceID string, items []ListedNote) (map[string]string, error) {
+	ids := make([]string, len(items))
+	for i, item := range items {
+		ids[i] = item.ID
+	}
+	rawIDs, err := json.Marshal(ids)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := q.DB().QueryContext(ctx, `
+		SELECT m.item_id, m.preview_markdown
+		FROM json_each(?) AS req
+		JOIN note_metadata AS m ON m.workspace_id = ? AND m.item_id = req.value
+		JOIN eligible_notes AS e ON e.workspace_id = m.workspace_id AND e.item_id = m.item_id
+		 AND e.content_version = m.content_version
+		WHERE m.preview_markdown IS NOT NULL`,
+		string(rawIDs), workspaceID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	previews := make(map[string]string, len(items))
+	for rows.Next() {
+		var itemID, preview string
+		if err := rows.Scan(&itemID, &preview); err != nil {
+			return nil, err
+		}
+		previews[itemID] = preview
+	}
+	return previews, rows.Err()
+}
+
+func (s *Service) fillS3NotePreviews(ctx context.Context, target s3WorkspaceTarget, rows []sqlcgen.ListNotesInRegisteredFoldersRow, missing []int, items []ListedNote) {
+	var todo []int
+	for _, i := range missing {
+		row := rows[i].DriveItem
+		if row.SizeBytes <= 0 || s3RowETag(row) == "" {
+			continue
+		}
+		todo = append(todo, i)
+		if len(todo) >= maxS3FallbackPreviews {
+			break
+		}
+	}
+	if len(todo) == 0 {
+		return
+	}
+	client := s.newS3Client(target.cfg)
+	results := make([]string, len(todo))
+	sem := make(chan struct{}, min(s3PreviewConcurrency, len(todo)))
+	var wg sync.WaitGroup
+	for pos, idx := range todo {
+		if ctx.Err() != nil {
+			break
+		}
+		sem <- struct{}{}
+		wg.Add(1)
+		go func(pos, idx int) {
+			defer func() {
+				<-sem
+				wg.Done()
+			}()
+			if ctx.Err() != nil {
+				return
+			}
+			results[pos] = readS3NotePreview(ctx, client, target, rows[idx].DriveItem)
+		}(pos, idx)
+	}
+	wg.Wait()
+	for pos, idx := range todo {
+		items[idx].PreviewMarkdown = results[pos]
+	}
+}
+
+func readS3NotePreview(ctx context.Context, client *s3Client, target s3WorkspaceTarget, row sqlcgen.DriveItem) string {
+	if row.SizeBytes <= 0 {
+		return ""
+	}
+	etag := s3RowETag(row)
+	if etag == "" {
+		return ""
+	}
+	end := min(row.SizeBytes, int64(notePreviewBytes)) - 1
+	resp, err := client.GetObject(ctx, target.objectKey(row.RelPath), s3GetOptions{
+		IfMatch: etag,
+		Range:   fmt.Sprintf("bytes=0-%d", end),
+	})
+	if err != nil {
+		return ""
+	}
+	defer resp.Body.Close()
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, notePreviewBytes))
+	if err != nil {
+		return ""
+	}
+	return validUTF8Prefix(raw)
 }
 
 func readNotePreview(root *os.Root, row sqlcgen.DriveItem) string {
@@ -363,7 +493,7 @@ func readNotePreview(root *os.Root, row sqlcgen.DriveItem) string {
 		return ""
 	}
 	// A byte limit may split a final UTF-8 character.
-	return strings.ToValidUTF8(string(raw), "")
+	return validUTF8Prefix(raw)
 }
 
 func (s *Service) GetNote(ctx context.Context, workspaceID, itemID string) (NoteDocument, error) {
