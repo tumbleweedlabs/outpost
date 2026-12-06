@@ -81,6 +81,7 @@ type TaskResource struct {
 	CompletedAt      *time.Time         `json:"completed_at,omitempty" doc:"UTC timestamp when checked off."`
 	ArchivedAt       *time.Time     `json:"archived_at,omitempty" doc:"UTC timestamp when archived."`
 	DeletedAt        *time.Time         `json:"deleted_at,omitempty" doc:"UTC timestamp when moved to Trash."`
+	Tags             []string           `json:"tags,omitempty" doc:"Normalized explicit tags attached to this Task (without leading #)."`
 	Links            []TaskLinkResource `json:"links,omitempty" doc:"Structured cross-Pillar links attached to this Task, resolved against live targets."`
 	Subtasks         []TaskResource     `json:"subtasks,omitempty" doc:"Active 1-level Subtasks of this Task in display order (populated on Board and single-task responses)."`
 	Version          int64          `json:"version" doc:"Monotonic row version."`
@@ -115,6 +116,7 @@ type ListTasksParams struct {
 	View     string
 	ColumnID string
 	ParentID string
+	Tags     []string
 	DueFrom  string
 	DueTo    string
 	Timezone string
@@ -133,6 +135,7 @@ type CreateTaskParams struct {
 	DueTime     *string
 	StartDate   *string
 	Recurrence  *TaskRecurrenceInput
+	Tags        []string
 	Links       []TaskLinkInput
 	Placement   string // "top" (default) or "bottom"
 	BeforeID    string
@@ -149,6 +152,7 @@ type UpdateTaskParams struct {
 	DueTime     *string // empty string clears
 	StartDate   *string // empty string clears
 	Recurrence  *TaskRecurrenceInput
+	Tags        *[]string
 	Links       *[]TaskLinkInput
 	Timezone    string
 	IfMatch     string

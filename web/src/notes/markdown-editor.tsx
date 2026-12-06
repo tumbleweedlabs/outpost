@@ -51,6 +51,8 @@ import { RelatedNotes } from './related-notes';
 import { searchHighlight, searchTerms } from './search-highlight';
 import { formattingKeys, type OpenTemplatePicker } from './styled-actions';
 import { styledMarkdown } from './styled-markdown';
+import { fetchSharedTags } from '../tasks/api';
+import { noteTagAutocompleteScope } from './tag-autocomplete';
 import { useAttachments } from './use-attachments';
 import { wikilinkScope } from './wikilink-editor';
 import type { NoteDocument } from './api';
@@ -784,6 +786,9 @@ function NoteMarkdownEditor({
 
   const scopes = useMemo(() => [
     attachments.scope,
+    noteTagAutocompleteScope.of({
+      suggestTags: (prefix, signal) => fetchSharedTags(prefix, 8, signal),
+    }),
     note.in_note_folder ? wikilinkScope.of({
       queryClient, userID, noteID: note.id, notePath: note.path, canCreate: canWrite,
       open: openLink, announce: setLinkNotice,

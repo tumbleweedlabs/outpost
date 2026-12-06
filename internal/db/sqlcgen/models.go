@@ -1225,6 +1225,14 @@ type TaskLink struct {
 	UpdatedAt        string `json:"updated_at"`
 }
 
+type TaskTagPath struct {
+	WorkspaceID string `json:"workspace_id"`
+	TaskID      string `json:"task_id"`
+	Path        string `json:"path"`
+	IsExplicit  int64  `json:"is_explicit"`
+	UpdatedAt   string `json:"updated_at"`
+}
+
 type TasksFt struct {
 	WsToken     string `json:"ws_token"`
 	TaskID      string `json:"task_id"`

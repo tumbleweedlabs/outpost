@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/tumbleweedlabs/outpost/internal/db"
@@ -18,24 +19,27 @@ const (
 	BulkActionMove     = "move"
 	BulkActionPriority = "priority"
 	BulkActionDueDate  = "due_date"
+	BulkActionTag      = "tag"
 	BulkActionArchive  = "archive"
 	BulkActionDelete   = "delete"
 )
 
 // BulkTasksParams holds validated inputs for POST /api/v1/tasks/bulk.
 type BulkTasksParams struct {
-	TaskIDs  []string
-	Action   string
-	ColumnID *string
-	Priority *string
-	DueDate  *string
-	DueTime  *string
-	Timezone string
+	TaskIDs    []string
+	Action     string
+	ColumnID   *string
+	Priority   *string
+	DueDate    *string
+	DueTime    *string
+	AddTags    []string
+	RemoveTags []string
+	Timezone   string
 }
 
 // BulkTasksResult is the response payload of POST /api/v1/tasks/bulk.
 type BulkTasksResult struct {
-	Action             string         `json:"action" enum:"move,priority,due_date,archive,delete" doc:"Bulk action applied to the selected Tasks."`
+	Action             string         `json:"action" enum:"move,priority,due_date,tag,archive,delete" doc:"Bulk action applied to the selected Tasks."`
 	UpdatedCount       int            `json:"updated_count" doc:"Number of target Tasks modified."`
 	Tasks              []TaskResource `json:"tasks" doc:"Resulting Task resources in request order."`
 	CascadedSubtaskIDs []string       `json:"cascaded_subtask_ids,omitempty" doc:"IDs of open Subtasks checked off as a cascade when moving parents into Done, for Undo."`
@@ -54,7 +58,7 @@ func (s *Service) BulkTasksTx(ctx context.Context, q *sqlcgen.Queries, workspace
 
 	action := strings.ToLower(strings.TrimSpace(params.Action))
 	switch action {
-	case BulkActionMove, BulkActionPriority, BulkActionDueDate, BulkActionArchive, BulkActionDelete:
+	case BulkActionMove, BulkActionPriority, BulkActionDueDate, BulkActionTag, BulkActionArchive, BulkActionDelete:
 	default:
 		return BulkTasksResult{}, fmt.Errorf("%w: unknown bulk action %q", ErrValidation, params.Action)
 	}
@@ -66,6 +70,8 @@ func (s *Service) BulkTasksTx(ctx context.Context, q *sqlcgen.Queries, workspace
 		targetDueDate  sql.NullString
 		hasDueTime     bool
 		targetDueTime  sql.NullString
+		addTags        []string
+		removeTags     []string
 	)
 	switch action {
 	case BulkActionMove:
@@ -118,6 +124,24 @@ func (s *Service) BulkTasksTx(ctx context.Context, q *sqlcgen.Queries, workspace
 				targetDueTime = sql.NullString{String: tm, Valid: true}
 			}
 		}
+	case BulkActionTag:
+		var err error
+		addTags, err = normalizeTaskTags(params.AddTags)
+		if err != nil {
+			return BulkTasksResult{}, err
+		}
+		removeTags, err = normalizeTaskTags(params.RemoveTags)
+		if err != nil {
+			return BulkTasksResult{}, err
+		}
+		if len(addTags) == 0 && len(removeTags) == 0 {
+			return BulkTasksResult{}, fmt.Errorf("%w: add_tags or remove_tags is required for tag action", ErrValidation)
+		}
+		for _, tag := range addTags {
+			if slices.Contains(removeTags, tag) {
+				return BulkTasksResult{}, fmt.Errorf("%w: tag %q cannot appear in both add_tags and remove_tags", ErrValidation, tag)
+			}
+		}
 	}
 
 	// Resolve and verify ownership of every target task before mutating any row.
@@ -157,6 +181,8 @@ func (s *Service) BulkTasksTx(ctx context.Context, q *sqlcgen.Queries, workspace
 		res, err = s.bulkPriorityTx(ctx, q, workspaceID, rows, targetPriority, nowStr)
 	case BulkActionDueDate:
 		res, err = s.bulkDueDateTx(ctx, q, workspaceID, rows, targetDueDate, hasDueTime, targetDueTime, nowStr)
+	case BulkActionTag:
+		res, err = s.bulkTagTx(ctx, q, workspaceID, rows, addTags, removeTags, nowStr)
 	case BulkActionArchive:
 		res, err = s.bulkArchiveTx(ctx, q, workspaceID, rows, nowStr)
 	case BulkActionDelete:
@@ -446,6 +472,85 @@ func (s *Service) bulkDueDateTx(
 		})
 		if err != nil {
 			return BulkTasksResult{}, fmt.Errorf("tasks: bulk due_date task %s: %w", row.ID, err)
+		}
+		res, err := taskResourceFromRow(updated)
+		if err != nil {
+			return BulkTasksResult{}, err
+		}
+		if err := s.recordTaskChangeTx(ctx, q, workspaceID, updated.ID, updated.ParentID.String, res.ETag, wsync.OpUpsert); err != nil {
+			return BulkTasksResult{}, err
+		}
+		out.UpdatedCount++
+		out.Tasks = append(out.Tasks, res)
+	}
+	return out, nil
+}
+
+func (s *Service) bulkTagTx(
+	ctx context.Context,
+	q *sqlcgen.Queries,
+	workspaceID string,
+	rows []sqlcgen.Task,
+	addTags []string,
+	removeTags []string,
+	nowStr string,
+) (BulkTasksResult, error) {
+	out := BulkTasksResult{
+		Action: BulkActionTag,
+		Tasks:  make([]TaskResource, 0, len(rows)),
+	}
+	removeSet := make(map[string]struct{}, len(removeTags))
+	for _, t := range removeTags {
+		removeSet[t] = struct{}{}
+	}
+	for _, row := range rows {
+		current, err := q.ListTaskExplicitTagsByTask(ctx, sqlcgen.ListTaskExplicitTagsByTaskParams{
+			WorkspaceID: workspaceID,
+			TaskID:      row.ID,
+		})
+		if err != nil {
+			return BulkTasksResult{}, fmt.Errorf("tasks: bulk tag load task %s: %w", row.ID, err)
+		}
+		nextSet := make(map[string]struct{}, len(current)+len(addTags))
+		for _, t := range current {
+			if _, drop := removeSet[t]; !drop {
+				nextSet[t] = struct{}{}
+			}
+		}
+		for _, t := range addTags {
+			nextSet[t] = struct{}{}
+		}
+		if len(nextSet) > maxTagsPerTask {
+			return BulkTasksResult{}, fmt.Errorf("%w: at most %d tags per task", ErrValidation, maxTagsPerTask)
+		}
+		next := make([]string, 0, len(nextSet))
+		for t := range nextSet {
+			next = append(next, t)
+		}
+		slices.Sort(next)
+
+		if slices.Equal(current, next) {
+			res, err := taskResourceFromRow(row)
+			if err != nil {
+				return BulkTasksResult{}, err
+			}
+			out.Tasks = append(out.Tasks, res)
+			continue
+		}
+
+		if _, err := s.replaceTaskTagsTx(ctx, q, workspaceID, row.ID, next, nowStr); err != nil {
+			return BulkTasksResult{}, err
+		}
+		updated, err := q.TouchTaskRowVersion(ctx, sqlcgen.TouchTaskRowVersionParams{
+			UpdatedAt:   nowStr,
+			WorkspaceID: workspaceID,
+			ID:          row.ID,
+		})
+		if err != nil {
+			return BulkTasksResult{}, fmt.Errorf("tasks: bulk tag touch task %s: %w", row.ID, err)
+		}
+		if err := s.indexTaskTx(ctx, q, updated); err != nil {
+			return BulkTasksResult{}, err
 		}
 		res, err := taskResourceFromRow(updated)
 		if err != nil {
