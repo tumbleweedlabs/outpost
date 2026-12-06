@@ -1,4 +1,4 @@
-package app_test
+package syncconn_test
 
 import (
 	"encoding/json"
@@ -13,6 +13,7 @@ import (
 	"github.com/tumbleweedlabs/outpost/internal/id"
 	"github.com/tumbleweedlabs/outpost/internal/jobs"
 	"github.com/tumbleweedlabs/outpost/internal/testutil"
+	"github.com/tumbleweedlabs/outpost/internal/testutil/apiclient"
 )
 
 // googleContactsWriteFixture is a Google account signed in with full Contacts
@@ -42,7 +43,7 @@ func newGoogleContactsWriteFixture(t *testing.T) googleContactsWriteFixture {
 	grant := f.signIn(t, "").Get("oauth_grant")
 	found := f.discoverGoogleAll(t, grant)
 	resp, body := f.post(t, connectionsPath+"/google", map[string]any{"oauth_grant_id": grant, "calendars": found.Calendars, "address_books": found.AddressBooks})
-	awaitSyncJob(t, f.isolationFixture, jobOf(t, resp, body), "succeeded")
+	awaitSyncJob(t, f.syncFixture, jobOf(t, resp, body), "succeeded")
 	connection := f.connection(t)
 	book := f.collection(t, googleContactsBook)
 	if !book.Writable || !book.RemoteWritable || connection.ReadOnly {
@@ -61,7 +62,7 @@ func (f googleContactsWriteFixture) contacts(t *testing.T) map[string]bookContac
 
 func (f googleContactsWriteFixture) edit(t *testing.T, contact bookContact, fields any) bookContact {
 	t.Helper()
-	return decodeIsolation[bookContact](t, f.twoWay.change(t, http.MethodPatch, contactsPath+"/"+contact.ID, contact.ETag, fields, 200, ""))
+	return apiclient.Decode[bookContact](t, f.twoWay.change(t, http.MethodPatch, contactsPath+"/"+contact.ID, contact.ETag, fields, 200, ""))
 }
 
 // peopleWrites lists what Outpost sent to the People API.
@@ -129,7 +130,7 @@ func TestGoogleContactsWritesHTTP(t *testing.T) {
 	if connection := f.connection(t); connection.PendingChanges != 0 || connection.FailedChanges != 0 || connection.Conflicts != 0 {
 		t.Fatalf("the edit did not settle: %+v", connection)
 	}
-	card, _ := rawContactVCard(t, f.isolationFixture, ada.ID)
+	card, _ := rawContactVCard(t, f.syncFixture, ada.ID)
 	assertCardLines(t, "Augusta", card, "FN:Augusta King", "X-GOOGLE-RESOURCE:people/c1001", "X-GOOGLE-GROUP:contactGroups/5a1b")
 	if ids := searchIDs(t, f.davConnectFixture, "augusta"); !slices.Equal(ids, []string{ada.ID}) {
 		t.Fatalf("search does not find the edit: %v", ids)
@@ -230,8 +231,8 @@ func TestGoogleContactsWritesHTTP(t *testing.T) {
 	}
 
 	// Another User sees none of it.
-	resp, body := doJSONReq(t, f.ti, http.MethodGet, contactsPath+"/"+ada.ID, nil, f.bobCookie, nil)
-	assertAccountStatus(t, resp, body, 404, "not_found")
+	resp, body := apiclient.DoJSON(t, f.TI, http.MethodGet, contactsPath+"/"+ada.ID, nil, f.BobCookie, nil)
+	apiclient.AssertStatus(t, resp, body, 404, "not_found")
 }
 
 // TestGoogleContactsCreateDeleteHTTP creates and deletes Google contacts. A
@@ -248,9 +249,9 @@ func TestGoogleContactsCreateDeleteHTTP(t *testing.T) {
 		"first_name": "Grace", "last_name": "Hopper",
 		"details": []contacts.Detail{{Line: -1, Kind: "EMAIL", Label: "Work", Value: "grace@example.test"}},
 	})
-	assertAccountStatus(t, resp, body, 201, "")
-	grace := decodeIsolation[bookContact](t, body)
-	before, _ := rawContactVCard(t, f.isolationFixture, grace.ID)
+	apiclient.AssertStatus(t, resp, body, 201, "")
+	grace := apiclient.Decode[bookContact](t, body)
+	before, _ := rawContactVCard(t, f.syncFixture, grace.ID)
 	uid := cardUID(t, before)
 	w.awaitIdle(t)
 	create := f.lastPeopleWrite(t, "people:createContact")
@@ -265,7 +266,7 @@ func TestGoogleContactsCreateDeleteHTTP(t *testing.T) {
 	if !slices.Contains(created, "people/c9001") {
 		t.Fatalf("Google did not get the contact: %v", created)
 	}
-	after, _ := rawContactVCard(t, f.isolationFixture, grace.ID)
+	after, _ := rawContactVCard(t, f.syncFixture, grace.ID)
 	if cardUID(t, after) != uid || !strings.Contains(after, "X-GOOGLE-RESOURCE:people/c9001") {
 		t.Fatalf("the Contact should keep its UID and show Google's copy:\n%s", after)
 	}
@@ -286,8 +287,8 @@ func TestGoogleContactsCreateDeleteHTTP(t *testing.T) {
 	// contact by UID instead of creating a second one.
 	f.google.loseNextAnswers(1)
 	resp, body = f.post(t, addressBooksPath+"/"+f.bookID+"/contacts", map[string]string{"first_name": "Hedy", "last_name": "Lamarr"})
-	assertAccountStatus(t, resp, body, 201, "")
-	hedy := decodeIsolation[bookContact](t, body)
+	apiclient.AssertStatus(t, resp, body, 201, "")
+	hedy := apiclient.Decode[bookContact](t, body)
 	w.awaitIdle(t)
 	f.syncNow(t, "succeeded")
 	w.awaitIdle(t)
@@ -347,7 +348,7 @@ func TestGoogleContactsDeleteWithoutStoredCopyHTTP(t *testing.T) {
 	w := f.twoWay
 	forget := func(resource string) {
 		t.Helper()
-		if _, err := f.ti.DB.Writer().ExecContext(t.Context(), `DELETE FROM google_contacts WHERE resource_name = ?`, resource); err != nil {
+		if _, err := f.TI.DB.Writer().ExecContext(t.Context(), `DELETE FROM google_contacts WHERE resource_name = ?`, resource); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -399,14 +400,14 @@ func TestGoogleContactsBulkImportAndLimitsHTTP(t *testing.T) {
 	file := "BEGIN:VCARD\r\nVERSION:3.0\r\nUID:import-katherine\r\nFN:Katherine Johnson\r\nN:Johnson;Katherine;;;\r\nTEL;TYPE=WORK:555 010 0300\r\nEND:VCARD\r\n" +
 		"BEGIN:VCARD\r\nVERSION:4.0\r\nUID:import-dorothy\r\nFN:Dorothy Vaughan\r\nN:Vaughan;Dorothy;;;\r\nNOTE:Fortran\r\nEND:VCARD\r\n"
 	resp, body := f.post(t, contactsPath+"/import", map[string]string{"address_book_id": f.bookID, "vcard": file})
-	assertAccountStatus(t, resp, body, 202, "")
-	job := decodeIsolation[struct {
+	apiclient.AssertStatus(t, resp, body, 202, "")
+	job := apiclient.Decode[struct {
 		JobID string `json:"job_id"`
 	}](t, body)
-	waitUntilApp(t, func() bool {
-		res, raw := doJSONReq(t, f.ti, http.MethodGet, "/api/v1/jobs/"+job.JobID, nil, f.aliceCookie, nil)
-		return res.StatusCode == 200 && decodeIsolation[jobs.Job](t, raw).Status == jobs.StatusSucceeded
-	}, "Contact import into Google Contacts")
+	apiclient.Eventually(t, syncWaitLimit, "Contact import into Google Contacts", func() bool {
+		res, raw := apiclient.DoJSON(t, f.TI, http.MethodGet, "/api/v1/jobs/"+job.JobID, nil, f.AliceCookie, nil)
+		return res.StatusCode == 200 && apiclient.Decode[jobs.Job](t, raw).Status == jobs.StatusSucceeded
+	})
 	w.awaitIdle(t)
 	creates := f.peopleWrites("people:createContact")
 	if len(creates) != 2 || !strings.Contains(jsonOf(creates[0].Body)+jsonOf(creates[1].Body), "import-katherine") ||
@@ -419,11 +420,11 @@ func TestGoogleContactsBulkImportAndLimitsHTTP(t *testing.T) {
 
 	// Moving Contacts out of Google Contacts removes them there; the copies
 	// in a local Address Book stay local.
-	mine := createAddressBookFor(t, f.isolationFixture, f.aliceCookie, "Mine")
+	mine := createAddressBookFor(t, f.syncFixture, f.AliceCookie, "Mine")
 	resp, body = f.post(t, addressBooksPath+"/"+f.bookID+"/contacts/bulk", contactBatch{
 		Action: "move", DestinationBookID: mine.ID, Contacts: []selectedContact{{ada.ID, ada.ETag}, {bob.ID, bob.ETag}},
 	})
-	assertAccountStatus(t, resp, body, 200, "")
+	apiclient.AssertStatus(t, resp, body, 200, "")
 	w.awaitIdle(t)
 	if f.google.person("people/c1001") != nil || f.google.person("people/c1002") != nil {
 		t.Fatal("the moved contacts are still on Google")
@@ -463,7 +464,7 @@ func TestGoogleContactsBulkImportAndLimitsHTTP(t *testing.T) {
 	resp, body = f.post(t, addressBooksPath+"/"+f.bookID+"/contacts/bulk", contactBatch{
 		Action: "delete", Contacts: []selectedContact{{katherine.ID, katherine.ETag}},
 	})
-	assertAccountStatus(t, resp, body, 200, "")
+	apiclient.AssertStatus(t, resp, body, 200, "")
 	w.awaitIdle(t)
 	if deletes := f.peopleWrites(":deleteContact"); len(deletes) != 4 {
 		t.Fatalf("expected the moved, merged and deleted contacts removed on Google: %+v", deletes)
@@ -494,10 +495,10 @@ func cardUID(t *testing.T, card string) string {
 func TestGoogleContactsWritesUpgrade(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
-	f := newIsolationFixture(t, testutil.WithDataDir(dir), testutil.WithMigrationsFS(testutil.MigrationsBefore(t, "google_contacts_writes")))
+	f := newSyncFixture(t, testutil.WithDataDir(dir), testutil.WithMigrationsFS(testutil.MigrationsBefore(t, "google_contacts_writes")))
 	exec := func(query string, args ...any) {
 		t.Helper()
-		if _, err := f.ti.DB.Writer().ExecContext(t.Context(), query, args...); err != nil {
+		if _, err := f.TI.DB.Writer().ExecContext(t.Context(), query, args...); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -512,12 +513,12 @@ func TestGoogleContactsWritesUpgrade(t *testing.T) {
 	tokens := map[string]string{}
 	for _, c := range []struct{ kind, pillar string }{{"google", "contacts"}, {"google", "calendar"}, {"caldav", "contacts"}} {
 		connection, collection := id.MustNew(id.PrefixSyncConnection), id.MustNew(id.PrefixSyncCollection)
-		exec(`INSERT INTO sync_connections (id, workspace_id, kind) VALUES (?, ?, ?)`, connection, f.alice.WorkspaceID, c.kind)
+		exec(`INSERT INTO sync_connections (id, workspace_id, kind) VALUES (?, ?, ?)`, connection, f.Alice.WorkspaceID, c.kind)
 		exec(`INSERT INTO dav_collections (id, connection_id, workspace_id, pillar, href, remote_name, sync_token)
-			VALUES (?, ?, ?, ?, 'https://dav.example.test/'||?, 'Book', 'token-1')`, collection, connection, f.alice.WorkspaceID, c.pillar, collection)
+			VALUES (?, ?, ?, ?, 'https://dav.example.test/'||?, 'Book', 'token-1')`, collection, connection, f.Alice.WorkspaceID, c.pillar, collection)
 		tokens[collection] = c.kind + "/" + c.pillar
 	}
-	if err := f.ti.Instance.Close(); err != nil {
+	if err := f.TI.Instance.Close(); err != nil {
 		t.Fatal(err)
 	}
 	upgraded := testutil.NewTestInstance(t, testutil.WithDataDir(dir))
@@ -564,10 +565,10 @@ func TestGoogleContactsReadOnlyAndDetachHTTP(t *testing.T) {
 	// Read-only for the Address Book or the whole account refuses edits.
 	for _, path := range []string{syncCollectionsPath + "/" + book.ID + "/read-only", connectionsPath + "/" + w.connectionID + "/read-only"} {
 		resp, body := f.post(t, path, map[string]bool{"read_only": true})
-		assertAccountStatus(t, resp, body, 204, "")
+		apiclient.AssertStatus(t, resp, body, 204, "")
 		w.change(t, http.MethodPatch, contactsPath+"/"+ada.ID, ada.ETag, map[string]string{"first_name": "Locked"}, 403, "read_only_address_book")
 		resp, body = f.post(t, path, map[string]bool{"read_only": false})
-		assertAccountStatus(t, resp, body, 204, "")
+		apiclient.AssertStatus(t, resp, body, 204, "")
 	}
 	if writes := f.peopleWrites(""); len(writes) != 0 {
 		t.Fatalf("a read-only Address Book wrote to Google: %+v", writes)
@@ -583,7 +584,7 @@ func TestGoogleContactsReadOnlyAndDetachHTTP(t *testing.T) {
 		t.Fatalf("expected one waiting change: %+v", connection)
 	}
 	resp, body := f.post(t, syncCollectionsPath+"/"+book.ID+"/unfollow", map[string]any{"expected_events": 0, "expected_contacts": 3, "keep_copies": true})
-	assertAccountStatus(t, resp, body, 204, "")
+	apiclient.AssertStatus(t, resp, body, 204, "")
 	if n := w.count(t, "SELECT count(*) FROM dav_pushes WHERE connection_id = ?", w.connectionID); n != 0 {
 		t.Fatalf("%d changes survived unfollowing", n)
 	}
@@ -623,7 +624,7 @@ func TestGoogleContactsRecoveryHTTP(t *testing.T) {
 	}
 	links := func(t *testing.T, contactID string) []string {
 		t.Helper()
-		rows, err := f.ti.DB.Reader().QueryContext(t.Context(), "SELECT href FROM dav_cards WHERE contact_id = ?", contactID)
+		rows, err := f.TI.DB.Reader().QueryContext(t.Context(), "SELECT href FROM dav_cards WHERE contact_id = ?", contactID)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -644,8 +645,8 @@ func TestGoogleContactsRecoveryHTTP(t *testing.T) {
 	f.google.lagSync(true)
 	f.google.loseNextAnswers(1)
 	resp, body := f.post(t, addressBooksPath+"/"+f.bookID+"/contacts", map[string]string{"first_name": "Hedy", "last_name": "Lamarr"})
-	assertAccountStatus(t, resp, body, 201, "")
-	hedy := decodeIsolation[bookContact](t, body)
+	apiclient.AssertStatus(t, resp, body, 201, "")
+	hedy := apiclient.Decode[bookContact](t, body)
 	w.awaitIdle(t)
 	f.syncNow(t, "succeeded")
 	w.awaitIdle(t)
@@ -661,8 +662,8 @@ func TestGoogleContactsRecoveryHTTP(t *testing.T) {
 	// Google made goes too.
 	f.google.loseNextAnswers(1)
 	resp, body = f.post(t, addressBooksPath+"/"+f.bookID+"/contacts", map[string]string{"first_name": "Ida", "last_name": "Rhodes"})
-	assertAccountStatus(t, resp, body, 201, "")
-	ida := decodeIsolation[bookContact](t, body)
+	apiclient.AssertStatus(t, resp, body, 201, "")
+	ida := apiclient.Decode[bookContact](t, body)
 	w.awaitIdle(t)
 	w.change(t, http.MethodDelete, contactsPath+"/"+ida.ID, ida.ETag, nil, 204, "")
 	f.syncNow(t, "succeeded")
@@ -738,19 +739,19 @@ func TestGoogleContactsRecoveryHTTP(t *testing.T) {
 	// An import that updates Ada names none of her groups and carries a
 	// property Google has no field for: Google keeps her groups, and the
 	// Contact keeps the property through later Google changes.
-	card, _ := rawContactVCard(t, f.isolationFixture, ada.ID)
+	card, _ := rawContactVCard(t, f.syncFixture, ada.ID)
 	groups := jsonOf(f.google.person("people/c7001")["memberships"])
 	file := "BEGIN:VCARD\r\nVERSION:4.0\r\nUID:" + cardUID(t, card) + "\r\nFN:Ada Lovelace\r\nN:Lovelace;Ada;;;\r\n" +
 		"NOTE:Imported note\r\nX-SHOE-SIZE:38\r\nEND:VCARD\r\n"
 	resp, body = f.post(t, contactsPath+"/import", map[string]string{"address_book_id": f.bookID, "vcard": file, "duplicate_policy": "update"})
-	assertAccountStatus(t, resp, body, 202, "")
-	job := decodeIsolation[struct {
+	apiclient.AssertStatus(t, resp, body, 202, "")
+	job := apiclient.Decode[struct {
 		JobID string `json:"job_id"`
 	}](t, body)
-	waitUntilApp(t, func() bool {
-		res, raw := doJSONReq(t, f.ti, http.MethodGet, "/api/v1/jobs/"+job.JobID, nil, f.aliceCookie, nil)
-		return res.StatusCode == 200 && decodeIsolation[jobs.Job](t, raw).Status == jobs.StatusSucceeded
-	}, "updating import into Google Contacts")
+	apiclient.Eventually(t, syncWaitLimit, "updating import into Google Contacts", func() bool {
+		res, raw := apiclient.DoJSON(t, f.TI, http.MethodGet, "/api/v1/jobs/"+job.JobID, nil, f.AliceCookie, nil)
+		return res.StatusCode == 200 && apiclient.Decode[jobs.Job](t, raw).Status == jobs.StatusSucceeded
+	})
 	w.awaitIdle(t)
 	update := f.lastPeopleWrite(t, "people/c7001:updateContact")
 	if query, _ := url.ParseQuery(update.Query); strings.Contains(query.Get("updatePersonFields"), "memberships") ||
@@ -764,19 +765,19 @@ func TestGoogleContactsRecoveryHTTP(t *testing.T) {
 	f.google.editPerson("people/c7001", map[string]any{"nicknames": []map[string]any{{"value": "Countess"}}})
 	f.syncNow(t, "succeeded")
 	w.awaitIdle(t)
-	card, _ = rawContactVCard(t, f.isolationFixture, ada.ID)
+	card, _ = rawContactVCard(t, f.syncFixture, ada.ID)
 	assertCardLines(t, "Ada", card, "NICKNAME:Countess", "NOTE:Imported note", "X-SHOE-SIZE:38")
 
 	// A Contact Group written over CardDAV reaches Google too.
 	resp, body = f.post(t, addressBooksPath+"/"+f.bookID+"/dav-exposure", map[string]bool{"dav_exposed": true})
-	assertAccountStatus(t, resp, body, 200, "")
-	native := newCardDAVClient(t, f.isolationFixture, f.aliceCookie, "")
+	apiclient.AssertStatus(t, resp, body, 200, "")
+	native := newCardDAVClient(t, f.syncFixture, f.AliceCookie, "")
 	book := native.contacts + listAddressBooks(t, f.davConnectFixture)[f.bookID].Slug + "/"
 	group := "BEGIN:VCARD\r\nVERSION:3.0\r\nUID:native-group\r\nFN:Locals\r\nN:Locals;;;;\r\nX-ADDRESSBOOKSERVER-KIND:group\r\nEND:VCARD\r\n"
 	native.put(t, book+"native-group.vcf", group, map[string]string{"If-None-Match": "*"}, http.StatusCreated)
 	w.awaitIdle(t)
 	if writes := f.peopleWrites("contactGroups"); len(writes) != 1 || !strings.Contains(jsonOf(writes[0].Body), "native-group") ||
-		f.google.groupByName("Locals") == nil || len(bookGroups(t, f.isolationFixture, f.bookID)) != 2 {
+		f.google.groupByName("Locals") == nil || len(bookGroups(t, f.syncFixture, f.bookID)) != 2 {
 		t.Fatalf("a CardDAV group write did not reach Google: %+v", writes)
 	}
 	settled(t, "the CardDAV group")
@@ -794,29 +795,29 @@ func TestGoogleContactsPhotoRefusedHTTP(t *testing.T) {
 	photo := "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="
 
 	resp, body := f.post(t, addressBooksPath+"/"+f.bookID+"/dav-exposure", map[string]bool{"dav_exposed": true})
-	assertAccountStatus(t, resp, body, 200, "")
-	native := newCardDAVClient(t, f.isolationFixture, f.aliceCookie, "")
+	apiclient.AssertStatus(t, resp, body, 200, "")
+	native := newCardDAVClient(t, f.syncFixture, f.AliceCookie, "")
 	book := native.contacts + listAddressBooks(t, f.davConnectFixture)[f.bookID].Slug + "/"
 	pictured := "BEGIN:VCARD\r\nVERSION:3.0\r\nUID:native-pictured\r\nFN:Pictured\r\nN:;Pictured;;;\r\nPHOTO;ENCODING=b;TYPE=PNG:" + photo + "\r\nEND:VCARD\r\n"
 	native.put(t, book+"native-pictured.vcf", pictured, map[string]string{"If-None-Match": "*"}, http.StatusForbidden)
-	card, _ := rawContactVCard(t, f.isolationFixture, ada.ID)
+	card, _ := rawContactVCard(t, f.syncFixture, ada.ID)
 	withPhoto := strings.Replace(card, "END:VCARD", "PHOTO;ENCODING=b;TYPE=PNG:"+photo+"\r\nEND:VCARD", 1)
 	current, _ := native.call(t, http.MethodGet, book+ada.ID+".vcf", "", nil, http.StatusOK)
 	native.put(t, book+ada.ID+".vcf", withPhoto, map[string]string{"If-Match": current.Header.Get("ETag")}, http.StatusForbidden)
-	if after, _ := rawContactVCard(t, f.isolationFixture, ada.ID); after != card {
+	if after, _ := rawContactVCard(t, f.syncFixture, ada.ID); after != card {
 		t.Fatalf("a refused CardDAV write changed Ada: %q", after)
 	}
 
 	// A Contact with a photo stays where it is.
-	mine := createAddressBookFor(t, f.isolationFixture, f.aliceCookie, "Mine")
+	mine := createAddressBookFor(t, f.syncFixture, f.AliceCookie, "Mine")
 	resp, body = f.post(t, addressBooksPath+"/"+mine.ID+"/contacts", map[string]string{"first_name": "Pictured", "photo": "data:image/png;base64," + photo})
-	assertAccountStatus(t, resp, body, 201, "")
-	local := decodeIsolation[bookContact](t, body)
+	apiclient.AssertStatus(t, resp, body, 201, "")
+	local := apiclient.Decode[bookContact](t, body)
 	resp, body = f.post(t, addressBooksPath+"/"+mine.ID+"/contacts/bulk", contactBatch{
 		Action: "move", DestinationBookID: f.bookID, Contacts: []selectedContact{{local.ID, local.ETag}},
 	})
-	assertAccountStatus(t, resp, body, 403, "contact_photo_read_only")
-	if kept, _ := rawContactVCard(t, f.isolationFixture, local.ID); !strings.Contains(kept, "PHOTO") {
+	apiclient.AssertStatus(t, resp, body, 403, "contact_photo_read_only")
+	if kept, _ := rawContactVCard(t, f.syncFixture, local.ID); !strings.Contains(kept, "PHOTO") {
 		t.Fatalf("a refused move lost the photo: %q", kept)
 	}
 	if moved := contactsByName(t, f.davConnectFixture, mine.ID); moved["Pictured"].ID != local.ID {

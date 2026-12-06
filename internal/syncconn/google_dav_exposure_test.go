@@ -1,6 +1,7 @@
-package app_test
+package syncconn_test
 
 import (
+	"github.com/tumbleweedlabs/outpost/internal/testutil/apiclient"
 	"net/http"
 	"slices"
 	"strings"
@@ -11,7 +12,7 @@ import (
 func (f googleContactsWriteFixture) exposeGoogle(t *testing.T, name string, on bool) {
 	t.Helper()
 	resp, body := f.post(t, syncCollectionsPath+"/"+f.collection(t, name).ID+"/dav-exposure", map[string]bool{"dav_exposed": on})
-	assertAccountStatus(t, resp, body, 204, "")
+	apiclient.AssertStatus(t, resp, body, 204, "")
 }
 
 // nativeEvent is a minimal event a native CalDAV client writes.
@@ -44,10 +45,10 @@ func TestGoogleCalendarsOverDAVHTTP(t *testing.T) {
 	f := newGoogleContactsWriteFixture(t)
 	w := f.twoWay
 	personal, team := f.collection(t, "Personal"), f.collection(t, "Team")
-	native := newDAVFixtureClient(t, f.isolationFixture, "")
+	native := newDAVFixtureClient(t, f.syncFixture, "")
 	personalPath := native.home + f.calendar(t, personal.CalendarID).Slug + "/"
 	teamPath := native.home + f.calendar(t, team.CalendarID).Slug + "/"
-	garden := calendarEventMember(t, f.isolationFixture, personal.CalendarID, "Garden day")
+	garden := calendarEventMember(t, f.syncFixture, personal.CalendarID, "Garden day")
 
 	// Hidden until the User opts in.
 	assertDAVHidden(t, native, native.home, personalPath, garden, nativeEvent("probe@native", "Probe", "20270401T120000Z"))
@@ -65,10 +66,10 @@ func TestGoogleCalendarsOverDAVHTTP(t *testing.T) {
 	if insert.Method != http.MethodPost || insert.Body["iCalUID"] != "lunch@native" || insert.Body["summary"] != "Lunch with Ada" {
 		t.Fatalf("the native event was not inserted on Google: %+v", insert)
 	}
-	if event := subscriptionEvents(t, f.isolationFixture)["Lunch with Ada"]; event.CalendarID != personal.CalendarID {
+	if event := subscriptionEvents(t, f.syncFixture)["Lunch with Ada"]; event.CalendarID != personal.CalendarID {
 		t.Fatalf("the native event is missing from the web app: %+v", event)
 	}
-	calendarSearchHits(t, f.isolationFixture, "lunch", 1)
+	calendarSearchHits(t, f.syncFixture, "lunch", 1)
 
 	// A native edit patches Google against the version Outpost read.
 	tag := f.google.get(googlePrimary, "garden")["etag"].(string)
@@ -112,11 +113,11 @@ func TestGoogleCalendarsOverDAVHTTP(t *testing.T) {
 	if del := f.lastWriteTo(t, googleEventPath(googlePrimary, "created1")); del.Method != http.MethodDelete {
 		t.Fatalf("the native delete did not reach Google: %+v", del)
 	}
-	calendarSearchHits(t, f.isolationFixture, "lunch", 0)
+	calendarSearchHits(t, f.syncFixture, "lunch", 0)
 
 	// Apple Calendar changes one occurrence and cancels another by
 	// rewriting the series: each reaches its own Google occurrence.
-	standup := calendarEventMember(t, f.isolationFixture, personal.CalendarID, "Standup")
+	standup := calendarEventMember(t, f.syncFixture, personal.CalendarID, "Standup")
 	resp, raw = native.call(t, http.MethodGet, personalPath+standup, "", nil, 200)
 	series := strings.Replace(raw, "EXDATE;TZID=America/New_York:20270315T090000\r\n",
 		"EXDATE;TZID=America/New_York:20270315T090000\r\nEXDATE;TZID=America/New_York:20270329T090000\r\n", 1)
@@ -138,7 +139,7 @@ func TestGoogleCalendarsOverDAVHTTP(t *testing.T) {
 
 	// Google refuses a native edit of an event someone else organizes: the
 	// edit is kept for review and the native client reads Google's copy back.
-	party := calendarEventMember(t, f.isolationFixture, personal.CalendarID, "Neighbour party")
+	party := calendarEventMember(t, f.syncFixture, personal.CalendarID, "Neighbour party")
 	token := native.sync(t, personalPath, "", "").Token
 	resp, raw = native.call(t, http.MethodGet, personalPath+party, "", nil, 200)
 	f.google.fail(googleFailure{http.StatusForbidden, "forbiddenForNonOrganizer", "Shared properties can only be changed by the organizer of the event."})
@@ -160,7 +161,7 @@ func TestGoogleCalendarsOverDAVHTTP(t *testing.T) {
 
 	// Google's own changes reach the native sync and search: an edited event
 	// arrives with its new version and a removed one goes.
-	calendarSearchHits(t, f.isolationFixture, "neighbour", 1)
+	calendarSearchHits(t, f.syncFixture, "neighbour", 1)
 	token = native.sync(t, personalPath, "", "").Token
 	changed := f.google.get(googlePrimary, "garden")
 	changed["summary"] = "Garden harvest"
@@ -178,11 +179,11 @@ func TestGoogleCalendarsOverDAVHTTP(t *testing.T) {
 		t.Fatalf("the native sync did not report Google's removal: %+v", got)
 	}
 	native.call(t, http.MethodGet, personalPath+party, "", nil, 404)
-	calendarSearchHits(t, f.isolationFixture, "harvest", 1)
-	calendarSearchHits(t, f.isolationFixture, "neighbour", 0)
+	calendarSearchHits(t, f.syncFixture, "harvest", 1)
+	calendarSearchHits(t, f.syncFixture, "neighbour", 0)
 
 	// Google shares Team read-only: native clients may read it, not write.
-	review := calendarEventMember(t, f.isolationFixture, team.CalendarID, "Design review")
+	review := calendarEventMember(t, f.syncFixture, team.CalendarID, "Design review")
 	native.call(t, http.MethodGet, teamPath+review, "", nil, 200)
 	if _, props := native.call(t, "PROPFIND", teamPath, davPrivilegeProps, map[string]string{"Depth": "0"}, 207); strings.Contains(props, "write-content") {
 		t.Fatalf("a read-only Google Calendar offers writes: %s", props)
@@ -284,7 +285,7 @@ func TestGoogleContactsOverDAVHTTP(t *testing.T) {
 	t.Parallel()
 	f := newGoogleContactsWriteFixture(t)
 	w := f.twoWay
-	cards := newCardDAVClient(t, f.isolationFixture, f.aliceCookie, "")
+	cards := newCardDAVClient(t, f.syncFixture, f.AliceCookie, "")
 	book := cards.contacts + listAddressBooks(t, f.davConnectFixture)[f.bookID].Slug + "/"
 	ada := f.contacts(t)["Ada Lovelace"]
 	assertDAVHidden(t, cards.davFixtureClient, cards.contacts, book, ada.ID+".vcf", appleCard(zoeUID, "Probe"))
@@ -491,7 +492,7 @@ func TestGoogleContactsOverDAVHTTP(t *testing.T) {
 
 	// A read-only account refuses native writes and sends nothing.
 	resp, body := f.post(t, connectionsPath+"/"+w.connectionID+"/read-only", map[string]bool{"read_only": true})
-	assertAccountStatus(t, resp, body, 204, "")
+	apiclient.AssertStatus(t, resp, body, 204, "")
 	adaCard = nativeCardsByName(t, cards, book)["Ada Lovelace"]
 	writes := len(f.peopleWrites(""))
 	cards.put(t, adaCard.Href, adaCard.Card, map[string]string{"If-Match": adaCard.ETag}, 403)
@@ -505,10 +506,10 @@ func TestGoogleContactsOverDAVHTTP(t *testing.T) {
 	// Unfollowing with kept copies detaches the book: native clients keep
 	// it, their writes stay in Outpost, and search follows them.
 	resp, body = f.post(t, connectionsPath+"/"+w.connectionID+"/read-only", map[string]bool{"read_only": false})
-	assertAccountStatus(t, resp, body, 204, "")
+	apiclient.AssertStatus(t, resp, body, 204, "")
 	resp, body = f.post(t, syncCollectionsPath+"/"+f.collection(t, googleContactsBook).ID+"/unfollow",
 		map[string]any{"expected_events": 0, "expected_contacts": 3, "keep_copies": true})
-	assertAccountStatus(t, resp, body, 204, "")
+	apiclient.AssertStatus(t, resp, body, 204, "")
 	if got := davChildren(t, cards.davFixtureClient, cards.contacts); !slices.Contains(got, book) {
 		t.Fatalf("the detached book left discovery: %v", got)
 	}

@@ -1,4 +1,4 @@
-package app_test
+package syncconn_test
 
 import (
 	"crypto/rand"
@@ -16,6 +16,7 @@ import (
 	"github.com/tumbleweedlabs/outpost/internal/httpapi"
 	"github.com/tumbleweedlabs/outpost/internal/providersync"
 	"github.com/tumbleweedlabs/outpost/internal/testutil"
+	"github.com/tumbleweedlabs/outpost/internal/testutil/apiclient"
 )
 
 const (
@@ -37,7 +38,7 @@ func newGoogleFixture(t *testing.T, opts ...testutil.Option) googleFixture {
 	google := newGoogleProvider()
 	server, _, network := testFeed(t, google.ServeHTTP)
 	f := googleFixture{
-		davConnectFixture: davConnectFixture{isolationFixture: newIsolationFixture(t, append([]testutil.Option{network}, opts...)...), server: server},
+		davConnectFixture: davConnectFixture{syncFixture: newSyncFixture(t, append([]testutil.Option{network}, opts...)...), server: server},
 		google:            google,
 		oauth:             &oauthFixture{},
 		network:           network,
@@ -59,10 +60,10 @@ func (f googleFixture) appRequest() map[string]any {
 
 func (f googleFixture) createApp(t *testing.T) httpapi.SyncOAuthApplication {
 	t.Helper()
-	stepUpAccount(t, f.ti, f.adminCookie, isolationPassword)
-	resp, body := doJSONReq(t, f.ti, http.MethodPost, "/api/v1/admin/sync/oauth-applications", f.appRequest(), f.adminCookie, sameOriginHeaders(f.ti))
-	assertAccountStatus(t, resp, body, 201, "")
-	return decodeIsolation[httpapi.SyncOAuthApplication](t, body)
+	apiclient.StepUp(t, f.TI, f.AdminCookie, isolationPassword)
+	resp, body := apiclient.DoJSON(t, f.TI, http.MethodPost, "/api/v1/admin/sync/oauth-applications", f.appRequest(), f.AdminCookie, apiclient.SameOriginHeaders(f.TI))
+	apiclient.AssertStatus(t, resp, body, 201, "")
+	return apiclient.Decode[httpapi.SyncOAuthApplication](t, body)
 }
 
 // seed gives Alice a primary calendar with a recurring series and its
@@ -118,8 +119,8 @@ func (f googleFixture) signIn(t *testing.T, connectionID string) url.Values {
 func (f googleFixture) discoverGoogle(t *testing.T, grant string) []httpapi.DiscoveredCalendar {
 	t.Helper()
 	resp, body := f.post(t, connectionsPath+"/google/discover", map[string]string{"oauth_grant_id": grant})
-	assertAccountStatus(t, resp, body, 200, "")
-	return decodeIsolation[struct{ Calendars []httpapi.DiscoveredCalendar }](t, body).Calendars
+	apiclient.AssertStatus(t, resp, body, 200, "")
+	return apiclient.Decode[struct{ Calendars []httpapi.DiscoveredCalendar }](t, body).Calendars
 }
 
 func (f googleFixture) connectGoogle(t *testing.T, calendars []httpapi.DiscoveredCalendar) {
@@ -129,12 +130,12 @@ func (f googleFixture) connectGoogle(t *testing.T, calendars []httpapi.Discovere
 		calendars = f.discoverGoogle(t, grant)
 	}
 	resp, body := f.post(t, connectionsPath+"/google", map[string]any{"oauth_grant_id": grant, "calendars": calendars})
-	awaitSyncJob(t, f.isolationFixture, jobOf(t, resp, body), "succeeded")
+	awaitSyncJob(t, f.syncFixture, jobOf(t, resp, body), "succeeded")
 }
 
 func (f googleFixture) connection(t *testing.T) httpapi.SyncConnectionResource {
 	t.Helper()
-	for _, connection := range listConnections(t, f.isolationFixture, f.aliceCookie) {
+	for _, connection := range listConnections(t, f.syncFixture, f.AliceCookie) {
 		if connection.Kind == "google" {
 			return connection
 		}
@@ -157,7 +158,7 @@ func (f googleFixture) collection(t *testing.T, name string) httpapi.SyncCollect
 func (f googleFixture) syncNow(t *testing.T, status string) {
 	t.Helper()
 	resp, body := f.post(t, connectionsPath+"/"+f.connection(t).ID+"/refresh", nil)
-	awaitSyncJob(t, f.isolationFixture, jobOf(t, resp, body), status)
+	awaitSyncJob(t, f.syncFixture, jobOf(t, resp, body), status)
 }
 
 func (f googleFixture) refreshes(t *testing.T) int {
@@ -189,7 +190,7 @@ func (f googleFixture) assertReadOnlyGoogle(t *testing.T) {
 func (f googleFixture) googleItems(t *testing.T, collectionID string) int {
 	t.Helper()
 	var n int
-	if err := f.ti.DB.Reader().QueryRowContext(t.Context(), `SELECT count(*) FROM google_calendar_items WHERE collection_id = ?`, collectionID).Scan(&n); err != nil {
+	if err := f.TI.DB.Reader().QueryRowContext(t.Context(), `SELECT count(*) FROM google_calendar_items WHERE collection_id = ?`, collectionID).Scan(&n); err != nil {
 		t.Fatal(err)
 	}
 	return n
@@ -198,12 +199,12 @@ func (f googleFixture) googleItems(t *testing.T, collectionID string) int {
 // disconnect checks the Safe Disconnect preview count, then disconnects.
 func (f googleFixture) disconnect(t *testing.T, connectionID string, events int) {
 	t.Helper()
-	resp, body := doJSONReq(t, f.ti, http.MethodGet, connectionsPath+"/"+connectionID+"/disconnect", nil, f.aliceCookie, nil)
-	assertAccountStatus(t, resp, body, 200, "")
-	if got := decodeIsolation[struct{ Events int }](t, body).Events; got != events {
+	resp, body := apiclient.DoJSON(t, f.TI, http.MethodGet, connectionsPath+"/"+connectionID+"/disconnect", nil, f.AliceCookie, nil)
+	apiclient.AssertStatus(t, resp, body, 200, "")
+	if got := apiclient.Decode[struct{ Events int }](t, body).Events; got != events {
 		t.Fatalf("disconnect preview counted %d events, want %d", got, events)
 	}
-	feedDisconnect(t, f.isolationFixture, connectionID, events, true, 204)
+	feedDisconnect(t, f.syncFixture, connectionID, events, true, 204)
 }
 
 func assertICal(t *testing.T, name, ical string, lines ...string) {
@@ -232,7 +233,7 @@ func TestGoogleCalendarConnectionLifecycleHTTP(t *testing.T) {
 		t.Fatalf("discovery should list the two live calendars: %+v", discovered)
 	}
 	resp, body := f.post(t, connectionsPath+"/google", map[string]any{"oauth_grant_id": grant, "calendars": discovered})
-	awaitSyncJob(t, f.isolationFixture, jobOf(t, resp, body), "succeeded")
+	awaitSyncJob(t, f.syncFixture, jobOf(t, resp, body), "succeeded")
 
 	connection := f.connection(t)
 	if connection.State != "ready" || connection.Provider != "google" || connection.AuthKind != "oauth" ||
@@ -248,7 +249,7 @@ func TestGoogleCalendarConnectionLifecycleHTTP(t *testing.T) {
 		t.Fatalf("mirror Calendar should be read-only and linked: %+v", cal)
 	}
 
-	events := subscriptionEvents(t, f.isolationFixture)
+	events := subscriptionEvents(t, f.syncFixture)
 	standup, garden, party := events["Standup"], events["Garden day"], events["Neighbour party"]
 	if len(events) != 5 || standup.CalendarID != cal.ID || garden.ID == "" || party.ID == "" ||
 		events["Sprint retro"].CalendarID != team.CalendarID || events["Design review"].ID == "" {
@@ -278,21 +279,21 @@ func TestGoogleCalendarConnectionLifecycleHTTP(t *testing.T) {
 	if strings.Contains(partyDoc, "RECURRENCE-ID") {
 		t.Fatalf("a lone instance should not reference a missing series: %s", partyDoc)
 	}
-	if hit := calendarSearchHits(t, f.isolationFixture, "gloves", 1)[0]; hit.ID != garden.ID {
+	if hit := calendarSearchHits(t, f.syncFixture, "gloves", 1)[0]; hit.ID != garden.ID {
 		t.Fatalf("search did not find the imported event: %+v", hit)
 	}
-	calendarSearchHits(t, f.isolationFixture, "review", 1)
-	headers := sameOriginHeaders(f.ti)
+	calendarSearchHits(t, f.syncFixture, "review", 1)
+	headers := apiclient.SameOriginHeaders(f.TI)
 	headers["If-Match"] = garden.ETag
-	resp, body = doJSONReq(t, f.ti, http.MethodPatch, calendarEventsPath+"/"+garden.ID, map[string]string{"summary": "Local edit"}, f.aliceCookie, headers)
-	assertAccountStatus(t, resp, body, 403, "read_only_calendar")
+	resp, body = apiclient.DoJSON(t, f.TI, http.MethodPatch, calendarEventsPath+"/"+garden.ID, map[string]string{"summary": "Local edit"}, f.AliceCookie, headers)
+	apiclient.AssertStatus(t, resp, body, 403, "read_only_calendar")
 	// A read-only sign-in keeps every Calendar read-only: the account cannot
 	// be switched to writable, a Calendar switch leaves it read-only, and no
 	// outbound change is queued.
-	resp, body = doJSONReq(t, f.ti, http.MethodPost, connectionsPath+"/"+connection.ID+"/read-only", map[string]bool{"read_only": false}, f.aliceCookie, sameOriginHeaders(f.ti))
-	assertAccountStatus(t, resp, body, 409, "read_only_provider")
-	resp, body = doJSONReq(t, f.ti, http.MethodPost, syncCollectionsPath+"/"+personal.ID+"/read-only", map[string]bool{"read_only": false}, f.aliceCookie, sameOriginHeaders(f.ti))
-	assertAccountStatus(t, resp, body, 204, "")
+	resp, body = apiclient.DoJSON(t, f.TI, http.MethodPost, connectionsPath+"/"+connection.ID+"/read-only", map[string]bool{"read_only": false}, f.AliceCookie, apiclient.SameOriginHeaders(f.TI))
+	apiclient.AssertStatus(t, resp, body, 409, "read_only_provider")
+	resp, body = apiclient.DoJSON(t, f.TI, http.MethodPost, syncCollectionsPath+"/"+personal.ID+"/read-only", map[string]bool{"read_only": false}, f.AliceCookie, apiclient.SameOriginHeaders(f.TI))
+	apiclient.AssertStatus(t, resp, body, 204, "")
 	if connection := f.connection(t); !connection.ReadOnly || connection.PendingChanges != 0 || connection.FailedChanges != 0 || connection.Conflicts != 0 {
 		t.Fatalf("a read-only Google sign-in should allow no outbound changes: %+v", connection)
 	}
@@ -300,7 +301,7 @@ func TestGoogleCalendarConnectionLifecycleHTTP(t *testing.T) {
 		t.Fatalf("a Google Calendar should not be writable without write access: %+v", personal)
 	}
 	var pushes int
-	if err := f.ti.DB.Reader().QueryRowContext(t.Context(), `SELECT count(*) FROM dav_pushes WHERE connection_id = ?`, connection.ID).Scan(&pushes); err != nil {
+	if err := f.TI.DB.Reader().QueryRowContext(t.Context(), `SELECT count(*) FROM dav_pushes WHERE connection_id = ?`, connection.ID).Scan(&pushes); err != nil {
 		t.Fatal(err)
 	}
 	if pushes != 0 {
@@ -321,7 +322,7 @@ func TestGoogleCalendarConnectionLifecycleHTTP(t *testing.T) {
 		"originalStartTime": map[string]any{"dateTime": "2027-03-22T09:00:00-04:00", "timeZone": "America/New_York"},
 	})
 	f.syncNow(t, "succeeded")
-	events = subscriptionEvents(t, f.isolationFixture)
+	events = subscriptionEvents(t, f.syncFixture)
 	if events["Garden party"].ID != garden.ID || events["Weekend trip"].ID == "" || events["Design review"].ID != "" ||
 		events["Standup"].ID != standup.ID || events["Standup"].ETag == standup.ETag || len(events) != 5 {
 		t.Fatalf("incremental sync did not mirror the changes: %+v", events)
@@ -333,8 +334,8 @@ func TestGoogleCalendarConnectionLifecycleHTTP(t *testing.T) {
 			t.Fatalf("incremental sync did not use the sync token: %+v", req)
 		}
 	}
-	calendarSearchHits(t, f.isolationFixture, "review", 0)
-	calendarSearchHits(t, f.isolationFixture, "trip", 1)
+	calendarSearchHits(t, f.syncFixture, "review", 0)
+	calendarSearchHits(t, f.syncFixture, "trip", 1)
 
 	// Deleting a series removes it with its exceptions; a cancelled lone
 	// invitation removes that event.
@@ -344,7 +345,7 @@ func TestGoogleCalendarConnectionLifecycleHTTP(t *testing.T) {
 		"originalStartTime": map[string]any{"dateTime": "2027-03-20T18:00:00-04:00"},
 	})
 	f.syncNow(t, "succeeded")
-	events = subscriptionEvents(t, f.isolationFixture)
+	events = subscriptionEvents(t, f.syncFixture)
 	if _, found := events["Standup"]; found || len(events) != 3 || events["Neighbour party"].ID != "" {
 		t.Fatalf("deleted series or invitation still mirrored: %+v", events)
 	}
@@ -356,7 +357,7 @@ func TestGoogleCalendarConnectionLifecycleHTTP(t *testing.T) {
 	trip := events["Weekend trip"]
 	f.google.updateCalendar(googlePrimary, map[string]any{"defaultReminders": []map[string]any{{"method": "popup", "minutes": 30}}})
 	f.syncNow(t, "succeeded")
-	if got := subscriptionEvents(t, f.isolationFixture)["Weekend trip"]; got.ID != trip.ID || got.ETag == trip.ETag {
+	if got := subscriptionEvents(t, f.syncFixture)["Weekend trip"]; got.ID != trip.ID || got.ETag == trip.ETag {
 		t.Fatalf("default reminder change was not applied: %+v", got)
 	}
 	assertICal(t, "the trip", f.event(t, trip.ID).ICalendar, "TRIGGER:-PT30M")
@@ -364,10 +365,10 @@ func TestGoogleCalendarConnectionLifecycleHTTP(t *testing.T) {
 	// An expired sync token falls back to a full listing that keeps
 	// identities and versions.
 	before = len(f.eventsRequests(googlePrimary))
-	prior := subscriptionEvents(t, f.isolationFixture)
+	prior := subscriptionEvents(t, f.syncFixture)
 	f.google.expireTokens()
 	f.syncNow(t, "succeeded")
-	after := subscriptionEvents(t, f.isolationFixture)
+	after := subscriptionEvents(t, f.syncFixture)
 	for name, event := range prior {
 		if after[name].ID != event.ID || after[name].ETag != event.ETag {
 			t.Fatalf("cursor expiry changed %s: %+v -> %+v", name, event, after[name])
@@ -386,12 +387,12 @@ func TestGoogleCalendarConnectionLifecycleHTTP(t *testing.T) {
 	retro := after["Sprint retro"]
 	f.google.remove(googleTeam, "retro")
 	f.syncNow(t, "succeeded")
-	if guarded := f.collection(t, "Team"); guarded.State != "empty_guard" || subscriptionEvents(t, f.isolationFixture)["Sprint retro"].ID != retro.ID {
+	if guarded := f.collection(t, "Team"); guarded.State != "empty_guard" || subscriptionEvents(t, f.syncFixture)["Sprint retro"].ID != retro.ID {
 		t.Fatalf("an empty response removed events: %+v", guarded)
 	}
 	resp, body = f.post(t, syncCollectionsPath+"/"+team.ID+"/allow-empty", nil)
-	awaitSyncJob(t, f.isolationFixture, jobOf(t, resp, body), "succeeded")
-	if state := f.collection(t, "Team").State; state != "" || subscriptionEvents(t, f.isolationFixture)["Sprint retro"].ID != "" {
+	awaitSyncJob(t, f.syncFixture, jobOf(t, resp, body), "succeeded")
+	if state := f.collection(t, "Team").State; state != "" || subscriptionEvents(t, f.syncFixture)["Sprint retro"].ID != "" {
 		t.Fatalf("confirmed empty Calendar kept its events: %q", state)
 	}
 
@@ -402,32 +403,32 @@ func TestGoogleCalendarConnectionLifecycleHTTP(t *testing.T) {
 		t.Fatal("the team event was not stored")
 	}
 	resp, body = f.post(t, syncCollectionsPath+"/"+team.ID+"/unfollow", map[string]any{"expected_events": 1})
-	assertAccountStatus(t, resp, body, 204, "")
-	if f.googleItems(t, team.ID) != 0 || subscriptionEvents(t, f.isolationFixture)["Quarter planning"].ID != "" {
+	apiclient.AssertStatus(t, resp, body, 204, "")
+	if f.googleItems(t, team.ID) != 0 || subscriptionEvents(t, f.syncFixture)["Quarter planning"].ID != "" {
 		t.Fatal("unfollowing kept the Google events")
 	}
-	calendarSearchHits(t, f.isolationFixture, "planning", 0)
+	calendarSearchHits(t, f.syncFixture, "planning", 0)
 	resp, body = f.post(t, syncCollectionsPath+"/"+team.ID+"/follow", nil)
-	awaitSyncJob(t, f.isolationFixture, jobOf(t, resp, body), "succeeded")
-	if subscriptionEvents(t, f.isolationFixture)["Quarter planning"].ID == "" {
+	awaitSyncJob(t, f.syncFixture, jobOf(t, resp, body), "succeeded")
+	if subscriptionEvents(t, f.syncFixture)["Quarter planning"].ID == "" {
 		t.Fatal("following again did not list the calendar")
 	}
 
 	// Disconnect can keep local copies, which stay searchable.
 	connection = f.connection(t)
 	f.disconnect(t, connection.ID, 3)
-	kept := subscriptionEvents(t, f.isolationFixture)["Garden party"]
+	kept := subscriptionEvents(t, f.syncFixture)["Garden party"]
 	if kept.ID != garden.ID {
 		t.Fatal("keeping copies lost the event identity")
 	}
-	if hit := calendarSearchHits(t, f.isolationFixture, "garden", 1)[0]; hit.ID != garden.ID {
+	if hit := calendarSearchHits(t, f.syncFixture, "garden", 1)[0]; hit.ID != garden.ID {
 		t.Fatalf("the detached event is not searchable: %+v", hit)
 	}
 	if cal := f.calendar(t, kept.CalendarID); cal.ReadOnly || cal.SyncConnectionID != "" {
 		t.Fatalf("detached Calendar still looks synced: %+v", cal)
 	}
 	var stored int
-	if err := f.ti.DB.Reader().QueryRowContext(t.Context(), `SELECT count(*) FROM google_calendar_items`).Scan(&stored); err != nil {
+	if err := f.TI.DB.Reader().QueryRowContext(t.Context(), `SELECT count(*) FROM google_calendar_items`).Scan(&stored); err != nil {
 		t.Fatal(err)
 	}
 	if stored != 0 {
@@ -435,9 +436,9 @@ func TestGoogleCalendarConnectionLifecycleHTTP(t *testing.T) {
 	}
 
 	// Every mirrored change went through the shared Workspace change log.
-	resp, body = doJSONReq(t, f.ti, http.MethodGet, "/api/v1/sync/changes?pillars=calendar&limit=200", nil, f.aliceCookie, nil)
-	assertAccountStatus(t, resp, body, 200, "")
-	deltas := decodeIsolation[httpapi.SyncChangesResponseBody](t, body)
+	resp, body = apiclient.DoJSON(t, f.TI, http.MethodGet, "/api/v1/sync/changes?pillars=calendar&limit=200", nil, f.AliceCookie, nil)
+	apiclient.AssertStatus(t, resp, body, 200, "")
+	deltas := apiclient.Decode[httpapi.SyncChangesResponseBody](t, body)
 	for _, item := range []struct{ id, op string }{
 		{garden.ID, "upsert"}, {standup.ID, "delete"}, {party.ID, "delete"}, {retro.ID, "delete"}, {events["Design review"].ID, ""},
 		{cal.ID, "upsert"}, {connection.ID, "delete"},
@@ -464,23 +465,23 @@ func TestGoogleCalendarOAuthHTTP(t *testing.T) {
 		t.Fatal("the application listing exposed the client secret")
 	}
 	var sealed string
-	if err := f.ti.DB.Reader().QueryRowContext(t.Context(), `SELECT client_secret_cipher FROM sync_oauth_applications`).Scan(&sealed); err != nil {
+	if err := f.TI.DB.Reader().QueryRowContext(t.Context(), `SELECT client_secret_cipher FROM sync_oauth_applications`).Scan(&sealed); err != nil {
 		t.Fatal(err)
 	}
 	if sealed == "" || strings.Contains(sealed, "client secret") {
 		t.Fatal("the client secret is not sealed")
 	}
 	// The Calendar API address must be a plain base URL.
-	stepUpAccount(t, f.ti, f.adminCookie, isolationPassword)
+	apiclient.StepUp(t, f.TI, f.AdminCookie, isolationPassword)
 	bad := f.appRequest()
 	bad["server_url"] = f.apiURL() + "?alt=json"
-	resp, body := doJSONReq(t, f.ti, http.MethodPost, "/api/v1/admin/sync/oauth-applications", bad, f.adminCookie, sameOriginHeaders(f.ti))
-	assertAccountStatus(t, resp, body, 422, "invalid_server_url")
+	resp, body := apiclient.DoJSON(t, f.TI, http.MethodPost, "/api/v1/admin/sync/oauth-applications", bad, f.AdminCookie, apiclient.SameOriginHeaders(f.TI))
+	apiclient.AssertStatus(t, resp, body, 422, "invalid_server_url")
 
 	// Google returns a refresh token only for offline access with consent.
 	resp, body = f.post(t, "/api/v1/sync/oauth/authorizations", map[string]string{"application_id": f.app.ID})
-	assertAccountStatus(t, resp, body, 201, "")
-	authorization, err := url.Parse(decodeIsolation[struct {
+	apiclient.AssertStatus(t, resp, body, 201, "")
+	authorization, err := url.Parse(apiclient.Decode[struct {
 		AuthorizationURL string `json:"authorization_url"`
 	}](t, body).AuthorizationURL)
 	if err != nil {
@@ -497,8 +498,8 @@ func TestGoogleCalendarOAuthHTTP(t *testing.T) {
 		"/google/discover": {"oauth_grant_id": grant},
 		"/google":          {"oauth_grant_id": grant, "calendars": []map[string]string{}},
 	} {
-		resp, body := doJSONReq(t, f.ti, http.MethodPost, connectionsPath+path, request, f.bobCookie, sameOriginHeaders(f.ti))
-		assertAccountStatus(t, resp, body, 422, "invalid_oauth_grant")
+		resp, body := apiclient.DoJSON(t, f.TI, http.MethodPost, connectionsPath+path, request, f.BobCookie, apiclient.SameOriginHeaders(f.TI))
+		apiclient.AssertStatus(t, resp, body, 422, "invalid_oauth_grant")
 	}
 	// A password account cannot reach Google, and a selection outside the
 	// Calendar API is refused.
@@ -509,25 +510,25 @@ func TestGoogleCalendarOAuthHTTP(t *testing.T) {
 	resp, body = f.post(t, connectionsPath+"/google", map[string]any{
 		"oauth_grant_id": grant, "calendars": []map[string]string{{"href": "https://elsewhere.example.test/calendars/x", "name": "X"}},
 	})
-	assertAccountStatus(t, resp, body, 422, "invalid_calendar_selection")
+	apiclient.AssertStatus(t, resp, body, 422, "invalid_calendar_selection")
 	discovered := f.discoverGoogle(t, grant)
 	resp, body = f.post(t, connectionsPath+"/google", map[string]any{"oauth_grant_id": grant, "calendars": discovered[:1]})
-	awaitSyncJob(t, f.isolationFixture, jobOf(t, resp, body), "succeeded")
+	awaitSyncJob(t, f.syncFixture, jobOf(t, resp, body), "succeeded")
 	resp, body = f.post(t, connectionsPath+"/google/discover", map[string]string{"oauth_grant_id": grant})
-	assertAccountStatus(t, resp, body, 422, "invalid_oauth_grant")
+	apiclient.AssertStatus(t, resp, body, 422, "invalid_oauth_grant")
 
 	connection := f.connection(t)
-	listing := string(mustJSON(t, listConnections(t, f.isolationFixture, f.aliceCookie)))
+	listing := string(mustJSON(t, listConnections(t, f.syncFixture, f.AliceCookie)))
 	var credential string
-	if err := f.ti.DB.Reader().QueryRowContext(t.Context(), `SELECT credential_cipher FROM dav_connections WHERE connection_id = ?`, connection.ID).Scan(&credential); err != nil {
+	if err := f.TI.DB.Reader().QueryRowContext(t.Context(), `SELECT credential_cipher FROM dav_connections WHERE connection_id = ?`, connection.ID).Scan(&credential); err != nil {
 		t.Fatal(err)
 	}
 	for _, secret := range []string{"refresh-token", "access-1-0"} {
-		if strings.Contains(listing, secret) || strings.Contains(credential, secret) || strings.Contains(f.ti.Logs.String(), secret) {
+		if strings.Contains(listing, secret) || strings.Contains(credential, secret) || strings.Contains(f.TI.Logs.String(), secret) {
 			t.Fatalf("the Google token %q leaked", secret)
 		}
 	}
-	garden := subscriptionEvents(t, f.isolationFixture)["Garden day"]
+	garden := subscriptionEvents(t, f.syncFixture)["Garden day"]
 
 	// Google revokes the access token early: Outpost renews it once.
 	f.google.setBearer("rotated elsewhere")
@@ -536,7 +537,7 @@ func TestGoogleCalendarOAuthHTTP(t *testing.T) {
 		t.Fatalf("expected one refresh, got %d", got)
 	}
 	// The access token reaches its expiry: Outpost renews it before use.
-	f.ti.Clock.Advance(2 * time.Hour)
+	f.TI.Clock.Advance(2 * time.Hour)
 	f.syncNow(t, "succeeded")
 	if got := f.refreshes(t); got != 2 {
 		t.Fatalf("an expired access token was not renewed first, refreshes %d", got)
@@ -555,12 +556,12 @@ func TestGoogleCalendarOAuthHTTP(t *testing.T) {
 		t.Fatalf("revoked Google access not surfaced: %+v", connection)
 	}
 	resp, body = f.post(t, connectionsPath+"/"+connection.ID+"/refresh", nil)
-	assertAccountStatus(t, resp, body, 409, "reauthorization_required")
-	if subscriptionEvents(t, f.isolationFixture)["Garden day"].ID != garden.ID {
+	apiclient.AssertStatus(t, resp, body, 409, "reauthorization_required")
+	if subscriptionEvents(t, f.syncFixture)["Garden day"].ID != garden.ID {
 		t.Fatal("losing access removed cached events")
 	}
 	resp, body = f.post(t, connectionsPath+"/"+connection.ID+"/reauthorize", map[string]string{"username": "alice", "password": "guess"})
-	assertAccountStatus(t, resp, body, 409, "reauthorize_with_oauth")
+	apiclient.AssertStatus(t, resp, body, 409, "reauthorize_with_oauth")
 	f.oauth.set(func(o *oauthFixture) { o.refuse = false })
 	// Signing in to another Google account is refused and changes nothing.
 	f.google.updateCalendar(googlePrimary, map[string]any{"primary": false})
@@ -576,9 +577,9 @@ func TestGoogleCalendarOAuthHTTP(t *testing.T) {
 	if got := f.signIn(t, connection.ID).Get("reauthorized"); got != connection.ID {
 		t.Fatalf("reauthorization redirect named %q", got)
 	}
-	awaitSyncJob(t, f.isolationFixture, f.connectionJob(t, connection.ID), "succeeded")
+	awaitSyncJob(t, f.syncFixture, f.connectionJob(t, connection.ID), "succeeded")
 	if connection = f.connection(t); connection.State != "ready" || connection.AccountLabel != googlePrimary ||
-		subscriptionEvents(t, f.isolationFixture)["Garden day"].ID != garden.ID {
+		subscriptionEvents(t, f.syncFixture)["Garden day"].ID != garden.ID {
 		t.Fatalf("reauthorization did not resume sync: %+v", connection)
 	}
 	f.assertReadOnlyGoogle(t)
@@ -592,7 +593,7 @@ func TestGoogleCalendarDisconnectFencesHTTP(t *testing.T) {
 	f.seed()
 	f.connectGoogle(t, nil)
 	connection := f.connection(t)
-	garden := subscriptionEvents(t, f.isolationFixture)["Garden day"]
+	garden := subscriptionEvents(t, f.syncFixture)["Garden day"]
 
 	arrived, release := f.google.holdEvents()
 	defer release()
@@ -609,12 +610,12 @@ func TestGoogleCalendarDisconnectFencesHTTP(t *testing.T) {
 	})
 	f.disconnect(t, connection.ID, 5)
 	release()
-	awaitSyncJob(t, f.isolationFixture, job, "succeeded")
-	if current := subscriptionEvents(t, f.isolationFixture)["Garden day"]; current.ID != garden.ID || current.ETag != garden.ETag {
+	awaitSyncJob(t, f.syncFixture, job, "succeeded")
+	if current := subscriptionEvents(t, f.syncFixture)["Garden day"]; current.ID != garden.ID || current.ETag != garden.ETag {
 		t.Fatalf("a late Google response altered a detached event: %+v", current)
 	}
 	var stored int
-	if err := f.ti.DB.Reader().QueryRowContext(t.Context(), `SELECT count(*) FROM google_calendar_items`).Scan(&stored); err != nil {
+	if err := f.TI.DB.Reader().QueryRowContext(t.Context(), `SELECT count(*) FROM google_calendar_items`).Scan(&stored); err != nil {
 		t.Fatal(err)
 	}
 	if stored != 0 {
@@ -636,10 +637,10 @@ func TestGoogleCalendarMasterKeyRecoveryHTTP(t *testing.T) {
 	f := newGoogleFixture(t, testutil.WithEnv(map[string]string{"OUTPOST_MASTER_KEY": keys[0]}))
 	f.seed()
 	f.connectGoogle(t, nil)
-	garden := subscriptionEvents(t, f.isolationFixture)["Garden day"]
+	garden := subscriptionEvents(t, f.syncFixture)["Garden day"]
 
-	dataDir := f.ti.DataDir
-	if err := f.ti.Instance.Close(); err != nil {
+	dataDir := f.TI.DataDir
+	if err := f.TI.Instance.Close(); err != nil {
 		t.Fatal(err)
 	}
 	store, err := db.Open(t.Context(), db.OpenOptions{DataDir: dataDir})
@@ -656,40 +657,40 @@ func TestGoogleCalendarMasterKeyRecoveryHTTP(t *testing.T) {
 	if err != nil || result.SyncOAuthClientSecrets != 1 {
 		t.Fatalf("ResetUnreadableOffline: %+v %v", result, err)
 	}
-	f.ti = testutil.NewTestInstance(t, f.network, testutil.WithDataDir(dataDir), testutil.WithEnv(map[string]string{"OUTPOST_MASTER_KEY": keys[1]}))
-	f.aliceCookie = loginAccount(t, f.ti, "alice", isolationPassword)
-	f.bobCookie = loginAccount(t, f.ti, "bob", isolationPassword)
-	f.adminCookie = loginAccount(t, f.ti, "admin", isolationPassword)
+	f.TI = testutil.NewTestInstance(t, f.network, testutil.WithDataDir(dataDir), testutil.WithEnv(map[string]string{"OUTPOST_MASTER_KEY": keys[1]}))
+	f.AliceCookie = apiclient.Login(t, f.TI, "alice", isolationPassword)
+	f.BobCookie = apiclient.Login(t, f.TI, "bob", isolationPassword)
+	f.AdminCookie = apiclient.Login(t, f.TI, "admin", isolationPassword)
 
 	connection := f.connection(t)
 	if connection.State != "reauthorization_required" || connection.Refreshable {
 		t.Fatalf("recovery did not ask for reauthorization: %+v", connection)
 	}
-	if subscriptionEvents(t, f.isolationFixture)["Garden day"].ID != garden.ID {
+	if subscriptionEvents(t, f.syncFixture)["Garden day"].ID != garden.ID {
 		t.Fatal("recovery removed mirrored events")
 	}
 	resp, body := f.post(t, connectionsPath+"/"+connection.ID+"/refresh", nil)
-	assertAccountStatus(t, resp, body, 409, "reauthorization_required")
+	apiclient.AssertStatus(t, resp, body, 409, "reauthorization_required")
 
 	// The Admin enters the application secret again; Alice signs in again.
-	stepUpAccount(t, f.ti, f.adminCookie, isolationPassword)
-	resp, body = doJSONReq(t, f.ti, http.MethodGet, "/api/v1/admin/sync/oauth-applications", nil, f.adminCookie, nil)
-	assertAccountStatus(t, resp, body, 200, "")
-	apps := decodeIsolation[struct {
+	apiclient.StepUp(t, f.TI, f.AdminCookie, isolationPassword)
+	resp, body = apiclient.DoJSON(t, f.TI, http.MethodGet, "/api/v1/admin/sync/oauth-applications", nil, f.AdminCookie, nil)
+	apiclient.AssertStatus(t, resp, body, 200, "")
+	apps := apiclient.Decode[struct {
 		Items []httpapi.SyncOAuthApplication
 	}](t, body).Items
 	if len(apps) != 1 || apps[0].ClientSecretSet {
 		t.Fatalf("recovery kept an unreadable client secret: %+v", apps)
 	}
-	headers := sameOriginHeaders(f.ti)
+	headers := apiclient.SameOriginHeaders(f.TI)
 	headers["If-Match"] = apps[0].ETag
-	resp, body = doJSONReq(t, f.ti, http.MethodPut, "/api/v1/admin/sync/oauth-applications/"+apps[0].ID, f.appRequest(), f.adminCookie, headers)
-	assertAccountStatus(t, resp, body, 200, "")
+	resp, body = apiclient.DoJSON(t, f.TI, http.MethodPut, "/api/v1/admin/sync/oauth-applications/"+apps[0].ID, f.appRequest(), f.AdminCookie, headers)
+	apiclient.AssertStatus(t, resp, body, 200, "")
 	if got := f.signIn(t, connection.ID).Get("reauthorized"); got != connection.ID {
 		t.Fatalf("reauthorization redirect named %q", got)
 	}
-	awaitSyncJob(t, f.isolationFixture, f.connectionJob(t, connection.ID), "succeeded")
-	if connection = f.connection(t); connection.State != "ready" || subscriptionEvents(t, f.isolationFixture)["Garden day"].ID != garden.ID {
+	awaitSyncJob(t, f.syncFixture, f.connectionJob(t, connection.ID), "succeeded")
+	if connection = f.connection(t); connection.State != "ready" || subscriptionEvents(t, f.syncFixture)["Garden day"].ID != garden.ID {
 		t.Fatalf("reauthorization after recovery did not resume: %+v", connection)
 	}
 }

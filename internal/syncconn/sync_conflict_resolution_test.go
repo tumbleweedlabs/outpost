@@ -1,4 +1,4 @@
-package app_test
+package syncconn_test
 
 import (
 	"net/http"
@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/tumbleweedlabs/outpost/internal/httpapi"
+	"github.com/tumbleweedlabs/outpost/internal/testutil/apiclient"
 )
 
 // raceProvider changes a provider member the next time Outpost writes to it,
@@ -72,7 +73,7 @@ func findChange(changes []httpapi.SyncConflictChange, field string) (httpapi.Syn
 func TestSyncConflictOverwriteHTTP(t *testing.T) {
 	t.Parallel()
 	f := newTwoWayFixture(t)
-	garden := subscriptionEvents(t, f.isolationFixture)["Garden day"]
+	garden := subscriptionEvents(t, f.syncFixture)["Garden day"]
 	raced := f.raceEdit(t, garden, "garden.ics", "Local garden", "Garden moved by phone", "20270315")
 
 	// The drawer shows only the fields that differ.
@@ -127,12 +128,12 @@ func TestSyncConflictOverwriteHTTP(t *testing.T) {
 	if got, _ := f.provider.object("home", "garden.ics"); !strings.Contains(got.data, "SUMMARY:Local garden\r\n") {
 		t.Fatalf("the provider does not have the local edit:\n%s", got.data)
 	}
-	live := subscriptionEvents(t, f.isolationFixture)
+	live := subscriptionEvents(t, f.syncFixture)
 	if live["Local garden"].ID != garden.ID || len(f.conflicts(t)) != 0 {
 		t.Fatalf("the overwrite did not make the edit live: %+v", live)
 	}
 	f.syncNow(t, "succeeded")
-	if after := subscriptionEvents(t, f.isolationFixture); after["Local garden"].ETag != live["Local garden"].ETag || len(f.conflicts(t)) != 0 {
+	if after := subscriptionEvents(t, f.syncFixture); after["Local garden"].ETag != live["Local garden"].ETag || len(f.conflicts(t)) != 0 {
 		t.Fatalf("the next sync changed the overwritten event: %+v", after)
 	}
 
@@ -152,13 +153,13 @@ func TestSyncConflictOverwriteHTTP(t *testing.T) {
 		t.Fatalf("expected one new conflict: %+v", repeated)
 	}
 	assertContains(t, f.conflict(t, repeated[0].ID).LocalICalendar, "SUMMARY:Garden lunch")
-	if subscriptionEvents(t, f.isolationFixture)["Garden by tablet"].ID != garden.ID {
+	if subscriptionEvents(t, f.syncFixture)["Garden by tablet"].ID != garden.ID {
 		t.Fatal("the provider copy should be live after the repeated conflict")
 	}
 
 	// Another change to the event is still waiting to be sent.
 	f.provider.failNext("garden.ics", http.StatusServiceUnavailable)
-	f.edit(t, subscriptionEvents(t, f.isolationFixture)["Garden by tablet"], map[string]string{"summary": "Garden pending"})
+	f.edit(t, subscriptionEvents(t, f.syncFixture)["Garden by tablet"], map[string]string{"summary": "Garden pending"})
 	f.awaitIdle(t)
 	if connection := f.connection(t); connection.FailedChanges != 1 {
 		t.Fatalf("the failed upload is not waiting: %+v", connection)
@@ -176,10 +177,10 @@ func TestSyncConflictOverwriteHTTP(t *testing.T) {
 		{connectionsPath + "/" + f.connectionID + "/conflicts/keep-remote", map[string]string{"through_id": pending.ID}},
 		{connectionsPath + "/" + f.connectionID + "/conflict-policy", map[string]string{"conflict_policy": "remote_wins"}},
 	} {
-		headers := sameOriginHeaders(f.ti)
+		headers := apiclient.SameOriginHeaders(f.TI)
 		headers["If-Match"] = pending.ETag
-		resp, body := doJSONReq(t, f.ti, http.MethodPost, probe.path, probe.body, f.bobCookie, headers)
-		assertAccountStatus(t, resp, body, 404, "not_found")
+		resp, body := apiclient.DoJSON(t, f.TI, http.MethodPost, probe.path, probe.body, f.BobCookie, headers)
+		apiclient.AssertStatus(t, resp, body, 404, "not_found")
 	}
 	if got := f.conflicts(t); len(got) != 1 || got[0].ID != pending.ID || f.connection(t).ConflictPolicy != "review" {
 		t.Fatalf("another User changed the conflicts: %+v", got)
@@ -195,7 +196,7 @@ func TestSyncConflictDuplicateAndBulkHTTP(t *testing.T) {
 	f.provider.put("home", "trip.ics", providerEvent("trip@provider", "Weekend trip", "20270401"))
 	f.provider.put("home", "book.ics", providerEvent("book@provider", "Book club", "20270402"))
 	f.syncNow(t, "succeeded")
-	events := subscriptionEvents(t, f.isolationFixture)
+	events := subscriptionEvents(t, f.syncFixture)
 
 	// The provider refuses an edit outright; the copy goes to the same
 	// Calendar under a new UID and uploads like any new event.
@@ -208,16 +209,16 @@ func TestSyncConflictDuplicateAndBulkHTTP(t *testing.T) {
 	}
 	duplicate := func(conflictID, key string, body any, status int, code string) httpapi.CalendarEventDocument {
 		t.Helper()
-		headers := sameOriginHeaders(f.ti)
+		headers := apiclient.SameOriginHeaders(f.TI)
 		if key != "" {
 			headers["Idempotency-Key"] = key
 		}
-		resp, raw := doJSONReq(t, f.ti, http.MethodPost, syncConflictsPath+"/"+conflictID+"/duplicate", body, f.aliceCookie, headers)
-		assertAccountStatus(t, resp, raw, status, code)
+		resp, raw := apiclient.DoJSON(t, f.TI, http.MethodPost, syncConflictsPath+"/"+conflictID+"/duplicate", body, f.AliceCookie, headers)
+		apiclient.AssertStatus(t, resp, raw, status, code)
 		if status != 201 {
 			return httpapi.CalendarEventDocument{}
 		}
-		return decodeIsolation[httpapi.CalendarEventDocument](t, raw)
+		return apiclient.Decode[httpapi.CalendarEventDocument](t, raw)
 	}
 	const key = "0193b4c0-0196-7000-8000-000000000196"
 	copied := duplicate(refused[0].ID, key, nil, 201, "")
@@ -230,13 +231,13 @@ func TestSyncConflictDuplicateAndBulkHTTP(t *testing.T) {
 	}
 	f.awaitIdle(t)
 	assertWrite(t, f.lastWrite(t, copied.ID+".ics"), http.MethodPut, "", "*", 201)
-	live := subscriptionEvents(t, f.isolationFixture)
+	live := subscriptionEvents(t, f.syncFixture)
 	if live["Garden day"].ID != events["Garden day"].ID || live["Garden picnic"].ID != copied.ID || len(f.conflicts(t)) != 0 {
 		t.Fatalf("the copy should sit next to the provider copy: %+v", live)
 	}
 
 	// A copy can go to a local Calendar instead.
-	personal := createCalendarHTTP(t, f.isolationFixture)
+	personal := createCalendarHTTP(t, f.syncFixture)
 	dentist := f.raceEdit(t, events["Dentist visit"], "dentist.ics", "Dentist moved", "Dentist by phone", "20270321")
 	writes := len(f.provider.written())
 	moved := duplicate(dentist.ID, "", map[string]string{"target_id": personal.ID}, 201, "")
@@ -274,7 +275,7 @@ func TestSyncConflictDuplicateAndBulkHTTP(t *testing.T) {
 	bulk := connectionsPath + "/" + f.connectionID + "/conflicts/keep-remote"
 	f.change(t, http.MethodPost, bulk, "", map[string]string{"through_id": "nope"}, 422, "invalid_sync_conflict")
 	writes = len(f.provider.written())
-	resolved := decodeIsolation[struct {
+	resolved := apiclient.Decode[struct {
 		Resolved int `json:"resolved"`
 	}](t, f.change(t, http.MethodPost, bulk, "", map[string]string{"through_id": seen[len(seen)-1].ID}, 200, ""))
 	left := f.conflicts(t)
@@ -284,7 +285,7 @@ func TestSyncConflictDuplicateAndBulkHTTP(t *testing.T) {
 	if len(f.provider.written()) != writes {
 		t.Fatal("bulk Keep remote wrote to the provider")
 	}
-	if got := subscriptionEvents(t, f.isolationFixture); got["Book club moved"].ID != events["Book club"].ID || got["Trip by phone"].ID != events["Weekend trip"].ID {
+	if got := subscriptionEvents(t, f.syncFixture); got["Book club moved"].ID != events["Book club"].ID || got["Trip by phone"].ID != events["Weekend trip"].ID {
 		t.Fatalf("bulk Keep remote changed the live events: %+v", got)
 	}
 }
@@ -299,7 +300,7 @@ func TestSyncConflictPoliciesHTTP(t *testing.T) {
 	if got := f.connection(t).ConflictPolicy; got != "review" {
 		t.Fatalf("default conflict policy = %q", got)
 	}
-	events := subscriptionEvents(t, f.isolationFixture)
+	events := subscriptionEvents(t, f.syncFixture)
 
 	f.setConflictPolicy(t, "remote_wins")
 	f.raceProvider("garden.ics", func() {
@@ -307,7 +308,7 @@ func TestSyncConflictPoliciesHTTP(t *testing.T) {
 	})
 	f.edit(t, events["Garden day"], map[string]string{"summary": "Garden mine"})
 	f.awaitIdle(t)
-	if live := subscriptionEvents(t, f.isolationFixture); live["Garden by phone"].ID != events["Garden day"].ID || len(f.conflicts(t)) != 0 {
+	if live := subscriptionEvents(t, f.syncFixture); live["Garden by phone"].ID != events["Garden day"].ID || len(f.conflicts(t)) != 0 {
 		t.Fatalf("remote wins should keep the provider copy silently: %+v %+v", live, f.conflicts(t))
 	}
 
@@ -319,7 +320,7 @@ func TestSyncConflictPoliciesHTTP(t *testing.T) {
 		object, _ := f.provider.object("home", "garden.ics")
 		phoneTag = object.etag
 	})
-	f.edit(t, subscriptionEvents(t, f.isolationFixture)["Garden by phone"], map[string]string{"summary": "Garden mine"})
+	f.edit(t, subscriptionEvents(t, f.syncFixture)["Garden by phone"], map[string]string{"summary": "Garden mine"})
 	f.awaitIdle(t)
 	sent := f.writesTo("garden.ics")[gardenWrites:]
 	if len(sent) != 2 || sent[0].Status != 412 {
@@ -329,7 +330,7 @@ func TestSyncConflictPoliciesHTTP(t *testing.T) {
 	if got, _ := f.provider.object("home", "garden.ics"); !strings.Contains(got.data, "SUMMARY:Garden mine\r\n") || len(f.conflicts(t)) != 0 {
 		t.Fatalf("local wins did not overwrite the provider: %s", got.data)
 	}
-	if live := subscriptionEvents(t, f.isolationFixture); live["Garden mine"].ID != events["Garden day"].ID {
+	if live := subscriptionEvents(t, f.syncFixture); live["Garden mine"].ID != events["Garden day"].ID {
 		t.Fatalf("the local edit should stay live: %+v", live)
 	}
 
@@ -341,7 +342,7 @@ func TestSyncConflictPoliciesHTTP(t *testing.T) {
 			f.provider.put("home", "garden.ics", providerEvent("garden@provider", "Garden round", "20270317"))
 		}
 	})
-	f.edit(t, subscriptionEvents(t, f.isolationFixture)["Garden mine"], map[string]string{"summary": "Garden final"})
+	f.edit(t, subscriptionEvents(t, f.syncFixture)["Garden mine"], map[string]string{"summary": "Garden final"})
 	f.awaitIdle(t)
 	f.provider.onWrite(nil)
 	if sent := f.writesTo("garden.ics")[gardenWrites:]; len(sent) != 4 || slices.ContainsFunc(sent, func(w davProviderWrite) bool { return w.Status != 412 }) {
@@ -366,7 +367,7 @@ func TestSyncConflictPoliciesHTTP(t *testing.T) {
 	f.provider.put("home", "walk.ics", providerEvent("walk@provider", "Morning walk", "20270320"))
 	f.syncNow(t, "succeeded")
 	f.provider.failNext("walk.ics", http.StatusServiceUnavailable)
-	f.edit(t, subscriptionEvents(t, f.isolationFixture)["Morning walk"], map[string]string{"summary": "Walk mine"})
+	f.edit(t, subscriptionEvents(t, f.syncFixture)["Morning walk"], map[string]string{"summary": "Walk mine"})
 	f.awaitIdle(t)
 	home := f.collection(t, "Home")
 	f.change(t, http.MethodPost, syncCollectionsPath+"/"+home.ID+"/read-only", "", map[string]bool{"read_only": true}, 204, "")

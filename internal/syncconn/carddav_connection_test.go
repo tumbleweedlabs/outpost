@@ -1,4 +1,4 @@
-package app_test
+package syncconn_test
 
 import (
 	"net/http"
@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/tumbleweedlabs/outpost/internal/httpapi"
+	"github.com/tumbleweedlabs/outpost/internal/testutil/apiclient"
 )
 
 const (
@@ -40,8 +41,8 @@ type davDiscovery struct {
 func (f davConnectFixture) discoverAll(t *testing.T, account map[string]any) davDiscovery {
 	t.Helper()
 	resp, body := f.post(t, connectionsPath+"/caldav/discover", account)
-	assertAccountStatus(t, resp, body, 200, "")
-	return decodeIsolation[davDiscovery](t, body)
+	apiclient.AssertStatus(t, resp, body, 200, "")
+	return apiclient.Decode[davDiscovery](t, body)
 }
 
 func (f davConnectFixture) connectAll(t *testing.T, account map[string]any, found davDiscovery) string {
@@ -70,10 +71,10 @@ type listedAddressBook struct {
 
 func listAddressBooks(t *testing.T, f davConnectFixture) map[string]listedAddressBook {
 	t.Helper()
-	resp, body := doJSONReq(t, f.ti, http.MethodGet, addressBooksPath, nil, f.aliceCookie, nil)
-	assertAccountStatus(t, resp, body, 200, "")
+	resp, body := apiclient.DoJSON(t, f.TI, http.MethodGet, addressBooksPath, nil, f.AliceCookie, nil)
+	apiclient.AssertStatus(t, resp, body, 200, "")
 	books := map[string]listedAddressBook{}
-	for _, book := range decodeIsolation[struct{ Items []listedAddressBook }](t, body).Items {
+	for _, book := range apiclient.Decode[struct{ Items []listedAddressBook }](t, body).Items {
 		books[book.ID] = book
 	}
 	return books
@@ -83,7 +84,7 @@ func listAddressBooks(t *testing.T, f davConnectFixture) map[string]listedAddres
 func contactsByName(t *testing.T, f davConnectFixture, bookID string) map[string]bookContact {
 	t.Helper()
 	byName := map[string]bookContact{}
-	for _, contact := range bookContacts(t, f.isolationFixture, bookID, "") {
+	for _, contact := range bookContacts(t, f.syncFixture, bookID, "") {
 		byName[contact.DisplayName] = contact
 	}
 	return byName
@@ -96,22 +97,22 @@ type contactMemberships struct {
 
 func memberships(t *testing.T, f davConnectFixture, contactID string) contactMemberships {
 	t.Helper()
-	resp, body := doJSONReq(t, f.ti, http.MethodGet, contactsPath+"/"+contactID+"/groups", nil, f.aliceCookie, nil)
-	assertAccountStatus(t, resp, body, 200, "")
-	return decodeIsolation[contactMemberships](t, body)
+	resp, body := apiclient.DoJSON(t, f.TI, http.MethodGet, contactsPath+"/"+contactID+"/groups", nil, f.AliceCookie, nil)
+	apiclient.AssertStatus(t, resp, body, 200, "")
+	return apiclient.Decode[contactMemberships](t, body)
 }
 
 func (f davConnectFixture) disconnectAll(t *testing.T, connectionID string, events, people int, keep bool) {
 	t.Helper()
 	resp, body := f.post(t, connectionsPath+"/"+connectionID+"/disconnect",
 		map[string]any{"expected_events": events, "expected_contacts": people, "keep_copies": keep})
-	assertAccountStatus(t, resp, body, 204, "")
+	apiclient.AssertStatus(t, resp, body, 204, "")
 }
 
 func searchIDs(t *testing.T, f davConnectFixture, term string) []string {
 	t.Helper()
 	var found []string
-	for _, hit := range searchContactsHTTP(t, f.isolationFixture, url.Values{"q": {term}}).Items {
+	for _, hit := range searchContactsHTTP(t, f.syncFixture, url.Values{"q": {term}}).Items {
 		found = append(found, hit.ID)
 	}
 	return found
@@ -139,7 +140,7 @@ func TestCardDAVConnectionLifecycleHTTP(t *testing.T) {
 		t.Fatalf("discovery should list the Calendar and both Address Books: %+v", found)
 	}
 	found.AddressBooks = found.AddressBooks[1:]
-	awaitSyncJob(t, f.isolationFixture, f.connectAll(t, f.account(davProviderPassword), found), "succeeded")
+	awaitSyncJob(t, f.syncFixture, f.connectAll(t, f.account(davProviderPassword), found), "succeeded")
 
 	connection := f.connection(t)
 	if connection.State != "ready" || len(connection.Collections) != 3 {
@@ -150,7 +151,7 @@ func TestCardDAVConnectionLifecycleHTTP(t *testing.T) {
 		coworkers.Followed || f.collection(t, "Home").Pillar != "calendar" || !f.collection(t, "Home").Followed {
 		t.Fatalf("only the selected Address Book and Calendar should be followed: %+v", connection.Collections)
 	}
-	if len(subscriptionEvents(t, f.isolationFixture)) != 1 {
+	if len(subscriptionEvents(t, f.syncFixture)) != 1 {
 		t.Fatal("the Calendar was not mirrored alongside the Address Book")
 	}
 	// An Address Book the provider will not let this account change stays a
@@ -169,11 +170,11 @@ func TestCardDAVConnectionLifecycleHTTP(t *testing.T) {
 	if len(listed) != 2 || ada.ID == "" || bob.ID == "" {
 		t.Fatalf("expected Ada and Bob: %+v", listed)
 	}
-	if card, _ := rawContactVCard(t, f.isolationFixture, ada.ID); !strings.Contains(card, "X-PROVIDER-NOTE:keep me") ||
+	if card, _ := rawContactVCard(t, f.syncFixture, ada.ID); !strings.Contains(card, "X-PROVIDER-NOTE:keep me") ||
 		!strings.Contains(card, "CATEGORIES:Friends,Chess") {
 		t.Fatalf("the mirrored card lost provider fields: %q", card)
 	}
-	groups := bookGroups(t, f.isolationFixture, bookID)
+	groups := bookGroups(t, f.syncFixture, bookID)
 	if len(groups) != 1 || groups[0].Name != "Climbers" {
 		t.Fatalf("the group card was not imported: %+v", groups)
 	}
@@ -187,39 +188,39 @@ func TestCardDAVConnectionLifecycleHTTP(t *testing.T) {
 	}
 
 	// The mirror is read-only through every Contact writer.
-	headers := sameOriginHeaders(f.ti)
+	headers := apiclient.SameOriginHeaders(f.TI)
 	headers["If-Match"] = ada.ETag
-	resp, body := doJSONReq(t, f.ti, http.MethodPatch, contactsPath+"/"+ada.ID, map[string]string{"first_name": "Local"}, f.aliceCookie, headers)
-	assertAccountStatus(t, resp, body, 403, "read_only_address_book")
-	resp, body = doJSONReq(t, f.ti, http.MethodDelete, contactsPath+"/"+ada.ID, nil, f.aliceCookie, headers)
-	assertAccountStatus(t, resp, body, 403, "read_only_address_book")
+	resp, body := apiclient.DoJSON(t, f.TI, http.MethodPatch, contactsPath+"/"+ada.ID, map[string]string{"first_name": "Local"}, f.AliceCookie, headers)
+	apiclient.AssertStatus(t, resp, body, 403, "read_only_address_book")
+	resp, body = apiclient.DoJSON(t, f.TI, http.MethodDelete, contactsPath+"/"+ada.ID, nil, f.AliceCookie, headers)
+	apiclient.AssertStatus(t, resp, body, 403, "read_only_address_book")
 	resp, body = f.post(t, addressBooksPath+"/"+bookID+"/contacts", map[string]string{"first_name": "New"})
-	assertAccountStatus(t, resp, body, 403, "read_only_address_book")
+	apiclient.AssertStatus(t, resp, body, 403, "read_only_address_book")
 	resp, body = f.post(t, addressBooksPath+"/"+bookID+"/groups", map[string]any{"name": "Locals"})
-	assertAccountStatus(t, resp, body, 403, "read_only_address_book")
+	apiclient.AssertStatus(t, resp, body, 403, "read_only_address_book")
 	resp, body = f.post(t, addressBooksPath+"/"+bookID+"/contacts/bulk", contactBatch{Action: "delete", Contacts: []selectedContact{{ada.ID, ada.ETag}}})
-	assertAccountStatus(t, resp, body, 403, "read_only_address_book")
-	mine := createAddressBookFor(t, f.isolationFixture, f.aliceCookie, "Mine")
+	apiclient.AssertStatus(t, resp, body, 403, "read_only_address_book")
+	mine := createAddressBookFor(t, f.syncFixture, f.AliceCookie, "Mine")
 	resp, body = f.post(t, addressBooksPath+"/"+mine.ID+"/contacts/bulk", contactBatch{
-		Action: "move", DestinationBookID: bookID, Contacts: []selectedContact{selectContact(t, f.isolationFixture, addressBooksPath+"/"+mine.ID, "Zed")},
+		Action: "move", DestinationBookID: bookID, Contacts: []selectedContact{selectContact(t, f.syncFixture, addressBooksPath+"/"+mine.ID, "Zed")},
 	})
-	assertAccountStatus(t, resp, body, 403, "read_only_address_book")
+	apiclient.AssertStatus(t, resp, body, 403, "read_only_address_book")
 
 	// Copying makes a writable Contact with its own identity.
 	resp, body = f.post(t, addressBooksPath+"/"+bookID+"/contacts/bulk", contactBatch{
 		Action: "copy", DestinationBookID: mine.ID, Contacts: []selectedContact{{ada.ID, ada.ETag}},
 	})
-	assertAccountStatus(t, resp, body, 200, "")
+	apiclient.AssertStatus(t, resp, body, 200, "")
 	copied := contactsByName(t, f, mine.ID)["Ada"]
 	if copied.ID == "" || copied.ID == ada.ID {
 		t.Fatalf("copy did not create a new Contact: %+v", copied)
 	}
-	if card, _ := rawContactVCard(t, f.isolationFixture, copied.ID); !strings.Contains(card, "X-PROVIDER-NOTE:keep me") || strings.Contains(card, adaUID) {
+	if card, _ := rawContactVCard(t, f.syncFixture, copied.ID); !strings.Contains(card, "X-PROVIDER-NOTE:keep me") || strings.Contains(card, adaUID) {
 		t.Fatalf("the copy should keep provider fields and take a new UID: %q", card)
 	}
 	headers["If-Match"] = copied.ETag
-	resp, body = doJSONReq(t, f.ti, http.MethodPatch, contactsPath+"/"+copied.ID, map[string]string{"first_name": "Ada", "last_name": "Copy"}, f.aliceCookie, headers)
-	assertAccountStatus(t, resp, body, 200, "")
+	resp, body = apiclient.DoJSON(t, f.TI, http.MethodPatch, contactsPath+"/"+copied.ID, map[string]string{"first_name": "Ada", "last_name": "Copy"}, f.AliceCookie, headers)
+	apiclient.AssertStatus(t, resp, body, 200, "")
 	if ids := searchIDs(t, f, "ada"); len(ids) != 2 || !slices.Contains(ids, copied.ID) {
 		t.Fatalf("search should find the source and the copy: %v", ids)
 	}
@@ -260,7 +261,7 @@ func TestCardDAVConnectionLifecycleHTTP(t *testing.T) {
 
 	// A followed Address Book that vanishes keeps its cached Contacts.
 	resp, body = f.post(t, syncCollectionsPath+"/"+coworkers.ID+"/follow", nil)
-	awaitSyncJob(t, f.isolationFixture, jobOf(t, resp, body), "succeeded")
+	awaitSyncJob(t, f.syncFixture, jobOf(t, resp, body), "succeeded")
 	coworkers = f.collection(t, "Coworkers")
 	dave := contactsByName(t, f, coworkers.AddressBookID)["Dave"]
 	if dave.ID == "" {
@@ -272,15 +273,15 @@ func TestCardDAVConnectionLifecycleHTTP(t *testing.T) {
 		contactsByName(t, f, coworkers.AddressBookID)["Dave"].ID != dave.ID {
 		t.Fatalf("an unavailable Address Book must keep its cached Contacts: %+v", coworkers)
 	}
-	resp, body = doJSONReq(t, f.ti, http.MethodGet, syncCollectionsPath+"/"+coworkers.ID+"/unfollow", nil, f.aliceCookie, nil)
-	assertAccountStatus(t, resp, body, 200, "")
-	if got := decodeIsolation[struct{ Contacts int }](t, body).Contacts; got != 1 {
+	resp, body = apiclient.DoJSON(t, f.TI, http.MethodGet, syncCollectionsPath+"/"+coworkers.ID+"/unfollow", nil, f.AliceCookie, nil)
+	apiclient.AssertStatus(t, resp, body, 200, "")
+	if got := apiclient.Decode[struct{ Contacts int }](t, body).Contacts; got != 1 {
 		t.Fatalf("cleanup preview counted %d contacts", got)
 	}
 	resp, body = f.post(t, syncCollectionsPath+"/"+coworkers.ID+"/unfollow", map[string]any{"expected_events": 0, "expected_contacts": 0})
-	assertAccountStatus(t, resp, body, 409, "disconnect_count_changed")
+	apiclient.AssertStatus(t, resp, body, 409, "disconnect_count_changed")
 	resp, body = f.post(t, syncCollectionsPath+"/"+coworkers.ID+"/unfollow", map[string]any{"expected_events": 0, "expected_contacts": 1})
-	assertAccountStatus(t, resp, body, 204, "")
+	apiclient.AssertStatus(t, resp, body, 204, "")
 	if _, ok := listAddressBooks(t, f)[coworkers.AddressBookID]; ok || len(f.connection(t).Collections) != 2 || len(searchIDs(t, f, "dave")) != 0 {
 		t.Fatal("cleanup did not remove the unavailable Address Book")
 	}
@@ -298,7 +299,7 @@ func TestCardDAVConnectionLifecycleHTTP(t *testing.T) {
 	}
 	f.provider.put("people", "ada.vcf", providerCard(adaUID, "Ada Lovelace", "X-PROVIDER-NOTE:keep me\r\n"))
 	f.syncNow(t, "succeeded")
-	if state := f.collection(t, "People").State; state != "" || len(contactsByName(t, f, bookID)) != 1 || len(bookGroups(t, f.isolationFixture, bookID)) != 0 {
+	if state := f.collection(t, "People").State; state != "" || len(contactsByName(t, f, bookID)) != 1 || len(bookGroups(t, f.syncFixture, bookID)) != 0 {
 		t.Fatalf("guard did not clear once the Address Book had cards again: %q", state)
 	}
 
@@ -309,19 +310,19 @@ func TestCardDAVConnectionLifecycleHTTP(t *testing.T) {
 		t.Fatalf("a credential failure should keep cached Contacts: %+v", connection)
 	}
 	resp, body = f.post(t, connectionsPath+"/"+connection.ID+"/reauthorize", map[string]string{"username": "alice@provider.test", "password": "rotated password"})
-	awaitSyncJob(t, f.isolationFixture, jobOf(t, resp, body), "succeeded")
+	awaitSyncJob(t, f.syncFixture, jobOf(t, resp, body), "succeeded")
 	if connection = f.connection(t); connection.State != "ready" || contactsByName(t, f, bookID)["Ada Lovelace"].ID != ada.ID {
 		t.Fatalf("reauthorization did not resume sync: %+v", connection)
 	}
 
 	// Safe Disconnect counts Contacts and can keep a writable copy.
-	resp, body = doJSONReq(t, f.ti, http.MethodGet, connectionsPath+"/"+connection.ID+"/disconnect", nil, f.aliceCookie, nil)
-	assertAccountStatus(t, resp, body, 200, "")
-	if got := decodeIsolation[struct{ Events, Contacts int }](t, body); got.Events != 1 || got.Contacts != 1 {
+	resp, body = apiclient.DoJSON(t, f.TI, http.MethodGet, connectionsPath+"/"+connection.ID+"/disconnect", nil, f.AliceCookie, nil)
+	apiclient.AssertStatus(t, resp, body, 200, "")
+	if got := apiclient.Decode[struct{ Events, Contacts int }](t, body); got.Events != 1 || got.Contacts != 1 {
 		t.Fatalf("disconnect preview counted %+v", got)
 	}
 	resp, body = f.post(t, connectionsPath+"/"+connection.ID+"/disconnect", map[string]any{"expected_events": 1, "keep_copies": true})
-	assertAccountStatus(t, resp, body, 409, "disconnect_count_changed")
+	apiclient.AssertStatus(t, resp, body, 409, "disconnect_count_changed")
 	f.disconnectAll(t, connection.ID, 1, 1, true)
 	if book := listAddressBooks(t, f)[bookID]; !book.Writable || book.SyncConnectionID != "" {
 		t.Fatalf("the detached Address Book still looks synced: %+v", book)
@@ -331,11 +332,11 @@ func TestCardDAVConnectionLifecycleHTTP(t *testing.T) {
 		t.Fatalf("keeping copies lost the Contact or its search entry: %+v", kept)
 	}
 	headers["If-Match"] = kept.ETag
-	resp, body = doJSONReq(t, f.ti, http.MethodPatch, contactsPath+"/"+ada.ID, map[string]string{"first_name": "Ada", "last_name": "Kept"}, f.aliceCookie, headers)
-	assertAccountStatus(t, resp, body, 200, "")
+	resp, body = apiclient.DoJSON(t, f.TI, http.MethodPatch, contactsPath+"/"+ada.ID, map[string]string{"first_name": "Ada", "last_name": "Kept"}, f.AliceCookie, headers)
+	apiclient.AssertStatus(t, resp, body, 200, "")
 
 	// Every mirrored change went through the shared Workspace change log.
-	deltas := contactDelta(t, f.isolationFixture, 0)
+	deltas := contactDelta(t, f.syncFixture, 0)
 	for _, item := range []struct{ id, op string }{
 		{ada.ID, "upsert"}, {bob.ID, "delete"}, {carol.ID, "delete"}, {dave.ID, "delete"}, {climbers, "upsert"}, {climbers, "delete"},
 		{bookID, "upsert"}, {coworkers.AddressBookID, "delete"},
@@ -356,15 +357,15 @@ func TestCardDAVConnectionDisconnectRemovesHTTP(t *testing.T) {
 	f.provider.put("people", "climbers.vcf", providerGroup(climberUID, "Climbers", adaUID))
 	f.provider.put("people", "hikers.vcf", appleGroup(hikersUID, "Hikers", adaUID))
 	f.provider.put("family", "eve.vcf", providerCard(eveUID, "Eve"))
-	native := newCardDAVClient(t, f.isolationFixture, f.aliceCookie, "")
-	local := createAddressBookFor(t, f.isolationFixture, f.aliceCookie, "Local")
+	native := newCardDAVClient(t, f.syncFixture, f.AliceCookie, "")
+	local := createAddressBookFor(t, f.syncFixture, f.AliceCookie, "Local")
 
 	// An account with only Address Books connects without a Calendar.
 	found := f.discoverAll(t, f.account(davProviderPassword))
 	if len(found.Calendars) != 0 || len(found.AddressBooks) != 2 {
 		t.Fatalf("discovery should list just the Address Books: %+v", found)
 	}
-	awaitSyncJob(t, f.isolationFixture, f.connectAll(t, f.account(davProviderPassword), found), "succeeded")
+	awaitSyncJob(t, f.syncFixture, f.connectAll(t, f.account(davProviderPassword), found), "succeeded")
 	connection := f.connection(t)
 	bookID := f.collection(t, "People").AddressBookID
 	ada := contactsByName(t, f, bookID)["Ada"]
@@ -396,7 +397,7 @@ func TestCardDAVConnectionDisconnectRemovesHTTP(t *testing.T) {
 	eve := contactsByName(t, f, familyBook)["Eve"]
 	resp, body := f.post(t, syncCollectionsPath+"/"+family.ID+"/unfollow",
 		map[string]any{"expected_events": 0, "expected_contacts": 1, "keep_copies": true})
-	assertAccountStatus(t, resp, body, 204, "")
+	apiclient.AssertStatus(t, resp, body, 204, "")
 	if book := listAddressBooks(t, f)[family.AddressBookID]; !book.Writable || book.SyncConnectionID != "" ||
 		contactsByName(t, f, family.AddressBookID)["Eve"].ID != eve.ID || !slices.Contains(searchIDs(t, f, "eve"), eve.ID) {
 		t.Fatalf("keeping an unfollowed Address Book should leave a writable local copy: %+v", book)
@@ -404,10 +405,10 @@ func TestCardDAVConnectionDisconnectRemovesHTTP(t *testing.T) {
 	if family = f.collection(t, "Family"); family.Followed || family.AddressBookID != "" {
 		t.Fatalf("the kept book should no longer be followed: %+v", family)
 	}
-	headers := sameOriginHeaders(f.ti)
+	headers := apiclient.SameOriginHeaders(f.TI)
 	headers["If-Match"] = eve.ETag
-	resp, body = doJSONReq(t, f.ti, http.MethodPatch, contactsPath+"/"+eve.ID, map[string]string{"first_name": "Eve", "last_name": "Kept"}, f.aliceCookie, headers)
-	assertAccountStatus(t, resp, body, 200, "")
+	resp, body = apiclient.DoJSON(t, f.TI, http.MethodPatch, contactsPath+"/"+eve.ID, map[string]string{"first_name": "Eve", "last_name": "Kept"}, f.AliceCookie, headers)
+	apiclient.AssertStatus(t, resp, body, 200, "")
 
 	// Native CardDAV clients see only exposed Address Books, as with
 	// Calendars. Mirrors start hidden, and the kept Family copy keeps that
@@ -427,7 +428,7 @@ func TestCardDAVConnectionDisconnectRemovesHTTP(t *testing.T) {
 		t.Fatalf("native CardDAV should list only the local books: %v", hrefs)
 	}
 	resp, body = f.post(t, addressBooksPath+"/"+familyBook+"/dav-exposure", map[string]bool{"dav_exposed": true})
-	assertAccountStatus(t, resp, body, 200, "")
+	apiclient.AssertStatus(t, resp, body, 200, "")
 	if hrefs := listNative(); len(hrefs) != 3 || !slices.Contains(hrefs, starting) || !slices.Contains(hrefs, native.contacts+local.Slug+"/") ||
 		!slices.ContainsFunc(hrefs, func(href string) bool { return strings.HasSuffix(href, "/family/") }) {
 		t.Fatalf("native CardDAV should list the local and exposed kept books but not the mirror: %v", hrefs)
@@ -437,15 +438,15 @@ func TestCardDAVConnectionDisconnectRemovesHTTP(t *testing.T) {
 	if _, ok := listAddressBooks(t, f)[bookID]; ok || len(searchIDs(t, f, "ada")) != 0 {
 		t.Fatal("removing copies left the Address Book or its search entries")
 	}
-	resp, body = doJSONReq(t, f.ti, http.MethodGet, contactsPath+"/"+ada.ID, nil, f.aliceCookie, nil)
-	assertAccountStatus(t, resp, body, 404, "")
-	deltas := contactDelta(t, f.isolationFixture, 0)
+	resp, body = apiclient.DoJSON(t, f.TI, http.MethodGet, contactsPath+"/"+ada.ID, nil, f.AliceCookie, nil)
+	apiclient.AssertStatus(t, resp, body, 404, "")
+	deltas := contactDelta(t, f.syncFixture, 0)
 	for _, id := range []string{ada.ID, bookID} {
 		if !slices.ContainsFunc(deltas.Items, func(d httpapi.SyncChangeItem) bool { return d.ResourceID == id && d.Op == "delete" }) {
 			t.Errorf("missing shared Contacts delete for %s", id)
 		}
 	}
-	if slices.ContainsFunc(listConnections(t, f.isolationFixture, f.aliceCookie), func(c httpapi.SyncConnectionResource) bool { return c.ID == connection.ID }) {
+	if slices.ContainsFunc(listConnections(t, f.syncFixture, f.AliceCookie), func(c httpapi.SyncConnectionResource) bool { return c.ID == connection.ID }) {
 		t.Fatal("disconnected connection still listed")
 	}
 	f.assertReadOnlyProvider(t)
@@ -467,13 +468,13 @@ func TestCardDAVScopedPasswordKeepsCalendarsHTTP(t *testing.T) {
 	if len(found.Calendars) != 1 || len(found.AddressBooks) != 0 {
 		t.Fatalf("discovery should list the Calendar and skip the refused Address Books: %+v", found)
 	}
-	awaitSyncJob(t, f.isolationFixture, f.connectAll(t, f.account(davProviderPassword), found), "succeeded")
+	awaitSyncJob(t, f.syncFixture, f.connectAll(t, f.account(davProviderPassword), found), "succeeded")
 	if connection := f.connection(t); connection.State != "ready" || len(connection.Collections) != 1 {
 		t.Fatalf("the Calendar-only connection should be ready: %+v", connection)
 	}
 	f.provider.put("home", "picnic.ics", providerEvent("picnic@provider", "Picnic", "20270315"))
 	f.syncNow(t, "succeeded")
-	if connection := f.connection(t); connection.State != "ready" || len(subscriptionEvents(t, f.isolationFixture)) != 2 {
+	if connection := f.connection(t); connection.State != "ready" || len(subscriptionEvents(t, f.syncFixture)) != 2 {
 		t.Fatalf("later polls should keep syncing the Calendar: %+v", connection)
 	}
 }

@@ -1,4 +1,4 @@
-package app_test
+package syncconn_test
 
 import (
 	"maps"
@@ -13,6 +13,7 @@ import (
 	"github.com/tumbleweedlabs/outpost/internal/id"
 	"github.com/tumbleweedlabs/outpost/internal/providersync"
 	"github.com/tumbleweedlabs/outpost/internal/testutil"
+	"github.com/tumbleweedlabs/outpost/internal/testutil/apiclient"
 )
 
 const googleContactsBook = "Google Contacts"
@@ -27,8 +28,8 @@ type googleDiscovery struct {
 func (f googleFixture) discoverGoogleAll(t *testing.T, grant string) googleDiscovery {
 	t.Helper()
 	resp, body := f.post(t, connectionsPath+"/google/discover", map[string]string{"oauth_grant_id": grant})
-	assertAccountStatus(t, resp, body, 200, "")
-	return decodeIsolation[googleDiscovery](t, body)
+	apiclient.AssertStatus(t, resp, body, 200, "")
+	return apiclient.Decode[googleDiscovery](t, body)
 }
 
 // askForContacts is the Admin adding the Contacts scope to the Google app.
@@ -46,14 +47,14 @@ func (f *googleFixture) askForContactsReadOnly(t *testing.T) {
 
 func (f *googleFixture) askForContactsScope(t *testing.T, scope string) {
 	t.Helper()
-	stepUpAccount(t, f.ti, f.adminCookie, isolationPassword)
+	apiclient.StepUp(t, f.TI, f.AdminCookie, isolationPassword)
 	request := f.appRequest()
 	request["scopes"] = providersync.GoogleCalendarScope + " " + scope
-	headers := sameOriginHeaders(f.ti)
+	headers := apiclient.SameOriginHeaders(f.TI)
 	headers["If-Match"] = f.app.ETag
-	resp, body := doJSONReq(t, f.ti, http.MethodPut, "/api/v1/admin/sync/oauth-applications/"+f.app.ID, request, f.adminCookie, headers)
-	assertAccountStatus(t, resp, body, 200, "")
-	f.app = decodeIsolation[httpapi.SyncOAuthApplication](t, body)
+	resp, body := apiclient.DoJSON(t, f.TI, http.MethodPut, "/api/v1/admin/sync/oauth-applications/"+f.app.ID, request, f.AdminCookie, headers)
+	apiclient.AssertStatus(t, resp, body, 200, "")
+	f.app = apiclient.Decode[httpapi.SyncOAuthApplication](t, body)
 }
 
 // googlePerson is a person resource in the shape people.connections.list
@@ -105,7 +106,7 @@ func (f googleFixture) peopleRequests(path string) []googleRequest {
 func (f googleFixture) storedGoogleContacts(t *testing.T) int {
 	t.Helper()
 	var n int
-	if err := f.ti.DB.Reader().QueryRowContext(t.Context(), `SELECT count(*) FROM google_contacts`).Scan(&n); err != nil {
+	if err := f.TI.DB.Reader().QueryRowContext(t.Context(), `SELECT count(*) FROM google_contacts`).Scan(&n); err != nil {
 		t.Fatal(err)
 	}
 	return n
@@ -134,9 +135,9 @@ func TestGoogleContactsConnectionHTTP(t *testing.T) {
 		"oauth_grant_id": grant, "calendars": found.Calendars,
 		"address_books": []map[string]string{{"href": "https://elsewhere.example.test/people/me/connections", "name": "X"}},
 	})
-	assertAccountStatus(t, resp, body, 422, "invalid_address_book_selection")
+	apiclient.AssertStatus(t, resp, body, 422, "invalid_address_book_selection")
 	resp, body = f.post(t, connectionsPath+"/google", map[string]any{"oauth_grant_id": grant, "calendars": found.Calendars, "address_books": found.AddressBooks})
-	awaitSyncJob(t, f.isolationFixture, jobOf(t, resp, body), "succeeded")
+	awaitSyncJob(t, f.syncFixture, jobOf(t, resp, body), "succeeded")
 
 	connection := f.connection(t)
 	book := f.collection(t, googleContactsBook)
@@ -148,7 +149,7 @@ func TestGoogleContactsConnectionHTTP(t *testing.T) {
 	if listed := listAddressBooks(t, f.davConnectFixture)[bookID]; listed.Name != googleContactsBook || listed.Writable || listed.SyncConnectionID != connection.ID {
 		t.Fatalf("the mirror Address Book should be read-only and linked: %+v", listed)
 	}
-	if events := subscriptionEvents(t, f.isolationFixture); len(events) != 5 {
+	if events := subscriptionEvents(t, f.syncFixture); len(events) != 5 {
 		t.Fatalf("the Calendars should sync alongside the contacts: %+v", events)
 	}
 
@@ -159,10 +160,10 @@ func TestGoogleContactsConnectionHTTP(t *testing.T) {
 	if len(listed) != 3 || ada.ID == "" || bob.ID == "" || bakery.ID == "" {
 		t.Fatalf("expected Ada, Bob and the bakery: %+v", listed)
 	}
-	card, _ := rawContactVCard(t, f.isolationFixture, ada.ID)
+	card, _ := rawContactVCard(t, f.syncFixture, ada.ID)
 	assertCardLines(t, "Ada", card, "FN:Ada Lovelace", "N:Lovelace;Ada;;;", "EMAIL;TYPE=work;PREF=1:ada@example.test",
 		"X-GOOGLE-RESOURCE:people/c1001", "X-GOOGLE-GROUP:contactGroups/starred", "X-GOOGLE-GROUP:contactGroups/5a1b")
-	groups := bookGroups(t, f.isolationFixture, bookID)
+	groups := bookGroups(t, f.syncFixture, bookID)
 	if len(groups) != 1 || groups[0].Name != "Book club" {
 		t.Fatalf("only the Book club should become a Contact Group: %+v", groups)
 	}
@@ -177,37 +178,37 @@ func TestGoogleContactsConnectionHTTP(t *testing.T) {
 		t.Fatalf("search did not find the company-only Contact: %v", ids)
 	}
 	// Another User sees none of Alice's Google contacts.
-	resp, body = doJSONReq(t, f.ti, http.MethodGet, contactSearchPath+"?q=lovelace", nil, f.bobCookie, nil)
-	assertAccountStatus(t, resp, body, 200, "")
-	if hits := decodeIsolation[contactSearchPage](t, body).Items; len(hits) != 0 {
+	resp, body = apiclient.DoJSON(t, f.TI, http.MethodGet, contactSearchPath+"?q=lovelace", nil, f.BobCookie, nil)
+	apiclient.AssertStatus(t, resp, body, 200, "")
+	if hits := apiclient.Decode[contactSearchPage](t, body).Items; len(hits) != 0 {
 		t.Fatalf("another User found Alice's Google contact: %+v", hits)
 	}
 	for _, path := range []string{addressBooksPath + "/" + bookID + "/contacts", contactsPath + "/" + ada.ID, contactsPath + "/" + ada.ID + "/vcard"} {
-		resp, body = doJSONReq(t, f.ti, http.MethodGet, path, nil, f.bobCookie, nil)
-		assertAccountStatus(t, resp, body, 404, "not_found")
+		resp, body = apiclient.DoJSON(t, f.TI, http.MethodGet, path, nil, f.BobCookie, nil)
+		apiclient.AssertStatus(t, resp, body, 404, "not_found")
 	}
 
 	// The mirror is read-only; copying makes a writable Contact.
-	headers := sameOriginHeaders(f.ti)
+	headers := apiclient.SameOriginHeaders(f.TI)
 	headers["If-Match"] = ada.ETag
-	resp, body = doJSONReq(t, f.ti, http.MethodPatch, contactsPath+"/"+ada.ID, map[string]string{"first_name": "Local"}, f.aliceCookie, headers)
-	assertAccountStatus(t, resp, body, 403, "read_only_address_book")
+	resp, body = apiclient.DoJSON(t, f.TI, http.MethodPatch, contactsPath+"/"+ada.ID, map[string]string{"first_name": "Local"}, f.AliceCookie, headers)
+	apiclient.AssertStatus(t, resp, body, 403, "read_only_address_book")
 	resp, body = f.post(t, addressBooksPath+"/"+bookID+"/contacts", map[string]string{"first_name": "New"})
-	assertAccountStatus(t, resp, body, 403, "read_only_address_book")
+	apiclient.AssertStatus(t, resp, body, 403, "read_only_address_book")
 	resp, body = f.post(t, addressBooksPath+"/"+bookID+"/groups", map[string]any{"name": "Locals"})
-	assertAccountStatus(t, resp, body, 403, "read_only_address_book")
-	mine := createAddressBookFor(t, f.isolationFixture, f.aliceCookie, "Mine")
+	apiclient.AssertStatus(t, resp, body, 403, "read_only_address_book")
+	mine := createAddressBookFor(t, f.syncFixture, f.AliceCookie, "Mine")
 	resp, body = f.post(t, addressBooksPath+"/"+bookID+"/contacts/bulk", contactBatch{
 		Action: "copy", DestinationBookID: mine.ID, Contacts: []selectedContact{{ada.ID, ada.ETag}},
 	})
-	assertAccountStatus(t, resp, body, 200, "")
+	apiclient.AssertStatus(t, resp, body, 200, "")
 	copied := contactsByName(t, f.davConnectFixture, mine.ID)["Ada Lovelace"]
 	if copied.ID == "" || copied.ID == ada.ID {
 		t.Fatalf("copy did not create a new Contact: %+v", copied)
 	}
 	headers["If-Match"] = copied.ETag
-	resp, body = doJSONReq(t, f.ti, http.MethodPatch, contactsPath+"/"+copied.ID, map[string]string{"first_name": "Ada", "last_name": "Copy"}, f.aliceCookie, headers)
-	assertAccountStatus(t, resp, body, 200, "")
+	resp, body = apiclient.DoJSON(t, f.TI, http.MethodPatch, contactsPath+"/"+copied.ID, map[string]string{"first_name": "Ada", "last_name": "Copy"}, f.AliceCookie, headers)
+	apiclient.AssertStatus(t, resp, body, 200, "")
 
 	// Incremental sync with the saved token: a change, an addition and a
 	// deletion, and a new Book club member.
@@ -274,19 +275,19 @@ func TestGoogleContactsConnectionHTTP(t *testing.T) {
 
 	// Stop following with keep: a writable local book, and no stored Google
 	// contacts.
-	resp, body = doJSONReq(t, f.ti, http.MethodGet, syncCollectionsPath+"/"+book.ID+"/unfollow", nil, f.aliceCookie, nil)
-	assertAccountStatus(t, resp, body, 200, "")
-	if got := decodeIsolation[struct{ Contacts int }](t, body).Contacts; got != 1 {
+	resp, body = apiclient.DoJSON(t, f.TI, http.MethodGet, syncCollectionsPath+"/"+book.ID+"/unfollow", nil, f.AliceCookie, nil)
+	apiclient.AssertStatus(t, resp, body, 200, "")
+	if got := apiclient.Decode[struct{ Contacts int }](t, body).Contacts; got != 1 {
 		t.Fatalf("stop-following preview counted %d contacts", got)
 	}
 	resp, body = f.post(t, syncCollectionsPath+"/"+book.ID+"/unfollow", map[string]any{"expected_events": 0, "expected_contacts": 1, "keep_copies": true})
-	assertAccountStatus(t, resp, body, 204, "")
+	apiclient.AssertStatus(t, resp, body, 204, "")
 	if kept := listAddressBooks(t, f.davConnectFixture)[bookID]; !kept.Writable || kept.SyncConnectionID != "" ||
 		contactsByName(t, f.davConnectFixture, bookID)["Corner Bakery"].ID != bakery.ID || f.storedGoogleContacts(t) != 0 {
 		t.Fatalf("keeping the unfollowed contacts should leave a writable local book: %+v", kept)
 	}
 	resp, body = f.post(t, syncCollectionsPath+"/"+book.ID+"/follow", nil)
-	awaitSyncJob(t, f.isolationFixture, jobOf(t, resp, body), "succeeded")
+	awaitSyncJob(t, f.syncFixture, jobOf(t, resp, body), "succeeded")
 	book = f.collection(t, googleContactsBook)
 	refollowed := contactsByName(t, f.davConnectFixture, book.AddressBookID)["Corner Bakery"]
 	if !book.Followed || book.AddressBookID == bookID || refollowed.ID == "" || refollowed.ID == bakery.ID {
@@ -294,9 +295,9 @@ func TestGoogleContactsConnectionHTTP(t *testing.T) {
 	}
 
 	// Safe Disconnect counts the Contacts and removes them with the Calendars.
-	resp, body = doJSONReq(t, f.ti, http.MethodGet, connectionsPath+"/"+connection.ID+"/disconnect", nil, f.aliceCookie, nil)
-	assertAccountStatus(t, resp, body, 200, "")
-	counts := decodeIsolation[struct{ Events, Contacts int }](t, body)
+	resp, body = apiclient.DoJSON(t, f.TI, http.MethodGet, connectionsPath+"/"+connection.ID+"/disconnect", nil, f.AliceCookie, nil)
+	apiclient.AssertStatus(t, resp, body, 200, "")
+	counts := apiclient.Decode[struct{ Events, Contacts int }](t, body)
 	if counts.Contacts != 1 {
 		t.Fatalf("disconnect preview counted %+v", counts)
 	}
@@ -309,7 +310,7 @@ func TestGoogleContactsConnectionHTTP(t *testing.T) {
 	}
 
 	// Every mirrored change went through the shared Workspace change log.
-	deltas := contactDelta(t, f.isolationFixture, 0)
+	deltas := contactDelta(t, f.syncFixture, 0)
 	for _, item := range []struct{ id, op string }{
 		{ada.ID, "upsert"}, {ada.ID, "delete"}, {bob.ID, "delete"}, {grace.ID, "upsert"}, {club, "upsert"},
 		{bookID, "upsert"}, {refollowed.ID, "delete"}, {book.AddressBookID, "delete"},
@@ -337,7 +338,7 @@ func TestGoogleContactsReadOnlyOnWritableAccountHTTP(t *testing.T) {
 	grant := f.signIn(t, "").Get("oauth_grant")
 	found := f.discoverGoogleAll(t, grant)
 	resp, body := f.post(t, connectionsPath+"/google", map[string]any{"oauth_grant_id": grant, "calendars": found.Calendars, "address_books": found.AddressBooks})
-	awaitSyncJob(t, f.isolationFixture, jobOf(t, resp, body), "succeeded")
+	awaitSyncJob(t, f.syncFixture, jobOf(t, resp, body), "succeeded")
 
 	connection := f.connection(t)
 	if connection.NeedsWriteAccess || connection.ReadOnly || connection.ContactsAccess != "available" {
@@ -353,9 +354,9 @@ func TestGoogleContactsReadOnlyOnWritableAccountHTTP(t *testing.T) {
 
 	// Turning every read-only switch off leaves the contacts read-only.
 	resp, body = f.post(t, connectionsPath+"/"+connection.ID+"/read-only", map[string]bool{"read_only": false})
-	assertAccountStatus(t, resp, body, 204, "")
+	apiclient.AssertStatus(t, resp, body, 204, "")
 	resp, body = f.post(t, syncCollectionsPath+"/"+book.ID+"/read-only", map[string]bool{"read_only": false})
-	assertAccountStatus(t, resp, body, 204, "")
+	apiclient.AssertStatus(t, resp, body, 204, "")
 	if book = f.collection(t, googleContactsBook); book.Writable {
 		t.Fatalf("a switch made Google Contacts writable: %+v", book)
 	}
@@ -364,18 +365,18 @@ func TestGoogleContactsReadOnlyOnWritableAccountHTTP(t *testing.T) {
 	}
 
 	ada := contactsByName(t, f.davConnectFixture, book.AddressBookID)["Ada Lovelace"]
-	headers := sameOriginHeaders(f.ti)
+	headers := apiclient.SameOriginHeaders(f.TI)
 	headers["If-Match"] = ada.ETag
-	resp, body = doJSONReq(t, f.ti, http.MethodPatch, contactsPath+"/"+ada.ID, map[string]string{"first_name": "Local"}, f.aliceCookie, headers)
-	assertAccountStatus(t, resp, body, 403, "read_only_address_book")
-	resp, body = doJSONReq(t, f.ti, http.MethodDelete, contactsPath+"/"+ada.ID, nil, f.aliceCookie, headers)
-	assertAccountStatus(t, resp, body, 403, "read_only_address_book")
+	resp, body = apiclient.DoJSON(t, f.TI, http.MethodPatch, contactsPath+"/"+ada.ID, map[string]string{"first_name": "Local"}, f.AliceCookie, headers)
+	apiclient.AssertStatus(t, resp, body, 403, "read_only_address_book")
+	resp, body = apiclient.DoJSON(t, f.TI, http.MethodDelete, contactsPath+"/"+ada.ID, nil, f.AliceCookie, headers)
+	apiclient.AssertStatus(t, resp, body, 403, "read_only_address_book")
 	resp, body = f.post(t, addressBooksPath+"/"+book.AddressBookID+"/contacts", map[string]string{"first_name": "New"})
-	assertAccountStatus(t, resp, body, 403, "read_only_address_book")
+	apiclient.AssertStatus(t, resp, body, 403, "read_only_address_book")
 	f.syncNow(t, "succeeded")
 
 	var queued int
-	if err := f.ti.DB.Reader().QueryRowContext(t.Context(), `SELECT count(*) FROM dav_pushes WHERE collection_id = ?`, book.ID).Scan(&queued); err != nil {
+	if err := f.TI.DB.Reader().QueryRowContext(t.Context(), `SELECT count(*) FROM dav_pushes WHERE collection_id = ?`, book.ID).Scan(&queued); err != nil {
 		t.Fatal(err)
 	}
 	if queued != 0 {
@@ -441,7 +442,7 @@ func TestGoogleContactsReauthorizeHTTP(t *testing.T) {
 	if got := f.signIn(t, connection.ID).Get("reauthorized"); got != connection.ID {
 		t.Fatalf("reauthorization redirect named %q", got)
 	}
-	awaitSyncJob(t, f.isolationFixture, f.connectionJob(t, connection.ID), "succeeded")
+	awaitSyncJob(t, f.syncFixture, f.connectionJob(t, connection.ID), "succeeded")
 	if connection = f.connection(t); connection.ContactsAccess != "available" || connection.State != "ready" {
 		t.Fatalf("signing in again should make contacts available: %+v", connection)
 	}
@@ -450,7 +451,7 @@ func TestGoogleContactsReauthorizeHTTP(t *testing.T) {
 		t.Fatalf("the contacts should be offered, not followed: %+v", book)
 	}
 	resp, body := f.post(t, syncCollectionsPath+"/"+book.ID+"/follow", nil)
-	awaitSyncJob(t, f.isolationFixture, jobOf(t, resp, body), "succeeded")
+	awaitSyncJob(t, f.syncFixture, jobOf(t, resp, body), "succeeded")
 	book = f.collection(t, googleContactsBook)
 	ada := contactsByName(t, f.davConnectFixture, book.AddressBookID)["Ada Lovelace"]
 	if len(contactsByName(t, f.davConnectFixture, book.AddressBookID)) != 3 || ada.ID == "" {
@@ -479,14 +480,14 @@ func TestGoogleContactsReauthorizeHTTP(t *testing.T) {
 		!strings.Contains(book.Detail, "Sign in again") || contactsByName(t, f.davConnectFixture, book.AddressBookID)["Ada Lovelace"].ID != ada.ID {
 		t.Fatalf("losing the contacts permission should keep the Contacts and say why: %+v %+v", connection, book)
 	}
-	if events := subscriptionEvents(t, f.isolationFixture); len(events) != 5 {
+	if events := subscriptionEvents(t, f.syncFixture); len(events) != 5 {
 		t.Fatalf("losing contacts should not touch the Calendars: %+v", events)
 	}
 	// Without the permission the Contacts cannot be followed again.
 	resp, body = f.post(t, syncCollectionsPath+"/"+book.ID+"/unfollow", map[string]any{"expected_events": 0, "expected_contacts": 3, "keep_copies": true})
-	assertAccountStatus(t, resp, body, 204, "")
+	apiclient.AssertStatus(t, resp, body, 204, "")
 	resp, body = f.post(t, syncCollectionsPath+"/"+book.ID+"/follow", nil)
-	assertAccountStatus(t, resp, body, 409, "contacts_access_required")
+	apiclient.AssertStatus(t, resp, body, 409, "contacts_access_required")
 	if book = f.collection(t, googleContactsBook); book.Followed {
 		t.Fatalf("a refused follow should leave the contacts unfollowed: %+v", book)
 	}
@@ -499,25 +500,25 @@ func TestGoogleContactsReauthorizeHTTP(t *testing.T) {
 func TestGoogleContactsUpgradeMarksGoogleAccounts(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
-	f := newIsolationFixture(t, testutil.WithDataDir(dir), testutil.WithMigrationsFS(testutil.MigrationsBefore(t, "google_contacts_sync")))
+	f := newSyncFixture(t, testutil.WithDataDir(dir), testutil.WithMigrationsFS(testutil.MigrationsBefore(t, "google_contacts_sync")))
 	accounts := map[string]bool{}
 	for _, provider := range []string{"google", "icloud"} {
 		connection, kind, auth := id.MustNew(id.PrefixSyncConnection), "caldav", "password"
 		if provider == "google" {
 			kind, auth = "google", "oauth"
 		}
-		if _, err := f.ti.DB.Writer().ExecContext(t.Context(), `INSERT INTO sync_connections (id, workspace_id, kind) VALUES (?, ?, ?)`,
-			connection, f.alice.WorkspaceID, kind); err != nil {
+		if _, err := f.TI.DB.Writer().ExecContext(t.Context(), `INSERT INTO sync_connections (id, workspace_id, kind) VALUES (?, ?, ?)`,
+			connection, f.Alice.WorkspaceID, kind); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := f.ti.DB.Writer().ExecContext(t.Context(), `INSERT INTO dav_connections (connection_id, provider, account_label, server_url,
+		if _, err := f.TI.DB.Writer().ExecContext(t.Context(), `INSERT INTO dav_connections (connection_id, provider, account_label, server_url,
 			origin, auth_kind, credential_cipher, calendar_home_url) VALUES (?, ?, 'alice', 'https://dav.example.test/', 'https://dav.example.test', ?, '', '')`,
 			connection, provider, auth); err != nil {
 			t.Fatal(err)
 		}
 		accounts[connection] = provider == "google"
 	}
-	if err := f.ti.Instance.Close(); err != nil {
+	if err := f.TI.Instance.Close(); err != nil {
 		t.Fatal(err)
 	}
 	upgraded := testutil.NewTestInstance(t, testutil.WithDataDir(dir))
