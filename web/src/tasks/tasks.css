@@ -922,6 +922,114 @@
     white-space: nowrap;
   }
 
+  .tasks-bulk-btn[data-tone="danger"],
+  .tasks-row-action[data-tone="danger"],
+  .tasks-empty-trash-btn[data-tone="danger"] {
+    color: var(--status-err);
+  }
+
+  /* ------------------------------------------------------------ Archive & Trash views */
+  .tasks-archive-row,
+  .tasks-trash-row {
+    cursor: default;
+    justify-content: space-between;
+  }
+
+  .tasks-archive-row-main {
+    flex: 1;
+    min-inline-size: 0;
+    display: flex;
+    align-items: center;
+    gap: 0.6rem;
+    text-align: start;
+    color: inherit;
+    cursor: pointer;
+    border-radius: 0.3rem;
+  }
+
+  .tasks-archive-row-main:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+  }
+
+  .tasks-trash-row-main {
+    flex: 1;
+    min-inline-size: 0;
+    display: flex;
+    align-items: center;
+    gap: 0.6rem;
+  }
+
+  .tasks-row-meta {
+    flex: none;
+    font-size: 0.75rem;
+    color: var(--text-muted);
+    white-space: nowrap;
+  }
+
+  .tasks-row-action {
+    flex: none;
+    display: inline-flex;
+    align-items: center;
+    gap: 0.3rem;
+    min-block-size: 1.65rem;
+    padding: 0.15rem 0.55rem;
+    font-size: 0.75rem;
+    white-space: nowrap;
+  }
+
+  .tasks-trash-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.75rem;
+    padding: 0.25rem 0 0.75rem;
+    border-block-end: 1px solid var(--border-hairline);
+    margin-block-end: 0.5rem;
+  }
+
+  .tasks-trash-note {
+    font-size: 0.8125rem;
+    color: var(--text-muted);
+  }
+
+  .tasks-empty-trash-btn {
+    flex: none;
+    display: inline-flex;
+    align-items: center;
+    gap: 0.35rem;
+    min-block-size: 1.75rem;
+    padding: 0.25rem 0.65rem;
+    font-size: 0.8125rem;
+    white-space: nowrap;
+  }
+
+  .tasks-trash-actions {
+    flex: none;
+    display: flex;
+    align-items: center;
+    gap: 0.35rem;
+  }
+
+  .tasks-load-more-wrap {
+    display: flex;
+    justify-content: center;
+    padding: 1rem 0 0.5rem;
+  }
+
+  .task-dialog-banner {
+    display: flex;
+    flex: none;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.75rem;
+    padding: 0.45rem 1rem;
+    font-size: 0.8125rem;
+    background: var(--bg-subtle);
+    border-block-end: 1px solid var(--border-hairline);
+    color: var(--text-secondary);
+  }
+
   .tasks-due-popover {
     padding: 0.375rem;
     min-inline-size: 14rem;

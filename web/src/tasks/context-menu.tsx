@@ -71,13 +71,17 @@ export function TaskActionMenuContent({
   const isMulti = effectiveTargets.length > 1;
   const overBulkLimit = effectiveTargets.length > 100;
   const done = Boolean(task.completed_at);
-  const canMove = effectiveTargets.every((t) => !t.parent_id) && columns.length > 0;
-  const hasWaitingOn = !isMulti && Boolean(extensions?.onWaitingOn);
-  const hasSnooze = !isMulti && Boolean(extensions?.renderSnoozeSubmenu || extensions?.onSnooze);
-  const hasAddTag = Boolean(extensions?.onAddTag);
-  const hasMakeSubtaskOf = !isMulti && !task.parent_id && Boolean(extensions?.onMakeSubtaskOf);
-  const hasArchive = Boolean(extensions?.onArchive);
-  const canDelete = isMulti ? Boolean(extensions?.onDelete) : Boolean(extensions?.onDelete || onDelete);
+  const isArchived = !isMulti && Boolean(task.archived_at);
+  const isTrashed = !isMulti && Boolean(task.deleted_at);
+  const isActive = !isArchived && !isTrashed;
+  const canMove = isActive && effectiveTargets.every((t) => !t.parent_id) && columns.length > 0;
+  const hasWaitingOn = !isMulti && isActive && Boolean(extensions?.onWaitingOn);
+  const hasSnooze = !isMulti && isActive && Boolean(extensions?.renderSnoozeSubmenu || extensions?.onSnooze);
+  const hasAddTag = isActive && Boolean(extensions?.onAddTag);
+  const hasMakeSubtaskOf = !isMulti && isActive && !task.parent_id && Boolean(extensions?.onMakeSubtaskOf);
+  const hasArchive = isActive && Boolean(extensions?.onArchive);
+  const hasUnarchive = isArchived && !isTrashed && Boolean(extensions?.onUnarchive);
+  const canDelete = !isTrashed && (isMulti ? Boolean(extensions?.onDelete) : Boolean(extensions?.onDelete || onDelete));
   const portalTarget = portalContainer ?? undefined;
 
   return (
@@ -97,13 +101,13 @@ export function TaskActionMenuContent({
         </BaseMenu.Item>
       )}
 
-      {!isMulti && (
+      {!isMulti && isActive && (
         <BaseMenu.Item className="menu-item" onClick={() => onToggleDone(task, !done)}>
           {done ? 'Mark not done' : 'Check off'}
         </BaseMenu.Item>
       )}
 
-      {!isMulti && task.parent_id && onMakeTask && (
+      {!isMulti && isActive && task.parent_id && onMakeTask && (
         <BaseMenu.Item className="menu-item" onClick={() => onMakeTask(task)}>
           Make task
         </BaseMenu.Item>
@@ -156,36 +160,38 @@ export function TaskActionMenuContent({
         )
       )}
 
-      <BaseMenu.SubmenuRoot>
-        <BaseMenu.SubmenuTrigger className="menu-item tasks-submenu-trigger" disabled={overBulkLimit}>
-          <span>Priority</span>
-          <ChevronRight size={14} aria-hidden="true" />
-        </BaseMenu.SubmenuTrigger>
-        <BaseMenu.Portal container={portalTarget}>
-          <BaseMenu.Positioner side="right" align="start" sideOffset={4} className="menu-positioner">
-            <BaseMenu.Popup className="menu-popup" aria-label="Set priority">
-              {TASK_PRIORITY_OPTIONS.map((opt) => {
-                const isCurrent = !isMulti && task.priority === opt.value;
-                return (
-                  <BaseMenu.Item
-                    key={opt.value}
-                    className="menu-item"
-                    onClick={() => onSetPriority(effectiveTargets, opt.value)}
-                  >
-                    <span className="menu-check" aria-hidden="true">
-                      {isCurrent && <Check size={13} />}
-                    </span>
-                    <span>{opt.label}</span>
-                  </BaseMenu.Item>
-                );
-              })}
-            </BaseMenu.Popup>
-          </BaseMenu.Positioner>
-        </BaseMenu.Portal>
-      </BaseMenu.SubmenuRoot>
+      {isActive && (
+        <BaseMenu.SubmenuRoot>
+          <BaseMenu.SubmenuTrigger className="menu-item tasks-submenu-trigger" disabled={overBulkLimit}>
+            <span>Priority</span>
+            <ChevronRight size={14} aria-hidden="true" />
+          </BaseMenu.SubmenuTrigger>
+          <BaseMenu.Portal container={portalTarget}>
+            <BaseMenu.Positioner side="right" align="start" sideOffset={4} className="menu-positioner">
+              <BaseMenu.Popup className="menu-popup" aria-label="Set priority">
+                {TASK_PRIORITY_OPTIONS.map((opt) => {
+                  const isCurrent = !isMulti && task.priority === opt.value;
+                  return (
+                    <BaseMenu.Item
+                      key={opt.value}
+                      className="menu-item"
+                      onClick={() => onSetPriority(effectiveTargets, opt.value)}
+                    >
+                      <span className="menu-check" aria-hidden="true">
+                        {isCurrent && <Check size={13} />}
+                      </span>
+                      <span>{opt.label}</span>
+                    </BaseMenu.Item>
+                  );
+                })}
+              </BaseMenu.Popup>
+            </BaseMenu.Positioner>
+          </BaseMenu.Portal>
+        </BaseMenu.SubmenuRoot>
+      )}
 
       {hasAddTag && (
-        <BaseMenu.Item className="menu-item" onClick={() => extensions!.onAddTag!(effectiveTargets)}>
+        <BaseMenu.Item className="menu-item" disabled={overBulkLimit} onClick={() => extensions!.onAddTag!(effectiveTargets)}>
           Add tag…
         </BaseMenu.Item>
       )}
@@ -230,11 +236,24 @@ export function TaskActionMenuContent({
         </>
       )}
 
-      {(hasArchive || canDelete) && <BaseMenu.Separator className="menu-separator" />}
+      {(hasArchive || hasUnarchive || canDelete) && <BaseMenu.Separator className="menu-separator" />}
 
       {hasArchive && (
-        <BaseMenu.Item className="menu-item" onClick={() => extensions!.onArchive!(effectiveTargets)}>
+        <BaseMenu.Item
+          className="menu-item"
+          disabled={overBulkLimit}
+          onClick={() => extensions!.onArchive!(effectiveTargets)}
+        >
           Archive
+        </BaseMenu.Item>
+      )}
+
+      {hasUnarchive && (
+        <BaseMenu.Item
+          className="menu-item"
+          onClick={() => extensions!.onUnarchive!(task)}
+        >
+          Unarchive
         </BaseMenu.Item>
       )}
 
@@ -242,6 +261,7 @@ export function TaskActionMenuContent({
         <BaseMenu.Item
           className="menu-item"
           data-tone="danger"
+          disabled={overBulkLimit}
           onClick={() => {
             if (extensions?.onDelete) {
               extensions.onDelete(effectiveTargets);
