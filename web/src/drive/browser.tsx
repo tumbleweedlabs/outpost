@@ -19,6 +19,7 @@ import { PillarLayout } from '../shell/pillar-frame';
 import { pillars } from '../shell/pillars';
 import { useShellState } from '../shell/state';
 import { shortcutBinding } from '../shortcuts/registry';
+import { useFixedKeys } from '../shortcuts/fixed-keys';
 import { useShortcuts } from '../shortcuts/use-shortcuts';
 import { downloadItemURL, downloadSelectionURL, useDriveDownload } from './download';
 import { DriveEntries, type DropTarget } from './entries';
@@ -261,11 +262,83 @@ export function DriveBrowser({ userID, folder, view, file, preview, select: sele
     });
   }
 
+  const listContainerRef = useRef<HTMLDivElement>(null);
+
   useShortcuts((action) => {
     if (inTrash || inShared || editingMarkdown || searchActive) return;
     if (action === 'drive.details') toggleDetails();
     if (action === 'drive.hiddenFiles' && prefs.canSave) setHidden(!prefs.showHidden);
   }, false, prefs.shortcuts);
+
+  useFixedKeys('Drive', (event, { opener }) => {
+    if (inTrash || inShared || editingMarkdown || editing) return false;
+    const container = listContainerRef.current;
+    if (!container) return false;
+
+    const openerRow = opener?.closest<HTMLElement>('[data-drive-item]') ?? null;
+    const openerRowInContainer = openerRow && container.contains(openerRow) ? openerRow : null;
+    const activeRow = openerRowInContainer
+      ?? (singleItem ? container.querySelector<HTMLElement>(`[data-drive-item="${CSS.escape(singleItem.id)}"]`) : null);
+    const activeItem = activeRow ? items.find(({ id }) => id === activeRow.dataset.driveItem) : singleItem;
+
+    const direction = arrowDirections[event.key];
+    if (direction && !event.altKey && !event.ctrlKey && !event.metaKey) {
+      const rows = [...container.querySelectorAll<HTMLElement>('[data-drive-item]')].filter((each) => each.checkVisibility());
+      let next: HTMLElement | undefined;
+      if (activeRow) {
+        next = rows[nearestInDirection(activeRow.getBoundingClientRect(), rows.map((each) => each.getBoundingClientRect()), direction)];
+      } else if (direction === 'down' || direction === 'right') {
+        next = rows.find((each) => selected.has(each.dataset.driveItem ?? '')) ?? rows[0];
+      }
+      const id = next?.dataset.driveItem;
+      if (!next || !id) return false;
+      event.preventDefault();
+      const name = next.querySelector<HTMLElement>('.drive-item-name');
+      name?.focus({ preventScroll: true });
+      next.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+      if (selectableList) selection.select(id, event.shiftKey ? 'range' : 'replace');
+      return 'keep-focus';
+    }
+
+    if (event.key.toLowerCase() === 'a' && (event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey) {
+      if (!selectableList || items.length === 0) return false;
+      event.preventDefault();
+      selectAll(true);
+      return 'restore-focus';
+    }
+
+    if (event.altKey || event.metaKey || event.ctrlKey || event.shiftKey) return false;
+
+    if (event.key.toLowerCase() === 'x' && activeItem && selectableList) {
+      event.preventDefault();
+      selection.select(activeItem.id, 'toggle');
+      return 'restore-focus';
+    }
+
+    if (event.key === ' ' && activeItem) {
+      event.preventDefault();
+      if (activeItem.kind === 'file') {
+        setPreviewID(activeItem.id);
+        return 'keep-focus';
+      }
+      return 'restore-focus';
+    }
+
+    if (event.key === 'Enter' && activeItem) {
+      event.preventDefault();
+      openItem(activeItem);
+      return 'keep-focus';
+    }
+
+    if (event.key === 'F2') {
+      if (!canDelete || busy || !singleItem || !canMutateSelection) return false;
+      event.preventDefault();
+      startRename(singleItem);
+      return 'keep-focus';
+    }
+
+    return false;
+  }, !inTrash && !inShared && !editingMarkdown);
 
   function editMarkdown(item: Item) {
     return canWrite && !item.hidden && isMarkdownFile(item.name);
@@ -1021,7 +1094,7 @@ export function DriveBrowser({ userID, folder, view, file, preview, select: sele
         <p className="drive-notice" role="status">{notice}</p>
         </>}
         {searchActive ? (
-          <div className="drive-search-list" onKeyDown={onSearchListKeyDown}>
+          <div ref={listContainerRef} className="drive-search-list" onKeyDown={onSearchListKeyDown}>
             <DriveSearchResults results={searchResults} selection={selectableSearch ? selection : undefined}
               contextActions={itemActions} renderName={(item, name) => renderItemName(item, name, <FileIcon item={item} size={16} />)} onSortChange={updateSearchSort}
               compact={phone} releaseAfterMenu={phone ? releaseAfterMenu : undefined}
@@ -1051,7 +1124,7 @@ export function DriveBrowser({ userID, folder, view, file, preview, select: sele
           </>
         )}
         <div className="drive-content" data-inspector={detailsOpen || undefined}>
-          <div className="drive-entries" onKeyDown={onListKeyDown}>
+          <div ref={listContainerRef} className="drive-entries" onKeyDown={onListKeyDown}>
             {showListing && (items.length > 0 || draftFolder ? (
               <DriveEntries items={items} label={label} layout={layout} sort={sort} order={order}
                 selection={selection} contextActions={itemActions} startDrag={startDrag} endDrag={endDrag} readOnly={readOnly}
