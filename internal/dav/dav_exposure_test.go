@@ -1,4 +1,4 @@
-package app_test
+package dav_test
 
 import (
 	"net/http"
@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/tumbleweedlabs/outpost/internal/testutil"
+	"github.com/tumbleweedlabs/outpost/internal/testutil/apiclient"
 )
 
 const (
@@ -17,50 +18,17 @@ const (
 
 const davPrivilegeProps = `<D:propfind xmlns:D="DAV:"><D:prop><D:current-user-privilege-set/></D:prop></D:propfind>`
 
-// davChildren lists the collections a native client finds in a home.
-func davChildren(t *testing.T, c davFixtureClient, home string) []string {
-	t.Helper()
-	_, raw := c.call(t, "PROPFIND", home, `<D:propfind xmlns:D="DAV:"><D:prop><D:displayname/></D:prop></D:propfind>`,
-		map[string]string{"Depth": "1"}, 207)
-	var hrefs []string
-	for _, response := range readDAVMultistatus(t, raw).Responses {
-		if response.Href != home {
-			hrefs = append(hrefs, response.Href)
-		}
-	}
-	return hrefs
-}
-
-// assertDAVHidden checks that a collection is gone for a native client:
-// absent from discovery and refused when addressed directly.
-func assertDAVHidden(t *testing.T, c davFixtureClient, home, collection, member, body string) {
-	t.Helper()
-	if slices.Contains(davChildren(t, c, home), collection) {
-		t.Fatalf("%s is still listed in %s", collection, home)
-	}
-	c.call(t, "PROPFIND", collection, "", map[string]string{"Depth": "0"}, 404)
-	c.call(t, http.MethodOptions, collection, "", nil, 404)
-	c.call(t, "REPORT", collection, `<D:sync-collection xmlns:D="DAV:"><D:sync-token/><D:sync-level>1</D:sync-level><D:prop><D:getetag/></D:prop></D:sync-collection>`, nil, 404)
-	c.call(t, http.MethodGet, collection+member, "", nil, 404)
-	contentType := "text/vcard"
-	if strings.HasPrefix(body, "BEGIN:VCALENDAR") {
-		contentType = "text/calendar"
-	}
-	c.call(t, http.MethodPut, collection+"probe-"+member, body, map[string]string{"Content-Type": contentType, "If-None-Match": "*"}, 404)
-	c.call(t, http.MethodDelete, collection+member, "", map[string]string{"If-Match": "*"}, 404)
-}
-
 func (f cardTwoWayFixture) setDAVExposure(t *testing.T, cookie *http.Cookie, collectionID string, on bool, status int) {
 	t.Helper()
-	resp, body := doJSONReq(t, f.ti, http.MethodPost, syncCollectionsPath+"/"+collectionID+"/dav-exposure",
-		map[string]bool{"dav_exposed": on}, cookie, sameOriginHeaders(f.ti))
-	assertAccountStatus(t, resp, body, status, "")
+	resp, body := apiclient.DoJSON(t, f.TI, http.MethodPost, syncCollectionsPath+"/"+collectionID+"/dav-exposure",
+		map[string]bool{"dav_exposed": on}, cookie, apiclient.SameOriginHeaders(f.TI))
+	apiclient.AssertStatus(t, resp, body, status, "")
 }
 
 func (f cardTwoWayFixture) setReadOnly(t *testing.T, path string, on bool) {
 	t.Helper()
 	resp, body := f.post(t, path+"/read-only", map[string]bool{"read_only": on})
-	assertAccountStatus(t, resp, body, 204, "")
+	apiclient.AssertStatus(t, resp, body, 204, "")
 }
 
 type nativeCard struct {
@@ -90,7 +58,7 @@ func nativeCards(t *testing.T, c cardDAVClient, collection string) map[string]na
 }
 
 // calendarEventMember is the native member URL of an event Outpost pulled.
-func calendarEventMember(t *testing.T, f isolationFixture, calendarID, summary string) string {
+func calendarEventMember(t *testing.T, f davFixture, calendarID, summary string) string {
 	t.Helper()
 	event := subscriptionEvents(t, f)[summary]
 	if event.ID == "" || event.CalendarID != calendarID {
@@ -118,7 +86,7 @@ func TestDAVExposureConnectedCollectionsHTTP(t *testing.T) {
 	if archive.RemoteWritable || archive.Writable || !books[archive.AddressBookID].ReadOnlyMirror() {
 		t.Fatalf("the provider's read-only Archive should stay read-only: %+v", archive)
 	}
-	cards := newCardDAVClient(t, f.isolationFixture, f.aliceCookie, "")
+	cards := newCardDAVClient(t, f.davFixture, f.AliceCookie, "")
 	native := cards.davFixtureClient
 	calPath := native.home + cal.Slug + "/"
 	peoplePath, workPath := cards.contacts+books[f.people].Slug+"/", cards.contacts+books[f.work].Slug+"/"
@@ -138,18 +106,18 @@ func TestDAVExposureConnectedCollectionsHTTP(t *testing.T) {
 	if cal.DAVExposed {
 		t.Fatalf("a mirrored Calendar is exposed by default: %+v", cal)
 	}
-	gardenMember := calendarEventMember(t, f.isolationFixture, cal.ID, "Garden")
+	gardenMember := calendarEventMember(t, f.davFixture, cal.ID, "Garden")
 	adaMember := f.contacts(t, f.people)["Ada"].ID + ".vcf"
 	assertDAVHidden(t, native, native.home, calPath, gardenMember, providerEvent("probe@native", "Probe", "20270401"))
 	assertDAVHidden(t, native, cards.contacts, peoplePath, adaMember, appleCard(zoeUID, "Zoe"))
 
 	// Bob can neither see nor switch Alice's collections.
-	f.setDAVExposure(t, f.bobCookie, f.collection(t, "People").ID, true, 404)
-	resp, body := doJSONReq(t, f.ti, http.MethodPost, addressBooksPath+"/"+f.people+"/dav-exposure", map[string]bool{"dav_exposed": true}, f.bobCookie, sameOriginHeaders(f.ti))
-	assertAccountStatus(t, resp, body, 404, "")
+	f.setDAVExposure(t, f.BobCookie, f.collection(t, "People").ID, true, 404)
+	resp, body := apiclient.DoJSON(t, f.TI, http.MethodPost, addressBooksPath+"/"+f.people+"/dav-exposure", map[string]bool{"dav_exposed": true}, f.BobCookie, apiclient.SameOriginHeaders(f.TI))
+	apiclient.AssertStatus(t, resp, body, 404, "")
 
 	for _, name := range []string{"Home", "People", "Work", "Archive"} {
-		f.setDAVExposure(t, f.aliceCookie, f.collection(t, name).ID, true, 204)
+		f.setDAVExposure(t, f.AliceCookie, f.collection(t, name).ID, true, 204)
 		if collection := f.collection(t, name); !collection.DAVExposed {
 			t.Fatalf("%s should be exposed: %+v", name, collection)
 		}
@@ -183,7 +151,7 @@ func TestDAVExposureConnectedCollectionsHTTP(t *testing.T) {
 	}
 
 	// Bob's client sees none of it, even with the collections exposed.
-	bob := newCardDAVClient(t, f.isolationFixture, f.bobCookie, "")
+	bob := newCardDAVClient(t, f.davFixture, f.BobCookie, "")
 	for _, path := range []string{calPath, calPath + gardenMember, peoplePath, people[adaUID].Href} {
 		bob.call(t, "PROPFIND", path, "", map[string]string{"Depth": "0"}, 404)
 		bob.call(t, http.MethodGet, path, "", nil, 404)
@@ -271,7 +239,7 @@ func TestDAVExposureConnectedCollectionsHTTP(t *testing.T) {
 		t.Fatalf("the native event was not uploaded: %+v", write)
 	}
 	assertContains(t, write.Body, "UID:picnic@native", "SUMMARY:Picnic")
-	if event := subscriptionEvents(t, f.isolationFixture)["Picnic"]; event.CalendarID != cal.ID {
+	if event := subscriptionEvents(t, f.davFixture)["Picnic"]; event.CalendarID != cal.ID {
 		t.Fatalf("the native event is missing from the web app: %+v", event)
 	}
 	// A native rename is kept as the User's name; the provider color is
@@ -292,7 +260,7 @@ func TestDAVExposureConnectedCollectionsHTTP(t *testing.T) {
 	if cards.collection(t, peoplePath).CTag == cardCTag {
 		t.Fatal("the Address Book CTag did not move with the provider pull")
 	}
-	if got := native.sync(t, calPath, calToken, ""); len(got.Responses) != 1 || got.Responses[0].Href != calPath+calendarEventMember(t, f.isolationFixture, cal.ID, "Fair") {
+	if got := native.sync(t, calPath, calToken, ""); len(got.Responses) != 1 || got.Responses[0].Href != calPath+calendarEventMember(t, f.davFixture, cal.ID, "Fair") {
 		t.Fatalf("the native sync after a provider pull should report only the new event: %+v", got)
 	}
 	if got := f.calendar(t, cal.ID); got.Name != "Picnics" || got.Color != "#118833" {
@@ -329,7 +297,7 @@ func TestDAVExposureConnectedCollectionsHTTP(t *testing.T) {
 	assertNoNativeWrites(t, calPath, "picnic.ics", providerEvent("blocked@native", "Blocked", "20270403"), "a Calendar of a read-only account")
 	f.setReadOnly(t, connectionsPath+"/"+f.connectionID, false)
 	assertNoNativeWrites(t, archivePath, "nothing.vcf", appleCard(zoeUID, "Blocked"), "a provider read-only Address Book")
-	readOnly := newCardDAVClient(t, f.isolationFixture, f.aliceCookie, "read_only")
+	readOnly := newCardDAVClient(t, f.davFixture, f.AliceCookie, "read_only")
 	readOnly.call(t, http.MethodGet, workPath+daveMember, "", nil, 200)
 	readOnly.put(t, workPath+"blocked.vcf", appleCard(zoeUID, "Blocked"), map[string]string{"If-None-Match": "*"}, 403)
 	f.awaitIdle(t)
@@ -343,13 +311,13 @@ func TestDAVExposureConnectedCollectionsHTTP(t *testing.T) {
 	}
 
 	// Turning exposure off hides the collection again but keeps it synced.
-	f.setDAVExposure(t, f.aliceCookie, f.collection(t, "People").ID, false, 204)
+	f.setDAVExposure(t, f.AliceCookie, f.collection(t, "People").ID, false, 204)
 	resp, body = f.post(t, addressBooksPath+"/"+f.work+"/dav-exposure", map[string]bool{"dav_exposed": false})
-	assertAccountStatus(t, resp, body, 200, "")
-	if book := decodeIsolation[listedAddressBook](t, body); book.DAVExposed || book.ID != f.work {
+	apiclient.AssertStatus(t, resp, body, 200, "")
+	if book := apiclient.Decode[listedAddressBook](t, body); book.DAVExposed || book.ID != f.work {
 		t.Fatalf("the sidebar switch should return the hidden book: %s", body)
 	}
-	f.setDAVExposure(t, f.aliceCookie, f.collection(t, "Household").ID, false, 204)
+	f.setDAVExposure(t, f.AliceCookie, f.collection(t, "Household").ID, false, 204)
 	assertDAVHidden(t, native, cards.contacts, peoplePath, adaMember, appleCard(zoeUID, "Probe"))
 	assertDAVHidden(t, native, cards.contacts, workPath, daveMember, appleCard(zoeUID, "Probe"))
 	assertDAVHidden(t, native, native.home, calPath, "picnic.ics", providerEvent("probe@native", "Probe", "20270401"))
@@ -371,21 +339,18 @@ func TestDAVExposureConnectedCollectionsHTTP(t *testing.T) {
 	}
 }
 
-// ReadOnlyMirror reports a listed Address Book that refuses changes.
-func (b listedAddressBook) ReadOnlyMirror() bool { return !b.Writable && b.SyncConnectionID != "" }
-
 // TestDAVExposureForwardUpgradeHTTP checks that the upgrade keeps local
 // Address Books visible to native clients and hides existing mirrors.
 func TestDAVExposureForwardUpgradeHTTP(t *testing.T) {
 	t.Parallel()
 	previous := testutil.MigrationsBefore(t, "dav_exposed_address_books")
 	dir := t.TempDir()
-	f := newIsolationFixture(t, testutil.WithDataDir(dir), testutil.WithMigrationsFS(previous))
-	ws := f.alice.WorkspaceID
+	f := newDAVFixture(t, testutil.WithDataDir(dir), testutil.WithMigrationsFS(previous))
+	ws := f.Alice.WorkspaceID
 	const connection = "syc_00000000-0000-7000-8000-000000000001"
 	exec := func(query string, args ...any) {
 		t.Helper()
-		if _, err := f.ti.DB.Writer().ExecContext(t.Context(), query, args...); err != nil {
+		if _, err := f.TI.DB.Writer().ExecContext(t.Context(), query, args...); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -397,21 +362,21 @@ func TestDAVExposureForwardUpgradeHTTP(t *testing.T) {
 	exec(`INSERT INTO address_books (id, workspace_id, name, slug, sync_connection_id, read_only) VALUES (?, ?, 'Mirror', 'mirror', ?, 0)`, mirror, ws, connection)
 	exec(`INSERT INTO dav_collections (id, connection_id, workspace_id, pillar, href, remote_name, remote_writable, read_only, address_book_id)
 		VALUES ('dco_00000000-0000-7000-8000-000000000001', ?, ?, 'contacts', 'https://dav.example.test/mirror/', 'Mirror', 1, 0, ?)`, connection, ws, mirror)
-	if err := f.ti.Instance.Close(); err != nil {
+	if err := f.TI.Instance.Close(); err != nil {
 		t.Fatal(err)
 	}
-	f.ti = testutil.NewTestInstance(t, testutil.WithDataDir(dir))
-	books := listAddressBooks(t, davConnectFixture{isolationFixture: f})
+	f.TI = testutil.NewTestInstance(t, testutil.WithDataDir(dir))
+	books := listAddressBooks(t, davConnectFixture{davFixture: f})
 	if !books[local].DAVExposed || books[mirror].DAVExposed || books[mirror].SyncConnectionID != connection {
 		t.Fatalf("upgraded books: %+v", books)
 	}
-	cards := newCardDAVClient(t, f, f.aliceCookie, "")
+	cards := newCardDAVClient(t, f, f.AliceCookie, "")
 	// The local books are the one the Workspace started with and "Local".
 	if got := davChildren(t, cards.davFixtureClient, cards.contacts); !slices.Equal(got, []string{cards.contacts + "contacts/", cards.contacts + "local/"}) {
 		t.Fatalf("native CardDAV after the upgrade should list only the local books: %v", got)
 	}
 	cards.call(t, "PROPFIND", cards.contacts+"mirror/", "", map[string]string{"Depth": "0"}, 404)
-	listed := listConnections(t, f, f.aliceCookie)
+	listed := listConnections(t, f, f.AliceCookie)
 	if len(listed) != 1 || len(listed[0].Collections) != 1 || listed[0].Collections[0].DAVExposed {
 		t.Fatalf("the mirror's collection should report it hidden: %+v", listed)
 	}
