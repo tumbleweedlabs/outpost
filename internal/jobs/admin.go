@@ -37,6 +37,7 @@ type AdminJobSummary struct {
 	Attempts          int64
 	MaxAttempts       int64
 	CancelRequestedAt *time.Time
+	ClearedAt         *time.Time
 	ErrorSummary      *string
 	RunAt             time.Time
 	CreatedAt         time.Time
@@ -91,6 +92,7 @@ func AdminSummaryFromJob(job Job) AdminJobSummary {
 		Attempts:          job.Attempts,
 		MaxAttempts:       job.MaxAttempts,
 		CancelRequestedAt: job.CancelRequestedAt,
+		ClearedAt:         job.ClearedAt,
 		ErrorSummary:      errSummary,
 		RunAt:             job.RunAt.UTC(),
 		CreatedAt:         job.CreatedAt.UTC(),
@@ -181,6 +183,26 @@ func (m *Manager) ListAdminJobsTx(ctx context.Context, q *sqlcgen.Queries, filte
 	}
 
 	switch {
+	case filter.Pool != "" && filter.Status == StatusFailed:
+		rows, err := q.ListAdminFailedJobsByPool(ctx, sqlcgen.ListAdminFailedJobsByPoolParams{
+			Pool:       string(filter.Pool),
+			BeforeTime: beforeTime,
+			BeforeID:   beforeID,
+			PageSize:   limit,
+		})
+		if err != nil {
+			return nil, fmt.Errorf("jobs: list admin failed jobs by pool: %w", err)
+		}
+		out := make([]AdminJobSummary, 0, len(rows))
+		for _, r := range rows {
+			item, err := adminSummaryFromCols(r.ID, r.Pool, r.Kind, r.Status, r.Attempts, r.MaxAttempts, r.RunAt, r.LastError, r.CancelRequestedAt, r.ClearedAt, r.CreatedAt, r.UpdatedAt)
+			if err != nil {
+				return nil, err
+			}
+			out = append(out, item)
+		}
+		return out, nil
+
 	case filter.Pool != "" && filter.Status != "":
 		rows, err := q.ListAdminJobsByPoolAndStatus(ctx, sqlcgen.ListAdminJobsByPoolAndStatusParams{
 			Pool:       string(filter.Pool),
@@ -194,7 +216,7 @@ func (m *Manager) ListAdminJobsTx(ctx context.Context, q *sqlcgen.Queries, filte
 		}
 		out := make([]AdminJobSummary, 0, len(rows))
 		for _, r := range rows {
-			item, err := adminSummaryFromCols(r.ID, r.Pool, r.Kind, r.Status, r.Attempts, r.MaxAttempts, r.RunAt, r.LastError, r.CancelRequestedAt, r.CreatedAt, r.UpdatedAt)
+			item, err := adminSummaryFromCols(r.ID, r.Pool, r.Kind, r.Status, r.Attempts, r.MaxAttempts, r.RunAt, r.LastError, r.CancelRequestedAt, r.ClearedAt, r.CreatedAt, r.UpdatedAt)
 			if err != nil {
 				return nil, err
 			}
@@ -214,7 +236,26 @@ func (m *Manager) ListAdminJobsTx(ctx context.Context, q *sqlcgen.Queries, filte
 		}
 		out := make([]AdminJobSummary, 0, len(rows))
 		for _, r := range rows {
-			item, err := adminSummaryFromCols(r.ID, r.Pool, r.Kind, r.Status, r.Attempts, r.MaxAttempts, r.RunAt, r.LastError, r.CancelRequestedAt, r.CreatedAt, r.UpdatedAt)
+			item, err := adminSummaryFromCols(r.ID, r.Pool, r.Kind, r.Status, r.Attempts, r.MaxAttempts, r.RunAt, r.LastError, r.CancelRequestedAt, r.ClearedAt, r.CreatedAt, r.UpdatedAt)
+			if err != nil {
+				return nil, err
+			}
+			out = append(out, item)
+		}
+		return out, nil
+
+	case filter.Status == StatusFailed:
+		rows, err := q.ListAdminFailedJobs(ctx, sqlcgen.ListAdminFailedJobsParams{
+			BeforeTime: beforeTime,
+			BeforeID:   beforeID,
+			PageSize:   limit,
+		})
+		if err != nil {
+			return nil, fmt.Errorf("jobs: list admin failed jobs: %w", err)
+		}
+		out := make([]AdminJobSummary, 0, len(rows))
+		for _, r := range rows {
+			item, err := adminSummaryFromCols(r.ID, r.Pool, r.Kind, r.Status, r.Attempts, r.MaxAttempts, r.RunAt, r.LastError, r.CancelRequestedAt, r.ClearedAt, r.CreatedAt, r.UpdatedAt)
 			if err != nil {
 				return nil, err
 			}
@@ -234,7 +275,7 @@ func (m *Manager) ListAdminJobsTx(ctx context.Context, q *sqlcgen.Queries, filte
 		}
 		out := make([]AdminJobSummary, 0, len(rows))
 		for _, r := range rows {
-			item, err := adminSummaryFromCols(r.ID, r.Pool, r.Kind, r.Status, r.Attempts, r.MaxAttempts, r.RunAt, r.LastError, r.CancelRequestedAt, r.CreatedAt, r.UpdatedAt)
+			item, err := adminSummaryFromCols(r.ID, r.Pool, r.Kind, r.Status, r.Attempts, r.MaxAttempts, r.RunAt, r.LastError, r.CancelRequestedAt, r.ClearedAt, r.CreatedAt, r.UpdatedAt)
 			if err != nil {
 				return nil, err
 			}
@@ -253,7 +294,7 @@ func (m *Manager) ListAdminJobsTx(ctx context.Context, q *sqlcgen.Queries, filte
 		}
 		out := make([]AdminJobSummary, 0, len(rows))
 		for _, r := range rows {
-			item, err := adminSummaryFromCols(r.ID, r.Pool, r.Kind, r.Status, r.Attempts, r.MaxAttempts, r.RunAt, r.LastError, r.CancelRequestedAt, r.CreatedAt, r.UpdatedAt)
+			item, err := adminSummaryFromCols(r.ID, r.Pool, r.Kind, r.Status, r.Attempts, r.MaxAttempts, r.RunAt, r.LastError, r.CancelRequestedAt, r.ClearedAt, r.CreatedAt, r.UpdatedAt)
 			if err != nil {
 				return nil, err
 			}
@@ -267,7 +308,7 @@ func adminSummaryFromCols(
 	jobID, pool, kind, status string,
 	attempts, maxAttempts int64,
 	runAtRaw string,
-	lastErr, cancelReqRaw sql.NullString,
+	lastErr, cancelReqRaw, clearedAtRaw sql.NullString,
 	createdAtRaw, updatedAtRaw string,
 ) (AdminJobSummary, error) {
 	runAt, err := time.Parse(time.RFC3339Nano, runAtRaw)
@@ -291,6 +332,15 @@ func adminSummaryFromCols(
 		utc := ts.UTC()
 		cancelReq = &utc
 	}
+	var clearedAt *time.Time
+	if clearedAtRaw.Valid && clearedAtRaw.String != "" {
+		ts, err := time.Parse(time.RFC3339Nano, clearedAtRaw.String)
+		if err != nil {
+			return AdminJobSummary{}, fmt.Errorf("jobs: parse cleared_at %q: %w", clearedAtRaw.String, err)
+		}
+		utc := ts.UTC()
+		clearedAt = &utc
+	}
 	var errSummary *string
 	if lastErr.Valid && strings.TrimSpace(lastErr.String) != "" {
 		redacted := RedactErrorSummary(lastErr.String)
@@ -306,6 +356,7 @@ func adminSummaryFromCols(
 		Attempts:          attempts,
 		MaxAttempts:       maxAttempts,
 		CancelRequestedAt: cancelReq,
+		ClearedAt:         clearedAt,
 		ErrorSummary:      errSummary,
 		RunAt:             runAt.UTC(),
 		CreatedAt:         createdAt.UTC(),
@@ -329,6 +380,9 @@ func (m *Manager) RetryJobTx(ctx context.Context, q *sqlcgen.Queries, jobID stri
 	}
 	if Status(existing.Status) != StatusFailed {
 		return Job{}, ErrJobNotRetryable
+	}
+	if existing.ClearedAt.Valid && existing.ClearedAt.String != "" {
+		return Job{}, ErrJobCleared
 	}
 	// Jobs with an OnFailed hook settle their owning domain record when they
 	// fail (for example mail_outbox entries for mail.send_message) and must be
@@ -358,6 +412,73 @@ func (m *Manager) RetryJobTx(ctx context.Context, q *sqlcgen.Queries, jobID stri
 		m.notifyUpdated(retried)
 	})
 	return retried, nil
+}
+
+// ClearJobTx marks a single failed job as cleared (acknowledged) inside an
+// existing Store.WriteTx. Cleared jobs leave the Admin Failed list and Failed
+// queue count and cannot be retried afterwards. Admin stream subscribers are
+// notified only after the transaction commits.
+func (m *Manager) ClearJobTx(ctx context.Context, q *sqlcgen.Queries, jobID string) (Job, error) {
+	if !id.IsValid(id.PrefixJob, jobID) {
+		return Job{}, ErrJobNotFound
+	}
+	existing, err := q.GetJobByID(ctx, jobID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return Job{}, ErrJobNotFound
+	}
+	if err != nil {
+		return Job{}, fmt.Errorf("jobs: get job for clear: %w", err)
+	}
+	if Status(existing.Status) != StatusFailed || (existing.ClearedAt.Valid && existing.ClearedAt.String != "") {
+		return Job{}, ErrJobNotClearable
+	}
+
+	nowStr := db.FormatTime(m.clock.Now().UTC())
+	row, err := q.AdminClearFailedJob(ctx, sqlcgen.AdminClearFailedJobParams{
+		ClearedAt: sql.NullString{String: nowStr, Valid: true},
+		ID:        jobID,
+	})
+	if errors.Is(err, sql.ErrNoRows) {
+		return Job{}, ErrJobNotClearable
+	}
+	if err != nil {
+		return Job{}, fmt.Errorf("jobs: clear failed job: %w", err)
+	}
+	cleared, err := jobFromRow(row)
+	if err != nil {
+		return Job{}, err
+	}
+	db.AfterCommit(ctx, func() {
+		m.notifyAdminUpdated(cleared)
+	})
+	return cleared, nil
+}
+
+// ClearAllFailedJobsTx marks every uncleared failed job across all queues as
+// cleared inside an existing Store.WriteTx. Returns the number of jobs cleared
+// and the clearing timestamp. Admin stream subscribers are notified after
+// commit when at least one job was cleared.
+func (m *Manager) ClearAllFailedJobsTx(ctx context.Context, q *sqlcgen.Queries) (int64, time.Time, error) {
+	now := m.clock.Now().UTC()
+	nowStr := db.FormatTime(now)
+	count, err := q.AdminClearAllFailedJobs(ctx, sql.NullString{String: nowStr, Valid: true})
+	if err != nil {
+		return 0, time.Time{}, fmt.Errorf("jobs: clear all failed jobs: %w", err)
+	}
+	if count > 0 {
+		sampleRow, err := q.GetLatestClearedAdminJob(ctx, sql.NullString{String: nowStr, Valid: true})
+		if err != nil {
+			return 0, time.Time{}, fmt.Errorf("jobs: load cleared job sample: %w", err)
+		}
+		sample, err := jobFromRow(sampleRow)
+		if err != nil {
+			return 0, time.Time{}, err
+		}
+		db.AfterCommit(ctx, func() {
+			m.notifyAdminJobsCleared(sample, count, now)
+		})
+	}
+	return count, now, nil
 }
 
 // CancelJobTx cancels a queued job immediately, or marks a running job to stop

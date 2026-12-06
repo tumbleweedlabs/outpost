@@ -521,6 +521,7 @@ type Job struct {
 	CreatedAt         string         `json:"created_at"`
 	UpdatedAt         string         `json:"updated_at"`
 	CancelRequestedAt sql.NullString `json:"cancel_requested_at"`
+	ClearedAt         sql.NullString `json:"cleared_at"`
 }
 
 type MailAccount struct {
