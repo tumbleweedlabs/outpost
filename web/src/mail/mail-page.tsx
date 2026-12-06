@@ -20,6 +20,7 @@ import { useMailAccounts } from '../settings/mail';
 import { AccountReconnectHint } from './account-reconnect-hint';
 import { openDraft, useCompose, type ReplyKind } from './compose/store';
 import { PillarBar, PillarBarLead, PillarLayout } from '../shell/pillar-frame';
+import { recordRecentItem } from '../shell/recent-items';
 import { SidebarSettingsLink } from '../components/ui/sidebar-settings-link';
 import { pillars } from '../shell/pillars';
 import {
@@ -412,6 +413,16 @@ export function MailPage({
 
   const activeMessageQuery = useMailMessage(userID, readingConversation ? null : (selectedSummary?.id ?? null));
   const activeMessage = activeMessageQuery.data ?? null;
+
+  useEffect(() => {
+    if (!activeMessage) return;
+    recordRecentItem(userID, {
+      kind: 'email',
+      id: activeMessage.id,
+      title: activeMessage.subject || '(No subject)',
+      subtitle: activeMessage.from?.name || activeMessage.from?.address || undefined,
+    });
+  }, [activeMessage?.from?.address, activeMessage?.from?.name, activeMessage?.id, activeMessage?.subject, userID]);
 
   // Track whether the user manually marked the current selection unread so auto-read doesn't override it.
   const manualUnreadKeyRef = useRef<string | null>(null);

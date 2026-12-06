@@ -1,0 +1,393 @@
+@reference "../styles.css";
+
+@layer components.tasks {
+  /* ------------------------------------------------------------ Task Links & Picker */
+  .task-dialog-links {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 0.25rem;
+  }
+
+  .task-dialog-links li {
+    display: flex;
+    align-items: center;
+    gap: 0.35rem;
+    min-inline-size: 0;
+    border-radius: 0.4rem;
+    font-size: 0.8125rem;
+  }
+
+  .task-dialog-links li:not([data-status="deleted"]):hover {
+    background: var(--bg-hover);
+  }
+
+  .task-dialog-links li[data-status="deleted"] {
+    background: var(--bg-subtle);
+    color: var(--text-muted);
+    padding-inline-end: 0.2rem;
+  }
+
+  .task-dialog-links li[data-kind="contact"][data-status="deleted"] {
+    align-self: flex-start;
+    max-inline-size: 100%;
+    border-radius: 999px;
+    border: 1px solid var(--border-hairline);
+    padding: 0.12rem 0.3rem 0.12rem 0.5rem;
+  }
+
+  .task-link-open,
+  .task-link-deleted {
+    flex: 1;
+    min-inline-size: 0;
+    display: flex;
+    align-items: center;
+    gap: 0.45rem;
+    padding: 0.32rem 0.4rem;
+    border-radius: 0.375rem;
+    text-align: start;
+    color: var(--text-primary);
+  }
+
+  .task-link-deleted {
+    color: var(--text-muted);
+    cursor: default;
+  }
+
+  .task-link-open:disabled {
+    opacity: 0.6;
+    cursor: wait;
+  }
+
+  .task-link-open svg,
+  .task-link-deleted svg {
+    flex: none;
+    color: var(--text-muted);
+  }
+
+  .task-dialog-links li[data-kind="contact"][data-status="deleted"] .task-link-deleted {
+    padding: 0.08rem 0.15rem 0.08rem 0;
+    gap: 0.35rem;
+  }
+
+  .task-link-title {
+    flex: 1;
+    min-inline-size: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .task-link-ref {
+    flex: none;
+    font-size: 0.72rem;
+    font-variant-numeric: tabular-nums;
+    color: var(--text-muted);
+  }
+
+  .task-link-sep {
+    flex: none;
+    color: var(--text-muted);
+  }
+
+  .task-link-state {
+    flex: none;
+    font-size: 0.6875rem;
+    font-weight: 500;
+    line-height: 1.35;
+    padding: 0.05rem 0.4rem;
+    border-radius: 999px;
+    background: var(--badge-bg);
+    color: var(--text-muted);
+    white-space: nowrap;
+  }
+
+  .task-link-state[data-status="in_trash"] {
+    color: var(--status-warn);
+  }
+
+  .task-link-remove {
+    flex: none;
+    display: grid;
+    place-items: center;
+    inline-size: 1.4rem;
+    block-size: 1.4rem;
+    border-radius: 0.35rem;
+    color: var(--text-muted);
+    margin-inline-end: 0.15rem;
+  }
+
+  .task-link-remove:hover:not(:disabled) {
+    background: var(--bg-active);
+    color: var(--text-primary);
+  }
+
+  .task-dialog-add-link {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.35rem;
+    margin-block-start: 0.35rem;
+    padding: 0.3rem 0.5rem;
+    border-radius: 0.375rem;
+    font-size: 0.8125rem;
+    color: var(--text-secondary);
+  }
+
+  .task-dialog-add-link:hover:not(:disabled) {
+    background: var(--bg-hover);
+    color: var(--text-primary);
+  }
+
+  .task-link-picker {
+    margin-block-start: 0.4rem;
+    padding: 0.5rem;
+    border-radius: 0.55rem;
+    border: 1px solid var(--border-strong);
+    background: var(--bg-elevated);
+    box-shadow: var(--shadow-sheet);
+    display: flex;
+    flex-direction: column;
+    gap: 0.45rem;
+  }
+
+  .task-link-picker-input-row {
+    display: flex;
+    align-items: center;
+    gap: 0.35rem;
+  }
+
+  .task-link-picker-input-wrap {
+    flex: 1;
+    min-inline-size: 0;
+    display: flex;
+    align-items: center;
+    gap: 0.4rem;
+    padding: 0.32rem 0.5rem;
+    border-radius: 0.4rem;
+    border: 1px solid var(--border-strong);
+    background: var(--bg-canvas);
+    color: var(--text-muted);
+  }
+
+  .task-link-picker-input-wrap:focus-within {
+    border-color: var(--accent);
+    outline: 2px solid var(--accent);
+    outline-offset: -1px;
+  }
+
+  .task-link-picker-input {
+    flex: 1;
+    min-inline-size: 0;
+    border: 0;
+    background: transparent;
+    color: var(--text-primary);
+    font-size: 0.8125rem;
+  }
+
+  .task-link-picker-input:focus {
+    outline: none;
+  }
+
+  .task-link-kind-filters {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.25rem;
+  }
+
+  .task-link-kind-pill {
+    padding: 0.15rem 0.5rem;
+    border-radius: 999px;
+    border: 1px solid var(--border-hairline);
+    background: var(--bg-subtle);
+    color: var(--text-secondary);
+    font-size: 0.72rem;
+    font-weight: 500;
+  }
+
+  .task-link-kind-pill:hover {
+    background: var(--bg-hover);
+    color: var(--text-primary);
+  }
+
+  .task-link-kind-pill[aria-pressed="true"] {
+    background: var(--accent-soft);
+    border-color: var(--accent);
+    color: var(--accent-text);
+  }
+
+  .task-link-picker-results {
+    max-block-size: 14rem;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    display: flex;
+    flex-direction: column;
+    gap: 0.35rem;
+  }
+
+  .task-link-picker-group-title {
+    padding: 0.2rem 0.4rem 0.1rem;
+    font-size: 0.6875rem;
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    color: var(--text-muted);
+  }
+
+  .task-link-picker-list {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
+  }
+
+  .task-link-picker-option {
+    display: flex;
+    align-items: center;
+    gap: 0.45rem;
+    padding: 0.35rem 0.45rem;
+    border-radius: 0.35rem;
+    font-size: 0.8125rem;
+    color: var(--text-primary);
+    cursor: pointer;
+  }
+
+  .task-link-picker-option[data-active],
+  .task-link-picker-option:hover {
+    background: var(--bg-hover);
+  }
+
+  .task-link-picker-option svg {
+    flex: none;
+    color: var(--text-muted);
+  }
+
+  .task-link-picker-option-main {
+    flex: 1;
+    min-inline-size: 0;
+    display: flex;
+    flex-direction: column;
+  }
+
+  .task-link-picker-option-title {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .task-link-picker-option-sub {
+    font-size: 0.72rem;
+    color: var(--text-muted);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .task-link-picker-empty {
+    padding: 0.45rem 0.5rem;
+    font-size: 0.8rem;
+    color: var(--text-muted);
+  }
+
+  .task-link-picker-footer {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.5rem;
+    padding-block-start: 0.35rem;
+    border-block-start: 1px solid var(--border-hairline);
+  }
+
+  .task-link-browse-drive {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.35rem;
+    padding: 0.25rem 0.55rem;
+    border-radius: 0.375rem;
+    font-size: 0.78rem;
+    color: var(--text-secondary);
+  }
+
+  .task-link-browse-drive:hover:not(:disabled) {
+    background: var(--bg-hover);
+    color: var(--text-primary);
+  }
+
+  /* Drive browser modal opened from "+ Add link" */
+  .task-link-drive-dialog {
+    margin: auto;
+    padding: 0;
+    inline-size: min(32rem, calc(100vw - 2rem));
+    max-inline-size: calc(100vw - 2rem);
+    max-block-size: min(36rem, calc(100dvh - 3rem));
+    border-radius: 0.75rem;
+    border: 1px solid var(--border-hairline);
+    background: var(--bg-elevated);
+    color: var(--text-primary);
+    box-shadow: var(--shadow-overlay);
+    overflow: hidden;
+  }
+
+  .task-link-drive-dialog:modal {
+    overscroll-behavior: contain;
+  }
+
+  .task-link-drive-dialog::backdrop {
+    background: var(--overlay-scrim);
+    overflow: hidden;
+    overscroll-behavior: contain;
+  }
+
+  .task-link-drive-dialog[open] {
+    display: flex;
+    flex-direction: column;
+  }
+
+  .task-link-drive-dialog-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.5rem;
+    padding: 0.7rem 0.75rem 0.6rem 1.1rem;
+    border-block-end: 1px solid var(--border-hairline);
+  }
+
+  .task-link-drive-dialog-head h2 {
+    font-size: 0.9375rem;
+    font-weight: 600;
+  }
+
+  .task-link-drive-dialog-body {
+    display: flex;
+    flex-direction: column;
+    gap: 0.75rem;
+    padding: 0.9rem 1.1rem 1.1rem;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+  }
+
+  /* Quick-add @contact and [[link]] preview chips */
+  .tasks-quick-add-chip[data-kind="contact"] {
+    background: var(--bg-subtle);
+    border: 1px solid var(--border-hairline);
+    color: var(--text-primary);
+  }
+
+  .tasks-quick-add-chip[data-kind="link"] {
+    background: var(--bg-subtle);
+    border: 1px solid var(--border-hairline);
+    color: var(--text-primary);
+  }
+
+  .tasks-quick-add-suggest-sub {
+    font-size: 0.72rem;
+    color: var(--text-muted);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    max-inline-size: 9rem;
+  }
+}

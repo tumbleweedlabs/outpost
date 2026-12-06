@@ -1,7 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import {
   applyHashSuggestion,
+  applyMentionSuggestion,
+  applyWikiLinkSuggestion,
   findActiveHashTrigger,
+  findActiveMentionTrigger,
+  findActiveWikiLinkTrigger,
   normalizeTag,
   parseQuickAddInput,
   removeQuickAddChip,
@@ -213,6 +217,54 @@ describe('parseQuickAddInput', () => {
     expect(res.chips.map((c) => c.kind)).toEqual(['link', 'contact', 'tag', 'due']);
   });
 
+  it('strips multi-word known @Contact names, keeps unknown @text plain, and rejects token-only @contact / [[link]] inputs', () => {
+    const knownContacts = [
+      { id: 'cnt_1', label: 'Dana Whitfield' },
+      { id: 'cnt_2', label: 'Alice' },
+    ];
+    const knownLinks = new Map([
+      ['launch plan', { kind: 'note' as const, targetId: 'itm_note_1', label: 'Launch Plan' }],
+    ]);
+    const extensions = {
+      knownContacts,
+      parseLink: (inner: string) => {
+        const match = knownLinks.get(inner.trim().toLowerCase());
+        if (!match) return null;
+        return {
+          label: match.label,
+          linkTarget: `${match.kind}:${match.targetId}`,
+          linkKind: match.kind,
+          targetId: match.targetId,
+        };
+      },
+    };
+
+    const withKnownAndUnknown = parseQuickAddInput(
+      'Follow up with @Dana Whitfield and @stranger on [[Launch Plan]]',
+      { today: TODAY, extensions },
+    );
+    expect(withKnownAndUnknown.title).toBe('Follow up with and @stranger on');
+    expect(withKnownAndUnknown.contacts).toEqual(['cnt_1']);
+    expect(withKnownAndUnknown.links).toEqual(['note:itm_note_1']);
+    expect(withKnownAndUnknown.tokenOnly).toBe(false);
+
+    // Unknown @text stays plain text and does not produce a contact chip.
+    const unknownOnly = parseQuickAddInput('Email @unknownperson tomorrow', {
+      today: TODAY,
+      extensions,
+    });
+    expect(unknownOnly.title).toBe('Email @unknownperson');
+    expect(unknownOnly.contacts).toEqual([]);
+    expect(unknownOnly.dueDate).toBe('2026-12-07');
+
+    // Token-only @contact and [[link]] inputs are rejected cleanly.
+    for (const raw of ['@Alice', '@Dana Whitfield', '[[Launch Plan]]', '@Alice [[Launch Plan]] #home']) {
+      const res = parseQuickAddInput(raw, { today: TODAY, extensions });
+      expect(res.title, `input ${raw}`).toBe('');
+      expect(res.tokenOnly, `input ${raw}`).toBe(true);
+    }
+  });
+
   it('removes single and duplicate parsed chips cleanly even with leading/double whitespace', () => {
     const raw = 'Call plumber #home tomorrow 5pm';
     const parsed = parseQuickAddInput(raw, { today: TODAY });
@@ -244,6 +296,49 @@ describe('active # trigger & suggestion application', () => {
     expect(applyHashSuggestion(input, trigger, 'project/outpost')).toEqual({
       value: 'Buy milk #project/outpost ',
       caret: 'Buy milk #project/outpost '.length,
+    });
+  });
+});
+
+describe('active @ mention and [[ link triggers (#596)', () => {
+  it('detects bare @ and partial prefixes while ignoring email addresses', () => {
+    expect(findActiveMentionTrigger('Call @', 6)).toEqual({ start: 5, end: 6, prefix: '' });
+    expect(findActiveMentionTrigger('Call @dan', 9)).toEqual({ start: 5, end: 9, prefix: 'dan' });
+    expect(findActiveMentionTrigger('@alice tomorrow', 6)).toEqual({ start: 0, end: 6, prefix: 'alice' });
+    expect(findActiveMentionTrigger('Email dana@example.com', 15)).toBeNull();
+    expect(findActiveMentionTrigger('Call @Dana Whitfield ', 21)).toBeNull();
+  });
+
+  it('applies @mention suggestion cleanly with trailing space', () => {
+    const input = 'Call @dan';
+    const trigger = findActiveMentionTrigger(input, input.length)!;
+    expect(applyMentionSuggestion(input, trigger, 'Dana Whitfield')).toEqual({
+      value: 'Call @Dana Whitfield ',
+      caret: 'Call @Dana Whitfield '.length,
+    });
+  });
+
+  it('detects open [[ triggers with spaces and ignores closed [[...]] tokens', () => {
+    expect(findActiveWikiLinkTrigger('Review [[', 9)).toEqual({ start: 7, end: 9, prefix: '' });
+    expect(findActiveWikiLinkTrigger('Review [[Launch Pl', 18)).toEqual({
+      start: 7,
+      end: 18,
+      prefix: 'Launch Pl',
+    });
+    expect(findActiveWikiLinkTrigger('Review [[Launch Plan]] done', 27)).toBeNull();
+    expect(findActiveWikiLinkTrigger('Review [[Launch]] and [[T-0', 27)).toEqual({
+      start: 22,
+      end: 27,
+      prefix: 'T-0',
+    });
+  });
+
+  it('applies [[link]] suggestion cleanly with closing brackets and trailing space', () => {
+    const input = 'Review [[Launch Pl';
+    const trigger = findActiveWikiLinkTrigger(input, input.length)!;
+    expect(applyWikiLinkSuggestion(input, trigger, 'Launch Plan')).toEqual({
+      value: 'Review [[Launch Plan]] ',
+      caret: 'Review [[Launch Plan]] '.length,
     });
   });
 });

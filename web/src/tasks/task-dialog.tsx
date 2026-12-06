@@ -1,7 +1,7 @@
 import { Menu as BaseMenu } from '@base-ui/react/menu';
 import { Popover as BasePopover } from '@base-ui/react/popover';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { useNavigate } from '@tanstack/react-router';
+import { useLocation, useNavigate } from '@tanstack/react-router';
 import { Calendar, ChevronDown, ChevronRight, ChevronUp, MoreHorizontal, Plus, X } from 'lucide-react';
 import {
   lazy,
@@ -25,6 +25,7 @@ import { preferencesQuery } from '../api/queries';
 import { APIError } from '../api/result';
 import { showToast } from '../components/ui/toast';
 import { useReportOpenNotificationTarget } from '../notifications/web-push';
+import { recordRecentItem, removeRecentItem } from '../shell/recent-items';
 import { ShellShortcuts } from '../shell/shortcut-actions';
 import { keyboardLayout } from '../shortcuts/keyboard-layout';
 import { createShortcutMatcher, keyboardStrokes } from '../shortcuts/registry';
@@ -35,9 +36,11 @@ import {
   isTaskEffectivelyDone,
   minutesToHHMM,
   patchTaskRequest,
+  toTaskLinkInputs,
   useCreateTask,
   useDeleteTask,
   useMoveTask,
+  useResolveTaskLink,
   useShowTaskNow,
   useStopTaskRepeating,
   useTask,
@@ -46,6 +49,7 @@ import {
   type TaskActionExtensions,
   type TaskColumn,
   type TaskDialogSlots,
+  type TaskLink,
   type TaskPatch,
   type TaskReminder,
   type TaskReminderInput,
@@ -53,6 +57,7 @@ import {
 } from './api';
 import { DueChip, TaskCheck } from './card';
 import { TaskActionMenuContent } from './context-menu';
+import { linkKey, TaskLinksSection, type LinkCandidate } from './link-picker';
 import { formatRecurrenceHistory, RecurrencePicker, RecurringShowFromField } from './recurrence-picker';
 import { TaskTagEditor } from './tag-picker';
 
@@ -276,10 +281,12 @@ export function TaskDialogHost({
       data-testid="task-dialog"
       aria-label={label}
       onCancel={(event) => {
+        if (event.target !== event.currentTarget) return;
         event.preventDefault();
         handleEscape();
       }}
       onClose={(event) => {
+        if (event.target !== event.currentTarget) return;
         const dialog = event.currentTarget;
         if (pendingSubtaskEscapeRef.current) {
           pendingSubtaskEscapeRef.current = false;
@@ -416,6 +423,7 @@ function TaskDialogBody({
 }: TaskDialogBodyProps) {
   const queryClient = useQueryClient();
   const navigate = useNavigate();
+  const pathname = useLocation({ select: (loc) => loc.pathname });
   const { timezone, weekStart, timeFormat } = useTasksCalendarPrefs(userID);
   const { data: prefs } = useQuery(preferencesQuery(userID));
   const reminderDefaults: TaskReminderDefaults = {
@@ -427,6 +435,7 @@ function TaskDialogBody({
   const createTask = useCreateTask(userID);
   const moveTask = useMoveTask(userID);
   const deleteTask = useDeleteTask(userID);
+  const resolveTaskLink = useResolveTaskLink(userID);
   const showTaskNow = useShowTaskNow(userID);
   const stopRepeating = useStopTaskRepeating(userID);
 
@@ -436,6 +445,9 @@ function TaskDialogBody({
     dueTime?: string;
     reminder?: TaskReminder | null;
   } | null>(null);
+  const [linksDraft, setLinksDraft] = useState<TaskLink[] | null>(null);
+  const linksDraftRef = useRef<TaskLink[] | null>(null);
+  const lastAddedLinkRef = useRef<{ kind: TaskLink['kind']; targetID: string } | null>(null);
   const [newSubTitle, setNewSubTitle] = useState('');
   const [creatingSub, setCreatingSub] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
@@ -558,6 +570,9 @@ function TaskDialogBody({
           const updated = await patchTaskRequest(taskID, latestEtagRef.current, currentBatch, timezone);
           latestEtagRef.current = updated.etag;
           savedTitleRef.current = updated.title;
+          if (currentBatch.links !== undefined) {
+            lastAddedLinkRef.current = null;
+          }
           updateCaches(updated);
         } catch (err) {
           if (err instanceof APIError && err.status === 412) {
@@ -565,10 +580,24 @@ function TaskDialogBody({
             conflictRef.current = true;
             pendingPatchRef.current = {};
             setScheduleDraft(null);
+            linksDraftRef.current = null;
+            setLinksDraft(null);
+            lastAddedLinkRef.current = null;
             setConflict(true);
             return;
           }
+          if (
+            currentBatch.links !== undefined &&
+            err instanceof APIError &&
+            (err.status === 404 || err.status === 422) &&
+            lastAddedLinkRef.current
+          ) {
+            removeRecentItem(userID, lastAddedLinkRef.current.kind, lastAddedLinkRef.current.targetID);
+          }
           setScheduleDraft(null);
+          linksDraftRef.current = null;
+          setLinksDraft(null);
+          lastAddedLinkRef.current = null;
           showToast({
             message: 'Could not save task changes',
             detail: err instanceof Error ? err.message : undefined,
@@ -579,13 +608,16 @@ function TaskDialogBody({
         const followUp = pendingPatchRef.current;
         if (Object.keys(followUp).length === 0) {
           setScheduleDraft(null);
+          linksDraftRef.current = null;
+          setLinksDraft(null);
+          lastAddedLinkRef.current = null;
           break;
         }
         pendingPatchRef.current = {};
         currentBatch = followUp;
       }
     });
-  }, [timezone, updateCaches]);
+  }, [timezone, updateCaches, userID]);
 
   const queuePatch = useCallback(
     (patch: TaskPatch, immediate = false) => {
@@ -633,6 +665,9 @@ function TaskDialogBody({
       savedTitleRef.current = fresh.title;
       setTitle(fresh.title);
       setScheduleDraft(null);
+      linksDraftRef.current = null;
+      setLinksDraft(null);
+      lastAddedLinkRef.current = null;
       setConflict(false);
       updateCaches(fresh);
       setReloadSeq((n) => n + 1);
@@ -856,6 +891,139 @@ function TaskDialogBody({
     : task.reminder;
 
   const column = columns.find((c) => c.id === task.column_id);
+  const effectiveLinks = linksDraft ?? (task.links ?? []);
+
+  useEffect(() => {
+    if (task.deleted_at) return;
+    recordRecentItem(userID, {
+      kind: 'task',
+      id: task.id,
+      title: task.title,
+      taskRef: task.ref,
+      subtitle: column?.name,
+    });
+  }, [column?.name, task.deleted_at, task.id, task.ref, task.title, userID]);
+
+  // Prune any links already known to be deleted from localStorage Recently opened.
+  useEffect(() => {
+    for (const link of task.links ?? []) {
+      if (link.status === 'deleted') {
+        removeRecentItem(userID, link.kind, link.target_id);
+      }
+    }
+  }, [task.links, userID]);
+
+  const handleAddLink = useCallback(
+    (candidate: LinkCandidate) => {
+      const base = linksDraftRef.current ?? (latestTaskRef.current.links ?? []);
+      const key = linkKey(candidate.kind, candidate.targetID);
+      if (base.some((l) => linkKey(l.kind, l.target_id) === key)) return;
+      const optimistic: TaskLink = {
+        kind: candidate.kind,
+        target_id: candidate.targetID,
+        title: candidate.title,
+        status: 'live',
+        ...(candidate.taskRef ? { task_ref: candidate.taskRef } : {}),
+      };
+      const nextDraft = [...base, optimistic];
+      linksDraftRef.current = nextDraft;
+      setLinksDraft(nextDraft);
+      lastAddedLinkRef.current = { kind: candidate.kind, targetID: candidate.targetID };
+      queuePatch({ links: toTaskLinkInputs(nextDraft) }, true);
+    },
+    [queuePatch],
+  );
+
+  const handleRemoveLink = useCallback(
+    (target: TaskLink) => {
+      const base = linksDraftRef.current ?? (latestTaskRef.current.links ?? []);
+      const nextDraft = base.filter(
+        (l) => !(l.kind === target.kind && l.target_id === target.target_id),
+      );
+      linksDraftRef.current = nextDraft;
+      setLinksDraft(nextDraft);
+      lastAddedLinkRef.current = null;
+      queuePatch({ links: toTaskLinkInputs(nextDraft) }, true);
+    },
+    [queuePatch],
+  );
+
+  const handleOpenLink = useCallback(
+    (link: TaskLink): Promise<void> => {
+      if (conflictRef.current || deletedRef.current) return Promise.resolve();
+      settleTitleAndFlush();
+      const run = inFlightRef.current.then(async () => {
+        if (conflictRef.current || deletedRef.current) return;
+        try {
+          const result = await resolveTaskLink.mutateAsync({
+            taskID: latestTaskRef.current.id,
+            kind: link.kind,
+            targetID: link.target_id,
+          });
+          const resolved = result.link;
+          // Healing bumps the task row version server-side; refresh ETag so staying
+          // in the dialog (or editing after) never hits a stale-ETag 412 conflict.
+          if (result.healed) {
+            try {
+              const fresh = await getTaskRequest(latestTaskRef.current.id, timezone);
+              latestEtagRef.current = fresh.etag;
+              savedTitleRef.current = fresh.title;
+              updateCaches(fresh);
+            } catch {
+              // Best-effort ETag refresh; cache invalidation from mutation still runs.
+            }
+          }
+          if (resolved.status === 'deleted') {
+            removeRecentItem(userID, resolved.kind, resolved.target_id);
+            showToast({ message: 'This linked item was deleted.' });
+            return;
+          }
+          if (resolved.kind === 'task') {
+            onNavigateTask(resolved.task_ref || resolved.target_id);
+            return;
+          }
+          const onTasksRoute = pathname === '/tasks' || pathname.startsWith('/tasks/');
+          if (!onTasksRoute) {
+            onClose(null);
+          }
+          switch (resolved.kind) {
+            case 'email':
+              void navigate({ to: '/mail', search: { message: resolved.target_id } });
+              break;
+            case 'event':
+              void navigate({ to: '/calendar', search: { event: resolved.target_id } });
+              break;
+            case 'note':
+              if (resolved.status === 'in_trash') {
+                void navigate({ to: '/notes', search: { in: 'deleted' } });
+              } else {
+                void navigate({ to: '/notes/$noteId', params: { noteId: resolved.target_id }, search: {} });
+              }
+              break;
+            case 'file':
+              if (resolved.status === 'in_trash') {
+                void navigate({ to: '/drive', search: { view: 'trash' } });
+              } else {
+                void navigate({ to: '/drive', search: { preview: resolved.target_id } });
+              }
+              break;
+            case 'contact':
+              void navigate({ to: '/contacts', search: { contact: resolved.target_id } });
+              break;
+          }
+        } catch (err) {
+          showToast({
+            message: 'Could not open linked item',
+            detail: err instanceof Error ? err.message : undefined,
+            tone: 'error',
+          });
+        }
+      });
+      inFlightRef.current = run;
+      return run;
+    },
+    [navigate, onClose, onNavigateTask, pathname, resolveTaskLink, settleTitleAndFlush, timezone, updateCaches, userID],
+  );
   const activeSubtasks = useMemo(
     () =>
       (task.subtasks ?? []).filter(
@@ -1210,12 +1378,23 @@ function TaskDialogBody({
             </div>
           )}
 
-          {slots?.links && (
-            <section className="task-dialog-section" data-testid="task-dialog-links-slot">
-              <h3>Links</h3>
-              {slots.links(task)}
-            </section>
-          )}
+          <section className="task-dialog-section" data-testid="task-dialog-links-slot">
+            <h3>Links</h3>
+            {slots?.links ? (
+              slots.links(task)
+            ) : (
+              <TaskLinksSection
+                userID={userID}
+                taskID={task.id}
+                links={effectiveLinks}
+                timezone={timezone}
+                disabled={conflict || Boolean(task.archived_at || task.deleted_at)}
+                onAddLink={handleAddLink}
+                onRemoveLink={handleRemoveLink}
+                onOpenLink={handleOpenLink}
+              />
+            )}
+          </section>
 
           {mainSections.map((section) => (
             <div key={section.id} data-slot-id={section.id}>
@@ -1526,10 +1705,11 @@ function NewTaskDialogBody({
   const [dueTime, setDueTime] = useState('');
   const [reminderOverride, setReminderOverride] = useState<TaskReminderInput | null>(null);
   const [tags, setTags] = useState<string[]>([]);
+  const [links, setLinks] = useState<TaskLink[]>([]);
   const committedRef = useRef(false);
   const closedRef = useRef(false);
-  const stateRef = useRef({ title, description, selectedColID, priority, dueDate, dueTime, reminderOverride, tags });
-  stateRef.current = { title, description, selectedColID, priority, dueDate, dueTime, reminderOverride, tags };
+  const stateRef = useRef({ title, description, selectedColID, priority, dueDate, dueTime, reminderOverride, tags, links });
+  stateRef.current = { title, description, selectedColID, priority, dueDate, dueTime, reminderOverride, tags, links };
 
   const effectiveDraftReminder = useMemo<TaskReminder | undefined>(() => {
     if (!dueDate) return undefined;
@@ -1554,6 +1734,7 @@ function NewTaskDialogBody({
         dueTime: time,
         reminderOverride: remOverride,
         tags: draftTags,
+        links: draftLinks,
       } = stateRef.current;
       if (shouldDropNewTaskDraft(t, d)) return;
       const finalTitle = t.trim() || d.trim().split('\n')[0]?.slice(0, 120) || '';
@@ -1569,6 +1750,7 @@ function NewTaskDialogBody({
           due_time: due && time ? time : undefined,
           reminder: due && remOverride ? remOverride : undefined,
           tags: draftTags.length > 0 ? draftTags : undefined,
+          links: draftLinks.length > 0 ? toTaskLinkInputs(draftLinks) : undefined,
         });
         if (navigateAfter && !closedRef.current) onCreated(created.ref);
       } catch (err) {
@@ -1655,6 +1837,34 @@ function NewTaskDialogBody({
               />
             </Suspense>
           </div>
+          <section className="task-dialog-section" data-testid="task-dialog-links-slot">
+            <h3>Links</h3>
+            <TaskLinksSection
+              userID={userID}
+              links={links}
+              onAddLink={(candidate) => {
+                setLinks((prev) => {
+                  const key = linkKey(candidate.kind, candidate.targetID);
+                  if (prev.some((l) => linkKey(l.kind, l.target_id) === key)) return prev;
+                  return [
+                    ...prev,
+                    {
+                      kind: candidate.kind,
+                      target_id: candidate.targetID,
+                      title: candidate.title,
+                      status: 'live',
+                      ...(candidate.taskRef ? { task_ref: candidate.taskRef } : {}),
+                    },
+                  ];
+                });
+              }}
+              onRemoveLink={(target) => {
+                setLinks((prev) =>
+                  prev.filter((l) => !(l.kind === target.kind && l.target_id === target.target_id)),
+                );
+              }}
+            />
+          </section>
         </div>
         <aside className="task-dialog-fields">
           <Field label="Column">

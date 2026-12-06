@@ -11,6 +11,7 @@ import { IconButton, Tip } from '../components/ui/icon-button';
 import { preferencesQuery, useCapabilities } from '../api/queries';
 import { useCreateRegistry } from '../shell/create-actions';
 import { PillarBar } from '../shell/pillar-frame';
+import { recordRecentItem } from '../shell/recent-items';
 import { useUnloadBlocker } from '../shell/unload-guard';
 import { toMarkdownFilename, type NoteDocument } from './api';
 import { useNotesDraft } from './note-draft-store';
@@ -154,6 +155,16 @@ export function NoteEditorPane({
     if (doc && problem?.kind !== 'missing') reveal(doc);
     // A body save must not reset the folder the user is browsing.
   }, [doc?.path, problem?.kind]);
+
+  useEffect(() => {
+    if (!doc || problem?.kind === 'missing') return;
+    recordRecentItem(userID, {
+      kind: surface === 'notes' ? 'note' : 'file',
+      id: doc.id,
+      title: doc.title,
+      subtitle: doc.path,
+    });
+  }, [doc?.id, doc?.path, doc?.title, problem?.kind, surface, userID]);
 
   function navigateToNote(note: NoteDocument) {
     const options = { replace: true, ignoreBlocker: true };

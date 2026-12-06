@@ -14,6 +14,11 @@ import type { components } from '../api/schema';
 import { formatMinutes, type TimeFormat, type WeekStart } from '../calendar/dates';
 
 export type Task = components['schemas']['TaskResource'];
+export type TaskLink = components['schemas']['TaskLinkResource'];
+export type TaskLinkInput = components['schemas']['TaskLinkInput'];
+export type TaskLinkKind = TaskLink['kind'];
+export type ResolveTaskLinkResult = components['schemas']['ResolveTaskLinkResult'];
+export type WorkspaceSearchResults = components['schemas']['WorkspaceSearchResults'];
 export type TaskRecurrence = components['schemas']['TaskRecurrence'];
 export type TaskRecurrenceInput = components['schemas']['TaskRecurrenceInput'];
 export type TaskReminder = components['schemas']['TaskReminder'];
@@ -553,6 +558,7 @@ export function useCreateTask(userID: string) {
       reminder?: TaskReminderInput;
       priority?: 'none' | 'low' | 'medium' | 'high';
       tags?: string[];
+      links?: TaskLinkInput[];
     }) =>
       requireData(
         await apiClient.POST('/api/v1/tasks', {
@@ -1175,4 +1181,102 @@ export function useStopTaskRepeating(userID: string) {
       void queryClient.invalidateQueries({ queryKey: ['tasks', userID] });
     },
   });
+}
+
+
+export function toTaskLinkInputs(
+  links: readonly Pick<TaskLink, 'kind' | 'target_id'>[],
+): TaskLinkInput[] {
+  const seen = new Set<string>();
+  const out: TaskLinkInput[] = [];
+  for (const link of links) {
+    const id = link.target_id.trim();
+    if (!id) continue;
+    const key = `${link.kind}:${id}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push({ kind: link.kind, target_id: id });
+  }
+  return out;
+}
+
+export async function resolveTaskLinkRequest(
+  taskID: string,
+  input: { kind: TaskLinkKind; target_id: string },
+): Promise<ResolveTaskLinkResult> {
+  return requireData(
+    await apiClient.POST('/api/v1/tasks/{id}/resolve-link', {
+      params: {
+        path: { id: taskID },
+        header: { 'Idempotency-Key': idempotencyKey() },
+      },
+      body: input,
+    }),
+  );
+}
+
+export function useResolveTaskLink(userID: string) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: async ({
+      taskID,
+      kind,
+      targetID,
+    }: {
+      taskID: string;
+      kind: TaskLinkKind;
+      targetID: string;
+    }): Promise<ResolveTaskLinkResult> =>
+      resolveTaskLinkRequest(taskID, { kind, target_id: targetID }),
+    onSuccess: (result, vars) => {
+      if (result.healed || result.link.status === 'deleted') {
+        const updateLinks = (existing: Task): Task => {
+          if (existing.id !== vars.taskID || !existing.links?.length) return existing;
+          return {
+            ...existing,
+            links: existing.links.map((l) =>
+              l.kind === vars.kind && l.target_id === vars.targetID ? result.link : l,
+            ),
+          };
+        };
+        queryClient.setQueriesData<Task>(
+          { queryKey: ['tasks', userID, 'detail'] },
+          (prev) => (prev ? updateLinks(prev) : prev),
+        );
+        queryClient.setQueriesData<Task[]>(
+          { queryKey: ['tasks', userID, 'list'] },
+          (prev) => prev?.map(updateLinks),
+        );
+        void queryClient.invalidateQueries({ queryKey: ['tasks', userID] });
+      }
+    },
+  });
+}
+
+export async function searchWorkspaceLinks(
+  params: {
+    q: string;
+    kinds?: readonly TaskLinkKind[];
+    limit?: number;
+    timezone?: string;
+  },
+  signal?: AbortSignal,
+): Promise<WorkspaceSearchResults> {
+  const trimmed = params.q.trim();
+  if (!trimmed) {
+    return { mail: [], calendar: [], contacts: [], drive: [], notes: [], tasks: [] };
+  }
+  return requireData(
+    await apiClient.GET('/api/v1/search', {
+      signal,
+      params: {
+        query: {
+          q: trimmed,
+          ...(params.kinds && params.kinds.length > 0 ? { kinds: params.kinds.join(',') } : {}),
+          ...(params.limit !== undefined ? { limit: params.limit } : {}),
+          ...(params.timezone ? { timezone: params.timezone } : {}),
+        },
+      },
+    }),
+  );
 }
