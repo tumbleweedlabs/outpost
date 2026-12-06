@@ -113,6 +113,7 @@ func localFolderByRole(ctx context.Context, q *sqlcgen.Queries, workspaceID, acc
 type localMessage struct {
 	raw        []byte
 	blob       BlobMeta
+	auth       TrustedAuthResult
 	isRead     bool
 	receivedAt time.Time
 	sizeBytes  int64
@@ -199,6 +200,8 @@ func (s *Service) storeLocalMessageTx(ctx context.Context, q *sqlcgen.Queries, w
 		HasHtml:           boolToInt64(parsed.HasHTML),
 		RawBlobSha256:     m.blob.SHA256,
 		BodyFetched:       1,
+		AuthDmarcPass:     boolToInt64(m.auth.DMARCPass),
+		AuthBimiSelector:  m.auth.BIMISelector,
 		CreatedAt:         nowStr,
 		UpdatedAt:         nowStr,
 	})

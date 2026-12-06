@@ -554,7 +554,8 @@ func (s *Service) syncFolderChanges(ctx context.Context, run *accountSyncRun, f 
 		batch := delta.newUIDs[start:min(start+syncBatchSize, len(delta.newUIDs))]
 		_ = run.conn.SetDeadline(time.Now().Add(defaultIMAPBatchTimeout))
 		cutoff := localCopyCutoff(run.acct.LocalCopyWindow, s.clock.Now().UTC())
-		staged, err := s.fetchMessageBatch(run.client, bs, ws, uidValidity, batch, cutoff)
+		authserv := AuthservMatcherForAccount(run.acct.Provider, run.acct.ImapHost)
+		staged, err := s.fetchMessageBatch(run.client, bs, ws, uidValidity, batch, cutoff, authserv)
 		if err != nil {
 			return res, err
 		}

@@ -273,7 +273,7 @@ func (q *Queries) GetMailFolderByIMAPName(ctx context.Context, arg GetMailFolder
 }
 
 const getMailMessage = `-- name: GetMailMessage :one
-SELECT id, workspace_id, mail_account_id, folder_id, uidvalidity, uid, thread_id, message_id_header, in_reply_to, references_json, subject, from_name, from_address, from_json, to_json, cc_json, bcc_json, reply_to_json, sent_at, received_at, size_bytes, flags_json, is_read, is_flagged, is_answered, is_draft, has_attachments, body_structure_json, attachments_json, snippet, text_body, has_html, raw_blob_sha256, body_fetched, version, created_at, updated_at, modseq, resurfaced_at, sort_at, pre_move_modseq, move_modseq_json
+SELECT id, workspace_id, mail_account_id, folder_id, uidvalidity, uid, thread_id, message_id_header, in_reply_to, references_json, subject, from_name, from_address, from_json, to_json, cc_json, bcc_json, reply_to_json, sent_at, received_at, size_bytes, flags_json, is_read, is_flagged, is_answered, is_draft, has_attachments, body_structure_json, attachments_json, snippet, text_body, has_html, raw_blob_sha256, body_fetched, version, created_at, updated_at, modseq, resurfaced_at, sort_at, pre_move_modseq, move_modseq_json, auth_dmarc_pass, auth_bimi_selector
 FROM mail_messages
 WHERE workspace_id = ?1 AND id = ?2
 `
@@ -329,6 +329,8 @@ func (q *Queries) GetMailMessage(ctx context.Context, arg GetMailMessageParams) 
 		&i.SortAt,
 		&i.PreMoveModseq,
 		&i.MoveModseqJson,
+		&i.AuthDmarcPass,
+		&i.AuthBimiSelector,
 	)
 	return i, err
 }
@@ -528,7 +530,7 @@ func (q *Queries) ListMailFolders(ctx context.Context, arg ListMailFoldersParams
 }
 
 const listMailMessages = `-- name: ListMailMessages :many
-SELECT m.id, m.workspace_id, m.mail_account_id, m.folder_id, m.uidvalidity, m.uid, m.thread_id, m.message_id_header, m.in_reply_to, m.references_json, m.subject, m.from_name, m.from_address, m.from_json, m.to_json, m.cc_json, m.bcc_json, m.reply_to_json, m.sent_at, m.received_at, m.size_bytes, m.flags_json, m.is_read, m.is_flagged, m.is_answered, m.is_draft, m.has_attachments, m.body_structure_json, m.attachments_json, m.snippet, m.text_body, m.has_html, m.raw_blob_sha256, m.body_fetched, m.version, m.created_at, m.updated_at, m.modseq, m.resurfaced_at, m.sort_at, m.pre_move_modseq, m.move_modseq_json
+SELECT m.id, m.workspace_id, m.mail_account_id, m.folder_id, m.uidvalidity, m.uid, m.thread_id, m.message_id_header, m.in_reply_to, m.references_json, m.subject, m.from_name, m.from_address, m.from_json, m.to_json, m.cc_json, m.bcc_json, m.reply_to_json, m.sent_at, m.received_at, m.size_bytes, m.flags_json, m.is_read, m.is_flagged, m.is_answered, m.is_draft, m.has_attachments, m.body_structure_json, m.attachments_json, m.snippet, m.text_body, m.has_html, m.raw_blob_sha256, m.body_fetched, m.version, m.created_at, m.updated_at, m.modseq, m.resurfaced_at, m.sort_at, m.pre_move_modseq, m.move_modseq_json, m.auth_dmarc_pass, m.auth_bimi_selector
 FROM mail_messages m
 JOIN mail_folders f ON f.id = m.folder_id AND f.workspace_id = m.workspace_id
 WHERE m.workspace_id = ?1
@@ -619,6 +621,8 @@ func (q *Queries) ListMailMessages(ctx context.Context, arg ListMailMessagesPara
 			&i.SortAt,
 			&i.PreMoveModseq,
 			&i.MoveModseqJson,
+			&i.AuthDmarcPass,
+			&i.AuthBimiSelector,
 		); err != nil {
 			return nil, err
 		}
@@ -778,7 +782,7 @@ SET is_read = ?1,
     version = version + 1,
     updated_at = ?3
 WHERE workspace_id = ?4 AND id = ?5
-RETURNING id, workspace_id, mail_account_id, folder_id, uidvalidity, uid, thread_id, message_id_header, in_reply_to, references_json, subject, from_name, from_address, from_json, to_json, cc_json, bcc_json, reply_to_json, sent_at, received_at, size_bytes, flags_json, is_read, is_flagged, is_answered, is_draft, has_attachments, body_structure_json, attachments_json, snippet, text_body, has_html, raw_blob_sha256, body_fetched, version, created_at, updated_at, modseq, resurfaced_at, sort_at, pre_move_modseq, move_modseq_json
+RETURNING id, workspace_id, mail_account_id, folder_id, uidvalidity, uid, thread_id, message_id_header, in_reply_to, references_json, subject, from_name, from_address, from_json, to_json, cc_json, bcc_json, reply_to_json, sent_at, received_at, size_bytes, flags_json, is_read, is_flagged, is_answered, is_draft, has_attachments, body_structure_json, attachments_json, snippet, text_body, has_html, raw_blob_sha256, body_fetched, version, created_at, updated_at, modseq, resurfaced_at, sort_at, pre_move_modseq, move_modseq_json, auth_dmarc_pass, auth_bimi_selector
 `
 
 type UpdateMailMessageReadStateParams struct {
@@ -841,6 +845,8 @@ func (q *Queries) UpdateMailMessageReadState(ctx context.Context, arg UpdateMail
 		&i.SortAt,
 		&i.PreMoveModseq,
 		&i.MoveModseqJson,
+		&i.AuthDmarcPass,
+		&i.AuthBimiSelector,
 	)
 	return i, err
 }
@@ -1019,7 +1025,8 @@ INSERT INTO mail_messages (
     sent_at, received_at, size_bytes, flags_json,
     is_read, is_flagged, is_answered, is_draft, has_attachments,
     body_structure_json, attachments_json, snippet, text_body, has_html,
-    raw_blob_sha256, body_fetched, version, created_at, updated_at, sort_at
+    raw_blob_sha256, body_fetched, auth_dmarc_pass, auth_bimi_selector,
+    version, created_at, updated_at, sort_at
 ) VALUES (
     ?1, ?2, ?3, ?4,
     ?5, ?6, ?7,
@@ -1029,7 +1036,8 @@ INSERT INTO mail_messages (
     ?19, ?20, ?21, ?22,
     ?23, ?24, ?25, ?26, ?27,
     ?28, ?29, ?30, ?31, ?32,
-    ?33, ?34, 1, ?35, ?36, ?20
+    ?33, ?34, ?35, ?36,
+    1, ?37, ?38, ?20
 )
 ON CONFLICT(folder_id, uidvalidity, uid) DO UPDATE SET
     message_id_header = excluded.message_id_header,
@@ -1062,9 +1070,11 @@ ON CONFLICT(folder_id, uidvalidity, uid) DO UPDATE SET
     has_html = CASE WHEN excluded.body_fetched = 1 OR mail_messages.body_fetched = 0 THEN excluded.has_html ELSE mail_messages.has_html END,
     raw_blob_sha256 = CASE WHEN excluded.body_fetched = 1 OR mail_messages.body_fetched = 0 THEN excluded.raw_blob_sha256 ELSE mail_messages.raw_blob_sha256 END,
     body_fetched = max(excluded.body_fetched, mail_messages.body_fetched),
+    auth_dmarc_pass = excluded.auth_dmarc_pass,
+    auth_bimi_selector = excluded.auth_bimi_selector,
     version = version + 1,
     updated_at = excluded.updated_at
-RETURNING id, workspace_id, mail_account_id, folder_id, uidvalidity, uid, thread_id, message_id_header, in_reply_to, references_json, subject, from_name, from_address, from_json, to_json, cc_json, bcc_json, reply_to_json, sent_at, received_at, size_bytes, flags_json, is_read, is_flagged, is_answered, is_draft, has_attachments, body_structure_json, attachments_json, snippet, text_body, has_html, raw_blob_sha256, body_fetched, version, created_at, updated_at, modseq, resurfaced_at, sort_at, pre_move_modseq, move_modseq_json
+RETURNING id, workspace_id, mail_account_id, folder_id, uidvalidity, uid, thread_id, message_id_header, in_reply_to, references_json, subject, from_name, from_address, from_json, to_json, cc_json, bcc_json, reply_to_json, sent_at, received_at, size_bytes, flags_json, is_read, is_flagged, is_answered, is_draft, has_attachments, body_structure_json, attachments_json, snippet, text_body, has_html, raw_blob_sha256, body_fetched, version, created_at, updated_at, modseq, resurfaced_at, sort_at, pre_move_modseq, move_modseq_json, auth_dmarc_pass, auth_bimi_selector
 `
 
 type UpsertMailMessageParams struct {
@@ -1102,6 +1112,8 @@ type UpsertMailMessageParams struct {
 	HasHtml           int64  `json:"has_html"`
 	RawBlobSha256     string `json:"raw_blob_sha256"`
 	BodyFetched       int64  `json:"body_fetched"`
+	AuthDmarcPass     int64  `json:"auth_dmarc_pass"`
+	AuthBimiSelector  string `json:"auth_bimi_selector"`
 	CreatedAt         string `json:"created_at"`
 	UpdatedAt         string `json:"updated_at"`
 }
@@ -1142,6 +1154,8 @@ func (q *Queries) UpsertMailMessage(ctx context.Context, arg UpsertMailMessagePa
 		arg.HasHtml,
 		arg.RawBlobSha256,
 		arg.BodyFetched,
+		arg.AuthDmarcPass,
+		arg.AuthBimiSelector,
 		arg.CreatedAt,
 		arg.UpdatedAt,
 	)
@@ -1189,6 +1203,8 @@ func (q *Queries) UpsertMailMessage(ctx context.Context, arg UpsertMailMessagePa
 		&i.SortAt,
 		&i.PreMoveModseq,
 		&i.MoveModseqJson,
+		&i.AuthDmarcPass,
+		&i.AuthBimiSelector,
 	)
 	return i, err
 }
