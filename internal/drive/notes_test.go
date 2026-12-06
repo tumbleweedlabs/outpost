@@ -1,4 +1,4 @@
-package app_test
+package drive_test
 
 import (
 	"bytes"
@@ -15,53 +15,15 @@ import (
 
 	"github.com/tumbleweedlabs/outpost/internal/drive"
 	"github.com/tumbleweedlabs/outpost/internal/testutil"
+	"github.com/tumbleweedlabs/outpost/internal/testutil/apiclient"
 )
-
-const notesBasePath = "/api/v1/notes"
-
-func defaultNoteFolder(t *testing.T, ti *testutil.TestInstance, cookie *http.Cookie) drive.NoteFolder {
-	t.Helper()
-	resp, body := driveGetAfterIndex(t, ti, cookie, notesBasePath+"/folders")
-	assertAccountStatus(t, resp, body, http.StatusOK, "")
-	list := decodeIsolation[drive.NoteFolderList](t, body)
-	if len(list.Items) == 0 {
-		t.Fatal("expected default Notes folder to be registered for provisioned Workspace")
-	}
-	return list.Items[0]
-}
-
-func createNoteHTTP(t *testing.T, f isolationFixture, payload map[string]any, extraHeaders map[string]string) drive.NoteDocument {
-	t.Helper()
-	headers := sameOriginHeaders(f.ti)
-	for k, v := range extraHeaders {
-		headers[k] = v
-	}
-	resp, body := doJSONReq(t, f.ti, http.MethodPost, notesBasePath, payload, f.aliceCookie, headers)
-	assertAccountStatus(t, resp, body, http.StatusCreated, "")
-	doc := decodeIsolation[drive.NoteDocument](t, body)
-	if doc.ID == "" || doc.ETag == "" || resp.Header.Get("ETag") != doc.ETag {
-		t.Fatalf("invalid created note response: %+v, ETag header=%q", doc, resp.Header.Get("ETag"))
-	}
-	return doc
-}
-
-func getNoteHTTP(t *testing.T, ti *testutil.TestInstance, cookie *http.Cookie, id string) drive.NoteDocument {
-	t.Helper()
-	resp, body := driveGetAfterIndex(t, ti, cookie, notesBasePath+"/"+id)
-	assertAccountStatus(t, resp, body, http.StatusOK, "")
-	doc := decodeIsolation[drive.NoteDocument](t, body)
-	if doc.ETag == "" || resp.Header.Get("ETag") != doc.ETag {
-		t.Fatalf("missing or mismatched ETag on getNote: %+v, header=%q", doc, resp.Header.Get("ETag"))
-	}
-	return doc
-}
 
 func TestNotesBootstrapCaptureAndInlineRename(t *testing.T) {
 	t.Parallel()
-	f := newIsolationFixture(t)
-	root := f.ti.WorkspaceStoragePath(t, f.alice.WorkspaceID)
+	f := newDriveFixture(t)
+	root := f.TI.WorkspaceStoragePath(t, f.Alice.WorkspaceID)
 
-	folder := defaultNoteFolder(t, f.ti, f.aliceCookie)
+	folder := defaultNoteFolder(t, f.TI, f.AliceCookie)
 	if folder.Name != "Notes" || folder.Path != "Notes" {
 		t.Fatalf("unexpected default Note Folder: %+v", folder)
 	}
@@ -89,24 +51,24 @@ func TestNotesBootstrapCaptureAndInlineRename(t *testing.T) {
 
 	// Save exact CRLF + frontmatter bytes, then rename inline without rewriting body.
 	rawBody := "---\r\ntitle: \"Keep Me\" # inline comment\r\n---\r\n\r\nUntouched _body_ *line*.\r\n"
-	saveHeaders := sameOriginHeaders(f.ti)
+	saveHeaders := apiclient.SameOriginHeaders(f.TI)
 	saveHeaders["If-Match"] = first.ETag
-	resp, body := doJSONReq(t, f.ti, http.MethodPut, notesBasePath+"/"+first.ID, map[string]string{"content": rawBody}, f.aliceCookie, saveHeaders)
-	assertAccountStatus(t, resp, body, http.StatusOK, "")
-	saved := decodeIsolation[drive.NoteSaveResult](t, body)
+	resp, body := apiclient.DoJSON(t, f.TI, http.MethodPut, notesBasePath+"/"+first.ID, map[string]string{"content": rawBody}, f.AliceCookie, saveHeaders)
+	apiclient.AssertStatus(t, resp, body, http.StatusOK, "")
+	saved := apiclient.Decode[drive.NoteSaveResult](t, body)
 
-	renameHeaders := sameOriginHeaders(f.ti)
+	renameHeaders := apiclient.SameOriginHeaders(f.TI)
 	renameHeaders["If-Match"] = saved.ETag
-	resp, body = doJSONReq(t, f.ti, http.MethodPatch, notesBasePath+"/"+first.ID, map[string]string{"name": "Project Plan.md"}, f.aliceCookie, renameHeaders)
-	assertAccountStatus(t, resp, body, http.StatusOK, "")
-	renamed := decodeIsolation[drive.NoteSaveResult](t, body)
+	resp, body = apiclient.DoJSON(t, f.TI, http.MethodPatch, notesBasePath+"/"+first.ID, map[string]string{"name": "Project Plan.md"}, f.AliceCookie, renameHeaders)
+	apiclient.AssertStatus(t, resp, body, http.StatusOK, "")
+	renamed := apiclient.Decode[drive.NoteSaveResult](t, body)
 	if renamed.ID != first.ID || renamed.Name != "Project Plan.md" || renamed.Title != "Project Plan" || renamed.Path != "Notes/Project Plan.md" {
 		t.Fatalf("unexpected renamed note metadata: %+v", renamed)
 	}
 	if renamed.ETag == "" || resp.Header.Get("ETag") != renamed.ETag {
 		t.Fatalf("rename did not return a fresh live ETag: %+v", renamed)
 	}
-	assertDriveBytes(t, filepath.Join(root, "Notes", "Project Plan.md"), []byte(rawBody))
+	apiclient.AssertFileBytes(t, filepath.Join(root, "Notes", "Project Plan.md"), []byte(rawBody))
 	if _, err := os.Stat(filepath.Join(root, "Notes", "Untitled.md")); !os.IsNotExist(err) {
 		t.Fatalf("old filename still exists after rename: %v", err)
 	}
@@ -114,43 +76,43 @@ func TestNotesBootstrapCaptureAndInlineRename(t *testing.T) {
 	// Follow-up autosave using the post-rename ETag succeeds cleanly.
 	nextBody := rawBody + "Appended line\r\n"
 	saveHeaders["If-Match"] = renamed.ETag
-	resp, body = doJSONReq(t, f.ti, http.MethodPut, notesBasePath+"/"+first.ID, map[string]string{"content": nextBody}, f.aliceCookie, saveHeaders)
-	assertAccountStatus(t, resp, body, http.StatusOK, "")
-	assertDriveBytes(t, filepath.Join(root, "Notes", "Project Plan.md"), []byte(nextBody))
+	resp, body = apiclient.DoJSON(t, f.TI, http.MethodPut, notesBasePath+"/"+first.ID, map[string]string{"content": nextBody}, f.AliceCookie, saveHeaders)
+	apiclient.AssertStatus(t, resp, body, http.StatusOK, "")
+	apiclient.AssertFileBytes(t, filepath.Join(root, "Notes", "Project Plan.md"), []byte(nextBody))
 
 	// Invalid names and collisions return 422 / 409.
-	resp, body = doJSONReq(t, f.ti, http.MethodPatch, notesBasePath+"/"+second.ID, map[string]string{"name": "bad:name.md"}, f.aliceCookie, sameOriginHeaders(f.ti))
-	assertAccountStatus(t, resp, body, http.StatusUnprocessableEntity, "invalid_name")
-	resp, body = doJSONReq(t, f.ti, http.MethodPatch, notesBasePath+"/"+second.ID, map[string]string{"name": "no-extension"}, f.aliceCookie, sameOriginHeaders(f.ti))
-	assertAccountStatus(t, resp, body, http.StatusUnprocessableEntity, "invalid_name")
-	resp, body = doJSONReq(t, f.ti, http.MethodPatch, notesBasePath+"/"+second.ID, map[string]string{"name": "Project Plan.md"}, f.aliceCookie, sameOriginHeaders(f.ti))
-	assertAccountStatus(t, resp, body, http.StatusConflict, "already_exists")
+	resp, body = apiclient.DoJSON(t, f.TI, http.MethodPatch, notesBasePath+"/"+second.ID, map[string]string{"name": "bad:name.md"}, f.AliceCookie, apiclient.SameOriginHeaders(f.TI))
+	apiclient.AssertStatus(t, resp, body, http.StatusUnprocessableEntity, "invalid_name")
+	resp, body = apiclient.DoJSON(t, f.TI, http.MethodPatch, notesBasePath+"/"+second.ID, map[string]string{"name": "no-extension"}, f.AliceCookie, apiclient.SameOriginHeaders(f.TI))
+	apiclient.AssertStatus(t, resp, body, http.StatusUnprocessableEntity, "invalid_name")
+	resp, body = apiclient.DoJSON(t, f.TI, http.MethodPatch, notesBasePath+"/"+second.ID, map[string]string{"name": "Project Plan.md"}, f.AliceCookie, apiclient.SameOriginHeaders(f.TI))
+	apiclient.AssertStatus(t, resp, body, http.StatusConflict, "already_exists")
 }
 
 func TestNotesDiscoveryExclusionsAndDriveStandaloneRouting(t *testing.T) {
 	t.Parallel()
-	f := newIsolationFixture(t)
-	root := f.ti.WorkspaceStoragePath(t, f.alice.WorkspaceID)
-	notesFolder := defaultNoteFolder(t, f.ti, f.aliceCookie)
+	f := newDriveFixture(t)
+	root := f.TI.WorkspaceStoragePath(t, f.Alice.WorkspaceID)
+	notesFolder := defaultNoteFolder(t, f.TI, f.AliceCookie)
 
 	// Seed visible notes, standalone Drive markdown, non-markdown, and excluded tool/hidden files.
-	driveFixtureFile(t, filepath.Join(root, "Notes", "Visible Note.md"), []byte("# Visible\n"))
-	driveFixtureFile(t, filepath.Join(root, "Notes", "Projects", "Nested.md"), []byte("# Nested\n"))
-	driveFixtureFile(t, filepath.Join(root, "Notes", "Plain.txt"), []byte("not markdown"))
-	driveFixtureFile(t, filepath.Join(root, "Notes", ".hidden.md"), []byte("# Hidden\n"))
-	driveFixtureFile(t, filepath.Join(root, "Notes", ".secret", "Inside Hidden.md"), []byte("# Secret\n"))
-	driveFixtureFile(t, filepath.Join(root, "Notes", ".obsidian", "plugins", "demo", "README.md"), []byte("# Obsidian Plugin\n"))
-	driveFixtureFile(t, filepath.Join(root, "Notes", ".git", "README.md"), []byte("# Git\n"))
-	driveFixtureFile(t, filepath.Join(root, "Notes", ".stfolder", "marker.md"), []byte("# Syncthing\n"))
-	driveFixtureFile(t, filepath.Join(root, "Notes", ".DS_Store"), []byte("junk"))
-	driveFixtureFile(t, filepath.Join(root, "Files", "README.md"), []byte("# Standalone Drive Markdown\n"))
-	if err := f.ti.Instance.Drive().ScanExisting(t.Context()); err != nil {
+	apiclient.WriteFixtureFile(t, filepath.Join(root, "Notes", "Visible Note.md"), []byte("# Visible\n"))
+	apiclient.WriteFixtureFile(t, filepath.Join(root, "Notes", "Projects", "Nested.md"), []byte("# Nested\n"))
+	apiclient.WriteFixtureFile(t, filepath.Join(root, "Notes", "Plain.txt"), []byte("not markdown"))
+	apiclient.WriteFixtureFile(t, filepath.Join(root, "Notes", ".hidden.md"), []byte("# Hidden\n"))
+	apiclient.WriteFixtureFile(t, filepath.Join(root, "Notes", ".secret", "Inside Hidden.md"), []byte("# Secret\n"))
+	apiclient.WriteFixtureFile(t, filepath.Join(root, "Notes", ".obsidian", "plugins", "demo", "README.md"), []byte("# Obsidian Plugin\n"))
+	apiclient.WriteFixtureFile(t, filepath.Join(root, "Notes", ".git", "README.md"), []byte("# Git\n"))
+	apiclient.WriteFixtureFile(t, filepath.Join(root, "Notes", ".stfolder", "marker.md"), []byte("# Syncthing\n"))
+	apiclient.WriteFixtureFile(t, filepath.Join(root, "Notes", ".DS_Store"), []byte("junk"))
+	apiclient.WriteFixtureFile(t, filepath.Join(root, "Files", "README.md"), []byte("# Standalone Drive Markdown\n"))
+	if err := f.TI.Instance.Drive().ScanExisting(t.Context()); err != nil {
 		t.Fatal(err)
 	}
 
-	resp, body := driveGetAfterIndex(t, f.ti, f.aliceCookie, notesBasePath)
-	assertAccountStatus(t, resp, body, http.StatusOK, "")
-	listed := decodeIsolation[drive.NoteList](t, body)
+	resp, body := driveGetAfterIndex(t, f.TI, f.AliceCookie, notesBasePath)
+	apiclient.AssertStatus(t, resp, body, http.StatusOK, "")
+	listed := apiclient.Decode[drive.NoteList](t, body)
 	if len(listed.Items) != 2 {
 		t.Fatalf("expected exactly 2 visible notes in default Note Folder, got %+v", listed.Items)
 	}
@@ -166,51 +128,51 @@ func TestNotesDiscoveryExclusionsAndDriveStandaloneRouting(t *testing.T) {
 	}
 
 	// Drive item ID is identical to Notes item ID, and standalone Drive .md routes to Drive (in_note_folder=false).
-	filesFolder := driveItemNamed(t, listDrive(t, f.ti, f.aliceCookie, "").Items, "Files")
-	readmeItem := driveItemNamed(t, listDrive(t, f.ti, f.aliceCookie, "?parent_id="+filesFolder.ID).Items, "README.md")
-	standalone := getNoteHTTP(t, f.ti, f.aliceCookie, readmeItem.ID)
+	filesFolder := driveItemNamed(t, listDrive(t, f.TI, f.AliceCookie, "").Items, "Files")
+	readmeItem := driveItemNamed(t, listDrive(t, f.TI, f.AliceCookie, "?parent_id="+filesFolder.ID).Items, "README.md")
+	standalone := getNoteHTTP(t, f.TI, f.AliceCookie, readmeItem.ID)
 	if standalone.ID != readmeItem.ID || standalone.InNoteFolder || standalone.NoteFolderID != "" || standalone.Content != "# Standalone Drive Markdown\n" {
 		t.Fatalf("unexpected standalone Drive Markdown document: %+v", standalone)
 	}
 
 	// Saving standalone Drive Markdown preserves the same item identity and writes live bytes.
-	headers := sameOriginHeaders(f.ti)
+	headers := apiclient.SameOriginHeaders(f.TI)
 	headers["If-Match"] = standalone.ETag
-	resp, body = doJSONReq(t, f.ti, http.MethodPut, notesBasePath+"/"+readmeItem.ID, map[string]string{"content": "# Updated in Drive\n"}, f.aliceCookie, headers)
-	assertAccountStatus(t, resp, body, http.StatusOK, "")
-	saved := decodeIsolation[drive.NoteSaveResult](t, body)
+	resp, body = apiclient.DoJSON(t, f.TI, http.MethodPut, notesBasePath+"/"+readmeItem.ID, map[string]string{"content": "# Updated in Drive\n"}, f.AliceCookie, headers)
+	apiclient.AssertStatus(t, resp, body, http.StatusOK, "")
+	saved := apiclient.Decode[drive.NoteSaveResult](t, body)
 	if saved.ID != readmeItem.ID || saved.InNoteFolder {
 		t.Fatalf("unexpected standalone save result: %+v", saved)
 	}
-	assertDriveBytes(t, filepath.Join(root, "Files", "README.md"), []byte("# Updated in Drive\n"))
+	apiclient.AssertFileBytes(t, filepath.Join(root, "Files", "README.md"), []byte("# Updated in Drive\n"))
 
 	// Non-Markdown file in same Workspace is rejected with 422 not_markdown.
-	plainItem := driveItemNamed(t, listDrive(t, f.ti, f.aliceCookie, "?parent_id="+notesFolder.ID).Items, "Plain.txt")
-	resp, body = doJSONReq(t, f.ti, http.MethodGet, notesBasePath+"/"+plainItem.ID, nil, f.aliceCookie, nil)
-	assertAccountStatus(t, resp, body, http.StatusUnprocessableEntity, "not_markdown")
+	plainItem := driveItemNamed(t, listDrive(t, f.TI, f.AliceCookie, "?parent_id="+notesFolder.ID).Items, "Plain.txt")
+	resp, body = apiclient.DoJSON(t, f.TI, http.MethodGet, notesBasePath+"/"+plainItem.ID, nil, f.AliceCookie, nil)
+	apiclient.AssertStatus(t, resp, body, http.StatusUnprocessableEntity, "not_markdown")
 
 	// Cross-Workspace POST /api/v1/notes targeting Alice's Note Folder returns 404.
-	resp, body = doJSONReq(t, f.ti, http.MethodPost, notesBasePath, map[string]any{"parent_id": notesFolder.ID}, f.bobCookie, sameOriginHeaders(f.ti))
-	assertAccountStatus(t, resp, body, http.StatusNotFound, "not_found")
+	resp, body = apiclient.DoJSON(t, f.TI, http.MethodPost, notesBasePath, map[string]any{"parent_id": notesFolder.ID}, f.BobCookie, apiclient.SameOriginHeaders(f.TI))
+	apiclient.AssertStatus(t, resp, body, http.StatusNotFound, "not_found")
 }
 
 func TestNotesConditionalAutosaveDirectEdit412PreservesExternalBytes(t *testing.T) {
 	t.Parallel()
-	f := newIsolationFixture(t)
-	root := f.ti.WorkspaceStoragePath(t, f.alice.WorkspaceID)
+	f := newDriveFixture(t)
+	root := f.TI.WorkspaceStoragePath(t, f.Alice.WorkspaceID)
 
 	note := createNoteHTTP(t, f, map[string]any{"name": "Conflict Target.md", "content": "initial version\n"}, nil)
 	diskPath := filepath.Join(root, "Notes", "Conflict Target.md")
 
 	// Missing If-Match returns 428 Precondition Required.
-	resp, body := doJSONReq(t, f.ti, http.MethodPut, notesBasePath+"/"+note.ID, map[string]string{"content": "no header\n"}, f.aliceCookie, sameOriginHeaders(f.ti))
-	assertAccountStatus(t, resp, body, http.StatusPreconditionRequired, "if_match_required")
+	resp, body := apiclient.DoJSON(t, f.TI, http.MethodPut, notesBasePath+"/"+note.ID, map[string]string{"content": "no header\n"}, f.AliceCookie, apiclient.SameOriginHeaders(f.TI))
+	apiclient.AssertStatus(t, resp, body, http.StatusPreconditionRequired, "if_match_required")
 
 	// Malformed If-Match returns 422.
-	badHeaders := sameOriginHeaders(f.ti)
+	badHeaders := apiclient.SameOriginHeaders(f.TI)
 	badHeaders["If-Match"] = "weak-etag"
-	resp, body = doJSONReq(t, f.ti, http.MethodPut, notesBasePath+"/"+note.ID, map[string]string{"content": "bad header\n"}, f.aliceCookie, badHeaders)
-	assertAccountStatus(t, resp, body, http.StatusUnprocessableEntity, "invalid_if_match")
+	resp, body = apiclient.DoJSON(t, f.TI, http.MethodPut, notesBasePath+"/"+note.ID, map[string]string{"content": "bad header\n"}, f.AliceCookie, badHeaders)
+	apiclient.AssertStatus(t, resp, body, http.StatusUnprocessableEntity, "invalid_if_match")
 
 	// Direct external edit on disk with NO watcher scan/event in between.
 	externalBytes := []byte("external obsidian edit\nwith untouched details\n")
@@ -219,11 +181,11 @@ func TestNotesConditionalAutosaveDirectEdit412PreservesExternalBytes(t *testing.
 	}
 
 	// Stale autosave MUST return 412 against live storage and preserve external bytes untouched.
-	staleHeaders := sameOriginHeaders(f.ti)
+	staleHeaders := apiclient.SameOriginHeaders(f.TI)
 	staleHeaders["If-Match"] = note.ETag
-	resp, body = doJSONReq(t, f.ti, http.MethodPut, notesBasePath+"/"+note.ID, map[string]string{"content": "stale browser draft\n"}, f.aliceCookie, staleHeaders)
-	assertAccountStatus(t, resp, body, http.StatusPreconditionFailed, "version_conflict")
-	conflict := decodeIsolation[struct {
+	resp, body = apiclient.DoJSON(t, f.TI, http.MethodPut, notesBasePath+"/"+note.ID, map[string]string{"content": "stale browser draft\n"}, f.AliceCookie, staleHeaders)
+	apiclient.AssertStatus(t, resp, body, http.StatusPreconditionFailed, "version_conflict")
+	conflict := apiclient.Decode[struct {
 		ETag        string `json:"etag"`
 		CurrentETag string `json:"current_etag"`
 		UpdatedAt   string `json:"updated_at"`
@@ -231,29 +193,29 @@ func TestNotesConditionalAutosaveDirectEdit412PreservesExternalBytes(t *testing.
 	if conflict.ETag == "" || conflict.CurrentETag != conflict.ETag || resp.Header.Get("ETag") != conflict.ETag || conflict.UpdatedAt == "" {
 		t.Fatalf("412 conflict did not return live ETag metadata: %+v, header=%q", conflict, resp.Header.Get("ETag"))
 	}
-	assertDriveBytes(t, diskPath, externalBytes)
+	apiclient.AssertFileBytes(t, diskPath, externalBytes)
 
 	// Stale inline rename with old If-Match ALSO returns 412 and preserves external file untouched.
-	resp, body = doJSONReq(t, f.ti, http.MethodPatch, notesBasePath+"/"+note.ID, map[string]string{"name": "Renamed Stale.md"}, f.aliceCookie, staleHeaders)
-	assertAccountStatus(t, resp, body, http.StatusPreconditionFailed, "version_conflict")
-	assertDriveBytes(t, diskPath, externalBytes)
+	resp, body = apiclient.DoJSON(t, f.TI, http.MethodPatch, notesBasePath+"/"+note.ID, map[string]string{"name": "Renamed Stale.md"}, f.AliceCookie, staleHeaders)
+	apiclient.AssertStatus(t, resp, body, http.StatusPreconditionFailed, "version_conflict")
+	apiclient.AssertFileBytes(t, diskPath, externalBytes)
 
 	// Reload latest returns live external bytes + live ETag, allowing subsequent save to succeed.
-	reloaded := getNoteHTTP(t, f.ti, f.aliceCookie, note.ID)
+	reloaded := getNoteHTTP(t, f.TI, f.AliceCookie, note.ID)
 	if reloaded.Content != string(externalBytes) || reloaded.ETag != conflict.ETag {
 		t.Fatalf("reload latest did not return external bytes and live ETag: %+v", reloaded)
 	}
-	freshHeaders := sameOriginHeaders(f.ti)
+	freshHeaders := apiclient.SameOriginHeaders(f.TI)
 	freshHeaders["If-Match"] = reloaded.ETag
 	afterReload := string(externalBytes) + "browser edit after reload\n"
 	if err := os.Chmod(diskPath, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	reloaded = getNoteHTTP(t, f.ti, f.aliceCookie, note.ID)
+	reloaded = getNoteHTTP(t, f.TI, f.AliceCookie, note.ID)
 	freshHeaders["If-Match"] = reloaded.ETag
-	resp, body = doJSONReq(t, f.ti, http.MethodPut, notesBasePath+"/"+note.ID, map[string]string{"content": afterReload}, f.aliceCookie, freshHeaders)
-	assertAccountStatus(t, resp, body, http.StatusOK, "")
-	assertDriveBytes(t, diskPath, []byte(afterReload))
+	resp, body = apiclient.DoJSON(t, f.TI, http.MethodPut, notesBasePath+"/"+note.ID, map[string]string{"content": afterReload}, f.AliceCookie, freshHeaders)
+	apiclient.AssertStatus(t, resp, body, http.StatusOK, "")
+	apiclient.AssertFileBytes(t, diskPath, []byte(afterReload))
 	if info, err := os.Stat(diskPath); err != nil || info.Mode().Perm() != 0o644 {
 		t.Fatalf("autosave did not preserve file mode 0644: info=%v err=%v", info, err)
 	}
@@ -261,10 +223,10 @@ func TestNotesConditionalAutosaveDirectEdit412PreservesExternalBytes(t *testing.
 
 func TestNoteRecoveryCreatesWithoutReplacingDriveMarkdown(t *testing.T) {
 	t.Parallel()
-	f := newIsolationFixture(t)
+	f := newDriveFixture(t)
 	createOrdinaryDriveFolders(t, f)
-	root := f.ti.WorkspaceStoragePath(t, f.alice.WorkspaceID)
-	files := driveItemNamed(t, listDrive(t, f.ti, f.aliceCookie, "").Items, "Files")
+	root := f.TI.WorkspaceStoragePath(t, f.Alice.WorkspaceID)
+	files := driveItemNamed(t, listDrive(t, f.TI, f.AliceCookie, "").Items, "Files")
 	live := filepath.Join(root, "Files", "Draft.md")
 	if err := os.WriteFile(live, []byte("new external file\n"), 0o600); err != nil {
 		t.Fatal(err)
@@ -272,7 +234,7 @@ func TestNoteRecoveryCreatesWithoutReplacingDriveMarkdown(t *testing.T) {
 
 	draft := "\uFEFF---\r\ntitle: Before # preserve\r\n---\r\n\n[[Keep|alias]]"
 	request := map[string]any{"parent_id": files.ID, "name": "Draft.md", "content": draft, "drive_destination": true}
-	status, bobWrite := oauthPost(t, f.ti, "token", oauthCode(t, f.ti, f.bobCookie, "workspace:read workspace:write"))
+	status, bobWrite := apiclient.OAuthPost(t, f.TI, "token", apiclient.OAuthCode(t, f.TI, f.BobCookie, "workspace:read workspace:write"))
 	if status != http.StatusOK {
 		t.Fatalf("test Bearer exchange returned %d", status)
 	}
@@ -280,15 +242,15 @@ func TestNoteRecoveryCreatesWithoutReplacingDriveMarkdown(t *testing.T) {
 		cookie  *http.Cookie
 		headers map[string]string
 	}{
-		{f.bobCookie, sameOriginHeaders(f.ti)},
-		{nil, bearer(bobWrite.Access)},
+		{f.BobCookie, apiclient.SameOriginHeaders(f.TI)},
+		{nil, apiclient.BearerHeader(bobWrite.Access)},
 	} {
-		resp, body := doJSONReq(t, f.ti, http.MethodPost, notesBasePath, request, credentials.cookie, credentials.headers)
-		assertAccountStatus(t, resp, body, http.StatusNotFound, "not_found")
+		resp, body := apiclient.DoJSON(t, f.TI, http.MethodPost, notesBasePath, request, credentials.cookie, credentials.headers)
+		apiclient.AssertStatus(t, resp, body, http.StatusNotFound, "not_found")
 	}
-	resp, body := doJSONReq(t, f.ti, http.MethodPost, notesBasePath, request, f.aliceCookie, sameOriginHeaders(f.ti))
-	assertAccountStatus(t, resp, body, http.StatusConflict, "already_exists")
-	assertDriveBytes(t, live, []byte("new external file\n"))
+	resp, body := apiclient.DoJSON(t, f.TI, http.MethodPost, notesBasePath, request, f.AliceCookie, apiclient.SameOriginHeaders(f.TI))
+	apiclient.AssertStatus(t, resp, body, http.StatusConflict, "already_exists")
+	apiclient.AssertFileBytes(t, live, []byte("new external file\n"))
 
 	request["auto_number"] = true
 	headers := map[string]string{"Idempotency-Key": uuid.NewString()}
@@ -296,7 +258,7 @@ func TestNoteRecoveryCreatesWithoutReplacingDriveMarkdown(t *testing.T) {
 	if recovered.InNoteFolder || recovered.Path != "Files/Draft 2.md" || recovered.Content != draft {
 		t.Fatalf("unexpected recovered Markdown: %+v", recovered)
 	}
-	assertDriveBytes(t, filepath.Join(root, filepath.FromSlash(recovered.Path)), []byte(draft))
+	apiclient.AssertFileBytes(t, filepath.Join(root, filepath.FromSlash(recovered.Path)), []byte(draft))
 	replay := createNoteHTTP(t, f, request, headers)
 	if replay.ID != recovered.ID {
 		t.Fatalf("retry created a second recovery copy: %s", replay.ID)
@@ -308,7 +270,7 @@ func TestNoteRecoveryCreatesWithoutReplacingDriveMarkdown(t *testing.T) {
 	if atRoot.InNoteFolder || atRoot.ParentID != "" || atRoot.Path != "Recovered at root.md" {
 		t.Fatalf("recovery did not use the Drive root: %+v", atRoot)
 	}
-	assertDriveBytes(t, filepath.Join(root, atRoot.Path), []byte(draft))
+	apiclient.AssertFileBytes(t, filepath.Join(root, atRoot.Path), []byte(draft))
 }
 
 func TestObsidianFixtureCorpusRoundTripPreservesExactBytes(t *testing.T) {
@@ -337,8 +299,8 @@ func TestObsidianFixtureCorpusRoundTripPreservesExactBytes(t *testing.T) {
 		t.Fatal("shared Obsidian fixture corpus is empty")
 	}
 
-	f := newIsolationFixture(t)
-	root := f.ti.WorkspaceStoragePath(t, f.alice.WorkspaceID)
+	f := newDriveFixture(t)
+	root := f.TI.WorkspaceStoragePath(t, f.Alice.WorkspaceID)
 
 	for _, entry := range manifest.Fixtures {
 		t.Run(entry.File, func(t *testing.T) {
@@ -371,25 +333,25 @@ func TestObsidianFixtureCorpusRoundTripPreservesExactBytes(t *testing.T) {
 
 			// Place raw fixture bytes directly in Notes/ and scan, then round-trip through Notes HTTP API.
 			diskPath := filepath.Join(root, "Notes", entry.File)
-			driveFixtureFile(t, diskPath, raw)
-			if err := f.ti.Instance.Drive().ScanExisting(t.Context()); err != nil {
+			apiclient.WriteFixtureFile(t, diskPath, raw)
+			if err := f.TI.Instance.Drive().ScanExisting(t.Context()); err != nil {
 				t.Fatal(err)
 			}
 
-			notesFolder := defaultNoteFolder(t, f.ti, f.aliceCookie)
-			item := driveItemNamed(t, listDrive(t, f.ti, f.aliceCookie, "?parent_id="+notesFolder.ID).Items, entry.File)
-			loaded := getNoteHTTP(t, f.ti, f.aliceCookie, item.ID)
+			notesFolder := defaultNoteFolder(t, f.TI, f.AliceCookie)
+			item := driveItemNamed(t, listDrive(t, f.TI, f.AliceCookie, "?parent_id="+notesFolder.ID).Items, entry.File)
+			loaded := getNoteHTTP(t, f.TI, f.AliceCookie, item.ID)
 			if !bytes.Equal([]byte(loaded.Content), raw) {
 				t.Fatalf("GET /api/v1/notes/%s altered fixture bytes", entry.File)
 			}
 
 			// Verbatim save preserves every byte identically.
-			headers := sameOriginHeaders(f.ti)
+			headers := apiclient.SameOriginHeaders(f.TI)
 			headers["If-Match"] = loaded.ETag
-			resp, body := doJSONReq(t, f.ti, http.MethodPut, notesBasePath+"/"+item.ID, map[string]string{"content": loaded.Content}, f.aliceCookie, headers)
-			assertAccountStatus(t, resp, body, http.StatusOK, "")
-			saved := decodeIsolation[drive.NoteSaveResult](t, body)
-			assertDriveBytes(t, diskPath, raw)
+			resp, body := apiclient.DoJSON(t, f.TI, http.MethodPut, notesBasePath+"/"+item.ID, map[string]string{"content": loaded.Content}, f.AliceCookie, headers)
+			apiclient.AssertStatus(t, resp, body, http.StatusOK, "")
+			saved := apiclient.Decode[drive.NoteSaveResult](t, body)
+			apiclient.AssertFileBytes(t, diskPath, raw)
 
 			// Targeted append preserves all original bytes (frontmatter, BOM, comments, line endings) untouched.
 			eol := "\n"
@@ -398,9 +360,9 @@ func TestObsidianFixtureCorpusRoundTripPreservesExactBytes(t *testing.T) {
 			}
 			edited := loaded.Content + eol + "Surgical edit line" + eol
 			headers["If-Match"] = saved.ETag
-			resp, body = doJSONReq(t, f.ti, http.MethodPut, notesBasePath+"/"+item.ID, map[string]string{"content": edited}, f.aliceCookie, headers)
-			assertAccountStatus(t, resp, body, http.StatusOK, "")
-			after := getNoteHTTP(t, f.ti, f.aliceCookie, item.ID)
+			resp, body = apiclient.DoJSON(t, f.TI, http.MethodPut, notesBasePath+"/"+item.ID, map[string]string{"content": edited}, f.AliceCookie, headers)
+			apiclient.AssertStatus(t, resp, body, http.StatusOK, "")
+			after := getNoteHTTP(t, f.TI, f.AliceCookie, item.ID)
 			if !strings.HasPrefix(after.Content, string(raw)) || after.Content != edited {
 				t.Fatalf("surgical save mutated untouched prefix bytes for %s", entry.File)
 			}
@@ -410,8 +372,8 @@ func TestObsidianFixtureCorpusRoundTripPreservesExactBytes(t *testing.T) {
 
 func TestNotesMetadataTagsRefreshAcrossSavesAndExternalChanges(t *testing.T) {
 	t.Parallel()
-	f := newIsolationFixture(t)
-	folder := defaultNoteFolder(t, f.ti, f.aliceCookie)
+	f := newDriveFixture(t)
+	folder := defaultNoteFolder(t, f.TI, f.AliceCookie)
 	content := "\xef\xbb\xbf---\r\ntitle: \"Indexed title\" # keep\r\ntags: [Project/Alpha, project/beta]\r\naliases:\r\n  - Another name\r\n---\r\n# Heading\r\n\r\nSetext heading\r\n--------------\r\n\r\n#project/alpha #local\r\n\r\n`#code` %% #comment %% \\#escaped [[Other#fragment]]\r\n\r\n~~~\r\n# Not a heading #fenced\r\n~~~\r\n"
 	doc := createNoteHTTP(t, f, map[string]any{"name": "Metadata.md", "content": content}, nil)
 	createNoteHTTP(t, f, map[string]any{"name": "Second.md", "content": "#project/gamma"}, nil)
@@ -423,42 +385,42 @@ func TestNotesMetadataTagsRefreshAcrossSavesAndExternalChanges(t *testing.T) {
 	path := notesBasePath + "/tags"
 	tags := func(cookie *http.Cookie, headers map[string]string) []tag {
 		t.Helper()
-		resp, body := doJSONReq(t, f.ti, http.MethodGet, path, nil, cookie, headers)
-		assertAccountStatus(t, resp, body, http.StatusOK, "")
-		return decodeIsolation[struct{ Items []tag }](t, body).Items
+		resp, body := apiclient.DoJSON(t, f.TI, http.MethodGet, path, nil, cookie, headers)
+		apiclient.AssertStatus(t, resp, body, http.StatusOK, "")
+		return apiclient.Decode[struct{ Items []tag }](t, body).Items
 	}
-	if got := tags(f.aliceCookie, nil); !slices.Equal(got, []tag{
+	if got := tags(f.AliceCookie, nil); !slices.Equal(got, []tag{
 		{"local", 1}, {"project", 2}, {"project/alpha", 1}, {"project/beta", 1}, {"project/gamma", 1},
 	}) {
 		t.Fatalf("unexpected nested tag counts: %+v", got)
 	}
-	resp, body := doJSONReq(t, f.ti, http.MethodGet, path+"?limit=2", nil, f.aliceCookie, nil)
-	assertAccountStatus(t, resp, body, http.StatusOK, "")
-	tagPage := decodeIsolation[drive.NoteTagList](t, body)
+	resp, body := apiclient.DoJSON(t, f.TI, http.MethodGet, path+"?limit=2", nil, f.AliceCookie, nil)
+	apiclient.AssertStatus(t, resp, body, http.StatusOK, "")
+	tagPage := apiclient.Decode[drive.NoteTagList](t, body)
 	if len(tagPage.Items) != 2 || !tagPage.HasMore || tagPage.NextCursor == nil {
 		t.Fatalf("expected a paginated tag list: %+v", tagPage)
 	}
-	resp, body = doJSONReq(t, f.ti, http.MethodGet, path+"?cursor="+url.QueryEscape(*tagPage.NextCursor), nil, f.bobCookie, nil)
-	assertAccountStatus(t, resp, body, http.StatusUnprocessableEntity, "")
-	if got := tags(f.bobCookie, nil); len(got) != 0 {
+	resp, body = apiclient.DoJSON(t, f.TI, http.MethodGet, path+"?cursor="+url.QueryEscape(*tagPage.NextCursor), nil, f.BobCookie, nil)
+	apiclient.AssertStatus(t, resp, body, http.StatusUnprocessableEntity, "")
+	if got := tags(f.BobCookie, nil); len(got) != 0 {
 		t.Fatalf("another Workspace received tags: %+v", got)
 	}
-	if got := tags(f.adminCookie, nil); len(got) != 0 {
+	if got := tags(f.AdminCookie, nil); len(got) != 0 {
 		t.Fatalf("Admin received tags from another Workspace: %+v", got)
 	}
-	status, bobToken := oauthPost(t, f.ti, "token", oauthCode(t, f.ti, f.bobCookie, "workspace:read"))
+	status, bobToken := apiclient.OAuthPost(t, f.TI, "token", apiclient.OAuthCode(t, f.TI, f.BobCookie, "workspace:read"))
 	if status != http.StatusOK {
 		t.Fatalf("test Bearer exchange returned %d", status)
 	}
-	if got := tags(nil, bearer(bobToken.Access)); len(got) != 0 {
+	if got := tags(nil, apiclient.BearerHeader(bobToken.Access)); len(got) != 0 {
 		t.Fatalf("another Workspace received tags via Bearer: %+v", got)
 	}
 
 	list := func(query string) drive.NoteList {
 		t.Helper()
-		resp, body := doJSONReq(t, f.ti, http.MethodGet, notesBasePath+query, nil, f.aliceCookie, nil)
-		assertAccountStatus(t, resp, body, http.StatusOK, "")
-		return decodeIsolation[drive.NoteList](t, body)
+		resp, body := apiclient.DoJSON(t, f.TI, http.MethodGet, notesBasePath+query, nil, f.AliceCookie, nil)
+		apiclient.AssertStatus(t, resp, body, http.StatusOK, "")
+		return apiclient.Decode[drive.NoteList](t, body)
 	}
 	if got := list("?tag=PROJECT%2FALPHA&parent_id=" + folder.ID); len(got.Items) != 1 || got.Items[0].ID != doc.ID {
 		t.Fatalf("tag filter did not find the tagged note: %+v", got)
@@ -467,12 +429,12 @@ func TestNotesMetadataTagsRefreshAcrossSavesAndExternalChanges(t *testing.T) {
 	if len(page.Items) != 1 || !page.HasMore || page.NextCursor == nil || len(list("?tag=project&limit=1&cursor="+url.QueryEscape(*page.NextCursor)).Items) != 1 {
 		t.Fatalf("parent tag matches must paginate: %+v", page)
 	}
-	resp, body = doJSONReq(t, f.ti, http.MethodGet, notesBasePath+"?tag=local&cursor="+url.QueryEscape(*page.NextCursor), nil, f.aliceCookie, nil)
-	assertAccountStatus(t, resp, body, http.StatusUnprocessableEntity, "")
+	resp, body = apiclient.DoJSON(t, f.TI, http.MethodGet, notesBasePath+"?tag=local&cursor="+url.QueryEscape(*page.NextCursor), nil, f.AliceCookie, nil)
+	apiclient.AssertStatus(t, resp, body, http.StatusUnprocessableEntity, "")
 
-	resp, body = doJSONReq(t, f.ti, http.MethodGet, notesBasePath+"/"+doc.ID+"/metadata", nil, f.aliceCookie, nil)
-	assertAccountStatus(t, resp, body, http.StatusOK, "")
-	metadata := decodeIsolation[struct {
+	resp, body = apiclient.DoJSON(t, f.TI, http.MethodGet, notesBasePath+"/"+doc.ID+"/metadata", nil, f.AliceCookie, nil)
+	apiclient.AssertStatus(t, resp, body, http.StatusOK, "")
+	metadata := apiclient.Decode[struct {
 		Title    string
 		Aliases  []string
 		Headings []struct {
@@ -486,15 +448,15 @@ func TestNotesMetadataTagsRefreshAcrossSavesAndExternalChanges(t *testing.T) {
 		t.Fatalf("unexpected parsed metadata: %+v", metadata)
 	}
 
-	headers := sameOriginHeaders(f.ti)
+	headers := apiclient.SameOriginHeaders(f.TI)
 	headers["If-Match"] = doc.ETag
-	resp, body = doJSONReq(t, f.ti, http.MethodPut, notesBasePath+"/"+doc.ID, map[string]any{"content": "# Saved\n\n#saved"}, f.aliceCookie, headers)
-	assertAccountStatus(t, resp, body, http.StatusOK, "")
+	resp, body = apiclient.DoJSON(t, f.TI, http.MethodPut, notesBasePath+"/"+doc.ID, map[string]any{"content": "# Saved\n\n#saved"}, f.AliceCookie, headers)
+	apiclient.AssertStatus(t, resp, body, http.StatusOK, "")
 	if got := list("?tag=saved").Items; len(got) != 1 || got[0].ID != doc.ID || len(list("?tag=local").Items) != 0 {
 		t.Fatalf("save did not replace tag membership: %+v", got)
 	}
 
-	root := f.ti.WorkspaceStoragePath(t, f.alice.WorkspaceID)
+	root := f.TI.WorkspaceStoragePath(t, f.Alice.WorkspaceID)
 	notePath := filepath.Join(root, filepath.FromSlash(doc.Path))
 	if err := os.WriteFile(notePath, []byte("---\ntags: [External/New]\n---\n# Updated elsewhere\n"), 0o600); err != nil {
 		t.Fatal(err)
@@ -517,7 +479,7 @@ func TestNotesMetadataUpgradeIndexesExistingObsidianFile(t *testing.T) {
 	migrations := testutil.MigrationsBefore(t, "note_metadata")
 	dataDir := t.TempDir()
 	older := testutil.NewTestInstance(t, testutil.WithDataDir(dataDir), testutil.WithMigrationsFS(migrations))
-	user, cookie := setupAdminHTTP(t, older, "existing@example.test", "existing", isolationPassword)
+	user, cookie := apiclient.SetupAdmin(t, older, "existing@example.test", "existing", testPassword)
 	rootFolder := driveItemNamed(t, listDrive(t, older, cookie, "").Items, "Notes")
 	if _, err := older.DB.Writer().ExecContext(t.Context(),
 		"INSERT INTO note_folders (workspace_id, item_id) VALUES (?, ?)", user.WorkspaceID, rootFolder.ID); err != nil {
@@ -527,7 +489,7 @@ func TestNotesMetadataUpgradeIndexesExistingObsidianFile(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	f := isolationFixture{ti: older, aliceCookie: cookie}
+	f := driveFixture{TI: older, AliceCookie: cookie}
 	doc := createNoteHTTP(t, f, map[string]any{"name": "Existing.md", "content": string(source)}, nil)
 	if err := older.Instance.Close(); err != nil {
 		t.Fatal(err)
@@ -535,8 +497,8 @@ func TestNotesMetadataUpgradeIndexesExistingObsidianFile(t *testing.T) {
 
 	upgraded := testutil.NewTestInstance(t, testutil.WithDataDir(dataDir))
 	resp, body := driveGetAfterIndex(t, upgraded, cookie, notesBasePath+"?tag=architecture")
-	assertAccountStatus(t, resp, body, http.StatusOK, "")
-	items := decodeIsolation[drive.NoteList](t, body).Items
+	apiclient.AssertStatus(t, resp, body, http.StatusOK, "")
+	items := apiclient.Decode[drive.NoteList](t, body).Items
 	if len(items) != 1 || items[0].ID != doc.ID {
 		t.Fatalf("upgrade failed to index the existing note under its original identity: %+v", items)
 	}

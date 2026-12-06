@@ -1,4 +1,4 @@
-package app_test
+package drive_test
 
 import (
 	"net/http"
@@ -6,12 +6,13 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
+	"github.com/tumbleweedlabs/outpost/internal/testutil/apiclient"
 )
 
 func TestNoteAttachmentPaths(t *testing.T) {
 	t.Parallel()
-	f := newIsolationFixture(t)
-	notes := defaultNoteFolder(t, f.ti, f.aliceCookie)
+	f := newDriveFixture(t)
+	notes := defaultNoteFolder(t, f.TI, f.AliceCookie)
 	nested := driveCreateFolder(t, f, notes.ID, "Projects", nil)
 	attachments := driveCreateFolder(t, f, notes.ID, "attachments", nil)
 	note := createNoteHTTP(t, f, map[string]any{"name": "Plan.md", "parent_id": nested.ID}, nil)
@@ -26,16 +27,16 @@ func TestNoteAttachmentPaths(t *testing.T) {
 	}
 	resolve := func(query url.Values, status int) attachment {
 		t.Helper()
-		resp, raw := doJSONReq(t, f.ti, http.MethodGet, notesBasePath+"/"+note.ID+"/attachment?"+query.Encode(), nil, f.aliceCookie, nil)
+		resp, raw := apiclient.DoJSON(t, f.TI, http.MethodGet, notesBasePath+"/"+note.ID+"/attachment?"+query.Encode(), nil, f.AliceCookie, nil)
 		code := ""
 		if status == http.StatusNotFound {
 			code = "not_found"
 		}
-		assertAccountStatus(t, resp, raw, status, code)
+		apiclient.AssertStatus(t, resp, raw, status, code)
 		if status != http.StatusOK {
 			return attachment{}
 		}
-		return decodeIsolation[attachment](t, raw)
+		return apiclient.Decode[attachment](t, raw)
 	}
 	for _, tc := range []struct{ target, syntax, id string }{
 		{"../attachments/Assets/Diagram (v2).png", "relative", local},
@@ -67,28 +68,28 @@ func TestNoteAttachmentPaths(t *testing.T) {
 
 func TestNoteAttachmentSecondaryIDAndPreferences(t *testing.T) {
 	t.Parallel()
-	f := newIsolationFixture(t)
+	f := newDriveFixture(t)
 	createOrdinaryDriveFolders(t, f)
 	note := createNoteHTTP(t, f, map[string]any{"name": "Plan.md"}, nil)
 	foreign := successfulUploadInOtherWorkspace(t, f, uuid.NewString())
 	foreignPath := "/api/v1/notes/" + note.ID + "/attachment?"
-	status, tokens := oauthPost(t, f.ti, "token", oauthCode(t, f.ti, f.aliceCookie, "workspace:read"))
+	status, tokens := apiclient.OAuthPost(t, f.TI, "token", apiclient.OAuthCode(t, f.TI, f.AliceCookie, "workspace:read"))
 	if status != http.StatusOK || tokens.Access == "" {
 		t.Fatalf("Alice OAuth exchange returned %d", status)
 	}
 	for _, actor := range []struct {
 		cookie  *http.Cookie
 		headers map[string]string
-	}{{cookie: f.aliceCookie}, {headers: bearer(tokens.Access)}} {
+	}{{cookie: f.AliceCookie}, {headers: apiclient.BearerHeader(tokens.Access)}} {
 		for _, query := range []url.Values{{"item_id": {foreign.ID}}, {"target": {foreign.Path}, "syntax": {"wiki"}}} {
-			resp, raw := doJSONReq(t, f.ti, http.MethodGet, foreignPath+query.Encode(), nil, actor.cookie, actor.headers)
-			assertAccountStatus(t, resp, raw, http.StatusNotFound, "not_found")
+			resp, raw := apiclient.DoJSON(t, f.TI, http.MethodGet, foreignPath+query.Encode(), nil, actor.cookie, actor.headers)
+			apiclient.AssertStatus(t, resp, raw, http.StatusNotFound, "not_found")
 		}
 	}
 	file := successfulUpload(t, f, "", "Allowed.txt", []byte("fixture"), nil)
 	for _, query := range []url.Values{{"item_id": {file.ID}}, {"target": {"../Allowed.txt"}}} {
-		resp, raw := doJSONReq(t, f.ti, http.MethodGet, foreignPath+query.Encode(), nil, nil, bearer(tokens.Access))
-		assertAccountStatus(t, resp, raw, http.StatusOK, "")
+		resp, raw := apiclient.DoJSON(t, f.TI, http.MethodGet, foreignPath+query.Encode(), nil, nil, apiclient.BearerHeader(tokens.Access))
+		apiclient.AssertStatus(t, resp, raw, http.StatusOK, "")
 	}
 
 	const preferences = "/api/v1/me/preferences"
@@ -101,23 +102,23 @@ func TestNoteAttachmentSecondaryIDAndPreferences(t *testing.T) {
 	}
 	get := func(cookie *http.Cookie) prefs {
 		t.Helper()
-		resp, raw := doJSONReq(t, f.ti, http.MethodGet, preferences, nil, cookie, nil)
-		assertAccountStatus(t, resp, raw, http.StatusOK, "")
-		return decodeIsolation[prefs](t, raw)
+		resp, raw := apiclient.DoJSON(t, f.TI, http.MethodGet, preferences, nil, cookie, nil)
+		apiclient.AssertStatus(t, resp, raw, http.StatusOK, "")
+		return apiclient.Decode[prefs](t, raw)
 	}
-	if got := get(f.aliceCookie); got.Destination.Location != "note_folder" || got.Syntax != "wiki" {
+	if got := get(f.AliceCookie); got.Destination.Location != "note_folder" || got.Syntax != "wiki" {
 		t.Fatalf("unexpected defaults: %+v", got)
 	}
 	folder := driveCreateFolder(t, f, "", "Attachment destination", nil)
-	resp, raw := doJSONReq(t, f.ti, http.MethodPatch, preferences, map[string]any{
+	resp, raw := apiclient.DoJSON(t, f.TI, http.MethodPatch, preferences, map[string]any{
 		"notes_attachment_destination": map[string]string{"location": "custom", "folder_id": folder.ID},
 		"notes_attachment_syntax":      "markdown",
-	}, f.aliceCookie, sameOriginHeaders(f.ti))
-	assertAccountStatus(t, resp, raw, http.StatusOK, "")
-	if got := get(f.aliceCookie); got.Destination.Location != "custom" || got.Destination.FolderID != folder.ID || got.Syntax != "markdown" {
+	}, f.AliceCookie, apiclient.SameOriginHeaders(f.TI))
+	apiclient.AssertStatus(t, resp, raw, http.StatusOK, "")
+	if got := get(f.AliceCookie); got.Destination.Location != "custom" || got.Destination.FolderID != folder.ID || got.Syntax != "markdown" {
 		t.Fatalf("preferences did not persist: %+v", got)
 	}
-	if got := get(f.bobCookie); got.Destination.Location != "note_folder" || got.Syntax != "wiki" {
+	if got := get(f.BobCookie); got.Destination.Location != "note_folder" || got.Syntax != "wiki" {
 		t.Fatalf("Alice's preferences reached Bob: %+v", got)
 	}
 }
