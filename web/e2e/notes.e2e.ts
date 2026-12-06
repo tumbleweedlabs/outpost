@@ -1816,4 +1816,65 @@ test.describe('Notes and standalone Drive Markdown', () => {
     await page.setViewportSize({ width: 390, height: 844 });
     await expect(separator).toBeHidden();
   });
+
+  test('renders multi-line body previews in Comfortable view and updates them after editing', async ({ page, context, origin, dataDir }) => {
+    const folder = join(dataDir, 'storage', 'users', 'drive-smoke', 'Notes', 'Previews');
+    await mkdir(folder, { recursive: true });
+    const longBody = 'This comfortable preview sentence is intentionally long enough to wrap across at least two lines inside the Notes list pane so we can verify two-line clamping.';
+    const hugeFrontmatter = `---\n${'padding: hidden-frontmatter-value\n'.repeat(120)}---\n# HugeFM\n\nPreview after large YAML frontmatter.\n`;
+    await writeFile(join(folder, 'LongNote.md'), `# LongNote\n\n${longBody}\n`);
+    await writeFile(join(folder, 'HugeFM.md'), hugeFrontmatter);
+    await writeFile(join(folder, 'Editable.md'), '# Editable\n\nOriginal preview copy.\n');
+    await post(context, origin, '/auth/login', { identifier: admin.email, password: admin.password });
+    await post(context, origin, '/drive/rescan');
+
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto('/notes');
+    const tree = page.getByRole('navigation', { name: 'Note Folders' });
+    const list = page.getByRole('navigation', { name: 'Notes list' });
+    await tree.getByRole('button', { name: 'Previews', exact: true }).click();
+
+    const rowNamed = (title: string) => list.getByRole('listitem').filter({
+      has: page.locator('.notes-list-title', { hasText: new RegExp(`^${title}$`) }),
+    });
+    const longRow = rowNamed('LongNote');
+    const longPreview = longRow.locator('.notes-preview');
+    await expect(longPreview).toBeVisible();
+    await expect(rowNamed('HugeFM').locator('.notes-preview')).toHaveText('Preview after large YAML frontmatter.');
+    await expect(list.getByText('hidden-frontmatter-value')).toHaveCount(0);
+
+    // Compact layout renders the preview on one line beside the timestamp.
+    await expect(page.getByTestId('notes-list')).toHaveAttribute('data-layout', 'compact');
+    const compactPreviewBox = (await longPreview.boundingBox())!;
+    const compactTimeBox = (await longRow.locator('.notes-list-time').boundingBox())!;
+    expect(compactPreviewBox.x).toBeGreaterThan(compactTimeBox.x);
+
+    // Comfortable layout stacks a 1-2 line body preview beneath the title and timestamp.
+    await page.getByRole('button', { name: 'View options' }).click();
+    await page.getByRole('menuitemradio', { name: 'Comfortable' }).click();
+    await expect(page.getByTestId('notes-list')).toHaveAttribute('data-layout', 'comfortable');
+    await expect.poll(async () => (await longPreview.boundingBox())!.height).toBeGreaterThan(compactPreviewBox.height + 6);
+    const comfortableTitleBox = (await longRow.locator('.notes-list-title').boundingBox())!;
+    const comfortableTimeBox = (await longRow.locator('.notes-list-time').boundingBox())!;
+    const comfortablePreviewBox = (await longPreview.boundingBox())!;
+    expect(comfortablePreviewBox.y).toBeGreaterThanOrEqual(comfortableTitleBox.y + comfortableTitleBox.height - 1);
+    expect(comfortablePreviewBox.y).toBeGreaterThanOrEqual(comfortableTimeBox.y + comfortableTimeBox.height - 1);
+    // Clamped to two lines rather than expanding unboundedly.
+    expect(comfortablePreviewBox.height).toBeLessThanOrEqual(compactPreviewBox.height * 2 + 6);
+
+    // Editing and saving updates the preview in Comfortable view.
+    await rowNamed('Editable').getByRole('link').click();
+    await expect(page.getByTestId('note-path')).toHaveText('Notes/Previews/Editable.md');
+    const editor = page.getByRole('textbox', { name: 'Note editor' });
+    await editor.click();
+    await page.keyboard.press('ControlOrMeta+a');
+    await page.keyboard.type('# Editable\n\nFreshly saved body preview.');
+    await expect(rowNamed('Editable').locator('.notes-preview')).toHaveText('Freshly saved body preview.');
+
+    // Switching back to Compact returns the preview to a single line beside the timestamp.
+    await page.getByRole('button', { name: 'View options' }).click();
+    await page.getByRole('menuitemradio', { name: 'Compact' }).click();
+    await expect(page.getByTestId('notes-list')).toHaveAttribute('data-layout', 'compact');
+    await expect.poll(async () => Math.round((await longPreview.boundingBox())!.height)).toBe(Math.round(compactPreviewBox.height));
+  });
 });
