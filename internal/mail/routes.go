@@ -393,6 +393,7 @@ func RegisterRoutes(deps RouteDeps) {
 	registerSnoozeRoutes(deps)
 	registerSearchRoutes(deps)
 	registerRecipientRoutes(deps)
+	registerSenderPhotoRoutes(deps)
 	registerSearchRemoteRoutes(deps)
 	registerReconnectRoutes(deps)
 	registerPOP3Routes(deps)

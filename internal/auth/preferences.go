@@ -41,6 +41,7 @@ type Preferences struct {
 	CalendarBirthdaysHidden      bool                       `json:"calendar_birthdays_hidden" doc:"Hide the local read-only Birthdays Calendar."`
 	CalendarDesktopNotifications bool                       `json:"calendar_desktop_notifications" doc:"Allow desktop Calendar reminders while an Outpost tab is open and browser permission is granted."`
 	MailLayout                   string                     `json:"mail_layout" enum:"right_split,bottom_split,list" doc:"Desktop Email reading-pane layout."`
+	MailDensity                  string                     `json:"mail_density" enum:"compact,comfortable" doc:"Email message list row density."`
 	MailConversationGrouping     bool                       `json:"mail_conversation_grouping" doc:"Group replies into conversations in Email."`
 	MailMarkReadDelay            string                     `json:"mail_mark_read_delay" enum:"short_pause,immediate,manual" doc:"When opening an unread email marks it read."`
 	MailUndoSendSeconds          int                        `json:"mail_undo_send_seconds" enum:"0,5,10,30" doc:"Undo Send hold duration in seconds (0, 5, 10, or 30)."`
@@ -74,6 +75,7 @@ type PreferencePatch struct {
 	CalendarBirthdaysHidden      *bool                       `json:"calendar_birthdays_hidden,omitempty"`
 	CalendarDesktopNotifications *bool                       `json:"calendar_desktop_notifications,omitempty"`
 	MailLayout                   *string                     `json:"mail_layout,omitempty" enum:"right_split,bottom_split,list"`
+	MailDensity                  *string                     `json:"mail_density,omitempty" enum:"compact,comfortable"`
 	MailConversationGrouping     *bool                       `json:"mail_conversation_grouping,omitempty"`
 	MailMarkReadDelay            *string                     `json:"mail_mark_read_delay,omitempty" enum:"short_pause,immediate,manual"`
 	MailUndoSendSeconds          *int                        `json:"mail_undo_send_seconds,omitempty" enum:"0,5,10,30"`
@@ -103,6 +105,7 @@ func readPreferences(ctx context.Context, q *sqlcgen.Queries, workspaceID string
 		CalendarWeekStart:          "sunday",
 		CalendarTimeFormat:         "12h",
 		MailLayout:                 "right_split",
+		MailDensity:                "compact",
 		MailConversationGrouping:   true,
 		MailMarkReadDelay:          "short_pause",
 		MailUndoSendSeconds:        5,
@@ -250,6 +253,14 @@ func (s *Service) UpdatePreferences(ctx context.Context, p *authctx.Principal, i
 				prefs.MailLayout = *patch.MailLayout
 			default:
 				return fmt.Errorf("%w: invalid Mail layout", ErrValidation)
+			}
+		}
+		if patch.MailDensity != nil {
+			switch *patch.MailDensity {
+			case "compact", "comfortable":
+				prefs.MailDensity = *patch.MailDensity
+			default:
+				return fmt.Errorf("%w: invalid Mail density", ErrValidation)
 			}
 		}
 		if patch.MailConversationGrouping != nil {
