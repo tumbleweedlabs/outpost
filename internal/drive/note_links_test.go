@@ -1,21 +1,23 @@
-package app_test
+package drive_test
 
 import (
 	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
+	"testing"
 	"time"
 
 	"github.com/tumbleweedlabs/outpost/internal/drive"
 	"github.com/tumbleweedlabs/outpost/internal/testutil"
-	"testing"
+	"github.com/tumbleweedlabs/outpost/internal/testutil/apiclient"
+	"github.com/tumbleweedlabs/outpost/internal/testutil/fakes3"
 )
 
 func TestNoteWikilinkResolution(t *testing.T) {
 	t.Parallel()
-	f := newIsolationFixture(t)
-	local := defaultNoteFolder(t, f.ti, f.aliceCookie)
+	f := newDriveFixture(t)
+	local := defaultNoteFolder(t, f.TI, f.AliceCookie)
 	other := driveCreateFolder(t, f, local.ID, "Other Notes", nil)
 	projects := driveCreateFolder(t, f, local.ID, "Projects", nil)
 	source := createNoteHTTP(t, f, map[string]any{"name": "Plan.md", "parent_id": projects.ID}, nil)
@@ -35,9 +37,9 @@ func TestNoteWikilinkResolution(t *testing.T) {
 	} {
 		t.Run(tc.target, func(t *testing.T) {
 			query := url.Values{"target": {tc.target}}
-			resp, raw := doJSONReq(t, f.ti, http.MethodGet, notesBasePath+"/"+source.ID+"/wikilink?"+query.Encode(), nil, f.aliceCookie, nil)
-			assertAccountStatus(t, resp, raw, http.StatusOK, "")
-			got := decodeIsolation[struct {
+			resp, raw := apiclient.DoJSON(t, f.TI, http.MethodGet, notesBasePath+"/"+source.ID+"/wikilink?"+query.Encode(), nil, f.AliceCookie, nil)
+			apiclient.AssertStatus(t, resp, raw, http.StatusOK, "")
+			got := apiclient.Decode[struct {
 				Status    string              `json:"status"`
 				Target    struct{ ID string } `json:"target"`
 				Line      int                 `json:"heading_line"`
@@ -52,8 +54,8 @@ func TestNoteWikilinkResolution(t *testing.T) {
 
 func TestNoteWikilinkSuggestionsAndCreate(t *testing.T) {
 	t.Parallel()
-	f := newIsolationFixture(t)
-	notes := defaultNoteFolder(t, f.ti, f.aliceCookie)
+	f := newDriveFixture(t)
+	notes := defaultNoteFolder(t, f.TI, f.AliceCookie)
 	folder := driveCreateFolder(t, f, notes.ID, "Projects", nil)
 	other := driveCreateFolder(t, f, notes.ID, "Other", nil)
 	source := createNoteHTTP(t, f, map[string]any{"name": "Plan.md", "parent_id": folder.ID}, nil)
@@ -69,9 +71,9 @@ func TestNoteWikilinkSuggestionsAndCreate(t *testing.T) {
 		"Projects/Leaf#G": {Target: "Projects/Leaf#Growth", Label: "Growth"},
 	} {
 		values := url.Values{"q": {query}}
-		resp, raw := doJSONReq(t, f.ti, http.MethodGet, notesBasePath+"/"+source.ID+"/wikilink-suggestions?"+values.Encode(), nil, f.aliceCookie, nil)
-		assertAccountStatus(t, resp, raw, http.StatusOK, "")
-		got := decodeIsolation[struct{ Items []suggestion }](t, raw)
+		resp, raw := apiclient.DoJSON(t, f.TI, http.MethodGet, notesBasePath+"/"+source.ID+"/wikilink-suggestions?"+values.Encode(), nil, f.AliceCookie, nil)
+		apiclient.AssertStatus(t, resp, raw, http.StatusOK, "")
+		got := apiclient.Decode[struct{ Items []suggestion }](t, raw)
 		if len(got.Items) != 1 || got.Items[0] != want {
 			t.Fatalf("suggestions for %q = %+v, want %+v", query, got.Items, want)
 		}
@@ -79,14 +81,14 @@ func TestNoteWikilinkSuggestionsAndCreate(t *testing.T) {
 
 	create := func(target string, status int, code string) []byte {
 		t.Helper()
-		resp, raw := doJSONReq(t, f.ti, http.MethodPost, notesBasePath+"/"+source.ID+"/wikilink", map[string]string{"target": target}, f.aliceCookie, sameOriginHeaders(f.ti))
-		assertAccountStatus(t, resp, raw, status, code)
+		resp, raw := apiclient.DoJSON(t, f.TI, http.MethodPost, notesBasePath+"/"+source.ID+"/wikilink", map[string]string{"target": target}, f.AliceCookie, apiclient.SameOriginHeaders(f.TI))
+		apiclient.AssertStatus(t, resp, raw, status, code)
 		return raw
 	}
 	create("Leaf", http.StatusConflict, "wikilink_unavailable")
 	create("Green", http.StatusConflict, "wikilink_unavailable")
 	create("Projects/Leaf", http.StatusConflict, "wikilink_unavailable")
-	got := decodeIsolation[struct{ ID, Path, Content string }](t, create("Future Note#Start|Next", http.StatusCreated, ""))
+	got := apiclient.Decode[struct{ ID, Path, Content string }](t, create("Future Note#Start|Next", http.StatusCreated, ""))
 	if got.Path != "Notes/Projects/Future Note.md" || got.Content != "" || got.ID == first.ID {
 		t.Fatalf("unexpected created Note: %+v", got)
 	}
@@ -95,8 +97,8 @@ func TestNoteWikilinkSuggestionsAndCreate(t *testing.T) {
 
 func TestNoteRelatedLinks(t *testing.T) {
 	t.Parallel()
-	f := newIsolationFixture(t)
-	notes := defaultNoteFolder(t, f.ti, f.aliceCookie)
+	f := newDriveFixture(t)
+	notes := defaultNoteFolder(t, f.TI, f.AliceCookie)
 	folder := driveCreateFolder(t, f, notes.ID, "Projects", nil)
 	target := createNoteHTTP(t, f, map[string]any{"name": "Café.md", "content": "---\naliases: [Coffee]\n---\n# First Steps\n"}, nil)
 	image := successfulUpload(t, f, notes.ID, "Photo.png", []byte("fixture"), nil)
@@ -111,9 +113,9 @@ func TestNoteRelatedLinks(t *testing.T) {
 	}
 	read := func(id string) struct{ Backlinks, Outgoing []ref } {
 		t.Helper()
-		resp, raw := doJSONReq(t, f.ti, http.MethodGet, notesBasePath+"/"+id+"/related", nil, f.aliceCookie, nil)
-		assertAccountStatus(t, resp, raw, http.StatusOK, "")
-		return decodeIsolation[struct{ Backlinks, Outgoing []ref }](t, raw)
+		resp, raw := apiclient.DoJSON(t, f.TI, http.MethodGet, notesBasePath+"/"+id+"/related", nil, f.AliceCookie, nil)
+		apiclient.AssertStatus(t, resp, raw, http.StatusOK, "")
+		return apiclient.Decode[struct{ Backlinks, Outgoing []ref }](t, raw)
 	}
 	out := read(source.ID).Outgoing
 	if len(out) != 5 {
@@ -133,10 +135,10 @@ func TestNoteRelatedLinks(t *testing.T) {
 		t.Fatalf("backlinks = %+v, outgoing = %+v", back, out)
 	}
 
-	resp, raw := doJSONReq(t, f.ti, http.MethodPut, notesBasePath+"/"+source.ID, map[string]string{"content": "Quiet now."}, f.aliceCookie, map[string]string{
-		"Origin": f.ti.URL, "If-Match": source.ETag,
+	resp, raw := apiclient.DoJSON(t, f.TI, http.MethodPut, notesBasePath+"/"+source.ID, map[string]string{"content": "Quiet now."}, f.AliceCookie, map[string]string{
+		"Origin": f.TI.URL, "If-Match": source.ETag,
 	})
-	assertAccountStatus(t, resp, raw, http.StatusOK, "")
+	apiclient.AssertStatus(t, resp, raw, http.StatusOK, "")
 	if got := read(target.ID).Backlinks; len(got) != 0 {
 		t.Fatalf("edited-away references remain: %+v", got)
 	}
@@ -145,26 +147,26 @@ func TestNoteRelatedLinks(t *testing.T) {
 func TestS3NoteLinksProjectOnCommit(t *testing.T) {
 	t.Parallel()
 	const bucket = "notes-bucket"
-	s3 := newFakeS3Server(t, s3TestAccessKey, s3TestSecretKey, s3TestRegion, bucket)
+	s3 := fakes3.New(t, fakes3.TestAccessKey, fakes3.TestSecretKey, fakes3.TestRegion, bucket)
 	s3.Put(bucket, "ws/Notes/", nil, time.Time{})
-	f := newIsolationFixture(t, testutil.WithS3HTTPClient(s3.Client()))
-	attachWorkspaceS3(t, f.ti, f.adminCookie, f.alice.ID, s3, bucket, "ws")
-	vault := driveItemNamed(t, listDrive(t, f.ti, f.aliceCookie, "").Items, "Notes")
+	f := newDriveFixture(t, testutil.WithS3HTTPClient(s3.Client()))
+	attachWorkspaceS3(t, f.TI, f.AdminCookie, f.Alice.ID, s3, bucket, "ws")
+	vault := driveItemNamed(t, listDrive(t, f.TI, f.AliceCookie, "").Items, "Notes")
 	target := createNoteHTTP(t, f, map[string]any{"name": "Remote.md", "parent_id": vault.ID, "content": "# Heading"}, nil)
 	source := createNoteHTTP(t, f, map[string]any{"name": "From.md", "parent_id": vault.ID, "content": "[[Remote#Heading]]"}, nil)
 	getLinks := func() []drive.RelatedNoteLink {
 		t.Helper()
-		resp, raw := doJSONReq(t, f.ti, http.MethodGet, notesBasePath+"/"+source.ID+"/related", nil, f.aliceCookie, nil)
-		assertAccountStatus(t, resp, raw, http.StatusOK, "")
-		return decodeIsolation[drive.RelatedNoteLinks](t, raw).Outgoing
+		resp, raw := apiclient.DoJSON(t, f.TI, http.MethodGet, notesBasePath+"/"+source.ID+"/related", nil, f.AliceCookie, nil)
+		apiclient.AssertStatus(t, resp, raw, http.StatusOK, "")
+		return apiclient.Decode[drive.RelatedNoteLinks](t, raw).Outgoing
 	}
 	if got := getLinks(); len(got) != 1 || got[0].Target == nil || got[0].Target.ID != target.ID || got[0].HeadingLine != 1 {
 		t.Fatalf("committed S3 links = %+v", got)
 	}
-	headers := sameOriginHeaders(f.ti)
+	headers := apiclient.SameOriginHeaders(f.TI)
 	headers["If-Match"] = source.ETag
-	resp, raw := doJSONReq(t, f.ti, http.MethodPut, notesBasePath+"/"+source.ID, map[string]string{"content": "[[Future]]"}, f.aliceCookie, headers)
-	assertAccountStatus(t, resp, raw, http.StatusOK, "")
+	resp, raw := apiclient.DoJSON(t, f.TI, http.MethodPut, notesBasePath+"/"+source.ID, map[string]string{"content": "[[Future]]"}, f.AliceCookie, headers)
+	apiclient.AssertStatus(t, resp, raw, http.StatusOK, "")
 	if got := getLinks(); len(got) != 1 || got[0].Destination != "Future" || got[0].Target != nil {
 		t.Fatalf("updated S3 links = %+v", got)
 	}
@@ -175,13 +177,13 @@ func TestNoteLinksUpgradeAndExternalRename(t *testing.T) {
 	migrations := testutil.MigrationsBefore(t, "note_links")
 	dataDir := t.TempDir()
 	older := testutil.NewTestInstance(t, testutil.WithDataDir(dataDir), testutil.WithMigrationsFS(migrations))
-	user, cookie := setupAdminHTTP(t, older, "links-upgrade@example.test", "links-upgrade", isolationPassword)
+	user, cookie := apiclient.SetupAdmin(t, older, "links-upgrade@example.test", "links-upgrade", testPassword)
 	rootFolder := driveItemNamed(t, listDrive(t, older, cookie, "").Items, "Notes")
 	if _, err := older.DB.Writer().ExecContext(t.Context(),
 		"INSERT INTO note_folders (workspace_id, item_id) VALUES (?, ?)", user.WorkspaceID, rootFolder.ID); err != nil {
 		t.Fatal(err)
 	}
-	f := isolationFixture{ti: older, aliceCookie: cookie}
+	f := driveFixture{TI: older, AliceCookie: cookie}
 	target := createNoteHTTP(t, f, map[string]any{"name": "Notebook.md"}, nil)
 	contents := "[[Notebook]]\n[Label][destination]\n\n[destination]: <Notebook.md> \"Title\"\n"
 	source := createNoteHTTP(t, f, map[string]any{"name": "Links.md", "content": contents}, nil)
@@ -194,8 +196,8 @@ func TestNoteLinksUpgradeAndExternalRename(t *testing.T) {
 	read := func(id string) drive.RelatedNoteLinks {
 		t.Helper()
 		resp, raw := driveGetAfterIndex(t, upgraded, cookie, notesBasePath+"/"+id+"/related")
-		assertAccountStatus(t, resp, raw, http.StatusOK, "")
-		return decodeIsolation[drive.RelatedNoteLinks](t, raw)
+		apiclient.AssertStatus(t, resp, raw, http.StatusOK, "")
+		return apiclient.Decode[drive.RelatedNoteLinks](t, raw)
 	}
 	linked := read(target.ID).Backlinks
 	if len(linked) != 2 || linked[0].Line != 1 || linked[1].Line != 2 || linked[0].Note.ID != source.ID {
@@ -219,31 +221,31 @@ func TestNoteLinksUpgradeAndExternalRename(t *testing.T) {
 
 func TestNoteLinkContentIsScopedForBearerReads(t *testing.T) {
 	t.Parallel()
-	f := newIsolationFixture(t)
+	f := newDriveFixture(t)
 	secret := createNoteHTTP(t, f, map[string]any{"name": "Private Target.md"}, nil)
 	createNoteHTTP(t, f, map[string]any{"name": "Private Source.md", "content": "Private excerpt [[Private Target]]"}, nil)
-	client := isolationFixture{ti: f.ti, aliceCookie: f.bobCookie}
+	client := driveFixture{TI: f.TI, AliceCookie: f.BobCookie}
 	source := createNoteHTTP(t, client, map[string]any{"name": "Own Source.md", "content": "[[Private Target]]"}, nil)
-	status, tokens := oauthPost(t, f.ti, "token", oauthCode(t, f.ti, f.bobCookie, "workspace:read"))
+	status, tokens := apiclient.OAuthPost(t, f.TI, "token", apiclient.OAuthCode(t, f.TI, f.BobCookie, "workspace:read"))
 	if status != http.StatusOK || tokens.Access == "" {
 		t.Fatalf("Bearer exchange returned %d", status)
 	}
 	for _, suffix := range []string{"/related", "/wikilink?target=Private", "/wikilink-suggestions?q=Private"} {
-		resp, raw := doJSONReq(t, f.ti, http.MethodGet, notesBasePath+"/"+secret.ID+suffix, nil, nil, bearer(tokens.Access))
-		assertAccountStatus(t, resp, raw, http.StatusNotFound, "not_found")
+		resp, raw := apiclient.DoJSON(t, f.TI, http.MethodGet, notesBasePath+"/"+secret.ID+suffix, nil, nil, apiclient.BearerHeader(tokens.Access))
+		apiclient.AssertStatus(t, resp, raw, http.StatusNotFound, "not_found")
 	}
-	resp, raw := doJSONReq(t, f.ti, http.MethodGet, notesBasePath+"/"+source.ID+"/related", nil, nil, bearer(tokens.Access))
-	assertAccountStatus(t, resp, raw, http.StatusOK, "")
-	got := decodeIsolation[drive.RelatedNoteLinks](t, raw)
+	resp, raw := apiclient.DoJSON(t, f.TI, http.MethodGet, notesBasePath+"/"+source.ID+"/related", nil, nil, apiclient.BearerHeader(tokens.Access))
+	apiclient.AssertStatus(t, resp, raw, http.StatusOK, "")
+	got := apiclient.Decode[drive.RelatedNoteLinks](t, raw)
 	if len(got.Backlinks) != 0 || len(got.Outgoing) != 1 || got.Outgoing[0].Target != nil {
 		t.Fatalf("related links crossed Workspaces: %+v", got)
 	}
-	resp, raw = doJSONReq(t, f.ti, http.MethodGet, notesBasePath+"/"+source.ID+"/wikilink-suggestions?q=Private", nil, nil, bearer(tokens.Access))
-	assertAccountStatus(t, resp, raw, http.StatusOK, "")
-	if suggestions := decodeIsolation[drive.WikilinkSuggestions](t, raw); len(suggestions.Items) != 0 {
+	resp, raw = apiclient.DoJSON(t, f.TI, http.MethodGet, notesBasePath+"/"+source.ID+"/wikilink-suggestions?q=Private", nil, nil, apiclient.BearerHeader(tokens.Access))
+	apiclient.AssertStatus(t, resp, raw, http.StatusOK, "")
+	if suggestions := apiclient.Decode[drive.WikilinkSuggestions](t, raw); len(suggestions.Items) != 0 {
 		t.Fatalf("suggestions crossed Workspaces: %+v", suggestions)
 	}
-	resp, raw = doJSONReq(t, f.ti, http.MethodPost, notesBasePath+"/"+source.ID+"/wikilink", map[string]string{"target": "Private Target"}, nil, bearer(tokens.Access))
+	resp, raw = apiclient.DoJSON(t, f.TI, http.MethodPost, notesBasePath+"/"+source.ID+"/wikilink", map[string]string{"target": "Private Target"}, nil, apiclient.BearerHeader(tokens.Access))
 	if resp.StatusCode != http.StatusForbidden {
 		t.Fatalf("read-only Bearer could attempt creation: %d %s", resp.StatusCode, raw)
 	}

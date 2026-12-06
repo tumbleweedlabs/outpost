@@ -1,4 +1,4 @@
-package app_test
+package drive_test
 
 import (
 	"bufio"
@@ -25,6 +25,8 @@ import (
 	"github.com/tumbleweedlabs/outpost/internal/drive"
 	"github.com/tumbleweedlabs/outpost/internal/sse"
 	"github.com/tumbleweedlabs/outpost/internal/testutil"
+	"github.com/tumbleweedlabs/outpost/internal/testutil/apiclient"
+	"github.com/tumbleweedlabs/outpost/internal/testutil/fakes3"
 )
 
 func itemThumbnailPath(id string) string { return driveItemsPath + "/" + id + "/thumbnail" }
@@ -54,11 +56,10 @@ func orientedJPEG(t *testing.T) []byte {
 
 func TestDriveStandardThumbnailRotatesAndStripsMetadata(t *testing.T) {
 	t.Parallel()
-	f := newIsolationFixture(t)
+	f := newDriveFixture(t)
 	item := seedPreviewBytes(t, f, "photo-renamed.bin", orientedJPEG(t))
 
-	res, raw := doJSONReq(t, f.ti, http.MethodGet, itemThumbnailPath(item.ID), nil, f.aliceCookie, nil)
-	assertAccountStatus(t, res, raw, http.StatusOK, "")
+	res, raw := getThumbnail(t, f, item.ID)
 	if res.Header.Get("X-Content-Type-Options") != "nosniff" || res.Header.Get("Cross-Origin-Resource-Policy") != "same-origin" {
 		t.Fatalf("thumbnail missing security headers: %v", res.Header)
 	}
@@ -73,9 +74,9 @@ func TestDriveStandardThumbnailRotatesAndStripsMetadata(t *testing.T) {
 	if r <= b {
 		t.Fatalf("clockwise rotation should put the red band on the right, got r=%d b=%d", r, b)
 	}
-	res, raw = doJSONReq(t, f.ti, http.MethodGet, itemMetadataPath(item.ID), nil, f.aliceCookie, nil)
-	assertAccountStatus(t, res, raw, http.StatusOK, "")
-	meta := decodeIsolation[drive.PreviewMetadata](t, raw)
+	res, raw = apiclient.DoJSON(t, f.TI, http.MethodGet, itemMetadataPath(item.ID), nil, f.AliceCookie, nil)
+	apiclient.AssertStatus(t, res, raw, http.StatusOK, "")
+	meta := apiclient.Decode[drive.PreviewMetadata](t, raw)
 	if meta.Width == nil || *meta.Width != 200 || meta.Height == nil || *meta.Height != 800 || meta.MediaType != "image/jpeg" {
 		t.Fatalf("image metadata = %+v, want displayed dimensions 200 × 800 and JPEG", meta)
 	}
@@ -83,7 +84,7 @@ func TestDriveStandardThumbnailRotatesAndStripsMetadata(t *testing.T) {
 
 func TestDriveThumbnailDecodesStandardRasterFormats(t *testing.T) {
 	t.Parallel()
-	f := newIsolationFixture(t)
+	f := newDriveFixture(t)
 	picture := image.NewRGBA(image.Rect(0, 0, 12, 8))
 	picture.SetRGBA(0, 0, color.RGBA{R: 255, A: 255})
 	var avifBytes, bmpBytes, gifBytes, webpBytes bytes.Buffer
@@ -115,9 +116,9 @@ func TestDriveThumbnailDecodesStandardRasterFormats(t *testing.T) {
 	} {
 		t.Run(ftype, func(t *testing.T) {
 			item := seedPreviewBytes(t, f, "raster."+ftype, data)
-			res, raw := doJSONReq(t, f.ti, http.MethodGet, itemMetadataPath(item.ID), nil, f.aliceCookie, nil)
-			assertAccountStatus(t, res, raw, http.StatusOK, "")
-			meta := decodeIsolation[drive.PreviewMetadata](t, raw)
+			res, raw := apiclient.DoJSON(t, f.TI, http.MethodGet, itemMetadataPath(item.ID), nil, f.AliceCookie, nil)
+			apiclient.AssertStatus(t, res, raw, http.StatusOK, "")
+			meta := apiclient.Decode[drive.PreviewMetadata](t, raw)
 			if !meta.ThumbnailSupported || meta.Width == nil || *meta.Width != 12 || meta.Height == nil || *meta.Height != 8 {
 				t.Fatalf("%s metadata = %+v, want 12 × 8 and thumbnail support", ftype, meta)
 			}
@@ -141,23 +142,23 @@ func TestDriveThumbnailDecodesStandardRasterFormats(t *testing.T) {
 
 func TestDriveThumbnailRejectsOverLimitAndMalformedImages(t *testing.T) {
 	t.Parallel()
-	f := newIsolationFixture(t)
+	f := newDriveFixture(t)
 	pixelBomb := makeTestPNG(t, 6, 4)
 	binary.BigEndian.PutUint32(pixelBomb[16:20], 20_000)
 	binary.BigEndian.PutUint32(pixelBomb[20:24], 20_000)
 	binary.BigEndian.PutUint32(pixelBomb[29:33], crc32.ChecksumIEEE(pixelBomb[12:29]))
 	item := seedPreviewBytes(t, f, "too-many-pixels.png", pixelBomb)
-	res, raw := doJSONReq(t, f.ti, http.MethodGet, itemThumbnailPath(item.ID), nil, f.aliceCookie, nil)
-	assertAccountStatus(t, res, raw, http.StatusRequestEntityTooLarge, "thumbnail_input_too_large")
+	res, raw := apiclient.DoJSON(t, f.TI, http.MethodGet, itemThumbnailPath(item.ID), nil, f.AliceCookie, nil)
+	apiclient.AssertStatus(t, res, raw, http.StatusRequestEntityTooLarge, "thumbnail_input_too_large")
 
 	item = seedPreviewBytes(t, f, "spoofed.png", []byte("<html>Not an image</html>"))
-	res, raw = doJSONReq(t, f.ti, http.MethodGet, itemThumbnailPath(item.ID), nil, f.aliceCookie, nil)
-	assertAccountStatus(t, res, raw, http.StatusUnsupportedMediaType, "thumbnail_unsupported")
+	res, raw = apiclient.DoJSON(t, f.TI, http.MethodGet, itemThumbnailPath(item.ID), nil, f.AliceCookie, nil)
+	apiclient.AssertStatus(t, res, raw, http.StatusUnsupportedMediaType, "thumbnail_unsupported")
 }
 
 func TestDriveThumbnailCacheReusesMovesAndRejectsLiveEdits(t *testing.T) {
 	t.Parallel()
-	f := newIsolationFixture(t, testutil.WithEnv(map[string]string{"OUTPOST_DRIVE_PREVIEW_CACHE_BYTES": "8192"}))
+	f := newDriveFixture(t, testutil.WithEnv(map[string]string{"OUTPOST_DRIVE_PREVIEW_CACHE_BYTES": "8192"}))
 	createOrdinaryDriveFolders(t, f)
 	photo := seedPreviewBytes(t, f, "01-photo.png", makeTestPNG(t, 200, 150))
 	second := seedPreviewBytes(t, f, "02-photo.png", makeTestPNG(t, 100, 50))
@@ -165,7 +166,7 @@ func TestDriveThumbnailCacheReusesMovesAndRejectsLiveEdits(t *testing.T) {
 
 	firstResponse, first := getThumbnail(t, f, photo.ID)
 	secondResponse, _ := getThumbnail(t, f, second.ID)
-	cacheDir := filepath.Join(f.ti.DataDir, "cache", "previews")
+	cacheDir := filepath.Join(f.TI.DataDir, "cache", "previews")
 	cacheEntry := func(response *http.Response) string {
 		return filepath.Join(cacheDir, strings.Trim(response.Header.Get("ETag"), "\""))
 	}
@@ -174,14 +175,14 @@ func TestDriveThumbnailCacheReusesMovesAndRejectsLiveEdits(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	root := f.ti.WorkspaceStoragePath(t, f.alice.WorkspaceID)
+	root := f.TI.WorkspaceStoragePath(t, f.Alice.WorkspaceID)
 	oldPath := filepath.Join(root, photo.Path)
 	newPath := filepath.Join(root, "Photos", photo.Name)
 	if err := os.Rename(oldPath, newPath); err != nil {
 		t.Fatal(err)
 	}
-	scanDriveDownloads(t, f.ti)
-	if moved := getDriveItem(t, f.ti, f.aliceCookie, photo.ID); moved.Path != "Photos/"+photo.Name {
+	scanDriveDownloads(t, f.TI)
+	if moved := getDriveItem(t, f.TI, f.AliceCookie, photo.ID); moved.Path != "Photos/"+photo.Name {
 		t.Fatalf("move did not preserve ID: %+v", moved)
 	}
 	moved, bytesAfterMove := getThumbnail(t, f, photo.ID)
@@ -208,7 +209,7 @@ func TestDriveThumbnailCacheReusesMovesAndRejectsLiveEdits(t *testing.T) {
 	if err := os.WriteFile(newPath, append(originalBytes, make([]byte, length-len(originalBytes))...), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	scanDriveDownloads(t, f.ti)
+	scanDriveDownloads(t, f.TI)
 	beforeEdit, _ := getThumbnail(t, f, photo.ID)
 	before, err := os.Stat(newPath)
 	if err != nil {
@@ -229,31 +230,31 @@ func TestDriveThumbnailCacheReusesMovesAndRejectsLiveEdits(t *testing.T) {
 
 func TestDriveThumbnailsGenerateEagerlyAndScopeReadyToWorkspace(t *testing.T) {
 	t.Parallel()
-	f := newIsolationFixture(t)
-	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	f := newDriveFixture(t)
+	ctx, cancel := context.WithTimeout(t.Context(), driveWaitLimit)
 	defer cancel()
-	aliceEvents := openWorkspaceStream(t, ctx, f.ti, f.aliceCookie, nil, 0)
-	bobEvents := openWorkspaceStream(t, ctx, f.ti, f.bobCookie, nil, 0)
+	aliceEvents := apiclient.OpenWorkspaceStream(t, ctx, f.TI, f.AliceCookie, nil, 0)
+	bobEvents := apiclient.OpenWorkspaceStream(t, ctx, f.TI, f.BobCookie, nil, 0)
 
 	aliceUpload := successfulUpload(t, f, "", "uploaded-photo", makeTestPNG(t, 31, 19), nil)
 	if ready := nextThumbnailReady(t, aliceEvents); ready.ItemID != aliceUpload.ID || ready.Variant != "thumb" {
 		t.Fatalf("eager generation notified the wrong item: %+v", ready)
 	}
-	bobFixture := isolationFixture{ti: f.ti, aliceCookie: f.bobCookie}
+	bobFixture := driveFixture{TI: f.TI, AliceCookie: f.BobCookie}
 	bobUpload := successfulUpload(t, bobFixture, "", "others-photo", makeTestPNG(t, 19, 31), nil)
 	if ready := nextThumbnailReady(t, bobEvents); ready.ItemID != bobUpload.ID {
 		t.Fatalf("Bob received a thumbnail notification for another Workspace: %+v", ready)
 	}
-	response, _ := getThumbnail(t, f, aliceUpload.ID)
-	cached, body := doJSONReq(t, f.ti, http.MethodGet, itemThumbnailPath(aliceUpload.ID), nil, f.aliceCookie, map[string]string{
+	response, _ := getReadyThumbnail(t, f, aliceUpload.ID)
+	cached, body := apiclient.DoJSON(t, f.TI, http.MethodGet, itemThumbnailPath(aliceUpload.ID), nil, f.AliceCookie, map[string]string{
 		"If-None-Match": response.Header.Get("ETag"),
 	})
-	assertAccountStatus(t, cached, body, http.StatusNotModified, "")
+	apiclient.AssertStatus(t, cached, body, http.StatusNotModified, "")
 }
 
 func TestDriveThumbnailPendingOnSlowS3AndReusesCache(t *testing.T) {
 	t.Parallel()
-	s3 := newFakeS3Server(t, s3TestAccessKey, s3TestSecretKey, s3TestRegion, "thumb-bucket")
+	s3 := fakes3.New(t, fakes3.TestAccessKey, fakes3.TestSecretKey, fakes3.TestRegion, "thumb-bucket")
 	initial := makeTestPNG(t, 45, 30)
 	now := time.Date(2026, 5, 1, 8, 0, 0, 0, time.UTC)
 	s3.Put("thumb-bucket", "ws/Remote.png", initial, now)
@@ -263,25 +264,25 @@ func TestDriveThumbnailPendingOnSlowS3AndReusesCache(t *testing.T) {
 	unblock := func() { once.Do(func() { close(release) }) }
 	defer unblock()
 	s3Client := &http.Client{Transport: thumbnailS3Transport{gate: release, next: s3.Client().Transport}}
-	f := newIsolationFixture(t, testutil.WithS3HTTPClient(s3Client), testutil.WithStartTime(now),
+	f := newDriveFixture(t, testutil.WithS3HTTPClient(s3Client), testutil.WithStartTime(now),
 		testutil.WithEnv(map[string]string{"OUTPOST_DRIVE_PREVIEW_WORKERS": "1"}))
-	attachWorkspaceS3(t, f.ti, f.adminCookie, f.alice.ID, s3, "thumb-bucket", "ws")
-	waitDriveWatch(t, f.ti, f.aliceCookie, "polling", "ready", time.Time{})
-	items := listDrive(t, f.ti, f.aliceCookie, "").Items
+	attachWorkspaceS3(t, f.TI, f.AdminCookie, f.Alice.ID, s3, "thumb-bucket", "ws")
+	waitDriveWatch(t, f.TI, f.AliceCookie, "polling", "ready", time.Time{})
+	items := listDrive(t, f.TI, f.AliceCookie, "").Items
 	photo := driveItemNamed(t, items, "Remote.png")
 	textFile := driveItemNamed(t, items, "Readme.txt")
-	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), driveWaitLimit)
 	defer cancel()
-	stream := openWorkspaceStream(t, ctx, f.ti, f.aliceCookie, nil, 0)
+	stream := apiclient.OpenWorkspaceStream(t, ctx, f.TI, f.AliceCookie, nil, 0)
 
-	pending, body := doJSONReq(t, f.ti, http.MethodGet, itemThumbnailPath(photo.ID), nil, f.aliceCookie, nil)
-	assertAccountStatus(t, pending, body, http.StatusAccepted, "")
+	pending, body := apiclient.DoJSON(t, f.TI, http.MethodGet, itemThumbnailPath(photo.ID), nil, f.AliceCookie, nil)
+	apiclient.AssertStatus(t, pending, body, http.StatusAccepted, "")
 	if pending.Header.Get("Retry-After") != "1" {
 		t.Fatalf("pending thumbnail omitted Retry-After: %v", pending.Header)
 	}
 	s3.ResetStats()
-	unsupported, raw := doJSONReq(t, f.ti, http.MethodGet, itemThumbnailPath(textFile.ID), nil, f.aliceCookie, nil)
-	assertAccountStatus(t, unsupported, raw, http.StatusUnsupportedMediaType, "thumbnail_unsupported")
+	unsupported, raw := apiclient.DoJSON(t, f.TI, http.MethodGet, itemThumbnailPath(textFile.ID), nil, f.AliceCookie, nil)
+	apiclient.AssertStatus(t, unsupported, raw, http.StatusUnsupportedMediaType, "thumbnail_unsupported")
 	if ranges := s3.RangeHeaders(); len(ranges) != 1 || ranges[0] != "bytes=0-18" {
 		t.Fatalf("non-image must be rejected through a bounded probe while the only worker is busy: %v", ranges)
 	}
@@ -289,13 +290,13 @@ func TestDriveThumbnailPendingOnSlowS3AndReusesCache(t *testing.T) {
 	if ready := nextThumbnailReady(t, stream); ready.ItemID != photo.ID || ready.Variant != "thumb" {
 		t.Fatalf("ready payload = %+v", ready)
 	}
-	first, firstBytes := getThumbnail(t, f, photo.ID)
+	first, firstBytes := getReadyThumbnail(t, f, photo.ID)
 
 	// A copy-and-delete move keeps the S3 ETag, even when Last-Modified changes.
 	s3.Delete("thumb-bucket", "ws/Remote.png")
 	s3.Put("thumb-bucket", "ws/Moved.png", initial, now.Add(time.Minute))
-	scanDriveDownloads(t, f.ti)
-	if item := getDriveItem(t, f.ti, f.aliceCookie, photo.ID); item.Name != "Moved.png" {
+	scanDriveDownloads(t, f.TI)
+	if item := getDriveItem(t, f.TI, f.AliceCookie, photo.ID); item.Name != "Moved.png" {
 		t.Fatalf("S3 move did not preserve identity: %+v", item)
 	}
 	s3.ResetStats()
@@ -311,8 +312,8 @@ func TestDriveThumbnailPendingOnSlowS3AndReusesCache(t *testing.T) {
 		t.Fatalf("S3 edit served outdated pixels: %+v, %v", cfg, err)
 	}
 	s3.Delete("thumb-bucket", "ws/Moved.png")
-	gone, raw := doJSONReq(t, f.ti, http.MethodGet, itemThumbnailPath(photo.ID), nil, f.aliceCookie, nil)
-	assertAccountStatus(t, gone, raw, http.StatusNotFound, "not_found")
+	gone, raw := apiclient.DoJSON(t, f.TI, http.MethodGet, itemThumbnailPath(photo.ID), nil, f.AliceCookie, nil)
+	apiclient.AssertStatus(t, gone, raw, http.StatusNotFound, "not_found")
 }
 
 type thumbnailS3Transport struct {
@@ -334,10 +335,22 @@ func (t thumbnailS3Transport) RoundTrip(r *http.Request) (*http.Response, error)
 	return t.next.RoundTrip(r)
 }
 
-func getThumbnail(t *testing.T, f isolationFixture, itemID string) (*http.Response, []byte) {
+func getReadyThumbnail(t *testing.T, f driveFixture, itemID string) (*http.Response, []byte) {
 	t.Helper()
-	res, data := doJSONReq(t, f.ti, http.MethodGet, itemThumbnailPath(itemID), nil, f.aliceCookie, nil)
-	assertAccountStatus(t, res, data, http.StatusOK, "")
+	res, data := apiclient.DoJSON(t, f.TI, http.MethodGet, itemThumbnailPath(itemID), nil, f.AliceCookie, nil)
+	apiclient.AssertStatus(t, res, data, http.StatusOK, "")
+	return res, data
+}
+
+func getThumbnail(t *testing.T, f driveFixture, itemID string) (*http.Response, []byte) {
+	t.Helper()
+	var res *http.Response
+	var data []byte
+	eventuallyDrive(t, "thumbnail ready for "+itemID, func() bool {
+		res, data = apiclient.DoJSON(t, f.TI, http.MethodGet, itemThumbnailPath(itemID), nil, f.AliceCookie, nil)
+		return res.StatusCode != http.StatusAccepted
+	})
+	apiclient.AssertStatus(t, res, data, http.StatusOK, "")
 	return res, data
 }
 
@@ -349,7 +362,7 @@ func nextThumbnailReady(t *testing.T, stream *bufio.Scanner) sse.PreviewReadyEve
 			event = name
 		}
 		if data, ok := strings.CutPrefix(stream.Text(), "data: "); ok && event == sse.EventPreviewReady {
-			return decodeIsolation[sse.PreviewReadyEvent](t, []byte(data))
+			return apiclient.Decode[sse.PreviewReadyEvent](t, []byte(data))
 		}
 	}
 	t.Fatalf("expected a preview.ready frame: %v", stream.Err())

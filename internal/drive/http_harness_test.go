@@ -21,6 +21,7 @@ import (
 	"github.com/tumbleweedlabs/outpost/internal/fts"
 	"github.com/tumbleweedlabs/outpost/internal/httpapi"
 	"github.com/tumbleweedlabs/outpost/internal/id"
+	"github.com/tumbleweedlabs/outpost/internal/shares"
 	"github.com/tumbleweedlabs/outpost/internal/testutil"
 	"github.com/tumbleweedlabs/outpost/internal/testutil/apiclient"
 	"github.com/tumbleweedlabs/outpost/internal/testutil/fakes3"
@@ -36,6 +37,8 @@ const (
 	driveSearchPath    = "/api/v1/drive/search"
 	tusUploadsPath     = "/api/v1/uploads"
 	notesBasePath      = "/api/v1/notes"
+	notesSearchPath    = notesBasePath + "/search"
+	sharesAPIPath      = "/api/v1/shares"
 	adminUserPath      = apiclient.AdminUserPath
 	testPassword       = apiclient.DefaultPassword
 
@@ -412,4 +415,114 @@ func highlighted(h fts.HighlightedText) []string {
 func attachWorkspaceS3(t testing.TB, ti *testutil.TestInstance, adminCookie *http.Cookie, userID string, s3 *fakes3.Server, bucket, prefix string, readOnly ...bool) drive.WorkspaceStorage {
 	t.Helper()
 	return apiclient.AttachWorkspaceS3(t, ti, adminCookie, userID, s3, bucket, prefix, readOnly...)
+}
+
+func putWorkspaceStorageBody(t testing.TB, ti *testutil.TestInstance, cookie *http.Cookie, path string, body any) (*http.Response, []byte) {
+	t.Helper()
+	return apiclient.DoJSON(t, ti, http.MethodPut, path, body, cookie, apiclient.SameOriginHeaders(ti))
+}
+
+func createShareLinkForTest(t testing.TB, f driveFixture, itemID, label string) shares.ShareLink {
+	t.Helper()
+	res, raw := apiclient.DoJSON(t, f.TI, http.MethodPost, sharesAPIPath, map[string]any{
+		"item_id": itemID,
+		"label":   label,
+	}, f.AliceCookie, apiclient.SameOriginHeaders(f.TI))
+	apiclient.AssertStatus(t, res, raw, http.StatusCreated, "")
+	return apiclient.Decode[shares.ShareLink](t, raw)
+}
+
+func extractShareToken(t testing.TB, shareURL string) string {
+	t.Helper()
+	u, err := url.Parse(shareURL)
+	if err != nil {
+		t.Fatalf("parse share url %q: %v", shareURL, err)
+	}
+	token, ok := strings.CutPrefix(u.Path, "/s/")
+	if !ok || token == "" || strings.Contains(token, "/") {
+		t.Fatalf("unexpected share URL path %q", u.Path)
+	}
+	return token
+}
+
+func awaitS3Job(t testing.TB, f driveFixture, location, status string) httpapi.JobResponseBody {
+	t.Helper()
+	var job httpapi.JobResponseBody
+	eventuallyDrive(t, "S3 job reaches "+status, func() bool {
+		res, raw := apiclient.DoJSON(t, f.TI, http.MethodGet, location, nil, f.AliceCookie, nil)
+		apiclient.AssertStatus(t, res, raw, http.StatusOK, "")
+		job = apiclient.Decode[httpapi.JobResponseBody](t, raw)
+		if job.Status == "failed" && status != "failed" {
+			t.Fatalf("S3 job failed: %+v", string(raw))
+		}
+		return job.Status == status
+	})
+	return job
+}
+
+func createNoteHTTP(t testing.TB, f driveFixture, payload map[string]any, extraHeaders map[string]string) drive.NoteDocument {
+	t.Helper()
+	headers := apiclient.SameOriginHeaders(f.TI)
+	for k, v := range extraHeaders {
+		headers[k] = v
+	}
+	resp, body := apiclient.DoJSON(t, f.TI, http.MethodPost, notesBasePath, payload, f.AliceCookie, headers)
+	apiclient.AssertStatus(t, resp, body, http.StatusCreated, "")
+	doc := apiclient.Decode[drive.NoteDocument](t, body)
+	if doc.ID == "" || doc.ETag == "" || resp.Header.Get("ETag") != doc.ETag {
+		t.Fatalf("invalid created note response: %+v, ETag header=%q", doc, resp.Header.Get("ETag"))
+	}
+	return doc
+}
+
+func getNoteHTTP(t testing.TB, ti *testutil.TestInstance, cookie *http.Cookie, noteID string) drive.NoteDocument {
+	t.Helper()
+	resp, body := driveGetAfterIndex(t, ti, cookie, notesBasePath+"/"+noteID)
+	apiclient.AssertStatus(t, resp, body, http.StatusOK, "")
+	doc := apiclient.Decode[drive.NoteDocument](t, body)
+	if doc.ETag == "" || resp.Header.Get("ETag") != doc.ETag {
+		t.Fatalf("missing or mismatched ETag on getNote: %+v, header=%q", doc, resp.Header.Get("ETag"))
+	}
+	return doc
+}
+
+func patchNoteTemplatePreferences(t testing.TB, f driveFixture, patch map[string]string) {
+	t.Helper()
+	const preferencesPath = "/api/v1/me/preferences"
+	resp, raw := apiclient.DoJSON(t, f.TI, http.MethodGet, preferencesPath, nil, f.AliceCookie, nil)
+	apiclient.AssertStatus(t, resp, raw, http.StatusOK, "")
+	headers := apiclient.SameOriginHeaders(f.TI)
+	headers["If-Match"] = resp.Header.Get("ETag")
+	resp, raw = apiclient.DoJSON(t, f.TI, http.MethodPatch, preferencesPath, patch, f.AliceCookie, headers)
+	apiclient.AssertStatus(t, resp, raw, http.StatusOK, "")
+}
+
+type noteSearchResponse struct {
+	TotalCount int     `json:"total_count"`
+	NextCursor *string `json:"next_cursor"`
+	Items      []struct {
+		ID             string                 `json:"id"`
+		Title          string                 `json:"title"`
+		Path           string                 `json:"path"`
+		TitleHighlight drive.HighlightedText  `json:"title_highlight"`
+		Snippet        *drive.HighlightedText `json:"snippet"`
+	} `json:"items"`
+}
+
+func searchNotesHTTP(t testing.TB, ti *testutil.TestInstance, cookie *http.Cookie, headers map[string]string, query url.Values) noteSearchResponse {
+	t.Helper()
+	resp, body := apiclient.DoJSON(t, ti, http.MethodGet, notesSearchPath+"?"+query.Encode(), nil, cookie, headers)
+	apiclient.AssertStatus(t, resp, body, http.StatusOK, "")
+	if got := resp.Header.Get("Cache-Control"); got != "private, no-store" {
+		t.Fatalf("search cache policy = %q", got)
+	}
+	return apiclient.Decode[noteSearchResponse](t, body)
+}
+
+func notePropertySuggestionsHTTP(t testing.TB, f driveFixture, cookie *http.Cookie, prefix string) []string {
+	t.Helper()
+	query := url.Values{"q": {prefix}}
+	resp, body := apiclient.DoJSON(t, f.TI, http.MethodGet, notesBasePath+"/property-suggestions?"+query.Encode(), nil, cookie, nil)
+	apiclient.AssertStatus(t, resp, body, http.StatusOK, "")
+	return apiclient.Decode[struct{ Names []string }](t, body).Names
 }
