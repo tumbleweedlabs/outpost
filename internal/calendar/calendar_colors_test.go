@@ -1,4 +1,4 @@
-package app_test
+package calendar_test
 
 import (
 	"net/http"
@@ -6,17 +6,18 @@ import (
 
 	"github.com/tumbleweedlabs/outpost/internal/httpapi"
 	"github.com/tumbleweedlabs/outpost/internal/testutil"
+	"github.com/tumbleweedlabs/outpost/internal/testutil/apiclient"
 )
 
 func TestCalendarCreateTakesUnusedPaletteColorHTTP(t *testing.T) {
 	t.Parallel()
-	f := newIsolationFixture(t)
-	headers := sameOriginHeaders(f.ti)
+	f := newCalendarFixture(t)
+	headers := apiclient.SameOriginHeaders(f.TI)
 	create := func(body map[string]any) httpapi.CalendarResource {
 		t.Helper()
-		resp, raw := doJSONReq(t, f.ti, http.MethodPost, calendarsPath, body, f.aliceCookie, headers)
-		assertAccountStatus(t, resp, raw, 201, "")
-		return decodeIsolation[httpapi.CalendarResource](t, raw)
+		resp, raw := apiclient.DoJSON(t, f.TI, http.MethodPost, calendarsPath, body, f.AliceCookie, headers)
+		apiclient.AssertStatus(t, resp, raw, 201, "")
+		return apiclient.Decode[httpapi.CalendarResource](t, raw)
 	}
 
 	seen := map[string]string{}
@@ -30,8 +31,8 @@ func TestCalendarCreateTakesUnusedPaletteColorHTTP(t *testing.T) {
 	if picked := create(map[string]any{"name": "Picked", "color": "#ABCDEF"}); picked.Color != "#abcdef" {
 		t.Fatalf("explicit colour = %q, want #abcdef", picked.Color)
 	}
-	resp, raw := doJSONReq(t, f.ti, http.MethodPost, calendarsPath, map[string]any{"name": "Bad", "color": "blue"}, f.aliceCookie, headers)
-	assertAccountStatus(t, resp, raw, 422, "")
+	resp, raw := apiclient.DoJSON(t, f.TI, http.MethodPost, calendarsPath, map[string]any{"name": "Bad", "color": "blue"}, f.AliceCookie, headers)
+	apiclient.AssertStatus(t, resp, raw, 422, "")
 }
 
 func TestCalendarPaletteColorsForwardUpgradeHTTP(t *testing.T) {
@@ -40,7 +41,7 @@ func TestCalendarPaletteColorsForwardUpgradeHTTP(t *testing.T) {
 
 	dir := t.TempDir()
 	old := testutil.NewTestInstance(t, testutil.WithDataDir(dir), testutil.WithMigrationsFS(previous))
-	user, cookie := setupAdminHTTP(t, old, "calendar-colors@example.test", "colors", "long upgrade password")
+	user, cookie := apiclient.SetupAdmin(t, old, "calendar-colors@example.test", "colors", "long upgrade password")
 	// Each row is id suffix, slug, colour (empty for the old default), CalDAV opacity, and the colour wanted after the upgrade.
 	calendars := []struct{ id, slug, color, alpha, want string }{
 		{"1", "personal", "", "", "#3b82f6"},
@@ -72,9 +73,9 @@ func TestCalendarPaletteColorsForwardUpgradeHTTP(t *testing.T) {
 
 	live := testutil.NewTestInstance(t, testutil.WithDataDir(dir))
 	for _, cal := range calendars {
-		resp, body := doJSONReq(t, live, http.MethodGet, calendarsPath+"/"+cal.id, nil, cookie, nil)
-		assertAccountStatus(t, resp, body, 200, "")
-		got := decodeIsolation[httpapi.CalendarResource](t, body)
+		resp, body := apiclient.DoJSON(t, live, http.MethodGet, calendarsPath+"/"+cal.id, nil, cookie, nil)
+		apiclient.AssertStatus(t, resp, body, 200, "")
+		got := apiclient.Decode[httpapi.CalendarResource](t, body)
 		if got.Color != cal.want {
 			t.Fatalf("%s colour after upgrade = %q, want %q", cal.slug, got.Color, cal.want)
 		}
