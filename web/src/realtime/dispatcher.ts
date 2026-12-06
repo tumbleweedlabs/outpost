@@ -1,6 +1,7 @@
 import type { QueryClient } from '@tanstack/react-query';
 import type { EventSourceMessage } from 'eventsource-parser/stream';
 import { applyMailCounts, mailFoldersKey, type MailFolder } from '../mail/api';
+import { hasFlaggedEventDeletedNotices } from '../tasks/api';
 import { connectEvents, startEventStream, type ConnectionStatus, type EventStreamConnect } from './events';
 
 export interface NoteRefreshSignal {
@@ -255,19 +256,7 @@ export function createWorkspaceEventDispatcher(
     }
 
     function queueEventDeletedNoticesIfFlagged() {
-      const hasFlagged = queryClient
-        .getQueryCache()
-        .findAll({ queryKey: ['task-event-deleted-notices', userID], type: 'active' })
-        .some(({ state }) =>
-          Array.isArray(state.data)
-          && state.data.some(
-            (item) =>
-              item !== null
-              && typeof item === 'object'
-              && (item as { follow_event_deleted?: unknown }).follow_event_deleted === true,
-          ),
-        );
-      if (hasFlagged) eventDeletedNotices.queue();
+      if (hasFlaggedEventDeletedNotices(queryClient, userID)) eventDeletedNotices.queue();
     }
 
     function invalidateStorageUsage() {

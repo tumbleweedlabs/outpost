@@ -244,10 +244,17 @@ test('Tasks rail badge honors Count, Dot, and Off modes, hides at zero, and skip
   await page.setViewportSize({ width: 390, height: 844 });
   await expect(rail.getByTestId('tasks-rail-dot')).toBeVisible();
 
-  // Off mode hides the badge completely and avoids querying /api/v1/tasks/counts outside Tasks.
-  await page.setViewportSize({ width: 1440, height: 900 });
+  // Off mode hides the badge completely on desktop and avoids querying /api/v1/tasks/counts
+  // when no desktop Task List / Header toggle is mounted (e.g. phone viewport).
   await setPreferences(context, origin, { tasks_badge_mode: 'off' });
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto('/drive');
+  await expect(navTasks).toBeVisible();
+  await expect(rail.getByTestId('tasks-rail-count')).toHaveCount(0);
+  await expect(rail.getByTestId('tasks-rail-dot')).toHaveCount(0);
+  await expect(navTasks).toHaveAccessibleName('Tasks');
 
+  await page.setViewportSize({ width: 390, height: 844 });
   let countsRequests = 0;
   page.on('request', (req) => {
     if (req.url().includes('/api/v1/tasks/counts')) countsRequests++;

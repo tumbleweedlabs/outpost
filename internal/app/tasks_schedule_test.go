@@ -421,3 +421,61 @@ func TestTasksScheduleTodayRolloverAndDueRangeFilter(t *testing.T) {
 	resp, body = doJSONReq(t, f.ti, http.MethodGet, tasksAPIPath+"?due_from=2026-12-10&due_to=2026-12-06", nil, f.aliceCookie, nil)
 	assertAccountStatus(t, resp, body, http.StatusUnprocessableEntity, "validation_failed")
 }
+
+func TestTasksScheduleTodayCountAlignsWithTodayViewForFutureStartDate(t *testing.T) {
+	t.Parallel()
+	f := newIsolationFixture(t, testutil.WithStartTime(time.Date(2026, 12, 6, 14, 0, 0, 0, time.UTC)))
+
+	// An open task due today or overdue whose "Show on Board from" (start_date)
+	// is still in the future stays off the Board (in Upcoming), yet BOTH view=today
+	// and /counts (CountTasksToday) include it so the Rail badge always matches
+	// the open tasks displayed in the Today view (Story 2 & Story 31).
+	dueTodayFutureStart := createTaskHTTP(t, f, f.aliceCookie, map[string]any{
+		"title":      "Due today with future start",
+		"due_date":   "2026-12-06",
+		"start_date": "2026-12-10",
+	})
+	overdueFutureStart := createTaskHTTP(t, f, f.aliceCookie, map[string]any{
+		"title":      "Overdue with future start",
+		"due_date":   "2026-12-05",
+		"start_date": "2026-12-10",
+	})
+	futureDueFutureStart := createTaskHTTP(t, f, f.aliceCookie, map[string]any{
+		"title":      "Future due with future start",
+		"due_date":   "2026-12-12",
+		"start_date": "2026-12-10",
+	})
+
+	// Board hides all three because start_date > today.
+	resp, body := doJSONReq(t, f.ti, http.MethodGet, tasksAPIPath+"?view=board&timezone=UTC", nil, f.aliceCookie, nil)
+	assertAccountStatus(t, resp, body, http.StatusOK, "")
+	if boardPage := decodeIsolation[pagination.Page[tasks.TaskResource]](t, body); len(boardPage.Items) != 0 {
+		t.Fatalf("board items = %+v, want 0 while start_date is in the future", boardPage.Items)
+	}
+
+	// Upcoming lists all three because start_date > today.
+	resp, body = doJSONReq(t, f.ti, http.MethodGet, tasksAPIPath+"?view=upcoming&timezone=UTC", nil, f.aliceCookie, nil)
+	assertAccountStatus(t, resp, body, http.StatusOK, "")
+	if upPage := decodeIsolation[pagination.Page[tasks.TaskResource]](t, body); len(upPage.Items) != 3 {
+		t.Fatalf("upcoming items len = %d, want 3: %+v", len(upPage.Items), upPage.Items)
+	}
+
+	// Today view lists the two open tasks due <= today (overdue first, then due today).
+	resp, body = doJSONReq(t, f.ti, http.MethodGet, tasksAPIPath+"?view=today&timezone=UTC", nil, f.aliceCookie, nil)
+	assertAccountStatus(t, resp, body, http.StatusOK, "")
+	todayPage := decodeIsolation[pagination.Page[tasks.TaskResource]](t, body)
+	if len(todayPage.Items) != 2 ||
+		todayPage.Items[0].ID != overdueFutureStart.ID ||
+		todayPage.Items[1].ID != dueTodayFutureStart.ID {
+		t.Fatalf("today items = %+v, want [%s, %s]", todayPage.Items, overdueFutureStart.ID, dueTodayFutureStart.ID)
+	}
+
+	// /counts (CountTasksToday) matches view=today's open task count exactly.
+	resp, body = doJSONReq(t, f.ti, http.MethodGet, tasksAPIPath+"/counts?timezone=UTC", nil, f.aliceCookie, nil)
+	assertAccountStatus(t, resp, body, http.StatusOK, "")
+	counts := decodeIsolation[tasks.CountsResource](t, body)
+	if counts.OverdueCount != 1 || counts.DueTodayCount != 1 || counts.TodayCount != 2 || counts.UpcomingCount != 3 {
+		t.Fatalf("counts = %+v, want overdue=1 due_today=1 today=2 upcoming=3", counts)
+	}
+	_ = futureDueFutureStart
+}
