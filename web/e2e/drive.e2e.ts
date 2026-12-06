@@ -83,6 +83,7 @@ test.describe('Drive', () => {
     const reports = async () => {
       await page.getByRole('table', { name: 'All files list' }).getByRole('link', { name: 'Files', exact: true }).click();
       await page.getByRole('table', { name: 'Files list' }).getByRole('link', { name: 'Reports', exact: true }).click();
+      await expect(page.getByRole('table', { name: 'Reports list' })).toBeVisible();
     };
     await reports();
     const tray = page.getByRole('complementary', { name: 'Activity and uploads' });
