@@ -202,6 +202,23 @@ type moveTaskInput struct {
 	}
 }
 
+type bulkTasksInput struct {
+	IdempotencyKey string `header:"Idempotency-Key" required:"false" doc:"Optional UUID retry key retained for 24 hours."`
+	Body           struct {
+		TaskIDs  []string `json:"task_ids" minItems:"1" maxItems:"100" doc:"Task IDs (tsk_...) or T- references to update (1 to 100)."`
+		Action   string   `json:"action" enum:"move,priority,due_date" doc:"Bulk action to apply (move, priority, due_date)."`
+		ColumnID *string  `json:"column_id,omitempty" maxLength:"64" doc:"Target Column ID (col_...) when action is move."`
+		Priority *string  `json:"priority,omitempty" enum:"none,low,medium,high" doc:"Target priority when action is priority."`
+		DueDate  *string  `json:"due_date,omitempty" maxLength:"10" doc:"Target due date (YYYY-MM-DD, or empty string to clear) when action is due_date."`
+		DueTime  *string  `json:"due_time,omitempty" maxLength:"5" doc:"Optional floating local time (HH:MM, or empty string to clear) when action is due_date."`
+	}
+}
+
+type bulkTasksOutput struct {
+	CacheControl string `header:"Cache-Control"`
+	Body         BulkTasksResult
+}
+
 func tasksOperation(opID, method, path, summary string) huma.Operation {
 	op := httpx.AuthenticatedOperation(opID, method, path, summary, "Tasks")
 	op.Errors = []int{400, 401, 403, 404, 409, 412, 422, 428, 500, 503}
@@ -479,6 +496,39 @@ func RegisterRoutes(deps RouteDeps) {
 			ETag:         task.ETag,
 			CacheControl: privateNoStore,
 			Body:         task,
+		}, nil
+	})
+
+	bulkOp := tasksOperation(
+		"bulkTasks",
+		http.MethodPost,
+		tasksBasePath+"/bulk",
+		"Apply a bulk action (move, priority, due_date) to selected Tasks",
+	)
+	bulkOp.Middlewares = huma.Middlewares{txMW}
+	huma.Register(deps.AuthedAPI, bulkOp, func(ctx context.Context, in *bulkTasksInput) (*bulkTasksOutput, error) {
+		svc, principal, err := requireTasksService(ctx, deps)
+		if err != nil {
+			return nil, err
+		}
+		q, err := httpx.CreationTx(ctx, deps.Logger)
+		if err != nil {
+			return nil, err
+		}
+		res, err := svc.BulkTasksTx(ctx, q, principal.WorkspaceID, BulkTasksParams{
+			TaskIDs:  in.Body.TaskIDs,
+			Action:   in.Body.Action,
+			ColumnID: in.Body.ColumnID,
+			Priority: in.Body.Priority,
+			DueDate:  in.Body.DueDate,
+			DueTime:  in.Body.DueTime,
+		})
+		if err != nil {
+			return nil, mapTasksError(ctx, deps.Logger, err)
+		}
+		return &bulkTasksOutput{
+			CacheControl: privateNoStore,
+			Body:         res,
 		}, nil
 	})
 

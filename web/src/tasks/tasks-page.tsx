@@ -1,21 +1,38 @@
 import { Outlet, useNavigate, useParams } from '@tanstack/react-router';
-import { Archive, CalendarClock, Columns3, List, MoreHorizontal, Plus, Sun, Trash2 } from 'lucide-react';
+import {
+  Archive,
+  ArrowRightLeft,
+  Calendar,
+  CalendarClock,
+  Columns3,
+  Flag,
+  List,
+  MoreHorizontal,
+  Plus,
+  Sun,
+  Trash2,
+} from 'lucide-react';
 import { useCallback, useContext, useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useSelectionController, type SelectionController } from '../components/selection';
 import { Dialog } from '../components/ui/dialog';
 import { Menu, MenuItem, MenuSeparator, MenuTrigger } from '../components/ui/menu';
+import { Popover } from '../components/ui/popover';
 import { SidebarSettingsLink } from '../components/ui/sidebar-settings-link';
 import { showToast } from '../components/ui/toast';
 import { useMediaQuery } from '../notes/use-media-query';
 import { registerCreateHandlers, useCreateRegistry, type CreateActionSeed } from '../shell/create-actions';
 import { pillars } from '../shell/pillars';
-import { PillarLayout } from '../shell/pillar-frame';
+import { PillarLayout, PillarSelectionBar } from '../shell/pillar-frame';
 import { ShellShortcuts } from '../shell/shortcut-actions';
 import { useShortcuts } from '../shortcuts/use-shortcuts';
 import {
   todayDateString,
+  useBulkTasks,
   useCreateTask,
   useCreateTaskColumn,
+  useDeleteTask,
   useDeleteTaskColumn,
+  useMoveTask,
   useTaskColumns,
   useTaskCounts,
   useTasksList,
@@ -23,6 +40,7 @@ import {
   useToggleTaskDone,
   useUpdateTaskColumn,
   type Task,
+  type TaskActionExtensions,
   type TaskCardSlots,
   type TaskColumn,
   type TaskDialogSectionSlot,
@@ -31,6 +49,8 @@ import {
   type TasksView,
 } from './api';
 import { Card, DueChip, TaskCheck } from './card';
+import { TASK_PRIORITY_OPTIONS, TasksContextMenu } from './context-menu';
+import { focusTaskElement, isTaskKeyOverlayOpen, stepVertical, useTaskKeys } from './keys';
 import { orderedBoardTasks, TaskDialogHost } from './task-dialog';
 import './tasks.css';
 
@@ -54,16 +74,28 @@ export interface TasksPageExtensionSlots {
   dialogSlots?: TaskDialogSlots;
   dialogSections?: readonly TaskDialogSectionSlot[];
   menuItems?: readonly TaskMenuItemSlot[];
+  actionExtensions?: TaskActionExtensions;
 }
 
 function columnSlug(column: TaskColumn): string {
   return column.role || column.name.toLowerCase().replace(/\s+/g, '-');
 }
 
-const tasksPillar = () => pillars.find((p) => p.path === '/tasks')!;
+function addDaysISO(isoDate: string, days: number): string {
+  const [y, m, d] = isoDate.split('-').map(Number);
+  if (!y || !m || !d) return isoDate;
+  return new Date(Date.UTC(y, m - 1, d + days)).toISOString().slice(0, 10);
+}
 
-const isTypingTarget = (target: EventTarget | null) =>
-  target instanceof HTMLElement && Boolean(target.closest('input, textarea, select, [contenteditable]'));
+function nextMondayISO(isoDate: string): string {
+  const [y, m, d] = isoDate.split('-').map(Number);
+  if (!y || !m || !d) return isoDate;
+  const dayOfWeek = new Date(Date.UTC(y, m - 1, d)).getUTCDay();
+  const daysUntilMonday = dayOfWeek === 0 ? 1 : 8 - dayOfWeek;
+  return addDaysISO(isoDate, daysUntilMonday);
+}
+
+const tasksPillar = () => pillars.find((p) => p.path === '/tasks')!;
 
 export function TasksPage({
   userID,
@@ -87,16 +119,19 @@ export function TasksPage({
   const { data: counts } = useTaskCounts(userID);
   const createTask = useCreateTask(userID);
   const toggleDone = useToggleTaskDone(userID);
+  const moveTask = useMoveTask(userID);
+  const deleteTask = useDeleteTask(userID);
+  const bulkTasks = useBulkTasks(userID);
   const createColumn = useCreateTaskColumn(userID);
   const updateColumn = useUpdateTaskColumn(userID);
   const deleteColumn = useDeleteTaskColumn(userID);
 
-  const [selectedID, setSelectedID] = useState<string | null>(null);
   const [addingColumnID, setAddingColumnID] = useState<string | null>(null);
   const [quickAddSeed, setQuickAddSeed] = useState('');
   const [deletingColumn, setDeletingColumn] = useState<{ column: TaskColumn; cardCount: number } | null>(null);
   const [draftColumnID, setDraftColumnID] = useState<string | null>(null);
   const [listDoneOpen, setListDoneOpen] = useState(false);
+  const [contextMenuOpen, setContextMenuOpen] = useState(false);
   const quickAddInputRef = useRef<HTMLInputElement>(null);
 
   const dialogOpen = Boolean(routeTaskRef) || Boolean(draftColumnID);
@@ -105,6 +140,29 @@ export function TasksPage({
     () => columns.find((c) => c.role === 'inbox') ?? columns[0],
     [columns],
   );
+
+  const visibleTasks = useMemo(() => {
+    if (effectiveView === 'board') {
+      return orderedBoardTasks(tasks, columns);
+    }
+    if (effectiveView === 'list') {
+      const visibleCols = listDoneOpen ? columns : columns.filter((c) => c.role !== 'done');
+      return orderedBoardTasks(tasks, visibleCols);
+    }
+    if (effectiveView === 'today') {
+      const overdue = tasks.filter((t) => !t.completed_at && t.due_date && t.due_date < today);
+      const dueToday = tasks.filter((t) => t.completed_at || t.due_date === today);
+      return [...overdue, ...dueToday];
+    }
+    return tasks.filter((t) => !t.parent_id);
+  }, [columns, effectiveView, listDoneOpen, tasks, today]);
+
+  const keyGroups = useMemo<Task[][]>(() => {
+    if (effectiveView === 'board') {
+      return columns.map((col) => tasks.filter((t) => !t.parent_id && !t.deleted_at && !t.archived_at && t.column_id === col.id));
+    }
+    return [visibleTasks];
+  }, [columns, effectiveView, tasks, visibleTasks]);
 
   const go = useCallback(
     (patch: TasksSearch) => {
@@ -128,11 +186,34 @@ export function TasksPage({
     [navigate, routeTaskRef, search.view],
   );
 
+  const selection = useSelectionController<Task>({
+    items: visibleTasks,
+    getKey: (task) => task.id,
+    resetKey: effectiveView,
+    enabled: !isPhone,
+    longPress: false,
+    ignoreSelector: '.task-check, .task-subtasks, .task-more, [data-selection-ignore]',
+    onPlainSelect: (item) => focusTaskElement(item.id),
+    onOpen: openTask,
+  });
+
+  const activeID = useMemo(() => {
+    if (selection.anchor && selection.selectedIds.has(selection.anchor)) return selection.anchor;
+    if (selection.selectedItems.length > 0) return selection.selectedItems[0]!.id;
+    const firstSelected = selection.selectedIds.values().next().value;
+    return firstSelected ?? null;
+  }, [selection.anchor, selection.selectedIds, selection.selectedItems]);
+
+  const activeTask = useMemo(
+    () => (activeID ? visibleTasks.find((t) => t.id === activeID) : undefined),
+    [activeID, visibleTasks],
+  );
+
   const closeDialog = useCallback(
     (closedTask: Task | null) => {
       setDraftColumnID(null);
-      const selectTarget = closedTask ? (closedTask.parent_id ?? closedTask.id) : selectedID;
-      if (selectTarget) setSelectedID(selectTarget);
+      const selectTarget = closedTask ? (closedTask.parent_id ?? closedTask.id) : activeID;
+      if (selectTarget) selection.setSingle(selectTarget);
       if (routeTaskRef) {
         void navigate({
           to: '/tasks',
@@ -141,12 +222,10 @@ export function TasksPage({
         });
       }
       if (selectTarget) {
-        requestAnimationFrame(() => {
-          document.querySelector<HTMLElement>(`[data-task-id="${CSS.escape(selectTarget)}"]`)?.focus();
-        });
+        focusTaskElement(selectTarget);
       }
     },
-    [navigate, routeTaskRef, search.view, selectedID],
+    [activeID, navigate, routeTaskRef, search.view, selection],
   );
 
   const focusInboxQuickAdd = useCallback(
@@ -184,30 +263,16 @@ export function TasksPage({
     focusInboxQuickAdd(req.seed);
   }, [clearPendingCreate, focusInboxQuickAdd, inboxColumn, pendingCreate]);
 
-  // Story 7: `n` inside Tasks focuses quick-add at the top of Inbox.
-  const allShortcuts = useContext(ShellShortcuts);
-  const taskShortcuts = useMemo(
-    () => allShortcuts.filter((s) => s.scope === 'Tasks'),
-    [allShortcuts],
-  );
-  useShortcuts(
-    useCallback(
-      (action) => {
-        if (action === 'tasks.new') focusInboxQuickAdd();
-      },
-      [focusInboxQuickAdd],
-    ),
-    dialogOpen,
-    taskShortcuts,
-    'Tasks',
-  );
-
   const handleToggleDone = useCallback(
-    (task: Task, nextDone: boolean) => {
+    (task: Task, nextDone: boolean, options?: { keepFocus?: boolean }) => {
       toggleDone.mutate(
         { task, done: nextDone },
         {
           onSuccess: (result) => {
+            if (options?.keepFocus) {
+              selection.setSingle(task.id);
+              focusTaskElement(task.id);
+            }
             if (!nextDone) return;
             const cascaded = result.cascaded_subtask_ids ?? [];
             showToast({
@@ -228,6 +293,12 @@ export function TasksPage({
                       skipIfMatch: true,
                     },
                     {
+                      onSuccess: () => {
+                        if (options?.keepFocus) {
+                          selection.setSingle(task.id);
+                          focusTaskElement(task.id);
+                        }
+                      },
                       onError: (err) => {
                         showToast({
                           message: 'Could not undo check-off',
@@ -251,7 +322,394 @@ export function TasksPage({
         },
       );
     },
-    [toggleDone],
+    [selection, toggleDone],
+  );
+
+  const handleMoveTasks = useCallback(
+    (targets: readonly Task[], column: TaskColumn) => {
+      if (targets.length === 0) return;
+      const snapshot = targets.map((t) => ({
+        task: t,
+        prevColumnID: t.column_id,
+      }));
+      if (targets.length === 1) {
+        const target = targets[0]!;
+        const prevColID = target.column_id;
+        moveTask.mutate(
+          { task: target, column_id: column.id },
+          {
+            onSuccess: (updated) => {
+              const cascaded = updated.cascaded_subtask_ids ?? [];
+              showToast({
+                id: 'tasks-move',
+                message: `Moved ${target.ref} to ${column.name}`,
+                action: {
+                  label: 'Undo',
+                  run: () => {
+                    if (column.role === 'done' && !target.completed_at) {
+                      toggleDone.mutate({
+                        task: updated,
+                        done: false,
+                        restoreSubtaskIDs: cascaded.length > 0 ? cascaded : undefined,
+                        skipIfMatch: true,
+                      });
+                    } else {
+                      moveTask.mutate({ task: updated, column_id: prevColID });
+                    }
+                  },
+                },
+              });
+            },
+            onError: (err) => {
+              showToast({
+                message: 'Could not move task',
+                detail: err instanceof Error ? err.message : undefined,
+                tone: 'error',
+              });
+            },
+          },
+        );
+        return;
+      }
+
+      bulkTasks.mutate(
+        {
+          action: 'move',
+          task_ids: targets.map((t) => t.id),
+          column_id: column.id,
+        },
+        {
+          onSuccess: (result) => {
+            const count = result.updated_count;
+            if (count === 0) {
+              showToast({ message: `Selected tasks are already in ${column.name}` });
+              return;
+            }
+            const cascadedSet = new Set(result.cascaded_subtask_ids ?? []);
+            const updatedByID = new Map((result.tasks ?? []).map((t) => [t.id, t]));
+            showToast({
+              id: 'tasks-bulk-move',
+              message: `Moved ${count} ${count === 1 ? 'task' : 'tasks'} to ${column.name}`,
+              action: {
+                label: 'Undo',
+                run: () => {
+                  const byPrevCol = new Map<string, string[]>();
+                  const toUncomplete: { updated: Task; cascaded: string[] }[] = [];
+                  for (const { task: orig, prevColumnID } of snapshot) {
+                    if (prevColumnID === column.id) continue;
+                    const updated = updatedByID.get(orig.id);
+                    const subCascaded = (orig.subtasks ?? [])
+                      .filter((s) => cascadedSet.has(s.id))
+                      .map((s) => s.id);
+                    if (column.role === 'done' && !orig.completed_at && updated && subCascaded.length > 0) {
+                      toUncomplete.push({ updated, cascaded: subCascaded });
+                    } else {
+                      const bucket = byPrevCol.get(prevColumnID) ?? [];
+                      bucket.push(orig.id);
+                      byPrevCol.set(prevColumnID, bucket);
+                    }
+                  }
+                  void Promise.all([
+                    ...[...byPrevCol.entries()].map(([colID, ids]) =>
+                      bulkTasks.mutateAsync({ action: 'move', task_ids: ids, column_id: colID }),
+                    ),
+                    ...toUncomplete.map(({ updated, cascaded }) =>
+                      toggleDone.mutateAsync({
+                        task: updated,
+                        done: false,
+                        restoreSubtaskIDs: cascaded,
+                        skipIfMatch: true,
+                      }),
+                    ),
+                  ]).catch((err) => {
+                    showToast({
+                      message: 'Could not undo move',
+                      detail: err instanceof Error ? err.message : undefined,
+                      tone: 'error',
+                    });
+                  });
+                },
+              },
+            });
+          },
+          onError: (err) => {
+            showToast({
+              message: 'Could not move tasks',
+              detail: err instanceof Error ? err.message : undefined,
+              tone: 'error',
+            });
+          },
+        },
+      );
+    },
+    [bulkTasks, moveTask, toggleDone],
+  );
+
+  const handleSetPriority = useCallback(
+    (targets: readonly Task[], priority: Task['priority']) => {
+      if (targets.length === 0) return;
+      const snapshot = targets.map((t) => ({ id: t.id, prevPriority: t.priority }));
+      const label = TASK_PRIORITY_OPTIONS.find((opt) => opt.value === priority)?.label ?? priority;
+      bulkTasks.mutate(
+        {
+          action: 'priority',
+          task_ids: targets.map((t) => t.id),
+          priority,
+        },
+        {
+          onSuccess: (result) => {
+            const count = result.updated_count;
+            if (count === 0) return;
+            showToast({
+              id: 'tasks-bulk-priority',
+              message:
+                targets.length === 1
+                  ? `Set ${targets[0]!.ref} priority to ${label}`
+                  : `Set priority to ${label} for ${count} ${count === 1 ? 'task' : 'tasks'}`,
+              action: {
+                label: 'Undo',
+                run: () => {
+                  const byPrev = new Map<Task['priority'], string[]>();
+                  for (const item of snapshot) {
+                    if (item.prevPriority === priority) continue;
+                    const bucket = byPrev.get(item.prevPriority) ?? [];
+                    bucket.push(item.id);
+                    byPrev.set(item.prevPriority, bucket);
+                  }
+                  void Promise.all(
+                    [...byPrev.entries()].map(([prevPrio, ids]) =>
+                      bulkTasks.mutateAsync({ action: 'priority', task_ids: ids, priority: prevPrio }),
+                    ),
+                  ).catch((err) => {
+                    showToast({
+                      message: 'Could not undo priority change',
+                      detail: err instanceof Error ? err.message : undefined,
+                      tone: 'error',
+                    });
+                  });
+                },
+              },
+            });
+          },
+          onError: (err) => {
+            showToast({
+              message: 'Could not update priority',
+              detail: err instanceof Error ? err.message : undefined,
+              tone: 'error',
+            });
+          },
+        },
+      );
+    },
+    [bulkTasks],
+  );
+
+  const handleSetDueDate = useCallback(
+    (targets: readonly Task[], dueDate: string) => {
+      if (targets.length === 0) return;
+      const snapshot = targets.map((t) => ({
+        id: t.id,
+        prevDueDate: t.due_date ?? '',
+        prevDueTime: t.due_time ?? '',
+      }));
+      bulkTasks.mutate(
+        {
+          action: 'due_date',
+          task_ids: targets.map((t) => t.id),
+          due_date: dueDate,
+        },
+        {
+          onSuccess: (result) => {
+            const count = result.updated_count;
+            if (count === 0) return;
+            showToast({
+              id: 'tasks-bulk-due',
+              message: dueDate
+                ? `Updated due date for ${count} ${count === 1 ? 'task' : 'tasks'}`
+                : `Cleared due date for ${count} ${count === 1 ? 'task' : 'tasks'}`,
+              action: {
+                label: 'Undo',
+                run: () => {
+                  const byPrev = new Map<string, { date: string; time: string; ids: string[] }>();
+                  for (const item of snapshot) {
+                    const key = `${item.prevDueDate}|${item.prevDueTime}`;
+                    const entry = byPrev.get(key) ?? { date: item.prevDueDate, time: item.prevDueTime, ids: [] };
+                    entry.ids.push(item.id);
+                    byPrev.set(key, entry);
+                  }
+                  void Promise.all(
+                    [...byPrev.values()].map(({ date, time, ids }) =>
+                      bulkTasks.mutateAsync({
+                        action: 'due_date',
+                        task_ids: ids,
+                        due_date: date,
+                        ...(date && time ? { due_time: time } : {}),
+                      }),
+                    ),
+                  ).catch((err) => {
+                    showToast({
+                      message: 'Could not undo due date change',
+                      detail: err instanceof Error ? err.message : undefined,
+                      tone: 'error',
+                    });
+                  });
+                },
+              },
+            });
+          },
+          onError: (err) => {
+            showToast({
+              message: 'Could not update due date',
+              detail: err instanceof Error ? err.message : undefined,
+              tone: 'error',
+            });
+          },
+        },
+      );
+    },
+    [bulkTasks],
+  );
+
+  const handleMakeTask = useCallback(
+    (subtask: Task) => {
+      if (!subtask.parent_id) return;
+      moveTask.mutate(
+        { task: subtask, parent_id: '' },
+        {
+          onSuccess: () => {
+            showToast({ message: `Promoted ${subtask.ref} to a task` });
+          },
+          onError: (err) => {
+            showToast({
+              message: 'Could not promote subtask',
+              detail: err instanceof Error ? err.message : undefined,
+              tone: 'error',
+            });
+          },
+        },
+      );
+    },
+    [moveTask],
+  );
+
+  const handleDeleteTask = useCallback(
+    (task: Task) => {
+      deleteTask.mutate(task, {
+        onSuccess: () => {
+          selection.deselect(task.id);
+          showToast({ message: `Moved ${task.ref} to Trash` });
+        },
+        onError: (err) => {
+          showToast({
+            message: 'Could not delete task',
+            detail: err instanceof Error ? err.message : undefined,
+            tone: 'error',
+          });
+        },
+      });
+    },
+    [deleteTask, selection],
+  );
+
+  // Page-load arrow navigation, Enter to open, Escape to clear multi-selection (Story 42).
+  useTaskKeys({
+    groups: keyGroups,
+    activeID,
+    activeTask,
+    enableHorizontal: effectiveView === 'board',
+    canClearSelection: selection.bulkActive,
+    paused: dialogOpen || Boolean(deletingColumn) || contextMenuOpen,
+    onSelect: selection.setSingle,
+    onOpen: openTask,
+    onClearSelection: selection.clear,
+  });
+
+  // Customizable Tasks shortcuts from User Settings (Stories 4, 7, 42, 44).
+  const allShortcuts = useContext(ShellShortcuts);
+  const taskShortcuts = useMemo(
+    () => allShortcuts.filter((s) => s.scope === 'Tasks'),
+    [allShortcuts],
+  );
+  const actionExtensions = extensions?.actionExtensions;
+  useShortcuts(
+    useCallback(
+      (action) => {
+        if (isTaskKeyOverlayOpen()) return;
+        switch (action) {
+          case 'tasks.new':
+            focusInboxQuickAdd();
+            return;
+          case 'tasks.next': {
+            const next = stepVertical(keyGroups, activeID, 'next');
+            if (next) {
+              selection.setSingle(next.id);
+              focusTaskElement(next.id);
+            }
+            return;
+          }
+          case 'tasks.previous': {
+            const prev = stepVertical(keyGroups, activeID, 'previous');
+            if (prev) {
+              selection.setSingle(prev.id);
+              focusTaskElement(prev.id);
+            }
+            return;
+          }
+          case 'tasks.complete': {
+            if (selection.count > 1) {
+              const doneCol = columns.find((c) => c.role === 'done');
+              const openSelected = selection.selectedItems.filter((t) => !t.parent_id && !t.completed_at);
+              if (doneCol && openSelected.length > 0) {
+                handleMoveTasks(openSelected, doneCol);
+              }
+              return;
+            }
+            if (!activeTask) return;
+            handleToggleDone(activeTask, !Boolean(activeTask.completed_at), { keepFocus: true });
+            return;
+          }
+          case 'tasks.trash': {
+            // Wire Delete/# shortcut once Archive & Trash (#585) provides Trash view + Undo restore.
+            if (actionExtensions?.onDelete && selection.selectedItems.length > 0) {
+              actionExtensions.onDelete(selection.selectedItems);
+            }
+            return;
+          }
+          case 'tasks.archive': {
+            if (actionExtensions?.onArchive && selection.selectedItems.length > 0) {
+              actionExtensions.onArchive(selection.selectedItems);
+            }
+            return;
+          }
+          case 'tasks.snooze': {
+            if (actionExtensions?.onSnooze && activeTask) {
+              actionExtensions.onSnooze(activeTask);
+            }
+            return;
+          }
+          case 'tasks.waitingOn': {
+            if (actionExtensions?.onWaitingOn && activeTask) {
+              actionExtensions.onWaitingOn(activeTask);
+            }
+            return;
+          }
+        }
+      },
+      [
+        actionExtensions,
+        activeID,
+        activeTask,
+        columns,
+        focusInboxQuickAdd,
+        handleMoveTasks,
+        handleToggleDone,
+        keyGroups,
+        selection,
+      ],
+    ),
+    dialogOpen || Boolean(deletingColumn) || contextMenuOpen,
+    taskShortcuts,
+    'Tasks',
   );
 
   const handleCreateColumn = useCallback(
@@ -333,7 +791,7 @@ export function TasksPage({
       if (!trimmed) return false;
       try {
         const created = await createTask.mutateAsync({ title: trimmed, column_id: columnID });
-        setSelectedID(created.id);
+        selection.setSingle(created.id);
         return true;
       } catch (err) {
         showToast({
@@ -344,96 +802,8 @@ export function TasksPage({
         return false;
       }
     },
-    [createTask],
+    [createTask, selection],
   );
-
-  const visibleTasks = useMemo(() => {
-    if (effectiveView === 'board') {
-      return orderedBoardTasks(tasks, columns);
-    }
-    if (effectiveView === 'list') {
-      const visibleCols = listDoneOpen ? columns : columns.filter((c) => c.role !== 'done');
-      return orderedBoardTasks(tasks, visibleCols);
-    }
-    if (effectiveView === 'today') {
-      const overdue = tasks.filter((t) => !t.completed_at && t.due_date && t.due_date < today);
-      const dueToday = tasks.filter((t) => t.completed_at || t.due_date === today);
-      return [...overdue, ...dueToday];
-    }
-    return tasks.filter((t) => !t.parent_id);
-  }, [columns, effectiveView, listDoneOpen, tasks, today]);
-
-  // Board/List/Today keyboard navigation (Stories 36, 42): works from page load.
-  useEffect(() => {
-    if (dialogOpen || deletingColumn) return;
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (isTypingTarget(event.target)) return;
-      if (event.metaKey || event.ctrlKey || event.altKey) return;
-      if (document.querySelector('.menu-popup, dialog[open]')) return;
-
-      if (event.key === 'ArrowDown' || event.key === 'j' || event.key === 'ArrowUp' || event.key === 'k') {
-        if (visibleTasks.length === 0) return;
-        event.preventDefault();
-        const down = event.key === 'ArrowDown' || event.key === 'j';
-        const idx = visibleTasks.findIndex((t) => t.id === selectedID);
-        const nextTask = idx < 0
-          ? visibleTasks[0]!
-          : visibleTasks[Math.max(0, Math.min(visibleTasks.length - 1, idx + (down ? 1 : -1)))]!;
-        setSelectedID(nextTask.id);
-        requestAnimationFrame(() => {
-          document.querySelector<HTMLElement>(`[data-task-id="${CSS.escape(nextTask.id)}"]`)?.focus();
-        });
-        return;
-      }
-
-      if ((event.key === 'ArrowLeft' || event.key === 'ArrowRight') && effectiveView === 'board') {
-        const byCol = columns
-          .map((col) => tasks.filter((t) => !t.parent_id && t.column_id === col.id))
-          .filter((bucket) => bucket.length > 0);
-        if (byCol.length === 0) return;
-        event.preventDefault();
-        const dir = event.key === 'ArrowRight' ? 1 : -1;
-        let colIdx = -1;
-        let rowIdx = 0;
-        for (let i = 0; i < byCol.length; i++) {
-          const found = byCol[i]!.findIndex((t) => t.id === selectedID);
-          if (found >= 0) {
-            colIdx = i;
-            rowIdx = found;
-            break;
-          }
-        }
-        const targetCol = colIdx < 0
-          ? byCol[0]!
-          : byCol[Math.max(0, Math.min(byCol.length - 1, colIdx + dir))]!;
-        const target = targetCol[Math.min(rowIdx, targetCol.length - 1)]!;
-        setSelectedID(target.id);
-        requestAnimationFrame(() => {
-          document.querySelector<HTMLElement>(`[data-task-id="${CSS.escape(target.id)}"]`)?.focus();
-        });
-        return;
-      }
-
-      if (event.key === 'Enter' && selectedID) {
-        const active = visibleTasks.find((t) => t.id === selectedID);
-        if (active) {
-          event.preventDefault();
-          openTask(active);
-        }
-        return;
-      }
-
-      if (event.key === 'x' && selectedID) {
-        const active = visibleTasks.find((t) => t.id === selectedID);
-        if (active) {
-          event.preventDefault();
-          handleToggleDone(active, !Boolean(active.completed_at));
-        }
-      }
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [columns, deletingColumn, dialogOpen, effectiveView, handleToggleDone, openTask, selectedID, tasks, visibleTasks]);
 
   const mergedDialogSlots = useMemo<TaskDialogSlots | undefined>(() => {
     const base = extensions?.dialogSlots;
@@ -515,71 +885,110 @@ export function TasksPage({
     </div>
   );
 
+  const selectionBar = !isPhone && selection.bulkActive ? (
+    <TasksBulkBar
+      columns={columns}
+      today={today}
+      selectedTasks={selection.selectedItems}
+      busy={bulkTasks.isPending}
+      onMove={(col) => handleMoveTasks(selection.selectedItems, col)}
+      onSetPriority={(priority) => handleSetPriority(selection.selectedItems, priority)}
+      onSetDueDate={(dueDate) => handleSetDueDate(selection.selectedItems, dueDate)}
+      onClear={selection.clear}
+      actionExtensions={actionExtensions}
+    />
+  ) : null;
+
   const effectiveAddingColumnID =
     addingColumnID === 'inbox' ? (inboxColumn?.id ?? null) : addingColumnID;
   const effectiveDraftColumnID =
     draftColumnID === 'inbox' ? (inboxColumn?.id ?? null) : draftColumnID;
 
   return (
-    <PillarLayout pillar={tasksPillar()} sidebar={sidebar} sidebarFooter={settingsFooter} bar={bar}>
+    <PillarLayout
+      pillar={tasksPillar()}
+      sidebar={sidebar}
+      sidebarFooter={settingsFooter}
+      bar={bar}
+      selectionBar={selectionBar}
+    >
       <div className="work-surface tasks-surface" data-testid="tasks-surface">
         {columnsLoading && columns.length === 0 ? (
           <p className="tasks-empty" role="status">Loading tasks…</p>
-        ) : effectiveView === 'board' ? (
-          <Board
+        ) : effectiveView === 'board' || effectiveView === 'list' || effectiveView === 'today' ? (
+          <TasksContextMenu
+            tasks={tasks}
             columns={columns}
-            tasks={tasks}
-            today={today}
-            selectedID={selectedID}
-            addingColumnID={effectiveAddingColumnID}
-            quickAddSeed={quickAddSeed}
-            quickAddInputRef={quickAddInputRef}
-            pendingToggle={toggleDone.isPending}
-            onSelect={setSelectedID}
+            selectedTasks={selection.selectedItems}
+            selection={selection}
+            disabled={isPhone || dialogOpen}
             onOpen={openTask}
-            onToggleAdd={(colID) => {
-              setQuickAddSeed('');
-              setAddingColumnID((cur) => (cur === colID ? null : colID));
-            }}
-            onCloseAdd={() => {
-              setQuickAddSeed('');
-              setAddingColumnID(null);
-            }}
-            onSubmitAdd={handleQuickAdd}
-            onToggleDone={handleToggleDone}
-            onCreateColumn={handleCreateColumn}
-            onRenameColumn={handleRenameColumn}
-            onReorderColumn={handleReorderColumn}
-            onRequestDeleteColumn={(column, cardCount) => setDeletingColumn({ column, cardCount })}
-            cardSlots={extensions?.cardSlots}
-            columnMenuExtra={extensions?.columnMenuExtra}
-          />
-        ) : effectiveView === 'list' ? (
-          <ListView
-            columns={columns}
-            tasks={tasks}
-            today={today}
-            isPhone={isPhone}
-            doneOpen={listDoneOpen}
-            onToggleDoneOpen={() => setListDoneOpen((open) => !open)}
-            selectedID={selectedID}
-            pendingToggle={toggleDone.isPending}
-            onSelect={setSelectedID}
-            onOpen={openTask}
-            onToggleDone={handleToggleDone}
-          />
-        ) : effectiveView === 'today' ? (
-          <TodayView
-            tasks={tasks}
-            today={today}
-            isPhone={isPhone}
-            loading={tasksLoading}
-            selectedID={selectedID}
-            pendingToggle={toggleDone.isPending}
-            onSelect={setSelectedID}
-            onOpen={openTask}
-            onToggleDone={handleToggleDone}
-          />
+            onToggleDone={(task, nextDone) => handleToggleDone(task, nextDone)}
+            onMoveToColumn={handleMoveTasks}
+            onSetPriority={handleSetPriority}
+            onMakeTask={handleMakeTask}
+            onDelete={handleDeleteTask}
+            menuItems={mergedDialogSlots?.menuItems}
+            extensions={actionExtensions}
+            onOpenChange={setContextMenuOpen}
+          >
+            {effectiveView === 'board' ? (
+              <Board
+                columns={columns}
+                tasks={tasks}
+                today={today}
+                activeID={activeID}
+                selection={selection}
+                addingColumnID={effectiveAddingColumnID}
+                quickAddSeed={quickAddSeed}
+                quickAddInputRef={quickAddInputRef}
+                pendingToggle={toggleDone.isPending}
+                onOpen={openTask}
+                onToggleAdd={(colID) => {
+                  setQuickAddSeed('');
+                  setAddingColumnID((cur) => (cur === colID ? null : colID));
+                }}
+                onCloseAdd={() => {
+                  setQuickAddSeed('');
+                  setAddingColumnID(null);
+                }}
+                onSubmitAdd={handleQuickAdd}
+                onToggleDone={(task, nextDone) => handleToggleDone(task, nextDone)}
+                onCreateColumn={handleCreateColumn}
+                onRenameColumn={handleRenameColumn}
+                onReorderColumn={handleReorderColumn}
+                onRequestDeleteColumn={(column, cardCount) => setDeletingColumn({ column, cardCount })}
+                cardSlots={extensions?.cardSlots}
+                columnMenuExtra={extensions?.columnMenuExtra}
+              />
+            ) : effectiveView === 'list' ? (
+              <ListView
+                columns={columns}
+                tasks={tasks}
+                today={today}
+                isPhone={isPhone}
+                doneOpen={listDoneOpen}
+                onToggleDoneOpen={() => setListDoneOpen((open) => !open)}
+                activeID={activeID}
+                selection={selection}
+                pendingToggle={toggleDone.isPending}
+                onOpen={openTask}
+                onToggleDone={(task, nextDone) => handleToggleDone(task, nextDone)}
+              />
+            ) : (
+              <TodayView
+                tasks={tasks}
+                today={today}
+                isPhone={isPhone}
+                loading={tasksLoading}
+                activeID={activeID}
+                selection={selection}
+                pendingToggle={toggleDone.isPending}
+                onOpen={openTask}
+                onToggleDone={(task, nextDone) => handleToggleDone(task, nextDone)}
+              />
+            )}
+          </TasksContextMenu>
         ) : (
           <p className="tasks-empty">
             {view === 'upcoming'
@@ -602,8 +1011,9 @@ export function TasksPage({
         pendingToggle={toggleDone.isPending}
         onNavigateTask={openTask}
         onClose={closeDialog}
-        onToggleDone={handleToggleDone}
+        onToggleDone={(task, nextDone) => handleToggleDone(task, nextDone)}
         slots={mergedDialogSlots}
+        actionExtensions={actionExtensions}
       />
       <Outlet />
       {deletingColumn && (
@@ -618,6 +1028,196 @@ export function TasksPage({
         />
       )}
     </PillarLayout>
+  );
+}
+
+function TasksBulkBar({
+  columns,
+  today,
+  selectedTasks,
+  busy,
+  onMove,
+  onSetPriority,
+  onSetDueDate,
+  onClear,
+  actionExtensions,
+}: {
+  columns: readonly TaskColumn[];
+  today: string;
+  selectedTasks: readonly Task[];
+  busy: boolean;
+  onMove: (column: TaskColumn) => void;
+  onSetPriority: (priority: Task['priority']) => void;
+  onSetDueDate: (dueDate: string) => void;
+  onClear: () => void;
+  actionExtensions?: TaskActionExtensions;
+}) {
+  const [dueInput, setDueInput] = useState(today);
+  const count = selectedTasks.length;
+  const overLimit = count > 100;
+  const disabled = busy || overLimit || count === 0;
+  const canMove = !disabled && selectedTasks.every((t) => !t.parent_id) && columns.length > 0;
+
+  return (
+    <PillarSelectionBar count={count} onClear={onClear} testID="tasks-bulk-bar">
+      <div className="tasks-bulk-actions" role="toolbar" aria-label="Bulk task actions">
+        <Menu
+          side="bottom"
+          align="start"
+          sideOffset={4}
+          label="Move selected tasks to column"
+          trigger={
+            <MenuTrigger
+              className="secondary-button tasks-bulk-btn"
+              disabled={!canMove}
+              data-testid="tasks-bulk-move"
+            >
+              <ArrowRightLeft size={14} aria-hidden="true" />
+              <span>Move</span>
+            </MenuTrigger>
+          }
+        >
+          {columns.map((col) => (
+            <MenuItem
+              key={col.id}
+              className="menu-item"
+              onClick={() => onMove(col)}
+            >
+              {col.name}
+            </MenuItem>
+          ))}
+        </Menu>
+
+        <Menu
+          side="bottom"
+          align="start"
+          sideOffset={4}
+          label="Set priority for selected tasks"
+          trigger={
+            <MenuTrigger
+              className="secondary-button tasks-bulk-btn"
+              disabled={disabled}
+              data-testid="tasks-bulk-priority"
+            >
+              <Flag size={14} aria-hidden="true" />
+              <span>Priority</span>
+            </MenuTrigger>
+          }
+        >
+          {TASK_PRIORITY_OPTIONS.map((opt) => (
+            <MenuItem
+              key={opt.value}
+              className="menu-item"
+              onClick={() => onSetPriority(opt.value)}
+            >
+              {opt.label}
+            </MenuItem>
+          ))}
+        </Menu>
+
+        <Popover
+          label="Set due date for selected tasks"
+          testID="tasks-bulk-due-popover"
+          className="tasks-due-popover"
+          trigger={
+            <button
+              type="button"
+              className="secondary-button tasks-bulk-btn"
+              disabled={disabled}
+              data-testid="tasks-bulk-due"
+            >
+              <Calendar size={14} aria-hidden="true" />
+              <span>Due date</span>
+            </button>
+          }
+        >
+          {(close) => (
+            <div className="tasks-due-popover-body">
+              <div className="tasks-due-presets">
+                <button
+                  type="button"
+                  className="menu-item"
+                  onClick={() => {
+                    onSetDueDate(today);
+                    close();
+                  }}
+                >
+                  Today
+                </button>
+                <button
+                  type="button"
+                  className="menu-item"
+                  onClick={() => {
+                    onSetDueDate(addDaysISO(today, 1));
+                    close();
+                  }}
+                >
+                  Tomorrow
+                </button>
+                <button
+                  type="button"
+                  className="menu-item"
+                  onClick={() => {
+                    onSetDueDate(nextMondayISO(today));
+                    close();
+                  }}
+                >
+                  Next week
+                </button>
+              </div>
+              <form
+                className="tasks-due-custom"
+                onSubmit={(event) => {
+                  event.preventDefault();
+                  if (!dueInput) return;
+                  onSetDueDate(dueInput);
+                  close();
+                }}
+              >
+                <input
+                  type="date"
+                  aria-label="Choose due date"
+                  data-testid="tasks-bulk-due-input"
+                  value={dueInput}
+                  onChange={(event) => setDueInput(event.target.value)}
+                />
+                <button
+                  type="submit"
+                  className="primary-button"
+                  data-testid="tasks-bulk-due-apply"
+                  disabled={!dueInput}
+                >
+                  Apply
+                </button>
+              </form>
+              <button
+                type="button"
+                className="menu-item tasks-due-clear"
+                data-testid="tasks-bulk-due-clear"
+                onClick={() => {
+                  onSetDueDate('');
+                  close();
+                }}
+              >
+                Clear due date
+              </button>
+            </div>
+          )}
+        </Popover>
+
+        {actionExtensions?.renderBulkBarExtra?.({
+          selectedTasks,
+          busy,
+          clearSelection: onClear,
+        })}
+
+        {overLimit && (
+          <span className="tasks-bulk-limit" role="status">
+            Select up to 100 tasks
+          </span>
+        )}
+      </div>
+    </PillarSelectionBar>
   );
 }
 
@@ -652,12 +1252,12 @@ function Board({
   columns,
   tasks,
   today,
-  selectedID,
+  activeID,
+  selection,
   addingColumnID,
   quickAddSeed,
   quickAddInputRef,
   pendingToggle,
-  onSelect,
   onOpen,
   onToggleAdd,
   onCloseAdd,
@@ -673,12 +1273,12 @@ function Board({
   columns: readonly TaskColumn[];
   tasks: readonly Task[];
   today: string;
-  selectedID: string | null;
+  activeID: string | null;
+  selection: SelectionController<Task>;
   addingColumnID: string | null;
   quickAddSeed: string;
   quickAddInputRef: React.RefObject<HTMLInputElement | null>;
   pendingToggle: boolean;
-  onSelect: (id: string) => void;
   onOpen: (task: Task) => void;
   onToggleAdd: (columnID: string) => void;
   onCloseAdd: () => void;
@@ -720,7 +1320,7 @@ function Board({
     return null;
   }, [columns, tasksByColumn]);
 
-  const anySelected = selectedID !== null && tasks.some((t) => t.id === selectedID);
+  const anySelected = activeID !== null && tasks.some((t) => t.id === activeID);
 
   const startRename = (column: TaskColumn) => {
     renameSettledRef.current = false;
@@ -875,10 +1475,10 @@ function Board({
                   key={task.id}
                   task={task}
                   today={today}
-                  selected={selectedID === task.id}
-                  tabbable={anySelected ? selectedID === task.id : task.id === firstID}
+                  selected={selection.isSelected(task.id)}
+                  tabbable={anySelected ? activeID === task.id : task.id === firstID}
                   pending={pendingToggle}
-                  onSelect={onSelect}
+                  selectionProps={selection.getItemProps(task)}
                   onOpen={onOpen}
                   onToggleDone={onToggleDone}
                   slots={cardSlots}
@@ -1129,9 +1729,9 @@ function ListView({
   isPhone,
   doneOpen,
   onToggleDoneOpen,
-  selectedID,
+  activeID,
+  selection,
   pendingToggle,
-  onSelect,
   onOpen,
   onToggleDone,
 }: {
@@ -1141,9 +1741,9 @@ function ListView({
   isPhone: boolean;
   doneOpen: boolean;
   onToggleDoneOpen: () => void;
-  selectedID: string | null;
+  activeID: string | null;
+  selection: SelectionController<Task>;
   pendingToggle: boolean;
-  onSelect: (id: string) => void;
   onOpen: (task: Task) => void;
   onToggleDone: (task: Task, nextDone: boolean) => void;
 }) {
@@ -1165,7 +1765,7 @@ function ListView({
     }
     return null;
   }, [columns, doneOpen, tasksByColumn]);
-  const anySelected = selectedID !== null && tasks.some((t) => t.id === selectedID);
+  const anySelected = activeID !== null && tasks.some((t) => t.id === activeID);
 
   return (
     <div className="tasks-list" data-testid="tasks-list">
@@ -1196,10 +1796,10 @@ function ListView({
                   task={task}
                   today={today}
                   isPhone={isPhone}
-                  selected={selectedID === task.id}
-                  tabbable={anySelected ? selectedID === task.id : task.id === firstID}
+                  selected={selection.isSelected(task.id)}
+                  tabbable={anySelected ? activeID === task.id : task.id === firstID}
                   pending={pendingToggle}
-                  onSelect={onSelect}
+                  selectionProps={isPhone ? undefined : selection.getItemProps(task)}
                   onOpen={onOpen}
                   onToggleDone={onToggleDone}
                 />
@@ -1217,9 +1817,9 @@ function TodayView({
   today,
   isPhone,
   loading,
-  selectedID,
+  activeID,
+  selection,
   pendingToggle,
-  onSelect,
   onOpen,
   onToggleDone,
 }: {
@@ -1227,9 +1827,9 @@ function TodayView({
   today: string;
   isPhone: boolean;
   loading: boolean;
-  selectedID: string | null;
+  activeID: string | null;
+  selection: SelectionController<Task>;
   pendingToggle: boolean;
-  onSelect: (id: string) => void;
   onOpen: (task: Task) => void;
   onToggleDone: (task: Task, nextDone: boolean) => void;
 }) {
@@ -1240,7 +1840,7 @@ function TodayView({
     return <p className="tasks-empty">Nothing due today.</p>;
   }
   const firstID = overdue[0]?.id ?? dueToday[0]?.id ?? null;
-  const anySelected = selectedID !== null && tasks.some((t) => t.id === selectedID);
+  const anySelected = activeID !== null && tasks.some((t) => t.id === activeID);
   return (
     <div className="tasks-list" data-testid="tasks-today">
       {overdue.length > 0 && (
@@ -1255,10 +1855,10 @@ function TodayView({
                 task={task}
                 today={today}
                 isPhone={isPhone}
-                selected={selectedID === task.id}
-                tabbable={anySelected ? selectedID === task.id : task.id === firstID}
+                selected={selection.isSelected(task.id)}
+                tabbable={anySelected ? activeID === task.id : task.id === firstID}
                 pending={pendingToggle}
-                onSelect={onSelect}
+                selectionProps={isPhone ? undefined : selection.getItemProps(task)}
                 onOpen={onOpen}
                 onToggleDone={onToggleDone}
               />
@@ -1275,10 +1875,10 @@ function TodayView({
               task={task}
               today={today}
               isPhone={isPhone}
-              selected={selectedID === task.id}
-              tabbable={anySelected ? selectedID === task.id : task.id === firstID}
+              selected={selection.isSelected(task.id)}
+              tabbable={anySelected ? activeID === task.id : task.id === firstID}
               pending={pendingToggle}
-              onSelect={onSelect}
+              selectionProps={isPhone ? undefined : selection.getItemProps(task)}
               onOpen={onOpen}
               onToggleDone={onToggleDone}
             />
@@ -1296,7 +1896,7 @@ function TaskRow({
   selected,
   tabbable,
   pending,
-  onSelect,
+  selectionProps,
   onOpen,
   onToggleDone,
 }: {
@@ -1306,7 +1906,7 @@ function TaskRow({
   selected: boolean;
   tabbable: boolean;
   pending: boolean;
-  onSelect: (id: string) => void;
+  selectionProps?: ReturnType<SelectionController<Task>['getItemProps']>;
   onOpen: (task: Task) => void;
   onToggleDone: (task: Task, nextDone: boolean) => void;
 }) {
@@ -1318,10 +1918,14 @@ function TaskRow({
       data-task-ref={task.ref}
       data-testid={`tasks-row-${task.ref}`}
       data-done={done || undefined}
-      data-selected={selected || undefined}
+      data-selected={selected ? 'true' : undefined}
       tabIndex={tabbable ? 0 : -1}
-      onClick={() => (isPhone ? onOpen(task) : onSelect(task.id))}
-      onDoubleClick={() => onOpen(task)}
+      {...(selectionProps ?? {
+        onClick: () => {
+          if (isPhone) onOpen(task);
+        },
+        onDoubleClick: () => onOpen(task),
+      })}
     >
       <TaskCheck task={task} disabled={pending} onToggle={onToggleDone} />
       <span className="tasks-row-title">
