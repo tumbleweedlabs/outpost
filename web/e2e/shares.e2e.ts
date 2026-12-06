@@ -30,7 +30,7 @@ test.describe('Read-only Share Links', () => {
         buffer: Buffer.from('# Private governance title\n\nPrivate governance contents'),
       });
       const list = owner.getByRole('table', { name: 'All files list' });
-      await list.getByRole('checkbox', { name: 'Select Private governance note.md', exact: true }).check();
+      await list.getByRole('row').filter({ has: owner.getByRole('link', { name: 'Private governance note.md', exact: true }) }).getByRole('cell').nth(1).click();
       await owner.getByRole('button', { name: 'Share', exact: true }).click();
       const shareDialog = owner.getByTestId('drive-share-dialog');
       await expect(shareDialog.getByLabel('Expiration')).toHaveValue('never');
@@ -207,7 +207,7 @@ test.describe('Read-only Share Links', () => {
     await writeFile(join(root, 'Notes', 'Équipement Straße.txt'), 'Pack water');
 
     await page.goto('/drive');
-    await page.getByRole('checkbox', { name: 'Select Notes', exact: true }).check();
+    await page.getByRole('table', { name: 'All files list' }).getByRole('row').filter({ has: page.getByRole('link', { name: 'Notes', exact: true }) }).getByRole('cell').nth(1).click();
     await page.getByRole('button', { name: 'Share', exact: true }).click();
     const dialog = page.getByRole('dialog', { name: 'Share Notes' });
     await dialog.getByLabel('Password (optional)', { exact: true }).fill('folder recipient password');
@@ -302,7 +302,7 @@ test.describe('Read-only Share Links', () => {
       mimeType: 'text/plain',
       buffer: Buffer.from('Archive fixture'),
     });
-    await page.getByRole('checkbox', { name: 'Select Original.txt', exact: true }).check();
+    await page.getByRole('table', { name: 'Files list' }).getByRole('row').filter({ has: page.getByRole('link', { name: 'Original.txt', exact: true }) }).getByRole('cell').nth(1).click();
     await page.getByRole('button', { name: 'Share', exact: true }).click();
     const dialog = page.getByTestId('drive-share-dialog');
     await dialog.getByRole('button', { name: 'Create Share Link', exact: true }).click();
@@ -377,7 +377,7 @@ test.describe('Read-only Share Links', () => {
     }
 
     // Select the file and create the first named link via the Share dialog.
-    await list.getByRole('checkbox', { name: 'Select Release notes.txt', exact: true }).check();
+    await list.getByRole('row').filter({ has: page.getByRole('link', { name: 'Release notes.txt', exact: true }) }).getByRole('cell').nth(1).click();
     await page.getByRole('button', { name: 'Share', exact: true }).click();
     const shareDialog = page.getByTestId('drive-share-dialog');
     await expect(shareDialog).toBeVisible();
@@ -517,7 +517,7 @@ test.describe('Read-only Share Links', () => {
       // Owner moves file to Trash -> sees Share Link revocation warning -> confirms -> link revoked permanently.
       await page.goto('/drive');
       await page.getByRole('table', { name: 'All files list' }).getByRole('link', { name: 'Files', exact: true }).click();
-      await list.getByRole('checkbox', { name: 'Select Release notes.txt', exact: true }).check();
+      await list.getByRole('row').filter({ has: page.getByRole('link', { name: 'Release notes.txt', exact: true }) }).getByRole('cell').nth(1).click();
       await page.getByRole('group', { name: 'Selection actions' }).getByRole('button', { name: 'Move to Trash', exact: true }).click();
       const warning = page.getByTestId('drive-trash-share-warning');
       await expect(warning).toBeVisible();
