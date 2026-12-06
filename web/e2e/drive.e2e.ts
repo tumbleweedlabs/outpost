@@ -2250,4 +2250,68 @@ test.describe('Drive', () => {
     await page.keyboard.press('v');
     await expect(picker).toHaveCount(0);
   });
+
+  test('select route pages past the first page to reveal an item without preview and handles missing targets cleanly', async ({ page, context, origin, dataDir }) => {
+    const pagedDir = join(dataDir, 'storage', 'users', 'drive-smoke', 'Files', 'ManyItems');
+    await mkdir(pagedDir, { recursive: true });
+    for (let i = 1; i <= 55; i++) {
+      await writeFile(join(pagedDir, `Doc ${String(i).padStart(2, '0')}.txt`), `Document ${i}\n`);
+    }
+    await writeFile(join(pagedDir, 'Zebra Summary.txt'), 'Second-page reveal target.\n');
+
+    await post(context, origin, '/auth/login', { identifier: admin.email, password: admin.password });
+    await post(context, origin, '/drive/rescan');
+    await page.setViewportSize({ width: 1440, height: 900 });
+
+    // Search for the second-page file and follow its folder path link (?folder=...&select=...).
+    await page.goto('/drive');
+    await searchIn(page, 'drive', 'Zebra Summary');
+    const results = page.getByRole('table', { name: 'Drive search results' });
+    await expect(results.getByRole('link', { name: 'Zebra Summary.txt', exact: true })).toBeVisible();
+    await results.getByRole('link', { name: 'Go to folder All files › Files › ManyItems', exact: true }).click();
+
+    const table = page.getByRole('table', { name: 'ManyItems list' });
+    const zebraLink = table.getByRole('link', { name: 'Zebra Summary.txt', exact: true });
+    const zebraRow = table.getByRole('row').filter({ has: page.getByRole('link', { name: 'Zebra Summary.txt', exact: true }) });
+    const selection = page.getByRole('group', { name: 'Selection actions' });
+
+    await expect(zebraRow).toHaveAttribute('data-selected', 'true');
+    await expect(selection.getByText('1 selected', { exact: true })).toBeVisible();
+    await expect(zebraLink).toBeFocused();
+    await expect(page.getByTestId('drive-lightbox')).toHaveCount(0);
+    await expect(page).not.toHaveURL(/select=|preview=/);
+
+    await expect.poll(async () => zebraRow.evaluate((el) => {
+      const box = el.getBoundingClientRect();
+      return box.top >= 90 && box.bottom <= window.innerHeight;
+    })).toBe(true);
+    expect(await page.evaluate(() => window.scrollY)).toBeGreaterThan(0);
+
+    // Grab the folder ID from the clean URL, then test a missing target ID across all pages.
+    const folderID = new URL(page.url()).searchParams.get('folder');
+    expect(folderID).toBeTruthy();
+
+    let listRequests = 0;
+    const onRequest = (req: { url: () => string }) => {
+      const url = new URL(req.url());
+      if (
+        url.pathname === '/api/v1/drive/items'
+        && url.searchParams.get('parent_id') === folderID
+        && url.searchParams.get('folders_only') !== 'true'
+      ) {
+        listRequests += 1;
+      }
+    };
+    page.on('request', onRequest);
+    await page.goto(`/drive?folder=${encodeURIComponent(folderID!)}&select=itm_missing_target`);
+
+    // Pages through both pages, clears `select=` once exhausted, selects nothing, and stops fetching.
+    await expect(table.getByRole('link', { name: 'Zebra Summary.txt', exact: true })).toBeVisible();
+    await expect(page).not.toHaveURL(/select=/);
+    await expect(page.getByRole('button', { name: 'Load more', exact: true })).toHaveCount(0);
+    await expect(selection).toHaveCount(0);
+    await expect(page.getByTestId('drive-lightbox')).toHaveCount(0);
+    page.off('request', onRequest);
+    expect(listRequests).toBe(2);
+  });
 });

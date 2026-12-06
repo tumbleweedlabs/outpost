@@ -11,6 +11,52 @@ import type { Breadcrumb } from './listing';
 export type Layout = components['schemas']['Preferences']['drive_layout'];
 export type FolderLayout = components['schemas']['Preferences']['drive_root_layout'];
 
+/** Safety cap for auto-paging when revealing a `select` target in Drive. */
+export const MAX_REVEAL_PAGES = 200;
+
+export type RevealDecision =
+  | { kind: 'wait' }
+  | { kind: 'fetch-next' }
+  | { kind: 'select'; id: string }
+  | { kind: 'give-up' };
+
+/**
+ * Decides the next step for a one-shot Drive `select` reveal target:
+ * select immediately once loaded, page forward while more pages remain,
+ * or give up cleanly when exhausted, errored, or a cursor repeats.
+ */
+export function decideRevealStep(params: {
+  targetId?: string;
+  disabled: boolean;
+  ready: boolean;
+  items: readonly { id: string }[];
+  cursors: readonly (string | null | undefined)[];
+  hasNextPage: boolean;
+  isFetching: boolean;
+  isFetchNextPageError: boolean;
+  maxPages?: number;
+}): RevealDecision {
+  const {
+    targetId,
+    disabled,
+    ready,
+    items,
+    cursors,
+    hasNextPage,
+    isFetching,
+    isFetchNextPageError,
+    maxPages = MAX_REVEAL_PAGES,
+  } = params;
+  if (!targetId || disabled || !ready) return { kind: 'wait' };
+  if (items.some((item) => item.id === targetId)) return { kind: 'select', id: targetId };
+  if (isFetching) return { kind: 'wait' };
+  if (isFetchNextPageError || !hasNextPage) return { kind: 'give-up' };
+  if (cursors.length >= maxPages) return { kind: 'give-up' };
+  const lastCursor = cursors.at(-1);
+  if (!lastCursor || cursors.slice(0, -1).includes(lastCursor)) return { kind: 'give-up' };
+  return { kind: 'fetch-next' };
+}
+
 export function inheritedLayout(crumbs: Breadcrumb[], fallback: Layout): Layout {
   const topFolder = crumbs[0]?.name;
   if (topFolder === 'Photos' || topFolder === 'Videos') return 'grid';
