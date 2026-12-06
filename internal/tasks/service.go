@@ -43,6 +43,7 @@ type Service struct {
 	authorizeMutation httpx.AuthorizeMutationFunc
 	onWorkspaceChange func(wsync.Change)
 	timezone          func(ctx context.Context, workspaceID string) (string, error)
+	ftsEnabled        bool
 }
 
 // NewService constructs a Tasks domain Service.
@@ -66,6 +67,7 @@ func NewService(opts Options) (*Service, error) {
 		authorizeMutation: opts.AuthorizeMutation,
 		onWorkspaceChange: opts.OnWorkspaceChange,
 		timezone:          opts.Timezone,
+		ftsEnabled:        detectTasksSearch(context.Background(), opts.Store),
 	}, nil
 }
 
@@ -563,6 +565,9 @@ func (s *Service) CreateTaskTx(ctx context.Context, q *sqlcgen.Queries, workspac
 	if err != nil {
 		return TaskResource{}, fmt.Errorf("tasks: insert task: %w", err)
 	}
+	if err := s.indexTaskTx(ctx, q, row); err != nil {
+		return TaskResource{}, err
+	}
 	res, err := taskResourceFromRow(row)
 	if err != nil {
 		return TaskResource{}, err
@@ -731,6 +736,9 @@ func (s *Service) UpdateTask(ctx context.Context, principal *authctx.Principal, 
 		})
 		if err != nil {
 			return fmt.Errorf("tasks: update task: %w", err)
+		}
+		if err := s.indexTaskTx(ctx, q, updated); err != nil {
+			return err
 		}
 		out, err = taskResourceFromRow(updated)
 		if err != nil {

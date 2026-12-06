@@ -1,0 +1,217 @@
+package tasks
+
+import (
+	"strings"
+	"testing"
+	"time"
+)
+
+func TestParseTaskSearch_RefsAndBareNumbers(t *testing.T) {
+	t.Parallel()
+	today := "2026-12-06"
+	loc := time.UTC
+
+	for _, tc := range []struct {
+		name         string
+		raw          string
+		scoped       bool
+		wantPinned   int64
+		wantHasText  bool
+		wantRefCols  bool // whether FTS positive terms include task_ref
+		wantExcluded int
+	}{
+		{"T-12 unscoped pins", "T-12", false, 12, true, true, 0},
+		{"t-012 unscoped pins", "t-012", false, 12, true, true, 0},
+		{"T-0007 scoped pins", "T-0007", true, 7, true, true, 0},
+		{"bare 12 scoped pins", "12", true, 12, true, false, 0},
+		{"bare 012 scoped pins", "012", true, 12, true, false, 0},
+		{"bare 12 unscoped does not pin or match task_ref", "12", false, 0, true, false, 0},
+		{"bare 0 scoped does not pin", "0", true, 0, true, false, 0},
+		{"T-0 is not a valid ref", "T-0", true, 0, true, false, 0},
+		{"quoted T-12 is literal phrase not pinned", `"T-12"`, false, 0, true, false, 0},
+		{"negated -T-12 excludes rather than pins", "-T-12", true, 0, true, false, 1},
+		{"T-12 with extra word pins and keeps extra term", "T-12 plumber", false, 12, true, true, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			q := parseTaskSearch(tc.raw, today, loc, tc.scoped)
+			if q.pinnedNumber != tc.wantPinned {
+				t.Fatalf("pinnedNumber = %d, want %d", q.pinnedNumber, tc.wantPinned)
+			}
+			if q.hasText() != tc.wantHasText {
+				t.Fatalf("hasText() = %v, want %v", q.hasText(), tc.wantHasText)
+			}
+			if len(q.excluded) != tc.wantExcluded {
+				t.Fatalf("len(excluded) = %d, want %d", len(q.excluded), tc.wantExcluded)
+			}
+			hasRefCol := false
+			for _, term := range q.positive {
+				if strings.Contains(term.Columns, "task_ref") {
+					hasRefCol = true
+				}
+			}
+			if hasRefCol != tc.wantRefCols {
+				t.Fatalf("positive terms include task_ref = %v, want %v (terms: %+v)", hasRefCol, tc.wantRefCols, q.positive)
+			}
+		})
+	}
+}
+
+func TestParseTaskSearch_Operators(t *testing.T) {
+	t.Parallel()
+	today := "2026-12-06"
+	loc := time.UTC
+
+	t.Run("empty and punctuation queries", func(t *testing.T) {
+		for _, raw := range []string{"", "   ", "!!!", "---", `""`} {
+			q := parseTaskSearch(raw, today, loc, true)
+			if !q.empty() {
+				t.Fatalf("parseTaskSearch(%q).empty() = false, want true", raw)
+			}
+		}
+	})
+
+	t.Run("column operator supports quotes, OR, and negation", func(t *testing.T) {
+		q := parseTaskSearch(`column:Inbox column:"In Progress" -column:Done`, today, loc, true)
+		if q.empty() || q.hasText() {
+			t.Fatalf("expected operator-only query, got %+v", q)
+		}
+		if len(q.columns) != 2 {
+			t.Fatalf("len(columns) = %d, want 2", len(q.columns))
+		}
+		if len(q.where) != 1 || !strings.HasPrefix(q.where[0].sql, "NOT ") {
+			t.Fatalf("expected negated column predicate in where, got %+v", q.where)
+		}
+	})
+
+	t.Run("priority operator validates values and falls back on unknown", func(t *testing.T) {
+		q := parseTaskSearch("priority:HIGH priority:medium -priority:low", today, loc, true)
+		if q.hasText() || len(q.priorities) != 2 || len(q.where) != 1 {
+			t.Fatalf("unexpected priority parse: %+v", q)
+		}
+		unknown := parseTaskSearch("priority:urgent", today, loc, true)
+		if !unknown.hasText() || len(unknown.priorities) != 0 {
+			t.Fatalf("unknown priority should fall back to text, got %+v", unknown)
+		}
+	})
+
+	t.Run("due operator handles relative keywords and dates", func(t *testing.T) {
+		for _, tc := range []struct {
+			raw      string
+			wantArgs []any
+			wantSub  string
+		}{
+			{"due:today", []any{"2026-12-06"}, "t.due_date = ?"},
+			{"due:tomorrow", []any{"2026-12-07"}, "t.due_date = ?"},
+			{"due:overdue", []any{"2026-12-06", "2026-12-06"}, "t.due_date < ?"},
+			{"due:week", []any{"2026-12-06", "2026-12-12"}, "t.due_date >= ? AND t.due_date <= ?"},
+			{"due:none", nil, "t.due_date IS NULL"},
+			{"due:2026-12-25", []any{"2026-12-25"}, "t.due_date = ?"},
+			{"due:2026/12/25", []any{"2026-12-25"}, "t.due_date = ?"},
+		} {
+			q := parseTaskSearch(tc.raw, today, loc, true)
+			if q.hasText() || len(q.where) != 1 {
+				t.Fatalf("%s: expected 1 where predicate, got %+v", tc.raw, q)
+			}
+			if !strings.Contains(q.where[0].sql, tc.wantSub) {
+				t.Fatalf("%s: sql = %q, want substring %q", tc.raw, q.where[0].sql, tc.wantSub)
+			}
+			if len(q.where[0].args) != len(tc.wantArgs) {
+				t.Fatalf("%s: args = %v, want %v", tc.raw, q.where[0].args, tc.wantArgs)
+			}
+			for i := range tc.wantArgs {
+				if q.where[0].args[i] != tc.wantArgs[i] {
+					t.Fatalf("%s: arg[%d] = %v, want %v", tc.raw, i, q.where[0].args[i], tc.wantArgs[i])
+				}
+			}
+		}
+
+		bad := parseTaskSearch("due:someday", today, loc, true)
+		if !bad.hasText() || len(bad.where) != 0 {
+			t.Fatalf("unknown due value should fall back to text, got %+v", bad)
+		}
+	})
+
+	t.Run("before and after apply to due_date", func(t *testing.T) {
+		q := parseTaskSearch("after:2026-12-01 before:2026/12/15", today, loc, true)
+		if q.hasText() || len(q.where) != 2 {
+			t.Fatalf("expected 2 date predicates, got %+v", q)
+		}
+		if !strings.Contains(q.where[0].sql, "t.due_date >= ?") || q.where[0].args[0] != "2026-12-01" {
+			t.Fatalf("after predicate = %+v", q.where[0])
+		}
+		if !strings.Contains(q.where[1].sql, "t.due_date < ?") || q.where[1].args[0] != "2026-12-15" {
+			t.Fatalf("before predicate = %+v", q.where[1])
+		}
+	})
+
+	t.Run("is:open, is:done, is:recurring and negation", func(t *testing.T) {
+		for _, raw := range []string{"is:open", "is:done", "is:recurring", "-is:done", "-is:recurring"} {
+			q := parseTaskSearch(raw, today, loc, true)
+			if q.hasText() || len(q.where) != 1 {
+				t.Fatalf("%s: expected 1 where predicate, got %+v", raw, q)
+			}
+		}
+		unknown := parseTaskSearch("is:bogus", today, loc, true)
+		if !unknown.hasText() || len(unknown.where) != 0 {
+			t.Fatalf("unknown is: value should fall back to text, got %+v", unknown)
+		}
+	})
+
+	t.Run("in:archive and in:trash control default scope", func(t *testing.T) {
+		def := parseTaskSearch("plumber", today, loc, true)
+		conds := def.conditions("ws01")
+		if len(conds) != 1 || !strings.Contains(conds[0].sql, "t.archived_at IS NULL AND t.deleted_at IS NULL") {
+			t.Fatalf("default scope = %+v", conds)
+		}
+
+		arch := parseTaskSearch("in:archive", today, loc, true)
+		if arch.empty() {
+			t.Fatal("in:archive should not be empty")
+		}
+		archConds := arch.conditions("ws01")
+		if len(archConds) != 1 || !strings.Contains(archConds[0].sql, "t.archived_at IS NOT NULL AND t.deleted_at IS NULL") {
+			t.Fatalf("in:archive scope = %+v", archConds)
+		}
+
+		trash := parseTaskSearch("in:trash", today, loc, true)
+		trashConds := trash.conditions("ws01")
+		if len(trashConds) != 1 || !strings.Contains(trashConds[0].sql, "t.deleted_at IS NOT NULL") {
+			t.Fatalf("in:trash scope = %+v", trashConds)
+		}
+
+		both := parseTaskSearch("in:archive in:trash", today, loc, true)
+		bothConds := both.conditions("ws01")
+		if len(bothConds) != 1 || !strings.Contains(bothConds[0].sql, " OR ") {
+			t.Fatalf("in:archive in:trash should OR scopes, got %+v", bothConds)
+		}
+	})
+
+	t.Run("tag operator parses normalized tag without leaking literal text", func(t *testing.T) {
+		q := parseTaskSearch("tag:#Project/Outpost -tag:archive", today, loc, false)
+		if len(q.includeTags) != 1 || q.includeTags[0] != "project/outpost" {
+			t.Fatalf("includeTags = %v, want [project/outpost]", q.includeTags)
+		}
+		if len(q.excludeTags) != 1 || q.excludeTags[0] != "archive" {
+			t.Fatalf("excludeTags = %v, want [archive]", q.excludeTags)
+		}
+		if q.hasText() {
+			t.Fatalf("tag-only query should not leak literal text terms, got %+v", q)
+		}
+	})
+}
+
+func TestTaskDescriptionPlainText(t *testing.T) {
+	t.Parallel()
+	md := "# Boiler Notes\n\nCheck **pressure** with @Dana and #home.\nSee [[Trip Plan|Itinerary]] and [[T-12]].\n\n- Valve A\n- Valve B\n\n<script>alert(1)</script>"
+	got := taskDescriptionPlainText(md)
+	for _, want := range []string{"Boiler Notes", "pressure", "@Dana", "#home", "Itinerary", "T-12", "Valve A", "Valve B"} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("plain text %q missing %q", got, want)
+		}
+	}
+	for _, unwanted := range []string{"**", "[[", "]]", "<script>", "alert(1)"} {
+		if strings.Contains(got, unwanted) {
+			t.Fatalf("plain text %q should not contain %q", got, unwanted)
+		}
+	}
+}
