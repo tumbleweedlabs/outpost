@@ -1,6 +1,6 @@
 # Outpost
 
-Self-hostable personal workspace and productivity suite unifying Email, Drive, Notes, Calendar, and Contacts.
+Self-hostable personal workspace and productivity suite unifying Email, Drive, Notes, Calendar, Contacts, and Tasks.
 
 ## Language
 
@@ -21,11 +21,11 @@ A User with administrative privileges over an Instance.
 _Avoid_: Superuser, operator, owner
 
 **Workspace**:
-A User's private area on an Instance containing their Email, Drive, Notes, Calendars, and Contacts.
+A User's private area on an Instance containing their Email, Drive, Notes, Calendars, Contacts, and Tasks.
 _Avoid_: Space, home, profile
 
 **Pillar**:
-One of the five core areas of a Workspace: Email, Drive, Notes, Calendar, and Contacts.
+One of the six core areas of a Workspace: Email, Drive, Notes, Calendar, Contacts, and Tasks.
 _Avoid_: Tool, module, app
 
 **Navigation Rail**:
@@ -94,6 +94,38 @@ _Avoid_: Merge conflict, sync error, duplicate copy
 **Contact Group**:
 A named set of contacts scoped to a single Address Book, stored natively as a separate group vCard locally or mapped to the upstream provider's native group model on a Sync Connection.
 _Avoid_: Label, tag, distribution list
+
+**Board**:
+A User's single Workspace-wide Kanban workspace in the Tasks Pillar, organized into Columns and viewable as either Kanban columns or a flat list.
+_Avoid_: Project board, kanban list, task bucket
+
+**Column**:
+A named workflow stage on a Board, including a built-in Inbox column for uncategorized captures, customizable active stages, and a Done column synced with Task completion.
+_Avoid_: Lane, swimlane, status bucket
+
+**Task**:
+A unit of personal work in a User's Workspace carrying a permanent sequential `T-` ID (such as `T-01`), workflow Column, optional due and start dates, recurrence, priority, Tags, Waiting On blockers, and non-destructive links to Workspace items.
+_Avoid_: Ticket, issue, to-do item
+
+**Card**:
+The visual representation of a top-level Task on a Board — compact on the board surface, expanding into the full Task detail view on click or when double-clicking a Subtask.
+_Avoid_: Tile, note card, task wrapper
+
+**Subtask**:
+A Task nested one level beneath a parent Task, shown as a single checkbox line inside its parent Card and opening a full Card editor on double-click, with its own `T-` ID, Workspace links, and Waiting On dependencies.
+_Avoid_: Checklist item, child card, sub-item
+
+**Task List**:
+The persistent workspace-wide floating pop-up that can be dragged across Pillars, minimized to a slim bar, or hidden, for quick-adding and working through Tasks from anywhere in Outpost.
+_Avoid_: Quick tasks, task drawer, mini board
+
+**Tag**:
+A canonical `#tag` label shared across a Workspace's Notes and Tasks and auto-completed everywhere to prevent near-duplicates.
+_Avoid_: Category, badge, keyword
+
+**Waiting On**:
+A blocker recorded on a Task or Subtask — either a live dependency on another Task or Subtask that clears automatically on completion, a Contact (`@`), a Tag (`#`), or plain text.
+_Avoid_: Blocker note, dependency tag, hold reason
 
 **Spec Branch**:
 The shared git branch (`spec/<issue>-<slug>`) that every ticket of one spec is merged into as it finishes, and that lands on `master` as a single PR. The spec issue names it on its `Branch:` line.
