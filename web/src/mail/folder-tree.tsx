@@ -96,11 +96,12 @@ function ancestorIDs(folders: MailFolder[], id: string | undefined): Set<string>
   return out;
 }
 
-/** New folder, Rename, Delete and dropping messages, for one account's tree. */
+/** New folder, Rename, Delete, Empty Trash/Spam and dropping messages, for one account's tree. */
 export interface FolderTreeManage {
   onNewFolder: (parent?: MailFolder) => void;
   onRename: (folder: MailFolder) => void;
   onDelete: (folder: MailFolder) => void;
+  onEmpty: (folder: MailFolder) => void;
   /** The account of the messages being dragged, or null when nothing is. */
   dragAccountID: string | null;
   /** The folder the listed messages are in, which does not take them back. */
@@ -117,12 +118,14 @@ export interface FolderTreeManage {
 export interface MailFolderMenuTarget {
   folder: MailFolder;
   protected: boolean;
+  canEmpty: boolean;
   checkedCount: number;
   takesChecked: boolean;
   onMoveChecked: () => void;
   onNewFolderInside: () => void;
   onRename: () => void;
   onDelete: () => void;
+  onEmpty: () => void;
 }
 
 /**
@@ -158,6 +161,16 @@ export const mailFolderMenuActions = defineContextMenuActions<MailFolderMenuTarg
     separatorBefore: true,
     visible: ({ target }) => !target.protected,
     onSelect: ({ target }) => target.onDelete(),
+  },
+  {
+    id: 'empty',
+    label: ({ target }) => (target.folder.role === 'spam' ? 'Empty Spam' : 'Empty Trash'),
+    scope: 'any',
+    tone: 'danger',
+    separatorBefore: true,
+    visible: ({ target }) => target.canEmpty,
+    disabled: ({ target }) => target.folder.total_count === 0,
+    onSelect: ({ target }) => target.onEmpty(),
   },
 ]);
 
@@ -274,6 +287,7 @@ export function MailFolderTree({
     return {
       folder,
       protected: folderIsProtected(folder, folders),
+      canEmpty: folder.selectable && (folder.role === 'trash' || folder.role === 'spam'),
       checkedCount: manage?.checkedCount ?? 0,
       takesChecked,
       onMoveChecked: () => manage?.onMoveChecked(folder),
@@ -288,6 +302,10 @@ export function MailFolderTree({
       onDelete: () => {
         skipFinalFocus();
         manage?.onDelete(folder);
+      },
+      onEmpty: () => {
+        skipFinalFocus();
+        manage?.onEmpty(folder);
       },
     };
   }

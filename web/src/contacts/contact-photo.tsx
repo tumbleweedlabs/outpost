@@ -16,7 +16,7 @@ export function ContactAvatar({ src, size, label, initials, style }: {
     <span className="contact-avatar" data-initials={!photo && initials ? '' : undefined}
       style={{ ...style, inlineSize: size, blockSize: size, fontSize: size * .4 }}>
       {photo
-        ? <img key={src} src={src} alt={label ?? ''} width={size} height={size} onError={() => setFailed(src)} />
+        ? <img key={src} src={src} alt={label ?? ''} width={size} height={size} draggable={false} onError={() => setFailed(src)} />
         : initials ? <span aria-hidden="true">{initials}</span> : <UserRound size={size / 2} aria-hidden="true" />}
     </span>
   );

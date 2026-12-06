@@ -31,6 +31,10 @@ const (
 
 	moveJobMaxAttempts = 10
 	flagJobMaxAttempts = 20
+	// deleteUIDBatchSize bounds how many UIDs one UID SEARCH / STORE / EXPUNGE
+	// command carries so emptying a large Trash or Spam folder never exceeds
+	// server command-line limits.
+	deleteUIDBatchSize = 500
 	// triageSpareAttempts are attempts a triage job keeps beyond its last real
 	// try. The job manager fails a job whose last attempt was cut off (a
 	// restart, a lost lease) without running its handler again, so without
@@ -1071,7 +1075,7 @@ func (s *Service) runDeleteMessagesJob(ctx context.Context, rc jobs.RunContext) 
 	if err := json.Unmarshal(rc.Job.Payload, &p); err != nil || p.AccountID == "" || p.FolderID == "" || len(p.Items) == 0 {
 		return jobs.Permanent(errors.New("invalid delete job payload"))
 	}
-	err := s.deleteMessages(ctx, rc.Job.WorkspaceID, p)
+	err := s.deleteMessages(ctx, rc.Job.WorkspaceID, p, rc.CompleteTx)
 	if err != nil && finalTriageAttempt(rc.Job) {
 		// The delete never reached the server: reset the folder's sync point so
 		// sync restores any message the server still holds.
@@ -1082,7 +1086,12 @@ func (s *Service) runDeleteMessagesJob(ctx context.Context, rc jobs.RunContext) 
 	return giveUp(rc.Job, err)
 }
 
-func (s *Service) deleteMessages(ctx context.Context, ws string, p deleteJobPayload) error {
+func (s *Service) deleteMessages(
+	ctx context.Context,
+	ws string,
+	p deleteJobPayload,
+	complete func(context.Context, *sqlcgen.Queries, json.RawMessage) error,
+) error {
 	f, err := s.store.Queries().GetMailFolder(ctx, sqlcgen.GetMailFolderParams{WorkspaceID: ws, ID: p.FolderID})
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil
@@ -1103,6 +1112,19 @@ func (s *Service) deleteMessages(ctx context.Context, ws string, p deleteJobPayl
 	defer closeFn()
 	c := sess.client
 
+	// Re-read the folder once the command slot is held in case its role or
+	// name changed while this waited.
+	f, err = s.store.Queries().GetMailFolder(ctx, sqlcgen.GetMailFolderParams{WorkspaceID: ws, ID: p.FolderID})
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if !hiddenRole(f.Role) {
+		return s.reconcileFolders(ctx, ws, p.AccountID, []string{p.FolderID})
+	}
+
 	sel, err := c.Select(f.ImapName, nil).Wait()
 	if err != nil {
 		return fmt.Errorf("select %s: %w", f.ImapName, err)
@@ -1116,23 +1138,134 @@ func (s *Service) deleteMessages(ctx context.Context, ws string, p deleteJobPayl
 	for i, it := range p.Items {
 		uids[i] = imap.UID(it.UID)
 	}
-	present, err := presentUIDs(c, uids)
+	for start := 0; start < len(uids); start += deleteUIDBatchSize {
+		chunk := uids[start:min(start+deleteUIDBatchSize, len(uids))]
+		present, err := presentUIDs(c, chunk)
+		if err != nil {
+			return err
+		}
+		var set imap.UIDSet
+		for _, uid := range chunk {
+			if present[uid] {
+				set.AddNum(uid)
+			}
+		}
+		if len(set) == 0 {
+			continue
+		}
+		if err := markDeleted(c, set); err != nil {
+			return err
+		}
+		if err := expungeOwn(c, set); err != nil {
+			return err
+		}
+	}
+	return s.settleDelete(ctx, ws, p, complete)
+}
+
+// settleDelete removes any local rows from the delete snapshot that a sync may
+// have re-imported while the job waited or retried, refreshes folder counts so
+// they match what remains, and completes the job in the same transaction.
+func (s *Service) settleDelete(
+	ctx context.Context,
+	ws string,
+	p deleteJobPayload,
+	complete func(context.Context, *sqlcgen.Queries, json.RawMessage) error,
+) error {
+	nowStr := db.FormatTime(s.clock.Now().UTC())
+	touched := map[string]map[string]bool{p.AccountID: {p.FolderID: true}}
+	var (
+		last    wsync.Change
+		changed bool
+	)
+	err := s.store.WriteTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
+		last = wsync.Change{}
+		changed = false
+		before, err := q.GetMailFolder(ctx, sqlcgen.GetMailFolderParams{WorkspaceID: ws, ID: p.FolderID})
+		if errors.Is(err, sql.ErrNoRows) {
+			if complete != nil {
+				return complete(ctx, q, nil)
+			}
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		removed := false
+		for _, it := range p.Items {
+			mid, err := q.GetMailMessageIDAt(ctx, sqlcgen.GetMailMessageIDAtParams{
+				WorkspaceID: ws,
+				FolderID:    p.FolderID,
+				Uidvalidity: p.UIDValidity,
+				Uid:         it.UID,
+			})
+			if errors.Is(err, sql.ErrNoRows) {
+				continue
+			}
+			if err != nil {
+				return err
+			}
+			if err := q.DeleteMailMessageByID(ctx, sqlcgen.DeleteMailMessageByIDParams{
+				WorkspaceID: ws,
+				ID:          mid,
+			}); err != nil {
+				return err
+			}
+			ch, err := wsync.AppendChangeTx(ctx, q, s.clock, wsync.AppendInput{
+				WorkspaceID:  ws,
+				Pillar:       "mail",
+				ResourceType: "mail_message",
+				ResourceID:   mid,
+				ParentID:     p.FolderID,
+				Op:           wsync.OpDelete,
+			})
+			if err != nil {
+				return err
+			}
+			last = ch
+			removed = true
+		}
+		if err := q.RefreshMailFolderCounts(ctx, sqlcgen.RefreshMailFolderCountsParams{
+			UpdatedAt:   nowStr,
+			WorkspaceID: ws,
+			ID:          p.FolderID,
+		}); err != nil {
+			return err
+		}
+		after, err := q.GetMailFolder(ctx, sqlcgen.GetMailFolderParams{WorkspaceID: ws, ID: p.FolderID})
+		if err != nil {
+			return err
+		}
+		if removed || after.TotalCount != before.TotalCount || after.UnreadCount != before.UnreadCount {
+			ch, err := wsync.AppendChangeTx(ctx, q, s.clock, wsync.AppendInput{
+				WorkspaceID:  ws,
+				Pillar:       "mail",
+				ResourceType: "mail_folder",
+				ResourceID:   p.FolderID,
+				ParentID:     p.AccountID,
+				Op:           wsync.OpUpsert,
+			})
+			if err != nil {
+				return err
+			}
+			last = ch
+			changed = true
+		}
+		if complete != nil {
+			return complete(ctx, q, nil)
+		}
+		return nil
+	})
 	if err != nil {
 		return err
 	}
-	var set imap.UIDSet
-	for _, uid := range uids {
-		if present[uid] {
-			set.AddNum(uid)
-		}
+	if changed {
+		s.publishTouchedCounts(ctx, ws, touched)
 	}
-	if len(set) == 0 {
-		return nil
+	if last.Seq != 0 && s.syncSvc != nil {
+		s.syncSvc.NotifyChange(last)
 	}
-	if err := markDeleted(c, set); err != nil {
-		return err
-	}
-	return expungeOwn(c, set)
+	return nil
 }
 
 // reconcileFolders clears the named folders' sync checkpoints and queues an
