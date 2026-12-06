@@ -2,6 +2,7 @@ package webpush
 
 import (
 	"bytes"
+	"context"
 	"crypto/aes"
 	"crypto/cipher"
 	"crypto/ecdh"
@@ -343,5 +344,31 @@ func TestNotifyNewMailValidationAndGuards(t *testing.T) {
 	// Non-message IDs are rejected before hitting the DB.
 	if _, err := enabled.NotifyNewMail(t.Context(), "wks_1", []string{id.MustNew(id.PrefixEvent)}); !errors.Is(err, ErrInvalidPayload) {
 		t.Fatalf("invalid ID NotifyNewMail err = %v, want ErrInvalidPayload", err)
+	}
+}
+
+func TestPollCalendarRemindersGuards(t *testing.T) {
+	t.Parallel()
+
+	// Disabled service returns (0, nil) without touching store.
+	disabled := &Service{
+		cfgFn: func() *config.Config { return &config.Config{WebPushEnabled: false} },
+		jobs:  &jobs.Manager{},
+		calendarPrefsFn: func(_ context.Context, _ string) (CalendarReminderPreferences, error) {
+			t.Fatal("calendarPrefsFn should not be called when disabled")
+			return CalendarReminderPreferences{}, nil
+		},
+	}
+	if n, err := disabled.PollCalendarReminders(t.Context()); err != nil || n != 0 {
+		t.Fatalf("disabled PollCalendarReminders = (%d, %v), want (0, nil)", n, err)
+	}
+
+	// Nil calendarPrefsFn returns (0, nil) without touching store.
+	noPrefs := &Service{
+		cfgFn: func() *config.Config { return &config.Config{WebPushEnabled: true} },
+		jobs:  &jobs.Manager{},
+	}
+	if n, err := noPrefs.PollCalendarReminders(t.Context()); err != nil || n != 0 {
+		t.Fatalf("nil prefs PollCalendarReminders = (%d, %v), want (0, nil)", n, err)
 	}
 }
