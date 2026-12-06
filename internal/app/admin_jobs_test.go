@@ -22,9 +22,10 @@ import (
 )
 
 const (
-	adminJobsAPIPath       = "/api/v1/admin/jobs"
-	adminJobQueuesAPIPath  = "/api/v1/admin/jobs/queues"
-	adminAuditLogAPIPath   = "/api/v1/admin/audit-log"
+	adminJobsAPIPath            = "/api/v1/admin/jobs"
+	adminJobQueuesAPIPath       = "/api/v1/admin/jobs/queues"
+	adminJobClearFailedAPIPath  = "/api/v1/admin/jobs/clear-failed"
+	adminAuditLogAPIPath        = "/api/v1/admin/audit-log"
 )
 
 func init() {
@@ -62,6 +63,7 @@ func init() {
 			fmt.Sprintf("uid search %s: i/o timeout", f.markers.MailSubject),
 			fmt.Sprintf("select %s: EOF", f.markers.MailAccountName),
 		}
+		var failedJobIDs []string
 		for _, rawErr := range rawErrors {
 			failedJob, err := f.ti.Jobs.Enqueue(t.Context(), jobs.EnqueueInput{
 				WorkspaceID: f.alice.WorkspaceID,
@@ -80,6 +82,7 @@ func init() {
 			); err != nil {
 				t.Fatalf("seed failed marker job: %v", err)
 			}
+			failedJobIDs = append(failedJobIDs, failedJob.ID)
 		}
 
 		// Subscribe to Admin stream, enqueue and cancel a queued job with
@@ -126,6 +129,48 @@ func init() {
 				break
 			}
 		}
+
+		// Clear one marker failed job and then clear all remaining failed marker
+		// jobs, scanning both HTTP responses and their streamed job.updated frames.
+		clearOneResp, clearOneBody := doJSONReq(
+			t, f.ti, http.MethodPost,
+			adminJobsAPIPath+"/"+failedJobIDs[0]+"/clear",
+			nil, f.adminCookie, sameOriginHeaders(f.ti),
+		)
+		assertAccountStatus(t, clearOneResp, clearOneBody, http.StatusOK, "")
+		out.Write(clearOneBody)
+		out.WriteByte('\n')
+		for {
+			ev, err := readAdminSSEEvent(reader)
+			if err != nil {
+				t.Fatalf("read admin stream for clear-one privacy check: %v", err)
+			}
+			out.WriteString(ev.Raw)
+			if ev.Event == adminstream.EventJobUpdated && strings.Contains(ev.Data, failedJobIDs[0]) && strings.Contains(ev.Data, `"cleared_at"`) {
+				break
+			}
+		}
+
+		clearAllResp, clearAllBody := doJSONReq(
+			t, f.ti, http.MethodPost,
+			adminJobClearFailedAPIPath,
+			nil, f.adminCookie, sameOriginHeaders(f.ti),
+		)
+		assertAccountStatus(t, clearAllResp, clearAllBody, http.StatusOK, "")
+		out.Write(clearAllBody)
+		out.WriteByte('\n')
+		for {
+			ev, err := readAdminSSEEvent(reader)
+			if err != nil {
+				t.Fatalf("read admin stream for clear-all privacy check: %v", err)
+			}
+			out.WriteString(ev.Raw)
+			if ev.Event == adminstream.EventJobUpdated && strings.Contains(ev.Data, `"cleared_all_failed":true`) {
+				break
+			}
+		}
+		out.Write(f.getAdmin(t, adminJobsAPIPath))
+		out.WriteByte('\n')
 		return out.Bytes()
 	})
 }
@@ -476,4 +521,393 @@ func TestAdminJobsKeysetPaginationAndValidation(t *testing.T) {
 		resp, body := doJSONReq(t, f.ti, http.MethodGet, adminJobsAPIPath+tc.query, nil, f.adminCookie, nil)
 		assertAccountStatus(t, resp, body, http.StatusUnprocessableEntity, tc.wantCode)
 	}
+}
+
+func waitForAdminJobStatuses(t *testing.T, br *bufio.Reader, want map[string]string) {
+	t.Helper()
+	remaining := make(map[string]string, len(want))
+	for id, status := range want {
+		remaining[id] = status
+	}
+	for len(remaining) > 0 {
+		ev, err := readAdminSSEEvent(br)
+		if err != nil {
+			t.Fatalf("waiting for job.updated (%v): %v", remaining, err)
+		}
+		if ev.Event != adminstream.EventJobUpdated {
+			continue
+		}
+		var payload httpapi.AdminJobUpdatedEvent
+		if err := json.Unmarshal([]byte(ev.Data), &payload); err != nil {
+			t.Fatalf("decode job.updated %q: %v", ev.Data, err)
+		}
+		if wantStatus, ok := remaining[payload.Job.ID]; ok && payload.Job.Status == wantStatus {
+			delete(remaining, payload.Job.ID)
+		}
+	}
+}
+
+func waitForAdminJobClearedEvent(t *testing.T, br *bufio.Reader, jobID string) httpapi.AdminJobUpdatedEvent {
+	t.Helper()
+	for {
+		ev, err := readAdminSSEEvent(br)
+		if err != nil {
+			t.Fatalf("waiting for job.updated cleared (%s): %v", jobID, err)
+		}
+		if ev.Event != adminstream.EventJobUpdated {
+			continue
+		}
+		var payload httpapi.AdminJobUpdatedEvent
+		if err := json.Unmarshal([]byte(ev.Data), &payload); err != nil {
+			t.Fatalf("decode job.updated %q: %v", ev.Data, err)
+		}
+		if !payload.ClearedAllFailed && payload.Job.ID == jobID && payload.Job.ClearedAt != nil {
+			return payload
+		}
+	}
+}
+
+func waitForAdminJobsBulkClearedEvent(t *testing.T, br *bufio.Reader) httpapi.AdminJobUpdatedEvent {
+	t.Helper()
+	for {
+		ev, err := readAdminSSEEvent(br)
+		if err != nil {
+			t.Fatalf("waiting for job.updated bulk clear: %v", err)
+		}
+		if ev.Event != adminstream.EventJobUpdated {
+			continue
+		}
+		var payload httpapi.AdminJobUpdatedEvent
+		if err := json.Unmarshal([]byte(ev.Data), &payload); err != nil {
+			t.Fatalf("decode job.updated %q: %v", ev.Data, err)
+		}
+		if payload.ClearedAllFailed {
+			return payload
+		}
+	}
+}
+
+func TestAdminJobsClearAndRetryRefusal(t *testing.T) {
+	t.Parallel()
+
+	var runCount atomic.Int32
+	f := newIsolationFixture(t, testutil.WithJobRegistrar(func(m *jobs.Manager) error {
+		if err := m.Register("test.admin_clear_io", jobs.PoolIO, func(_ context.Context, _ jobs.RunContext) error {
+			runCount.Add(1)
+			return jobs.Permanent(errors.New("dial tcp: lookup imap.clear-secret.invalid: connection refused"))
+		}); err != nil {
+			return err
+		}
+		return m.Register("test.admin_clear_maint", jobs.PoolMaintenance, func(_ context.Context, _ jobs.RunContext) error {
+			runCount.Add(1)
+			return jobs.Permanent(errors.New("maintenance clear failure"))
+		})
+	}))
+
+	// Open two independent Admin SSE streams (two open Admin pages) and Bob's
+	// per-User SSE stream.
+	stream1Ctx, cancel1 := context.WithCancel(t.Context())
+	defer cancel1()
+	resp1, reader1 := openSSEWithCookie(t, f.ti, stream1Ctx, adminEventsPath, f.adminCookie)
+	defer resp1.Body.Close()
+
+	stream2Ctx, cancel2 := context.WithCancel(t.Context())
+	defer cancel2()
+	resp2, reader2 := openSSEWithCookie(t, f.ti, stream2Ctx, adminEventsPath, f.adminCookie)
+	defer resp2.Body.Close()
+
+	bobCtx, cancelBob := context.WithCancel(t.Context())
+	defer cancelBob()
+	bobResp, bobReader := openSSEWithCookie(t, f.ti, bobCtx, "/api/v1/events", f.bobCookie)
+	defer bobResp.Body.Close()
+
+	// Enqueue 3 jobs that fail permanently across both queues, plus 1 future queued job.
+	fail1, err := f.ti.Jobs.Enqueue(t.Context(), jobs.EnqueueInput{
+		WorkspaceID: f.alice.WorkspaceID,
+		Pool:        jobs.PoolIO,
+		Kind:        "test.admin_clear_io",
+		Payload:     json.RawMessage(`{"secret":"clear-payload-secret"}`),
+		MaxAttempts: 1,
+	})
+	if err != nil {
+		t.Fatalf("Enqueue fail1: %v", err)
+	}
+	fail2, err := f.ti.Jobs.Enqueue(t.Context(), jobs.EnqueueInput{
+		Pool:        jobs.PoolIO,
+		Kind:        "test.admin_clear_io",
+		MaxAttempts: 1,
+	})
+	if err != nil {
+		t.Fatalf("Enqueue fail2: %v", err)
+	}
+	fail3, err := f.ti.Jobs.Enqueue(t.Context(), jobs.EnqueueInput{
+		Pool:        jobs.PoolMaintenance,
+		Kind:        "test.admin_clear_maint",
+		MaxAttempts: 1,
+	})
+	if err != nil {
+		t.Fatalf("Enqueue fail3: %v", err)
+	}
+	queuedJob, err := f.ti.Jobs.Enqueue(t.Context(), jobs.EnqueueInput{
+		Pool:  jobs.PoolMaintenance,
+		Kind:  "test.admin_clear_maint",
+		RunAt: f.ti.Clock.Now().Add(time.Hour),
+	})
+	if err != nil {
+		t.Fatalf("Enqueue queuedJob: %v", err)
+	}
+
+	// Wait until all 3 failing jobs reach failed on both Admin streams (in any order,
+	// since io and maintenance pools execute concurrently).
+	wantFailed := map[string]string{
+		fail1.ID: "failed",
+		fail2.ID: "failed",
+		fail3.ID: "failed",
+	}
+	waitForAdminJobStatuses(t, reader1, wantFailed)
+	waitForAdminJobStatuses(t, reader2, wantFailed)
+
+	findQueue := func(queues []httpapi.AdminJobQueueCounts, name string) httpapi.AdminJobQueueCounts {
+		t.Helper()
+		for _, q := range queues {
+			if q.Queue == name {
+				return q
+			}
+		}
+		t.Fatalf("queue %q not found in %+v", name, queues)
+		return httpapi.AdminJobQueueCounts{}
+	}
+
+	// Non-Admin and unauthenticated callers are rejected on both Clear endpoints.
+	for _, path := range []string{adminJobsAPIPath + "/" + fail1.ID + "/clear", adminJobClearFailedAPIPath} {
+		resp, body := doJSONReq(t, f.ti, http.MethodPost, path, nil, nil, sameOriginHeaders(f.ti))
+		assertAccountStatus(t, resp, body, http.StatusUnauthorized, "unauthenticated")
+
+		resp, body = doJSONReq(t, f.ti, http.MethodPost, path, nil, f.bobCookie, sameOriginHeaders(f.ti))
+		assertAccountStatus(t, resp, body, http.StatusForbidden, "admin_required")
+	}
+
+	// Clearing a non-failed job returns 409; unknown job returns 404.
+	resp, body := doJSONReq(t, f.ti, http.MethodPost, adminJobsAPIPath+"/"+queuedJob.ID+"/clear", nil, f.adminCookie, sameOriginHeaders(f.ti))
+	assertAccountStatus(t, resp, body, http.StatusConflict, "job_not_clearable")
+
+	resp, body = doJSONReq(t, f.ti, http.MethodPost, adminJobsAPIPath+"/job_00000000-0000-7000-8000-000000000000/clear", nil, f.adminCookie, sameOriginHeaders(f.ti))
+	assertAccountStatus(t, resp, body, http.StatusNotFound, "not_found")
+
+	// 1. Clear one failed job (fail1).
+	resp, body = doJSONReq(t, f.ti, http.MethodPost, adminJobsAPIPath+"/"+fail1.ID+"/clear", nil, f.adminCookie, sameOriginHeaders(f.ti))
+	assertAccountStatus(t, resp, body, http.StatusOK, "")
+	if cc := resp.Header.Get("Cache-Control"); cc != "no-store" {
+		t.Fatalf("clear Cache-Control = %q, want no-store", cc)
+	}
+	for _, secret := range []string{"clear-payload-secret", "imap.clear-secret.invalid"} {
+		if strings.Contains(string(body), secret) {
+			t.Fatalf("clear response leaked %q: %s", secret, body)
+		}
+	}
+	cleared1 := decodeIsolation[httpapi.AdminJob](t, body)
+	if cleared1.ID != fail1.ID || cleared1.Status != "failed" || cleared1.ClearedAt == nil {
+		t.Fatalf("unexpected clear response: %+v", cleared1)
+	}
+
+	// Both open Admin streams receive the single-job clear update with decremented io failed count.
+	for i, r := range []*bufio.Reader{reader1, reader2} {
+		ev := waitForAdminJobClearedEvent(t, r, fail1.ID)
+		if ioQ := findQueue(ev.Queues, "io"); ioQ.Failed != 1 {
+			t.Fatalf("stream %d io.Failed after clear one = %d, want 1", i+1, ioQ.Failed)
+		}
+		if maintQ := findQueue(ev.Queues, "maintenance"); maintQ.Failed != 1 {
+			t.Fatalf("stream %d maintenance.Failed after clear one = %d, want 1", i+1, maintQ.Failed)
+		}
+	}
+
+	// Failed view and counts no longer include fail1; All states view still includes it with cleared_at.
+	resp, body = doJSONReq(t, f.ti, http.MethodGet, adminJobsAPIPath+"?status=failed", nil, f.adminCookie, nil)
+	assertAccountStatus(t, resp, body, http.StatusOK, "")
+	failedPage := decodeIsolation[httpapi.AdminJobsPage](t, body)
+	if len(failedPage.Items) != 2 {
+		t.Fatalf("failed list len = %d, want 2 (%+v)", len(failedPage.Items), failedPage.Items)
+	}
+	for _, item := range failedPage.Items {
+		if item.ID == fail1.ID {
+			t.Fatalf("cleared job %s still in failed list", fail1.ID)
+		}
+	}
+	if ioQ := findQueue(failedPage.Queues, "io"); ioQ.Failed != 1 {
+		t.Fatalf("io.Failed = %d, want 1", ioQ.Failed)
+	}
+
+	resp, body = doJSONReq(t, f.ti, http.MethodGet, adminJobsAPIPath, nil, f.adminCookie, nil)
+	assertAccountStatus(t, resp, body, http.StatusOK, "")
+	allPage := decodeIsolation[httpapi.AdminJobsPage](t, body)
+	foundInAll := false
+	for _, item := range allPage.Items {
+		if item.ID == fail1.ID {
+			foundInAll = true
+			if item.ClearedAt == nil {
+				t.Fatalf("fail1 in All list missing cleared_at: %+v", item)
+			}
+		}
+	}
+	if !foundInAll {
+		t.Fatalf("fail1 missing from All list")
+	}
+
+	// Clearing fail1 a second time returns 409, and retrying fail1 is refused with 409.
+	resp, body = doJSONReq(t, f.ti, http.MethodPost, adminJobsAPIPath+"/"+fail1.ID+"/clear", nil, f.adminCookie, sameOriginHeaders(f.ti))
+	assertAccountStatus(t, resp, body, http.StatusConflict, "job_not_clearable")
+
+	retryHeaders := sameOriginHeaders(f.ti)
+	retryHeaders["Idempotency-Key"] = uuid.NewString()
+	resp, body = doJSONReq(t, f.ti, http.MethodPost, adminJobsAPIPath+"/"+fail1.ID+"/retry", nil, f.adminCookie, retryHeaders)
+	assertAccountStatus(t, resp, body, http.StatusConflict, "job_not_retryable")
+
+	// 2. Clear all remaining failed jobs (fail2 and fail3).
+	resp, body = doJSONReq(t, f.ti, http.MethodPost, adminJobClearFailedAPIPath, nil, f.adminCookie, sameOriginHeaders(f.ti))
+	assertAccountStatus(t, resp, body, http.StatusOK, "")
+	if cc := resp.Header.Get("Cache-Control"); cc != "no-store" {
+		t.Fatalf("clear-failed Cache-Control = %q, want no-store", cc)
+	}
+	clearAllResp := decodeIsolation[httpapi.AdminClearFailedJobsResponse](t, body)
+	if clearAllResp.ClearedCount != 2 || clearAllResp.ClearedAt == nil {
+		t.Fatalf("clear-failed = %+v, want cleared_count=2 and non-nil cleared_at", clearAllResp)
+	}
+	if ioQ := findQueue(clearAllResp.Queues, "io"); ioQ.Failed != 0 {
+		t.Fatalf("clear-failed io.Failed = %d, want 0", ioQ.Failed)
+	}
+	if maintQ := findQueue(clearAllResp.Queues, "maintenance"); maintQ.Failed != 0 {
+		t.Fatalf("clear-failed maintenance.Failed = %d, want 0", maintQ.Failed)
+	}
+
+	// Both open Admin streams receive the bulk clear event with zero failed counts.
+	for i, r := range []*bufio.Reader{reader1, reader2} {
+		ev := waitForAdminJobsBulkClearedEvent(t, r)
+		if ev.ClearedCount != 2 || ev.ClearedAt == nil {
+			t.Fatalf("stream %d unexpected bulk clear event: %+v", i+1, ev)
+		}
+		if ioQ := findQueue(ev.Queues, "io"); ioQ.Failed != 0 {
+			t.Fatalf("stream %d io.Failed after bulk clear = %d, want 0", i+1, ioQ.Failed)
+		}
+		if maintQ := findQueue(ev.Queues, "maintenance"); maintQ.Failed != 0 {
+			t.Fatalf("stream %d maintenance.Failed after bulk clear = %d, want 0", i+1, maintQ.Failed)
+		}
+	}
+
+	// Failed list is now empty, and retrying any bulk-cleared job is refused.
+	resp, body = doJSONReq(t, f.ti, http.MethodGet, adminJobsAPIPath+"?status=failed", nil, f.adminCookie, nil)
+	assertAccountStatus(t, resp, body, http.StatusOK, "")
+	if page := decodeIsolation[httpapi.AdminJobsPage](t, body); len(page.Items) != 0 {
+		t.Fatalf("failed list after clear-all = %+v, want empty", page.Items)
+	}
+	for _, clearedID := range []string{fail2.ID, fail3.ID} {
+		hdrs := sameOriginHeaders(f.ti)
+		hdrs["Idempotency-Key"] = uuid.NewString()
+		resp, body = doJSONReq(t, f.ti, http.MethodPost, adminJobsAPIPath+"/"+clearedID+"/retry", nil, f.adminCookie, hdrs)
+		assertAccountStatus(t, resp, body, http.StatusConflict, "job_not_retryable")
+	}
+	if gotRuns := runCount.Load(); gotRuns != 3 {
+		t.Fatalf("refused retries executed jobs: runCount = %d, want 3", gotRuns)
+	}
+
+	// Calling clear-failed when no failed jobs remain returns cleared_count=0 cleanly.
+	resp, body = doJSONReq(t, f.ti, http.MethodPost, adminJobClearFailedAPIPath, nil, f.adminCookie, sameOriginHeaders(f.ti))
+	assertAccountStatus(t, resp, body, http.StatusOK, "")
+	if again := decodeIsolation[httpapi.AdminClearFailedJobsResponse](t, body); again.ClearedCount != 0 || again.ClearedAt != nil {
+		t.Fatalf("second clear-failed = %+v, want cleared_count=0 and nil cleared_at", again)
+	}
+
+	// Bob's per-User SSE stream never received any Admin clear event.
+	folderResp, folderBody := doJSONReq(t, f.ti, http.MethodPost, driveItemsPath+"/folders", map[string]any{
+		"name": "bob-clear-stream-fence",
+	}, f.bobCookie, sameOriginHeaders(f.ti))
+	assertAccountStatus(t, folderResp, folderBody, http.StatusCreated, "")
+	for {
+		ev, err := readAdminSSEEvent(bobReader)
+		if err != nil {
+			t.Fatalf("read bob user stream: %v", err)
+		}
+		if ev.Event == adminstream.EventJobUpdated && (strings.Contains(ev.Data, fail1.ID) || strings.Contains(ev.Data, fail2.ID) || strings.Contains(ev.Data, fail3.ID) || strings.Contains(ev.Data, "cleared_all_failed")) {
+			t.Fatalf("per-User stream leaked Admin clear event: %+v", ev)
+		}
+		if ev.Event == "item.changed" {
+			break
+		}
+	}
+
+	// Verify audit entries: one admin.job_cleared for fail1, one admin.jobs_cleared with cleared_count=2.
+	resp, body = doJSONReq(t, f.ti, http.MethodGet, adminAuditLogAPIPath+"?action=admin.job_cleared", nil, f.adminCookie, nil)
+	assertAccountStatus(t, resp, body, http.StatusOK, "")
+	clearedAudit := decodeIsolation[httpapi.AdminAuditLogPage](t, body)
+	if len(clearedAudit.Items) != 1 || clearedAudit.Items[0].TargetID == nil || *clearedAudit.Items[0].TargetID != fail1.ID {
+		t.Fatalf("admin.job_cleared audit = %+v, want 1 entry targeting %s", clearedAudit.Items, fail1.ID)
+	}
+
+	resp, body = doJSONReq(t, f.ti, http.MethodGet, adminAuditLogAPIPath+"?action=admin.jobs_cleared", nil, f.adminCookie, nil)
+	assertAccountStatus(t, resp, body, http.StatusOK, "")
+	bulkAudit := decodeIsolation[httpapi.AdminAuditLogPage](t, body)
+	if len(bulkAudit.Items) != 1 {
+		t.Fatalf("admin.jobs_cleared audit count = %d, want 1 (%+v)", len(bulkAudit.Items), bulkAudit.Items)
+	}
+	var bulkMeta map[string]any
+	if err := json.Unmarshal(bulkAudit.Items[0].Metadata, &bulkMeta); err != nil {
+		t.Fatalf("decode bulk clear audit metadata: %v", err)
+	}
+	if bulkMeta["cleared_count"] != float64(2) {
+		t.Fatalf("bulk clear audit cleared_count = %v, want 2", bulkMeta["cleared_count"])
+	}
+}
+
+func TestAdminJobsClearedAtUpgradeExistingInstance(t *testing.T) {
+	t.Parallel()
+
+	dataDir := t.TempDir()
+	older := testutil.NewTestInstance(
+		t,
+		testutil.WithDataDir(dataDir),
+		testutil.WithMigrationsFS(testutil.MigrationsBefore(t, "admin_jobs_cleared_at")),
+	)
+	_, adminCookie := setupAdminHTTP(t, older, "admin-upgrade@example.test", "adminup", isolationPassword)
+
+	// Seed a failed job in the pre-upgrade schema (before cleared_at exists).
+	preFailedID := "job_01950000-0000-7000-8000-000000000001"
+	nowStr := older.Clock.Now().UTC().Format("2006-01-02T15:04:05.000000Z")
+	if _, err := older.DB.Writer().ExecContext(
+		t.Context(),
+		`INSERT INTO jobs (id, workspace_id, pool, kind, payload_json, status, attempts, max_attempts, run_at, last_error, created_at, updated_at)
+		 VALUES (?, NULL, 'io', 'test.pre_upgrade_failed', '{}', 'failed', 1, 1, ?, 'pre-upgrade failure', ?, ?)`,
+		preFailedID, nowStr, nowStr, nowStr,
+	); err != nil {
+		t.Fatalf("insert pre-upgrade failed job: %v", err)
+	}
+	if err := older.Instance.Close(); err != nil {
+		t.Fatalf("close older instance: %v", err)
+	}
+
+	// Re-open with full migrations applied.
+	upgraded := testutil.NewTestInstance(t, testutil.WithDataDir(dataDir))
+
+	// Pre-upgrade failed job is visible in Failed view with nil cleared_at.
+	resp, body := doJSONReq(t, upgraded, http.MethodGet, adminJobsAPIPath+"?status=failed", nil, adminCookie, nil)
+	assertAccountStatus(t, resp, body, http.StatusOK, "")
+	page := decodeIsolation[httpapi.AdminJobsPage](t, body)
+	if len(page.Items) != 1 || page.Items[0].ID != preFailedID || page.Items[0].ClearedAt != nil {
+		t.Fatalf("upgraded failed list = %+v, want [%s] with nil cleared_at", page.Items, preFailedID)
+	}
+
+	// Clearing the pre-upgrade failed job removes it from Failed view and blocks Retry.
+	resp, body = doJSONReq(t, upgraded, http.MethodPost, adminJobsAPIPath+"/"+preFailedID+"/clear", nil, adminCookie, sameOriginHeaders(upgraded))
+	assertAccountStatus(t, resp, body, http.StatusOK, "")
+	cleared := decodeIsolation[httpapi.AdminJob](t, body)
+	if cleared.ClearedAt == nil {
+		t.Fatalf("expected non-nil cleared_at after clearing upgraded job: %+v", cleared)
+	}
+
+	resp, body = doJSONReq(t, upgraded, http.MethodGet, adminJobsAPIPath+"?status=failed", nil, adminCookie, nil)
+	assertAccountStatus(t, resp, body, http.StatusOK, "")
+	if afterPage := decodeIsolation[httpapi.AdminJobsPage](t, body); len(afterPage.Items) != 0 {
+		t.Fatalf("expected 0 failed jobs after clearing upgraded job, got %+v", afterPage.Items)
+	}
+
+	resp, body = doJSONReq(t, upgraded, http.MethodPost, adminJobsAPIPath+"/"+preFailedID+"/retry", nil, adminCookie, sameOriginHeaders(upgraded))
+	assertAccountStatus(t, resp, body, http.StatusConflict, "job_not_retryable")
 }

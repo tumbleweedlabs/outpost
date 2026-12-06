@@ -50,5 +50,28 @@ func init() {
 			adminOnly: true,
 			allowed:   http.StatusOK,
 		},
+		{http.MethodPost, "/api/v1/admin/jobs/{id}/clear"}: {
+			target: func(t *testing.T, f isolationFixture) isolationTarget {
+				job, err := f.ti.Jobs.Enqueue(t.Context(), jobs.EnqueueInput{
+					WorkspaceID: f.alice.WorkspaceID,
+					Pool:        jobs.PoolIO,
+					Kind:        "test.admin_isolation_clear",
+					RunAt:       f.ti.Clock.Now().Add(time.Hour),
+				})
+				if err != nil {
+					t.Fatalf("Enqueue clear isolation job: %v", err)
+				}
+				if _, err := f.ti.DB.Writer().ExecContext(
+					t.Context(),
+					`UPDATE jobs SET status = 'failed', attempts = 1, max_attempts = 1, last_error = 'simulated failure' WHERE id = ?`,
+					job.ID,
+				); err != nil {
+					t.Fatalf("mark clear isolation job failed: %v", err)
+				}
+				return isolationTarget{id: job.ID}
+			},
+			adminOnly: true,
+			allowed:   http.StatusOK,
+		},
 	})
 }
