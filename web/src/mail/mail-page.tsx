@@ -11,7 +11,7 @@ import {
   RefreshCw,
   Star,
 } from 'lucide-react';
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type DragEvent } from 'react';
 import { preferencesQuery } from '../api/queries';
 import { useSelectionController } from '../components/selection';
 import { ContextMenu, ContextMenuActionList } from '../components/ui/context-menu';
@@ -39,6 +39,13 @@ import { ConversationReader } from './conversation-reader';
 import { formatAddressDisplay, formatShortDate, senderInitial } from './format';
 import { MailFolderTree, folderLabel } from './folder-tree';
 import { FolderDialog, MAIL_ROWS_DRAG_TYPE, MoveFolderPicker, type FolderDialogState } from './folder-manage';
+import {
+  evaluateFolderDrop,
+  evaluateUnifiedDrop,
+  resolveDraggedMailRows,
+  type MailDragContext,
+  type MailDropVerdict,
+} from './mail-drag';
 import { MailAttachments } from './attachments';
 import { MailListEnd } from './list-end';
 import { MailHTMLBody } from './html-body';
@@ -550,7 +557,8 @@ export function MailPage({
   const [moveRows, setMoveRows] = useState<ListRow[] | null>(null);
   const [snoozeRows, setSnoozeRows] = useState<ListRow[] | null>(null);
   const [dragRows, setDragRows] = useState<ListRow[] | null>(null);
-  const dragAccountIDs = useMemo(() => [...new Set((dragRows ?? []).map((row) => row.accountID))], [dragRows]);
+  const dragRowsRef = useRef<ListRow[] | null>(null);
+  const dragRowIDs = useMemo(() => new Set((dragRows ?? []).map((row) => row.id)), [dragRows]);
   const conversationToggleReadRef = useRef<(() => void) | null>(null);
   const skipContextFinalFocusRef = useRef(false);
 
@@ -799,6 +807,59 @@ export function MailPage({
   function openMovePicker() {
     const rows = actionTargets();
     if (rows.length > 0) setMoveRows(rows);
+  }
+
+  function startMailDrag(e: DragEvent, row: ListRow) {
+    const rows = resolveDraggedMailRows(row, rowSelection.isSelected(row.id), selectedRows);
+    e.dataTransfer.effectAllowed = 'copyMove';
+    e.dataTransfer.setData(MAIL_ROWS_DRAG_TYPE, rows.map((r) => r.id).join(','));
+    e.dataTransfer.setData('text/plain', rows.length === 1 ? row.subject || '(No subject)' : `${rows.length} messages`);
+    dragRowsRef.current = rows;
+    setDragRows(rows);
+  }
+
+  function clearMailDrag() {
+    dragRowsRef.current = null;
+    setDragRows(null);
+  }
+
+  function allowedActionsForDrag(rows: ListRow[]): ReadonlySet<MailMessageAction> {
+    if (rows.length === 1 && rows[0]?.id === selectedSummary?.id && !selecting && !readingConversation) {
+      return readerActions;
+    }
+    return allowedActionsForRows(rows);
+  }
+
+  function currentDragContext(): MailDragContext {
+    const rows = dragRowsRef.current ?? dragRows ?? [];
+    return {
+      rows,
+      fromFolderID: !search.active && selection.kind === 'folder' ? selection.id : undefined,
+      fromUnifiedView: !search.active
+        ? selection.kind === 'scheduled'
+          ? 'scheduled'
+          : selection.kind === 'unified'
+            ? selection.id
+            : undefined
+        : undefined,
+      fromSearch: search.active,
+      allowedActions: allowedActionsForDrag(rows),
+    };
+  }
+
+  function applyDropVerdict(verdict: MailDropVerdict) {
+    const rows = dragRowsRef.current ?? dragRows;
+    clearMailDrag();
+    if (!rows || rows.length === 0 || verdict.status === 'noop') return;
+    if (verdict.status === 'invalid') {
+      showToast({ tone: 'error', message: verdict.message, detail: verdict.detail });
+      return;
+    }
+    if (verdict.action === 'move') {
+      runAction('move', rows, undefined, verdict.folder.id);
+    } else {
+      runAction(verdict.action, rows, allowedActionsForDrag(rows));
+    }
   }
 
   function focusListRow(id: string) {
@@ -1226,6 +1287,11 @@ export function MailPage({
             onSelect={(id) =>
               selectView(id === 'scheduled' ? { kind: 'scheduled' } : { kind: 'unified', id })
             }
+            drop={{
+              dragging: dragRows !== null,
+              evaluate: (view) => evaluateUnifiedDrop(currentDragContext(), view),
+              onDrop: (view) => applyDropVerdict(evaluateUnifiedDrop(currentDragContext(), view)),
+            }}
           />
 
           {accounts.length > 0 && (
@@ -1283,15 +1349,20 @@ export function MailPage({
                               onRename: (folder) => setFolderDialog({ kind: 'rename', folder }),
                               onDelete: (folder) => setFolderDialog({ kind: 'delete', folder }),
                               onEmpty: (folder) => setFolderDialog({ kind: 'empty', folder }),
-                              dragAccountID: dragAccountIDs.length === 1 ? dragAccountIDs[0]! : null,
+                              dragging: dragRows !== null,
                               dragFromFolderID: !search.active && selection.kind === 'folder' ? selection.id : undefined,
-                              onDropRows: (folder) => {
-                                if (dragRows) runAction('move', dragRows, undefined, folder.id);
-                                setDragRows(null);
-                              },
+                              evaluateDrop: (folder) => evaluateFolderDrop(currentDragContext(), folder, folders, accountsByID),
+                              onDropRows: (folder) => applyDropVerdict(evaluateFolderDrop(currentDragContext(), folder, folders, accountsByID)),
                               checkedCount: selectedAccountIDs.length === 1 ? selectedRows.length : 0,
                               checkedAccountID: selectedAccountIDs.length === 1 ? selectedAccountIDs[0]! : null,
-                              onMoveChecked: (folder) => runAction('move', selectedRows, undefined, folder.id),
+                              onMoveChecked: (folder) => {
+                                const allowed = allowedActionsForRows(selectedRows);
+                                if ((folder.role === 'spam' || folder.role === 'trash') && allowed.has(folder.role)) {
+                                  runAction(folder.role, selectedRows, allowed);
+                                } else {
+                                  runAction('move', selectedRows, undefined, folder.id);
+                                }
+                              },
                             }}
                           />
                         )}
@@ -1490,15 +1561,10 @@ export function MailPage({
                           return {
                             ...rowSelection.getItemProps(row),
                             ...rowGestures(row.id, canSwipe),
+                            'data-dragging': dragRowIDs.has(row.id) ? 'true' : undefined,
                             draggable: !phone,
-                            onDragStart: (e) => {
-                              const rows = rowSelection.isSelected(row.id) ? selectedRows : [row];
-                              e.dataTransfer.effectAllowed = 'move';
-                              e.dataTransfer.setData(MAIL_ROWS_DRAG_TYPE, rows.map((r) => r.id).join(','));
-                              e.dataTransfer.setData('text/plain', rows.length === 1 ? row.subject || '(No subject)' : `${rows.length} messages`);
-                              setDragRows(rows);
-                            },
-                            onDragEnd: () => setDragRows(null),
+                            onDragStart: (e) => startMailDrag(e, row),
+                            onDragEnd: clearMailDrag,
                           };
                         }}
                         onSelect={(id) => {
@@ -1563,19 +1629,16 @@ export function MailPage({
                                 key={row.id}
                                 className="mail-row-item"
                                 data-row-id={row.id}
+                                data-dragging={dragRowIDs.has(row.id) ? 'true' : undefined}
                                 {...rowSelection.getItemProps(row)}
                                 {...rowGestures(row.id, canSwipe)}
                                 draggable={!phone}
                                 onDragStart={(e) => {
                                   // The row item is what drags: Chromium starts no drag from a
                                   // button. Dragging a selected row moves every selected row.
-                                  const rows = rowSelection.isSelected(row.id) ? selectedRows : [row];
-                                  e.dataTransfer.effectAllowed = 'move';
-                                  e.dataTransfer.setData(MAIL_ROWS_DRAG_TYPE, rows.map((r) => r.id).join(','));
-                                  e.dataTransfer.setData('text/plain', rows.length === 1 ? row.subject || '(No subject)' : `${rows.length} messages`);
-                                  setDragRows(rows);
+                                  startMailDrag(e, row);
                                 }}
-                                onDragEnd={() => setDragRows(null)}
+                                onDragEnd={clearMailDrag}
                               >
                                 <button
                                   type="button"

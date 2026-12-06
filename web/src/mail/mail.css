@@ -117,7 +117,7 @@
     color: var(--text-secondary);
   }
 
-  .mail-folder-row:not([data-active="true"]):is(:hover, [data-menu-target]) {
+  .mail-folder-row:not([data-active="true"]):not([data-drop]):is(:hover, [data-menu-target]) {
     background: var(--bg-hover);
     color: var(--text-primary);
   }
@@ -219,6 +219,45 @@
 
   .mail-nav-item[aria-current="page"] svg {
     color: currentColor;
+  }
+
+  /* Sidebar drop targets (folders, Spam, Trash, Flagged) while dragging mail. */
+  .mail-folder-row[data-drop="true"],
+  .mail-nav-item[data-drop="true"] {
+    background: var(--selection-bg);
+    color: var(--accent-text);
+    box-shadow: inset 0 0 0 2px var(--accent);
+  }
+
+  .mail-folder-row[data-drop="true"] svg,
+  .mail-nav-item[data-drop="true"] svg {
+    color: currentColor;
+  }
+
+  .mail-folder-row[data-drop="invalid"],
+  .mail-nav-item[data-drop="invalid"] {
+    background: color-mix(in oklch, var(--status-err) 10%, transparent);
+    color: var(--status-err);
+    box-shadow: inset 0 0 0 1.5px var(--status-err);
+  }
+
+  .mail-folder-row[data-drop="invalid"] svg,
+  .mail-nav-item[data-drop="invalid"] svg {
+    color: currentColor;
+  }
+
+  @media (forced-colors: active) {
+    .mail-folder-row[data-drop="true"],
+    .mail-nav-item[data-drop="true"] {
+      outline: 2px solid Highlight;
+      outline-offset: -2px;
+    }
+
+    .mail-folder-row[data-drop="invalid"],
+    .mail-nav-item[data-drop="invalid"] {
+      outline: 2px dashed GrayText;
+      outline-offset: -2px;
+    }
   }
 
   .mail-nav-label {
@@ -392,6 +431,10 @@
 
   .mail-message-list > li {
     border-block-end: 1px solid var(--border-hairline);
+  }
+
+  .mail-row-item[data-dragging="true"] {
+    opacity: 0.5;
   }
 
   .mail-message-row {
