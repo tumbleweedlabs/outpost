@@ -1,0 +1,159 @@
+-- name: EnsureTaskCounter :exec
+INSERT OR IGNORE INTO task_counters (workspace_id, next_number)
+VALUES (?, 1);
+
+-- name: AllocateTaskNumber :one
+INSERT INTO task_counters (workspace_id, next_number)
+VALUES (?, 2)
+ON CONFLICT(workspace_id) DO UPDATE SET next_number = next_number + 1
+RETURNING CAST(next_number - 1 AS INTEGER) AS task_number;
+
+-- name: InsertTaskColumn :one
+INSERT INTO task_columns (id, workspace_id, name, role, position, version, created_at, updated_at)
+VALUES (?, ?, ?, ?, ?, 1, ?, ?)
+RETURNING *;
+
+-- name: ListTaskColumns :many
+SELECT *
+FROM task_columns
+WHERE workspace_id = ?
+ORDER BY position ASC, id ASC;
+
+-- name: GetTaskColumn :one
+SELECT *
+FROM task_columns
+WHERE workspace_id = ? AND id = ?;
+
+-- name: GetTaskColumnByRole :one
+SELECT *
+FROM task_columns
+WHERE workspace_id = ? AND role = ?;
+
+-- name: CountBoardTasksByColumn :many
+SELECT column_id, COUNT(*) AS task_count
+FROM tasks
+WHERE workspace_id = ?
+  AND parent_id IS NULL
+  AND archived_at IS NULL
+  AND deleted_at IS NULL
+  AND (start_date IS NULL OR start_date <= sqlc.arg(today))
+  AND (return_date IS NULL OR return_date <= sqlc.arg(today))
+GROUP BY column_id;
+
+-- name: InsertTask :one
+INSERT INTO tasks (
+    id, workspace_id, task_number, parent_id, column_id, previous_column_id,
+    position, title, description, priority,
+    due_date, due_time, scheduled_due_date, scheduled_due_time, start_date,
+    recurrence_freq, recurrence_interval, recurrence_weekdays, show_days_before_due, return_date,
+    reminder_kind, reminder_offset_minutes, reminder_time,
+    follow_kind, follow_event_id, follow_event_uid, follow_contact_id, follow_show_days_before, follow_event_deleted,
+    completed_at, archived_at, deleted_at, version, created_at, updated_at
+)
+VALUES (
+    ?, ?, ?, ?, ?, ?,
+    ?, ?, ?, ?,
+    ?, ?, ?, ?, ?,
+    ?, ?, ?, ?, ?,
+    ?, ?, ?,
+    ?, ?, ?, ?, ?, ?,
+    ?, ?, ?, 1, ?, ?
+)
+RETURNING *;
+
+-- name: GetTaskByID :one
+SELECT *
+FROM tasks
+WHERE workspace_id = ? AND id = ?;
+
+-- name: GetTaskByNumber :one
+SELECT *
+FROM tasks
+WHERE workspace_id = ? AND task_number = ?;
+
+-- name: UpdateTask :one
+UPDATE tasks
+SET column_id = ?,
+    previous_column_id = ?,
+    position = ?,
+    title = ?,
+    description = ?,
+    priority = ?,
+    due_date = ?,
+    due_time = ?,
+    scheduled_due_date = ?,
+    scheduled_due_time = ?,
+    start_date = ?,
+    completed_at = ?,
+    version = version + 1,
+    updated_at = ?
+WHERE workspace_id = ? AND id = ?
+RETURNING *;
+
+-- name: UpdateTaskPositionOnly :exec
+UPDATE tasks
+SET position = ?
+WHERE workspace_id = ? AND id = ?;
+
+-- name: SoftDeleteTaskTree :many
+UPDATE tasks
+SET deleted_at = ?,
+    updated_at = ?,
+    version = version + 1
+WHERE workspace_id = ?
+  AND (id = ? OR parent_id = ?)
+  AND deleted_at IS NULL
+RETURNING id, parent_id, version;
+
+-- name: ListActiveTasksInColumn :many
+SELECT *
+FROM tasks
+WHERE workspace_id = ?
+  AND column_id = ?
+  AND parent_id IS NULL
+  AND archived_at IS NULL
+  AND deleted_at IS NULL
+ORDER BY position ASC, id ASC;
+
+-- name: ListActiveTasksByParent :many
+SELECT *
+FROM tasks
+WHERE workspace_id = ?
+  AND parent_id = ?
+  AND deleted_at IS NULL
+ORDER BY position ASC, id ASC;
+
+-- name: ListWorkspaceActiveTasks :many
+SELECT *
+FROM tasks
+WHERE workspace_id = ?
+  AND archived_at IS NULL
+  AND deleted_at IS NULL
+ORDER BY position ASC, id ASC;
+
+-- name: ListWorkspaceArchivedTasks :many
+SELECT *
+FROM tasks
+WHERE workspace_id = ?
+  AND archived_at IS NOT NULL
+  AND deleted_at IS NULL
+ORDER BY archived_at DESC, id DESC;
+
+-- name: ListWorkspaceTrashedTasks :many
+SELECT *
+FROM tasks
+WHERE workspace_id = ?
+  AND deleted_at IS NOT NULL
+ORDER BY deleted_at DESC, id DESC;
+
+-- name: CountTasksToday :one
+SELECT
+    CAST(COALESCE(SUM(CASE WHEN due_date < sqlc.arg(today) THEN 1 ELSE 0 END), 0) AS INTEGER) AS overdue_count,
+    CAST(COALESCE(SUM(CASE WHEN due_date = sqlc.arg(today) THEN 1 ELSE 0 END), 0) AS INTEGER) AS due_today_count
+FROM tasks
+WHERE workspace_id = sqlc.arg(workspace_id)
+  AND (completed_at IS NULL OR (return_date IS NOT NULL AND return_date <= sqlc.arg(today)))
+  AND archived_at IS NULL
+  AND deleted_at IS NULL
+  AND due_date IS NOT NULL
+  AND due_date <= sqlc.arg(today);

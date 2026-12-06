@@ -1143,6 +1143,60 @@ type SyncProviderSetting struct {
 	GoogleWebhooks     bool   `json:"google_webhooks"`
 }
 
+type Task struct {
+	ID                    string         `json:"id"`
+	WorkspaceID           string         `json:"workspace_id"`
+	TaskNumber            int64          `json:"task_number"`
+	ParentID              sql.NullString `json:"parent_id"`
+	ColumnID              string         `json:"column_id"`
+	PreviousColumnID      sql.NullString `json:"previous_column_id"`
+	Position              string         `json:"position"`
+	Title                 string         `json:"title"`
+	Description           string         `json:"description"`
+	Priority              string         `json:"priority"`
+	DueDate               sql.NullString `json:"due_date"`
+	DueTime               sql.NullString `json:"due_time"`
+	ScheduledDueDate      sql.NullString `json:"scheduled_due_date"`
+	ScheduledDueTime      sql.NullString `json:"scheduled_due_time"`
+	StartDate             sql.NullString `json:"start_date"`
+	RecurrenceFreq        sql.NullString `json:"recurrence_freq"`
+	RecurrenceInterval    int64          `json:"recurrence_interval"`
+	RecurrenceWeekdays    string         `json:"recurrence_weekdays"`
+	ShowDaysBeforeDue     sql.NullInt64  `json:"show_days_before_due"`
+	ReturnDate            sql.NullString `json:"return_date"`
+	ReminderKind          string         `json:"reminder_kind"`
+	ReminderOffsetMinutes sql.NullInt64  `json:"reminder_offset_minutes"`
+	ReminderTime          sql.NullString `json:"reminder_time"`
+	FollowKind            string         `json:"follow_kind"`
+	FollowEventID         sql.NullString `json:"follow_event_id"`
+	FollowEventUid        sql.NullString `json:"follow_event_uid"`
+	FollowContactID       sql.NullString `json:"follow_contact_id"`
+	FollowShowDaysBefore  sql.NullInt64  `json:"follow_show_days_before"`
+	FollowEventDeleted    int64          `json:"follow_event_deleted"`
+	CompletedAt           sql.NullString `json:"completed_at"`
+	ArchivedAt            sql.NullString `json:"archived_at"`
+	DeletedAt             sql.NullString `json:"deleted_at"`
+	Version               int64          `json:"version"`
+	CreatedAt             string         `json:"created_at"`
+	UpdatedAt             string         `json:"updated_at"`
+}
+
+type TaskColumn struct {
+	ID          string `json:"id"`
+	WorkspaceID string `json:"workspace_id"`
+	Name        string `json:"name"`
+	Role        string `json:"role"`
+	Position    string `json:"position"`
+	Version     int64  `json:"version"`
+	CreatedAt   string `json:"created_at"`
+	UpdatedAt   string `json:"updated_at"`
+}
+
+type TaskCounter struct {
+	WorkspaceID string `json:"workspace_id"`
+	NextNumber  int64  `json:"next_number"`
+}
+
 type User struct {
 	ID                         string         `json:"id"`
 	Email                      string         `json:"email"`

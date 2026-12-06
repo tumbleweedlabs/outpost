@@ -24,10 +24,10 @@ test('Mail gets the width: the rail shows icons with tooltips and a badge, and p
   expect((await reading.boundingBox())!.width).toBeGreaterThanOrEqual(800);
   await expect(rail.locator('.mail-rail-slot')).toBeVisible();
 
-  // Pillars appear in Mail, Calendar, Contacts, Drive, Notes order; Notes uses the notebook-and-pen icon; no ? button on the rail.
+  // Pillars appear in Mail, Calendar, Contacts, Tasks, Drive, Notes order; Notes uses the notebook-and-pen icon; no ? button on the rail.
   expect(
     await rail.locator('.rail-pillars > a[data-testid]').evaluateAll((links) => links.map((link) => link.getAttribute('data-testid'))),
-  ).toEqual(['nav-mail', 'nav-calendar', 'nav-contacts', 'nav-drive', 'nav-notes']);
+  ).toEqual(['nav-mail', 'nav-calendar', 'nav-contacts', 'nav-tasks', 'nav-drive', 'nav-notes']);
   await expect(page.getByTestId('nav-notes').locator('svg')).toHaveClass(/lucide-notebook-pen\b/);
   await expect(page.getByTestId('rail-shortcuts')).toHaveCount(0);
 

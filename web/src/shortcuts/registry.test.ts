@@ -505,11 +505,29 @@ describe('Universal Create shortcuts (Ctrl+Alt+N / ⌘⌥N and unified c)', () =
       expect(matcher.press('meta+alt+n', 20)).toEqual({ action: 'shell.newMenu' });
     }
 
-    // Quiet `n` alias remains active in Notes, Calendar, and Contacts without conflicting with `c`.
+    // Quiet `n` alias remains active in Notes, Calendar, Contacts, and Tasks without conflicting with `c`.
     expect(createShortcutMatcher(shortcuts, 'Notes').press('n', 0)).toEqual({ action: 'notes.new' });
     expect(createShortcutMatcher(shortcuts, 'Calendar').press('n', 0)).toEqual({ action: 'calendar.newEvent' });
     expect(createShortcutMatcher(shortcuts, 'Contacts').press('n', 0)).toEqual({ action: 'contacts.new' });
+    expect(createShortcutMatcher(shortcuts, 'Tasks').press('n', 0)).toEqual({ action: 'tasks.new' });
     expect(createShortcutMatcher(shortcuts, 'Email').press('n', 0)).toBeNull();
+  });
+
+  it('binds Alt+Shift+T to Go to Tasks with Alt+Shift+O as a passive fallback', () => {
+    const matcher = createShortcutMatcher(shortcuts, 'Email');
+    expect(matcher.press('alt+shift+t', 0)).toEqual({ action: 'nav.tasks' });
+    expect(matcher.press('alt+shift+o', 10)).toEqual({ action: 'nav.tasks' });
+
+    // Customizing another shortcut to alt+shift+o does not conflict and overrides the passive fallback.
+    expect(validateBindings({ 'nav.notes': 'alt+shift+o' })).toEqual({});
+    const overriddenNotes = configuredShortcuts({ 'nav.notes': 'alt+shift+o' });
+    expect(createShortcutMatcher(overriddenNotes, 'Email').press('alt+shift+o', 20)).toEqual({ action: 'nav.notes' });
+    expect(createShortcutMatcher(overriddenNotes, 'Email').press('alt+shift+t', 30)).toEqual({ action: 'nav.tasks' });
+
+    // Customizing nav.tasks itself disables the default Alt+Shift+O fallback.
+    const overriddenTasks = configuredShortcuts({ 'nav.tasks': 'alt+shift+x' });
+    expect(createShortcutMatcher(overriddenTasks, 'Email').press('alt+shift+x', 40)).toEqual({ action: 'nav.tasks' });
+    expect(createShortcutMatcher(overriddenTasks, 'Email').press('alt+shift+o', 50)).toBeNull();
   });
 
   it('matches macOS dead keys for ⌘⌥N even while editing text', () => {
