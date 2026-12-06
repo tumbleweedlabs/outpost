@@ -1,6 +1,6 @@
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Ellipsis, FolderInput, Library, Trash2, Upload, UserPlus, UserRound, X } from 'lucide-react';
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type DragEvent } from 'react';
 import { useBlocker } from '@tanstack/react-router';
 import { apiClient } from '../api/client';
 import { APIError, checkResponse, requireData } from '../api/result';
@@ -25,8 +25,22 @@ import { configuredShortcuts, shortcutBinding, type ShortcutActionId } from '../
 import { pillars } from '../shell/pillars';
 import { splitName } from './add-contact-sheet';
 import { AddressBookSidebar, BookNameDialog, contactCount } from './address-book-sidebar';
-import { AddToGroupMenu, GroupAssignment, groupSelectionLimit, refreshContactGroups, useBookGroups } from './contact-groups';
+import { AddToGroupMenu, GroupAssignment, groupSelectionLimit, refreshContactGroups, useAddContactsToGroup, useBookGroups } from './contact-groups';
 import { ContactCard } from './contact-card';
+import {
+  bookDropKey,
+  evaluateBookDrop,
+  evaluateGroupDrop,
+  groupDropKey,
+  isContactDrag,
+  readContactDragPayload,
+  resolveDraggedContacts,
+  writeContactDragPayload,
+  type ContactDragPayload,
+  type ContactDropController,
+  type DraggedContact,
+  type DropTargetState,
+} from './contact-drag';
 import {
   createContactDraftSession,
   hasContactDraftForUser,
@@ -36,7 +50,7 @@ import {
   type ContactDraftSession,
 } from './contact-draft-store';
 import { ContactForm, usePhone } from './contact-form';
-import { BulkContactDialog, selectionLabel, type AddressBook, type BulkAction } from './contact-bulk-dialog';
+import { BulkContactDialog, DropTransferDialog, selectionLabel, type AddressBook, type BulkAction } from './contact-bulk-dialog';
 import { ContactImport, useExportSelectedContacts, type ContactImportHandle } from './contact-transfer';
 import { ContactList, displayName, type ContactListHandle, type ContactSort } from './contact-list';
 import { ContactSearch } from './search';
@@ -49,6 +63,14 @@ type Summary = components['schemas']['ContactSummary'];
 type Edit = components['schemas']['Edit'];
 type SelectedContact = components['schemas']['BulkContactSelection'] & { name: string };
 type ContactMeta = { if_match: string; name: string };
+
+interface PendingDropTransfer {
+  sourceBookID: string;
+  destination: AddressBook;
+  contacts: DraggedContact[];
+  loading: boolean;
+  error?: string;
+}
 
 interface ContactContextTarget {
   row: Summary;
@@ -189,9 +211,14 @@ export function ContactsPage({ userID, contactID, onSelectContact, query, onQuer
   const [bookID, setBookID] = useState(() => initialDraft?.bookID ?? '');
   const [groupID, setGroupID] = useState('');
   const [bulkDialog, setBulkDialog] = useState<{ action: BulkAction; contacts: SelectedContact[]; fromMoreMenu?: boolean }>();
+  const [dropTransfer, setDropTransfer] = useState<PendingDropTransfer>();
   const [groupDialogContacts, setGroupDialogContacts] = useState<SelectedContact[]>();
   const [mergeContacts, setMergeContacts] = useState<SelectedContact[]>();
   const [assignmentGroupID, setAssignmentGroupID] = useState('');
+  const [draggingIDs, setDraggingIDs] = useState<ReadonlySet<string>>(() => new Set());
+  const [dropHighlight, setDropHighlight] = useState<{ key: string; state: DropTargetState }>();
+  const dragPayloadRef = useRef<ContactDragPayload | null>(null);
+  const dropFetchAbortRef = useRef<AbortController | null>(null);
   const [sort, setSort] = useState<ContactSort>('first');
   const [formRevision, setFormRevision] = useState(0);
   const [mode, setMode] = useState<'new' | 'edit' | undefined>(() => initialDraft?.mode);
@@ -446,14 +473,24 @@ export function ContactsPage({ userID, contactID, onSelectContact, query, onQuer
     });
   }
   const bulk = useMutation({
-    // contacts names the Contacts when the card or context menu acts on a
+    // contacts names the Contacts when the card, context menu or drag-drop acts on a
     // specific target; otherwise the action applies to the current selection.
-    mutationFn: async ({ action, destination, contacts = selectedContactsRef.current }: { action: BulkAction; destination?: AddressBook; contacts?: SelectedContact[] }) =>
+    mutationFn: async ({
+      action,
+      destination,
+      contacts = selectedContactsRef.current,
+      sourceBookID = activeBook,
+    }: {
+      action: BulkAction;
+      destination?: AddressBook;
+      contacts?: SelectedContact[];
+      sourceBookID?: string;
+    }) =>
       requireData(await apiClient.POST('/api/v1/address-books/{id}/contacts/bulk', {
-        params: { path: { id: activeBook } },
+        params: { path: { id: sourceBookID } },
         body: { action, destination_book_id: destination?.id, contacts: contacts.map(({ id, if_match }) => ({ id, if_match })) },
       })),
-    onSuccess: async (_, { action, destination, contacts = selectedContactsRef.current }) => {
+    onSuccess: async (_, { action, destination, contacts = selectedContactsRef.current, sourceBookID = activeBook }) => {
       const ids = contacts.map(({ id }) => id);
       if (action !== 'copy' && ids.includes(contactID)) select('');
       for (const id of action === 'copy' ? [] : ids) {
@@ -464,18 +501,19 @@ export function ContactsPage({ userID, contactID, onSelectContact, query, onQuer
       setAssignmentGroupID('');
       await Promise.all([
         refreshCounts(),
-        refreshContactGroups(cache, groupScope),
+        refreshContactGroups(cache, { userID, bookID: sourceBookID }),
         destination && refreshContactGroups(cache, { userID, bookID: destination.id }),
       ]);
     },
-    onError: async (_, { destination }) => {
+    onError: async (_, { destination, sourceBookID = activeBook }) => {
       await Promise.all([
-        refreshContactGroups(cache, groupScope),
+        refreshContactGroups(cache, { userID, bookID: sourceBookID }),
         destination && refreshContactGroups(cache, { userID, bookID: destination.id }),
         cache.invalidateQueries({ queryKey: [...root, 'books'] }),
       ]);
     },
   });
+  const groupDrop = useAddContactsToGroup(userID);
   const merge = useMutation({
     mutationFn: async ({ survivorID, contacts }: { survivorID: string; contacts: SelectedContact[] }) => {
       const result = await apiClient.POST('/api/v1/address-books/{id}/contacts/merge', {
@@ -504,7 +542,7 @@ export function ContactsPage({ userID, contactID, onSelectContact, query, onQuer
       if (contactID) await detail.refetch();
     },
   });
-  const busy = save.isPending || bulk.isPending || merge.isPending;
+  const busy = save.isPending || bulk.isPending || merge.isPending || groupDrop.isPending;
   const rows = useMemo(
     () => (list.data?.pages.flatMap(({ items }) => items ?? []) ?? []).filter(({ id }) => !heldDeletes.has(id)),
     [list.data, heldDeletes],
@@ -548,8 +586,8 @@ export function ContactsPage({ userID, contactID, onSelectContact, query, onQuer
     }
   }, [selection.hasSelection, selectionResetKey]);
 
-  const selectedContacts = useMemo<SelectedContact[]>(() => {
-    return selection.selectedItems.map((row) => {
+  const resolveSingleContact = useCallback(
+    (row: Summary): SelectedContact => {
       const captured = selection.selectedMeta.get(row.id);
       const baseEtag = captured?.if_match ?? row.etag;
       const baseName = captured?.name ?? displayName(row);
@@ -558,8 +596,14 @@ export function ContactsPage({ userID, contactID, onSelectContact, query, onQuer
         return { id: row.id, if_match: override.if_match, name: override.name };
       }
       return { id: row.id, if_match: baseEtag, name: baseName };
-    });
-  }, [selection.selectedItems, selection.selectedMeta, localMetaOverrides]);
+    },
+    [selection.selectedMeta, localMetaOverrides],
+  );
+
+  const selectedContacts = useMemo<SelectedContact[]>(
+    () => selection.selectedItems.map(resolveSingleContact),
+    [selection.selectedItems, resolveSingleContact],
+  );
   selectedContactsRef.current = selectedContacts;
   const selectedIDs = useMemo(() => selectedContacts.map(({ id }) => id), [selectedContacts]);
 
@@ -680,7 +724,7 @@ export function ContactsPage({ userID, contactID, onSelectContact, query, onQuer
     .filter(({ scope }) => scope === 'Contacts'), [prefs?.shortcuts]);
   const [newBookOpen, setNewBookOpen] = useState(false);
   const [newBookSeed, setNewBookSeed] = useState('');
-  const dialogPaused = Boolean(mergeContacts || bulkDialog || groupDialogContacts || leaving || newBookOpen);
+  const dialogPaused = Boolean(mergeContacts || bulkDialog || groupDialogContacts || leaving || newBookOpen || dropTransfer);
   useShortcuts((action: ShortcutActionId) => {
     if (busy) return;
     switch (action) {
@@ -805,12 +849,228 @@ export function ContactsPage({ userID, contactID, onSelectContact, query, onQuer
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [listKeyActive]);
 
+  const clearDrag = useCallback(() => {
+    dragPayloadRef.current = null;
+    setDraggingIDs((prev) => (prev.size === 0 ? prev : new Set()));
+    setDropHighlight(undefined);
+  }, []);
+
+  // Clear drag visual state on any captured drop/dragend or when the list scope
+  // changes (e.g. if a dragged row unmounts from the virtualized list mid-drag).
+  useEffect(() => {
+    if (draggingIDs.size === 0) return;
+    window.addEventListener('dragend', clearDrag, true);
+    window.addEventListener('drop', clearDrag, true);
+    return () => {
+      window.removeEventListener('dragend', clearDrag, true);
+      window.removeEventListener('drop', clearDrag, true);
+    };
+  }, [draggingIDs.size, clearDrag]);
+
+  useEffect(() => {
+    clearDrag();
+  }, [selectionResetKey, clearDrag]);
+
+  useEffect(() => {
+    const payload = dragPayloadRef.current;
+    if (!payload || payload.fromSearch || draggingIDs.size === 0) return;
+    if (payload.contacts.every(({ id }) => !rowsByID.has(id))) {
+      clearDrag();
+    }
+  }, [rowsByID, draggingIDs.size, clearDrag]);
+
+  useEffect(() => () => dropFetchAbortRef.current?.abort(), []);
+
+  function startListDrag(event: DragEvent, row: Summary) {
+    if (phone || busy || assignmentGroupID || !activeBook) {
+      event.preventDefault();
+      return;
+    }
+    const contacts = resolveDraggedContacts(
+      row,
+      selection.isSelected(row.id),
+      selectedContacts,
+      resolveSingleContact(row),
+    );
+    const payload: ContactDragPayload = {
+      sourceBookID: activeBook,
+      sourceGroupID: groupID,
+      fromSearch: false,
+      contacts,
+    };
+    dragPayloadRef.current = payload;
+    setDraggingIDs(new Set(contacts.map(({ id }) => id)));
+    writeContactDragPayload(event, payload);
+  }
+
+  function startSearchDrag(event: DragEvent, hit: { id: string; addressBookID: string; name: string }) {
+    if (phone || busy) {
+      event.preventDefault();
+      return;
+    }
+    const payload: ContactDragPayload = {
+      sourceBookID: hit.addressBookID,
+      sourceGroupID: '',
+      fromSearch: true,
+      contacts: [{ id: hit.id, name: hit.name }],
+    };
+    dragPayloadRef.current = payload;
+    setDraggingIDs(new Set([hit.id]));
+    writeContactDragPayload(event, payload);
+  }
+
+  function openDropTransfer(sourceBookID: string, destination: AddressBook, contacts: DraggedContact[]) {
+    dropFetchAbortRef.current?.abort();
+    const needsEtag = contacts.some((contact) => !contact.if_match);
+    if (!needsEtag) {
+      setDropTransfer({ sourceBookID, destination, contacts, loading: false });
+      return;
+    }
+    const controller = new AbortController();
+    dropFetchAbortRef.current = controller;
+    setDropTransfer({ sourceBookID, destination, contacts, loading: true });
+    void Promise.all(
+      contacts.map(async (contact) => {
+        if (contact.if_match) return contact;
+        const result = await apiClient.GET('/api/v1/contacts/{id}', {
+          params: { path: { id: contact.id } },
+          signal: controller.signal,
+        });
+        const fetched = requireData(result);
+        if (fetched.address_book_id !== sourceBookID) {
+          throw new Error(`${contact.name} is no longer in this Address Book.`);
+        }
+        const etag = result.response.headers.get('ETag') ?? '';
+        if (!etag) throw new Error(`Could not read version for ${contact.name}.`);
+        return { id: contact.id, name: displayName(fetched) || contact.name, if_match: etag };
+      }),
+    ).then(
+      (resolved) => {
+        if (controller.signal.aborted) return;
+        setDropTransfer((current) => (current ? { ...current, contacts: resolved, loading: false } : current));
+      },
+      (failure: unknown) => {
+        if (controller.signal.aborted) return;
+        const message = failure instanceof Error ? failure.message : 'Could not load contact version.';
+        setDropTransfer((current) => (current ? { ...current, loading: false, error: message } : current));
+      },
+    );
+  }
+
+  function resolveDropPayload(event: DragEvent): ContactDragPayload | null {
+    return dragPayloadRef.current ?? readContactDragPayload(event);
+  }
+
+  const dropController: ContactDropController = {
+    getDropState: (key) => (dropHighlight?.key === key ? dropHighlight.state : undefined),
+    bookProps: (book) => {
+      const key = bookDropKey(book.id);
+      const updateOver = (event: DragEvent) => {
+        if (busy || !isContactDrag(event)) return;
+        const payload = resolveDropPayload(event);
+        if (!payload) return;
+        const verdict = evaluateBookDrop(payload, book);
+        if (verdict.status === 'noop') {
+          setDropHighlight((cur) => (cur?.key === key ? undefined : cur));
+          event.dataTransfer.dropEffect = 'none';
+          return;
+        }
+        event.preventDefault();
+        event.stopPropagation();
+        const source = addressBooks.find(({ id }) => id === payload.sourceBookID);
+        // Keep dropEffect non-'none' on invalid targets so Chromium still fires
+        // onDrop to display the refusal explanation toast; use 'move' on invalid
+        // targets to avoid showing a '+' copy badge over the red refusal cue.
+        event.dataTransfer.dropEffect = verdict.status === 'valid'
+          ? (source?.writable === true ? 'move' : 'copy')
+          : 'move';
+        const nextState: DropTargetState = verdict.status === 'valid' ? 'true' : 'invalid';
+        setDropHighlight((cur) => (cur?.key === key && cur.state === nextState ? cur : { key, state: nextState }));
+      };
+      return {
+        onDragEnter: updateOver,
+        onDragOver: updateOver,
+        onDragLeave: (event) => {
+          if (event.relatedTarget instanceof Node && event.currentTarget.contains(event.relatedTarget)) return;
+          setDropHighlight((cur) => (cur?.key === key ? undefined : cur));
+        },
+        onDrop: (event) => {
+          if (!isContactDrag(event)) return;
+          const payload = resolveDropPayload(event);
+          clearDrag();
+          if (busy || !payload) return;
+          const verdict = evaluateBookDrop(payload, book);
+          if (verdict.status === 'noop') return;
+          event.preventDefault();
+          event.stopPropagation();
+          if (verdict.status === 'invalid') {
+            showToast({ tone: 'error', message: verdict.title, detail: verdict.detail });
+            return;
+          }
+          bulk.reset();
+          openDropTransfer(payload.sourceBookID, book, payload.contacts);
+        },
+      };
+    },
+    groupProps: (group, book) => {
+      const key = groupDropKey(group.id);
+      const targetBook = book ?? addressBooks.find(({ id }) => id === group.address_book_id);
+      const updateOver = (event: DragEvent) => {
+        if (busy || !isContactDrag(event)) return;
+        const payload = resolveDropPayload(event);
+        if (!payload) return;
+        const verdict = evaluateGroupDrop(payload, { group, book: targetBook });
+        if (verdict.status === 'noop') {
+          setDropHighlight((cur) => (cur?.key === key ? undefined : cur));
+          event.dataTransfer.dropEffect = 'none';
+          return;
+        }
+        event.preventDefault();
+        event.stopPropagation();
+        // Keep dropEffect non-'none' on invalid targets so onDrop still fires to
+        // show the refusal explanation toast; use 'move' to avoid a '+' badge.
+        event.dataTransfer.dropEffect = verdict.status === 'valid' ? 'copy' : 'move';
+        const nextState: DropTargetState = verdict.status === 'valid' ? 'true' : 'invalid';
+        setDropHighlight((cur) => (cur?.key === key && cur.state === nextState ? cur : { key, state: nextState }));
+      };
+      return {
+        onDragEnter: updateOver,
+        onDragOver: updateOver,
+        onDragLeave: (event) => {
+          if (event.relatedTarget instanceof Node && event.currentTarget.contains(event.relatedTarget)) return;
+          setDropHighlight((cur) => (cur?.key === key ? undefined : cur));
+        },
+        onDrop: (event) => {
+          if (!isContactDrag(event)) return;
+          const payload = resolveDropPayload(event);
+          clearDrag();
+          if (busy || !payload) return;
+          const verdict = evaluateGroupDrop(payload, { group, book: targetBook });
+          if (verdict.status === 'noop') return;
+          event.preventDefault();
+          event.stopPropagation();
+          if (verdict.status === 'invalid') {
+            showToast({ tone: 'error', message: verdict.title, detail: verdict.detail });
+            return;
+          }
+          const contactIDs = payload.contacts.map(({ id }) => id);
+          groupDrop.mutate({ group, contactIDs }, {
+            onSuccess: () => {
+              for (const id of contactIDs) selectionRef.current?.deselect(id);
+            },
+          });
+        },
+      };
+    },
+  };
+
   const settingsLink = (
     <SidebarSettingsLink to="/settings/calendar-contacts" label="Contacts settings" testID="contacts-settings-link" />
   );
   const sidebar = (
     <AddressBookSidebar userID={userID} books={addressBooks} activeBook={activeBook} groupID={groupID} busy={busy}
       suppressContextTouch={phone}
+      drop={phone ? undefined : dropController}
       moreBooks={books.hasNextPage ? { pending: books.isFetchingNextPage, load: () => void books.fetchNextPage() } : undefined}
       select={(id, book) => { setListsOpen(false); selectGroup(id, book); }}
       addMembers={(id) => { setListsOpen(false); selectGroup(''); setAssignmentGroupID(id); }}
@@ -928,14 +1188,7 @@ export function ContactsPage({ userID, contactID, onSelectContact, query, onQuer
     if (count > 1 || (selection.isSelected(row.id) && selectedContacts.length > 0)) {
       return selectedContacts;
     }
-    const captured = selection.selectedMeta.get(row.id);
-    const baseEtag = captured?.if_match ?? row.etag;
-    const baseName = captured?.name ?? displayName(row);
-    const override = localMetaOverrides.get(row.id);
-    if (override && override.capturedEtag === baseEtag) {
-      return [{ id: row.id, if_match: override.if_match, name: override.name }];
-    }
-    return [{ id: row.id, if_match: baseEtag, name: baseName }];
+    return [resolveSingleContact(row)];
   }
 
   function buildContactContextTarget(row: Summary, count: number): ContactContextTarget {
@@ -1112,7 +1365,9 @@ export function ContactsPage({ userID, contactID, onSelectContact, query, onQuer
               <ContactSearch userID={userID} activeBook={activeBook} draft={query} books={addressBooks} setDraft={onQueryChange}
                 allBooks={allBooks} onAllBooksTaken={onAllBooksTaken}
                 moreBooks={books.hasNextPage && !books.isFetchingNextPage ? () => void books.fetchNextPage() : undefined}
-                selected={contactID} disabled={busy} onSelect={selectSearchHit} onShowing={setSearchShowing} />
+                selected={contactID} disabled={busy}
+                canDrag={!phone} draggingIDs={draggingIDs} onDragStart={startSearchDrag} onDragEnd={clearDrag}
+                onSelect={selectSearchHit} onShowing={setSearchShowing} />
               {!searchShowing && activeBook && <>
                 {readOnlySource && <p>This Address Book is read only. {syncedSource
                   ? 'Its provider does not allow changes, or they are turned off in Settings.'
@@ -1152,6 +1407,10 @@ export function ContactsPage({ userID, contactID, onSelectContact, query, onQuer
                   disabled={busy || list.isRefetching}
                   selection={selection}
                   assignmentMode={Boolean(assignmentGroupID)}
+                  canDrag={!phone}
+                  draggingIDs={draggingIDs}
+                  onDragStart={startListDrag}
+                  onDragEnd={clearDrag}
                   handle={listHandle}
                   pageScroll={phone}
                   wrapList={(listNode) => (
@@ -1270,6 +1529,43 @@ export function ContactsPage({ userID, contactID, onSelectContact, query, onQuer
             if (bulkDialog.action === 'delete') deleteContacts(bulkDialog.contacts);
             else bulk.mutate({ action: bulkDialog.action, destination, contacts: bulkDialog.contacts });
           }} />}
+        {dropTransfer && (
+          <DropTransferDialog
+            count={dropTransfer.contacts.length}
+            singleName={dropTransfer.contacts.length === 1 ? dropTransfer.contacts[0]!.name : undefined}
+            sourceBook={addressBooks.find(({ id }) => id === dropTransfer.sourceBookID)}
+            destination={dropTransfer.destination}
+            loading={dropTransfer.loading}
+            error={dropTransfer.error}
+            close={() => {
+              dropFetchAbortRef.current?.abort();
+              setDropTransfer(undefined);
+            }}
+            choose={(action) => {
+              const transfer = dropTransfer;
+              dropFetchAbortRef.current?.abort();
+              setDropTransfer(undefined);
+              const readyContacts: SelectedContact[] = transfer.contacts.filter(
+                (contact): contact is SelectedContact => typeof contact.if_match === 'string' && contact.if_match.length > 0,
+              );
+              if (readyContacts.length !== transfer.contacts.length) return;
+              const run = () => {
+                bulk.reset();
+                bulk.mutate({
+                  action,
+                  sourceBookID: transfer.sourceBookID,
+                  destination: transfer.destination,
+                  contacts: readyContacts,
+                });
+              };
+              if (action === 'move' && readyContacts.some(({ id }) => id === contactID) && formDirty.current) {
+                guard(run);
+              } else {
+                run();
+              }
+            }}
+          />
+        )}
         {groupDialogContacts && writableSource && (
           <Dialog
             title="Add to group"
