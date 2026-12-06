@@ -548,6 +548,54 @@ test.describe('contextual ? shortcuts card', () => {
     });
   });
 
+  test.describe('in Notes', () => {
+    test.use({ driveSeed: admin });
+
+    test('passes fixed list keys through the ? card and blocks Delete while open', async ({ page, context, origin }) => {
+      await page.setViewportSize({ width: 1440, height: 900 });
+      await post(context, origin, '/auth/login', { identifier: admin.email, password: admin.password });
+      await post(context, origin, '/notes', { name: 'FirstNote.md', content: '# FirstNote\n\nAlpha\n' });
+      await post(context, origin, '/notes', { name: 'SecondNote.md', content: '# SecondNote\n\nBeta\n' });
+
+      await page.goto('/notes');
+      const list = page.getByRole('navigation', { name: 'Notes list' });
+      await expect(list.getByRole('link')).toHaveCount(2);
+      const firstLink = list.locator('[data-note-id] .notes-list-link').first();
+      const secondLink = list.locator('[data-note-id] .notes-list-link').nth(1);
+
+      // Delete while ? is open is blocked.
+      await firstLink.focus();
+      await page.keyboard.press('?');
+      const card = page.getByTestId('shortcut-guide');
+      await expect(card).toBeVisible();
+      await page.keyboard.press('Delete');
+      await expect(card).toBeVisible();
+      await expect(list.getByRole('link')).toHaveCount(2);
+
+      // Ctrl/Cmd+A through ? selects all notes (not page text), closes ?, and restores focus.
+      await page.keyboard.press('ControlOrMeta+a');
+      await expect(card).toHaveCount(0);
+      await expect(firstLink).toBeFocused();
+      await expect(page.getByTestId('notes-bulk-bar').getByRole('status')).toHaveText('2 selected');
+      const pageSelectedText = await page.evaluate(() => window.getSelection()?.toString() ?? '');
+      expect(pageSelectedText).toBe('');
+
+      // ArrowDown through ? moves focus and selection to the second note and closes ?.
+      await page.keyboard.press('?');
+      await expect(card).toBeVisible();
+      await page.keyboard.press('ArrowDown');
+      await expect(card).toHaveCount(0);
+      await expect(secondLink).toBeFocused();
+
+      // x through ? toggles the focused note and closes ?.
+      await page.keyboard.press('?');
+      await expect(card).toBeVisible();
+      await page.keyboard.press('x');
+      await expect(card).toHaveCount(0);
+      await expect(secondLink).toBeFocused();
+    });
+  });
+
   test('on phones (< 768px), Keyboard shortcuts opens cleanly from the User menu', async ({ page, context, origin }) => {
     await page.setViewportSize({ width: 390, height: 844 });
     await post(context, origin, '/auth/setup', admin);

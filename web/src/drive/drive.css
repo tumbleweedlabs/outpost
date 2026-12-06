@@ -113,6 +113,7 @@
   .drive-tree-status { @apply px-2 py-1 text-xs; color: var(--text-muted); }
   .drive-sidebar .secondary-button { @apply justify-self-start; }
 
+  .drive-folder-tree-context { @apply min-w-0; }
   .drive-folder-tree {
     @apply grid min-w-0 content-start gap-1;
     border-block-start: 1px solid var(--border-hairline);
@@ -134,7 +135,7 @@
     @apply flex min-w-0 items-center rounded-md;
     color: var(--text-secondary);
   }
-  .drive-tree-row:not([data-active="true"]):hover { background: var(--bg-hover); color: var(--text-primary); }
+  .drive-tree-row:not([data-active="true"]):is(:hover, [data-menu-target]) { background: var(--bg-hover); color: var(--text-primary); }
   .drive-tree-row[data-active="true"] {
     background: var(--selection-bg);
     color: var(--accent-text);
@@ -161,11 +162,11 @@
   }
   .drive-tree-disclosure:hover { color: var(--text-primary); }
   .drive-tree-disclosure[aria-expanded="true"] svg { transform: rotate(90deg); }
-  .drive-tree-disclosure[data-empty="true"] svg { visibility: hidden; }
   .drive-tree-spacer { @apply size-6 shrink-0; }
   .drive-tree-folder {
     @apply flex min-h-7 min-w-0 flex-1 items-center gap-1.5 rounded-md py-0.5 pe-2 text-start text-sm;
     color: inherit;
+    user-select: none;
   }
   .drive-tree-folder svg { flex: none; }
   .drive-tree-folder bdi { @apply min-w-0 flex-1 truncate; }

@@ -173,9 +173,9 @@ test('moves messages by dragging them onto a folder, with the V picker and from 
   await expect(row('Alder report')).toHaveCount(0);
   await expect(rows).toHaveCount(3);
 
-  // Dragging a checked row carries every checked row.
-  await listPane.getByRole('checkbox', { name: 'Select Beech notes' }).check();
-  await listPane.getByRole('checkbox', { name: 'Select Cedar invoice' }).check();
+  // Dragging a selected row carries every selected row.
+  await row('Beech notes').click();
+  await row('Cedar invoice').click({ modifiers: ['ControlOrMeta'] });
   await dragOnto(page, row('Beech notes'), side.folder('Receipts'));
   await expect(rows).toHaveCount(1);
   await expect(row('Dogwood estimate')).toBeVisible();
@@ -205,8 +205,8 @@ test('moves messages by dragging them onto a folder, with the V picker and from 
   await side.folder('Receipts').click();
   await expect(rows).toHaveCount(3);
 
-  // From the bulk bar, the picker moves the checked rows; arrow keys choose.
-  await listPane.getByRole('checkbox', { name: 'Select all in view' }).check();
+  // From the bulk bar, the picker moves the selected rows; arrow keys choose.
+  await page.keyboard.press('ControlOrMeta+a');
   await page.getByTestId('mail-bulk-bar').getByRole('button', { name: 'Move to folder' }).click();
   await expect(picker.getByRole('heading', { name: 'Move 3 selected to folder' })).toBeVisible();
   await combo.fill('proj');
@@ -218,9 +218,9 @@ test('moves messages by dragging them onto a folder, with the V picker and from 
   await side.folder('Projects').click();
   await expect(rows).toHaveCount(4);
 
-  // Without a pointer, a folder's own menu takes the checked rows.
-  await listPane.getByRole('checkbox', { name: 'Select Alder report' }).check();
-  await listPane.getByRole('checkbox', { name: 'Select Beech notes' }).check();
+  // Without a pointer, a folder's own menu takes the selected rows.
+  await row('Alder report').click();
+  await row('Beech notes').click({ modifiers: ['ControlOrMeta'] });
   // The folder they are in does not offer to take them back.
   await expect((await side.actions('Projects')).getByRole('button', { name: /selected here/ })).toHaveCount(0);
   await page.keyboard.press('Escape');
