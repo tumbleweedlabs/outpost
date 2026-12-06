@@ -270,24 +270,24 @@ func Run(ctx context.Context, opts Options) Report {
 	schemaCurrent := migrationsCheck.Status == StatusPass
 
 	// 5. Tasks search index health (when outpost.db is open and Tasks tables exist).
-	if tasksFTSCheck, ok := checkTasksFTSIndex(ctx, store, dbOpenErr); ok {
+	if tasksFTSCheck, ok := checkTasksFTSIndex(ctx, store, dbOpenErr, schemaCurrent); ok {
 		checks = append(checks, tasksFTSCheck)
 	}
 
-	// 5. Master Key mode and unwrapping stored DEKs.
+	// 6. Master Key mode and unwrapping stored DEKs.
 	cryptoSvc, masterKeyCheck := checkMasterKey(ctx, cfg, store, ring, ringErr, clk, schemaCurrent)
 	checks = append(checks, masterKeyCheck)
 
-	// 6. Storage Backends reachable and writable (one check per backend).
+	// 7. Storage Backends reachable and writable (one check per backend).
 	checks = append(checks, checkStorageBackends(ctx, cfg, store, cryptoSvc, clk, opts.S3HTTPClient, schemaCurrent)...)
 
-	// 7. Optional media tools (warning only, never failure).
+	// 8. Optional media tools (warning only, never failure).
 	checks = append(checks, checkMediaTools(goos, lookPathFn))
 
-	// 8. Public URL and proxy/TLS consistency.
+	// 9. Public URL and proxy/TLS consistency.
 	checks = append(checks, checkPublicURLAndProxy(cfg, loadKeyPairFn, clk.Now()))
 
-	// 9. Age of newest backup against the schedule.
+	// 10. Age of newest backup against the schedule.
 	checks = append(checks, checkBackupFreshness(ctx, cfg, store, schemaCurrent, clk, latestBackupFn))
 
 	return buildReport(checks)
@@ -785,7 +785,7 @@ func checkMigrations(ctx context.Context, store *db.Store, openErr error, migrat
 
 const tasksFTSReindexFix = "Run 'outpost search reindex --pillar tasks' to rebuild the Tasks search index."
 
-func checkTasksFTSIndex(ctx context.Context, store *db.Store, openErr error) (Check, bool) {
+func checkTasksFTSIndex(ctx context.Context, store *db.Store, openErr error, schemaCurrent bool) (Check, bool) {
 	const id = "tasks_fts_index"
 	if openErr != nil || store == nil {
 		return Check{}, false
@@ -799,6 +799,16 @@ func checkTasksFTSIndex(ctx context.Context, store *db.Store, openErr error) (Ch
 		// Either the tasks table has not been created yet (ErrNoRows) or the
 		// database itself cannot be queried (already reported by database_integrity).
 		return Check{}, false
+	}
+	if !schemaCurrent {
+		var ftsTables int
+		if err := store.Reader().QueryRowContext(ctx,
+			"SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name IN ('tasks_fts', 'tasks_fts_entries')",
+		).Scan(&ftsTables); err != nil || ftsTables < 2 {
+			// Pending migrations have not yet created tasks_fts / tasks_fts_entries;
+			// the migrations check already tells the operator to apply them first.
+			return Check{}, false
+		}
 	}
 
 	var taskCount, ftsCount, entryCount int64

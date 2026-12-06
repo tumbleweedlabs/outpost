@@ -1462,6 +1462,79 @@ func TestTasksFTSIndexCheck(t *testing.T) {
 		if report.OK || !report.HasFailures() {
 			t.Fatalf("expected failed report, got ok=%v counts=%+v", report.OK, report.Counts)
 		}
+
+		// Following doctor's fix (rebuilding the Tasks search index) actually repairs
+		// the corrupted FTS5 shadow data so doctor passes again.
+		repairStore, err := db.Open(t.Context(), db.OpenOptions{DataDir: fix.dataDir})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := db.ReindexTasksSearch(t.Context(), repairStore, nil); err != nil {
+			_ = repairStore.Close()
+			t.Fatalf("ReindexTasksSearch repair: %v", err)
+		}
+		_ = repairStore.Close()
+
+		after := doctor.Run(t.Context(), fix.baseOpts)
+		if !after.OK || after.HasFailures() {
+			t.Fatalf("expected healthy report after ReindexTasksSearch repair, got ok=%v status=%s checks=%+v",
+				after.OK, after.Status, after.Checks)
+		}
+		if got := findCheck(t, after, "tasks_fts_index"); got.Status != doctor.StatusPass {
+			t.Fatalf("tasks_fts_index after repair = %+v, want pass", got)
+		}
+		if got := findCheck(t, after, "database_integrity"); got.Status != doctor.StatusPass {
+			t.Fatalf("database_integrity after repair = %+v, want pass", got)
+		}
+	})
+
+	t.Run("omitted when migrations are pending and tasks_fts does not exist yet", func(t *testing.T) {
+		t.Parallel()
+		fix := newHealthyFixture(t)
+		seedDoctorTasks(t, fix.dataDir)
+
+		store, err := db.Open(t.Context(), db.OpenOptions{DataDir: fix.dataDir})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, stmt := range []string{
+			`DROP TRIGGER IF EXISTS delete_tasks_fts_entry`,
+			`DROP TABLE IF EXISTS tasks_fts_entries`,
+			`DROP TABLE IF EXISTS tasks_fts`,
+		} {
+			if _, err := store.Writer().ExecContext(t.Context(), stmt); err != nil {
+				_ = store.Close()
+				t.Fatalf("exec %q: %v", stmt, err)
+			}
+		}
+		_ = store.Close()
+
+		// Simulate pending migration so schemaCurrent is false while tasks exists
+		// and tasks_fts / tasks_fts_entries do not.
+		memFS := fstest.MapFS{}
+		realEntries, err := fs.ReadDir(db.MigrationsFS(), ".")
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, e := range realEntries {
+			if e.IsDir() {
+				continue
+			}
+			memFS[e.Name()] = &fstest.MapFile{Data: []byte("-- +goose Up\nSELECT 1;\n")}
+		}
+		memFS["99999_future_migration.sql"] = &fstest.MapFile{Data: []byte("-- +goose Up\nSELECT 1;\n")}
+
+		opts := fix.baseOpts
+		opts.MigrationsFS = memFS
+		report := doctor.Run(t.Context(), opts)
+		if c := findCheck(t, report, "migrations"); c.Status != doctor.StatusFail {
+			t.Fatalf("migrations = %+v, want fail", c)
+		}
+		for _, c := range report.Checks {
+			if c.ID == "tasks_fts_index" {
+				t.Fatalf("expected tasks_fts_index omitted when migrations pending and tasks_fts missing, got %+v", c)
+			}
+		}
 	})
 
 	t.Run("omitted when tasks table does not exist", func(t *testing.T) {
