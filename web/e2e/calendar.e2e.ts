@@ -1872,3 +1872,75 @@ test('renders clickable links and a Join meeting button in the popover and event
   await expect(sheet.getByRole('link', { name: 'https://wiki.example.test/brief', exact: true })).toBeVisible();
   await expect(sheet.locator('a[href^="javascript:"], a[href^="tel:"]')).toHaveCount(0);
 });
+
+test('opens the subscribe sheet pre-filled from a webcal: link without auto-submitting, clears the URL, and preserves it across sign-in', async ({ page, context, origin }) => {
+  await post(context, origin, '/auth/setup', admin);
+
+  const feedPosts: string[] = [];
+  page.on('request', (req) => {
+    if (req.method() === 'POST' && req.url().includes('/api/v1/sync/connections/calendar-feed')) {
+      feedPosts.push(req.url());
+    }
+  });
+
+  // 1) Signed-in webcal: link opens the subscribe sheet pre-filled with https:// without auto-submitting.
+  const webcalURI = 'webcal://calendars.example.com/team+holidays.ics?tz=UTC+2&token=abc';
+  await page.goto(`/calendar/subscribe?url=${encodeURIComponent(webcalURI)}`);
+
+  await expect(page).toHaveURL(origin + '/settings/calendar-contacts');
+  const subscribe = page.getByTestId('sync-add-subscription');
+  await expect(subscribe).toBeVisible();
+  await expect(subscribe.getByLabel('Calendar name')).toBeFocused();
+  await expect(subscribe.getByLabel('iCalendar feed URL')).toHaveValue(
+    'https://calendars.example.com/team+holidays.ics?tz=UTC+2&token=abc',
+  );
+  // Wait for the underlying page query to settle, then confirm no subscription request fired.
+  await expect(page.getByTestId('sync-empty')).toBeVisible();
+  expect(feedPosts).toEqual([]);
+
+  // Closing the pre-filled sheet and opening manually starts with an empty URL.
+  await subscribe.getByRole('button', { name: 'Close' }).click();
+  await expect(subscribe).toHaveCount(0);
+  const manual = await openSubscribeToCalendar(page);
+  await expect(manual.getByLabel('iCalendar feed URL')).toHaveValue('');
+  await manual.getByRole('button', { name: 'Close' }).click();
+  await expect(manual).toHaveCount(0);
+
+  // 2) Reloading /settings/calendar-contacts does not re-open the subscribe sheet.
+  await page.reload();
+  await expect(page.getByTestId('sync-empty')).toBeVisible();
+  await expect(subscribe).toHaveCount(0);
+
+  // 3) Invalid and blocked links are rejected cleanly with a toast and clear the URL.
+  for (const invalid of [
+    'javascript:alert(1)',
+    'webcal://user:pass@calendars.example.com/feed.ics',
+    'webcal://127.0.0.1/secret.ics',
+  ]) {
+    await page.goto(`/calendar/subscribe?url=${encodeURIComponent(invalid)}`);
+    await expect(page).toHaveURL(origin + '/calendar');
+    await expect(subscribe).toHaveCount(0);
+    const toast = page.getByTestId('toast').filter({ hasText: 'That link is not a valid calendar link.' });
+    await expect(toast).toHaveCount(1);
+    await toast.getByRole('button', { name: 'Dismiss notice' }).click();
+    await expect(toast).toHaveCount(0);
+  }
+
+  // 4) Signed-out webcal: link preserves the URL through login and pre-fills Subscribe after sign-in.
+  await context.clearCookies();
+  const signedOutWebcal = 'webcals://calendars.example.com/after+login.ics?view=public';
+  await page.goto(`/calendar/subscribe?url=${encodeURIComponent(signedOutWebcal)}`);
+  await expect(page).toHaveURL(/\/login\?next=/u);
+
+  await page.getByLabel('Email or username').fill(admin.email);
+  await page.getByLabel('Password', { exact: true }).fill(admin.password);
+  await page.getByRole('button', { name: 'Sign in', exact: true }).click();
+
+  await expect(page).toHaveURL(origin + '/settings/calendar-contacts');
+  await expect(subscribe).toBeVisible();
+  await expect(subscribe.getByLabel('iCalendar feed URL')).toHaveValue(
+    'https://calendars.example.com/after+login.ics?view=public',
+  );
+  await expect(page.getByTestId('sync-empty')).toBeVisible();
+  expect(feedPosts).toEqual([]);
+});
