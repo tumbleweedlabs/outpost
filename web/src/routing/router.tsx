@@ -30,6 +30,7 @@ import {
 import { ContactsPage } from '../contacts/contacts-page';
 import { contactsSearchAdapter } from '../contacts/search-adapter';
 import { TasksPage, validateTasksSearch } from '../tasks/tasks-page';
+import { TaskFloatWindow } from '../tasks/task-float';
 import { pillars } from '../shell/pillars';
 import { AdminAudit } from '../admin/audit';
 import { AdminBackups } from '../admin/backups';
@@ -586,6 +587,14 @@ const composeWindow = createRoute({
   ),
 });
 
+// The floating Task List popped out into its own browser window.
+const tasksFloatWindow = createRoute({
+  getParentRoute: () => root,
+  path: '/tasks/float',
+  beforeLoad: requireUser,
+  component: () => <TaskFloatWindow userID={tasksFloatWindow.useRouteContext().user.id} />,
+});
+
 const registration = createRoute({
   getParentRoute: () => root,
   path: '/register',
@@ -651,7 +660,7 @@ const routeTree = root.addChildren([
     uiKit.addChildren([uiKitSection]),
     admin.addChildren([adminIndex, adminUsers, adminUser, ...adminRedirectRoutes, adminSystem, adminJobs, adminLogs, adminAudit, adminBackups, adminGeneral, adminSignIn, adminConnectedAccounts, adminStorage, adminEmail]),
   ]),
-  composeWindow, login, setup, registration, invite, ...resetRoutes, publicShareIndex, publicShare, publicShareCatchAll,
+  composeWindow, tasksFloatWindow, login, setup, registration, invite, ...resetRoutes, publicShareIndex, publicShare, publicShareCatchAll,
 ]);
 
 export const router = createRouter({ routeTree, context: { queryClient }, defaultPendingMs: 150 });
