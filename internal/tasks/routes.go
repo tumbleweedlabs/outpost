@@ -5,6 +5,7 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"time"
 
 	"github.com/danielgtaylor/huma/v2"
 
@@ -113,6 +114,19 @@ type countsInput struct {
 	Timezone string `query:"timezone" maxLength:"64" required:"false" doc:"Optional browser IANA timezone fallback when calendar_timezone is unset."`
 }
 
+type listTaskRemindersInput struct {
+	From     time.Time `query:"from" required:"true" doc:"Exclusive beginning of the reminder window."`
+	Through  time.Time `query:"through" required:"true" doc:"Inclusive end, up to one hour after from."`
+	Timezone string    `query:"timezone" maxLength:"128" required:"false" doc:"Optional browser IANA timezone fallback when calendar_timezone is unset."`
+	After    string    `query:"after" maxLength:"256" required:"false" doc:"Opaque pagination cursor from the previous page."`
+	Limit    int       `query:"limit" minimum:"1" maximum:"200" default:"50" doc:"Maximum reminders per page (default 50, max 200)."`
+}
+
+type taskRemindersPageOutput struct {
+	CacheControl string `header:"Cache-Control"`
+	Body         pagination.Page[TaskReminderItem]
+}
+
 type searchTasksInput struct {
 	Query    string `query:"q" maxLength:"1024" doc:"Search Tasks and Subtasks by T- reference, bare number, title, tags, plain-text description, and Waiting On text. Supports prefixes, quoted phrases, exclusions, and operators tag:, column:, priority:, due: (today, tomorrow, overdue, week, none, or YYYY-MM-DD), before:, after:, is:open|done|recurring, in:archive, and in:trash."`
 	ColumnID string `query:"column_id" maxLength:"64" required:"false" doc:"Optional Board Column ID (col_...) scoping search to that Column."`
@@ -165,6 +179,7 @@ type createTaskInput struct {
 		DueTime     *string              `json:"due_time,omitempty" maxLength:"5" doc:"Optional floating local time (HH:MM); requires due_date."`
 		StartDate   *string              `json:"start_date,omitempty" maxLength:"10" doc:"Optional 'Show on Board from' date (YYYY-MM-DD)."`
 		Recurrence  *TaskRecurrenceInput `json:"recurrence,omitempty" doc:"Optional schedule-based repeat rule; requires due_date."`
+		Reminder    *TaskReminderInput   `json:"reminder,omitempty" doc:"Optional explicit reminder configuration; omit to apply Workspace default reminder settings."`
 		Tags        []string             `json:"tags,omitempty" maxItems:"50" doc:"Optional tags to attach to the new Task (case-folded, leading # stripped)."`
 		Links       []TaskLinkInput      `json:"links,omitempty" maxItems:"100" doc:"Optional structured cross-Pillar links to attach to the new Task."`
 		Position    string               `json:"position,omitempty" enum:"top,bottom" doc:"Insert placement in the target Column (default top, or bottom for Subtasks)."`
@@ -191,6 +206,7 @@ type updateTaskInput struct {
 		DueTime     *string              `json:"due_time,omitempty" maxLength:"5" doc:"HH:MM, or empty string to clear."`
 		StartDate   *string              `json:"start_date,omitempty" maxLength:"10" doc:"YYYY-MM-DD, or empty string to clear."`
 		Recurrence  *TaskRecurrenceInput `json:"recurrence,omitempty" doc:"Set or update schedule-based repeat rule, or pass frequency='none' to stop repeating."`
+		Reminder    *TaskReminderInput   `json:"reminder,omitempty" doc:"Set or clear (kind='none') this task's reminder."`
 		Tags        []string             `json:"tags,omitempty" maxItems:"50" doc:"Whole-list replacement of task tags; omit to leave unchanged, pass an empty array to clear."`
 		Links       []TaskLinkInput      `json:"links,omitempty" maxItems:"100" doc:"Whole-list replacement of structured cross-Pillar links; omit to leave unchanged, pass an empty array to clear."`
 	}
@@ -514,6 +530,26 @@ func RegisterRoutes(deps RouteDeps) {
 		}, nil
 	})
 
+	huma.Register(deps.AuthedAPI, tasksOperation(
+		"listTaskReminders",
+		http.MethodGet,
+		tasksBasePath+"/reminders",
+		"List due Task reminders in a rolling window",
+	), func(ctx context.Context, in *listTaskRemindersInput) (*taskRemindersPageOutput, error) {
+		svc, principal, err := requireTasksService(ctx, deps)
+		if err != nil {
+			return nil, err
+		}
+		page, err := svc.ListReminders(ctx, principal.WorkspaceID, in.From, in.Through, in.Timezone, in.After, in.Limit)
+		if err != nil {
+			return nil, mapTasksError(ctx, deps.Logger, err)
+		}
+		return &taskRemindersPageOutput{
+			CacheControl: privateNoStore,
+			Body:         page,
+		}, nil
+	})
+
 	searchOp := tasksOperation(
 		"searchTasks",
 		http.MethodGet,
@@ -667,6 +703,7 @@ func RegisterRoutes(deps RouteDeps) {
 			DueTime:     in.Body.DueTime,
 			StartDate:   in.Body.StartDate,
 			Recurrence:  in.Body.Recurrence,
+			Reminder:    in.Body.Reminder,
 			Tags:        in.Body.Tags,
 			Links:       in.Body.Links,
 			Placement:   in.Body.Position,
@@ -786,6 +823,7 @@ func RegisterRoutes(deps RouteDeps) {
 			DueTime:     in.Body.DueTime,
 			StartDate:   in.Body.StartDate,
 			Recurrence:  in.Body.Recurrence,
+			Reminder:    in.Body.Reminder,
 			Tags:        tagsInputParam(in.Body.Tags),
 			Links:       linksInputParam(in.Body.Links),
 			Timezone:    in.Timezone,
