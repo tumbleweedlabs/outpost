@@ -186,6 +186,10 @@ test('Rebuild search queues a maintenance job for the chosen app, updates live, 
     summary: 'ChromiumReindexEvent4201',
     start: '2027-06-01',
   }) as { id: string };
+  const task = await post(context, origin, '/tasks', {
+    title: 'ChromiumReindexTask4201',
+    tags: ['e2e/reindex'],
+  }) as { id: string };
 
   await page.goto('/admin/jobs');
   const jobs = page.getByTestId('admin-jobs');
@@ -197,7 +201,7 @@ test('Rebuild search queues a maintenance job for the chosen app, updates live, 
   await expect(reindexPanel.getByRole('heading', { name: 'Search' })).toBeVisible();
 
   const app = reindexPanel.getByLabel('App', { exact: true });
-  await expect(app.locator('option')).toHaveText(['All apps', 'Mail', 'Calendar', 'Contacts', 'Drive', 'Notes']);
+  await expect(app.locator('option')).toHaveText(['All apps', 'Mail', 'Calendar', 'Contacts', 'Drive', 'Notes', 'Tasks']);
   await app.selectOption({ label: 'Calendar' });
   await reindexPanel.getByRole('button', { name: 'Rebuild search' }).click();
 
@@ -207,24 +211,40 @@ test('Rebuild search queues a maintenance job for the chosen app, updates live, 
   await expect(row).toContainText('Maintenance');
   await expect(row).toContainText('succeeded');
 
-  // Verify the audit entry was written for the queued search reindex job.
+  // Queue a Tasks-only rebuild through the pillar selector as well.
+  await app.selectOption({ label: 'Tasks' });
+  await reindexPanel.getByRole('button', { name: 'Rebuild search' }).click();
+  await expect(list.getByRole('status')).toContainText('Queued a search rebuild for Tasks.');
+  const reindexRows = list.locator('tbody tr').filter({ has: page.getByRole('rowheader', { name: 'search.reindex' }) });
+  await expect(reindexRows).toHaveCount(2);
+  await expect(reindexRows.first()).toContainText('succeeded');
+
+  // Verify the audit entries were written for both queued search reindex jobs (newest first).
   const auditRes = await context.request.get(`${origin}/api/v1/admin/audit-log?action=admin.search_reindex_queued`);
   expect(auditRes.ok()).toBe(true);
   const auditPage = await auditRes.json() as {
     items: { action: string; target_type?: string; metadata?: { pillar?: string; kind?: string } }[];
   };
-  expect(auditPage.items.length).toBeGreaterThanOrEqual(1);
+  expect(auditPage.items.length).toBeGreaterThanOrEqual(2);
   expect(auditPage.items[0]?.target_type).toBe('job');
-  expect(auditPage.items[0]?.metadata?.pillar).toBe('calendar');
+  expect(auditPage.items[0]?.metadata?.pillar).toBe('tasks');
   expect(auditPage.items[0]?.metadata?.kind).toBe('search.reindex');
+  expect(auditPage.items[1]?.metadata?.pillar).toBe('calendar');
 
-  // Search still finds the seeded Calendar event after the live rebuild.
+  // Search still finds both the seeded Calendar event and Task after the live rebuilds.
   const searchRes = await context.request.get(`${origin}/api/v1/search?q=ChromiumReindexEvent4201`);
   expect(searchRes.ok()).toBe(true);
   const searchBody = await searchRes.json() as {
     calendar: { id: string; summary_highlight: { text: string } }[];
   };
   expect(searchBody.calendar.some((hit) => hit.id === event.id && hit.summary_highlight.text === 'ChromiumReindexEvent4201')).toBe(true);
+
+  const taskSearchRes = await context.request.get(`${origin}/api/v1/search?q=ChromiumReindexTask4201`);
+  expect(taskSearchRes.ok()).toBe(true);
+  const taskSearchBody = await taskSearchRes.json() as {
+    tasks: { id: string; title_highlight: { text: string } }[];
+  };
+  expect(taskSearchBody.tasks.some((hit) => hit.id === task.id && hit.title_highlight.text === 'ChromiumReindexTask4201')).toBe(true);
 
   // Verify narrow screen has no horizontal overflow with the Search controls.
   await page.setViewportSize({ width: 390, height: 844 });
