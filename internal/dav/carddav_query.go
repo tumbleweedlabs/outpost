@@ -1,4 +1,4 @@
-package httpapi
+package dav
 
 import (
 	"context"
@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"github.com/tumbleweedlabs/outpost/internal/contacts"
-	"github.com/tumbleweedlabs/outpost/internal/dav"
 	"github.com/tumbleweedlabs/outpost/internal/db/sqlcgen"
 	"github.com/tumbleweedlabs/outpost/internal/id"
 )
@@ -43,7 +42,7 @@ type cardTextMatch struct {
 	fold      func(string) string
 }
 
-func readCardTest(element dav.Element) (bool, error) {
+func readCardTest(element Element) (bool, error) {
 	switch davAttribute(element, "test") {
 	case "", "anyof":
 		return false, nil
@@ -53,7 +52,7 @@ func readCardTest(element dav.Element) (bool, error) {
 	return false, davFailure{status: http.StatusBadRequest}
 }
 
-func readCardTextMatch(element dav.Element) (cardTextMatch, error) {
+func readCardTextMatch(element Element) (cardTextMatch, error) {
 	match := cardTextMatch{value: element.Text, matchType: "contains"}
 	if len(element.Children) != 0 {
 		return match, davFailure{status: http.StatusBadRequest}
@@ -111,7 +110,7 @@ func (m cardTextMatch) matches(value string) bool {
 	return found != m.negate
 }
 
-func readCardFilter(element dav.Element) (cardFilter, error) {
+func readCardFilter(element Element) (cardFilter, error) {
 	var filter cardFilter
 	var err error
 	if filter.all, err = readCardTest(element); err != nil {
@@ -242,7 +241,7 @@ func (f cardParamFilter) matches(property contacts.Property) bool {
 	return false
 }
 
-func (d cardDAVRequest) queryAddressBook(requestCtx context.Context, q *sqlcgen.Queries, book sqlcgen.AddressBook, doc dav.Element, depth string) (_ dav.MultiStatus, err error) {
+func (d cardDAVRequest) queryAddressBook(requestCtx context.Context, q *sqlcgen.Queries, book sqlcgen.AddressBook, doc Element, depth string) (_ MultiStatus, err error) {
 	const queryTimeout = 5 * time.Second
 	const maxMetadataMatches = 4096
 	const maxCardScanBytes = 128 << 20
@@ -254,7 +253,7 @@ func (d cardDAVRequest) queryAddressBook(requestCtx context.Context, q *sqlcgen.
 			err = davReportLimit()
 		}
 	}()
-	var out dav.MultiStatus
+	var out MultiStatus
 	switch depth {
 	case "", "0", "1", "infinity":
 	default:
@@ -353,7 +352,7 @@ func (d cardDAVRequest) queryAddressBook(requestCtx context.Context, q *sqlcgen.
 	}
 	if truncated {
 		// RFC 6352 section 8.6.1 reports a client-limited result on the request URI.
-		out.Responses = append(out.Responses, dav.StatusResponse(d.target.href, http.StatusInsufficientStorage, dav.Property("number-of-matches-within-limits")))
+		out.Responses = append(out.Responses, StatusResponse(d.target.href, http.StatusInsufficientStorage, Property("number-of-matches-within-limits")))
 	}
 	return out, ctx.Err()
 }
