@@ -144,8 +144,8 @@ func TestParseTaskSearch_Operators(t *testing.T) {
 		}
 	})
 
-	t.Run("is:open, is:done, is:recurring and negation", func(t *testing.T) {
-		for _, raw := range []string{"is:open", "is:done", "is:recurring", "-is:done", "-is:recurring"} {
+	t.Run("is:open, is:done, is:blocked, is:recurring and negation", func(t *testing.T) {
+		for _, raw := range []string{"is:open", "is:done", "is:blocked", "is:recurring", "-is:done", "-is:blocked", "-is:recurring"} {
 			q := parseTaskSearch(raw, today, loc, true)
 			if q.hasText() || len(q.where) != 1 {
 				t.Fatalf("%s: expected 1 where predicate, got %+v", raw, q)

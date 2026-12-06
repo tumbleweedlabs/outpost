@@ -30,6 +30,7 @@ import { ShellShortcuts } from '../shell/shortcut-actions';
 import { keyboardLayout } from '../shortcuts/keyboard-layout';
 import { createShortcutMatcher, keyboardStrokes } from '../shortcuts/registry';
 import {
+  dismissDeletedBlockerRequest,
   formatDueDate,
   formatTaskTime,
   getTaskRequest,
@@ -54,10 +55,12 @@ import {
   type TaskReminder,
   type TaskReminderInput,
   type TasksView,
+  type TaskWaitingOnInput,
 } from './api';
 import { DueChip, TaskCheck } from './card';
 import { TaskActionMenuContent } from './context-menu';
 import { linkKey, TaskLinksSection, type LinkCandidate } from './link-picker';
+import { TaskWaitingOnEditor } from './waiting-picker';
 import { formatRecurrenceHistory, RecurrencePicker, RecurringShowFromField } from './recurrence-picker';
 import { TaskTagEditor } from './tag-picker';
 
@@ -456,6 +459,8 @@ function TaskDialogBody({
   const [reloadSeq, setReloadSeq] = useState(0);
 
   const subInputRef = useRef<HTMLInputElement | null>(null);
+  const waitingInputRef = useRef<HTMLInputElement | null>(null);
+  const waitingLabelID = useId();
   const prevBtnRef = useRef<HTMLButtonElement | null>(null);
   const nextBtnRef = useRef<HTMLButtonElement | null>(null);
 
@@ -800,15 +805,83 @@ function TaskDialogBody({
     });
   }, [actionExtensions, deleteTask, onClose, queueSerializedAction]);
 
-  const dialogActionExtensions = useMemo<TaskActionExtensions | undefined>(() => {
-    if (!actionExtensions) return undefined;
+  const focusWaitingInput = useCallback(() => {
+    requestAnimationFrame(() => {
+      const el = waitingInputRef.current;
+      if (!el) return;
+      el.scrollIntoView({ block: 'nearest' });
+      el.focus();
+    });
+  }, []);
+
+  const handleSaveWaitingOn = useCallback(
+    async (nextWaiting: TaskWaitingOnInput[]) => {
+      settleTitleAndFlush();
+      const taskID = latestTaskRef.current.id;
+      let thrown: unknown = null;
+      const run = inFlightRef.current.then(async () => {
+        if (conflictRef.current || deletedRef.current) return;
+        try {
+          const updated = await patchTaskRequest(
+            taskID,
+            latestEtagRef.current,
+            { waiting_on: nextWaiting },
+            timezone,
+          );
+          latestEtagRef.current = updated.etag;
+          updateCaches(updated);
+        } catch (err) {
+          if (err instanceof APIError && err.status === 412) {
+            conflictRef.current = true;
+            setConflict(true);
+            return;
+          }
+          thrown = err;
+        }
+      });
+      inFlightRef.current = run;
+      await run;
+      if (thrown) throw thrown;
+    },
+    [settleTitleAndFlush, timezone, updateCaches],
+  );
+
+  const handleDismissDeletedBlocker = useCallback(
+    async (targetID: string) => {
+      settleTitleAndFlush();
+      const taskID = latestTaskRef.current.id;
+      let thrown: unknown = null;
+      const run = inFlightRef.current.then(async () => {
+        if (conflictRef.current || deletedRef.current) return;
+        try {
+          const updated = await dismissDeletedBlockerRequest(taskID, latestEtagRef.current, targetID);
+          latestEtagRef.current = updated.etag;
+          updateCaches(updated);
+        } catch (err) {
+          if (err instanceof APIError && err.status === 412) {
+            conflictRef.current = true;
+            setConflict(true);
+            return;
+          }
+          thrown = err;
+        }
+      });
+      inFlightRef.current = run;
+      await run;
+      if (thrown) throw thrown;
+    },
+    [settleTitleAndFlush, updateCaches],
+  );
+
+  const dialogActionExtensions = useMemo<TaskActionExtensions>(() => {
     return {
       ...actionExtensions,
-      onArchive: actionExtensions.onArchive ? () => handleArchiveFromDialog() : undefined,
-      onUnarchive: actionExtensions.onUnarchive ? () => handleUnarchiveFromDialog() : undefined,
+      onWaitingOn: () => focusWaitingInput(),
+      onArchive: actionExtensions?.onArchive ? () => handleArchiveFromDialog() : undefined,
+      onUnarchive: actionExtensions?.onUnarchive ? () => handleUnarchiveFromDialog() : undefined,
       onDelete: () => handleDelete(),
     };
-  }, [actionExtensions, handleArchiveFromDialog, handleDelete, handleUnarchiveFromDialog]);
+  }, [actionExtensions, focusWaitingInput, handleArchiveFromDialog, handleDelete, handleUnarchiveFromDialog]);
 
   // Keyboard stepping (ArrowUp/ArrowDown + customized tasks.next/tasks.previous) and task actions while not typing.
   useEffect(() => {
@@ -846,11 +919,10 @@ function TaskDialogBody({
         if (latestTaskRef.current.archived_at || latestTaskRef.current.deleted_at) return;
         event.preventDefault();
         handleToggleCurrentDone(latestTaskRef.current, !Boolean(latestTaskRef.current.completed_at));
-      } else if (match.action === 'tasks.waitingOn' && actionExtensions?.onWaitingOn) {
+      } else if (match.action === 'tasks.waitingOn') {
+        if (latestTaskRef.current.archived_at || latestTaskRef.current.deleted_at) return;
         event.preventDefault();
-        queueSerializedAction(() => {
-          actionExtensions.onWaitingOn?.({ ...latestTaskRef.current, etag: latestEtagRef.current });
-        });
+        focusWaitingInput();
       } else if (match.action === 'tasks.snooze' && actionExtensions?.onSnooze) {
         event.preventDefault();
         queueSerializedAction(() => {
@@ -872,6 +944,7 @@ function TaskDialogBody({
     actionExtensions,
     dialogEl,
     dialogShortcutMatcher,
+    focusWaitingInput,
     handleArchiveFromDialog,
     handleDelete,
     handleToggleCurrentDone,
@@ -1637,11 +1710,23 @@ function TaskDialogBody({
             </div>
           </Field>
 
-          <Field label="Waiting on">
+          <div className="task-field" role="group" aria-labelledby={waitingLabelID}>
+            <span id={waitingLabelID} className="task-field-label">Waiting on</span>
             <div data-testid="task-dialog-waiting-slot">
-              {slots?.waitingOn ? slots.waitingOn(task) : <span className="task-dialog-none">Nothing</span>}
+              {slots?.waitingOn ? (
+                slots.waitingOn(task)
+              ) : (
+                <TaskWaitingOnEditor
+                  userID={userID}
+                  task={task}
+                  inputRef={waitingInputRef}
+                  disabled={conflict || Boolean(task.archived_at || task.deleted_at)}
+                  onSaveWaitingOn={handleSaveWaitingOn}
+                  onDismissDeletedBlocker={handleDismissDeletedBlocker}
+                />
+              )}
             </div>
-          </Field>
+          </div>
 
           {fieldSections.map((section) => (
             <div key={section.id} data-slot-id={section.id}>

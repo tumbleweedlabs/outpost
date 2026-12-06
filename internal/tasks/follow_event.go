@@ -988,13 +988,18 @@ func (s *Service) OnCalendarEventDeleteTx(
 				if err != nil {
 					return fmt.Errorf("tasks: soft delete following task: %w", err)
 				}
+				deletedIDs := make([]string, 0, len(deleted))
 				for _, item := range deleted {
+					deletedIDs = append(deletedIDs, item.ID)
 					if err := s.clearTaskReminderPushesTx(ctx, q, row.WorkspaceID, item.ID); err != nil {
 						return err
 					}
 					if err := s.recordTaskChangeTx(ctx, q, row.WorkspaceID, item.ID, item.ParentID.String, TaskETag(item.ID, item.Version), wsync.OpDelete); err != nil {
 						return err
 					}
+				}
+				if _, err := s.notifyWaitingTasksForBlockersTx(ctx, q, row.WorkspaceID, nowStr, deletedIDs...); err != nil {
+					return err
 				}
 				continue
 			}

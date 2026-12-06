@@ -347,13 +347,7 @@ func (s *Service) bulkMoveTx(
 				return BulkTasksResult{}, err
 			}
 		}
-		// Move does not change any FTS-indexed text field (title, description, tags, waiting_on);
-		// skip indexTaskTx so tags/Waiting On indexed by later slices are never overwritten.
-		res, err := taskResourceFromRow(updated)
-		if err != nil {
-			return BulkTasksResult{}, err
-		}
-		if err := s.recordTaskChangeTx(ctx, q, workspaceID, updated.ID, updated.ParentID.String, res.ETag, wsync.OpUpsert); err != nil {
+		if err := s.recordTaskChangeTx(ctx, q, workspaceID, updated.ID, updated.ParentID.String, TaskETag(updated.ID, updated.Version), wsync.OpUpsert); err != nil {
 			return BulkTasksResult{}, err
 		}
 		if wasReturned {
@@ -369,9 +363,34 @@ func (s *Service) bulkMoveTx(
 			if err := s.clearTaskReminderPushesTx(ctx, q, workspaceID, cascaded...); err != nil {
 				return BulkTasksResult{}, err
 			}
+			completedIDs := append([]string{row.ID}, cascaded...)
+			touched, err := s.clearWaitingOnBlockedByTasksTx(ctx, q, workspaceID, nowStr, completedIDs...)
+			if err != nil {
+				return BulkTasksResult{}, err
+			}
+			if tRow, ok := touched[updated.ID]; ok {
+				updated = tRow
+			}
+			// Keep previously appended tasks in sync if a later task in the bulk
+			// move unblocked an earlier one and bumped its version.
+			for i := range out.Tasks {
+				if tRow, ok := touched[out.Tasks[i].ID]; ok {
+					refreshed, rErr := taskResourceFromRow(tRow)
+					if rErr != nil {
+						return BulkTasksResult{}, rErr
+					}
+					out.Tasks[i] = refreshed
+				}
+			}
 			out.CascadedSubtaskIDs = append(out.CascadedSubtaskIDs, cascaded...)
 		}
 		if err := s.syncSubtaskColumnsTx(ctx, q, workspaceID, row.ID, destCol.ID, nowStr); err != nil {
+			return BulkTasksResult{}, err
+		}
+		// Move does not change any FTS-indexed text field (title, description, tags, waiting_on);
+		// skip indexTaskTx so tags/Waiting On indexed by later slices are never overwritten.
+		res, err := taskResourceFromRow(updated)
+		if err != nil {
 			return BulkTasksResult{}, err
 		}
 		lastPlacedID = updated.ID
@@ -694,13 +713,10 @@ func (s *Service) bulkArchiveTx(
 		if err := s.clearTaskReminderPushesTx(ctx, q, workspaceID, row.ID); err != nil {
 			return BulkTasksResult{}, err
 		}
-		res, err := taskResourceFromRow(updated)
-		if err != nil {
+		if err := s.recordTaskChangeTx(ctx, q, workspaceID, updated.ID, updated.ParentID.String, TaskETag(updated.ID, updated.Version), wsync.OpUpsert); err != nil {
 			return BulkTasksResult{}, err
 		}
-		if err := s.recordTaskChangeTx(ctx, q, workspaceID, updated.ID, updated.ParentID.String, res.ETag, wsync.OpUpsert); err != nil {
-			return BulkTasksResult{}, err
-		}
+		archivedIDs := []string{row.ID}
 		if !row.ParentID.Valid {
 			subs, err := q.ArchiveSubtasksByParent(ctx, sqlcgen.ArchiveSubtasksByParentParams{
 				ArchivedAt:  sql.NullString{String: nowStr, Valid: true},
@@ -713,6 +729,7 @@ func (s *Service) bulkArchiveTx(
 			}
 			for _, sub := range subs {
 				cascaded[sub.ID] = struct{}{}
+				archivedIDs = append(archivedIDs, sub.ID)
 				if err := s.clearTaskReminderPushesTx(ctx, q, workspaceID, sub.ID); err != nil {
 					return BulkTasksResult{}, err
 				}
@@ -720,6 +737,26 @@ func (s *Service) bulkArchiveTx(
 					return BulkTasksResult{}, err
 				}
 			}
+		}
+		touched, err := s.notifyWaitingTasksForBlockersTx(ctx, q, workspaceID, nowStr, archivedIDs...)
+		if err != nil {
+			return BulkTasksResult{}, err
+		}
+		if tRow, ok := touched[updated.ID]; ok {
+			updated = tRow
+		}
+		for i := range out.Tasks {
+			if tRow, ok := touched[out.Tasks[i].ID]; ok {
+				refreshed, rErr := taskResourceFromRow(tRow)
+				if rErr != nil {
+					return BulkTasksResult{}, rErr
+				}
+				out.Tasks[i] = refreshed
+			}
+		}
+		res, err := taskResourceFromRow(updated)
+		if err != nil {
+			return BulkTasksResult{}, err
 		}
 		out.UpdatedCount++
 		out.Tasks = append(out.Tasks, res)
@@ -766,7 +803,9 @@ func (s *Service) bulkDeleteTx(
 		if err != nil {
 			return BulkTasksResult{}, fmt.Errorf("tasks: bulk delete task %s: %w", row.ID, err)
 		}
+		deletedIDs := make([]string, 0, len(deleted))
 		for _, item := range deleted {
+			deletedIDs = append(deletedIDs, item.ID)
 			if item.ID != row.ID {
 				cascaded[item.ID] = struct{}{}
 			}
@@ -776,6 +815,9 @@ func (s *Service) bulkDeleteTx(
 			if err := s.recordTaskChangeTx(ctx, q, workspaceID, item.ID, item.ParentID.String, TaskETag(item.ID, item.Version), wsync.OpDelete); err != nil {
 				return BulkTasksResult{}, err
 			}
+		}
+		if _, err := s.notifyWaitingTasksForBlockersTx(ctx, q, workspaceID, nowStr, deletedIDs...); err != nil {
+			return BulkTasksResult{}, err
 		}
 		fresh, err := q.GetTaskByID(ctx, sqlcgen.GetTaskByIDParams{
 			WorkspaceID: workspaceID,

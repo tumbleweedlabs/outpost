@@ -335,8 +335,54 @@ func runPurgeTrashedTasks(
 		if _, err := q.DeleteExpiredTrashedTasks(ctx, cutoff); err != nil {
 			return err
 		}
+		var hasWaitingTable string
+		waitingEnabled := q.DB().QueryRowContext(ctx,
+			`SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'task_waiting_on'`,
+		).Scan(&hasWaitingTable) == nil
+		type wsTask struct {
+			wsID   string
+			taskID string
+		}
+		affectedWaiters := make(map[wsTask]struct{})
 		for _, item := range expired {
+			if waitingEnabled {
+				waiters, wErr := q.ListTaskIDsWaitingOnTask(ctx, sqlcgen.ListTaskIDsWaitingOnTaskParams{
+					WorkspaceID: item.WorkspaceID,
+					TargetID:    item.ID,
+				})
+				if wErr != nil {
+					return wErr
+				}
+				if len(waiters) > 0 {
+					if _, wErr := q.DeleteTaskWaitingOnByTarget(ctx, sqlcgen.DeleteTaskWaitingOnByTargetParams{
+						WorkspaceID: item.WorkspaceID,
+						Kind:        "task",
+						TargetID:    item.ID,
+					}); wErr != nil {
+						return wErr
+					}
+					for _, wid := range waiters {
+						affectedWaiters[wsTask{wsID: item.WorkspaceID, taskID: wid}] = struct{}{}
+					}
+				}
+			}
 			if err := appendTaskMaintenanceChangeTx(ctx, q, clk, syncSvc, item.WorkspaceID, item.ID, item.ParentID.String, taskMaintenanceETag(item.ID, item.Version+1), wsync.OpDelete); err != nil {
+				return err
+			}
+		}
+		for wt := range affectedWaiters {
+			touched, tErr := q.TouchTaskVersion(ctx, sqlcgen.TouchTaskVersionParams{
+				UpdatedAt:   nowStr,
+				WorkspaceID: wt.wsID,
+				ID:          wt.taskID,
+			})
+			if errors.Is(tErr, sql.ErrNoRows) {
+				continue
+			}
+			if tErr != nil {
+				return tErr
+			}
+			if err := appendTaskMaintenanceChangeTx(ctx, q, clk, syncSvc, wt.wsID, touched.ID, touched.ParentID.String, taskMaintenanceETag(touched.ID, touched.Version), wsync.OpUpsert); err != nil {
 				return err
 			}
 		}

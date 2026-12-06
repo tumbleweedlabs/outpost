@@ -53,6 +53,7 @@ import {
   useCreateTaskColumn,
   useDeleteTask,
   useDeleteTaskColumn,
+  useDismissDeletedBlocker,
   useEmptyTaskTrash,
   useLocalToday,
   useMoveTask,
@@ -78,6 +79,7 @@ import {
   type TaskMenuItemSlot,
   type TaskTagCount,
   type TasksView,
+  type TaskWaitingOn,
 } from './api';
 import {
   ArchiveView,
@@ -127,6 +129,7 @@ import { TaskSnoozeDialog, TaskSnoozeSubmenu } from './snooze-menu';
 import { TaskTagActionDialog } from './tag-picker';
 import { orderedBoardTasks, TaskDialogHost } from './task-dialog';
 import { TodayView, UpcomingView } from './today-upcoming-views';
+import { WaitingOnDialog } from './waiting-picker';
 import './tasks.css';
 
 export interface TasksSearch {
@@ -251,6 +254,7 @@ export function TasksPage({
   const createColumn = useCreateTaskColumn(userID);
   const updateColumn = useUpdateTaskColumn(userID);
   const deleteColumn = useDeleteTaskColumn(userID);
+  const dismissDeletedBlocker = useDismissDeletedBlocker(userID);
 
   const [addingColumnID, setAddingColumnID] = useState<string | null>(null);
   const [quickAddSeed, setQuickAddSeed] = useState('');
@@ -258,6 +262,7 @@ export function TasksPage({
   const [snoozeDialog, setSnoozeDialog] = useState<{ task: Task; mode: 'presets' | 'custom' } | null>(null);
   const [tagDialog, setTagDialog] = useState<{ targets: readonly Task[] } | null>(null);
   const [nestDialogTask, setNestDialogTask] = useState<Task | null>(null);
+  const [waitingDialogTask, setWaitingDialogTask] = useState<Task | null>(null);
   const [draftColumnID, setDraftColumnID] = useState<string | null>(null);
   const [listDoneOpen, setListDoneOpen] = useState(false);
   const [listPrefs, setListPrefs] = useState<ListPrefs>(() => loadListPrefs(userID));
@@ -1663,6 +1668,7 @@ export function TasksPage({
       Boolean(snoozeDialog) ||
       Boolean(tagDialog) ||
       Boolean(nestDialogTask) ||
+      Boolean(waitingDialogTask) ||
       contextMenuOpen ||
       isArchiveOrTrash,
     onSelect: selection.setSingle,
@@ -1735,8 +1741,27 @@ export function TasksPage({
     () => allShortcuts.filter((s) => s.scope === 'Tasks'),
     [allShortcuts],
   );
+  const handleDismissDeletedBlocker = useCallback(
+    (task: Task, blocker: TaskWaitingOn) => {
+      void dismissDeletedBlocker
+        .mutateAsync({ task, targetID: blocker.target_id })
+        .then(() => {
+          showToast({ message: `Dismissed deleted blocker on ${task.ref}` });
+        })
+        .catch((err) => {
+          showToast({
+            message: 'Could not dismiss deleted blocker',
+            detail: err instanceof Error ? err.message : undefined,
+            tone: 'error',
+          });
+        });
+    },
+    [dismissDeletedBlocker],
+  );
+
   const actionExtensions = useMemo<TaskActionExtensions>(
     () => ({
+      onWaitingOn: (task) => setWaitingDialogTask(task),
       renderSnoozeSubmenu: ({ task, portalContainer }) => (
         <TaskSnoozeSubmenu
           task={task}
@@ -1855,6 +1880,7 @@ export function TasksPage({
       Boolean(snoozeDialog) ||
       Boolean(tagDialog) ||
       Boolean(nestDialogTask) ||
+      Boolean(waitingDialogTask) ||
       contextMenuOpen,
     taskShortcuts,
     'Tasks',
@@ -2188,7 +2214,7 @@ export function TasksPage({
                 addingColumnID={effectiveAddingColumnID}
                 quickAddSeed={quickAddSeed}
                 quickAddInputRef={quickAddInputRef}
-                pendingToggle={toggleDone.isPending}
+                pendingToggle={toggleDone.isPending || dismissDeletedBlocker.isPending}
                 onOpen={openTask}
                 onToggleAdd={(colID) => {
                   setQuickAddSeed('');
@@ -2208,6 +2234,7 @@ export function TasksPage({
                 onReorderColumn={handleReorderColumn}
                 onDragReorderColumn={handleDragReorderColumn}
                 onRequestDeleteColumn={(column, cardCount) => setDeletingColumn({ column, cardCount })}
+                onDismissDeletedBlocker={handleDismissDeletedBlocker}
                 cardSlots={extensions?.cardSlots}
                 columnMenuExtra={mergedColumnMenuExtra}
               />
@@ -2224,9 +2251,10 @@ export function TasksPage({
                 onToggleDoneOpen={() => setListDoneOpen((open) => !open)}
                 activeID={activeID}
                 selection={selection}
-                pendingToggle={toggleDone.isPending}
+                pendingToggle={toggleDone.isPending || dismissDeletedBlocker.isPending}
                 onOpen={openTask}
                 onToggleDone={(task, nextDone) => handleToggleDone(task, nextDone)}
+                onDismissDeletedBlocker={handleDismissDeletedBlocker}
                 onDropMove={handleDropMoveTask}
               />
             ) : effectiveView === 'today' ? (
@@ -2238,9 +2266,10 @@ export function TasksPage({
                 loading={tasksLoading}
                 activeID={activeID}
                 selection={selection}
-                pendingToggle={toggleDone.isPending}
+                pendingToggle={toggleDone.isPending || dismissDeletedBlocker.isPending}
                 onOpen={openTask}
                 onToggleDone={(task, nextDone) => handleToggleDone(task, nextDone)}
+                onDismissDeletedBlocker={handleDismissDeletedBlocker}
               />
             ) : (
               <UpcomingView
@@ -2251,11 +2280,12 @@ export function TasksPage({
                 loading={tasksLoading}
                 activeID={activeID}
                 selection={selection}
-                pendingToggle={toggleDone.isPending}
+                pendingToggle={toggleDone.isPending || dismissDeletedBlocker.isPending}
                 pendingShowNow={showTaskNow.isPending}
                 onOpen={openTask}
                 onToggleDone={(task, nextDone) => handleToggleDone(task, nextDone)}
                 onShowNow={handleShowTaskNow}
+                onDismissDeletedBlocker={handleDismissDeletedBlocker}
               />
             )}
           </TasksContextMenu>
@@ -2310,7 +2340,7 @@ export function TasksPage({
               : tasks
         }
         pendingToggle={toggleDone.isPending}
-        paused={Boolean(snoozeDialog) || Boolean(tagDialog) || Boolean(nestDialogTask)}
+        paused={Boolean(snoozeDialog) || Boolean(tagDialog) || Boolean(nestDialogTask) || Boolean(waitingDialogTask)}
         onNavigateTask={openTask}
         onClose={closeDialog}
         onToggleDone={(task, nextDone) => handleToggleDone(task, nextDone)}
@@ -2318,6 +2348,13 @@ export function TasksPage({
         actionExtensions={actionExtensions}
       />
       <Outlet />
+      {waitingDialogTask && (
+        <WaitingOnDialog
+          userID={userID}
+          task={waitingDialogTask}
+          close={() => setWaitingDialogTask(null)}
+        />
+      )}
       {nestDialogTask && (
         <MakeSubtaskDialog
           task={nestDialogTask}
@@ -2748,6 +2785,7 @@ function Board({
   onReorderColumn,
   onDragReorderColumn,
   onRequestDeleteColumn,
+  onDismissDeletedBlocker,
   cardSlots,
   columnMenuExtra,
 }: {
@@ -2783,6 +2821,7 @@ function Board({
   onReorderColumn: (column: TaskColumn, direction: 'left' | 'right') => void;
   onDragReorderColumn: (column: TaskColumn, neighbor: { before_id?: string; after_id?: string }) => void;
   onRequestDeleteColumn: (column: TaskColumn, cardCount: number) => void;
+  onDismissDeletedBlocker?: (task: Task, blocker: TaskWaitingOn) => void;
   cardSlots?: TaskCardSlots;
   columnMenuExtra?: (column: TaskColumn) => ReactNode;
 }) {
@@ -3140,6 +3179,7 @@ function Board({
             onToggleDone={onToggleDone}
             onReorderColumn={onReorderColumn}
             onRequestDeleteColumn={onRequestDeleteColumn}
+            onDismissDeletedBlocker={onDismissDeletedBlocker}
             cardSlots={cardSlots}
             columnMenuExtra={columnMenuExtra}
           />
@@ -3262,6 +3302,7 @@ function BoardColumn({
   onToggleDone,
   onReorderColumn,
   onRequestDeleteColumn,
+  onDismissDeletedBlocker,
   cardSlots,
   columnMenuExtra,
 }: {
@@ -3308,6 +3349,7 @@ function BoardColumn({
   onToggleDone: (task: Task, nextDone: boolean) => void;
   onReorderColumn: (column: TaskColumn, direction: 'left' | 'right') => void;
   onRequestDeleteColumn: (column: TaskColumn, cardCount: number) => void;
+  onDismissDeletedBlocker?: (task: Task, blocker: TaskWaitingOn) => void;
   cardSlots?: TaskCardSlots;
   columnMenuExtra?: (column: TaskColumn) => ReactNode;
 }) {
@@ -3601,6 +3643,7 @@ function BoardColumn({
             selectionProps={selection.getItemProps(task)}
             onOpen={onOpen}
             onToggleDone={onToggleDone}
+            onDismissDeletedBlocker={onDismissDeletedBlocker}
             slots={cardSlots}
           />
         ))}

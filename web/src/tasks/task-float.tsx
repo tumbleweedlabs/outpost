@@ -196,9 +196,7 @@ export function nextToggleOutcome(
 }
 
 function isTaskBlocked(task: Task): boolean {
-  const candidate = task as Task & { is_blocked?: boolean; waiting_on?: unknown[] | null };
-  if (candidate.is_blocked) return true;
-  return Array.isArray(candidate.waiting_on) && candidate.waiting_on.length > 0;
+  return Boolean(task.is_blocked) || (task.waiting_on?.length ?? 0) > 0;
 }
 
 function isPhoneViewport(): boolean {

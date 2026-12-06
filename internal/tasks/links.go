@@ -906,6 +906,26 @@ func (s *Service) ListLinkedTasks(ctx context.Context, workspaceID, rawKind, raw
 				TargetKind:  LinkKindContact,
 				TargetID:    contact.ID,
 			})
+			if err == nil && s.taskWaitingEnabled {
+				waitingRows, wErr := q.ListTasksWaitingOnContact(ctx, sqlcgen.ListTasksWaitingOnContactParams{
+					WorkspaceID: workspaceID,
+					TargetID:    contact.ID,
+				})
+				if wErr != nil {
+					err = wErr
+				} else if len(waitingRows) > 0 {
+					seen := make(map[string]struct{}, len(rows))
+					for _, r := range rows {
+						seen[r.ID] = struct{}{}
+					}
+					for _, wr := range waitingRows {
+						if _, dup := seen[wr.ID]; !dup {
+							seen[wr.ID] = struct{}{}
+							rows = append(rows, wr)
+						}
+					}
+				}
+			}
 		case LinkKindTask:
 			targetTask, tErr := resolveTaskTx(ctx, q, workspaceID, targetID)
 			if tErr != nil {
@@ -954,7 +974,7 @@ func (s *Service) ListLinkedTasks(ctx context.Context, workspaceID, rawKind, raw
 		for i := range items {
 			ptrs[i] = &items[i]
 		}
-		if err := s.attachTaskLinksTx(ctx, q, workspaceID, ptrs...); err != nil {
+		if err := s.enrichTaskResourcesTx(ctx, q, workspaceID, ptrs...); err != nil {
 			return err
 		}
 		out.Items = items
