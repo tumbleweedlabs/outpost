@@ -16,6 +16,7 @@ export type CalendarSearch = {
 export type CalendarResource = components['schemas']['CalendarResource'];
 export type CalendarEvent = components['schemas']['CalendarEventResource'];
 export type BirthdayOccurrence = components['schemas']['BirthdayOccurrence'];
+export type CalendarTask = components['schemas']['TaskResource'];
 export type WeekStart = 'sunday' | 'monday';
 export type TimeFormat = '12h' | '24h';
 
@@ -180,13 +181,44 @@ type ScheduledBirthday = Omit<ScheduledEvent, 'event' | 'calendar' | 'allDay'> &
   allDay: true;
 };
 
-export type ScheduleItem = ScheduledEvent | ScheduledBirthday;
+export type ScheduledTask = Omit<ScheduledEvent, 'event' | 'calendar'> & {
+  kind: 'task';
+  task: CalendarTask;
+  event: Pick<CalendarEvent, 'id' | 'summary' | 'start' | 'start_zone' | 'end_zone'>;
+  calendar: Pick<CalendarResource, 'name' | 'color'>;
+  done: boolean;
+  overdue: boolean;
+};
+
+export type ScheduleItem = ScheduledEvent | ScheduledBirthday | ScheduledTask;
+
+export function isScheduledTask(item: ScheduleItem): item is ScheduledTask {
+  return 'kind' in item && item.kind === 'task';
+}
+
+export function isScheduledEvent(item: ScheduleItem): item is ScheduledEvent {
+  return !('contactID' in item) && !isScheduledTask(item);
+}
 
 export const birthdaysCalendar = { name: 'Birthdays', color: '#a855f7' };
+export const tasksCalendar = { name: 'Tasks', color: '#0891b2' };
+
+function isTaskDoneOn(task: CalendarTask, today: string): boolean {
+  if (!task.completed_at) return false;
+  if (task.return_date && today && task.return_date <= today) return false;
+  return true;
+}
+
+function completedDayInZone(completedAt: string | undefined, project: (value: string) => string): string {
+  if (!completedAt) return '';
+  const parsed = new Date(completedAt);
+  if (Number.isNaN(parsed.getTime())) return '';
+  return project(parsed.toISOString()).slice(0, 10);
+}
 
 export function scheduleEvents(
   events: CalendarEvent[], calendars: CalendarResource[], project: (value: string) => string,
-  birthdays: BirthdayOccurrence[] = [],
+  birthdays: BirthdayOccurrence[] = [], tasks: CalendarTask[] = [], today = '',
 ) {
   const visible = new Map(calendars.filter((calendar) => !calendar.hidden).map((calendar) => [calendar.id, calendar]));
   const scheduled = events.flatMap((event): ScheduleItem[] => {
@@ -207,6 +239,33 @@ export function scheduleEvents(
     scheduled.push({
       contactID, event: { id: contactID, summary, start }, calendar: birthdaysCalendar,
       start, end: addDays(start, 1), firstDay: start, lastDay: start, allDay: true,
+    });
+  }
+  for (const task of tasks) {
+    if (!task.due_date || task.archived_at || task.deleted_at) continue;
+    // A finished repeating task waiting for its next occurrence does not appear until return_date arrives.
+    if (task.completed_at && task.return_date && today && task.return_date > today) continue;
+    const done = isTaskDoneOn(task, today);
+    if (done) {
+      if (!today || completedDayInZone(task.completed_at, project) !== today) continue;
+    }
+    const dueTime = task.due_time?.trim() || '';
+    const allDay = dueTime === '';
+    const start = allDay ? task.due_date : `${task.due_date}T${dueTime}:00`;
+    const end = allDay ? addDays(task.due_date, 1) : start;
+    const overdue = !done && today !== '' && task.due_date < today;
+    scheduled.push({
+      kind: 'task',
+      task,
+      event: { id: task.id, summary: task.title, start },
+      calendar: tasksCalendar,
+      start,
+      end,
+      firstDay: task.due_date,
+      lastDay: task.due_date,
+      allDay,
+      done,
+      overdue,
     });
   }
   return scheduled.sort((a, b) => a.start.localeCompare(b.start) || a.event.start.localeCompare(b.event.start));
