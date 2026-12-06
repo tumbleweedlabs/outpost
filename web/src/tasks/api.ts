@@ -1,4 +1,11 @@
-import { queryOptions, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import {
+  queryOptions,
+  useInfiniteQuery,
+  useMutation,
+  useQuery,
+  useQueryClient,
+  type InfiniteData,
+} from '@tanstack/react-query';
 import { useEffect, useState, type ReactNode } from 'react';
 import { apiClient } from '../api/client';
 import { preferencesQuery } from '../api/queries';
@@ -7,7 +14,10 @@ import type { components } from '../api/schema';
 import { formatMinutes, type TimeFormat, type WeekStart } from '../calendar/dates';
 
 export type Task = components['schemas']['TaskResource'];
+export type TasksPageResult = components['schemas']['PageTaskResource'];
 export type CompleteTaskResult = components['schemas']['CompleteTaskResource'];
+export type ArchiveDoneResult = components['schemas']['ArchiveDoneResult'];
+export type EmptyTrashResult = components['schemas']['EmptyTrashResult'];
 export type BulkTasksInput = components['schemas']['BulkTasksInputBody'];
 export type BulkTasksResult = components['schemas']['BulkTasksResult'];
 export type TaskColumn = components['schemas']['ColumnResource'];
@@ -69,8 +79,9 @@ export interface TaskActionExtensions {
   onSnooze?: (task: Task) => void;
   onAddTag?: (tasks: readonly Task[]) => void;
   onMakeSubtaskOf?: (task: Task) => void;
-  onArchive?: (tasks: readonly Task[]) => void;
-  onDelete?: (tasks: readonly Task[]) => void;
+  onArchive?: (tasks: readonly Task[]) => void | Promise<boolean>;
+  onUnarchive?: (task: Task) => void | Promise<boolean>;
+  onDelete?: (tasks: readonly Task[]) => void | Promise<boolean>;
   renderBulkBarExtra?: (ctx: {
     selectedTasks: readonly Task[];
     busy: boolean;
@@ -237,6 +248,12 @@ export const taskColumnsKey = (userID: string, timezone: string) => ['tasks', us
 export const taskCountsKey = (userID: string, timezone: string) => ['tasks', userID, 'counts', timezone] as const;
 export const taskListKey = (userID: string, view: TasksView, timezone: string) =>
   ['tasks', userID, 'list', view, timezone] as const;
+export const taskPagedListKey = (
+  userID: string,
+  view: 'archive' | 'trash',
+  timezone: string,
+  limit: number,
+) => ['tasks', userID, 'paged', view, timezone, limit] as const;
 export const taskDetailKey = (userID: string, idOrRef: string) =>
   ['tasks', userID, 'detail', idOrRef] as const;
 
@@ -326,9 +343,46 @@ export function useTaskCounts(userID: string) {
   return useQuery(taskCountsQuery(userID, timezone));
 }
 
-export function useTasksList(userID: string, view: TasksView) {
+export function useTasksList(userID: string, view: TasksView, options?: { enabled?: boolean }) {
   const timezone = useTasksTimezone(userID);
-  return useQuery(taskListQuery(userID, view, timezone));
+  return useQuery({
+    ...taskListQuery(userID, view, timezone),
+    enabled: options?.enabled ?? true,
+  });
+}
+
+export function usePagedTasksList(
+  userID: string,
+  view: 'archive' | 'trash',
+  options?: { enabled?: boolean; limit?: number },
+) {
+  const timezone = useTasksTimezone(userID);
+  const limit = options?.limit ?? 50;
+  return useInfiniteQuery<
+    TasksPageResult,
+    Error,
+    InfiniteData<TasksPageResult>,
+    readonly unknown[],
+    string | undefined
+  >({
+    queryKey: taskPagedListKey(userID, view, timezone, limit),
+    enabled: options?.enabled ?? true,
+    initialPageParam: undefined,
+    getNextPageParam: (page) => (page.has_more && page.next_cursor ? page.next_cursor : undefined),
+    queryFn: async ({ pageParam }) =>
+      requireData(
+        await apiClient.GET('/api/v1/tasks', {
+          params: {
+            query: {
+              view,
+              timezone,
+              limit,
+              ...(pageParam ? { after: pageParam } : {}),
+            },
+          },
+        }),
+      ),
+  });
 }
 
 function idempotencyKey(): string {
@@ -609,15 +663,190 @@ export function useDeleteTaskColumn(userID: string) {
 export function useDeleteTask(userID: string) {
   const queryClient = useQueryClient();
   return useMutation({
-    mutationFn: async (input: Task | { task: Task; etag?: string }) => {
+    mutationFn: async (input: Task | { task: Task; etag?: string; skipIfMatch?: boolean }) => {
       const target = 'task' in input ? input.task : input;
+      const skipIfMatch = 'task' in input ? Boolean(input.skipIfMatch) : false;
       const ifMatch = 'task' in input ? (input.etag ?? target.etag) : target.etag;
       checkResponse(
         await apiClient.DELETE('/api/v1/tasks/{id}', {
-          params: { path: { id: target.id }, header: { 'If-Match': ifMatch } },
+          params: {
+            path: { id: target.id },
+            ...(skipIfMatch ? {} : { header: { 'If-Match': ifMatch } }),
+          },
         }),
       );
     },
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ['tasks', userID] });
+    },
+  });
+}
+
+export function useArchiveTask(userID: string) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: async ({
+      task,
+      etag,
+      skipIfMatch,
+    }: {
+      task: Task;
+      etag?: string;
+      skipIfMatch?: boolean;
+    }): Promise<Task> =>
+      requireData(
+        await apiClient.POST('/api/v1/tasks/{id}/archive', {
+          params: {
+            path: { id: task.id },
+            header: {
+              'Idempotency-Key': idempotencyKey(),
+              ...(skipIfMatch ? {} : { 'If-Match': etag ?? task.etag }),
+            },
+          },
+        }),
+      ),
+    onSuccess: (updated) => {
+      queryClient.setQueriesData<Task>(
+        { queryKey: ['tasks', userID, 'detail'] },
+        (prev) => (prev && prev.id === updated.id ? { ...updated, subtasks: updated.subtasks ?? prev.subtasks } : prev),
+      );
+      void queryClient.invalidateQueries({ queryKey: ['tasks', userID] });
+    },
+  });
+}
+
+export async function unarchiveTaskRequest(
+  taskID: string,
+  options?: { etag?: string; skipIfMatch?: boolean },
+): Promise<Task> {
+  return requireData(
+    await apiClient.POST('/api/v1/tasks/{id}/unarchive', {
+      params: {
+        path: { id: taskID },
+        header: {
+          'Idempotency-Key': idempotencyKey(),
+          ...(!options?.skipIfMatch && options?.etag ? { 'If-Match': options.etag } : {}),
+        },
+      },
+    }),
+  );
+}
+
+export async function restoreTaskRequest(
+  taskID: string,
+  options?: { etag?: string; skipIfMatch?: boolean },
+): Promise<Task> {
+  return requireData(
+    await apiClient.POST('/api/v1/tasks/{id}/restore', {
+      params: {
+        path: { id: taskID },
+        header: {
+          'Idempotency-Key': idempotencyKey(),
+          ...(!options?.skipIfMatch && options?.etag ? { 'If-Match': options.etag } : {}),
+        },
+      },
+    }),
+  );
+}
+
+export function useUnarchiveTask(userID: string) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: async ({
+      taskID,
+      etag,
+      skipIfMatch,
+    }: {
+      taskID: string;
+      etag?: string;
+      skipIfMatch?: boolean;
+    }): Promise<Task> => unarchiveTaskRequest(taskID, { etag, skipIfMatch }),
+    onSuccess: (updated) => {
+      queryClient.setQueriesData<Task>(
+        { queryKey: ['tasks', userID, 'detail'] },
+        (prev) => (prev && prev.id === updated.id ? { ...updated, subtasks: updated.subtasks ?? prev.subtasks } : prev),
+      );
+      void queryClient.invalidateQueries({ queryKey: ['tasks', userID] });
+    },
+  });
+}
+
+export function useRestoreTask(userID: string) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: async ({
+      taskID,
+      etag,
+      skipIfMatch,
+    }: {
+      taskID: string;
+      etag?: string;
+      skipIfMatch?: boolean;
+    }): Promise<Task> => restoreTaskRequest(taskID, { etag, skipIfMatch }),
+    onSuccess: (updated) => {
+      queryClient.setQueriesData<Task>(
+        { queryKey: ['tasks', userID, 'detail'] },
+        (prev) => (prev && prev.id === updated.id ? { ...updated, subtasks: updated.subtasks ?? prev.subtasks } : prev),
+      );
+      void queryClient.invalidateQueries({ queryKey: ['tasks', userID] });
+    },
+  });
+}
+
+export function usePermanentDeleteTask(userID: string) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: async ({
+      task,
+      etag,
+      skipIfMatch,
+    }: {
+      task: Task;
+      etag?: string;
+      skipIfMatch?: boolean;
+    }) => {
+      checkResponse(
+        await apiClient.DELETE('/api/v1/tasks/{id}/permanent', {
+          params: {
+            path: { id: task.id },
+            ...(skipIfMatch ? {} : { header: { 'If-Match': etag ?? task.etag } }),
+          },
+        }),
+      );
+    },
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ['tasks', userID] });
+    },
+  });
+}
+
+export function useEmptyTaskTrash(userID: string) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: async (): Promise<EmptyTrashResult> =>
+      requireData(
+        await apiClient.POST('/api/v1/tasks/trash/empty', {
+          params: { header: { 'Idempotency-Key': idempotencyKey() } },
+        }),
+      ),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ['tasks', userID] });
+    },
+  });
+}
+
+export function useArchiveColumnDone(userID: string) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: async (columnID: string): Promise<ArchiveDoneResult> =>
+      requireData(
+        await apiClient.POST('/api/v1/tasks/columns/{id}/archive-done', {
+          params: {
+            path: { id: columnID },
+            header: { 'Idempotency-Key': idempotencyKey() },
+          },
+        }),
+      ),
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: ['tasks', userID] });
     },
@@ -637,13 +866,20 @@ export function useBulkTasks(userID: string) {
     onSuccess: (result) => {
       const updatedByID = new Map((result.tasks ?? []).map((t) => [t.id, t]));
       if (updatedByID.size > 0) {
-        queryClient.setQueriesData<Task[]>(
-          { queryKey: ['tasks', userID, 'list'] },
-          (prev) => prev?.map((item) => {
-            const next = updatedByID.get(item.id);
-            return next ? { ...next, subtasks: next.subtasks ?? item.subtasks } : item;
-          }),
-        );
+        if (result.action === 'archive' || result.action === 'delete') {
+          queryClient.setQueriesData<Task[]>(
+            { queryKey: ['tasks', userID, 'list'] },
+            (prev) => prev?.filter((item) => !updatedByID.has(item.id)),
+          );
+        } else {
+          queryClient.setQueriesData<Task[]>(
+            { queryKey: ['tasks', userID, 'list'] },
+            (prev) => prev?.map((item) => {
+              const next = updatedByID.get(item.id);
+              return next ? { ...next, subtasks: next.subtasks ?? item.subtasks } : item;
+            }),
+          );
+        }
         queryClient.setQueriesData<Task>(
           { queryKey: ['tasks', userID, 'detail'] },
           (prev) => {

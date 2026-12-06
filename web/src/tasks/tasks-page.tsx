@@ -32,13 +32,21 @@ import {
   formatTaskTime,
   isTaskEffectivelyDone,
   patchTaskRequest,
+  restoreTaskRequest,
+  unarchiveTaskRequest,
+  useArchiveColumnDone,
+  useArchiveTask,
   useBulkTasks,
   useCreateTask,
   useCreateTaskColumn,
   useDeleteTask,
   useDeleteTaskColumn,
+  useEmptyTaskTrash,
   useLocalToday,
   useMoveTask,
+  usePagedTasksList,
+  usePermanentDeleteTask,
+  useRestoreTask,
   useShowTaskNow,
   useSnoozeTask,
   useTaskColumns,
@@ -46,6 +54,7 @@ import {
   useTasksCalendarPrefs,
   useTasksList,
   useToggleTaskDone,
+  useUnarchiveTask,
   useUpdateTaskColumn,
   type Task,
   type TaskActionExtensions,
@@ -56,6 +65,13 @@ import {
   type TaskMenuItemSlot,
   type TasksView,
 } from './api';
+import {
+  ArchiveView,
+  groupArchivedTasksByMonth,
+  partitionUndoTargets,
+  runBatchedRequests,
+  TrashView,
+} from './archive-trash-views';
 import { Card } from './card';
 import { TASK_PRIORITY_OPTIONS, TasksContextMenu } from './context-menu';
 import { focusTaskElement, isTaskKeyOverlayOpen, stepVertical, useTaskKeys } from './keys';
@@ -125,13 +141,41 @@ export function TasksPage({
   const { timezone, weekStart, timeFormat } = useTasksCalendarPrefs(userID);
   const today = useLocalToday(userID, timezone);
 
+  const isArchiveOrTrash = effectiveView === 'archive' || effectiveView === 'trash';
+
   const { data: columns = [], isLoading: columnsLoading } = useTaskColumns(userID);
-  const { data: tasks = [], isLoading: tasksLoading } = useTasksList(userID, effectiveView);
+  const { data: tasks = [], isLoading: tasksLoading } = useTasksList(userID, effectiveView, {
+    enabled: !isArchiveOrTrash,
+  });
+  const archiveQuery = usePagedTasksList(userID, 'archive', {
+    enabled: effectiveView === 'archive',
+  });
+  const trashQuery = usePagedTasksList(userID, 'trash', {
+    enabled: effectiveView === 'trash',
+  });
+  const archiveTasks = useMemo(
+    () => archiveQuery.data?.pages.flatMap((page) => page.items ?? []) ?? [],
+    [archiveQuery.data],
+  );
+  const orderedArchiveTasks = useMemo(
+    () => groupArchivedTasksByMonth(archiveTasks, timezone).flatMap((g) => g.tasks),
+    [archiveTasks, timezone],
+  );
+  const trashTasks = useMemo(
+    () => trashQuery.data?.pages.flatMap((page) => page.items ?? []) ?? [],
+    [trashQuery.data],
+  );
   const { data: counts } = useTaskCounts(userID);
   const createTask = useCreateTask(userID);
   const toggleDone = useToggleTaskDone(userID);
   const moveTask = useMoveTask(userID);
   const deleteTask = useDeleteTask(userID);
+  const archiveTask = useArchiveTask(userID);
+  const unarchiveTask = useUnarchiveTask(userID);
+  const restoreTask = useRestoreTask(userID);
+  const permanentDeleteTask = usePermanentDeleteTask(userID);
+  const emptyTaskTrash = useEmptyTaskTrash(userID);
+  const archiveColumnDone = useArchiveColumnDone(userID);
   const bulkTasks = useBulkTasks(userID);
   const snoozeTask = useSnoozeTask(userID);
   const showTaskNow = useShowTaskNow(userID);
@@ -207,7 +251,7 @@ export function TasksPage({
     items: visibleTasks,
     getKey: (task) => task.id,
     resetKey: effectiveView,
-    enabled: !isPhone,
+    enabled: !isPhone && !isArchiveOrTrash,
     longPress: false,
     ignoreSelector: '.task-check, .task-subtasks, .task-more, [data-selection-ignore]',
     onPlainSelect: (item) => focusTaskElement(item.id),
@@ -229,8 +273,20 @@ export function TasksPage({
   const closeDialog = useCallback(
     (closedTask: Task | null) => {
       setDraftColumnID(null);
-      const selectTarget = closedTask ? (closedTask.parent_id ?? closedTask.id) : activeID;
-      if (selectTarget) selection.setSingle(selectTarget);
+      let selectTarget: string | null = null;
+      if (closedTask) {
+        selectTarget = closedTask.parent_id ?? closedTask.id;
+      } else if (activeID) {
+        const idx = visibleTasks.findIndex((t) => t.id === activeID);
+        if (idx >= 0) {
+          selectTarget = visibleTasks[idx + 1]?.id ?? visibleTasks[idx - 1]?.id ?? null;
+        }
+      }
+      if (selectTarget) {
+        selection.setSingle(selectTarget);
+      } else {
+        selection.clear();
+      }
       if (routeTaskRef) {
         void navigate({
           to: '/tasks',
@@ -242,7 +298,7 @@ export function TasksPage({
         focusTaskElement(selectTarget);
       }
     },
-    [activeID, navigate, routeTaskRef, search.view, selection],
+    [activeID, navigate, routeTaskRef, search.view, selection, visibleTasks],
   );
 
   const focusInboxQuickAdd = useCallback(
@@ -609,23 +665,341 @@ export function TasksPage({
     [moveTask],
   );
 
+  const undoArchiveTargets = useCallback(
+    async (targets: readonly Pick<Task, 'id' | 'parent_id'>[]) => {
+      const { parents, subtasks } = partitionUndoTargets(targets);
+      const total = parents.length + subtasks.length;
+      if (total === 0) return;
+      const parentRes = await runBatchedRequests(
+        parents,
+        (taskID) => unarchiveTaskRequest(taskID, { skipIfMatch: true }),
+      );
+      const subRes = await runBatchedRequests(
+        subtasks,
+        (taskID) => unarchiveTaskRequest(taskID, { skipIfMatch: true }),
+      );
+      void queryClient.invalidateQueries({ queryKey: ['tasks', userID] });
+      const failed = parentRes.failed + subRes.failed;
+      if (failed > 0) {
+        const firstErr = parentRes.firstError ?? subRes.firstError;
+        showToast({
+          message:
+            total === 1
+              ? 'Could not undo archive'
+              : `Could not undo archive for ${failed} of ${total} tasks`,
+          detail: firstErr instanceof Error ? firstErr.message : undefined,
+          tone: 'error',
+        });
+      }
+    },
+    [queryClient, userID],
+  );
+
+  const undoTrashTargets = useCallback(
+    async (targets: readonly Pick<Task, 'id' | 'parent_id'>[]) => {
+      const { parents, subtasks } = partitionUndoTargets(targets);
+      const total = parents.length + subtasks.length;
+      if (total === 0) return;
+      const parentRes = await runBatchedRequests(
+        parents,
+        (taskID) => restoreTaskRequest(taskID, { skipIfMatch: true }),
+      );
+      const subRes = await runBatchedRequests(
+        subtasks,
+        (taskID) => restoreTaskRequest(taskID, { skipIfMatch: true }),
+      );
+      void queryClient.invalidateQueries({ queryKey: ['tasks', userID] });
+      const failed = parentRes.failed + subRes.failed;
+      if (failed > 0) {
+        const firstErr = parentRes.firstError ?? subRes.firstError;
+        showToast({
+          message:
+            total === 1
+              ? 'Could not restore from Trash'
+              : `Could not restore ${failed} of ${total} tasks from Trash`,
+          detail: firstErr instanceof Error ? firstErr.message : undefined,
+          tone: 'error',
+        });
+      }
+    },
+    [queryClient, userID],
+  );
+
+  const handleArchiveTasks = useCallback(
+    async (targets: readonly Task[]): Promise<boolean> => {
+      const eligible = targets.filter((t) => !t.archived_at && !t.deleted_at);
+      if (eligible.length === 0) return false;
+      if (eligible.length > 100) {
+        showToast({ message: 'Select up to 100 tasks to archive', tone: 'error' });
+        return false;
+      }
+      if (eligible.length === 1) {
+        const target = eligible[0]!;
+        try {
+          const archived = await archiveTask.mutateAsync({ task: target });
+          selection.deselect(target.id);
+          showToast({
+            id: 'tasks-archive',
+            message: `Archived ${target.ref}`,
+            action: {
+              label: 'Undo',
+              run: () => {
+                void undoArchiveTargets([archived]);
+              },
+            },
+          });
+          return true;
+        } catch (err) {
+          showToast({
+            message: 'Could not archive task',
+            detail: err instanceof Error ? err.message : undefined,
+            tone: 'error',
+          });
+          return false;
+        }
+      }
+
+      try {
+        const result = await bulkTasks.mutateAsync({
+          action: 'archive',
+          task_ids: eligible.map((t) => t.id),
+        });
+        selection.clear();
+        const count = result.updated_count;
+        if (count === 0) return true;
+        const archivedItems = result.tasks ?? eligible;
+        showToast({
+          id: 'tasks-bulk-archive',
+          message: `Archived ${count} ${count === 1 ? 'task' : 'tasks'}`,
+          action: {
+            label: 'Undo',
+            run: () => {
+              void undoArchiveTargets(archivedItems);
+            },
+          },
+        });
+        return true;
+      } catch (err) {
+        showToast({
+          message: 'Could not archive tasks',
+          detail: err instanceof Error ? err.message : undefined,
+          tone: 'error',
+        });
+        return false;
+      }
+    },
+    [archiveTask, bulkTasks, selection, undoArchiveTargets],
+  );
+
+  const handleUnarchiveTask = useCallback(
+    async (task: Task): Promise<boolean> => {
+      try {
+        const unarchived = await unarchiveTask.mutateAsync({
+          taskID: task.id,
+          etag: task.etag,
+        });
+        showToast({
+          id: 'tasks-unarchive',
+          message: `Unarchived ${task.ref}`,
+          action: {
+            label: 'Undo',
+            run: () => {
+              archiveTask.mutate(
+                { task: unarchived, skipIfMatch: true },
+                {
+                  onError: (err) => {
+                    showToast({
+                      message: 'Could not undo unarchive',
+                      detail: err instanceof Error ? err.message : undefined,
+                      tone: 'error',
+                    });
+                  },
+                },
+              );
+            },
+          },
+        });
+        return true;
+      } catch (err) {
+        showToast({
+          message: 'Could not unarchive task',
+          detail: err instanceof Error ? err.message : undefined,
+          tone: 'error',
+        });
+        return false;
+      }
+    },
+    [archiveTask, unarchiveTask],
+  );
+
+  const handleDeleteTasks = useCallback(
+    async (targets: readonly Task[]): Promise<boolean> => {
+      const eligible = targets.filter((t) => !t.deleted_at);
+      if (eligible.length === 0) return false;
+      if (eligible.length > 100) {
+        showToast({ message: 'Select up to 100 tasks to delete', tone: 'error' });
+        return false;
+      }
+      if (eligible.length === 1) {
+        const target = eligible[0]!;
+        try {
+          await deleteTask.mutateAsync({ task: target });
+          selection.deselect(target.id);
+          showToast({
+            id: 'tasks-trash',
+            message: `Moved ${target.ref} to Trash`,
+            action: {
+              label: 'Undo',
+              run: () => {
+                void undoTrashTargets([target]);
+              },
+            },
+          });
+          return true;
+        } catch (err) {
+          showToast({
+            message: 'Could not delete task',
+            detail: err instanceof Error ? err.message : undefined,
+            tone: 'error',
+          });
+          return false;
+        }
+      }
+
+      try {
+        const result = await bulkTasks.mutateAsync({
+          action: 'delete',
+          task_ids: eligible.map((t) => t.id),
+        });
+        selection.clear();
+        const count = result.updated_count;
+        if (count === 0) return true;
+        const deletedItems = result.tasks ?? eligible;
+        showToast({
+          id: 'tasks-bulk-trash',
+          message: `Moved ${count} ${count === 1 ? 'task' : 'tasks'} to Trash`,
+          action: {
+            label: 'Undo',
+            run: () => {
+              void undoTrashTargets(deletedItems);
+            },
+          },
+        });
+        return true;
+      } catch (err) {
+        showToast({
+          message: 'Could not delete tasks',
+          detail: err instanceof Error ? err.message : undefined,
+          tone: 'error',
+        });
+        return false;
+      }
+    },
+    [bulkTasks, deleteTask, selection, undoTrashTargets],
+  );
+
   const handleDeleteTask = useCallback(
     (task: Task) => {
-      deleteTask.mutate(task, {
-        onSuccess: () => {
-          selection.deselect(task.id);
-          showToast({ message: `Moved ${task.ref} to Trash` });
+      void handleDeleteTasks([task]);
+    },
+    [handleDeleteTasks],
+  );
+
+  const handleRestoreTask = useCallback(
+    (task: Task) => {
+      restoreTask.mutate(
+        { taskID: task.id, etag: task.etag },
+        {
+          onSuccess: (restored) => {
+            const promoted = Boolean(task.parent_id && !restored.parent_id);
+            showToast({
+              id: 'tasks-restore',
+              message: promoted ? `Restored ${task.ref} to Inbox` : `Restored ${task.ref}`,
+              action: {
+                label: 'Undo',
+                run: () => {
+                  deleteTask.mutate(
+                    { task: restored, skipIfMatch: true },
+                    {
+                      onError: (err) => {
+                        showToast({
+                          message: 'Could not undo restore',
+                          detail: err instanceof Error ? err.message : undefined,
+                          tone: 'error',
+                        });
+                      },
+                    },
+                  );
+                },
+              },
+            });
+          },
+          onError: (err) => {
+            showToast({
+              message: 'Could not restore task',
+              detail: err instanceof Error ? err.message : undefined,
+              tone: 'error',
+            });
+          },
+        },
+      );
+    },
+    [deleteTask, restoreTask],
+  );
+
+  const handlePermanentDeleteTask = useCallback(
+    async (task: Task) => {
+      await permanentDeleteTask.mutateAsync({ task });
+      showToast({ message: `Deleted ${task.ref} forever` });
+    },
+    [permanentDeleteTask],
+  );
+
+  const handleEmptyTrash = useCallback(async () => {
+    const result = await emptyTaskTrash.mutateAsync();
+    const count = result.deleted_count;
+    showToast({
+      message:
+        count > 0
+          ? `Emptied Trash (${count} ${count === 1 ? 'task' : 'tasks'} deleted)`
+          : 'Trash emptied',
+    });
+  }, [emptyTaskTrash]);
+
+  const handleArchiveAllDone = useCallback(
+    (column: TaskColumn) => {
+      archiveColumnDone.mutate(column.id, {
+        onSuccess: (result) => {
+          const ids = result.archived_task_ids ?? [];
+          const count = result.archived_count;
+          if (count === 0 || ids.length === 0) {
+            showToast({ message: 'No finished tasks to archive' });
+            return;
+          }
+          if (ids.some((id) => selection.isSelected(id))) {
+            selection.clear();
+          }
+          showToast({
+            id: 'tasks-archive-done',
+            message: `Archived ${count} ${count === 1 ? 'task' : 'tasks'}`,
+            action: {
+              label: 'Undo',
+              run: () => {
+                void undoArchiveTargets(ids.map((id) => ({ id })));
+              },
+            },
+          });
         },
         onError: (err) => {
           showToast({
-            message: 'Could not delete task',
+            message: 'Could not archive finished tasks',
             detail: err instanceof Error ? err.message : undefined,
             tone: 'error',
           });
         },
       });
     },
-    [deleteTask, selection],
+    [archiveColumnDone, selection, undoArchiveTargets],
   );
 
   const handleSnoozeTask = useCallback(
@@ -739,7 +1113,7 @@ export function TasksPage({
     activeTask,
     enableHorizontal: effectiveView === 'board',
     canClearSelection: selection.bulkActive,
-    paused: dialogOpen || Boolean(deletingColumn) || Boolean(snoozeDialog) || contextMenuOpen,
+    paused: dialogOpen || Boolean(deletingColumn) || Boolean(snoozeDialog) || contextMenuOpen || isArchiveOrTrash,
     onSelect: selection.setSingle,
     onOpen: openTask,
     onClearSelection: selection.clear,
@@ -765,9 +1139,21 @@ export function TasksPage({
         />
       ),
       onSnooze: (task) => setSnoozeDialog({ task, mode: 'presets' }),
+      onArchive: handleArchiveTasks,
+      onUnarchive: handleUnarchiveTask,
+      onDelete: handleDeleteTasks,
       ...extensions?.actionExtensions,
     }),
-    [extensions?.actionExtensions, handleSnoozeTask, timeFormat, timezone, today],
+    [
+      extensions?.actionExtensions,
+      handleArchiveTasks,
+      handleDeleteTasks,
+      handleSnoozeTask,
+      handleUnarchiveTask,
+      timeFormat,
+      timezone,
+      today,
+    ],
   );
   useShortcuts(
     useCallback(
@@ -778,6 +1164,7 @@ export function TasksPage({
             focusInboxQuickAdd();
             return;
           case 'tasks.next': {
+            if (isArchiveOrTrash) return;
             const next = stepVertical(keyGroups, activeID, 'next');
             if (next) {
               selection.setSingle(next.id);
@@ -786,6 +1173,7 @@ export function TasksPage({
             return;
           }
           case 'tasks.previous': {
+            if (isArchiveOrTrash) return;
             const prev = stepVertical(keyGroups, activeID, 'previous');
             if (prev) {
               selection.setSingle(prev.id);
@@ -794,6 +1182,7 @@ export function TasksPage({
             return;
           }
           case 'tasks.complete': {
+            if (isArchiveOrTrash) return;
             if (selection.count > 1) {
               const doneCol = columns.find((c) => c.role === 'done');
               const openSelected = selection.selectedItems.filter((t) => !t.parent_id && !t.completed_at);
@@ -807,25 +1196,28 @@ export function TasksPage({
             return;
           }
           case 'tasks.trash': {
-            // Wire Delete/# shortcut once Archive & Trash (#585) provides Trash view + Undo restore.
+            if (isArchiveOrTrash) return;
             if (actionExtensions?.onDelete && selection.selectedItems.length > 0) {
-              actionExtensions.onDelete(selection.selectedItems);
+              void actionExtensions.onDelete(selection.selectedItems);
             }
             return;
           }
           case 'tasks.archive': {
+            if (isArchiveOrTrash) return;
             if (actionExtensions?.onArchive && selection.selectedItems.length > 0) {
-              actionExtensions.onArchive(selection.selectedItems);
+              void actionExtensions.onArchive(selection.selectedItems);
             }
             return;
           }
           case 'tasks.snooze': {
+            if (isArchiveOrTrash) return;
             if (actionExtensions?.onSnooze && activeTask) {
               actionExtensions.onSnooze(activeTask);
             }
             return;
           }
           case 'tasks.waitingOn': {
+            if (isArchiveOrTrash) return;
             if (actionExtensions?.onWaitingOn && activeTask) {
               actionExtensions.onWaitingOn(activeTask);
             }
@@ -841,6 +1233,7 @@ export function TasksPage({
         focusInboxQuickAdd,
         handleMoveTasks,
         handleToggleDone,
+        isArchiveOrTrash,
         keyGroups,
         selection,
       ],
@@ -955,6 +1348,38 @@ export function TasksPage({
     };
   }, [extensions?.dialogSections, extensions?.dialogSlots, extensions?.menuItems]);
 
+  const mergedColumnMenuExtra = useCallback(
+    (column: TaskColumn) => {
+      const extra = extensions?.columnMenuExtra?.(column);
+      if (column.role !== 'done') return extra;
+      const archivableCount = tasks.filter(
+        (t) =>
+          !t.parent_id &&
+          !t.deleted_at &&
+          !t.archived_at &&
+          t.column_id === column.id &&
+          Boolean(t.completed_at) &&
+          !t.has_recurrence &&
+          !t.return_date,
+      ).length;
+      return (
+        <>
+          <MenuSeparator className="menu-separator" />
+          <MenuItem
+            className="menu-item"
+            data-testid="tasks-column-archive-done"
+            disabled={archiveColumnDone.isPending || archivableCount === 0}
+            onClick={() => handleArchiveAllDone(column)}
+          >
+            Archive all done
+          </MenuItem>
+          {extra}
+        </>
+      );
+    },
+    [archiveColumnDone.isPending, extensions, handleArchiveAllDone, tasks],
+  );
+
   const sidebar = (
     <nav className="tasks-sidebar" aria-label="Task views" data-testid="tasks-sidebar">
       <SideLink
@@ -983,12 +1408,14 @@ export function TasksPage({
         icon={Archive}
         label="Archive"
         active={view === 'archive'}
+        testID="tasks-side-archive"
         onClick={() => go({ view: 'archive' })}
       />
       <SideLink
         icon={Trash2}
         label="Trash"
         active={view === 'trash'}
+        testID="tasks-side-trash"
         onClick={() => go({ view: 'trash' })}
       />
       <h2 className="tasks-sidebar-heading">Tags</h2>
@@ -1101,7 +1528,7 @@ export function TasksPage({
                 onReorderColumn={handleReorderColumn}
                 onRequestDeleteColumn={(column, cardCount) => setDeletingColumn({ column, cardCount })}
                 cardSlots={extensions?.cardSlots}
-                columnMenuExtra={extensions?.columnMenuExtra}
+                columnMenuExtra={mergedColumnMenuExtra}
               />
             ) : effectiveView === 'list' ? (
               <ListView
@@ -1148,10 +1575,39 @@ export function TasksPage({
               />
             )}
           </TasksContextMenu>
+        ) : effectiveView === 'archive' ? (
+          <ArchiveView
+            tasks={archiveTasks}
+            today={today}
+            timezone={timezone}
+            loading={archiveQuery.isLoading}
+            error={archiveQuery.error}
+            hasNextPage={Boolean(archiveQuery.hasNextPage)}
+            fetchingNextPage={archiveQuery.isFetchingNextPage}
+            pendingUnarchive={unarchiveTask.isPending}
+            onRetry={() => void archiveQuery.refetch()}
+            onLoadMore={() => void archiveQuery.fetchNextPage()}
+            onOpen={openTask}
+            onUnarchive={(task) => void handleUnarchiveTask(task)}
+          />
         ) : (
-          <p className="tasks-empty">
-            {view === 'archive' ? 'No archived tasks yet.' : 'Trash is empty.'}
-          </p>
+          <TrashView
+            tasks={trashTasks}
+            today={today}
+            timezone={timezone}
+            loading={trashQuery.isLoading}
+            error={trashQuery.error}
+            hasNextPage={Boolean(trashQuery.hasNextPage)}
+            fetchingNextPage={trashQuery.isFetchingNextPage}
+            pendingRestore={restoreTask.isPending}
+            pendingPermanentDelete={permanentDeleteTask.isPending}
+            pendingEmptyTrash={emptyTaskTrash.isPending}
+            onRetry={() => void trashQuery.refetch()}
+            onLoadMore={() => void trashQuery.fetchNextPage()}
+            onRestore={handleRestoreTask}
+            onPermanentDelete={handlePermanentDeleteTask}
+            onEmptyTrash={handleEmptyTrash}
+          />
         )}
       </div>
       <TaskDialogHost
@@ -1162,7 +1618,13 @@ export function TasksPage({
         listDoneOpen={listDoneOpen}
         today={today}
         columns={columns}
-        contextTasks={tasks}
+        contextTasks={
+          effectiveView === 'archive'
+            ? orderedArchiveTasks
+            : effectiveView === 'trash'
+              ? trashTasks
+              : tasks
+        }
         pendingToggle={toggleDone.isPending}
         paused={Boolean(snoozeDialog)}
         onNavigateTask={openTask}
@@ -1379,6 +1841,33 @@ function TasksBulkBar({
           busy,
           clearSelection: onClear,
         })}
+
+        {actionExtensions?.onArchive && (
+          <button
+            type="button"
+            className="secondary-button tasks-bulk-btn"
+            disabled={disabled}
+            data-testid="tasks-bulk-archive"
+            onClick={() => void actionExtensions.onArchive?.(selectedTasks)}
+          >
+            <Archive size={14} aria-hidden="true" />
+            <span>Archive</span>
+          </button>
+        )}
+
+        {actionExtensions?.onDelete && (
+          <button
+            type="button"
+            className="secondary-button tasks-bulk-btn"
+            data-tone="danger"
+            disabled={disabled}
+            data-testid="tasks-bulk-delete"
+            onClick={() => void actionExtensions.onDelete?.(selectedTasks)}
+          >
+            <Trash2 size={14} aria-hidden="true" />
+            <span>Delete</span>
+          </button>
+        )}
 
         {overLimit && (
           <span className="tasks-bulk-limit" role="status">
