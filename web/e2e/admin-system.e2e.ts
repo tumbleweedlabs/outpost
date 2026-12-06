@@ -69,15 +69,51 @@ test('System screen renders live overview, degraded backends, missing tools, a l
   await expect(defaultBackend).toContainText('Reachable');
 
   const charts = page.getByTestId('admin-system-charts');
-  await expect(charts.getByRole('img')).toHaveCount(4);
+  const chartIDs = ['cpu', 'memory', 'requests', 'errors', 'bandwidth-in', 'bandwidth-out', 'sync-throughput'] as const;
+  await expect(charts.getByRole('img')).toHaveCount(7);
   await expect(charts).not.toContainText('Placeholder data');
   await expect(charts.getByTestId('system-charts-badge')).toContainText(/Start-up reading|\d+ readings/);
   await expect(charts.getByTestId('system-charts-notice')).toContainText('in memory only');
-  await expect(charts.getByTestId('system-chart-value-cpu-memory')).toContainText(/CPU · .+ RSS/);
-  await expect(charts.getByTestId('system-chart-value-requests-errors')).toContainText('req/min');
-  await expect(charts.getByTestId('system-chart-value-bandwidth')).toContainText('/min in');
+  await expect(charts.getByTestId('system-chart-value-cpu')).toContainText('%');
+  await expect(charts.getByTestId('system-chart-value-memory')).toContainText(/[KMGT]?B/);
+  await expect(charts.getByTestId('system-chart-value-requests')).toContainText('req/min');
+  await expect(charts.getByTestId('system-chart-value-errors')).toContainText('5xx/min');
+  await expect(charts.getByTestId('system-chart-value-bandwidth-in')).toContainText('/min');
+  await expect(charts.getByTestId('system-chart-value-bandwidth-out')).toContainText('/min');
   await expect(charts.getByTestId('system-chart-value-sync-throughput')).toContainText('items/min');
-  await expect(charts.locator('svg[role="img"] circle')).toHaveCount(4);
+  await expect(charts.locator('svg[role="img"] circle')).toHaveCount(7);
+  await expect(charts.getByTestId('system-chart-yaxis-cpu').locator('span')).toHaveText(['100%', '50%', '0%']);
+  for (const id of chartIDs) {
+    await expect(charts.getByTestId(`system-chart-yaxis-${id}`).locator('span')).toHaveCount(3);
+    const avgLine = charts.getByTestId(`system-chart-avg-${id}`);
+    await expect(avgLine).toHaveCount(1);
+    await expect(avgLine).toHaveAttribute('stroke-dasharray', '4 3');
+  }
+
+  // Verify the dashed average line reflects the mean across multiple readings (e.g., 20% and 60% CPU -> 40% avg).
+  await page.route(origin + '/api/v1/admin/system/readings', async (route) => {
+    const upstream = await route.fetch();
+    const json = await upstream.json() as { readings: Record<string, unknown>[]; [key: string]: unknown };
+    const sample = json.readings[0] ?? {};
+    const t0 = '2026-12-05T12:00:00Z';
+    const t1 = '2026-12-05T12:01:00Z';
+    await route.fulfill({
+      response: upstream,
+      json: {
+        ...json,
+        latest_seq: 2,
+        readings: [
+          { ...sample, seq: 1, recorded_at: t0, interval_seconds: 60, cpu_percent: 20, requests_5xx: 2 },
+          { ...sample, seq: 2, recorded_at: t1, interval_seconds: 60, cpu_percent: 60, requests_5xx: 4 },
+        ],
+      },
+    });
+  });
+  await system.getByRole('button', { name: 'Refresh' }).click();
+  await expect(charts.getByTestId('system-chart-cpu')).toContainText('Avg 40%');
+  await expect(charts.getByTestId('system-chart-avg-cpu')).toHaveAttribute('y1', '56.4');
+  await expect(charts.getByTestId('system-chart-errors')).toContainText('Avg 3/min');
+  await page.unroute(origin + '/api/v1/admin/system/readings');
 
   // Verify the empty-after-restart state renders cleanly when the buffer is empty.
   await page.route(origin + '/api/v1/admin/system/readings', async (route) => {
@@ -91,10 +127,12 @@ test('System screen renders live overview, degraded backends, missing tools, a l
   await system.getByRole('button', { name: 'Refresh' }).click();
   await expect(charts.getByTestId('system-charts-badge')).toHaveText('Empty after restart');
   await expect(charts.getByTestId('system-charts-notice')).toContainText('empty after a restart');
-  await expect(charts.getByTestId('system-chart-value-cpu-memory')).toHaveText('—');
+  await expect(charts.getByTestId('system-chart-value-cpu')).toHaveText('—');
+  await expect(charts.getByTestId('system-chart-avg-cpu')).toHaveCount(0);
   await page.unroute(origin + '/api/v1/admin/system/readings');
   await system.getByRole('button', { name: 'Refresh' }).click();
-  await expect(charts.getByTestId('system-chart-value-cpu-memory')).toContainText(/CPU · .+ RSS/);
+  await expect(charts.getByTestId('system-chart-value-cpu')).toContainText('%');
+  await expect(charts.getByTestId('system-chart-avg-cpu')).toHaveCount(1);
 
   // Storage per User is on Users & invites; System links there instead of repeating it.
   await expect(system.getByRole('table')).toHaveCount(0);
@@ -102,12 +140,12 @@ test('System screen renders live overview, degraded backends, missing tools, a l
   await expect(storageLink).toHaveAttribute('href', '/admin/users');
   await expect(system).not.toContainText('private-budget-e2e.txt');
 
-  // The four charts sit two by two, and the page fits in about two screens.
+  // The seven single-metric charts sit in a two-column grid on desktop.
   const chartBoxes = await charts.locator('figure').evaluateAll((figures) =>
     figures.map((figure) => figure.getBoundingClientRect()).map((box) => ({ x: Math.round(box.x), y: Math.round(box.y) })));
+  expect(chartBoxes).toHaveLength(7);
   expect(new Set(chartBoxes.map((box) => box.x)).size).toBe(2);
-  expect(new Set(chartBoxes.map((box) => box.y)).size).toBe(2);
-  expect(await page.evaluate(() => document.documentElement.scrollHeight)).toBeLessThanOrEqual(900 * 2);
+  expect(new Set(chartBoxes.map((box) => box.y)).size).toBe(4);
 
   // Real unreachable Storage Backend: attach a temporary local directory override for
   // Samira, then remove it on disk and refresh the overview.
@@ -169,7 +207,7 @@ test('System screen renders live overview, degraded backends, missing tools, a l
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto('/admin/system');
   await expect(system.getByRole('heading', { name: 'System overview' })).toBeVisible();
-  await expect(charts.getByRole('img')).toHaveCount(4);
+  await expect(charts.getByRole('img')).toHaveCount(7);
   const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
   expect(overflow).toBeLessThanOrEqual(1);
 
