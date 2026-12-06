@@ -126,12 +126,14 @@ function DesktopNotificationSwitch({ label, description, enabled, notifPermissio
   label: string; description: string; enabled: boolean; notifPermission: NotificationPermissionState;
   pending: boolean; saved: number; save: (on: boolean) => void;
 }) {
-  const { supported, permission, requesting, failed, pushError, request } = notifPermission;
+  const { supported, pushSupported, webPushEnabled, currentBrowserSignedUp, permission, requesting, failed, pushError, request } = notifPermission;
   const unavailable = !supported || failed;
   const blocked = !unavailable && permission === 'denied';
   const note = unavailable ? 'This browser or connection can’t show desktop notifications.'
     : blocked ? 'Blocked by the browser. To allow it, set Notifications to Allow in the site settings next to the address bar.'
     : enabled && permission !== 'granted' ? 'On for your account, but this browser hasn’t allowed it yet. Turn it on to allow it here.'
+    : enabled && permission === 'granted' && webPushEnabled && pushSupported && !currentBrowserSignedUp
+      ? 'On for your account while a tab is open, but this browser isn’t signed up for background notifications yet. Click “Sign up this browser” below.'
     : pushError ?? undefined;
   return (
     <SwitchRow label={label} description={description} note={note}

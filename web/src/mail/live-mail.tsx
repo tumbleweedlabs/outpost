@@ -48,7 +48,7 @@ export function MailLiveHost({ userID }: { userID: string }) {
     });
   }, [unread, badgeMode, hasAuthWarning, prefs?.mail_tab_title_count]);
 
-  const hasActiveWebPush = useHasActiveWebPush(userID);
+  const hasActiveWebPush = useHasActiveWebPush(userID, 'mail');
 
   useNewMailNotifications({
     userID,

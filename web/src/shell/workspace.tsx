@@ -14,7 +14,7 @@ import { MailLiveHost, mailTabTitle } from '../mail/live-mail';
 import { MailDockedComposerMount, useMailShellSlots } from '../mail/shell-slots';
 import { clearNoteDrafts } from '../notes/note-recovery';
 import { useToday } from '../notes/today';
-import { unsubscribeCurrentBrowser } from '../notifications/web-push';
+import { useSyncWebPushSubscription } from '../notifications/web-push';
 import { useWorkspaceEvents } from '../realtime/use-workspace-events';
 import { validateNext } from '../routing/next';
 import { configuredShortcuts, type ShortcutActionId } from '../shortcuts/registry';
@@ -60,6 +60,7 @@ function WorkspaceChrome({ user }: { user: User }) {
   const currentPillar = pillars.find((pillar) => path === pillar.path || path.startsWith(pillar.path + '/'));
   const status = useWorkspaceEvents(user.id);
   const { data: capabilities } = useDriveCapabilities(user.id);
+  useSyncWebPushSubscription(user.id);
   const today = useToday(user.id);
   const { data: prefs } = useQuery(preferencesQuery(user.id));
   const shortcuts = useMemo(() => configuredShortcuts(prefs?.shortcuts), [prefs?.shortcuts]);
@@ -124,8 +125,6 @@ function WorkspaceChrome({ user }: { user: User }) {
     mutationFn: async () => {
       // Calendar deletes waiting on Undo go now, while the session can send them.
       await sendPendingDeletes();
-      // Remove this browser's PushManager subscription so it does not stay active after sign-out.
-      await unsubscribeCurrentBrowser().catch(() => undefined);
       const instance = await queryClient.ensureQueryData(instanceQuery);
       if (instance.oidc.available) {
         // A browser form follows the provider's logout redirect as a navigation.

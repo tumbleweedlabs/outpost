@@ -81,11 +81,8 @@ async function handlePush(event) {
     return;
   }
 
-  if (response.status === 404) {
-    // Message or event was removed, or belongs to a different signed-in account.
-    return;
-  }
-
+  // Always show a generic notification on 404/5xx so userVisibleOnly: true is
+  // respected and the browser never shows a generic background-update banner.
   if (!response.ok) {
     await self.registration.showNotification(genericTitle, {
       body: 'Open Outpost to view.',
@@ -107,6 +104,8 @@ async function handlePush(event) {
     return;
   }
 
+  // Chromium allows skipping showNotification when a focused client window is
+  // already showing the target (ADR-0008 targets modern Chromium browsers).
   const windows = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
   if (windows.some((client) => isFocusedOnTarget(client, detail))) {
     return;

@@ -49,6 +49,7 @@ func (kp *VAPIDKeyPair) Zeroize() {
 	}
 	clear(kp.PrivateKeyRaw)
 	if kp.PrivateKey != nil && kp.PrivateKey.D != nil {
+		clear(kp.PrivateKey.D.Bits())
 		kp.PrivateKey.D.SetInt64(0)
 	}
 }

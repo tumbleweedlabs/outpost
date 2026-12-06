@@ -116,20 +116,20 @@ func registerWebPush(api huma.API, deps Dependencies) {
 
 	createOp := accountOperation("createPushSubscription", http.MethodPost, "/api/v1/push/subscriptions", "Register a browser for Web Push notifications", pushTag)
 	createOp.DefaultStatus = http.StatusCreated
+	createOp.Security = []map[string][]string{{"sessionCookie": {}}}
 	createOp.Errors = []int{http.StatusForbidden, http.StatusUnprocessableEntity}
 	huma.Register(api, createOp, func(ctx context.Context, input *createPushSubscriptionInput) (*pushSubscriptionOutput, error) {
 		svc, p, err := resolvePush(ctx)
 		if err != nil {
 			return nil, err
 		}
-		sessionID := ""
-		if p.AuthKind == authctx.AuthKindSession {
-			sessionID = p.TokenID
+		if p.AuthKind != authctx.AuthKindSession || p.TokenID == "" {
+			return nil, NewProblem(http.StatusForbidden, "session_required", "Web Push sign-up requires an interactive browser session.")
 		}
 		sub, err := svc.Subscribe(ctx, webpush.SubscribeInput{
 			UserID:      p.UserID,
 			WorkspaceID: p.WorkspaceID,
-			SessionID:   sessionID,
+			SessionID:   p.TokenID,
 			Endpoint:    input.Body.Endpoint,
 			P256DH:      input.Body.P256DH,
 			Auth:        input.Body.Auth,
