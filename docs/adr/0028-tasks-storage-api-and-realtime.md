@@ -24,7 +24,7 @@ Tasks is the sixth Pillar: one Board per User, with Columns, Cards, one level of
 
 ### Links and Waiting On
 
-- **Links point at an ID, never a title.** Targets are Notes and Drive files (`itm_`), Tasks (`tsk_`), Calendar events (`evt_`), Emails (`msg_`) and Contacts (`cnt_`). A Note's ID is its Drive item ID, so renaming or moving the Note keeps the link. Each link stores its target's last known title. A target in Trash shows that title with an "In Trash" marker and works again if restored. A target that is gone for good stays as a greyed "Deleted" link until the User removes it.
+- **Links point at an ID, never a title.** Targets are Notes and Drive files (`itm_`), Tasks (`tsk_`), Calendar events (`evt_`), Emails (`msg_`) and Contacts (`cnt_`). A Note's ID is its Drive item ID, so renaming or moving the Note keeps the link. Each link stores its target's last known title. A target in Trash shows that title with an "In Trash" marker and works again if restored. A target that is gone for good stays as a greyed "Deleted" link until the User removes it. Email and event links also keep the Message-ID or UID, so they follow an email or event moved in another app ([ADR-0030](0030-tasks-across-the-pillars.md)).
 - **Waiting On has four kinds:** a Task or Subtask, a Contact, a Tag, or plain text. Only a Task blocker clears itself, when that task is checked off. For a recurring blocker that means checking off any one occurrence. The other kinds are reminders the User clears by hand. A cleared blocker is deleted, with no history.
 - **Task blockers cannot form a cycle.** The server refuses one with `409 Conflict`.
 - **Trashed blockers come back.** A blocker in Trash shows a "Blocker deleted" chip, and restoring it brings the dependency back. Purging it, or dismissing the chip, removes the dependency. An archived blocker was already done, so its dependency is already cleared.
@@ -55,7 +55,7 @@ Tasks is the sixth Pillar: one Board per User, with Columns, Cards, one level of
 
 ### Reminders
 
-- **Task reminders follow [ADR-0026](0026-web-push-notifications.md).** The server schedules a job for each reminder, which fires once and survives restarts, and sends it by Web Push. An open tab shows it in the bell and as a browser notification. The push carries only an event type and the task ID. Snoozing, editing the due date, completing or deleting a task moves or cancels its job.
+- **Task reminders follow [ADR-0026](0026-web-push-notifications.md).** They look and behave like Calendar reminders ([ADR-0030](0030-tasks-across-the-pillars.md)). The server schedules a job for each reminder, which fires once and survives restarts, and sends it by Web Push. An open tab shows it in the bell and as a browser notification. The push carries only an event type and the task ID. Snoozing, editing the due date, completing or deleting a task moves or cancels its job.
 
 ### API
 

@@ -47,7 +47,7 @@ The Tasks Pillar is a Kanban Board of compact Cards, also viewable as a List. Tw
   - the `T-` number and title
   - the description, in the Notes Markdown editor in a lighter mode
   - the Subtask list with "+ Add subtask"
-  - the links, each showing "In Trash" or "Deleted" when that applies, with an × to remove one. "+ Add link" opens a search across Notes, Drive files, events, Emails, Contacts and other Tasks. Typing `[[` in a title and "Add to Tasks" from another Pillar are the other ways in.
+  - the links, each showing "In Trash" or "Deleted" when that applies, with an × to remove one. "+ Add link" opens a search across Notes, Drive files, events, Emails, Contacts and other Tasks. Typing `[[` in a title and "Add to Tasks" from another Pillar are the other ways in. [ADR-0030](0030-tasks-across-the-pillars.md) covers that search, "Add to Tasks" and the Tasks calendar.
 - **Right column:**
   - Column, Due date, Show on Board from, Repeat, Priority, Tags and Waiting On
   - Date fields reuse Calendar's mini-month and quick time entry, and Repeat is a simpler version of Calendar's recurrence editor.
