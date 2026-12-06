@@ -1,4 +1,4 @@
-import { QueryClient, QueryObserver } from '@tanstack/react-query';
+import { InfiniteQueryObserver, QueryClient, QueryObserver, type InfiniteData } from '@tanstack/react-query';
 import type { EventSourceMessage } from 'eventsource-parser/stream';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { startAdminEventStream } from '../admin/events';
@@ -734,5 +734,51 @@ describe('WorkspaceEventDispatcher — cross-Pillar invalidation, jobs, reconnec
     await vi.advanceTimersByTimeAsync(120);
     expect(mailFetch).toHaveBeenCalledTimes(1);
     expect(birthdaysFetch).toHaveBeenCalledTimes(1);
+  });
+
+  it('waits for an in-flight infinite query fetchNextPage before coalesced SSE refresh cancels it', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
+    const { userID, queryClient, transport, dispatcher } = setupDispatcher();
+    type Page = { items: string[]; next?: string };
+    const page2Deferred = createDeferred<Page>();
+    const fetchPage = vi.fn(({ pageParam }: { pageParam: string | undefined }): Promise<Page> => {
+      if (!pageParam) {
+        return Promise.resolve({ items: ['p1'], next: 'c2' });
+      }
+      return page2Deferred.promise;
+    });
+
+    const observer = new InfiniteQueryObserver<
+      Page,
+      Error,
+      InfiniteData<Page, string | undefined>,
+      readonly unknown[],
+      string | undefined
+    >(queryClient, {
+      queryKey: ['tasks', userID, 'paged', 'archive', 'UTC', 50],
+      initialPageParam: undefined,
+      getNextPageParam: (page) => page.next,
+      queryFn: ({ pageParam }) => fetchPage({ pageParam }),
+    });
+    cleanups.push(observer.subscribe(() => {}));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(observer.getCurrentResult().data?.pages).toHaveLength(1);
+
+    // SSE open queues a coalesced tasks refresh while the user clicks Load more (fetchNextPage).
+    dispatcher.start();
+    transport.latest().open();
+    const nextPagePromise = observer.fetchNextPage();
+
+    // Advance past the 120ms coalesced refresh timer while page 2 is still in flight.
+    await vi.advanceTimersByTimeAsync(200);
+
+    // Resolve page 2 and ensure both pages survive the subsequent coalesced invalidation.
+    page2Deferred.resolve({ items: ['p2'] });
+    await nextPagePromise;
+    await vi.advanceTimersByTimeAsync(0);
+
+    const pages = observer.getCurrentResult().data?.pages ?? [];
+    expect(pages).toHaveLength(2);
+    expect(pages.flatMap((p) => p.items)).toEqual(['p1', 'p2']);
   });
 });

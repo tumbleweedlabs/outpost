@@ -146,6 +146,16 @@ function coalescedRefresher(queryClient: QueryClient, queryKey: readonly unknown
     needed = false;
     refreshing = true;
     try {
+      // Wait for any in-flight infinite-query pagination (fetchNextPage / fetchPreviousPage)
+      // so an SSE refresh never cancels a user's "Load more" click and drops the next page.
+      const paginating = queryClient
+        .getQueryCache()
+        .findAll({ ...filters, type: 'active' })
+        .filter((query) => query.state.fetchStatus === 'fetching' && Boolean(query.state.fetchMeta?.fetchMore));
+      if (paginating.length > 0) {
+        await Promise.allSettled(paginating.map((query) => query.promise));
+        if (stopped) return;
+      }
       await queryClient.cancelQueries({ ...filters, type: 'active' });
       if (stopped) return;
       await queryClient.invalidateQueries(filters, { cancelRefetch: false });
