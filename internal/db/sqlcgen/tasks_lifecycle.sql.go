@@ -280,6 +280,13 @@ func (q *Queries) DeleteExpiredTrashedTasks(ctx context.Context, deletedAt sql.N
 const detachNonExpiredChildrenOfExpiredParents = `-- name: DetachNonExpiredChildrenOfExpiredParents :many
 UPDATE tasks
 SET parent_id = NULL,
+    column_id = COALESCE(
+        (SELECT c.id FROM task_columns c WHERE c.workspace_id = tasks.workspace_id AND c.role = 'inbox'),
+        tasks.column_id
+    ),
+    previous_column_id = NULL,
+    position = '',
+    completed_at = NULL,
     updated_at = ?1,
     version = version + 1
 WHERE tasks.parent_id IN (
@@ -334,6 +341,7 @@ UPDATE tasks
 SET parent_id = NULL,
     column_id = ?,
     previous_column_id = NULL,
+    position = '',
     completed_at = NULL,
     updated_at = ?,
     version = version + 1
