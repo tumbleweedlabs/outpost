@@ -35,6 +35,17 @@ export interface TaskDialogSectionSlot {
   render: (task: Task) => ReactNode;
 }
 
+/** Named extension slots inside the Task dialog for Schedule, Tags, Waiting On, and Links. */
+export interface TaskDialogSlots {
+  schedule?: (task: Task) => ReactNode;
+  tags?: (task: Task) => ReactNode;
+  waitingOn?: (task: Task) => ReactNode;
+  links?: (task: Task) => ReactNode;
+  recurrenceHistory?: (task: Task) => ReactNode;
+  sections?: readonly TaskDialogSectionSlot[];
+  menuItems?: readonly TaskMenuItemSlot[];
+}
+
 /** Extension slot descriptor for task context/dialog menu actions (T4+). */
 export interface TaskMenuItemSlot {
   id: string;
@@ -129,6 +140,8 @@ export const taskColumnsKey = (userID: string, timezone: string) => ['tasks', us
 export const taskCountsKey = (userID: string, timezone: string) => ['tasks', userID, 'counts', timezone] as const;
 export const taskListKey = (userID: string, view: TasksView, timezone: string) =>
   ['tasks', userID, 'list', view, timezone] as const;
+export const taskDetailKey = (userID: string, idOrRef: string) =>
+  ['tasks', userID, 'detail', idOrRef] as const;
 
 export function taskColumnsQuery(userID: string, timezone: string) {
   return queryOptions({
@@ -185,6 +198,27 @@ export function taskListQuery(userID: string, view: TasksView, timezone: string)
   });
 }
 
+export type TaskPatch = components['schemas']['UpdateTaskInputBody'];
+
+export function taskDetailQuery(userID: string, idOrRef: string) {
+  return queryOptions({
+    queryKey: taskDetailKey(userID, idOrRef),
+    queryFn: async () =>
+      requireData(
+        await apiClient.GET('/api/v1/tasks/{id}', {
+          params: { path: { id: idOrRef } },
+        }),
+      ),
+  });
+}
+
+export function useTask(userID: string, idOrRef: string | null | undefined) {
+  return useQuery({
+    ...taskDetailQuery(userID, idOrRef ?? ''),
+    enabled: Boolean(idOrRef),
+  });
+}
+
 export function useTaskColumns(userID: string) {
   const timezone = useTasksTimezone(userID);
   return useQuery(taskColumnsQuery(userID, timezone));
@@ -206,14 +240,37 @@ function idempotencyKey(): string {
     : `${Date.now()}-${Math.random().toString(36).slice(2)}`;
 }
 
+export async function getTaskRequest(idOrRef: string): Promise<Task> {
+  return requireData(
+    await apiClient.GET('/api/v1/tasks/{id}', {
+      params: { path: { id: idOrRef } },
+    }),
+  );
+}
+
+export async function patchTaskRequest(idOrRef: string, etag: string, patch: TaskPatch): Promise<Task> {
+  return requireData(
+    await apiClient.PATCH('/api/v1/tasks/{id}', {
+      params: {
+        path: { id: idOrRef },
+        header: { 'If-Match': etag },
+      },
+      body: patch,
+    }),
+  );
+}
+
 export function useCreateTask(userID: string) {
   const queryClient = useQueryClient();
   return useMutation({
     mutationFn: async (input: {
       title: string;
+      description?: string;
       column_id?: string;
+      parent_id?: string;
       due_date?: string;
       due_time?: string;
+      start_date?: string;
       priority?: 'none' | 'low' | 'medium' | 'high';
     }) =>
       requireData(
@@ -228,6 +285,52 @@ export function useCreateTask(userID: string) {
   });
 }
 
+export function useMoveTask(userID: string) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: async ({
+      task,
+      column_id,
+      parent_id,
+      before_id,
+      after_id,
+      etag,
+    }: {
+      task: Task;
+      column_id?: string;
+      parent_id?: string;
+      before_id?: string;
+      after_id?: string;
+      etag?: string;
+    }): Promise<CompleteTaskResult> =>
+      requireData(
+        await apiClient.POST('/api/v1/tasks/{id}/move', {
+          params: {
+            path: { id: task.id },
+            header: {
+              'If-Match': etag ?? task.etag,
+              'Idempotency-Key': idempotencyKey(),
+            },
+          },
+          body: {
+            ...(column_id !== undefined ? { column_id } : {}),
+            ...(parent_id !== undefined ? { parent_id } : {}),
+            ...(before_id !== undefined ? { before_id } : {}),
+            ...(after_id !== undefined ? { after_id } : {}),
+          },
+        }),
+      ),
+    onSuccess: (updated) => {
+      const { cascaded_subtask_ids: _ignored, ...cleanTask } = updated;
+      queryClient.setQueriesData<Task>(
+        { queryKey: ['tasks', userID, 'detail'] },
+        (prev) => (prev && prev.id === cleanTask.id ? { ...cleanTask, subtasks: cleanTask.subtasks ?? prev.subtasks } : prev),
+      );
+      void queryClient.invalidateQueries({ queryKey: ['tasks', userID] });
+    },
+  });
+}
+
 export function useToggleTaskDone(userID: string) {
   const queryClient = useQueryClient();
   return useMutation({
@@ -236,15 +339,17 @@ export function useToggleTaskDone(userID: string) {
       done,
       restoreSubtaskIDs,
       skipIfMatch,
+      etag,
     }: {
       task: Task;
       done: boolean;
       restoreSubtaskIDs?: string[];
       skipIfMatch?: boolean;
+      etag?: string;
     }): Promise<CompleteTaskResult> => {
       const headers: { 'If-Match'?: string; 'Idempotency-Key': string } = {
         'Idempotency-Key': idempotencyKey(),
-        ...(skipIfMatch ? {} : { 'If-Match': task.etag }),
+        ...(skipIfMatch ? {} : { 'If-Match': etag ?? task.etag }),
       };
       if (done) {
         return requireData(
@@ -293,6 +398,36 @@ export function useToggleTaskDone(userID: string) {
             }
             return item;
           }),
+      );
+      queryClient.setQueriesData<Task>(
+        { queryKey: ['tasks', userID, 'detail'] },
+        (prev) => {
+          if (!prev) return prev;
+          if (prev.id === cleanTask.id) {
+            const prevSubs = prev.subtasks;
+            if (!prevSubs || prevSubs.length === 0) return cleanTask;
+            const nextSubs = prevSubs.map((sub) => {
+              if (vars.done && cascadedSet.has(sub.id)) {
+                return { ...sub, column_id: cleanTask.column_id, completed_at: cleanTask.completed_at };
+              }
+              if (!vars.done && restoredSet.has(sub.id)) {
+                return { ...sub, column_id: cleanTask.column_id, completed_at: undefined };
+              }
+              if (sub.column_id !== cleanTask.column_id) {
+                return { ...sub, column_id: cleanTask.column_id };
+              }
+              return sub;
+            });
+            return { ...cleanTask, subtasks: nextSubs };
+          }
+          if (cleanTask.parent_id && prev.id === cleanTask.parent_id && prev.subtasks?.length) {
+            return {
+              ...prev,
+              subtasks: prev.subtasks.map((sub) => (sub.id === cleanTask.id ? cleanTask : sub)),
+            };
+          }
+          return prev;
+        },
       );
       void queryClient.invalidateQueries({ queryKey: ['tasks', userID] });
     },
@@ -377,10 +512,12 @@ export function useDeleteTaskColumn(userID: string) {
 export function useDeleteTask(userID: string) {
   const queryClient = useQueryClient();
   return useMutation({
-    mutationFn: async (task: Task) => {
+    mutationFn: async (input: Task | { task: Task; etag?: string }) => {
+      const target = 'task' in input ? input.task : input;
+      const ifMatch = 'task' in input ? (input.etag ?? target.etag) : target.etag;
       checkResponse(
         await apiClient.DELETE('/api/v1/tasks/{id}', {
-          params: { path: { id: task.id }, header: { 'If-Match': task.etag } },
+          params: { path: { id: target.id }, header: { 'If-Match': ifMatch } },
         }),
       );
     },
