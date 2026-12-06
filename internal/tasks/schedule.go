@@ -170,7 +170,14 @@ func (s *Service) SnoozeTaskTx(ctx context.Context, q *sqlcgen.Queries, workspac
 		row.DueTime == newDueTime &&
 		row.ScheduledDueDate == schedDueDate &&
 		row.ScheduledDueTime == schedDueTime {
-		return taskResourceFromRow(row)
+		res, err := taskResourceFromRow(row)
+		if err != nil {
+			return TaskResource{}, err
+		}
+		if err := s.attachTaskLinksTx(ctx, q, workspaceID, &res); err != nil {
+			return TaskResource{}, err
+		}
+		return res, nil
 	}
 
 	nowStr := db.FormatTime(s.clock.Now().UTC())
@@ -188,6 +195,9 @@ func (s *Service) SnoozeTaskTx(ctx context.Context, q *sqlcgen.Queries, workspac
 	}
 	out, err := taskResourceFromRow(updated)
 	if err != nil {
+		return TaskResource{}, err
+	}
+	if err := s.attachTaskLinksTx(ctx, q, workspaceID, &out); err != nil {
 		return TaskResource{}, err
 	}
 	if err := s.recordTaskChangeTx(ctx, q, workspaceID, updated.ID, updated.ParentID.String, out.ETag, wsync.OpUpsert); err != nil {
@@ -216,7 +226,14 @@ func (s *Service) ShowNowTaskTx(ctx context.Context, q *sqlcgen.Queries, workspa
 	hasStart := row.StartDate.Valid
 	hasReturn := row.ReturnDate.Valid
 	if !wasWaitingReturn && !hasStart && !hasReturn {
-		return taskResourceFromRow(row)
+		res, err := taskResourceFromRow(row)
+		if err != nil {
+			return TaskResource{}, err
+		}
+		if err := s.attachTaskLinksTx(ctx, q, workspaceID, &res); err != nil {
+			return TaskResource{}, err
+		}
+		return res, nil
 	}
 
 	columnID := row.ColumnID
@@ -276,6 +293,9 @@ func (s *Service) ShowNowTaskTx(ctx context.Context, q *sqlcgen.Queries, workspa
 	}
 	out, err := taskResourceFromRow(updated)
 	if err != nil {
+		return TaskResource{}, err
+	}
+	if err := s.attachTaskLinksTx(ctx, q, workspaceID, &out); err != nil {
 		return TaskResource{}, err
 	}
 	if err := s.recordTaskChangeTx(ctx, q, workspaceID, updated.ID, updated.ParentID.String, out.ETag, wsync.OpUpsert); err != nil {

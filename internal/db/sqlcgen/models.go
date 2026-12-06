@@ -1197,6 +1197,22 @@ type TaskCounter struct {
 	NextNumber  int64  `json:"next_number"`
 }
 
+type TaskLink struct {
+	WorkspaceID      string `json:"workspace_id"`
+	TaskID           string `json:"task_id"`
+	TargetKind       string `json:"target_kind"`
+	TargetID         string `json:"target_id"`
+	Position         int64  `json:"position"`
+	LastKnownTitle   string `json:"last_known_title"`
+	MessageIDHeader  string `json:"message_id_header"`
+	MailAccountID    string `json:"mail_account_id"`
+	LastKnownSender  string `json:"last_known_sender"`
+	LastKnownDate    string `json:"last_known_date"`
+	CalendarEventUid string `json:"calendar_event_uid"`
+	CreatedAt        string `json:"created_at"`
+	UpdatedAt        string `json:"updated_at"`
+}
+
 type TasksFt struct {
 	WsToken     string `json:"ws_token"`
 	TaskID      string `json:"task_id"`

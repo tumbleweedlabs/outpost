@@ -140,17 +140,18 @@ type listTasksInput struct {
 type createTaskInput struct {
 	IdempotencyKey string `header:"Idempotency-Key" required:"false" doc:"Optional UUID retry key retained for 24 hours."`
 	Body           struct {
-		Title       string  `json:"title" minLength:"1" maxLength:"500" doc:"Plain-text task title."`
-		Description string  `json:"description,omitempty" maxLength:"100000" doc:"Markdown task description."`
-		ColumnID    string  `json:"column_id,omitempty" maxLength:"64" doc:"Target Column ID (col_...); defaults to Inbox."`
-		ParentID    string  `json:"parent_id,omitempty" maxLength:"64" doc:"Optional parent task ID to create a 1-level Subtask."`
-		Priority    string  `json:"priority,omitempty" enum:"none,low,medium,high" doc:"Task priority (default none)."`
-		DueDate     *string `json:"due_date,omitempty" maxLength:"10" doc:"Due date (YYYY-MM-DD)."`
-		DueTime     *string `json:"due_time,omitempty" maxLength:"5" doc:"Optional floating local time (HH:MM); requires due_date."`
-		StartDate   *string `json:"start_date,omitempty" maxLength:"10" doc:"Optional 'Show on Board from' date (YYYY-MM-DD)."`
-		Position    string  `json:"position,omitempty" enum:"top,bottom" doc:"Insert placement in the target Column (default top, or bottom for Subtasks)."`
-		BeforeID    string  `json:"before_id,omitempty" maxLength:"64" doc:"Optional sibling task ID to insert immediately before."`
-		AfterID     string  `json:"after_id,omitempty" maxLength:"64" doc:"Optional sibling task ID to insert immediately after."`
+		Title       string          `json:"title" minLength:"1" maxLength:"500" doc:"Plain-text task title."`
+		Description string          `json:"description,omitempty" maxLength:"100000" doc:"Markdown task description."`
+		ColumnID    string          `json:"column_id,omitempty" maxLength:"64" doc:"Target Column ID (col_...); defaults to Inbox."`
+		ParentID    string          `json:"parent_id,omitempty" maxLength:"64" doc:"Optional parent task ID to create a 1-level Subtask."`
+		Priority    string          `json:"priority,omitempty" enum:"none,low,medium,high" doc:"Task priority (default none)."`
+		DueDate     *string         `json:"due_date,omitempty" maxLength:"10" doc:"Due date (YYYY-MM-DD)."`
+		DueTime     *string         `json:"due_time,omitempty" maxLength:"5" doc:"Optional floating local time (HH:MM); requires due_date."`
+		StartDate   *string         `json:"start_date,omitempty" maxLength:"10" doc:"Optional 'Show on Board from' date (YYYY-MM-DD)."`
+		Links       []TaskLinkInput `json:"links,omitempty" maxItems:"100" doc:"Optional structured cross-Pillar links to attach to the new Task."`
+		Position    string          `json:"position,omitempty" enum:"top,bottom" doc:"Insert placement in the target Column (default top, or bottom for Subtasks)."`
+		BeforeID    string          `json:"before_id,omitempty" maxLength:"64" doc:"Optional sibling task ID to insert immediately before."`
+		AfterID     string          `json:"after_id,omitempty" maxLength:"64" doc:"Optional sibling task ID to insert immediately after."`
 	}
 }
 
@@ -162,14 +163,39 @@ type updateTaskInput struct {
 	ID      string `path:"id" doc:"Task ID (tsk_...) or T- reference."`
 	IfMatch string `header:"If-Match" required:"false" doc:"Required current ETag of the task."`
 	Body    struct {
-		Title       *string `json:"title,omitempty" maxLength:"500"`
-		Description *string `json:"description,omitempty" maxLength:"100000"`
-		Priority    *string `json:"priority,omitempty" enum:"none,low,medium,high"`
-		ColumnID    *string `json:"column_id,omitempty" maxLength:"64"`
-		DueDate     *string `json:"due_date,omitempty" maxLength:"10" doc:"YYYY-MM-DD, or empty string to clear."`
-		DueTime     *string `json:"due_time,omitempty" maxLength:"5" doc:"HH:MM, or empty string to clear."`
-		StartDate   *string `json:"start_date,omitempty" maxLength:"10" doc:"YYYY-MM-DD, or empty string to clear."`
+		Title       *string         `json:"title,omitempty" maxLength:"500"`
+		Description *string         `json:"description,omitempty" maxLength:"100000"`
+		Priority    *string         `json:"priority,omitempty" enum:"none,low,medium,high"`
+		ColumnID    *string         `json:"column_id,omitempty" maxLength:"64"`
+		DueDate     *string         `json:"due_date,omitempty" maxLength:"10" doc:"YYYY-MM-DD, or empty string to clear."`
+		DueTime     *string         `json:"due_time,omitempty" maxLength:"5" doc:"HH:MM, or empty string to clear."`
+		StartDate   *string         `json:"start_date,omitempty" maxLength:"10" doc:"YYYY-MM-DD, or empty string to clear."`
+		Links       []TaskLinkInput `json:"links,omitempty" maxItems:"100" doc:"Whole-list replacement of structured cross-Pillar links; omit to leave unchanged, pass an empty array to clear."`
 	}
+}
+
+type listLinkedTasksInput struct {
+	Kind     string `query:"kind" enum:"email,event,note,file,contact,task" required:"true" doc:"Target Pillar kind (email, event, note, file, contact, or task)."`
+	TargetID string `query:"target_id" minLength:"1" maxLength:"64" required:"true" doc:"Target resource ID in the authenticated Workspace."`
+}
+
+type listLinkedTasksOutput struct {
+	CacheControl string `header:"Cache-Control"`
+	Body         LinkedTasksResult
+}
+
+type resolveTaskLinkInput struct {
+	ID             string `path:"id" doc:"Task ID (tsk_...) or T- reference."`
+	IdempotencyKey string `header:"Idempotency-Key" required:"false" doc:"Optional UUID retry key retained for 24 hours."`
+	Body           struct {
+		Kind     string `json:"kind" enum:"email,event,note,file,contact,task" doc:"Target Pillar kind of the link to resolve."`
+		TargetID string `json:"target_id" minLength:"1" maxLength:"64" doc:"Stored or currently resolved target ID of the link on this Task."`
+	}
+}
+
+type resolveTaskLinkOutput struct {
+	CacheControl string `header:"Cache-Control"`
+	Body         ResolveTaskLinkResult
 }
 
 type deleteTaskInput struct {
@@ -489,6 +515,26 @@ func RegisterRoutes(deps RouteDeps) {
 	})
 
 	huma.Register(deps.AuthedAPI, tasksOperation(
+		"listLinkedTasks",
+		http.MethodGet,
+		tasksBasePath+"/linked",
+		"List active Tasks linked to an item in the authenticated Workspace",
+	), func(ctx context.Context, in *listLinkedTasksInput) (*listLinkedTasksOutput, error) {
+		svc, principal, err := requireTasksService(ctx, deps)
+		if err != nil {
+			return nil, err
+		}
+		res, err := svc.ListLinkedTasks(ctx, principal.WorkspaceID, in.Kind, in.TargetID)
+		if err != nil {
+			return nil, mapTasksError(ctx, deps.Logger, err)
+		}
+		return &listLinkedTasksOutput{
+			CacheControl: privateNoStore,
+			Body:         res,
+		}, nil
+	})
+
+	huma.Register(deps.AuthedAPI, tasksOperation(
 		"listTasks",
 		http.MethodGet,
 		tasksBasePath,
@@ -543,6 +589,7 @@ func RegisterRoutes(deps RouteDeps) {
 			DueDate:     in.Body.DueDate,
 			DueTime:     in.Body.DueTime,
 			StartDate:   in.Body.StartDate,
+			Links:       in.Body.Links,
 			Placement:   in.Body.Position,
 			BeforeID:    in.Body.BeforeID,
 			AfterID:     in.Body.AfterID,
@@ -656,6 +703,7 @@ func RegisterRoutes(deps RouteDeps) {
 			DueDate:     in.Body.DueDate,
 			DueTime:     in.Body.DueTime,
 			StartDate:   in.Body.StartDate,
+			Links:       linksInputParam(in.Body.Links),
 			IfMatch:     in.IfMatch,
 		})
 		if err != nil {
@@ -916,6 +964,35 @@ func RegisterRoutes(deps RouteDeps) {
 			ETag:         task.ETag,
 			CacheControl: privateNoStore,
 			Body:         task,
+		}, nil
+	})
+
+	resolveLinkOp := tasksOperation(
+		"resolveTaskLink",
+		http.MethodPost,
+		tasksBasePath+"/{id}/resolve-link",
+		"Re-resolve a Task link against live Pillar targets and heal stored target_id when moved",
+	)
+	resolveLinkOp.Middlewares = huma.Middlewares{txMW}
+	huma.Register(deps.AuthedAPI, resolveLinkOp, func(ctx context.Context, in *resolveTaskLinkInput) (*resolveTaskLinkOutput, error) {
+		svc, principal, err := requireTasksService(ctx, deps)
+		if err != nil {
+			return nil, err
+		}
+		q, err := httpx.CreationTx(ctx, deps.Logger)
+		if err != nil {
+			return nil, err
+		}
+		res, err := svc.ResolveTaskLinkTx(ctx, q, principal.WorkspaceID, in.ID, ResolveTaskLinkParams{
+			Kind:     in.Body.Kind,
+			TargetID: in.Body.TargetID,
+		})
+		if err != nil {
+			return nil, mapTasksError(ctx, deps.Logger, err)
+		}
+		return &resolveTaskLinkOutput{
+			CacheControl: privateNoStore,
+			Body:         res,
 		}, nil
 	})
 
