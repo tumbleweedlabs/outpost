@@ -573,6 +573,7 @@ const setup = createRoute({
 });
 
 const ComposeWindow = lazy(() => import('../mail/compose/compose-window').then((module) => ({ default: module.ComposeWindow })));
+const TaskFloatWindow = lazy(() => import('../tasks/task-float').then((module) => ({ default: module.TaskFloatWindow })));
 
 // A draft popped out of the docked composer: just the form, in its own window.
 const composeWindow = createRoute({
@@ -582,6 +583,18 @@ const composeWindow = createRoute({
   component: () => (
     <Suspense fallback={<Standalone title="Opening draft…" />}>
       <ComposeWindow userID={composeWindow.useRouteContext().user.id} draftID={composeWindow.useParams().draftId} />
+    </Suspense>
+  ),
+});
+
+// The floating Task List popped out into its own browser window.
+const tasksFloatWindow = createRoute({
+  getParentRoute: () => root,
+  path: '/tasks/float',
+  beforeLoad: requireUser,
+  component: () => (
+    <Suspense fallback={<Standalone title="Opening Task List…" />}>
+      <TaskFloatWindow userID={tasksFloatWindow.useRouteContext().user.id} />
     </Suspense>
   ),
 });
@@ -651,7 +664,7 @@ const routeTree = root.addChildren([
     uiKit.addChildren([uiKitSection]),
     admin.addChildren([adminIndex, adminUsers, adminUser, ...adminRedirectRoutes, adminSystem, adminJobs, adminLogs, adminAudit, adminBackups, adminGeneral, adminSignIn, adminConnectedAccounts, adminStorage, adminEmail]),
   ]),
-  composeWindow, login, setup, registration, invite, ...resetRoutes, publicShareIndex, publicShare, publicShareCatchAll,
+  composeWindow, tasksFloatWindow, login, setup, registration, invite, ...resetRoutes, publicShareIndex, publicShare, publicShareCatchAll,
 ]);
 
 export const router = createRouter({ routeTree, context: { queryClient }, defaultPendingMs: 150 });
