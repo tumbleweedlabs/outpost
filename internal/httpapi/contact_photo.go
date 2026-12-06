@@ -2,7 +2,6 @@ package httpapi
 
 import (
 	"context"
-	"fmt"
 	"net/http"
 
 	"github.com/danielgtaylor/huma/v2"
@@ -55,8 +54,5 @@ func registerContactPhoto(api huma.API, deps Dependencies) {
 }
 
 func contactPhotoURL(id string, version int64) string {
-	if version == 0 {
-		return ""
-	}
-	return fmt.Sprintf("/api/v1/contacts/%s/photo?v=%d", id, version)
+	return contacts.PhotoURL(id, version)
 }

@@ -214,3 +214,121 @@ test('shows recent mail with a Contact on the card, each opening in Mail', async
   await page.locator('.contacts-list-scroll').getByRole('button', { name: 'Nobody Writes' }).click();
   await expect(page.getByRole('region', { name: 'Recent mail' })).toContainText('No mail with Nobody Writes yet.');
 });
+
+// Valid 1x1 square PNG for testing Outpost Contacts avatars.
+const SQUARE_PNG_DATA_URI =
+  'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
+
+test('switches between Compact and Comfortable row density and shows Contacts photos with initials fallback via one batched lookup', async ({
+  page,
+  context,
+  origin,
+  fakeMail,
+}) => {
+  await post(context, origin, '/auth/setup', admin);
+  const books = (await (await context.request.get(origin + '/api/v1/address-books')).json()) as { items: Item[] };
+  const book = books.items[0]!;
+
+  // Contact with a photo and Contact without a photo.
+  const quinn = await post<Item>(context, origin, `/address-books/${book.id}/contacts`, {
+    first_name: 'Quinn',
+    last_name: 'Harper',
+    photo: SQUARE_PNG_DATA_URI,
+    details: [{ line: -1, kind: 'EMAIL', label: 'Work', value: 'Quinn@Harper.Example' }],
+  });
+  await addContact(context, origin, book.id, 'No', 'Photo', 'nophoto@example.test');
+
+  await fakeMail.deliverMessage({
+    from: 'Quinn Harper <quinn@harper.example>',
+    to: ['alice@example.test'],
+    subject: 'Trail map',
+    body: 'Map attached.',
+    date: '2026-11-25T09:00:00Z',
+  });
+  await fakeMail.deliverMessage({
+    from: 'No Photo <nophoto@example.test>',
+    to: ['alice@example.test'],
+    subject: 'Lunch note',
+    body: 'See you at noon.',
+    date: '2026-11-25T10:00:00Z',
+  });
+  await fakeMail.deliverMessage({
+    from: 'Dana Reed <dana@corp.example>',
+    to: ['alice@example.test'],
+    subject: 'Quarterly update',
+    body: 'All on track.',
+    date: '2026-11-25T11:00:00Z',
+  });
+
+  await connectLocalBridgeMailAccount(context, origin, fakeMail, { name: 'Personal' });
+
+  const senderPhotoRequests: string[] = [];
+  page.on('request', (req) => {
+    if (req.url().includes('/api/v1/mail/sender-photos')) {
+      senderPhotoRequests.push(req.url());
+    }
+  });
+
+  await page.goto('/mail');
+  const listPane = page.getByTestId('mail-list-pane');
+  const list = listPane.locator('ul.mail-message-list');
+  await expect(listPane.getByRole('button', { name: /Trail map/ })).toBeVisible();
+  await expect(listPane.getByRole('button', { name: /Lunch note/ })).toBeVisible();
+  await expect(listPane.getByRole('button', { name: /Quarterly update/ })).toBeVisible();
+
+  // Default density is Compact: no avatars rendered and no sender-photo lookup fired.
+  await expect(list).toHaveAttribute('data-density', 'compact');
+  await expect(list.getByTestId('mail-sender-avatar')).toHaveCount(0);
+  expect(senderPhotoRequests).toHaveLength(0);
+
+  // Switch to Comfortable via the Mail Row density menu.
+  await listPane.getByTestId('mail-density-menu').click();
+  await expect(page.getByRole('menuitemradio', { name: 'Compact' })).toBeChecked();
+  const savedComfortable = page.waitForResponse(
+    (r) => r.url().endsWith('/api/v1/me/preferences') && r.request().method() === 'PATCH',
+  );
+  const photosLoaded = page.waitForResponse(
+    (r) => r.url().endsWith('/api/v1/mail/sender-photos') && r.request().method() === 'POST',
+  );
+  await page.getByRole('menuitemradio', { name: 'Comfortable' }).click();
+  expect((await savedComfortable).ok()).toBe(true);
+  expect((await photosLoaded).ok()).toBe(true);
+
+  await expect(list).toHaveAttribute('data-density', 'comfortable');
+  // One batched lookup for all three rows, never one request per row.
+  expect(senderPhotoRequests).toHaveLength(1);
+
+  // Quinn renders their Outpost Contact photo; others fall back to coloured initials.
+  const quinnAvatar = listPane.getByRole('button', { name: /Trail map/ }).getByTestId('mail-sender-avatar');
+  await expect(quinnAvatar).toHaveAttribute('data-avatar-source', 'contact');
+  const quinnImg = quinnAvatar.locator('img');
+  await expect(quinnImg).toBeVisible();
+  await expect(quinnImg).toHaveAttribute('src', `/api/v1/contacts/${quinn.id}/photo?v=1`);
+  await expect.poll(() => quinnImg.evaluate((el) => (el as HTMLImageElement).complete && (el as HTMLImageElement).naturalWidth > 0)).toBe(true);
+
+  const noPhotoAvatar = listPane.getByRole('button', { name: /Lunch note/ }).getByTestId('mail-sender-avatar');
+  await expect(noPhotoAvatar).toHaveAttribute('data-avatar-source', 'initials');
+  await expect(noPhotoAvatar).toHaveText('NP');
+
+  const danaAvatar = listPane.getByRole('button', { name: /Quarterly update/ }).getByTestId('mail-sender-avatar');
+  await expect(danaAvatar).toHaveAttribute('data-avatar-source', 'initials');
+  await expect(danaAvatar).toHaveText('DR');
+
+  // Density persists across reloads and syncs with User Settings → Mail.
+  await page.reload();
+  await expect(page.getByTestId('mail-list-pane').locator('ul.mail-message-list')).toHaveAttribute('data-density', 'comfortable');
+  await expect(page.getByTestId('mail-list-pane').getByRole('button', { name: /Trail map/ }).getByTestId('mail-sender-avatar')).toHaveAttribute('data-avatar-source', 'contact');
+
+  await page.getByTestId('mail-settings-link').click();
+  const densitySelect = page.getByTestId('mail-density-select');
+  await expect(densitySelect).toHaveValue('comfortable');
+  const savedCompact = page.waitForResponse(
+    (r) => r.url().endsWith('/api/v1/me/preferences') && r.request().method() === 'PATCH',
+  );
+  await densitySelect.selectOption('compact');
+  expect((await savedCompact).ok()).toBe(true);
+
+  await page.getByTestId('nav-mail').click();
+  await expect(page.getByTestId('mail-list-pane').locator('ul.mail-message-list')).toHaveAttribute('data-density', 'compact');
+  await expect(page.getByTestId('mail-list-pane').getByTestId('mail-sender-avatar')).toHaveCount(0);
+});

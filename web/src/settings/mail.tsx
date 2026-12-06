@@ -9,6 +9,7 @@ import { EmptyState } from '../components/ui/empty-state';
 import { RelativeTime } from '../components/ui/relative-time';
 import { showToast } from '../components/ui/toast';
 import { UndoSendSetting } from '../mail/outbox/undo-send-setting';
+import { MailDensitySetting } from '../mail/reading-layout';
 import { mailtoHandlerTemplate } from '../mail/mailto';
 import { AddMailAccountDialog } from './mail-add-account';
 import { MailOAuthReturn, oauthCompany } from './mail-oauth';
@@ -454,6 +455,7 @@ export function MailSettings({ userID }: { userID: string }) {
 
       <section className="settings-group" aria-labelledby="mail-reading-title" data-testid="mail-reading-sending">
         <h2 id="mail-reading-title">Reading &amp; sending</h2>
+        <div id="row-density"><MailDensitySetting userID={userID} /></div>
         <div id="undo-send"><UndoSendSetting userID={userID} /></div>
         <div id="remote-images"><MailRemoteImageSenders userID={userID} /></div>
       </section>
