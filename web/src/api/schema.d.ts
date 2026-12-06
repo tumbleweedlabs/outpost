@@ -2970,6 +2970,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/mail/sender-photos": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Look up avatar photos for a batch of email senders in the authenticated Workspace */
+        post: operations["lookupMailSenderPhotos"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/mail/snoozes": {
         parameters: {
             query?: never;
@@ -6336,6 +6353,14 @@ export interface components {
             session?: components["schemas"]["SessionResponse"];
             user?: components["schemas"]["UserProfileResponse"];
         };
+        LookupSenderPhotosBody: {
+            /** @description Resolved sender photos for the requested addresses. Unmatched addresses are omitted. */
+            items: components["schemas"]["SenderPhoto"][];
+        };
+        LookupSenderPhotosInputBody: {
+            /** @description Sender email addresses to look up in the caller's Workspace Contacts. */
+            addresses?: string[] | null;
+        };
         MailAccountPOP3: {
             /** @description True when deleting a message for good in Outpost (emptying Trash or Spam) also deletes it from the server. Off by default. */
             delete_on_empty_trash: boolean;
@@ -7669,6 +7694,8 @@ export interface components {
             /** @enum {string} */
             mail_badge_mode?: "count" | "dot" | "off";
             mail_conversation_grouping?: boolean;
+            /** @enum {string} */
+            mail_density?: "compact" | "comfortable";
             mail_desktop_notifications?: boolean;
             /** @description Calendar ID for email invitations. An empty string clears the saved choice. */
             mail_invite_calendar_id?: string;
@@ -7733,6 +7760,11 @@ export interface components {
             mail_badge_mode: "count" | "dot" | "off";
             /** @description Group replies into conversations in Email. */
             mail_conversation_grouping: boolean;
+            /**
+             * @description Email message list row density.
+             * @enum {string}
+             */
+            mail_density: "compact" | "comfortable";
             /** @description Allow desktop Email notifications while an Outpost tab is open and browser permission is granted. */
             mail_desktop_notifications: boolean;
             /** @description Last Calendar chosen when answering an email invitation. */
@@ -8463,6 +8495,21 @@ export interface components {
              * @description Optional future RFC 3339 time to schedule the message to send later. Omit to send now with the User's Undo Send delay.
              */
             deliver_at?: string;
+        };
+        SenderPhoto: {
+            /** @description Matched Contact identifier when source is contact. */
+            contact_id?: string;
+            /** @description Normalized (trimmed, lowercased) sender email address. */
+            email: string;
+            /** @description Matched message identifier when the image is scoped to a specific message. */
+            message_id?: string;
+            /** @description Same-origin URL for the sender's image. */
+            photo_url: string;
+            /**
+             * @description Where the image came from: contact for a saved Outpost Contact photo, or bimi for a verified brand logo.
+             * @enum {string}
+             */
+            source: "contact" | "bimi";
         };
         SessionResponse: {
             /**
@@ -28675,6 +28722,121 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["MailRemoteSearchResult"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Precondition Failed */
+            412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Too Many Requests */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    lookupMailSenderPhotos: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["LookupSenderPhotosInputBody"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LookupSenderPhotosBody"];
                 };
             };
             /** @description Bad Request */

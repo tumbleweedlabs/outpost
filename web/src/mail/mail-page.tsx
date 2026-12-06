@@ -11,7 +11,7 @@ import {
   RefreshCw,
   Star,
 } from 'lucide-react';
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import { preferencesQuery } from '../api/queries';
 import { useSelectionController } from '../components/selection';
 import { ContextMenu, ContextMenuActionList } from '../components/ui/context-menu';
@@ -30,6 +30,7 @@ import {
   useSyncMailAccount,
   useUpdateMailMessageRead,
   type MailAccount,
+  type MailAddress,
   type MailConversationSummary,
   type MailFolder,
   type MailMessageSummary,
@@ -53,7 +54,8 @@ import {
   type MailPhoneScreen,
   type MailSearchLink,
 } from './search';
-import { MailLayoutPicker, useMailLayout } from './reading-layout';
+import { MailDensityMenu, MailLayoutPicker, useMailDensity, useMailLayout } from './reading-layout';
+import { MailSenderAvatar, resolveSenderPhoto, useMailSenderPhotos } from './sender-avatar';
 import { useFixedKeys, type FixedKeyResult } from '../shortcuts/fixed-keys';
 import { configuredShortcuts, type ShortcutActionId } from '../shortcuts/registry';
 import { useShortcuts } from '../shortcuts/use-shortcuts';
@@ -103,6 +105,7 @@ interface ListRow {
   folderRole?: string;
   senders: string;
   senderAddresses: string;
+  primarySender: MailAddress | null;
   subject: string;
   snippet: string;
   receivedAt: string;
@@ -129,6 +132,7 @@ function conversationRow(c: MailConversationSummary): ListRow {
     accountID: c.account_id,
     senders: people.length ? people.map((p) => formatAddressDisplay(p)).join(', ') : formatAddressDisplay(null),
     senderAddresses: people.map((p) => p.address ?? '').join(' '),
+    primarySender: c.from ?? people[0] ?? null,
     subject: c.subject,
     snippet: c.snippet,
     receivedAt: c.latest_at,
@@ -194,6 +198,7 @@ function messageRow(m: MailMessageSummary): ListRow {
     accountID: m.account_id,
     senders: formatAddressDisplay(m.from),
     senderAddresses: m.from?.address ?? '',
+    primarySender: m.from ?? null,
     subject: m.subject,
     snippet: m.snippet,
     receivedAt: m.received_at,
@@ -271,6 +276,8 @@ export function MailPage({
   const syncAccount = useSyncMailAccount(userID);
   const updateRead = useUpdateMailMessageRead(userID);
   const readingLayout = useMailLayout(userID);
+  const rowDensity = useMailDensity(userID);
+  const density = rowDensity.density;
 
   const accounts = accountsQuery.data ?? [];
   const folders = foldersQuery.data ?? [];
@@ -454,6 +461,15 @@ export function MailPage({
   // provider's and open in the composer.
   const draftsOpen = !search.active && (selectedFolderRole === 'drafts' || (selection.kind === 'unified' && selection.id === 'drafts'));
   const scheduledOpen = !search.active && selection.kind === 'scheduled';
+  const senderAddressesForLookup = useMemo(
+    () => visibleRows.map((row) => row.primarySender?.address),
+    [visibleRows],
+  );
+  const senderPhotos = useMailSenderPhotos(
+    userID,
+    senderAddressesForLookup,
+    density === 'comfortable' && !outboxOpen && !scheduledOpen && !draftsOpen,
+  );
   const draftsCount = useDraftsView(userID).data?.pages[0]?.total_count ?? 0;
   const snoozedCount = useSnoozedCount(userID, folders, grouping);
   const scheduledCount = useScheduledMessages(userID).data?.pages[0]?.total_count ?? 0;
@@ -1032,6 +1048,14 @@ export function MailPage({
   }, [composeAccountID]);
 
   const showMultipleAccounts = accounts.length > 1;
+  const allInboxesAccountCount = useMemo(
+    () => accounts.filter((account) => account.include_in_all_inboxes).length,
+    [accounts],
+  );
+  const showAccountTag =
+    selection.kind === 'unified' &&
+    ((selection.id === 'all_inboxes' && allInboxesAccountCount > 1) ||
+      ((selection.id === 'flagged' || selection.id === 'all_mail') && showMultipleAccounts));
   const activeAccount = activeMessage ? accountsByID.get(activeMessage.account_id) : undefined;
   const isReading = selectedSummary !== null;
 
@@ -1365,6 +1389,7 @@ export function MailPage({
                         }
                       }}
                     />
+                    <MailDensityMenu prefs={rowDensity} />
                     <IconButton
                       icon={RefreshCw}
                       label="Sync now"
@@ -1451,6 +1476,10 @@ export function MailPage({
                         scope={filtersOnList ? 'list' : filterOnly ? 'all mail' : 'all'}
                         selectedID={selectedSummary?.id ?? null}
                         selecting={selecting}
+                        density={density}
+                        showAccountTag={filtersOnList && showAccountTag}
+                        accountsByID={accountsByID}
+                        senderPhotos={senderPhotos}
                         getRowProps={(hit) => {
                           const row = selectableRowsByID.get(hit.id);
                           if (!row) return {};
@@ -1498,14 +1527,37 @@ export function MailPage({
                       </div>
                     ) : (
                       <div className="mail-message-list-scroll">
-                        <ul className="mail-message-list" role="list" data-selecting={selecting ? '' : undefined}>
+                        <ul
+                          className="mail-message-list"
+                          role="list"
+                          data-density={density}
+                          data-selecting={selecting ? '' : undefined}
+                        >
                           {visibleRows.map((row) => {
                             const isCurrent = selectedSummary?.id === row.id;
                             const msgAccount = accountsByID.get(row.accountID);
+                            const senderPhoto =
+                              density === 'comfortable'
+                                ? resolveSenderPhoto(senderPhotos, row.primarySender?.address, row.messageID)
+                                : undefined;
                             const canSwipe =
                               phone &&
                               !rowSelection.touchMode &&
                               availableActions(row.folderRole ?? actionScopeRole).has('archive');
+                            const rowMeta = (
+                              <span className="mail-row-meta">
+                                {row.isPinned && <Pin size={13} strokeWidth={1.75} className="mail-pin-icon" aria-label="Pinned" />}
+                                {row.isFlagged && <Star size={13} strokeWidth={1.75} className="mail-flag-icon" aria-label="Flagged" />}
+                                {row.hasAttachments && <Paperclip size={13} strokeWidth={1.75} aria-label="Has attachment" />}
+                                {row.snoozedUntil && <SnoozedUntil at={row.snoozedUntil} zone={zone} />}
+                                <time dateTime={row.receivedAt}>{formatShortDate(row.receivedAt)}</time>
+                              </span>
+                            );
+                            const rowCount = row.count > 1 && (
+                              <span className="mail-row-count" title={`${row.count} messages`}>
+                                {row.count}
+                              </span>
+                            );
                             return (
                               <li
                                 key={row.id}
@@ -1541,34 +1593,49 @@ export function MailPage({
                                     else rowSelection.select(row.id, 'replace');
                                   }}
                                 >
-                                  <span className="mail-row-top">
-                                    <span className="mail-row-sender">
-                                      <span className="mail-unread-dot" aria-hidden="true" />
-                                      {showMultipleAccounts && msgAccount && (
-                                        <span
-                                          className="mail-account-dot"
-                                          style={{ background: msgAccount.color }}
-                                          title={msgAccount.name}
-                                          aria-hidden="true"
-                                        />
-                                      )}
-                                      <span className="mail-row-senders">{row.senders}</span>
-                                      {row.count > 1 && (
-                                        <span className="mail-row-count" title={`${row.count} messages`}>
-                                          {row.count}
+                                  {showAccountTag && msgAccount && (
+                                    <>
+                                      <span
+                                        className="mail-account-tag"
+                                        style={{ '--mail-account-color': msgAccount.color } as CSSProperties}
+                                        title={msgAccount.name}
+                                        aria-hidden="true"
+                                      />
+                                      <span className="sr-only">{msgAccount.name}, </span>
+                                    </>
+                                  )}
+                                  {density === 'comfortable' ? (
+                                    <>
+                                      <span className="mail-row-lead">
+                                        <span className="mail-unread-dot" aria-hidden="true" />
+                                        <MailSenderAvatar sender={row.primarySender} photo={senderPhoto} />
+                                      </span>
+                                      <span className="mail-row-body">
+                                        <span className="mail-row-top">
+                                          <span className="mail-row-sender">
+                                            <span className="mail-row-senders">{row.senders}</span>
+                                            {rowCount}
+                                          </span>
+                                          {rowMeta}
                                         </span>
-                                      )}
-                                    </span>
-                                    <span className="mail-row-meta">
-                                      {row.isPinned && <Pin size={13} strokeWidth={1.75} className="mail-pin-icon" aria-label="Pinned" />}
-                                      {row.isFlagged && <Star size={13} strokeWidth={1.75} className="mail-flag-icon" aria-label="Flagged" />}
-                                      {row.hasAttachments && <Paperclip size={13} strokeWidth={1.75} aria-label="Has attachment" />}
-                                      {row.snoozedUntil && <SnoozedUntil at={row.snoozedUntil} zone={zone} />}
-                                      <time dateTime={row.receivedAt}>{formatShortDate(row.receivedAt)}</time>
-                                    </span>
-                                  </span>
-                                  <span className="mail-row-subject">{row.subject || '(No subject)'}</span>
-                                  {row.snippet && <span className="mail-row-snippet">{row.snippet}</span>}
+                                        <span className="mail-row-subject">{row.subject || '(No subject)'}</span>
+                                        {row.snippet && <span className="mail-row-snippet">{row.snippet}</span>}
+                                      </span>
+                                    </>
+                                  ) : (
+                                    <>
+                                      <span className="mail-row-top">
+                                        <span className="mail-row-sender">
+                                          <span className="mail-unread-dot" aria-hidden="true" />
+                                          <span className="mail-row-senders">{row.senders}</span>
+                                          {rowCount}
+                                        </span>
+                                        {rowMeta}
+                                      </span>
+                                      <span className="mail-row-subject">{row.subject || '(No subject)'}</span>
+                                      {row.snippet && <span className="mail-row-snippet">{row.snippet}</span>}
+                                    </>
+                                  )}
                                 </button>
                               </li>
                             );

@@ -24,6 +24,9 @@ func TestMailPreferencesHTTP(t *testing.T) {
 		if prefs.MailLayout != "right_split" {
 			t.Errorf("MailLayout = %q, want right_split", prefs.MailLayout)
 		}
+		if prefs.MailDensity != "compact" {
+			t.Errorf("MailDensity = %q, want compact", prefs.MailDensity)
+		}
 		if !prefs.MailConversationGrouping {
 			t.Errorf("MailConversationGrouping = false, want true")
 		}
@@ -66,6 +69,7 @@ func TestMailPreferencesHTTP(t *testing.T) {
 	headers["If-Match"] = prefs.ETag
 	resp, body = doJSONReq(t, f.ti, http.MethodPatch, path, map[string]any{
 		"mail_layout":                "bottom_split",
+		"mail_density":               "comfortable",
 		"mail_conversation_grouping": false,
 		"mail_mark_read_delay":       "immediate",
 		"mail_undo_send_seconds":     0,
@@ -78,6 +82,7 @@ func TestMailPreferencesHTTP(t *testing.T) {
 
 	updated := getPrefs(f.aliceCookie)
 	if updated.MailLayout != "bottom_split" ||
+		updated.MailDensity != "comfortable" ||
 		updated.MailConversationGrouping ||
 		updated.MailMarkReadDelay != "immediate" ||
 		updated.MailUndoSendSeconds != 0 ||
@@ -92,6 +97,7 @@ func TestMailPreferencesHTTP(t *testing.T) {
 	headers["If-Match"] = updated.ETag
 	resp, body = doJSONReq(t, f.ti, http.MethodPatch, path, map[string]any{
 		"mail_layout":             "list",
+		"mail_density":            "compact",
 		"mail_mark_read_delay":    "manual",
 		"mail_undo_send_seconds":  30,
 		"mail_badge_mode":         "off",
@@ -101,6 +107,7 @@ func TestMailPreferencesHTTP(t *testing.T) {
 
 	updated = getPrefs(f.aliceCookie)
 	if updated.MailLayout != "list" ||
+		updated.MailDensity != "compact" ||
 		updated.MailMarkReadDelay != "manual" ||
 		updated.MailUndoSendSeconds != 30 ||
 		updated.MailBadgeMode != "off" ||
@@ -121,6 +128,7 @@ func TestMailPreferencesHTTP(t *testing.T) {
 	// Invalid enum / undo values are rejected with 422.
 	for name, payload := range map[string]map[string]any{
 		"bad layout":     {"mail_layout": "three_column"},
+		"bad density":    {"mail_density": "spacious"},
 		"bad read delay": {"mail_mark_read_delay": "5s"},
 		"bad undo delay": {"mail_undo_send_seconds": 15},
 		"bad badge mode": {"mail_badge_mode": "number"},
