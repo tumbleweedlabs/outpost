@@ -286,14 +286,23 @@ func (s *Service) bulkMoveTx(
 				if err != nil {
 					return BulkTasksResult{}, err
 				}
+			} else if row.FollowKind == FollowKindBirthday {
+				rowToday, _, _ := s.resolveFollowTodayAndLoc(ctx, workspaceID, row.FollowTimezone, "")
+				if rowToday == "" {
+					rowToday = today
+				}
+				dueDate, dueTime, schedDueDate, schedDueTime, startDate, returnDate, err = s.applyBirthdayFollowCompletionTx(ctx, q, workspaceID, row, rowToday, nowStr)
+				if err != nil {
+					return BulkTasksResult{}, err
+				}
 			}
 		} else if destCol.Role != ColumnRoleDone && oldCol.Role == ColumnRoleDone && !wasReturned {
-			if row.CompletedAt.Valid && (recurrenceFromRow(row) != nil || row.FollowKind == FollowKindEvent) {
+			if row.CompletedAt.Valid && (recurrenceFromRow(row) != nil || row.FollowKind == FollowKindEvent || row.FollowKind == FollowKindBirthday) {
 				dueDate, dueTime, schedDueDate, schedDueTime, err = revertRecurringCompletionTx(ctx, q, workspaceID, row)
 				if err != nil {
 					return BulkTasksResult{}, err
 				}
-				if row.FollowKind == FollowKindEvent {
+				if row.FollowKind == FollowKindEvent || row.FollowKind == FollowKindBirthday {
 					baseDue := schedDueDate
 					if !baseDue.Valid {
 						baseDue = dueDate
@@ -459,7 +468,7 @@ func (s *Service) bulkDueDateTx(
 			schedDueTime = targetDueTime
 		}
 
-		detachFollow := row.FollowKind == FollowKindEvent || row.FollowEventDeleted != 0
+		detachFollow := row.FollowKind == FollowKindEvent || row.FollowKind == FollowKindBirthday || row.FollowEventDeleted != 0
 		returnDate := row.ReturnDate
 		if detachFollow {
 			returnDate = sql.NullString{}

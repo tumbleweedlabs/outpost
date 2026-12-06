@@ -850,6 +850,7 @@ func (i *Instance) Start(ctx context.Context) error {
 	i.tasksSvc = tasksSvc
 	i.mu.Unlock()
 	calendarSvc.SetEventFollowHook(tasksSvc)
+	contactsSvc.SetContactFollowHook(tasksSvc)
 	syncConnSvc, err := syncconn.NewService(syncconn.Options{
 		Store:         store,
 		Crypto:        cryptoSvc,

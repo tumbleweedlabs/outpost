@@ -80,24 +80,29 @@ func projectBirthday(row sqlcgen.ListBirthdaySourceCardsRow, from, to time.Time)
 		if date.Month() != month || date.Before(from) || date.After(to) {
 			continue
 		}
-		name := strings.TrimSpace(FormattedName(row.Card))
-		if name == "" {
-			name = strings.TrimSpace(row.FirstName + " " + row.LastName)
-		}
-		if name == "" {
-			name = row.Organization
-		}
-		summary := "Birthday"
-		if name != "" {
-			summary = name + "’s birthday"
-		}
 		return BirthdayOccurrence{
 			ContactID: row.ID,
-			Summary:   summary,
+			Summary:   BirthdaySummary(row.FirstName, row.LastName, row.Organization, row.Card),
 			Date:      date.Format(time.DateOnly),
 		}, true
 	}
 	return BirthdayOccurrence{}, false
+}
+
+// BirthdaySummary formats the display title for a Contact's birthday entry
+// (e.g. "Ada Lovelace’s birthday", falling back to "Birthday" when unnamed).
+func BirthdaySummary(firstName, lastName, organization, card string) string {
+	name := strings.TrimSpace(FormattedName(card))
+	if name == "" {
+		name = strings.TrimSpace(firstName + " " + lastName)
+	}
+	if name == "" {
+		name = strings.TrimSpace(organization)
+	}
+	if name != "" {
+		return name + "’s birthday"
+	}
+	return "Birthday"
 }
 
 // Accept both the basic vCard 4.0 and extended vCard 3.0 time formats.

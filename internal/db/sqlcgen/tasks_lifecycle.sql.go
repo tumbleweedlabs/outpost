@@ -22,6 +22,7 @@ WHERE workspace_id = ?
   AND archived_at IS NULL
   AND deleted_at IS NULL
   AND (recurrence_freq IS NULL OR recurrence_freq = '')
+  AND follow_kind <> 'birthday'
   AND return_date IS NULL
 RETURNING id, parent_id, version
 `
@@ -206,6 +207,7 @@ WHERE tasks.workspace_id = ?3
   AND tasks.archived_at IS NULL
   AND tasks.deleted_at IS NULL
   AND (tasks.recurrence_freq IS NULL OR tasks.recurrence_freq = '')
+  AND tasks.follow_kind <> 'birthday'
   AND tasks.return_date IS NULL
 RETURNING id, parent_id, version
 `
@@ -467,6 +469,7 @@ WHERE c.role = 'done'
   AND t.archived_at IS NULL
   AND t.deleted_at IS NULL
   AND (t.recurrence_freq IS NULL OR t.recurrence_freq = '')
+  AND t.follow_kind <> 'birthday'
   AND t.return_date IS NULL
 ORDER BY t.workspace_id ASC
 `

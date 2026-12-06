@@ -2571,6 +2571,11 @@
             "maxLength": 512,
             "type": "string"
           },
+          "following_task_count": {
+            "description": "Number of active Tasks following this Contact's birthday.",
+            "format": "int64",
+            "type": "integer"
+          },
           "has_photo": {
             "description": "Whether the canonical vCard has a PHOTO property, including photos unavailable for display.",
             "type": "boolean"
@@ -28086,6 +28091,20 @@
             "in": "header",
             "name": "If-Match",
             "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "How to handle Tasks following this Contact's birthday on local delete: omit to detach and flag follow_event_deleted, keep to detach cleanly without flagging, or delete to move following Tasks to Trash.",
+            "explode": false,
+            "in": "query",
+            "name": "following_tasks_action",
+            "schema": {
+              "description": "How to handle Tasks following this Contact's birthday on local delete: omit to detach and flag follow_event_deleted, keep to detach cleanly without flagging, or delete to move following Tasks to Trash.",
+              "enum": [
+                "keep",
+                "delete"
+              ],
               "type": "string"
             }
           }
