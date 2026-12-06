@@ -5459,10 +5459,10 @@ export interface components {
         };
         AdminSearchReindexRequest: {
             /**
-             * @description Search pillar to rebuild (all, drive, notes, calendar, contacts, or mail). Omit or pass all to rebuild every pillar.
+             * @description Search pillar to rebuild (all, drive, notes, calendar, contacts, mail, or tasks). Omit or pass all to rebuild every pillar.
              * @enum {string}
              */
-            pillar?: "all" | "drive" | "notes" | "calendar" | "contacts" | "mail";
+            pillar?: "all" | "drive" | "notes" | "calendar" | "contacts" | "mail" | "tasks";
         };
         AdminSettingsOutputBody: {
             etag: string;

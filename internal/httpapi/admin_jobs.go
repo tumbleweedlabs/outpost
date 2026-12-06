@@ -140,7 +140,7 @@ type adminClearFailedJobsOutput struct {
 
 // AdminSearchReindexRequest selects which search pillar(s) to rebuild.
 type AdminSearchReindexRequest struct {
-	Pillar string `json:"pillar,omitempty" required:"false" enum:"all,drive,notes,calendar,contacts,mail" doc:"Search pillar to rebuild (all, drive, notes, calendar, contacts, or mail). Omit or pass all to rebuild every pillar."`
+	Pillar string `json:"pillar,omitempty" required:"false" enum:"all,drive,notes,calendar,contacts,mail,tasks" doc:"Search pillar to rebuild (all, drive, notes, calendar, contacts, mail, or tasks). Omit or pass all to rebuild every pillar."`
 }
 
 type adminSearchReindexInput struct {

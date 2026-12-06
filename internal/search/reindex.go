@@ -9,11 +9,16 @@ import (
 	"slices"
 	"strings"
 
+	// Register SQLite FTS scalar functions and projections required by Calendar,
+	// Contacts, and Tasks reindexing whenever internal/search is linked.
+	_ "github.com/tumbleweedlabs/outpost/internal/calendar"
+	_ "github.com/tumbleweedlabs/outpost/internal/contacts"
 	"github.com/tumbleweedlabs/outpost/internal/db"
 	"github.com/tumbleweedlabs/outpost/internal/db/sqlcgen"
 	"github.com/tumbleweedlabs/outpost/internal/drive"
 	"github.com/tumbleweedlabs/outpost/internal/jobs"
 	"github.com/tumbleweedlabs/outpost/internal/mail"
+	_ "github.com/tumbleweedlabs/outpost/internal/tasks"
 )
 
 // Pillar identifies a single searchable pillar or "all" for every pillar.
@@ -26,13 +31,14 @@ const (
 	PillarCalendar Pillar = "calendar"
 	PillarContacts Pillar = "contacts"
 	PillarMail     Pillar = "mail"
+	PillarTasks    Pillar = "tasks"
 
 	// ReindexJobKind is the durable background job kind for rebuilding search indexes.
 	ReindexJobKind = "search.reindex"
 )
 
 // ErrInvalidPillar is returned when a caller specifies an unknown search pillar.
-var ErrInvalidPillar = errors.New("pillar must be all, drive, notes, calendar, contacts, or mail")
+var ErrInvalidPillar = errors.New("pillar must be all, drive, notes, calendar, contacts, mail, or tasks")
 
 var allPillars = []Pillar{
 	PillarDrive,
@@ -40,6 +46,7 @@ var allPillars = []Pillar{
 	PillarCalendar,
 	PillarContacts,
 	PillarMail,
+	PillarTasks,
 }
 
 // ParsePillar normalizes and validates a pillar name. Empty string maps to PillarAll.
@@ -57,6 +64,8 @@ func ParsePillar(raw string) (Pillar, error) {
 		return PillarContacts, nil
 	case PillarMail:
 		return PillarMail, nil
+	case PillarTasks:
+		return PillarTasks, nil
 	default:
 		return "", ErrInvalidPillar
 	}
@@ -167,6 +176,8 @@ func Reindex(ctx context.Context, opts ReindexOptions) (ReindexResult, error) {
 			count, err = db.ReindexContactsSearch(ctx, opts.Store, opts.ShouldStop)
 		case PillarMail:
 			count, err = mail.ReindexSearch(ctx, opts.Store, opts.ShouldStop)
+		case PillarTasks:
+			count, err = db.ReindexTasksSearch(ctx, opts.Store, opts.ShouldStop)
 		}
 		if err != nil {
 			if errors.Is(err, db.ErrSearchReindexCancelled) {
