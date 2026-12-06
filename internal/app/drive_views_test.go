@@ -388,3 +388,146 @@ func TestDriveListingFolderItemCountsAndTimes(t *testing.T) {
 		t.Fatalf("show_hidden Reports item_count = %d, modified_at = %v; want 4 and the hidden file's time", count(reports), reports.ModifiedAt)
 	}
 }
+
+func TestDriveListingFolderHasSubfolders(t *testing.T) {
+	t.Parallel()
+	f := newIsolationFixture(t)
+	root := f.ti.WorkspaceStoragePath(t, f.alice.WorkspaceID)
+	for _, file := range []string{
+		"Files/Plain.txt",
+		"Files/FilesOnly/doc.txt",
+		"Files/FilesOnly/.secret.txt",
+		"Files/WithVisibleSub/readme.txt",
+		"Files/WithVisibleSub/Child/leaf.txt",
+		"Files/WithHiddenSub/note.txt",
+		"Files/WithHiddenSub/.hidden-sub/inside.txt",
+		"Files/WithToolSub/.obsidian/workspace.json",
+	} {
+		driveFixtureFile(t, filepath.Join(root, file), []byte("data"))
+	}
+	if err := os.MkdirAll(filepath.Join(root, "Files", "Empty"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.ti.Instance.Drive().ScanExisting(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+
+	hasSubfolders := func(items []drive.Item, name string) bool {
+		t.Helper()
+		item := driveItemNamed(t, items, name)
+		if item.HasSubfolders == nil {
+			t.Fatalf("folder %q has nil has_subfolders", name)
+		}
+		return *item.HasSubfolders
+	}
+
+	files := driveItemNamed(t, listDrive(t, f.ti, f.aliceCookie, "").Items, "Files")
+	if files.HasSubfolders == nil || !*files.HasSubfolders {
+		t.Fatalf("Files has_subfolders = %v, want true", files.HasSubfolders)
+	}
+	// Get single item omits listing-only summary fields.
+	singleFiles := getDriveItem(t, f.ti, f.aliceCookie, files.ID)
+	if singleFiles.HasSubfolders != nil {
+		t.Fatalf("GET single folder has_subfolders = %v, want nil", *singleFiles.HasSubfolders)
+	}
+
+	parent := "?parent_id=" + files.ID
+	// Verify both the indexed path (default name asc, show_hidden=false) and
+	// the general view query path (desc / size sort, show_hidden=false).
+	for _, query := range []string{
+		parent,
+		parent + "&folders_only=true",
+		parent + "&sort=name&order=desc",
+		parent + "&sort=size&order=desc",
+		parent + "&folders_only=true&sort=name&order=desc",
+	} {
+		items := listDrive(t, f.ti, f.aliceCookie, query).Items
+		for name, want := range map[string]bool{
+			"Empty":          false,
+			"FilesOnly":      false,
+			"WithVisibleSub": true,
+			"WithHiddenSub":  false,
+			"WithToolSub":    false,
+		} {
+			if got := hasSubfolders(items, name); got != want {
+				t.Fatalf("%s: %s has_subfolders = %v, want %v", query, name, got, want)
+			}
+		}
+		if query == parent || query == parent+"&sort=name&order=desc" || query == parent+"&sort=size&order=desc" {
+			if plain := driveItemNamed(t, items, "Plain.txt"); plain.HasSubfolders != nil {
+				t.Fatalf("%s: file Plain.txt has_subfolders = %v, want nil", query, *plain.HasSubfolders)
+			}
+		}
+	}
+
+	// With show_hidden=true (general query path), hidden and external-tool
+	// subfolders flip has_subfolders to true, while files-only stays false.
+	for _, query := range []string{
+		parent + "&show_hidden=true",
+		parent + "&folders_only=true&show_hidden=true",
+	} {
+		items := listDrive(t, f.ti, f.aliceCookie, query).Items
+		for name, want := range map[string]bool{
+			"Empty":          false,
+			"FilesOnly":      false,
+			"WithVisibleSub": true,
+			"WithHiddenSub":  true,
+			"WithToolSub":    true,
+		} {
+			if got := hasSubfolders(items, name); got != want {
+				t.Fatalf("%s: %s has_subfolders = %v, want %v", query, name, got, want)
+			}
+		}
+	}
+
+	// Starred view also uses ListDriveViewItems and populates has_subfolders accurately.
+	filesOnly := driveItemNamed(t, listDrive(t, f.ti, f.aliceCookie, parent).Items, "FilesOnly")
+	withVisibleSub := driveItemNamed(t, listDrive(t, f.ti, f.aliceCookie, parent).Items, "WithVisibleSub")
+	emptyFolder := driveItemNamed(t, listDrive(t, f.ti, f.aliceCookie, parent).Items, "Empty")
+	resp, raw := doJSONReq(t, f.ti, http.MethodPut, driveItemsPath+"/stars",
+		map[string]any{"item_ids": []string{filesOnly.ID, withVisibleSub.ID}, "starred": true},
+		f.aliceCookie, sameOriginHeaders(f.ti))
+	assertAccountStatus(t, resp, raw, http.StatusNoContent, "")
+	starred := listDrive(t, f.ti, f.aliceCookie, "?view=starred").Items
+	if got := hasSubfolders(starred, "FilesOnly"); got {
+		t.Fatalf("starred view: FilesOnly has_subfolders = true, want false")
+	}
+	if got := hasSubfolders(starred, "WithVisibleSub"); !got {
+		t.Fatalf("starred view: WithVisibleSub has_subfolders = false, want true")
+	}
+
+	// Live mutations: creating the first subfolder flips has_subfolders to true
+	// on both query paths; trashing it flips it back to false; restoring flips
+	// it back to true; moving it out transfers has_subfolders to the destination.
+	assertFlag := func(stage, folderName string, want bool) {
+		t.Helper()
+		for _, q := range []string{parent + "&folders_only=true", parent + "&sort=size&order=desc"} {
+			if got := hasSubfolders(listDrive(t, f.ti, f.aliceCookie, q).Items, folderName); got != want {
+				t.Fatalf("%s (%s): %s has_subfolders = %v, want %v", stage, q, folderName, got, want)
+			}
+		}
+	}
+
+	firstSub := driveCreateFolder(t, f, filesOnly.ID, "FirstSub", nil)
+	assertFlag("after creating first subfolder", "FilesOnly", true)
+
+	trashDriveSelection(t, f, firstSub.ID)
+	assertFlag("after trashing last subfolder", "FilesOnly", false)
+	if got := hasSubfolders(listDrive(t, f.ti, f.aliceCookie, parent+"&show_hidden=true").Items, "FilesOnly"); got {
+		t.Fatalf("after trashing last subfolder (show_hidden=true): FilesOnly has_subfolders = true, want false")
+	}
+
+	_ = restoreDriveItem(t, f, firstSub.ID)
+	assertFlag("after restoring subfolder", "FilesOnly", true)
+
+	driveTransfer(t, f, emptyFolder.ID, "move", []string{firstSub.ID})
+	assertFlag("after moving last subfolder out", "FilesOnly", false)
+	assertFlag("after moving subfolder into Empty", "Empty", true)
+
+	// Adding only a hidden subfolder affects show_hidden=true only.
+	_ = driveCreateFolder(t, f, filesOnly.ID, ".hidden-child", nil)
+	assertFlag("after creating hidden subfolder (show_hidden=false)", "FilesOnly", false)
+	if got := hasSubfolders(listDrive(t, f.ti, f.aliceCookie, parent+"&folders_only=true&show_hidden=true").Items, "FilesOnly"); !got {
+		t.Fatalf("after creating hidden subfolder (show_hidden=true): FilesOnly has_subfolders = false, want true")
+	}
+}
