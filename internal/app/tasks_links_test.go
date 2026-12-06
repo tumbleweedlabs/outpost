@@ -152,6 +152,7 @@ func TestTasksLinksAllSixKindsAndReverseLookup(t *testing.T) {
 		{"email", emailID},
 		{"event", evt.ID},
 		{"note", note.ID},
+		{"file", note.ID}, // a Note linked as "note" also resolves from Drive file details ("file")
 		{"file", file.ID},
 		{"contact", contactID},
 		{"task", targetTask.ID},
@@ -161,6 +162,35 @@ func TestTasksLinksAllSixKindsAndReverseLookup(t *testing.T) {
 		if len(linked) != 1 || linked[0].ID != created.ID {
 			t.Fatalf("reverse lookup (%s, %s) = %+v, want [%s]", tc.kind, tc.id, linked, created.ID)
 		}
+	}
+
+	// Linking a Note through Drive as kind="file" still appears in GET /api/v1/tasks/linked?kind=note,
+	// and linking a Drive folder as kind="file" is rejected with 422.
+	viaFileTask := createTaskHTTP(t, f, f.aliceCookie, map[string]any{
+		"title": "Linked note via Browse Drive",
+		"links": []map[string]string{{"kind": "file", "target_id": note.ID}},
+	})
+	noteLinked := listLinkedTasksHTTP(t, f, f.aliceCookie, "note", note.ID)
+	if len(noteLinked) != 2 {
+		t.Fatalf("reverse lookup kind=note after file-kind link to Note = %+v, want 2 tasks", noteLinked)
+	}
+	folder := driveCreateFolder(t, f, "", "Projects Folder", nil)
+	resp, body = doJSONReq(t, f.ti, http.MethodPost, tasksAPIPath, map[string]any{
+		"title": "Invalid folder link",
+		"links": []map[string]string{{"kind": "file", "target_id": folder.ID}},
+	}, f.aliceCookie, sameOriginHeaders(f.ti))
+	assertAccountStatus(t, resp, body, http.StatusUnprocessableEntity, "validation_failed")
+
+	// Bulk mutations preserve links on returned TaskResources.
+	resp, body = doJSONReq(t, f.ti, http.MethodPost, tasksAPIPath+"/bulk", map[string]any{
+		"task_ids": []string{viaFileTask.ID},
+		"action":   "priority",
+		"priority": "high",
+	}, f.aliceCookie, sameOriginHeaders(f.ti))
+	assertAccountStatus(t, resp, body, http.StatusOK, "")
+	bulkRes := decodeIsolation[tasks.BulkTasksResult](t, body)
+	if len(bulkRes.Tasks) != 1 || len(bulkRes.Tasks[0].Links) != 1 || bulkRes.Tasks[0].Links[0].TargetID != note.ID {
+		t.Fatalf("bulk response dropped links: %+v", bulkRes.Tasks)
 	}
 
 	// 4. Self-linking on PATCH is refused with 422.
@@ -191,8 +221,11 @@ func TestTasksLinksAllSixKindsAndReverseLookup(t *testing.T) {
 	if len(cleared.Links) != 0 {
 		t.Fatalf("PATCH links:[] did not clear links: %+v", cleared.Links)
 	}
-	if linked := listLinkedTasksHTTP(t, f, f.aliceCookie, "note", note.ID); len(linked) != 0 {
-		t.Fatalf("reverse lookup still returned cleared link: %+v", linked)
+	if linked := listLinkedTasksHTTP(t, f, f.aliceCookie, "file", file.ID); len(linked) != 0 {
+		t.Fatalf("reverse lookup still returned cleared link for file: %+v", linked)
+	}
+	if linked := listLinkedTasksHTTP(t, f, f.aliceCookie, "note", note.ID); len(linked) != 1 || linked[0].ID != viaFileTask.ID {
+		t.Fatalf("reverse lookup for note after clearing created = %+v, want only [%s]", linked, viaFileTask.ID)
 	}
 }
 

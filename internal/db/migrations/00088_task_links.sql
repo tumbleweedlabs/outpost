@@ -33,7 +33,11 @@ CREATE INDEX idx_task_links_workspace_event_uid
 CREATE INDEX idx_mail_messages_workspace_msgid
     ON mail_messages (workspace_id, message_id_header);
 
+CREATE INDEX idx_workspace_changes_ws_resource
+    ON workspace_changes (workspace_id, pillar, resource_type, resource_id, changed_at DESC, seq DESC);
+
 -- +goose Down
+DROP INDEX IF EXISTS idx_workspace_changes_ws_resource;
 DROP INDEX IF EXISTS idx_mail_messages_workspace_msgid;
 DROP INDEX IF EXISTS idx_task_links_workspace_event_uid;
 DROP INDEX IF EXISTS idx_task_links_workspace_message_id;
