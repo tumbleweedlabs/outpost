@@ -577,7 +577,7 @@ func RegisterRoutes(deps RouteDeps) {
 		"Move a Task to another Column, reorder it, or change its Subtask parent",
 	)
 	moveOp.Middlewares = huma.Middlewares{txMW}
-	huma.Register(deps.AuthedAPI, moveOp, func(ctx context.Context, in *moveTaskInput) (*taskOutput, error) {
+	huma.Register(deps.AuthedAPI, moveOp, func(ctx context.Context, in *moveTaskInput) (*completeTaskOutput, error) {
 		svc, principal, err := requireTasksService(ctx, deps)
 		if err != nil {
 			return nil, err
@@ -586,7 +586,7 @@ func RegisterRoutes(deps RouteDeps) {
 		if err != nil {
 			return nil, err
 		}
-		task, err := svc.MoveTaskTx(ctx, q, principal.WorkspaceID, in.ID, MoveTaskParams{
+		res, err := svc.MoveTaskTx(ctx, q, principal.WorkspaceID, in.ID, MoveTaskParams{
 			ColumnID: in.Body.ColumnID,
 			BeforeID: in.Body.BeforeID,
 			AfterID:  in.Body.AfterID,
@@ -596,10 +596,10 @@ func RegisterRoutes(deps RouteDeps) {
 		if err != nil {
 			return nil, mapTasksError(ctx, deps.Logger, err)
 		}
-		return &taskOutput{
-			ETag:         task.ETag,
+		return &completeTaskOutput{
+			ETag:         res.ETag,
 			CacheControl: privateNoStore,
-			Body:         task,
+			Body:         res,
 		}, nil
 	})
 }

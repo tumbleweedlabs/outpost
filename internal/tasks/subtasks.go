@@ -76,7 +76,9 @@ func (s *Service) restoreCascadedSubtasksTx(
 		}
 		seen[sub.ID] = struct{}{}
 		if !sub.ParentID.Valid || sub.ParentID.String != parentID {
-			return fmt.Errorf("%w: %s is not a Subtask of this task", ErrValidation, trimmed)
+			// Skip subtasks that were promoted or reparented since check-off so Undo
+			// still restores the parent and remaining cascaded subtasks.
+			continue
 		}
 		if !sub.CompletedAt.Valid || sub.DeletedAt.Valid || sub.ArchivedAt.Valid {
 			continue
@@ -132,8 +134,15 @@ func (s *Service) moveTaskParentTx(
 			return TaskResource{}, err
 		}
 		placement := "top"
-		if beforeID == "" && afterID == "" && destCol.ID == row.ColumnID && !row.ParentID.Valid {
-			placement = "bottom"
+		if beforeID == "" && afterID == "" && destCol.ID == row.ColumnID && row.ParentID.Valid {
+			// Story 25: "Make task" places a promoted Subtask just below its parent
+			// in its parent's Column when no explicit neighbour is supplied.
+			if parentRow, err := q.GetTaskByID(ctx, sqlcgen.GetTaskByIDParams{
+				WorkspaceID: workspaceID,
+				ID:          row.ParentID.String,
+			}); err == nil && !parentRow.DeletedAt.Valid && !parentRow.ArchivedAt.Valid && parentRow.ColumnID == destCol.ID {
+				afterID = parentRow.ID
+			}
 		}
 		newPos, err := s.computePositionTx(ctx, q, workspaceID, destCol.ID, "", row.ID, beforeID, afterID, placement)
 		if err != nil {
@@ -216,10 +225,11 @@ func (s *Service) moveTaskParentTx(
 		return TaskResource{}, err
 	}
 
-	// If the moved task was previously a parent, hoist its existing Subtasks up
-	// beside it under targetParent so nesting stays strictly 1 level deep.
+	// If the moved task was previously a parent, hoist EVERY existing Subtask
+	// (including trashed/archived ones) up beside it under targetParent so no
+	// row in tasks ever sits 2 levels deep.
 	if !row.ParentID.Valid {
-		children, err := q.ListActiveTasksByParent(ctx, sqlcgen.ListActiveTasksByParentParams{
+		children, err := q.ListAllTasksByParent(ctx, sqlcgen.ListAllTasksByParentParams{
 			WorkspaceID: workspaceID,
 			ParentID:    sql.NullString{String: row.ID, Valid: true},
 		})

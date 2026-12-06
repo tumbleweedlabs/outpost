@@ -200,6 +200,23 @@ func TestTasksColumnsCRUDReorderProtectedAndDeleteTransfer(t *testing.T) {
 		"title":     "Tag version",
 		"parent_id": tempParent.ID,
 	})
+	// Open trashed card in Temp should route to Inbox (not unfinished in Done),
+	// and a Done card whose previous_column_id == tempCol.ID must bump version/ETag.
+	tempTrashed := createTaskHTTP(t, f, f.aliceCookie, map[string]any{
+		"title":     "Trashed in Temp",
+		"column_id": tempCol.ID,
+	})
+	resp, body = doJSONReq(t, f.ti, http.MethodDelete, tasksAPIPath+"/"+tempTrashed.ID, nil, f.aliceCookie, sameOriginHeaders(f.ti))
+	assertAccountStatus(t, resp, body, http.StatusNoContent, "")
+
+	prevDone := createTaskHTTP(t, f, f.aliceCookie, map[string]any{
+		"title":     "Previously in Temp",
+		"column_id": tempCol.ID,
+	})
+	resp, body = doJSONReq(t, f.ti, http.MethodPost, tasksAPIPath+"/"+prevDone.ID+"/complete", nil, f.aliceCookie, sameOriginHeaders(f.ti))
+	assertAccountStatus(t, resp, body, http.StatusOK, "")
+	prevDoneBefore := decodeIsolation[tasks.CompleteTaskResource](t, body)
+
 	resp, body = doJSONReq(t, f.ti, http.MethodDelete, tasksAPIPath+"/columns/"+tempCol.ID+"?transfer_to_column_id="+done.ID, nil, f.aliceCookie, sameOriginHeaders(f.ti))
 	assertAccountStatus(t, resp, body, http.StatusNoContent, "")
 
@@ -210,6 +227,14 @@ func TestTasksColumnsCRUDReorderProtectedAndDeleteTransfer(t *testing.T) {
 	}
 	if doneSub.ColumnID != done.ID || doneSub.CompletedAt == nil {
 		t.Fatalf("transferred subtask to Done = %+v, want completed in Done", doneSub)
+	}
+	trashedAfter := getTaskHTTP(t, f, f.aliceCookie, tempTrashed.ID)
+	if trashedAfter.ColumnID != inbox.ID || trashedAfter.CompletedAt != nil {
+		t.Fatalf("open trashed card after delete-into-Done = %+v, want open in Inbox (%s)", trashedAfter, inbox.ID)
+	}
+	prevDoneAfter := getTaskHTTP(t, f, f.aliceCookie, prevDone.ID)
+	if prevDoneAfter.PreviousColumnID != nil || prevDoneAfter.Version <= prevDoneBefore.Version {
+		t.Fatalf("prevDone after deleting previous column = %+v, want nil previous_column_id and bumped version (> %d)", prevDoneAfter, prevDoneBefore.Version)
 	}
 }
 
@@ -362,9 +387,14 @@ func TestTasksSubtasksNestingCascadeUndoAndBadgeCounts(t *testing.T) {
 		t.Fatalf("embedded subtasks = %+v, want [sub1, sub2, sub3]", boardPage.Items[0].Subtasks)
 	}
 
-	// 7. Moving a top-level task with its own subtask under another top-level task flattens to 1 level,
-	// and promoting a subtask with parent_id="" makes it top-level.
+	// 7. Moving a top-level task with both an active and a trashed subtask under another top-level
+	// task flattens EVERY child (including trashed) to depth 1, and promoting a subtask with
+	// parent_id="" into its parent's Column places it immediately below its parent.
 	otherSub := createTaskHTTP(t, f, f.aliceCookie, map[string]any{"title": "Grab charger", "parent_id": other.ID})
+	otherTrashedSub := createTaskHTTP(t, f, f.aliceCookie, map[string]any{"title": "Old adapter", "parent_id": other.ID})
+	resp, body = doJSONReq(t, f.ti, http.MethodDelete, tasksAPIPath+"/"+otherTrashedSub.ID, nil, f.aliceCookie, sameOriginHeaders(f.ti))
+	assertAccountStatus(t, resp, body, http.StatusNoContent, "")
+
 	resp, body = doJSONReq(t, f.ti, http.MethodPost, tasksAPIPath+"/"+other.ID+"/move", map[string]any{
 		"parent_id": parent.ID,
 	}, f.aliceCookie, sameOriginHeaders(f.ti))
@@ -377,14 +407,62 @@ func TestTasksSubtasksNestingCascadeUndoAndBadgeCounts(t *testing.T) {
 	if hoisted.ParentID == nil || *hoisted.ParentID != parent.ID || hoisted.ColumnID != todo.ID {
 		t.Fatalf("hoisted subtask = %+v, want subtask of %s in To Do", hoisted, parent.ID)
 	}
+	hoistedTrashed := getTaskHTTP(t, f, f.aliceCookie, otherTrashedSub.ID)
+	if hoistedTrashed.ParentID == nil || *hoistedTrashed.ParentID != parent.ID {
+		t.Fatalf("trashed child was left nested at depth 2: %+v, want parent_id=%s", hoistedTrashed, parent.ID)
+	}
 
+	// Promote hoisted inside parent's Column (To Do) -> placed right below parent (not above an earlier card).
+	topCardInTodo := createTaskHTTP(t, f, f.aliceCookie, map[string]any{
+		"title":     "Top of To Do",
+		"column_id": todo.ID,
+		"position":  "top",
+	})
 	resp, body = doJSONReq(t, f.ti, http.MethodPost, tasksAPIPath+"/"+hoisted.ID+"/move", map[string]any{
+		"parent_id": "",
+	}, f.aliceCookie, sameOriginHeaders(f.ti))
+	assertAccountStatus(t, resp, body, http.StatusOK, "")
+	promoted := decodeIsolation[tasks.TaskResource](t, body)
+	if promoted.ParentID != nil || promoted.ColumnID != todo.ID {
+		t.Fatalf("promoted task = %+v, want top-level in To Do", promoted)
+	}
+	resp, body = doJSONReq(t, f.ti, http.MethodGet, tasksAPIPath+"?view=board&column_id="+todo.ID, nil, f.aliceCookie, nil)
+	assertAccountStatus(t, resp, body, http.StatusOK, "")
+	todoBoard := decodeIsolation[pagination.Page[tasks.TaskResource]](t, body)
+	if len(todoBoard.Items) != 3 ||
+		todoBoard.Items[0].ID != topCardInTodo.ID ||
+		todoBoard.Items[1].ID != parent.ID ||
+		todoBoard.Items[2].ID != promoted.ID {
+		t.Fatalf("To Do order after promote = %+v, want [topCard, parent, promoted]", todoBoard.Items)
+	}
+
+	// 8. Moving a top-level task into Done via POST /move (even with parent_id: "") cascades
+	// open subtasks and returns cascaded_subtask_ids, and Undo skips a promoted subtask instead of failing.
+	resp, body = doJSONReq(t, f.ti, http.MethodPost, tasksAPIPath+"/"+parent.ID+"/move", map[string]any{
+		"parent_id": "",
+		"column_id": done.ID,
+	}, f.aliceCookie, sameOriginHeaders(f.ti))
+	assertAccountStatus(t, resp, body, http.StatusOK, "")
+	movedDone := decodeIsolation[tasks.CompleteTaskResource](t, body)
+	if movedDone.ColumnID != done.ID || movedDone.CompletedAt == nil || len(movedDone.CascadedSubtaskIDs) == 0 {
+		t.Fatalf("move parent into Done = %+v, want completed with cascaded_subtask_ids", movedDone)
+	}
+	// Promote sub2 out while parent is in Done, then Undo with original cascaded_subtask_ids.
+	resp, body = doJSONReq(t, f.ti, http.MethodPost, tasksAPIPath+"/"+sub2.ID+"/move", map[string]any{
 		"parent_id": "",
 		"column_id": inbox.ID,
 	}, f.aliceCookie, sameOriginHeaders(f.ti))
 	assertAccountStatus(t, resp, body, http.StatusOK, "")
-	promoted := decodeIsolation[tasks.TaskResource](t, body)
-	if promoted.ParentID != nil || promoted.ColumnID != inbox.ID {
-		t.Fatalf("promoted task = %+v, want top-level in Inbox", promoted)
+
+	resp, body = doJSONReq(t, f.ti, http.MethodPost, tasksAPIPath+"/"+parent.ID+"/uncomplete", map[string]any{
+		"restore_subtask_ids": movedDone.CascadedSubtaskIDs,
+	}, f.aliceCookie, sameOriginHeaders(f.ti))
+	assertAccountStatus(t, resp, body, http.StatusOK, "")
+	undoneAfterMove := decodeIsolation[tasks.TaskResource](t, body)
+	if undoneAfterMove.CompletedAt != nil || undoneAfterMove.ColumnID != todo.ID {
+		t.Fatalf("undo after one subtask promoted = %+v, want open in To Do", undoneAfterMove)
+	}
+	if got := getTaskHTTP(t, f, f.aliceCookie, sub3.ID); got.CompletedAt != nil {
+		t.Fatalf("sub3 after undo = %+v, want reopened", got)
 	}
 }

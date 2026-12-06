@@ -58562,7 +58562,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/TaskResource"
+                  "$ref": "#/components/schemas/CompleteTaskResource"
                 }
               }
             },

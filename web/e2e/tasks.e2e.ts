@@ -161,6 +161,14 @@ test('Column management: + Column, double-click rename, menu reorder, protected 
   await renameInput.press('Enter');
   await expect(page.getByTestId('tasks-column-inbox').locator('h2')).toHaveText('Triage');
 
+  // Column menu Rename keeps the inline input open and focused after the menu closes.
+  await page.getByTestId('tasks-column-menu-done').click();
+  await page.getByRole('menuitem', { name: 'Rename' }).click();
+  await expect(renameInput).toBeFocused();
+  await renameInput.fill('Completed');
+  await renameInput.press('Enter');
+  await expect(page.getByTestId('tasks-column-done').locator('h2')).toHaveText('Completed');
+
   // Story 10: reorder Column via its menu (Move left puts QA Review before Done).
   await page.getByTestId('tasks-column-menu-qa-review').click();
   await page.getByRole('menuitem', { name: 'Move left' }).click();
@@ -169,7 +177,7 @@ test('Column management: + Column, double-click rename, menu reorder, protected 
     'To Do',
     'In Progress',
     'QA Review',
-    'Done',
+    'Completed',
   ]);
 
   // Story 11 & 12: protected Inbox and Done menus have no Delete option.
@@ -207,7 +215,7 @@ test('Column management: + Column, double-click rename, menu reorder, protected 
     'Triage',
     'To Do',
     'In Progress',
-    'Done',
+    'Completed',
   ]);
   const inboxCol = page.getByTestId('tasks-column-inbox');
   await expect(inboxCol.getByTestId('task-card-T-01')).toBeVisible();
