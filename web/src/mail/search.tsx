@@ -1,7 +1,7 @@
 import { skipToken, useInfiniteQuery } from '@tanstack/react-query';
 import { useLocation, useNavigate } from '@tanstack/react-router';
 import { ListFilter, Paperclip, Pin, Star, X } from 'lucide-react';
-import { useEffect, useMemo, useState, type LiHTMLAttributes } from 'react';
+import { useEffect, useMemo, useState, type CSSProperties, type LiHTMLAttributes } from 'react';
 import { apiClient } from '../api/client';
 import { requireData } from '../api/result';
 import type { components, operations } from '../api/schema';
@@ -20,6 +20,7 @@ import {
 import { MailRemoteSearch } from './remote-search';
 import { MailListEnd } from './list-end';
 import { formatShortDate } from './format';
+import { MailSenderAvatar, resolveSenderPhoto, type MailDensity, type SenderPhoto } from './sender-avatar';
 import './search.css';
 
 export type MailSearchHit = components['schemas']['MailSearchHit'];
@@ -256,6 +257,10 @@ export function MailSearchResults({
   scope = 'all',
   selectedID,
   selecting = false,
+  density = 'compact',
+  showAccountTag = false,
+  accountsByID,
+  senderPhotos,
   getRowProps,
   onSelect,
 }: {
@@ -268,6 +273,10 @@ export function MailSearchResults({
   scope?: 'list' | 'all mail' | 'all';
   selectedID: string | null;
   selecting?: boolean;
+  density?: MailDensity;
+  showAccountTag?: boolean;
+  accountsByID?: ReadonlyMap<string, MailAccount>;
+  senderPhotos?: ReadonlyMap<string, SenderPhoto>;
   getRowProps?: (hit: MailSearchHit) => LiHTMLAttributes<HTMLLIElement>;
   onSelect: (id: string) => void;
 }) {
@@ -346,9 +355,34 @@ export function MailSearchResults({
           </p>
         )}
       {hits.length > 0 && (
-        <ul className="mail-message-list" role="list" data-selecting={selecting ? '' : undefined}>
+        <ul className="mail-message-list" role="list" data-density={density} data-selecting={selecting ? '' : undefined}>
           {hits.map((hit) => {
             const isDraft = hit.id.startsWith('drf_');
+            const msgAccount = accountsByID?.get(hit.account_id);
+            const senderPhoto = density === 'comfortable'
+              ? resolveSenderPhoto(senderPhotos, hit.from?.address, hit.id)
+              : undefined;
+            const meta = (
+              <span className="mail-row-meta">
+                {hit.is_pinned && <Pin size={13} strokeWidth={1.75} className="mail-pin-icon" aria-label="Pinned" />}
+                {hit.is_flagged && <Star size={13} strokeWidth={1.75} className="mail-flag-icon" aria-label="Flagged" />}
+                {hit.has_attachments && <Paperclip size={13} strokeWidth={1.75} aria-label="Has attachment" />}
+                <time dateTime={hit.received_at}>{formatShortDate(hit.received_at)}</time>
+              </span>
+            );
+            const subject = (
+              <span className="mail-row-subject">
+                {hit.subject_highlight.text
+                  ? <bdi><HighlightedTextView value={hit.subject_highlight} /></bdi>
+                  : '(No subject)'}
+              </span>
+            );
+            const snippet = hit.excerpt
+              ? <span className="mail-row-snippet"><bdi><HighlightedTextView value={hit.excerpt} /></bdi></span>
+              : hit.snippet ? <span className="mail-row-snippet">{hit.snippet}</span> : null;
+            const folder = hit.folder_name && scope !== 'list'
+              ? <span className="mail-search-folder"><bdi>{hit.folder_name}</bdi></span>
+              : null;
             return (
               <li
                 key={hit.id}
@@ -365,27 +399,46 @@ export function MailSearchResults({
                   aria-current={selectedID === hit.id ? 'true' : undefined}
                   onClick={() => onSelect(hit.id)}
                 >
-                  <span className="mail-row-top">
-                    <span className="mail-row-sender">
-                      <span className="mail-unread-dot" aria-hidden="true" />
-                      <bdi>{senderLabel(hit)}</bdi>
-                    </span>
-                    <span className="mail-row-meta">
-                      {hit.is_pinned && <Pin size={13} strokeWidth={1.75} className="mail-pin-icon" aria-label="Pinned" />}
-                      {hit.is_flagged && <Star size={13} strokeWidth={1.75} className="mail-flag-icon" aria-label="Flagged" />}
-                      {hit.has_attachments && <Paperclip size={13} strokeWidth={1.75} aria-label="Has attachment" />}
-                      <time dateTime={hit.received_at}>{formatShortDate(hit.received_at)}</time>
-                    </span>
-                  </span>
-                  <span className="mail-row-subject">
-                    {hit.subject_highlight.text
-                      ? <bdi><HighlightedTextView value={hit.subject_highlight} /></bdi>
-                      : '(No subject)'}
-                  </span>
-                  {hit.excerpt
-                    ? <span className="mail-row-snippet"><bdi><HighlightedTextView value={hit.excerpt} /></bdi></span>
-                    : hit.snippet && <span className="mail-row-snippet">{hit.snippet}</span>}
-                  {hit.folder_name && scope !== 'list' && <span className="mail-search-folder"><bdi>{hit.folder_name}</bdi></span>}
+                  {showAccountTag && msgAccount && (
+                    <span
+                      className="mail-account-tag"
+                      style={{ '--mail-account-color': msgAccount.color } as CSSProperties}
+                      title={msgAccount.name}
+                      aria-hidden="true"
+                    />
+                  )}
+                  {density === 'comfortable' ? (
+                    <>
+                      <span className="mail-row-lead">
+                        <span className="mail-unread-dot" aria-hidden="true" />
+                        <MailSenderAvatar sender={hit.from} photo={senderPhoto} />
+                      </span>
+                      <span className="mail-row-body">
+                        <span className="mail-row-top">
+                          <span className="mail-row-sender">
+                            <bdi>{senderLabel(hit)}</bdi>
+                          </span>
+                          {meta}
+                        </span>
+                        {subject}
+                        {snippet}
+                        {folder}
+                      </span>
+                    </>
+                  ) : (
+                    <>
+                      <span className="mail-row-top">
+                        <span className="mail-row-sender">
+                          <span className="mail-unread-dot" aria-hidden="true" />
+                          <bdi>{senderLabel(hit)}</bdi>
+                        </span>
+                        {meta}
+                      </span>
+                      {subject}
+                      {snippet}
+                      {folder}
+                    </>
+                  )}
                 </button>
               </li>
             );
