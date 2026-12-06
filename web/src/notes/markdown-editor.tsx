@@ -47,7 +47,7 @@ import { idleSourceDecorations, revealSource } from './idle-source';
 import { isPlainLinkClick, noteLinkHref, resolveWikilink, suggestWikilinks } from './link-api';
 import { NoteOutline } from './note-outline';
 import { obsidianSyntax } from './obsidian-syntax';
-import { RelatedNotes } from './related-notes';
+import { NoteLinkedTasks, RelatedNotes } from './related-notes';
 import { searchHighlight, searchTerms } from './search-highlight';
 import { formattingKeys, type OpenTemplatePicker } from './styled-actions';
 import { styledMarkdown } from './styled-markdown';
@@ -951,10 +951,11 @@ function NoteMarkdownEditor({
     }
   }
 
+  const [infoOpen, setInfoOpen] = useState(false);
   return (
     <div className="notes-document-editing">
       {infoSlot && createPortal(
-        <Popover label="Note info" side="bottom" align="end" className="notes-info-popover" testID="note-info"
+        <Popover label="Note info" side="bottom" align="end" open={infoOpen} onOpenChange={setInfoOpen} className="notes-info-popover" testID="note-info"
           trigger={<IconButton icon={Info} label="Note info" />}>
           <Suspense fallback={<p className="notes-properties" role="status">Loading properties…</p>}>
             <NoteProperties userID={userID} inNotesTree={note.in_note_folder} yaml={yaml} hasFrontmatter={Boolean(frontmatter) || incomplete} incomplete={incomplete}
@@ -969,6 +970,13 @@ function NoteMarkdownEditor({
               {note.in_note_folder && <RelatedNotes noteID={note.id} userID={userID} open={openLink} />}
             </>}
           </details>
+          <NoteLinkedTasks
+            userID={userID}
+            noteID={note.id}
+            title={note.title}
+            inNoteFolder={note.in_note_folder}
+            onClosePanel={() => setInfoOpen(false)}
+          />
         </Popover>,
         infoSlot,
       )}

@@ -55,18 +55,21 @@
     display: inline;
   }
 
-  .mail-thread-bar-snooze-slot {
+  .mail-thread-bar-snooze-slot,
+  .mail-thread-bar-tasks-slot {
     display: contents;
   }
 
-  /* When Snooze collapses into overflow, keep its popover and dialog mounted
-     (and anchored near the bar) while hiding only the inline trigger button
-     from layout, pointer events, and the accessibility tree. */
-  .mail-thread-bar-snooze-parked {
+  /* When Snooze or Add to Tasks collapses into overflow, keep its menu/popover
+     mounted (and anchored near the bar) while hiding only the inline trigger
+     button from layout, pointer events, and the accessibility tree. */
+  .mail-thread-bar-snooze-parked,
+  .mail-thread-bar-tasks-parked {
     display: contents;
   }
 
-  .mail-thread-bar-snooze-parked > .ui-icon-button {
+  .mail-thread-bar-snooze-parked > .ui-icon-button,
+  .mail-thread-bar-tasks-parked > .ui-icon-button {
     position: absolute;
     inset-block-start: 0;
     inset-inline-end: 0;

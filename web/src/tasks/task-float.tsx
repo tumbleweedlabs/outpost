@@ -63,8 +63,13 @@ import {
   type TaskColumn,
   type TasksView,
 } from './api';
+import { AddToTaskPickerHost, closeAddToExistingTaskPicker } from './add-to-tasks';
 import { DueChip, TaskCheck } from './card';
-import { TaskQuickAdd, type QuickAddSubmitPayload } from './quick-add';
+import {
+  TaskQuickAdd,
+  type QuickAddSubmitPayload,
+  type TaskQuickAddPrefill,
+} from './quick-add';
 import { TaskSnoozeDialog, TaskSnoozeSubmenu } from './snooze-menu';
 import { TaskTagActionDialog } from './tag-picker';
 import { TaskDialogHost } from './task-dialog';
@@ -83,12 +88,26 @@ type TaskFloatPreferencePatch = Pick<
   'tasks_float_shown' | 'tasks_float_source'
 >;
 
+type SerializableQuickAddPrefill = Omit<TaskQuickAddPrefill, 'extraChips'>;
+
+function toSerializablePrefill(prefill?: TaskQuickAddPrefill | null): SerializableQuickAddPrefill | undefined {
+  if (!prefill) return undefined;
+  return {
+    ...(prefill.title !== undefined ? { title: prefill.title } : {}),
+    ...(prefill.links?.length ? { links: [...prefill.links] } : {}),
+    ...(prefill.waitingOn?.length ? { waitingOn: [...prefill.waitingOn] } : {}),
+    ...(prefill.dueDate ? { dueDate: prefill.dueDate } : {}),
+    ...(prefill.dueTime ? { dueTime: prefill.dueTime } : {}),
+    ...(prefill.createExtras ? { createExtras: prefill.createExtras } : {}),
+  };
+}
+
 type FloatChannelMessage =
   | { type: 'popout-opened'; userID: string }
   | { type: 'popout-closed'; userID: string }
   | { type: 'popout-ping'; userID: string }
   | { type: 'popout-pong'; userID: string }
-  | { type: 'focus-quick-add'; userID: string; seed?: string }
+  | { type: 'focus-quick-add'; userID: string; seed?: string; prefill?: SerializableQuickAddPrefill }
   | { type: 'prefs-updated'; userID: string };
 
 const FLOAT_CHANNEL_NAME = 'outpost-tasks-float';
@@ -209,6 +228,7 @@ let nextRequestSeq = 0;
 export interface TaskFloatQuickAddRequest {
   id: number;
   seed?: string;
+  prefill?: TaskQuickAddPrefill;
 }
 
 interface TaskFloatStoreState {
@@ -222,6 +242,7 @@ interface TaskFloatStoreState {
   quickAddRequest: TaskFloatQuickAddRequest | null;
   phoneQuickAddOpen: boolean;
   phoneQuickAddSeed: string;
+  phoneQuickAddPrefill: TaskQuickAddPrefill | null;
   hydrateUser: (userID: string, storage?: Storage | null) => void;
   setView: (view: TaskFloatView, userID?: string | null, storage?: Storage | null) => void;
   expand: (userID?: string | null, storage?: Storage | null) => void;
@@ -230,10 +251,29 @@ interface TaskFloatStoreState {
   setShownOverride: (shown: boolean | null) => void;
   setSourceOverride: (source: string | null) => void;
   requestToggle: () => void;
-  requestQuickAdd: (seed?: CreateActionSeed, phone?: boolean) => void;
+  requestQuickAdd: (seed?: CreateActionSeed | TaskQuickAddPrefill, phone?: boolean) => void;
   clearQuickAddRequest: (id?: number) => void;
   closePhoneQuickAdd: () => void;
   reset: () => void;
+}
+
+function normalizeQuickAddPrefill(seed?: CreateActionSeed | TaskQuickAddPrefill): TaskQuickAddPrefill | undefined {
+  if (!seed) return undefined;
+  const candidate = seed as TaskQuickAddPrefill;
+  if (
+    candidate.links?.length ||
+    candidate.waitingOn?.length ||
+    candidate.dueDate ||
+    candidate.dueTime ||
+    candidate.extraChips?.length ||
+    candidate.createExtras
+  ) {
+    return candidate;
+  }
+  if (candidate.title !== undefined) {
+    return { title: candidate.title };
+  }
+  return undefined;
 }
 
 export const useTaskFloatStore = create<TaskFloatStoreState>((set, get) => ({
@@ -247,6 +287,7 @@ export const useTaskFloatStore = create<TaskFloatStoreState>((set, get) => ({
   quickAddRequest: null,
   phoneQuickAddOpen: false,
   phoneQuickAddSeed: '',
+  phoneQuickAddPrefill: null,
   hydrateUser: (userID, storage = defaultStorage()) => {
     const view = readStoredFloatView(userID, storage);
     const compose = useCompose.getState();
@@ -265,6 +306,7 @@ export const useTaskFloatStore = create<TaskFloatStoreState>((set, get) => ({
       quickAddRequest: null,
       phoneQuickAddOpen: false,
       phoneQuickAddSeed: '',
+      phoneQuickAddPrefill: null,
     });
   },
   setView: (view, userID, storage = defaultStorage()) => {
@@ -289,15 +331,17 @@ export const useTaskFloatStore = create<TaskFloatStoreState>((set, get) => ({
   requestQuickAdd: (seed, phone) => {
     const isPhone = phone ?? isPhoneViewport();
     const id = ++nextRequestSeq;
+    const prefill = normalizeQuickAddPrefill(seed);
     if (isPhone) {
       set({
         phoneQuickAddOpen: true,
-        phoneQuickAddSeed: seed?.title ?? '',
+        phoneQuickAddSeed: prefill?.title ?? '',
+        phoneQuickAddPrefill: prefill ?? null,
       });
       return;
     }
     set({
-      quickAddRequest: { id, seed: seed?.title },
+      quickAddRequest: { id, seed: prefill?.title, prefill },
     });
   },
   clearQuickAddRequest: (id) =>
@@ -306,7 +350,7 @@ export const useTaskFloatStore = create<TaskFloatStoreState>((set, get) => ({
       if (id !== undefined && state.quickAddRequest.id !== id) return state;
       return { quickAddRequest: null };
     }),
-  closePhoneQuickAdd: () => set({ phoneQuickAddOpen: false, phoneQuickAddSeed: '' }),
+  closePhoneQuickAdd: () => set({ phoneQuickAddOpen: false, phoneQuickAddSeed: '', phoneQuickAddPrefill: null }),
   reset: () =>
     set({
       userID: null,
@@ -319,6 +363,7 @@ export const useTaskFloatStore = create<TaskFloatStoreState>((set, get) => ({
       quickAddRequest: null,
       phoneQuickAddOpen: false,
       phoneQuickAddSeed: '',
+      phoneQuickAddPrefill: null,
     }),
 }));
 
@@ -338,11 +383,19 @@ export function requestToggleTaskList(): void {
 }
 
 /**
- * Triggered by `+ New` -> New task or `create:task ...` outside the Tasks Pillar.
+ * Opens the Task dialog over the current Pillar without navigating away.
+ */
+export function openTaskDialog(taskRef: string): void {
+  useTaskFloatStore.getState().setOpenTaskRef(taskRef);
+}
+
+/**
+ * Triggered by `+ New` -> New task, `create:task ...`, or cross-Pillar
+ * "Add to Tasks -> New task" outside the Tasks Pillar.
  * On desktop opens (and unhides if needed) the floating Task List focused on quick-add;
  * on phone (< 768px) opens the phone quick-add dialog over the current Pillar.
  */
-export function requestTaskFloatQuickAdd(seed?: CreateActionSeed): void {
+export function requestTaskFloatQuickAdd(seed?: CreateActionSeed | TaskQuickAddPrefill): void {
   useTaskFloatStore.getState().requestQuickAdd(seed);
 }
 
@@ -813,6 +866,7 @@ interface TaskPhoneQuickAddDialogProps {
   userID: string;
   open: boolean;
   seed: string;
+  prefill: TaskQuickAddPrefill | null;
   today: string;
   timeFormat: '12h' | '24h';
   inboxColumnID?: string;
@@ -824,6 +878,7 @@ function TaskPhoneQuickAddDialog({
   userID,
   open,
   seed,
+  prefill,
   today,
   timeFormat,
   inboxColumnID,
@@ -851,10 +906,12 @@ function TaskPhoneQuickAddDialog({
     async (payload: QuickAddSubmitPayload): Promise<boolean> => {
       try {
         const created = await createTask.mutateAsync({
+          ...payload.createExtras,
           title: payload.title,
           ...(inboxColumnID ? { column_id: inboxColumnID } : {}),
           ...(payload.tags.length > 0 ? { tags: payload.tags } : {}),
           ...(payload.resolvedLinks.length > 0 ? { links: payload.resolvedLinks } : {}),
+          ...(payload.waitingOn.length > 0 ? { waiting_on: payload.waitingOn } : {}),
           ...(payload.dueDate ? { due_date: payload.dueDate } : {}),
           ...(payload.dueTime ? { due_time: payload.dueTime } : {}),
         });
@@ -927,6 +984,7 @@ function TaskPhoneQuickAddDialog({
               placeholder="Add to Inbox… try fri or #home"
               ariaLabel="Add a task to Inbox"
               initialValue={seed}
+              prefill={prefill}
               autoFocus
               inputRef={inputRef}
               testID="task-phone-quick-add-input"
@@ -984,6 +1042,7 @@ function TaskFloatSurface({ userID, mode }: TaskFloatSurfaceProps) {
   const clearQuickAddRequest = useTaskFloatStore((s) => s.clearQuickAddRequest);
   const phoneQuickAddOpen = useTaskFloatStore((s) => s.phoneQuickAddOpen);
   const phoneQuickAddSeed = useTaskFloatStore((s) => s.phoneQuickAddSeed);
+  const phoneQuickAddPrefill = useTaskFloatStore((s) => s.phoneQuickAddPrefill);
   const closePhoneQuickAdd = useTaskFloatStore((s) => s.closePhoneQuickAdd);
 
   const composeSession = useCompose((s) => s.session);
@@ -1017,6 +1076,7 @@ function TaskFloatSurface({ userID, mode }: TaskFloatSurfaceProps) {
   const flashTimerRef = useRef<number | undefined>(undefined);
 
   const [quickAddSeed, setQuickAddSeed] = useState('');
+  const [quickAddPrefill, setQuickAddPrefill] = useState<TaskQuickAddPrefill | null>(null);
   const [quickAddKey, setQuickAddKey] = useState(0);
   const [flash, setFlash] = useState<{ ref: string; title: string } | null>(null);
 
@@ -1032,6 +1092,7 @@ function TaskFloatSurface({ userID, mode }: TaskFloatSurfaceProps) {
     if (useTaskFloatStore.getState().phoneQuickAddOpen) {
       closePhoneQuickAdd();
     }
+    closeAddToExistingTaskPicker();
     setSnoozeDialog(null);
     setTagDialog(null);
   }, [closePhoneQuickAdd, mode, pathname, setOpenTaskRef, setSnoozeDialog, setTagDialog]);
@@ -1086,7 +1147,12 @@ function TaskFloatSurface({ userID, mode }: TaskFloatSurfaceProps) {
           postFloatMessage({ type: 'popout-pong', userID });
         } else if (msg.type === 'focus-quick-add') {
           window.focus();
-          if (typeof msg.seed === 'string') {
+          if (msg.prefill) {
+            setQuickAddPrefill(msg.prefill);
+            setQuickAddSeed(msg.prefill.title ?? '');
+            setQuickAddKey((k) => k + 1);
+          } else if (typeof msg.seed === 'string') {
+            setQuickAddPrefill(null);
             setQuickAddSeed(msg.seed);
             setQuickAddKey((k) => k + 1);
           }
@@ -1161,6 +1227,7 @@ function TaskFloatSurface({ userID, mode }: TaskFloatSurfaceProps) {
   useEffect(() => {
     if (!isVisible || isCollapsed) {
       setQuickAddSeed('');
+      setQuickAddPrefill(null);
     }
   }, [isCollapsed, isVisible]);
 
@@ -1256,7 +1323,12 @@ function TaskFloatSurface({ userID, mode }: TaskFloatSurfaceProps) {
         popupRef.current = null;
         setPopoutOpen(false);
       } else {
-        postFloatMessage({ type: 'focus-quick-add', userID, seed: req.seed });
+        postFloatMessage({
+          type: 'focus-quick-add',
+          userID,
+          seed: req.seed,
+          prefill: toSerializablePrefill(req.prefill),
+        });
         popupRef.current?.focus();
         return;
       }
@@ -1273,7 +1345,12 @@ function TaskFloatSurface({ userID, mode }: TaskFloatSurfaceProps) {
     if (isNarrowForCompose && composeDockedOpen) {
       useCompose.getState().setView('minimized');
     }
-    if (req.seed) {
+    if (req.prefill) {
+      setQuickAddPrefill(req.prefill);
+      setQuickAddSeed(req.prefill.title ?? '');
+      setQuickAddKey((k) => k + 1);
+    } else if (req.seed) {
+      setQuickAddPrefill(null);
       setQuickAddSeed(req.seed);
       setQuickAddKey((k) => k + 1);
     }
@@ -1360,14 +1437,17 @@ function TaskFloatSurface({ userID, mode }: TaskFloatSurfaceProps) {
     async (payload: QuickAddSubmitPayload): Promise<boolean> => {
       try {
         const created = await createTask.mutateAsync({
+          ...payload.createExtras,
           title: payload.title,
           ...(inboxColumn ? { column_id: inboxColumn.id } : {}),
           ...(payload.tags.length > 0 ? { tags: payload.tags } : {}),
           ...(payload.resolvedLinks.length > 0 ? { links: payload.resolvedLinks } : {}),
+          ...(payload.waitingOn.length > 0 ? { waiting_on: payload.waitingOn } : {}),
           ...(payload.dueDate ? { due_date: payload.dueDate } : {}),
           ...(payload.dueTime ? { due_time: payload.dueTime } : {}),
         });
         setQuickAddSeed('');
+        setQuickAddPrefill(null);
         if (shouldShowAddedToInboxFlash(resolvedSource, created, today)) {
           setFlash({ ref: created.ref, title: created.title });
           if (flashTimerRef.current !== undefined) window.clearTimeout(flashTimerRef.current);
@@ -1618,11 +1698,13 @@ function TaskFloatSurface({ userID, mode }: TaskFloatSurfaceProps) {
                 placeholder="Add to Inbox… try fri or #home"
                 ariaLabel="Add a task to Inbox"
                 initialValue={quickAddSeed}
+                prefill={quickAddPrefill}
                 autoFocus={false}
                 inputRef={quickAddInputRef}
                 testID="task-float-quick-add"
                 className="task-float-quick-add"
                 onSubmit={handleQuickAddSubmit}
+                onPrefillConsumed={() => setQuickAddPrefill(null)}
                 onClose={handleStepBack}
               />
 
@@ -1672,16 +1754,20 @@ function TaskFloatSurface({ userID, mode }: TaskFloatSurfaceProps) {
       )}
 
       {mode === 'in-tab' && !inTasks && (
-        <TaskPhoneQuickAddDialog
-          userID={userID}
-          open={phoneQuickAddOpen}
-          seed={phoneQuickAddSeed}
-          today={today}
-          timeFormat={timeFormat}
-          inboxColumnID={inboxColumn?.id}
-          onClose={closePhoneQuickAdd}
-          onOpenTask={(ref) => setOpenTaskRef(ref)}
-        />
+        <>
+          <TaskPhoneQuickAddDialog
+            userID={userID}
+            open={phoneQuickAddOpen}
+            seed={phoneQuickAddSeed}
+            prefill={phoneQuickAddPrefill}
+            today={today}
+            timeFormat={timeFormat}
+            inboxColumnID={inboxColumn?.id}
+            onClose={closePhoneQuickAdd}
+            onOpenTask={(ref) => setOpenTaskRef(ref)}
+          />
+          <AddToTaskPickerHost userID={userID} />
+        </>
       )}
 
       {(mode === 'window' || !inTasks) && (
