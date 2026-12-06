@@ -77,10 +77,11 @@ export function useSyncWebPushSubscription(userID: string) {
   const syncedRef = useRef<string | null>(null);
 
   useEffect(() => {
-    if (!webPushEnabled || !data?.items?.length || !isWebPushSupported()) return;
+    const items = data?.items;
+    if (!webPushEnabled || !items?.length || !isWebPushSupported()) return;
     if (Notification.permission !== 'granted') return;
-    if (data.items.some((item) => item.current)) return;
-    const key = userID + ':' + data.items.map((item) => item.id).join(',');
+    if (items.some((item) => item.current)) return;
+    const key = userID + ':' + items.map((item) => item.id).join(',');
     if (syncedRef.current === key) return;
     syncedRef.current = key;
 
@@ -91,7 +92,7 @@ export function useSyncWebPushSubscription(userID: string) {
         const existing = await registration?.pushManager?.getSubscription();
         if (cancelled || !existing?.endpoint) return;
         const hash = await sha256Hex(existing.endpoint);
-        if (cancelled || !data.items.some((item) => item.endpoint_hash === hash)) return;
+        if (cancelled || !items.some((item) => item.endpoint_hash === hash)) return;
         await subscribeCurrentBrowser();
         if (!cancelled) {
           await queryClient.invalidateQueries({ queryKey: pushSubscriptionsQueryKey(userID) });
