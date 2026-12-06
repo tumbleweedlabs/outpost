@@ -561,6 +561,27 @@ func TestMailPinUnpinsOnMoveDeleteAndSyncHTTP(t *testing.T) {
 			t.Fatalf("archived POP3 message still pinned: %+v", got)
 		}
 	})
+
+	t.Run("same-folder UIDVALIDITY reset preserves pin", func(t *testing.T) {
+		t.Parallel()
+		a := newTriageAccount(t, fakemail.Options{}, func(s *fakemail.Account) {
+			deliverSubject(t, s, "INBOX", "Keep pin across reset")
+		})
+		before := a.local(t, "INBOX")["Keep pin across reset"]
+		a.act(t, map[string]any{"action": "pin", "message_ids": []string{before.ID}})
+		pinned := a.local(t, "INBOX")["Keep pin across reset"]
+		if !pinned.IsPinned || pinned.PinnedAt == "" {
+			t.Fatalf("expected pinned message before UIDVALIDITY reset, got %+v", pinned)
+		}
+		if err := a.server.ResetUIDValidity("INBOX"); err != nil {
+			t.Fatalf("ResetUIDValidity: %v", err)
+		}
+		triggerMailSyncAndWaitSSE(t, a.f, a.stream, a.f.aliceCookie, a.acct.ID, "succeeded")
+		after := a.local(t, "INBOX")["Keep pin across reset"]
+		if after.ID != before.ID || !after.IsPinned || after.PinnedAt != pinned.PinnedAt {
+			t.Fatalf("after UIDVALIDITY reset = %+v, want same ID %s pinned at %q", after, before.ID, pinned.PinnedAt)
+		}
+	})
 }
 
 // TestMailPinMigrationUpgradeHTTP verifies upgrading a database created before
