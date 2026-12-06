@@ -107,7 +107,8 @@ test.describe('Drive', () => {
     } finally {
       releaseUpload();
     }
-    await expect(row.getByText('Uploaded', { exact: true })).toBeVisible();
+    // The Activity panel auto-closes once the upload succeeds.
+    await expect(row).toHaveCount(0);
 
     await page.getByRole('link', { name: 'Drive', exact: true }).click();
     await reports();
@@ -115,8 +116,8 @@ test.describe('Drive', () => {
     await expect(table.getByRole('cell', { name: 'Launch.txt', exact: true })).toBeVisible();
     await page.getByRole('region', { name: 'Reports', exact: true }).dispatchEvent('drop', { dataTransfer });
     await tray.getByRole('button', { name: 'Keep both', exact: true }).click();
-    await expect(tray.getByRole('listitem').filter({ hasText: 'Launch (1).txt' }).getByText('Uploaded', { exact: true })).toBeVisible();
     await expect(table.getByRole('cell', { name: 'Launch (1).txt', exact: true })).toBeVisible();
+    await expect(tray.getByRole('listitem').filter({ hasText: 'Launch (1).txt' })).toHaveCount(0);
   });
 
   test('drops a folder tree on a folder row and retries a blocked branch', async ({ page, context, origin, dataDir }) => {
@@ -178,8 +179,8 @@ test.describe('Drive', () => {
     await retry.click();
     await expect(blocked.getByText('Could not prepare Project/Blocked. Drive item not found', { exact: true })).toBeVisible();
     await retry.click();
-    await expect(blocked.getByText('Uploaded', { exact: true })).toBeVisible();
-    expect(await readFile(join(destination, 'Blocked', 'Deep', 'Report.txt'), 'utf8')).toBe('after retry');
+    await expect(blocked).toHaveCount(0);
+    await expect.poll(() => readFile(join(destination, 'Blocked', 'Deep', 'Report.txt'), 'utf8')).toBe('after retry');
 
     const transfer = await page.evaluateHandle(() => {
       const getEntry = DataTransferItem.prototype.webkitGetAsEntry;
