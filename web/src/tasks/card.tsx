@@ -65,7 +65,7 @@ export function Card({
   tabbable: boolean;
   pending?: boolean;
   onSelect: (id: string) => void;
-  onOpen?: (id: string) => void;
+  onOpen?: (task: Task) => void;
   onToggleDone: (task: Task, nextDone: boolean) => void;
   slots?: TaskCardSlots;
 }) {
@@ -95,7 +95,7 @@ export function Card({
         data-selected={selected || undefined}
         tabIndex={tabbable ? 0 : -1}
         onClick={() => onSelect(task.id)}
-        onDoubleClick={() => onOpen?.(task.id)}
+        onDoubleClick={() => onOpen?.(task)}
         aria-label={`${task.ref} ${task.title}`}
       >
         <div className="task-card-title-row">
@@ -195,7 +195,7 @@ function SubtaskLine({
   task: Task;
   today: string;
   pending?: boolean;
-  onOpen?: (id: string) => void;
+  onOpen?: (task: Task) => void;
   onToggleDone: (task: Task, nextDone: boolean) => void;
 }) {
   const done = Boolean(task.completed_at);
@@ -208,7 +208,7 @@ function SubtaskLine({
       data-done={done || undefined}
     >
       <TaskCheck task={task} size="sm" disabled={pending} onToggle={onToggleDone} />
-      <span className="task-subtask-title" onDoubleClick={() => onOpen?.(task.id)}>
+      <span className="task-subtask-title" onDoubleClick={() => onOpen?.(task)}>
         {task.title}
       </span>
       {task.due_date && <DueChip task={task} today={today} />}
