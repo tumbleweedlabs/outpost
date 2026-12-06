@@ -5,6 +5,7 @@ import { ChevronLeft, Clock, Download, Ellipsis, HardDrive, FolderInput, Library
 import { Fragment, useEffect, useId, useRef, useState, type DragEvent, type KeyboardEvent, type ReactNode, type Ref } from 'react';
 import { apiClient } from '../api/client';
 import { APIError, checkResponse, requireData } from '../api/result';
+import { SelectionCount, useSelectionController } from '../components/selection';
 import { IconButton, IconToolbar, Tip } from '../components/ui/icon-button';
 import { Menu, MenuItem, MenuTrigger } from '../components/ui/menu';
 import { Sheet } from '../components/ui/sheet';
@@ -170,9 +171,20 @@ export function DriveBrowser({ userID, folder, view, file, preview, select: sele
   const uploadDestinationRef = useRef<{ folder?: string } | null>(null);
   const [destinationPrompt, setDestinationPrompt] = useState<{ kind: 'files' | 'folder' | 'new-folder'; initialName?: string }>();
   const queryClient = useQueryClient();
-  const [selection, setSelection] = useState<{ location?: string; ids: Set<string>; anchor?: string }>({ ids: new Set() });
-  const selected = selection.location === selectionLocation ? selection.ids : new Set<string>();
-  const selectedItems = items.filter((item) => selected.has(item.id));
+  const selectionResetKey = searchActive
+    ? JSON.stringify(['search', location ?? '', searchResults.selectionKey])
+    : JSON.stringify(['list', location ?? '', prefs.showHidden]);
+  const selection = useSelectionController<Item>({
+    items,
+    getKey: (item) => item.id,
+    resetKey: selectionResetKey,
+    enabled: selectableList,
+    onOpen: openItem,
+    openLinkSelector: '.drive-item-name, .drive-row-link',
+    focusSelector: '.drive-item-name',
+  });
+  const selected = selection.selectedIds;
+  const selectedItems = selection.selectedItems;
   const singleItem = selectedItems.length === 1 ? selectedItems[0] : undefined;
   const [dialog, setDialog] = useState<{ location?: string; action: Exclude<DriveAction, { kind: 'trash' }> }>();
   const [shareDialog, setShareDialog] = useState<{ location?: string; item: Item }>();
@@ -255,20 +267,6 @@ export function DriveBrowser({ userID, folder, view, file, preview, select: sele
     if (action === 'drive.hiddenFiles' && prefs.canSave) setHidden(!prefs.showHidden);
   }, false, prefs.shortcuts);
 
-  function select(id: string, mode: 'replace' | 'toggle' | 'range') {
-    const previous = selection.location === selectionLocation ? selection.anchor : undefined;
-    const anchor = items.findIndex((item) => item.id === previous);
-    if (mode === 'range' && anchor >= 0) {
-      const index = items.findIndex((item) => item.id === id);
-      const range = items.slice(Math.min(anchor, index), Math.max(anchor, index) + 1);
-      setSelection({ location: selectionLocation, ids: new Set(range.map((item) => item.id)), anchor: previous });
-      return;
-    }
-    const ids = mode === 'toggle' ? new Set(selected) : new Set<string>();
-    if (!ids.delete(id)) ids.add(id);
-    setSelection({ location: selectionLocation, ids, anchor: id });
-  }
-
   function editMarkdown(item: Item) {
     return canWrite && !item.hidden && isMarkdownFile(item.name);
   }
@@ -291,7 +289,7 @@ export function DriveBrowser({ userID, folder, view, file, preview, select: sele
     const outcome = await runDriveAction(action, value);
     await queryClient.invalidateQueries({ queryKey: ['drive', userID] });
     if (action.kind === 'trash') await queryClient.invalidateQueries({ queryKey: ['shares', userID] });
-    if (action.kind === 'move' || action.kind === 'trash') setSelection({ location: selectionLocation, ids: new Set() });
+    if (action.kind === 'move' || action.kind === 'trash') selection.clear();
     // A toast leaves the list where it is. Each one replaces the last, so an
     // older Undo can never reverse a newer change to the same items.
     if (outcome.toast) {
@@ -319,20 +317,19 @@ export function DriveBrowser({ userID, folder, view, file, preview, select: sele
   }
 
   /**
-   * Keys for the file list itself, from a row's name or checkbox or from the
-   * list's scroll area: never from a text field, a toolbar button or a menu.
-   * Arrows move to the next row or card on screen and select it (Shift
-   * extends the selection), Space previews a file, Enter on a checkbox opens
-   * its item (on a name the link opens it), and Ctrl+A selects everything.
-   * Delete moves the selection to Trash and F2 renames it; both need focus on
-   * a selected row or on the list.
+   * Keys for the file list itself, from a row's name link or from the list's
+   * scroll area: never from a text field, a toolbar button or a menu. Arrows
+   * move to the next row or card on screen and select it (Shift extends the
+   * selection), `x` toggles the focused row, Space previews a file, Enter opens
+   * the focused item, and Ctrl+A selects everything. Delete moves the selection
+   * to Trash and F2 renames it; both need focus on a selected row or on the list.
    */
   function onListKeyDown(event: KeyboardEvent<HTMLElement>) {
     if (event.defaultPrevented || event.nativeEvent.isComposing) return;
     const target = event.target as HTMLElement;
     const row = target.closest<HTMLElement>('[data-drive-item]');
     const onList = target.matches('.drive-table-scroll, .drive-entry-list');
-    const onRow = !!row && target.matches('.drive-item-name, input[type="checkbox"]');
+    const onRow = !!row && target.matches('.drive-item-name');
     if (!onList && !onRow) return;
     const rowItem = row ? items.find(({ id }) => id === row.dataset.driveItem) : undefined;
     const direction = arrowDirections[event.key];
@@ -351,7 +348,7 @@ export function DriveBrowser({ userID, folder, view, file, preview, select: sele
       const name = next.querySelector<HTMLElement>('.drive-item-name');
       name?.focus({ preventScroll: true });
       next.scrollIntoView({ block: 'nearest', inline: 'nearest' });
-      if (selectableList) select(id, event.shiftKey ? 'range' : 'replace');
+      if (selectableList) selection.select(id, event.shiftKey ? 'range' : 'replace');
       return;
     }
     if (event.altKey || event.metaKey || event.ctrlKey || event.shiftKey) {
@@ -361,15 +358,14 @@ export function DriveBrowser({ userID, folder, view, file, preview, select: sele
       }
       return;
     }
-    if (event.key === ' ' && rowItem && !target.matches('input')) {
-      // A checkbox keeps Space for checking itself.
+    if (event.key.toLowerCase() === 'x' && rowItem && selectableList) {
       event.preventDefault();
-      if (rowItem.kind === 'file') setPreviewID(rowItem.id);
+      selection.select(rowItem.id, 'toggle');
       return;
     }
-    if (event.key === 'Enter' && rowItem && target.matches('input')) {
+    if (event.key === ' ' && rowItem) {
       event.preventDefault();
-      openItem(rowItem);
+      if (rowItem.kind === 'file') setPreviewID(rowItem.id);
       return;
     }
     if (event.key !== 'Delete' && event.key !== 'F2') return;
@@ -423,7 +419,7 @@ export function DriveBrowser({ userID, folder, view, file, preview, select: sele
     setEditing(undefined);
     const id = outcome.item?.id;
     if (id) {
-      if (action.kind === 'new-folder') setSelection({ location: selectionLocation, ids: new Set([id]), anchor: id });
+      if (action.kind === 'new-folder') selection.setSingle(id);
       // The row's name link takes focus back once the list shows the saved name.
       requestAnimationFrame(() => focusItem(id));
     }
@@ -578,9 +574,6 @@ export function DriveBrowser({ userID, folder, view, file, preview, select: sele
     setTrashWarning(undefined);
     setPreviewID(undefined);
   }, [selectionLocation, previewFileID]);
-  useEffect(() => {
-    setSelection({ location: selectionLocation, ids: new Set() });
-  }, [selectionLocation]);
   // A search result's path lands here: select and focus its item once the
   // folder lists it, then drop the request from the address so a reload
   // doesn't repeat it.
@@ -590,11 +583,11 @@ export function DriveBrowser({ userID, folder, view, file, preview, select: sele
     handledSelect.current = selectRequest;
     const item = items.find(({ id }) => id === selectRequest);
     if (item) {
-      setSelection({ location: selectionLocation, ids: new Set([item.id]), anchor: item.id });
+      selection.setSingle(item.id);
       requestAnimationFrame(() => focusItem(item.id));
     }
     void router.navigate({ to: '/drive', search: folder ? { folder } : {}, replace: true });
-  }, [selectRequest, searchActive, showListing, items, selectionLocation, folder, router]);
+  }, [selectRequest, searchActive, showListing, items, selection.setSingle, folder, router]);
   // Where each place was scrolled to, so going back up lands where it was.
   const scrollPositions = useRef(new Map<string, number>());
   const placeKey = location ?? '';
@@ -736,12 +729,12 @@ export function DriveBrowser({ userID, folder, view, file, preview, select: sele
   function changeSort(nextSort: DriveSort, nextOrder: DriveOrder) {
     setSorting({ location, sort: nextSort, order: nextOrder });
   }
-  function selectAll(all: boolean) {
-    setSelection({ location: selectionLocation, ids: all ? new Set(items.map((item) => item.id)) : new Set() });
+  function selectAll(all: boolean, opts?: { touchMode?: boolean }) {
+    selection.selectAll(all, opts);
   }
   function clearSelection() {
     title.current?.focus();
-    setSelection({ location: selectionLocation, ids: new Set() });
+    selection.clear();
   }
   /*
    * Every name is a link to the item, so it can open in a new tab. A plain
@@ -789,7 +782,12 @@ export function DriveBrowser({ userID, folder, view, file, preview, select: sele
   }
   const itemActions = <>
     {singleItem && <MenuItem className="menu-item" onClick={() => openItem(singleItem)}>Open</MenuItem>}
-    {phone && selectableList && <MenuItem className="menu-item" onClick={() => { keepRowSelection.current = true; }}>Select</MenuItem>}
+    {phone && selectableList && (
+      <MenuItem className="menu-item" onClick={() => {
+        keepRowSelection.current = true;
+        selection.enterTouchMode(singleItem?.id);
+      }}>Select</MenuItem>
+    )}
     {phone && singleItem && <MenuItem className="menu-item" disabled={stars.isPending}
       onClick={() => stars.mutate({ items: [singleItem], starred: !singleItem.starred })}>{singleItem.starred ? 'Unstar' : 'Star'}</MenuItem>}
     {canDelete && <MenuItem className="menu-item" disabled={busy || !singleItem || !canMutateSelection}
@@ -811,12 +809,7 @@ export function DriveBrowser({ userID, folder, view, file, preview, select: sele
       keepRowSelection.current = false;
       return;
     }
-    setSelection((current) => {
-      if (!current.ids.has(id)) return current;
-      const ids = new Set(current.ids);
-      ids.delete(id);
-      return { ...current, ids };
-    });
+    selection.deselect(id);
   }
 
   const activeFolderID = !view && !searchActive ? folder : undefined;
@@ -856,8 +849,13 @@ export function DriveBrowser({ userID, folder, view, file, preview, select: sele
 
   const selectionControls = (
     <IconToolbar label="Selection actions" className="drive-selection">
-      <IconButton icon={X} label="Clear selection" onClick={clearSelection} />
-      <span role="status" className="pillar-bar-selection-count drive-selection-count">{selectedItems.length} selected</span>
+      {!selection.touchMode && <IconButton icon={X} label="Clear selection" onClick={clearSelection} />}
+      <SelectionCount
+        count={selectedItems.length}
+        touchMode={selection.touchMode}
+        onDone={clearSelection}
+        className="drive-selection-count"
+      />
       <IconButton icon={Download} label={downloadLabel} disabled={!canDownload || download.checking} onClick={downloadSelection} />
       {canShare && <IconButton icon={Link2} label="Share" disabled={busy} onClick={shareSelection} />}
       {canDelete && !searchActive && <IconButton icon={FolderInput} label="Move" aria-label="Move to…" disabled={busy || !canMutateSelection}
@@ -907,7 +905,7 @@ export function DriveBrowser({ userID, folder, view, file, preview, select: sele
           effectiveLayout={fallbackLayout} fallback={prefs.fallback} showHidden={prefs.showHidden} disabled={!prefs.canSave}
           setFolderLayout={prefs.setFolderLayout} setFallback={prefs.setFallback} setHidden={setHidden} />
         <BaseMenu.Separator className="drive-menu-separator" />
-        <MenuItem className="menu-item" disabled={items.length === 0} onClick={() => selectAll(true)}>Select all</MenuItem>
+        <MenuItem className="menu-item" disabled={items.length === 0} onClick={() => selectAll(true, { touchMode: true })}>Select all</MenuItem>
         {canDownloadFolder && <MenuItem className="menu-item" disabled={download.checking}
           onClick={() => void download.start(downloadItemURL(folder))}>Download this folder</MenuItem>}
         <MenuItem className="menu-item" onClick={toggleDetails}>{detailsOpen ? 'Hide details' : 'Details'}</MenuItem>
@@ -1024,7 +1022,7 @@ export function DriveBrowser({ userID, folder, view, file, preview, select: sele
         </>}
         {searchActive ? (
           <div className="drive-search-list" onKeyDown={onSearchListKeyDown}>
-            <DriveSearchResults results={searchResults} selection={selectableSearch ? { selected, select, openItem } : undefined}
+            <DriveSearchResults results={searchResults} selection={selectableSearch ? selection : undefined}
               contextActions={itemActions} renderName={(item, name) => renderItemName(item, name, <FileIcon item={item} size={16} />)} onSortChange={updateSearchSort}
               compact={phone} releaseAfterMenu={phone ? releaseAfterMenu : undefined}
               scope={folder && !inTrash && search.scope !== 'trash' ? {
@@ -1056,10 +1054,10 @@ export function DriveBrowser({ userID, folder, view, file, preview, select: sele
           <div className="drive-entries" onKeyDown={onListKeyDown}>
             {showListing && (items.length > 0 || draftFolder ? (
               <DriveEntries items={items} label={label} layout={layout} sort={sort} order={order}
-                selected={selected} select={select} openItem={openItem} contextActions={itemActions} startDrag={startDrag} endDrag={endDrag} readOnly={readOnly}
+                selection={selection} contextActions={itemActions} startDrag={startDrag} endDrag={endDrag} readOnly={readOnly}
                 starsPending={stars.isPending} toggleStar={(item) => stars.mutate({ items: [item], starred: !item.starred })}
                 dropTarget={dropTarget} ancestors={[...trail]} renderName={(item) => renderItemName(item, <ItemName name={item.name} kind={item.kind} />, entryIcon(item))}
-                setSort={changeSort} selectAll={selectAll} editingID={editingID}
+                setSort={changeSort} editingID={editingID}
                 compact={phone} releaseAfterMenu={phone ? releaseAfterMenu : undefined}
                 draft={draftFolder ? (
                   <div className="drive-item-edit"><FileIcon item={{ kind: 'folder', name: '' }} size={layout === 'grid' ? 36 : 18} />

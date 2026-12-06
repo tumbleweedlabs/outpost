@@ -112,7 +112,7 @@ test.describe('Drive sidebar folder tree', () => {
     await expect(projectsTreeLink).toBeVisible();
 
     const filesTable = page.getByRole('table', { name: 'Files list' });
-    await filesTable.getByRole('checkbox', { name: 'Select Projects', exact: true }).check();
+    await filesTable.getByRole('row').filter({ has: page.getByRole('link', { name: 'Projects', exact: true }) }).getByRole('cell').nth(1).click();
     await (await driveMenuItem(page, 'More', 'Rename')).click();
     const renameInput = filesTable.getByRole('textbox', { name: 'Rename Projects', exact: true });
     await renameInput.fill('Roadmap');
@@ -122,7 +122,7 @@ test.describe('Drive sidebar folder tree', () => {
     const roadmapTreeLink = tree.getByRole('link', { name: 'Roadmap', exact: true });
     await expect(roadmapTreeLink).toBeVisible();
 
-    await filesTable.getByRole('checkbox', { name: 'Select Roadmap', exact: true }).check();
+    await filesTable.getByRole('row').filter({ has: page.getByRole('link', { name: 'Roadmap', exact: true }) }).getByRole('cell').nth(1).click();
     await page.getByRole('group', { name: 'Selection actions' }).getByRole('button', { name: 'Move to Trash', exact: true }).click();
     await expect(roadmapTreeLink).toHaveCount(0);
 
