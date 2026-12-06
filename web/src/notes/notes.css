@@ -196,11 +196,11 @@
   /* With a mouse, a folder's ⋯ waits for hover or focus and then covers the
      count. Touch and phones keep it visible, and every row keeps room for it. */
   @media (hover: hover) and (width >= 768px) {
-    .notes-tree-row:not(:hover, :focus-within) .notes-folder-menu:not([data-popup-open]) {
+    .notes-tree-row:not(:hover, :focus-within, [data-menu-target]) .notes-folder-menu:not([data-popup-open]) {
       opacity: 0;
     }
 
-    .notes-tree-row[data-menu]:is(:hover, :focus-within, :has([data-popup-open])) .notes-count {
+    .notes-tree-row[data-menu]:is(:hover, :focus-within, [data-menu-target], :has([data-popup-open])) .notes-count {
       visibility: hidden;
     }
   }
@@ -218,6 +218,19 @@
   .notes-folder-disclosure {
     @apply grid size-6 shrink-0 place-items-center rounded;
     color: var(--text-muted);
+  }
+
+  .notes-folder-spacer {
+    @apply inline-block size-6 shrink-0;
+  }
+
+  .notes-tree-context {
+    display: contents;
+  }
+
+  .notes-tree-row[data-menu-target] {
+    outline: 2px solid var(--accent-text);
+    outline-offset: -2px;
   }
 
   .notes-folder-disclosure[aria-expanded="true"] svg {
@@ -307,6 +320,7 @@
     }
 
     .notes-folder-disclosure,
+    .notes-folder-spacer,
     .notes-folder-menu {
       inline-size: var(--control-size);
       block-size: var(--control-size);

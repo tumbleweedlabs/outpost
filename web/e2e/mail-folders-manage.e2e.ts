@@ -19,7 +19,7 @@ function sidebar(page: Page) {
   return {
     nav,
     folder: (name: string) => nav.getByRole('button', { name: new RegExp(`^${name}\\b`) }),
-    // Opens a folder's actions menu and returns it.
+    // Opens a folder's ⋯ actions menu and returns it.
     actions: async (name: string) => {
       await nav
         .getByRole('button', {
@@ -27,7 +27,17 @@ function sidebar(page: Page) {
           exact: true,
         })
         .click();
-      const menu = nav.getByRole('group', {
+      const menu = page.getByRole('menu', {
+        name: `Folder actions for ${name}`,
+        exact: true,
+      });
+      await expect(menu).toBeVisible();
+      return menu;
+    },
+    // Right-clicks a folder and returns its context menu.
+    contextActions: async (name: string) => {
+      await nav.getByRole('button', { name: new RegExp(`^${name}\\b`) }).click({ button: 'right' });
+      const menu = page.getByRole('menu', {
         name: `Folder actions for ${name}`,
         exact: true,
       });
@@ -92,8 +102,9 @@ test('creates, renames and deletes folders from the sidebar', async ({ page, con
   await expect(dialog).toHaveCount(0);
 
   // A folder inside it, from the folder's own menu.
-  await (await side.actions('Receipts')).getByRole('button', { name: 'New folder inside' }).click();
+  await (await side.actions('Receipts')).getByRole('menuitem', { name: 'New folder inside' }).click();
   await expect(dialog.getByRole('heading', { name: 'New folder in “Receipts”' })).toBeVisible();
+  await expect(name).toBeFocused();
   await name.fill('2026');
   await dialog.getByRole('button', { name: 'Create' }).click();
   await expect(dialog).toHaveCount(0);
@@ -101,8 +112,9 @@ test('creates, renames and deletes folders from the sidebar', async ({ page, con
   await expect(side.folder('2026')).toBeVisible();
 
   // Rename keeps the folder inside it.
-  await (await side.actions('Receipts')).getByRole('button', { name: 'Rename' }).click();
+  await (await side.actions('Receipts')).getByRole('menuitem', { name: 'Rename' }).click();
   await expect(name).toHaveValue('Receipts');
+  await expect(name).toBeFocused();
   await name.fill('Bills');
   await dialog.getByRole('button', { name: 'Rename' }).click();
   await expect(dialog).toHaveCount(0);
@@ -111,22 +123,22 @@ test('creates, renames and deletes folders from the sidebar', async ({ page, con
   await expect(side.folder('2026')).toBeVisible();
 
   // Delete refuses a folder with folders inside it, then takes the empty ones.
-  await (await side.actions('Bills')).getByRole('button', { name: 'Delete' }).click();
+  await (await side.actions('Bills')).getByRole('menuitem', { name: 'Delete' }).click();
   await expect(dialog).toHaveAttribute('role', 'alertdialog');
   await expect(dialog.getByRole('button', { name: 'Cancel' })).toBeFocused();
   await dialog.getByRole('button', { name: 'Delete folder' }).click();
   await expect(dialog.getByRole('alert')).toHaveText('This folder has folders inside it. Delete or move those first.');
   await dialog.getByRole('button', { name: 'Cancel' }).click();
-  await (await side.actions('2026')).getByRole('button', { name: 'Delete' }).click();
+  await (await side.actions('2026')).getByRole('menuitem', { name: 'Delete' }).click();
   await dialog.getByRole('button', { name: 'Delete folder' }).click();
   await expect(dialog).toHaveCount(0);
   await expect(side.folder('2026')).toHaveCount(0);
-  await (await side.actions('Bills')).getByRole('button', { name: 'Delete' }).click();
+  await (await side.actions('Bills')).getByRole('menuitem', { name: 'Delete' }).click();
   await dialog.getByRole('button', { name: 'Delete folder' }).click();
   await expect(side.folder('Bills')).toHaveCount(0);
 
   // A folder that holds mail explains instead of offering Delete.
-  await (await side.actions('Projects')).getByRole('button', { name: 'Delete' }).click();
+  await (await side.actions('Projects')).getByRole('menuitem', { name: 'Delete' }).click();
   await expect(dialog).toContainText('This folder has 1 message.');
   await expect(dialog.getByRole('button', { name: 'Delete folder' })).toHaveCount(0);
   await dialog.getByRole('button', { name: 'Close' }).click();
@@ -135,9 +147,9 @@ test('creates, renames and deletes folders from the sidebar', async ({ page, con
   // Inbox and the special-use folders can only have folders made inside them.
   for (const special of ['Inbox', 'Sent', 'Trash']) {
     const menu = await side.actions(special);
-    await expect(menu.getByRole('button', { name: 'New folder inside' })).toBeVisible();
-    await expect(menu.getByRole('button', { name: 'Rename' })).toHaveCount(0);
-    await expect(menu.getByRole('button', { name: 'Delete' })).toHaveCount(0);
+    await expect(menu.getByRole('menuitem', { name: 'New folder inside' })).toBeVisible();
+    await expect(menu.getByRole('menuitem', { name: 'Rename' })).toHaveCount(0);
+    await expect(menu.getByRole('menuitem', { name: 'Delete' })).toHaveCount(0);
     await page.keyboard.press('Escape');
     await expect(menu).toBeHidden();
   }
@@ -222,12 +234,12 @@ test('moves messages by dragging them onto a folder, with the V picker and from 
   await row('Alder report').click();
   await row('Beech notes').click({ modifiers: ['ControlOrMeta'] });
   // The folder they are in does not offer to take them back.
-  await expect((await side.actions('Projects')).getByRole('button', { name: /selected here/ })).toHaveCount(0);
+  await expect((await side.actions('Projects')).getByRole('menuitem', { name: /selected here/ })).toHaveCount(0);
   await page.keyboard.press('Escape');
   await side.nav.getByRole('button', { name: 'Folder actions for Receipts', exact: true }).focus();
   await page.keyboard.press('Enter');
-  const menu = side.nav.getByRole('group', { name: 'Folder actions for Receipts', exact: true });
-  const moveHere = menu.getByRole('button', { name: 'Move 2 selected here' });
+  const menu = page.getByRole('menu', { name: 'Folder actions for Receipts', exact: true });
+  const moveHere = menu.getByRole('menuitem', { name: 'Move 2 selected here' });
   await expect(moveHere).toBeVisible();
   await moveHere.focus();
   await page.keyboard.press('Enter');
@@ -302,4 +314,198 @@ test('the Move picker offers only real targets, puts the last folder used first,
   await side.folder('Taxes').click();
   await expect(row('Beech notes')).toBeVisible();
   await expect(rows).toHaveCount(1);
+});
+
+test('places folder chevrons on the left aligned with the account chevron and toggles branches on double-click', async ({
+  page,
+  context,
+  origin,
+  fakeMail,
+}) => {
+  await post(context, origin, '/auth/setup', admin);
+  await setPreferences(context, origin, { mail_conversation_grouping: false });
+  await fakeMail.createMailbox('INBOX/VIP');
+  await fakeMail.createMailbox('Projects');
+  await fakeMail.createMailbox('Projects/2026');
+  await fakeMail.createMailbox('Projects/2026/Q1');
+  await fakeMail.deliverMessage({ mailbox: 'INBOX', subject: 'Welcome inbox', body: 'Hello.' });
+  await fakeMail.deliverMessage({ mailbox: 'Projects', subject: 'Project overview', body: 'Overview.' });
+  await fakeMail.deliverMessage({ mailbox: 'Projects/2026', subject: 'Annual roadmap', body: 'Plan.' });
+  await connectLocalBridgeMailAccount(context, origin, fakeMail, { name: 'Personal' });
+
+  await page.goto('/mail');
+  const side = sidebar(page);
+  const listPane = page.getByTestId('mail-list-pane');
+  const accountToggle = side.nav.locator('.mail-account-toggle');
+  const inboxBtn = side.folder('Inbox');
+  const sentBtn = side.folder('Sent');
+  const projectsBtn = side.folder('Projects');
+  const expandInbox = side.nav.getByRole('button', { name: 'Expand Inbox', exact: true });
+  const expandProjects = side.nav.getByRole('button', { name: 'Expand Projects', exact: true });
+
+  await expect(expandInbox).toBeVisible();
+  await expect(expandProjects).toBeVisible();
+  // Folders without subfolders show no chevron button.
+  await expect(side.nav.getByRole('button', { name: /^(Expand|Collapse) Sent$/ })).toHaveCount(0);
+  await expect(side.nav.getByRole('button', { name: /^(Expand|Collapse) Trash$/ })).toHaveCount(0);
+
+  // Inbox and top-level folder chevrons sit on the left of their rows, aligned with the account chevron.
+  const accountChevronBox = await accountToggle.locator('svg').first().boundingBox();
+  const inboxChevronBox = await expandInbox.locator('svg').boundingBox();
+  const projectsChevronBox = await expandProjects.locator('svg').boundingBox();
+  const inboxBtnBox = await inboxBtn.boundingBox();
+  const sentBtnBox = await sentBtn.boundingBox();
+  const projectsBtnBox = await projectsBtn.boundingBox();
+  expect(accountChevronBox).not.toBeNull();
+  expect(inboxChevronBox).not.toBeNull();
+  expect(projectsChevronBox).not.toBeNull();
+  expect(inboxBtnBox).not.toBeNull();
+  expect(sentBtnBox).not.toBeNull();
+  expect(projectsBtnBox).not.toBeNull();
+
+  expect(inboxChevronBox!.x).toBeLessThan(inboxBtnBox!.x);
+  expect(projectsChevronBox!.x).toBeLessThan(projectsBtnBox!.x);
+  expect(Math.abs(inboxChevronBox!.x - accountChevronBox!.x)).toBeLessThanOrEqual(2);
+  expect(Math.abs(projectsChevronBox!.x - accountChevronBox!.x)).toBeLessThanOrEqual(2);
+  // Leaf folders keep a matching spacer so folder buttons stay aligned.
+  expect(Math.abs(sentBtnBox!.x - inboxBtnBox!.x)).toBeLessThanOrEqual(1);
+  expect(Math.abs(projectsBtnBox!.x - inboxBtnBox!.x)).toBeLessThanOrEqual(1);
+
+  // Single-clicking Projects opens it without expanding its subfolders.
+  await projectsBtn.click();
+  await expect(listPane.getByRole('button', { name: /Project overview/ })).toBeVisible();
+  await expect(expandProjects).toHaveAttribute('aria-expanded', 'false');
+  await expect(side.folder('2026')).toBeHidden();
+
+  // Double-clicking Projects expands it while keeping it open.
+  await projectsBtn.dblclick();
+  const collapseProjects = side.nav.getByRole('button', { name: 'Collapse Projects', exact: true });
+  await expect(collapseProjects).toHaveAttribute('aria-expanded', 'true');
+  const child2026 = side.folder('2026');
+  await expect(child2026).toBeVisible();
+  await expect(listPane.getByRole('button', { name: /Project overview/ })).toBeVisible();
+
+  // Nested subfolder chevron is also on the left of its row and indented beneath its parent.
+  const expand2026 = side.nav.getByRole('button', { name: 'Expand 2026', exact: true });
+  await expect(expand2026).toBeVisible();
+  const childChevronBox = await expand2026.locator('svg').boundingBox();
+  const childBtnBox = await child2026.boundingBox();
+  expect(childChevronBox).not.toBeNull();
+  expect(childBtnBox).not.toBeNull();
+  expect(childChevronBox!.x).toBeLessThan(childBtnBox!.x);
+  expect(childChevronBox!.x).toBeGreaterThan(projectsChevronBox!.x);
+
+  // Modifier + double-click does not toggle the branch.
+  await projectsBtn.dblclick({ modifiers: ['Shift'] });
+  await expect(collapseProjects).toHaveAttribute('aria-expanded', 'true');
+  await expect(child2026).toBeVisible();
+
+  // Clicking into a child folder then double-clicking its expanded parent collapses the parent cleanly.
+  await child2026.click();
+  await expect(listPane.getByRole('button', { name: /Annual roadmap/ })).toBeVisible();
+  await projectsBtn.dblclick();
+  await expect(expandProjects).toHaveAttribute('aria-expanded', 'false');
+  await expect(child2026).toBeHidden();
+  await expect(listPane.getByRole('button', { name: /Project overview/ })).toBeVisible();
+
+  // Double-clicking Inbox expands and collapses its subfolder too.
+  await inboxBtn.dblclick();
+  await expect(side.nav.getByRole('button', { name: 'Collapse Inbox', exact: true })).toHaveAttribute('aria-expanded', 'true');
+  await expect(side.folder('VIP')).toBeVisible();
+  await inboxBtn.dblclick();
+  await expect(expandInbox).toHaveAttribute('aria-expanded', 'false');
+  await expect(side.folder('VIP')).toBeHidden();
+});
+
+test('opens the shared folder actions on right-click with protected guards and Shift+right-click escape hatch', async ({
+  page,
+  context,
+  origin,
+  fakeMail,
+}) => {
+  await post(context, origin, '/auth/setup', admin);
+  await setPreferences(context, origin, {
+    mail_mark_read_delay: 'manual',
+    mail_conversation_grouping: false,
+  });
+  await fakeMail.createMailbox('Projects');
+  await fakeMail.createMailbox('Receipts');
+  await seedInbox(fakeMail, ['Oak memo', 'Pine memo']);
+  await connectLocalBridgeMailAccount(context, origin, fakeMail, { name: 'Personal' });
+
+  await page.goto('/mail');
+  const side = sidebar(page);
+  const listPane = page.getByTestId('mail-list-pane');
+  const rows = listPane.locator('.mail-message-row');
+  await expect(rows).toHaveCount(2);
+
+  const projectsBtn = side.folder('Projects');
+  const projectsRow = page.getByTestId('mail-sidebar').locator('.mail-folder-row', { hasText: 'Projects' });
+  await expect(projectsBtn).toBeVisible();
+
+  // Shift+right-click lets the browser's native context menu through without opening Outpost's menu.
+  await projectsBtn.click({ button: 'right', modifiers: ['Shift'] });
+  await expect(page.getByRole('menu', { name: 'Folder actions for Projects', exact: true })).toHaveCount(0);
+  expect(
+    await projectsBtn.evaluate((el) =>
+      el.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, shiftKey: true })),
+    ),
+  ).toBe(true);
+
+  // Right-clicking a custom folder shows the exact same actions as its ⋯ menu, marks the row, and restores focus on Escape.
+  const dotMenu = await side.actions('Projects');
+  const dotLabels = await dotMenu.getByRole('menuitem').allTextContents();
+  await page.keyboard.press('Escape');
+  await expect(dotMenu).toBeHidden();
+
+  const ctxMenu = await side.contextActions('Projects');
+  await expect(projectsRow).toHaveAttribute('data-menu-target', '');
+  expect(await ctxMenu.getByRole('menuitem').allTextContents()).toEqual(dotLabels);
+  expect(dotLabels).toEqual(['New folder inside', 'Rename', 'Delete']);
+  await page.keyboard.press('Escape');
+  await expect(ctxMenu).toBeHidden();
+  await expect(projectsRow).not.toHaveAttribute('data-menu-target');
+  await expect(projectsBtn).toBeFocused();
+
+  // Protected folders offer only New folder inside via right-click (matching ⋯).
+  for (const special of ['Inbox', 'Sent', 'Trash']) {
+    const menu = await side.contextActions(special);
+    await expect(menu.getByRole('menuitem')).toHaveText(['New folder inside']);
+    await page.keyboard.press('Escape');
+    await expect(menu).toBeHidden();
+  }
+
+  // Creating a subfolder and renaming a folder work directly from the right-click menu.
+  const dialog = page.getByTestId('mail-folder-dialog');
+  const name = dialog.getByRole('textbox', { name: 'Folder name' });
+
+  await (await side.contextActions('Projects')).getByRole('menuitem', { name: 'New folder inside' }).click();
+  await expect(dialog.getByRole('heading', { name: 'New folder in “Projects”' })).toBeVisible();
+  await expect(name).toBeFocused();
+  await name.fill('Specs');
+  await dialog.getByRole('button', { name: 'Create' }).click();
+  await expect(dialog).toHaveCount(0);
+  await projectsBtn.dblclick();
+  await expect(side.folder('Specs')).toBeVisible();
+
+  await (await side.contextActions('Specs')).getByRole('menuitem', { name: 'Rename' }).click();
+  await expect(name).toHaveValue('Specs');
+  await expect(name).toBeFocused();
+  await name.fill('Designs');
+  await dialog.getByRole('button', { name: 'Rename' }).click();
+  await expect(dialog).toHaveCount(0);
+  await expect(side.folder('Designs')).toBeVisible();
+  await expect(side.folder('Specs')).toHaveCount(0);
+
+  // Right-clicking another folder while messages are selected offers Move N selected here.
+  await side.folder('Inbox').click();
+  await expect(rows).toHaveCount(2);
+  await listPane.locator('.mail-message-row', { hasText: 'Oak memo' }).click();
+  await listPane.locator('.mail-message-row', { hasText: 'Pine memo' }).click({ modifiers: ['ControlOrMeta'] });
+  const receiptsMenu = await side.contextActions('Receipts');
+  await receiptsMenu.getByRole('menuitem', { name: 'Move 2 selected here' }).click();
+  await expect(receiptsMenu).toBeHidden();
+  await expect(rows).toHaveCount(0);
+  await side.folder('Receipts').click();
+  await expect(rows).toHaveCount(2);
 });
