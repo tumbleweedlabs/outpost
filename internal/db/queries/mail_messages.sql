@@ -204,7 +204,8 @@ INSERT INTO mail_messages (
     sent_at, received_at, size_bytes, flags_json,
     is_read, is_flagged, is_answered, is_draft, has_attachments,
     body_structure_json, attachments_json, snippet, text_body, has_html,
-    raw_blob_sha256, body_fetched, version, created_at, updated_at, sort_at
+    raw_blob_sha256, body_fetched, auth_dmarc_pass, auth_bimi_selector,
+    version, created_at, updated_at, sort_at
 ) VALUES (
     sqlc.arg(id), sqlc.arg(workspace_id), sqlc.arg(mail_account_id), sqlc.arg(folder_id),
     sqlc.arg(uidvalidity), sqlc.arg(uid), sqlc.arg(thread_id),
@@ -214,7 +215,8 @@ INSERT INTO mail_messages (
     sqlc.arg(sent_at), sqlc.arg(received_at), sqlc.arg(size_bytes), sqlc.arg(flags_json),
     sqlc.arg(is_read), sqlc.arg(is_flagged), sqlc.arg(is_answered), sqlc.arg(is_draft), sqlc.arg(has_attachments),
     sqlc.arg(body_structure_json), sqlc.arg(attachments_json), sqlc.arg(snippet), sqlc.arg(text_body), sqlc.arg(has_html),
-    sqlc.arg(raw_blob_sha256), sqlc.arg(body_fetched), 1, sqlc.arg(created_at), sqlc.arg(updated_at), sqlc.arg(received_at)
+    sqlc.arg(raw_blob_sha256), sqlc.arg(body_fetched), sqlc.arg(auth_dmarc_pass), sqlc.arg(auth_bimi_selector),
+    1, sqlc.arg(created_at), sqlc.arg(updated_at), sqlc.arg(received_at)
 )
 ON CONFLICT(folder_id, uidvalidity, uid) DO UPDATE SET
     message_id_header = excluded.message_id_header,
@@ -247,6 +249,8 @@ ON CONFLICT(folder_id, uidvalidity, uid) DO UPDATE SET
     has_html = CASE WHEN excluded.body_fetched = 1 OR mail_messages.body_fetched = 0 THEN excluded.has_html ELSE mail_messages.has_html END,
     raw_blob_sha256 = CASE WHEN excluded.body_fetched = 1 OR mail_messages.body_fetched = 0 THEN excluded.raw_blob_sha256 ELSE mail_messages.raw_blob_sha256 END,
     body_fetched = max(excluded.body_fetched, mail_messages.body_fetched),
+    auth_dmarc_pass = excluded.auth_dmarc_pass,
+    auth_bimi_selector = excluded.auth_bimi_selector,
     version = version + 1,
     updated_at = excluded.updated_at
 RETURNING *;

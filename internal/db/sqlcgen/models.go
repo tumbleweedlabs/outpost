@@ -768,6 +768,8 @@ type MailMessage struct {
 	SortAt            string `json:"sort_at"`
 	PreMoveModseq     int64  `json:"pre_move_modseq"`
 	MoveModseqJson    string `json:"move_modseq_json"`
+	AuthDmarcPass     int64  `json:"auth_dmarc_pass"`
+	AuthBimiSelector  string `json:"auth_bimi_selector"`
 }
 
 type MailMessageRef struct {
@@ -893,13 +895,14 @@ type NoteLinkSource struct {
 }
 
 type NoteMetadatum struct {
-	WorkspaceID    string `json:"workspace_id"`
-	ItemID         string `json:"item_id"`
-	ContentVersion string `json:"content_version"`
-	Title          string `json:"title"`
-	Headings       string `json:"headings"`
-	Tags           string `json:"tags"`
-	Aliases        string `json:"aliases"`
+	WorkspaceID     string         `json:"workspace_id"`
+	ItemID          string         `json:"item_id"`
+	ContentVersion  string         `json:"content_version"`
+	Title           string         `json:"title"`
+	Headings        string         `json:"headings"`
+	Tags            string         `json:"tags"`
+	Aliases         string         `json:"aliases"`
+	PreviewMarkdown sql.NullString `json:"preview_markdown"`
 }
 
 type NotePin struct {

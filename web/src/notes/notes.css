@@ -591,6 +591,7 @@
 
   .notes-list-groups[data-layout="comfortable"] .notes-list-meta {
     display: grid;
+    grid-template-columns: minmax(0, 1fr);
     gap: 0.125rem;
   }
 
@@ -599,6 +600,7 @@
     -webkit-box-orient: vertical;
     -webkit-line-clamp: 2;
     white-space: normal;
+    overflow-wrap: anywhere;
     overflow: hidden;
   }
 
