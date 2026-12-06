@@ -145,32 +145,36 @@ type createTaskInput struct {
 		ColumnID    string          `json:"column_id,omitempty" maxLength:"64" doc:"Target Column ID (col_...); defaults to Inbox."`
 		ParentID    string          `json:"parent_id,omitempty" maxLength:"64" doc:"Optional parent task ID to create a 1-level Subtask."`
 		Priority    string          `json:"priority,omitempty" enum:"none,low,medium,high" doc:"Task priority (default none)."`
-		DueDate     *string         `json:"due_date,omitempty" maxLength:"10" doc:"Due date (YYYY-MM-DD)."`
-		DueTime     *string         `json:"due_time,omitempty" maxLength:"5" doc:"Optional floating local time (HH:MM); requires due_date."`
-		StartDate   *string         `json:"start_date,omitempty" maxLength:"10" doc:"Optional 'Show on Board from' date (YYYY-MM-DD)."`
-		Links       []TaskLinkInput `json:"links,omitempty" maxItems:"100" doc:"Optional structured cross-Pillar links to attach to the new Task."`
-		Position    string          `json:"position,omitempty" enum:"top,bottom" doc:"Insert placement in the target Column (default top, or bottom for Subtasks)."`
-		BeforeID    string          `json:"before_id,omitempty" maxLength:"64" doc:"Optional sibling task ID to insert immediately before."`
-		AfterID     string          `json:"after_id,omitempty" maxLength:"64" doc:"Optional sibling task ID to insert immediately after."`
+		DueDate     *string              `json:"due_date,omitempty" maxLength:"10" doc:"Due date (YYYY-MM-DD)."`
+		DueTime     *string              `json:"due_time,omitempty" maxLength:"5" doc:"Optional floating local time (HH:MM); requires due_date."`
+		StartDate   *string              `json:"start_date,omitempty" maxLength:"10" doc:"Optional 'Show on Board from' date (YYYY-MM-DD)."`
+		Recurrence  *TaskRecurrenceInput `json:"recurrence,omitempty" doc:"Optional schedule-based repeat rule; requires due_date."`
+		Links       []TaskLinkInput      `json:"links,omitempty" maxItems:"100" doc:"Optional structured cross-Pillar links to attach to the new Task."`
+		Position    string               `json:"position,omitempty" enum:"top,bottom" doc:"Insert placement in the target Column (default top, or bottom for Subtasks)."`
+		BeforeID    string               `json:"before_id,omitempty" maxLength:"64" doc:"Optional sibling task ID to insert immediately before."`
+		AfterID     string               `json:"after_id,omitempty" maxLength:"64" doc:"Optional sibling task ID to insert immediately after."`
 	}
 }
 
 type taskPathInput struct {
-	ID string `path:"id" doc:"Task ID (tsk_...) or T- reference (e.g. T-12, T-012, t-12)."`
+	ID       string `path:"id" doc:"Task ID (tsk_...) or T- reference (e.g. T-12, T-012, t-12)."`
+	Timezone string `query:"timezone" maxLength:"64" required:"false" doc:"Optional browser IANA timezone fallback when calendar_timezone is unset."`
 }
 
 type updateTaskInput struct {
-	ID      string `path:"id" doc:"Task ID (tsk_...) or T- reference."`
-	IfMatch string `header:"If-Match" required:"false" doc:"Required current ETag of the task."`
-	Body    struct {
-		Title       *string         `json:"title,omitempty" maxLength:"500"`
-		Description *string         `json:"description,omitempty" maxLength:"100000"`
-		Priority    *string         `json:"priority,omitempty" enum:"none,low,medium,high"`
-		ColumnID    *string         `json:"column_id,omitempty" maxLength:"64"`
-		DueDate     *string         `json:"due_date,omitempty" maxLength:"10" doc:"YYYY-MM-DD, or empty string to clear."`
-		DueTime     *string         `json:"due_time,omitempty" maxLength:"5" doc:"HH:MM, or empty string to clear."`
-		StartDate   *string         `json:"start_date,omitempty" maxLength:"10" doc:"YYYY-MM-DD, or empty string to clear."`
-		Links       []TaskLinkInput `json:"links,omitempty" maxItems:"100" doc:"Whole-list replacement of structured cross-Pillar links; omit to leave unchanged, pass an empty array to clear."`
+	ID       string `path:"id" doc:"Task ID (tsk_...) or T- reference."`
+	Timezone string `query:"timezone" maxLength:"64" required:"false" doc:"Optional browser IANA timezone fallback when calendar_timezone is unset."`
+	IfMatch  string `header:"If-Match" required:"false" doc:"Required current ETag of the task."`
+	Body     struct {
+		Title       *string              `json:"title,omitempty" maxLength:"500"`
+		Description *string              `json:"description,omitempty" maxLength:"100000"`
+		Priority    *string              `json:"priority,omitempty" enum:"none,low,medium,high"`
+		ColumnID    *string              `json:"column_id,omitempty" maxLength:"64"`
+		DueDate     *string              `json:"due_date,omitempty" maxLength:"10" doc:"YYYY-MM-DD, or empty string to clear."`
+		DueTime     *string              `json:"due_time,omitempty" maxLength:"5" doc:"HH:MM, or empty string to clear."`
+		StartDate   *string              `json:"start_date,omitempty" maxLength:"10" doc:"YYYY-MM-DD, or empty string to clear."`
+		Recurrence  *TaskRecurrenceInput `json:"recurrence,omitempty" doc:"Set or update schedule-based repeat rule, or pass frequency='none' to stop repeating."`
+		Links       []TaskLinkInput      `json:"links,omitempty" maxItems:"100" doc:"Whole-list replacement of structured cross-Pillar links; omit to leave unchanged, pass an empty array to clear."`
 	}
 }
 
@@ -205,12 +209,14 @@ type deleteTaskInput struct {
 
 type taskActionInput struct {
 	ID             string `path:"id" doc:"Task ID (tsk_...) or T- reference."`
+	Timezone       string `query:"timezone" maxLength:"64" required:"false" doc:"Optional browser IANA timezone fallback when calendar_timezone is unset."`
 	IfMatch        string `header:"If-Match" required:"false" doc:"Optional current ETag of the task."`
 	IdempotencyKey string `header:"Idempotency-Key" required:"false" doc:"Optional UUID retry key retained for 24 hours."`
 }
 
 type uncompleteTaskInput struct {
 	ID             string `path:"id" doc:"Task ID (tsk_...) or T- reference."`
+	Timezone       string `query:"timezone" maxLength:"64" required:"false" doc:"Optional browser IANA timezone fallback when calendar_timezone is unset."`
 	IfMatch        string `header:"If-Match" required:"false" doc:"Optional current ETag of the task."`
 	IdempotencyKey string `header:"Idempotency-Key" required:"false" doc:"Optional UUID retry key retained for 24 hours."`
 	Body           *struct {
@@ -220,6 +226,7 @@ type uncompleteTaskInput struct {
 
 type snoozeTaskInput struct {
 	ID             string `path:"id" doc:"Task ID (tsk_...) or T- reference."`
+	Timezone       string `query:"timezone" maxLength:"64" required:"false" doc:"Optional browser IANA timezone fallback when calendar_timezone is unset."`
 	IfMatch        string `header:"If-Match" required:"false" doc:"Optional current ETag of the task."`
 	IdempotencyKey string `header:"Idempotency-Key" required:"false" doc:"Optional UUID retry key retained for 24 hours."`
 	Body           struct {
@@ -230,6 +237,7 @@ type snoozeTaskInput struct {
 
 type moveTaskInput struct {
 	ID             string `path:"id" doc:"Task ID (tsk_...) or T- reference."`
+	Timezone       string `query:"timezone" maxLength:"64" required:"false" doc:"Optional browser IANA timezone fallback when calendar_timezone is unset."`
 	IfMatch        string `header:"If-Match" required:"false" doc:"Optional current ETag of the task."`
 	IdempotencyKey string `header:"Idempotency-Key" required:"false" doc:"Optional UUID retry key retained for 24 hours."`
 	Body           struct {
@@ -241,6 +249,7 @@ type moveTaskInput struct {
 }
 
 type bulkTasksInput struct {
+	Timezone       string `query:"timezone" maxLength:"64" required:"false" doc:"Optional browser IANA timezone fallback when calendar_timezone is unset."`
 	IdempotencyKey string `header:"Idempotency-Key" required:"false" doc:"Optional UUID retry key retained for 24 hours."`
 	Body           struct {
 		TaskIDs  []string `json:"task_ids" minItems:"1" maxItems:"100" doc:"Task IDs (tsk_...) or T- references to update (1 to 100)."`
@@ -589,6 +598,7 @@ func RegisterRoutes(deps RouteDeps) {
 			DueDate:     in.Body.DueDate,
 			DueTime:     in.Body.DueTime,
 			StartDate:   in.Body.StartDate,
+			Recurrence:  in.Body.Recurrence,
 			Links:       in.Body.Links,
 			Placement:   in.Body.Position,
 			BeforeID:    in.Body.BeforeID,
@@ -628,6 +638,7 @@ func RegisterRoutes(deps RouteDeps) {
 			Priority: in.Body.Priority,
 			DueDate:  in.Body.DueDate,
 			DueTime:  in.Body.DueTime,
+			Timezone: in.Timezone,
 		})
 		if err != nil {
 			return nil, mapTasksError(ctx, deps.Logger, err)
@@ -674,7 +685,7 @@ func RegisterRoutes(deps RouteDeps) {
 		if err != nil {
 			return nil, err
 		}
-		task, err := svc.GetTask(ctx, principal.WorkspaceID, in.ID)
+		task, err := svc.GetTaskInTimezone(ctx, principal.WorkspaceID, in.ID, in.Timezone)
 		if err != nil {
 			return nil, mapTasksError(ctx, deps.Logger, err)
 		}
@@ -703,7 +714,9 @@ func RegisterRoutes(deps RouteDeps) {
 			DueDate:     in.Body.DueDate,
 			DueTime:     in.Body.DueTime,
 			StartDate:   in.Body.StartDate,
+			Recurrence:  in.Body.Recurrence,
 			Links:       linksInputParam(in.Body.Links),
+			Timezone:    in.Timezone,
 			IfMatch:     in.IfMatch,
 		})
 		if err != nil {
@@ -750,7 +763,7 @@ func RegisterRoutes(deps RouteDeps) {
 		if err != nil {
 			return nil, err
 		}
-		res, err := svc.CompleteTaskTx(ctx, q, principal.WorkspaceID, in.ID, in.IfMatch)
+		res, err := svc.CompleteTaskTx(ctx, q, principal.WorkspaceID, in.ID, in.IfMatch, in.Timezone)
 		if err != nil {
 			return nil, mapTasksError(ctx, deps.Logger, err)
 		}
@@ -783,6 +796,7 @@ func RegisterRoutes(deps RouteDeps) {
 		}
 		task, err := svc.UncompleteTaskTx(ctx, q, principal.WorkspaceID, in.ID, UncompleteTaskParams{
 			RestoreSubtaskIDs: restoreIDs,
+			Timezone:          in.Timezone,
 			IfMatch:           in.IfMatch,
 		})
 		if err != nil {
@@ -816,6 +830,7 @@ func RegisterRoutes(deps RouteDeps) {
 			BeforeID: in.Body.BeforeID,
 			AfterID:  in.Body.AfterID,
 			ParentID: in.Body.ParentID,
+			Timezone: in.Timezone,
 			IfMatch:  in.IfMatch,
 		})
 		if err != nil {
@@ -845,10 +860,38 @@ func RegisterRoutes(deps RouteDeps) {
 			return nil, err
 		}
 		task, err := svc.SnoozeTaskTx(ctx, q, principal.WorkspaceID, in.ID, SnoozeTaskParams{
-			DueDate: in.Body.DueDate,
-			DueTime: in.Body.DueTime,
-			IfMatch: in.IfMatch,
+			DueDate:  in.Body.DueDate,
+			DueTime:  in.Body.DueTime,
+			Timezone: in.Timezone,
+			IfMatch:  in.IfMatch,
 		})
+		if err != nil {
+			return nil, mapTasksError(ctx, deps.Logger, err)
+		}
+		return &taskOutput{
+			ETag:         task.ETag,
+			CacheControl: privateNoStore,
+			Body:         task,
+		}, nil
+	})
+
+	stopRepeatingOp := tasksOperation(
+		"stopTaskRepeating",
+		http.MethodPost,
+		tasksBasePath+"/{id}/stop-repeating",
+		"Stop repeating a recurring Task and leave an ordinary Task",
+	)
+	stopRepeatingOp.Middlewares = huma.Middlewares{txMW}
+	huma.Register(deps.AuthedAPI, stopRepeatingOp, func(ctx context.Context, in *taskActionInput) (*taskOutput, error) {
+		svc, principal, err := requireTasksService(ctx, deps)
+		if err != nil {
+			return nil, err
+		}
+		q, err := httpx.CreationTx(ctx, deps.Logger)
+		if err != nil {
+			return nil, err
+		}
+		task, err := svc.StopRepeatingTaskTx(ctx, q, principal.WorkspaceID, in.ID, in.IfMatch, in.Timezone)
 		if err != nil {
 			return nil, mapTasksError(ctx, deps.Logger, err)
 		}

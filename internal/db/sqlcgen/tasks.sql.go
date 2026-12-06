@@ -25,21 +25,38 @@ func (q *Queries) AllocateTaskNumber(ctx context.Context, workspaceID string) (i
 }
 
 const countBoardTasksByColumn = `-- name: CountBoardTasksByColumn :many
-SELECT t.column_id, COUNT(*) AS task_count
+SELECT
+    CAST(
+        CASE
+            WHEN t.completed_at IS NOT NULL AND t.return_date IS NOT NULL AND t.return_date <= ?1 THEN
+                COALESCE(
+                    (SELECT pc.id FROM task_columns pc
+                     WHERE pc.workspace_id = t.workspace_id
+                       AND pc.id = t.previous_column_id
+                       AND pc.role <> 'done'),
+                    (SELECT ic.id FROM task_columns ic
+                     WHERE ic.workspace_id = t.workspace_id
+                       AND ic.role = 'inbox'),
+                    t.column_id
+                )
+            ELSE t.column_id
+        END
+    AS TEXT) AS column_id,
+    COUNT(*) AS task_count
 FROM tasks t
 JOIN task_columns c ON c.id = t.column_id AND c.workspace_id = t.workspace_id
-WHERE t.workspace_id = ?
+WHERE t.workspace_id = ?2
   AND t.parent_id IS NULL
   AND t.archived_at IS NULL
   AND t.deleted_at IS NULL
-  AND (t.completed_at IS NOT NULL OR t.start_date IS NULL OR t.start_date <= ?2)
-  AND (c.role = 'done' OR t.return_date IS NULL OR t.return_date <= ?2)
-GROUP BY t.column_id
+  AND (t.completed_at IS NOT NULL OR t.start_date IS NULL OR t.start_date <= ?1)
+  AND (c.role = 'done' OR t.return_date IS NULL OR t.return_date <= ?1)
+GROUP BY 1
 `
 
 type CountBoardTasksByColumnParams struct {
-	WorkspaceID string         `json:"workspace_id"`
 	Today       sql.NullString `json:"today"`
+	WorkspaceID string         `json:"workspace_id"`
 }
 
 type CountBoardTasksByColumnRow struct {
@@ -48,7 +65,7 @@ type CountBoardTasksByColumnRow struct {
 }
 
 func (q *Queries) CountBoardTasksByColumn(ctx context.Context, arg CountBoardTasksByColumnParams) ([]CountBoardTasksByColumnRow, error) {
-	rows, err := q.db.QueryContext(ctx, countBoardTasksByColumn, arg.WorkspaceID, arg.Today)
+	rows, err := q.db.QueryContext(ctx, countBoardTasksByColumn, arg.Today, arg.WorkspaceID)
 	if err != nil {
 		return nil, err
 	}
@@ -72,15 +89,28 @@ func (q *Queries) CountBoardTasksByColumn(ctx context.Context, arg CountBoardTas
 
 const countTasksToday = `-- name: CountTasksToday :one
 SELECT
-    CAST(COALESCE(SUM(CASE WHEN due_date < ?1 THEN 1 ELSE 0 END), 0) AS INTEGER) AS overdue_count,
-    CAST(COALESCE(SUM(CASE WHEN due_date = ?1 THEN 1 ELSE 0 END), 0) AS INTEGER) AS due_today_count
-FROM tasks
-WHERE workspace_id = ?2
-  AND (completed_at IS NULL OR (return_date IS NOT NULL AND return_date <= ?1))
-  AND archived_at IS NULL
-  AND deleted_at IS NULL
-  AND due_date IS NOT NULL
-  AND due_date <= ?1
+    CAST(COALESCE(SUM(CASE WHEN t.due_date < ?1 THEN 1 ELSE 0 END), 0) AS INTEGER) AS overdue_count,
+    CAST(COALESCE(SUM(CASE WHEN t.due_date = ?1 THEN 1 ELSE 0 END), 0) AS INTEGER) AS due_today_count
+FROM tasks t
+WHERE t.workspace_id = ?2
+  AND (
+    t.completed_at IS NULL
+    OR (t.return_date IS NOT NULL AND t.return_date <= ?1)
+    OR (
+      t.parent_id IS NOT NULL AND EXISTS (
+        SELECT 1 FROM tasks p
+        WHERE p.id = t.parent_id
+          AND p.workspace_id = t.workspace_id
+          AND p.completed_at IS NOT NULL
+          AND p.return_date IS NOT NULL
+          AND p.return_date <= ?1
+      )
+    )
+  )
+  AND t.archived_at IS NULL
+  AND t.deleted_at IS NULL
+  AND t.due_date IS NOT NULL
+  AND t.due_date <= ?1
 `
 
 type CountTasksTodayParams struct {
@@ -994,6 +1024,11 @@ SET column_id = ?,
     scheduled_due_date = ?,
     scheduled_due_time = ?,
     start_date = ?,
+    recurrence_freq = ?,
+    recurrence_interval = ?,
+    recurrence_weekdays = ?,
+    show_days_before_due = ?,
+    return_date = ?,
     completed_at = ?,
     version = version + 1,
     updated_at = ?
@@ -1002,21 +1037,26 @@ RETURNING id, workspace_id, task_number, parent_id, column_id, previous_column_i
 `
 
 type UpdateTaskParams struct {
-	ColumnID         string         `json:"column_id"`
-	PreviousColumnID sql.NullString `json:"previous_column_id"`
-	Position         string         `json:"position"`
-	Title            string         `json:"title"`
-	Description      string         `json:"description"`
-	Priority         string         `json:"priority"`
-	DueDate          sql.NullString `json:"due_date"`
-	DueTime          sql.NullString `json:"due_time"`
-	ScheduledDueDate sql.NullString `json:"scheduled_due_date"`
-	ScheduledDueTime sql.NullString `json:"scheduled_due_time"`
-	StartDate        sql.NullString `json:"start_date"`
-	CompletedAt      sql.NullString `json:"completed_at"`
-	UpdatedAt        string         `json:"updated_at"`
-	WorkspaceID      string         `json:"workspace_id"`
-	ID               string         `json:"id"`
+	ColumnID           string         `json:"column_id"`
+	PreviousColumnID   sql.NullString `json:"previous_column_id"`
+	Position           string         `json:"position"`
+	Title              string         `json:"title"`
+	Description        string         `json:"description"`
+	Priority           string         `json:"priority"`
+	DueDate            sql.NullString `json:"due_date"`
+	DueTime            sql.NullString `json:"due_time"`
+	ScheduledDueDate   sql.NullString `json:"scheduled_due_date"`
+	ScheduledDueTime   sql.NullString `json:"scheduled_due_time"`
+	StartDate          sql.NullString `json:"start_date"`
+	RecurrenceFreq     sql.NullString `json:"recurrence_freq"`
+	RecurrenceInterval int64          `json:"recurrence_interval"`
+	RecurrenceWeekdays string         `json:"recurrence_weekdays"`
+	ShowDaysBeforeDue  sql.NullInt64  `json:"show_days_before_due"`
+	ReturnDate         sql.NullString `json:"return_date"`
+	CompletedAt        sql.NullString `json:"completed_at"`
+	UpdatedAt          string         `json:"updated_at"`
+	WorkspaceID        string         `json:"workspace_id"`
+	ID                 string         `json:"id"`
 }
 
 func (q *Queries) UpdateTask(ctx context.Context, arg UpdateTaskParams) (Task, error) {
@@ -1032,6 +1072,11 @@ func (q *Queries) UpdateTask(ctx context.Context, arg UpdateTaskParams) (Task, e
 		arg.ScheduledDueDate,
 		arg.ScheduledDueTime,
 		arg.StartDate,
+		arg.RecurrenceFreq,
+		arg.RecurrenceInterval,
+		arg.RecurrenceWeekdays,
+		arg.ShowDaysBeforeDue,
+		arg.ReturnDate,
 		arg.CompletedAt,
 		arg.UpdatedAt,
 		arg.WorkspaceID,

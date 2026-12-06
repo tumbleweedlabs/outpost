@@ -348,13 +348,19 @@ export function TasksPage({
             }
             if (!nextDone) return;
             const cascaded = result.cascaded_subtask_ids ?? [];
+            const details: string[] = [];
+            if (result.return_date) {
+              details.push(`Back ${formatDueDate(result.return_date, today)}`);
+            }
+            if (cascaded.length > 0) {
+              details.push(
+                `Also checked off ${cascaded.length} ${cascaded.length === 1 ? 'subtask' : 'subtasks'}`,
+              );
+            }
             showToast({
               id: 'tasks-check-off',
               message: `Checked off ${task.ref}`,
-              detail:
-                cascaded.length > 0
-                  ? `Also checked off ${cascaded.length} ${cascaded.length === 1 ? 'subtask' : 'subtasks'}`
-                  : undefined,
+              detail: details.length > 0 ? details.join(' · ') : undefined,
               action: {
                 label: 'Undo',
                 run: () => {
@@ -395,7 +401,7 @@ export function TasksPage({
         },
       );
     },
-    [selection, toggleDone],
+    [selection, today, toggleDone],
   );
 
   const handleMoveTasks = useCallback(

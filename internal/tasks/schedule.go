@@ -15,9 +15,10 @@ import (
 
 // SnoozeTaskParams holds validated inputs for POST /api/v1/tasks/{id}/snooze.
 type SnoozeTaskParams struct {
-	DueDate string
-	DueTime *string // nil preserves existing due_time; empty string clears it
-	IfMatch string
+	DueDate  string
+	DueTime  *string // nil preserves existing due_time; empty string clears it
+	Timezone string
+	IfMatch  string
 }
 
 // EvaluateFloatingClockTime interprets a floating YYYY-MM-DD date and optional
@@ -145,6 +146,15 @@ func (s *Service) SnoozeTaskTx(ctx context.Context, q *sqlcgen.Queries, workspac
 		return TaskResource{}, err
 	}
 
+	today, _ := s.resolveToday(ctx, workspaceID, params.Timezone)
+	if IsReturnedRecurring(row, today) {
+		var matErr error
+		row, _, matErr = s.materializeReturnIfDueTx(ctx, q, workspaceID, row, today, true)
+		if matErr != nil {
+			return TaskResource{}, matErr
+		}
+	}
+
 	newDueDate := sql.NullString{String: dueDate, Valid: true}
 	newDueTime := row.DueTime
 	if hasExplicitTime {
@@ -174,7 +184,7 @@ func (s *Service) SnoozeTaskTx(ctx context.Context, q *sqlcgen.Queries, workspac
 		if err != nil {
 			return TaskResource{}, err
 		}
-		if err := s.attachTaskLinksTx(ctx, q, workspaceID, &res); err != nil {
+		if err := s.enrichTaskResourcesTx(ctx, q, workspaceID, &res); err != nil {
 			return TaskResource{}, err
 		}
 		return res, nil
@@ -197,7 +207,7 @@ func (s *Service) SnoozeTaskTx(ctx context.Context, q *sqlcgen.Queries, workspac
 	if err != nil {
 		return TaskResource{}, err
 	}
-	if err := s.attachTaskLinksTx(ctx, q, workspaceID, &out); err != nil {
+	if err := s.enrichTaskResourcesTx(ctx, q, workspaceID, &out); err != nil {
 		return TaskResource{}, err
 	}
 	if err := s.recordTaskChangeTx(ctx, q, workspaceID, updated.ID, updated.ParentID.String, out.ETag, wsync.OpUpsert); err != nil {
@@ -230,7 +240,7 @@ func (s *Service) ShowNowTaskTx(ctx context.Context, q *sqlcgen.Queries, workspa
 		if err != nil {
 			return TaskResource{}, err
 		}
-		if err := s.attachTaskLinksTx(ctx, q, workspaceID, &res); err != nil {
+		if err := s.enrichTaskResourcesTx(ctx, q, workspaceID, &res); err != nil {
 			return TaskResource{}, err
 		}
 		return res, nil
@@ -295,15 +305,21 @@ func (s *Service) ShowNowTaskTx(ctx context.Context, q *sqlcgen.Queries, workspa
 	if err != nil {
 		return TaskResource{}, err
 	}
-	if err := s.attachTaskLinksTx(ctx, q, workspaceID, &out); err != nil {
+	if err := s.enrichTaskResourcesTx(ctx, q, workspaceID, &out); err != nil {
 		return TaskResource{}, err
 	}
 	if err := s.recordTaskChangeTx(ctx, q, workspaceID, updated.ID, updated.ParentID.String, out.ETag, wsync.OpUpsert); err != nil {
 		return TaskResource{}, err
 	}
-	if !row.ParentID.Valid && columnID != row.ColumnID {
-		if err := s.syncSubtaskColumnsTx(ctx, q, workspaceID, row.ID, columnID, nowStr); err != nil {
-			return TaskResource{}, err
+	if !row.ParentID.Valid {
+		if wasWaitingReturn {
+			if err := s.resetSubtasksOnReturnTx(ctx, q, workspaceID, row.ID, columnID, nowStr); err != nil {
+				return TaskResource{}, err
+			}
+		} else if columnID != row.ColumnID {
+			if err := s.syncSubtaskColumnsTx(ctx, q, workspaceID, row.ID, columnID, nowStr); err != nil {
+				return TaskResource{}, err
+			}
 		}
 	}
 	return out, nil

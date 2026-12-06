@@ -2178,6 +2178,11 @@
             "format": "date-time",
             "type": "string"
           },
+          "completion_count": {
+            "description": "Number of completed occurrences recorded in completion history.",
+            "format": "int64",
+            "type": "integer"
+          },
           "created_at": {
             "format": "date-time",
             "type": "string"
@@ -2209,6 +2214,11 @@
           },
           "id": {
             "description": "Type-prefixed UUIDv7 task identifier (tsk_...).",
+            "type": "string"
+          },
+          "last_completed_at": {
+            "description": "UTC timestamp of the most recent recorded completion in history.",
+            "format": "date-time",
             "type": "string"
           },
           "links": {
@@ -2246,6 +2256,10 @@
               "high"
             ],
             "type": "string"
+          },
+          "recurrence": {
+            "$ref": "#/components/schemas/TaskRecurrence",
+            "description": "Schedule-based repeat rule when this task repeats."
           },
           "ref": {
             "description": "Permanent human-readable reference (T-01..T-99, then T-100+).",
@@ -3434,6 +3448,10 @@
               "high"
             ],
             "type": "string"
+          },
+          "recurrence": {
+            "$ref": "#/components/schemas/TaskRecurrenceInput",
+            "description": "Optional schedule-based repeat rule; requires due_date."
           },
           "start_date": {
             "description": "Optional 'Show on Board from' date (YYYY-MM-DD).",
@@ -14698,6 +14716,95 @@
         ],
         "type": "object"
       },
+      "TaskRecurrence": {
+        "additionalProperties": false,
+        "properties": {
+          "frequency": {
+            "description": "Repeat frequency (daily, weekly, monthly, yearly).",
+            "enum": [
+              "daily",
+              "weekly",
+              "monthly",
+              "yearly"
+            ],
+            "type": "string"
+          },
+          "interval": {
+            "description": "Repeat every N units (1..999).",
+            "format": "int64",
+            "maximum": 999,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "show_days_before_due": {
+            "description": "For monthly or yearly repeats, return this many days before the next due date instead of at the start of the week it is due.",
+            "format": "int64",
+            "maximum": 365,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "weekdays": {
+            "description": "Optional canonical weekdays for weekly repeats (MO, TU, WE, TH, FR, SA, SU).",
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "frequency",
+          "interval"
+        ],
+        "type": "object"
+      },
+      "TaskRecurrenceInput": {
+        "additionalProperties": false,
+        "properties": {
+          "frequency": {
+            "description": "Repeat frequency (daily, weekly, monthly, yearly), or none to stop repeating.",
+            "enum": [
+              "none",
+              "daily",
+              "weekly",
+              "monthly",
+              "yearly"
+            ],
+            "type": "string"
+          },
+          "interval": {
+            "description": "Repeat every N units (default 1, max 999).",
+            "format": "int64",
+            "maximum": 999,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "show_days_before_due": {
+            "description": "For monthly or yearly repeats, return this many days before the next due date.",
+            "format": "int64",
+            "maximum": 365,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "weekdays": {
+            "description": "Optional weekly weekdays (MO, TU, WE, TH, FR, SA, SU).",
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 7,
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "frequency"
+        ],
+        "type": "object"
+      },
       "TaskResource": {
         "additionalProperties": false,
         "properties": {
@@ -14714,6 +14821,11 @@
             "description": "UTC timestamp when checked off.",
             "format": "date-time",
             "type": "string"
+          },
+          "completion_count": {
+            "description": "Number of completed occurrences recorded in completion history.",
+            "format": "int64",
+            "type": "integer"
           },
           "created_at": {
             "format": "date-time",
@@ -14746,6 +14858,11 @@
           },
           "id": {
             "description": "Type-prefixed UUIDv7 task identifier (tsk_...).",
+            "type": "string"
+          },
+          "last_completed_at": {
+            "description": "UTC timestamp of the most recent recorded completion in history.",
+            "format": "date-time",
             "type": "string"
           },
           "links": {
@@ -14783,6 +14900,10 @@
               "high"
             ],
             "type": "string"
+          },
+          "recurrence": {
+            "$ref": "#/components/schemas/TaskRecurrence",
+            "description": "Schedule-based repeat rule when this task repeats."
           },
           "ref": {
             "description": "Permanent human-readable reference (T-01..T-99, then T-100+).",
@@ -15604,6 +15725,10 @@
               "high"
             ],
             "type": "string"
+          },
+          "recurrence": {
+            "$ref": "#/components/schemas/TaskRecurrenceInput",
+            "description": "Set or update schedule-based repeat rule, or pass frequency='none' to stop repeating."
           },
           "start_date": {
             "description": "YYYY-MM-DD, or empty string to clear.",
@@ -57826,6 +57951,17 @@
         "operationId": "bulkTasks",
         "parameters": [
           {
+            "description": "Optional browser IANA timezone fallback when calendar_timezone is unset.",
+            "explode": false,
+            "in": "query",
+            "name": "timezone",
+            "schema": {
+              "description": "Optional browser IANA timezone fallback when calendar_timezone is unset.",
+              "maxLength": 64,
+              "type": "string"
+            }
+          },
+          {
             "description": "Optional UUID retry key retained for 24 hours.",
             "in": "header",
             "name": "Idempotency-Key",
@@ -59601,6 +59737,17 @@
               "description": "Task ID (tsk_...) or T- reference (e.g. T-12, T-012, t-12).",
               "type": "string"
             }
+          },
+          {
+            "description": "Optional browser IANA timezone fallback when calendar_timezone is unset.",
+            "explode": false,
+            "in": "query",
+            "name": "timezone",
+            "schema": {
+              "description": "Optional browser IANA timezone fallback when calendar_timezone is unset.",
+              "maxLength": 64,
+              "type": "string"
+            }
           }
         ],
         "responses": {
@@ -59750,6 +59897,17 @@
             "required": true,
             "schema": {
               "description": "Task ID (tsk_...) or T- reference.",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Optional browser IANA timezone fallback when calendar_timezone is unset.",
+            "explode": false,
+            "in": "query",
+            "name": "timezone",
+            "schema": {
+              "description": "Optional browser IANA timezone fallback when calendar_timezone is unset.",
+              "maxLength": 64,
               "type": "string"
             }
           },
@@ -59926,6 +60084,17 @@
             }
           },
           {
+            "description": "Optional browser IANA timezone fallback when calendar_timezone is unset.",
+            "explode": false,
+            "in": "query",
+            "name": "timezone",
+            "schema": {
+              "description": "Optional browser IANA timezone fallback when calendar_timezone is unset.",
+              "maxLength": 64,
+              "type": "string"
+            }
+          },
+          {
             "description": "Optional current ETag of the task.",
             "in": "header",
             "name": "If-Match",
@@ -60097,6 +60266,17 @@
             }
           },
           {
+            "description": "Optional browser IANA timezone fallback when calendar_timezone is unset.",
+            "explode": false,
+            "in": "query",
+            "name": "timezone",
+            "schema": {
+              "description": "Optional browser IANA timezone fallback when calendar_timezone is unset.",
+              "maxLength": 64,
+              "type": "string"
+            }
+          },
+          {
             "description": "Optional current ETag of the task.",
             "in": "header",
             "name": "If-Match",
@@ -60264,6 +60444,17 @@
             "required": true,
             "schema": {
               "description": "Task ID (tsk_...) or T- reference.",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Optional browser IANA timezone fallback when calendar_timezone is unset.",
+            "explode": false,
+            "in": "query",
+            "name": "timezone",
+            "schema": {
+              "description": "Optional browser IANA timezone fallback when calendar_timezone is unset.",
+              "maxLength": 64,
               "type": "string"
             }
           },
@@ -60759,6 +60950,17 @@
             }
           },
           {
+            "description": "Optional browser IANA timezone fallback when calendar_timezone is unset.",
+            "explode": false,
+            "in": "query",
+            "name": "timezone",
+            "schema": {
+              "description": "Optional browser IANA timezone fallback when calendar_timezone is unset.",
+              "maxLength": 64,
+              "type": "string"
+            }
+          },
+          {
             "description": "Optional current ETag of the task.",
             "in": "header",
             "name": "If-Match",
@@ -60926,6 +61128,17 @@
             "required": true,
             "schema": {
               "description": "Task ID (tsk_...) or T- reference.",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Optional browser IANA timezone fallback when calendar_timezone is unset.",
+            "explode": false,
+            "in": "query",
+            "name": "timezone",
+            "schema": {
+              "description": "Optional browser IANA timezone fallback when calendar_timezone is unset.",
+              "maxLength": 64,
               "type": "string"
             }
           },
@@ -61101,6 +61314,17 @@
             }
           },
           {
+            "description": "Optional browser IANA timezone fallback when calendar_timezone is unset.",
+            "explode": false,
+            "in": "query",
+            "name": "timezone",
+            "schema": {
+              "description": "Optional browser IANA timezone fallback when calendar_timezone is unset.",
+              "maxLength": 64,
+              "type": "string"
+            }
+          },
+          {
             "description": "Optional current ETag of the task.",
             "in": "header",
             "name": "If-Match",
@@ -61267,6 +61491,188 @@
         ]
       }
     },
+    "/api/v1/tasks/{id}/stop-repeating": {
+      "post": {
+        "operationId": "stopTaskRepeating",
+        "parameters": [
+          {
+            "description": "Task ID (tsk_...) or T- reference.",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "description": "Task ID (tsk_...) or T- reference.",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Optional browser IANA timezone fallback when calendar_timezone is unset.",
+            "explode": false,
+            "in": "query",
+            "name": "timezone",
+            "schema": {
+              "description": "Optional browser IANA timezone fallback when calendar_timezone is unset.",
+              "maxLength": 64,
+              "type": "string"
+            }
+          },
+          {
+            "description": "Optional current ETag of the task.",
+            "in": "header",
+            "name": "If-Match",
+            "schema": {
+              "description": "Optional current ETag of the task.",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Optional UUID retry key retained for 24 hours.",
+            "in": "header",
+            "name": "Idempotency-Key",
+            "schema": {
+              "description": "Optional UUID retry key retained for 24 hours.",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TaskResource"
+                }
+              }
+            },
+            "description": "OK",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "ETag": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "412": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Precondition Failed"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "428": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Precondition Required"
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "oauthBearer": []
+          }
+        ],
+        "summary": "Stop repeating a recurring Task and leave an ordinary Task",
+        "tags": [
+          "Tasks"
+        ]
+      }
+    },
     "/api/v1/tasks/{id}/unarchive": {
       "post": {
         "operationId": "unarchiveTask",
@@ -61278,6 +61684,17 @@
             "required": true,
             "schema": {
               "description": "Task ID (tsk_...) or T- reference.",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Optional browser IANA timezone fallback when calendar_timezone is unset.",
+            "explode": false,
+            "in": "query",
+            "name": "timezone",
+            "schema": {
+              "description": "Optional browser IANA timezone fallback when calendar_timezone is unset.",
+              "maxLength": 64,
               "type": "string"
             }
           },
@@ -61449,6 +61866,17 @@
             "required": true,
             "schema": {
               "description": "Task ID (tsk_...) or T- reference.",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Optional browser IANA timezone fallback when calendar_timezone is unset.",
+            "explode": false,
+            "in": "query",
+            "name": "timezone",
+            "schema": {
+              "description": "Optional browser IANA timezone fallback when calendar_timezone is unset.",
+              "maxLength": 64,
               "type": "string"
             }
           },

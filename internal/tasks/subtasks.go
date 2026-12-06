@@ -178,7 +178,7 @@ func (s *Service) moveTaskParentTx(
 		if err != nil {
 			return TaskResource{}, err
 		}
-		if err := s.attachTaskLinksTx(ctx, q, workspaceID, &out); err != nil {
+		if err := s.enrichTaskResourcesTx(ctx, q, workspaceID, &out); err != nil {
 			return TaskResource{}, err
 		}
 		if err := s.recordTaskChangeTx(ctx, q, workspaceID, updated.ID, "", out.ETag, wsync.OpUpsert); err != nil {
@@ -224,7 +224,7 @@ func (s *Service) moveTaskParentTx(
 	if err != nil {
 		return TaskResource{}, err
 	}
-	if err := s.attachTaskLinksTx(ctx, q, workspaceID, &out); err != nil {
+	if err := s.enrichTaskResourcesTx(ctx, q, workspaceID, &out); err != nil {
 		return TaskResource{}, err
 	}
 	if err := s.recordTaskChangeTx(ctx, q, workspaceID, updated.ID, targetParent.ID, out.ETag, wsync.OpUpsert); err != nil {
@@ -274,7 +274,7 @@ func (s *Service) moveTaskParentTx(
 // Trash entries) using rows already loaded in the read transaction. On the
 // Board, open Subtasks with a future Start date are excluded because they live
 // in Upcoming until that date.
-func attachSubtasksAndParentTitles(allRows []sqlcgen.Task, resources []TaskResource, embedSubtasks bool, view, today string) error {
+func attachSubtasksAndParentTitles(allRows []sqlcgen.Task, resources []TaskResource, embedSubtasks bool, view, today string, returnedParents map[string]string) error {
 	if len(resources) == 0 {
 		return nil
 	}
@@ -330,11 +330,18 @@ func attachSubtasksAndParentTitles(allRows []sqlcgen.Task, resources []TaskResou
 			return cmp.Compare(a.ID, b.ID)
 		})
 		parentTitle := res.Title
+		_, parentReturned := returnedParents[res.ID]
 		embedded := make([]TaskResource, 0, len(rawSubs))
 		for _, subRow := range rawSubs {
 			subRes, err := taskResourceFromRow(subRow)
 			if err != nil {
 				return err
+			}
+			if parentReturned || IsReturnedRecurring(subRow, today) {
+				subRes.CompletedAt = nil
+				subRes.ReturnDate = nil
+				subRes.PreviousColumnID = nil
+				subRes.ColumnID = res.ColumnID
 			}
 			pt := parentTitle
 			subRes.ParentTitle = &pt

@@ -1192,6 +1192,17 @@ type TaskColumn struct {
 	UpdatedAt   string `json:"updated_at"`
 }
 
+type TaskCompletionHistory struct {
+	ID               int64          `json:"id"`
+	WorkspaceID      string         `json:"workspace_id"`
+	TaskID           string         `json:"task_id"`
+	DueDate          string         `json:"due_date"`
+	ScheduledDueDate sql.NullString `json:"scheduled_due_date"`
+	DueTime          sql.NullString `json:"due_time"`
+	ScheduledDueTime sql.NullString `json:"scheduled_due_time"`
+	CompletedAt      string         `json:"completed_at"`
+}
+
 type TaskCounter struct {
 	WorkspaceID string `json:"workspace_id"`
 	NextNumber  int64  `json:"next_number"`
