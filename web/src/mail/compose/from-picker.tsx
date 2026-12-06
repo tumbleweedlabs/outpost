@@ -15,7 +15,39 @@ const accountOnly = 'account:';
 export function chosenIdentity(identities: readonly MailIdentity[] | undefined, choice: FromChoice) {
   const list = identities ?? [];
   if (choice.identityID) return list.find(({ id, account_id }) => id === choice.identityID && account_id === choice.accountID);
-  return list.find(({ account_id, is_primary }) => account_id === choice.accountID && is_primary);
+  return (
+    list.find(({ account_id, is_primary }) => account_id === choice.accountID && is_primary) ??
+    list.find(({ account_id }) => account_id === choice.accountID)
+  );
+}
+
+/**
+ * Picks the default sending account ID for a new message:
+ * 1. The configured startup account, when it exists and can send.
+ * 2. Otherwise, the first account in the user's chosen order that can send.
+ * 3. Otherwise, the first account with SMTP (e.g. if every SMTP account is
+ *    paused), or '' if no account can send.
+ */
+export function defaultFromAccountID(
+  accounts: readonly MailAccount[] | undefined,
+  startupAccountID: string | undefined,
+  identities?: readonly MailIdentity[],
+): string {
+  const list = accounts ?? [];
+  const canSend = (account: MailAccount) => {
+    if (cannotSendReason(account) !== '') return false;
+    if (identities && identities.length > 0 && !identities.some((id) => id.account_id === account.id)) {
+      return false;
+    }
+    return true;
+  };
+  if (startupAccountID) {
+    const startup = list.find((account) => account.id === startupAccountID);
+    if (startup && canSend(startup)) return startup.id;
+  }
+  const firstSendable = list.find(canSend);
+  if (firstSendable) return firstSendable.id;
+  return list.find((account) => account.has_smtp)?.id ?? '';
 }
 
 const removedValue = 'removed:';

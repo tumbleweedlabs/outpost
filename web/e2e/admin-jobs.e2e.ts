@@ -1,13 +1,30 @@
+import { readFile } from 'node:fs/promises';
 import type { BrowserContext } from '@playwright/test';
 import { admin, connectLocalBridgeMailAccount, expect, post, test, type FakeMailServer } from './instance';
+
+async function readIOQueue(context: BrowserContext, origin: string) {
+  const res = await context.request.get(`${origin}/api/v1/admin/jobs/queues`);
+  if (!res.ok()) return null;
+  const body = await res.json() as { queues: { queue: string; queued: number; running: number; failed: number }[] };
+  return body.queues.find((q) => q.queue === 'io') ?? null;
+}
+
+async function waitForIOQueueIdle(context: BrowserContext, origin: string) {
+  await expect.poll(async () => {
+    const io = await readIOQueue(context, origin);
+    return io ? io.queued + io.running : -1;
+  }).toBe(0);
+}
 
 /**
  * Breaks the account's password at the fake server and asks for a sync, so a
  * real mail.sync job fails. Another connection (IDLE, say) can meet the new
- * password first and pause the account, which refuses the sync with 422: then
- * reconnect with the good password and try again.
+ * password first and pause the account, which refuses the sync with 422: if
+ * that already created a failed sync job, stop; otherwise reconnect with the
+ * good password, wait for the reconnect sync to finish, and try again.
  */
 async function failMailSync(context: BrowserContext, origin: string, fakeMail: FakeMailServer, accountID: string, badPassword: string) {
+  const beforeFailed = (await readIOQueue(context, origin))?.failed ?? 0;
   await expect(async () => {
     await fakeMail.setPassword(fakeMail.username, badPassword);
     const response = await context.request.post(`${origin}/api/v1/mail/accounts/${accountID}/sync`, {
@@ -15,8 +32,13 @@ async function failMailSync(context: BrowserContext, origin: string, fakeMail: F
       headers: { Origin: origin },
     });
     if (response.status() === 422) {
+      await waitForIOQueueIdle(context, origin);
+      if (((await readIOQueue(context, origin))?.failed ?? 0) > beforeFailed) {
+        return;
+      }
       await fakeMail.setPassword(fakeMail.username, fakeMail.password);
       await post(context, origin, `/mail/accounts/${accountID}/reconnect`, { imap_password: fakeMail.password });
+      await waitForIOQueueIdle(context, origin);
     }
     expect(response.status()).toBe(202);
   }).toPass();
@@ -209,4 +231,223 @@ test('Rebuild search queues a maintenance job for the chosen app, updates live, 
   await expect(reindexPanel.getByRole('button', { name: 'Rebuild search' })).toBeVisible();
   const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
   expect(overflow).toBeLessThanOrEqual(1);
+});
+
+test('Clear and Clear all failed update every open Admin page live, block retry, and fit narrow screens', async ({ page, context, origin, fakeMail }) => {
+  await post(context, origin, '/auth/setup', admin);
+  const account = await connectLocalBridgeMailAccount(context, origin, fakeMail, {
+    name: 'ClearTest',
+    color: '#3b82f6',
+  });
+  await waitForIOQueueIdle(context, origin);
+
+  // Open two Admin Jobs pages to verify live updates arrive on every open Admin page.
+  await page.goto('/admin/jobs');
+  const page2 = await context.newPage();
+  await page2.goto('/admin/jobs');
+
+  const jobs1 = page.getByTestId('admin-jobs');
+  const jobs2 = page2.getByTestId('admin-jobs');
+  const queues1 = jobs1.getByTestId('admin-jobs-queues');
+  const queues2 = jobs2.getByTestId('admin-jobs-queues');
+  const list1 = jobs1.getByTestId('admin-jobs-list');
+  const list2 = jobs2.getByTestId('admin-jobs-list');
+
+  await expect(jobs1.getByText('Live updates active')).toBeVisible();
+  await expect(jobs2.getByText('Live updates active')).toBeVisible();
+
+  const ioFailed1 = queues1.getByRole('button', { name: /failed in File work$/ });
+  const ioFailed2 = queues2.getByRole('button', { name: /failed in File work$/ });
+
+  // Trigger three real failed mail.sync jobs one after another.
+  for (const [index, badPassword] of ['clear-bad-1', 'clear-bad-2', 'clear-bad-3'].entries()) {
+    await failMailSync(context, origin, fakeMail, account.id, badPassword);
+    const wantLabel = `${index + 1} failed in File work`;
+    await expect(ioFailed1).toHaveAccessibleName(wantLabel);
+    await expect(ioFailed2).toHaveAccessibleName(wantLabel);
+    await waitForIOQueueIdle(context, origin);
+  }
+
+  await expect(list1.locator('tbody tr')).toHaveCount(3);
+  await expect(list2.locator('tbody tr')).toHaveCount(3);
+  await expect(list1.getByRole('button', { name: 'Clear all failed' })).toBeVisible();
+
+  // Capture the first failed job ID from its Clear button label so we can verify
+  // Retry refuses it after clearing.
+  const firstClearBtn = list1.getByRole('button', { name: /^Clear Sync / }).first();
+  const clearLabel = (await firstClearBtn.getAttribute('aria-label')) ?? '';
+  const clearedJobID = clearLabel.match(/job_[0-9a-f-]+$/)?.[0];
+  expect(clearedJobID).toBeTruthy();
+
+  // 1. Clear one failed job from page 1 and verify both open Admin pages update live.
+  await firstClearBtn.click();
+  await expect(list1.getByRole('status')).toContainText('Cleared Sync');
+  await expect(ioFailed1).toHaveAccessibleName('2 failed in File work');
+  await expect(ioFailed2).toHaveAccessibleName('2 failed in File work');
+  await expect(list1.locator('tbody tr')).toHaveCount(2);
+  await expect(list2.locator('tbody tr')).toHaveCount(2);
+
+  // A cleared job cannot be retried via API and shows as cleared without Retry/Clear in All states.
+  const retryClearedRes = await context.request.post(`${origin}/api/v1/admin/jobs/${clearedJobID}/retry`, {
+    headers: { Origin: origin },
+  });
+  expect(retryClearedRes.status()).toBe(409);
+
+  await list1.getByLabel('State', { exact: true }).selectOption('all');
+  const clearedRow = list1.locator('tbody tr').filter({ hasText: 'cleared' }).first();
+  await expect(clearedRow).toBeVisible();
+  await expect(clearedRow.getByRole('button', { name: /^Retry / })).toHaveCount(0);
+  await expect(clearedRow.getByRole('button', { name: /^Clear / })).toHaveCount(0);
+  await list1.getByLabel('State', { exact: true }).selectOption('failed');
+  await expect(list1.locator('tbody tr')).toHaveCount(2);
+
+  // Check narrow screen with Clear all failed + per-row Clear/Retry buttons visible.
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect(list1.getByRole('button', { name: 'Clear all failed' })).toBeVisible();
+  const narrowOverflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+  expect(narrowOverflow).toBeLessThanOrEqual(1);
+
+  // 2. Clear all remaining failed jobs from page 1 and verify both pages update live.
+  await list1.getByRole('button', { name: 'Clear all failed' }).click();
+  const dialog = page.getByTestId('admin-jobs-clear-all-dialog');
+  await expect(dialog.getByRole('heading', { name: 'Clear all 2 failed jobs?' })).toBeVisible();
+  await dialog.getByRole('button', { name: 'Clear all failed' }).click();
+
+  await expect(list1.getByRole('status')).toContainText('Cleared 2 failed jobs.');
+  await expect(ioFailed1).toHaveAccessibleName('0 failed in File work');
+  await expect(ioFailed2).toHaveAccessibleName('0 failed in File work');
+  await expect(list1.getByText('No jobs match the selected filters.')).toBeVisible();
+  await expect(list2.getByText('No jobs match the selected filters.')).toBeVisible();
+  await expect(list1.getByRole('button', { name: 'Clear all failed' })).toHaveCount(0);
+  await expect(list2.getByRole('button', { name: 'Clear all failed' })).toHaveCount(0);
+
+  await page2.close();
+});
+
+test('Export failed jobs downloads every uncleared failed job as JSON or CSV with redacted fields, works via keyboard, and fits narrow screens', async ({ page, context, origin, fakeMail }) => {
+  await post(context, origin, '/auth/setup', admin);
+  const account = await connectLocalBridgeMailAccount(context, origin, fakeMail, {
+    name: 'ExportTest',
+    color: '#3b82f6',
+  });
+  await waitForIOQueueIdle(context, origin);
+
+  await page.goto('/admin/jobs');
+  const jobs = page.getByTestId('admin-jobs');
+  const queues = jobs.getByTestId('admin-jobs-queues');
+  const list = jobs.getByTestId('admin-jobs-list');
+
+  await expect(jobs.getByText('Live updates active')).toBeVisible();
+  await expect(list.getByRole('button', { name: 'Export failed' })).toHaveCount(0);
+
+  const ioFailed = queues.getByRole('button', { name: /failed in File work$/ });
+  const badPasswords = ['export-secret-pw-1', 'export-secret-pw-2', 'export-secret-pw-3'];
+  for (const [index, badPassword] of badPasswords.entries()) {
+    await failMailSync(context, origin, fakeMail, account.id, badPassword);
+    await expect(ioFailed).toHaveAccessibleName(`${index + 1} failed in File work`);
+    await waitForIOQueueIdle(context, origin);
+  }
+  await expect(list.locator('tbody tr')).toHaveCount(3);
+
+  // Clear one of the three failed jobs so we verify export excludes cleared jobs.
+  const firstClearBtn = list.getByRole('button', { name: /^Clear Sync / }).first();
+  const clearedJobID = ((await firstClearBtn.getAttribute('aria-label')) ?? '').match(/job_[0-9a-f-]+$/)?.[0];
+  expect(clearedJobID).toBeTruthy();
+  await firstClearBtn.click();
+  await expect(ioFailed).toHaveAccessibleName('2 failed in File work');
+  await expect(list.locator('tbody tr')).toHaveCount(2);
+
+  // Query the API list to verify export matches the exact redacted job list.
+  const listRes = await context.request.get(`${origin}/api/v1/admin/jobs?status=failed`);
+  expect(listRes.ok()).toBe(true);
+  const listedFailed = (await listRes.json() as {
+    items: Array<{
+      id: string;
+      kind: string;
+      queue: string;
+      status: string;
+      attempts: number;
+      max_attempts: number;
+      error_summary?: string;
+    }>;
+  }).items;
+  expect(listedFailed).toHaveLength(2);
+
+  // Filter the table to Maintenance (0 visible rows) to prove Export still exports
+  // every uncleared failed job across the Instance, not just the visible page.
+  await list.getByLabel('Queue', { exact: true }).selectOption('maintenance');
+  await expect(list.getByText('No jobs match the selected filters.')).toBeVisible();
+
+  const exportTrigger = list.getByRole('button', { name: 'Export failed' });
+  await expect(exportTrigger).toBeVisible();
+
+  // 1. Export as JSON via pointer click.
+  await exportTrigger.click();
+  const [jsonDownload] = await Promise.all([
+    page.waitForEvent('download'),
+    page.getByRole('menuitem', { name: 'Export as JSON' }).click(),
+  ]);
+  expect(jsonDownload.suggestedFilename()).toBe('outpost-failed-jobs.json');
+  await expect(list.getByRole('status')).toContainText('as JSON');
+
+  const rawJSON = await readFile((await jsonDownload.path())!, 'utf8');
+  for (const secret of [fakeMail.username, ...badPasswords, '"workspace_id"', '"payload"', clearedJobID!]) {
+    expect(rawJSON).not.toContain(secret);
+  }
+  const exportedJSON = JSON.parse(rawJSON) as Array<{
+    id: string;
+    kind: string;
+    queue: string;
+    status: string;
+    attempts: number;
+    max_attempts: number;
+    error_summary?: string;
+  }>;
+  expect(exportedJSON.map((j) => j.id)).toEqual(listedFailed.map((j) => j.id));
+  for (let i = 0; i < listedFailed.length; i += 1) {
+    expect(exportedJSON[i]?.kind).toBe(listedFailed[i]?.kind);
+    expect(exportedJSON[i]?.queue).toBe(listedFailed[i]?.queue);
+    expect(exportedJSON[i]?.status).toBe('failed');
+    expect(exportedJSON[i]?.error_summary).toBe(listedFailed[i]?.error_summary);
+  }
+
+  // 2. Export as CSV via keyboard navigation.
+  await exportTrigger.focus();
+  await expect(exportTrigger).toBeFocused();
+  await page.keyboard.press('Enter');
+  const jsonItem = page.getByRole('menuitem', { name: 'Export as JSON' });
+  const csvItem = page.getByRole('menuitem', { name: 'Export as CSV' });
+  await expect(jsonItem).toBeFocused();
+  await page.keyboard.press('ArrowDown');
+  await expect(csvItem).toBeFocused();
+  const [csvDownload] = await Promise.all([
+    page.waitForEvent('download'),
+    page.keyboard.press('Enter'),
+  ]);
+  expect(csvDownload.suggestedFilename()).toBe('outpost-failed-jobs.csv');
+  await expect(list.getByRole('status')).toContainText('as CSV');
+
+  const rawCSV = await readFile((await csvDownload.path())!, 'utf8');
+  for (const secret of [fakeMail.username, ...badPasswords, clearedJobID!]) {
+    expect(rawCSV).not.toContain(secret);
+  }
+  const csvLines = rawCSV.trim().split(/\r?\n/);
+  expect(csvLines[0]).toBe('id,kind,queue,status,attempts,max_attempts,error_summary,run_at,created_at,updated_at');
+  expect(csvLines).toHaveLength(3);
+  expect(csvLines[1]).toContain(listedFailed[0]!.id);
+  expect(csvLines[2]).toContain(listedFailed[1]!.id);
+
+  // 3. Narrow screen stays free of horizontal overflow with Export failed + Clear all failed.
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect(exportTrigger).toBeVisible();
+  await expect(list.getByRole('button', { name: 'Clear all failed' })).toBeVisible();
+  const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+  expect(overflow).toBeLessThanOrEqual(1);
+
+  // 4. Clearing all remaining failed jobs removes Export failed once zero failed jobs remain.
+  await list.getByRole('button', { name: 'Clear all failed' }).click();
+  const dialog = page.getByTestId('admin-jobs-clear-all-dialog');
+  await dialog.getByRole('button', { name: 'Clear all failed' }).click();
+  await expect(ioFailed).toHaveAccessibleName('0 failed in File work');
+  await expect(list.getByRole('button', { name: 'Export failed' })).toHaveCount(0);
 });

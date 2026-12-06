@@ -1,7 +1,12 @@
+import { useRef } from 'react';
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useReportOpenNotificationTarget } from '../notifications/web-push';
 import { apiClient } from '../api/client';
 import { requireData } from '../api/result';
 import type { components, operations } from '../api/schema';
+import { showToast } from '../components/ui/toast';
+import { mailAccountsKey } from '../settings/mail';
+import { applyAccountOrder } from './account-order';
 
 export type MailAccount = components['schemas']['MailAccountResource'];
 export type MailFolder = components['schemas']['MailFolderResource'];
@@ -192,7 +197,7 @@ export function useUpdateMailMessagesRead(userID: string) {
 }
 
 export function useMailMessage(userID: string, messageID: string | null) {
-  return useQuery({
+  const query = useQuery({
     queryKey: mailMessageKey(userID, messageID ?? ''),
     enabled: !!messageID,
     queryFn: async ({ signal }) => {
@@ -204,6 +209,9 @@ export function useMailMessage(userID: string, messageID: string | null) {
       );
     },
   });
+  useReportOpenNotificationTarget(messageID);
+  useReportOpenNotificationTarget(query.data?.thread_id);
+  return query;
 }
 
 export function useMailMessageSource(userID: string, messageID: string | null, enabled: boolean) {
@@ -233,6 +241,50 @@ export function useSyncMailAccount(userID: string) {
     },
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: ['mail', userID] });
+    },
+  });
+}
+
+export function useReorderMailAccounts(userID: string) {
+  const queryClient = useQueryClient();
+  const seqRef = useRef(0);
+  return useMutation({
+    mutationFn: async (accountIDs: string[]) => {
+      const data = requireData(
+        await apiClient.PUT('/api/v1/mail/accounts/order', {
+          body: { account_ids: accountIDs },
+        }),
+      );
+      return data.items;
+    },
+    onMutate: async (accountIDs) => {
+      const seq = ++seqRef.current;
+      const key = mailAccountsKey(userID);
+      await queryClient.cancelQueries({ queryKey: key });
+      const previous = queryClient.getQueryData<MailAccount[]>(key);
+      if (previous) {
+        queryClient.setQueryData<MailAccount[]>(key, applyAccountOrder(previous, accountIDs));
+      }
+      return { previous, seq };
+    },
+    onError: (error, _accountIDs, context) => {
+      const key = mailAccountsKey(userID);
+      if (context && context.seq === seqRef.current && context.previous) {
+        queryClient.setQueryData(key, context.previous);
+      }
+      // Refetch immediately so a stale list (e.g. an account added/removed on
+      // another device) converges without waiting for SSE.
+      void queryClient.invalidateQueries({ queryKey: key });
+      showToast({
+        tone: 'error',
+        message: 'Could not save account order',
+        detail: error instanceof Error ? error.message : undefined,
+      });
+    },
+    onSuccess: (items, _accountIDs, context) => {
+      if (!context || context.seq === seqRef.current) {
+        queryClient.setQueryData(mailAccountsKey(userID), items);
+      }
     },
   });
 }

@@ -147,6 +147,14 @@ type CalendarInvitationCancellation struct {
 	CreatedAt        string `json:"created_at"`
 }
 
+type CalendarReminderPush struct {
+	WorkspaceID  string `json:"workspace_id"`
+	EventID      string `json:"event_id"`
+	RecurrenceID string `json:"recurrence_id"`
+	DueAt        string `json:"due_at"`
+	SentAt       string `json:"sent_at"`
+}
+
 type CalendarSearchUpdate struct {
 	ID          string `json:"id"`
 	WorkspaceID string `json:"workspace_id"`
@@ -521,6 +529,7 @@ type Job struct {
 	CreatedAt         string         `json:"created_at"`
 	UpdatedAt         string         `json:"updated_at"`
 	CancelRequestedAt sql.NullString `json:"cancel_requested_at"`
+	ClearedAt         sql.NullString `json:"cleared_at"`
 }
 
 type MailAccount struct {
@@ -559,6 +568,7 @@ type MailAccount struct {
 	Pop3DeleteOnEmptyTrash bool           `json:"pop3_delete_on_empty_trash"`
 	OauthApplicationID     sql.NullString `json:"oauth_application_id"`
 	CredentialGeneration   int64          `json:"credential_generation"`
+	SortPosition           int64          `json:"sort_position"`
 }
 
 type MailAccountSyncState struct {
@@ -768,6 +778,9 @@ type MailMessage struct {
 	SortAt            string `json:"sort_at"`
 	PreMoveModseq     int64  `json:"pre_move_modseq"`
 	MoveModseqJson    string `json:"move_modseq_json"`
+	AuthDmarcPass     int64  `json:"auth_dmarc_pass"`
+	AuthBimiSelector  string `json:"auth_bimi_selector"`
+	PinnedAt          string `json:"pinned_at"`
 }
 
 type MailMessageRef struct {
@@ -893,13 +906,14 @@ type NoteLinkSource struct {
 }
 
 type NoteMetadatum struct {
-	WorkspaceID    string `json:"workspace_id"`
-	ItemID         string `json:"item_id"`
-	ContentVersion string `json:"content_version"`
-	Title          string `json:"title"`
-	Headings       string `json:"headings"`
-	Tags           string `json:"tags"`
-	Aliases        string `json:"aliases"`
+	WorkspaceID     string         `json:"workspace_id"`
+	ItemID          string         `json:"item_id"`
+	ContentVersion  string         `json:"content_version"`
+	Title           string         `json:"title"`
+	Headings        string         `json:"headings"`
+	Tags            string         `json:"tags"`
+	Aliases         string         `json:"aliases"`
+	PreviewMarkdown sql.NullString `json:"preview_markdown"`
 }
 
 type NotePin struct {
@@ -1003,6 +1017,19 @@ type OidcSession struct {
 	ConfigHash         string `json:"config_hash"`
 	EndSessionEndpoint string `json:"end_session_endpoint"`
 	IDTokenEnvelope    string `json:"id_token_envelope"`
+}
+
+type PushSubscription struct {
+	ID          string         `json:"id"`
+	UserID      string         `json:"user_id"`
+	WorkspaceID string         `json:"workspace_id"`
+	SessionID   string         `json:"session_id"`
+	Endpoint    string         `json:"endpoint"`
+	KeysCipher  string         `json:"keys_cipher"`
+	DeviceLabel string         `json:"device_label"`
+	CreatedAt   string         `json:"created_at"`
+	LastUsedAt  sql.NullString `json:"last_used_at"`
+	Timezone    string         `json:"timezone"`
 }
 
 type Session struct {

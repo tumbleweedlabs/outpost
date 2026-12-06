@@ -38,6 +38,12 @@ func detectNoteMetadata(ctx context.Context, store *db.Store) bool {
 		`SELECT name FROM sqlite_master WHERE type = 'view' AND name = 'indexed_note_metadata'`).Scan(&name) == nil
 }
 
+func detectNotePreview(ctx context.Context, store *db.Store) bool {
+	var n int
+	return store.Reader().QueryRowContext(ctx,
+		`SELECT count(*) FROM pragma_table_info('note_metadata') WHERE name = 'preview_markdown'`).Scan(&n) == nil && n > 0
+}
+
 func (s *Service) ListNoteTags(ctx context.Context, workspaceID, cursor string, limit int) (NoteTagList, error) {
 	if err := s.workspaceStatus(workspaceID); err != nil {
 		return NoteTagList{}, err
@@ -120,15 +126,28 @@ func (s *Service) writeNoteMetadataTxWithForce(ctx context.Context, q *sqlcgen.Q
 	if err != nil {
 		return false, err
 	}
-	result, err := q.DB().ExecContext(ctx, `
-		INSERT INTO note_metadata (workspace_id, item_id, content_version, title, headings, tags, aliases)
-		SELECT workspace_id, item_id, content_version, ?, ?, ?, ?
-		FROM eligible_notes WHERE workspace_id = ? AND item_id = ? AND content_version = ?
-		ON CONFLICT (workspace_id, item_id) DO UPDATE SET
-		  content_version = excluded.content_version, title = excluded.title, headings = excluded.headings,
-		  tags = excluded.tags, aliases = excluded.aliases
-		WHERE note_metadata.content_version <> excluded.content_version`,
-		projection.Title, string(headings), string(tags), string(aliases), workspaceID, itemID, version)
+	var result sql.Result
+	if s.notePreviewEnabled {
+		result, err = q.DB().ExecContext(ctx, `
+			INSERT INTO note_metadata (workspace_id, item_id, content_version, title, headings, tags, aliases, preview_markdown)
+			SELECT workspace_id, item_id, content_version, ?, ?, ?, ?, ?
+			FROM eligible_notes WHERE workspace_id = ? AND item_id = ? AND content_version = ?
+			ON CONFLICT (workspace_id, item_id) DO UPDATE SET
+			  content_version = excluded.content_version, title = excluded.title, headings = excluded.headings,
+			  tags = excluded.tags, aliases = excluded.aliases, preview_markdown = excluded.preview_markdown
+			WHERE note_metadata.content_version <> excluded.content_version OR note_metadata.preview_markdown IS NULL`,
+			projection.Title, string(headings), string(tags), string(aliases), projection.previewMarkdown, workspaceID, itemID, version)
+	} else {
+		result, err = q.DB().ExecContext(ctx, `
+			INSERT INTO note_metadata (workspace_id, item_id, content_version, title, headings, tags, aliases)
+			SELECT workspace_id, item_id, content_version, ?, ?, ?, ?
+			FROM eligible_notes WHERE workspace_id = ? AND item_id = ? AND content_version = ?
+			ON CONFLICT (workspace_id, item_id) DO UPDATE SET
+			  content_version = excluded.content_version, title = excluded.title, headings = excluded.headings,
+			  tags = excluded.tags, aliases = excluded.aliases
+			WHERE note_metadata.content_version <> excluded.content_version`,
+			projection.Title, string(headings), string(tags), string(aliases), workspaceID, itemID, version)
+	}
 	if err != nil {
 		return false, err
 	}
@@ -187,7 +206,15 @@ func readLocalNoteMetadata(root *os.Root, row sqlcgen.DriveItem, options notePro
 
 func readNoteMetadata(reader io.Reader, size int64, options noteProjectionOptions) (noteProjection, error) {
 	if size > maxIndexedNoteBytes {
-		return parseNoteProjection(nil, options), nil
+		projection := parseNoteProjection(nil, options)
+		if options.preview {
+			raw, err := io.ReadAll(io.LimitReader(reader, notePreviewBytes))
+			if err != nil {
+				return noteProjection{}, err
+			}
+			projection.previewMarkdown = validUTF8Prefix(raw)
+		}
+		return projection, nil
 	}
 	source, err := io.ReadAll(io.LimitReader(reader, maxIndexedNoteBytes+1))
 	if err != nil {
@@ -262,6 +289,17 @@ func (s *Service) refreshNoteMetadata(ctx context.Context, workspaceID string, t
 // projection from being populated.
 func (s *Service) listUnindexedNoteProjections(ctx context.Context, params sqlcgen.ListUnindexedNoteMetadataParams) ([]sqlcgen.ListUnindexedNoteMetadataRow, error) {
 	q := s.store.Queries()
+	if s.notePreviewEnabled {
+		rows, err := q.ListUnindexedNoteProjectionsWithPreview(ctx, sqlcgen.ListUnindexedNoteProjectionsWithPreviewParams(params))
+		if err != nil {
+			return nil, err
+		}
+		out := make([]sqlcgen.ListUnindexedNoteMetadataRow, len(rows))
+		for i, row := range rows {
+			out[i] = sqlcgen.ListUnindexedNoteMetadataRow(row)
+		}
+		return out, nil
+	}
 	if s.noteLinksEnabled {
 		rows, err := q.ListUnindexedNoteProjections(ctx, sqlcgen.ListUnindexedNoteProjectionsParams(params))
 		if err != nil {

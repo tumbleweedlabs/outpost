@@ -196,11 +196,11 @@
   /* With a mouse, a folder's ⋯ waits for hover or focus and then covers the
      count. Touch and phones keep it visible, and every row keeps room for it. */
   @media (hover: hover) and (width >= 768px) {
-    .notes-tree-row:not(:hover, :focus-within) .notes-folder-menu:not([data-popup-open]) {
+    .notes-tree-row:not(:hover, :focus-within, [data-menu-target]) .notes-folder-menu:not([data-popup-open]) {
       opacity: 0;
     }
 
-    .notes-tree-row[data-menu]:is(:hover, :focus-within, :has([data-popup-open])) .notes-count {
+    .notes-tree-row[data-menu]:is(:hover, :focus-within, [data-menu-target], :has([data-popup-open])) .notes-count {
       visibility: hidden;
     }
   }
@@ -218,6 +218,19 @@
   .notes-folder-disclosure {
     @apply grid size-6 shrink-0 place-items-center rounded;
     color: var(--text-muted);
+  }
+
+  .notes-folder-spacer {
+    @apply inline-block size-6 shrink-0;
+  }
+
+  .notes-tree-context {
+    display: contents;
+  }
+
+  .notes-tree-row[data-menu-target] {
+    outline: 2px solid var(--accent-text);
+    outline-offset: -2px;
   }
 
   .notes-folder-disclosure[aria-expanded="true"] svg {
@@ -307,6 +320,7 @@
     }
 
     .notes-folder-disclosure,
+    .notes-folder-spacer,
     .notes-folder-menu {
       inline-size: var(--control-size);
       block-size: var(--control-size);
@@ -421,6 +435,20 @@
     @apply ms-auto flex shrink-0 items-center gap-0.5;
   }
 
+  .notes-bulk-bar {
+    @apply mx-2 flex min-w-0 items-center justify-between gap-2 rounded-lg px-2.5 py-1 text-sm;
+    background: var(--bg-surface);
+    border: 1px solid var(--border-hairline);
+  }
+
+  .notes-bulk-actions {
+    @apply flex shrink-0 items-center gap-0.5;
+  }
+
+  .notes-bulk-delete {
+    color: var(--status-err);
+  }
+
   .notes-list-pane > .drive-search,
   .notes-list-pane > .drive-error {
     @apply mx-3;
@@ -480,7 +508,9 @@
   }
 
   .notes-list-row:has([aria-current="page"])::before,
-  .notes-list-row:has([aria-current="page"]) + .notes-list-row::before {
+  .notes-list-row:has([aria-current="page"]) + .notes-list-row::before,
+  .notes-list-row[data-selected="true"]::before,
+  .notes-list-row[data-selected="true"] + .notes-list-row::before {
     border-color: transparent;
   }
 
@@ -591,6 +621,7 @@
 
   .notes-list-groups[data-layout="comfortable"] .notes-list-meta {
     display: grid;
+    grid-template-columns: minmax(0, 1fr);
     gap: 0.125rem;
   }
 
@@ -599,6 +630,7 @@
     -webkit-box-orient: vertical;
     -webkit-line-clamp: 2;
     white-space: normal;
+    overflow-wrap: anywhere;
     overflow: hidden;
   }
 
@@ -672,6 +704,14 @@
   .notes-list-link[aria-current="page"],
   .notes-list-link[aria-current="page"]:hover {
     background: color-mix(in srgb, var(--accent) 13%, transparent);
+  }
+
+  /* Selected rows use the shared --selection-bg full-row highlight without double-tinting the open note. */
+  .notes-list-row[data-selected="true"] > .notes-list-link,
+  .notes-list-row[data-selected="true"] > .notes-list-link:hover,
+  .notes-list-row[data-selected="true"] > .notes-list-link[aria-current="page"],
+  .notes-list-row[data-selected="true"] > .notes-list-link[aria-current="page"]:hover {
+    background: transparent;
   }
 
   /* The row a ⋯ or right-click menu acts on stays marked while the menu is
@@ -1413,7 +1453,7 @@
   .notes-editor-host .cm-styled-task {
     inline-size: 1rem;
     block-size: 1rem;
-    margin-inline: 0.125rem;
+    margin-inline: 0.125rem 0.45rem;
     vertical-align: -0.125em;
     accent-color: var(--accent);
     cursor: pointer;

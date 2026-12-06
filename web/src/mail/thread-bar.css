@@ -89,6 +89,11 @@
     color: var(--text-secondary);
   }
 
+  .mail-thread-bar .mail-bar-pin[aria-pressed="true"] svg {
+    color: var(--accent-text);
+    fill: currentColor;
+  }
+
   .mail-thread-bar .mail-bar-flag[aria-pressed="true"] svg {
     color: var(--status-warn);
     fill: currentColor;

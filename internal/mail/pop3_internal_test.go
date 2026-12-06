@@ -11,6 +11,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/emersion/go-imap/v2"
+
 	"github.com/tumbleweedlabs/outpost/internal/clock"
 	"github.com/tumbleweedlabs/outpost/internal/config"
 	"github.com/tumbleweedlabs/outpost/internal/crypto"
@@ -604,6 +606,79 @@ func TestPOP3TriageStaysLocal(t *testing.T) {
 	}
 	if archive = h.folder(RoleArchive); archive.TotalCount != 1 {
 		t.Fatalf("Archive count = %d", archive.TotalCount)
+	}
+}
+
+func TestPOP3SpamMarksReadAndUndo(t *testing.T) {
+	t.Parallel()
+	h := newPOP3Harness(t, pop3HarnessOptions{})
+	h.deliver("Junk offer")
+	h.mustSync()
+	msg := h.messages()[0]
+	inbox := h.folder(RoleInbox)
+	// POP3 accounts do not create a Spam folder by default; add one with the
+	// spam role so local spam triage can target it.
+	spamFolder, err := h.svc.CreateFolder(t.Context(), h.ws, h.userID, CreateFolderParams{AccountID: h.acctID, Name: "Spam"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.store.Writer().ExecContext(t.Context(),
+		`UPDATE mail_folders SET role = ? WHERE workspace_id = ? AND id = ?`, RoleSpam, h.ws, spamFolder.ID); err != nil {
+		t.Fatal(err)
+	}
+	spam := h.folder(RoleSpam)
+
+	res, err := h.svc.ActOnMessages(t.Context(), h.ws, h.userID, MessageActionParams{
+		Action:     ActionSpam,
+		MessageIDs: []string{msg.ID},
+		FolderID:   inbox.ID,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(res.MessageIDs, []string{msg.ID}) {
+		t.Fatalf("changed = %v, want [%s]", res.MessageIDs, msg.ID)
+	}
+	if want := []MovedMessage{{MessageID: msg.ID, FromFolderID: inbox.ID, WasUnread: true}}; !slices.Equal(res.Moved, want) {
+		t.Fatalf("moved = %+v, want %+v", res.Moved, want)
+	}
+	got, err := h.store.Queries().GetMailMessage(t.Context(), sqlcgen.GetMailMessageParams{WorkspaceID: h.ws, ID: msg.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.FolderID != spam.ID || got.IsRead != 1 || !slices.Contains(decodeStringSlice(got.FlagsJson), string(imap.FlagSeen)) {
+		t.Fatalf("spammed POP3 message = (folder=%s read=%d flags=%s), want spam folder and read", got.FolderID, got.IsRead, got.FlagsJson)
+	}
+	if inbox = h.folder(RoleInbox); inbox.TotalCount != 0 || inbox.UnreadCount != 0 {
+		t.Fatalf("INBOX counts after spam = %d/%d, want 0/0", inbox.TotalCount, inbox.UnreadCount)
+	}
+	if spam = h.folder(RoleSpam); spam.TotalCount != 1 || spam.UnreadCount != 0 {
+		t.Fatalf("Spam counts after spam = %d/%d, want 1/0", spam.TotalCount, spam.UnreadCount)
+	}
+
+	// Undo: move back to Inbox and restore unread.
+	if _, err := h.svc.ActOnMessages(t.Context(), h.ws, h.userID, MessageActionParams{
+		Action:              ActionMove,
+		MessageIDs:          []string{msg.ID},
+		DestinationFolderID: inbox.ID,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.svc.ActOnMessages(t.Context(), h.ws, h.userID, MessageActionParams{
+		Action:     ActionMarkUnread,
+		MessageIDs: []string{msg.ID},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	got, err = h.store.Queries().GetMailMessage(t.Context(), sqlcgen.GetMailMessageParams{WorkspaceID: h.ws, ID: msg.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.FolderID != inbox.ID || got.IsRead != 0 || slices.Contains(decodeStringSlice(got.FlagsJson), string(imap.FlagSeen)) {
+		t.Fatalf("restored POP3 message = (folder=%s read=%d flags=%s), want INBOX unread", got.FolderID, got.IsRead, got.FlagsJson)
+	}
+	if inbox = h.folder(RoleInbox); inbox.TotalCount != 1 || inbox.UnreadCount != 1 {
+		t.Fatalf("INBOX counts after undo = %d/%d, want 1/1", inbox.TotalCount, inbox.UnreadCount)
 	}
 }
 

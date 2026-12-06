@@ -113,6 +113,7 @@ func localFolderByRole(ctx context.Context, q *sqlcgen.Queries, workspaceID, acc
 type localMessage struct {
 	raw        []byte
 	blob       BlobMeta
+	auth       TrustedAuthResult
 	isRead     bool
 	receivedAt time.Time
 	sizeBytes  int64
@@ -199,6 +200,8 @@ func (s *Service) storeLocalMessageTx(ctx context.Context, q *sqlcgen.Queries, w
 		HasHtml:           boolToInt64(parsed.HasHTML),
 		RawBlobSha256:     m.blob.SHA256,
 		BodyFetched:       1,
+		AuthDmarcPass:     boolToInt64(m.auth.DMARCPass),
+		AuthBimiSelector:  m.auth.BIMISelector,
 		CreatedAt:         nowStr,
 		UpdatedAt:         nowStr,
 	})
@@ -227,8 +230,9 @@ func nonNilAddrs(a []MailAddress) []MailAddress {
 }
 
 // forgetLocalMessagesTx runs when messages of a local account are deleted
-// for good. Their POP3 records stay, so they never download again, and ask
-// for deletion on the server when the account says to on emptying Trash.
+// for good (including Empty Trash and Empty Spam). Their POP3 records stay,
+// so they never download again, and ask for deletion on the server when the
+// account says to on emptying Trash or Spam.
 // Blobs no other message uses are unpinned, so the cache can let them go.
 func (s *Service) forgetLocalMessagesTx(ctx context.Context, q *sqlcgen.Queries, workspaceID string, acct sqlcgen.MailAccount, msgs []sqlcgen.MailMessage) error {
 	for _, m := range msgs {

@@ -212,8 +212,9 @@ export function ContactImport({ handle, userID, books, activeBook, loadBooks, im
 /** Downloads the chosen Contacts as one vCard file; a failure shows as a toast. */
 export function useExportSelectedContacts(ids: string[]) {
   return useMutation({
-    mutationFn: async () => {
-      const result = await apiClient.POST('/api/v1/contacts/export', { body: { contact_ids: ids }, parseAs: 'blob' });
+    mutationFn: async (overrideIDs?: string[]) => {
+      const contactIDs = overrideIDs ?? ids;
+      const result = await apiClient.POST('/api/v1/contacts/export', { body: { contact_ids: contactIDs }, parseAs: 'blob' });
       checkResponse(result);
       if (!result.data) throw new Error('Outpost returned an empty response.');
       const url = URL.createObjectURL(result.data);

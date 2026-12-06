@@ -14,6 +14,7 @@ import { MailLiveHost, mailTabTitle } from '../mail/live-mail';
 import { MailDockedComposerMount, useMailShellSlots } from '../mail/shell-slots';
 import { clearNoteDrafts } from '../notes/note-recovery';
 import { useToday } from '../notes/today';
+import { useSyncWebPushSubscription } from '../notifications/web-push';
 import { useWorkspaceEvents, WorkspaceEventsProvider } from '../realtime/use-workspace-events';
 import { validateNext } from '../routing/next';
 import { configuredShortcuts, type ShortcutActionId } from '../shortcuts/registry';
@@ -60,6 +61,7 @@ function WorkspaceChrome({ user }: { user: User }) {
   const currentPillar = pillars.find((pillar) => path === pillar.path || path.startsWith(pillar.path + '/'));
   const { status, dispatcher } = useWorkspaceEvents(user.id);
   const { data: capabilities } = useCapabilities(user.id);
+  useSyncWebPushSubscription(user.id);
   const today = useToday(user.id);
   const { data: prefs } = useQuery(preferencesQuery(user.id));
   const shortcuts = useMemo(() => configuredShortcuts(prefs?.shortcuts), [prefs?.shortcuts]);

@@ -173,6 +173,17 @@ func (s *Service) pop3Session(ctx context.Context, c *pop3Conn, acct sqlcgen.Get
 	if err != nil {
 		return result, err
 	}
+	// Only emit new-arrival signals after the POP3 Inbox has completed its
+	// initial backfill (marked by inbox.LastSyncedAt being set once a run
+	// finishes without hitting the per-run download cap). Emit once per
+	// session so multi-message bursts are capped together.
+	notifyArrivals := inbox.LastSyncedAt != ""
+	var runArrivals []NewMailArrival
+	defer func() {
+		if len(runArrivals) > 0 {
+			s.emitNewMail(ctx, runArrivals)
+		}
+	}()
 	downloaded, downloadedBytes := 0, int64(0)
 	for _, l := range listing {
 		if err := ctx.Err(); err != nil {
@@ -235,9 +246,12 @@ func (s *Service) pop3Session(ctx context.Context, c *pop3Conn, acct sqlcgen.Get
 				continue
 			}
 		}
-		row, err := s.commitPOP3Message(ctx, bs, acct, inbox, raw, l, fp)
+		row, arrival, err := s.commitPOP3Message(ctx, bs, acct, inbox, raw, l, fp, notifyArrivals)
 		if err != nil {
 			return result, err
+		}
+		if arrival != nil {
+			runArrivals = append(runArrivals, *arrival)
 		}
 		result.progressMade = true
 		downloaded++
@@ -317,14 +331,31 @@ func (s *Service) pop3Session(ctx context.Context, c *pop3Conn, acct sqlcgen.Get
 		// session sends DELE again.
 		return result, err
 	}
-	if len(deleted) > 0 {
+	if len(deleted) > 0 || !result.hasMore {
+		nowStr := db.FormatTime(now)
 		if err := s.store.WriteTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
-			return q.MarkMailPOP3ServerDeleted(ctx, sqlcgen.MarkMailPOP3ServerDeletedParams{
-				ServerDeletedAt: db.FormatTime(now),
-				WorkspaceID:     acct.WorkspaceID,
-				MailAccountID:   acct.ID,
-				Ids:             deleted,
-			})
+			if len(deleted) > 0 {
+				if err := q.MarkMailPOP3ServerDeleted(ctx, sqlcgen.MarkMailPOP3ServerDeletedParams{
+					ServerDeletedAt: nowStr,
+					WorkspaceID:     acct.WorkspaceID,
+					MailAccountID:   acct.ID,
+					Ids:             deleted,
+				}); err != nil {
+					return err
+				}
+			}
+			if !result.hasMore {
+				return q.UpdateMailFolderSyncState(ctx, sqlcgen.UpdateMailFolderSyncStateParams{
+					Uidvalidity:   localUIDValidity,
+					HighestModseq: 0,
+					LastSyncedUid: 0,
+					LastSyncedAt:  nowStr,
+					UpdatedAt:     nowStr,
+					WorkspaceID:   acct.WorkspaceID,
+					ID:            inbox.ID,
+				})
+			}
+			return nil
 		}); err != nil {
 			return result, err
 		}
@@ -407,22 +438,25 @@ func (s *Service) makePOP3CommitsDurable(ctx context.Context) error {
 // commitPOP3Message stores a downloaded message in the local Inbox with its
 // record, in one transaction, and returns the record. The blob is synced to
 // disk first, since the server may delete its copy once the record exists.
-func (s *Service) commitPOP3Message(ctx context.Context, bs *BlobStore, acct sqlcgen.GetMailAccountForSyncRow, inbox sqlcgen.MailFolder, raw []byte, l pop3Listing, fp string) (sqlcgen.MailPop3Seen, error) {
+func (s *Service) commitPOP3Message(ctx context.Context, bs *BlobStore, acct sqlcgen.GetMailAccountForSyncRow, inbox sqlcgen.MailFolder, raw []byte, l pop3Listing, fp string, notifyArrival bool) (sqlcgen.MailPop3Seen, *NewMailArrival, error) {
 	meta, release, err := s.putHeldBlob(bs, acct.WorkspaceID, raw)
 	if err != nil {
-		return sqlcgen.MailPop3Seen{}, err
+		return sqlcgen.MailPop3Seen{}, nil, err
 	}
 	defer release()
 	if err := syncBlobToDisk(bs, acct.WorkspaceID, meta.SHA256); err != nil {
-		return sqlcgen.MailPop3Seen{}, err
+		return sqlcgen.MailPop3Seen{}, nil, err
 	}
+	auth := ParseTrustedAuthResults(raw, AuthservMatcherForAccount(acct.Provider, acct.ImapHost))
 	now := s.clock.Now().UTC()
 	nowStr := db.FormatTime(now)
 	var row sqlcgen.MailPop3Seen
 	var change wsync.Change
 	var gone bool
+	var arrival *NewMailArrival
 	err = s.store.WriteTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
 		gone = false
+		arrival = nil
 		fresh, gerr := q.GetMailAccountForSync(ctx, sqlcgen.GetMailAccountForSyncParams{
 			WorkspaceID: acct.WorkspaceID, ID: acct.ID,
 		})
@@ -433,8 +467,20 @@ func (s *Service) commitPOP3Message(ctx context.Context, bs *BlobStore, acct sql
 		if gerr != nil {
 			return gerr
 		}
+		emitEligible := notifyArrival && inbox.Role == RoleInbox && fresh.IncludeInAllInboxes
+		var preBlobRefs int64
+		if emitEligible && meta.SHA256 != "" {
+			refs, rerr := q.CountMailBlobReferences(ctx, sqlcgen.CountMailBlobReferencesParams{
+				WorkspaceID: acct.WorkspaceID,
+				Sha256:      meta.SHA256,
+			})
+			if rerr != nil {
+				return rerr
+			}
+			preBlobRefs = refs
+		}
 		msgID, err := s.storeLocalMessageTx(ctx, q, acct.WorkspaceID, acct.ID, inbox, localMessage{
-			raw: raw, blob: meta, receivedAt: now, sizeBytes: l.Size,
+			raw: raw, blob: meta, auth: auth, receivedAt: now, sizeBytes: l.Size,
 		})
 		if err != nil {
 			return err
@@ -451,6 +497,37 @@ func (s *Service) commitPOP3Message(ctx context.Context, bs *BlobStore, acct sql
 			return err
 		}
 		row = sqlcgen.MailPop3Seen{ID: seenID, WorkspaceID: acct.WorkspaceID, MailAccountID: acct.ID, Uidl: l.UIDL, Fingerprint: fp, MailMessageID: msgID, DownloadedAt: nowStr}
+		if emitEligible {
+			msg, merr := q.GetMailMessage(ctx, sqlcgen.GetMailMessageParams{
+				WorkspaceID: acct.WorkspaceID,
+				ID:          msgID,
+			})
+			if merr != nil {
+				return merr
+			}
+			if msg.IsRead == 0 && msg.IsDraft == 0 {
+				ownAddrs, oerr := ownAddressesTx(ctx, q, acct.WorkspaceID, fresh.Email)
+				if oerr != nil {
+					return oerr
+				}
+				if !isOwnSender(msg.FromAddress, ownAddrs) {
+					alreadyKnown, aerr := messageAlreadyInAccountTx(ctx, q, acct.WorkspaceID, acct.ID, fresh.Provider, msg.MessageIDHeader, msg.ID, preBlobRefs > 0)
+					if aerr != nil {
+						return aerr
+					}
+					if !alreadyKnown {
+						arrival = &NewMailArrival{
+							WorkspaceID: acct.WorkspaceID,
+							AccountID:   acct.ID,
+							FolderID:    inbox.ID,
+							MessageID:   msg.ID,
+							FromAddress: msg.FromAddress,
+							Subject:     msg.Subject,
+						}
+					}
+				}
+			}
+		}
 		change, err = wsync.AppendChangeTx(ctx, q, s.clock, wsync.AppendInput{
 			WorkspaceID:  acct.WorkspaceID,
 			Pillar:       "mail",
@@ -466,13 +543,13 @@ func (s *Service) commitPOP3Message(ctx context.Context, bs *BlobStore, acct sql
 			release()
 			_ = s.removeStrayBlob(context.WithoutCancel(ctx), bs, acct.WorkspaceID, meta.SHA256)
 		}
-		return sqlcgen.MailPop3Seen{}, err
+		return sqlcgen.MailPop3Seen{}, nil, err
 	}
 	s.recordSyncActivity(1, 0)
 	if s.syncSvc != nil {
 		s.syncSvc.NotifyChange(change)
 	}
-	return row, nil
+	return row, arrival, nil
 }
 
 // syncBlobToDisk fsyncs a stored blob and, as far as the platform allows,

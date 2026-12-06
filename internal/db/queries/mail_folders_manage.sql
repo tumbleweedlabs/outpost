@@ -27,3 +27,12 @@ FROM mail_messages
 WHERE workspace_id = sqlc.arg(workspace_id)
   AND folder_id = sqlc.arg(folder_id)
   AND uidvalidity = 0;
+
+-- name: ListMailMessagesInFolderForEmpty :many
+-- Every message currently in a folder, ordered by UID generation and UID,
+-- so emptying Trash or Spam snapshots them deterministically.
+SELECT *
+FROM mail_messages
+WHERE workspace_id = sqlc.arg(workspace_id)
+  AND folder_id = sqlc.arg(folder_id)
+ORDER BY uidvalidity ASC, uid ASC, id ASC;

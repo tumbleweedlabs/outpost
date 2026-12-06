@@ -946,11 +946,12 @@ func (s *Service) hydrateRemoteMatches(
 			return 0, false, err
 		}
 		c.deadline(defaultIMAPBatchTimeout)
-		staged, err := s.fetchMessageBatch(c.client, bs, acct.WorkspaceID, m.uidValidity, missing, noBodyCutoff)
+		authserv := AuthservMatcherForAccount(acct.Provider, acct.ImapHost)
+		staged, err := s.fetchMessageBatch(c.client, bs, acct.WorkspaceID, m.uidValidity, missing, noBodyCutoff, authserv)
 		if err != nil {
 			return 0, false, err
 		}
-		if err := s.commitMessageBatch(ctx, acct.WorkspaceID, acct.ID, m.folder.ID, false, staged); err != nil {
+		if _, err := s.commitMessageBatch(ctx, acct.WorkspaceID, acct.ID, m.folder.ID, false, false, time.Time{}, staged); err != nil {
 			return 0, false, err
 		}
 	}

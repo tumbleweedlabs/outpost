@@ -8,6 +8,7 @@ import (
 	"encoding/pem"
 	"net"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -667,6 +668,265 @@ func TestMailAccountPinnedCertRefusesDifferentEvenWhenCAIsTrustedHTTP(t *testing
 		"tls_pinned_cert_pem": cert2PEM,
 	}, f.aliceCookie, sameOriginHeaders(f.ti))
 	assertAccountStatus(t, resp, body, http.StatusUnprocessableEntity, "mail_connection_failed")
+}
+
+func TestMailAccountOrderHTTP(t *testing.T) {
+	t.Parallel()
+	f := newIsolationFixture(t)
+
+	makeAccount := func(name, email string) mail.MailAccountResource {
+		t.Helper()
+		return createMailAccountHTTP(t, f, f.aliceCookie, map[string]any{
+			"name":          name,
+			"email":         email,
+			"imap_host":     "imap.example.test",
+			"imap_port":     993,
+			"imap_security": "tls",
+			"imap_username": email,
+			"imap_password": "order-test-password",
+		})
+	}
+
+	first := makeAccount("First", "first@example.test")
+	second := makeAccount("Second", "second@example.test")
+	third := makeAccount("Third", "third@example.test")
+
+	wantInitial := []string{first.ID, second.ID, third.ID}
+	if got := listMailAccountIDsHTTP(t, f, f.aliceCookie); !slices.Equal(got, wantInitial) {
+		t.Fatalf("initial order = %v, want %v", got, wantInitial)
+	}
+
+	// Invalid payloads are rejected without mutating account order.
+	for _, tc := range []struct {
+		name   string
+		ids    []string
+		status int
+		code   string
+	}{
+		{"empty", []string{}, http.StatusUnprocessableEntity, ""},
+		{"duplicate", []string{first.ID, first.ID, second.ID}, http.StatusUnprocessableEntity, "validation_failed"},
+		{"partial", []string{first.ID, second.ID}, http.StatusUnprocessableEntity, "validation_failed"},
+		{"unknown", []string{first.ID, second.ID, third.ID, id.MustNew(id.PrefixMailAccount)}, http.StatusNotFound, "not_found"},
+		{"malformed", []string{first.ID, "not-an-account-id"}, http.StatusNotFound, "not_found"},
+	} {
+		t.Run("reject "+tc.name, func(t *testing.T) {
+			resp, body := doJSONReq(t, f.ti, http.MethodPut, mailAccountsPath+"/order", map[string]any{
+				"account_ids": tc.ids,
+			}, f.aliceCookie, sameOriginHeaders(f.ti))
+			assertAccountStatus(t, resp, body, tc.status, tc.code)
+		})
+	}
+	if got := listMailAccountIDsHTTP(t, f, f.aliceCookie); !slices.Equal(got, wantInitial) {
+		t.Fatalf("order changed after invalid reorder requests: got %v, want %v", got, wantInitial)
+	}
+
+	// Reorder to [Third, First, Second] and confirm delta sync records changes.
+	baseSeq := latestWorkspaceChange(t, f.ti, f.alice.WorkspaceID)
+	wantReordered := []string{third.ID, first.ID, second.ID}
+	resp, body := doJSONReq(t, f.ti, http.MethodPut, mailAccountsPath+"/order", map[string]any{
+		"account_ids": wantReordered,
+	}, f.aliceCookie, sameOriginHeaders(f.ti))
+	assertAccountStatus(t, resp, body, http.StatusOK, "")
+	reorderResp := decodeIsolation[mail.MailAccountOrderResponse](t, body)
+	var respIDs []string
+	for _, item := range reorderResp.Items {
+		respIDs = append(respIDs, item.ID)
+	}
+	if !slices.Equal(respIDs, wantReordered) {
+		t.Fatalf("reorder response IDs = %v, want %v", respIDs, wantReordered)
+	}
+	// Reorder leaves ETags untouched so an in-flight If-Match edit or Reconnect does not 412.
+	if reorderResp.Items[0].ETag != third.ETag {
+		t.Fatalf("reorder changed third account ETag from %q to %q", third.ETag, reorderResp.Items[0].ETag)
+	}
+	if got := listMailAccountIDsHTTP(t, f, f.aliceCookie); !slices.Equal(got, wantReordered) {
+		t.Fatalf("listed order after reorder = %v, want %v", got, wantReordered)
+	}
+
+	// Delta sync emitted mail_account upserts for the reordered accounts.
+	resp, body = doJSONReq(t, f.ti, http.MethodGet, "/api/v1/sync/changes?since="+strconv.FormatInt(baseSeq, 10), nil, f.aliceCookie, nil)
+	assertAccountStatus(t, resp, body, http.StatusOK, "")
+	var changesResp struct {
+		Items []struct {
+			Pillar       string `json:"pillar"`
+			ResourceType string `json:"resource_type"`
+			ResourceID   string `json:"resource_id"`
+		} `json:"items"`
+	}
+	if err := json.Unmarshal(body, &changesResp); err != nil {
+		t.Fatalf("decode sync changes: %v", err)
+	}
+	changedIDs := make(map[string]bool)
+	for _, ch := range changesResp.Items {
+		if ch.Pillar == "mail" && ch.ResourceType == "mail_account" {
+			changedIDs[ch.ResourceID] = true
+		}
+	}
+	for _, idVal := range wantReordered {
+		if !changedIDs[idVal] {
+			t.Fatalf("missing mail_account sync change for %s in %+v", idVal, changesResp.Items)
+		}
+	}
+
+	// Identities listing follows the saved account order too.
+	resp, body = doJSONReq(t, f.ti, http.MethodGet, "/api/v1/mail/identities", nil, f.aliceCookie, nil)
+	assertAccountStatus(t, resp, body, http.StatusOK, "")
+	var identResp struct {
+		Items []struct {
+			AccountID string `json:"account_id"`
+		} `json:"items"`
+	}
+	if err := json.Unmarshal(body, &identResp); err != nil {
+		t.Fatalf("decode identities: %v", err)
+	}
+	var identAccountIDs []string
+	for _, item := range identResp.Items {
+		identAccountIDs = append(identAccountIDs, item.AccountID)
+	}
+	if !slices.Equal(identAccountIDs, wantReordered) {
+		t.Fatalf("identities account order = %v, want %v", identAccountIDs, wantReordered)
+	}
+
+	// Keyset pagination with limit=1 walks all 3 reordered accounts without skips or duplicates.
+	var pagedIDs []string
+	var after string
+	for pageNum := 0; pageNum < 5; pageNum++ {
+		path := mailAccountsPath + "?limit=1"
+		if after != "" {
+			path += "&after=" + after
+		}
+		resp, body = doJSONReq(t, f.ti, http.MethodGet, path, nil, f.aliceCookie, nil)
+		assertAccountStatus(t, resp, body, http.StatusOK, "")
+		page := decodeIsolation[struct {
+			Items      []mail.MailAccountResource `json:"items"`
+			NextCursor *string                    `json:"next_cursor"`
+			HasMore    bool                       `json:"has_more"`
+		}](t, body)
+		for _, item := range page.Items {
+			pagedIDs = append(pagedIDs, item.ID)
+		}
+		if !page.HasMore {
+			if page.NextCursor != nil {
+				t.Fatalf("expected nil next_cursor on final page, got %q", *page.NextCursor)
+			}
+			break
+		}
+		if page.NextCursor == nil {
+			t.Fatal("expected non-nil next_cursor when has_more=true")
+		}
+		after = *page.NextCursor
+	}
+	if !slices.Equal(pagedIDs, wantReordered) {
+		t.Fatalf("paginated IDs = %v, want %v", pagedIDs, wantReordered)
+	}
+
+	// A newly added account is appended to the end of the saved order.
+	fourth := makeAccount("Fourth", "fourth@example.test")
+	wantWithFourth := []string{third.ID, first.ID, second.ID, fourth.ID}
+	if got := listMailAccountIDsHTTP(t, f, f.aliceCookie); !slices.Equal(got, wantWithFourth) {
+		t.Fatalf("order after adding fourth account = %v, want %v", got, wantWithFourth)
+	}
+
+	// Re-submitting the current order succeeds idempotently without bumping ETags.
+	beforeETag := reorderResp.Items[0].ETag
+	resp, body = doJSONReq(t, f.ti, http.MethodPut, mailAccountsPath+"/order", map[string]any{
+		"account_ids": wantWithFourth,
+	}, f.aliceCookie, sameOriginHeaders(f.ti))
+	assertAccountStatus(t, resp, body, http.StatusOK, "")
+	noopResp := decodeIsolation[mail.MailAccountOrderResponse](t, body)
+	if noopResp.Items[0].ETag != beforeETag {
+		t.Fatalf("no-op reorder changed ETag from %q to %q", beforeETag, noopResp.Items[0].ETag)
+	}
+}
+
+func TestMailAccountOrderUpgradeBackfill(t *testing.T) {
+	t.Parallel()
+	dataDir := t.TempDir()
+
+	// Start on the schema just before mail_account_order, create 3 accounts, and record their order.
+	older := testutil.NewTestInstance(t,
+		testutil.WithDataDir(dataDir),
+		testutil.WithMigrationsFS(testutil.MigrationsBefore(t, "mail_account_order")),
+	)
+	_, adminCookie := setupAdminHTTP(t, older, "admin@example.test", "admin", isolationPassword)
+	createAcct := func(ti *testutil.TestInstance, cookie *http.Cookie, name, email string) mail.MailAccountResource {
+		t.Helper()
+		resp, body := doJSONReq(t, ti, http.MethodPost, mailAccountsPath, map[string]any{
+			"name":          name,
+			"email":         email,
+			"imap_host":     "imap.example.test",
+			"imap_port":     993,
+			"imap_security": "tls",
+			"imap_username": email,
+			"imap_password": "upgrade-password",
+		}, cookie, sameOriginHeaders(ti))
+		assertAccountStatus(t, resp, body, http.StatusCreated, "")
+		return decodeIsolation[mail.MailAccountResource](t, body)
+	}
+	alpha := createAcct(older, adminCookie, "Alpha", "alpha@example.test")
+	beta := createAcct(older, adminCookie, "Beta", "beta@example.test")
+	gamma := createAcct(older, adminCookie, "Gamma", "gamma@example.test")
+	if err := older.Instance.Close(); err != nil {
+		t.Fatalf("close older instance: %v", err)
+	}
+
+	// Upgrade to the current schema and verify existing accounts keep their exact order.
+	upgraded := testutil.NewTestInstance(t, testutil.WithDataDir(dataDir))
+	upgradedCookie := loginAccount(t, upgraded, "admin", isolationPassword)
+
+	listIDs := func() []string {
+		t.Helper()
+		resp, body := doJSONReq(t, upgraded, http.MethodGet, mailAccountsPath, nil, upgradedCookie, nil)
+		assertAccountStatus(t, resp, body, http.StatusOK, "")
+		page := decodeIsolation[struct {
+			Items []mail.MailAccountResource `json:"items"`
+		}](t, body)
+		ids := make([]string, 0, len(page.Items))
+		for _, item := range page.Items {
+			ids = append(ids, item.ID)
+		}
+		return ids
+	}
+
+	wantPreUpgrade := []string{alpha.ID, beta.ID, gamma.ID}
+	if got := listIDs(); !slices.Equal(got, wantPreUpgrade) {
+		t.Fatalf("post-upgrade order = %v, want %v", got, wantPreUpgrade)
+	}
+
+	// Verify backfilled sort_position values are deterministic 0, 1, 2.
+	rows, err := upgraded.DB.Reader().QueryContext(t.Context(),
+		`SELECT id, sort_position FROM mail_accounts ORDER BY sort_position ASC, id ASC`,
+	)
+	if err != nil {
+		t.Fatalf("query sort_position: %v", err)
+	}
+	defer rows.Close()
+	for wantPos, wantID := range wantPreUpgrade {
+		if !rows.Next() {
+			t.Fatalf("missing row at position %d", wantPos)
+		}
+		var gotID string
+		var gotPos int
+		if err := rows.Scan(&gotID, &gotPos); err != nil {
+			t.Fatalf("scan sort_position: %v", err)
+		}
+		if gotID != wantID || gotPos != wantPos {
+			t.Fatalf("row %d = (%s, %d), want (%s, %d)", wantPos, gotID, gotPos, wantID, wantPos)
+		}
+	}
+
+	// Reorder after upgrade, then add a new account and verify it appends at the end.
+	reordered := []string{gamma.ID, alpha.ID, beta.ID}
+	resp, body := doJSONReq(t, upgraded, http.MethodPut, mailAccountsPath+"/order", map[string]any{
+		"account_ids": reordered,
+	}, upgradedCookie, sameOriginHeaders(upgraded))
+	assertAccountStatus(t, resp, body, http.StatusOK, "")
+
+	delta := createAcct(upgraded, upgradedCookie, "Delta", "delta@example.test")
+	wantAfterAdd := []string{gamma.ID, alpha.ID, beta.ID, delta.ID}
+	if got := listIDs(); !slices.Equal(got, wantAfterAdd) {
+		t.Fatalf("order after reorder + add = %v, want %v", got, wantAfterAdd)
+	}
 }
 
 func lookupWorkspaceForMailAccount(t *testing.T, f isolationFixture, accountID string) (workspaceID, userID string) {

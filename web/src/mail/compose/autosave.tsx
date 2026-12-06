@@ -32,6 +32,8 @@ interface DraftKeeper {
   // Set once the User discards, so a save already waiting in the queue or on
   // the autosave timer never stores the draft again.
   discarded: boolean;
+  // Notifies whichever sheet instance is currently mounted for this session.
+  onState?: (next: SaveState) => void;
 }
 
 const keepers = new Map<number, DraftKeeper>();
@@ -68,9 +70,16 @@ export function useDraft(sessionKey: number, initial: DraftRef | undefined, init
     return created;
   });
   const [state, setShownState] = useState<SaveState>(keeper.state);
+  useEffect(() => {
+    keeper.onState = setShownState;
+    setShownState(keeper.state);
+    return () => {
+      if (keeper.onState === setShownState) keeper.onState = undefined;
+    };
+  }, [keeper]);
   const setState = useCallback((next: SaveState) => {
     keeper.state = next;
-    setShownState(next);
+    keeper.onState?.(next);
   }, [keeper]);
 
   const save = useCallback((fields: ComposeFields, force = false): Promise<DraftRef | null> => {
@@ -159,6 +168,7 @@ export function useDraft(sessionKey: number, initial: DraftRef | undefined, init
   }, [keeper, setState]);
 
   const currentRef = useCallback(() => keeper.ref, [keeper]);
+  const hasStoredOrSaving = useCallback(() => keeper.ref !== null || keeper.state.kind === 'saving', [keeper]);
   const isUnsaved = useCallback((fields: ComposeFields, sig?: MailIdentity) => {
     if (keeper.discarded) return false;
     const snapshot = JSON.stringify(fields);
@@ -168,8 +178,8 @@ export function useDraft(sessionKey: number, initial: DraftRef | undefined, init
   }, [keeper]);
 
   return useMemo(
-    () => ({ save, autosave, discard, keepMine, loadTheirs, currentRef, isUnsaved, state }),
-    [save, autosave, discard, keepMine, loadTheirs, currentRef, isUnsaved, state],
+    () => ({ save, autosave, discard, keepMine, loadTheirs, currentRef, hasStoredOrSaving, isUnsaved, state }),
+    [save, autosave, discard, keepMine, loadTheirs, currentRef, hasStoredOrSaving, isUnsaved, state],
   );
 }
 

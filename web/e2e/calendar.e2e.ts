@@ -372,7 +372,8 @@ test('opens, edits and duplicates Calendar event details with the keyboard', asy
   await expect(create).toBeFocused();
   await event.press('Enter');
   await expect(details.getByRole('heading', { name: 'Planning' })).toBeFocused();
-  await expect(details.getByRole('link', { name: 'Join meeting' })).toHaveAttribute('href', 'https://meet.example.test/team');
+  await expect(details.getByRole('link', { name: 'https://meet.example.test/team' })).toHaveAttribute('href', 'https://meet.example.test/team');
+  await expect(details.getByRole('link', { name: 'Join meeting' })).toHaveCount(0);
   await expect(details.getByText('Read the brief')).toBeVisible();
   await page.keyboard.press('Escape');
   await expect(event).toBeFocused();
@@ -448,7 +449,8 @@ test('reads, edits and moves one event in a popover beside it', async ({ page, c
   await expect(popover.getByText('10:00 – 11:30 AM', { exact: true })).toBeVisible();
   await expect(popover.getByText('Personal', { exact: true })).toBeVisible();
   await expect(popover.getByText('Room 4')).toBeVisible();
-  await expect(popover.getByRole('link', { name: 'Join meeting' })).toHaveAttribute('href', 'https://meet.example.test/review');
+  await expect(popover.getByRole('link', { name: 'https://meet.example.test/review' })).toHaveAttribute('href', 'https://meet.example.test/review');
+  await expect(popover.getByRole('link', { name: 'Join meeting' })).toHaveCount(0);
   await expect(popover.getByText('Bring the sketches')).toBeVisible();
   await expect(page.locator('dialog[open]')).toHaveCount(0);
 
@@ -1778,4 +1780,574 @@ test('keeps day headers aligned with time-grid columns across Day, Work Week, an
   const hoveredColor = await scroller.evaluate((element) => getComputedStyle(element).scrollbarColor);
   expect(hoveredColor).toMatch(/ rgba\(0, 0, 0, 0\)$/);
   expect(hoveredColor).not.toBe('rgba(0, 0, 0, 0) rgba(0, 0, 0, 0)');
+});
+
+test('renders clickable links and a Join meeting button in the popover and event detail', async ({ page, context, origin }) => {
+  await post(context, origin, '/auth/setup', admin);
+  const calendar = await post<{ id: string }>(context, origin, '/calendars', { name: 'Work' });
+
+  const seed = async (uid: string, summary: string, start: string, end: string, extra: string[]) => {
+    const icalendar = [
+      'BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//Test//EN', 'BEGIN:VEVENT',
+      `UID:${uid}`, 'DTSTAMP:20260101T000000Z',
+      `DTSTART:${start}`, `DTEND:${end}`,
+      `SUMMARY:${summary}`,
+      ...extra,
+      'END:VEVENT', 'END:VCALENDAR', '',
+    ].join('\r\n');
+    await post(context, origin, '/calendar/events', { calendar_id: calendar.id, icalendar });
+  };
+
+  await seed('conf-event@example.test', 'Architecture sync', '20270316T100000', '20270316T110000', [
+    'LOCATION:Room 4 (https://maps.example.test/r4)',
+    'URL:https://docs.example.test/agenda',
+    'DESCRIPTION:Read https://wiki.example.test/brief and ignore javascript:alert(1) or tel:+15550100.',
+    'CONFERENCE;VALUE=URI;FEATURE=VIDEO:https://video.selfhosted.test/arch',
+  ]);
+  await seed('zoom-desc@example.test', 'Customer call', '20270316T120000', '20270316T130000', [
+    'DESCRIPTION:Join at https://us02web.zoom.us/j/123456789?pwd=abc and backup https://meet.jit.si/FallbackRoom.',
+  ]);
+  await seed('plain-url@example.test', 'Docs review', '20270316T140000', '20270316T150000', [
+    'URL:https://example.test/release-notes',
+    'DESCRIPTION:No video call needed.',
+  ]);
+
+  await page.setViewportSize({ width: 1280, height: 850 });
+  await page.clock.setFixedTime(new Date('2027-03-16T09:00:00'));
+  await page.goto('/calendar?view=day&date=2027-03-16');
+
+  const timed = page.getByRole('region', { name: 'Timed events' });
+  const popover = page.getByTestId('calendar-event-popover');
+
+  // 1. CONFERENCE property becomes Join meeting; Location, URL, and Description http(s) links are clickable; non-http stays plain text.
+  await timed.getByRole('button', { name: 'Architecture sync' }).click();
+  const joinConf = popover.getByRole('link', { name: 'Join meeting', exact: true });
+  await expect(joinConf).toHaveAttribute('href', 'https://video.selfhosted.test/arch');
+  await expect(joinConf).toHaveAttribute('target', '_blank');
+  await expect(joinConf).toHaveAttribute('rel', 'noopener noreferrer');
+  await expect(joinConf).toHaveAccessibleDescription('video.selfhosted.test');
+  await expect(popover.getByText('video.selfhosted.test', { exact: true })).toBeVisible();
+
+  for (const href of [
+    'https://maps.example.test/r4',
+    'https://docs.example.test/agenda',
+    'https://wiki.example.test/brief',
+  ]) {
+    const link = popover.getByRole('link', { name: href, exact: true });
+    await expect(link).toHaveAttribute('href', href);
+    await expect(link).toHaveAttribute('target', '_blank');
+    await expect(link).toHaveAttribute('rel', 'noopener noreferrer');
+  }
+  await expect(popover).toContainText('javascript:alert(1)');
+  await expect(popover).toContainText('tel:+15550100');
+  await expect(popover.locator('a[href^="javascript:"], a[href^="tel:"]')).toHaveCount(0);
+  await page.keyboard.press('Escape');
+  await expect(popover).toBeHidden();
+
+  // 2. Recognized meeting link in Description gets one prominent Join meeting button and stays clickable in text.
+  await timed.getByRole('button', { name: 'Customer call' }).click();
+  const joinZoom = popover.getByRole('link', { name: 'Join meeting', exact: true });
+  await expect(joinZoom).toHaveCount(1);
+  await expect(joinZoom).toHaveAttribute('href', 'https://us02web.zoom.us/j/123456789?pwd=abc');
+  await expect(popover.getByRole('link', { name: 'https://us02web.zoom.us/j/123456789?pwd=abc', exact: true })).toBeVisible();
+  await expect(popover.getByRole('link', { name: 'https://meet.jit.si/FallbackRoom', exact: true })).toBeVisible();
+  await page.keyboard.press('Escape');
+
+  // 3. Plain event URL that isn't a meeting link becomes an ordinary link with no Join meeting button.
+  await timed.getByRole('button', { name: 'Docs review' }).click();
+  await expect(popover.getByRole('link', { name: 'Join meeting', exact: true })).toHaveCount(0);
+  const plain = popover.getByRole('link', { name: 'https://example.test/release-notes', exact: true });
+  await expect(plain).toHaveAttribute('href', 'https://example.test/release-notes');
+  await expect(plain).toHaveAttribute('target', '_blank');
+  await expect(plain).toHaveAttribute('rel', 'noopener noreferrer');
+  await page.keyboard.press('Escape');
+
+  // 4. Mobile event detail sheet shows the same Join meeting button and clickable links.
+  await page.setViewportSize({ width: 390, height: 800 });
+  await timed.getByRole('button', { name: 'Architecture sync' }).click();
+  const sheet = page.getByTestId('calendar-event-popover');
+  await expect(sheet.getByRole('link', { name: 'Join meeting', exact: true })).toHaveAttribute('href', 'https://video.selfhosted.test/arch');
+  await expect(sheet.getByRole('link', { name: 'https://maps.example.test/r4', exact: true })).toHaveAttribute('target', '_blank');
+  await expect(sheet.getByRole('link', { name: 'https://docs.example.test/agenda', exact: true })).toHaveAttribute('rel', 'noopener noreferrer');
+  await expect(sheet.getByRole('link', { name: 'https://wiki.example.test/brief', exact: true })).toBeVisible();
+  await expect(sheet.locator('a[href^="javascript:"], a[href^="tel:"]')).toHaveCount(0);
+});
+
+test('opens the subscribe sheet pre-filled from a webcal: link without auto-submitting, clears the URL, and preserves it across sign-in', async ({ page, context, origin }) => {
+  await post(context, origin, '/auth/setup', admin);
+
+  const feedPosts: string[] = [];
+  page.on('request', (req) => {
+    if (req.method() === 'POST' && req.url().includes('/api/v1/sync/connections/calendar-feed')) {
+      feedPosts.push(req.url());
+    }
+  });
+
+  // 1) Signed-in webcal: link opens the subscribe sheet pre-filled with https:// without auto-submitting.
+  const webcalURI = 'webcal://calendars.example.com/team+holidays.ics?tz=UTC+2&token=abc';
+  await page.goto(`/calendar/subscribe?url=${encodeURIComponent(webcalURI)}`);
+
+  await expect(page).toHaveURL(origin + '/settings/calendar-contacts');
+  const subscribe = page.getByTestId('sync-add-subscription');
+  await expect(subscribe).toBeVisible();
+  await expect(subscribe.getByLabel('Calendar name')).toBeFocused();
+  await expect(subscribe.getByLabel('iCalendar feed URL')).toHaveValue(
+    'https://calendars.example.com/team+holidays.ics?tz=UTC+2&token=abc',
+  );
+  // Wait for the underlying page query to settle, then confirm no subscription request fired.
+  await expect(page.getByTestId('sync-empty')).toBeVisible();
+  expect(feedPosts).toEqual([]);
+
+  // Closing the pre-filled sheet and opening manually starts with an empty URL.
+  await subscribe.getByRole('button', { name: 'Close' }).click();
+  await expect(subscribe).toHaveCount(0);
+  const manual = await openSubscribeToCalendar(page);
+  await expect(manual.getByLabel('iCalendar feed URL')).toHaveValue('');
+  await manual.getByRole('button', { name: 'Close' }).click();
+  await expect(manual).toHaveCount(0);
+
+  // 2) Reloading /settings/calendar-contacts does not re-open the subscribe sheet.
+  await page.reload();
+  await expect(page.getByTestId('sync-empty')).toBeVisible();
+  await expect(subscribe).toHaveCount(0);
+
+  // 3) Invalid and blocked links are rejected cleanly with a toast and clear the URL.
+  for (const invalid of [
+    'javascript:alert(1)',
+    'webcal://user:pass@calendars.example.com/feed.ics',
+    'webcal://127.0.0.1/secret.ics',
+  ]) {
+    await page.goto(`/calendar/subscribe?url=${encodeURIComponent(invalid)}`);
+    await expect(page).toHaveURL(origin + '/calendar');
+    await expect(subscribe).toHaveCount(0);
+    const toast = page.getByTestId('toast').filter({ hasText: 'That link is not a valid calendar link.' });
+    await expect(toast).toHaveCount(1);
+    await toast.getByRole('button', { name: 'Dismiss notice' }).click();
+    await expect(toast).toHaveCount(0);
+  }
+
+  // 4) Signed-out webcal: link preserves the URL through login and pre-fills Subscribe after sign-in.
+  await context.clearCookies();
+  const signedOutWebcal = 'webcals://calendars.example.com/after+login.ics?view=public';
+  await page.goto(`/calendar/subscribe?url=${encodeURIComponent(signedOutWebcal)}`);
+  await expect(page).toHaveURL(/\/login\?next=/u);
+
+  await page.getByLabel('Email or username').fill(admin.email);
+  await page.getByLabel('Password', { exact: true }).fill(admin.password);
+  await page.getByRole('button', { name: 'Sign in', exact: true }).click();
+
+  await expect(page).toHaveURL(origin + '/settings/calendar-contacts');
+  await expect(subscribe).toBeVisible();
+  await expect(subscribe.getByLabel('iCalendar feed URL')).toHaveValue(
+    'https://calendars.example.com/after+login.ics?view=public',
+  );
+  await expect(page.getByTestId('sync-empty')).toBeVisible();
+  expect(feedPosts).toEqual([]);
+});
+
+test('supports right-click actions on Calendar events across views with read-only, recurring, and Join meeting rules', async ({ page, context, origin, dataDir }) => {
+  await post(context, origin, '/auth/setup', admin);
+  const work = await post<{ id: string }>(context, origin, '/calendars', { name: 'Work' });
+  const readonly = await post<{ id: string }>(context, origin, '/calendars', { name: 'Holidays' });
+
+  const seed = async (calendarID: string, uid: string, summary: string, start: string, end: string, extra: string[] = []) => {
+    const icalendar = [
+      'BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//Test//EN', 'BEGIN:VEVENT',
+      `UID:${uid}`, 'DTSTAMP:20260101T000000Z',
+      `DTSTART:${start}`, `DTEND:${end}`,
+      `SUMMARY:${summary}`,
+      ...extra,
+      'END:VEVENT', 'END:VCALENDAR', '',
+    ].join('\r\n');
+    await post(context, origin, '/calendar/events', { calendar_id: calendarID, icalendar });
+  };
+
+  await seed(work.id, 'rc-meeting@example.test', 'Design review', '20270316T100000', '20270316T110000', [
+    'CONFERENCE;VALUE=URI;FEATURE=VIDEO:https://video.selfhosted.test/design',
+  ]);
+  await seed(work.id, 'rc-plain@example.test', 'Docs cleanup', '20270316T120000', '20270316T130000', [
+    'URL:https://example.test/docs',
+  ]);
+  await seed(work.id, 'rc-series@example.test', 'Daily sync', '20270316T150000', '20270316T153000', [
+    'RRULE:FREQ=DAILY;COUNT=3',
+    'DESCRIPTION:Join at https://us02web.zoom.us/j/555444333',
+  ]);
+  await seed(readonly.id, 'rc-ro@example.test', 'Company holiday', '20270316T090000', '20270316T094500', [
+    'DESCRIPTION:Stream at https://meet.google.com/abc-defg-hij',
+  ]);
+
+  // Mark Holidays as a read-only subscribed calendar.
+  const connection = 'syn_01ab7736-a7a2-7000-8000-000000000099';
+  const database = new DatabaseSync(join(dataDir, 'outpost.db'));
+  try {
+    database.exec('PRAGMA busy_timeout = 5000; BEGIN IMMEDIATE');
+    database.prepare(`
+      INSERT INTO sync_connections (id, workspace_id, kind, state)
+      SELECT ?, workspace_id, 'ical_feed', 'ready' FROM calendars WHERE id = ?
+    `).run(connection, readonly.id);
+    database.prepare(`
+      INSERT INTO calendar_subscriptions (connection_id, origin, source_cipher)
+      VALUES (?, 'https://calendar.example.test', '')
+    `).run(connection);
+    database.prepare('UPDATE calendars SET sync_connection_id = ?, read_only = TRUE, dav_exposed = FALSE WHERE id = ?')
+      .run(connection, readonly.id);
+    database.exec('COMMIT');
+  } finally {
+    database.close();
+  }
+
+  await page.setViewportSize({ width: 1280, height: 850 });
+  await page.clock.setFixedTime(new Date('2027-03-16T08:00:00'));
+  await page.goto('/calendar?view=day&date=2027-03-16');
+
+  const timed = page.getByRole('region', { name: 'Timed events' });
+  const meetingCard = timed.getByRole('button', { name: 'Design review' });
+  await expect(meetingCard).toBeVisible();
+
+  // 1) Writable event with meeting link: Open, Edit, Duplicate, Join meeting, Delete.
+  await meetingCard.click({ button: 'right' });
+  const menu = page.getByRole('menu', { name: 'Actions for Design review' });
+  await expect(menu).toBeVisible();
+  await expect(menu.getByRole('menuitem', { name: 'Open', exact: true })).toBeVisible();
+  await expect(menu.getByRole('menuitem', { name: 'Edit', exact: true })).toBeVisible();
+  await expect(menu.getByRole('menuitem', { name: 'Duplicate', exact: true })).toBeVisible();
+  await expect(menu.getByRole('menuitem', { name: 'Delete', exact: true })).toBeVisible();
+  const joinItem = menu.getByRole('menuitem', { name: 'Join meeting', exact: true });
+  await expect(joinItem).toBeVisible();
+  await expect(joinItem).toHaveAttribute('href', 'https://video.selfhosted.test/design');
+  await expect(joinItem).toHaveAttribute('target', '_blank');
+  await expect(joinItem).toHaveAttribute('rel', 'noopener noreferrer');
+  await expect(joinItem).toHaveAccessibleDescription('video.selfhosted.test');
+
+  // Open opens the event details popover.
+  await menu.getByRole('menuitem', { name: 'Open', exact: true }).click();
+  const popover = page.getByTestId('calendar-event-popover');
+  await expect(popover).toBeVisible();
+  await expect(popover.getByRole('heading', { name: 'Design review' })).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(popover).toBeHidden();
+
+  // Plain event without a meeting link omits Join meeting; Edit saves inline changes.
+  const plainCard = timed.getByRole('button', { name: 'Docs cleanup' });
+  await plainCard.click({ button: 'right' });
+  const plainMenu = page.getByRole('menu', { name: 'Actions for Docs cleanup' });
+  await expect(plainMenu).toBeVisible();
+  await expect(plainMenu.getByRole('menuitem', { name: 'Join meeting', exact: true })).toHaveCount(0);
+  await plainMenu.getByRole('menuitem', { name: 'Edit', exact: true }).click();
+  await expect(popover).toBeVisible();
+  await popover.getByLabel('Event title').fill('Docs polish');
+  await popover.getByRole('button', { name: 'Save', exact: true }).click();
+  await expect(popover).toBeHidden();
+  const polishedCard = timed.getByRole('button', { name: 'Docs polish' });
+  await expect(polishedCard).toBeVisible();
+
+  // Duplicate via right-click creates a second copy.
+  await polishedCard.click({ button: 'right' });
+  await page.getByRole('menuitem', { name: 'Duplicate', exact: true }).click();
+  const dupDialog = page.getByRole('dialog', { name: 'Duplicate event' });
+  await expect(dupDialog).toBeVisible();
+  await dupDialog.getByRole('button', { name: 'Duplicate event', exact: true }).click();
+  await expect(dupDialog).toBeHidden();
+  await expect(timed.getByRole('button', { name: 'Docs polish' })).toHaveCount(2);
+
+  // Delete plain event immediately removes it with an Undo toast.
+  await timed.getByRole('button', { name: 'Docs polish' }).first().click({ button: 'right' });
+  await page.getByRole('menuitem', { name: 'Delete', exact: true }).click();
+  await expect(timed.getByRole('button', { name: 'Docs polish' })).toHaveCount(1);
+  const undoToast = page.getByTestId('toast').filter({ hasText: /Deleted/i });
+  await expect(undoToast).toBeVisible();
+  await undoToast.getByRole('button', { name: 'Undo', exact: true }).click();
+  await expect(timed.getByRole('button', { name: 'Docs polish' })).toHaveCount(2);
+
+  // 2) Read-only calendar event hides Edit and Delete, keeps Open, Copy to Calendar, and Join meeting.
+  const roCard = timed.getByRole('button', { name: 'Company holiday' });
+  await roCard.click({ button: 'right' });
+  const roMenu = page.getByRole('menu', { name: 'Actions for Company holiday' });
+  await expect(roMenu).toBeVisible();
+  await expect(roMenu.getByRole('menuitem', { name: 'Open', exact: true })).toBeVisible();
+  await expect(roMenu.getByRole('menuitem', { name: 'Edit', exact: true })).toHaveCount(0);
+  await expect(roMenu.getByRole('menuitem', { name: 'Delete', exact: true })).toHaveCount(0);
+  const roJoin = roMenu.getByRole('menuitem', { name: 'Join meeting', exact: true });
+  await expect(roJoin).toBeVisible();
+  await expect(roJoin).toHaveAttribute('href', 'https://meet.google.com/abc-defg-hij');
+  await roMenu.getByRole('menuitem', { name: 'Copy to Calendar', exact: true }).click();
+  const copyDialog = page.getByRole('dialog', { name: 'Copy to Calendar' });
+  await expect(copyDialog).toBeVisible();
+  await copyDialog.getByRole('button', { name: 'Copy to Calendar', exact: true }).click();
+  await expect(copyDialog).toBeHidden();
+  await expect(timed.getByRole('button', { name: 'Company holiday' })).toHaveCount(2);
+
+  // 3) Recurring event right-click follows recurring rules (Duplicate series, Join meeting, Delete scope prompt).
+  await page.getByRole('button', { name: 'Week', exact: true }).click();
+  await expect(page).toHaveURL(/view=week/);
+  const syncCards = timed.getByRole('button', { name: 'Daily sync' });
+  await expect(syncCards).toHaveCount(3);
+  await syncCards.first().click({ button: 'right' });
+  const seriesMenu = page.getByRole('menu', { name: 'Actions for Daily sync' });
+  await expect(seriesMenu).toBeVisible();
+  await expect(seriesMenu.getByRole('menuitem', { name: 'Duplicate series', exact: true })).toBeVisible();
+  await expect(seriesMenu.getByRole('menuitem', { name: 'Join meeting', exact: true })).toHaveAttribute(
+    'href',
+    'https://us02web.zoom.us/j/555444333',
+  );
+  await seriesMenu.getByRole('menuitem', { name: 'Delete', exact: true }).click();
+  const deleteScope = page.getByRole('dialog', { name: 'Delete recurring event?' });
+  await expect(deleteScope).toBeVisible();
+  await expect(deleteScope.getByRole('radio', { name: 'This occurrence' })).toBeChecked();
+  await deleteScope.getByRole('button', { name: 'Delete event', exact: true }).click();
+  await expect(deleteScope).toBeHidden();
+  await expect(syncCards).toHaveCount(2);
+
+  // 4) Month view and Agenda view event right-click menus work identically.
+  await page.getByRole('button', { name: 'Month', exact: true }).click();
+  await expect(page).toHaveURL(/view=month/);
+  const monthEvent = page.getByRole('group', { name: 'Tuesday, March 16, 2027' }).getByRole('button', { name: 'Design review' });
+  await monthEvent.click({ button: 'right' });
+  const monthMenu = page.getByRole('menu', { name: 'Actions for Design review' });
+  await expect(monthMenu.getByRole('menuitem', { name: 'Open', exact: true })).toBeVisible();
+  await expect(monthMenu.getByRole('menuitem', { name: 'Join meeting', exact: true })).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(monthMenu).toBeHidden();
+
+  await page.getByRole('button', { name: 'Agenda', exact: true }).click();
+  await expect(page).toHaveURL(/view=agenda/);
+  const agendaEvent = page.getByRole('button', { name: 'Design review' });
+  await agendaEvent.click({ button: 'right' });
+  const agendaMenu = page.getByRole('menu', { name: 'Actions for Design review' });
+  await expect(agendaMenu.getByRole('menuitem', { name: 'Open', exact: true })).toBeVisible();
+  await expect(agendaMenu.getByRole('menuitem', { name: 'Edit', exact: true })).toBeVisible();
+  await expect(agendaMenu.getByRole('menuitem', { name: 'Join meeting', exact: true })).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(agendaMenu).toBeHidden();
+});
+
+test('supports right-click on empty time slots, Month days, sidebar calendars, and Shift+right-click escape hatch', async ({ page, context, origin, dataDir }) => {
+  await post(context, origin, '/auth/setup', admin);
+  const work = await post<{ id: string }>(context, origin, '/calendars', { name: 'Work' });
+  await post(context, origin, '/calendar/events', {
+    calendar_id: work.id,
+    summary: 'Morning briefing',
+    start: '2027-03-16T09:00:00',
+    end: '2027-03-16T10:00:00',
+  });
+
+  await page.setViewportSize({ width: 1280, height: 850 });
+  await page.clock.setFixedTime(new Date('2027-03-16T08:00:00'));
+  await page.goto('/calendar?view=day&date=2027-03-16');
+
+  const timed = page.getByRole('region', { name: 'Timed events' });
+  const column = timed.getByRole('group', { name: 'Tuesday, March 16, 2027' });
+  await expect(column).toBeVisible();
+
+  // 1) Right-click on an empty time slot at 14:00 offers New event without triggering drag-to-create.
+  const box = await column.boundingBox();
+  expect(box).not.toBeNull();
+  const twoPmY = Math.round(box!.height * (14 / 24) + 4);
+  await column.click({ button: 'right', position: { x: Math.round(box!.width / 2), y: twoPmY } });
+  const slotMenu = page.getByRole('menu', { name: /Actions for Mar 16, 2027/ });
+  await expect(slotMenu).toBeVisible();
+  await expect(page.getByTestId('calendar-quick-create')).toHaveCount(0);
+  await slotMenu.getByRole('menuitem', { name: 'New event', exact: true }).click();
+
+  const quickCreate = page.getByTestId('calendar-quick-create');
+  await expect(quickCreate).toBeVisible();
+  await expect(quickCreate.getByLabel('Start', { exact: true })).toHaveValue('2:00 PM');
+  await expect(quickCreate.getByLabel('End', { exact: true })).toHaveValue('3:00 PM');
+
+  // Right-click inside an editable text input lets the browser's own context menu through.
+  const titleInput = quickCreate.getByLabel('Event title');
+  await expect(titleInput).toBeFocused();
+  expect(
+    await titleInput.evaluate((el) =>
+      el.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true })),
+    ),
+  ).toBe(true);
+  await expect(page.getByRole('menu')).toHaveCount(0);
+
+  await titleInput.fill('Afternoon workshop');
+  await quickCreate.getByRole('button', { name: 'Save', exact: true }).click();
+  await expect(quickCreate).toBeHidden();
+  await expect(timed.getByRole('button', { name: 'Afternoon workshop' })).toBeVisible();
+
+  // 2) Shift+right-click on an event, empty time slot, and sidebar calendar lets the native menu through.
+  const briefing = timed.getByRole('button', { name: 'Morning briefing' });
+  await briefing.click({ button: 'right', modifiers: ['Shift'] });
+  await expect(page.getByRole('menu')).toHaveCount(0);
+  expect(
+    await briefing.evaluate((el) =>
+      el.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, shiftKey: true })),
+    ),
+  ).toBe(true);
+
+  const fourPmY = Math.round(box!.height * (16 / 24) + 4);
+  await column.click({ button: 'right', modifiers: ['Shift'], position: { x: Math.round(box!.width / 2), y: fourPmY } });
+  await expect(page.getByRole('menu')).toHaveCount(0);
+  await expect(page.getByTestId('calendar-quick-create')).toHaveCount(0);
+  expect(
+    await column.evaluate((el) =>
+      el.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, shiftKey: true })),
+    ),
+  ).toBe(true);
+
+  // 3) Right-click on an empty day in Month view offers New event pre-filled with that date.
+  await page.getByRole('button', { name: 'Month', exact: true }).click();
+  await expect(page).toHaveURL(/view=month/);
+  const march18 = page.getByRole('group', { name: 'Thursday, March 18, 2027' });
+  await march18.click({ button: 'right' });
+  const dayMenu = page.getByRole('menu', { name: /Actions for Mar 18, 2027/ });
+  await expect(dayMenu).toBeVisible();
+  await dayMenu.getByRole('menuitem', { name: 'New event', exact: true }).click();
+  await expect(quickCreate).toBeVisible();
+  await expect(quickCreate.getByLabel('Date')).toHaveValue('2027-03-18');
+  await page.keyboard.press('Escape');
+  await expect(quickCreate).toBeHidden();
+
+  // 4) Right-click on a sidebar Calendar shows the same actions as its ⋯ menu, and Shift+right-click passes through.
+  const sidebar = page.getByTestId('pillar-sidebar');
+  const workRow = sidebar.locator('.calendar-collection-row', { hasText: 'Work' });
+  await expect(workRow).toBeVisible();
+
+  await workRow.click({ button: 'right', modifiers: ['Shift'] });
+  await expect(page.getByRole('menu')).toHaveCount(0);
+  expect(
+    await workRow.evaluate((el) =>
+      el.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, shiftKey: true })),
+    ),
+  ).toBe(true);
+
+  await workRow.click({ button: 'right' });
+  const calMenu = page.getByRole('menu', { name: 'Options for Work' });
+  await expect(calMenu).toBeVisible();
+  await expect(calMenu.getByRole('menuitem', { name: 'Edit calendar', exact: true })).toBeVisible();
+  const exportLink = calMenu.getByRole('menuitem', { name: 'Export events', exact: true });
+  await expect(exportLink).toHaveAttribute('href', `/api/v1/calendars/${work.id}/export`);
+  await expect(calMenu.getByRole('group', { name: 'Color' })).toBeVisible();
+  await calMenu.getByRole('menuitemradio', { name: 'Teal' }).click();
+  await expect(calMenu).toBeHidden();
+
+  await workRow.click({ button: 'right' });
+  await expect(page.getByRole('menuitemradio', { name: 'Teal' })).toBeChecked();
+  await page.getByRole('menuitem', { name: 'Edit calendar', exact: true }).click();
+  const calForm = page.getByTestId('calendar-form');
+  await expect(calForm).toBeVisible();
+  await calForm.getByLabel('Calendar name').fill('Team');
+  await calForm.getByRole('button', { name: 'Save calendar', exact: true }).click();
+  await expect(calForm).toBeHidden();
+  await expect(sidebar.locator('.calendar-collection-row', { hasText: 'Team' })).toBeVisible();
+
+  // 5) With no writable calendars left, right-clicking an empty time slot does not offer New event.
+  const database = new DatabaseSync(join(dataDir, 'outpost.db'));
+  try {
+    database.exec('PRAGMA busy_timeout = 5000; BEGIN IMMEDIATE');
+    database.prepare('UPDATE calendars SET read_only = TRUE').run();
+    database.exec('COMMIT');
+  } finally {
+    database.close();
+  }
+  await page.goto('/calendar?view=day&date=2027-03-16');
+  const roTimed = page.getByRole('region', { name: 'Timed events' });
+  const roColumn = roTimed.getByRole('group', { name: 'Tuesday, March 16, 2027' });
+  await expect(roColumn).toBeVisible();
+  const roBox = await roColumn.boundingBox();
+  expect(roBox).not.toBeNull();
+  // Empty 16:00 slot offers no New event menu when no writable calendar exists.
+  await roColumn.click({ button: 'right', position: { x: Math.round(roBox!.width / 2), y: Math.round(roBox!.height * (16 / 24) + 4) } });
+  await expect(page.getByRole('menu')).toHaveCount(0);
+  // Existing event with no writable calendar offers only Open (no Edit, Copy/Duplicate, or Delete).
+  await roTimed.getByRole('button', { name: 'Afternoon workshop' }).click({ button: 'right' });
+  const roOnlyMenu = page.getByRole('menu', { name: 'Actions for Afternoon workshop' });
+  await expect(roOnlyMenu.getByRole('menuitem')).toHaveText(['Open']);
+});
+
+test('pre-selects Default Calendar in quick-create and event editor while keeping an existing event calendar', async ({ page, context, origin, dataDir }) => {
+  await post(context, origin, '/auth/setup', admin);
+  const calendarsRes = await context.request.get(origin + '/api/v1/calendars');
+  await expect(calendarsRes).toBeOK();
+  const initialCalendar = ((await calendarsRes.json()) as { items: components['schemas']['CalendarResource'][] }).items[0]!;
+  const work = await post<components['schemas']['CalendarResource']>(context, origin, '/calendars', { name: 'Work' });
+
+  // Create an existing event on the initial Calendar (not Work).
+  await post(context, origin, '/calendar/events', {
+    calendar_id: initialCalendar.id,
+    summary: 'Personal coffee',
+    start: '2027-03-16T11:00:00',
+    end: '2027-03-16T12:00:00',
+    timezone: 'UTC',
+  });
+
+  // Set UTC timezone and Default Calendar = Work via User Settings -> Calendar.
+  await page.goto('/settings/calendar');
+  const tzSelect = page.getByRole('combobox', { name: 'Time zone', exact: true });
+  await expect(tzSelect).toBeEnabled();
+  const savedTZ = page.waitForResponse((r) => r.url().endsWith('/api/v1/me/preferences') && r.request().method() === 'PATCH' && r.ok());
+  await tzSelect.selectOption('UTC');
+  await savedTZ;
+
+  const defaultSelect = page.getByTestId('calendar-default-select');
+  await expect(defaultSelect).toBeEnabled();
+  const savedDefault = page.waitForResponse((r) => r.url().endsWith('/api/v1/me/preferences') && r.request().method() === 'PATCH' && r.ok());
+  await defaultSelect.selectOption(work.id);
+  await savedDefault;
+
+  await page.setViewportSize({ width: 1280, height: 850 });
+  await page.goto('/calendar?view=day&date=2027-03-16');
+  const timed = page.getByRole('region', { name: 'Timed events' });
+  const column = timed.getByRole('group', { name: 'Tuesday, March 16, 2027' });
+  await expect(column).toBeVisible();
+
+  // 1) Quick-create on the grid pre-selects Work and saves into Work.
+  const box = await column.boundingBox();
+  expect(box).not.toBeNull();
+  await column.click({ position: { x: Math.round(box!.width / 2), y: Math.round(box!.height * (14 / 24) + 4) } });
+  const quickCreate = page.getByTestId('calendar-quick-create');
+  await expect(quickCreate).toBeVisible();
+  await expect(quickCreate.getByRole('combobox', { name: 'Calendar' })).toHaveValue(work.id);
+  await quickCreate.getByLabel('Event title').fill('Quick Work Sync');
+  const savedQuick = page.waitForResponse((r) => r.url().endsWith('/api/v1/calendar/events') && r.request().method() === 'POST' && r.ok());
+  await quickCreate.getByRole('button', { name: 'Save', exact: true }).click();
+  const quickCreated = (await (await savedQuick).json()) as components['schemas']['CalendarEventDocument'];
+  expect(quickCreated.calendar_id).toBe(work.id);
+  await expect(quickCreate).toBeHidden();
+
+  // 2) Full event editor (+ New -> More options) pre-selects Work and saves into Work.
+  await page.getByRole('button', { name: 'New event', exact: true }).click();
+  const quickDialog = page.getByRole('dialog', { name: 'New event' });
+  await expect(quickDialog).toBeVisible();
+  await expect(quickDialog.getByRole('combobox', { name: 'Calendar' })).toHaveValue(work.id);
+  await quickDialog.getByLabel('Event title').fill('Full Work Review');
+  await quickDialog.getByRole('button', { name: 'More options' }).click();
+  const fullDialog = page.getByRole('dialog', { name: 'Event options' });
+  await expect(fullDialog).toBeVisible();
+  await expect(fullDialog.getByRole('combobox', { name: 'Calendar' })).toHaveValue(work.id);
+  const savedFull = page.waitForResponse((r) => r.url().endsWith('/api/v1/calendar/events') && r.request().method() === 'POST' && r.ok());
+  await fullDialog.getByRole('button', { name: 'Save event', exact: true }).click();
+  const fullCreated = (await (await savedFull).json()) as components['schemas']['CalendarEventDocument'];
+  expect(fullCreated.calendar_id).toBe(work.id);
+  await expect(fullDialog).toBeHidden();
+
+  // 3) Editing an existing event on the initial Calendar keeps that event's calendar (not Work).
+  await timed.getByRole('button', { name: 'Personal coffee' }).click();
+  const popover = page.getByRole('dialog', { name: 'Personal coffee' });
+  await popover.getByRole('button', { name: 'Edit event' }).click();
+  const quickEdit = page.getByRole('dialog', { name: 'Edit event' });
+  await expect(quickEdit.getByRole('combobox', { name: 'Calendar' })).toHaveValue(initialCalendar.id);
+  await quickEdit.getByRole('button', { name: 'More options' }).click();
+  const fullEdit = page.getByRole('dialog', { name: 'Edit event' });
+  await expect(fullEdit.getByRole('combobox', { name: 'Calendar' })).toHaveValue(initialCalendar.id);
+  await fullEdit.getByRole('button', { name: 'Cancel', exact: true }).click();
+  await expect(fullEdit).toBeHidden();
+
+  // 4) Removing the Default Calendar falls back quietly to the remaining writable calendar.
+  const database = new DatabaseSync(join(dataDir, 'outpost.db'));
+  try {
+    database.exec('PRAGMA busy_timeout = 5000; BEGIN IMMEDIATE');
+    database.prepare('DELETE FROM calendars WHERE id = ?').run(work.id);
+    database.exec('COMMIT');
+  } finally {
+    database.close();
+  }
+  await page.reload();
+  await page.getByRole('button', { name: 'New event', exact: true }).click();
+  const fallbackDialog = page.getByRole('dialog', { name: 'New event' });
+  await expect(fallbackDialog.getByRole('combobox', { name: 'Calendar' })).toHaveValue(initialCalendar.id);
 });

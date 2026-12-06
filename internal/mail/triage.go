@@ -31,6 +31,8 @@ const (
 	ActionMarkUnread = "mark_unread"
 	ActionFlag       = "flag"
 	ActionUnflag     = "unflag"
+	ActionPin        = "pin"
+	ActionUnpin      = "unpin"
 )
 
 // ErrActionNotAllowed rejects an action the folder does not allow, such as
@@ -152,7 +154,7 @@ type triageRun struct {
 func (s *Service) ActOnMessages(ctx context.Context, workspaceID, userID string, p MessageActionParams) (MailMessageActionResult, error) {
 	switch p.Action {
 	case ActionArchive, ActionTrash, ActionDelete, ActionSpam, ActionNotSpam, ActionMove,
-		ActionMarkRead, ActionMarkUnread, ActionFlag, ActionUnflag:
+		ActionMarkRead, ActionMarkUnread, ActionFlag, ActionUnflag, ActionPin, ActionUnpin:
 	default:
 		return MailMessageActionResult{}, fmt.Errorf("%w: unknown action %q", ErrInvalidMessage, p.Action)
 	}
@@ -197,6 +199,8 @@ func (s *Service) ActOnMessages(ctx context.Context, workspaceID, userID string,
 		switch p.Action {
 		case ActionMarkRead, ActionMarkUnread, ActionFlag, ActionUnflag:
 			return run.mark(ctx, p.Action, rows, scope)
+		case ActionPin, ActionUnpin:
+			return run.pin(ctx, p.Action, rows, scope)
 		case ActionDelete:
 			return run.delete(ctx, rows, scope)
 		default:
@@ -407,6 +411,7 @@ func (r *triageRun) move(ctx context.Context, p MessageActionParams, rows []tria
 			return err
 		}
 	}
+	markRead := p.Action == ActionSpam
 	dests := map[string]sqlcgen.MailFolder{}
 	groups := map[string]*moveJobPayload{}
 	var order []string
@@ -433,7 +438,7 @@ func (r *triageRun) move(ctx context.Context, p MessageActionParams, rows []tria
 		}
 		if local, err := r.localAccount(ctx, m.MailAccountID); err != nil || local != nil {
 			if err == nil {
-				err = r.moveLocal(ctx, m, dest)
+				err = r.moveLocal(ctx, m, dest, markRead)
 			}
 			if err != nil {
 				return err
@@ -463,6 +468,14 @@ func (r *triageRun) move(ctx context.Context, p MessageActionParams, rows []tria
 			continue
 		}
 		r.noteMove(m)
+		version := m.Version + 1
+		if markRead && m.IsRead == 0 {
+			updated, err := r.setLocalReadFlag(ctx, m, true)
+			if err != nil {
+				return err
+			}
+			version = updated.Version
+		}
 		key := m.MailAccountID + "|" + m.FolderID + "|" + fmt.Sprint(m.Uidvalidity) + "|" + dest.ID
 		g, ok := groups[key]
 		if !ok {
@@ -480,10 +493,12 @@ func (r *triageRun) move(ctx context.Context, p MessageActionParams, rows []tria
 			UID:             m.Uid,
 			MessageIDHeader: m.MessageIDHeader,
 			PlaceholderUID:  placeholder,
+			Seen:            markRead,
+			WasUnread:       m.IsRead == 0,
 			Unseen:          r.unseen[m.ID],
 		})
 		r.touch(m.MailAccountID, m.FolderID, dest.ID)
-		if err := r.record(ctx, m.ID, dest.ID, m.Version+1, wsync.OpUpsert); err != nil {
+		if err := r.record(ctx, m.ID, dest.ID, version, wsync.OpUpsert); err != nil {
 			return err
 		}
 	}
@@ -493,6 +508,23 @@ func (r *triageRun) move(ctx context.Context, p MessageActionParams, rows []tria
 		}
 	}
 	return r.refreshCounts(ctx)
+}
+
+// setLocalReadFlag updates a message's local \Seen flag and is_read column
+// inside the current triage transaction without queueing a separate flag job.
+func (r *triageRun) setLocalReadFlag(ctx context.Context, m sqlcgen.MailMessage, read bool) (sqlcgen.MailMessage, error) {
+	flags, err := json.Marshal(setIMAPFlag(decodeStringSlice(m.FlagsJson), string(imap.FlagSeen), read))
+	if err != nil {
+		return sqlcgen.MailMessage{}, err
+	}
+	return r.q.UpdateMailMessageLocalFlags(ctx, sqlcgen.UpdateMailMessageLocalFlagsParams{
+		FlagsJson:   string(flags),
+		IsRead:      boolToInt64(read),
+		IsFlagged:   m.IsFlagged,
+		UpdatedAt:   r.nowStr,
+		WorkspaceID: r.ws,
+		ID:          m.ID,
+	})
 }
 
 func (r *triageRun) delete(ctx context.Context, rows []triageRow, sc triageScope) error {
@@ -659,6 +691,102 @@ func (r *triageRun) mark(ctx context.Context, action string, rows []triageRow, s
 		}
 	}
 	return r.refreshCounts(ctx)
+}
+
+// pinTargets picks the messages a pin or unpin action changes. Named messages
+// are taken as they are. Pinning a conversation pins its newest message in the
+// current folder/view (preferring an Inbox copy when multiple copies share a
+// Message-ID) unless the conversation is already pinned. Unpinning a
+// conversation clears the pin on every message in the conversation.
+func pinTargets(action string, rows []triageRow, sc triageScope) []sqlcgen.MailMessage {
+	var out []sqlcgen.MailMessage
+	showHidden := sc.folder != nil && hiddenRole(sc.folder.Role)
+	threads := map[string][]triageRow{}
+	var threadOrder []string
+	for _, row := range rows {
+		if row.explicit {
+			if (action == ActionPin && row.m.PinnedAt == "") || (action == ActionUnpin && row.m.PinnedAt != "") {
+				out = append(out, row.m)
+			}
+			continue
+		}
+		if _, ok := threads[row.m.ThreadID]; !ok {
+			threadOrder = append(threadOrder, row.m.ThreadID)
+		}
+		threads[row.m.ThreadID] = append(threads[row.m.ThreadID], row) // newest first
+	}
+	for _, tid := range threadOrder {
+		trows := threads[tid]
+		if action == ActionUnpin {
+			for _, row := range trows {
+				if row.m.PinnedAt != "" {
+					out = append(out, row.m)
+				}
+			}
+			continue
+		}
+		var visible []triageRow
+		for _, row := range trows {
+			if hiddenRole(row.role) && !showHidden {
+				continue
+			}
+			visible = append(visible, row)
+		}
+		if len(visible) == 0 {
+			continue
+		}
+		if slices.ContainsFunc(visible, func(r triageRow) bool { return r.m.PinnedAt != "" }) {
+			continue
+		}
+		var inScope []triageRow
+		for _, row := range visible {
+			if sc.holds(row.m, row.role) {
+				inScope = append(inScope, row)
+			}
+		}
+		candidates := inScope
+		if len(candidates) == 0 {
+			candidates = visible
+		}
+		newestKey := copyKey(candidates[0].m.ID, candidates[0].m.MessageIDHeader)
+		best := candidates[0]
+		bestRank := copyRank(best.role)
+		for _, row := range candidates[1:] {
+			if copyKey(row.m.ID, row.m.MessageIDHeader) != newestKey {
+				continue
+			}
+			if rank := copyRank(row.role); rank < bestRank {
+				best = row
+				bestRank = rank
+			}
+		}
+		out = append(out, best.m)
+	}
+	return out
+}
+
+// pin sets or clears Outpost's Workspace-local pinned_at timestamp. Pin never
+// touches IMAP flags and never enqueues a server write-back job.
+func (r *triageRun) pin(ctx context.Context, action string, rows []triageRow, sc triageScope) error {
+	pinnedAt := ""
+	if action == ActionPin {
+		pinnedAt = r.nowStr
+	}
+	for _, m := range pinTargets(action, rows, sc) {
+		updated, err := r.q.UpdateMailMessagePinnedAt(ctx, sqlcgen.UpdateMailMessagePinnedAtParams{
+			PinnedAt:    pinnedAt,
+			UpdatedAt:   r.nowStr,
+			WorkspaceID: r.ws,
+			ID:          m.ID,
+		})
+		if err != nil {
+			return err
+		}
+		if err := r.record(ctx, updated.ID, updated.FolderID, updated.Version, wsync.OpUpsert); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (r *triageRun) touch(accountID string, folderIDs ...string) {

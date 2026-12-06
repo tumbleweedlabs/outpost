@@ -1,9 +1,14 @@
-import { ContextMenu } from '@base-ui/react/context-menu';
-import { Ellipsis } from 'lucide-react';
+import { Check, Ellipsis } from 'lucide-react';
 import { useRef, useState, type ReactNode } from 'react';
+import {
+  ContextMenu,
+  ContextMenuActionList,
+  defineContextMenuActions,
+  resolveContextSelection,
+  type ContextMenuSelection,
+} from '../components/ui/context-menu';
 import { IconButton } from '../components/ui/icon-button';
-import { Check } from 'lucide-react';
-import { Menu, MenuItem, MenuRadioGroup, MenuRadioIndicator, MenuRadioItem, MenuSeparator, MenuTrigger } from '../components/ui/menu';
+import { Menu, MenuRadioGroup, MenuRadioIndicator, MenuRadioItem, MenuSeparator, MenuTrigger } from '../components/ui/menu';
 
 /** What a note's ⋯ menu and right-click menu can do; a missing action leaves its item out. */
 export interface NoteMenuActions {
@@ -18,9 +23,61 @@ export interface NoteMenuActions {
   mode?: { value: 'styled' | 'raw'; set: (mode: 'styled' | 'raw') => void };
 }
 
+/** Shared declarative action table for Notes row ⋯ and right-click menus. */
+export const noteMenuActionTable = defineContextMenuActions<NoteMenuActions>([
+  {
+    id: 'pin',
+    label: ({ target }) => (target.pinned ? 'Unpin' : 'Pin'),
+    scope: 'batch',
+    visible: ({ target }) => Boolean(target.pin),
+    onSelect: ({ target }) => target.pin?.(),
+  },
+  {
+    id: 'rename',
+    label: 'Rename',
+    scope: 'single',
+    visible: ({ target }) => Boolean(target.rename),
+    onSelect: ({ target }) => target.rename?.(),
+  },
+  {
+    id: 'duplicate',
+    label: 'Duplicate',
+    scope: 'single',
+    visible: ({ target }) => Boolean(target.duplicate),
+    onSelect: ({ target }) => target.duplicate?.(),
+  },
+  {
+    id: 'move',
+    label: 'Move…',
+    scope: 'batch',
+    visible: ({ target }) => Boolean(target.move),
+    onSelect: ({ target }) => target.move?.(),
+  },
+  {
+    id: 'show-in-drive',
+    label: 'Show in Drive',
+    scope: 'single',
+    visible: ({ target }) => Boolean(target.showInDrive),
+    onSelect: ({ target }) => target.showInDrive?.(),
+  },
+  {
+    id: 'remove',
+    label: 'Delete',
+    scope: 'batch',
+    tone: 'danger',
+    separatorBefore: true,
+    visible: ({ target }) => Boolean(target.remove),
+    onSelect: ({ target }) => target.remove?.(),
+  },
+]);
+
 /** The menu's items, under a muted line naming the note they act on. */
-export function NoteMenuItems({ title, actions }: { title?: string; actions: NoteMenuActions }) {
-  const { pinned, pin, rename, duplicate, move, showInDrive, remove, mode } = actions;
+export function NoteMenuItems({ title, actions, count = 1 }: {
+  title?: string;
+  actions: NoteMenuActions;
+  count?: number;
+}) {
+  const { mode } = actions;
   return <>
     {title && <div className="notes-menu-heading" aria-hidden="true"><bdi>{title}</bdi></div>}
     {mode && <>
@@ -34,15 +91,7 @@ export function NoteMenuItems({ title, actions }: { title?: string; actions: Not
       </MenuRadioGroup>
       <MenuSeparator className="menu-separator" />
     </>}
-    {pin && <MenuItem className="menu-item" onClick={pin}>{pinned ? 'Unpin' : 'Pin'}</MenuItem>}
-    {rename && <MenuItem className="menu-item" onClick={rename}>Rename</MenuItem>}
-    {duplicate && <MenuItem className="menu-item" onClick={duplicate}>Duplicate</MenuItem>}
-    {move && <MenuItem className="menu-item" onClick={move}>Move…</MenuItem>}
-    {showInDrive && <MenuItem className="menu-item" onClick={showInDrive}>Show in Drive</MenuItem>}
-    {remove && <>
-      <MenuSeparator className="menu-separator" />
-      <MenuItem className="menu-item" data-tone="danger" onClick={remove}>Delete</MenuItem>
-    </>}
+    <ContextMenuActionList entries={noteMenuActionTable} context={{ target: actions, count }} />
   </>;
 }
 
@@ -84,44 +133,48 @@ export function NoteMenuButton({ title, actions, className, onOpenChange, row }:
 }
 
 /**
- * Right-click on a note row opens the same actions as its ⋯ button. The row is
- * found from the click, so one menu serves the whole list.
+ * Right-click on a note row opens the same actions as its ⋯ button via the
+ * shared selection-aware ContextMenu. Shift+right-click and editable text
+ * fields keep the browser's own context menu.
  */
-export function NoteContextMenu({ actionsFor, children }: {
-  actionsFor: (id: string) => { title: string; actions: NoteMenuActions } | undefined;
+export function NoteContextMenu({ actionsFor, selection, children }: {
+  actionsFor: (id: string, count: number) => { title: string; actions: NoteMenuActions } | undefined;
+  selection?: ContextMenuSelection;
   children: ReactNode;
 }) {
   const [current, setCurrent] = useState<{ title: string; actions: NoteMenuActions }>();
-  const rowLink = useRef<HTMLElement>(null);
-  const targetRow = useRef<HTMLElement>(null);
   const { deferred, finalFocus } = useRenameOnClose(current?.actions);
   return (
-    <ContextMenu.Root onOpenChange={(open, details) => {
-      // The row the menu acts on stays marked until the menu closes.
-      targetRow.current?.removeAttribute('data-menu-target');
-      targetRow.current = null;
-      if (!open) return;
-      const target = details.event.target;
-      const row = target instanceof Element ? target.closest<HTMLElement>('[data-note-id]') : null;
-      const found = row?.dataset.noteId ? actionsFor(row.dataset.noteId) : undefined;
-      if (!found) {
-        details.cancel();
-        return;
+    <ContextMenu<{ title: string; actions: NoteMenuActions }>
+      selection={selection}
+      triggerClassName="notes-list-context"
+      markTarget
+      focusSelector=".notes-list-link"
+      label={(state) => (state ? `Actions for ${state.target.title}` : 'Note actions')}
+      resolveTarget={(event) => {
+        const target = event.target;
+        const el = target instanceof Element ? target : target instanceof Node ? target.parentElement : null;
+        const row = el?.closest<HTMLElement>('[data-note-id]') ?? null;
+        const id = row?.dataset.noteId;
+        if (!row || !id) return null;
+        const count = selection ? resolveContextSelection(id, selection.selectedIds).effectiveCount : 1;
+        const found = actionsFor(id, count);
+        return found ? { id, element: row, target: found } : null;
+      }}
+      onOpenChange={(open, state) => {
+        if (open && state) setCurrent(state.target);
+      }}
+      finalFocus={(state) =>
+        finalFocus(() => {
+          const link = state?.element.querySelector<HTMLElement>('.notes-list-link');
+          return link?.isConnected ? link : true;
+        })()
       }
-      setCurrent(found);
-      rowLink.current = row?.querySelector('.notes-list-link') ?? null;
-      targetRow.current = row;
-      row?.setAttribute('data-menu-target', '');
-    }}>
-      <ContextMenu.Trigger className="notes-list-context">{children}</ContextMenu.Trigger>
-      <ContextMenu.Portal>
-        <ContextMenu.Positioner className="menu-positioner" sideOffset={4}>
-          <ContextMenu.Popup className="menu-popup" aria-label={current ? `Actions for ${current.title}` : 'Note actions'}
-            finalFocus={finalFocus(() => rowLink.current ?? true)}>
-            {deferred && <NoteMenuItems title={current?.title} actions={deferred} />}
-          </ContextMenu.Popup>
-        </ContextMenu.Positioner>
-      </ContextMenu.Portal>
-    </ContextMenu.Root>
+      renderMenu={(state) =>
+        deferred ? <NoteMenuItems title={state.target.title} actions={deferred} count={state.count} /> : null
+      }
+    >
+      {children}
+    </ContextMenu>
   );
 }

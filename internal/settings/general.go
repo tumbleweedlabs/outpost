@@ -19,6 +19,7 @@ type GeneralSettingsPatch struct {
 	SharesEnabled          *bool   `json:"shares_enabled,omitempty"`
 	SharesMaxLifetimeHours *int    `json:"shares_max_lifetime_hours,omitempty" minimum:"0" doc:"Maximum Share Link lifetime in hours from creation or edit. Zero disables the cap."`
 	MailRemoteImageProxy   *bool   `json:"mail_remote_image_proxy,omitempty" doc:"Load the remote images of HTML mail through the Instance's image proxy. When false, images a User chooses to load come straight from the sender's servers, with no referrer."`
+	WebPushEnabled         *bool   `json:"web_push_enabled,omitempty" doc:"Send desktop notifications through browser push services when no Outpost tab is open."`
 	RegistrationMode       *string `json:"registration_mode,omitempty" enum:"invite_only,open"`
 	SessionIdleDays        *int    `json:"session_idle_days,omitempty" minimum:"1"`
 	SessionMaxDays         *int    `json:"session_max_days,omitempty" minimum:"1"`
@@ -37,7 +38,7 @@ type GeneralSetting struct {
 
 func GeneralSettings(cfg *config.Config) []GeneralSetting {
 	keys := []string{
-		"instance.name", "shares.enabled", config.SharesMaxLifetimeHoursKey, config.MailRemoteImageProxyKey, "server.public_url", "auth.login_mode", "auth.registration_mode",
+		"instance.name", "shares.enabled", config.SharesMaxLifetimeHoursKey, config.MailRemoteImageProxyKey, config.WebPushEnabledKey, "server.public_url", "auth.login_mode", "auth.registration_mode",
 		"auth.session_idle_days", "auth.session_max_days", "auth.refresh_idle_days", "auth.refresh_max_days", "api.docs_enabled", "storage.local_root",
 	}
 	settings := make([]GeneralSetting, 0, len(keys))
@@ -76,6 +77,9 @@ func (s *Service) UpdateGeneralSettings(ctx context.Context, p *authctx.Principa
 	}
 	if patch.MailRemoteImageProxy != nil {
 		changes[config.MailRemoteImageProxyKey] = strconv.FormatBool(*patch.MailRemoteImageProxy)
+	}
+	if patch.WebPushEnabled != nil {
+		changes[config.WebPushEnabledKey] = strconv.FormatBool(*patch.WebPushEnabled)
 	}
 	if patch.RegistrationMode != nil {
 		changes["auth.registration_mode"] = *patch.RegistrationMode
@@ -141,6 +145,19 @@ func (s *Service) UpdateGeneralSettings(ctx context.Context, p *authctx.Principa
 				WorkspaceID: p.WorkspaceID, ActorType: "user", ActorID: p.UserID,
 				Action: "admin.share_expiry_policy_updated", TargetType: "instance", ClientIP: clientIP,
 				Metadata: map[string]any{"max_lifetime_hours": resolved.SharesMaxLifetimeHours},
+			}); err != nil {
+				return err
+			}
+		}
+		if patch.WebPushEnabled != nil && resolved.WebPushEnabled != previous.WebPushEnabled {
+			action := "admin.web_push_disabled"
+			if resolved.WebPushEnabled {
+				action = "admin.web_push_enabled"
+			}
+			if err := insertAuditLog(ctx, q, now, auditEntry{
+				WorkspaceID: p.WorkspaceID, ActorType: "user", ActorID: p.UserID,
+				Action: action, TargetType: "instance", ClientIP: clientIP,
+				Metadata: map[string]any{"web_push_enabled": resolved.WebPushEnabled},
 			}); err != nil {
 				return err
 			}

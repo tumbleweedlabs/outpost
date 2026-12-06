@@ -5,7 +5,8 @@
  */
 import { Link } from '@tanstack/react-router';
 import { Activity, Keyboard, LogOut, Settings, Shield } from 'lucide-react';
-import { useContext, useRef } from 'react';
+import { useCallback, useContext, useRef, useState } from 'react';
+import { Tip } from '../components/ui/icon-button';
 import { KeyChips } from '../components/ui/key-chips';
 import { Menu, MenuItem, MenuLinkItem, MenuSeparator, MenuTrigger } from '../components/ui/menu';
 import { useDriveUploads } from '../drive/uploads';
@@ -27,16 +28,26 @@ export function UserMenu({ user, path, shortcuts, signingOut, signOut }: HeaderS
   const runAction = useContext(ShellShortcutActions);
   const { hasActivity, openActivity } = useDriveUploads();
   const trigger = useRef<HTMLButtonElement>(null);
+  const [menuOpen, setMenuOpen] = useState(false);
+  const suppressFinalFocus = useRef(false);
   const name = user.display_name || user.username;
   const inSettings = isUnder(path, '/settings');
   const inAdmin = isUnder(path, '/admin');
 
+  const finalFocus = useCallback(() => {
+    const suppress = suppressFinalFocus.current;
+    suppressFinalFocus.current = false;
+    return !suppress;
+  }, []);
+
   return (
-    <Menu side="bottom" align="end" sideOffset={6} popupProps={shellNavigationProps} trigger={
-      <MenuTrigger ref={trigger} className="user-menu-trigger" aria-label="User menu" title="User menu"
-        data-testid="profile-menu" data-active={inSettings || inAdmin || undefined}>
-        <UserAvatar name={name} photoETag={user.photo_etag} />
-      </MenuTrigger>
+    <Menu side="bottom" align="end" sideOffset={6} popupProps={shellNavigationProps} onOpenChange={setMenuOpen} finalFocus={finalFocus} trigger={
+      <Tip side="bottom" label="User menu" disabled={menuOpen}>
+        <MenuTrigger ref={trigger} className="user-menu-trigger" aria-label="User menu"
+          data-testid="profile-menu" data-active={inSettings || inAdmin || undefined}>
+          <UserAvatar name={name} photoETag={user.photo_etag} />
+        </MenuTrigger>
+      </Tip>
     }>
       <div className="menu-account" data-testid="user-menu-account"><strong>{name}</strong><span>{user.email}</span></div>
       <MenuLinkItem className="menu-item" render={<Link to="/settings" />} aria-current={inSettings ? 'page' : undefined}>
@@ -47,10 +58,16 @@ export function UserMenu({ user, path, shortcuts, signingOut, signOut }: HeaderS
         aria-current={inAdmin ? 'page' : undefined}>
         <Shield size={17} aria-hidden="true" /> Admin
       </MenuLinkItem>}
-      {hasActivity && <MenuItem className="menu-item" onClick={() => openActivity(trigger.current)}>
+      {hasActivity && <MenuItem className="menu-item" onClick={() => {
+        suppressFinalFocus.current = true;
+        openActivity(trigger.current);
+      }}>
         <Activity size={17} aria-hidden="true" /> Activity &amp; uploads
       </MenuItem>}
-      <MenuItem className="menu-item" onClick={() => runAction('shell.cheatSheet')}>
+      <MenuItem className="menu-item" onClick={() => {
+        suppressFinalFocus.current = true;
+        runAction('shell.cheatSheet');
+      }}>
         <Keyboard size={17} aria-hidden="true" /> Keyboard shortcuts
         <KeyChips binding={shortcutBinding('shell.cheatSheet', shortcuts)} />
       </MenuItem>

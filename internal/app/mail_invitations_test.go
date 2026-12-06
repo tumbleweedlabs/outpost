@@ -13,6 +13,7 @@ import (
 
 	"github.com/tumbleweedlabs/outpost/internal/httpapi"
 	"github.com/tumbleweedlabs/outpost/internal/mail"
+	"github.com/tumbleweedlabs/outpost/internal/settings"
 	"github.com/tumbleweedlabs/outpost/internal/sse"
 )
 
@@ -400,4 +401,199 @@ func TestMailInvitationRSVPOnSyncedCalendarHTTP(t *testing.T) {
 	if n := countOutbox(t, f.isolationFixture); n != 0 {
 		t.Fatalf("answering a synced invitation queued %d emails, want none: the provider replies", n)
 	}
+}
+
+func TestMailInvitationConferenceAndLinksHTTP(t *testing.T) {
+	t.Parallel()
+	f := newComposeFixture(t, nil)
+
+	ics := strings.Join([]string{
+		"BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//Test//EN", "METHOD:REQUEST",
+		"BEGIN:VEVENT",
+		"UID:invite-conf-1@example.com",
+		"DTSTAMP:20261201T120000Z",
+		"DTSTART:20261203T170000Z",
+		"DTEND:20261203T180000Z",
+		"SUMMARY:Kickoff",
+		"LOCATION:Room 2 https://maps.example.test/r2",
+		"DESCRIPTION:See https://docs.example.test/kickoff",
+		"URL:https://example.test/kickoff-page",
+		"CONFERENCE;VALUE=URI;FEATURE=VIDEO:https://video.example.test/kickoff",
+		"ORGANIZER;CN=Ada Organizer:mailto:ada@example.com",
+		"ATTENDEE;CN=Alice;PARTSTAT=NEEDS-ACTION;RSVP=TRUE:mailto:alice@example.test",
+		"END:VEVENT", "END:VCALENDAR", "",
+	}, "\r\n")
+	msgID := f.deliverInvitation(t, "Ada Organizer <ada@example.com>", "Invitation: Kickoff", "invite-conf-1@example.com", "REQUEST", ics)
+	inv := getMailInvitation(t, f.isolationFixture, msgID)
+	if inv == nil ||
+		inv.Location != "Room 2 https://maps.example.test/r2" ||
+		inv.Description != "See https://docs.example.test/kickoff" ||
+		inv.URL != "https://example.test/kickoff-page" ||
+		inv.ConferenceURL != "https://video.example.test/kickoff" {
+		t.Fatalf("invitation conference/link fields = %+v", inv)
+	}
+
+	unsafeICS := strings.NewReplacer(
+		"UID:invite-conf-1@example.com", "UID:invite-conf-2@example.com",
+		"CONFERENCE;VALUE=URI;FEATURE=VIDEO:https://video.example.test/kickoff", "CONFERENCE;VALUE=URI;FEATURE=VIDEO:javascript:alert(1)\r\nX-GOOGLE-CONFERENCE:https://meet.google.com/abc-defg-hij",
+	).Replace(ics)
+	msg2ID := f.deliverInvitation(t, "Ada Organizer <ada@example.com>", "Invitation: Kickoff 2", "invite-conf-2@example.com", "REQUEST", unsafeICS)
+	inv2 := getMailInvitation(t, f.isolationFixture, msg2ID)
+	if inv2 == nil || inv2.ConferenceURL != "https://meet.google.com/abc-defg-hij" {
+		t.Fatalf("fallback X-GOOGLE-CONFERENCE = %+v", inv2)
+	}
+}
+
+// TestMailInvitationsDefaultCalendarHTTP verifies Story 70: omitted calendar_id
+// prefers calendar_default_id when it is writable and local, falls back quietly
+// to mail_invite_calendar_id when default is synced, read-only, or deleted, and
+// picking another calendar explicitly never mutates calendar_default_id.
+func TestMailInvitationsDefaultCalendarHTTP(t *testing.T) {
+	t.Parallel()
+	f := newComposeFixture(t, nil)
+
+	createCal := func(name string) httpapi.CalendarResource {
+		t.Helper()
+		resp, body := doJSONReq(t, f.ti, http.MethodPost, calendarsPath, map[string]any{"name": name}, f.aliceCookie, sameOriginHeaders(f.ti))
+		assertAccountStatus(t, resp, body, http.StatusCreated, "")
+		return decodeIsolation[httpapi.CalendarResource](t, body)
+	}
+	getPrefs := func() settings.Preferences {
+		t.Helper()
+		resp, body := doJSONReq(t, f.ti, http.MethodGet, "/api/v1/me/preferences", nil, f.aliceCookie, nil)
+		assertAccountStatus(t, resp, body, http.StatusOK, "")
+		return decodeIsolation[settings.Preferences](t, body)
+	}
+	patchPrefs := func(payload map[string]any) {
+		t.Helper()
+		resp, body := doJSONReq(t, f.ti, http.MethodPatch, "/api/v1/me/preferences", payload, f.aliceCookie, sameOriginHeaders(f.ti))
+		assertAccountStatus(t, resp, body, http.StatusOK, "")
+	}
+	deliver := func(uid, subject string) string {
+		t.Helper()
+		ics := strings.Join([]string{
+			"BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//Test//EN", "METHOD:REQUEST",
+			"BEGIN:VEVENT",
+			"UID:" + uid + "@example.com",
+			"DTSTAMP:20261201T120000Z",
+			"DTSTART:20261205T170000Z",
+			"DTEND:20261205T180000Z",
+			"SUMMARY:" + subject,
+			"ORGANIZER;CN=Ada Organizer:mailto:ada@example.com",
+			"ATTENDEE;CN=Alice;PARTSTAT=NEEDS-ACTION;RSVP=TRUE:mailto:alice@example.test",
+			"END:VEVENT", "END:VCALENDAR", "",
+		}, "\r\n")
+		return f.deliverInvitation(t, "Ada Organizer <ada@example.com>", subject, uid+"@example.com", "REQUEST", ics)
+	}
+
+	defaultCal := createCal("Default Local")
+	lastPickedCal := createCal("Last Picked")
+	otherCal := createCal("One-Off Pick")
+	syncedCal := createCal("Synced External")
+	tempCal := createCal("Temporary Default")
+
+	// Mark syncedCal as belonging to a sync connection (writable, but non-local).
+	var workspaceID string
+	if err := f.ti.DB.Reader().QueryRowContext(t.Context(), `SELECT workspace_id FROM calendars WHERE id = ?`, syncedCal.ID).Scan(&workspaceID); err != nil {
+		t.Fatalf("read calendar workspace_id: %v", err)
+	}
+	if _, err := f.ti.DB.Writer().ExecContext(t.Context(),
+		`INSERT INTO sync_connections (id, workspace_id, kind) VALUES ('scn_default_cal_test', ?, 'caldav')`, workspaceID); err != nil {
+		t.Fatalf("insert sync connection: %v", err)
+	}
+	if _, err := f.ti.DB.Writer().ExecContext(t.Context(),
+		`UPDATE calendars SET sync_connection_id = 'scn_default_cal_test' WHERE id = ?`, syncedCal.ID); err != nil {
+		t.Fatalf("attach sync connection to calendar: %v", err)
+	}
+
+	// 1. Omitted calendar_id with neither preference set returns 422 calendar_required.
+	msg1 := deliver("default-cal-1", "Invite 1")
+	postMailInvitation(t, f.isolationFixture, mailInvitationPath(msg1)+"/response",
+		map[string]string{"status": "accepted"}, http.StatusUnprocessableEntity, "calendar_required")
+
+	// 2. Answering explicitly with lastPickedCal saves there and records mail_invite_calendar_id.
+	ans1 := postMailInvitation(t, f.isolationFixture, mailInvitationPath(msg1)+"/response",
+		map[string]string{"status": "accepted", "calendar_id": lastPickedCal.ID}, http.StatusOK, "")
+	if ans1.Saved == nil || ans1.Saved.CalendarID != lastPickedCal.ID {
+		t.Fatalf("ans1 saved = %+v, want calendar %s", ans1.Saved, lastPickedCal.ID)
+	}
+	waitSendAndFollowupSync(t, f.stream)
+	if prefs := getPrefs(); prefs.MailInviteCalendarID != lastPickedCal.ID || prefs.CalendarDefaultID != "" {
+		t.Fatalf("after explicit pick: prefs = %+v", prefs)
+	}
+
+	// 3. Setting calendar_default_id to a writable local calendar takes precedence over mail_invite_calendar_id when calendar_id is omitted.
+	patchPrefs(map[string]any{"calendar_default_id": defaultCal.ID})
+	msg2 := deliver("default-cal-2", "Invite 2")
+	ans2 := postMailInvitation(t, f.isolationFixture, mailInvitationPath(msg2)+"/response",
+		map[string]string{"status": "accepted"}, http.StatusOK, "")
+	if ans2.Saved == nil || ans2.Saved.CalendarID != defaultCal.ID {
+		t.Fatalf("omitted calendar_id with local default = %+v, want %s", ans2.Saved, defaultCal.ID)
+	}
+	waitSendAndFollowupSync(t, f.stream)
+	if prefs := getPrefs(); prefs.CalendarDefaultID != defaultCal.ID || prefs.MailInviteCalendarID != lastPickedCal.ID {
+		t.Fatalf("omitted calendar_id altered preferences: %+v", prefs)
+	}
+
+	// 4. Picking another calendar for one invite updates mail_invite_calendar_id and NEVER changes calendar_default_id.
+	msg3 := deliver("default-cal-3", "Invite 3")
+	ans3 := postMailInvitation(t, f.isolationFixture, mailInvitationPath(msg3)+"/response",
+		map[string]string{"status": "tentative", "calendar_id": otherCal.ID}, http.StatusOK, "")
+	if ans3.Saved == nil || ans3.Saved.CalendarID != otherCal.ID {
+		t.Fatalf("explicit other calendar = %+v, want %s", ans3.Saved, otherCal.ID)
+	}
+	waitSendAndFollowupSync(t, f.stream)
+	if prefs := getPrefs(); prefs.CalendarDefaultID != defaultCal.ID || prefs.MailInviteCalendarID != otherCal.ID {
+		t.Fatalf("explicit other pick must keep calendar_default_id=%s and update mail_invite_calendar_id=%s, got %+v",
+			defaultCal.ID, otherCal.ID, prefs)
+	}
+
+	// 4b. Answering into the pre-selected Default Calendar (explicit calendar_id == calendar_default_id)
+	// saves to defaultCal without overwriting mail_invite_calendar_id ("last picked").
+	msg3b := deliver("default-cal-3b", "Invite 3b")
+	ans3b := postMailInvitation(t, f.isolationFixture, mailInvitationPath(msg3b)+"/response",
+		map[string]string{"status": "accepted", "calendar_id": defaultCal.ID}, http.StatusOK, "")
+	if ans3b.Saved == nil || ans3b.Saved.CalendarID != defaultCal.ID {
+		t.Fatalf("explicit default calendar = %+v, want %s", ans3b.Saved, defaultCal.ID)
+	}
+	waitSendAndFollowupSync(t, f.stream)
+	if prefs := getPrefs(); prefs.CalendarDefaultID != defaultCal.ID || prefs.MailInviteCalendarID != otherCal.ID {
+		t.Fatalf("answering with default calendar must preserve mail_invite_calendar_id=%s, got %+v", otherCal.ID, prefs)
+	}
+
+	// 5. When calendar_default_id is a writable synced (non-local) calendar, omitted calendar_id falls back quietly to mail_invite_calendar_id.
+	patchPrefs(map[string]any{"calendar_default_id": syncedCal.ID})
+	msg4 := deliver("default-cal-4", "Invite 4")
+	ans4 := postMailInvitation(t, f.isolationFixture, mailInvitationPath(msg4)+"/response",
+		map[string]string{"status": "accepted"}, http.StatusOK, "")
+	if ans4.Saved == nil || ans4.Saved.CalendarID != otherCal.ID {
+		t.Fatalf("synced default fallback = %+v, want last-picked %s", ans4.Saved, otherCal.ID)
+	}
+	waitSendAndFollowupSync(t, f.stream)
+
+	// 6. When calendar_default_id becomes read-only after being saved, omitted calendar_id falls back quietly to mail_invite_calendar_id.
+	patchPrefs(map[string]any{"calendar_default_id": defaultCal.ID})
+	if _, err := f.ti.DB.Writer().ExecContext(t.Context(), `UPDATE calendars SET read_only = 1 WHERE id = ?`, defaultCal.ID); err != nil {
+		t.Fatalf("mark defaultCal read_only: %v", err)
+	}
+	msg5 := deliver("default-cal-5", "Invite 5")
+	ans5 := postMailInvitation(t, f.isolationFixture, mailInvitationPath(msg5)+"/response",
+		map[string]string{"status": "declined"}, http.StatusOK, "")
+	if ans5.Saved == nil || ans5.Saved.CalendarID != otherCal.ID {
+		t.Fatalf("read-only default fallback = %+v, want last-picked %s", ans5.Saved, otherCal.ID)
+	}
+	waitSendAndFollowupSync(t, f.stream)
+
+	// 7. When calendar_default_id is removed, omitted calendar_id falls back quietly to mail_invite_calendar_id.
+	patchPrefs(map[string]any{"calendar_default_id": tempCal.ID})
+	if _, err := f.ti.DB.Writer().ExecContext(t.Context(), `DELETE FROM calendars WHERE id = ?`, tempCal.ID); err != nil {
+		t.Fatalf("delete tempCal: %v", err)
+	}
+	msg6 := deliver("default-cal-6", "Invite 6")
+	ans6 := postMailInvitation(t, f.isolationFixture, mailInvitationPath(msg6)+"/response",
+		map[string]string{"status": "accepted"}, http.StatusOK, "")
+	if ans6.Saved == nil || ans6.Saved.CalendarID != otherCal.ID {
+		t.Fatalf("deleted default fallback = %+v, want last-picked %s", ans6.Saved, otherCal.ID)
+	}
+	waitSendAndFollowupSync(t, f.stream)
 }

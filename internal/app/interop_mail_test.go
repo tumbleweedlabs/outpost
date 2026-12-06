@@ -13,10 +13,12 @@ import (
 
 	"github.com/emersion/go-imap/v2"
 
+	"github.com/tumbleweedlabs/outpost/internal/httpapi"
 	"github.com/tumbleweedlabs/outpost/internal/mail"
 	"github.com/tumbleweedlabs/outpost/internal/sse"
 	"github.com/tumbleweedlabs/outpost/internal/testutil"
 	"github.com/tumbleweedlabs/outpost/internal/testutil/mailinterop"
+	"github.com/tumbleweedlabs/outpost/internal/webpush"
 )
 
 const (
@@ -305,6 +307,120 @@ func TestInteropMailSyncIdleAndTriage(t *testing.T) {
 	archive = subjectsInFolder(t, f, f.aliceCookie, folders["Archive"].ID)
 	if len(archive) != 3 || archive["Keep me"].ID != keepMsg.ID {
 		t.Fatalf("Archive after follow-up sync = %v, want Keep me under %s", archive, keepMsg.ID)
+	}
+}
+
+// TestInteropMailSpamMarksRead verifies against real Dovecot that marking an
+// unread message as spam moves it to Junk with \Seen set, keeps Junk's unread
+// count at 0, and that Undo puts it back in INBOX without \Seen.
+func TestInteropMailSpamMarksRead(t *testing.T) {
+	t.Parallel()
+
+	stack := mailinterop.StartStack(t, map[string]string{interopAliceEmail: interopAlicePass}, false)
+	d := stack.Dovecot
+
+	d.AppendMessage(t, interopAliceEmail, "INBOX",
+		mailinterop.SeedMessage("Promo <promo@spam.example>", interopAliceEmail, "Free sailboat", "Claim your prize today.", localCopyRecent, ""),
+		localCopyRecent)
+
+	f := newIsolationFixture(t, testutil.WithProviderNetwork(stack.ProviderNetwork(true)))
+	stream := openMailSSE(t, f, f.aliceCookie)
+	acct := createInteropIMAPAccount(t, f, false)
+	triggerMailSyncAndWaitSSE(t, f, stream, f.aliceCookie, acct.ID, "succeeded")
+
+	folders := listMailFoldersHTTP(t, f, f.aliceCookie, acct.ID)
+	inbox := subjectsInFolder(t, f, f.aliceCookie, folders["INBOX"].ID)
+	spamMsg, ok := inbox["Free sailboat"]
+	if !ok || spamMsg.IsRead {
+		t.Fatalf("initial INBOX Free sailboat = %+v (ok=%v), want unread", spamMsg, ok)
+	}
+
+	// Mark spam: moves to Junk and marks read locally and on Dovecot.
+	resp, raw := doJSONReq(t, f.ti, http.MethodPost, mailActionsPath, map[string]any{
+		"action":      "spam",
+		"message_ids": []string{spamMsg.ID},
+		"folder_id":   folders["INBOX"].ID,
+	}, f.aliceCookie, sameOriginHeaders(f.ti))
+	assertAccountStatus(t, resp, raw, http.StatusOK, "")
+	var spamRes mail.MailMessageActionResult
+	if err := json.Unmarshal(raw, &spamRes); err != nil {
+		t.Fatal(err)
+	}
+	if len(spamRes.Moved) != 1 || !spamRes.Moved[0].WasUnread || spamRes.Moved[0].FromFolderID != folders["INBOX"].ID {
+		t.Fatalf("spam moved = %+v, want WasUnread=true from INBOX", spamRes.Moved)
+	}
+	stream.waitJob(t, "", mail.KindMoveMessages, "succeeded")
+
+	storedJunk, ok := dovecotMessageBySubject(t, d, interopAliceEmail, "Junk", "Free sailboat")
+	if !ok {
+		t.Fatal("Free sailboat missing in Dovecot Junk after spam action")
+	}
+	if !slices.Contains(storedJunk.Flags, imap.FlagSeen) {
+		t.Fatalf("Dovecot Junk flags = %v, want \\Seen", storedJunk.Flags)
+	}
+	if got := dovecotSubjects(t, d, interopAliceEmail, "INBOX"); len(got) != 0 {
+		t.Fatalf("Dovecot INBOX after spam = %v, want empty", got)
+	}
+
+	triggerMailSyncAndWaitSSE(t, f, stream, f.aliceCookie, acct.ID, "succeeded")
+	folders = listMailFoldersHTTP(t, f, f.aliceCookie, acct.ID)
+	if folders["Junk"].TotalCount != 1 || folders["Junk"].UnreadCount != 0 {
+		t.Fatalf("Junk counts after sync = %d/%d, want 1/0", folders["Junk"].TotalCount, folders["Junk"].UnreadCount)
+	}
+	junkMsgs := subjectsInFolder(t, f, f.aliceCookie, folders["Junk"].ID)
+	if !junkMsgs["Free sailboat"].IsRead || junkMsgs["Free sailboat"].ID != spamMsg.ID {
+		t.Fatalf("Junk message after sync = %+v, want read under %s", junkMsgs["Free sailboat"], spamMsg.ID)
+	}
+
+	// Undo: move back to INBOX and restore unread state on Dovecot.
+	actOnMailHTTP(t, f, f.aliceCookie, map[string]any{
+		"action":                "move",
+		"message_ids":           []string{spamMsg.ID},
+		"destination_folder_id": folders["INBOX"].ID,
+	})
+	actOnMailHTTP(t, f, f.aliceCookie, map[string]any{
+		"action":      "mark_unread",
+		"message_ids": []string{spamMsg.ID},
+	})
+	moveDone, flagDone := false, false
+	for !moveDone || !flagDone {
+		select {
+		case <-t.Context().Done():
+			t.Fatalf("context ended waiting for undo move=%v store_flags=%v: %v", moveDone, flagDone, t.Context().Err())
+		case err := <-stream.errCh:
+			t.Fatalf("SSE stream error: %v", err)
+		case frame, ok := <-stream.events:
+			if !ok {
+				t.Fatalf("SSE stream closed waiting for undo move=%v store_flags=%v", moveDone, flagDone)
+			}
+			if frame.Event != sse.EventJobUpdated {
+				continue
+			}
+			var ev sse.JobUpdatedEvent
+			if err := json.Unmarshal([]byte(frame.Data), &ev); err != nil {
+				continue
+			}
+			switch {
+			case ev.Kind == mail.KindMoveMessages && ev.Status == "succeeded":
+				moveDone = true
+			case ev.Kind == mail.KindStoreFlags && ev.Status == "succeeded":
+				flagDone = true
+			case ev.Status == "failed" || ev.Status == "cancelled":
+				t.Fatalf("undo job %s (%s) ended with %q: %v", ev.JobID, ev.Kind, ev.Status, ev.LastError)
+			}
+		}
+	}
+
+	storedInbox, ok := dovecotMessageBySubject(t, d, interopAliceEmail, "INBOX", "Free sailboat")
+	if !ok {
+		t.Fatal("Free sailboat missing in Dovecot INBOX after undo")
+	}
+	if slices.Contains(storedInbox.Flags, imap.FlagSeen) {
+		t.Fatalf("Dovecot INBOX flags after undo = %v, want no \\Seen", storedInbox.Flags)
+	}
+	folders = listMailFoldersHTTP(t, f, f.aliceCookie, acct.ID)
+	if folders["INBOX"].TotalCount != 1 || folders["INBOX"].UnreadCount != 1 {
+		t.Fatalf("INBOX counts after undo = %d/%d, want 1/1", folders["INBOX"].TotalCount, folders["INBOX"].UnreadCount)
 	}
 }
 
@@ -800,5 +916,370 @@ func TestInteropMailRemoteSearch(t *testing.T) {
 		if n := countMessagesWithSubject(t, f, wsID, subject); n != 1 {
 			t.Fatalf("%q stored %d times after sync, want 1", subject, n)
 		}
+	}
+}
+
+// TestInteropMailAuthResults verifies trusted vs spoofed Authentication-Results
+// ingestion over both IMAP and POP3 against a real Dovecot container.
+func TestInteropMailAuthResults(t *testing.T) {
+	t.Parallel()
+
+	stack := mailinterop.StartStack(t, map[string]string{
+		interopAliceEmail: interopAlicePass,
+		interopBobEmail:   interopBobPass,
+	}, false)
+	d := stack.Dovecot
+
+	// IMAP mailbox (alice@example.test on imap.example.test).
+	d.AppendMessage(t, interopAliceEmail, "INBOX", rawAuthMessageHTTP(
+		"Brand <hello@brand.example>", interopAliceEmail, "Dovecot IMAP trusted", "Trusted IMAP body.", localCopyRecent,
+		"Authentication-Results: mx.example.test; dmarc=pass (p=REJECT) header.from=brand.example; bimi=pass header.d=brand.example header.selector=dovecotsel",
+	), localCopyRecent)
+	d.AppendMessage(t, interopAliceEmail, "INBOX", rawAuthMessageHTTP(
+		"Brand <hello@brand.example>", interopAliceEmail, "Dovecot IMAP spoofed", "Spoofed IMAP body.", localCopyRecent,
+		"Authentication-Results: evil.example; dmarc=pass header.from=brand.example; bimi=pass header.d=brand.example header.selector=evil",
+	), localCopyRecent)
+	d.AppendMessage(t, interopAliceEmail, "INBOX", rawAuthMessageHTTP(
+		"Brand <hello@brand.example>", interopAliceEmail, "Dovecot IMAP fail above spoof", "Spoofed lower header.", localCopyRecent,
+		"Authentication-Results: imap.example.test; dmarc=fail header.from=brand.example",
+		"Authentication-Results: imap.example.test; dmarc=pass header.from=brand.example; bimi=pass header.selector=forged",
+	), localCopyRecent)
+
+	// POP3 mailbox (bob@example.test on pop.example.test).
+	d.AppendMessage(t, interopBobEmail, "INBOX", rawAuthMessageHTTP(
+		"Brand <hello@brand.example>", interopBobEmail, "Dovecot POP3 trusted", "Trusted POP3 body.", localCopyRecent,
+		"Authentication-Results: pop.example.test; dmarc=pass header.from=brand.example",
+		"BIMI-Selector: v=BIMI1; s=popdovecot;",
+	), localCopyRecent)
+	d.AppendMessage(t, interopBobEmail, "INBOX", rawAuthMessageHTTP(
+		"Brand <hello@brand.example>", interopBobEmail, "Dovecot POP3 spoofed", "Spoofed POP3 body.", localCopyRecent,
+		"Authentication-Results: mx.google.com; dmarc=pass header.from=brand.example; bimi=pass header.selector=evil",
+	), localCopyRecent)
+
+	f := newIsolationFixture(t, testutil.WithProviderNetwork(stack.ProviderNetwork(true)))
+	stream := openMailSSE(t, f, f.aliceCookie)
+
+	imapAcct := createInteropIMAPAccount(t, f, false)
+	pop3Acct := createMailAccountHTTP(t, f, f.aliceCookie, map[string]any{
+		"provider":      "pop3",
+		"name":          "Dovecot POP3 Auth",
+		"email":         interopBobEmail,
+		"imap_host":     mailinterop.DefaultPOP3Host,
+		"imap_port":     995,
+		"imap_security": mail.SecurityTLS,
+		"imap_username": interopBobEmail,
+		"imap_password": interopBobPass,
+	})
+
+	triggerMailSyncAndWaitSSE(t, f, stream, f.aliceCookie, imapAcct.ID, "succeeded")
+	triggerMailSyncAndWaitSSE(t, f, stream, f.aliceCookie, pop3Acct.ID, "succeeded")
+
+	gotIMAP := storedAuthResultsBySubject(t, f, imapAcct.ID)
+	wantIMAP := map[string]storedAuthResult{
+		"Dovecot IMAP trusted":          {1, "dovecotsel"},
+		"Dovecot IMAP spoofed":          {0, ""},
+		"Dovecot IMAP fail above spoof": {0, ""},
+	}
+	for subj, w := range wantIMAP {
+		if g, ok := gotIMAP[subj]; !ok || g != w {
+			t.Errorf("Dovecot IMAP %q = (%+v, ok=%v), want %+v", subj, g, ok, w)
+		}
+	}
+
+	gotPOP3 := storedAuthResultsBySubject(t, f, pop3Acct.ID)
+	wantPOP3 := map[string]storedAuthResult{
+		"Dovecot POP3 trusted": {1, "popdovecot"},
+		"Dovecot POP3 spoofed": {0, ""},
+	}
+	for subj, w := range wantPOP3 {
+		if g, ok := gotPOP3[subj]; !ok || g != w {
+			t.Errorf("Dovecot POP3 %q = (%+v, ok=%v), want %+v", subj, g, ok, w)
+		}
+	}
+}
+
+// TestInteropMailEmptyTrashAndSpam exercises Empty Trash and Empty Spam against
+// real Dovecot IMAP (including Empty Spam never moving to Trash and mail
+// arriving after the snapshot surviving) and real Dovecot POP3S (honoring
+// delete_on_empty_trash for both Trash and Spam and never re-downloading).
+func TestInteropMailEmptyTrashAndSpam(t *testing.T) {
+	t.Parallel()
+
+	stack := mailinterop.StartStack(t, map[string]string{
+		interopAliceEmail: interopAlicePass,
+		interopBobEmail:   interopBobPass,
+	}, false)
+	d := stack.Dovecot
+
+	// 1. Seed Dovecot IMAP Trash, Junk, and INBOX.
+	d.AppendMessage(t, interopAliceEmail, "INBOX",
+		mailinterop.SeedMessage("Samira <samira@studio.example>", interopAliceEmail, "Keep inbox", "Inbox stays.", localCopyRecent, ""),
+		localCopyRecent)
+	d.AppendMessage(t, interopAliceEmail, "Trash",
+		mailinterop.SeedMessage("Samira <samira@studio.example>", interopAliceEmail, "Old trash 1", "Delete me 1.", localCopyRecent, ""),
+		localCopyRecent)
+	d.AppendMessage(t, interopAliceEmail, "Trash",
+		mailinterop.SeedMessage("Samira <samira@studio.example>", interopAliceEmail, "Old trash 2", "Delete me 2.", localCopyRecent, ""),
+		localCopyRecent)
+	d.AppendMessage(t, interopAliceEmail, "Junk",
+		mailinterop.SeedMessage("Promo <promo@spam.example>", interopAliceEmail, "Junk offer 1", "Spam 1.", localCopyRecent, ""),
+		localCopyRecent)
+	d.AppendMessage(t, interopAliceEmail, "Junk",
+		mailinterop.SeedMessage("Promo <promo@spam.example>", interopAliceEmail, "Junk offer 2", "Spam 2.", localCopyRecent, ""),
+		localCopyRecent)
+
+	f := newIsolationFixture(t, testutil.WithProviderNetwork(stack.ProviderNetwork(true)))
+	stream := openMailSSE(t, f, f.aliceCookie)
+	imapAcct := createInteropIMAPAccount(t, f, false)
+	triggerMailSyncAndWaitSSE(t, f, stream, f.aliceCookie, imapAcct.ID, "succeeded")
+	folders := listMailFoldersHTTP(t, f, f.aliceCookie, imapAcct.ID)
+
+	emptyFolder := func(folderID string) mail.EmptyMailFolderResult {
+		t.Helper()
+		resp, raw := doJSONReq(t, f.ti, http.MethodPost, mailFoldersManagePath+"/"+folderID+"/empty", nil,
+			f.aliceCookie, sameOriginHeaders(f.ti))
+		assertAccountStatus(t, resp, raw, http.StatusOK, "")
+		return decodeIsolation[mail.EmptyMailFolderResult](t, raw)
+	}
+
+	// Empty Spam deletes permanently on Dovecot and never moves mail to Trash.
+	spamRes := emptyFolder(folders["Junk"].ID)
+	if spamRes.DeletedCount != 2 || spamRes.Folder.TotalCount != 0 {
+		t.Fatalf("Dovecot empty Junk = %+v, want deleted=2 total=0", spamRes)
+	}
+	stream.waitJob(t, "", mail.KindDeleteMessages, "succeeded")
+	if got := dovecotSubjects(t, d, interopAliceEmail, "Junk"); len(got) != 0 {
+		t.Fatalf("Dovecot Junk after empty = %v, want empty", got)
+	}
+	if got := dovecotSubjects(t, d, interopAliceEmail, "Trash"); !slices.Equal(got, []string{"Old trash 1", "Old trash 2"}) {
+		t.Fatalf("Dovecot Trash after empty Junk = %v, want untouched", got)
+	}
+
+	// Deliver a new message to Dovecot Trash that is outside Outpost's snapshot;
+	// emptying Trash must expunge only the snapshot UIDs and leave it intact.
+	d.AppendMessage(t, interopAliceEmail, "Trash",
+		mailinterop.SeedMessage("Samira <samira@studio.example>", interopAliceEmail, "Arrived after snapshot", "Must survive.", localCopyRecent, ""),
+		localCopyRecent)
+
+	trashRes := emptyFolder(folders["Trash"].ID)
+	if trashRes.DeletedCount != 2 || trashRes.Folder.TotalCount != 0 {
+		t.Fatalf("Dovecot empty Trash = %+v, want deleted=2 total=0", trashRes)
+	}
+	stream.waitJob(t, "", mail.KindDeleteMessages, "succeeded")
+	if got := dovecotSubjects(t, d, interopAliceEmail, "Trash"); !slices.Equal(got, []string{"Arrived after snapshot"}) {
+		t.Fatalf("Dovecot Trash after snapshot empty = %v, want [Arrived after snapshot]", got)
+	}
+	if got := dovecotSubjects(t, d, interopAliceEmail, "INBOX"); !slices.Equal(got, []string{"Keep inbox"}) {
+		t.Fatalf("Dovecot INBOX after empties = %v, want [Keep inbox]", got)
+	}
+	triggerMailSyncAndWaitSSE(t, f, stream, f.aliceCookie, imapAcct.ID, "succeeded")
+	folders = listMailFoldersHTTP(t, f, f.aliceCookie, imapAcct.ID)
+	if folders["Trash"].TotalCount != 1 || folders["Junk"].TotalCount != 0 {
+		t.Fatalf("IMAP folder counts after sync = Trash %d Junk %d, want 1 and 0",
+			folders["Trash"].TotalCount, folders["Junk"].TotalCount)
+	}
+
+	// 2. Real Dovecot POP3S: Empty Trash and Empty Spam honor delete_on_empty_trash
+	// and never re-download deleted mail.
+	d.AppendMessage(t, interopBobEmail, "INBOX",
+		mailinterop.SeedMessage("Samira <samira@studio.example>", interopBobEmail, "POP3 keep trash", "Stays on server.", localCopyRecent, ""),
+		localCopyRecent)
+	d.AppendMessage(t, interopBobEmail, "INBOX",
+		mailinterop.SeedMessage("Samira <samira@studio.example>", interopBobEmail, "POP3 keep spam", "Stays on server too.", localCopyRecent, ""),
+		localCopyRecent)
+
+	pop3Acct := createMailAccountHTTP(t, f, f.aliceCookie, map[string]any{
+		"provider":      "pop3",
+		"name":          "Dovecot POP3 Empty",
+		"email":         interopBobEmail,
+		"imap_host":     mailinterop.DefaultPOP3Host,
+		"imap_port":     995,
+		"imap_security": mail.SecurityTLS,
+		"imap_username": interopBobEmail,
+		"imap_password": interopBobPass,
+	})
+	triggerMailSyncAndWaitSSE(t, f, stream, f.aliceCookie, pop3Acct.ID, "succeeded")
+
+	resp, raw := doJSONReq(t, f.ti, http.MethodPost, mailFoldersManagePath,
+		map[string]any{"account_id": pop3Acct.ID, "name": "Spam"}, f.aliceCookie, sameOriginHeaders(f.ti))
+	assertAccountStatus(t, resp, raw, http.StatusCreated, "")
+	popSpam := decodeIsolation[mail.MailFolderResource](t, raw)
+	resp, raw = doJSONReq(t, f.ti, http.MethodPut, mailAccountsPath+"/"+pop3Acct.ID+"/folder-roles",
+		map[string]any{"overrides": []map[string]string{{"role": mail.RoleSpam, "folder_id": popSpam.ID}}},
+		f.aliceCookie, sameOriginHeaders(f.ti))
+	assertAccountStatus(t, resp, raw, http.StatusOK, "")
+
+	popFolders := listMailFoldersHTTP(t, f, f.aliceCookie, pop3Acct.ID)
+	popInbox := subjectsInFolder(t, f, f.aliceCookie, popFolders["INBOX"].ID)
+	actOnMailHTTP(t, f, f.aliceCookie, map[string]any{"action": "trash", "message_ids": []string{popInbox["POP3 keep trash"].ID}})
+	actOnMailHTTP(t, f, f.aliceCookie, map[string]any{"action": "spam", "message_ids": []string{popInbox["POP3 keep spam"].ID}})
+
+	// delete_on_empty_trash = false keeps both on Dovecot POP3S and never re-downloads them.
+	emptyFolder(popFolders["Trash"].ID)
+	emptyFolder(popFolders["Spam"].ID)
+	triggerMailSyncAndWaitSSE(t, f, stream, f.aliceCookie, pop3Acct.ID, "succeeded")
+	if got := subjectsInFolder(t, f, f.aliceCookie, popFolders["INBOX"].ID); len(got) != 0 {
+		t.Fatalf("POP3 INBOX re-downloaded emptied messages: %v", got)
+	}
+	if uidls := d.POP3UIDLs(t, interopBobEmail); len(uidls) != 2 {
+		t.Fatalf("Dovecot POP3 UIDLs with delete_on_empty_trash=false = %v, want 2 kept", uidls)
+	}
+
+	// Enable delete_on_empty_trash = true: emptying Trash and Spam deletes both on Dovecot POP3S.
+	h := sameOriginHeaders(f.ti)
+	h["If-Match"] = pop3Acct.ETag
+	resp, raw = doJSONReq(t, f.ti, http.MethodPatch, mailAccountsPath+"/"+pop3Acct.ID+"/pop3", map[string]any{
+		"retention":             "keep",
+		"retention_days":        14,
+		"delete_on_empty_trash": true,
+	}, f.aliceCookie, h)
+	assertAccountStatus(t, resp, raw, http.StatusOK, "")
+
+	d.AppendMessage(t, interopBobEmail, "INBOX",
+		mailinterop.SeedMessage("Samira <samira@studio.example>", interopBobEmail, "POP3 delete trash", "Delete from server.", localCopyRecent, ""),
+		localCopyRecent)
+	d.AppendMessage(t, interopBobEmail, "INBOX",
+		mailinterop.SeedMessage("Samira <samira@studio.example>", interopBobEmail, "POP3 delete spam", "Delete from server too.", localCopyRecent, ""),
+		localCopyRecent)
+	triggerMailSyncAndWaitSSE(t, f, stream, f.aliceCookie, pop3Acct.ID, "succeeded")
+	popInbox = subjectsInFolder(t, f, f.aliceCookie, popFolders["INBOX"].ID)
+	actOnMailHTTP(t, f, f.aliceCookie, map[string]any{"action": "trash", "message_ids": []string{popInbox["POP3 delete trash"].ID}})
+	actOnMailHTTP(t, f, f.aliceCookie, map[string]any{"action": "spam", "message_ids": []string{popInbox["POP3 delete spam"].ID}})
+
+	emptyFolder(popFolders["Trash"].ID)
+	emptyFolder(popFolders["Spam"].ID)
+	triggerMailSyncAndWaitSSE(t, f, stream, f.aliceCookie, pop3Acct.ID, "succeeded")
+	if got := subjectsInFolder(t, f, f.aliceCookie, popFolders["INBOX"].ID); len(got) != 0 {
+		t.Fatalf("POP3 INBOX re-downloaded deleted messages: %v", got)
+	}
+	if uidls := d.POP3UIDLs(t, interopBobEmail); len(uidls) != 2 {
+		t.Fatalf("Dovecot POP3 UIDLs after delete_on_empty_trash=true empties = %v, want 2 (only the earlier kept pair)", uidls)
+	}
+}
+
+// TestInteropMailNewMailPushDovecot verifies new-mail Web Push delivery against
+// real Dovecot IMAP (initial sync suppression, live IDLE arrival push with zero
+// content, and non-pushing flag toggles and self-sent messages).
+func TestInteropMailNewMailPushDovecot(t *testing.T) {
+	t.Parallel()
+
+	stack := mailinterop.StartStack(t, map[string]string{interopAliceEmail: interopAlicePass}, false)
+	d := stack.Dovecot
+
+	initUID := d.AppendMessage(t, interopAliceEmail, "INBOX",
+		mailinterop.SeedMessage("Samira <samira@studio.example>", interopAliceEmail, "Dovecot initial", "Initial inbox mail.", localCopyRecent, ""),
+		localCopyRecent)
+
+	pushHosts := []string{"fcm.googleapis.com"}
+	fakePush := newFakePushService(t, pushHosts, nil)
+	mergedNet := fakePush.mergeNetwork(stack.ProviderNetwork(true), pushHosts)
+
+	f := newIsolationFixture(t, testutil.WithProviderNetwork(mergedNet))
+	setMailDesktopNotificationsHTTP(t, f.ti, f.aliceCookie, true)
+	_, alicePriv, aliceAuth := createTestPushSubscriptionHTTP(t, f.ti, f.aliceCookie, "https://fcm.googleapis.com/fcm/send/dovecot-imap", "Dovecot IMAP Chrome")
+
+	stream := openMailSSE(t, f, f.aliceCookie)
+	acct := createInteropIMAPAccount(t, f, false)
+
+	// Initial sync must not send a push.
+	triggerMailSyncAndWaitSSE(t, f, stream, f.aliceCookie, acct.ID, "succeeded")
+	d.WaitIMAPSession(t, interopAliceEmail)
+
+	// Remote \Seen toggle and self-sent mail must not send a push.
+	d.SetFlags(t, interopAliceEmail, "INBOX", initUID, imap.StoreFlagsAdd, imap.FlagSeen)
+	triggerMailSyncAndWaitSSE(t, f, stream, f.aliceCookie, acct.ID, "succeeded")
+	d.SetFlags(t, interopAliceEmail, "INBOX", initUID, imap.StoreFlagsDel, imap.FlagSeen)
+	triggerMailSyncAndWaitSSE(t, f, stream, f.aliceCookie, acct.ID, "succeeded")
+	d.AppendMessage(t, interopAliceEmail, "INBOX",
+		mailinterop.SeedMessage("Alice <"+interopAliceEmail+">", interopAliceEmail, "Dovecot self sent", "Sent by Alice.", localCopyRecent, ""),
+		localCopyRecent)
+	triggerMailSyncAndWaitSSE(t, f, stream, f.aliceCookie, acct.ID, "succeeded")
+
+	// Real live arrival delivered via Dovecot IDLE sends one zero-content push.
+	d.AppendMessage(t, interopAliceEmail, "INBOX",
+		mailinterop.SeedMessage("Alerts <alerts@studio.example>", interopAliceEmail, "Dovecot live push", "Real new mail.", localCopyRecent, ""),
+		localCopyRecent)
+
+	reqs := fakePush.waitForPath(t, "/fcm/send/dovecot-imap", 1)
+	if len(reqs) != 1 || fakePush.count() != 1 {
+		t.Fatalf("expected 1 Dovecot IMAP push, got path=%d total=%d", len(reqs), fakePush.count())
+	}
+	var imapPushJobs int
+	if err := f.ti.DB.Reader().QueryRowContext(t.Context(),
+		`SELECT COUNT(*) FROM jobs WHERE kind = ?`, webpush.JobKindDeliverPush).Scan(&imapPushJobs); err != nil {
+		t.Fatalf("count Dovecot IMAP webpush jobs: %v", err)
+	}
+	if imapPushJobs != 1 {
+		t.Fatalf("Dovecot IMAP webpush.deliver jobs = %d, want 1", imapPushJobs)
+	}
+	payload := decodeMailPushPayload(t, alicePriv, aliceAuth, reqs[0], "Alerts", "Dovecot live push")
+	resp, body := doJSONReq(t, f.ti, http.MethodGet, pushNotificationsPath+"/"+payload.ID+"?type=mail", nil, f.aliceCookie, nil)
+	assertAccountStatus(t, resp, body, http.StatusOK, "")
+	detail := decodeIsolation[httpapi.PushNotificationDetail](t, body)
+	if detail.Type != webpush.EventTypeMail || detail.Title != "Alerts" || detail.Body != "Dovecot live push" || !strings.HasPrefix(detail.URL, "/mail?message=") {
+		t.Fatalf("unexpected Dovecot IMAP push detail: %+v", detail)
+	}
+}
+
+// TestInteropMailNewMailPushPOP3 verifies new-mail Web Push delivery against
+// real Dovecot POP3S (initial sync suppression followed by a real new arrival).
+func TestInteropMailNewMailPushPOP3(t *testing.T) {
+	t.Parallel()
+
+	stack := mailinterop.StartStack(t, map[string]string{interopBobEmail: interopBobPass}, false)
+	d := stack.Dovecot
+
+	d.AppendMessage(t, interopBobEmail, "INBOX",
+		mailinterop.SeedMessage("Samira <samira@studio.example>", interopBobEmail, "Dovecot POP3 initial", "Already on server.", localCopyRecent, ""),
+		localCopyRecent)
+
+	pushHosts := []string{"fcm.googleapis.com"}
+	fakePush := newFakePushService(t, pushHosts, nil)
+	mergedNet := fakePush.mergeNetwork(stack.ProviderNetwork(true), pushHosts)
+
+	f := newIsolationFixture(t, testutil.WithProviderNetwork(mergedNet))
+	setMailDesktopNotificationsHTTP(t, f.ti, f.aliceCookie, true)
+	_, alicePriv, aliceAuth := createTestPushSubscriptionHTTP(t, f.ti, f.aliceCookie, "https://fcm.googleapis.com/fcm/send/dovecot-pop3", "Dovecot POP3 Chrome")
+
+	stream := openMailSSE(t, f, f.aliceCookie)
+	acct := createMailAccountHTTP(t, f, f.aliceCookie, map[string]any{
+		"provider":      "pop3",
+		"name":          "Dovecot POP3 Push",
+		"email":         interopBobEmail,
+		"imap_host":     mailinterop.DefaultPOP3Host,
+		"imap_port":     995,
+		"imap_security": mail.SecurityTLS,
+		"imap_username": interopBobEmail,
+		"imap_password": interopBobPass,
+	})
+
+	// Initial POP3 sync and repeat sync must not send a push.
+	triggerMailSyncAndWaitSSE(t, f, stream, f.aliceCookie, acct.ID, "succeeded")
+	triggerMailSyncAndWaitSSE(t, f, stream, f.aliceCookie, acct.ID, "succeeded")
+
+	// Genuine new arrival on Dovecot POP3S triggers one zero-content push.
+	d.AppendMessage(t, interopBobEmail, "INBOX",
+		mailinterop.SeedMessage("Ada <ada@external.example>", interopBobEmail, "Dovecot POP3 arrival", "Fresh POP3 mail.", localCopyRecent, ""),
+		localCopyRecent)
+	triggerMailSyncAndWaitSSE(t, f, stream, f.aliceCookie, acct.ID, "succeeded")
+
+	reqs := fakePush.waitForPath(t, "/fcm/send/dovecot-pop3", 1)
+	if len(reqs) != 1 || fakePush.count() != 1 {
+		t.Fatalf("expected 1 Dovecot POP3 push, got path=%d total=%d", len(reqs), fakePush.count())
+	}
+	var pop3PushJobs int
+	if err := f.ti.DB.Reader().QueryRowContext(t.Context(),
+		`SELECT COUNT(*) FROM jobs WHERE kind = ?`, webpush.JobKindDeliverPush).Scan(&pop3PushJobs); err != nil {
+		t.Fatalf("count Dovecot POP3 webpush jobs: %v", err)
+	}
+	if pop3PushJobs != 1 {
+		t.Fatalf("Dovecot POP3 webpush.deliver jobs = %d, want 1", pop3PushJobs)
+	}
+	payload := decodeMailPushPayload(t, alicePriv, aliceAuth, reqs[0], "Ada", "Dovecot POP3 arrival")
+	resp, body := doJSONReq(t, f.ti, http.MethodGet, pushNotificationsPath+"/"+payload.ID+"?type=mail", nil, f.aliceCookie, nil)
+	assertAccountStatus(t, resp, body, http.StatusOK, "")
+	detail := decodeIsolation[httpapi.PushNotificationDetail](t, body)
+	if detail.Type != webpush.EventTypeMail || detail.Title != "Ada" || detail.Body != "Dovecot POP3 arrival" || !strings.HasPrefix(detail.URL, "/mail?message=") {
+		t.Fatalf("unexpected Dovecot POP3 push detail: %+v", detail)
 	}
 }

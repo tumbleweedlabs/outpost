@@ -24,7 +24,44 @@ type testSavedMailAccountInput struct {
 	ID string `path:"id" doc:"Mail Account identifier (mac_...)."`
 }
 
+// MailAccountOrderResponse lists the Workspace's Mail Accounts in their newly
+// saved display order.
+type MailAccountOrderResponse struct {
+	Items []MailAccountResource `json:"items" nullable:"false" doc:"Connected Mail Accounts in their saved display order."`
+}
+
+type reorderMailAccountsInput struct {
+	Body struct {
+		AccountIDs []string `json:"account_ids" minItems:"1" maxItems:"500" doc:"Complete ordered list of Mail Account IDs in the Workspace."`
+	}
+}
+
+type reorderMailAccountsOutput struct {
+	CacheControl string `header:"Cache-Control"`
+	Body         MailAccountOrderResponse
+}
+
 func registerAccountExtraRoutes(deps RouteDeps) {
+	huma.Register(deps.AuthedAPI, mailOperation(
+		"reorderMailAccounts",
+		http.MethodPut,
+		mailAccountsPath+"/order",
+		"Set the display order of Mail Accounts in the authenticated Workspace",
+	), func(ctx context.Context, in *reorderMailAccountsInput) (*reorderMailAccountsOutput, error) {
+		svc, principal, err := requireMailService(ctx, deps)
+		if err != nil {
+			return nil, err
+		}
+		items, err := svc.ReorderAccounts(ctx, principal.WorkspaceID, principal.UserID, in.Body.AccountIDs)
+		if err != nil {
+			return nil, mapMailError(ctx, deps.Logger, err)
+		}
+		return &reorderMailAccountsOutput{
+			CacheControl: privateNoStore,
+			Body:         MailAccountOrderResponse{Items: items},
+		}, nil
+	})
+
 	huma.Register(deps.AuthedAPI, mailOperation(
 		"listMailProviders",
 		http.MethodGet,

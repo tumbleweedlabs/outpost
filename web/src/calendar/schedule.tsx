@@ -1,15 +1,28 @@
+import { useQuery } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
-import { useLayoutEffect, useRef, type CSSProperties, type PointerEvent, type RefObject } from 'react';
+import { useId, useLayoutEffect, useMemo, useRef, type CSSProperties, type PointerEvent, type ReactNode, type RefObject } from 'react';
+import { ContextMenu, ContextMenuActionList, resolveContextMenuEntries } from '../components/ui/context-menu';
+import { MenuItem, MenuLinkItem, MenuSeparator } from '../components/ui/menu';
 import { Popover } from '../components/ui/popover';
 import {
   addDays, compactTimeRange, eventCardTime, eventRange, eventDayLabel, eventTimeLabel, formatDate, formatMinutes, layoutDayStrips, layoutTimedEvents, wallMinutes,
-  type CalendarEvent, type ScheduledEvent, type ScheduleItem, type TimeFormat,
+  type CalendarEvent, type CalendarResource, type ScheduledEvent, type ScheduleItem, type TimeFormat,
 } from './dates';
+import { calendarEventContextActions, calendarSlotContextActions, getCalendarEventActionRules } from './event-actions';
+import { getCalendarEvent } from './event-mutation';
 import type { GridCreateTime, GridTimeChange } from './event-timing';
-import { useTimeGridDrag } from './time-grid-drag';
+import { wallTime } from './quick-time';
+import { timeSlotAtPointer, useTimeGridDrag } from './time-grid-drag';
 
 /** A new event on the grid: minutes after midnight on its day, and its calendar's colour. */
 export type GridDraft = { day: string; start: number; end: number; allDay: boolean; summary: string; color?: string };
+
+export type ScheduleEventActionOptions = {
+  edit?: boolean;
+  duplicate?: boolean;
+  remove?: boolean;
+  anchor?: HTMLElement | null;
+};
 
 type ScheduleProps = {
   days: string[];
@@ -17,13 +30,13 @@ type ScheduleProps = {
   today: string;
   format: TimeFormat;
   busy: boolean;
-  /** Opens an event; `edit` opens it straight into editing, as a double-click does. */
-  onEvent: (event: CalendarEvent, options?: { edit?: boolean }) => void;
+  /** Opens an event; options jump straight to edit, duplicate, or delete. */
+  onEvent: (event: CalendarEvent, options?: ScheduleEventActionOptions) => void;
   /** The event last opened or created, shown highlighted: an event ID, or ID/recurrence ID for one occurrence. */
   selected?: string;
 };
 
-function occurrenceKey(item: ScheduleItem) {
+export function occurrenceKey(item: ScheduleItem) {
   if ('contactID' in item) return item.contactID + '/' + item.firstDay;
   const { event } = item;
   return event.recurrence_id ? event.id + '/' + event.recurrence_id : event.id;
@@ -79,6 +92,7 @@ function EventButton({ item, format, busy, onEvent, selected, style, showTime = 
     </Popover>
   );
   return <button {...props} type="button" disabled={busy} aria-label={name} aria-description={description}
+    data-event-key={occurrenceKey(item)}
     data-draggable={!!onDrag || undefined} onPointerDown={onDrag}
     onClick={() => onEvent(item.event)}
     onDoubleClick={readOnly ? undefined : () => onEvent(item.event, { edit: true })}>{content}
@@ -240,6 +254,7 @@ export function MonthGrid({ days, events, today, format, busy, onEvent, selected
       ))}
       {days.map((day) => (
         <div className="calendar-month-day" key={day} role="group" aria-label={formatDate(day, { dateStyle: 'full' })}
+          data-calendar-day={day}
           data-outside={day.slice(0, 7) !== date.slice(0, 7) || undefined} data-picked={day === picked || undefined}
           onClick={picked === undefined ? undefined : (event) => {
             // On a phone a tap anywhere in the day picks it, as its date button does.
@@ -290,7 +305,7 @@ export function AgendaList({ days, events, today, format, busy, onEvent, selecte
           </h3>
           <ul className="agenda-events">
             {items.map((item) => (
-              <li key={occurrenceKey(item)} style={calendarColor(item.calendar.color)}>
+              <li key={occurrenceKey(item)} data-event-key={'contactID' in item ? undefined : occurrenceKey(item)} style={calendarColor(item.calendar.color)}>
                 {!item.allDay && <time dateTime={item.event.start}>{eventCardTime(item, format)}</time>}
                 <EventButton {...{ item, format, busy, onEvent, selected }} />
                 <span>{item.allDay ? 'All day · ' : ''}{item.calendar.name}</span>
@@ -302,5 +317,255 @@ export function AgendaList({ days, events, today, format, busy, onEvent, selecte
         </div>
       ))}
     </div>
+  );
+}
+
+type ScheduleContextTarget =
+  | { kind: 'event'; item: ScheduledEvent }
+  | { kind: 'slot'; day: string; minute?: number; start: string };
+
+function EventContextMenuContent({
+  userID,
+  item,
+  anchor,
+  calendars,
+  busy,
+  onEvent,
+  opensForm,
+}: {
+  userID: string;
+  item: ScheduledEvent;
+  anchor: HTMLElement;
+  calendars: CalendarResource[];
+  busy: boolean;
+  onEvent: ScheduleProps['onEvent'];
+  opensForm: (run: () => void) => void;
+}) {
+  const joinHostID = useId();
+  const details = useQuery({
+    queryKey: ['calendar', userID, 'event', item.event.id],
+    enabled: !item.event.occurrence_details,
+    queryFn: ({ signal }) => getCalendarEvent(item.event.id, signal),
+  });
+  const linkSources = item.event.occurrence_details ?? details.data;
+  const rules = getCalendarEventActionRules({
+    event: item.event,
+    calendars,
+    pending: busy,
+    linkSources,
+  });
+  const target = {
+    rules,
+    busy,
+    onOpen: () => opensForm(() => onEvent(item.event, { anchor })),
+    onEdit: () => opensForm(() => onEvent(item.event, { edit: true, anchor })),
+    onDuplicate: () => opensForm(() => onEvent(item.event, { duplicate: true, anchor })),
+    onDelete: () => opensForm(() => onEvent(item.event, { remove: true, anchor })),
+  };
+  const resolved = resolveContextMenuEntries(calendarEventContextActions, { target, count: 1 });
+  const joinItem = rules.meetingLink ? (
+    <MenuLinkItem
+      key="join-meeting"
+      className="menu-item calendar-context-join"
+      href={rules.meetingLink.href}
+      target="_blank"
+      rel="noopener noreferrer"
+      aria-label="Join meeting"
+      aria-describedby={rules.joinHost ? joinHostID : undefined}
+    >
+      <span>Join meeting</span>
+      {rules.joinHost && (
+        <span id={joinHostID} className="calendar-context-join-host" aria-hidden="true">
+          {rules.joinHost}
+        </span>
+      )}
+    </MenuLinkItem>
+  ) : null;
+
+  const separatorIndex = resolved.findIndex((entry) => entry.kind === 'separator');
+  const beforeJoin = separatorIndex === -1 ? resolved : resolved.slice(0, separatorIndex);
+  const afterJoin = separatorIndex === -1 ? [] : resolved.slice(separatorIndex);
+
+  const renderEntry = (entry: (typeof resolved)[number]) =>
+    entry.kind === 'separator' ? (
+      <MenuSeparator key={entry.id} className="menu-separator" />
+    ) : (
+      <MenuItem
+        key={entry.id}
+        className="menu-item"
+        disabled={entry.disabled}
+        data-tone={entry.tone === 'danger' ? 'danger' : undefined}
+        onClick={() => entry.onSelect({ target, count: 1 })}
+      >
+        {entry.label}
+      </MenuItem>
+    );
+
+  return (
+    <>
+      {beforeJoin.map(renderEntry)}
+      {joinItem}
+      {afterJoin.map(renderEntry)}
+    </>
+  );
+}
+
+/**
+ * Shared right-click ContextMenu covering events across Month, Week, Day, and
+ * Agenda views as well as empty time slots in the Week/Day/Month grids.
+ */
+export function CalendarScheduleContextMenu({
+  userID,
+  calendars,
+  events,
+  format,
+  busy,
+  canCreate,
+  onEvent,
+  onCreate,
+  children,
+}: {
+  userID: string;
+  calendars: CalendarResource[];
+  events: ScheduleItem[];
+  format: TimeFormat;
+  busy: boolean;
+  canCreate: boolean;
+  onEvent: ScheduleProps['onEvent'];
+  onCreate: (timing: GridCreateTime, anchor?: HTMLElement | null) => void;
+  children: ReactNode;
+}) {
+  const formFromMenu = useRef(false);
+  const opensForm = (run: () => void) => {
+    formFromMenu.current = true;
+    run();
+  };
+
+  const eventsByKey = useMemo(() => {
+    const map = new Map<string, ScheduledEvent>();
+    for (const item of events) {
+      if ('contactID' in item) continue;
+      map.set(occurrenceKey(item), item);
+    }
+    return map;
+  }, [events]);
+
+  return (
+    <ContextMenu<ScheduleContextTarget>
+      triggerClassName="calendar-schedule-context"
+      disabled={busy}
+      markTarget
+      ignoreTouchEvents
+      label={(state) => {
+        if (!state) return 'Calendar actions';
+        if (state.target.kind === 'event') {
+          return 'Actions for ' + (state.target.item.event.summary || 'Untitled event');
+        }
+        const dayLabel = formatDate(state.target.day, { dateStyle: 'medium' });
+        return state.target.minute !== undefined
+          ? `Actions for ${dayLabel}, ${formatMinutes(state.target.minute, format)}`
+          : `Actions for ${dayLabel}`;
+      }}
+      resolveTarget={(event) => {
+        const el = event.target instanceof Element
+          ? event.target
+          : event.target instanceof Node
+            ? event.target.parentElement
+            : null;
+        if (!el) return null;
+
+        const eventButton = el.closest<HTMLElement>('.calendar-event');
+        if (eventButton) {
+          const key = eventButton.dataset.eventKey;
+          if (!key) return null;
+          const item = eventsByKey.get(key);
+          return item ? { id: key, element: eventButton, target: { kind: 'event', item } } : null;
+        }
+
+        const agendaRow = el.closest<HTMLElement>('[data-event-key]');
+        if (agendaRow) {
+          const key = agendaRow.dataset.eventKey;
+          const item = key ? eventsByKey.get(key) : undefined;
+          if (!key || !item) return null;
+          const button = agendaRow.querySelector<HTMLElement>('.calendar-event') ?? agendaRow;
+          return { id: key, element: button, target: { kind: 'event', item } };
+        }
+
+        if (!canCreate || busy) return null;
+
+        const timeColumn = el.closest<HTMLElement>('.calendar-time-column[data-calendar-day]');
+        if (timeColumn && !el.closest('.calendar-draft, button, a') && 'clientY' in event) {
+          const slot = timeSlotAtPointer(el, (event as MouseEvent).clientY);
+          if (!slot) return null;
+          return {
+            id: `slot:${slot.start}`,
+            element: timeColumn,
+            target: { kind: 'slot', day: slot.day, minute: slot.minute, start: slot.start },
+          };
+        }
+
+        const monthDay = el.closest<HTMLElement>('.calendar-month-day[data-calendar-day]');
+        if (monthDay && monthDay.dataset.calendarDay) {
+          const day = monthDay.dataset.calendarDay;
+          return {
+            id: `day:${day}`,
+            element: monthDay,
+            target: { kind: 'slot', day, start: wallTime(day, 9 * 60) },
+          };
+        }
+
+        return null;
+      }}
+      finalFocus={(state) => {
+        if (formFromMenu.current) {
+          formFromMenu.current = false;
+          return false;
+        }
+        if (state?.target.kind === 'event' && state.element.isConnected) {
+          return state.element;
+        }
+        return true;
+      }}
+      renderMenu={(state) => {
+        if (state.target.kind === 'event') {
+          return (
+            <EventContextMenuContent
+              userID={userID}
+              item={state.target.item}
+              anchor={state.element}
+              calendars={calendars}
+              busy={busy}
+              onEvent={onEvent}
+              opensForm={opensForm}
+            />
+          );
+        }
+        const slot = state.target;
+        const heading = slot.minute !== undefined
+          ? `${formatDate(slot.day, { weekday: 'short', month: 'short', day: 'numeric' })} · ${formatMinutes(slot.minute, format)}`
+          : formatDate(slot.day, { weekday: 'short', month: 'short', day: 'numeric' });
+        return (
+          <>
+            <div className="calendar-menu-heading" aria-hidden="true">{heading}</div>
+            <ContextMenuActionList
+              entries={calendarSlotContextActions}
+              context={{
+                target: {
+                  canCreate,
+                  busy,
+                  onCreate: () => opensForm(() => onCreate(
+                    { start: slot.start },
+                    slot.minute === undefined ? state.element : undefined,
+                  )),
+                },
+                count: 1,
+              }}
+            />
+          </>
+        );
+      }}
+    >
+      {children}
+    </ContextMenu>
   );
 }

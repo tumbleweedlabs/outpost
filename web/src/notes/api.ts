@@ -77,9 +77,10 @@ export function useNoteTags(userID: string, enabled: boolean) {
   });
 }
 
-export function useNotesList(userID: string, sort: NotesSort, parentID?: string, direct = false, preview = false) {
+export function useNotesList(userID: string, sort: NotesSort, parentID?: string, direct = false, preview = false, enabled = true) {
   return useInfiniteQuery<NoteList, Error, InfiniteData<NoteList>, QueryKey, string | undefined>({
     queryKey: ['notes', userID, 'list', parentID ?? null, sort, direct, preview],
+    enabled,
     initialPageParam: undefined,
     retry: (failureCount, error) => !isIndexing(error) && failureCount < 1,
     refetchInterval: (query) => (isIndexing(query.state.error) ? 1000 : false),

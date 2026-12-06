@@ -251,7 +251,7 @@ func authenticatedIDOperations(t *testing.T) map[isolationOperation]bool {
 			}
 			bodyRef := strings.TrimPrefix(op.RequestBody.Content["application/json"].Schema.Ref, "#/components/schemas/")
 			bodyProps := spec.Components.Schemas[bodyRef].Properties
-			for _, key := range []string{"item_ids", "calendar_id", "item_id", "address_book_id", "contact_ids", "connection_id", "message_ids", "account_id"} {
+			for _, key := range []string{"item_ids", "calendar_id", "item_id", "address_book_id", "contact_ids", "connection_id", "message_ids", "account_id", "account_ids"} {
 				if _, ok := bodyProps[key]; ok {
 					hasResourceID = true
 				}

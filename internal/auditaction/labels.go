@@ -14,7 +14,9 @@ var labels = map[string]string{
 	"admin.invite_created":                      "Created an invite",
 	"admin.invite_revoked":                      "Cancelled an invite",
 	"admin.job_cancelled":                       "Cancelled a background job",
+	"admin.job_cleared":                         "Cleared a failed background job",
 	"admin.job_retried":                         "Retried a background job",
+	"admin.jobs_cleared":                        "Cleared all failed background jobs",
 	"admin.master_key_backup_confirmed":         "Confirmed the master key backup",
 	"admin.master_key_exported":                 "Downloaded the master key",
 	"admin.oidc_settings_updated":               "Changed single sign-on settings",
@@ -35,6 +37,8 @@ var labels = map[string]string{
 	"admin.user_share_links_revoked":            "Turned off someone's share links",
 	"admin.user_suspended":                      "Suspended a user",
 	"admin.user_unsuspended":                    "Let a suspended user back in",
+	"admin.web_push_disabled":                   "Turned off Web Push notifications",
+	"admin.web_push_enabled":                    "Turned on Web Push notifications",
 	"admin.workspace_storage_threshold_updated": "Changed someone's storage warning",
 	"admin.workspace_storage_updated":           "Changed where someone's files are stored",
 

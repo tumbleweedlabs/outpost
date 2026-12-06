@@ -94,6 +94,17 @@ export function DriveUploads({ userID, children }: { userID: string; children: R
   activeRef.current = active;
   const jobsRef = useRef<UploadJob[]>(jobs);
   jobsRef.current = jobs;
+  const storageJobsRef = useRef(storageJobs);
+  storageJobsRef.current = storageJobs;
+  const storageErrorRef = useRef(storage.isError);
+  storageErrorRef.current = storage.isError;
+  const batchUploadIDs = useRef<Set<string>>(new Set());
+  const batchStorageIDs = useRef<Set<string>>(new Set());
+  for (const job of storageJobs) {
+    if (job.status === 'queued' || job.status === 'running') {
+      batchStorageIDs.current.add(job.id);
+    }
+  }
 
   const enqueue = useCallback((sources: UploadSelectionEntry[], parent?: string, onFinished?: UploadFinished) => {
     if (!limit || sources.length === 0) return;
@@ -113,6 +124,7 @@ export function DriveUploads({ userID, children }: { userID: string; children: R
         resumable: Boolean(file && file.size > limit),
       };
     });
+    for (const job of newJobs) batchUploadIDs.current.add(job.id);
     setJobs((current) => [...current, ...newJobs]);
     setOpen(true);
   }, [limit]);
@@ -173,6 +185,7 @@ export function DriveUploads({ userID, children }: { userID: string; children: R
             item: outcome.result,
             reportDetail(detail) {
               updateByID(jobID, { detail });
+              setOpen(true);
               setAnnouncement('Uploaded ' + name + '. ' + detail);
             },
           });
@@ -289,6 +302,7 @@ export function DriveUploads({ userID, children }: { userID: string; children: R
 
   function retry(job: UploadJob) {
     if (job.status !== 'failed' || !job.source) return;
+    batchUploadIDs.current.add(job.id);
     setJobs((current) => [
       ...current.filter((entry) => entry.id !== job.id),
       { ...job, status: 'queued', detail: undefined, runSeq: job.runSeq + 1 },
@@ -310,6 +324,7 @@ export function DriveUploads({ userID, children }: { userID: string; children: R
     for (const job of finished) {
       if (job.tusURL) terminateTusUpload(job.tusURL);
       job.onFinished?.();
+      batchUploadIDs.current.delete(job.id);
     }
     setJobs((current) => current.filter((job) => !finishedIDs.has(job.id)));
     const remaining = jobs.filter((job) => !finishedIDs.has(job.id));
@@ -328,12 +343,55 @@ export function DriveUploads({ userID, children }: { userID: string; children: R
   // The pill shows only while something runs or needs a choice, for a few
   // seconds after it finishes, or while the panel is open. Otherwise the
   // profile menu's Activity entry opens it.
-  const failed = jobs.some((job) => job.status === 'failed');
-  const busy = next !== undefined || hasPaused || storageActive || failed;
+  const storageByID = new Map(storageJobs.map((job) => [job.id, job]));
+  const storageBatchFailed = [...batchStorageIDs.current].some((id) => storageByID.get(id)?.status === 'failed');
+  const failed = jobs.some((job) => job.status === 'failed') || storageBatchFailed;
+  const running = next !== undefined || hasPaused || storageActive;
+  const busy = running || failed;
   const [lingering, setLingering] = useState(false);
+  const wasRunning = useRef(running);
   const wasBusy = useRef(busy);
   const storageCount = useRef(storageJobs.length);
   storageCount.current = storageJobs.length;
+  useEffect(() => {
+    const stoppedRunning = wasRunning.current && !running;
+    wasRunning.current = running;
+    if (!stoppedRunning) return;
+    const uploadIDs = [...batchUploadIDs.current];
+    const storageIDs = [...batchStorageIDs.current];
+    if (uploadIDs.length === 0 && storageIDs.length === 0) return;
+
+    const currentJobs = jobsRef.current;
+    const currentStorage = storageJobsRef.current;
+    const uploadsOK = !currentJobs.some((job) => job.status === 'failed' || job.status === 'canceled' || Boolean(job.detail))
+      && uploadIDs.every((id) => {
+        const job = currentJobs.find((entry) => entry.id === id);
+        return job?.status === 'complete' && !job.detail;
+      });
+    const storageOK = (!storageErrorRef.current || storageIDs.length === 0)
+      && storageIDs.every((id) => currentStorage.find((job) => job.id === id)?.status === 'succeeded');
+
+    if (uploadsOK && storageOK) {
+      batchUploadIDs.current.clear();
+      batchStorageIDs.current.clear();
+      setOpen((currentlyOpen) => {
+        if (currentlyOpen) {
+          const panel = document.getElementById(panelID);
+          if (panel && document.activeElement instanceof Node && panel.contains(document.activeElement)) {
+            const target = returnFocus.current?.isConnected ? returnFocus.current : document.getElementById('workspace-main');
+            requestAnimationFrame(() => target?.focus());
+          }
+        }
+        return false;
+      });
+    } else if (!failed) {
+      // Nothing failed (e.g. a skipped or canceled item kept the panel open):
+      // reset the batch so a later clean run can still auto-close.
+      batchUploadIDs.current.clear();
+      batchStorageIDs.current.clear();
+    }
+  }, [running, failed, panelID]);
+
   useEffect(() => {
     const finished = wasBusy.current && !busy;
     wasBusy.current = busy;
@@ -381,7 +439,10 @@ export function DriveUploads({ userID, children }: { userID: string; children: R
           {storageJobs.length > 0 && (
             <ul aria-label="Storage jobs">
               {storageJobs.map((job) => <StorageJobRow key={job.id} job={job} canRetry={canWrite && !storageActive}
-                refresh={async () => { await storage.refetch(); }} />)}
+                refresh={async () => {
+                  batchStorageIDs.current.add(job.id);
+                  await storage.refetch();
+                }} />)}
             </ul>
           )}
           {backend === 's3' && storage.isError && <p role="status">Could not load storage jobs.</p>}

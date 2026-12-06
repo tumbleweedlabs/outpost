@@ -19,6 +19,7 @@ import (
 	"github.com/tumbleweedlabs/outpost/internal/db"
 	"github.com/tumbleweedlabs/outpost/internal/drive"
 	"github.com/tumbleweedlabs/outpost/internal/jobs"
+	"github.com/tumbleweedlabs/outpost/internal/mail/bimi"
 	"github.com/tumbleweedlabs/outpost/internal/outbound"
 	"github.com/tumbleweedlabs/outpost/internal/provideroauth"
 	"github.com/tumbleweedlabs/outpost/internal/shares"
@@ -46,6 +47,23 @@ type Options struct {
 	// OnSyncActivity reports aggregate background mail sync throughput (items
 	// synced and sync error counts) for Instance monitoring.
 	OnSyncActivity func(items, errs int64)
+	// OnNewMail is called best-effort after IMAP or POP3 incremental sync
+	// commits genuinely new unread mail to an account's Inbox (never on
+	// initial sync, backfill, UIDVALIDITY resets, flag changes, or self-sent
+	// mail). Delivery is post-commit so a notification error never rolls back
+	// saved mail.
+	OnNewMail func(ctx context.Context, arrivals []NewMailArrival)
+}
+
+// NewMailArrival describes one newly arrived, unread message saved to an
+// account's Inbox included in All Inboxes during an incremental IMAP or POP3 sync.
+type NewMailArrival struct {
+	WorkspaceID string
+	AccountID   string
+	FolderID    string
+	MessageID   string
+	FromAddress string
+	Subject     string
 }
 
 // Service is the single runtime entry point for Email sync, sending, caching,
@@ -69,10 +87,12 @@ type Service struct {
 	// at once, across every reader.
 	imageSlots     chan struct{}
 	onSyncActivity func(items, errs int64)
+	onNewMail      func(ctx context.Context, arrivals []NewMailArrival)
 
 	mu           sync.Mutex
 	closed       bool
 	blobs        *BlobStore
+	bimiResolver *bimi.Resolver
 	testInFlight sync.Map
 	// discoverInFlight allows one server discovery per User at a time.
 	discoverInFlight sync.Map
@@ -103,6 +123,13 @@ func NewService(opts Options) (*Service, error) {
 	logger := opts.Logger
 	if logger == nil {
 		logger = slog.Default()
+	}
+	var bimiDNS bimi.TXTResolver
+	if opts.ProviderNetwork.LookupIP != nil || opts.ProviderNetwork.Dial != nil {
+		// Hermetic test/dev networks intercept outbound IP/TCP traffic via
+		// ProviderNetwork; avoid leaking real _bimi DNS queries out of the
+		// machine unless a test injects a fixture resolver with SetBIMIResolver.
+		bimiDNS = hermeticNoTXTDNS{}
 	}
 	providerOAuthSvc := opts.ProviderOAuth
 	if providerOAuthSvc == nil && opts.Store != nil && opts.Crypto != nil {
@@ -135,12 +162,53 @@ func NewService(opts Options) (*Service, error) {
 		remoteImageTimeout: opts.RemoteImageTimeout,
 		imageSlots:         make(chan struct{}, remoteImageSlots),
 		onSyncActivity:     opts.OnSyncActivity,
+		onNewMail:          opts.OnNewMail,
+		bimiResolver: bimi.NewResolver(bimi.Config{
+			DNS: bimiDNS,
+			Fetcher: bimi.HTTPFetcher{
+				Policy: outbound.Policy{Network: opts.ProviderNetwork},
+			},
+			Clock: clk,
+		}),
 	}
 	if s.providerOAuth != nil {
 		s.providerOAuth.RegisterCompleter(provideroauth.PurposeMail, s.oauthCompleter())
 	}
 	s.idle = newIdleCoordinator(s)
 	return s, nil
+}
+
+type hermeticNoTXTDNS struct{}
+
+func (hermeticNoTXTDNS) LookupTXT(_ context.Context, name string) ([]string, error) {
+	return nil, &net.DNSError{Err: "no such host", Name: name, IsNotFound: true}
+}
+
+// BIMIResolver returns the Mail service's BIMI lookup and verification resolver.
+func (s *Service) BIMIResolver() *bimi.Resolver {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.bimiResolver
+}
+
+// SetBIMIResolver replaces the Mail service's BIMI resolver. Used by tests to
+// inject fixture DNS, fetchers, and trust roots.
+func (s *Service) SetBIMIResolver(r *bimi.Resolver) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.bimiResolver = r
+}
+
+func (s *Service) emitNewMail(ctx context.Context, arrivals []NewMailArrival) {
+	if len(arrivals) == 0 {
+		return
+	}
+	s.mu.Lock()
+	fn := s.onNewMail
+	s.mu.Unlock()
+	if fn != nil {
+		fn(ctx, arrivals)
+	}
 }
 
 func (s *Service) recordSyncActivity(items, errs int64) {

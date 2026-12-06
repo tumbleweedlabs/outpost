@@ -4,6 +4,7 @@ import { apiClient } from '../api/client';
 import { checkResponse, requireData } from '../api/result';
 import type { components } from '../api/schema';
 import { mailMessageHTMLPrefix, mailRemoteImageSendersKey } from '../mail/html-body';
+import { mailSenderPhotosPrefix } from '../mail/sender-avatar';
 
 type AllowedSender = components['schemas']['MailRemoteImageSenderResource'];
 
@@ -65,6 +66,7 @@ function AllowedSenderRow({ userID, sender }: { userID: string; sender: AllowedS
               await Promise.all([
                 client.invalidateQueries({ queryKey: mailRemoteImageSendersKey(userID) }),
                 client.invalidateQueries({ queryKey: mailMessageHTMLPrefix(userID) }),
+                client.resetQueries({ queryKey: mailSenderPhotosPrefix(userID) }),
               ]);
             })}>Remove</button>
         </div>

@@ -31,6 +31,10 @@ const (
 
 	SharesMaxLifetimeHoursKey = "shares.max_lifetime_hours"
 	MailRemoteImageProxyKey   = "mail.remote_image_proxy"
+	WebPushEnabledKey         = "web_push.enabled"
+	// WebPushVAPIDKeySetting is the instance_settings key holding the Instance's
+	// encrypted Web Push VAPID private key envelope.
+	WebPushVAPIDKeySetting    = "internal.web_push.vapid_key"
 	MaxShareLifetimeHours     = int((1<<63 - 1) / time.Hour)
 )
 
@@ -397,6 +401,15 @@ func Schema() []FieldSpec {
 			Description:     "Load the remote images of HTML mail through the Instance's image proxy, so senders never see a reader's IP address or browser. When off, images a User chooses to load come straight from the sender's servers, with no referrer.",
 		},
 		{
+			Key:             WebPushEnabledKey,
+			EnvVar:          "OUTPOST_WEB_PUSH_ENABLED",
+			Type:            TypeBool,
+			Default:         true,
+			Scope:           ScopeRuntime,
+			RestartRequired: false,
+			Description:     "Send desktop notifications through browser push services when no Outpost tab is open. Turn off on Instances with no outbound internet or a policy against browser push services.",
+		},
+		{
 			Key:         SharesMaxLifetimeHoursKey,
 			EnvVar:      "OUTPOST_SHARES_MAX_LIFETIME_HOURS",
 			Type:        TypeInt,
@@ -535,6 +548,7 @@ type Config struct {
 	InstanceName               string
 	SharesEnabled              bool
 	MailRemoteImageProxy       bool
+	WebPushEnabled             bool
 	StorageThresholdBytes      int64
 	workspaceThresholds        map[string]WorkspaceThreshold
 	SharesMaxLifetimeHours     int
@@ -981,6 +995,8 @@ func assignField(cfg *Config, key string, val any) {
 		cfg.SharesEnabled = val.(bool)
 	case MailRemoteImageProxyKey:
 		cfg.MailRemoteImageProxy = val.(bool)
+	case WebPushEnabledKey:
+		cfg.WebPushEnabled = val.(bool)
 	case StorageDefaultThresholdKey:
 		cfg.StorageThresholdBytes = val.(int64)
 	case SharesMaxLifetimeHoursKey:

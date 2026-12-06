@@ -5,11 +5,13 @@ import { apiClient } from '../api/client';
 import { newIdempotencyKey } from '../api/idempotency';
 import { checkResponse, requireData } from '../api/result';
 import { ConfirmDialog } from '../components/ui/confirm-dialog';
+import { ContextMenu } from '../components/ui/context-menu';
 import { Dialog } from '../components/ui/dialog';
 import { IconButton } from '../components/ui/icon-button';
 import { Menu, MenuCheckboxIndicator, MenuCheckboxItem, MenuItem, MenuLinkItem, MenuSeparator, MenuTrigger } from '../components/ui/menu';
 import { showToast } from '../components/ui/toast';
 import type { AddressBook } from './contact-bulk-dialog';
+import { bookDropKey, type ContactDropController } from './contact-drag';
 import { ContactGroupSidebar } from './contact-groups';
 import { useHeldCount } from './held-deletes';
 
@@ -22,12 +24,15 @@ export function contactCount(n: number) {
 // AddressBookSidebar lists the Address Books with their counts. The open
 // book shows its Groups under it. Each book's ⋯ menu holds the actions that
 // used to sit open in the sidebar: rename, DAV visibility, export, delete.
-export function AddressBookSidebar({ userID, books, activeBook, groupID, busy, moreBooks, select, addMembers, created, deleted }: {
+export function AddressBookSidebar({ userID, books, activeBook, groupID, busy, suppressContextTouch = false, drop, moreBooks, select, addMembers, created, deleted }: {
   userID: string;
   books: AddressBook[];
   activeBook: string;
   groupID: string;
   busy: boolean;
+  /** Suppresses right-click menus on touch/phone surfaces where ⋯ is always visible. */
+  suppressContextTouch?: boolean;
+  drop?: ContactDropController;
   moreBooks?: { load: () => void; pending: boolean };
   /** Opens a book, or one of its Groups. */
   select: (groupID: string, bookID: string) => void;
@@ -68,6 +73,34 @@ export function AddressBookSidebar({ userID, books, activeBook, groupID, busy, m
   const headingID = useId();
   const listID = useId();
   const heldCount = useHeldCount();
+
+  function renderBookMenuItems(book: AddressBook) {
+    const local = !book.sync_connection_id;
+    const exposed = exposing?.id === book.id ? exposing.exposed : book.dav_exposed;
+    return (
+      <>
+        {local && <MenuItem className="menu-item" disabled={busy} onClick={() => setDialog({ kind: 'rename', book })}>Rename…</MenuItem>}
+        <MenuCheckboxItem className="menu-item" checked={exposed} disabled={busy || exposure.isPending}
+          onCheckedChange={(checked) => {
+            const next = { id: book.id, exposed: checked };
+            setExposing(next);
+            exposure.mutate(next);
+          }}>
+          <span className="menu-check"><MenuCheckboxIndicator><Check size={14} strokeWidth={1.75} aria-hidden="true" /></MenuCheckboxIndicator></span>
+          Show {book.name} to DAV clients
+        </MenuCheckboxItem>
+        <MenuLinkItem className="menu-item" href={`/api/v1/address-books/${book.id}/export`} download>
+          Export as vCard
+        </MenuLinkItem>
+        {local && <>
+          <MenuSeparator className="menu-separator" />
+          <MenuItem className="menu-item" data-tone="danger" disabled={busy}
+            onClick={() => { remove.reset(); setDialog({ kind: 'delete', book }); }}>Delete…</MenuItem>
+        </>}
+      </>
+    );
+  }
+
   return (
     <div className="contacts-books">
       <div className="contacts-nav-heading">
@@ -75,54 +108,67 @@ export function AddressBookSidebar({ userID, books, activeBook, groupID, busy, m
         <IconButton icon={Plus} label="New address book" disabled={busy} onClick={() => setDialog({ kind: 'create' })} />
       </div>
       <nav aria-labelledby={headingID}>
-        <ul className="contacts-nav-list">
-          {books.map((book) => {
-            const open = book.id === activeBook;
-            const local = !book.sync_connection_id;
-            const exposed = exposing?.id === book.id ? exposing.exposed : book.dav_exposed;
-            const count = Math.max(0, book.contact_count - heldCount('book:' + book.id));
-            return (
-              <li key={book.id}>
-                <div className="contacts-nav-row">
-                  <button type="button" className="contacts-nav-item"
-                    aria-current={open && !groupID ? 'true' : undefined} aria-expanded={open} disabled={busy}
-                    aria-describedby={`${listID}-${book.id}`} onClick={() => select('', book.id)}>
-                    <BookUser size={16} strokeWidth={1.5} aria-hidden="true" />
-                    <span className="contacts-nav-label">{book.name}{!book.writable && <small> · Read only</small>}</span>
-                    {/* Read as the button's description, so its name stays the book's name. */}
-                    <span className="contacts-nav-count" aria-hidden="true">
-                      <span className="sr-only" id={`${listID}-${book.id}`}>{contactCount(count)}</span>
-                      {count}
-                    </span>
-                  </button>
-                  <Menu side="bottom" align="end" trigger={<MenuTrigger render={<IconButton icon={Ellipsis}
-                    label={'More actions for ' + book.name} className="contacts-nav-more" />} />}>
-                    {local && <MenuItem className="menu-item" disabled={busy} onClick={() => setDialog({ kind: 'rename', book })}>Rename…</MenuItem>}
-                    <MenuCheckboxItem className="menu-item" checked={exposed} disabled={busy || exposure.isPending}
-                      onCheckedChange={(checked) => {
-                        const next = { id: book.id, exposed: checked };
-                        setExposing(next);
-                        exposure.mutate(next);
-                      }}>
-                      <span className="menu-check"><MenuCheckboxIndicator><Check size={14} strokeWidth={1.75} aria-hidden="true" /></MenuCheckboxIndicator></span>
-                      Show {book.name} to DAV clients
-                    </MenuCheckboxItem>
-                    <MenuLinkItem className="menu-item" href={`/api/v1/address-books/${book.id}/export`} download>
-                      Export as vCard
-                    </MenuLinkItem>
-                    {local && <>
-                      <MenuSeparator className="menu-separator" />
-                      <MenuItem className="menu-item" data-tone="danger" disabled={busy}
-                        onClick={() => { remove.reset(); setDialog({ kind: 'delete', book }); }}>Delete…</MenuItem>
-                    </>}
-                  </Menu>
-                </div>
-                {open && <ContactGroupSidebar scope={{ userID, bookID: book.id }} groupID={groupID} disabled={busy} readOnly={!book.writable}
-                  synced={!!book.sync_connection_id} select={(id) => select(id, book.id)} addMembers={addMembers} />}
-              </li>
-            );
-          })}
-        </ul>
+        <ContextMenu<AddressBook>
+          triggerClassName="contacts-nav-context"
+          markTarget
+          suppressTouch={suppressContextTouch}
+          ignoreTouchEvents
+          focusSelector=".contacts-nav-item"
+          finalFocus={(state) => {
+            if (document.querySelector('.dialog[data-open], dialog[open], [role="dialog"], [role="alertdialog"]')) {
+              return false;
+            }
+            const button = state?.element.querySelector<HTMLElement>('.contacts-nav-item');
+            return button?.isConnected ? button : true;
+          }}
+          label={(state) => (state ? 'More actions for ' + state.target.name : 'Address book actions')}
+          resolveTarget={(event) => {
+            const target = event.target;
+            const el = target instanceof Element ? target : target instanceof Node ? target.parentElement : null;
+            const row = el?.closest<HTMLElement>('.contacts-nav-row[data-book-id]') ?? null;
+            const id = row?.dataset.bookId;
+            if (!row || !id) return null;
+            const book = books.find((entry) => entry.id === id);
+            return book ? { id, element: row, target: book } : null;
+          }}
+          renderMenu={(state) => renderBookMenuItems(state.target)}
+        >
+          <ul className="contacts-nav-list">
+            {books.map((book) => {
+              const open = book.id === activeBook;
+              const count = Math.max(0, book.contact_count - heldCount('book:' + book.id));
+              return (
+                <li key={book.id}>
+                  <div
+                    className="contacts-nav-row"
+                    data-book-id={book.id}
+                    data-drop={drop?.getDropState(bookDropKey(book.id))}
+                    {...(drop?.bookProps(book) ?? {})}
+                  >
+                    <button type="button" className="contacts-nav-item"
+                      aria-current={open && !groupID ? 'true' : undefined} aria-expanded={open} disabled={busy}
+                      aria-describedby={`${listID}-${book.id}`} onClick={() => select('', book.id)}>
+                      <BookUser size={16} strokeWidth={1.5} aria-hidden="true" />
+                      <span className="contacts-nav-label">{book.name}{!book.writable && <small> · Read only</small>}</span>
+                      {/* Read as the button's description, so its name stays the book's name. */}
+                      <span className="contacts-nav-count" aria-hidden="true">
+                        <span className="sr-only" id={`${listID}-${book.id}`}>{contactCount(count)}</span>
+                        {count}
+                      </span>
+                    </button>
+                    <Menu side="bottom" align="end" trigger={<MenuTrigger render={<IconButton icon={Ellipsis}
+                      label={'More actions for ' + book.name} className="contacts-nav-more" />} />}>
+                      {renderBookMenuItems(book)}
+                    </Menu>
+                  </div>
+                  {open && <ContactGroupSidebar scope={{ userID, bookID: book.id }} book={book} groupID={groupID} disabled={busy} readOnly={!book.writable}
+                    synced={!!book.sync_connection_id} suppressContextTouch={suppressContextTouch} drop={drop}
+                    select={(id) => select(id, book.id)} addMembers={addMembers} />}
+                </li>
+              );
+            })}
+          </ul>
+        </ContextMenu>
       </nav>
       {moreBooks && <button type="button" className="secondary-button" disabled={moreBooks.pending} onClick={moreBooks.load}>More Address Books</button>}
       {dialog && dialog.kind !== 'delete' && <BookNameDialog userID={userID} book={dialog.kind === 'rename' ? dialog.book : undefined}

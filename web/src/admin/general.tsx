@@ -62,6 +62,7 @@ export function General({ userID }: { userID: string }) {
   const sharesEnabled = settings.get('shares.enabled');
   const shareLifetime = settings.get('shares.max_lifetime_hours');
   const imageProxy = settings.get('mail.remote_image_proxy');
+  const webPush = settings.get('web_push.enabled');
   const publicURL = settings.get('server.public_url');
   const docs = settings.get('api.docs_enabled');
   const loginMode = settings.get('auth.login_mode');
@@ -100,6 +101,15 @@ export function General({ userID }: { userID: string }) {
             hint={imageProxy.value
               ? 'Senders never see the reader’s IP address or browser.'
               : 'Pictures come straight from the sender’s servers, which can see the reader’s IP address.'} />
+        </SettingRows>
+      )}
+
+      {webPush && (
+        <SettingRows title="Notifications" testID="admin-general-notifications">
+          <SettingRow label="Web Push notifications" testID="web-push-enabled-row" {...badges(webPush)}
+            value={webPush.value ? 'On' : 'Off. Desktop notifications work only while an Outpost tab is open.'}
+            hint="Sends wake-up pings through each browser’s push service so notifications arrive with no tab open. Message and event text stays on this server."
+            action={editable(webPush) && <WebPushSwitch on={Boolean(webPush.value)} save={save} />} />
         </SettingRows>
       )}
 
@@ -237,6 +247,27 @@ function SharesSwitch({ on, save }: { on: boolean; save: (patch: Patch) => Promi
           }}
           close={() => setConfirming(false)} />
       )}
+    </>
+  );
+}
+
+function WebPushSwitch({ on, save }: { on: boolean; save: (patch: Patch) => Promise<unknown> }) {
+  const action = useAction();
+  const errorID = useId();
+  return (
+    <>
+      <label className="admin-switch">
+        <input type="checkbox" role="switch" data-testid="web-push-switch" checked={on} disabled={action.pending} aria-describedby={errorID}
+          onChange={(event) => {
+            const next = event.currentTarget.checked;
+            void action.run(async () => {
+              await save({ web_push_enabled: next });
+              showToast({ message: next ? 'Web Push notifications are on' : 'Web Push notifications are off' });
+            });
+          }} />
+        <span className="sr-only">Web Push notifications</span>
+      </label>
+      <span id={errorID}><ActionError error={action.error} /></span>
     </>
   );
 }

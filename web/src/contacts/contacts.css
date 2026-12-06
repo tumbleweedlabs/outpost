@@ -99,9 +99,16 @@
   padding: 0;
   list-style: none;
 }
+.contacts-list-context,
+.contacts-nav-context,
+.contact-groups-context {
+  display: block;
+  min-inline-size: 0;
+}
 .contacts-list-scroll li {
   position: absolute;
   inset-inline: 0;
+  border-radius: .5rem;
 }
 .contacts-list-scroll button {
   width: 100%;
@@ -110,11 +117,15 @@
 .contacts-surface .contacts-list-scroll li > button {
   min-height: 0;
   height: 100%;
+  padding-inline: .75rem;
   border-radius: .5rem;
 }
-/* The open Contact gets a clear fill; checked rows a lighter one. */
-.contacts-surface .contacts-list-scroll li[data-checked] > button {
-  background-color: var(--selection-bg);
+/* The open Contact gets a clear fill; selected rows keep the shared selection fill across the whole row. */
+.contacts-surface .contacts-list-scroll li[data-selected="true"] > button:not([aria-current]) {
+  background-color: transparent;
+}
+.contacts-surface .contacts-list-scroll li[data-menu-target] > button:not([aria-current]) {
+  box-shadow: inset 0 0 0 1px var(--selection-border);
 }
 .contacts-surface .contacts-list-scroll li > button[aria-current] {
   background-color: var(--accent-soft);
@@ -243,12 +254,12 @@
   background: var(--bg-canvas);
   padding: .375rem .5rem;
 }
-.contacts-surface button:not(.ui-icon-button, .icon-button, .primary-button, .secondary-button, .contact-link, .contact-edit-add-button, .contact-group-chip-remove) {
+.contacts-surface button:not(.ui-icon-button, .icon-button, .primary-button, .secondary-button, .contact-link, .contact-edit-add-button, .contact-group-chip-remove, .selection-done-button) {
   min-height: var(--control-size);
   border-radius: .375rem;
   padding-inline: .75rem;
 }
-.contacts-surface button:not(.primary-button, .secondary-button, .ui-icon-button, .icon-button, .contact-link, .contact-edit-add-button):hover {
+.contacts-surface button:not(.primary-button, .secondary-button, .ui-icon-button, .icon-button, .contact-link, .contact-edit-add-button, .selection-done-button):hover {
   background: var(--bg-hover);
 }
 .contacts-surface button[type="submit"]:not(.primary-button) {
@@ -298,16 +309,6 @@
 .contact-list-detail {
   font-size: .8125rem;
   color: var(--text-muted);
-}
-.contacts-surface .contacts-list-meta .contacts-select-toggle {
-  display: inline-flex;
-  align-items: center;
-  gap: .25rem;
-  min-height: var(--control-size);
-  margin-inline-start: auto;
-  padding-inline: .5rem;
-  font-size: .8125rem;
-  color: var(--text-secondary);
 }
 .contact-photo-dialog:modal {
   inline-size: min(26rem, calc(100% - 2rem));
@@ -567,8 +568,13 @@
 }
 .contacts-nav-row:hover .contacts-nav-more,
 .contacts-nav-row:focus-within .contacts-nav-more,
+.contacts-nav-row[data-menu-target] .contacts-nav-more,
 .contacts-nav-more[data-popup-open] {
   opacity: 1;
+}
+.contacts-nav-row[data-menu-target] > .contacts-nav-item {
+  background: var(--bg-hover);
+  color: var(--text-primary);
 }
 /* Touch has no hover, and the phone's Lists sheet is used by touch. */
 @media (hover: none), (width < 768px) {
@@ -1084,6 +1090,87 @@
   .contact-add-book p {
     margin: 0;
     font-size: .8125rem;
+    color: var(--text-secondary);
+  }
+  .contacts-list-scroll li[draggable="true"] > button,
+  .contacts-hits li[draggable="true"] > button {
+    cursor: grab;
+  }
+  .contacts-list-scroll li[data-dragging="true"],
+  .contacts-hits li[data-dragging="true"] {
+    opacity: 0.5;
+  }
+  .contacts-nav-row[data-drop="true"] {
+    background: var(--selection-bg);
+    box-shadow: inset 0 0 0 2px var(--accent);
+  }
+  .contacts-nav-row[data-drop="true"] > .contacts-nav-item {
+    background: transparent;
+    color: var(--accent-text);
+  }
+  .contacts-nav-row[data-drop="true"] > .contacts-nav-item svg {
+    color: currentColor;
+  }
+  .contacts-nav-row[data-drop="invalid"] {
+    background: color-mix(in oklch, var(--status-err) 10%, transparent);
+    box-shadow: inset 0 0 0 1.5px var(--status-err);
+  }
+  .contacts-nav-row[data-drop="invalid"] > .contacts-nav-item {
+    background: transparent;
+    color: var(--status-err);
+  }
+  .contacts-nav-row[data-drop="invalid"] > .contacts-nav-item svg {
+    color: currentColor;
+  }
+  @media (forced-colors: active) {
+    .contacts-nav-row[data-drop="true"] {
+      outline: 2px solid Highlight;
+      outline-offset: -2px;
+    }
+    .contacts-nav-row[data-drop="invalid"] {
+      outline: 2px dashed GrayText;
+      outline-offset: -2px;
+    }
+  }
+  .contact-drag-badge {
+    position: fixed;
+    top: -9999px;
+    left: -9999px;
+    z-index: -1;
+    display: inline-flex;
+    align-items: center;
+    gap: .375rem;
+    max-inline-size: 16rem;
+    padding: .375rem .75rem;
+    border: 1px solid var(--accent);
+    border-radius: 999px;
+    background: var(--bg-elevated);
+    color: var(--text-primary);
+    box-shadow: var(--shadow-overlay);
+    font-size: .8125rem;
+    font-weight: 600;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    pointer-events: none;
+  }
+  .contact-drag-badge-count {
+    display: inline-grid;
+    place-items: center;
+    min-inline-size: 1.25rem;
+    block-size: 1.25rem;
+    padding-inline: .3rem;
+    border-radius: 999px;
+    background: var(--accent);
+    color: var(--accent-fg);
+    font-size: .75rem;
+    font-variant-numeric: tabular-nums;
+  }
+  .contact-drop-dialog p {
+    margin: 0;
+  }
+  .contact-drop-dialog-detail {
+    font-size: .875rem;
     color: var(--text-secondary);
   }
 }

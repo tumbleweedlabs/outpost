@@ -1,5 +1,7 @@
+import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import type { Page } from '@playwright/test';
-import { admin, expect, post, test } from './instance';
+import { admin, connectLocalBridgeMailAccount, expect, post, test } from './instance';
 
 const sections = (page: Page) => page.getByRole('navigation', { name: 'User Settings sections' });
 
@@ -93,6 +95,399 @@ test.describe('Settings at desktop size', () => {
     await expect.poll(() => page.evaluate(() => window.scrollY)).toBeGreaterThan(0);
     await expect(nav.getByRole('link', { name: 'Profile & Appearance' })).toBeInViewport();
     await expect(nav.getByRole('link', { name: 'Keyboard shortcuts' })).toBeInViewport();
+  });
+
+  test('themes work across Light, Dark, System modes, keep saved nordic as Nord, and persist after reload', async ({ page, context, origin }) => {
+    await post(context, origin, '/auth/setup', admin);
+    // Simulate a User who previously saved "nordic" before the rename to "Nord".
+    const saveNordic = await context.request.patch(origin + '/api/v1/me/preferences', {
+      headers: { Origin: origin },
+      data: { theme: 'nordic', mode: 'dark' },
+    });
+    expect(saveNordic.ok()).toBe(true);
+
+    await page.goto('/settings/profile');
+    const html = page.locator('html');
+    const modeGroup = page.getByRole('group', { name: 'Color mode' });
+    const paletteGroup = page.getByRole('group', { name: 'Palette' });
+
+    const expectedLabels = [
+      'Graphite', 'Cobalt', 'Crimson Studio', 'Stone', 'Evergreen', 'Tokyo Night', 'Catppuccin', 'Nord',
+      'Starship', 'Retro 82', 'Lumon', 'Jade Horse', 'Hackerman', 'Ethereal',
+    ];
+    await expect(paletteGroup.locator('.swatch-label')).toHaveText(expectedLabels);
+    await expect(paletteGroup.getByRole('radio', { name: 'Nord', exact: true })).toBeChecked();
+    await expect(html).toHaveAttribute('data-theme', 'nordic');
+    await expect(html).toHaveAttribute('data-mode', 'dark');
+
+    const readColors = () => page.evaluate(() => {
+      const checked = document.querySelector<HTMLElement>('[data-testid="appearance-theme"] .swatch:has(:checked)');
+      const preview = checked?.querySelector<HTMLElement>('.palette-preview');
+      const canvasEl = preview?.children.item(1) as HTMLElement | null;
+      const accentEl = preview?.children.item(2) as HTMLElement | null;
+      return {
+        chrome: getComputedStyle(document.body).backgroundColor,
+        canvas: canvasEl ? getComputedStyle(canvasEl).backgroundColor : '',
+        accent: accentEl ? getComputedStyle(accentEl).backgroundColor : '',
+      };
+    });
+
+    // Each new Omarchy-inspired theme applies its own Dark accent and distinct Light and Dark colours.
+    for (const [id, label, darkAccent] of [
+      ['starship', 'Starship', 'rgb(255, 159, 10)'],
+      ['retro-82', 'Retro 82', 'rgb(250, 169, 104)'],
+      ['lumon', 'Lumon', 'rgb(139, 201, 235)'],
+      ['jade-horse', 'Jade Horse', 'rgb(139, 203, 177)'],
+      ['hackerman', 'Hackerman', 'rgb(130, 251, 156)'],
+      ['ethereal', 'Ethereal', 'rgb(125, 130, 217)'],
+    ] as const) {
+      await paletteGroup.getByRole('radio', { name: label, exact: true }).click();
+      await expect(html).toHaveAttribute('data-theme', id);
+
+      await modeGroup.getByRole('radio', { name: 'Light', exact: true }).click();
+      await expect(html).toHaveAttribute('data-mode', 'light');
+      const lightColors = await readColors();
+
+      await modeGroup.getByRole('radio', { name: 'Dark', exact: true }).click();
+      await expect(html).toHaveAttribute('data-mode', 'dark');
+      const darkColors = await readColors();
+
+      expect(darkColors.accent).toBe(darkAccent);
+      expect(lightColors.chrome).not.toBe(darkColors.chrome);
+      expect(lightColors.canvas).not.toBe(darkColors.canvas);
+      expect(lightColors.accent).not.toBe(darkColors.accent);
+    }
+
+    // Switch to Retro 82 in System mode and verify it follows the OS colour scheme and survives reload.
+    await paletteGroup.getByRole('radio', { name: 'Retro 82', exact: true }).click();
+    await modeGroup.getByRole('radio', { name: 'System', exact: true }).click();
+    await page.emulateMedia({ colorScheme: 'dark' });
+    await expect(html).toHaveAttribute('data-theme', 'retro-82');
+    await expect(html).toHaveAttribute('data-mode', 'dark');
+    const systemDark = await readColors();
+
+    await page.emulateMedia({ colorScheme: 'light' });
+    await expect(html).toHaveAttribute('data-mode', 'light');
+    const systemLight = await readColors();
+    expect(systemLight.chrome).not.toBe(systemDark.chrome);
+    expect(systemLight.canvas).not.toBe(systemDark.canvas);
+    expect(systemLight.accent).not.toBe(systemDark.accent);
+
+    await expect.poll(async () => {
+      const saved = await (await page.request.get('/api/v1/me/preferences')).json();
+      return [saved.theme, saved.mode];
+    }).toEqual(['retro-82', 'system']);
+
+    await page.emulateMedia({ colorScheme: 'dark' });
+    await page.reload();
+    await expect(html).toHaveAttribute('data-theme', 'retro-82');
+    await expect(html).toHaveAttribute('data-mode', 'dark');
+    await expect(paletteGroup.getByRole('radio', { name: 'Retro 82', exact: true })).toBeChecked();
+    await expect(modeGroup.getByRole('radio', { name: 'System', exact: true })).toBeChecked();
+    await expect.poll(readColors).toEqual(systemDark);
+  });
+
+  test('Mail default email handler registers mailto:, shows status and undo guidance, and handles blocked and unsupported browsers', async ({ page, context, origin }) => {
+    await post(context, origin, '/auth/setup', admin);
+    await page.addInitScript(() => {
+      const mode = window.sessionStorage.getItem('e2e-mailto-handler-mode') ?? 'ok';
+      const calls: { action: string; scheme: string; url: string }[] = [];
+      (window as unknown as { __mailtoHandlerCalls: typeof calls }).__mailtoHandlerCalls = calls;
+      if (mode === 'unsupported') {
+        Object.defineProperty(navigator, 'registerProtocolHandler', { value: undefined, configurable: true });
+        return;
+      }
+      Object.defineProperty(navigator, 'registerProtocolHandler', {
+        configurable: true,
+        value: (scheme: string, url: string) => {
+          calls.push({ action: 'register', scheme, url: String(url) });
+          if (mode === 'blocked') {
+            throw new DOMException('Blocked by browser', 'SecurityError');
+          }
+        },
+      });
+      Object.defineProperty(navigator, 'unregisterProtocolHandler', {
+        configurable: true,
+        value: (scheme: string, url: string) => {
+          calls.push({ action: 'unregister', scheme, url: String(url) });
+        },
+      });
+    });
+
+    await page.goto('/settings/mail');
+    const section = page.getByTestId('mail-handler-setting');
+    const registerBtn = page.getByTestId('mail-handler-register');
+    const status = page.getByTestId('mail-handler-status');
+    const undo = page.getByTestId('mail-handler-undo');
+
+    await expect(section.getByRole('heading', { name: 'Default email handler', exact: true })).toBeVisible();
+    await expect(registerBtn).toBeEnabled();
+    await expect(status).toContainText('do not tell websites whether Outpost is already');
+    await expect(undo).toContainText('Protocol handlers');
+    await expect(undo).toContainText('chrome://settings/handlers');
+
+    // Register invokes navigator.registerProtocolHandler with the compose mailto template.
+    await registerBtn.click();
+    const expectedTemplate = `${origin}/mail/compose?mailto=%s`;
+    await expect.poll(() =>
+      page.evaluate(() => (window as unknown as { __mailtoHandlerCalls: { action: string; scheme: string; url: string }[] }).__mailtoHandlerCalls),
+    ).toEqual([{ action: 'register', scheme: 'mailto', url: expectedTemplate }]);
+    await expect(status).toContainText('Browser confirmation requested');
+
+    // Reloading remembers the local request honestly and offers Remove handler.
+    await page.reload();
+    await expect(status).toContainText('You requested this in this browser');
+    const unregisterBtn = page.getByTestId('mail-handler-unregister');
+    await expect(unregisterBtn).toBeVisible();
+    await unregisterBtn.click();
+    await expect.poll(() =>
+      page.evaluate(() => (window as unknown as { __mailtoHandlerCalls: { action: string; scheme: string; url: string }[] }).__mailtoHandlerCalls),
+    ).toEqual([{ action: 'unregister', scheme: 'mailto', url: expectedTemplate }]);
+    await expect(status).toContainText('Removed Outpost');
+    await expect(unregisterBtn).toHaveCount(0);
+
+    // Blocked registration shows an alert pointing to browser handler settings.
+    await page.evaluate(() => window.sessionStorage.setItem('e2e-mailto-handler-mode', 'blocked'));
+    await page.reload();
+    await registerBtn.click();
+    await expect(status).toHaveAttribute('role', 'alert');
+    await expect(status).toContainText('Protocol handlers');
+
+    // Unsupported browser disables the button and points to browser settings.
+    await page.evaluate(() => window.sessionStorage.setItem('e2e-mailto-handler-mode', 'unsupported'));
+    await page.reload();
+    await expect(registerBtn).toBeDisabled();
+    await expect(status).toContainText('browser’s or system’s settings');
+  });
+
+  test('Mail startup inbox lists accounts in chosen order, persists, is searchable via Ctrl+K, and falls back when removed', async ({ page, context, origin, fakeMail }) => {
+    await post(context, origin, '/auth/setup', admin);
+    await fakeMail.addAccount('work@example.test', 'work-pw', ['INBOX']);
+    const personal = await connectLocalBridgeMailAccount(context, origin, fakeMail, { name: 'Personal' });
+    const work = await connectLocalBridgeMailAccount(context, origin, fakeMail, {
+      name: 'Work',
+      email: 'work@example.test',
+      username: 'work@example.test',
+      password: 'work-pw',
+    });
+
+    // Reorder accounts so Work precedes Personal (#553).
+    const reorderResp = await context.request.put(`${origin}/api/v1/mail/accounts/order`, {
+      headers: { Origin: origin },
+      data: { account_ids: [work.id, personal.id] },
+    });
+    expect(reorderResp.ok()).toBe(true);
+
+    await page.goto('/settings/mail');
+    const startupSelect = page.getByTestId('mail-startup-inbox-select');
+    await expect(startupSelect).toBeEnabled();
+    await expect(startupSelect).toHaveValue('');
+    // Row density and Default email handler remain cleanly visible alongside Startup inbox.
+    await expect(page.getByTestId('mail-density-select')).toBeVisible();
+    await expect(page.getByTestId('mail-handler-setting')).toBeVisible();
+
+    // Options start with All Inboxes followed by accounts in the user's chosen order.
+    await expect(startupSelect.locator('option')).toHaveText([
+      'All Inboxes',
+      'Work (work@example.test)',
+      `Personal (${fakeMail.username})`,
+    ]);
+
+    // Selecting an account persists via preferences and survives reload.
+    const savedWork = page.waitForResponse((response) =>
+      response.url().endsWith('/api/v1/me/preferences') && response.request().method() === 'PATCH' && response.ok(),
+    );
+    await startupSelect.selectOption(work.id);
+    await savedWork;
+    await page.reload();
+    await expect(startupSelect).toHaveValue(work.id);
+
+    // Ctrl+K locates Startup inbox and focuses the select control.
+    await page.goto('/settings/profile');
+    await expect(page.getByTestId('profile-settings')).toBeVisible();
+    await page.keyboard.press('Control+k');
+    const dropdown = page.getByTestId('header-search-dropdown');
+    await page.getByTestId('header-search-input').fill('startup inbox');
+    await dropdown.getByRole('option', { name: /Startup inbox/ }).click();
+    await expect(page).toHaveURL(origin + '/settings/mail#startup-inbox');
+    await expect(startupSelect).toBeFocused();
+    await expect(startupSelect).toHaveValue(work.id);
+
+    // Removing the saved startup account makes the setting fall back quietly to All Inboxes.
+    const workResp = await context.request.get(`${origin}/api/v1/mail/accounts/${work.id}`);
+    expect(workResp.ok()).toBe(true);
+    const workData = (await workResp.json()) as { etag: string };
+    const delResp = await context.request.delete(`${origin}/api/v1/mail/accounts/${work.id}`, {
+      headers: { Origin: origin, 'If-Match': workData.etag },
+    });
+    expect(delResp.ok()).toBe(true);
+
+    await page.reload();
+    await expect(startupSelect).toBeEnabled();
+    await expect(startupSelect).toHaveValue('');
+    await expect(startupSelect.locator('option')).toHaveText([
+      'All Inboxes',
+      `Personal (${fakeMail.username})`,
+    ]);
+  });
+
+  test('Calendar default calendar link handler registers webcal:, shows status and undo guidance, and handles blocked and unsupported browsers', async ({ page, context, origin }) => {
+    await post(context, origin, '/auth/setup', admin);
+    await page.addInitScript(() => {
+      const mode = window.sessionStorage.getItem('e2e-webcal-handler-mode') ?? 'ok';
+      const calls: { action: string; scheme: string; url: string }[] = [];
+      (window as unknown as { __webcalHandlerCalls: typeof calls }).__webcalHandlerCalls = calls;
+      if (mode === 'unsupported') {
+        Object.defineProperty(navigator, 'registerProtocolHandler', { value: undefined, configurable: true });
+        return;
+      }
+      Object.defineProperty(navigator, 'registerProtocolHandler', {
+        configurable: true,
+        value: (scheme: string, url: string) => {
+          calls.push({ action: 'register', scheme, url: String(url) });
+          if (mode === 'blocked') {
+            throw new DOMException('Blocked by browser', 'SecurityError');
+          }
+        },
+      });
+      Object.defineProperty(navigator, 'unregisterProtocolHandler', {
+        configurable: true,
+        value: (scheme: string, url: string) => {
+          calls.push({ action: 'unregister', scheme, url: String(url) });
+        },
+      });
+    });
+
+    await page.goto('/settings/calendar');
+    const section = page.getByTestId('calendar-handler-setting');
+    const registerBtn = page.getByTestId('calendar-handler-register');
+    const status = page.getByTestId('calendar-handler-status');
+    const undo = page.getByTestId('calendar-handler-undo');
+
+    await expect(section.getByRole('heading', { name: 'Default calendar link handler', exact: true })).toBeVisible();
+    await expect(registerBtn).toBeEnabled();
+    await expect(status).toContainText('do not tell websites whether Outpost is already');
+    await expect(undo).toContainText('Protocol handlers');
+    await expect(undo).toContainText('chrome://settings/handlers');
+
+    // Register invokes navigator.registerProtocolHandler with the calendar subscribe webcal template.
+    await registerBtn.click();
+    const expectedTemplate = `${origin}/calendar/subscribe?url=%s`;
+    await expect.poll(() =>
+      page.evaluate(() => (window as unknown as { __webcalHandlerCalls: { action: string; scheme: string; url: string }[] }).__webcalHandlerCalls),
+    ).toEqual([{ action: 'register', scheme: 'webcal', url: expectedTemplate }]);
+    await expect(status).toContainText('Browser confirmation requested');
+
+    // Reloading remembers the local request honestly and offers Remove handler.
+    await page.reload();
+    await expect(status).toContainText('You requested this in this browser');
+    const unregisterBtn = page.getByTestId('calendar-handler-unregister');
+    await expect(unregisterBtn).toBeVisible();
+    await unregisterBtn.click();
+    await expect.poll(() =>
+      page.evaluate(() => (window as unknown as { __webcalHandlerCalls: { action: string; scheme: string; url: string }[] }).__webcalHandlerCalls),
+    ).toEqual([{ action: 'unregister', scheme: 'webcal', url: expectedTemplate }]);
+    await expect(status).toContainText('Removed Outpost');
+    await expect(unregisterBtn).toHaveCount(0);
+
+    // Blocked registration shows an alert pointing to browser handler settings.
+    await page.evaluate(() => window.sessionStorage.setItem('e2e-webcal-handler-mode', 'blocked'));
+    await page.reload();
+    await registerBtn.click();
+    await expect(status).toHaveAttribute('role', 'alert');
+    await expect(status).toContainText('Protocol handlers');
+
+    // Unsupported browser disables the button and points to browser settings.
+    await page.evaluate(() => window.sessionStorage.setItem('e2e-webcal-handler-mode', 'unsupported'));
+    await page.reload();
+    await expect(registerBtn).toBeDisabled();
+    await expect(status).toContainText('browser’s or system’s settings');
+  });
+
+  test('Calendar default calendar lists writable calendars, persists, is searchable via Ctrl+K, and falls back when removed or read-only', async ({ page, context, origin, dataDir }) => {
+    await post(context, origin, '/auth/setup', admin);
+    const work = await post<{ id: string; etag: string }>(context, origin, '/calendars', { name: 'Work' });
+    const team = await post<{ id: string; etag: string }>(context, origin, '/calendars', { name: 'Team' });
+    const roFeed = await post<{ id: string; etag: string }>(context, origin, '/calendars', { name: 'Holidays' });
+
+    const setReadOnly = (id: string) => {
+      const database = new DatabaseSync(join(dataDir, 'outpost.db'));
+      try {
+        database.exec('PRAGMA busy_timeout = 5000; BEGIN IMMEDIATE');
+        database.prepare('UPDATE calendars SET read_only = 1 WHERE id = ?').run(id);
+        database.exec('COMMIT');
+      } finally {
+        database.close();
+      }
+    };
+    setReadOnly(roFeed.id);
+
+    await page.goto('/settings/calendar');
+    const select = page.getByTestId('calendar-default-select');
+    await expect(select).toBeEnabled();
+    await expect(select).toHaveValue('');
+    // Read-only calendars are omitted; automatic option is offered first and help text names the current fallback.
+    await expect(select.locator('option')).toHaveText([
+      'Automatic',
+      'Calendar',
+      'Work',
+      'Team',
+    ]);
+    await expect(page.locator('#calendar-default')).toContainText('currently Calendar when Automatic');
+
+    // Selecting Work persists across reload and shows the saved mark.
+    const savedWork = page.waitForResponse((response) =>
+      response.url().endsWith('/api/v1/me/preferences') && response.request().method() === 'PATCH' && response.ok(),
+    );
+    await select.selectOption(work.id);
+    await savedWork;
+    await expect(page.locator('#calendar-default .saved-mark-text')).toBeVisible();
+    await page.reload();
+    await expect(select).toHaveValue(work.id);
+
+    // Ctrl+K locates Default calendar and focuses the select control.
+    await page.goto('/settings/profile');
+    await expect(page.getByTestId('profile-settings')).toBeVisible();
+    await page.keyboard.press('Control+k');
+    const dropdown = page.getByTestId('header-search-dropdown');
+    await page.getByTestId('header-search-input').fill('default calendar');
+    await dropdown.getByRole('option', { name: /Default calendar/ }).click();
+    await expect(page).toHaveURL(origin + '/settings/calendar#calendar-default');
+    await expect(select).toBeFocused();
+    await expect(select).toHaveValue(work.id);
+
+    // Removing the saved default calendar falls back quietly to Automatic.
+    const database = new DatabaseSync(join(dataDir, 'outpost.db'));
+    try {
+      database.exec('PRAGMA busy_timeout = 5000; BEGIN IMMEDIATE');
+      database.prepare('DELETE FROM calendars WHERE id = ?').run(work.id);
+      database.exec('COMMIT');
+    } finally {
+      database.close();
+    }
+    await page.reload();
+    await expect(select).toBeEnabled();
+    await expect(select).toHaveValue('');
+    await expect(select.locator('option')).toHaveText([
+      'Automatic',
+      'Calendar',
+      'Team',
+    ]);
+
+    // Marking the saved default calendar read-only also falls back quietly to Automatic.
+    const savedTeam = page.waitForResponse((response) =>
+      response.url().endsWith('/api/v1/me/preferences') && response.request().method() === 'PATCH' && response.ok(),
+    );
+    await select.selectOption(team.id);
+    await savedTeam;
+    setReadOnly(team.id);
+    await page.reload();
+    await expect(select).toBeEnabled();
+    await expect(select).toHaveValue('');
+    await expect(select.locator('option')).toHaveText([
+      'Automatic',
+      'Calendar',
+    ]);
   });
 });
 

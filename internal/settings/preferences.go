@@ -40,7 +40,9 @@ type Preferences struct {
 	CalendarTimezone             string                     `json:"calendar_timezone" doc:"IANA time zone name. An empty string uses the browser time zone."`
 	CalendarBirthdaysHidden      bool                       `json:"calendar_birthdays_hidden" doc:"Hide the local read-only Birthdays Calendar."`
 	CalendarDesktopNotifications bool                       `json:"calendar_desktop_notifications" doc:"Allow desktop Calendar reminders while an Outpost tab is open and browser permission is granted."`
+	CalendarDefaultID            string                     `json:"calendar_default_id,omitempty" doc:"Default Calendar ID for new events and email invitations. Empty uses the first writable Calendar."`
 	MailLayout                   string                     `json:"mail_layout" enum:"right_split,bottom_split,list" doc:"Desktop Email reading-pane layout."`
+	MailDensity                  string                     `json:"mail_density" enum:"compact,comfortable" doc:"Email message list row density."`
 	MailConversationGrouping     bool                       `json:"mail_conversation_grouping" doc:"Group replies into conversations in Email."`
 	MailMarkReadDelay            string                     `json:"mail_mark_read_delay" enum:"short_pause,immediate,manual" doc:"When opening an unread email marks it read."`
 	MailUndoSendSeconds          int                        `json:"mail_undo_send_seconds" enum:"0,5,10,30" doc:"Undo Send hold duration in seconds (0, 5, 10, or 30)."`
@@ -48,6 +50,7 @@ type Preferences struct {
 	MailTabTitleCount            bool                       `json:"mail_tab_title_count" doc:"Show the Unified Inbox unread count in the browser tab title."`
 	MailDesktopNotifications     bool                       `json:"mail_desktop_notifications" doc:"Allow desktop Email notifications while an Outpost tab is open and browser permission is granted."`
 	MailInviteCalendarID         string                     `json:"mail_invite_calendar_id,omitempty" doc:"Last Calendar chosen when answering an email invitation."`
+	MailStartupAccountID         string                     `json:"mail_startup_account_id,omitempty" doc:"Mail Account ID whose Inbox opens on fresh arrival in Email, and whose default identity is used for new messages. Empty means All Inboxes."`
 	ShowHiddenFiles              bool                       `json:"show_hidden_files"`
 	Shortcuts                    map[string]string          `json:"shortcuts"`
 	ETag                         string                     `json:"etag"`
@@ -55,7 +58,7 @@ type Preferences struct {
 }
 
 type PreferencePatch struct {
-	Theme                        *string                     `json:"theme,omitempty" enum:"graphite,cobalt,crimson,stone,evergreen,tokyo-night,catppuccin,nordic"`
+	Theme                        *string                     `json:"theme,omitempty" enum:"graphite,cobalt,crimson,stone,evergreen,tokyo-night,catppuccin,nordic,starship,retro-82,lumon,jade-horse,hackerman,ethereal"`
 	Mode                         *string                     `json:"mode,omitempty" enum:"system,light,dark"`
 	Surface                      *string                     `json:"surface,omitempty" enum:"inset,hybrid,flat"`
 	DriveLayout                  *string                     `json:"drive_layout,omitempty" enum:"list,grid"`
@@ -73,7 +76,9 @@ type PreferencePatch struct {
 	CalendarTimezone             *string                     `json:"calendar_timezone,omitempty" maxLength:"128" doc:"IANA time zone name. An empty string restores the browser time zone."`
 	CalendarBirthdaysHidden      *bool                       `json:"calendar_birthdays_hidden,omitempty"`
 	CalendarDesktopNotifications *bool                       `json:"calendar_desktop_notifications,omitempty"`
+	CalendarDefaultID            *string                     `json:"calendar_default_id,omitempty" maxLength:"64" doc:"Default Calendar ID for new events and email invitations. An empty string restores automatic selection."`
 	MailLayout                   *string                     `json:"mail_layout,omitempty" enum:"right_split,bottom_split,list"`
+	MailDensity                  *string                     `json:"mail_density,omitempty" enum:"compact,comfortable"`
 	MailConversationGrouping     *bool                       `json:"mail_conversation_grouping,omitempty"`
 	MailMarkReadDelay            *string                     `json:"mail_mark_read_delay,omitempty" enum:"short_pause,immediate,manual"`
 	MailUndoSendSeconds          *int                        `json:"mail_undo_send_seconds,omitempty" enum:"0,5,10,30"`
@@ -81,6 +86,7 @@ type PreferencePatch struct {
 	MailTabTitleCount            *bool                       `json:"mail_tab_title_count,omitempty"`
 	MailDesktopNotifications     *bool                       `json:"mail_desktop_notifications,omitempty"`
 	MailInviteCalendarID         *string                     `json:"mail_invite_calendar_id,omitempty" maxLength:"64" doc:"Calendar ID for email invitations. An empty string clears the saved choice."`
+	MailStartupAccountID         *string                     `json:"mail_startup_account_id,omitempty" maxLength:"64" doc:"Mail Account ID for startup inbox and default From address. An empty string restores All Inboxes."`
 	ShowHiddenFiles              *bool                       `json:"show_hidden_files,omitempty"`
 }
 
@@ -101,6 +107,7 @@ func readPreferences(ctx context.Context, q *sqlcgen.Queries, workspaceID string
 		CalendarWeekStart:          "sunday",
 		CalendarTimeFormat:         "12h",
 		MailLayout:                 "right_split",
+		MailDensity:                "compact",
 		MailConversationGrouping:   true,
 		MailMarkReadDelay:          "short_pause",
 		MailUndoSendSeconds:        5,
@@ -162,6 +169,9 @@ func (s *Service) UpdatePreferences(ctx context.Context, p *authctx.Principal, i
 			return &PreferenceConflict{ETag: prefs.ETag, UpdatedAt: prefs.UpdatedAt}
 		}
 		if patch.Theme != nil {
+			if !isValidTheme(*patch.Theme) {
+				return fmt.Errorf("%w: invalid theme", ErrValidation)
+			}
 			prefs.Theme = *patch.Theme
 		}
 		if patch.Mode != nil {
@@ -239,12 +249,35 @@ func (s *Service) UpdatePreferences(ctx context.Context, p *authctx.Principal, i
 		if patch.CalendarDesktopNotifications != nil {
 			prefs.CalendarDesktopNotifications = *patch.CalendarDesktopNotifications
 		}
+		if calID := patch.CalendarDefaultID; calID != nil {
+			if *calID != "" {
+				cal, err := q.GetCalendar(ctx, sqlcgen.GetCalendarParams{WorkspaceID: p.WorkspaceID, ID: *calID})
+				if errors.Is(err, sql.ErrNoRows) {
+					return ErrNotFound
+				}
+				if err != nil {
+					return err
+				}
+				if cal.ReadOnly {
+					return fmt.Errorf("%w: default Calendar must be writable", ErrValidation)
+				}
+			}
+			prefs.CalendarDefaultID = *calID
+		}
 		if patch.MailLayout != nil {
 			switch *patch.MailLayout {
 			case "right_split", "bottom_split", "list":
 				prefs.MailLayout = *patch.MailLayout
 			default:
 				return fmt.Errorf("%w: invalid Mail layout", ErrValidation)
+			}
+		}
+		if patch.MailDensity != nil {
+			switch *patch.MailDensity {
+			case "compact", "comfortable":
+				prefs.MailDensity = *patch.MailDensity
+			default:
+				return fmt.Errorf("%w: invalid Mail density", ErrValidation)
 			}
 		}
 		if patch.MailConversationGrouping != nil {
@@ -295,6 +328,16 @@ func (s *Service) UpdatePreferences(ctx context.Context, p *authctx.Principal, i
 			}
 			prefs.MailInviteCalendarID = *calID
 		}
+		if accountID := patch.MailStartupAccountID; accountID != nil {
+			if *accountID != "" {
+				if _, err := q.GetMailAccount(ctx, sqlcgen.GetMailAccountParams{WorkspaceID: p.WorkspaceID, ID: *accountID}); errors.Is(err, sql.ErrNoRows) {
+					return ErrNotFound
+				} else if err != nil {
+					return err
+				}
+			}
+			prefs.MailStartupAccountID = *accountID
+		}
 		if patch.ShowHiddenFiles != nil {
 			prefs.ShowHiddenFiles = *patch.ShowHiddenFiles
 		}
@@ -323,6 +366,16 @@ func (s *Service) UpdatePreferences(ctx context.Context, p *authctx.Principal, i
 		s.onWorkspaceChange(change)
 	}
 	return prefs, err
+}
+
+func isValidTheme(theme string) bool {
+	switch theme {
+	case "graphite", "cobalt", "crimson", "stone", "evergreen", "tokyo-night", "catppuccin", "nordic",
+		"starship", "retro-82", "lumon", "jade-horse", "hackerman", "ethereal":
+		return true
+	default:
+		return false
+	}
 }
 
 func matchesPreferences(header, etag string) bool {

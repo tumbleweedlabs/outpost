@@ -30,11 +30,14 @@ const JOB_NAMES: Record<string, string> = {
   'maintenance.prune_audit_logs': 'Clean up old audit log entries',
   'maintenance.prune_auth_state': 'Clean up expired sign-ins',
   'maintenance.prune_idempotency_keys': 'Clean up old request records',
+  'maintenance.prune_jobs': 'Clean up old background jobs',
   'maintenance.prune_pre_migration_backups': 'Remove old upgrade backups',
   'maintenance.prune_workspace_changes': 'Clean up old sync history',
   'maintenance.scheduled_backup': 'Scheduled backup',
   'search.reindex': 'Rebuild search',
   'storage.send_warning_email': 'Send a storage warning email',
+  'webpush.deliver': 'Send a desktop notification',
+  'webpush.poll_calendar_reminders': 'Check calendar reminders',
 };
 
 /**
@@ -49,9 +52,11 @@ const RECURRING = new Set([
   'maintenance.prune_audit_logs',
   'maintenance.prune_auth_state',
   'maintenance.prune_idempotency_keys',
+  'maintenance.prune_jobs',
   'maintenance.prune_pre_migration_backups',
   'maintenance.prune_workspace_changes',
   'maintenance.scheduled_backup',
+  'webpush.poll_calendar_reminders',
 ]);
 
 /** A job kind's plain name; an unknown kind shows its raw code. */

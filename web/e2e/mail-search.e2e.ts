@@ -209,9 +209,8 @@ test('keeps search and filters in one row above the list, with Trash and Spam on
   const heading = listPane.getByRole('heading', { name: 'Inbox', exact: true });
   await expect(heading).toBeVisible();
   await expect(header.locator('.mail-list-count')).toHaveText('1 unread');
-  // Select all takes no room: it waits, unseen, in the rows' checkbox column.
-  await page.mouse.move(0, 0);
-  await expect(listPane.getByRole('checkbox', { name: 'Select all in view' })).toHaveCSS('opacity', '0');
+  // No checkboxes appear in the list header or rows.
+  await expect(listPane.getByRole('checkbox')).toHaveCount(0);
   await expect(listPane.getByRole('button', { name: 'Unread only' })).toHaveCount(0);
   const filter = listPane.getByRole('button', { name: 'Filter', exact: true });
   const layout = listPane.getByRole('button', { name: 'Reading layout' });

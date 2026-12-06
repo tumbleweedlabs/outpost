@@ -1,4 +1,5 @@
-import { admin, connectLocalBridgeMailAccount, expect, post, test } from './instance';
+import { admin, connectLocalBridgeMailAccount, expect, hoursAgo, post, test } from './instance';
+import type { Locator, Page } from '@playwright/test';
 
 test('adds accounts through the Add account dialog, shows them as cards, and edits one on its own page', async ({ page, context, origin, fakeMail }) => {
   await post(context, origin, '/auth/setup', admin);
@@ -153,15 +154,20 @@ test('fits one account and the Reading & sending card in one desktop screen', as
   await post(context, origin, '/auth/setup', admin);
   const account = await connectLocalBridgeMailAccount(context, origin, fakeMail);
   await page.goto('/settings/mail');
-  await expect(page.getByTestId(`mail-account-card-${account.id}`)).toContainText('Personal');
-  await expect(page.getByTestId('mail-reading-sending')).toBeVisible();
+  const card = page.getByTestId(`mail-account-card-${account.id}`);
+  const reading = page.getByTestId('mail-reading-sending');
+  await expect(card).toContainText('Personal');
+  await expect(reading).toBeVisible();
   await expect(page.getByTestId('mail-undo-send-seconds')).toBeEnabled();
-  const overflow = await page.evaluate(() => {
+  const fits = await page.evaluate(() => {
     const scroller = document.querySelector('[data-testid="settings-layout"] .section-layout-content') as HTMLElement | null;
-    const pageScroll = document.scrollingElement!.scrollHeight - window.innerHeight;
-    return Math.max(pageScroll, scroller ? scroller.scrollHeight - scroller.clientHeight : 0);
+    const readingEl = document.querySelector('[data-testid="mail-reading-sending"]') as HTMLElement | null;
+    if (!readingEl) return { bottom: Infinity, limit: 0 };
+    const bottom = readingEl.getBoundingClientRect().bottom;
+    const limit = scroller ? Math.min(window.innerHeight, scroller.getBoundingClientRect().bottom) : window.innerHeight;
+    return { bottom, limit };
   });
-  expect(overflow).toBeLessThanOrEqual(0);
+  expect(fits.bottom).toBeLessThanOrEqual(fits.limit);
 });
 
 // The Instance looks the servers up over DNS and HTTPS, which this test
@@ -286,4 +292,150 @@ test.describe('Mail settings at phone size', () => {
     await page.getByTestId('mail-account-back').tap();
     await expect(card).toBeVisible();
   });
+});
+
+async function dragAccountTo(
+  page: Page,
+  sourceToggle: Locator,
+  targetGroup: Locator,
+  placement: 'before' | 'after',
+  options: { checkNoFolderDrop?: boolean } = {},
+) {
+  const box = (await targetGroup.boundingBox())!;
+  const clientY = placement === 'before' ? box.y + 4 : box.y + box.height - 4;
+  const dataTransfer = await page.evaluateHandle(() => new DataTransfer());
+  try {
+    await sourceToggle.dispatchEvent('dragstart', { dataTransfer });
+    await targetGroup.dispatchEvent('dragenter', { dataTransfer, clientY });
+    await targetGroup.dispatchEvent('dragover', { dataTransfer, clientY });
+    await expect(targetGroup).toHaveAttribute('data-account-drop', placement);
+    if (options.checkNoFolderDrop) {
+      await expect(page.locator('[data-drop]')).toHaveCount(0);
+    }
+    await targetGroup.dispatchEvent('drop', { dataTransfer, clientY });
+    await expect(targetGroup).not.toHaveAttribute('data-account-drop');
+    await sourceToggle.dispatchEvent('dragend', { dataTransfer });
+  } finally {
+    await dataTransfer.dispose();
+  }
+}
+
+test('reorders mail accounts by dragging in the sidebar, keeps the order everywhere, and stays separate from message drags', async ({
+  page,
+  context,
+  origin,
+  fakeMail,
+}) => {
+  await post(context, origin, '/auth/setup', admin);
+  await fakeMail.addAccount('work@example.test', 'work-secret-pw');
+  await fakeMail.addAccount('archive@example.test', 'archive-secret-pw');
+  await fakeMail.deliverMessage({
+    from: 'Rowan Park <rowan@grove.example>',
+    to: [fakeMail.username],
+    subject: 'Reorder separation check',
+    body: 'Checking message drag isolation.',
+    headers: { 'Message-ID': '<account-order-drag-check@grove.example>' },
+    date: hoursAgo(1),
+  });
+
+  await connectLocalBridgeMailAccount(context, origin, fakeMail, {
+    name: 'Personal',
+    smtp_host: fakeMail.smtpHost,
+    smtp_port: fakeMail.smtpPort,
+    smtp_security: 'local_bridge',
+  });
+  await connectLocalBridgeMailAccount(context, origin, fakeMail, {
+    name: 'Work',
+    email: 'work@example.test',
+    username: 'work@example.test',
+    password: 'work-secret-pw',
+    smtp_host: fakeMail.smtpHost,
+    smtp_port: fakeMail.smtpPort,
+    smtp_security: 'local_bridge',
+  });
+  await connectLocalBridgeMailAccount(context, origin, fakeMail, {
+    name: 'Archive',
+    email: 'archive@example.test',
+    username: 'archive@example.test',
+    password: 'archive-secret-pw',
+    smtp_host: fakeMail.smtpHost,
+    smtp_port: fakeMail.smtpPort,
+    smtp_security: 'local_bridge',
+  });
+
+  await page.goto('/mail');
+  const accountsNav = page.getByTestId('mail-sidebar').getByRole('navigation', { name: 'Mail Accounts' });
+  const accountLabels = accountsNav.locator('.mail-account-group .mail-account-label > span');
+  await expect(accountLabels).toHaveText(['Personal', 'Work', 'Archive']);
+
+  const groupByName = (name: string) =>
+    accountsNav.locator('.mail-account-group', {
+      has: page.locator('.mail-account-label > span', { hasText: new RegExp(`^${name}$`) }),
+    });
+  const toggleByName = (name: string) => groupByName(name).locator('> .mail-account-toggle');
+
+  // Drag Archive above Personal: shows insertion cue, never triggers folder/unified drop cues.
+  const orderSaved = page.waitForResponse(
+    (res) => res.url().endsWith('/api/v1/mail/accounts/order') && res.request().method() === 'PUT' && res.status() === 200,
+  );
+  await dragAccountTo(page, toggleByName('Archive'), groupByName('Personal'), 'before', { checkNoFolderDrop: true });
+  await orderSaved;
+  await expect(accountLabels).toHaveText(['Archive', 'Personal', 'Work']);
+
+  // Order persists across reload.
+  await page.reload();
+  await expect(accountLabels).toHaveText(['Archive', 'Personal', 'Work']);
+
+  // Dragging a mail message onto Trash does not trigger account reorder cues and still moves the message.
+  const row = page.getByTestId('mail-list-pane').locator('.mail-message-row', { hasText: 'Reorder separation check' });
+  await expect(row).toBeVisible();
+  const personalTrash = groupByName('Personal').getByRole('button', { name: /^Trash\b/ });
+  const msgDT = await page.evaluateHandle(() => new DataTransfer());
+  try {
+    await row.dispatchEvent('dragstart', { dataTransfer: msgDT });
+    await personalTrash.dispatchEvent('dragenter', { dataTransfer: msgDT });
+    await personalTrash.dispatchEvent('dragover', { dataTransfer: msgDT });
+    await expect(accountsNav.locator('[data-account-drop]')).toHaveCount(0);
+    await expect(accountsNav.locator('[data-account-dragging]')).toHaveCount(0);
+    await personalTrash.dispatchEvent('drop', { dataTransfer: msgDT });
+  } finally {
+    await msgDT.dispose();
+  }
+  await expect(row).toHaveCount(0);
+
+  // Compose From picker lists accounts in the saved order.
+  await page.getByTestId('header-new-primary').click();
+  const fromSelect = page.getByTestId('compose-from');
+  await expect(fromSelect).toBeVisible();
+  await expect(fromSelect.locator('optgroup')).toHaveCount(3);
+  const optgroupLabels = await fromSelect.locator('optgroup').evaluateAll((els) =>
+    els.map((el) => el.getAttribute('label') ?? ''),
+  );
+  expect(optgroupLabels).toEqual(['Archive', 'Personal', 'Work']);
+
+  // Settings lists accounts in the saved order and keeps drag-to-reorder sidebar-only.
+  await page.goto('/settings/mail');
+  const cardsList = page.getByRole('list', { name: 'Mail accounts' });
+  await expect(cardsList.getByRole('listitem')).toHaveCount(3);
+  const cardTexts = await cardsList.getByRole('listitem').allTextContents();
+  expect(cardTexts.map((text) => ['Archive', 'Personal', 'Work'].find((name) => text.includes(name)))).toEqual([
+    'Archive',
+    'Personal',
+    'Work',
+  ]);
+  await expect(cardsList.locator('[draggable="true"]')).toHaveCount(0);
+
+  // Server failure rolls back optimistic reorder in the Mail sidebar.
+  await page.goto('/mail');
+  await expect(accountLabels).toHaveText(['Archive', 'Personal', 'Work']);
+  await page.route('**/api/v1/mail/accounts/order', (route) =>
+    route.fulfill({
+      status: 500,
+      contentType: 'application/problem+json',
+      body: JSON.stringify({ title: 'Internal Error', status: 500, detail: 'simulated failure' }),
+    }),
+  );
+  await dragAccountTo(page, toggleByName('Work'), groupByName('Archive'), 'before');
+  await expect(accountLabels).toHaveText(['Archive', 'Personal', 'Work']);
+  await expect(page.getByTestId('toast').getByText('Could not save account order')).toBeVisible();
 });

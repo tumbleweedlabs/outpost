@@ -1,18 +1,22 @@
-import { useQuery } from '@tanstack/react-query';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link, useLocation, useNavigate } from '@tanstack/react-router';
 import { AlertTriangle, ChevronRight, Inbox, KeyRound, Plus } from 'lucide-react';
 import { type CSSProperties, useEffect, useRef, useState } from 'react';
 import { apiClient } from '../api/client';
+import { preferencesQuery } from '../api/queries';
 import { requireData } from '../api/result';
 import type { components } from '../api/schema';
 import { EmptyState } from '../components/ui/empty-state';
 import { RelativeTime } from '../components/ui/relative-time';
 import { showToast } from '../components/ui/toast';
 import { UndoSendSetting } from '../mail/outbox/undo-send-setting';
+import { MailDensitySetting } from '../mail/reading-layout';
+import { mailtoHandlerTemplate } from '../mail/mailto';
 import { AddMailAccountDialog } from './mail-add-account';
 import { MailOAuthReturn, oauthCompany } from './mail-oauth';
 import { reconnectHash } from './mail-reconnect';
 import { MailRemoteImageSenders } from './mail-remote-images';
+import { savePreferences } from './save-preferences';
 import './settings.css';
 
 export type MailAccount = components['schemas']['MailAccountResource'];
@@ -248,6 +252,202 @@ export function MailAccountStatus({ account }: { account: MailAccount }) {
   return <span className="mail-account-status"><span>Synced · <RelativeTime value={account.last_synced_at} /></span></span>;
 }
 
+const MAILTO_HANDLER_STORAGE_KEY = 'outpost.protocolHandler.mailto';
+
+type NavigatorWithUnregister = Navigator & {
+  unregisterProtocolHandler?: (scheme: string, url: string) => void;
+};
+
+type MailtoHandlerState = 'idle' | 'remembered' | 'requested' | 'removed' | 'blocked' | 'unregister_failed';
+
+function readMailtoHandlerStored(): boolean {
+  try {
+    return window.localStorage.getItem(MAILTO_HANDLER_STORAGE_KEY) === 'requested';
+  } catch {
+    return false;
+  }
+}
+
+function writeMailtoHandlerStored(requested: boolean): void {
+  try {
+    if (requested) window.localStorage.setItem(MAILTO_HANDLER_STORAGE_KEY, 'requested');
+    else window.localStorage.removeItem(MAILTO_HANDLER_STORAGE_KEY);
+  } catch {
+    // Storage may be unavailable in restricted contexts.
+  }
+}
+
+function MailtoHandlerSetting() {
+  const isSecure = typeof window !== 'undefined' && window.isSecureContext;
+  const hasRegister = typeof navigator !== 'undefined' && typeof navigator.registerProtocolHandler === 'function';
+  const supported = isSecure && hasRegister;
+  const canUnregister = supported && typeof (navigator as NavigatorWithUnregister).unregisterProtocolHandler === 'function';
+
+  const [state, setState] = useState<MailtoHandlerState>(() => (readMailtoHandlerStored() ? 'remembered' : 'idle'));
+
+  function registerHandler() {
+    if (!supported) return;
+    try {
+      navigator.registerProtocolHandler('mailto', mailtoHandlerTemplate(window.location.origin));
+      writeMailtoHandlerStored(true);
+      setState('requested');
+    } catch {
+      setState('blocked');
+    }
+  }
+
+  function unregisterHandler() {
+    const unregister = (navigator as NavigatorWithUnregister).unregisterProtocolHandler;
+    if (!supported || typeof unregister !== 'function') return;
+    try {
+      unregister.call(navigator, 'mailto', mailtoHandlerTemplate(window.location.origin));
+      writeMailtoHandlerStored(false);
+      setState('removed');
+    } catch {
+      setState('unregister_failed');
+    }
+  }
+
+  let statusText = '';
+  let errorText = '';
+  if (!supported) {
+    statusText = !isSecure
+      ? 'Registering an email link handler requires HTTPS. Open Outpost over HTTPS, or pick your default email app in your browser’s settings.'
+      : 'This browser does not let websites register as email link handlers. Pick your default email app in your browser’s or system’s settings.';
+  } else if (state === 'blocked') {
+    errorText =
+      'Your browser blocked registering Outpost for email links. Open Protocol handlers in your browser’s settings (chrome://settings/handlers in Chromium browsers) to allow it.';
+  } else if (state === 'unregister_failed') {
+    errorText =
+      'Could not remove the handler from here. Open Protocol handlers in your browser’s settings (chrome://settings/handlers in Chromium browsers) and remove Outpost.';
+  } else if (state === 'requested') {
+    statusText =
+      'Browser confirmation requested. Allow the prompt if it appeared — if nothing popped up, Outpost may already be set or blocked in your browser’s protocol handler settings.';
+  } else if (state === 'remembered') {
+    statusText =
+      'You requested this in this browser. Browsers do not tell websites whether a handler is still active — check your browser’s protocol handler settings if email links do not open in Outpost.';
+  } else if (state === 'removed') {
+    statusText = 'Removed Outpost as this browser’s handler for email links.';
+  } else {
+    statusText =
+      'Browsers do not tell websites whether Outpost is already your default email handler. Select the button above and allow the browser prompt.';
+  }
+
+  return (
+    <section
+      id="mailto-handler"
+      className="settings-group"
+      aria-labelledby="mail-handler-title"
+      data-testid="mail-handler-setting"
+    >
+      <h2 id="mail-handler-title">Default email handler</h2>
+      <p className="muted settings-help">
+        Open <code>mailto:</code> links in this browser with Outpost Compose.
+      </p>
+      <div className="account-actions">
+        <button
+          type="button"
+          className="secondary-button"
+          data-testid="mail-handler-register"
+          disabled={!supported}
+          onClick={registerHandler}
+        >
+          Use Outpost for email links
+        </button>
+        {canUnregister && (state === 'requested' || state === 'remembered') && (
+          <button
+            type="button"
+            className="secondary-button"
+            data-testid="mail-handler-unregister"
+            onClick={unregisterHandler}
+          >
+            Remove handler
+          </button>
+        )}
+      </div>
+      {errorText ? (
+        <p role="alert" className="inline-error settings-help" data-testid="mail-handler-status">
+          {errorText}
+        </p>
+      ) : (
+        <p role="status" className="muted settings-help" data-testid="mail-handler-status">
+          {statusText}
+        </p>
+      )}
+      <p className="muted settings-help" data-testid="mail-handler-undo">
+        To undo, open <code>chrome://settings/handlers</code> (or search for “Protocol handlers” in your browser’s
+        settings) and remove Outpost.
+      </p>
+    </section>
+  );
+}
+
+function startupAccountOptionLabel(account: MailAccount): string {
+  const name = account.name.trim();
+  if (!name || name === account.email) return account.email;
+  return `${name} (${account.email})`;
+}
+
+/** Startup inbox selector for User Settings → Mail. Also sets the default From account for new messages. */
+function StartupInboxSetting({
+  userID,
+  accounts,
+  accountsPending,
+}: {
+  userID: string;
+  accounts: readonly MailAccount[];
+  accountsPending: boolean;
+}) {
+  const queryClient = useQueryClient();
+  const options = preferencesQuery(userID);
+  const { data: prefs } = useQuery(options);
+  const change = useMutation({
+    mutationFn: async (accountID: string) => {
+      const current = queryClient.getQueryData(options.queryKey) ?? prefs;
+      if (!current) return;
+      await savePreferences(
+        queryClient,
+        userID,
+        await apiClient.PATCH('/api/v1/me/preferences', {
+          params: { header: { 'If-Match': current.etag } },
+          body: { mail_startup_account_id: accountID },
+        }),
+        'Preferences changed in another session. Try again.',
+      );
+    },
+  });
+
+  const saved = prefs?.mail_startup_account_id ?? '';
+  const validSaved = saved !== '' && accounts.some((account) => account.id === saved) ? saved : '';
+  const current = (change.isPending ? change.variables : undefined) ?? validSaved;
+
+  return (
+    <>
+      <label className="preference">
+        <span>Startup inbox</span>
+        <select
+          value={current}
+          data-testid="mail-startup-inbox-select"
+          disabled={!prefs || accountsPending || change.isPending}
+          onChange={(event) => change.mutate(event.currentTarget.value)}
+        >
+          <option value="">All Inboxes</option>
+          {accounts.map((account) => (
+            <option key={account.id} value={account.id}>
+              {startupAccountOptionLabel(account)}
+            </option>
+          ))}
+        </select>
+      </label>
+      {change.error && (
+        <p role="alert" className="inline-error">
+          {change.error.message}
+        </p>
+      )}
+    </>
+  );
+}
+
 export function MailSettings({ userID }: { userID: string }) {
   const accountsQuery = useMailAccounts(userID);
   const providersQuery = useMailProviders();
@@ -323,9 +523,15 @@ export function MailSettings({ userID }: { userID: string }) {
 
       <section className="settings-group" aria-labelledby="mail-reading-title" data-testid="mail-reading-sending">
         <h2 id="mail-reading-title">Reading &amp; sending</h2>
+        <div id="startup-inbox">
+          <StartupInboxSetting userID={userID} accounts={accounts} accountsPending={accountsQuery.isPending} />
+        </div>
+        <div id="row-density"><MailDensitySetting userID={userID} /></div>
         <div id="undo-send"><UndoSendSetting userID={userID} /></div>
         <div id="remote-images"><MailRemoteImageSenders userID={userID} /></div>
       </section>
+
+      <MailtoHandlerSetting />
 
       {adding && (
         <AddMailAccountDialog userID={userID} presets={presets} finalFocus={addButton}

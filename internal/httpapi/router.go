@@ -40,6 +40,7 @@ import (
 	"github.com/tumbleweedlabs/outpost/internal/syncconn"
 	"github.com/tumbleweedlabs/outpost/internal/system"
 	"github.com/tumbleweedlabs/outpost/internal/version"
+	"github.com/tumbleweedlabs/outpost/internal/webpush"
 	"github.com/tumbleweedlabs/outpost/web"
 )
 
@@ -69,6 +70,7 @@ type Dependencies struct {
 	SSE             func() *sse.Hub
 	AdminStream     func() *adminstream.Hub
 	System          func() *system.Service
+	WebPush         func() *webpush.Service
 	SystemCounters  *system.Counters
 	StaticFS        fs.FS
 	ProviderNetwork outbound.Network
@@ -304,6 +306,7 @@ func NewRouter(deps Dependencies) (*Router, error) {
 	registerAuthRoutes(api, authedAPI, stepUpAPI, deps)
 	registerPreferences(authedAPI, deps)
 	registerProfile(authedAPI, deps)
+	registerWebPush(authedAPI, deps)
 	registerMyStorageUsage(authedAPI, deps)
 	registerDrive(authedAPI, deps)
 	registerNotes(authedAPI, deps)

@@ -113,6 +113,7 @@
   .drive-tree-status { @apply px-2 py-1 text-xs; color: var(--text-muted); }
   .drive-sidebar .secondary-button { @apply justify-self-start; }
 
+  .drive-folder-tree-context { @apply min-w-0; }
   .drive-folder-tree {
     @apply grid min-w-0 content-start gap-1;
     border-block-start: 1px solid var(--border-hairline);
@@ -134,7 +135,7 @@
     @apply flex min-w-0 items-center rounded-md;
     color: var(--text-secondary);
   }
-  .drive-tree-row:not([data-active="true"]):hover { background: var(--bg-hover); color: var(--text-primary); }
+  .drive-tree-row:not([data-active="true"]):is(:hover, [data-menu-target]) { background: var(--bg-hover); color: var(--text-primary); }
   .drive-tree-row[data-active="true"] {
     background: var(--selection-bg);
     color: var(--accent-text);
@@ -161,11 +162,11 @@
   }
   .drive-tree-disclosure:hover { color: var(--text-primary); }
   .drive-tree-disclosure[aria-expanded="true"] svg { transform: rotate(90deg); }
-  .drive-tree-disclosure[data-empty="true"] svg { visibility: hidden; }
   .drive-tree-spacer { @apply size-6 shrink-0; }
   .drive-tree-folder {
     @apply flex min-h-7 min-w-0 flex-1 items-center gap-1.5 rounded-md py-0.5 pe-2 text-start text-sm;
     color: inherit;
+    user-select: none;
   }
   .drive-tree-folder svg { flex: none; }
   .drive-tree-folder bdi { @apply min-w-0 flex-1 truncate; }
@@ -229,11 +230,10 @@
   .drive-table-scroll { @apply relative w-full overflow-x-auto; }
   .drive-table { @apply w-full border-collapse text-start text-sm; }
   .drive-table th, .drive-table td { @apply px-3 py-2 text-start align-middle; border-block-end: 1px solid var(--border-hairline); }
-  .drive-table th { @apply font-medium; background: var(--bg-subtle); }
-  .drive-table td:nth-child(n+3) { @apply whitespace-nowrap; color: var(--text-secondary); }
-  .drive-table td:nth-child(4) { font-variant-numeric: tabular-nums; }
-  .drive-trash-table :is(th, td):first-child { width: auto; }
-  .drive-trash-table :is(th, td):nth-child(2) { white-space: nowrap; }
+  .drive-table thead th { @apply font-medium; background: var(--bg-subtle); }
+  .drive-table td:nth-child(n+2) { @apply whitespace-nowrap; color: var(--text-secondary); }
+  .drive-table:not(.drive-search-table, .drive-trash-table) td:nth-child(3) { font-variant-numeric: tabular-nums; }
+  .drive-trash-table :is(th, td):nth-child(2) { white-space: nowrap; font-variant-numeric: tabular-nums; }
   .drive-trash-table tbody th { background: transparent; }
   .drive-trash-table .drive-item-name { overflow-wrap: anywhere; }
   .drive-trash-table .drive-item-name svg { flex-shrink: 0; }
@@ -258,10 +258,8 @@
   .drive-watch button[aria-disabled='true'], .drive-watch-alert button[aria-disabled='true'] { cursor: default; }
   .drive-watch-alert { @apply flex flex-wrap items-center gap-x-3 gap-y-2 text-sm; }
   .drive-watch-alert:empty { display: none; }
-  .drive-table :is(th, td):first-child { @apply w-10 px-2; }
-  .drive-checkbox { @apply grid min-h-7 min-w-7 cursor-pointer place-items-center; }
-  .drive-checkbox input { @apply size-4; accent-color: var(--accent); }
-  .drive-table tr[data-selected] { background: var(--selection-bg); }
+  .drive-table tr[data-selected],
+  .drive-table tr[data-selected] > :is(th, td) { background: var(--selection-bg); }
   .drive-browser .drive-notice:empty { display: none; }
   /* Only catches the Delete key for the search results; adds no box. */
   .drive-search-list { display: contents; }
@@ -284,7 +282,8 @@
   .drive-sort-icon { @apply inline-grid size-3.5 place-items-center; color: var(--text-muted); }
   .drive-table th[aria-sort] .drive-sort-icon { color: var(--accent-text); }
   @container (max-width: 44rem) {
-    .drive-table:not([data-compact]) :is(th, td):nth-child(3) { display: none; }
+    .drive-table:not([data-compact], .drive-search-table, .drive-trash-table) :is(th, td):nth-child(2) { display: none; }
+    .drive-search-table:not([data-compact]) :is(th, td):nth-child(3) { display: none; }
   }
   .drive-sort select { @apply min-h-9 rounded-md px-2; background: var(--bg-subtle); color: var(--text-primary); }
   .drive-menu-label { @apply px-2 pb-1 pt-2 text-xs font-medium; color: var(--text-muted); }
@@ -305,13 +304,13 @@
     background: var(--bg-subtle);
   }
   .drive-card[data-selected] { background: var(--selection-bg); }
-  /* Checkbox, star and ⋯ float over the thumbnail until the card is hovered, focused or selected. */
+  /* Star and ⋯ float over the thumbnail until the card is hovered, focused or selected. */
   .drive-card-actions {
-    @apply absolute inset-x-3 top-3 z-1 flex items-center gap-1 rounded-md px-1;
+    @apply absolute top-3 z-1 flex items-center gap-1 rounded-md px-1;
+    inset-inline-end: 0.75rem;
     background: color-mix(in srgb, var(--bg-elevated) 85%, transparent);
   }
-  .drive-card-actions .drive-checkbox { @apply me-auto; }
-  .drive-card .drive-item-name { @apply min-w-0 flex-col items-center gap-3 rounded-md py-3 text-center; }
+  .drive-card .drive-item-name { @apply flex min-w-0 flex-col items-center gap-3 rounded-md py-3 text-center; }
   .drive-card .drive-item-name svg { @apply size-9; }
 
   .drive-thumbnail {
@@ -355,8 +354,65 @@
     color: var(--text-secondary);
   }
   .drive-picker-open { @apply shrink-0; }
+  .drive-move-filter { @apply grid min-w-0 gap-2.5; }
+  .drive-move-filter-input {
+    @apply min-h-9 w-full rounded-md px-2.5 py-1.5 text-sm;
+    border: 1px solid var(--border-hairline);
+    background: var(--bg-canvas);
+    color: var(--text-primary);
+  }
+  .drive-move-filter-input:focus-visible {
+    outline: 2px solid var(--accent-text);
+    outline-offset: -1px;
+  }
+  .drive-move-filter-list {
+    @apply m-0 flex flex-col gap-0.5 overflow-y-auto p-0;
+    list-style: none;
+    max-block-size: min(20rem, 50dvh);
+    overscroll-behavior: contain;
+  }
+  .drive-move-filter-option {
+    @apply flex min-h-9 cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-sm;
+    color: var(--text-primary);
+  }
+  .drive-move-filter-option > svg {
+    @apply shrink-0;
+    color: var(--text-muted);
+  }
+  .drive-move-filter-option:not([aria-disabled="true"]):hover { background: var(--bg-hover); }
+  .drive-move-filter-option[aria-selected="true"] {
+    background: var(--selection-bg);
+    color: var(--accent-text);
+  }
+  .drive-move-filter-option[aria-selected="true"] > svg { color: currentColor; }
+  .drive-move-filter-option[aria-disabled="true"] {
+    cursor: not-allowed;
+    color: var(--text-muted);
+    opacity: 0.72;
+  }
+  .drive-move-filter-text { @apply flex min-w-0 flex-1 flex-col; }
+  .drive-move-filter-name { @apply truncate font-medium; }
+  .drive-move-filter-path { @apply truncate text-xs; color: var(--text-secondary); }
+  .drive-move-filter-option[aria-selected="true"] .drive-move-filter-path { color: inherit; opacity: 0.85; }
+  .drive-move-filter-reason {
+    @apply shrink-0 rounded px-1.5 py-0.5 text-xs;
+    background: var(--bg-subtle);
+    border: 1px solid var(--border-hairline);
+    color: var(--text-muted);
+  }
+  .drive-move-filter-status { @apply text-sm; color: var(--text-secondary); }
+  .drive-move-filter-error { @apply grid justify-items-start gap-2; }
+  @media (pointer: coarse) {
+    .drive-move-filter-option { min-block-size: var(--control-size); }
+  }
+  @media (forced-colors: active) {
+    .drive-move-filter-option[aria-selected="true"] {
+      outline: 2px solid Highlight;
+      outline-offset: -2px;
+    }
+  }
   /* Every name reads the same at rest; the underline on hover says it opens. */
-  .drive-item-name { @apply flex min-h-7 min-w-24 items-center gap-2 rounded-sm text-start; color: var(--text-primary); }
+  .drive-item-name { @apply inline-flex max-w-full min-h-7 min-w-24 items-center gap-2 rounded-sm text-start; color: var(--text-primary); }
   .drive-item-name svg { color: var(--text-muted); }
   .drive-file-icon[data-kind="folder"] { color: light-dark(#2f6fd6, #6ea2f2); }
   .drive-file-icon[data-kind="image"] { color: light-dark(#0f8a6a, #4cc9a6); }
@@ -650,9 +706,8 @@
   .drive-search-toolbar { @apply flex w-full flex-wrap items-center justify-between gap-2; }
   .drive-search-summary { @apply text-sm; color: var(--text-secondary); }
   .drive-search-controls { @apply ms-auto flex flex-wrap items-center gap-2; }
-  .drive-search-table:not([data-selectable]) :is(th, td):first-child { width: auto; padding-inline: 0.75rem; }
   .drive-search-table tbody th { background: transparent; font-weight: 500; }
-  .drive-search-table td:has(.drive-checkbox) { padding-inline: 0.5rem; }
+  .drive-search-table td:nth-child(4) { font-variant-numeric: tabular-nums; }
   .drive-search-table td.drive-search-path { white-space: normal; }
   .drive-search-hit-name { @apply flex flex-wrap items-center gap-2; }
   .drive-search-snippet { @apply mt-1 text-sm font-normal; color: var(--text-secondary); max-inline-size: 36ch; white-space: normal; overflow-wrap: anywhere; }
@@ -696,7 +751,7 @@
 /* Phone (#436): Drive opens on the files. One header row (back or the Drive
    views, the place's name, search, add and one menu), then full-width rows of
    icon, name on one line and its size or date under it. The views and storage
-   live in a sheet. Checkboxes show only while something is selected. */
+   live in a sheet. Long-press or the row menu enters touch multi-select mode. */
 @layer components.drive {
   .drive-status-row:not(:has(.drive-readonly, .drive-watch-alert:not(:empty))) { display: none; }
 
@@ -735,15 +790,14 @@
     .drive-table[data-compact] { table-layout: fixed; }
     /* The column headers stay for the column widths only; sorting is in the header menu. */
     .drive-compact-head tr { visibility: collapse; }
-    .drive-table[data-compact]:not([data-selecting]) :is(th, td):first-child { display: none; }
     .drive-table[data-compact] :is(th, td) { border-block-end: 1px solid var(--border-hairline); }
-    .drive-table[data-compact] :is(th, td):first-child { inline-size: 2.5rem; padding: 0 0 0 0.25rem; }
     .drive-table[data-compact] :is(th, td):last-child { inline-size: 2.75rem; padding: 0; }
     .drive-table[data-compact] .drive-compact-cell {
       position: relative;
       padding: 0.5rem 0.25rem 0.5rem 3rem;
     }
     .drive-compact-cell .drive-item-name {
+      display: flex;
       min-inline-size: 0;
       min-block-size: 1.5rem;
       font-size: 0.9375rem;
