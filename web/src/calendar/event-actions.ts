@@ -47,10 +47,45 @@ export function getWritableCalendars(calendars: readonly CalendarResource[]): Ca
   return calendars.filter((calendar) => !calendar.read_only);
 }
 
-/** Picks the first visible writable calendar, falling back to any writable calendar. */
-export function getDefaultCalendarID(calendars: readonly CalendarResource[]): string {
+/**
+ * Picks the User's Default Calendar when it is writable, otherwise falls back
+ * to the first visible writable calendar, then any writable calendar.
+ */
+export function getDefaultCalendarID(
+  calendars: readonly CalendarResource[],
+  preferredID?: string,
+): string {
   const writable = getWritableCalendars(calendars);
+  if (preferredID) {
+    const preferred = writable.find((calendar) => calendar.id === preferredID);
+    if (preferred) return preferred.id;
+  }
   return writable.find((calendar) => !calendar.hidden)?.id ?? writable[0]?.id ?? '';
+}
+
+/** Returns local, writable calendars that can save emailed invitations. */
+export function getInvitationCalendars(calendars: readonly CalendarResource[]): CalendarResource[] {
+  return calendars.filter((calendar) => !calendar.read_only && !calendar.sync_connection_id);
+}
+
+/**
+ * Resolves the calendar for answering an emailed invitation:
+ * 1. Explicit pick for this message (if eligible)
+ * 2. User's Default Calendar (if writable and local)
+ * 3. Last picked invitation calendar (if writable and local)
+ * 4. First local writable calendar
+ */
+export function resolveInvitationCalendarID(
+  calendars: readonly CalendarResource[],
+  options: { picked?: string; defaultID?: string; lastPickedID?: string } = {},
+): string {
+  const choices = getInvitationCalendars(calendars);
+  for (const candidate of [options.picked, options.defaultID, options.lastPickedID]) {
+    if (candidate && choices.some((calendar) => calendar.id === candidate)) {
+      return candidate;
+    }
+  }
+  return choices[0]?.id ?? '';
 }
 
 /** True when the calendar holding this event is read-only or not among writable calendars. */

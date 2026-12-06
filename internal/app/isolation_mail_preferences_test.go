@@ -72,3 +72,28 @@ func TestMailPreferencesStartupAccountIsolation(t *testing.T) {
 		})
 	}
 }
+
+func TestMailPreferencesDefaultCalendarIsolation(t *testing.T) {
+	t.Parallel()
+	f := newIsolationFixture(t)
+	aliceCal := createCalendarHTTP(t, f)
+
+	for name, cookie := range map[string]*http.Cookie{
+		"other user": f.bobCookie,
+		"admin":      f.adminCookie,
+	} {
+		t.Run(name, func(t *testing.T) {
+			resp, body := doJSONReq(t, f.ti, http.MethodPatch, "/api/v1/me/preferences", map[string]any{
+				"calendar_default_id": aliceCal.ID,
+			}, cookie, sameOriginHeaders(f.ti))
+			assertAccountStatus(t, resp, body, http.StatusNotFound, "not_found")
+
+			checkResp, checkBody := doJSONReq(t, f.ti, http.MethodGet, "/api/v1/me/preferences", nil, cookie, nil)
+			assertAccountStatus(t, checkResp, checkBody, http.StatusOK, "")
+			prefs := decodeIsolation[auth.Preferences](t, checkBody)
+			if prefs.CalendarDefaultID != "" {
+				t.Fatalf("%s persisted Alice's Default Calendar ID: %q", name, prefs.CalendarDefaultID)
+			}
+		})
+	}
+}

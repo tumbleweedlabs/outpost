@@ -160,7 +160,7 @@ function InvitationResponse({ event, pending, respond }: { event: EventDocument;
   </div>;
 }
 
-export function EventDialog({ selection, createTime, createDetails, timeChange, anchor, startAction, restoredDraft, seedTitle, userID, calendars, date, timezone, timeZones,
+export function EventDialog({ selection, createTime, createDetails, timeChange, anchor, startAction, restoredDraft, seedTitle, userID, calendars, defaultCalendarID, preferencesSettled = true, date, timezone, timeZones,
   format, pending, error, onClose, onDraftEditorOpenChange, onSaved, onDelete, save, retryKey }: {
   selection: CalendarEvent | 'new';
   /** The event card or row it opened from; its popover sits beside it. */
@@ -176,6 +176,10 @@ export function EventDialog({ selection, createTime, createDetails, timeChange, 
   seedTitle?: string;
   userID: string;
   calendars: CalendarResource[];
+  /** Saved User preference (`calendar_default_id`) for new events and read-only copies. */
+  defaultCalendarID?: string;
+  /** True once User preferences have resolved or errored, so late preference arrival can sync an untouched new draft. */
+  preferencesSettled?: boolean;
   date: string;
   timezone: string;
   timeZones: string[];
@@ -201,14 +205,16 @@ export function EventDialog({ selection, createTime, createDetails, timeChange, 
   const cancelledAction = useRef<'edit' | 'delete' | null>(null);
   const errorMessage = useRef<HTMLParagraphElement>(null);
   const writable = getWritableCalendars(calendars);
-  const defaultCalendar = getDefaultCalendarID(calendars);
-  const [newBaseline] = useState<Draft>(() => (
+  const defaultCalendar = getDefaultCalendarID(calendars, defaultCalendarID);
+  const [newBaseline, setNewBaseline] = useState<Draft>(() => (
     restoredDraft?.baseline ?? {
       ...initialDraft(date, defaultCalendar, timezone),
       ...createTime,
       ...(createDetails ? { calendar_id: createDetails.calendar_id || defaultCalendar, allDay: createDetails.allDay } : {}),
     }
   ));
+  const userPickedCalendar = useRef(false);
+  const appliedDefaultOnSettle = useRef(preferencesSettled);
   const [mode, setMode] = useState<Mode>(() => (
     restoredDraft && restoredDraft.mode !== 'quickCreate'
       ? restoredDraft.mode
@@ -339,7 +345,22 @@ export function EventDialog({ selection, createTime, createDetails, timeChange, 
     if (error) errorMessage.current?.focus();
   }, [error]);
 
+  useEffect(() => {
+    if (selection !== 'new' || !defaultCalendar) return;
+    const calendarValid = writable.some(({ id: candidateID }) => candidateID === draft.calendar_id);
+    const shouldApplySettledDefault =
+      !restoredDraft && !createDetails && preferencesSettled && !appliedDefaultOnSettle.current && !userPickedCalendar.current;
+    if (shouldApplySettledDefault) {
+      appliedDefaultOnSettle.current = true;
+    }
+    if ((shouldApplySettledDefault || !calendarValid) && draft.calendar_id !== defaultCalendar) {
+      setNewBaseline((current) => ({ ...current, calendar_id: defaultCalendar }));
+      setDraft((current) => ({ ...current, calendar_id: defaultCalendar }));
+    }
+  }, [selection, restoredDraft, createDetails, preferencesSettled, writable, draft.calendar_id, defaultCalendar]);
+
   function update<K extends keyof Draft>(key: K, value: Draft[K]) {
+    if (key === 'calendar_id') userPickedCalendar.current = true;
     setDraft((current) => ({ ...current, [key]: value }));
   }
 

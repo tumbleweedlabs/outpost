@@ -45,6 +45,9 @@ func TestMailPreferencesHTTP(t *testing.T) {
 		if prefs.MailDesktopNotifications {
 			t.Errorf("MailDesktopNotifications = true, want false")
 		}
+		if prefs.CalendarDefaultID != "" {
+			t.Errorf("CalendarDefaultID = %q, want empty", prefs.CalendarDefaultID)
+		}
 		if prefs.MailInviteCalendarID != "" {
 			t.Errorf("MailInviteCalendarID = %q, want empty", prefs.MailInviteCalendarID)
 		}
@@ -88,6 +91,7 @@ func TestMailPreferencesHTTP(t *testing.T) {
 		"mail_badge_mode":            "dot",
 		"mail_tab_title_count":       true,
 		"mail_desktop_notifications": true,
+		"calendar_default_id":        cal.ID,
 		"mail_invite_calendar_id":    cal.ID,
 		"mail_startup_account_id":    acct.ID,
 	}, f.aliceCookie, headers)
@@ -102,12 +106,13 @@ func TestMailPreferencesHTTP(t *testing.T) {
 		updated.MailBadgeMode != "dot" ||
 		!updated.MailTabTitleCount ||
 		!updated.MailDesktopNotifications ||
+		updated.CalendarDefaultID != cal.ID ||
 		updated.MailInviteCalendarID != cal.ID ||
 		updated.MailStartupAccountID != acct.ID {
 		t.Fatalf("Mail preferences did not persist: %+v", updated)
 	}
 
-	// Exercise remaining valid enum values and clearing mail_invite_calendar_id and mail_startup_account_id.
+	// Exercise remaining valid enum values and clearing calendar_default_id, mail_invite_calendar_id, and mail_startup_account_id.
 	headers["If-Match"] = updated.ETag
 	resp, body = doJSONReq(t, f.ti, http.MethodPatch, path, map[string]any{
 		"mail_layout":             "list",
@@ -115,6 +120,7 @@ func TestMailPreferencesHTTP(t *testing.T) {
 		"mail_mark_read_delay":    "manual",
 		"mail_undo_send_seconds":  30,
 		"mail_badge_mode":         "off",
+		"calendar_default_id":     "",
 		"mail_invite_calendar_id": "",
 		"mail_startup_account_id": "",
 	}, f.aliceCookie, headers)
@@ -126,6 +132,7 @@ func TestMailPreferencesHTTP(t *testing.T) {
 		updated.MailMarkReadDelay != "manual" ||
 		updated.MailUndoSendSeconds != 30 ||
 		updated.MailBadgeMode != "off" ||
+		updated.CalendarDefaultID != "" ||
 		updated.MailInviteCalendarID != "" ||
 		updated.MailStartupAccountID != "" {
 		t.Fatalf("second Mail preferences patch did not persist: %+v", updated)
@@ -168,6 +175,24 @@ func TestMailPreferencesHTTP(t *testing.T) {
 	if resp.StatusCode != http.StatusUnprocessableEntity {
 		t.Fatalf("read-only calendar status = %d, want 422; body=%s", resp.StatusCode, body)
 	}
+	resp, body = doJSONReq(t, f.ti, http.MethodPatch, path, map[string]any{
+		"calendar_default_id": roCal.ID,
+	}, f.aliceCookie, sameOriginHeaders(f.ti))
+	if resp.StatusCode != http.StatusUnprocessableEntity {
+		t.Fatalf("read-only default calendar status = %d, want 422; body=%s", resp.StatusCode, body)
+	}
+	if got := getPrefs(f.aliceCookie).CalendarDefaultID; got != "" {
+		t.Fatalf("Alice saved read-only default Calendar ID: %q", got)
+	}
+
+	// Unknown Calendar ID is rejected with 404 for calendar_default_id.
+	resp, body = doJSONReq(t, f.ti, http.MethodPatch, path, map[string]any{
+		"calendar_default_id": "cal_nonexistent",
+	}, f.aliceCookie, sameOriginHeaders(f.ti))
+	assertAccountStatus(t, resp, body, http.StatusNotFound, "not_found")
+	if got := getPrefs(f.aliceCookie).CalendarDefaultID; got != "" {
+		t.Fatalf("Alice saved unknown default Calendar ID: %q", got)
+	}
 
 	// Unknown startup Mail Account ID is rejected with 404.
 	resp, body = doJSONReq(t, f.ti, http.MethodPatch, path, map[string]any{
@@ -181,6 +206,14 @@ func TestMailPreferencesHTTP(t *testing.T) {
 	// Isolation: Bob and Admin still have defaults, and Bob cannot reference Alice's Calendar or Mail Account.
 	assertDefaults(t, getPrefs(f.bobCookie))
 	assertDefaults(t, getPrefs(f.adminCookie))
+
+	resp, body = doJSONReq(t, f.ti, http.MethodPatch, path, map[string]any{
+		"calendar_default_id": cal.ID,
+	}, f.bobCookie, sameOriginHeaders(f.ti))
+	assertAccountStatus(t, resp, body, http.StatusNotFound, "not_found")
+	if got := getPrefs(f.bobCookie).CalendarDefaultID; got != "" {
+		t.Fatalf("Bob saved Alice's default Calendar ID: %q", got)
+	}
 
 	resp, body = doJSONReq(t, f.ti, http.MethodPatch, path, map[string]any{
 		"mail_invite_calendar_id": cal.ID,

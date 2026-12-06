@@ -9,8 +9,10 @@ import {
   duplicateActionLabel,
   getCalendarEventActionRules,
   getDefaultCalendarID,
+  getInvitationCalendars,
   getWritableCalendars,
   isCalendarEventReadOnly,
+  resolveInvitationCalendarID,
   type CalendarEventMenuTarget,
 } from './event-actions';
 
@@ -30,11 +32,19 @@ function makeCalendar(overrides: Partial<CalendarResource> = {}): CalendarResour
 }
 
 const writableCal = makeCalendar({ id: 'cal-w', name: 'Work', hidden: false, read_only: false });
+const secondWritableCal = makeCalendar({ id: 'cal-p', name: 'Personal', hidden: false, read_only: false });
+const syncedWritableCal = makeCalendar({
+  id: 'cal-s',
+  name: 'Google',
+  hidden: false,
+  read_only: false,
+  sync_connection_id: 'scn-1',
+});
 const hiddenWritableCal = makeCalendar({ id: 'cal-h', name: 'Hidden', hidden: true, read_only: false });
 const readOnlyCal = makeCalendar({ id: 'cal-ro', name: 'Holidays', hidden: false, read_only: true });
 
 describe('calendar event action rules', () => {
-  it('filters writable calendars and picks the first visible writable default', () => {
+  it('filters writable calendars and picks preferred default or falls back to first visible writable', () => {
     expect(getWritableCalendars([readOnlyCal, hiddenWritableCal, writableCal]).map((c) => c.id)).toEqual([
       'cal-h',
       'cal-w',
@@ -42,6 +52,34 @@ describe('calendar event action rules', () => {
     expect(getDefaultCalendarID([readOnlyCal, hiddenWritableCal, writableCal])).toBe('cal-w');
     expect(getDefaultCalendarID([readOnlyCal, hiddenWritableCal])).toBe('cal-h');
     expect(getDefaultCalendarID([readOnlyCal])).toBe('');
+
+    // Preferred default calendar wins when writable (even if hidden or synced).
+    const all = [readOnlyCal, writableCal, secondWritableCal, hiddenWritableCal, syncedWritableCal];
+    expect(getDefaultCalendarID(all, 'cal-p')).toBe('cal-p');
+    expect(getDefaultCalendarID(all, 'cal-h')).toBe('cal-h');
+    expect(getDefaultCalendarID(all, 'cal-s')).toBe('cal-s');
+
+    // Read-only, missing, or empty preferred calendar falls back quietly.
+    expect(getDefaultCalendarID(all, 'cal-ro')).toBe('cal-w');
+    expect(getDefaultCalendarID(all, 'cal-deleted')).toBe('cal-w');
+    expect(getDefaultCalendarID(all, '')).toBe('cal-w');
+  });
+
+  it('resolves email invitation calendar with explicit pick > local default > last picked > first local', () => {
+    const all = [readOnlyCal, syncedWritableCal, writableCal, secondWritableCal];
+    expect(getInvitationCalendars(all).map((c) => c.id)).toEqual(['cal-w', 'cal-p']);
+
+    // Default calendar wins over last picked when writable and local.
+    expect(resolveInvitationCalendarID(all, { defaultID: 'cal-p', lastPickedID: 'cal-w' })).toBe('cal-p');
+    // Explicit one-off pick wins over default and last picked.
+    expect(resolveInvitationCalendarID(all, { picked: 'cal-w', defaultID: 'cal-p', lastPickedID: 'cal-p' })).toBe('cal-w');
+    // Synced, read-only, or deleted default falls back quietly to last picked.
+    expect(resolveInvitationCalendarID(all, { defaultID: 'cal-s', lastPickedID: 'cal-p' })).toBe('cal-p');
+    expect(resolveInvitationCalendarID(all, { defaultID: 'cal-ro', lastPickedID: 'cal-p' })).toBe('cal-p');
+    expect(resolveInvitationCalendarID(all, { defaultID: 'cal-deleted', lastPickedID: 'cal-p' })).toBe('cal-p');
+    // Unusable default and unusable last picked fall back to first local writable calendar.
+    expect(resolveInvitationCalendarID(all, { defaultID: 'cal-s', lastPickedID: 'cal-ro' })).toBe('cal-w');
+    expect(resolveInvitationCalendarID([readOnlyCal, syncedWritableCal], { defaultID: 'cal-s' })).toBe('');
   });
 
   it('detects read-only events and computes duplicate labels consistently', () => {
