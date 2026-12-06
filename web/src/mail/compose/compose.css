@@ -2,7 +2,8 @@
 
 @layer components.mail {
   /* The docked Compose sheet. A manual popover sits in the top layer, so it
-     floats above every pillar without a modal backdrop. */
+     floats above every pillar without a backdrop while docked and gains a
+     dimmed, blurred backdrop when expanded. */
   .compose-sheet {
     position: fixed;
     inset: auto 1rem 1rem auto;
@@ -20,7 +21,13 @@
     box-shadow: var(--shadow-overlay);
   }
 
+  .compose-sheet:focus { outline: none; }
+
   .compose-sheet:not(:popover-open):not([data-view="window"], [data-view="inline"]) { display: none; }
+
+  .compose-sheet::backdrop {
+    background: transparent;
+  }
 
   .compose-sheet[data-view="minimized"] {
     block-size: auto;
@@ -32,6 +39,11 @@
     margin: auto;
     inline-size: min(60rem, calc(100vw - 4rem));
     block-size: min(48rem, calc(100dvh - 4rem));
+  }
+
+  .compose-sheet[data-view="expanded"]::backdrop {
+    background: var(--overlay-scrim);
+    backdrop-filter: blur(4px);
   }
 
   .compose-header {
@@ -216,14 +228,6 @@
     border-block-start: 1px solid var(--border-hairline);
   }
 
-  .compose-footer .primary-button { @apply gap-2; }
-
-  .compose-kbd {
-    @apply text-xs font-normal;
-    opacity: 0.75;
-    font-family: inherit;
-  }
-
   .compose-status {
     @apply min-w-0 flex-1 truncate text-xs;
     color: var(--text-muted);
@@ -231,13 +235,10 @@
 
   .compose-status[data-error] { color: var(--status-err); }
 
-  /* Phones and touch screens: the Send shortcut hint goes, the formatting
-     row scrolls sideways in one line (the cut-off button at its edge shows
-     there is more), and the footer tightens, wrapping before it would cut
-     off Plain text. */
+  /* Phones and touch screens: the formatting row scrolls sideways in one line
+     (the cut-off button at its edge shows there is more), and the footer
+     tightens, wrapping before it would cut off Plain text. */
   @media (hover: none), (width < 768px) {
-    .compose-kbd { display: none; }
-
     .compose-toolbar {
       flex-wrap: nowrap;
       overflow-x: auto;
