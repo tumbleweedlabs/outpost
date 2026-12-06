@@ -16,7 +16,7 @@ test.describe('Settings at desktop size', () => {
       await expect(nav.getByRole('heading', { name: group, exact: true })).toBeVisible();
     }
     await expect(nav.getByRole('link')).toHaveText([
-      'Profile & Appearance', 'Security', 'Mail', 'Calendar', 'Calendar & Contacts', 'Notes', 'Notifications', 'Storage', 'Keyboard shortcuts',
+      'Profile & Appearance', 'Security', 'Mail', 'Calendar', 'Calendar & Contacts', 'Tasks', 'Notes', 'Notifications', 'Storage', 'Keyboard shortcuts',
     ]);
     // The list route shows Profile beside the list on desktop.
     await expect(page.getByTestId('profile-settings')).toBeVisible();
@@ -40,7 +40,7 @@ test.describe('Settings at desktop size', () => {
     await expect(page.getByTestId('security-activity')).toBeVisible();
     await expect(nav.getByRole('link', { name: 'Security' })).toHaveAttribute('aria-current', 'page');
     for (const [path, heading] of [
-      ['/settings/storage', 'Storage'], ['/settings/mail', 'Mail'], ['/settings/calendar', 'Calendar'], ['/settings/notes', 'Notes'],
+      ['/settings/storage', 'Storage'], ['/settings/mail', 'Mail'], ['/settings/calendar', 'Calendar'], ['/settings/tasks', 'Tasks'], ['/settings/notes', 'Notes'],
       ['/settings/notifications', 'Notifications'], ['/settings/security', 'Security'], ['/settings/shortcuts', 'Keyboard shortcuts'],
     ] as const) {
       await page.goto(path);
@@ -488,6 +488,119 @@ test.describe('Settings at desktop size', () => {
       'Automatic',
       'Calendar',
     ]);
+  });
+
+  test('Tasks settings configures auto-archive, default reminders, and Task List source with persistence, Ctrl+K, and sidebar link', async ({ page, context, origin }) => {
+    await post(context, origin, '/auth/setup', admin);
+    const reviewColumn = await post<{ id: string; etag: string; name: string }>(context, origin, '/tasks/columns', { name: 'Review' });
+
+    // Tasks sidebar "Tasks settings" link lands directly on /settings/tasks.
+    await page.goto('/tasks');
+    await page.getByTestId('tasks-settings-link').click();
+    await expect(page).toHaveURL(origin + '/settings/tasks');
+    await expect(page.getByRole('heading', { level: 1, name: 'Tasks', exact: true })).toBeVisible();
+    await expect(sections(page).getByRole('link', { name: 'Tasks', exact: true })).toHaveAttribute('aria-current', 'page');
+
+    const autoArchive = page.getByTestId('tasks-auto-archive-select');
+    const timedReminder = page.getByTestId('tasks-default-timed-reminder-select');
+    const dateReminder = page.getByTestId('tasks-default-date-reminder-select');
+    const dateReminderTime = page.getByTestId('tasks-date-reminder-time-input');
+    const floatShown = page.getByRole('switch', { name: 'Show the Task List', exact: true });
+    const floatSource = page.getByTestId('tasks-float-source-select');
+
+    // Defaults match Spec #575 Story 83.
+    await expect(autoArchive).toHaveValue('2w');
+    await expect(autoArchive.locator('option')).toHaveText(['After 1 week', 'After 2 weeks', 'After 1 month', 'Never']);
+    await expect(timedReminder).toHaveValue('at_time');
+    await expect(timedReminder.locator('option')).toHaveText([
+      'At the due time',
+      '5 minutes before',
+      '15 minutes before',
+      '30 minutes before',
+      '60 minutes before',
+      '1 day before',
+      'No reminder',
+    ]);
+    await expect(dateReminder).toHaveValue('none');
+    await expect(dateReminder.locator('option')).toHaveText(['No reminder', 'On the day', 'The day before']);
+    await expect(dateReminderTime).toHaveValue('09:00');
+    await expect(floatShown).toBeChecked();
+    await expect(floatSource).toHaveValue('today');
+    await expect(floatSource.locator('option')).toHaveText([
+      'Today',
+      'Upcoming',
+      'Inbox',
+      'To Do',
+      'In Progress',
+      'Done',
+      'Review',
+    ]);
+
+    const waitPrefPatch = () => page.waitForResponse((response) =>
+      response.url().endsWith('/api/v1/me/preferences') && response.request().method() === 'PATCH' && response.ok(),
+    );
+
+    // Update each setting and verify Saved mark and persistence across reload.
+    let patch = waitPrefPatch();
+    await autoArchive.selectOption('1m');
+    await patch;
+    await expect(page.locator('#tasks-auto-archive .saved-mark-text')).toBeVisible();
+
+    patch = waitPrefPatch();
+    await timedReminder.selectOption('15m');
+    await patch;
+
+    patch = waitPrefPatch();
+    await dateReminder.selectOption('day_before');
+    await patch;
+
+    patch = waitPrefPatch();
+    await dateReminderTime.fill('08:30');
+    await dateReminderTime.blur();
+    await patch;
+
+    patch = waitPrefPatch();
+    await floatShown.uncheck();
+    await patch;
+
+    patch = waitPrefPatch();
+    await floatSource.selectOption(reviewColumn.id);
+    await patch;
+
+    await page.reload();
+    await expect(autoArchive).toHaveValue('1m');
+    await expect(timedReminder).toHaveValue('15m');
+    await expect(dateReminder).toHaveValue('day_before');
+    await expect(dateReminderTime).toHaveValue('08:30');
+    await expect(floatShown).not.toBeChecked();
+    await expect(floatSource).toHaveValue(reviewColumn.id);
+
+    // Deleting the saved custom column falls back cleanly to Today on reload.
+    const delResp = await context.request.delete(`${origin}/api/v1/tasks/columns/${reviewColumn.id}`, {
+      headers: { Origin: origin, 'If-Match': reviewColumn.etag },
+    });
+    expect(delResp.ok()).toBe(true);
+    await page.reload();
+    await expect(floatSource).toBeEnabled();
+    await expect(floatSource).toHaveValue('today');
+    await expect(floatSource.locator('option')).toHaveText(['Today', 'Upcoming', 'Inbox', 'To Do', 'In Progress', 'Done']);
+
+    // Selecting Inbox saves the built-in "inbox" source cleanly.
+    patch = waitPrefPatch();
+    await floatSource.selectOption('inbox');
+    await patch;
+    const prefsAfterInbox = await (await page.request.get('/api/v1/me/preferences')).json() as { tasks_float_source: string };
+    expect(prefsAfterInbox.tasks_float_source).toBe('inbox');
+
+    // Ctrl+K locates Auto-archive finished tasks and focuses the select.
+    await page.goto('/settings/profile');
+    await expect(page.getByTestId('profile-settings')).toBeVisible();
+    await page.keyboard.press('Control+k');
+    const dropdown = page.getByTestId('header-search-dropdown');
+    await page.getByTestId('header-search-input').fill('auto-archive');
+    await dropdown.getByRole('option', { name: /Auto-archive finished tasks/ }).click();
+    await expect(page).toHaveURL(origin + '/settings/tasks#tasks-auto-archive');
+    await expect(autoArchive).toBeFocused();
   });
 });
 
