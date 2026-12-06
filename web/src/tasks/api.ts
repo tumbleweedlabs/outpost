@@ -6,6 +6,7 @@ import { checkResponse, requireData } from '../api/result';
 import type { components } from '../api/schema';
 
 export type Task = components['schemas']['TaskResource'];
+export type CompleteTaskResult = components['schemas']['CompleteTaskResource'];
 export type TaskColumn = components['schemas']['ColumnResource'];
 export type TaskCounts = components['schemas']['CountsResource'];
 export type TasksView = 'board' | 'list' | 'today' | 'upcoming' | 'archive' | 'trash';
@@ -230,8 +231,21 @@ export function useCreateTask(userID: string) {
 export function useToggleTaskDone(userID: string) {
   const queryClient = useQueryClient();
   return useMutation({
-    mutationFn: async ({ task, done }: { task: Task; done: boolean }) => {
-      const headers = { 'If-Match': task.etag, 'Idempotency-Key': idempotencyKey() };
+    mutationFn: async ({
+      task,
+      done,
+      restoreSubtaskIDs,
+      skipIfMatch,
+    }: {
+      task: Task;
+      done: boolean;
+      restoreSubtaskIDs?: string[];
+      skipIfMatch?: boolean;
+    }): Promise<CompleteTaskResult> => {
+      const headers: { 'If-Match'?: string; 'Idempotency-Key': string } = {
+        'Idempotency-Key': idempotencyKey(),
+        ...(skipIfMatch ? {} : { 'If-Match': task.etag }),
+      };
       if (done) {
         return requireData(
           await apiClient.POST('/api/v1/tasks/{id}/complete', {
@@ -242,14 +256,119 @@ export function useToggleTaskDone(userID: string) {
       return requireData(
         await apiClient.POST('/api/v1/tasks/{id}/uncomplete', {
           params: { path: { id: task.id }, header: headers },
+          ...(restoreSubtaskIDs?.length ? { body: { restore_subtask_ids: restoreSubtaskIDs } } : {}),
         }),
       );
     },
-    onSuccess: (updated) => {
+    onSuccess: (updated, vars) => {
+      const { cascaded_subtask_ids: cascadedIDs, ...cleanTask } = updated;
+      const cascadedSet = new Set(cascadedIDs ?? []);
+      const restoredSet = new Set(vars.restoreSubtaskIDs ?? []);
       queryClient.setQueriesData<Task[]>(
         { queryKey: ['tasks', userID, 'list'] },
-        (prev) => prev?.map((item) => (item.id === updated.id ? updated : item)),
+        (prev) =>
+          prev?.map((item) => {
+            if (item.id === cleanTask.id) {
+              const prevSubs = item.subtasks;
+              if (!prevSubs || prevSubs.length === 0) return cleanTask;
+              const nextSubs = prevSubs.map((sub) => {
+                if (vars.done && cascadedSet.has(sub.id)) {
+                  return { ...sub, column_id: cleanTask.column_id, completed_at: cleanTask.completed_at };
+                }
+                if (!vars.done && restoredSet.has(sub.id)) {
+                  return { ...sub, column_id: cleanTask.column_id, completed_at: undefined };
+                }
+                if (sub.column_id !== cleanTask.column_id) {
+                  return { ...sub, column_id: cleanTask.column_id };
+                }
+                return sub;
+              });
+              return { ...cleanTask, subtasks: nextSubs };
+            }
+            if (cleanTask.parent_id && item.id === cleanTask.parent_id && item.subtasks?.length) {
+              return {
+                ...item,
+                subtasks: item.subtasks.map((sub) => (sub.id === cleanTask.id ? cleanTask : sub)),
+              };
+            }
+            return item;
+          }),
       );
+      void queryClient.invalidateQueries({ queryKey: ['tasks', userID] });
+    },
+  });
+}
+
+export function useCreateTaskColumn(userID: string) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: async (input: { name: string; before_id?: string; after_id?: string }) =>
+      requireData(
+        await apiClient.POST('/api/v1/tasks/columns', {
+          params: { header: { 'Idempotency-Key': idempotencyKey() } },
+          body: input,
+        }),
+      ),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ['tasks', userID] });
+    },
+  });
+}
+
+export function useUpdateTaskColumn(userID: string) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: async ({
+      column,
+      name,
+      before_id,
+      after_id,
+    }: {
+      column: TaskColumn;
+      name?: string;
+      before_id?: string;
+      after_id?: string;
+    }) =>
+      requireData(
+        await apiClient.PATCH('/api/v1/tasks/columns/{id}', {
+          params: {
+            path: { id: column.id },
+            header: { 'If-Match': column.etag },
+          },
+          body: {
+            ...(name !== undefined ? { name } : {}),
+            ...(before_id !== undefined ? { before_id } : {}),
+            ...(after_id !== undefined ? { after_id } : {}),
+          },
+        }),
+      ),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ['tasks', userID] });
+    },
+  });
+}
+
+export function useDeleteTaskColumn(userID: string) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: async ({
+      column,
+      transferToColumnID,
+    }: {
+      column: TaskColumn;
+      transferToColumnID?: string;
+    }) => {
+      checkResponse(
+        await apiClient.DELETE('/api/v1/tasks/columns/{id}', {
+          params: {
+            path: { id: column.id },
+            query: transferToColumnID ? { transfer_to_column_id: transferToColumnID } : undefined,
+            header: { 'If-Match': column.etag },
+          },
+        }),
+      );
+    },
+    onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: ['tasks', userID] });
     },
   });
