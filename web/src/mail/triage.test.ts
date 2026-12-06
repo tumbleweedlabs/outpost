@@ -6,6 +6,7 @@ function makeTarget(overrides: Partial<MailContextMenuActions> = {}): MailContex
   return {
     canSend: true,
     canReply: true,
+    allPinned: false,
     allFlagged: false,
     anyUnread: true,
     allowed: availableActions('inbox'),
@@ -14,6 +15,7 @@ function makeTarget(overrides: Partial<MailContextMenuActions> = {}): MailContex
     onReply: vi.fn(),
     onReplyAll: vi.fn(),
     onForward: vi.fn(),
+    onPin: vi.fn(),
     onFlag: vi.fn(),
     onToggleRead: vi.fn(),
     onSnooze: vi.fn(),
@@ -36,6 +38,7 @@ describe('mailMessageContextActions', () => {
       'Reply',
       'Reply all',
       'Forward',
+      'Pin',
       'Flag',
       'Mark read',
       'Snooze',
@@ -47,12 +50,12 @@ describe('mailMessageContextActions', () => {
 
   it('hides single-only reply actions for a multi-selection and collapses leading separators', () => {
     const entries = resolveContextMenuEntries(mailMessageContextActions, {
-      target: makeTarget({ allFlagged: true, anyUnread: false }),
+      target: makeTarget({ allPinned: true, allFlagged: true, anyUnread: false }),
       count: 3,
     });
     expect(entries[0]?.kind).toBe('item');
     const labels = entries.filter((e) => e.kind === 'item').map((e) => e.label);
-    expect(labels).toEqual(['Unflag', 'Mark unread', 'Snooze', 'Move', 'Spam', 'Delete']);
+    expect(labels).toEqual(['Unpin', 'Unflag', 'Mark unread', 'Snooze', 'Move', 'Spam', 'Delete']);
   });
 
   it('respects Trash, Spam, Sent, Drafts, and no-SMTP guards', () => {
@@ -61,21 +64,21 @@ describe('mailMessageContextActions', () => {
       count: 1,
     });
     const trashLabels = trashEntries.filter((e) => e.kind === 'item').map((e) => e.label);
-    expect(trashLabels).toEqual(['Reply', 'Reply all', 'Forward', 'Flag', 'Mark read', 'Move', 'Spam', 'Delete forever']);
+    expect(trashLabels).toEqual(['Reply', 'Reply all', 'Forward', 'Pin', 'Flag', 'Mark read', 'Move', 'Spam', 'Delete forever']);
 
     const spamEntries = resolveContextMenuEntries(mailMessageContextActions, {
       target: makeTarget({ allowed: availableActions('spam'), canSnooze: false }),
       count: 2,
     });
     const spamLabels = spamEntries.filter((e) => e.kind === 'item').map((e) => e.label);
-    expect(spamLabels).toEqual(['Flag', 'Mark read', 'Move', 'Not spam', 'Delete', 'Delete forever']);
+    expect(spamLabels).toEqual(['Pin', 'Flag', 'Mark read', 'Move', 'Not spam', 'Delete', 'Delete forever']);
 
     const draftEntries = resolveContextMenuEntries(mailMessageContextActions, {
       target: makeTarget({ allowed: availableActions('drafts'), canReply: false, canSnooze: false }),
       count: 1,
     });
     const draftLabels = draftEntries.filter((e) => e.kind === 'item').map((e) => e.label);
-    expect(draftLabels).toEqual(['Flag', 'Mark read', 'Move', 'Delete']);
+    expect(draftLabels).toEqual(['Pin', 'Flag', 'Mark read', 'Move', 'Delete']);
 
     const noSmtp = resolveContextMenuEntries(mailMessageContextActions, {
       target: makeTarget({ canSend: false }),

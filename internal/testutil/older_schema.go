@@ -33,11 +33,13 @@ var startupColumns = []startupColumn{
 		tableFrom: "crypto_jobs_sync_audit", columnFrom: "admin_jobs"},
 	{table: "jobs", column: "cleared_at", definition: "TEXT",
 		tableFrom: "crypto_jobs_sync_audit", columnFrom: "admin_jobs_cleared_at"},
-	// Mail sync reads both.
+	// Mail sync and list queries read these.
 	{table: "mail_messages", column: "pre_move_modseq", definition: "INTEGER NOT NULL DEFAULT 0",
 		tableFrom: "mail_messages", columnFrom: "mail_message_move_modseq"},
 	{table: "mail_messages", column: "move_modseq_json", definition: "TEXT NOT NULL DEFAULT ''",
 		tableFrom: "mail_messages", columnFrom: "mail_message_move_modseq"},
+	{table: "mail_messages", column: "pinned_at", definition: "TEXT NOT NULL DEFAULT ''",
+		tableFrom: "mail_messages", columnFrom: "mail_pin"},
 	// Every Contact read sorts or returns by them. A plain stand-in is
 	// enough while an older schema is populated; the real keys come with
 	// the upgrade.
