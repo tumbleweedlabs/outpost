@@ -4022,8 +4022,8 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * Search Email, Drive, Notes, Calendar and Contacts in the authenticated Workspace
-         * @description Returns up to five relevance-ranked matches per available pillar with plain-text excerpts and highlight spans. Use a leading mail:, drive:, notes:, calendar:, or contacts: prefix to select a pillar. Paginate with the dedicated pillar search endpoint.
+         * Search Email, Drive, Notes, Calendar, Contacts and Tasks in the authenticated Workspace
+         * @description Returns relevance-ranked matches per available pillar with plain-text excerpts and highlight spans. Default limit is 5 per pillar (up to 10 per kind with kinds, or 20 for a single kind). Use a leading mail:, drive:, notes:, calendar:, contacts:, or tasks: prefix to select a pillar, or pass kinds (note,file,event,email,contact,task) to filter result types. Typing a T- reference pins that exact Task first. Paginate with the dedicated pillar search endpoint.
          */
         get: operations["searchWorkspace"];
         put?: never;
@@ -4650,6 +4650,26 @@ export interface paths {
         };
         /** Get Today and Overdue open task counts for the Rail badge */
         get: operations["getTaskCounts"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/tasks/search": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Search Tasks and Subtasks in the authenticated Workspace
+         * @description Searches active Tasks and Subtasks (including Upcoming) via tasks_fts, pinning exact T- references and bare task numbers first and ranking remaining hits by field-weighted BM25 (title highest, then tags). Archive and Trash are excluded unless in:archive or in:trash is supplied.
+         */
+        get: operations["searchTasks"];
         put?: never;
         post?: never;
         delete?: never;
@@ -9906,6 +9926,82 @@ export interface components {
              */
             version: number;
         };
+        TaskSearchHit: {
+            /**
+             * Format: date-time
+             * @description UTC timestamp when archived.
+             */
+            archived_at?: string;
+            /** @description Current Board Column ID (col_...). */
+            column_id: string;
+            /** @description Display name of the Task's current Column. */
+            column_name: string;
+            /** @description Protected Column role (inbox or done), omitted for user Columns. */
+            column_role?: string;
+            /**
+             * Format: date-time
+             * @description UTC timestamp when checked off.
+             */
+            completed_at?: string;
+            /**
+             * Format: date-time
+             * @description UTC timestamp when moved to Trash.
+             */
+            deleted_at?: string;
+            /** @description Current due date (YYYY-MM-DD). */
+            due_date?: string;
+            /** @description Optional floating local clock time (HH:MM). */
+            due_time?: string;
+            /** @description Plain-text matching excerpt from description, tags, or Waiting On. */
+            excerpt?: components["schemas"]["HighlightedText"];
+            /** @description True when the task repeats on a schedule. */
+            has_recurrence: boolean;
+            /** @description Type-prefixed UUIDv7 task identifier (tsk_...). */
+            id: string;
+            /** @description True when the task is currently finished as of the searcher's today. */
+            is_done: boolean;
+            /** @description Parent Task ID when this hit is a Subtask. */
+            parent_id?: string;
+            /** @description Parent Task T- reference when this hit is a Subtask. */
+            parent_ref?: string;
+            /** @description Parent Task title when this hit is a Subtask. */
+            parent_title?: string;
+            /** @description True when this Task matched an exact T- reference (or bare number in Tasks scope) and is pinned first. */
+            pinned?: boolean;
+            /**
+             * @description Task priority.
+             * @enum {string}
+             */
+            priority: "none" | "low" | "medium" | "high";
+            /** @description Permanent human-readable reference (T-01..T-99, then T-100+). */
+            ref: string;
+            /** @description Date a finished recurring task returns to its previous Column (YYYY-MM-DD). */
+            return_date?: string;
+            /** @description Optional 'Show on Board from' date (YYYY-MM-DD). */
+            start_date?: string;
+            /**
+             * Format: int64
+             * @description Workspace-scoped monotonic task number.
+             */
+            task_number: number;
+            /** @description Plain-text task title. */
+            title: string;
+            /** @description Plain task title with Unicode code point highlight spans. */
+            title_highlight: components["schemas"]["HighlightedText"];
+        };
+        TaskSearchResults: {
+            /** @description True when additional items exist beyond this page. */
+            has_more: boolean;
+            /** @description Items in this page. */
+            items: components["schemas"]["TaskSearchHit"][] | null;
+            /** @description Opaque cursor for fetching the next page, or null when no more items exist. */
+            next_cursor: string | null;
+            /**
+             * Format: int64
+             * @description Total matching Tasks in the authenticated Workspace.
+             */
+            total_count: number;
+        };
         TestMailAccountInputBody: {
             /** @description IMAP server hostname or loopback address. */
             imap_host: string;
@@ -10314,6 +10410,8 @@ export interface components {
             mail: components["schemas"]["MailSearchHit"][];
             /** @description Registered Note matches in relevance order. */
             notes: components["schemas"]["NoteSearchHit"][];
+            /** @description Task and Subtask matches in relevance order, with exact T- references pinned first. */
+            tasks: components["schemas"]["TaskSearchHit"][];
         };
         WorkspaceStorage: {
             /**
@@ -34241,10 +34339,14 @@ export interface operations {
     searchWorkspace: {
         parameters: {
             query?: {
-                /** @description Search query using each pillar's terms and filters. Start with mail:, drive:, notes:, calendar:, or contacts: to search only that pillar, especially when using a pillar-specific filter. */
+                /** @description Search query using each pillar's terms and filters. Start with mail:, drive:, notes:, calendar:, contacts:, or tasks: to search only that pillar, especially when using a pillar-specific filter. Typing a T- reference (such as T-12 or t-012) pins that Task first. */
                 q?: string;
-                /** @description Maximum number of results per pillar. */
+                /** @description Optional comma-separated list of kinds to search: note, file, event, email, contact, task. When supplied, limit may be up to 10 per kind (or up to 20 when selecting a single kind). */
+                kinds?: string;
+                /** @description Maximum number of results per pillar (default 5; max 5 without kinds, max 10 per kind with multiple kinds, max 20 for a single kind). */
                 limit?: number;
+                /** @description Optional browser IANA timezone fallback for date-sensitive Tasks filters when calendar_timezone is unset. */
+                timezone?: string;
             };
             header?: never;
             path?: never;
@@ -39134,6 +39236,128 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["CountsResource"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Precondition Failed */
+            412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Precondition Required */
+            428: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    searchTasks: {
+        parameters: {
+            query?: {
+                /** @description Search Tasks and Subtasks by T- reference, bare number, title, tags, plain-text description, and Waiting On text. Supports prefixes, quoted phrases, exclusions, and operators column:, priority:, due: (today, tomorrow, overdue, week, none, or YYYY-MM-DD), before:, after:, is:open|done|recurring, in:archive, and in:trash. */
+                q?: string;
+                /** @description Optional Board Column ID (col_...) scoping search to that Column. */
+                column_id?: string;
+                /** @description Optional browser IANA timezone fallback when calendar_timezone is unset. */
+                timezone?: string;
+                /** @description Opaque cursor from the previous page. */
+                cursor?: string;
+                /** @description Maximum results per page (default 25, max 100). */
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskSearchResults"];
                 };
             };
             /** @description Bad Request */
