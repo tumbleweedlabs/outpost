@@ -5,6 +5,7 @@ import {
   formatArchiveMonthLabel,
   groupArchivedTasksByMonth,
   partitionUndoTargets,
+  runBatchedRequests,
 } from './archive-trash-views';
 
 function makeTask(overrides: Partial<Task> & Pick<Task, 'id' | 'ref' | 'title'>): Task {
@@ -93,5 +94,35 @@ describe('partitionUndoTargets', () => {
       parents: ['tsk_parent'],
       subtasks: ['tsk_solo_sub'],
     });
+  });
+});
+
+describe('runBatchedRequests', () => {
+  it('caps in-flight concurrency and reports partial failures without short-circuiting', async () => {
+    let active = 0;
+    let peak = 0;
+    const seen: string[] = [];
+
+    const outcome = await runBatchedRequests(
+      ['a', 'b', 'c', 'd', 'e', 'f', 'g'],
+      async (id) => {
+        active += 1;
+        peak = Math.max(peak, active);
+        seen.push(id);
+        await Promise.resolve();
+        active -= 1;
+        if (id === 'c' || id === 'f') {
+          throw new Error(`failed ${id}`);
+        }
+      },
+      3,
+    );
+
+    expect(peak).toBeLessThanOrEqual(3);
+    expect(seen).toEqual(['a', 'b', 'c', 'd', 'e', 'f', 'g']);
+    expect(outcome.succeeded).toBe(5);
+    expect(outcome.failed).toBe(2);
+    expect(outcome.firstError).toBeInstanceOf(Error);
+    expect((outcome.firstError as Error).message).toBe('failed c');
   });
 });

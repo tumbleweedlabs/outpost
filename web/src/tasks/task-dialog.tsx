@@ -89,7 +89,10 @@ export function dialogSiblings(
 ): Task[] {
   if (task.parent_id) {
     const parent = parentTask ?? contextTasks.find((t) => t.id === task.parent_id);
-    const subs = (parent?.subtasks ?? []).filter((s) => !s.deleted_at && !s.archived_at);
+    const includeArchived = Boolean(parent?.archived_at || task.archived_at);
+    const subs = (parent?.subtasks ?? []).filter(
+      (s) => !s.deleted_at && (includeArchived || !s.archived_at),
+    );
     return subs.length > 0 ? subs : [task];
   }
   if (view === 'today') {
@@ -668,16 +671,22 @@ function TaskDialogBody({
     });
   }, [actionExtensions, onClose, queueSerializedAction]);
 
+  const handleUnarchiveFromDialog = useCallback(() => {
+    if (!latestTaskRef.current.archived_at || latestTaskRef.current.deleted_at) return;
+    if (!actionExtensions?.onUnarchive) return;
+    queueSerializedAction(async () => {
+      if (!latestTaskRef.current.archived_at || latestTaskRef.current.deleted_at) return;
+      const snapshot = { ...latestTaskRef.current, etag: latestEtagRef.current };
+      await actionExtensions.onUnarchive?.(snapshot);
+    });
+  }, [actionExtensions, queueSerializedAction]);
+
   const handleDelete = useCallback(() => {
     if (latestTaskRef.current.deleted_at) return;
-    if (debounceTimerRef.current !== null) {
-      clearTimeout(debounceTimerRef.current);
-      debounceTimerRef.current = null;
-    }
-    pendingPatchRef.current = {};
-    deletedRef.current = true;
-    inFlightRef.current = inFlightRef.current.then(async () => {
+    queueSerializedAction(async () => {
+      if (latestTaskRef.current.deleted_at) return;
       const snapshot = { ...latestTaskRef.current, etag: latestEtagRef.current };
+      deletedRef.current = true;
       if (actionExtensions?.onDelete) {
         const ok = await actionExtensions.onDelete([snapshot]);
         if (ok !== false) {
@@ -700,16 +709,17 @@ function TaskDialogBody({
         });
       }
     });
-  }, [actionExtensions, deleteTask, onClose]);
+  }, [actionExtensions, deleteTask, onClose, queueSerializedAction]);
 
   const dialogActionExtensions = useMemo<TaskActionExtensions | undefined>(() => {
     if (!actionExtensions) return undefined;
     return {
       ...actionExtensions,
       onArchive: actionExtensions.onArchive ? () => handleArchiveFromDialog() : undefined,
+      onUnarchive: actionExtensions.onUnarchive ? () => handleUnarchiveFromDialog() : undefined,
       onDelete: () => handleDelete(),
     };
-  }, [actionExtensions, handleArchiveFromDialog, handleDelete]);
+  }, [actionExtensions, handleArchiveFromDialog, handleDelete, handleUnarchiveFromDialog]);
 
   // Keyboard stepping (ArrowUp/ArrowDown + customized tasks.next/tasks.previous) and task actions while not typing.
   useEffect(() => {
@@ -744,6 +754,7 @@ function TaskDialogBody({
         settleTitleAndFlush();
         onNavigateTask(prev.ref);
       } else if (match.action === 'tasks.complete') {
+        if (latestTaskRef.current.archived_at || latestTaskRef.current.deleted_at) return;
         event.preventDefault();
         handleToggleCurrentDone(latestTaskRef.current, !Boolean(latestTaskRef.current.completed_at));
       } else if (match.action === 'tasks.waitingOn' && actionExtensions?.onWaitingOn) {
@@ -786,8 +797,11 @@ function TaskDialogBody({
 
   const column = columns.find((c) => c.id === task.column_id);
   const activeSubtasks = useMemo(
-    () => (task.subtasks ?? []).filter((s) => !s.deleted_at && !s.archived_at),
-    [task.subtasks],
+    () =>
+      (task.subtasks ?? []).filter(
+        (s) => !s.deleted_at && (task.archived_at ? true : !s.archived_at),
+      ),
+    [task.archived_at, task.subtasks],
   );
 
   const handleColumnChange = (nextColumnID: string) => {
@@ -979,7 +993,7 @@ function TaskDialogBody({
               type="button"
               className="secondary-button tasks-row-action"
               data-testid="task-dialog-unarchive"
-              onClick={() => void actionExtensions.onUnarchive?.(task)}
+              onClick={handleUnarchiveFromDialog}
             >
               Unarchive
             </button>
@@ -1005,7 +1019,11 @@ function TaskDialogBody({
       <div className="task-dialog-columns">
         <div className="task-dialog-main" data-testid="task-dialog-main">
           <div className="task-dialog-title-row">
-            <TaskCheck task={task} disabled={pendingToggle || conflict} onToggle={handleToggleCurrentDone} />
+            <TaskCheck
+              task={task}
+              disabled={pendingToggle || conflict || Boolean(task.archived_at || task.deleted_at)}
+              onToggle={handleToggleCurrentDone}
+            />
             <input
               type="text"
               className="task-dialog-title"
@@ -1058,7 +1076,7 @@ function TaskDialogBody({
             </Suspense>
           </div>
 
-          {!task.parent_id && (
+          {!task.parent_id && (activeSubtasks.length > 0 || (!task.archived_at && !task.deleted_at)) && (
             <section className="task-dialog-section">
               <h3>Subtasks</h3>
               {activeSubtasks.length > 0 && (
@@ -1067,7 +1085,12 @@ function TaskDialogBody({
                     const subDone = Boolean(subtask.completed_at);
                     return (
                       <li key={subtask.id} data-done={subDone || undefined}>
-                        <TaskCheck task={subtask} size="sm" disabled={pendingToggle} onToggle={onToggleDone} />
+                        <TaskCheck
+                          task={subtask}
+                          size="sm"
+                          disabled={pendingToggle || Boolean(task.archived_at || subtask.archived_at)}
+                          onToggle={onToggleDone}
+                        />
                         <button
                           type="button"
                           data-testid={`task-dialog-subtask-${subtask.ref}`}
@@ -1085,28 +1108,30 @@ function TaskDialogBody({
                   })}
                 </ul>
               )}
-              <form onSubmit={(event) => void handleAddSubtask(event)}>
-                <label className="task-dialog-add-sub">
-                  <Plus size={14} aria-hidden="true" />
-                  <input
-                    ref={subInputRef}
-                    type="text"
-                    value={newSubTitle}
-                    disabled={creatingSub}
-                    placeholder="Add subtask"
-                    aria-label="Add subtask"
-                    data-testid="task-dialog-add-subtask-input"
-                    onChange={(event) => setNewSubTitle(event.target.value)}
-                    onKeyDown={(event) => {
-                      if (event.key === 'Escape' && newSubTitle) {
-                        event.preventDefault();
-                        event.stopPropagation();
-                        setNewSubTitle('');
-                      }
-                    }}
-                  />
-                </label>
-              </form>
+              {!task.archived_at && !task.deleted_at && (
+                <form onSubmit={(event) => void handleAddSubtask(event)}>
+                  <label className="task-dialog-add-sub">
+                    <Plus size={14} aria-hidden="true" />
+                    <input
+                      ref={subInputRef}
+                      type="text"
+                      value={newSubTitle}
+                      disabled={creatingSub}
+                      placeholder="Add subtask"
+                      aria-label="Add subtask"
+                      data-testid="task-dialog-add-subtask-input"
+                      onChange={(event) => setNewSubTitle(event.target.value)}
+                      onKeyDown={(event) => {
+                        if (event.key === 'Escape' && newSubTitle) {
+                          event.preventDefault();
+                          event.stopPropagation();
+                          setNewSubTitle('');
+                        }
+                      }}
+                    />
+                  </label>
+                </form>
+              )}
             </section>
           )}
 

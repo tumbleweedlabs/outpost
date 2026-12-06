@@ -32,6 +32,8 @@ import {
   formatTaskTime,
   isTaskEffectivelyDone,
   patchTaskRequest,
+  restoreTaskRequest,
+  unarchiveTaskRequest,
   useArchiveColumnDone,
   useArchiveTask,
   useBulkTasks,
@@ -63,7 +65,13 @@ import {
   type TaskMenuItemSlot,
   type TasksView,
 } from './api';
-import { ArchiveView, partitionUndoTargets, TrashView } from './archive-trash-views';
+import {
+  ArchiveView,
+  groupArchivedTasksByMonth,
+  partitionUndoTargets,
+  runBatchedRequests,
+  TrashView,
+} from './archive-trash-views';
 import { Card } from './card';
 import { TASK_PRIORITY_OPTIONS, TasksContextMenu } from './context-menu';
 import { focusTaskElement, isTaskKeyOverlayOpen, stepVertical, useTaskKeys } from './keys';
@@ -148,6 +156,10 @@ export function TasksPage({
   const archiveTasks = useMemo(
     () => archiveQuery.data?.pages.flatMap((page) => page.items ?? []) ?? [],
     [archiveQuery.data],
+  );
+  const orderedArchiveTasks = useMemo(
+    () => groupArchivedTasksByMonth(archiveTasks, timezone).flatMap((g) => g.tasks),
+    [archiveTasks, timezone],
   );
   const trashTasks = useMemo(
     () => trashQuery.data?.pages.flatMap((page) => page.items ?? []) ?? [],
@@ -261,8 +273,20 @@ export function TasksPage({
   const closeDialog = useCallback(
     (closedTask: Task | null) => {
       setDraftColumnID(null);
-      const selectTarget = closedTask ? (closedTask.parent_id ?? closedTask.id) : activeID;
-      if (selectTarget) selection.setSingle(selectTarget);
+      let selectTarget: string | null = null;
+      if (closedTask) {
+        selectTarget = closedTask.parent_id ?? closedTask.id;
+      } else if (activeID) {
+        const idx = visibleTasks.findIndex((t) => t.id === activeID);
+        if (idx >= 0) {
+          selectTarget = visibleTasks[idx + 1]?.id ?? visibleTasks[idx - 1]?.id ?? null;
+        }
+      }
+      if (selectTarget) {
+        selection.setSingle(selectTarget);
+      } else {
+        selection.clear();
+      }
       if (routeTaskRef) {
         void navigate({
           to: '/tasks',
@@ -274,7 +298,7 @@ export function TasksPage({
         focusTaskElement(selectTarget);
       }
     },
-    [activeID, navigate, routeTaskRef, search.view, selection],
+    [activeID, navigate, routeTaskRef, search.view, selection, visibleTasks],
   );
 
   const focusInboxQuickAdd = useCallback(
@@ -644,51 +668,61 @@ export function TasksPage({
   const undoArchiveTargets = useCallback(
     async (targets: readonly Pick<Task, 'id' | 'parent_id'>[]) => {
       const { parents, subtasks } = partitionUndoTargets(targets);
-      try {
-        if (parents.length > 0) {
-          await Promise.all(
-            parents.map((taskID) => unarchiveTask.mutateAsync({ taskID, skipIfMatch: true })),
-          );
-        }
-        if (subtasks.length > 0) {
-          await Promise.all(
-            subtasks.map((taskID) => unarchiveTask.mutateAsync({ taskID, skipIfMatch: true })),
-          );
-        }
-      } catch (err) {
+      const total = parents.length + subtasks.length;
+      if (total === 0) return;
+      const parentRes = await runBatchedRequests(
+        parents,
+        (taskID) => unarchiveTaskRequest(taskID, { skipIfMatch: true }),
+      );
+      const subRes = await runBatchedRequests(
+        subtasks,
+        (taskID) => unarchiveTaskRequest(taskID, { skipIfMatch: true }),
+      );
+      void queryClient.invalidateQueries({ queryKey: ['tasks', userID] });
+      const failed = parentRes.failed + subRes.failed;
+      if (failed > 0) {
+        const firstErr = parentRes.firstError ?? subRes.firstError;
         showToast({
-          message: 'Could not undo archive',
-          detail: err instanceof Error ? err.message : undefined,
+          message:
+            total === 1
+              ? 'Could not undo archive'
+              : `Could not undo archive for ${failed} of ${total} tasks`,
+          detail: firstErr instanceof Error ? firstErr.message : undefined,
           tone: 'error',
         });
       }
     },
-    [unarchiveTask],
+    [queryClient, userID],
   );
 
   const undoTrashTargets = useCallback(
     async (targets: readonly Pick<Task, 'id' | 'parent_id'>[]) => {
       const { parents, subtasks } = partitionUndoTargets(targets);
-      try {
-        if (parents.length > 0) {
-          await Promise.all(
-            parents.map((taskID) => restoreTask.mutateAsync({ taskID, skipIfMatch: true })),
-          );
-        }
-        if (subtasks.length > 0) {
-          await Promise.all(
-            subtasks.map((taskID) => restoreTask.mutateAsync({ taskID, skipIfMatch: true })),
-          );
-        }
-      } catch (err) {
+      const total = parents.length + subtasks.length;
+      if (total === 0) return;
+      const parentRes = await runBatchedRequests(
+        parents,
+        (taskID) => restoreTaskRequest(taskID, { skipIfMatch: true }),
+      );
+      const subRes = await runBatchedRequests(
+        subtasks,
+        (taskID) => restoreTaskRequest(taskID, { skipIfMatch: true }),
+      );
+      void queryClient.invalidateQueries({ queryKey: ['tasks', userID] });
+      const failed = parentRes.failed + subRes.failed;
+      if (failed > 0) {
+        const firstErr = parentRes.firstError ?? subRes.firstError;
         showToast({
-          message: 'Could not restore from Trash',
-          detail: err instanceof Error ? err.message : undefined,
+          message:
+            total === 1
+              ? 'Could not restore from Trash'
+              : `Could not restore ${failed} of ${total} tasks from Trash`,
+          detail: firstErr instanceof Error ? firstErr.message : undefined,
           tone: 'error',
         });
       }
     },
-    [restoreTask],
+    [queryClient, userID],
   );
 
   const handleArchiveTasks = useCallback(
@@ -1325,7 +1359,8 @@ export function TasksPage({
           !t.archived_at &&
           t.column_id === column.id &&
           Boolean(t.completed_at) &&
-          !t.has_recurrence,
+          !t.has_recurrence &&
+          !t.return_date,
       ).length;
       return (
         <>
@@ -1585,7 +1620,7 @@ export function TasksPage({
         columns={columns}
         contextTasks={
           effectiveView === 'archive'
-            ? archiveTasks
+            ? orderedArchiveTasks
             : effectiveView === 'trash'
               ? trashTasks
               : tasks

@@ -97,6 +97,34 @@ export function partitionUndoTargets(
   };
 }
 
+/**
+ * Runs an async undo callback across IDs with bounded concurrency, settling
+ * every item so partial failures are counted instead of short-circuiting.
+ */
+export async function runBatchedRequests(
+  ids: readonly string[],
+  run: (id: string) => Promise<unknown>,
+  concurrency = 5,
+): Promise<{ succeeded: number; failed: number; firstError?: unknown }> {
+  const limit = Math.max(1, Math.floor(concurrency));
+  let succeeded = 0;
+  let failed = 0;
+  let firstError: unknown;
+  for (let i = 0; i < ids.length; i += limit) {
+    const chunk = ids.slice(i, i + limit);
+    const settled = await Promise.allSettled(chunk.map((id) => run(id)));
+    for (const outcome of settled) {
+      if (outcome.status === 'fulfilled') {
+        succeeded += 1;
+      } else {
+        failed += 1;
+        if (firstError === undefined) firstError = outcome.reason;
+      }
+    }
+  }
+  return { succeeded, failed, firstError };
+}
+
 function formatTimestampDate(isoTimestamp: string | undefined, today: string, timeZone: string): string | null {
   if (!isoTimestamp) return null;
   const date = new Date(isoTimestamp);
@@ -200,6 +228,7 @@ export function ArchiveView({
                   <button
                     type="button"
                     className="secondary-button tasks-row-action"
+                    aria-label={`Unarchive ${task.title}`}
                     data-testid={`tasks-unarchive-${task.ref}`}
                     disabled={pendingUnarchive}
                     onClick={() => onUnarchive(task)}
@@ -346,6 +375,7 @@ export function TrashView({
                 <button
                   type="button"
                   className="secondary-button tasks-row-action"
+                  aria-label={`Restore ${task.title}`}
                   data-testid={`tasks-restore-${task.ref}`}
                   disabled={busy}
                   onClick={() => onRestore(task)}
@@ -357,6 +387,7 @@ export function TrashView({
                   type="button"
                   className="secondary-button tasks-row-action"
                   data-tone="danger"
+                  aria-label={`Delete ${task.title} forever`}
                   data-testid={`tasks-delete-forever-${task.ref}`}
                   disabled={busy}
                   onClick={() => setConfirmAction({ kind: 'item', task })}
