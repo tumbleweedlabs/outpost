@@ -2,7 +2,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   ChevronLeft, ChevronRight, Code2, File, FileArchive, FileSpreadsheet, Info, Table2, X,
 } from 'lucide-react';
-import { useEffect, useId, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { apiClient } from '../api/client';
 import { APIError, requireData } from '../api/result';
 import type { components } from '../api/schema';
@@ -17,6 +17,8 @@ import { fetchBoundedText } from './preview-text';
 import { derivedImageURL, useDerivedImage } from './thumbnails';
 import { fileKind, fileKindLabel } from './file-kind';
 import { folderPath, formatSize, modifiedTime } from './views';
+import { AddToTasksMenu } from '../tasks/add-to-tasks';
+import { LinkedTasksList } from '../tasks/linked-tasks';
 
 type PreviewMetadata = components['schemas']['PreviewDetails'] & { path?: string };
 
@@ -124,6 +126,11 @@ export function DriveLightbox({ userID, items, active, onSelect, close, source: 
 }) {
   const source = useMemo(() => givenSource ?? driveLightboxSource(userID), [givenSource, userID]);
   const dialogRef = useRef<HTMLDialogElement>(null);
+  const [dialogEl, setDialogEl] = useState<HTMLDialogElement | null>(null);
+  const setDialogNode = useCallback((node: HTMLDialogElement | null) => {
+    dialogRef.current = node;
+    setDialogEl(node);
+  }, []);
   const closeButtonRef = useRef<HTMLButtonElement>(null);
   const closeRef = useRef(close);
   closeRef.current = close;
@@ -295,7 +302,7 @@ export function DriveLightbox({ userID, items, active, onSelect, close, source: 
 
   return (
     <dialog
-      ref={dialogRef}
+      ref={setDialogNode}
       className="drive-lightbox"
       data-testid="drive-lightbox"
       aria-labelledby={titleID}
@@ -356,6 +363,16 @@ export function DriveLightbox({ userID, items, active, onSelect, close, source: 
                 <Code2 size={15} aria-hidden="true" />Raw
               </button>
             </div>
+          )}
+          {!givenSource && !active.hidden && (
+            <AddToTasksMenu
+              userID={userID}
+              target={{ kind: 'file', id: active.id, title: active.name }}
+              variant="button"
+              testID="drive-lightbox-add-to-tasks"
+              portalContainer={dialogEl}
+              onBeforeNewTask={dismiss}
+            />
           )}
           <button
             type="button"
@@ -607,6 +624,27 @@ export function DriveLightbox({ userID, items, active, onSelect, close, source: 
               <VideoMetadataRows video={meta?.video} />
               {meta?.handler === 'svg' && <div><dt>Sandbox</dt><dd>Static image rendering; scripts disabled</dd></div>}
             </dl>
+            {!givenSource && !active.hidden && (
+              <LinkedTasksList
+                userID={userID}
+                kind="file"
+                targetID={active.id}
+                hideWhenEmpty={false}
+                emptyText="No linked tasks."
+                compact
+                testID="drive-lightbox-linked-tasks"
+                headerAction={
+                  <AddToTasksMenu
+                    userID={userID}
+                    target={{ kind: 'file', id: active.id, title: active.name }}
+                    variant="compact"
+                    testID="drive-lightbox-details-add-to-tasks"
+                    portalContainer={dialogEl}
+                    onBeforeNewTask={dismiss}
+                  />
+                }
+              />
+            )}
           </aside>
         )}
       </div>
