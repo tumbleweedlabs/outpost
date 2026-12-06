@@ -23,7 +23,7 @@ import (
 )
 
 const (
-	searchReindexUsage      = "outpost search reindex [--config outpost.toml] [--pillar all|drive|notes|calendar|contacts|mail] [--json]"
+	searchReindexUsage      = "outpost search reindex [--config outpost.toml] [--pillar all|drive|notes|calendar|contacts|mail|tasks] [--json]"
 	auditCLISearchReindexed = "cli.search_reindex"
 )
 
@@ -50,7 +50,7 @@ func runSearchReindex(cli cliContext, args []string) error {
 	flags := flag.NewFlagSet("search reindex", flag.ContinueOnError)
 	flags.SetOutput(cli.stderr)
 	configPath := flags.String("config", "", "Path to optional outpost.toml configuration file")
-	pillarFlag := flags.String("pillar", string(search.PillarAll), "Pillar to rebuild (all, drive, notes, calendar, contacts, or mail)")
+	pillarFlag := flags.String("pillar", string(search.PillarAll), "Pillar to rebuild (all, drive, notes, calendar, contacts, mail, or tasks)")
 	jsonOutput := flags.Bool("json", false, "Print rebuild summary as JSON")
 	flags.Usage = func() {
 		fmt.Fprintln(cli.stderr, "Usage:", searchReindexUsage)
