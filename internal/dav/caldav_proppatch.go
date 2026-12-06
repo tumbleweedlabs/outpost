@@ -1,8 +1,7 @@
-package httpapi
+package dav
 
 import (
 	"context"
-	"database/sql"
 	"encoding/xml"
 	"net/http"
 	"regexp"
@@ -10,9 +9,8 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"github.com/tumbleweedlabs/outpost/internal/dav"
+	"github.com/tumbleweedlabs/outpost/internal/calendar"
 	"github.com/tumbleweedlabs/outpost/internal/db/sqlcgen"
-	wsync "github.com/tumbleweedlabs/outpost/internal/sync"
 )
 
 const (
@@ -24,12 +22,12 @@ const (
 var appleSymbolicColorPattern = regexp.MustCompile(`^[a-zA-Z0-9_-]{0,32}$`)
 var appleColorPattern = regexp.MustCompile(`^#[0-9a-fA-F]{6}([0-9a-fA-F]{2})?$`)
 
-func collectionProperty(namespace, name, value string) dav.Element {
-	return dav.Element{XMLName: xml.Name{Space: namespace, Local: name}, Text: value}
+func collectionProperty(namespace, name, value string) Element {
+	return Element{XMLName: xml.Name{Space: namespace, Local: name}, Text: value}
 }
 
 type calendarPropertyEdit struct {
-	property dav.Element
+	property Element
 	remove   bool
 }
 
@@ -42,9 +40,9 @@ func (d calDAVRequest) proppatch(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	var results []dav.PropertyResult
+	var results []PropertyResult
 	var versionTag string
-	err = d.store.WriteTx(r.Context(), func(ctx context.Context, q *sqlcgen.Queries) error {
+	err = d.handler.store.WriteTx(r.Context(), func(ctx context.Context, q *sqlcgen.Queries) error {
 		if err := d.authorizeWrite(ctx, q); err != nil {
 			return err
 		}
@@ -64,46 +62,38 @@ func (d calDAVRequest) proppatch(w http.ResponseWriter, r *http.Request) error {
 		if cal == next {
 			return nil
 		}
-		if err := q.UpdateDAVCalendarProperties(ctx, sqlcgen.UpdateDAVCalendarPropertiesParams{
-			Name: next.Name, Color: next.Color, DavColorAlpha: next.DavColorAlpha,
-			DavSymbolicColor: next.DavSymbolicColor, DavOrder: next.DavOrder,
-			WorkspaceID: cal.WorkspaceID, ID: cal.ID,
+		if err := d.handler.calendar.UpdateDAVCalendarPropertiesTx(ctx, q, calendar.OriginDAV(), cal, calendar.DAVCalendarProperties{
+			Name:             next.Name,
+			Color:            next.Color,
+			DavColorAlpha:    next.DavColorAlpha,
+			DavSymbolicColor: next.DavSymbolicColor,
+			DavOrder:         next.DavOrder,
 		}); err != nil {
 			return err
 		}
-		if cal.SyncConnectionID.Valid && (next.Name != cal.Name || next.Color != cal.Color) {
-			// As in the browser, a native client's name or color for a synced
-			// Calendar outlasts later provider changes.
-			if err := q.SetDAVCollectionPreferences(ctx, sqlcgen.SetDAVCollectionPreferencesParams{
-				WorkspaceID: cal.WorkspaceID, CalendarID: sql.NullString{String: cal.ID, Valid: true},
-				NamePreference: next.Name != cal.Name, ColorPreference: next.Color != cal.Color,
-			}); err != nil {
-				return err
-			}
-		}
 		next.DavRevision++
 		versionTag = davCollectionETag(next)
-		return recordCalendarChange(ctx, d.deps, q, cal.WorkspaceID, "calendar", cal.ID, "", calendarETag(cal.ID, cal.Version+1), wsync.OpUpsert)
+		return nil
 	})
 	if err != nil {
 		return err
 	}
 	w.Header().Set("ETag", versionTag)
-	return dav.WriteXML(w, http.StatusMultiStatus, dav.MultiStatus{
-		Responses: []dav.Response{dav.PatchResponse(d.target.href, results)},
+	return WriteXML(w, http.StatusMultiStatus, MultiStatus{
+		Responses: []Response{PatchResponse(d.target.href, results)},
 	})
 }
 
-func readCalendarPropertyEdits(doc dav.Element) ([]calendarPropertyEdit, error) {
+func readCalendarPropertyEdits(doc Element) ([]calendarPropertyEdit, error) {
 	var edits []calendarPropertyEdit
 	invalid := davFailure{status: http.StatusBadRequest}
-	if doc.XMLName != dav.Property("propertyupdate").XMLName || len(doc.Children) == 0 {
+	if doc.XMLName != Property("propertyupdate").XMLName || len(doc.Children) == 0 {
 		return nil, invalid
 	}
 	for _, change := range doc.Children {
-		remove := change.XMLName == dav.Property("remove").XMLName
-		if (!remove && change.XMLName != dav.Property("set").XMLName) ||
-			len(change.Children) != 1 || change.Children[0].XMLName != dav.Property("prop").XMLName ||
+		remove := change.XMLName == Property("remove").XMLName
+		if (!remove && change.XMLName != Property("set").XMLName) ||
+			len(change.Children) != 1 || change.Children[0].XMLName != Property("prop").XMLName ||
 			len(change.Children[0].Children) == 0 {
 			return nil, invalid
 		}
@@ -114,9 +104,9 @@ func readCalendarPropertyEdits(doc dav.Element) ([]calendarPropertyEdit, error) 
 	return edits, nil
 }
 
-func evaluateCalendarPropertyEdits(cal sqlcgen.Calendar, edits []calendarPropertyEdit) (sqlcgen.Calendar, []dav.PropertyResult) {
+func evaluateCalendarPropertyEdits(cal sqlcgen.Calendar, edits []calendarPropertyEdit) (sqlcgen.Calendar, []PropertyResult) {
 	next := cal
-	results := make([]dav.PropertyResult, 0, len(edits))
+	results := make([]PropertyResult, 0, len(edits))
 	failed := false
 	for _, edit := range edits {
 		result := applyCalendarPropertyEdit(&next, edit)
@@ -134,15 +124,15 @@ func evaluateCalendarPropertyEdits(cal sqlcgen.Calendar, edits []calendarPropert
 	return next, results
 }
 
-func applyCalendarPropertyEdit(cal *sqlcgen.Calendar, edit calendarPropertyEdit) dav.PropertyResult {
+func applyCalendarPropertyEdit(cal *sqlcgen.Calendar, edit calendarPropertyEdit) PropertyResult {
 	property := edit.property
-	result := dav.PropertyResult{Name: property.XMLName, Status: http.StatusConflict}
+	result := PropertyResult{Name: property.XMLName, Status: http.StatusConflict}
 	value := strings.TrimSpace(property.Text)
 	if len(property.Children) != 0 || (edit.remove && value != "") {
 		return result
 	}
 	switch property.XMLName {
-	case dav.Property("displayname").XMLName:
+	case Property("displayname").XMLName:
 		if edit.remove || value == "" || utf8.RuneCountInString(value) > 128 {
 			return result
 		}
@@ -170,7 +160,7 @@ func applyCalendarPropertyEdit(cal *sqlcgen.Calendar, edit calendarPropertyEdit)
 		cal.DavOrder = order
 	default:
 		result.Status = http.StatusForbidden
-		condition := dav.Property("cannot-modify-protected-property")
+		condition := Property("cannot-modify-protected-property")
 		result.Condition = &condition
 		return result
 	}
