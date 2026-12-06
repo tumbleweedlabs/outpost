@@ -24,8 +24,12 @@ import (
 	"golang.org/x/sys/unix"
 
 	"github.com/tumbleweedlabs/outpost/internal/backup"
+	// Register SQLite FTS scalar functions required by Calendar and Contacts
+	// triggers when doctor opens or inspects Outpost databases.
+	_ "github.com/tumbleweedlabs/outpost/internal/calendar"
 	"github.com/tumbleweedlabs/outpost/internal/clock"
 	"github.com/tumbleweedlabs/outpost/internal/config"
+	_ "github.com/tumbleweedlabs/outpost/internal/contacts"
 	"github.com/tumbleweedlabs/outpost/internal/crypto"
 	"github.com/tumbleweedlabs/outpost/internal/db"
 	"github.com/tumbleweedlabs/outpost/internal/drive"

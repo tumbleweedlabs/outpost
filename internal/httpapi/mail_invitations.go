@@ -2,29 +2,20 @@ package httpapi
 
 import (
 	"context"
-	"database/sql"
-	"encoding/json"
 	"errors"
 	"net/http"
-	"strings"
-	"time"
 
 	"github.com/danielgtaylor/huma/v2"
 
 	"github.com/tumbleweedlabs/outpost/internal/calendar"
-	"github.com/tumbleweedlabs/outpost/internal/db"
-	"github.com/tumbleweedlabs/outpost/internal/db/sqlcgen"
-	"github.com/tumbleweedlabs/outpost/internal/id"
 	"github.com/tumbleweedlabs/outpost/internal/mail"
 	"github.com/tumbleweedlabs/outpost/internal/settings"
 )
 
-// The invitation routes live in httpapi, not internal/mail, because answering
-// writes Calendar events through the Calendar write path here, and mail cannot
-// import httpapi.
+// The invitation routes live in httpapi, not internal/mail or internal/calendar,
+// because they join Mail messages with Calendar state without creating a direct
+// dependency between internal/mail and internal/calendar.
 const mailInvitationPath = "/api/v1/mail/messages/{id}/invitation"
-
-const maxInvitationClashes = 5
 
 // MailInvitationParty is an organizer or attendee shown on the invite card.
 type MailInvitationParty struct {
@@ -70,12 +61,6 @@ type MailInvitation struct {
 	CanReply          bool                   `json:"can_reply"`
 	ReplyBlocked      string                 `json:"reply_blocked_reason,omitempty"`
 	CanApply          bool                   `json:"can_apply" doc:"The update, cancellation or reply can be applied to the saved copy."`
-	// cancelled is set when a cancellation applied from email deleted the
-	// event after this invitation was sent.
-	cancelled bool
-	// organizes is set when the event's organizer address is one the
-	// receiving Mail Account sends as, so a reply to it may be applied.
-	organizes bool
 }
 
 type mailInvitationOutput struct {
@@ -115,22 +100,29 @@ func registerMailInvitations(api huma.API, deps Dependencies) {
 
 // invitationMessage reads and parses the invitation in a message. ok is false
 // when the message has none Outpost can read.
-func invitationMessage(ctx context.Context, deps Dependencies, workspaceID, messageID string) (mail.MessageInvitation, calendar.Invitation, bool, error) {
+func invitationMessage(ctx context.Context, deps Dependencies, workspaceID, messageID string) (calendar.EmailInvitationMessage, calendar.Invitation, bool, error) {
 	if deps.Mail == nil || deps.Mail() == nil {
-		return mail.MessageInvitation{}, calendar.Invitation{}, false, NewProblem(503, "service_unavailable", "Mail is unavailable.")
+		return calendar.EmailInvitationMessage{}, calendar.Invitation{}, false, NewProblem(503, "service_unavailable", "Mail is unavailable.")
 	}
 	msg, err := deps.Mail().MessageInvitation(ctx, workspaceID, messageID)
 	if errors.Is(err, mail.ErrNoInvitation) {
-		return msg, calendar.Invitation{}, false, nil
+		return calendar.EmailInvitationMessage{}, calendar.Invitation{}, false, nil
 	}
 	if err != nil {
-		return msg, calendar.Invitation{}, false, mailInvitationError(ctx, deps, err)
+		return calendar.EmailInvitationMessage{}, calendar.Invitation{}, false, mailInvitationError(ctx, deps, err)
 	}
 	inv, err := calendar.ParseInvitation(msg.Calendar)
 	if err != nil {
-		return msg, calendar.Invitation{}, false, nil
+		return calendar.EmailInvitationMessage{}, calendar.Invitation{}, false, nil
 	}
-	return msg, inv, true, nil
+	return calendar.EmailInvitationMessage{
+		AccountID:       msg.AccountID,
+		AccountEmail:    msg.AccountEmail,
+		AccountCanSend:  msg.AccountCanSend,
+		From:            msg.From,
+		MessageIDHeader: msg.MessageIDHeader,
+		References:      msg.References,
+	}, inv, true, nil
 }
 
 func mailInvitationError(ctx context.Context, deps Dependencies, err error) error {
@@ -150,8 +142,58 @@ func mailInvitationError(ctx context.Context, deps Dependencies, err error) erro
 	return calendarError(ctx, deps, err)
 }
 
+func mailInvitationFromView(v calendar.EmailInvitationView) MailInvitation {
+	out := MailInvitation{
+		Method:            v.Method,
+		UID:               v.UID,
+		Summary:           v.Summary,
+		Start:             v.Start,
+		End:               v.End,
+		AllDay:            v.AllDay,
+		Location:          v.Location,
+		RecurrenceSummary: v.RecurrenceSummary,
+		Occurrence:        v.Occurrence,
+		Organizer: MailInvitationParty{
+			Name:    v.Organizer.Name,
+			Address: v.Organizer.Address,
+			Status:  v.Organizer.Status,
+		},
+		Trusted:      v.Trusted,
+		Status:       v.Status,
+		State:        v.State,
+		Changes:      v.Changes,
+		Clashes:      make([]MailInvitationClash, 0, len(v.Clashes)),
+		CanReply:     v.CanReply,
+		ReplyBlocked: v.ReplyBlocked,
+		CanApply:     v.CanApply,
+	}
+	if v.Replier != nil {
+		out.Replier = &MailInvitationParty{
+			Name:    v.Replier.Name,
+			Address: v.Replier.Address,
+			Status:  v.Replier.Status,
+		}
+	}
+	if v.Saved != nil {
+		out.Saved = &MailInvitationSaved{
+			EventID:    v.Saved.EventID,
+			CalendarID: v.Saved.CalendarID,
+			Synced:     v.Saved.Synced,
+		}
+	}
+	for _, c := range v.Clashes {
+		out.Clashes = append(out.Clashes, MailInvitationClash{
+			Summary: c.Summary,
+			Start:   c.Start,
+			End:     c.End,
+			AllDay:  c.AllDay,
+		})
+	}
+	return out
+}
+
 func readMailInvitation(ctx context.Context, deps Dependencies, messageID string) (*mailInvitationOutput, error) {
-	store, p, err := calendarStore(ctx, deps)
+	calSvc, p, err := calendarService(ctx, deps)
 	if err != nil {
 		return nil, err
 	}
@@ -160,322 +202,13 @@ func readMailInvitation(ctx context.Context, deps Dependencies, messageID string
 	if err != nil || !ok {
 		return out, err
 	}
-	err = store.ReadTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
-		view, err := invitationView(ctx, q, p.WorkspaceID, msg, inv)
-		out.Body.Invitation = &view
-		return err
-	})
+	view, err := calSvc.ReadEmailInvitation(ctx, p.WorkspaceID, msg, inv)
 	if err != nil {
 		return nil, calendarError(ctx, deps, err)
 	}
+	mapped := mailInvitationFromView(view)
+	out.Body.Invitation = &mapped
 	return out, nil
-}
-
-// invitationCopy is one saved event with the invitation's UID.
-type invitationCopy struct {
-	row      sqlcgen.CalendarEvent
-	calendar sqlcgen.Calendar
-	// address is the attendee address that answers for this copy: the synced
-	// account's address, or the address a local copy was invited as.
-	address string
-	synced  bool
-	// invited is set when a local copy was saved from an email invitation.
-	invited *sqlcgen.GetCalendarEventInvitationRow
-}
-
-// invitationCopies finds the saved copies of an invitation's event. synced is
-// the copy on a writable synced Calendar whose account is invited, and local
-// the copy on a writable local Calendar. Either may be nil.
-//
-// The account that received the message answers. A synced copy answers for it
-// when its account has the same address, or when the receiving address isn't
-// on the guest list (the invitation came to an alias). When the receiving
-// address is a different guest, a synced copy belongs to someone else and is
-// not used. A local copy always answers as the receiving address.
-func invitationCopies(ctx context.Context, q *sqlcgen.Queries, workspaceID string, inv calendar.Invitation, accountEmail string) (synced, local *invitationCopy, err error) {
-	rows, err := q.ListCalendarEventsByUID(ctx, sqlcgen.ListCalendarEventsByUIDParams{WorkspaceID: workspaceID, Uid: inv.UID})
-	if err != nil {
-		return nil, nil, err
-	}
-	_, receiverInvited := inv.Attendee(accountEmail)
-	var other *invitationCopy
-	for _, row := range rows {
-		cal, err := q.GetCalendar(ctx, sqlcgen.GetCalendarParams{WorkspaceID: workspaceID, ID: row.CalendarID})
-		if err != nil {
-			return nil, nil, err
-		}
-		if cal.ReadOnly {
-			continue
-		}
-		address, err := calendar.AccountAddressTx(ctx, q, workspaceID, row.CalendarID)
-		if err != nil {
-			return nil, nil, err
-		}
-		if address != "" {
-			if calendar.Participation(row.Ical, address) == "" {
-				continue
-			}
-			c := &invitationCopy{row: row, calendar: cal, address: address, synced: true}
-			if sameAddress(address, accountEmail) {
-				if synced == nil {
-					synced = c
-				}
-			} else if other == nil {
-				other = c
-			}
-			continue
-		}
-		if cal.SyncConnectionID.Valid {
-			continue
-		}
-		c := &invitationCopy{row: row, calendar: cal, address: accountEmail}
-		invited, err := q.GetCalendarEventInvitation(ctx, sqlcgen.GetCalendarEventInvitationParams{WorkspaceID: workspaceID, EventID: row.ID})
-		if err == nil {
-			c.invited = &invited
-		} else if !errors.Is(err, sql.ErrNoRows) {
-			return nil, nil, err
-		}
-		// Prefer the copy saved from an email invitation.
-		if local == nil || (local.invited == nil && c.invited != nil) {
-			local = c
-		}
-	}
-	if synced == nil && !receiverInvited {
-		synced = other
-	}
-	return synced, local, nil
-}
-
-// cancelledInvitation reports whether a cancellation applied from email
-// deleted the event after this invitation was sent.
-func cancelledInvitation(ctx context.Context, q *sqlcgen.Queries, workspaceID string, inv calendar.Invitation) (bool, error) {
-	row, err := q.GetCalendarInvitationCancellation(ctx, sqlcgen.GetCalendarInvitationCancellationParams{WorkspaceID: workspaceID, Uid: inv.UID})
-	if errors.Is(err, sql.ErrNoRows) {
-		return false, nil
-	}
-	if err != nil {
-		return false, err
-	}
-	if !sameAddress(row.OrganizerAddress, inv.Organizer.Address) {
-		return false, nil
-	}
-	stamp, _ := time.Parse(time.RFC3339, row.Stamp)
-	newer := int64(inv.Sequence) > row.Sequence || (int64(inv.Sequence) == row.Sequence && inv.Stamp.After(stamp))
-	return !newer, nil
-}
-
-// rememberCancellation records a cancellation that deleted the event.
-func rememberCancellation(ctx context.Context, deps Dependencies, q *sqlcgen.Queries, workspaceID string, inv calendar.Invitation) error {
-	return q.UpsertCalendarInvitationCancellation(ctx, sqlcgen.UpsertCalendarInvitationCancellationParams{
-		WorkspaceID: workspaceID, Uid: inv.UID, OrganizerAddress: inv.Organizer.Address,
-		Sequence: int64(inv.Sequence), Stamp: inv.Stamp.UTC().Format(time.RFC3339), Now: db.FormatTime(deps.Clock.Now()),
-	})
-}
-
-func sameAddress(a, b string) bool {
-	return a != "" && b != "" && calendar.AttendeeKey(strings.TrimSpace(a)) == calendar.AttendeeKey(strings.TrimSpace(b))
-}
-
-func invitationView(ctx context.Context, q *sqlcgen.Queries, workspaceID string, msg mail.MessageInvitation, inv calendar.Invitation) (MailInvitation, error) {
-	view := MailInvitation{
-		Method: inv.Method, UID: inv.UID, Summary: inv.Event.Summary, Start: inv.Event.Start, End: inv.Event.End,
-		AllDay: len(inv.Event.Start) == len(time.DateOnly), Location: inv.Event.Location,
-		RecurrenceSummary: inv.Event.RecurrenceSummary, Occurrence: inv.RecurrenceID != "",
-		Organizer: MailInvitationParty{Name: inv.Organizer.Name, Address: inv.Organizer.Address},
-		State:     "new", Changes: []calendar.FieldChange{}, Clashes: []MailInvitationClash{},
-	}
-	view.Trusted = sameAddress(msg.From, inv.Organizer.Address)
-	if inv.Method == calendar.MethodReply && len(inv.Attendees) == 1 {
-		replier := inv.Attendees[0]
-		view.Replier = &MailInvitationParty{Name: replier.Name, Address: replier.Address, Status: replier.Status}
-		view.Trusted = sameAddress(msg.From, replier.Address)
-	}
-	synced, local, err := invitationCopies(ctx, q, workspaceID, inv, msg.AccountEmail)
-	if err != nil {
-		return view, err
-	}
-	if synced == nil && local == nil && inv.Method == calendar.MethodRequest {
-		if view.cancelled, err = cancelledInvitation(ctx, q, workspaceID, inv); err != nil {
-			return view, err
-		}
-		if view.cancelled {
-			view.State = "outdated"
-		}
-	}
-	saved := local
-	if synced != nil {
-		saved = synced
-	}
-	if attendee, ok := inv.Attendee(msg.AccountEmail); ok {
-		view.Status = attendee.Status
-	}
-	if saved != nil {
-		view.Saved = &MailInvitationSaved{EventID: saved.row.ID, CalendarID: saved.row.CalendarID, Synced: saved.synced}
-		if status := calendar.Participation(saved.row.Ical, saved.address); status != "" {
-			view.Status = status
-		}
-		switch calendar.CompareInvitation(saved.row.Ical, inv) {
-		case calendar.InvitationNewer:
-			view.State = "newer"
-		case calendar.InvitationSame:
-			view.State = "current"
-		default:
-			view.State = "outdated"
-		}
-		if inv.Method == calendar.MethodRequest && view.State == "newer" && inv.Stored != "" {
-			view.Changes = calendar.ChangedFields(inv.Stored, saved.row.Ical)
-		}
-	}
-	if inv.Method == calendar.MethodRequest && inv.Event.Availability != "free" {
-		view.Clashes, err = invitationClashes(ctx, q, workspaceID, inv)
-		if err != nil {
-			return view, err
-		}
-	}
-	if inv.Method == calendar.MethodReply && local != nil {
-		if view.organizes, err = accountSendsAs(ctx, q, workspaceID, msg, inv.Organizer.Address); err != nil {
-			return view, err
-		}
-	}
-	view.CanReply, view.ReplyBlocked = canReply(view, inv, msg, synced, local)
-	view.CanApply = canApply(view, inv, msg, local)
-	return view, nil
-}
-
-func canReply(view MailInvitation, inv calendar.Invitation, msg mail.MessageInvitation, synced, local *invitationCopy) (bool, string) {
-	switch {
-	case inv.Method != calendar.MethodRequest:
-		return false, ""
-	case inv.RecurrenceID != "":
-		// Respond and BuildReply answer the whole series.
-		return false, "This message is about one occurrence of a repeating event. Answering a single occurrence isn't supported yet."
-	case synced != nil:
-		return true, ""
-	case view.cancelled:
-		return false, "The organizer cancelled this event."
-	case view.State == "outdated":
-		return false, "A newer version of this invitation is in your Calendar. Answer it there."
-	case local == nil && inv.Stored == "":
-		return false, "This message changes one occurrence of an event that isn't in your Calendar."
-	}
-	if local != nil {
-		saved, err := calendar.SavedInvitation(local.row.Ical)
-		if err != nil || !sameAddress(saved.Organizer.Address, inv.Organizer.Address) {
-			return false, "This invitation's organizer doesn't match the event in your Calendar."
-		}
-	}
-	if _, ok := inv.Attendee(msg.AccountEmail); !ok {
-		return false, "You can't answer from here: " + msg.AccountEmail + " isn't on this invitation's guest list."
-	}
-	if !msg.AccountCanSend {
-		return false, "Set up sending for " + msg.AccountEmail + " in Mail settings to answer invitations."
-	}
-	return true, ""
-}
-
-// canApply reports whether an update, cancellation or reply may change the
-// saved local copy: it must come from the organizer (or the replying
-// attendee) and be newer than the copy. A synced copy is updated by its
-// provider.
-func canApply(view MailInvitation, inv calendar.Invitation, msg mail.MessageInvitation, local *invitationCopy) bool {
-	if local == nil || view.Saved == nil || view.Saved.Synced || !view.Trusted {
-		return false
-	}
-	saved, err := calendar.SavedInvitation(local.row.Ical)
-	if err != nil || !sameAddress(saved.Organizer.Address, inv.Organizer.Address) {
-		return false
-	}
-	switch inv.Method {
-	case calendar.MethodReply:
-		if view.Replier == nil || inv.RecurrenceID != "" || !view.organizes {
-			return false
-		}
-		// A newer reply with the answer already shown is still taken, so an
-		// older answer that arrives after it can't win.
-		_, ok := saved.Attendee(view.Replier.Address)
-		return ok && calendar.ReplyIsNewer(local.row.Ical, inv)
-	default:
-		return view.State == "newer"
-	}
-}
-
-// accountSendsAs reports whether address is the receiving Mail Account's own
-// address or one of its Sending Identities: an invitation sent from an
-// identity gets its replies at that identity's address.
-func accountSendsAs(ctx context.Context, q *sqlcgen.Queries, workspaceID string, msg mail.MessageInvitation, address string) (bool, error) {
-	if sameAddress(msg.AccountEmail, address) {
-		return true, nil
-	}
-	identities, err := q.ListMailIdentitiesForAccount(ctx, sqlcgen.ListMailIdentitiesForAccountParams{
-		WorkspaceID: workspaceID, MailAccountID: msg.AccountID,
-	})
-	if err != nil {
-		return false, err
-	}
-	for _, identity := range identities {
-		if sameAddress(identity.Email, address) {
-			return true, nil
-		}
-	}
-	return false, nil
-}
-
-// invitationClashes lists busy timed events that overlap the invitation's
-// first occurrence. All-day invitations are not checked.
-func invitationClashes(ctx context.Context, q *sqlcgen.Queries, workspaceID string, inv calendar.Invitation) ([]MailInvitationClash, error) {
-	clashes := []MailInvitationClash{}
-	start, err1 := time.Parse(time.RFC3339, inv.Event.Start)
-	end, err2 := time.Parse(time.RFC3339, inv.Event.End)
-	if err1 != nil || err2 != nil || !end.After(start) {
-		return clashes, nil
-	}
-	window, err := calendar.NewOccurrenceWindow(start.AddDate(0, 0, -1).Format(time.DateOnly), end.AddDate(0, 0, 2).Format(time.DateOnly), "UTC")
-	if err != nil {
-		return clashes, nil
-	}
-	after := ""
-	for page := 0; page < 20; page++ {
-		rows, err := q.ListCalendarOccurrenceSources(ctx, sqlcgen.ListCalendarOccurrenceSourcesParams{
-			WorkspaceID: workspaceID, AfterID: after,
-			LatestStart: window.End.AddDate(0, 0, 2).Format(time.DateOnly),
-			EarliestEnd: window.Start.AddDate(0, 0, -2).Format(time.DateOnly),
-			PageSize:    200,
-		})
-		if err != nil {
-			return clashes, err
-		}
-		for _, row := range rows {
-			after = row.ID
-			if row.Uid == inv.UID {
-				continue
-			}
-			expansion, err := calendar.ExpandOccurrences(ctx, row.Ical, window)
-			if err != nil {
-				if ctx.Err() != nil {
-					return clashes, ctx.Err()
-				}
-				continue
-			}
-			for _, o := range expansion.Occurrences {
-				if o.Availability == "free" {
-					continue
-				}
-				oStart, err1 := time.Parse(time.RFC3339, o.Start)
-				oEnd, err2 := time.Parse(time.RFC3339, o.End)
-				if err1 != nil || err2 != nil || !oStart.Before(end) || !oEnd.After(start) {
-					continue
-				}
-				clashes = append(clashes, MailInvitationClash{Summary: o.Summary, Start: o.Start, End: o.End})
-				if len(clashes) == maxInvitationClashes {
-					return clashes, nil
-				}
-			}
-		}
-		if len(rows) < 200 {
-			break
-		}
-	}
-	return clashes, nil
 }
 
 func respondToMailInvitation(ctx context.Context, deps Dependencies, messageID, status, calendarID string) (*mailInvitationOutput, error) {
@@ -490,84 +223,7 @@ func respondToMailInvitation(ctx context.Context, deps Dependencies, messageID, 
 	if !ok || inv.Method != calendar.MethodRequest {
 		return nil, NewProblem(409, "not_an_invitation", "This message has no invitation to answer.")
 	}
-	remember := false
-	_, err = calendarWrite(ctx, deps, func(ctx context.Context, q *sqlcgen.Queries, workspace string) (struct{}, error) {
-		synced, local, err := invitationCopies(ctx, q, workspace, inv, msg.AccountEmail)
-		if err != nil {
-			return struct{}{}, err
-		}
-		if inv.RecurrenceID != "" {
-			allowed, reason := canReply(MailInvitation{}, inv, msg, synced, local)
-			if !allowed {
-				return struct{}{}, NewProblem(409, "cannot_reply", reason)
-			}
-		}
-		if synced != nil {
-			// The provider tells the organizer.
-			if calendar.Participation(synced.row.Ical, synced.address) == status {
-				return struct{}{}, nil
-			}
-			payload, err := calendar.Respond(synced.row.Ical, synced.address, status)
-			if err != nil {
-				return struct{}{}, calendarFieldsError(err)
-			}
-			_, err = calSvc.ReplaceEventTx(ctx, q, calendar.OriginInvitation(), synced.row, synced.row.CalendarID, payload)
-			return struct{}{}, err
-		}
-		view := MailInvitation{State: "new"}
-		if local != nil {
-			view.State = map[calendar.InvitationOrder]string{
-				calendar.InvitationNewer: "newer", calendar.InvitationSame: "current", calendar.InvitationOlder: "outdated",
-			}[calendar.CompareInvitation(local.row.Ical, inv)]
-		} else if view.cancelled, err = cancelledInvitation(ctx, q, workspace, inv); err != nil {
-			return struct{}{}, err
-		}
-		if allowed, reason := canReply(view, inv, msg, nil, local); !allowed {
-			return struct{}{}, NewProblem(409, "cannot_reply", reason)
-		}
-		var row sqlcgen.CalendarEvent
-		var address string
-		if local != nil {
-			row, address = local.row, local.address
-			if view.State == "newer" && sameAddress(msg.From, inv.Organizer.Address) {
-				// Answering a newer invitation from the organizer saves it first.
-				applied, deleted, err := calendar.ApplyInvitation(row.Ical, inv)
-				if err != nil {
-					return struct{}{}, calendarFieldsError(err)
-				}
-				if !deleted {
-					if row, err = calSvc.ReplaceEventTx(ctx, q, calendar.OriginInvitation(), row, row.CalendarID, applied); err != nil {
-						return struct{}{}, err
-					}
-				}
-			}
-		} else {
-			cal, err := invitationCalendar(ctx, q, workspace, calendarID)
-			if err != nil {
-				return struct{}{}, err
-			}
-			payload, err := calendar.Inspect(inv.Stored)
-			if err != nil {
-				return struct{}{}, calendarFieldsError(err)
-			}
-			eventID, err := id.New(id.PrefixEvent)
-			if err != nil {
-				return struct{}{}, err
-			}
-			if row, err = calSvc.InsertEventTx(ctx, q, calendar.OriginInvitation(), workspace, cal.ID, eventID, "", payload); err != nil {
-				return struct{}{}, err
-			}
-			address, remember = msg.AccountEmail, true
-		}
-		if err := rememberInvitation(ctx, deps, q, row, msg, address); err != nil {
-			return struct{}{}, err
-		}
-		if calendar.Participation(row.Ical, address) == status {
-			return struct{}{}, nil
-		}
-		_, err = calSvc.AnswerLocalInvitationTx(ctx, q, calendar.OriginInvitation(), p.UserID, row, msg.AccountID, address, status, msg.MessageIDHeader, msg.References)
-		return struct{}{}, err
-	})
+	remember, err := calSvc.RespondToEmailInvitation(ctx, p, msg, inv, status, calendarID)
 	if err != nil {
 		return nil, mailInvitationError(ctx, deps, err)
 	}
@@ -576,55 +232,6 @@ func respondToMailInvitation(ctx context.Context, deps Dependencies, messageID, 
 		_, _ = deps.Settings().UpdatePreferences(ctx, p, "", settings.PreferencePatch{MailInviteCalendarID: &calendarID}, nil)
 	}
 	return readMailInvitation(ctx, deps, messageID)
-}
-
-// invitationCalendar is the local, writable Calendar a new invitation is saved
-// in: the one asked for, or the one chosen last time.
-func invitationCalendar(ctx context.Context, q *sqlcgen.Queries, workspaceID, calendarID string) (sqlcgen.Calendar, error) {
-	if calendarID == "" {
-		row, err := q.GetPreferences(ctx, workspaceID)
-		if err == nil {
-			var prefs struct {
-				MailInviteCalendarID string `json:"mail_invite_calendar_id"`
-			}
-			_ = json.Unmarshal([]byte(row.Document), &prefs)
-			calendarID = prefs.MailInviteCalendarID
-		}
-	}
-	if calendarID == "" {
-		return sqlcgen.Calendar{}, NewProblem(422, "calendar_required", "Choose a Calendar to save this invitation in.")
-	}
-	if _, err := id.Parse(id.PrefixCalendar, calendarID); err != nil {
-		return sqlcgen.Calendar{}, NewProblem(422, "calendar_required", "Choose a Calendar to save this invitation in.")
-	}
-	cal, err := q.GetCalendar(ctx, sqlcgen.GetCalendarParams{WorkspaceID: workspaceID, ID: calendarID})
-	if errors.Is(err, sql.ErrNoRows) {
-		return cal, NewProblem(422, "calendar_required", "Choose a Calendar to save this invitation in.")
-	}
-	if err != nil {
-		return cal, err
-	}
-	if cal.ReadOnly || cal.SyncConnectionID.Valid {
-		return cal, NewProblem(422, "local_calendar_required", "Save email invitations in a Calendar that isn't synced or read-only.")
-	}
-	return cal, nil
-}
-
-// rememberInvitation records which Mail Account and address a local copy was
-// invited as, so answering it in Calendar emails the organizer.
-func rememberInvitation(ctx context.Context, deps Dependencies, q *sqlcgen.Queries, row sqlcgen.CalendarEvent, msg mail.MessageInvitation, address string) error {
-	refs := append([]string{}, msg.References...)
-	if msg.MessageIDHeader != "" {
-		refs = append(refs, msg.MessageIDHeader)
-	}
-	refsJSON, err := json.Marshal(refs)
-	if err != nil {
-		return err
-	}
-	return q.UpsertCalendarEventInvitation(ctx, sqlcgen.UpsertCalendarEventInvitationParams{
-		EventID: row.ID, WorkspaceID: row.WorkspaceID, MailAccountID: msg.AccountID, AttendeeAddress: address,
-		MessageIDHeader: msg.MessageIDHeader, ReferencesJson: string(refsJSON), Now: db.FormatTime(deps.Clock.Now()),
-	})
 }
 
 func applyMailInvitation(ctx context.Context, deps Dependencies, messageID string) (*mailInvitationOutput, error) {
@@ -639,43 +246,7 @@ func applyMailInvitation(ctx context.Context, deps Dependencies, messageID strin
 	if !ok {
 		return nil, NewProblem(409, "not_an_invitation", "This message has no invitation to apply.")
 	}
-	_, err = calendarWrite(ctx, deps, func(ctx context.Context, q *sqlcgen.Queries, workspace string) (struct{}, error) {
-		view, err := invitationView(ctx, q, workspace, msg, inv)
-		if err != nil {
-			return struct{}{}, err
-		}
-		if !view.CanApply {
-			if !view.Trusted {
-				return struct{}{}, NewProblem(409, "untrusted_sender", "This message doesn't come from the event's organizer, so it can't change the event.")
-			}
-			return struct{}{}, NewProblem(409, "nothing_to_apply", "Your Calendar already has this version or a newer one.")
-		}
-		_, local, err := invitationCopies(ctx, q, workspace, inv, msg.AccountEmail)
-		if err != nil || local == nil {
-			return struct{}{}, err
-		}
-		if inv.Method == calendar.MethodReply {
-			payload, _, err := calendar.ApplyReply(local.row.Ical, inv)
-			if err != nil {
-				return struct{}{}, calendarFieldsError(err)
-			}
-			_, err = calSvc.ReplaceEventTx(ctx, q, calendar.OriginInvitation(), local.row, local.row.CalendarID, payload)
-			return struct{}{}, err
-		}
-		payload, deleted, err := calendar.ApplyInvitation(local.row.Ical, inv)
-		if err != nil {
-			return struct{}{}, calendarFieldsError(err)
-		}
-		if deleted {
-			if err := calSvc.DeleteEventTx(ctx, q, calendar.OriginInvitation(), local.row); err != nil {
-				return struct{}{}, err
-			}
-			return struct{}{}, rememberCancellation(ctx, deps, q, workspace, inv)
-		}
-		_, err = calSvc.ReplaceEventTx(ctx, q, calendar.OriginInvitation(), local.row, local.row.CalendarID, payload)
-		return struct{}{}, err
-	})
-	if err != nil {
+	if err := calSvc.ApplyEmailInvitation(ctx, p, msg, inv); err != nil {
 		return nil, mailInvitationError(ctx, deps, err)
 	}
 	return readMailInvitation(ctx, deps, messageID)

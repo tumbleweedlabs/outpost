@@ -48,7 +48,11 @@ import (
 
 	_ "modernc.org/sqlite"
 
+	// Register SQLite FTS scalar functions required by Calendar and Contacts
+	// triggers when backups or restores migrate or inspect databases.
+	_ "github.com/tumbleweedlabs/outpost/internal/calendar"
 	"github.com/tumbleweedlabs/outpost/internal/clock"
+	_ "github.com/tumbleweedlabs/outpost/internal/contacts"
 	"github.com/tumbleweedlabs/outpost/internal/db"
 	"github.com/tumbleweedlabs/outpost/internal/db/sqlcgen"
 	"github.com/tumbleweedlabs/outpost/internal/id"

@@ -15,7 +15,6 @@ import (
 	"github.com/tumbleweedlabs/outpost/internal/fts"
 	"github.com/tumbleweedlabs/outpost/internal/httpapi"
 	"github.com/tumbleweedlabs/outpost/internal/outbound"
-	"github.com/tumbleweedlabs/outpost/internal/pagination"
 	"github.com/tumbleweedlabs/outpost/internal/testutil"
 )
 
@@ -52,34 +51,6 @@ type calendarSearchHit struct {
 	RecurrenceID        string              `json:"recurrence_id"`
 	SummaryHighlight    fts.HighlightedText `json:"summary_highlight"`
 	Snippet             *fts.HighlightedText
-}
-
-type calendarSearchPage struct {
-	pagination.Page[calendarSearchHit]
-	Incomplete bool
-}
-
-type importPreview struct {
-	Events     int
-	Components int
-	Collisions []struct {
-		UID  string
-		ETag string
-	}
-	Warnings []struct {
-		Entry   int
-		Message string
-	}
-}
-
-type importProgress struct {
-	CalendarID string `json:"calendar_id"`
-	Total      int
-	Processed  int
-	Created    int
-	Updated    int
-	Skipped    int
-	Warnings   int
 }
 
 func createCalendarHTTP(t *testing.T, f isolationFixture) httpapi.CalendarResource {
@@ -139,44 +110,6 @@ func duplicateCalendarEventIsolationTarget(t *testing.T, f isolationFixture) iso
 	target := calendarEventIsolationTarget(t, f)
 	target.payload = map[string]string{"calendar_id": createCalendarHTTP(t, f).ID}
 	return target
-}
-
-// Seed the historical schema while testing migrated records through HTTP.
-func seedLegacyCalendarEvent(t *testing.T, ti *testutil.TestInstance, workspaceID, raw string) (string, string) {
-	t.Helper()
-	const calendarID = "cal_00000000-0000-7000-8000-000000000001"
-	const eventID = "evt_00000000-0000-7000-8000-000000000001"
-	_, err := ti.DB.Writer().ExecContext(t.Context(),
-		"INSERT INTO calendars (id, workspace_id, slug, name) VALUES (?, ?, 'personal', 'Personal')", calendarID, workspaceID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, err = ti.DB.Writer().ExecContext(t.Context(), `INSERT INTO calendar_events
-		(id, workspace_id, calendar_id, uid, ical, summary, starts_at, unresolved_start_zone, editable_start, recurring)
-		VALUES (?, ?, ?, 'fixture@example.test', ?, 'Garden day', '2027-03-14', '', 0, 0)`, eventID, workspaceID, calendarID, raw)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return calendarID, eventID
-}
-
-func searchCalendarHTTP(t *testing.T, f isolationFixture, query url.Values) calendarSearchPage {
-	t.Helper()
-	res, body := doJSONReq(t, f.ti, http.MethodGet, calendarSearchPath+"?"+query.Encode(), nil, f.aliceCookie, nil)
-	assertAccountStatus(t, res, body, 200, "")
-	if got := res.Header.Get("Cache-Control"); got != "private, no-store" {
-		t.Fatalf("search cache policy: %q", got)
-	}
-	return decodeIsolation[calendarSearchPage](t, body)
-}
-
-func calendarSearchHits(t *testing.T, f isolationFixture, query string, count int) []calendarSearchHit {
-	t.Helper()
-	hits := searchCalendarHTTP(t, f, url.Values{"q": {query}}).Items
-	if len(hits) != count {
-		t.Fatalf("search %q: got %+v, want %d hits", query, hits, count)
-	}
-	return hits
 }
 
 func scopedCalendarFixture(eventLines ...string) string {
@@ -296,30 +229,4 @@ func doneFeedJob(t *testing.T, f isolationFixture, jobID, status string) {
 			return false
 		}
 	}, "subscription job "+jobID)
-}
-
-func feedDisconnect(t *testing.T, f isolationFixture, connectionID string, count int, keep bool, status int) {
-	t.Helper()
-	resp, body := doJSONReq(t, f.ti, http.MethodPost, connectionsPath+"/"+connectionID+"/disconnect",
-		map[string]any{"expected_events": count, "keep_copies": keep}, f.aliceCookie, sameOriginHeaders(f.ti))
-	assertAccountStatus(t, resp, body, status, "")
-}
-
-func awaitCalendarImport(t *testing.T, f isolationFixture, location string) importProgress {
-	t.Helper()
-	var progress importProgress
-	driveUploadEventually(t, "Calendar import job", func() bool {
-		res, raw := doJSONReq(t, f.ti, http.MethodGet, location, nil, f.aliceCookie, nil)
-		assertAccountStatus(t, res, raw, 200, "")
-		job := decodeIsolation[httpapi.JobResponseBody](t, raw)
-		switch job.Status {
-		case "failed", "cancelled":
-			t.Fatalf("import job stopped: %s", raw)
-		case "succeeded":
-			progress = decodeIsolation[importProgress](t, job.Progress)
-			return true
-		}
-		return false
-	})
-	return progress
 }

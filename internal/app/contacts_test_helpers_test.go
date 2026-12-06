@@ -3,17 +3,14 @@ package app_test
 import (
 	"bytes"
 	"encoding/base64"
-	"fmt"
 	"image"
 	"image/color"
 	"image/png"
 	"net/http"
-	"net/url"
 	"strings"
 	"testing"
 
 	"github.com/tumbleweedlabs/outpost/internal/drive"
-	"github.com/tumbleweedlabs/outpost/internal/httpapi"
 	"github.com/tumbleweedlabs/outpost/internal/id"
 	"github.com/tumbleweedlabs/outpost/internal/testutil"
 )
@@ -63,13 +60,6 @@ type contactSearchHit struct {
 	Snippet       *drive.HighlightedText
 }
 
-type contactSearchPage struct {
-	Items      []contactSearchHit
-	TotalCount int     `json:"total_count"`
-	NextCursor *string `json:"next_cursor"`
-	HasMore    bool    `json:"has_more"`
-}
-
 func groupBook(t *testing.T, f isolationFixture, name string) string {
 	t.Helper()
 	resp, body := doJSONReq(t, f.ti, "POST", addressBooksPath, map[string]string{"name": name}, f.aliceCookie, sameOriginHeaders(f.ti))
@@ -88,13 +78,6 @@ func selectContact(t *testing.T, f isolationFixture, book, name string) selected
 	t.Helper()
 	contactID, etag := groupContact(t, f, book, name)
 	return selectedContact{contactID, etag}
-}
-
-func contactDelta(t *testing.T, f isolationFixture, since int64) httpapi.SyncChangesResponseBody {
-	t.Helper()
-	resp, body := doJSONReq(t, f.ti, "GET", fmt.Sprintf("/api/v1/sync/changes?pillars=contacts&since=%d", since), nil, f.aliceCookie, nil)
-	assertAccountStatus(t, resp, body, 200, "")
-	return decodeIsolation[httpapi.SyncChangesResponseBody](t, body)
 }
 
 func createMergeCard(t *testing.T, f isolationFixture, book, name string, cookie *http.Cookie) mergeSelection {
@@ -124,16 +107,6 @@ func contactPhotoPNG(t *testing.T, shade color.NRGBA) []byte {
 	return encoded.Bytes()
 }
 
-func searchContactsHTTP(t *testing.T, f isolationFixture, query url.Values) contactSearchPage {
-	t.Helper()
-	resp, body := doJSONReq(t, f.ti, http.MethodGet, contactSearchPath+"?"+query.Encode(), nil, f.aliceCookie, nil)
-	assertAccountStatus(t, resp, body, 200, "")
-	if got := resp.Header.Get("Cache-Control"); got != "private, no-store" {
-		t.Fatalf("search cache policy: %q", got)
-	}
-	return decodeIsolation[contactSearchPage](t, body)
-}
-
 // Upgrade tests seed an older schema directly. The current routes and
 // generated queries name columns that older migrations have yet to add.
 
@@ -154,21 +127,6 @@ func seedLegacyContact(t *testing.T, ti *testutil.TestInstance, workspaceID, boo
 		(id, workspace_id, address_book_id, first_name, last_name, organization, card, uid) VALUES (?, ?, ?, ?, '', '', ?, ?)`,
 		contactID, workspaceID, bookID, firstName, card, uid); err != nil {
 		t.Fatal(err)
-	}
-}
-
-func seedLegacyContactGroup(t *testing.T, ti *testutil.TestInstance, workspaceID, bookID, groupID, uid, name, card string, members ...string) {
-	t.Helper()
-	if _, err := ti.DB.Writer().ExecContext(t.Context(), `INSERT INTO contact_groups
-		(id, workspace_id, address_book_id, uid, name, card) VALUES (?, ?, ?, ?, ?, ?)`,
-		groupID, workspaceID, bookID, uid, name, card); err != nil {
-		t.Fatal(err)
-	}
-	for _, member := range members {
-		if _, err := ti.DB.Writer().ExecContext(t.Context(),
-			"INSERT INTO contact_group_members (group_id, member_uid) VALUES (?, ?)", groupID, member); err != nil {
-			t.Fatal(err)
-		}
 	}
 }
 
