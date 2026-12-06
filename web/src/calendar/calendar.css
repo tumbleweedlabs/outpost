@@ -84,7 +84,7 @@
   .calendar-day-headings button:hover, .calendar-date-button:hover { background: var(--bg-subtle); }
 
   .calendar-mini-heading, .calendar-sidebar-heading { @apply flex items-center gap-0.5; }
-  .calendar-mini-heading strong, .calendar-sidebar-heading h2 { @apply mr-auto text-sm font-semibold; }
+  .calendar-mini-heading strong, .calendar-sidebar-heading h2 { @apply mr-auto min-w-0 text-sm font-semibold; overflow-wrap: anywhere; }
   .calendar-mini table { @apply w-full table-fixed text-center text-xs; }
   .calendar-mini th { @apply py-1 font-medium; color: var(--text-secondary); }
   .calendar-mini td { @apply p-0; }
@@ -128,7 +128,15 @@
     color: white;
   }
   .calendar-menu-color[data-highlighted] { outline: 2px solid var(--accent-text); outline-offset: 2px; }
-  .calendar-manage { @apply inline-flex items-center gap-1.5 self-start; }
+  .calendar-row-end { @apply flex shrink-0 items-center gap-0.5; }
+  .calendar-readonly-icon {
+    @apply inline-flex shrink-0 items-center justify-center p-1;
+    color: var(--text-secondary);
+  }
+  .calendar-sync-warning,
+  .calendar-sync-warning:hover {
+    color: var(--status-warn);
+  }
   .calendar-editor input:not([type="checkbox"], [type="radio"], [type="color"]), .calendar-editor select {
     @apply min-w-0 max-w-full rounded px-2 py-1;
     border: 1px solid var(--border-hairline);
