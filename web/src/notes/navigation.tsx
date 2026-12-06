@@ -1,10 +1,11 @@
 import { Link } from '@tanstack/react-router';
 import { ChevronRight, Ellipsis, Folder, Pin } from 'lucide-react';
-import { lazy, Suspense, useLayoutEffect, useRef, useState, type DragEvent, type ReactNode } from 'react';
+import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState, type DragEvent, type MutableRefObject, type ReactNode } from 'react';
 import { APIError } from '../api/result';
 import type { SelectionController } from '../components/selection';
+import { ContextMenu, ContextMenuActionList, defineContextMenuActions } from '../components/ui/context-menu';
 import { IconButton, Tip } from '../components/ui/icon-button';
-import { Menu, MenuItem, MenuSeparator, MenuTrigger } from '../components/ui/menu';
+import { Menu, MenuTrigger } from '../components/ui/menu';
 import { RelativeTime } from '../components/ui/relative-time';
 import { isIndexing, useListing } from '../drive/listing';
 import type { ListedNote, NoteFolder } from './api';
@@ -15,6 +16,36 @@ const NotePreviewText = lazy(() => import('./note-preview'));
 /** What the folders pane shows: every note, or one folder's own notes. */
 export type NotesView = { kind: 'all' } | { kind: 'folder'; folder: NoteFolder };
 
+/** A folder node in the Notes sidebar tree, carrying Drive's `has_subfolders` flag when known. */
+export interface TreeNoteFolder extends NoteFolder {
+  has_subfolders?: boolean;
+}
+
+interface FolderMenuTarget {
+  folder: TreeNoteFolder;
+  startRename?: () => void;
+  remove?: () => void;
+}
+
+const folderMenuActions = defineContextMenuActions<FolderMenuTarget>([
+  {
+    id: 'rename',
+    label: 'Rename',
+    scope: 'single',
+    visible: ({ target }) => Boolean(target.startRename),
+    onSelect: ({ target }) => target.startRename?.(),
+  },
+  {
+    id: 'delete',
+    label: 'Delete',
+    scope: 'single',
+    tone: 'danger',
+    separatorBefore: true,
+    visible: ({ target }) => Boolean(target.remove),
+    onSelect: ({ target }) => target.remove?.(),
+  },
+]);
+
 export interface FolderNavigation {
   userID: string;
   /** The selected folder's ID, when a folder (not All notes) is selected. */
@@ -23,10 +54,20 @@ export interface FolderNavigation {
   ancestors: ReadonlySet<string>;
   open: Record<string, boolean>;
   counts: ReadonlyMap<string, number>;
+  /** Whether the Workspace allows dragging folders to move them. */
+  canDrag?: boolean;
+  /** The folder currently hovered as a valid drop target. */
+  dropTargetID?: string;
+  /** Suppress right-click menu on compact touch screens. */
+  compact?: boolean;
   select: (folder: NoteFolder) => void;
   toggle: (folder: NoteFolder, expanded: boolean) => void;
-  dragOver: (event: DragEvent, folder: NoteFolder) => void;
-  drop: (event: DragEvent, folder: NoteFolder) => void;
+  clearOpen?: (id: string) => void;
+  startFolderDrag?: (event: DragEvent, folder: NoteFolder & { parent_id?: string }, top: boolean) => void;
+  endDrag?: () => void;
+  dragOver: (event: DragEvent, folder: NoteFolder, ancestors: readonly string[]) => void;
+  dragLeave?: (event: DragEvent, folder: NoteFolder) => void;
+  drop: (event: DragEvent, folder: NoteFolder, ancestors: readonly string[]) => void;
   /** Renames a folder; omitted when the Workspace is read-only. Rejects with the reason. */
   rename?: (folder: NoteFolder, name: string) => Promise<void>;
   /** Moves a folder to Trash, with Undo; omitted when the Workspace is read-only. */
@@ -34,58 +75,204 @@ export interface FolderNavigation {
 }
 
 /** `top` marks the registered Note Folders, which start open. */
-export function NoteFolderTree({ folders, nav, top = false }: { folders: readonly NoteFolder[]; nav: FolderNavigation; top?: boolean }) {
+export function NoteFolderTree({ folders, nav, top = false }: {
+  folders: readonly TreeNoteFolder[];
+  nav: FolderNavigation;
+  top?: boolean;
+}) {
+  const [renamingID, setRenamingID] = useState<string>();
+  const registryRef = useRef(new Map<string, FolderMenuTarget>());
+
+  const tree = (
+    <NoteFolderBranchList
+      folders={folders}
+      nav={nav}
+      top={top}
+      branchAncestors={[]}
+      renamingID={renamingID}
+      setRenamingID={setRenamingID}
+      registryRef={registryRef}
+    />
+  );
+
+  if (!top) return tree;
+
+  return (
+    <ContextMenu<FolderMenuTarget>
+      triggerClassName="notes-tree-context"
+      actions={folderMenuActions}
+      label={(state) => (state ? `Actions for folder ${state.target.folder.name}` : 'Folder actions')}
+      markTarget
+      suppressTouch={Boolean(nav.compact)}
+      ignoreTouchEvents
+      focusSelector=".notes-folder-button"
+      finalFocus={(state) => {
+        if (document.querySelector('.notes-rename-folder input') || document.querySelector('dialog[open], [role="dialog"]')) {
+          return false;
+        }
+        const button = state?.element.querySelector<HTMLElement>('.notes-folder-button');
+        return button?.isConnected ? button : true;
+      }}
+      resolveTarget={(event) => {
+        const target = event.target;
+        const el = target instanceof Element ? target : target instanceof Node ? target.parentElement : null;
+        const row = el?.closest<HTMLElement>('.notes-tree-row[data-folder-id]') ?? null;
+        const id = row?.dataset.folderId;
+        if (!row || !id) return null;
+        const entry = registryRef.current.get(id);
+        return entry && (entry.startRename || entry.remove) ? { id, element: row, target: entry } : null;
+      }}
+    >
+      {tree}
+    </ContextMenu>
+  );
+}
+
+function NoteFolderBranchList({ folders, nav, top, parentID, branchAncestors, renamingID, setRenamingID, registryRef }: {
+  folders: readonly TreeNoteFolder[];
+  nav: FolderNavigation;
+  top: boolean;
+  parentID?: string;
+  branchAncestors: readonly string[];
+  renamingID?: string;
+  setRenamingID: (id: string | undefined) => void;
+  registryRef: MutableRefObject<Map<string, FolderMenuTarget>>;
+}) {
   return (
     <ul className="notes-tree">
-      {folders.map((folder) => <NoteFolderBranch key={folder.id} folder={folder} nav={nav} top={top} />)}
+      {folders.map((folder) => (
+        <NoteFolderBranch
+          key={folder.id}
+          folder={folder}
+          nav={nav}
+          top={top}
+          parentID={parentID}
+          branchAncestors={branchAncestors}
+          renamingID={renamingID}
+          setRenamingID={setRenamingID}
+          registryRef={registryRef}
+        />
+      ))}
     </ul>
   );
 }
 
-function NoteFolderBranch({ folder, nav, top }: { folder: NoteFolder; nav: FolderNavigation; top: boolean }) {
+function NoteFolderBranch({ folder, nav, top, parentID, branchAncestors, renamingID, setRenamingID, registryRef }: {
+  folder: TreeNoteFolder;
+  nav: FolderNavigation;
+  top: boolean;
+  parentID?: string;
+  branchAncestors: readonly string[];
+  renamingID?: string;
+  setRenamingID: (id: string | undefined) => void;
+  registryRef: MutableRefObject<Map<string, FolderMenuTarget>>;
+}) {
   const current = nav.selectedID === folder.id;
-  const expanded = nav.open[folder.id] ?? (top || nav.ancestors.has(folder.id));
+  const hasSubfolders = top ? true : (folder.has_subfolders ?? true);
+  const openState = nav.open[folder.id];
+  const expanded = hasSubfolders && (openState ?? (top || nav.ancestors.has(folder.id)));
+
+  useEffect(() => {
+    if (folder.has_subfolders === false && openState !== undefined) {
+      nav.clearOpen?.(folder.id);
+    }
+  }, [folder.has_subfolders, folder.id, openState, nav.clearOpen]);
+
   const query = useListing(nav.userID, folder.id, true, undefined, expanded);
-  const children = (query.data?.pages.flatMap((page) => page.items ?? []) ?? [])
-    .map((item) => ({ id: item.id, name: item.name, path: item.path }));
-  const empty = expanded && query.isSuccess && children.length === 0 && !query.hasNextPage;
+  const children: TreeNoteFolder[] = (query.data?.pages.flatMap((page) => page.items ?? []) ?? [])
+    .map((item) => ({ id: item.id, name: item.name, path: item.path, has_subfolders: item.has_subfolders }));
+  const loadedEmpty = expanded && query.isSuccess && children.length === 0 && !query.hasNextPage;
+  const canExpand = hasSubfolders && !loadedEmpty;
   const count = nav.counts.get(folder.id) ?? 0;
-  const [renaming, setRenaming] = useState(false);
-  // The registered Note Folders stay put; folders inside them can be renamed and deleted.
+  const renaming = renamingID === folder.id;
+  // The registered Note Folders stay put; folders inside them can be renamed, dragged, and deleted.
   const { rename, remove } = top ? {} : nav;
+  const draggable = Boolean(nav.canDrag && !top && folder.path !== 'Notes');
+  const childAncestors = [...branchAncestors, folder.id];
+  const menuTarget: FolderMenuTarget = {
+    folder,
+    startRename: rename ? () => setRenamingID(folder.id) : undefined,
+    remove: remove ? () => remove(folder) : undefined,
+  };
+
+  useLayoutEffect(() => {
+    const map = registryRef.current;
+    if (!top && (rename || remove)) {
+      map.set(folder.id, menuTarget);
+    } else {
+      map.delete(folder.id);
+    }
+    return () => {
+      if (map.get(folder.id)?.folder.id === folder.id) map.delete(folder.id);
+    };
+  });
+
   return (
     <li>
-      <div className="notes-tree-row" aria-current={current || undefined} data-menu={rename || remove ? true : undefined}
-        onDragOver={(event) => nav.dragOver(event, folder)} onDrop={(event) => nav.drop(event, folder)}>
-        <Tip label={(expanded ? 'Collapse ' : 'Expand ') + folder.name}>
-          <button type="button" className="notes-folder-disclosure" aria-expanded={expanded}
-            aria-label={(expanded ? 'Collapse ' : 'Expand ') + folder.name} data-empty={empty || undefined}
-            onClick={() => nav.toggle(folder, !expanded)}>
-            <ChevronRight size={14} strokeWidth={1.75} aria-hidden="true" />
-          </button>
-        </Tip>
-        {renaming && rename ? <RenameFolder folder={folder} rename={rename} done={() => setRenaming(false)} /> : <>
+      <div className="notes-tree-row" data-folder-id={folder.id} aria-current={current || undefined} data-menu={rename || remove ? true : undefined}
+        data-drive-drop={nav.dropTargetID === folder.id ? 'true' : undefined}
+        onDragOver={(event) => nav.dragOver(event, folder, branchAncestors)}
+        onDragLeave={(event) => nav.dragLeave?.(event, folder)}
+        onDrop={(event) => nav.drop(event, folder, branchAncestors)}>
+        {canExpand ? (
+          <Tip label={(expanded ? 'Collapse ' : 'Expand ') + folder.name}>
+            <button type="button" className="notes-folder-disclosure" aria-expanded={expanded}
+              aria-label={(expanded ? 'Collapse ' : 'Expand ') + folder.name}
+              onClick={() => nav.toggle(folder, !expanded)}>
+              <ChevronRight size={14} strokeWidth={1.75} aria-hidden="true" />
+            </button>
+          </Tip>
+        ) : (
+          <span className="notes-folder-spacer" aria-hidden="true" />
+        )}
+        {renaming && rename ? <RenameFolder folder={folder} rename={rename} done={() => setRenamingID(undefined)} /> : <>
           <button type="button" className="notes-folder-button" aria-current={current || undefined}
-            aria-description={count === 1 ? '1 note' : `${count} notes`} onClick={() => nav.select(folder)}>
+            aria-description={count === 1 ? '1 note' : `${count} notes`}
+            draggable={draggable}
+            onDragStart={(event) => nav.startFolderDrag?.(event, { ...folder, parent_id: parentID }, top)}
+            onDragEnd={() => nav.endDrag?.()}
+            onClick={() => nav.select(folder)}
+            onDoubleClick={
+              canExpand
+                ? (event) => {
+                    if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+                    event.preventDefault();
+                    nav.toggle(folder, !expanded);
+                  }
+                : undefined
+            }>
             <Folder size={16} strokeWidth={1.5} aria-hidden="true" /><bdi>{folder.name}</bdi>
             {count > 0 && <span className="notes-count" aria-hidden="true">{count}</span>}
           </button>
           {(rename || remove) && <Menu side="bottom" align="start" label={`Actions for folder ${folder.name}`}
+            finalFocus={() => {
+              if (document.querySelector('.notes-rename-folder input') || document.querySelector('dialog[open], [role="dialog"]')) {
+                return false;
+              }
+              return true;
+            }}
             trigger={<MenuTrigger render={<IconButton icon={Ellipsis} label="More actions" size={14}
               aria-label={`Actions for folder ${folder.name}`} className="notes-folder-menu" />} />}>
-            {rename && <MenuItem className="menu-item" onClick={() => setRenaming(true)}>Rename</MenuItem>}
-            {remove && <>
-              <MenuSeparator className="menu-separator" />
-              <MenuItem className="menu-item" data-tone="danger" onClick={() => remove(folder)}>Delete</MenuItem>
-            </>}
+            <ContextMenuActionList entries={folderMenuActions} context={{ target: menuTarget, count: 1 }} />
           </Menu>}
         </>}
       </div>
-      {expanded && <div className="notes-branch">
+      {expanded && canExpand && <div className="notes-branch">
         {query.isError && !query.data && <button type="button" className="secondary-button" onClick={() => void query.refetch()}>
           Reload subfolders
         </button>}
-        {children.length > 0 && <NoteFolderTree folders={children} nav={nav} />}
+        {children.length > 0 && (
+          <NoteFolderBranchList
+            folders={children}
+            nav={nav}
+            top={false}
+            parentID={folder.id}
+            branchAncestors={childAncestors}
+            renamingID={renamingID}
+            setRenamingID={setRenamingID}
+            registryRef={registryRef}
+          />
+        )}
         {query.hasNextPage && <button type="button" className="secondary-button" disabled={query.isFetchingNextPage}
           onClick={() => void query.fetchNextPage()}>Load more folders</button>}
       </div>}
@@ -108,7 +295,7 @@ export interface NoteListProps {
   selection: SelectionController<ListedNote>;
   view: NotesView;
   comfortable: boolean;
-  noteID?: string;
+  canDrag: boolean;
   /** The `in` search value list links carry, so the list stays put when a note opens. */
   linkIn: string;
   pin: (note: ListedNote) => void;
@@ -128,7 +315,7 @@ export interface NoteListProps {
 
 export function NoteRows({
   notes, pinned, others, isPending, isError, error, hasData, hasNextPage, isFetchingNextPage, refetch, fetchNextPage,
-  selection, view, comfortable, noteID, linkIn, pin, pinPending, startDrag, endDrag, actions, batchActions, batchRemove,
+  selection, view, comfortable, canDrag, linkIn, pin, pinPending, startDrag, endDrag, actions, batchActions, batchRemove,
   focusID, onFocused,
 }: NoteListProps) {
   const groups = useRef<HTMLDivElement>(null);
@@ -163,7 +350,7 @@ export function NoteRows({
       <li key={note.id} className="notes-list-row" data-pinned={note.pinned || undefined} data-note-id={note.id} {...itemProps}>
         <Link to="/notes/$noteId" params={{ noteId: note.id }} search={{ in: linkIn }} className="notes-list-link"
           aria-labelledby={`note-row-${note.id}`} aria-describedby={`note-row-${note.id}-meta`}
-          activeProps={{ 'aria-current': 'page' }} draggable={note.id !== noteID}
+          activeProps={{ 'aria-current': 'page' }} draggable={canDrag}
           onClick={() => selection.setSingle(note.id)}
           onDragStart={(event) => startDrag(event, note)} onDragEnd={endDrag}>
           <span className="notes-list-title" id={`note-row-${note.id}`}><bdi>{note.title}</bdi></span>
@@ -225,8 +412,9 @@ export function NoteRows({
                 return;
               }
 
-              // Escape clears the active selection.
+              // Escape clears the active selection unless a menu or dialog is open to claim it.
               if (event.key === 'Escape' && !event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey && selection.hasSelection) {
+                if (document.querySelector('[role="menu"], [role="dialog"], [data-popup-open]')) return;
                 event.preventDefault();
                 selection.clear();
                 return;

@@ -24,7 +24,16 @@ import { AlarmEditor, type AlarmDraft } from './alarm-editor';
 import { AttendeeField } from './attendee-field';
 import { addAttendees, splitAddresses } from './attendees';
 import { EventUrlText, JoinMeetingButton, LinkedText } from './event-links';
-import { findMeetingLink, safeHttpURL } from './links';
+import { safeHttpURL } from './links';
+import {
+  canDeleteEventImmediately,
+  canStartEventAction,
+  duplicateActionLabel,
+  getCalendarEventActionRules,
+  getDefaultCalendarID,
+  getWritableCalendars,
+  type EventStartAction,
+} from './event-actions';
 import { RecurrenceEditor, type RecurrenceRule } from './recurrence-editor';
 import { ComposeLink, ComposeLinks } from '../mail/people/compose-link';
 import { defaultSender, invitationPlan, InvitationStep, NoSenderNotice, planIsEmpty, planRecipients, useInvitationSenders, type InvitationPlan } from './invitation-step';
@@ -155,8 +164,8 @@ export function EventDialog({ selection, createTime, createDetails, timeChange, 
   selection: CalendarEvent | 'new';
   /** The event card or row it opened from; its popover sits beside it. */
   anchor?: HTMLElement | null;
-  /** Opens straight into editing (a double-click) or deleting (the Delete key). */
-  startAction?: 'edit' | 'delete';
+  /** Opens straight into editing (a double-click), duplicating, or deleting (the Delete key or context menu). */
+  startAction?: EventStartAction;
   createTime?: GridCreateTime;
   createDetails?: CreateDetails;
   timeChange?: GridTimeChange;
@@ -190,8 +199,8 @@ export function EventDialog({ selection, createTime, createDetails, timeChange, 
   const deleteButton = useRef<HTMLButtonElement>(null);
   const cancelledAction = useRef<'edit' | 'delete' | null>(null);
   const errorMessage = useRef<HTMLParagraphElement>(null);
-  const writable = calendars.filter((calendar) => !calendar.read_only);
-  const defaultCalendar = writable.find((calendar) => !calendar.hidden)?.id ?? writable[0]?.id ?? '';
+  const writable = getWritableCalendars(calendars);
+  const defaultCalendar = getDefaultCalendarID(calendars);
   const [newBaseline] = useState<Draft>(() => (
     restoredDraft?.baseline ?? {
       ...initialDraft(date, defaultCalendar, timezone),
@@ -240,9 +249,18 @@ export function EventDialog({ selection, createTime, createDetails, timeChange, 
   const timingLocked = !!advancedSummary && !draft.recurrence;
   const full = mode === 'create' || mode === 'edit';
   const staleSelection = !!recurrenceID && selection !== 'new' && !!event && selection.etag !== event.etag;
-  const readOnly = selection !== 'new' && !writable.some(({ id }) => id === (event?.calendar_id ?? selection.calendar_id));
   // Edits to a synced Calendar go to the provider account too.
   const eventCalendarID = selection === 'new' ? '' : event?.calendar_id ?? selection.calendar_id;
+  const actionRules = selection === 'new'
+    ? undefined
+    : getCalendarEventActionRules({
+      event: { calendar_id: eventCalendarID, recurring },
+      calendars,
+      stale: staleSelection,
+      pending,
+      linkSources: shown,
+    });
+  const readOnly = actionRules?.readOnly ?? false;
   const targetCalendarID = full || mode === 'duplicate' ? draft.calendar_id : eventCalendarID;
   const providerSynced = !!writable.find(({ id }) => id === targetCalendarID)?.sync_connection_id;
   // A grid change can apply to the series only when shifting the master is
@@ -263,10 +281,9 @@ export function EventDialog({ selection, createTime, createDetails, timeChange, 
   const title = mode === 'invite' ? 'Email the attendees?' : mode === 'details'
     ? (shown ?? (selection === 'new' ? undefined : selection))?.summary || 'Untitled event'
     : mode === 'editScope' ? 'Edit recurring event'
-      : mode === 'duplicate' && readOnly ? (snapshot?.recurring ? 'Copy series to Calendar' : 'Copy to Calendar')
-        : mode === 'duplicate' && snapshot?.recurring ? 'Duplicate series'
-          : mode === 'delete' && scoped ? 'Delete recurring event?'
-            : mode === 'edit' && wholeSeries ? 'Edit series' : editorTitles[mode];
+      : mode === 'duplicate' ? duplicateActionLabel({ readOnly, recurring: !!snapshot?.recurring }, 'dialog')
+        : mode === 'delete' && scoped ? 'Delete recurring event?'
+          : mode === 'edit' && wholeSeries ? 'Edit series' : editorTitles[mode];
 
   // Reading and quick edits sit in a popover beside the event; editing modes
   // stay workspace-scoped so the Workspace Header (+ New, Search, Bell) and
@@ -365,12 +382,12 @@ export function EventDialog({ selection, createTime, createDetails, timeChange, 
     else prepareEdit(event);
   }
 
-  function openAction(next: 'edit' | 'duplicate' | 'delete') {
-    if (!event || (readOnly && next !== 'duplicate')) return;
+  function openAction(next: EventStartAction) {
+    if (!event || !actionRules || !canStartEventAction(next, actionRules)) return;
     setSnapshot(event);
     setScope(recurrenceID ? 'occurrence' : 'series');
     // A plain event with nobody to tell goes at once; Undo brings it back.
-    if (next === 'delete' && !event.recurring && !event.attendees?.length) {
+    if (next === 'delete' && canDeleteEventImmediately(event)) {
       onDelete({ id: event.id, etag: event.etag });
       return;
     }
@@ -617,7 +634,7 @@ export function EventDialog({ selection, createTime, createDetails, timeChange, 
     </select></label>
   );
   const dateType = draft.allDay ? 'date' : 'datetime-local';
-  const join = shown ? findMeetingLink(shown) : undefined;
+  const join = actionRules?.meetingLink;
   const urlHref = safeHttpURL(shown?.url);
   const showUrl = Boolean(shown?.url) && (!join || urlHref !== join.href);
   const importedZone = snapshot?.timezone;
@@ -630,11 +647,12 @@ export function EventDialog({ selection, createTime, createDetails, timeChange, 
   const otherZone = !!sourceZone && sourceZone !== timezone && !['UTC', 'Etc/UTC'].includes(sourceZone) && !!shown?.wall_start;
   const zoneRange = otherZone && shown ? eventRange(shown.wall_start, shown.wall_end ?? '', format) : undefined;
   const calendar = calendars.find((item) => item.id === (shown?.calendar_id ?? (selection === 'new' ? '' : selection.calendar_id)));
-  const moveTargets = writable.filter(({ id: value }) => value !== eventCalendarID);
-  const duplicateLabel = readOnly ? (recurring ? 'Copy series to Calendar' : 'Copy to Calendar') : (recurring ? 'Duplicate series' : 'Duplicate event');
+  const moveTargets = actionRules?.moveTargets ?? [];
+  const duplicateLabel = actionRules?.duplicateLabel ?? duplicateActionLabel({ readOnly, recurring }, 'dialog');
+  const exportLabel = actionRules?.exportLabel ?? (recurring ? 'Export series' : 'Export event');
 
-  // A Delete key press waits unseen for the event, then deletes or asks.
-  if (startAction === 'delete' && mode === 'details' && !details.isError && !staleSelection) return null;
+  // A Delete key press or right-click Delete/Duplicate waits unseen for the event, then acts or asks.
+  if ((startAction === 'delete' || startAction === 'duplicate') && mode === 'details' && !details.isError && !staleSelection) return null;
 
   const quickForm = mode === 'quickEdit' && quick ? (
     <QuickEventForm label={title} titleRef={titleInput} draft={quick.draft} calendars={writable} format={format}
@@ -648,14 +666,14 @@ export function EventDialog({ selection, createTime, createDetails, timeChange, 
   ) : undefined;
   const readActions = (
     <div className="calendar-event-popover-actions">
-      {event && !readOnly && <IconButton icon={Pencil} label="Edit event" ref={editButton} disabled={staleSelection || pending}
+      {event && !readOnly && <IconButton icon={Pencil} label="Edit event" ref={editButton} disabled={!actionRules?.canEdit}
         onClick={() => openAction('edit')} />}
-      {event && !readOnly && <IconButton icon={Trash2} label="Delete event" tone="danger" ref={deleteButton} disabled={staleSelection || pending}
+      {event && !readOnly && <IconButton icon={Trash2} label="Delete event" tone="danger" ref={deleteButton} disabled={!actionRules?.canDelete}
         onClick={() => openAction('delete')} />}
       {event && <Menu side="bottom" finalFocus={narrow ? undefined : heading} trigger={<MenuTrigger render={<IconButton icon={Ellipsis} label="More event actions" disabled={pending} />} />}>
-        {!!writable.length && <MenuItem className="menu-item" onClick={() => openAction('duplicate')}>{duplicateLabel}</MenuItem>}
+        {actionRules?.hasWritableCalendar && <MenuItem className="menu-item" onClick={() => openAction('duplicate')}>{duplicateLabel}</MenuItem>}
         <MenuLinkItem className="menu-item" href={`/api/v1/calendar/events/${event.id}/export`} download>
-          {recurring ? 'Export series' : 'Export event'}
+          {exportLabel}
         </MenuLinkItem>
         {!readOnly && !staleSelection && moveTargets.length > 0 && <>
           <MenuSeparator className="menu-separator" />
