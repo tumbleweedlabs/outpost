@@ -840,6 +840,7 @@ func (s *Service) CreateTaskTx(ctx context.Context, q *sqlcgen.Queries, workspac
 		followEventID        sql.NullString
 		followEventUID       sql.NullString
 		followShowDaysBefore sql.NullInt64
+		followTimezone       string
 		autoLinkEventID      string
 	)
 	if params.Follow != nil {
@@ -851,7 +852,7 @@ func (s *Service) CreateTaskTx(ctx context.Context, q *sqlcgen.Queries, workspac
 			if rule != nil {
 				return TaskResource{}, fmt.Errorf("%w: event-following tasks cannot set manual recurrence", ErrValidation)
 			}
-			today, loc := s.resolveToday(ctx, workspaceID, params.Timezone)
+			today, loc, storedTZ := s.resolveFollowTodayAndLoc(ctx, workspaceID, "", params.Timezone)
 			resolved, fErr := s.resolveEventFollowInputTx(ctx, q, workspaceID, *params.Follow, today, loc)
 			if fErr != nil {
 				return TaskResource{}, fErr
@@ -861,6 +862,7 @@ func (s *Service) CreateTaskTx(ctx context.Context, q *sqlcgen.Queries, workspac
 				followEventID = sql.NullString{String: resolved.Event.ID, Valid: true}
 				followEventUID = nullStrIfNonEmpty(resolved.Event.Uid)
 				followShowDaysBefore = resolved.ShowDaysBefore
+				followTimezone = storedTZ
 				dueDate = resolved.DueDate
 				dueTime = resolved.DueTime
 				startDate = resolved.StartDate
@@ -1019,6 +1021,22 @@ func (s *Service) CreateTaskTx(ctx context.Context, q *sqlcgen.Queries, workspac
 	if err != nil {
 		return TaskResource{}, fmt.Errorf("tasks: insert task: %w", err)
 	}
+	if followKind != "" && followTimezone != "" {
+		row, err = q.UpdateTaskFollowFields(ctx, sqlcgen.UpdateTaskFollowFieldsParams{
+			FollowKind:           followKind,
+			FollowEventID:        followEventID,
+			FollowEventUid:       followEventUID,
+			FollowContactID:      sql.NullString{},
+			FollowShowDaysBefore: followShowDaysBefore,
+			FollowEventDeleted:   0,
+			FollowTimezone:       followTimezone,
+			WorkspaceID:          workspaceID,
+			ID:                   row.ID,
+		})
+		if err != nil {
+			return TaskResource{}, fmt.Errorf("tasks: persist follow timezone: %w", err)
+		}
+	}
 	if len(normalizedTags) > 0 {
 		if _, err := s.replaceTaskTagsTx(ctx, q, workspaceID, row.ID, normalizedTags, nowStr); err != nil {
 			return TaskResource{}, err
@@ -1151,7 +1169,7 @@ func (s *Service) UpdateTask(ctx context.Context, principal *authctx.Principal, 
 			}
 		}
 
-		today, loc := s.resolveToday(ctx, principal.WorkspaceID, params.Timezone)
+		today, loc, resolvedFollowTZ := s.resolveFollowTodayAndLoc(ctx, principal.WorkspaceID, row.FollowTimezone, params.Timezone)
 		wasReturned := IsReturnedRecurring(row, today)
 
 		recFreq := row.RecurrenceFreq
@@ -1198,6 +1216,7 @@ func (s *Service) UpdateTask(ctx context.Context, principal *authctx.Principal, 
 		followContactID := row.FollowContactID
 		followShowDaysBefore := row.FollowShowDaysBefore
 		followEventDeleted := row.FollowEventDeleted
+		followTimezone := row.FollowTimezone
 		autoLinkEventID := ""
 
 		if params.Follow != nil {
@@ -1209,6 +1228,7 @@ func (s *Service) UpdateTask(ctx context.Context, principal *authctx.Principal, 
 				followContactID = sql.NullString{}
 				followShowDaysBefore = sql.NullInt64{}
 				followEventDeleted = 0
+				followTimezone = ""
 				if !recFreq.Valid || strings.TrimSpace(recFreq.String) == "" {
 					returnDate = sql.NullString{}
 				}
@@ -1224,6 +1244,10 @@ func (s *Service) UpdateTask(ctx context.Context, principal *authctx.Principal, 
 					return fErr
 				}
 				if resolved != nil {
+					sameFollowedEvent := row.FollowKind == FollowKindEvent &&
+						row.FollowEventID.Valid && row.FollowEventID.String == resolved.Event.ID &&
+						row.DueDate.Valid &&
+						params.DueDate == nil && params.DueTime == nil
 					// Switching to event-following replaces any manual recurrence.
 					recFreq = sql.NullString{}
 					recInterval = 1
@@ -1236,23 +1260,37 @@ func (s *Service) UpdateTask(ctx context.Context, principal *authctx.Principal, 
 					followContactID = sql.NullString{}
 					followShowDaysBefore = resolved.ShowDaysBefore
 					followEventDeleted = 0
-					dueDate = resolved.DueDate
-					dueTime = resolved.DueTime
-					schedDueDate = resolved.DueDate
-					schedDueTime = resolved.DueTime
-					startDate = resolved.StartDate
-					autoLinkEventID = resolved.Event.ID
+					followTimezone = resolvedFollowTZ
+					if sameFollowedEvent {
+						// Only lead-time changed on the same followed event: preserve snooze & cycle.
+						baseDue := schedDueDate
+						if !baseDue.Valid || strings.TrimSpace(baseDue.String) == "" {
+							baseDue = dueDate
+						}
+						if !row.CompletedAt.Valid || wasReturned {
+							startDate = computeFollowStartDate(baseDue.String, followShowDaysBefore)
+						}
+					} else {
+						dueDate = resolved.DueDate
+						dueTime = resolved.DueTime
+						schedDueDate = resolved.DueDate
+						schedDueTime = resolved.DueTime
+						startDate = resolved.StartDate
+						autoLinkEventID = resolved.Event.ID
+					}
 				}
 			}
-		} else if row.FollowKind == FollowKindEvent {
+		} else if row.FollowKind == FollowKindEvent || row.FollowEventDeleted != 0 {
 			if params.DueDate != nil || params.DueTime != nil || (params.Recurrence != nil && recFreq.Valid && strings.TrimSpace(recFreq.String) != "") {
-				// Story 70: editing a following task's due date or setting manual recurrence
-				// stops following the event without modifying the event itself.
+				// Story 70 & heal-safety: editing a following or event-deleted task's due date
+				// or setting a manual repeat permanently clears follow state and prevents future
+				// UID re-attaches from overriding the user's own schedule.
 				followKind = ""
 				followEventID = sql.NullString{}
 				followEventUID = sql.NullString{}
 				followShowDaysBefore = sql.NullInt64{}
 				followEventDeleted = 0
+				followTimezone = ""
 				if !recFreq.Valid || strings.TrimSpace(recFreq.String) == "" {
 					returnDate = sql.NullString{}
 				}
@@ -1263,7 +1301,8 @@ func (s *Service) UpdateTask(ctx context.Context, principal *authctx.Principal, 
 			followEventUID != row.FollowEventUid ||
 			followContactID != row.FollowContactID ||
 			followShowDaysBefore != row.FollowShowDaysBefore ||
-			followEventDeleted != row.FollowEventDeleted
+			followEventDeleted != row.FollowEventDeleted ||
+			followTimezone != row.FollowTimezone
 
 		columnID := row.ColumnID
 		previousColumnID := row.PreviousColumnID
@@ -1359,6 +1398,13 @@ func (s *Service) UpdateTask(ctx context.Context, principal *authctx.Principal, 
 					dueDate, dueTime, schedDueDate, schedDueTime, err = revertRecurringCompletionTx(ctx, q, principal.WorkspaceID, row)
 					if err != nil {
 						return err
+					}
+					if row.FollowKind == FollowKindEvent && params.StartDate == nil {
+						baseDue := schedDueDate
+						if !baseDue.Valid {
+							baseDue = dueDate
+						}
+						startDate = computeFollowStartDate(baseDue.String, followShowDaysBefore)
 					}
 				} else if row.CompletedAt.Valid && wasRepeating {
 					_, _, _, _, err = revertRecurringCompletionTx(ctx, q, principal.WorkspaceID, row)
@@ -1522,6 +1568,7 @@ func (s *Service) UpdateTask(ctx context.Context, principal *authctx.Principal, 
 				FollowContactID:      followContactID,
 				FollowShowDaysBefore: followShowDaysBefore,
 				FollowEventDeleted:   followEventDeleted,
+				FollowTimezone:       followTimezone,
 				WorkspaceID:          principal.WorkspaceID,
 				ID:                   row.ID,
 			})
@@ -1645,7 +1692,7 @@ func (s *Service) CompleteTaskTx(ctx context.Context, q *sqlcgen.Queries, worksp
 		return CompleteTaskResource{}, err
 	}
 
-	today, loc := s.resolveToday(ctx, workspaceID, queryTZ)
+	today, loc, _ := s.resolveFollowTodayAndLoc(ctx, workspaceID, row.FollowTimezone, queryTZ)
 	wasReturned := IsReturnedRecurring(row, today)
 
 	if row.CompletedAt.Valid && !wasReturned && (row.ParentID.Valid || row.ColumnID == doneCol.ID) {
@@ -1878,6 +1925,14 @@ func (s *Service) UncompleteTaskTx(ctx context.Context, q *sqlcgen.Queries, work
 	if err != nil {
 		return TaskResource{}, err
 	}
+	startDate := row.StartDate
+	if row.FollowKind == FollowKindEvent {
+		baseDue := schedDueDate
+		if !baseDue.Valid {
+			baseDue = dueDate
+		}
+		startDate = computeFollowStartDate(baseDue.String, row.FollowShowDaysBefore)
+	}
 
 	updated, err := q.UpdateTask(ctx, sqlcgen.UpdateTaskParams{
 		ColumnID:             columnID,
@@ -1890,7 +1945,7 @@ func (s *Service) UncompleteTaskTx(ctx context.Context, q *sqlcgen.Queries, work
 		DueTime:              dueTime,
 		ScheduledDueDate:     schedDueDate,
 		ScheduledDueTime:     schedDueTime,
-		StartDate:            row.StartDate,
+		StartDate:            startDate,
 		RecurrenceFreq:       row.RecurrenceFreq,
 		RecurrenceInterval:   row.RecurrenceInterval,
 		RecurrenceWeekdays:   row.RecurrenceWeekdays,
@@ -1949,7 +2004,7 @@ func (s *Service) MoveTaskTx(ctx context.Context, q *sqlcgen.Queries, workspaceI
 		return CompleteTaskResource{}, err
 	}
 
-	today, loc := s.resolveToday(ctx, workspaceID, params.Timezone)
+	today, loc, _ := s.resolveFollowTodayAndLoc(ctx, workspaceID, row.FollowTimezone, params.Timezone)
 	wasReturned := IsReturnedRecurring(row, today)
 
 	beforeID := ""
@@ -2059,6 +2114,13 @@ func (s *Service) MoveTaskTx(ctx context.Context, q *sqlcgen.Queries, workspaceI
 				dueDate, dueTime, schedDueDate, schedDueTime, err = revertRecurringCompletionTx(ctx, q, workspaceID, row)
 				if err != nil {
 					return CompleteTaskResource{}, err
+				}
+				if row.FollowKind == FollowKindEvent {
+					baseDue := schedDueDate
+					if !baseDue.Valid {
+						baseDue = dueDate
+					}
+					startDate = computeFollowStartDate(baseDue.String, row.FollowShowDaysBefore)
 				}
 			}
 			previousColumnID = sql.NullString{}
@@ -2490,31 +2552,31 @@ func taskResourceFromRow(row sqlcgen.Task) (TaskResource, error) {
 		return TaskResource{}, err
 	}
 	res := TaskResource{
-		ID:               row.ID,
-		TaskNumber:       row.TaskNumber,
-		Ref:              FormatRef(row.TaskNumber),
-		ParentID:         nullStringPtr(row.ParentID),
-		ColumnID:         row.ColumnID,
-		PreviousColumnID: nullStringPtr(row.PreviousColumnID),
-		Position:         row.Position,
-		Title:            row.Title,
-		Description:      row.Description,
-		Priority:         row.Priority,
-		DueDate:          nullStringPtr(row.DueDate),
-		DueTime:          nullStringPtr(row.DueTime),
-		ScheduledDueDate: nullStringPtr(row.ScheduledDueDate),
-		ScheduledDueTime: nullStringPtr(row.ScheduledDueTime),
-		StartDate:        nullStringPtr(row.StartDate),
-		ReturnDate:       nullStringPtr(row.ReturnDate),
+		ID:                 row.ID,
+		TaskNumber:         row.TaskNumber,
+		Ref:                FormatRef(row.TaskNumber),
+		ParentID:           nullStringPtr(row.ParentID),
+		ColumnID:           row.ColumnID,
+		PreviousColumnID:   nullStringPtr(row.PreviousColumnID),
+		Position:           row.Position,
+		Title:              row.Title,
+		Description:        row.Description,
+		Priority:           row.Priority,
+		DueDate:            nullStringPtr(row.DueDate),
+		DueTime:            nullStringPtr(row.DueTime),
+		ScheduledDueDate:   nullStringPtr(row.ScheduledDueDate),
+		ScheduledDueTime:   nullStringPtr(row.ScheduledDueTime),
+		StartDate:          nullStringPtr(row.StartDate),
+		ReturnDate:         nullStringPtr(row.ReturnDate),
 		HasRecurrence:      row.RecurrenceFreq.Valid && row.RecurrenceFreq.String != "",
 		Recurrence:         recurrenceFromRow(row),
 		Reminder:           reminderFromRow(row),
 		Follow:             followFromRow(row),
 		FollowEventDeleted: row.FollowEventDeleted != 0,
 		Version:            row.Version,
-		ETag:             TaskETag(row.ID, row.Version),
-		CreatedAt:        createdAt.UTC(),
-		UpdatedAt:        updatedAt.UTC(),
+		ETag:               TaskETag(row.ID, row.Version),
+		CreatedAt:          createdAt.UTC(),
+		UpdatedAt:          updatedAt.UTC(),
 	}
 	if row.CompletedAt.Valid {
 		ts, err := time.Parse(time.RFC3339Nano, row.CompletedAt.String)

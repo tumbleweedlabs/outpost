@@ -709,6 +709,7 @@ func (s *Service) StopRepeatingTaskTx(ctx context.Context, q *sqlcgen.Queries, w
 			FollowContactID:      sql.NullString{},
 			FollowShowDaysBefore: sql.NullInt64{},
 			FollowEventDeleted:   0,
+			FollowTimezone:       "",
 			WorkspaceID:          workspaceID,
 			ID:                   row.ID,
 		})

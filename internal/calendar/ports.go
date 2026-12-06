@@ -154,11 +154,12 @@ const (
 )
 
 // EventFollowHook receives transactional notifications whenever a Calendar
-// event is inserted, replaced, or deleted through Service's canonical write
-// boundary (InsertEventTx, ReplaceEventTx, DeleteEventTx), covering all six
-// Calendar Origins and whole-calendar disconnect cascades.
+// event is inserted, replaced, split ("this and following"), or deleted through
+// Service's canonical write boundary (InsertEventTx, ReplaceEventTx, DeleteEventTx),
+// covering all six Calendar Origins and whole-calendar disconnect cascades.
 type EventFollowHook interface {
 	OnCalendarEventUpsertTx(ctx context.Context, q *sqlcgen.Queries, origin Origin, row sqlcgen.CalendarEvent) error
+	OnCalendarEventSplitTx(ctx context.Context, q *sqlcgen.Queries, origin Origin, pastRow, futureRow sqlcgen.CalendarEvent) error
 	OnCalendarEventDeleteTx(ctx context.Context, q *sqlcgen.Queries, origin Origin, row sqlcgen.CalendarEvent, action EventFollowAction) error
 	CountFollowingTasksTx(ctx context.Context, q *sqlcgen.Queries, workspaceID string, row sqlcgen.CalendarEvent) (int64, error)
 }

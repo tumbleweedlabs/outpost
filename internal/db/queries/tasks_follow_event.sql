@@ -61,42 +61,86 @@ ORDER BY
 -- name: ListActiveTasksFollowingEventForUpsert :many
 SELECT *
 FROM tasks
-WHERE workspace_id = sqlc.arg(workspace_id)
-  AND archived_at IS NULL
-  AND deleted_at IS NULL
-  AND (
-      (follow_kind = 'event' AND (
-          follow_event_id = sqlc.arg(event_id)
-          OR (sqlc.arg(event_uid) <> '' AND follow_event_uid = sqlc.arg(event_uid))
-      ))
-      OR (follow_event_deleted = 1 AND sqlc.arg(event_uid) <> '' AND follow_event_uid = sqlc.arg(event_uid))
-  )
+WHERE id IN (
+    SELECT t1.id
+    FROM tasks t1
+    WHERE t1.workspace_id = sqlc.arg(workspace_id)
+      AND t1.follow_event_id = sqlc.arg(event_id)
+      AND t1.follow_kind = 'event'
+      AND t1.archived_at IS NULL
+      AND t1.deleted_at IS NULL
+    UNION
+    SELECT t2.id
+    FROM tasks t2
+    WHERE t2.workspace_id = sqlc.arg(workspace_id)
+      AND sqlc.arg(event_uid) <> ''
+      AND t2.follow_event_uid = sqlc.arg(event_uid)
+      AND t2.archived_at IS NULL
+      AND t2.deleted_at IS NULL
+      AND (
+          t2.follow_kind = 'event'
+          OR (
+              t2.follow_event_deleted = 1
+              AND (t2.recurrence_freq IS NULL OR t2.recurrence_freq = '')
+          )
+      )
+)
 ORDER BY id ASC;
 
 -- name: ListActiveTasksFollowingEventForDelete :many
 SELECT *
 FROM tasks
-WHERE workspace_id = sqlc.arg(workspace_id)
-  AND archived_at IS NULL
-  AND deleted_at IS NULL
-  AND follow_kind = 'event'
-  AND (
-      follow_event_id = sqlc.arg(event_id)
-      OR (sqlc.arg(event_uid) <> '' AND follow_event_uid = sqlc.arg(event_uid))
-  )
+WHERE id IN (
+    SELECT t1.id
+    FROM tasks t1
+    WHERE t1.workspace_id = sqlc.arg(workspace_id)
+      AND t1.follow_event_id = sqlc.arg(event_id)
+      AND t1.follow_kind = 'event'
+      AND t1.archived_at IS NULL
+      AND t1.deleted_at IS NULL
+    UNION
+    SELECT t2.id
+    FROM tasks t2
+    WHERE t2.workspace_id = sqlc.arg(workspace_id)
+      AND sqlc.arg(event_uid) <> ''
+      AND t2.follow_event_uid = sqlc.arg(event_uid)
+      AND t2.follow_kind = 'event'
+      AND t2.archived_at IS NULL
+      AND t2.deleted_at IS NULL
+)
 ORDER BY id ASC;
 
 -- name: CountActiveTasksFollowingEvent :one
 SELECT COUNT(*)
 FROM tasks
-WHERE workspace_id = sqlc.arg(workspace_id)
-  AND archived_at IS NULL
-  AND deleted_at IS NULL
-  AND follow_kind = 'event'
-  AND (
-      follow_event_id = sqlc.arg(event_id)
-      OR (sqlc.arg(event_uid) <> '' AND follow_event_uid = sqlc.arg(event_uid))
-  );
+WHERE id IN (
+    SELECT t1.id
+    FROM tasks t1
+    WHERE t1.workspace_id = sqlc.arg(workspace_id)
+      AND t1.follow_event_id = sqlc.arg(event_id)
+      AND t1.follow_kind = 'event'
+      AND t1.archived_at IS NULL
+      AND t1.deleted_at IS NULL
+    UNION
+    SELECT t2.id
+    FROM tasks t2
+    WHERE t2.workspace_id = sqlc.arg(workspace_id)
+      AND sqlc.arg(event_uid) <> ''
+      AND t2.follow_event_uid = sqlc.arg(event_uid)
+      AND t2.follow_kind = 'event'
+      AND t2.archived_at IS NULL
+      AND t2.deleted_at IS NULL
+      AND (
+          t2.follow_event_id IS NULL
+          OR t2.follow_event_id = ''
+          OR NOT EXISTS (
+              SELECT 1
+              FROM calendar_events ce
+              WHERE ce.workspace_id = t2.workspace_id
+                AND ce.id = t2.follow_event_id
+          )
+      )
+);
 
 -- name: UpdateTaskFollowFields :one
 UPDATE tasks
@@ -105,7 +149,8 @@ SET follow_kind = ?,
     follow_event_uid = ?,
     follow_contact_id = ?,
     follow_show_days_before = ?,
-    follow_event_deleted = ?
+    follow_event_deleted = ?,
+    follow_timezone = ?
 WHERE workspace_id = ? AND id = ?
 RETURNING *;
 
@@ -137,6 +182,7 @@ SET follow_kind = '',
     follow_event_uid = ?,
     follow_show_days_before = ?,
     follow_event_deleted = ?,
+    follow_timezone = ?,
     return_date = ?,
     version = version + 1,
     updated_at = ?
@@ -151,6 +197,7 @@ SET follow_kind = '',
     follow_contact_id = NULL,
     follow_show_days_before = NULL,
     follow_event_deleted = 0,
+    follow_timezone = '',
     version = version + 1,
     updated_at = ?
 WHERE workspace_id = ? AND id = ?
@@ -191,4 +238,3 @@ ORDER BY
          ELSE 2 END ASC,
     e.version DESC,
     e.id DESC;
-

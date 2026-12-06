@@ -312,6 +312,10 @@ func (s *Service) InsertEventTx(ctx context.Context, q *sqlcgen.Queries, origin 
 }
 
 func (s *Service) insertEventTxWithSession(ctx context.Context, q *sqlcgen.Queries, origin Origin, org *organizerSession, workspaceID, calendarID, eventID, davName string, payload Payload) (sqlcgen.CalendarEvent, error) {
+	return s.insertEventTxInternal(ctx, q, origin, org, workspaceID, calendarID, eventID, davName, payload, true)
+}
+
+func (s *Service) insertEventTxInternal(ctx context.Context, q *sqlcgen.Queries, origin Origin, org *organizerSession, workspaceID, calendarID, eventID, davName string, payload Payload, notifyFollow bool) (sqlcgen.CalendarEvent, error) {
 	if !origin.AllowsReadOnlyCalendar() {
 		if err := RequireWritableCalendarTx(ctx, q, workspaceID, calendarID); err != nil {
 			return sqlcgen.CalendarEvent{}, err
@@ -350,9 +354,11 @@ func (s *Service) insertEventTxWithSession(ctx context.Context, q *sqlcgen.Queri
 	if err := s.RecordEventUpsertTx(ctx, q, row); err != nil {
 		return row, err
 	}
-	if hook := s.getEventFollowHook(); hook != nil {
-		if err := hook.OnCalendarEventUpsertTx(ctx, q, origin, row); err != nil {
-			return row, err
+	if notifyFollow {
+		if hook := s.getEventFollowHook(); hook != nil {
+			if err := hook.OnCalendarEventUpsertTx(ctx, q, origin, row); err != nil {
+				return row, err
+			}
 		}
 	}
 	return row, nil
@@ -370,6 +376,10 @@ func (s *Service) ReplaceEventTx(ctx context.Context, q *sqlcgen.Queries, origin
 }
 
 func (s *Service) replaceEventTxWithSession(ctx context.Context, q *sqlcgen.Queries, origin Origin, org *organizerSession, current sqlcgen.CalendarEvent, calendarID string, payload Payload) (sqlcgen.CalendarEvent, error) {
+	return s.replaceEventTxInternal(ctx, q, origin, org, current, calendarID, payload, true)
+}
+
+func (s *Service) replaceEventTxInternal(ctx context.Context, q *sqlcgen.Queries, origin Origin, org *organizerSession, current sqlcgen.CalendarEvent, calendarID string, payload Payload, notifyFollow bool) (sqlcgen.CalendarEvent, error) {
 	if !origin.AllowsReadOnlyCalendar() {
 		if err := RequireWritableCalendarTx(ctx, q, current.WorkspaceID, current.CalendarID); err != nil {
 			return sqlcgen.CalendarEvent{}, err
@@ -434,9 +444,11 @@ func (s *Service) replaceEventTxWithSession(ctx context.Context, q *sqlcgen.Quer
 	if err := s.RecordEventUpsertTx(ctx, q, row); err != nil {
 		return row, err
 	}
-	if hook := s.getEventFollowHook(); hook != nil {
-		if err := hook.OnCalendarEventUpsertTx(ctx, q, origin, row); err != nil {
-			return row, err
+	if notifyFollow {
+		if hook := s.getEventFollowHook(); hook != nil {
+			if err := hook.OnCalendarEventUpsertTx(ctx, q, origin, row); err != nil {
+				return row, err
+			}
 		}
 	}
 	return row, nil
@@ -529,10 +541,20 @@ func (s *Service) changeEventTx(ctx context.Context, q *sqlcgen.Queries, origin 
 		if err != nil {
 			return row, FieldsError(err)
 		}
-		if _, err := s.replaceEventTxWithSession(ctx, q, origin, org, row, row.CalendarID, *past); err != nil {
+		pastRow, err := s.replaceEventTxInternal(ctx, q, origin, org, row, row.CalendarID, *past, false)
+		if err != nil {
 			return row, err
 		}
-		return s.insertEventTxWithSession(ctx, q, origin, org, row.WorkspaceID, calendarID, newID, "", next)
+		futureRow, err := s.insertEventTxInternal(ctx, q, origin, org, row.WorkspaceID, calendarID, newID, "", next, false)
+		if err != nil {
+			return row, err
+		}
+		if hook := s.getEventFollowHook(); hook != nil {
+			if err := hook.OnCalendarEventSplitTx(ctx, q, origin, pastRow, futureRow); err != nil {
+				return futureRow, err
+			}
+		}
+		return futureRow, nil
 	default:
 		if fields == nil {
 			return row, s.deleteEventTxWithSession(ctx, q, origin, org, row, followAction)
