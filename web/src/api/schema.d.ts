@@ -2502,6 +2502,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/mail/messages/{id}/bimi-logo": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get a mail message's verified BIMI brand logo
+         * @description Serves the sender's VMC/CMC-verified BIMI SVG Tiny P/S brand logo from Outpost's own origin with a strict sandboxing Content-Security-Policy. Re-verifies Workspace ownership, the message's stored trusted DMARC pass, and the Workspace's remote-image allowlist on every request, even when the domain logo is cached. This route evaluates the message directly; list views call lookupMailSenderPhotos so Outpost Contact photos take precedence over BIMI. Returns 404 when the message does not exist, did not pass trusted DMARC, its sender is not allowed to load remote images, or no valid certificate-backed BIMI logo exists.
+         */
+        get: operations["getMailMessageBIMILogo"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/mail/messages/{id}/draft": {
         parameters: {
             query?: never;
@@ -2979,7 +2999,10 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Look up avatar photos for a batch of email senders in the authenticated Workspace */
+        /**
+         * Look up avatar photos and verified BIMI logos for a batch of email senders in the authenticated Workspace
+         * @description Resolves Outpost Contact photos for addresses, and verified BIMI brand logos for message_ids whose sender has no Contact photo. A message qualifies for BIMI only when its stored trusted Authentication-Results passed DMARC, its sender is on the Workspace's remote-image allowlist, and the brand logo matches a valid VMC or CMC certificate.
+         */
         post: operations["lookupMailSenderPhotos"];
         delete?: never;
         options?: never;
@@ -6354,12 +6377,14 @@ export interface components {
             user?: components["schemas"]["UserProfileResponse"];
         };
         LookupSenderPhotosBody: {
-            /** @description Resolved sender photos for the requested addresses. Unmatched addresses are omitted. */
+            /** @description Resolved sender photos for the requested addresses and messages. Contact photos always take precedence over BIMI; unmatched entries are omitted. */
             items: components["schemas"]["SenderPhoto"][];
         };
         LookupSenderPhotosInputBody: {
             /** @description Sender email addresses to look up in the caller's Workspace Contacts. */
             addresses?: string[] | null;
+            /** @description Optional Mail Message identifiers (msg_...) to evaluate for verified BIMI brand logos when no Outpost Contact photo matches. */
+            message_ids?: string[] | null;
         };
         MailAccountPOP3: {
             /** @description True when deleting a message for good in Outpost (emptying Trash or Spam) also deletes it from the server. Off by default. */
@@ -25544,6 +25569,82 @@ export interface operations {
             };
             /** @description Too Many Requests */
             429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    getMailMessageBIMILogo: {
+        parameters: {
+            query?: {
+                /** @description Optional cache-busting logo fingerprint. */
+                v?: string;
+            };
+            header?: never;
+            path: {
+                /** @description Mail Message identifier (msg_...). */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The verified BIMI SVG brand logo. */
+            200: {
+                headers: {
+                    /** @description private, no-store. */
+                    "Cache-Control"?: string;
+                    /** @description inline. */
+                    "Content-Disposition"?: string;
+                    /** @description Size of the SVG logo in bytes. */
+                    "Content-Length"?: number;
+                    /** @description default-src 'none'; sandbox. */
+                    "Content-Security-Policy"?: string;
+                    /** @description same-origin. */
+                    "Cross-Origin-Resource-Policy"?: string;
+                    /** @description no-referrer. */
+                    "Referrer-Policy"?: string;
+                    /** @description nosniff. */
+                    "X-Content-Type-Options"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "image/svg+xml": string;
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not Found */
+            404: {
                 headers: {
                     [name: string]: unknown;
                 };
