@@ -3,7 +3,6 @@ package tasks
 import (
 	"cmp"
 	"context"
-	"database/sql"
 	"encoding/json"
 	"fmt"
 	"slices"
@@ -401,7 +400,7 @@ func (s *Service) ListSharedTags(ctx context.Context, workspaceID string, params
 
 	type rankedTag struct {
 		tag  SharedTag
-		rank int // 0 = prefix match, 1 = nested-segment prefix match
+		rank int // 0 = exact match, 1 = prefix match, 2 = nested-segment prefix match
 	}
 	candidates := make([]rankedTag, 0, len(merged))
 	for _, entry := range merged {
@@ -409,10 +408,13 @@ func (s *Service) ListSharedTags(ctx context.Context, workspaceID string, params
 			candidates = append(candidates, rankedTag{tag: *entry, rank: 0})
 			continue
 		}
-		if strings.HasPrefix(entry.Path, prefix) {
+		switch {
+		case entry.Path == prefix:
 			candidates = append(candidates, rankedTag{tag: *entry, rank: 0})
-		} else if strings.Contains(entry.Path, "/"+prefix) {
+		case strings.HasPrefix(entry.Path, prefix):
 			candidates = append(candidates, rankedTag{tag: *entry, rank: 1})
+		case strings.Contains(entry.Path, "/"+prefix):
+			candidates = append(candidates, rankedTag{tag: *entry, rank: 2})
 		}
 	}
 
@@ -497,6 +499,3 @@ func (s *Service) listTaskIDsByTagPathsTx(ctx context.Context, q *sqlcgen.Querie
 	}
 	return out, nil
 }
-
-// ensureSQLNull is unused; keep sql import active if needed.
-var _ = sql.ErrNoRows

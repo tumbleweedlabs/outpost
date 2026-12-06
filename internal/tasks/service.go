@@ -911,29 +911,29 @@ func (s *Service) CreateTaskTx(ctx context.Context, q *sqlcgen.Queries, workspac
 	}
 
 	row, err := q.InsertTask(ctx, sqlcgen.InsertTaskParams{
-		ID:                 taskID,
-		WorkspaceID:        workspaceID,
-		TaskNumber:         taskNumber,
-		ParentID:           parentID,
-		ColumnID:           targetCol.ID,
-		Position:           pos,
-		Title:              title,
-		Description:        params.Description,
-		Priority:           priority,
-		DueDate:            dueDate,
-		DueTime:            dueTime,
-		ScheduledDueDate:   dueDate,
-		ScheduledDueTime:   dueTime,
-		StartDate:          startDate,
+		ID:                   taskID,
+		WorkspaceID:          workspaceID,
+		TaskNumber:           taskNumber,
+		ParentID:             parentID,
+		ColumnID:             targetCol.ID,
+		Position:             pos,
+		Title:                title,
+		Description:          params.Description,
+		Priority:             priority,
+		DueDate:              dueDate,
+		DueTime:              dueTime,
+		ScheduledDueDate:     dueDate,
+		ScheduledDueTime:     dueTime,
+		StartDate:            startDate,
 		RecurrenceFreq:       recFreq,
 		RecurrenceInterval:   recInterval,
 		RecurrenceWeekdays:   recWeekdays,
 		ShowDaysBeforeDue:    showDays,
 		RecurrenceAnchorDate: recAnchor,
 		ReminderKind:         "none",
-		CompletedAt:        completedAt,
-		CreatedAt:          nowStr,
-		UpdatedAt:          nowStr,
+		CompletedAt:          completedAt,
+		CreatedAt:            nowStr,
+		UpdatedAt:            nowStr,
 	})
 	if err != nil {
 		return TaskResource{}, fmt.Errorf("tasks: insert task: %w", err)
@@ -956,7 +956,9 @@ func (s *Service) CreateTaskTx(ctx context.Context, q *sqlcgen.Queries, workspac
 		return TaskResource{}, err
 	}
 	if len(normalizedTags) > 0 {
-		res.Tags = normalizedTags
+		if err := s.attachTaskTagsTx(ctx, q, workspaceID, &res); err != nil {
+			return TaskResource{}, err
+		}
 	}
 	if len(preparedLinks) > 0 {
 		if err := s.attachTaskLinksTx(ctx, q, workspaceID, &res); err != nil {

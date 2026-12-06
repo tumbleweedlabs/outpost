@@ -201,6 +201,21 @@ func TestSharedTagsMergeRankingAndLimit(t *testing.T) {
 	if len(restoredTagRes.Items) != 1 || restoredTagRes.Items[0].TaskCount != 1 {
 		t.Fatalf("restored task tag missing from GET /api/v1/tags: %+v", restoredTagRes.Items)
 	}
+
+	// 8. Exact match ranks strictly ahead of higher-count longer prefixes and nested matches.
+	createTaskHTTP(t, f, f.aliceCookie, map[string]any{"title": "Workshop 1", "tags": []string{"workshop"}})
+	createTaskHTTP(t, f, f.aliceCookie, map[string]any{"title": "Workshop 2", "tags": []string{"workshop"}})
+	createTaskHTTP(t, f, f.aliceCookie, map[string]any{"title": "Work 1", "tags": []string{"work"}})
+	createTaskHTTP(t, f, f.aliceCookie, map[string]any{"title": "Nested work", "tags": []string{"team/workspace"}})
+	workRes := listSharedTagsHTTP(t, f, f.aliceCookie, nil, url.Values{"prefix": {"work"}})
+	gotWorkPaths := make([]string, len(workRes.Items))
+	for i, item := range workRes.Items {
+		gotWorkPaths[i] = item.Path
+	}
+	wantWorkPaths := []string{"work", "workshop", "team/workspace"}
+	if !slices.Equal(gotWorkPaths, wantWorkPaths) {
+		t.Fatalf("prefix=work order = %v, want %v (items: %+v)", gotWorkPaths, wantWorkPaths, workRes.Items)
+	}
 	_ = t1
 }
 

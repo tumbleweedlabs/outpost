@@ -5,6 +5,7 @@ import {
   normalizeTag,
   parseQuickAddInput,
   removeQuickAddChip,
+  removeQuickAddChips,
 } from './quick-add-parser';
 
 // Reference date: Sunday, 2026-12-06
@@ -158,6 +159,30 @@ describe('parseQuickAddInput', () => {
       dueDate: undefined,
       dueTime: undefined,
     });
+    // Short weekday abbreviations inside ordinary prose must not become due dates.
+    expect(parseQuickAddInput('Buy sun cream', { today: TODAY })).toMatchObject({
+      title: 'Buy sun cream',
+      dueDate: undefined,
+    });
+    expect(parseQuickAddInput('We sat on the porch', { today: TODAY })).toMatchObject({
+      title: 'We sat on the porch',
+      dueDate: undefined,
+    });
+    // Trailing short weekdays, short weekdays with tags, with explicit times, or with this/next still parse.
+    expect(parseQuickAddInput('Buy milk fri #home', { today: TODAY })).toMatchObject({
+      title: 'Buy milk',
+      tags: ['home'],
+      dueDate: '2026-12-11',
+    });
+    expect(parseQuickAddInput('Call mom fri 5pm about trip', { today: TODAY })).toMatchObject({
+      title: 'Call mom about trip',
+      dueDate: '2026-12-11',
+      dueTime: '17:00',
+    });
+    expect(parseQuickAddInput('Meet next mon about budget', { today: TODAY })).toMatchObject({
+      title: 'Meet about budget',
+      dueDate: '2026-12-07',
+    });
   });
 
   it('rejects token-only input cleanly without creating an untitled task', () => {
@@ -188,13 +213,19 @@ describe('parseQuickAddInput', () => {
     expect(res.chips.map((c) => c.kind)).toEqual(['link', 'contact', 'tag', 'due']);
   });
 
-  it('removes a single parsed chip cleanly from the raw input', () => {
+  it('removes single and duplicate parsed chips cleanly even with leading/double whitespace', () => {
     const raw = 'Call plumber #home tomorrow 5pm';
     const parsed = parseQuickAddInput(raw, { today: TODAY });
     const tagChip = parsed.chips.find((c) => c.kind === 'tag')!;
     expect(removeQuickAddChip(raw, tagChip)).toBe('Call plumber tomorrow 5pm');
     const dueChip = parsed.chips.find((c) => c.kind === 'due')!;
     expect(removeQuickAddChip(raw, dueChip)).toBe('Call plumber #home');
+
+    const dupRaw = '  #work   Ship   sync  #WORK  tomorrow';
+    const dupParsed = parseQuickAddInput(dupRaw, { today: TODAY });
+    const workChips = dupParsed.chips.filter((c) => c.kind === 'tag' && c.tag === 'work');
+    expect(workChips).toHaveLength(2);
+    expect(removeQuickAddChips(dupRaw, workChips)).toBe('Ship sync tomorrow');
   });
 });
 

@@ -61,6 +61,7 @@ export function TaskTagEditor({
   const [query, setQuery] = useState('');
   const [open, setOpen] = useState(false);
   const [activeIndex, setActiveIndex] = useState(0);
+  const [userNavigated, setUserNavigated] = useState(false);
   const [invalidHint, setInvalidHint] = useState<string | null>(null);
 
   const normalizedQuery = query.trim().replace(/^#/, '');
@@ -77,7 +78,8 @@ export function TaskTagEditor({
 
   useEffect(() => {
     setActiveIndex(0);
-  }, [query, options.length]);
+    setUserNavigated(false);
+  }, [query, options.length, open]);
 
   const addTag = (raw: string) => {
     const norm = normalizeTag(raw);
@@ -154,16 +156,18 @@ export function TaskTagEditor({
                 if (event.key === 'ArrowDown') {
                   event.preventDefault();
                   event.stopPropagation();
+                  setUserNavigated(true);
                   setActiveIndex((idx) => (idx + 1) % options.length);
                   return;
                 }
                 if (event.key === 'ArrowUp') {
                   event.preventDefault();
                   event.stopPropagation();
+                  setUserNavigated(true);
                   setActiveIndex((idx) => (idx - 1 + options.length) % options.length);
                   return;
                 }
-                if (event.key === 'Enter' && activeOption) {
+                if (event.key === 'Enter' && activeOption && (query.trim().length > 0 || userNavigated)) {
                   event.preventDefault();
                   event.stopPropagation();
                   addTag(activeOption.path);
@@ -179,7 +183,9 @@ export function TaskTagEditor({
               if (event.key === 'Enter') {
                 event.preventDefault();
                 event.stopPropagation();
-                addTag(query);
+                if (query.trim().length > 0) {
+                  addTag(query);
+                }
               } else if (event.key === 'Backspace' && !query && tags.length > 0) {
                 removeTag(tags[tags.length - 1]!);
               }

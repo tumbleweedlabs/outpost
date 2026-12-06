@@ -19,9 +19,9 @@ const (
 	RecurrenceMonthly = "monthly"
 	RecurrenceYearly  = "yearly"
 
-	maxRecurrenceInterval     = 999
-	maxShowDaysBeforeDue      = 365
-	defaultCalendarWeekStart  = "sunday"
+	maxRecurrenceInterval    = 999
+	maxShowDaysBeforeDue     = 365
+	defaultCalendarWeekStart = "sunday"
 )
 
 // TaskRecurrence is the normalized schedule-based repeat rule returned on a TaskResource.
