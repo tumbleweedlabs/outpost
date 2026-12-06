@@ -203,3 +203,9 @@ Both commands read the database without changing it, and run while Outpost is ru
 | `bootstrap.admin_username` | `OUTPOST_BOOTSTRAP_ADMIN_USERNAME` | `string` | `""` | `infra` | Yes | Optional headless first-run Admin username (defaults to email local-part when omitted). |
 | `bootstrap.admin_password` | `OUTPOST_BOOTSTRAP_ADMIN_PASSWORD` | `string` | `""` | `infra` | Yes | Optional headless first-run Admin password (requires bootstrap.admin_email; ignored once initialized). *(Secret)* |
 | `bootstrap.admin_display_name` | `OUTPOST_BOOTSTRAP_ADMIN_DISPLAY_NAME` | `string` | `""` | `infra` | Yes | Optional headless first-run Admin display name. |
+
+## Web_push
+
+| Key | Environment variable | Type | Default | Scope | Restart | Description |
+| --- | --- | --- | --- | --- | --- | --- |
+| `web_push.enabled` | `OUTPOST_WEB_PUSH_ENABLED` | `bool` | `true` | `runtime` | No | Send desktop notifications through browser push services when no Outpost tab is open. Turn off on Instances with no outbound internet or a policy against browser push services. |

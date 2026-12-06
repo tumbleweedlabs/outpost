@@ -1,0 +1,201 @@
+/*
+ * Minimal Outpost Web Push service worker (ADR-0026).
+ * Handles only push and notificationclick: no caching and no offline mode.
+ */
+
+const RESOURCE_ID_PATTERN = /^[a-z]{3}_[0-9a-f-]+$/i;
+
+self.addEventListener('install', () => {
+  self.skipWaiting();
+});
+
+self.addEventListener('activate', (event) => {
+  event.waitUntil(self.clients.claim());
+});
+
+self.addEventListener('push', (event) => {
+  event.waitUntil(handlePush(event));
+});
+
+self.addEventListener('notificationclick', (event) => {
+  event.notification.close();
+  const targetPath = sanitizeAppURL(event.notification.data && event.notification.data.url);
+  event.waitUntil(openOrFocusApp(targetPath));
+});
+
+async function handlePush(event) {
+  let payload = null;
+  if (event.data) {
+    try {
+      payload = event.data.json();
+    } catch {
+      payload = null;
+    }
+  }
+
+  const type = payload && (payload.type === 'mail' || payload.type === 'calendar_reminder')
+    ? payload.type
+    : '';
+  const id = payload && typeof payload.id === 'string' ? payload.id.trim() : '';
+  const occurrence = payload && typeof payload.occurrence === 'string' ? payload.occurrence.trim() : '';
+
+  const genericTitle = type === 'calendar_reminder' ? 'Calendar reminder' : 'New mail';
+  const genericAppPath = type === 'calendar_reminder' ? '/calendar' : '/mail';
+
+  if (!id || !RESOURCE_ID_PATTERN.test(id)) {
+    await self.registration.showNotification(genericTitle, {
+      body: 'Open Outpost to view.',
+      tag: 'outpost-push-generic',
+      data: { url: genericAppPath, type: type || 'mail' },
+    });
+    return;
+  }
+
+  const params = new URLSearchParams();
+  if (type) params.set('type', type);
+  if (occurrence) params.set('occurrence', occurrence);
+  const qs = params.toString();
+  const detailURL = '/api/v1/push/notifications/' + encodeURIComponent(id) + (qs ? '?' + qs : '');
+
+  let response;
+  try {
+    response = await fetch(detailURL, {
+      credentials: 'same-origin',
+      cache: 'no-store',
+    });
+  } catch {
+    await self.registration.showNotification(genericTitle, {
+      body: 'Open Outpost to view.',
+      tag: 'outpost-fallback-' + id,
+      data: { url: genericAppPath, type: type || 'mail' },
+    });
+    return;
+  }
+
+  if (response.status === 401) {
+    await self.registration.showNotification(genericTitle, {
+      body: 'Sign in to view.',
+      tag: 'outpost-auth-' + (type || 'push'),
+      data: { url: '/login', type: type || 'mail', expired: true },
+    });
+    return;
+  }
+
+  if (response.status === 404) {
+    // Message or event was removed, or belongs to a different signed-in account.
+    return;
+  }
+
+  if (!response.ok) {
+    await self.registration.showNotification(genericTitle, {
+      body: 'Open Outpost to view.',
+      tag: 'outpost-fallback-' + id,
+      data: { url: genericAppPath, type: type || 'mail' },
+    });
+    return;
+  }
+
+  let detail;
+  try {
+    detail = await response.json();
+  } catch {
+    await self.registration.showNotification(genericTitle, {
+      body: 'Open Outpost to view.',
+      tag: 'outpost-fallback-' + id,
+      data: { url: genericAppPath, type: type || 'mail' },
+    });
+    return;
+  }
+
+  const windows = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
+  if (windows.some((client) => isFocusedOnTarget(client, detail))) {
+    return;
+  }
+
+  const title = typeof detail.title === 'string' && detail.title.trim() ? detail.title : genericTitle;
+  const body = typeof detail.body === 'string' ? detail.body : '';
+  const tag = typeof detail.tag === 'string' && detail.tag ? detail.tag : 'outpost-push-' + id;
+  const url = sanitizeAppURL(detail.url || genericAppPath);
+
+  await self.registration.showNotification(title, {
+    body,
+    tag,
+    data: {
+      url,
+      type: detail.type || type || 'mail',
+      target_id: detail.target_id || id,
+    },
+  });
+}
+
+function isFocusedOnTarget(client, detail) {
+  if (!client || !client.focused || !client.url) return false;
+  let clientURL;
+  try {
+    clientURL = new URL(client.url);
+  } catch {
+    return false;
+  }
+  if (clientURL.origin !== self.location.origin) return false;
+
+  if (detail.type === 'mail') {
+    if (clientURL.pathname !== '/mail' && !clientURL.pathname.startsWith('/mail/')) {
+      return false;
+    }
+    const openMessage = clientURL.searchParams.get('message');
+    if (!openMessage) return false;
+    return openMessage === detail.target_id || openMessage === detail.id;
+  }
+
+  if (detail.type === 'calendar_reminder') {
+    if (clientURL.pathname !== '/calendar' && !clientURL.pathname.startsWith('/calendar/')) {
+      return false;
+    }
+    const openEvent = clientURL.searchParams.get('event');
+    return Boolean(openEvent && (openEvent === detail.target_id || openEvent === detail.id));
+  }
+
+  return false;
+}
+
+function sanitizeAppURL(raw) {
+  if (typeof raw !== 'string') return '/';
+  const trimmed = raw.trim();
+  if (!trimmed.startsWith('/') || trimmed.startsWith('//')) return '/';
+  return trimmed;
+}
+
+async function openOrFocusApp(targetPath) {
+  const targetURL = new URL(targetPath, self.location.origin).href;
+  const windows = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
+  const sameOrigin = windows.filter((client) => {
+    try {
+      return new URL(client.url).origin === self.location.origin;
+    } catch {
+      return false;
+    }
+  });
+  const chosen = sameOrigin.find((c) => c.focused) || sameOrigin[0];
+  if (chosen) {
+    let targetClient = chosen;
+    if (chosen.url !== targetURL && typeof chosen.navigate === 'function') {
+      try {
+        const navigated = await chosen.navigate(targetURL);
+        if (navigated) targetClient = navigated;
+      } catch {
+        // Ignore navigate failure and still attempt to focus the existing tab.
+      }
+    }
+    if (typeof targetClient.focus === 'function') {
+      try {
+        await targetClient.focus();
+      } catch {
+        // Browsers may reject focus() without a native gesture; tab is already navigated.
+      }
+    }
+    return;
+  }
+  if (typeof self.clients.openWindow === 'function') {
+    await self.clients.openWindow(targetURL);
+  }
+}

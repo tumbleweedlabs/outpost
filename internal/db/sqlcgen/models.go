@@ -1008,6 +1008,18 @@ type OidcSession struct {
 	IDTokenEnvelope    string `json:"id_token_envelope"`
 }
 
+type PushSubscription struct {
+	ID          string         `json:"id"`
+	UserID      string         `json:"user_id"`
+	WorkspaceID string         `json:"workspace_id"`
+	SessionID   string         `json:"session_id"`
+	Endpoint    string         `json:"endpoint"`
+	KeysCipher  string         `json:"keys_cipher"`
+	DeviceLabel string         `json:"device_label"`
+	CreatedAt   string         `json:"created_at"`
+	LastUsedAt  sql.NullString `json:"last_used_at"`
+}
+
 type Session struct {
 	ID                string         `json:"id"`
 	UserID            string         `json:"user_id"`
