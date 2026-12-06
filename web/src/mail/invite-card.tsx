@@ -1,7 +1,9 @@
-import { CalendarCheck, CalendarDays, CalendarX2, MapPin, ShieldAlert, TriangleAlert, User } from 'lucide-react';
+import { CalendarCheck, CalendarDays, CalendarX2, Link2, MapPin, ShieldAlert, TriangleAlert, User } from 'lucide-react';
 import { useId, useMemo } from 'react';
 import type { components } from '../api/schema';
 import { preferredCalendarClock } from '../calendar/dates';
+import { EventUrlText, JoinMeetingButton, LinkedText } from '../calendar/event-links';
+import { findMeetingLink, safeHttpURL } from '../calendar/links';
 import './invite-card.css';
 
 /** What the invite card shows, as the invitation API returns it. */
@@ -92,6 +94,9 @@ export function InviteCard({
   const { method } = invitation;
   const cancelled = method === 'cancel';
   const when = formatInvitationTime(invitation.start, invitation.end, invitation.all_day, zone);
+  const join = cancelled ? undefined : findMeetingLink(invitation);
+  const urlHref = safeHttpURL(invitation.url);
+  const showUrl = Boolean(invitation.url) && (!join || urlHref !== join.href);
   const clashes = invitation.clashes ?? [];
   const changes = invitation.changes ?? [];
   // A new invitation answered by email is saved in a local Calendar first.
@@ -133,7 +138,16 @@ export function InviteCard({
               <MapPin size={14} aria-hidden="true" />
               <span className="sr-only">Where</span>
             </dt>
-            <dd>{invitation.location}</dd>
+            <dd><LinkedText text={invitation.location} /></dd>
+          </>
+        )}
+        {showUrl && invitation.url && (
+          <>
+            <dt>
+              <Link2 size={14} aria-hidden="true" />
+              <span className="sr-only">Link</span>
+            </dt>
+            <dd><EventUrlText value={invitation.url} /></dd>
           </>
         )}
         {invitation.organizer.address && (
@@ -146,6 +160,14 @@ export function InviteCard({
           </>
         )}
       </dl>
+      {join && (
+        <div className="mail-invite-join">
+          <JoinMeetingButton href={join.href} />
+        </div>
+      )}
+      {invitation.description && (
+        <p className="mail-invite-description"><LinkedText text={invitation.description} /></p>
+      )}
       {clashes.length > 0 && (
         <p className="mail-invite-clash">
           <TriangleAlert size={14} aria-hidden="true" />

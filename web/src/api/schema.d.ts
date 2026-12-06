@@ -4947,6 +4947,8 @@ export interface components {
             /** @enum {string} */
             availability: "busy" | "free";
             calendar_id: string;
+            /** @description HTTP or HTTPS meeting URL from CONFERENCE or X-GOOGLE-CONFERENCE. */
+            conference_url?: string;
             description?: string;
             editable_start: boolean;
             /** @description Exclusive end as an all-day date, floating wall time, or RFC3339 UTC instant. For a timed event without a duration, equals start. */
@@ -5511,6 +5513,8 @@ export interface components {
             attendees: string[] | null;
             /** @enum {string} */
             availability: "busy" | "free";
+            /** @description HTTP or HTTPS meeting URL from CONFERENCE or X-GOOGLE-CONFERENCE. */
+            conference_url?: string;
             description?: string;
             end_timezone?: string;
             location?: string;
@@ -6486,6 +6490,9 @@ export interface components {
             /** @description For an update: what differs from the saved copy (remote is this message, local the saved copy). */
             changes: components["schemas"]["FieldChange"][] | null;
             clashes: components["schemas"]["MailInvitationClash"][] | null;
+            /** @description HTTP or HTTPS meeting URL from CONFERENCE or X-GOOGLE-CONFERENCE. */
+            conference_url?: string;
+            description?: string;
             end: string;
             location?: string;
             /** @enum {string} */
@@ -6514,6 +6521,7 @@ export interface components {
             /** @description The message comes from the organizer (or, for a reply, from the attendee who answered). */
             trusted: boolean;
             uid: string;
+            url?: string;
         };
         MailInvitationClash: {
             all_day: boolean;
