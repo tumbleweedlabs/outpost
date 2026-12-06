@@ -1,6 +1,7 @@
 import { Link } from '@tanstack/react-router';
 import { ChevronRight, Folder } from 'lucide-react';
-import { useEffect, useId, useMemo, useState, type DragEvent } from 'react';
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type DragEvent } from 'react';
+import { ContextMenu, type ContextMenuEntry } from '../components/ui/context-menu';
 import { Tip } from '../components/ui/icon-button';
 import type { DropTarget } from './entries';
 import { isIndexing, useListing, type Item } from './listing';
@@ -22,6 +23,8 @@ interface TreeContext {
   startDrag: (event: DragEvent, item: Item) => void;
   endDrag: () => void;
   toggle: (id: string, expanded: boolean) => void;
+  clearOpen: (id: string) => void;
+  folders: Map<string, Item>;
 }
 
 /**
@@ -38,6 +41,8 @@ export function DriveFolderTree({
   startDrag,
   endDrag,
   readOnly,
+  folderActions,
+  compact = false,
 }: {
   userID: string;
   activeFolderID?: string;
@@ -47,23 +52,36 @@ export function DriveFolderTree({
   startDrag: (event: DragEvent, item: Item) => void;
   endDrag: () => void;
   readOnly: boolean;
+  folderActions?: readonly ContextMenuEntry<Item>[];
+  compact?: boolean;
 }) {
   const [sectionOpen, setSectionOpen] = useState(true);
   const [open, setOpen] = useState<Record<string, boolean>>({});
+  const foldersRef = useRef(new Map<string, Item>());
   const treeID = useId();
   const ancestorKey = activeAncestors.join('/');
   const ancestorSet = useMemo(() => new Set(activeAncestors), [ancestorKey]);
 
+  const clearOpen = useCallback((id: string) => {
+    setOpen((current) => {
+      if (!(id in current)) return current;
+      const next = { ...current };
+      delete next[id];
+      return next;
+    });
+  }, []);
+
   // Navigating into a nested folder reveals it in the tree even if an ancestor
-  // was previously collapsed by hand.
+  // was previously collapsed by hand, and keeps those ancestors expanded if the
+  // user navigates back up so double-clicking an ancestor cleanly collapses it.
   useEffect(() => {
     if (!activeFolderID || !ancestorKey) return;
     setOpen((current) => {
       let changed = false;
       const next = { ...current };
       for (const id of ancestorSet) {
-        if (next[id] === false) {
-          delete next[id];
+        if (next[id] !== true) {
+          next[id] = true;
           changed = true;
         }
       }
@@ -92,9 +110,11 @@ export function DriveFolderTree({
     startDrag,
     endDrag,
     toggle: (id, expanded) => setOpen((current) => ({ ...current, [id]: expanded })),
+    clearOpen,
+    folders: foldersRef.current,
   };
 
-  return (
+  const treeNav = (
     <nav className="drive-folder-tree" aria-label="My files" data-testid="drive-folder-tree">
       <div className="drive-tree-section-head" {...(readOnly ? undefined : dropTarget(undefined, [], 'tree'))}>
         <button
@@ -141,6 +161,36 @@ export function DriveFolderTree({
       )}
     </nav>
   );
+
+  if (!folderActions) return treeNav;
+
+  return (
+    <ContextMenu<Item>
+      triggerClassName="drive-folder-tree-context"
+      actions={folderActions}
+      label={(state) => (state ? `Actions for ${state.target.name}` : 'Drive folder actions')}
+      markTarget
+      suppressTouch={compact}
+      ignoreTouchEvents
+      focusSelector=".drive-tree-folder"
+      finalFocus={(state) => {
+        if (document.querySelector('dialog[open], [role="dialog"]')) return false;
+        const link = state?.element.querySelector<HTMLElement>('.drive-tree-folder');
+        return link?.isConnected ? link : true;
+      }}
+      resolveTarget={(event) => {
+        const target = event.target;
+        const el = target instanceof Element ? target : target instanceof Node ? target.parentElement : null;
+        const row = el?.closest<HTMLElement>('.drive-tree-row[data-folder-id]') ?? null;
+        const id = row?.dataset.folderId;
+        if (!row || !id) return null;
+        const folder = foldersRef.current.get(id);
+        return folder ? { id, element: row, target: folder } : null;
+      }}
+    >
+      {treeNav}
+    </ContextMenu>
+  );
 }
 
 function DriveFolderBranch({
@@ -152,9 +202,26 @@ function DriveFolderBranch({
   ancestors: readonly string[];
   ctx: TreeContext;
 }) {
+  useLayoutEffect(() => {
+    const map = ctx.folders;
+    map.set(folder.id, folder);
+    return () => {
+      if (map.get(folder.id) === folder) map.delete(folder.id);
+    };
+  }, [ctx.folders, folder]);
+
   const isCurrent = ctx.activeFolderID === folder.id;
   const isAncestor = ctx.activeAncestors.has(folder.id);
-  const expanded = ctx.open[folder.id] ?? isAncestor;
+  const hasSubfolders = folder.has_subfolders ?? folder.item_count !== 0;
+  const openState = ctx.open[folder.id];
+  const expanded = hasSubfolders && (openState ?? isAncestor);
+
+  useEffect(() => {
+    if (folder.has_subfolders === false && openState !== undefined) {
+      ctx.clearOpen(folder.id);
+    }
+  }, [folder.has_subfolders, folder.id, openState, ctx.clearOpen]);
+
   const query = useListing(
     ctx.userID,
     folder.id,
@@ -164,8 +231,8 @@ function DriveFolderBranch({
   );
   const children = query.data?.pages.flatMap((page) => page.items ?? []) ?? [];
   const childAncestors = useMemo(() => [...ancestors, folder.id], [ancestors, folder.id]);
-  const knownEmpty = folder.item_count === 0;
   const loadedEmpty = expanded && query.isSuccess && children.length === 0 && !query.hasNextPage;
+  const canExpand = hasSubfolders && !loadedEmpty;
   const canDrop = !ctx.readOnly;
   const rowDropProps = !canDrop
     ? {}
@@ -186,21 +253,20 @@ function DriveFolderBranch({
         onDragEnd={canDrag ? ctx.endDrag : undefined}
         {...rowDropProps}
       >
-        {knownEmpty && !expanded ? (
-          <span className="drive-tree-spacer" aria-hidden="true" />
-        ) : (
+        {canExpand ? (
           <Tip label={(expanded ? 'Collapse ' : 'Expand ') + folder.name}>
             <button
               type="button"
               className="drive-tree-disclosure"
               aria-expanded={expanded}
               aria-label={(expanded ? 'Collapse ' : 'Expand ') + folder.name}
-              data-empty={loadedEmpty || undefined}
               onClick={() => ctx.toggle(folder.id, !expanded)}
             >
               <ChevronRight size={14} strokeWidth={1.75} aria-hidden="true" />
             </button>
           </Tip>
+        ) : (
+          <span className="drive-tree-spacer" aria-hidden="true" />
         )}
         <Link
           to="/drive"
@@ -210,12 +276,21 @@ function DriveFolderBranch({
           draggable={false}
           title={folder.name}
           activeOptions={{ exact: true, includeSearch: true, explicitUndefined: true }}
+          onDoubleClick={
+            canExpand
+              ? (event) => {
+                  if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+                  event.preventDefault();
+                  ctx.toggle(folder.id, !expanded);
+                }
+              : undefined
+          }
         >
           <Folder size={16} strokeWidth={1.5} aria-hidden="true" />
           <bdi>{folder.name}</bdi>
         </Link>
       </div>
-      {expanded && (
+      {expanded && canExpand && (
         <div className="drive-tree-branch">
           {query.isPending && <p className="drive-tree-status">Loading…</p>}
           {query.isError && !query.data && (

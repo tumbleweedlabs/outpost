@@ -1,12 +1,13 @@
 import { type InfiniteData, useInfiniteQuery, useQueryClient } from '@tanstack/react-query';
-import { ChevronRight, RefreshCw } from 'lucide-react';
+import { ChevronDown, ChevronRight, Download, RefreshCw } from 'lucide-react';
 import { type FormEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ActionError, SelectField } from '../account/controls';
 import { DateTime } from '../account/pagination';
 import { apiClient } from '../api/client';
-import { APIError, requireData } from '../api/result';
+import { APIError, checkResponse, requireData } from '../api/result';
 import type { components } from '../api/schema';
 import { ConfirmDialog } from '../components/ui/confirm-dialog';
+import { Menu, MenuItem, MenuTrigger } from '../components/ui/menu';
 import type { ConnectionStatus } from '../realtime/events';
 import { startAdminEventStream } from './events';
 import { isRecurringJob, jobName } from './job-names';
@@ -152,6 +153,12 @@ function streamStatusLabel(status: ConnectionStatus): string {
   }
 }
 
+function buildFailedJobsExportURL(format: 'json' | 'csv', check = false): string {
+  const params = new URLSearchParams({ format });
+  if (check) params.set('check', 'true');
+  return `/api/v1/admin/jobs/export?${params.toString()}`;
+}
+
 export function AdminJobs({ userID }: { userID: string }) {
   const queryClient = useQueryClient();
   const [stateFilter, setStateFilter] = useState<StateFilter>('failed');
@@ -160,6 +167,8 @@ export function AdminJobs({ userID }: { userID: string }) {
   const [pendingJobs, setPendingJobs] = useState<Record<string, 'retry' | 'cancel' | 'clear'>>({});
   const [clearingAll, setClearingAll] = useState(false);
   const [confirmClearAll, setConfirmClearAll] = useState(false);
+  const [exportingFormat, setExportingFormat] = useState<'json' | 'csv' | null>(null);
+  const exportRequest = useRef<AbortController | null>(null);
   const [reindexApp, setReindexApp] = useState<ReindexApp>('all');
   const listRef = useRef<HTMLElement>(null);
   const [reindexing, setReindexing] = useState(false);
@@ -168,6 +177,8 @@ export function AdminJobs({ userID }: { userID: string }) {
   const [actionError, setActionError] = useState<Error | null>(null);
   const [statusMessage, setStatusMessage] = useState('');
   const lastStatusRef = useRef('');
+
+  useEffect(() => () => exportRequest.current?.abort(), []);
 
   const announceStatus = useCallback((message: string) => {
     let next = message;
@@ -389,6 +400,44 @@ export function AdminJobs({ userID }: { userID: string }) {
     }
   }
 
+  async function exportFailedJobs(format: 'json' | 'csv') {
+    if (exportRequest.current || clearingAll) return;
+    const controller = new AbortController();
+    exportRequest.current = controller;
+    setExportingFormat(format);
+    setActionError(null);
+    try {
+      const response = await fetch(buildFailedJobsExportURL(format, true), {
+        credentials: 'same-origin',
+        signal: controller.signal,
+      });
+      if (!response.ok) {
+        checkResponse({ response, error: await response.json().catch(() => undefined) });
+      }
+      if (response.status !== 204) {
+        await response.body?.cancel();
+        throw new Error('Unexpected export check response');
+      }
+      controller.signal.throwIfAborted();
+
+      // Hand the transfer to the browser so large exports stream straight to disk.
+      const link = document.createElement('a');
+      link.href = buildFailedJobsExportURL(format);
+      link.download = `outpost-failed-jobs.${format}`;
+      link.click();
+      announceStatus(`Started failed jobs export as ${format.toUpperCase()}.`);
+    } catch (error) {
+      if (!controller.signal.aborted) {
+        setActionError(error instanceof APIError ? error : new Error('Could not start the failed jobs export. Try again.'));
+      }
+    } finally {
+      if (exportRequest.current === controller) {
+        exportRequest.current = null;
+        setExportingFormat(null);
+      }
+    }
+  }
+
   async function rebuildSearchIndex(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (reindexing) return;
@@ -553,10 +602,32 @@ export function AdminJobs({ userID }: { userID: string }) {
           </search>
           {totalFailed > 0 && (
             <div className="admin-jobs-bulk-actions">
+              <Menu
+                side="bottom"
+                align="end"
+                label="Export failed jobs"
+                trigger={(
+                  <MenuTrigger
+                    className="secondary-button admin-jobs-export-button"
+                    disabled={exportingFormat !== null || clearingAll}
+                  >
+                    <Download size={14} aria-hidden="true" />
+                    {exportingFormat ? `Exporting ${exportingFormat.toUpperCase()}…` : 'Export failed'}
+                    <ChevronDown size={14} aria-hidden="true" />
+                  </MenuTrigger>
+                )}
+              >
+                <MenuItem className="menu-item" onClick={() => void exportFailedJobs('json')}>
+                  Export as JSON
+                </MenuItem>
+                <MenuItem className="menu-item" onClick={() => void exportFailedJobs('csv')}>
+                  Export as CSV
+                </MenuItem>
+              </Menu>
               <button
                 type="button"
                 className="secondary-button"
-                disabled={clearingAll}
+                disabled={clearingAll || exportingFormat !== null}
                 onClick={() => setConfirmClearAll(true)}
               >
                 {clearingAll ? 'Clearing…' : 'Clear all failed'}

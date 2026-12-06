@@ -6,6 +6,12 @@ SELECT sqlc.embed(drive_items),
         WHERE child.workspace_id = drive_items.workspace_id AND child.parent_id = drive_items.id
         AND child.classification = 'visible' AND child.missing_since = 0
     ) ELSE 0 END AS INTEGER) AS child_count,
+    EXISTS (
+        SELECT 1 FROM drive_items AS child
+        WHERE drive_items.kind = 'folder'
+        AND child.workspace_id = drive_items.workspace_id AND child.parent_id = drive_items.id
+        AND child.sort_key < '1' AND child.classification = 'visible' AND child.missing_since = 0
+    ) AS has_subfolders,
     -- A folder's time is the newest file time anywhere inside it (folders keep
     -- no time of their own, see indexItemTx). Descendants share
     -- the folder's path prefix, so the rel_path index finds them as one range
@@ -62,7 +68,9 @@ WITH candidates AS (
     -- newest time anywhere inside it (see withFolderSummary): the index keeps
     -- no folder size or time of its own. Both groupings run once per listing
     -- rather than once per place a value is used.
-    SELECT child.parent_id, COUNT(*) AS child_count
+    SELECT child.parent_id,
+        COUNT(*) AS child_count,
+        MAX(CASE child.kind WHEN 'folder' THEN 1 ELSE 0 END) AS has_subfolders
     FROM candidates JOIN drive_items AS child
         ON child.workspace_id = sqlc.arg(workspace) AND child.parent_id = candidates.id
     WHERE child.missing_since = 0 AND (child.classification = 'visible' OR
@@ -85,6 +93,7 @@ WITH candidates AS (
 ), summarized AS (
     SELECT i.id, i.kind, i.name, i.sort_key, i.size_bytes, i.modified_ns,
         CAST(CASE i.kind WHEN 'folder' THEN COALESCE(cs.child_count, 0) ELSE 0 END AS INTEGER) AS child_count,
+        CAST(CASE i.kind WHEN 'folder' THEN COALESCE(cs.has_subfolders, 0) ELSE 0 END AS INTEGER) AS has_subfolders,
         CAST(CASE i.kind WHEN 'folder' THEN COALESCE(ni.newest_ns, 0) ELSE 0 END AS INTEGER) AS child_modified_ns
     FROM drive_items AS i JOIN candidates ON candidates.id = i.id
     LEFT JOIN child_summary AS cs ON cs.parent_id = i.id
@@ -97,7 +106,7 @@ WITH candidates AS (
     SELECT s.id, CAST(sqlc.arg(descending) AS INTEGER) AS sort_desc,
         CASE s.kind WHEN 'folder' THEN 0 ELSE 1 END AS folder_rank,
         CAST(substr(s.sort_key, 2) AS TEXT) AS sort_name,
-        s.child_count, s.child_modified_ns,
+        s.child_count, s.has_subfolders, s.child_modified_ns,
         CAST(CASE CAST(sqlc.arg(sort_by) AS TEXT)
             -- A sign digit followed by the lower 63 bits preserves signed integer ordering as text.
             WHEN 'modified' THEN printf('%d%019d',
@@ -116,6 +125,7 @@ WITH candidates AS (
 SELECT sqlc.embed(drive_items), ranked.folder_rank, ranked.sort_value, ranked.sort_name,
     EXISTS (SELECT 1 FROM drive_stars WHERE workspace_id = drive_items.workspace_id AND item_id = drive_items.id) AS starred,
     CAST(ranked.child_count AS INTEGER) AS child_count,
+    CAST(ranked.has_subfolders AS INTEGER) AS has_subfolders,
     CAST(ranked.child_modified_ns AS INTEGER) AS child_modified_ns
 FROM ranked JOIN drive_items ON drive_items.id = ranked.id
 WHERE ranked.folder_rank > CAST(sqlc.arg(after_rank) AS INTEGER)
