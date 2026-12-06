@@ -1,8 +1,10 @@
+import { draggable } from '@atlaskit/pragmatic-drag-and-drop/adapter/element-adapter';
 import { AlignLeft, Check, Repeat } from 'lucide-react';
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { TimeFormat } from '../calendar/dates';
 import type { SelectionItemProps } from '../components/selection';
 import { formatDueDate, formatTaskTime, isTaskEffectivelyDone, type Task, type TaskCardSlots } from './api';
+import type { TaskCardDragData, TaskSubtaskDragData } from './drag';
 
 const MAX_INLINE_OPEN_SUBTASKS = 5;
 
@@ -67,6 +69,12 @@ export function Card({
   selected,
   tabbable,
   pending,
+  draggableEnabled = false,
+  showNestSlot = false,
+  armed = false,
+  dragging = false,
+  dropLine = null,
+  draggingSubtaskID = null,
   selectionProps,
   onSelect,
   onOpen,
@@ -79,15 +87,39 @@ export function Card({
   selected: boolean;
   tabbable: boolean;
   pending?: boolean;
+  draggableEnabled?: boolean;
+  showNestSlot?: boolean;
+  armed?: boolean;
+  dragging?: boolean;
+  dropLine?: 'before' | 'after' | null;
+  draggingSubtaskID?: string | null;
   selectionProps?: SelectionItemProps;
   onSelect?: (id: string) => void;
   onOpen?: (task: Task) => void;
   onToggleDone: (task: Task, nextDone: boolean) => void;
   slots?: TaskCardSlots;
 }) {
+  const cardRef = useRef<HTMLElement | null>(null);
   const done = isTaskEffectivelyDone(task, today);
   const [expanded, setExpanded] = useState(false);
   const [showDone, setShowDone] = useState(false);
+
+  useEffect(() => {
+    const el = cardRef.current;
+    if (!el || !draggableEnabled) return;
+    return draggable({
+      element: el,
+      getInitialData: (): TaskCardDragData => ({
+        kind: 'task-card',
+        taskID: task.id,
+        taskRef: task.ref,
+        title: task.title,
+        columnID: task.column_id,
+        hasRecurrence: Boolean(task.has_recurrence),
+        surface: 'board',
+      }),
+    });
+  }, [draggableEnabled, task.column_id, task.has_recurrence, task.id, task.ref, task.title]);
 
   const subtasks = (task.subtasks ?? []).filter((s) => !s.deleted_at && !s.archived_at);
   const openSubs = subtasks.filter((s) => !s.completed_at);
@@ -101,14 +133,17 @@ export function Card({
   const footerSlot = slots?.footer?.(slotCtx);
 
   return (
-    <div className="task-card-wrap">
+    <div className="task-card-wrap" data-drop-line={dropLine ?? undefined}>
       <article
+        ref={cardRef}
         className="task-card"
         data-task-id={task.id}
         data-task-ref={task.ref}
         data-testid={`task-card-${task.ref}`}
         data-done={done || undefined}
         data-selected={selected ? 'true' : undefined}
+        data-armed={armed ? 'true' : undefined}
+        data-dragging={dragging ? 'true' : undefined}
         tabIndex={tabbable ? 0 : -1}
         {...(selectionProps ?? {
           onClick: () => onSelect?.(task.id),
@@ -168,9 +203,12 @@ export function Card({
                 <SubtaskLine
                   key={subtask.id}
                   task={subtask}
+                  parentID={task.id}
                   today={today}
                   timeFormat={timeFormat}
                   pending={pending}
+                  draggableEnabled={draggableEnabled}
+                  dragging={draggingSubtaskID === subtask.id}
                   onOpen={onOpen}
                   onToggleDone={onToggleDone}
                 />
@@ -192,9 +230,12 @@ export function Card({
                   <SubtaskLine
                     key={subtask.id}
                     task={subtask}
+                    parentID={task.id}
                     today={today}
                     timeFormat={timeFormat}
                     pending={pending}
+                    draggableEnabled={draggableEnabled}
+                    dragging={draggingSubtaskID === subtask.id}
                     onOpen={onOpen}
                     onToggleDone={onToggleDone}
                   />
@@ -214,6 +255,11 @@ export function Card({
               )}
             </ul>
           ))}
+        {showNestSlot && (
+          <div className="task-slot" aria-hidden={!armed} data-testid={`task-nest-slot-${task.ref}`}>
+            <div className="task-slot-inner">Drop to make a subtask</div>
+          </div>
+        )}
         {footerSlot}
       </article>
     </div>
@@ -222,27 +268,53 @@ export function Card({
 
 function SubtaskLine({
   task,
+  parentID,
   today,
   timeFormat,
   pending,
+  draggableEnabled,
+  dragging,
   onOpen,
   onToggleDone,
 }: {
   task: Task;
+  parentID: string;
   today: string;
   timeFormat: TimeFormat;
   pending?: boolean;
+  draggableEnabled: boolean;
+  dragging: boolean;
   onOpen?: (task: Task) => void;
   onToggleDone: (task: Task, nextDone: boolean) => void;
 }) {
+  const rowRef = useRef<HTMLLIElement | null>(null);
   const done = Boolean(task.completed_at);
+
+  useEffect(() => {
+    const el = rowRef.current;
+    if (!el || !draggableEnabled) return;
+    return draggable({
+      element: el,
+      getInitialData: (): TaskSubtaskDragData => ({
+        kind: 'task-subtask',
+        taskID: task.id,
+        taskRef: task.ref,
+        title: task.title,
+        parentID: task.parent_id ?? parentID,
+        columnID: task.column_id,
+      }),
+    });
+  }, [draggableEnabled, parentID, task.column_id, task.id, task.parent_id, task.ref, task.title]);
+
   return (
     <li
+      ref={rowRef}
       className="task-subtask"
       data-subtask-id={task.id}
       data-subtask-ref={task.ref}
       data-testid={`task-subtask-${task.ref}`}
       data-done={done || undefined}
+      data-dragging={dragging ? 'true' : undefined}
     >
       <TaskCheck task={task} size="sm" disabled={pending} onToggle={onToggleDone} />
       <span className="task-subtask-title" onDoubleClick={() => onOpen?.(task)}>
