@@ -18,8 +18,7 @@ import { useSelectionController } from '../components/selection';
 import { ContextMenu, ContextMenuActionList } from '../components/ui/context-menu';
 import { useMailAccounts } from '../settings/mail';
 import { AccountReconnectHint } from './account-reconnect-hint';
-import { openDraft, setComposeAccount, useCompose, type ReplyKind } from './compose/store';
-import { cannotSendReason } from './identities';
+import { openDraft, useCompose, type ReplyKind } from './compose/store';
 import { PillarBar, PillarBarLead, PillarLayout } from '../shell/pillar-frame';
 import { SidebarSettingsLink } from '../components/ui/sidebar-settings-link';
 import { pillars } from '../shell/pillars';
@@ -95,7 +94,11 @@ import { InlineReply, MessageReplyButtons, openReply, ReplyShortcuts, type Reply
 import {
   allInboxesUnread as countAllInboxesUnread,
   defaultMailSelection,
+  getSavedMailView,
+  getSessionMailSelection,
   MailUnifiedNav,
+  rememberMailView,
+  setSessionMailSelection,
   unifiedViewLabel,
   type MailSelection,
 } from './unified-nav';
@@ -227,25 +230,6 @@ function messageRow(m: MailMessageSummary): ListRow {
   };
 }
 
-interface SavedMailView {
-  selection: MailSelection | null;
-  selectedMessageID: string | null;
-  outboxOpen: boolean;
-}
-
-// Preserves the active folder/view and open message per browser history entry so
-// navigating to Mail settings and hitting Back returns to the exact same view.
-const savedMailViews = new Map<string, SavedMailView>();
-
-function rememberMailView(key: string, view: SavedMailView) {
-  savedMailViews.delete(key);
-  savedMailViews.set(key, view);
-  if (savedMailViews.size > 20) {
-    const oldest = savedMailViews.keys().next().value;
-    if (oldest !== undefined) savedMailViews.delete(oldest);
-  }
-}
-
 export function MailPage({
   userID,
   query: filter,
@@ -264,12 +248,16 @@ export function MailPage({
   const location = useLocation();
   const historyKey = location.state.__TSR_key ?? location.state.key ?? 'default';
   const viewCacheKey = `${userID}:${historyKey}`;
-  const restored = savedMailViews.get(viewCacheKey);
+  const restored = getSavedMailView(viewCacheKey);
 
   // Below 768px Mail shows one screen at a time: mailboxes, list, message.
   const phone = useStackedViewport();
-  // null until the User picks a view, so Mail opens on the default one.
-  const [pickedSelection, setSelection] = useState<MailSelection | null>(() => restored?.selection ?? null);
+  // null until the User picks a view in this session, so fresh arrivals open
+  // on the configured startup inbox while returning within the session keeps
+  // what the User picked.
+  const [pickedSelection, setSelection] = useState<MailSelection | null>(
+    () => (restored !== undefined ? restored.selection : getSessionMailSelection(userID)),
+  );
   const [selectedMessageID, setSelectedMessageID] = useState<string | null>(() => restored?.selectedMessageID ?? null);
   // A message opened from search or a link stays open when it leaves the
   // results, as when reading it takes it out of is:unread.
@@ -303,11 +291,19 @@ export function MailPage({
   // preference so the list doesn't load twice.
   const prefsSettled = prefsQuery.isSuccess || prefsQuery.isError;
   const foldersSettled = foldersQuery.isSuccess || foldersQuery.isError;
-  const selection = pickedSelection ?? defaultMailSelection(accounts, folders);
+  const startupAccountID = prefsQuery.data?.mail_startup_account_id ?? '';
+  const validPickedSelection =
+    pickedSelection &&
+    pickedSelection.kind === 'folder' &&
+    foldersSettled &&
+    !folders.some((f) => f.id === pickedSelection.id)
+      ? null
+      : pickedSelection;
+  const selection = validPickedSelection ?? defaultMailSelection(accounts, folders, startupAccountID);
   // The default view can change by itself, as when a single account's Inbox
   // appears after its first sync. Keep what the User is reading open across
   // that switch, so the reader and a reply being written there stay put.
-  const defaultViewKey = pickedSelection ? null : selection.kind === 'scheduled' ? 'scheduled' : `${selection.kind}:${selection.id}`;
+  const defaultViewKey = validPickedSelection ? null : selection.kind === 'scheduled' ? 'scheduled' : `${selection.kind}:${selection.id}`;
   const [shownDefaultView, setShownDefaultView] = useState(defaultViewKey);
   if (defaultViewKey !== shownDefaultView) {
     setShownDefaultView(defaultViewKey);
@@ -502,11 +498,11 @@ export function MailPage({
           ? selection.id
           : undefined;
   const actions = useMemo(() => availableActions(actionScopeRole), [actionScopeRole]);
-  const selectionViewKey = pickedSelection === null
+  const selectionViewKey = validPickedSelection === null
     ? 'default'
-    : pickedSelection.kind === 'scheduled'
+    : validPickedSelection.kind === 'scheduled'
       ? 'scheduled'
-      : `${pickedSelection.kind}:${pickedSelection.id}`;
+      : `${validPickedSelection.kind}:${validPickedSelection.id}`;
   const selectionScopeKey = search.active
     ? `search:${filtersOnList ? `${selectionViewKey}:` : ''}${filter.trim()}`
     : selection.kind === 'scheduled'
@@ -1104,6 +1100,7 @@ export function MailPage({
   function selectView(next: MailSelection) {
     leavePhoneScreen('mailboxes');
     setOutboxOpen(false);
+    setSessionMailSelection(userID, next);
     setSelection(next);
     setSelectedMessageID(null);
     setSelectionSeq((n) => n + 1);
@@ -1150,16 +1147,6 @@ export function MailPage({
       }
     }
   }
-
-  // A new message starts from the account whose folder is open. A view across
-  // accounts (All Inboxes) starts from the primary account (ADR-0015).
-  const viewedAccount = accountsByID.get(
-    (selection.kind === 'folder' ? folders.find(({ id }) => id === selection.id)?.account_id : undefined) ?? '');
-  const composeAccountID = viewedAccount && cannotSendReason(viewedAccount) === '' ? viewedAccount.id : '';
-  useEffect(() => {
-    setComposeAccount(composeAccountID);
-    return () => setComposeAccount('');
-  }, [composeAccountID]);
 
   const showMultipleAccounts = accounts.length > 1;
   const allInboxesAccountCount = useMemo(

@@ -9432,6 +9432,11 @@
             ],
             "type": "string"
           },
+          "mail_startup_account_id": {
+            "description": "Mail Account ID for startup inbox and default From address. An empty string restores All Inboxes.",
+            "maxLength": 64,
+            "type": "string"
+          },
           "mail_tab_title_count": {
             "type": "boolean"
           },
@@ -9623,6 +9628,10 @@
               "immediate",
               "manual"
             ],
+            "type": "string"
+          },
+          "mail_startup_account_id": {
+            "description": "Mail Account ID whose Inbox opens on fresh arrival in Email, and whose default identity is used for new messages. Empty means All Inboxes.",
             "type": "string"
           },
           "mail_tab_title_count": {

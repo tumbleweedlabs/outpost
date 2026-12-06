@@ -34,12 +34,69 @@ export type MailSelection =
   | { kind: 'scheduled' }
   | { kind: 'folder'; id: string };
 
+export interface SavedMailView {
+  selection: MailSelection | null;
+  selectedMessageID: string | null;
+  outboxOpen: boolean;
+}
+
+// Preserves the active folder/view and open message per browser history entry so
+// navigating to Mail settings and hitting Back returns to the exact same view.
+const savedMailViews = new Map<string, SavedMailView>();
+// Preserves a view the User explicitly picked during this SPA session so
+// returning to Mail from another pillar (e.g. Mail -> Drive -> Mail) comes back
+// to that view, while fresh arrivals use the configured startup inbox.
+const sessionMailSelections = new Map<string, MailSelection>();
+
+export function getSavedMailView(key: string): SavedMailView | undefined {
+  return savedMailViews.get(key);
+}
+
+export function rememberMailView(key: string, view: SavedMailView) {
+  savedMailViews.delete(key);
+  savedMailViews.set(key, view);
+  if (savedMailViews.size > 20) {
+    const oldest = savedMailViews.keys().next().value;
+    if (oldest !== undefined) savedMailViews.delete(oldest);
+  }
+}
+
+export function getSessionMailSelection(userID: string): MailSelection | null {
+  return sessionMailSelections.get(userID) ?? null;
+}
+
+export function setSessionMailSelection(userID: string, selection: MailSelection) {
+  sessionMailSelections.set(userID, selection);
+}
+
+export function clearMailSessionViews(userID: string) {
+  sessionMailSelections.delete(userID);
+  const prefix = `${userID}:`;
+  for (const key of savedMailViews.keys()) {
+    if (key.startsWith(prefix)) savedMailViews.delete(key);
+  }
+}
+
 /**
- * Where Mail opens before the User picks anything: All Inboxes when two or
- * more accounts are connected, otherwise the one account's Inbox (All Inboxes
- * until its folders have synced).
+ * Where Mail opens before the User picks anything: the configured startup
+ * account's Inbox when set and available, otherwise All Inboxes when two or
+ * more accounts are connected, or the sole account's Inbox (All Inboxes until
+ * its folders have synced). Falls back quietly to All Inboxes if a saved
+ * startup account was removed or has no Inbox folder.
  */
-export function defaultMailSelection(accounts: MailAccount[], folders: MailFolder[]): MailSelection {
+export function defaultMailSelection(
+  accounts: MailAccount[],
+  folders: MailFolder[],
+  startupAccountID = '',
+): MailSelection {
+  if (startupAccountID) {
+    const configured = accounts.find((a) => a.id === startupAccountID);
+    if (configured) {
+      const inbox = folders.find((f) => f.account_id === configured.id && f.role === 'inbox');
+      if (inbox) return { kind: 'folder', id: inbox.id };
+    }
+    return { kind: 'unified', id: 'all_inboxes' };
+  }
   const only = accounts.length === 1 ? accounts[0] : undefined;
   if (only) {
     const inbox = folders.find((f) => f.account_id === only.id && f.role === 'inbox');
