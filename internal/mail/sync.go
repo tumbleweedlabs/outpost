@@ -492,6 +492,7 @@ type stagedMessage struct {
 	bodyFetched     bool
 	release         func() // lets eviction see the blob once committed
 	parsed          ParsedMIME
+	auth            TrustedAuthResult
 	flags           []string
 	isRead          bool
 	isFlagged       bool
@@ -593,7 +594,8 @@ func (s *Service) syncAccountMailbox(
 
 		_ = conn.SetDeadline(time.Now().Add(defaultIMAPBatchTimeout))
 		cutoff := localCopyCutoff(acct.LocalCopyWindow, s.clock.Now().UTC())
-		staged, err := s.fetchMessageBatch(client, bs, acct.WorkspaceID, uidValidity, batchUIDs, cutoff)
+		authserv := AuthservMatcherForAccount(acct.Provider, acct.ImapHost)
+		staged, err := s.fetchMessageBatch(client, bs, acct.WorkspaceID, uidValidity, batchUIDs, cutoff, authserv)
 		if err != nil {
 			return res, err
 		}
@@ -710,6 +712,7 @@ func (s *Service) fetchMessageBatch(
 	uidValidity int64,
 	uids []imap.UID,
 	cutoff time.Time,
+	authserv AuthservMatcher,
 ) ([]stagedMessage, error) {
 	var uidSet imap.UIDSet
 	for _, u := range uids {
@@ -786,6 +789,7 @@ func (s *Service) fetchMessageBatch(
 	type fetchedBlob struct {
 		meta    BlobMeta
 		parsed  ParsedMIME
+		auth    TrustedAuthResult
 		release func()
 	}
 	bodies := map[imap.UID]fetchedBlob{}
@@ -810,7 +814,8 @@ func (s *Service) fetchMessageBatch(
 				prev.release()
 			}
 			parsed, _ := ParseMIME(raw)
-			bodies[uid] = fetchedBlob{meta: meta, parsed: parsed, release: release}
+			auth := ParseTrustedAuthResults(raw, authserv)
+			bodies[uid] = fetchedBlob{meta: meta, parsed: parsed, auth: auth, release: release}
 			return nil
 		})
 		if err != nil {
@@ -830,15 +835,17 @@ func (s *Service) fetchMessageBatch(
 		var (
 			blobMeta    BlobMeta
 			parsed      ParsedMIME
+			auth        TrustedAuthResult
 			bodyFetched bool
 			release     func()
 		)
 		if b, ok := bodies[m.uid]; ok {
-			blobMeta, parsed, bodyFetched, release = b.meta, b.parsed, true, b.release
+			blobMeta, parsed, auth, bodyFetched, release = b.meta, b.parsed, b.auth, true, b.release
 		} else {
 			parsed, _ = ParseMIME(m.header)
 			parsed.TextBody, parsed.Snippet = "", ""
 			parsed.Attachments, parsed.HasHTML = headersOnlyParts(m.bodyStruct)
+			auth = ParseTrustedAuthResults(m.header, authserv)
 		}
 
 		flagStrs, isRead, isFlagged, isAnswered, isDraft := flagFields(m.flags)
@@ -874,6 +881,7 @@ func (s *Service) fetchMessageBatch(
 			bodyFetched:    bodyFetched,
 			release:        release,
 			parsed:         parsed,
+			auth:           auth,
 			flags:          flagStrs,
 			isRead:         isRead,
 			isFlagged:      isFlagged,
@@ -1146,6 +1154,8 @@ func (s *Service) commitMessageBatch(
 				HasHtml:           boolToInt64(m.parsed.HasHTML),
 				RawBlobSha256:     m.blob.SHA256,
 				BodyFetched:       boolToInt64(m.bodyFetched),
+				AuthDmarcPass:     boolToInt64(m.auth.DMARCPass),
+				AuthBimiSelector:  m.auth.BIMISelector,
 				CreatedAt:         nowStr,
 				UpdatedAt:         nowStr,
 			})
