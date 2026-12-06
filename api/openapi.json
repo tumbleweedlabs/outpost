@@ -9251,7 +9251,13 @@
               "evergreen",
               "tokyo-night",
               "catppuccin",
-              "nordic"
+              "nordic",
+              "starship",
+              "retro-82",
+              "lumon",
+              "jade-horse",
+              "hackerman",
+              "ethereal"
             ],
             "type": "string"
           }
