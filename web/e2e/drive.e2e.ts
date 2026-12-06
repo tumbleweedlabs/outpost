@@ -13,7 +13,7 @@ test.describe('Drive downloads', () => {
     const root = page.getByRole('table', { name: 'All files list' });
     await expect(root.getByRole('link', { name: 'Files', exact: true })).toBeVisible();
     await expect(page.getByRole('button', { name: 'More', exact: true })).toBeVisible();
-    await root.getByRole('checkbox', { name: 'Select all', exact: true }).check();
+    await (await driveMenuItem(page, 'More', 'Select all')).click();
     const selection = page.getByRole('group', { name: 'Selection actions' });
     await selection.getByRole('button', { name: 'Download ZIP' }).click();
     await expect(page.getByRole('status').filter({ hasText: 'The entire Workspace cannot be downloaded as one ZIP. Choose a folder or a smaller selection.' })).toBeVisible();
@@ -31,20 +31,20 @@ test.describe('Drive downloads', () => {
       return readFile(await result.path());
     };
 
-    await files.getByRole('checkbox', { name: 'Select Reports', exact: true }).check();
+    await files.getByRole('row').filter({ has: page.getByRole('link', { name: 'Reports', exact: true }) }).getByRole('cell').nth(1).click();
     const selectedFolder = await download(selection.getByRole('button', { name: 'Download folder', exact: true }), 'Reports.zip');
     expect(selectedFolder.includes('Reports/Budget [draft].txt')).toBe(false);
     expect(selectedFolder.includes('Budget [draft].txt')).toBe(true);
     await files.getByRole('link', { name: 'Reports', exact: true }).click();
 
-    await reports.getByRole('checkbox', { name: 'Select Budget [draft].txt', exact: true }).check();
+    await reports.getByRole('row').filter({ has: page.getByRole('link', { name: 'Budget [draft].txt', exact: true }) }).getByRole('cell').nth(1).click();
     const file = await download(selection.getByRole('button', { name: 'Download', exact: true }), 'Budget [draft].txt');
     expect(file.toString()).toBe('Existing test file');
     const folder = await download(await driveMenuItem(page, 'More', 'Download this folder'), 'Reports.zip');
     expect(folder.includes('Reports/Budget [draft].txt')).toBe(false);
     expect(folder.includes('Budget [draft].txt')).toBe(true);
     expect(folder.includes('Summary.txt')).toBe(true);
-    await reports.getByRole('checkbox', { name: 'Select Summary.txt', exact: true }).check();
+    await reports.getByRole('link', { name: 'Summary.txt', exact: true }).click({ modifiers: ['ControlOrMeta'] });
     const archive = await download(selection.getByRole('button', { name: 'Download ZIP' }), 'Drive selection.zip');
     expect(archive.includes('Budget [draft].txt')).toBe(true);
     expect(archive.includes('Summary.txt')).toBe(true);
@@ -83,6 +83,7 @@ test.describe('Drive', () => {
     const reports = async () => {
       await page.getByRole('table', { name: 'All files list' }).getByRole('link', { name: 'Files', exact: true }).click();
       await page.getByRole('table', { name: 'Files list' }).getByRole('link', { name: 'Reports', exact: true }).click();
+      await expect(page.getByRole('table', { name: 'Reports list' })).toBeVisible();
     };
     await reports();
     const tray = page.getByRole('complementary', { name: 'Activity and uploads' });
@@ -107,7 +108,8 @@ test.describe('Drive', () => {
     } finally {
       releaseUpload();
     }
-    await expect(row.getByText('Uploaded', { exact: true })).toBeVisible();
+    // The Activity panel auto-closes once the upload succeeds.
+    await expect(row).toHaveCount(0);
 
     await page.getByRole('link', { name: 'Drive', exact: true }).click();
     await reports();
@@ -115,8 +117,8 @@ test.describe('Drive', () => {
     await expect(table.getByRole('cell', { name: 'Launch.txt', exact: true })).toBeVisible();
     await page.getByRole('region', { name: 'Reports', exact: true }).dispatchEvent('drop', { dataTransfer });
     await tray.getByRole('button', { name: 'Keep both', exact: true }).click();
-    await expect(tray.getByRole('listitem').filter({ hasText: 'Launch (1).txt' }).getByText('Uploaded', { exact: true })).toBeVisible();
     await expect(table.getByRole('cell', { name: 'Launch (1).txt', exact: true })).toBeVisible();
+    await expect(tray.getByRole('listitem').filter({ hasText: 'Launch (1).txt' })).toHaveCount(0);
   });
 
   test('drops a folder tree on a folder row and retries a blocked branch', async ({ page, context, origin, dataDir }) => {
@@ -178,8 +180,8 @@ test.describe('Drive', () => {
     await retry.click();
     await expect(blocked.getByText('Could not prepare Project/Blocked. Drive item not found', { exact: true })).toBeVisible();
     await retry.click();
-    await expect(blocked.getByText('Uploaded', { exact: true })).toBeVisible();
-    expect(await readFile(join(destination, 'Blocked', 'Deep', 'Report.txt'), 'utf8')).toBe('after retry');
+    await expect(blocked).toHaveCount(0);
+    await expect.poll(() => readFile(join(destination, 'Blocked', 'Deep', 'Report.txt'), 'utf8')).toBe('after retry');
 
     const transfer = await page.evaluateHandle(() => {
       const getEntry = DataTransferItem.prototype.webkitGetAsEntry;
@@ -210,7 +212,7 @@ test.describe('Drive', () => {
     const root = page.getByRole('table', { name: 'All files list' });
     const files = root.getByRole('link', { name: 'Files', exact: true });
     // A click beside the name selects the row and keeps Drive at the root.
-    await root.getByRole('row').filter({ has: page.getByRole('link', { name: 'Files', exact: true }) }).getByRole('cell').nth(2).click();
+    await root.getByRole('row').filter({ has: page.getByRole('link', { name: 'Files', exact: true }) }).getByRole('cell').nth(1).click();
     await expect(files).toBeFocused();
     await expect(root).toBeVisible();
     await files.press('Enter');
@@ -239,8 +241,9 @@ test.describe('Drive', () => {
     const reports = page.getByRole('table', { name: 'Reports list' });
     const budget = reports.getByRole('link', { name: 'Budget [draft].txt', exact: true });
     const summary = reports.getByRole('link', { name: 'Summary.txt', exact: true });
-    const selectRow = (name: string) => reports.getByRole('row').filter({ has: page.getByRole('link', { name, exact: true }) })
-      .getByRole('cell').nth(2).click();
+    const rowOf = (name: string) => reports.getByRole('row').filter({ has: page.getByRole('link', { name, exact: true }) });
+    const selectRow = (name: string) => rowOf(name).getByRole('cell').nth(1).click();
+    await expect(reports.getByRole('checkbox')).toHaveCount(0);
     await selectRow('Budget [draft].txt');
     await summary.click({ modifiers: ['Shift'] });
     await expect(page.getByText('2 selected', { exact: true })).toBeVisible();
@@ -263,8 +266,8 @@ test.describe('Drive', () => {
     await expect(menu.getByRole('menuitem', { name: 'Share' })).toBeEnabled();
     await page.keyboard.press('Escape');
     await expect(summary).toBeFocused();
-    await expect(reports.getByRole('checkbox', { name: 'Select Summary.txt' })).toBeChecked();
-    await expect(reports.getByRole('checkbox', { name: 'Select Budget [draft].txt' })).not.toBeChecked();
+    await expect(rowOf('Summary.txt')).toHaveAttribute('data-selected', 'true');
+    await expect(rowOf('Budget [draft].txt')).not.toHaveAttribute('data-selected');
     await summary.press('Enter');
     await expect(page.getByTestId('drive-lightbox').getByRole('heading', { name: 'Summary.txt', exact: true })).toBeVisible();
     await page.keyboard.press('Escape');
@@ -289,8 +292,9 @@ test.describe('Drive', () => {
     const results = page.getByRole('table', { name: 'Drive search results' });
     const first = results.getByRole('rowheader', { name: 'search-selection-first.txt' });
     const second = results.getByRole('rowheader', { name: 'search-selection-second.txt' });
-    // The type cell is outside the name and path links, so a click there selects.
-    await results.getByRole('row').filter({ hasText: 'search-selection-first.txt' }).getByRole('cell').nth(2).click();
+    await expect(results.getByRole('checkbox')).toHaveCount(0);
+    // The Kind cell is outside the name and path links, so a click there selects.
+    await results.getByRole('row').filter({ hasText: 'search-selection-first.txt' }).getByRole('cell').nth(1).click();
     await second.click({ modifiers: ['Shift'] });
     const selection = page.getByRole('group', { name: 'Selection actions' });
     await expect(selection.getByText('2 selected')).toBeVisible();
@@ -336,10 +340,10 @@ test.describe('Drive', () => {
     await expect(page.getByText('1 selected', { exact: true })).toHaveCount(0);
 
     // A click on the row selects; a double-click on the row opens.
-    await summaryRow.getByRole('cell').nth(2).click();
-    await expect(reports.getByRole('checkbox', { name: 'Select Summary.txt' })).toBeChecked();
+    await summaryRow.getByRole('cell').nth(1).click();
+    await expect(summaryRow).toHaveAttribute('data-selected', 'true');
     await expect(lightbox).toHaveCount(0);
-    await summaryRow.getByRole('cell').nth(2).dblclick();
+    await summaryRow.getByRole('cell').nth(1).dblclick();
     await expect(lightbox.getByRole('heading', { name: 'Summary.txt', exact: true })).toBeVisible();
     await page.keyboard.press('Escape');
     await expect(lightbox).toHaveCount(0);
@@ -350,6 +354,7 @@ test.describe('Drive', () => {
     await page.keyboard.press('Escape');
 
     // The row's ⋯ holds the same actions, with Move to Trash last behind a divider.
+    const budgetRow = reports.getByRole('row').filter({ has: page.getByRole('link', { name: 'Budget [draft].txt', exact: true }) });
     const more = reports.getByRole('button', { name: 'Actions for Budget [draft].txt' });
     await more.click();
     const menu = page.getByRole('menu', { name: 'Actions for Budget [draft].txt' });
@@ -358,14 +363,15 @@ test.describe('Drive', () => {
     await expect(trash).toHaveClass(/drive-menu-danger/);
     expect(await trash.evaluate((node) => node.previousElementSibling?.getAttribute('role'))).toBe('separator');
     expect(await trash.evaluate((node) => node.nextElementSibling)).toBeNull();
-    await expect(reports.getByRole('checkbox', { name: 'Select Budget [draft].txt' })).toBeChecked();
+    await expect(budgetRow).toHaveAttribute('data-selected', 'true');
     await page.keyboard.press('Escape');
     await page.getByRole('button', { name: 'Clear selection' }).click();
 
-    // Grid cards show their checkbox and star over the thumbnail on hover.
+    // Grid cards have no checkboxes and show their star and ⋯ over the thumbnail on hover.
     await page.getByRole('button', { name: 'View', exact: true }).click();
     await page.getByRole('group', { name: 'This folder', exact: true }).getByRole('menuitemradio', { name: 'Grid', exact: true }).click();
     const grid = page.getByRole('list', { name: 'Reports grid' });
+    await expect(grid.getByRole('checkbox')).toHaveCount(0);
     const card = grid.getByRole('listitem').filter({ hasText: 'Summary.txt' });
     await page.mouse.move(0, 0);
     const actions = card.locator('.drive-card-actions');
@@ -395,18 +401,24 @@ test.describe('Drive', () => {
     await page.getByRole('table', { name: 'Files list' }).getByRole('link', { name: 'Reports', exact: true }).click();
     const reports = page.getByRole('table', { name: 'Reports list' });
     const name = (file: string) => reports.getByRole('link', { name: file, exact: true });
-    const check = (file: string) => reports.getByRole('checkbox', { name: 'Select ' + file });
+    const row = (file: string) => reports.getByRole('row').filter({ has: page.getByRole('link', { name: file, exact: true }) });
     const count = page.getByText(/^\d+ selected$/);
     await expect(name('tool.go')).toBeVisible();
 
-    // Arrows move and select, Shift extends, Ctrl+A takes everything.
+    // Arrows move and select, Shift extends, x toggles, Ctrl+A takes everything.
     await name('Budget [draft].txt').focus();
     await page.keyboard.press('ArrowDown');
     await expect(name('Summary.txt')).toBeFocused();
-    await expect(check('Summary.txt')).toBeChecked();
+    await expect(row('Summary.txt')).toHaveAttribute('data-selected', 'true');
     await expect(count).toHaveText('1 selected');
     await page.keyboard.press('Shift+ArrowDown');
     await expect(name('tool.go')).toBeFocused();
+    await expect(count).toHaveText('2 selected');
+    await page.keyboard.press('x');
+    await expect(row('tool.go')).not.toHaveAttribute('data-selected');
+    await expect(count).toHaveText('1 selected');
+    await page.keyboard.press('x');
+    await expect(row('tool.go')).toHaveAttribute('data-selected', 'true');
     await expect(count).toHaveText('2 selected');
     await page.keyboard.press('ArrowUp');
     await expect(name('Summary.txt')).toBeFocused();
@@ -556,38 +568,58 @@ test.describe('Drive', () => {
       expect(Math.abs((await longRow.boundingBox())!.height - folderRowHeight)).toBeLessThanOrEqual(1);
       expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
 
-      // ⋯ holds the row's actions; closing it leaves nothing selected.
-      const summary = reports.getByRole('checkbox', { name: 'Select Summary.txt' });
-      await expect(summary).toBeHidden();
+      // No row checkboxes exist; ⋯ holds the row's actions and closing it leaves nothing selected.
+      await expect(reports.getByRole('checkbox')).toHaveCount(0);
+      const summaryRow = reports.getByRole('row').filter({ has: page.getByRole('link', { name: 'Summary.txt', exact: true }) });
+      const report1Row = reports.getByRole('row').filter({ has: page.getByRole('link', { name: 'Report 1.txt', exact: true }) });
+      const report2Row = reports.getByRole('row').filter({ has: page.getByRole('link', { name: 'Report 2.txt', exact: true }) });
       await reports.getByRole('button', { name: 'Actions for Summary.txt' }).tap();
       const menu = page.getByRole('menu', { name: 'Actions for Summary.txt' });
       await expect(menu.getByRole('menuitem', { name: 'Move to Trash' })).toBeVisible();
       await page.keyboard.press('Escape');
       await expect(menu).toBeHidden();
       await expect(page.getByRole('group', { name: 'Selection actions' })).toHaveCount(0);
-      // Its Select starts a selection: checkboxes show, and a tap on another row adds it.
+      // Its Select starts touch multi-select mode with a visible "N selected · Done" bar; taps toggle rows.
       await reports.getByRole('button', { name: 'Actions for Summary.txt' }).tap();
       await menu.getByRole('menuitem', { name: 'Select', exact: true }).tap();
       await expect(page.getByText('1 selected', { exact: true })).toBeVisible();
-      await expect(summary).toBeChecked();
-      await reports.getByRole('row').filter({ has: page.getByRole('link', { name: 'Report 1.txt', exact: true }) }).locator('.drive-row-meta').tap();
+      await expect(page.getByRole('button', { name: 'Done', exact: true })).toBeVisible();
+      await expect(summaryRow).toHaveAttribute('data-selected', 'true');
+      await report1Row.locator('.drive-row-meta').tap();
       await expect(page.getByText('2 selected', { exact: true })).toBeVisible();
-      await page.getByRole('button', { name: 'Clear selection' }).tap();
-      await expect(summary).toBeHidden();
+      await expect(report1Row).toHaveAttribute('data-selected', 'true');
+      await page.getByRole('button', { name: 'Done', exact: true }).tap();
+      await expect(summaryRow).not.toHaveAttribute('data-selected');
+      await expect(page.getByRole('button', { name: 'Done', exact: true })).toHaveCount(0);
 
-      // A long-press selects a row without opening it.
+      // A press that drags vertically (scroll) cancels the long-press and selects nothing.
       const report2 = reports.getByRole('link', { name: 'Report 2.txt', exact: true });
       const box = (await report2.boundingBox())!;
       const cdp = await context.newCDPSession(page);
       const point = { x: box.x + box.width / 2, y: box.y + box.height / 2 };
       await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [point] });
-      await expect(page.getByText('1 selected', { exact: true })).toBeVisible();
+      await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: point.x, y: point.y - 40 }] });
       await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
-      await expect(reports.getByRole('checkbox', { name: 'Select Report 2.txt' })).toBeChecked();
-      await page.getByRole('button', { name: 'Clear selection' }).tap();
+      await expect(page.getByRole('group', { name: 'Selection actions' })).toHaveCount(0);
+      await expect(report2Row).not.toHaveAttribute('data-selected');
 
-      // A tap on a file's row previews it.
-      await reports.getByRole('row').filter({ has: page.getByRole('link', { name: 'Summary.txt', exact: true }) }).locator('.drive-row-meta').tap();
+      // A long-press enters multi-select mode without opening the item; tapping another row toggles it.
+      const freshBox = (await report2.boundingBox())!;
+      const freshPoint = { x: freshBox.x + freshBox.width / 2, y: freshBox.y + freshBox.height / 2 };
+      await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [freshPoint] });
+      await expect(page.getByText('1 selected', { exact: true })).toBeVisible();
+      await expect(page.getByRole('button', { name: 'Done', exact: true })).toBeVisible();
+      await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+      await expect(report2Row).toHaveAttribute('data-selected', 'true');
+      await expect(page.getByTestId('drive-lightbox')).toHaveCount(0);
+      await report1Row.getByRole('link', { name: 'Report 1.txt', exact: true }).tap();
+      await expect(page.getByText('2 selected', { exact: true })).toBeVisible();
+      await expect(page.getByTestId('drive-lightbox')).toHaveCount(0);
+      await page.getByRole('button', { name: 'Done', exact: true }).tap();
+      await expect(report2Row).not.toHaveAttribute('data-selected');
+
+      // A tap on a file's row previews it once multi-select mode ends.
+      await summaryRow.locator('.drive-row-meta').tap();
       await expect(page.getByTestId('drive-lightbox').getByRole('heading', { name: 'Summary.txt', exact: true })).toBeVisible();
     });
 
@@ -655,7 +687,7 @@ test.describe('Drive', () => {
     await page.getByRole('button', { name: 'Upload', exact: true }).click();
     expect((await chooser).isMultiple()).toBe(true);
 
-    await files.getByRole('checkbox', { name: 'Select Reports', exact: true }).check();
+    await files.getByRole('row').filter({ has: page.getByRole('link', { name: 'Reports', exact: true }) }).getByRole('cell').nth(1).click();
     const selection = controls.getByRole('group', { name: 'Selection actions' });
     await expect(selection.getByText('1 selected', { exact: true })).toBeVisible();
     for (const name of ['Download folder', 'Share', 'Move to…', 'Move to Trash', 'More', 'Clear selection']) {
@@ -727,9 +759,9 @@ test.describe('Drive', () => {
     await breadcrumbs.getByRole('link', { name: 'Files', exact: true }).click();
     const list = page.getByRole('table', { name: 'Files list' });
     const row = (name: string) => list.getByRole('row').filter({ has: page.getByRole('link', { name, exact: true }) });
-    await expect(row('Deep').getByRole('cell')).toContainText(['', 'Deep', 'Folder', '1 item', '']);
-    await expect(row('Reports').getByRole('cell')).toContainText(['', 'Reports', 'Folder', '2 items', /^(Today|Yesterday), /]);
-    await expect(row('Empty').getByRole('cell')).toContainText(['', 'Empty', 'Folder', 'Empty', '']);
+    await expect(row('Deep').getByRole('cell')).toContainText(['Deep', 'Folder', '1 item', '', '']);
+    await expect(row('Reports').getByRole('cell')).toContainText(['Reports', 'Folder', '2 items', /^(Today|Yesterday), /, '']);
+    await expect(row('Empty').getByRole('cell')).toContainText(['Empty', 'Folder', 'Empty', '', '']);
     await expect(list.getByRole('cell', { name: '—', exact: true })).toHaveCount(0);
   });
 
@@ -860,11 +892,11 @@ test.describe('Drive', () => {
     await page.getByRole('table', { name: 'All files list' }).getByRole('link', { name: 'Files', exact: true }).click();
     await page.getByRole('table', { name: 'Files list' }).getByRole('link', { name: 'Reports', exact: true }).click();
     const reports = page.getByRole('table', { name: 'Reports list' });
-    const checkbox = (name: string) => reports.getByRole('checkbox', { name: 'Select ' + name, exact: true });
+    const rowOf = (name: string) => reports.getByRole('row').filter({ has: page.getByRole('link', { name, exact: true }) });
     await page.keyboard.press('ControlOrMeta+.');
     // Act only on the hidden-files listing, so its refetch can't redraw an open menu.
     await expect(reports.getByRole('cell', { name: '.hidden.txt', exact: true })).toBeVisible();
-    for (const fixture of fixtures) await expect(checkbox(fixture)).toBeVisible();
+    for (const fixture of fixtures) await expect(rowOf(fixture)).toBeVisible();
     // The name is edited in its row, with the part before the extension
     // selected, so typing replaces it and keeps the extension.
     const selected = (field: Locator) => field.evaluate((input: HTMLInputElement) => input.value.slice(input.selectionStart!, input.selectionEnd!));
@@ -873,7 +905,7 @@ test.describe('Drive', () => {
       { original: 'Project.v1', editable: 'Project.v1', next: 'Project.v2', saved: 'Project.v2' },
       { original: 'README', editable: 'README', next: '.env', saved: '.env' },
     ]) {
-      await checkbox(entry.original).check();
+      await rowOf(entry.original).getByRole('cell').nth(1).click();
       await (await driveMenuItem(page, 'More', 'Rename')).click();
       const name = reports.getByRole('textbox', { name: 'Rename ' + entry.original, exact: true });
       await expect(name).toBeFocused();
@@ -883,8 +915,9 @@ test.describe('Drive', () => {
       if (entry.saved.startsWith('.')) await expect(reports.getByText('This name starts with a dot and will be hidden in Drive.')).toBeVisible();
       await page.keyboard.press('Enter');
       await expect(name).toBeHidden();
-      await expect(checkbox(entry.original)).toHaveCount(0);
-      await checkbox(entry.saved).uncheck();
+      await expect(rowOf(entry.original)).toHaveCount(0);
+      await expect(rowOf(entry.saved)).toBeVisible();
+      await page.getByRole('button', { name: 'Clear selection', exact: true }).click();
     }
   });
 
@@ -922,9 +955,9 @@ test.describe('Drive', () => {
     // The filters button is labelled, and steps aside while a result is selected.
     const filters = controls.getByRole('button', { name: 'Search filters', exact: true });
     await expect(filters).toBeVisible();
-    await results.getByRole('checkbox', { name: 'Select Summary.txt', exact: true }).check();
+    await results.getByRole('row').filter({ has: page.getByRole('rowheader', { name: 'Summary.txt' }) }).getByRole('cell').nth(1).click();
     await expect(filters).toBeHidden();
-    await results.getByRole('checkbox', { name: 'Select Summary.txt', exact: true }).uncheck();
+    await results.getByRole('link', { name: 'Summary.txt', exact: true }).click({ modifiers: ['ControlOrMeta'] });
     await expect(filters).toBeVisible();
 
     // The scope chip narrows to Music in one click, and back.
@@ -955,7 +988,7 @@ test.describe('Drive', () => {
     await results.getByRole('link', { name: 'Go to folder All files › Files › Reports', exact: true }).click();
     const reports = page.getByRole('table', { name: 'Reports list' });
     await expect(reports).toBeVisible();
-    await expect(reports.getByRole('checkbox', { name: 'Select Summary.txt', exact: true })).toBeChecked();
+    await expect(reports.getByRole('row').filter({ has: page.getByRole('link', { name: 'Summary.txt', exact: true }) })).toHaveAttribute('data-selected', 'true');
     await expect(page.getByRole('group', { name: 'Selection actions' }).getByText('1 selected', { exact: true })).toBeVisible();
     await expect(reports.getByRole('link', { name: 'Summary.txt', exact: true })).toBeFocused();
     await expect(page).not.toHaveURL(/select=/);
@@ -980,11 +1013,13 @@ test.describe('Drive', () => {
     const reports = page.getByRole('table', { name: 'Reports list' });
     const summary = reports.getByRole('link', { name: 'Summary.txt', exact: true });
     const budget = reports.getByRole('link', { name: 'Budget [draft].txt', exact: true });
+    const rowOf = (name: string) => reports.getByRole('row').filter({ has: page.getByRole('link', { name, exact: true }) });
+    const selectRow = (name: string) => rowOf(name).getByRole('cell').nth(1).click();
     const toast = page.getByTestId('toast');
     const selection = page.getByRole('group', { name: 'Selection actions' });
 
     // Trash one file: the toast names it, the table stays put, and Undo brings it back.
-    await reports.getByRole('checkbox', { name: 'Select Summary.txt', exact: true }).check();
+    await selectRow('Summary.txt');
     const top = (await reports.boundingBox())!.y;
     await selection.getByRole('button', { name: 'Move to Trash', exact: true }).click();
     const trashed = toast.filter({ hasText: 'Summary.txt moved to Trash' });
@@ -999,8 +1034,8 @@ test.describe('Drive', () => {
     await page.goBack();
 
     // Move two files: the toast names where they went, and Undo moves them back.
-    await reports.getByRole('checkbox', { name: 'Select Summary.txt', exact: true }).check();
-    await reports.getByRole('checkbox', { name: 'Select Budget [draft].txt', exact: true }).check();
+    await selectRow('Summary.txt');
+    await budget.click({ modifiers: ['ControlOrMeta'] });
     await selection.getByRole('button', { name: 'Move to…', exact: true }).click();
     const picker = page.getByRole('dialog', { name: 'Move to folder' });
     await expect(picker.getByRole('heading', { name: 'Drive', exact: true })).toBeVisible();
@@ -1014,7 +1049,7 @@ test.describe('Drive', () => {
     await expect(budget).toBeVisible();
 
     // Delete in the search box or the rename field never trashes; in the list it does.
-    await reports.getByRole('checkbox', { name: 'Select Budget [draft].txt', exact: true }).check();
+    await selectRow('Budget [draft].txt');
     const search = page.getByTestId('header-search-input');
     await search.click();
     await search.fill('xyz');
@@ -1025,7 +1060,7 @@ test.describe('Drive', () => {
     await search.press('Escape');
     await expect(budget).toBeVisible();
     // A slow machine may have run the search, which starts a new selection.
-    await reports.getByRole('checkbox', { name: 'Select Budget [draft].txt', exact: true }).check();
+    await selectRow('Budget [draft].txt');
     await expect(selection.getByText('1 selected', { exact: true })).toBeVisible();
     // The listing can still be settling after the search closes and redraw
     // the toolbar, which closes an open menu; open it again if so.
@@ -1040,10 +1075,10 @@ test.describe('Drive', () => {
     await expect(renameField).toHaveValue('udget [draft].txt');
     await page.keyboard.press('Escape');
     await expect(budget).toBeFocused();
-    // Delete on a control, such as another row's checkbox, trashes nothing.
-    await reports.getByRole('checkbox', { name: 'Select Summary.txt', exact: true }).focus();
+    // Delete on an unselected row or row control trashes nothing.
+    await summary.focus();
     await page.keyboard.press('Delete');
-    await expect(reports.getByRole('checkbox', { name: 'Select Summary.txt', exact: true })).not.toBeChecked();
+    await expect(rowOf('Summary.txt')).not.toHaveAttribute('data-selected');
     await expect(budget).toBeVisible();
     await expect(toast).toHaveCount(0);
     await budget.focus();
@@ -1051,7 +1086,7 @@ test.describe('Drive', () => {
     await expect(toast.filter({ hasText: 'Budget [draft].txt moved to Trash' })).toBeVisible();
     await expect(budget).toHaveCount(0);
     // A newer trash replaces the toast, so Undo only ever reverses the newest change.
-    await reports.getByRole('checkbox', { name: 'Select Summary.txt', exact: true }).check();
+    await selectRow('Summary.txt');
     await selection.getByRole('button', { name: 'Move to Trash', exact: true }).click();
     await expect(toast.filter({ hasText: 'Summary.txt moved to Trash' })).toBeVisible();
     await expect(toast).toHaveCount(1);
@@ -1063,7 +1098,7 @@ test.describe('Drive', () => {
     // In search, Delete on the Clear search button trashes nothing.
     await searchIn(page, 'drive', 'Summary');
     const results = page.getByRole('table', { name: 'Drive search results' });
-    await results.getByRole('row').filter({ hasText: 'Summary.txt' }).getByRole('cell').nth(2).click();
+    await results.getByRole('row').filter({ hasText: 'Summary.txt' }).getByRole('cell').nth(1).click();
     await expect(selection.getByText('1 selected', { exact: true })).toBeVisible();
     await page.getByRole('button', { name: 'Clear search' }).focus();
     await page.keyboard.press('Delete');
@@ -1162,6 +1197,8 @@ test.describe('Drive', () => {
   test('organizes a selection with the keyboard and a folder drop', async ({ page, context, origin }) => {
     await post(context, origin, '/auth/login', { identifier: admin.email, password: admin.password });
     await page.goto('/drive');
+    await expect(page.getByRole('table', { name: 'All files list' }).getByRole('link', { name: 'Files', exact: true })).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Upload', exact: true })).toBeEnabled();
     const create = page.getByRole('button', { name: 'New', exact: true });
     await create.focus();
     await page.keyboard.press('Enter');
@@ -1197,10 +1234,11 @@ test.describe('Drive', () => {
     await page.keyboard.press('Escape');
     await expect(name).toHaveCount(0);
     await expect(reports.getByText('Never made')).toHaveCount(0);
-    const draft = reports.getByRole('checkbox', { name: 'Select Budget [draft].txt', exact: true });
-    await draft.focus();
-    await page.keyboard.press('Space');
-    await expect(draft).toBeChecked();
+    const draftLink = reports.getByRole('link', { name: 'Budget [draft].txt', exact: true });
+    const draftRow = reports.getByRole('row').filter({ has: page.getByRole('link', { name: 'Budget [draft].txt', exact: true }) });
+    await draftLink.focus();
+    await page.keyboard.press('x');
+    await expect(draftRow).toHaveAttribute('data-selected', 'true');
     // F2 renames the selected row in place; a clash keeps the editor open with the error under it.
     await page.keyboard.press('F2');
     const basename = reports.getByRole('textbox', { name: 'Rename Budget [draft].txt', exact: true });
@@ -1214,9 +1252,9 @@ test.describe('Drive', () => {
     await basename.fill('Budget.txt');
     await page.keyboard.press('Enter');
     await expect(basename).toBeHidden();
-    const budget = reports.getByRole('checkbox', { name: 'Select Budget.txt', exact: true });
-    await expect(budget).toBeChecked();
-    await reports.getByRole('checkbox', { name: 'Select Summary.txt', exact: true }).click({ modifiers: ['Shift'] });
+    const budgetRow = reports.getByRole('row').filter({ has: page.getByRole('link', { name: 'Budget.txt', exact: true }) });
+    await expect(budgetRow).toHaveAttribute('data-selected', 'true');
+    await reports.getByRole('link', { name: 'Summary.txt', exact: true }).click({ modifiers: ['Shift'] });
     await expect(page.getByText('2 selected', { exact: true })).toBeVisible();
 
     const summaryCell = reports.getByRole('cell', { name: 'Summary.txt', exact: true });
@@ -1276,8 +1314,8 @@ test.describe('Drive', () => {
     const reports = page.getByRole('table', { name: 'Reports list' });
     const trash = page.getByRole('navigation', { name: 'Drive views' }).getByRole('link', { name: 'Trash', exact: true });
 
-    await reports.getByRole('checkbox', { name: 'Select Budget [draft].txt', exact: true }).check();
-    await reports.getByRole('checkbox', { name: 'Select Summary.txt', exact: true }).check();
+    await reports.getByRole('row').filter({ has: page.getByRole('link', { name: 'Budget [draft].txt', exact: true }) }).getByRole('cell').nth(1).click();
+    await reports.getByRole('link', { name: 'Summary.txt', exact: true }).click({ modifiers: ['ControlOrMeta'] });
     await page.getByRole('group', { name: 'Selection actions' }).getByRole('button', { name: 'Move to Trash', exact: true }).click();
     await expect(page.getByTestId('toast').filter({ hasText: '2 items moved to Trash' })).toBeVisible();
     await expect(reports.getByText('Budget [draft].txt', { exact: true })).toHaveCount(0);
@@ -1331,7 +1369,7 @@ test.describe('Drive', () => {
 
     await page.goto('/drive');
     await page.getByRole('table', { name: 'All files list' }).getByRole('link', { name: 'Files', exact: true }).click();
-    await page.getByRole('checkbox', { name: 'Select Reports', exact: true }).check();
+    await page.getByRole('table', { name: 'Files list' }).getByRole('row').filter({ has: page.getByRole('link', { name: 'Reports', exact: true }) }).getByRole('cell').nth(1).click();
     await page.getByRole('group', { name: 'Selection actions' }).getByRole('button', { name: 'Move to Trash', exact: true }).click();
     await expect(page.getByTestId('toast').filter({ hasText: 'Reports moved to Trash' })).toBeVisible();
     await trash.click();
@@ -1411,7 +1449,7 @@ test.describe('Drive', () => {
     await sizeHeader.getByRole('button').click();
     await expect(sizeHeader).toHaveAttribute('aria-sort', 'ascending');
     await expect(reports.getByRole('row').nth(1)).toContainText('Budget [draft].txt');
-    await reports.getByRole('checkbox', { name: 'Select Budget [draft].txt', exact: true }).check();
+    await reports.getByRole('row').filter({ has: page.getByRole('link', { name: 'Budget [draft].txt', exact: true }) }).getByRole('cell').nth(1).click();
     const details = page.getByRole('complementary', { name: 'Details', exact: true });
     await expect(details).toHaveCount(0);
     await page.setViewportSize({ width: 850, height: 750 });
@@ -1428,7 +1466,7 @@ test.describe('Drive', () => {
     await expect(details.getByRole('heading', { name: 'Details' })).toBeFocused();
     expect(await details.getByRole('heading', { name: 'Details' }).evaluate((heading) => getComputedStyle(heading).outlineStyle)).toBe('none');
     await details.getByRole('button', { name: 'Close Details', exact: true }).click();
-    await reports.getByRole('checkbox', { name: 'Select Summary.txt', exact: true }).check();
+    await reports.getByRole('link', { name: 'Summary.txt', exact: true }).click({ modifiers: ['ControlOrMeta'] });
     await (await driveMenuItem(page, 'More', 'Star selection')).click();
 
     await sidebar.getByRole('link', { name: 'Starred', exact: true }).click();
@@ -1471,7 +1509,8 @@ test.describe('Drive', () => {
     )).toBe(3);
     await expect(grid.getByRole('link', { name: 'Invalid.png', exact: true }).locator('img')).toHaveCount(0);
 
-    await grid.getByRole('checkbox', { name: 'Select External Photo.bin', exact: true }).check();
+    await expect(grid.getByRole('checkbox')).toHaveCount(0);
+    await photo.click({ modifiers: ['ControlOrMeta'] });
     await page.getByRole('button', { name: 'Details', exact: true }).click();
     const details = page.getByRole('complementary', { name: 'Details' });
     await expect(details.getByText('3 × 2 px', { exact: true })).toBeVisible();
@@ -1503,6 +1542,11 @@ test.describe('Drive', () => {
     await writeFile(join(previewDir, '03-page.html'), unsafeHTML);
     await writeFile(join(previewDir, '04-data.csv'), csvLines.join('\n') + '\n');
     await writeFile(join(previewDir, '05-binary.bin'), Buffer.from([0x7f, 0x45, 0x4c, 0x46, 0x02, 0x01, 0x01, 0x00]));
+    await post(context, origin, '/drive/rescan');
+    await expect.poll(async () => {
+      const recent = await context.request.get(origin + '/api/v1/drive/items', { params: { view: 'recent' } });
+      return recent.ok() ? ((await recent.json()) as { items: { name: string }[] }).items.map(({ name }) => name) : [];
+    }).toEqual(expect.arrayContaining(['01-photo.png', '05-binary.bin']));
 
     await page.goto('/drive');
     await page.getByRole('table', { name: 'All files list' }).getByRole('link', { name: 'Files', exact: true }).click();
@@ -1853,7 +1897,7 @@ test.describe('Drive', () => {
 
     // Selection mode replaces the single 44px Pillar bar in place without shifting rows.
     const rowTopBefore = (await reports.getByRole('row').nth(1).boundingBox())!.y;
-    await reports.getByRole('checkbox', { name: 'Select Summary.txt', exact: true }).check();
+    await reports.getByRole('row').filter({ has: page.getByRole('link', { name: 'Summary.txt', exact: true }) }).getByRole('cell').nth(1).click();
     await expect(pillarBar).toHaveAttribute('data-selecting', 'true');
     const selectingBox = (await pillarBar.boundingBox())!;
     expect(Math.round(selectingBox.height)).toBe(44);
@@ -1886,5 +1930,127 @@ test.describe('Drive', () => {
     await page.goBack();
     await expect(page).toHaveURL(reportsURL);
     await expect(reports).toBeVisible();
+  });
+
+  test('uses shared click, mod+click, Shift+click selection with full-width highlight and reset rules', async ({ page, context, origin, dataDir }) => {
+    await post(context, origin, '/auth/login', { identifier: admin.email, password: admin.password });
+    const reportsDir = join(dataDir, 'storage', 'users', 'drive-smoke', 'Files', 'Reports');
+    await writeFile(join(reportsDir, '01-alpha.txt'), 'alpha');
+    await writeFile(join(reportsDir, '02-beta.txt'), 'beta');
+    await writeFile(join(reportsDir, '03-gamma.txt'), 'gamma');
+    await writeFile(join(reportsDir, '04-delta.txt'), 'delta');
+    await post(context, origin, '/drive/rescan');
+    await expect.poll(async () => {
+      const recent = await context.request.get(origin + '/api/v1/drive/items', { params: { view: 'recent' } });
+      return recent.ok() ? ((await recent.json()) as { items: { name: string }[] }).items.map(({ name }) => name) : [];
+    }).toEqual(expect.arrayContaining(['01-alpha.txt', '02-beta.txt', '03-gamma.txt', '04-delta.txt']));
+
+    // Force small pages in Reports so "Load more" is exercised deterministically.
+    const rootListing = await context.request.get(origin + '/api/v1/drive/items');
+    const filesID = ((await rootListing.json()).items as components['schemas']['Item'][]).find(({ name }) => name === 'Files')!.id;
+    const filesListing = await context.request.get(origin + '/api/v1/drive/items', { params: { parent_id: filesID } });
+    const reportsID = ((await filesListing.json()).items as components['schemas']['Item'][]).find(({ name }) => name === 'Reports')!.id;
+    await page.route((url) => url.pathname === '/api/v1/drive/items' && url.searchParams.get('parent_id') === reportsID && url.searchParams.get('folders_only') !== 'true', async (route) => {
+      const url = new URL(route.request().url());
+      url.searchParams.set('limit', '2');
+      await route.continue({ url: url.href });
+    });
+
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto('/drive?folder=' + encodeURIComponent(reportsID));
+    const reports = page.getByRole('table', { name: 'Reports list' });
+    const rowOf = (name: string) => reports.getByRole('row').filter({ has: page.getByRole('link', { name, exact: true }) });
+    const selection = page.getByRole('group', { name: 'Selection actions' });
+    await expect(rowOf('01-alpha.txt')).toBeVisible();
+    await expect(rowOf('02-beta.txt')).toBeVisible();
+    await expect(reports.getByRole('checkbox')).toHaveCount(0);
+
+    // Plain click selects one item, updates Details, and paints a full-width row highlight across every cell.
+    await rowOf('01-alpha.txt').getByRole('cell').nth(1).click();
+    await expect(rowOf('01-alpha.txt')).toHaveAttribute('data-selected', 'true');
+    await expect(selection.getByText('1 selected', { exact: true })).toBeVisible();
+    await page.keyboard.press('i');
+    const details = page.getByRole('complementary', { name: 'Details', exact: true });
+    await expect(details.getByText('01-alpha.txt', { exact: true })).toBeVisible();
+
+    const highlight = await rowOf('01-alpha.txt').evaluate((row) => {
+      const tableRect = row.closest('table')!.getBoundingClientRect();
+      const cells = [...row.querySelectorAll('th, td')];
+      const first = cells[0]!.getBoundingClientRect();
+      const last = cells.at(-1)!.getBoundingClientRect();
+      const backgrounds = cells.map((cell) => getComputedStyle(cell).backgroundColor);
+      return {
+        rowLeft: Math.round(first.left),
+        rowRight: Math.round(last.right),
+        tableLeft: Math.round(tableRect.left),
+        tableRight: Math.round(tableRect.right),
+        uniqueBackgrounds: [...new Set(backgrounds)],
+      };
+    });
+    expect(Math.abs(highlight.rowLeft - highlight.tableLeft)).toBeLessThanOrEqual(1);
+    expect(Math.abs(highlight.rowRight - highlight.tableRight)).toBeLessThanOrEqual(1);
+    expect(highlight.uniqueBackgrounds).toHaveLength(1);
+    expect(highlight.uniqueBackgrounds[0]).not.toBe('rgba(0, 0, 0, 0)');
+
+    // Selection is kept when more items load into the same list.
+    await page.getByRole('button', { name: 'Load more', exact: true }).click();
+    await expect(rowOf('04-delta.txt')).toBeVisible();
+    await expect(rowOf('01-alpha.txt')).toHaveAttribute('data-selected', 'true');
+    await expect(selection.getByText('1 selected', { exact: true })).toBeVisible();
+
+    // Shift+click selects contiguous range and re-anchors from the original anchor.
+    await reports.getByRole('link', { name: '04-delta.txt', exact: true }).click({ modifiers: ['Shift'] });
+    await expect(selection.getByText('4 selected', { exact: true })).toBeVisible();
+    for (const file of ['01-alpha.txt', '02-beta.txt', '03-gamma.txt', '04-delta.txt']) {
+      await expect(rowOf(file)).toHaveAttribute('data-selected', 'true');
+    }
+    await reports.getByRole('link', { name: '03-gamma.txt', exact: true }).click({ modifiers: ['Shift'] });
+    await expect(selection.getByText('3 selected', { exact: true })).toBeVisible();
+    await expect(rowOf('04-delta.txt')).not.toHaveAttribute('data-selected');
+
+    // Ctrl/Cmd+click removes and adds individual items without opening them.
+    await reports.getByRole('link', { name: '02-beta.txt', exact: true }).click({ modifiers: ['ControlOrMeta'] });
+    await expect(selection.getByText('2 selected', { exact: true })).toBeVisible();
+    await expect(rowOf('02-beta.txt')).not.toHaveAttribute('data-selected');
+    await expect(page.getByTestId('drive-lightbox')).toHaveCount(0);
+
+    // Toggling hidden-files filter clears the selection.
+    await page.keyboard.press('ControlOrMeta+.');
+    await expect(selection).toHaveCount(0);
+    await expect(reports.getByRole('cell', { name: '.hidden.txt', exact: true })).toBeVisible();
+    await page.keyboard.press('ControlOrMeta+.');
+    await expect(rowOf('01-alpha.txt')).toBeVisible();
+    await expect(rowOf('01-alpha.txt')).not.toHaveAttribute('data-selected');
+
+    // Changing search clears the selection; search rows also highlight full-width with no checkboxes.
+    await rowOf('01-alpha.txt').getByRole('cell').nth(1).click();
+    await expect(selection.getByText('1 selected', { exact: true })).toBeVisible();
+    const search = await searchIn(page, 'drive', '01-alpha');
+    const results = page.getByRole('table', { name: 'Drive search results' });
+    await expect(results.getByRole('rowheader', { name: '01-alpha.txt' })).toBeVisible();
+    await expect(selection).toHaveCount(0);
+    await expect(results.getByRole('checkbox')).toHaveCount(0);
+    const searchRow = results.getByRole('row').filter({ has: page.getByRole('rowheader', { name: '01-alpha.txt' }) });
+    await searchRow.getByRole('cell').nth(1).click();
+    await expect(searchRow).toHaveAttribute('data-selected', 'true');
+    const searchHighlight = await searchRow.evaluate((row) => {
+      const cells = [...row.querySelectorAll('th, td')];
+      return [...new Set(cells.map((cell) => getComputedStyle(cell).backgroundColor))];
+    });
+    expect(searchHighlight).toHaveLength(1);
+    expect(searchHighlight[0]).not.toBe('rgba(0, 0, 0, 0)');
+
+    // Updating the search query clears the search selection.
+    await search.fill('02-beta');
+    await expect(results.getByRole('rowheader', { name: '02-beta.txt' })).toBeVisible();
+    await expect(selection).toHaveCount(0);
+    await page.getByRole('button', { name: 'Clear search' }).click();
+
+    // Changing folder clears the selection.
+    await rowOf('01-alpha.txt').getByRole('cell').nth(1).click();
+    await expect(selection.getByText('1 selected', { exact: true })).toBeVisible();
+    await page.getByRole('navigation', { name: 'Drive breadcrumbs' }).getByRole('link', { name: 'Files', exact: true }).click();
+    await expect(page.getByRole('table', { name: 'Files list' })).toBeVisible();
+    await expect(selection).toHaveCount(0);
   });
 });
