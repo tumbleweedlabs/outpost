@@ -1,5 +1,5 @@
 import { draggable } from '@atlaskit/pragmatic-drag-and-drop/adapter/element-adapter';
-import { AlignLeft, Check, Repeat } from 'lucide-react';
+import { AlignLeft, Check, Link2, Repeat } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import type { TimeFormat } from '../calendar/dates';
 import type { SelectionItemProps } from '../components/selection';
@@ -169,6 +169,17 @@ export function Card({
           )}
           {task.has_recurrence && <Repeat size={12} aria-label="Repeats" data-testid={`task-repeat-${task.ref}`} />}
           {task.description && <AlignLeft size={12} aria-label="Has a description" />}
+          {(task.links?.length ?? 0) > 0 && (
+            <span
+              className="task-links-indicator"
+              data-testid={`task-links-indicator-${task.ref}`}
+              aria-label={task.links!.length === 1 ? '1 link' : `${task.links!.length} links`}
+              title={task.links!.map((l) => l.title).filter(Boolean).join(', ') || undefined}
+            >
+              <Link2 size={12} aria-hidden="true" />
+              {task.links!.length > 1 && <span>{task.links!.length}</span>}
+            </span>
+          )}
           {hasMetaChips}
           {task.return_date && done && (
             <span className="task-back" data-testid={`task-back-${task.ref}`}>
