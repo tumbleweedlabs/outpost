@@ -49,6 +49,7 @@ type Preferences struct {
 	MailTabTitleCount            bool                       `json:"mail_tab_title_count" doc:"Show the Unified Inbox unread count in the browser tab title."`
 	MailDesktopNotifications     bool                       `json:"mail_desktop_notifications" doc:"Allow desktop Email notifications while an Outpost tab is open and browser permission is granted."`
 	MailInviteCalendarID         string                     `json:"mail_invite_calendar_id,omitempty" doc:"Last Calendar chosen when answering an email invitation."`
+	MailStartupAccountID         string                     `json:"mail_startup_account_id,omitempty" doc:"Mail Account ID whose Inbox opens on fresh arrival in Email, and whose default identity is used for new messages. Empty means All Inboxes."`
 	ShowHiddenFiles              bool                       `json:"show_hidden_files"`
 	Shortcuts                    map[string]string          `json:"shortcuts"`
 	ETag                         string                     `json:"etag"`
@@ -83,6 +84,7 @@ type PreferencePatch struct {
 	MailTabTitleCount            *bool                       `json:"mail_tab_title_count,omitempty"`
 	MailDesktopNotifications     *bool                       `json:"mail_desktop_notifications,omitempty"`
 	MailInviteCalendarID         *string                     `json:"mail_invite_calendar_id,omitempty" maxLength:"64" doc:"Calendar ID for email invitations. An empty string clears the saved choice."`
+	MailStartupAccountID         *string                     `json:"mail_startup_account_id,omitempty" maxLength:"64" doc:"Mail Account ID for startup inbox and default From address. An empty string restores All Inboxes."`
 	ShowHiddenFiles              *bool                       `json:"show_hidden_files,omitempty"`
 }
 
@@ -310,6 +312,16 @@ func (s *Service) UpdatePreferences(ctx context.Context, p *authctx.Principal, i
 				}
 			}
 			prefs.MailInviteCalendarID = *calID
+		}
+		if accountID := patch.MailStartupAccountID; accountID != nil {
+			if *accountID != "" {
+				if _, err := q.GetMailAccount(ctx, sqlcgen.GetMailAccountParams{WorkspaceID: p.WorkspaceID, ID: *accountID}); errors.Is(err, sql.ErrNoRows) {
+					return ErrNotFound
+				} else if err != nil {
+					return err
+				}
+			}
+			prefs.MailStartupAccountID = *accountID
 		}
 		if patch.ShowHiddenFiles != nil {
 			prefs.ShowHiddenFiles = *patch.ShowHiddenFiles

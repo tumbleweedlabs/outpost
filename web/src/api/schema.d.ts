@@ -7749,6 +7749,8 @@ export interface components {
             mail_layout?: "right_split" | "bottom_split" | "list";
             /** @enum {string} */
             mail_mark_read_delay?: "short_pause" | "immediate" | "manual";
+            /** @description Mail Account ID for startup inbox and default From address. An empty string restores All Inboxes. */
+            mail_startup_account_id?: string;
             mail_tab_title_count?: boolean;
             /**
              * Format: int64
@@ -7825,6 +7827,8 @@ export interface components {
              * @enum {string}
              */
             mail_mark_read_delay: "short_pause" | "immediate" | "manual";
+            /** @description Mail Account ID whose Inbox opens on fresh arrival in Email, and whose default identity is used for new messages. Empty means All Inboxes. */
+            mail_startup_account_id?: string;
             /** @description Show the Unified Inbox unread count in the browser tab title. */
             mail_tab_title_count: boolean;
             /**

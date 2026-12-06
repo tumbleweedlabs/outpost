@@ -1,5 +1,5 @@
 import type { Page } from '@playwright/test';
-import { admin, expect, post, test } from './instance';
+import { admin, connectLocalBridgeMailAccount, expect, post, test } from './instance';
 
 const sections = (page: Page) => page.getByRole('navigation', { name: 'User Settings sections' });
 
@@ -256,6 +256,77 @@ test.describe('Settings at desktop size', () => {
     await page.reload();
     await expect(registerBtn).toBeDisabled();
     await expect(status).toContainText('browser’s or system’s settings');
+  });
+
+  test('Mail startup inbox lists accounts in chosen order, persists, is searchable via Ctrl+K, and falls back when removed', async ({ page, context, origin, fakeMail }) => {
+    await post(context, origin, '/auth/setup', admin);
+    await fakeMail.addAccount('work@example.test', 'work-pw', ['INBOX']);
+    const personal = await connectLocalBridgeMailAccount(context, origin, fakeMail, { name: 'Personal' });
+    const work = await connectLocalBridgeMailAccount(context, origin, fakeMail, {
+      name: 'Work',
+      email: 'work@example.test',
+      username: 'work@example.test',
+      password: 'work-pw',
+    });
+
+    // Reorder accounts so Work precedes Personal (#553).
+    const reorderResp = await context.request.put(`${origin}/api/v1/mail/accounts/order`, {
+      headers: { Origin: origin },
+      data: { account_ids: [work.id, personal.id] },
+    });
+    expect(reorderResp.ok()).toBe(true);
+
+    await page.goto('/settings/mail');
+    const startupSelect = page.getByTestId('mail-startup-inbox-select');
+    await expect(startupSelect).toBeEnabled();
+    await expect(startupSelect).toHaveValue('');
+    // Row density and Default email handler remain cleanly visible alongside Startup inbox.
+    await expect(page.getByTestId('mail-density-select')).toBeVisible();
+    await expect(page.getByTestId('mail-handler-setting')).toBeVisible();
+
+    // Options start with All Inboxes followed by accounts in the user's chosen order.
+    await expect(startupSelect.locator('option')).toHaveText([
+      'All Inboxes',
+      'Work (work@example.test)',
+      `Personal (${fakeMail.username})`,
+    ]);
+
+    // Selecting an account persists via preferences and survives reload.
+    const savedWork = page.waitForResponse((response) =>
+      response.url().endsWith('/api/v1/me/preferences') && response.request().method() === 'PATCH' && response.ok(),
+    );
+    await startupSelect.selectOption(work.id);
+    await savedWork;
+    await page.reload();
+    await expect(startupSelect).toHaveValue(work.id);
+
+    // Ctrl+K locates Startup inbox and focuses the select control.
+    await page.goto('/settings/profile');
+    await expect(page.getByTestId('profile-settings')).toBeVisible();
+    await page.keyboard.press('Control+k');
+    const dropdown = page.getByTestId('header-search-dropdown');
+    await page.getByTestId('header-search-input').fill('startup inbox');
+    await dropdown.getByRole('option', { name: /Startup inbox/ }).click();
+    await expect(page).toHaveURL(origin + '/settings/mail#startup-inbox');
+    await expect(startupSelect).toBeFocused();
+    await expect(startupSelect).toHaveValue(work.id);
+
+    // Removing the saved startup account makes the setting fall back quietly to All Inboxes.
+    const workResp = await context.request.get(`${origin}/api/v1/mail/accounts/${work.id}`);
+    expect(workResp.ok()).toBe(true);
+    const workData = (await workResp.json()) as { etag: string };
+    const delResp = await context.request.delete(`${origin}/api/v1/mail/accounts/${work.id}`, {
+      headers: { Origin: origin, 'If-Match': workData.etag },
+    });
+    expect(delResp.ok()).toBe(true);
+
+    await page.reload();
+    await expect(startupSelect).toBeEnabled();
+    await expect(startupSelect).toHaveValue('');
+    await expect(startupSelect.locator('option')).toHaveText([
+      'All Inboxes',
+      `Personal (${fakeMail.username})`,
+    ]);
   });
 
   test('Calendar default calendar link handler registers webcal:, shows status and undo guidance, and handles blocked and unsupported browsers', async ({ page, context, origin }) => {
