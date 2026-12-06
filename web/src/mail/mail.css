@@ -269,9 +269,72 @@
     color: var(--text-muted);
   }
 
+  .mail-account-group {
+    position: relative;
+  }
+
+  .mail-account-group[data-account-dragging="true"] {
+    opacity: 0.45;
+  }
+
+  .mail-account-group[data-account-drop="before"]::before,
+  .mail-account-group[data-account-drop="after"]::after {
+    content: '';
+    position: absolute;
+    inset-inline: 0.25rem;
+    block-size: 2px;
+    border-radius: 999px;
+    background: var(--accent);
+    pointer-events: none;
+    z-index: 1;
+  }
+
+  .mail-account-group[data-account-drop="before"]::before {
+    inset-block-start: -0.1875rem;
+  }
+
+  .mail-account-group[data-account-drop="after"]::after {
+    inset-block-end: -0.1875rem;
+  }
+
+  @media (forced-colors: active) {
+    .mail-account-group[data-account-drop="before"]::before,
+    .mail-account-group[data-account-drop="after"]::after {
+      background: Highlight;
+    }
+  }
+
   .mail-account-toggle {
     @apply flex min-h-9 w-full min-w-0 items-center gap-1.5 rounded-md px-1.5 py-1 text-start text-sm font-medium;
     color: var(--text-primary);
+  }
+
+  .mail-account-toggle[data-reorderable="true"] {
+    cursor: grab;
+    -webkit-user-select: none;
+    user-select: none;
+  }
+
+  .mail-account-toggle[data-reorderable="true"]:active {
+    cursor: grabbing;
+  }
+
+  .mail-account-grip {
+    @apply shrink-0;
+    color: var(--text-muted);
+    opacity: 0;
+    transition: opacity 120ms ease;
+  }
+
+  .mail-account-toggle:is(:hover, :focus-visible) .mail-account-grip,
+  .mail-account-group[data-account-dragging="true"] .mail-account-grip {
+    opacity: 0.8;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .mail-account-grip {
+      transition: none;
+    }
   }
 
   .mail-account-toggle:hover {

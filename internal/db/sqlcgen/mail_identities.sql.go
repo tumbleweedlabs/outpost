@@ -162,7 +162,7 @@ SELECT i.id, i.workspace_id, i.mail_account_id, i.is_primary, i.email, i.display
 FROM mail_identities i
 JOIN mail_accounts a ON a.workspace_id = i.workspace_id AND a.id = i.mail_account_id
 WHERE i.workspace_id = ?1
-ORDER BY a.created_at, a.id, i.is_primary DESC, i.created_at, i.id
+ORDER BY a.sort_position ASC, a.created_at ASC, a.id ASC, i.is_primary DESC, i.created_at, i.id
 `
 
 // Every identity in the Workspace, each account's primary first.

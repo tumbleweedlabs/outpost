@@ -4,7 +4,7 @@ SELECT i.*
 FROM mail_identities i
 JOIN mail_accounts a ON a.workspace_id = i.workspace_id AND a.id = i.mail_account_id
 WHERE i.workspace_id = sqlc.arg(workspace_id)
-ORDER BY a.created_at, a.id, i.is_primary DESC, i.created_at, i.id;
+ORDER BY a.sort_position ASC, a.created_at ASC, a.id ASC, i.is_primary DESC, i.created_at, i.id;
 
 -- name: GetMailIdentity :one
 SELECT *

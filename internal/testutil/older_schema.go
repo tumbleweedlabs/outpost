@@ -47,6 +47,9 @@ var startupColumns = []startupColumn{
 		tableFrom: "local_contacts", columnFrom: "contact_sort_keys"},
 	{table: "contacts", column: "sort_last", definition: "TEXT COLLATE NOCASE GENERATED ALWAYS AS (coalesce(nullif(last_name, ''), nullif(first_name, ''), organization)) VIRTUAL",
 		tableFrom: "local_contacts", columnFrom: "contact_sort_keys"},
+	// Mail Account listing and creation read and write the per-Workspace sort order.
+	{table: "mail_accounts", column: "sort_position", definition: "INTEGER NOT NULL DEFAULT 0",
+		tableFrom: "mail_accounts", columnFrom: "mail_account_order"},
 	// Web Push subscription reads and writes read this browser time-zone column.
 	{table: "push_subscriptions", column: "timezone", definition: "TEXT NOT NULL DEFAULT ''",
 		tableFrom: "web_push", columnFrom: "calendar_reminder_pushes"},
