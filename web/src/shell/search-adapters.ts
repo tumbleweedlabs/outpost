@@ -5,22 +5,24 @@ import { mailSearchAdapter } from '../mail/search-adapter';
 import { notesSearchAdapter } from '../notes/search-adapter';
 import type { AnyPillarSearchAdapter, SearchCapabilities } from './search-adapter';
 import type { SearchPillar } from './search-entries';
+import { tasksSearchAdapter } from './tasks-search-adapter';
 
 /**
- * The five Pillar search adapters in Workspace Header scope-chip order
- * (matching Navigation Rail order: Email, Drive, Notes, Contacts, Calendar).
+ * The six Pillar search adapters in Workspace Header scope-chip order
+ * (matching Navigation Rail order: Email, Calendar, Contacts, Tasks, Drive, Notes).
  */
 export const pillarSearchAdapters: readonly AnyPillarSearchAdapter[] = [
   mailSearchAdapter,
+  calendarSearchAdapter,
+  contactsSearchAdapter,
+  tasksSearchAdapter,
   driveSearchAdapter,
   notesSearchAdapter,
-  contactsSearchAdapter,
-  calendarSearchAdapter,
 ];
 
 /**
- * Default dropdown result group order (Notes above Drive when neither is the
- * active Pillar, preserving existing Unified Search visual ordering).
+ * Default dropdown result group order: Notes above Drive, and Tasks after the
+ * other five Pillars unless Tasks is the active Pillar (or pinned by a T- ref).
  */
 export const pillarResultGroupOrder: readonly SearchPillar[] = [
   'mail',
@@ -28,14 +30,16 @@ export const pillarResultGroupOrder: readonly SearchPillar[] = [
   'drive',
   'contacts',
   'calendar',
+  'tasks',
 ];
 
 export const pillarSearchAdaptersByPillar: Readonly<Record<SearchPillar, AnyPillarSearchAdapter>> = {
   mail: mailSearchAdapter,
-  drive: driveSearchAdapter,
-  notes: notesSearchAdapter,
   calendar: calendarSearchAdapter,
   contacts: contactsSearchAdapter,
+  tasks: tasksSearchAdapter,
+  drive: driveSearchAdapter,
+  notes: notesSearchAdapter,
 };
 
 export function getPillarSearchAdapter(pillar: SearchPillar): AnyPillarSearchAdapter {

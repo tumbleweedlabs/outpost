@@ -17,9 +17,11 @@ describe('search-entries', () => {
       expect(activePillarForPath('/notes/itm_123')).toBe('notes');
       expect(activePillarForPath('/calendar')).toBe('calendar');
       expect(activePillarForPath('/contacts')).toBe('contacts');
+      expect(activePillarForPath('/tasks')).toBe('tasks');
+      expect(activePillarForPath('/tasks/T-12')).toBe('tasks');
     });
 
-    it('returns undefined outside the five pillars', () => {
+    it('returns undefined outside the six pillars', () => {
       expect(activePillarForPath('/settings')).toBeUndefined();
       expect(activePillarForPath('/settings/calendar')).toBeUndefined();
       expect(activePillarForPath('/admin')).toBeUndefined();
@@ -27,7 +29,7 @@ describe('search-entries', () => {
   });
 
   describe('parseSearchQuery', () => {
-    const allPillars: SearchPillar[] = ['mail', 'drive', 'notes', 'calendar', 'contacts'];
+    const allPillars: SearchPillar[] = ['mail', 'calendar', 'contacts', 'tasks', 'drive', 'notes'];
 
     it('parses unscoped queries cleanly', () => {
       expect(parseSearchQuery('  ridgeline ', allPillars)).toEqual({
@@ -167,7 +169,13 @@ describe('search-entries', () => {
       expect(allPillars.filter((p) => shouldQueryPillar(driveOnly, p, allPillars))).toEqual(['drive']);
 
       const trashShared = parseSearchQuery('in:trash invoice', allPillars);
-      expect(allPillars.filter((p) => shouldQueryPillar(trashShared, p, allPillars))).toEqual(['mail', 'drive']);
+      expect(allPillars.filter((p) => shouldQueryPillar(trashShared, p, allPillars))).toEqual(['mail', 'tasks', 'drive']);
+
+      const tagShared = parseSearchQuery('tag:alpha', allPillars);
+      expect(allPillars.filter((p) => shouldQueryPillar(tagShared, p, allPillars))).toEqual(['tasks', 'notes']);
+
+      const tasksOnly = parseSearchQuery('priority:high', allPillars);
+      expect(allPillars.filter((p) => shouldQueryPillar(tasksOnly, p, allPillars))).toEqual(['tasks']);
 
       const folderShared = parseSearchQuery('folder:Reports', allPillars);
       expect(allPillars.filter((p) => shouldQueryPillar(folderShared, p, allPillars))).toEqual(['mail', 'drive', 'notes']);
@@ -184,29 +192,33 @@ describe('search-entries', () => {
       { pillar: 'drive', title: 'Drive' },
       { pillar: 'contacts', title: 'Contacts' },
       { pillar: 'calendar', title: 'Calendar' },
+      { pillar: 'tasks', title: 'Tasks' },
     ];
 
     it('pins the active pillar first while preserving relative order of the rest', () => {
       expect(orderPillarGroups(groups, 'drive').map((g) => g.pillar)).toEqual([
-        'drive', 'mail', 'notes', 'contacts', 'calendar',
+        'drive', 'mail', 'notes', 'contacts', 'calendar', 'tasks',
       ]);
       expect(orderPillarGroups(groups, 'calendar').map((g) => g.pillar)).toEqual([
-        'calendar', 'mail', 'notes', 'drive', 'contacts',
+        'calendar', 'mail', 'notes', 'drive', 'contacts', 'tasks',
       ]);
       expect(orderPillarGroups(groups, 'contacts').map((g) => g.pillar)).toEqual([
-        'contacts', 'mail', 'notes', 'drive', 'calendar',
+        'contacts', 'mail', 'notes', 'drive', 'calendar', 'tasks',
+      ]);
+      expect(orderPillarGroups(groups, 'tasks').map((g) => g.pillar)).toEqual([
+        'tasks', 'mail', 'notes', 'drive', 'contacts', 'calendar',
       ]);
     });
 
-    it('keeps default order when there is no active pillar', () => {
+    it('keeps default order with Tasks last when there is no active pillar', () => {
       expect(orderPillarGroups(groups, undefined).map((g) => g.pillar)).toEqual([
-        'mail', 'notes', 'drive', 'contacts', 'calendar',
+        'mail', 'notes', 'drive', 'contacts', 'calendar', 'tasks',
       ]);
     });
   });
 
   describe('resolveSeeAllPillar', () => {
-    const allPillars: SearchPillar[] = ['mail', 'drive', 'notes', 'calendar', 'contacts'];
+    const allPillars: SearchPillar[] = ['mail', 'calendar', 'contacts', 'tasks', 'drive', 'notes'];
 
     it('returns the active pillar when typing an unscoped query inside a pillar', () => {
       const parsed = parseSearchQuery('quarterly', allPillars);
@@ -219,6 +231,19 @@ describe('search-entries', () => {
 
       const scopedByPrefix = parseSearchQuery('contacts: ridge', allPillars, 'mail');
       expect(resolveSeeAllPillar(scopedByPrefix, 'mail', allPillars)).toBe('contacts');
+
+      const tasksPrefix = parseSearchQuery('Tasks: 12', allPillars, 'drive');
+      expect(tasksPrefix.typedPillar).toBe('tasks');
+      expect(tasksPrefix.effectiveScope).toBe('tasks');
+      expect(tasksPrefix.scopeSource).toBe('typed');
+      expect(tasksPrefix.q).toBe('12');
+      expect(resolveSeeAllPillar(tasksPrefix, 'drive', allPillars)).toBe('tasks');
+    });
+
+    it('does not promote an active pillar excluded by a shared operator', () => {
+      const tagQuery = parseSearchQuery('tag:alpha', allPillars);
+      expect(resolveSeeAllPillar(tagQuery, 'drive', allPillars)).toBeUndefined();
+      expect(resolveSeeAllPillar(tagQuery, 'notes', allPillars)).toBe('notes');
     });
 
     it('returns undefined when query is empty, in command mode, outside a pillar, or pillar disabled', () => {

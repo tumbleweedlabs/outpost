@@ -71,12 +71,26 @@ import {
   type SearchGroup,
   type SearchPillar,
 } from './search-entries';
+import { formatOperatorChipLabel, hasCanonicalOperator } from './search-operators';
 import { ShellShortcutActions, ShellToday } from './shortcut-actions';
 import { useShellState } from './state';
 import { createActionIcons, useCreateActions } from './use-create-actions';
 import './header-search.css';
 
 const SEARCH_RESULT_LIMIT = 5;
+
+const TASK_FILTER_CHIPS = [
+  { operator: 'due:today', label: 'Due today' },
+  { operator: 'due:overdue', label: 'Overdue' },
+  { operator: 'priority:high', label: 'High priority' },
+  { operator: 'is:open', label: 'Open' },
+  { operator: 'is:done', label: 'Done' },
+  { operator: 'is:recurring', label: 'Recurring' },
+  { operator: 'in:archive', label: 'Archive' },
+  { operator: 'in:trash', label: 'Trash' },
+] as const;
+
+const QUICK_TASK_OPERATORS = new Set<string>(TASK_FILTER_CHIPS.map((chip) => chip.operator));
 
 function isPhoneViewport(): boolean {
   return typeof window !== 'undefined' && window.matchMedia('(width < 768px)').matches;
@@ -226,14 +240,15 @@ export function HeaderSearch({ user, path, pillar: currentPillar }: HeaderSlotPr
   const pillarQueryResults = useQueries({
     queries: pillarSearchAdapters.map((adapter) => {
       const queryText = queriedPillars.includes(adapter.pillar) ? q : '';
+      const scoped = effectiveScope === adapter.pillar;
       const limit = adapter.queryLimit
         ? adapter.queryLimit(SEARCH_RESULT_LIMIT, queriedPillars)
         : SEARCH_RESULT_LIMIT;
       return {
-        queryKey: [adapter.pillar, user.id, 'search', 'palette', queryText, limit],
+        queryKey: [adapter.pillar, user.id, 'search', 'palette', queryText, limit, scoped],
         queryFn: queryText
           ? ({ signal }: { signal: AbortSignal }) => adapter.search(
-            { query: queryText, limit, timezone: browserTimezone },
+            { query: queryText, limit, timezone: browserTimezone, scoped },
             signal,
           )
           : skipToken,
@@ -390,7 +405,7 @@ export function HeaderSearch({ user, path, pillar: currentPillar }: HeaderSlotPr
     run: () => controller.navigateToPillarResults(targetPillar, q, { recordRecent: true }),
   }), [controller, q]);
 
-  // Build per-Pillar hit groups uniformly through the five Pillar search adapters.
+  // Build per-Pillar hit groups uniformly through the six Pillar search adapters.
   const rawPillarGroups: (SearchGroup & { pillar: SearchPillar })[] = pillarResultGroupOrder.map((pillar) => {
     const adapter = getPillarSearchAdapter(pillar);
     const index = indexByPillar.get(pillar)!;
@@ -424,13 +439,16 @@ export function HeaderSearch({ user, path, pillar: currentPillar }: HeaderSlotPr
       navigate: executeNavigation,
     });
 
+    const supportsFullResults = adapter.supportsFullResults !== false;
     const hasMatches = adapter.hasMatchesForSeeAll
       ? adapter.hasMatchesForSeeAll(rawHits, entries)
       : entries.length > 0;
-    if (seeAllPillar === pillar) {
-      entries.unshift(makeSeeAllEntry(pillar));
-    } else if (!coordinatedPending && hasMatches) {
-      entries.push(makeSeeAllEntry(pillar));
+    if (supportsFullResults) {
+      if (seeAllPillar === pillar) {
+        entries.unshift(makeSeeAllEntry(pillar));
+      } else if (!coordinatedPending && hasMatches) {
+        entries.push(makeSeeAllEntry(pillar));
+      }
     }
 
     return {
@@ -440,6 +458,18 @@ export function HeaderSearch({ user, path, pillar: currentPillar }: HeaderSlotPr
       entries,
     };
   });
+
+  const hasPinnedTaskHit = rawPillarGroups.some(
+    (group) => group.pillar === 'tasks' && group.entries.some((entry) => entry.pinned),
+  );
+
+  const removableTaskOperators = effectiveScope === 'tasks'
+    ? parsed.operators.filter((op) => {
+      if (!op.pillars.includes('tasks')) return false;
+      const canonical = `${op.key}:${op.canonicalValue}`;
+      return op.negated || !QUICK_TASK_OPERATORS.has(canonical);
+    })
+    : [];
 
   const matchesQuery = (entry: SearchEntry) =>
     (!entry.searchOnly || lowerQ !== '')
@@ -533,7 +563,10 @@ export function HeaderSearch({ user, path, pillar: currentPillar }: HeaderSlotPr
     if (operatorEntries.length && (operatorSuggestions.mode === 'value' || operatorSuggestions.mode === 'starter')) {
       groups.push({ id: 'operators', title: 'Filters', entries: operatorEntries });
     }
-    for (const group of orderPillarGroups(rawPillarGroups, seeAllPillar ?? activePillar)) {
+    const primaryPillar = hasPinnedTaskHit
+      ? 'tasks'
+      : (seeAllPillar ?? effectiveScope ?? activePillar);
+    for (const group of orderPillarGroups(rawPillarGroups, primaryPillar)) {
       if (group.entries.length) groups.push(group);
     }
     if (operatorEntries.length && operatorSuggestions.mode === 'key') {
@@ -716,6 +749,48 @@ export function HeaderSearch({ user, path, pillar: currentPillar }: HeaderSlotPr
                         onClick={() => controller.toggleScopeChip(pillar)}
                       >
                         {SEARCH_PILLAR_LABELS[pillar]}
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+              {!commandsOnly && !createMode && effectiveScope === 'tasks' && (
+                <div
+                  className="header-search-filters"
+                  role="group"
+                  aria-label="Filter Tasks"
+                  data-testid="header-search-task-chips"
+                >
+                  {TASK_FILTER_CHIPS.map((chip) => {
+                    const active = hasCanonicalOperator(q, chip.operator, 'tasks');
+                    return (
+                      <button
+                        key={chip.operator}
+                        type="button"
+                        className="header-search-scope-chip"
+                        data-testid={`header-search-task-chip-${chip.operator.replace(':', '-')}`}
+                        aria-pressed={active}
+                        onMouseDown={(event) => event.preventDefault()}
+                        onClick={() => controller.toggleOperatorChip(chip.operator, 'tasks')}
+                      >
+                        {chip.label}
+                      </button>
+                    );
+                  })}
+                  {removableTaskOperators.map((op) => {
+                    const label = formatOperatorChipLabel(op, 'tasks');
+                    return (
+                      <button
+                        key={`${op.key}-${op.canonicalValue}-${op.start}`}
+                        type="button"
+                        className="header-search-scope-chip header-search-filter-chip-removable"
+                        aria-pressed="true"
+                        aria-label={`Remove filter: ${label}`}
+                        onMouseDown={(event) => event.preventDefault()}
+                        onClick={() => controller.removeOperatorChip(op)}
+                      >
+                        <bdi>{label}</bdi>
+                        <X size={12} aria-hidden="true" />
                       </button>
                     );
                   })}

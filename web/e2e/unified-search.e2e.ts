@@ -32,6 +32,10 @@ async function seedCrossPillarBeacon(
     end: '2026-12-10T11:00:00',
     timezone: 'UTC',
   });
+
+  await post(context, origin, '/tasks', {
+    title: 'Beacon Task',
+  });
 }
 
 test.describe('Unified Workspace Header search on desktop', () => {
@@ -63,22 +67,24 @@ test.describe('Unified Workspace Header search on desktop', () => {
     await expect(page.locator('#workspace-main h1')).toHaveText('Drive');
     await expect(page.locator('#workspace-main h1')).toBeVisible();
 
-    // Typing on /drive pins Drive hits first, other pillars below, and deduplicates Notes from Drive.
+    // Typing on /drive pins Drive hits first, other pillars below (with Tasks last), and deduplicates Notes from Drive.
     await searchInput.fill('beacon');
     await expect(dropdown.getByRole('group', { name: 'Drive', exact: true }).getByRole('option', { name: /Beacon Spec\.txt/ })).toBeVisible();
     await expect(dropdown.getByRole('group', { name: 'Notes', exact: true }).getByRole('option', { name: /Beacon Guide/ })).toBeVisible();
     await expect(dropdown.getByRole('group', { name: 'Contacts', exact: true }).getByRole('option', { name: /Beacon Coordinator/ })).toBeVisible();
     await expect(dropdown.getByRole('group', { name: 'Calendar', exact: true }).getByRole('option', { name: /Beacon Sync/ })).toBeVisible();
+    await expect(dropdown.getByRole('group', { name: 'Tasks', exact: true }).getByRole('option', { name: /Beacon Task/ })).toBeVisible();
     await expect(dropdown.getByRole('option', { name: /Beacon Guide/ })).toHaveCount(1);
 
     const driveFirstOrder = await dropdown.locator('.header-search-group-label').allTextContents();
     expect(driveFirstOrder[0]).toBe('Drive');
-    expect(driveFirstOrder).toEqual(expect.arrayContaining(['Drive', 'Notes', 'Contacts', 'Calendar']));
+    expect(driveFirstOrder.at(-1)).toBe('Tasks');
+    expect(driveFirstOrder).toEqual(expect.arrayContaining(['Drive', 'Notes', 'Contacts', 'Calendar', 'Tasks']));
 
     // `>` command mode lists matching commands only.
     await searchInput.fill('>sidebar');
     await expect(dropdown.getByRole('group', { name: 'Commands', exact: true }).getByRole('option', { name: 'Hide sidebar' })).toBeVisible();
-    await expect(dropdown.getByRole('group', { name: /^(Drive|Notes|Contacts|Calendar|Email)$/ })).toHaveCount(0);
+    await expect(dropdown.getByRole('group', { name: /^(Drive|Notes|Contacts|Calendar|Email|Tasks)$/ })).toHaveCount(0);
 
     // Clicking a result from another Pillar navigates there and browser Back returns to Drive.
     await searchInput.fill('beacon');
@@ -235,11 +241,12 @@ test.describe('Unified Workspace Header search on desktop', () => {
     await expect(scopeChip).toHaveCount(0);
     await expect(searchInput).not.toBeFocused();
 
-    // `/` pre-scopes cleanly across Notes, Calendar, Contacts, and Email too, with no local search inputs.
+    // `/` pre-scopes cleanly across Notes, Calendar, Contacts, Tasks, and Email too, with no local search inputs.
     for (const [path, label] of [
       ['/notes', 'In: Notes'],
       ['/calendar', 'In: Calendar'],
       ['/contacts', 'In: Contacts'],
+      ['/tasks', 'In: Tasks'],
       ['/mail', 'In: Email'],
     ] as const) {
       await page.goto(path);
@@ -390,13 +397,13 @@ test.describe('Unified Workspace Header search on desktop', () => {
     await expect(searchInput).toHaveValue('beacon');
     await expect(driveTable.getByRole('rowheader', { name: 'Beacon Report.pdf' })).toBeVisible();
 
-    // 4. Notes `tag:` auto-scoping + removable chip synced with header bar.
+    // 4. Shared `tag:` operator narrows to Notes + Tasks (skipping Email/Drive/Contacts/Calendar) + removable chip in Notes.
     await page.keyboard.press('ControlOrMeta+k');
     await searchInput.fill('tag:alpha');
-    await expect(scopeChip).toContainText('In: Notes');
+    await expect(scopeChip).toHaveCount(0);
     await expect(dropdown.getByRole('group', { name: 'Notes', exact: true }).getByRole('option', { name: /Beacon Tag Note/ })).toBeVisible();
     await expect(dropdown.getByRole('group', { name: /^(Email|Drive|Contacts|Calendar)$/ })).toHaveCount(0);
-    await searchInput.press('Enter');
+    await dropdown.getByTestId('header-search-see-all-notes').click();
     await expect(page).toHaveURL((url) => url.pathname === '/notes' && url.searchParams.get('q') === 'tag:alpha');
     const notesTagChip = page.getByTestId('notes-search-chips').getByRole('button', { name: 'Remove filter: #alpha' });
     await expect(notesTagChip).toBeVisible();
@@ -460,6 +467,193 @@ test.describe('Unified Workspace Header search on desktop', () => {
     await expect(dropdown.getByTestId('header-search-see-all-contacts')).toBeVisible();
     await searchInput.press('Enter');
     await expect(page.getByRole('button', { name: /Zara CrossBook/ })).toBeVisible();
+  });
+
+  test('searches Tasks with active pinning, T- ref top hit, bare-number scoping, Subtask parent navigation, and Task operator filter chips', async ({ page, context, origin, dataDir }) => {
+    const root = join(dataDir, 'storage', 'users', 'drive-smoke');
+    await writeFile(join(root, 'Files', 'Reports', 'T-01 overview.txt'), 'Retreat T-01 overview document in Drive.');
+    await post(context, origin, '/auth/login', { identifier: admin.email, password: admin.password });
+    await post(context, origin, '/drive/rescan');
+    await setPreferences(context, origin, { calendar_timezone: 'UTC' });
+
+    const colsRes = await context.request.get(origin + '/api/v1/tasks/columns');
+    await expect(colsRes).toBeOK();
+    const cols = ((await colsRes.json()) as { items: { id: string; name: string; role?: string }[] }).items;
+    const inboxCol = cols.find((c) => c.role === 'inbox')!;
+    const todoCol = cols.find((c) => c.name === 'To Do')!;
+    const inProgressCol = cols.find((c) => c.name === 'In Progress')!;
+    const todayUTC = new Date().toISOString().slice(0, 10);
+
+    const parentTask = await post<{ id: string; ref: string; etag: string }>(context, origin, '/tasks', {
+      title: 'Plan winter retreat',
+      column_id: inProgressCol.id,
+      priority: 'high',
+      due_date: todayUTC,
+    });
+    expect(parentTask.ref).toBe('T-01');
+
+    const subtask = await post<{ id: string; ref: string }>(context, origin, '/tasks', {
+      title: 'Order snowshoes',
+      parent_id: parentTask.id,
+    });
+    expect(subtask.ref).toBe('T-02');
+
+    await post(context, origin, '/tasks', {
+      title: 'Review T-01 budget with T-01 notes',
+      column_id: todoCol.id,
+      priority: 'low',
+    });
+
+    await post(context, origin, '/tasks', {
+      title: 'Buy 1 lantern',
+      column_id: todoCol.id,
+      priority: 'none',
+    });
+
+    const doneTask = await post<{ id: string; ref: string; etag: string }>(context, origin, '/tasks', {
+      title: 'Finished retreat checklist',
+      column_id: todoCol.id,
+    });
+    const completeRes = await context.request.post(`${origin}/api/v1/tasks/${doneTask.id}/complete`, {
+      headers: { Origin: origin, 'If-Match': doneTask.etag },
+    });
+    await expect(completeRes).toBeOK();
+
+    const trashedTask = await post<{ id: string; ref: string; etag: string }>(context, origin, '/tasks', {
+      title: 'Trashed retreat idea',
+      column_id: inboxCol.id,
+    });
+    const deleteRes = await context.request.delete(`${origin}/api/v1/tasks/${trashedTask.id}`, {
+      headers: { Origin: origin, 'If-Match': trashedTask.etag },
+    });
+    await expect(deleteRes).toBeOK();
+
+    const searchInput = page.getByTestId('header-search-input');
+    const dropdown = page.getByTestId('header-search-dropdown');
+    const scopeChip = page.getByTestId('header-search-scope');
+
+    // 1. In Drive, Tasks group sits after other Pillars; in Tasks, Tasks group is pinned first.
+    await page.goto('/drive');
+    await expect(page.getByRole('heading', { level: 1, name: 'Drive', exact: true })).toBeVisible();
+    await page.keyboard.press('ControlOrMeta+k');
+    await searchInput.fill('retreat');
+    await expect(dropdown.getByRole('group', { name: 'Drive', exact: true }).getByRole('option', { name: /T-01 overview\.txt/ })).toBeVisible();
+    await expect(dropdown.getByRole('group', { name: 'Tasks', exact: true }).getByRole('option', { name: /Plan winter retreat/ })).toBeVisible();
+    const orderFromDrive = await dropdown.locator('.header-search-group-label').allTextContents();
+    expect(orderFromDrive[0]).toBe('Drive');
+    expect(orderFromDrive.at(-1)).toBe('Tasks');
+
+    await page.goto('/tasks');
+    await expect(page.getByRole('heading', { level: 1, name: 'Tasks', exact: true })).toBeVisible();
+    await page.keyboard.press('ControlOrMeta+k');
+    await searchInput.fill('retreat');
+    await expect(dropdown.getByRole('group', { name: 'Tasks', exact: true }).getByRole('option', { name: /Plan winter retreat/ })).toBeVisible();
+    await expect(dropdown.getByRole('group', { name: 'Drive', exact: true }).getByRole('option', { name: /T-01 overview\.txt/ })).toBeVisible();
+    const orderFromTasks = await dropdown.locator('.header-search-group-label').allTextContents();
+    expect(orderFromTasks[0]).toBe('Tasks');
+
+    // 2. Typing an exact T- ref (any case / leading zeros) anywhere pins that Task as the very top hit.
+    await page.goto('/drive');
+    await expect(page.getByRole('heading', { level: 1, name: 'Drive', exact: true })).toBeVisible();
+    await page.keyboard.press('ControlOrMeta+k');
+    await searchInput.fill('T-01');
+    const tasksGroup = dropdown.getByRole('group', { name: 'Tasks', exact: true });
+    await expect(tasksGroup.getByRole('option', { name: /Plan winter retreat/ })).toBeVisible();
+    await expect(dropdown.getByRole('group', { name: 'Drive', exact: true }).getByRole('option', { name: /T-01 overview\.txt/ })).toBeVisible();
+    const pinnedGroupOrder = await dropdown.locator('.header-search-group-label').allTextContents();
+    expect(pinnedGroupOrder[0]).toBe('Tasks');
+    await expect(dropdown.getByRole('option').first()).toContainText('Plan winter retreat');
+    await expect(dropdown.getByRole('option').first()).toContainText('T-01');
+
+    // Lowercase and leading-zero variants also pin T-01 as the top hit anywhere.
+    await searchInput.fill('t-001');
+    await expect(dropdown.getByRole('option').first()).toContainText('Plan winter retreat');
+    await expect(dropdown.getByRole('option').first()).toContainText('T-01');
+
+    await searchInput.press('Enter');
+    await expect(page).toHaveURL(/\/tasks\/T-01$/);
+    await expect(page.getByTestId('task-dialog-title')).toHaveValue('Plan winter retreat');
+    await page.goBack();
+    await expect(page).toHaveURL(origin + '/drive');
+
+    // 3. Bare number matches by T- number ONLY when scoped to Tasks (tasks: prefix or Tasks scope chip).
+    await page.keyboard.press('ControlOrMeta+k');
+    await searchInput.fill('1');
+    await expect(tasksGroup.getByRole('option', { name: /Buy 1 lantern/ })).toBeVisible();
+    await expect(tasksGroup.getByRole('option', { name: /Plan winter retreat/ })).toHaveCount(0);
+
+    await searchInput.fill('tasks:1');
+    await expect(dropdown.getByTestId('header-search-scope-tasks')).toHaveAttribute('aria-pressed', 'true');
+    await expect(tasksGroup.getByRole('option').first()).toContainText('Plan winter retreat');
+
+    await searchInput.fill('');
+    await dropdown.getByTestId('header-search-scope-tasks').click();
+    await expect(scopeChip).toContainText('In: Tasks');
+    await searchInput.fill('1');
+    await expect(tasksGroup.getByRole('option').first()).toContainText('Plan winter retreat');
+
+    // 4. Subtask hit clearly names its parent and clicking opens the parent Card (/tasks/T-01).
+    await scopeChip.click();
+    await expect(scopeChip).toHaveCount(0);
+    await searchInput.fill('snowshoes');
+    const subtaskOption = tasksGroup.getByRole('option', { name: /Order snowshoes/ });
+    await expect(subtaskOption).toBeVisible();
+    await expect(subtaskOption).toContainText('Subtask of T-01 Plan winter retreat');
+    await subtaskOption.click();
+    await expect(page).toHaveURL(/\/tasks\/T-01$/);
+    await expect(page.getByTestId('task-dialog-title')).toHaveValue('Plan winter retreat');
+
+    // 5. Task operator autocomplete, auto-scoping, and bidirectional Task operator filter chips.
+    await page.goto('/drive');
+    await page.keyboard.press('ControlOrMeta+k');
+    await searchInput.fill('priority:h');
+    const filtersGroup = dropdown.getByRole('group', { name: 'Filters', exact: true });
+    await expect(filtersGroup.getByRole('option', { name: /priority:high/ })).toBeVisible();
+    await searchInput.press('Tab');
+    await expect(searchInput).toHaveValue('priority:high ');
+    await expect(scopeChip).toContainText('In: Tasks');
+
+    const taskChips = dropdown.getByTestId('header-search-task-chips');
+    await expect(taskChips).toBeVisible();
+    const highChip = taskChips.getByTestId('header-search-task-chip-priority-high');
+    await expect(highChip).toHaveAttribute('aria-pressed', 'true');
+    await expect(tasksGroup.getByRole('option', { name: /Plan winter retreat/ })).toBeVisible();
+    await expect(tasksGroup.getByRole('option', { name: /Buy 1 lantern/ })).toHaveCount(0);
+
+    // Toggle quick Task filter chips directly inside the Tasks-scoped header dropdown.
+    await dropdown.getByTestId('header-search-scope-tasks').click(); // clear auto-scope
+    await dropdown.getByTestId('header-search-scope-tasks').click(); // manual In: Tasks scope
+    await expect(scopeChip).toContainText('In: Tasks');
+
+    const dueTodayChip = taskChips.getByTestId('header-search-task-chip-due-today');
+    await dueTodayChip.click();
+    await expect(dueTodayChip).toHaveAttribute('aria-pressed', 'true');
+    await expect(searchInput).toHaveValue('due:today');
+    await expect(tasksGroup.getByRole('option', { name: /Plan winter retreat/ })).toBeVisible();
+    await dueTodayChip.click();
+    await expect(dueTodayChip).toHaveAttribute('aria-pressed', 'false');
+
+    const doneChip = taskChips.getByTestId('header-search-task-chip-is-done');
+    await doneChip.click();
+    await expect(tasksGroup.getByRole('option', { name: /Finished retreat checklist/ })).toBeVisible();
+    await doneChip.click();
+
+    const trashChip = taskChips.getByTestId('header-search-task-chip-in-trash');
+    await trashChip.click();
+    const trashOption = tasksGroup.getByRole('option', { name: /Trashed retreat idea/ });
+    await expect(trashOption).toBeVisible();
+    await expect(trashOption).toContainText('Trash');
+    await trashChip.click();
+
+    // Typed column: operator renders a removable filter chip that syncs back to the header input.
+    await searchInput.fill('column:"In Progress"');
+    const colChip = taskChips.getByRole('button', { name: 'Remove filter: Column: In Progress' });
+    await expect(colChip).toBeVisible();
+    await expect(tasksGroup.getByRole('option', { name: /^Plan winter retreat/ })).toBeVisible();
+    await expect(tasksGroup.getByRole('option', { name: /^Order snowshoes/ })).toBeVisible();
+    await expect(tasksGroup.getByRole('option', { name: /Buy 1 lantern/ })).toHaveCount(0);
+    await colChip.click();
+    await expect(searchInput).toHaveValue('');
   });
 });
 
