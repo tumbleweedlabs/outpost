@@ -24,6 +24,7 @@ import (
 	"github.com/tumbleweedlabs/outpost/internal/config"
 	"github.com/tumbleweedlabs/outpost/internal/contacts"
 	"github.com/tumbleweedlabs/outpost/internal/crypto"
+	"github.com/tumbleweedlabs/outpost/internal/dav"
 	"github.com/tumbleweedlabs/outpost/internal/db"
 	"github.com/tumbleweedlabs/outpost/internal/drive"
 	"github.com/tumbleweedlabs/outpost/internal/httpx"
@@ -56,6 +57,7 @@ type Dependencies struct {
 	Drive           func() *drive.Service
 	Calendar        func() *calendar.Service
 	Contacts        func() *contacts.Service
+	DAV             func() *dav.Handler
 	Mail            func() *mail.Service
 	Shares          func() *shares.Service
 	Store           func() *db.Store
@@ -192,7 +194,7 @@ func NewRouter(deps Dependencies) (*Router, error) {
 		return nil
 	}))
 	root.Use(recoverMiddleware(deps.Logger))
-	root.Use(davMiddleware(deps))
+	root.Use(dav.Middleware(deps.DAV))
 
 	// Unauthenticated health probes with minimal JSON and zero internal details.
 	root.Get("/healthz", func(w http.ResponseWriter, r *http.Request) {

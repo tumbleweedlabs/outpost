@@ -1,4 +1,4 @@
-package httpapi
+package dav
 
 import (
 	"context"
@@ -8,7 +8,6 @@ import (
 	"net/url"
 	"strings"
 
-	"github.com/tumbleweedlabs/outpost/internal/dav"
 	"github.com/tumbleweedlabs/outpost/internal/db/sqlcgen"
 )
 
@@ -19,30 +18,30 @@ func (d cardDAVRequest) report(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	var handler func(context.Context, *sqlcgen.Queries, sqlcgen.AddressBook) (dav.MultiStatus, error)
+	var handler func(context.Context, *sqlcgen.Queries, sqlcgen.AddressBook) (MultiStatus, error)
 	switch doc.XMLName {
 	case cardDAVProperty("addressbook-query").XMLName:
-		handler = func(ctx context.Context, q *sqlcgen.Queries, book sqlcgen.AddressBook) (dav.MultiStatus, error) {
+		handler = func(ctx context.Context, q *sqlcgen.Queries, book sqlcgen.AddressBook) (MultiStatus, error) {
 			return d.queryAddressBook(ctx, q, book, doc, r.Header.Get("Depth"))
 		}
 	case cardDAVProperty("addressbook-multiget").XMLName:
 		if d.target.kind == davAddressBookResource {
-			handler = func(ctx context.Context, q *sqlcgen.Queries, book sqlcgen.AddressBook) (dav.MultiStatus, error) {
+			handler = func(ctx context.Context, q *sqlcgen.Queries, book sqlcgen.AddressBook) (MultiStatus, error) {
 				return d.multigetAddressBook(ctx, q, book, doc, r.Host)
 			}
 		}
-	case dav.Property("sync-collection").XMLName:
+	case Property("sync-collection").XMLName:
 		if d.target.kind == davAddressBookResource {
-			handler = func(ctx context.Context, q *sqlcgen.Queries, book sqlcgen.AddressBook) (dav.MultiStatus, error) {
+			handler = func(ctx context.Context, q *sqlcgen.Queries, book sqlcgen.AddressBook) (MultiStatus, error) {
 				return d.syncAddressBook(ctx, q, book, doc, r.Header.Get("Depth"))
 			}
 		}
 	}
 	if handler == nil {
-		return davFailure{status: http.StatusForbidden, condition: dav.Property("supported-report")}
+		return davFailure{status: http.StatusForbidden, condition: Property("supported-report")}
 	}
-	var response dav.MultiStatus
-	if err := d.store.ReadTx(r.Context(), func(ctx context.Context, q *sqlcgen.Queries) error {
+	var response MultiStatus
+	if err := d.handler.store.ReadTx(r.Context(), func(ctx context.Context, q *sqlcgen.Queries) error {
 		book, err := d.addressBook(ctx, q)
 		if err != nil {
 			return err
@@ -55,12 +54,12 @@ func (d cardDAVRequest) report(w http.ResponseWriter, r *http.Request) error {
 	}); err != nil {
 		return err
 	}
-	return dav.WriteXML(w, http.StatusMultiStatus, response)
+	return WriteXML(w, http.StatusMultiStatus, response)
 }
 
 // Address data is delivered only by explicit request, always as the stored
 // card. A request for a subset of properties also receives the whole card.
-func cardReportProperties(doc dav.Element) (req dav.PropertyRequest, children []dav.Element, err error) {
+func cardReportProperties(doc Element) (req PropertyRequest, children []Element, err error) {
 	req, children, err = reportSelection(doc)
 	if err != nil {
 		return req, nil, err
@@ -84,7 +83,7 @@ func cardReportProperties(doc dav.Element) (req dav.PropertyRequest, children []
 	return req, children, nil
 }
 
-func (d cardDAVRequest) reportCard(req dav.PropertyRequest, href string, object davAddressObject) dav.Response {
+func (d cardDAVRequest) reportCard(req PropertyRequest, href string, object davAddressObject) Response {
 	card := object.card()
 	props := d.cardProperties(object.id(), object.version(), int64(len(card)))
 	if _, ok := req.Requested(addressDataName); ok {
@@ -95,8 +94,8 @@ func (d cardDAVRequest) reportCard(req dav.PropertyRequest, href string, object 
 	return req.Response(href, props)
 }
 
-func (d cardDAVRequest) multigetAddressBook(ctx context.Context, q *sqlcgen.Queries, book sqlcgen.AddressBook, doc dav.Element, host string) (dav.MultiStatus, error) {
-	var out dav.MultiStatus
+func (d cardDAVRequest) multigetAddressBook(ctx context.Context, q *sqlcgen.Queries, book sqlcgen.AddressBook, doc Element, host string) (MultiStatus, error) {
+	var out MultiStatus
 	req, hrefs, err := cardReportProperties(doc)
 	if err != nil {
 		return out, err
@@ -115,12 +114,12 @@ func (d cardDAVRequest) multigetAddressBook(ctx context.Context, q *sqlcgen.Quer
 			return out, err
 		}
 		if target.kind != davCardResource || target.slug != book.Slug {
-			out.Responses = append(out.Responses, dav.StatusResponse(path, http.StatusNotFound))
+			out.Responses = append(out.Responses, StatusResponse(path, http.StatusNotFound))
 			continue
 		}
 		object, err := d.objectNamed(ctx, q, book.ID, target.name)
 		if errors.Is(err, sql.ErrNoRows) {
-			out.Responses = append(out.Responses, dav.StatusResponse(path, http.StatusNotFound))
+			out.Responses = append(out.Responses, StatusResponse(path, http.StatusNotFound))
 			continue
 		}
 		if err != nil {
@@ -137,8 +136,8 @@ func (d cardDAVRequest) multigetAddressBook(ctx context.Context, q *sqlcgen.Quer
 	return out, nil
 }
 
-func (d cardDAVRequest) syncAddressBook(ctx context.Context, q *sqlcgen.Queries, book sqlcgen.AddressBook, doc dav.Element, depth string) (dav.MultiStatus, error) {
-	var out dav.MultiStatus
+func (d cardDAVRequest) syncAddressBook(ctx context.Context, q *sqlcgen.Queries, book sqlcgen.AddressBook, doc Element, depth string) (MultiStatus, error) {
+	var out MultiStatus
 	sync, err := readSyncCollection(doc, depth, cardReportProperties)
 	if err != nil {
 		return out, err
@@ -169,12 +168,12 @@ func (d cardDAVRequest) syncAddressBook(ctx context.Context, q *sqlcgen.Queries,
 				return out, davReportLimit()
 			}
 			next = rows[i-1].Revision
-			out.Responses = append(out.Responses, dav.StatusResponse(d.target.href, http.StatusInsufficientStorage, dav.Property("number-of-matches-within-limits")))
+			out.Responses = append(out.Responses, StatusResponse(d.target.href, http.StatusInsufficientStorage, Property("number-of-matches-within-limits")))
 			break
 		}
 		href := d.target.href + url.PathEscape(row.Name)
 		if !row.ObjectID.Valid {
-			out.Responses = append(out.Responses, dav.StatusResponse(href, http.StatusNotFound))
+			out.Responses = append(out.Responses, StatusResponse(href, http.StatusNotFound))
 			continue
 		}
 		if !withData {

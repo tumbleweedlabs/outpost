@@ -1,4 +1,4 @@
-package httpapi
+package dav
 
 import (
 	"context"
@@ -8,7 +8,6 @@ import (
 	"time"
 
 	"github.com/tumbleweedlabs/outpost/internal/calendar"
-	"github.com/tumbleweedlabs/outpost/internal/dav"
 	"github.com/tumbleweedlabs/outpost/internal/db/sqlcgen"
 )
 
@@ -17,10 +16,10 @@ type calendarQuery struct {
 	rangeFilter *calendar.DAVTimeRange
 }
 
-func readCalendarQuery(ctx context.Context, children []dav.Element) (calendarQuery, error) {
+func readCalendarQuery(ctx context.Context, children []Element) (calendarQuery, error) {
 	var query calendarQuery
-	var filter *dav.Element
-	var zone *dav.Element
+	var filter *Element
+	var zone *Element
 	for i := range children {
 		el := &children[i]
 		if el.XMLName == calDAVProperty("filter").XMLName && filter == nil {
@@ -44,7 +43,7 @@ func readCalendarQuery(ctx context.Context, children []dav.Element) (calendarQue
 		if component.XMLName != calDAVProperty("comp-filter").XMLName || len(component.Children) > 1 {
 			return query, unsupported
 		}
-		var condition dav.Element
+		var condition Element
 		if len(component.Children) != 0 {
 			condition = component.Children[0]
 		}
@@ -81,7 +80,7 @@ func readCalendarQuery(ctx context.Context, children []dav.Element) (calendarQue
 	return query, nil
 }
 
-func davAttribute(element dav.Element, local string) string {
+func davAttribute(element Element, local string) string {
 	for _, attr := range element.Attrs {
 		if attr.Name.Space == "" && attr.Name.Local == local {
 			return attr.Value
@@ -90,11 +89,11 @@ func davAttribute(element dav.Element, local string) string {
 	return ""
 }
 
-func componentName(element dav.Element) string {
+func componentName(element Element) string {
 	return strings.ToUpper(davAttribute(element, "name"))
 }
 
-func (d calDAVRequest) queryCalendar(requestCtx context.Context, q *sqlcgen.Queries, cal sqlcgen.Calendar, doc dav.Element, depth string) (_ dav.MultiStatus, err error) {
+func (d calDAVRequest) queryCalendar(requestCtx context.Context, q *sqlcgen.Queries, cal sqlcgen.Calendar, doc Element, depth string) (_ MultiStatus, err error) {
 	const queryTimeout = 5 * time.Second
 	const maxMetadataMatches = 4096
 	const maxCalendarScanBytes = 128 << 20
@@ -106,7 +105,7 @@ func (d calDAVRequest) queryCalendar(requestCtx context.Context, q *sqlcgen.Quer
 			err = davReportLimit()
 		}
 	}()
-	var out dav.MultiStatus
+	var out MultiStatus
 	switch depth {
 	case "", "0", "1", "infinity":
 	default:
@@ -126,7 +125,7 @@ func (d calDAVRequest) queryCalendar(requestCtx context.Context, q *sqlcgen.Quer
 		maxMatches = maxDAVReportMembers
 	}
 	var returnBytes, scannedBytes int
-	addIfMatch := func(href, id string, version, byteLength int64, raw string) error {
+	addIfMatch := func(href, eventID string, version, byteLength int64, raw string) error {
 		if query.never {
 			return nil
 		}
@@ -151,7 +150,7 @@ func (d calDAVRequest) queryCalendar(requestCtx context.Context, q *sqlcgen.Quer
 		if len(out.Responses) == maxMatches || returnBytes > maxDAVReportData {
 			return davReportLimit()
 		}
-		out.Responses = append(out.Responses, d.reportEvent(req, href, id, version, byteLength, raw))
+		out.Responses = append(out.Responses, d.reportEvent(req, href, eventID, version, byteLength, raw))
 		return nil
 	}
 	if d.target.kind == davEventResource {
