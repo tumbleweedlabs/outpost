@@ -109,7 +109,10 @@ function isIgnoredTarget(
   const target = event.target;
   if (!(target instanceof Node) || !event.currentTarget.contains(target)) return true;
   if (!(target instanceof Element)) return false;
-  if (target.closest(DEFAULT_CONTROL_SELECTOR)) return true;
+  const control = target.closest(DEFAULT_CONTROL_SELECTOR);
+  if (control && control !== event.currentTarget && !control.hasAttribute('data-selection-row')) {
+    return true;
+  }
   if (extraSelector && target.closest(extraSelector)) return true;
   return false;
 }
