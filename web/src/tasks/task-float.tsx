@@ -856,6 +856,7 @@ function TaskPhoneQuickAddDialog({
           title: payload.title,
           ...(inboxColumnID ? { column_id: inboxColumnID } : {}),
           ...(payload.tags.length > 0 ? { tags: payload.tags } : {}),
+          ...(payload.resolvedLinks.length > 0 ? { links: payload.resolvedLinks } : {}),
           ...(payload.dueDate ? { due_date: payload.dueDate } : {}),
           ...(payload.dueTime ? { due_time: payload.dueTime } : {}),
         });
@@ -1364,6 +1365,7 @@ function TaskFloatSurface({ userID, mode }: TaskFloatSurfaceProps) {
           title: payload.title,
           ...(inboxColumn ? { column_id: inboxColumn.id } : {}),
           ...(payload.tags.length > 0 ? { tags: payload.tags } : {}),
+          ...(payload.resolvedLinks.length > 0 ? { links: payload.resolvedLinks } : {}),
           ...(payload.dueDate ? { due_date: payload.dueDate } : {}),
           ...(payload.dueTime ? { due_time: payload.dueTime } : {}),
         });

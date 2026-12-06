@@ -19,6 +19,7 @@ import { formatRecipient } from '../mail/compose/recipient-suggestions';
 import { openCompose } from '../mail/compose/store';
 import { registerCreateHandlers, useCreateRegistry, type CreateActionSeed } from '../shell/create-actions';
 import { PillarBar, PillarBarLead, PillarLayout } from '../shell/pillar-frame';
+import { recordRecentItem } from '../shell/recent-items';
 import { useFixedKeys, type FixedKeyResult } from '../shortcuts/fixed-keys';
 import { useShortcuts } from '../shortcuts/use-shortcuts';
 import { configuredShortcuts, shortcutBinding, type ShortcutActionId } from '../shortcuts/registry';
@@ -253,6 +254,18 @@ export function ContactsPage({ userID, contactID, onSelectContact, query, onQuer
     },
   });
   const card = detail.isSuccess ? detail.data.card : undefined;
+  useEffect(() => {
+    if (!card) return;
+    const primaryEmail = card.details
+      ?.find((d) => d.kind === 'EMAIL')
+      ?.value.replace(/^mailto:/i, '');
+    recordRecentItem(userID, {
+      kind: 'contact',
+      id: card.id,
+      title: displayName(card) || primaryEmail || 'Unnamed contact',
+      subtitle: primaryEmail || card.organization || undefined,
+    });
+  }, [card, userID]);
   // A book deleted elsewhere drops out of the list; stop pointing at it.
   const knownBook = bookID && (!books.isSuccess || books.hasNextPage || addressBooks.some(({ id }) => id === bookID)) ? bookID : '';
   const activeBook = card?.address_book_id || knownBook ||

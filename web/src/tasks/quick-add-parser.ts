@@ -20,12 +20,27 @@ export interface QuickAddParsedChip {
   dueDate?: string;
   dueTime?: string;
   contactQuery?: string;
+  contactId?: string;
   linkTarget?: string;
+  linkKind?: 'email' | 'event' | 'note' | 'file' | 'contact' | 'task';
+  targetId?: string;
+}
+
+export interface QuickAddKnownContact {
+  id: string;
+  label: string;
 }
 
 export interface QuickAddParserExtension {
-  parseContact?: (rawToken: string) => { label: string; contactQuery: string } | null;
-  parseLink?: (rawInner: string) => { label: string; linkTarget: string } | null;
+  parseContact?: (rawToken: string) => { label: string; contactQuery: string; contactId?: string } | null;
+  parseLink?: (rawInner: string) => {
+    label: string;
+    linkTarget: string;
+    linkKind?: 'email' | 'event' | 'note' | 'file' | 'contact' | 'task';
+    targetId?: string;
+  } | null;
+  /** Resolved existing Contacts (supports multi-word names such as `@Dana Whitfield`). */
+  knownContacts?: readonly QuickAddKnownContact[];
 }
 
 export interface QuickAddParseOptions {
@@ -62,10 +77,29 @@ export interface ActiveHashTrigger {
   prefix: string;
 }
 
+export interface ActiveMentionTrigger {
+  /** Index of the leading `@` character. */
+  start: number;
+  /** End index of the active `@token` (at or after caret). */
+  end: number;
+  /** Text typed after `@` up to the caret. */
+  prefix: string;
+}
+
+export interface ActiveWikiLinkTrigger {
+  /** Index of the leading `[[` sequence. */
+  start: number;
+  /** End index of the active `[[...` token (includes closing `]]` if immediately present). */
+  end: number;
+  /** Text typed after `[[` up to the caret. */
+  prefix: string;
+}
+
 const MAX_TAG_BYTES = 256;
 const TAG_SEGMENT_RE = /^[\p{L}\p{M}\p{N}_-]+$/u;
 const TAG_NON_DIGIT_RE = /[^\p{N}/]/u;
 const TAG_CHAR_RE = /[\p{L}\p{M}\p{N}_/-]/u;
+const MENTION_CHAR_RE = /[\p{L}\p{M}\p{N}._+-]/u;
 
 const WEEKDAYS: Record<string, number> = {
   sun: 0,
@@ -440,6 +474,8 @@ export function parseQuickAddInput(input: string, options: QuickAddParseOptions)
         end,
         label: parsed.label,
         linkTarget: parsed.linkTarget,
+        ...(parsed.linkKind ? { linkKind: parsed.linkKind } : {}),
+        ...(parsed.targetId ? { targetId: parsed.targetId } : {}),
       });
     }
   }
@@ -469,9 +505,43 @@ export function parseQuickAddInput(input: string, options: QuickAddParseOptions)
     });
   }
 
-  // 3. Extension hook: @contact (#596)
+  // 3a. Known multi-word or exact @contact mentions (#596), longest match first.
+  if (extensions?.knownContacts?.length) {
+    const sortedContacts = [...extensions.knownContacts]
+      .filter((c) => c.label.trim().length > 0 && c.id.trim().length > 0)
+      .sort((a, b) => b.label.length - a.label.length);
+    const lowerInput = input.toLowerCase();
+    for (const contact of sortedContacts) {
+      const needle = `@${contact.label.trim().toLowerCase()}`;
+      let from = 0;
+      while (from < lowerInput.length) {
+        const idx = lowerInput.indexOf(needle, from);
+        if (idx < 0) break;
+        const start = idx;
+        const end = idx + needle.length;
+        from = end;
+        if (!isWordBoundaryBefore(input, start) || !isWordBoundaryAfter(input, end)) continue;
+        if (overlapsAny(start, end, consumed)) continue;
+        consumed.push({ start, end });
+        if (!contacts.includes(contact.id)) {
+          contacts.push(contact.id);
+        }
+        chips.push({
+          kind: 'contact',
+          raw: input.slice(start, end),
+          start,
+          end,
+          label: `@${contact.label.trim()}`,
+          contactQuery: contact.label.trim(),
+          contactId: contact.id,
+        });
+      }
+    }
+  }
+
+  // 3b. Extension hook: single-token @contact (#596)
   if (extensions?.parseContact) {
-    for (const m of input.matchAll(/(^|\s)(@[\p{L}\p{M}\p{N}._-]+)/gu)) {
+    for (const m of input.matchAll(/(^|\s)(@[\p{L}\p{M}\p{N}._+-]+)/gu)) {
       const leadLen = m[1]!.length;
       const rawToken = m[2]!;
       const start = (m.index ?? 0) + leadLen;
@@ -481,7 +551,10 @@ export function parseQuickAddInput(input: string, options: QuickAddParseOptions)
       const parsed = extensions.parseContact(rawToken);
       if (!parsed) continue;
       consumed.push({ start, end });
-      contacts.push(parsed.contactQuery);
+      const contactValue = parsed.contactId ?? parsed.contactQuery;
+      if (!contacts.includes(contactValue)) {
+        contacts.push(contactValue);
+      }
       chips.push({
         kind: 'contact',
         raw: rawToken,
@@ -489,6 +562,7 @@ export function parseQuickAddInput(input: string, options: QuickAddParseOptions)
         end,
         label: parsed.label,
         contactQuery: parsed.contactQuery,
+        ...(parsed.contactId ? { contactId: parsed.contactId } : {}),
       });
     }
   }
@@ -613,6 +687,94 @@ export function applyHashSuggestion(
   const after = value.slice(trigger.end);
   const needsSpace = after.length === 0 || !/^\s/.test(after);
   const insertion = `#${tagPath}${needsSpace ? ' ' : ''}`;
+  return {
+    value: before + insertion + after,
+    caret: before.length + insertion.length,
+  };
+}
+
+
+/**
+ * Detects whether the text caret is currently inside an active `@contact` token
+ * for live `@` existing-Contacts autocomplete. Ignores mid-word `@` (email addresses).
+ */
+export function findActiveMentionTrigger(value: string, caret: number): ActiveMentionTrigger | null {
+  const pos = Math.max(0, Math.min(caret, value.length));
+  let idx = pos;
+  while (idx > 0 && MENTION_CHAR_RE.test(value[idx - 1]!)) {
+    idx--;
+  }
+  if (idx === 0 || value[idx - 1] !== '@') return null;
+  const atStart = idx - 1;
+  if (atStart > 0 && !/\s/.test(value[atStart - 1]!)) return null;
+
+  let end = pos;
+  while (end < value.length && MENTION_CHAR_RE.test(value[end]!)) {
+    end++;
+  }
+
+  return {
+    start: atStart,
+    end,
+    prefix: value.slice(atStart + 1, pos),
+  };
+}
+
+/**
+ * Replaces the active `@...` trigger with `@<displayName>` and returns the updated text and caret.
+ */
+export function applyMentionSuggestion(
+  value: string,
+  trigger: ActiveMentionTrigger,
+  displayName: string,
+): { value: string; caret: number } {
+  const before = value.slice(0, trigger.start);
+  const after = value.slice(trigger.end);
+  const needsSpace = after.length === 0 || !/^\s/.test(after);
+  const insertion = `@${displayName.trim()}${needsSpace ? ' ' : ''}`;
+  return {
+    value: before + insertion + after,
+    caret: before.length + insertion.length,
+  };
+}
+
+/**
+ * Detects whether the text caret is currently inside an unclosed `[[...` link token
+ * for live cross-Pillar autocomplete.
+ */
+export function findActiveWikiLinkTrigger(value: string, caret: number): ActiveWikiLinkTrigger | null {
+  const pos = Math.max(0, Math.min(caret, value.length));
+  const before = value.slice(0, pos);
+  const openIdx = before.lastIndexOf('[[');
+  if (openIdx < 0) return null;
+  const between = before.slice(openIdx + 2);
+  if (/[\][\r\n]/.test(between)) return null;
+
+  let end = pos;
+  if (value.slice(pos, pos + 2) === ']]') {
+    end = pos + 2;
+  }
+
+  return {
+    start: openIdx,
+    end,
+    prefix: between,
+  };
+}
+
+/**
+ * Replaces the active `[[...` trigger with `[[<title>]]` and returns the updated text and caret.
+ */
+export function applyWikiLinkSuggestion(
+  value: string,
+  trigger: ActiveWikiLinkTrigger,
+  displayTitle: string,
+): { value: string; caret: number } {
+  const before = value.slice(0, trigger.start);
+  const after = value.slice(trigger.end);
+  const clean = displayTitle.trim().replace(/[\][\r\n]+/g, ' ');
+  const needsSpace = after.length === 0 || !/^\s/.test(after);
+  const insertion = `[[${clean}]]${needsSpace ? ' ' : ''}`;
   return {
     value: before + insertion + after,
     caret: before.length + insertion.length,

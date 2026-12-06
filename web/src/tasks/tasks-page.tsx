@@ -1970,6 +1970,7 @@ export function TasksPage({
           title: trimmed,
           column_id: columnID,
           ...(payload.tags.length > 0 ? { tags: payload.tags } : {}),
+          ...(payload.resolvedLinks.length > 0 ? { links: payload.resolvedLinks } : {}),
           ...(payload.dueDate ? { due_date: payload.dueDate } : {}),
           ...(payload.dueTime ? { due_time: payload.dueTime } : {}),
         });
