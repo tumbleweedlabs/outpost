@@ -6,11 +6,14 @@ import (
 	"net/http"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/emersion/go-imap/v2"
 
 	"github.com/tumbleweedlabs/outpost/internal/mail"
 	"github.com/tumbleweedlabs/outpost/internal/mail/fakemail"
+	"github.com/tumbleweedlabs/outpost/internal/sse"
+	"github.com/tumbleweedlabs/outpost/internal/testutil"
 )
 
 const mailFoldersManagePath = "/api/v1/mail/folders"
@@ -390,4 +393,369 @@ func TestMailMoveToFolderHTTP(t *testing.T) {
 	if _, ok := a.local(t, "INBOX")["Stay"]; !ok {
 		t.Fatal("refused move still took the message out of the Inbox")
 	}
+}
+
+func (a triageAccount) emptyFolder(t *testing.T, folderID string) mail.EmptyMailFolderResult {
+	t.Helper()
+	raw := a.folderReq(t, http.MethodPost, mailFoldersManagePath+"/"+folderID+"/empty", nil, http.StatusOK, "")
+	var out mail.EmptyMailFolderResult
+	if err := json.Unmarshal(raw, &out); err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
+
+// waitJobRetryKind waits until a job of kind has failed an attempt and is
+// queued to try again, returning its job ID.
+func waitJobRetryKind(t *testing.T, s *mailSSEStream, kind string) string {
+	t.Helper()
+	for {
+		select {
+		case <-t.Context().Done():
+			t.Fatalf("test context ended waiting for %s job to retry", kind)
+		case err := <-s.errCh:
+			t.Fatalf("SSE stream error: %v", err)
+		case frame, ok := <-s.events:
+			if !ok {
+				t.Fatalf("SSE stream closed before %s job retried", kind)
+			}
+			var ev sse.JobUpdatedEvent
+			if frame.Event != sse.EventJobUpdated || json.Unmarshal([]byte(frame.Data), &ev) != nil || ev.Kind != kind {
+				continue
+			}
+			if ev.Status == "queued" && ev.LastError != nil {
+				return ev.JobID
+			}
+			if ev.Status == "succeeded" || ev.Status == "failed" {
+				t.Fatalf("%s job %s finished %q before any retry", kind, ev.JobID, ev.Status)
+			}
+		}
+	}
+}
+
+// TestEmptyMailFolderHTTP exercises Empty Trash and Empty Spam over HTTP:
+// permanent deletion, Spam never moving to Trash, role guards, snapshot
+// survival for mail arriving after confirmation, retry after reconnect,
+// UIDVALIDITY safety, non-UIDPLUS fallback, and POP3 retention/no-redownload.
+func TestEmptyMailFolderHTTP(t *testing.T) {
+	t.Parallel()
+
+	t.Run("empties Trash and Spam permanently without moving Spam to Trash", func(t *testing.T) {
+		t.Parallel()
+		a := newTriageAccount(t, fakemail.Options{DisableIdle: true}, func(s *fakemail.Account) {
+			deliverSubject(t, s, "INBOX", "Keep inbox")
+			deliverSubject(t, s, "Trash", "Old trash 1")
+			deliverSubject(t, s, "Trash", "Old trash 2")
+			deliverSubject(t, s, "Junk", "Spam offer 1")
+			deliverSubject(t, s, "Junk", "Spam offer 2")
+		})
+		ids := folderIDs(a.folders)
+
+		// Only Trash and Spam may be emptied.
+		for _, name := range []string{"INBOX", "Sent", "Drafts", "Archive", "Projects"} {
+			a.folderReq(t, http.MethodPost, mailFoldersManagePath+"/"+ids[name]+"/empty", nil,
+				http.StatusUnprocessableEntity, "folder_cannot_empty")
+		}
+		if got := serverSubjects(t, a.server, "INBOX"); !slices.Equal(got, []string{"Keep inbox"}) {
+			t.Fatalf("INBOX changed after refused empty: %v", got)
+		}
+
+		// Empty Spam deletes permanently and never moves messages to Trash.
+		spamRes := a.emptyFolder(t, ids["Junk"])
+		if spamRes.DeletedCount != 2 || spamRes.Folder.TotalCount != 0 || spamRes.Folder.UnreadCount != 0 {
+			t.Fatalf("empty spam = %+v, want deleted=2 counts=0/0", spamRes)
+		}
+		if got := a.local(t, "Junk"); len(got) != 0 {
+			t.Fatalf("local Junk after empty = %v, want empty", got)
+		}
+		if got := a.local(t, "Trash"); len(got) != 2 {
+			t.Fatalf("local Trash after empty spam = %v, want 2 untouched", got)
+		}
+		a.stream.waitJob(t, "", mail.KindDeleteMessages, "succeeded")
+		if got := serverSubjects(t, a.server, "Junk"); len(got) != 0 {
+			t.Fatalf("server Junk after empty = %v, want empty", got)
+		}
+		if got := serverSubjects(t, a.server, "Trash"); !slices.Equal(got, []string{"Old trash 1", "Old trash 2"}) {
+			t.Fatalf("server Trash after empty spam = %v, want untouched", got)
+		}
+
+		// Empty Trash deletes everything in Trash permanently.
+		trashRes := a.emptyFolder(t, ids["Trash"])
+		if trashRes.DeletedCount != 2 || trashRes.Folder.TotalCount != 0 || trashRes.Folder.UnreadCount != 0 {
+			t.Fatalf("empty trash = %+v, want deleted=2 counts=0/0", trashRes)
+		}
+		a.stream.waitJob(t, "", mail.KindDeleteMessages, "succeeded")
+		if got := serverSubjects(t, a.server, "Trash"); len(got) != 0 {
+			t.Fatalf("server Trash after empty = %v, want empty", got)
+		}
+		if got := serverSubjects(t, a.server, "INBOX"); !slices.Equal(got, []string{"Keep inbox"}) {
+			t.Fatalf("server INBOX after empties = %v, want Keep inbox", got)
+		}
+
+		// Emptying an already-empty folder is a clean no-op.
+		again := a.emptyFolder(t, ids["Trash"])
+		if again.DeletedCount != 0 || again.Folder.TotalCount != 0 {
+			t.Fatalf("repeat empty trash = %+v, want 0/0", again)
+		}
+
+		// Follow-up sync agrees on counts.
+		triggerMailSyncAndWaitSSE(t, a.f, a.stream, a.f.aliceCookie, a.acct.ID, "succeeded")
+		folders := listMailFoldersHTTP(t, a.f, a.f.aliceCookie, a.acct.ID)
+		if folders["Trash"].TotalCount != 0 || folders["Trash"].UnreadCount != 0 ||
+			folders["Junk"].TotalCount != 0 || folders["Junk"].UnreadCount != 0 {
+			t.Fatalf("folder counts after sync = Trash %d/%d Junk %d/%d, want 0/0",
+				folders["Trash"].TotalCount, folders["Trash"].UnreadCount,
+				folders["Junk"].TotalCount, folders["Junk"].UnreadCount)
+		}
+	})
+
+	t.Run("mail arriving after confirmation survives and interrupted empty retries the same snapshot", func(t *testing.T) {
+		t.Parallel()
+		a := newTriageAccount(t, fakemail.Options{DisableIdle: true}, func(s *fakemail.Account) {
+			deliverSubject(t, s, "Trash", "Snapshot 1")
+			deliverSubject(t, s, "Trash", "Snapshot 2")
+		})
+		trashID := a.folders["Trash"].ID
+
+		// Simulate a lost connection / temporary server outage when the job first runs.
+		a.server.FailLogins(&imap.Error{
+			Type: imap.StatusResponseTypeNo,
+			Code: imap.ResponseCodeUnavailable,
+			Text: "temporarily unavailable",
+		})
+		res := a.emptyFolder(t, trashID)
+		if res.DeletedCount != 2 || res.Folder.TotalCount != 0 {
+			t.Fatalf("empty trash = %+v, want deleted=2 total=0", res)
+		}
+
+		// Wait until the first attempt fails and the job is queued to retry.
+		jobID := waitJobRetryKind(t, a.stream, mail.KindDeleteMessages)
+
+		// New mail arrives in Trash AFTER confirmation while the job waits to retry.
+		deliverSubject(t, a.server, "Trash", "Arrived after empty")
+
+		// Connection recovers; advance clock past retry backoff so it retries by itself.
+		a.server.FailLogins(nil)
+		a.f.ti.Clock.Advance(5 * time.Minute)
+		a.stream.waitJob(t, jobID, mail.KindDeleteMessages, "succeeded")
+
+		// Only the snapshot was expunged; the message that arrived later survived.
+		if got := serverSubjects(t, a.server, "Trash"); !slices.Equal(got, []string{"Arrived after empty"}) {
+			t.Fatalf("server Trash after retry = %v, want [Arrived after empty]", got)
+		}
+
+		// Sync brings the surviving message into Outpost with accurate counts.
+		triggerMailSyncAndWaitSSE(t, a.f, a.stream, a.f.aliceCookie, a.acct.ID, "succeeded")
+		if got := a.local(t, "Trash"); len(got) != 1 || got["Arrived after empty"].ID == "" {
+			t.Fatalf("local Trash after sync = %v, want only Arrived after empty", got)
+		}
+		folders := listMailFoldersHTTP(t, a.f, a.f.aliceCookie, a.acct.ID)
+		if folders["Trash"].TotalCount != 1 || folders["Trash"].UnreadCount != 1 {
+			t.Fatalf("Trash counts = %d/%d, want 1/1", folders["Trash"].TotalCount, folders["Trash"].UnreadCount)
+		}
+	})
+
+	t.Run("UIDVALIDITY reset refuses stale UIDs and reconciles", func(t *testing.T) {
+		t.Parallel()
+		a := newTriageAccount(t, fakemail.Options{DisableIdle: true}, func(s *fakemail.Account) {
+			deliverSubject(t, s, "Trash", "Before reset 1")
+			deliverSubject(t, s, "Trash", "Before reset 2")
+		})
+		if err := a.server.ResetUIDValidity("Trash"); err != nil {
+			t.Fatal(err)
+		}
+		a.emptyFolder(t, a.folders["Trash"].ID)
+		a.stream.waitJob(t, "", mail.KindDeleteMessages, "succeeded")
+		triggerMailSyncAndWaitSSE(t, a.f, a.stream, a.f.aliceCookie, a.acct.ID, "succeeded")
+
+		if got := serverSubjects(t, a.server, "Trash"); !slices.Equal(got, []string{"Before reset 1", "Before reset 2"}) {
+			t.Fatalf("server Trash after UIDVALIDITY reset = %v, want both preserved", got)
+		}
+		folders := listMailFoldersHTTP(t, a.f, a.f.aliceCookie, a.acct.ID)
+		if folders["Trash"].TotalCount != 2 {
+			t.Fatalf("Trash total after reconcile = %d, want 2", folders["Trash"].TotalCount)
+		}
+	})
+
+	t.Run("without UIDPLUS expunges only snapshot and preserves another client's Deleted flag", func(t *testing.T) {
+		t.Parallel()
+		a := newTriageAccount(t, fakemail.Options{DisableIdle: true, DisableUIDPlus: true}, func(s *fakemail.Account) {
+			deliverSubject(t, s, "Trash", "Snapshot item")
+		})
+		// Another client delivers a message to Trash and flags it \Deleted after sync.
+		otherUID, err := a.server.DeliverMessage("Trash", fakemail.SeedMessage{
+			From: "Samira <samira@studio.example>", To: []string{"alice@example.test"},
+			Subject: "Other client deleted", Body: "Keep until other client expunges.",
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := a.server.SetFlags("Trash", []imap.UID{otherUID}, imap.StoreFlagsAdd, imap.FlagDeleted); err != nil {
+			t.Fatal(err)
+		}
+
+		a.emptyFolder(t, a.folders["Trash"].ID)
+		a.stream.waitJob(t, "", mail.KindDeleteMessages, "succeeded")
+
+		if got := serverSubjects(t, a.server, "Trash"); !slices.Equal(got, []string{"Other client deleted"}) {
+			t.Fatalf("server Trash without UIDPLUS = %v, want [Other client deleted]", got)
+		}
+		stored, _ := serverMessage(t, a.server, "Trash", "Other client deleted")
+		if !slices.Contains(stored.Flags, imap.FlagDeleted) {
+			t.Fatalf("Other client deleted flags = %v, want \\Deleted preserved", stored.Flags)
+		}
+	})
+
+	t.Run("refuses empty while messages are moving in or account needs reconnect", func(t *testing.T) {
+		t.Parallel()
+		a := newTriageAccount(t, fakemail.Options{DisableIdle: true}, func(s *fakemail.Account) {
+			deliverSubject(t, s, "Trash", "Moving in")
+		})
+		trashID := a.folders["Trash"].ID
+		msg := a.local(t, "Trash")["Moving in"]
+
+		// Mark the message as an in-flight placeholder (uidvalidity = 0).
+		if _, err := a.f.ti.DB.Writer().ExecContext(t.Context(),
+			`UPDATE mail_messages SET uidvalidity = 0, uid = -1 WHERE id = ?`, msg.ID); err != nil {
+			t.Fatal(err)
+		}
+		a.folderReq(t, http.MethodPost, mailFoldersManagePath+"/"+trashID+"/empty", nil,
+			http.StatusConflict, "mail_message_moving")
+
+		// Restore and pause the account.
+		if _, err := a.f.ti.DB.Writer().ExecContext(t.Context(),
+			`UPDATE mail_messages SET uidvalidity = 1, uid = 1 WHERE id = ?`, msg.ID); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := a.f.ti.DB.Writer().ExecContext(t.Context(),
+			`UPDATE mail_accounts SET state = 'reauthorization_required' WHERE id = ?`, a.acct.ID); err != nil {
+			t.Fatal(err)
+		}
+		a.folderReq(t, http.MethodPost, mailFoldersManagePath+"/"+trashID+"/empty", nil,
+			http.StatusConflict, "mail_account_reconnect_required")
+		// Non-Trash/Spam folders still return folder_cannot_empty.
+		a.folderReq(t, http.MethodPost, mailFoldersManagePath+"/"+a.folders["INBOX"].ID+"/empty", nil,
+			http.StatusUnprocessableEntity, "folder_cannot_empty")
+	})
+
+	t.Run("POP3 empty Trash and Spam honor delete_on_empty_trash and never re-download", func(t *testing.T) {
+		t.Parallel()
+		fake, err := fakemail.Start(fakemail.Options{Hostnames: []string{"pop.example.test"}})
+		if err != nil {
+			t.Fatalf("fakemail.Start: %v", err)
+		}
+		t.Cleanup(func() { _ = fake.Close() })
+		box, err := fake.AddAccount("alice@example.test", "pop3-pw")
+		if err != nil {
+			t.Fatal(err)
+		}
+		deliverPOP3 := func(subject string) {
+			box.DeliverPOP3Message(fakemail.SeedMessage{
+				From: "Samira <samira@studio.example>", To: []string{"alice@example.test"},
+				Subject: subject, Body: "Body for " + subject,
+			})
+		}
+		deliverPOP3("Keep server trash")
+		deliverPOP3("Keep server spam")
+
+		f := newIsolationFixture(t, testutil.WithProviderNetwork(fake.ProviderNetwork(true, "pop.example.test")))
+		stream := openMailSSE(t, f, f.aliceCookie)
+		acct := createMailAccountHTTP(t, f, f.aliceCookie, map[string]any{
+			"provider":      "pop3",
+			"name":          "Alice POP3",
+			"email":         "alice@example.test",
+			"imap_host":     "pop.example.test",
+			"imap_port":     995,
+			"imap_security": "tls",
+			"imap_username": "alice@example.test",
+			"imap_password": "pop3-pw",
+		})
+		triggerMailSyncAndWaitSSE(t, f, stream, f.aliceCookie, acct.ID, "succeeded")
+
+		// Create a local Spam folder and assign it the spam role.
+		resp, raw := doJSONReq(t, f.ti, http.MethodPost, mailFoldersManagePath,
+			map[string]any{"account_id": acct.ID, "name": "Spam"}, f.aliceCookie, sameOriginHeaders(f.ti))
+		assertAccountStatus(t, resp, raw, http.StatusCreated, "")
+		var spamFolder mail.MailFolderResource
+		if err := json.Unmarshal(raw, &spamFolder); err != nil {
+			t.Fatal(err)
+		}
+		resp, raw = doJSONReq(t, f.ti, http.MethodPut, mailAccountsPath+"/"+acct.ID+"/folder-roles",
+			map[string]any{"overrides": []map[string]string{{"role": mail.RoleSpam, "folder_id": spamFolder.ID}}},
+			f.aliceCookie, sameOriginHeaders(f.ti))
+		assertAccountStatus(t, resp, raw, http.StatusOK, "")
+
+		folders := listMailFoldersHTTP(t, f, f.aliceCookie, acct.ID)
+		trashID := folders["Trash"].ID
+		spamID := folders["Spam"].ID
+		inboxMsgs := subjectsInFolder(t, f, f.aliceCookie, folders["INBOX"].ID)
+
+		// Move one message to Trash and one to Spam.
+		actOnMailHTTP(t, f, f.aliceCookie, map[string]any{
+			"action": "trash", "message_ids": []string{inboxMsgs["Keep server trash"].ID},
+		})
+		actOnMailHTTP(t, f, f.aliceCookie, map[string]any{
+			"action": "spam", "message_ids": []string{inboxMsgs["Keep server spam"].ID},
+		})
+
+		// 1. With delete_on_empty_trash = false (default): both empty locally,
+		// remain on the POP3 server, and never download again on sync.
+		for _, fid := range []string{trashID, spamID} {
+			resp, raw = doJSONReq(t, f.ti, http.MethodPost, mailFoldersManagePath+"/"+fid+"/empty", nil,
+				f.aliceCookie, sameOriginHeaders(f.ti))
+			assertAccountStatus(t, resp, raw, http.StatusOK, "")
+			var res mail.EmptyMailFolderResult
+			if err := json.Unmarshal(raw, &res); err != nil {
+				t.Fatal(err)
+			}
+			if res.DeletedCount != 1 || res.Folder.TotalCount != 0 {
+				t.Fatalf("empty POP3 folder %s = %+v, want deleted=1 total=0", fid, res)
+			}
+		}
+		triggerMailSyncAndWaitSSE(t, f, stream, f.aliceCookie, acct.ID, "succeeded")
+		if got := subjectsInFolder(t, f, f.aliceCookie, folders["INBOX"].ID); len(got) != 0 {
+			t.Fatalf("POP3 INBOX re-downloaded deleted mail: %v", got)
+		}
+		if got := len(box.POP3Messages()); got != 2 {
+			t.Fatalf("POP3 server has %d messages with delete_on_empty_trash=false, want 2 kept", got)
+		}
+
+		// 2. Enable delete_on_empty_trash = true: emptying Trash AND Spam both
+		// request server DELE on the next sync, and never download again.
+		h := sameOriginHeaders(f.ti)
+		h["If-Match"] = acct.ETag
+		resp, raw = doJSONReq(t, f.ti, http.MethodPatch, mailAccountsPath+"/"+acct.ID+"/pop3", map[string]any{
+			"retention":             "keep",
+			"retention_days":        14,
+			"delete_on_empty_trash": true,
+		}, f.aliceCookie, h)
+		assertAccountStatus(t, resp, raw, http.StatusOK, "")
+
+		deliverPOP3("Delete server trash")
+		deliverPOP3("Delete server spam")
+		triggerMailSyncAndWaitSSE(t, f, stream, f.aliceCookie, acct.ID, "succeeded")
+		inboxMsgs = subjectsInFolder(t, f, f.aliceCookie, folders["INBOX"].ID)
+		if len(inboxMsgs) != 2 {
+			t.Fatalf("POP3 INBOX after second delivery = %v, want 2 new messages", inboxMsgs)
+		}
+		actOnMailHTTP(t, f, f.aliceCookie, map[string]any{
+			"action": "trash", "message_ids": []string{inboxMsgs["Delete server trash"].ID},
+		})
+		actOnMailHTTP(t, f, f.aliceCookie, map[string]any{
+			"action": "spam", "message_ids": []string{inboxMsgs["Delete server spam"].ID},
+		})
+		for _, fid := range []string{trashID, spamID} {
+			resp, raw = doJSONReq(t, f.ti, http.MethodPost, mailFoldersManagePath+"/"+fid+"/empty", nil,
+				f.aliceCookie, sameOriginHeaders(f.ti))
+			assertAccountStatus(t, resp, raw, http.StatusOK, "")
+		}
+		triggerMailSyncAndWaitSSE(t, f, stream, f.aliceCookie, acct.ID, "succeeded")
+		if got := subjectsInFolder(t, f, f.aliceCookie, folders["INBOX"].ID); len(got) != 0 {
+			t.Fatalf("POP3 INBOX re-downloaded deleted mail: %v", got)
+		}
+		// Only the 2 earlier messages (deleted while delete_on_empty_trash=false) remain on server.
+		if got := len(box.POP3Messages()); got != 2 {
+			t.Fatalf("POP3 server has %d messages after delete_on_empty_trash=true empties, want 2", got)
+		}
+	})
 }

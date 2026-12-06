@@ -2354,6 +2354,26 @@ export interface paths {
         patch: operations["renameMailFolder"];
         trace?: never;
     };
+    "/api/v1/mail/folders/{id}/empty": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Permanently delete every message in a Trash or Spam folder
+         * @description Snapshots the messages currently in a Trash or Spam folder, removes them locally, and permanently deletes that snapshot on the mail server in the background so mail arriving later stays. Empty Spam deletes permanently and never moves mail to Trash. For POP3 accounts, follows delete_on_empty_trash for both Trash and Spam and keeps downloaded message IDs so deleted mail never downloads again. Folders without the trash or spam role answer 422 folder_cannot_empty; folders with messages still moving in answer 409 mail_message_moving.
+         */
+        post: operations["emptyMailFolder"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/mail/identities": {
         parameters: {
             query?: never;
@@ -5886,6 +5906,15 @@ export interface components {
             /** @description HTTP or HTTPS meeting URL. */
             url?: string;
         };
+        EmptyMailFolderResult: {
+            /**
+             * Format: int64
+             * @description How many messages were removed from the folder.
+             */
+            deleted_count: number;
+            /** @description The folder with its updated counts. */
+            folder: components["schemas"]["MailFolderResource"];
+        };
         ExportContactSelectionInputBody: {
             contact_ids: string[] | null;
         };
@@ -6308,7 +6337,7 @@ export interface components {
             user?: components["schemas"]["UserProfileResponse"];
         };
         MailAccountPOP3: {
-            /** @description True when deleting a message for good in Outpost (emptying Trash) also deletes it from the server. Off by default. */
+            /** @description True when deleting a message for good in Outpost (emptying Trash or Spam) also deletes it from the server. Off by default. */
             delete_on_empty_trash: boolean;
             /**
              * @description keep leaves mail on the server (the default); days deletes it retention_days after Outpost downloads it; immediate deletes it once it is saved in Outpost.
@@ -24131,6 +24160,120 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["MailFolderResource"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Precondition Failed */
+            412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Too Many Requests */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    emptyMailFolder: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Mail folder identifier (mfl_...). Must hold the trash or spam role. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EmptyMailFolderResult"];
                 };
             };
             /** @description Bad Request */
