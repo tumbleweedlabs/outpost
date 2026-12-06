@@ -1,0 +1,417 @@
+package tasks
+
+import (
+	"fmt"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/tumbleweedlabs/outpost/internal/fts"
+	"github.com/tumbleweedlabs/outpost/internal/notemeta"
+)
+
+const (
+	// taskTextColumns are the FTS5 columns searched by ordinary words so bare
+	// numbers in unscoped Unified Search never accidentally match task_ref.
+	taskTextColumns = "{title tags description waiting_on}"
+	// taskRefAndTextColumns includes task_ref for explicit T- references.
+	taskRefAndTextColumns = "{task_ref title tags description waiting_on}"
+)
+
+// FormatTaskRefIndex returns the space-separated T- forms indexed in tasks_fts.task_ref
+// (e.g. "T-07 T-7" for single-digit numbers, "T-12" for >= 10).
+func FormatTaskRefIndex(taskNumber int64) string {
+	formatted := FormatRef(taskNumber)
+	if taskNumber > 0 && taskNumber < 10 {
+		return fmt.Sprintf("%s T-%d", formatted, taskNumber)
+	}
+	return formatted
+}
+
+type taskSearchPredicate struct {
+	sql  string
+	args []any
+}
+
+// taskSearchQuery is a parsed Tasks search query compiled into FTS5 terms and
+// parameterized SQL predicates.
+type taskSearchQuery struct {
+	pinnedNumber int64
+	// positive holds all positive FTS terms (including ref/number terms for
+	// non-pinned hits).
+	positive []fts.ColumnTerm
+	// extraPositive holds positive FTS terms other than the pinned ref/number,
+	// applied to the pinned task row so queries like "T-12 plumber" require T-12
+	// to also match "plumber".
+	extraPositive []fts.ColumnTerm
+	excluded      []fts.ColumnTerm
+
+	where      []taskSearchPredicate
+	columns    []taskSearchPredicate
+	priorities []taskSearchPredicate
+	inScopes   []taskSearchPredicate
+	anywhere   bool
+
+	// includeTags and excludeTags are normalized via notemeta.NormalizeTag so
+	// tag: never leaks as literal text and #589 can plug task_tag_paths straight
+	// into taskTagPredicate.
+	includeTags []string
+	excludeTags []string
+}
+
+func (q taskSearchQuery) empty() bool {
+	return q.pinnedNumber == 0 &&
+		len(q.positive) == 0 &&
+		len(q.excluded) == 0 &&
+		len(q.where) == 0 &&
+		len(q.columns) == 0 &&
+		len(q.priorities) == 0 &&
+		len(q.inScopes) == 0 &&
+		len(q.includeTags) == 0 &&
+		len(q.excludeTags) == 0 &&
+		!q.anywhere
+}
+
+func (q taskSearchQuery) hasText() bool {
+	return len(q.positive)+len(q.excluded) > 0
+}
+
+func (q taskSearchQuery) conditions(wsToken string) []taskSearchPredicate {
+	out := append([]taskSearchPredicate(nil), q.where...)
+	for _, group := range [][]taskSearchPredicate{q.columns, q.priorities, q.inScopes} {
+		if len(group) == 0 {
+			continue
+		}
+		parts := make([]string, len(group))
+		var args []any
+		for i, p := range group {
+			parts[i] = p.sql
+			args = append(args, p.args...)
+		}
+		out = append(out, taskSearchPredicate{
+			sql:  "(" + strings.Join(parts, " OR ") + ")",
+			args: args,
+		})
+	}
+	if len(q.inScopes) == 0 && !q.anywhere {
+		out = append(out, taskSearchPredicate{sql: "(t.archived_at IS NULL AND t.deleted_at IS NULL)"})
+	}
+	for _, tag := range q.includeTags {
+		out = append(out, taskTagPredicate(wsToken, tag, false))
+	}
+	for _, tag := range q.excludeTags {
+		out = append(out, taskTagPredicate(wsToken, tag, true))
+	}
+	return out
+}
+
+// taskTagPredicate builds the SQL predicate for tag:<tag> filtering.
+// Extended in #589 to query task_tag_paths for exact + nested-child matching;
+// until then, it matches the indexed tasks_fts.tags column safely without
+// leaking literal "tag" text into title/description searches.
+func taskTagPredicate(wsToken, normalizedTag string, negated bool) taskSearchPredicate {
+	tokens := fts.Tokenize(normalizedTag)
+	if len(tokens) == 0 {
+		if negated {
+			return taskSearchPredicate{sql: "(1 = 1)"}
+		}
+		return taskSearchPredicate{sql: "(0 = 1)"}
+	}
+	matchExpr := fts.MatchColumns(wsToken, []fts.ColumnTerm{{
+		Columns: "{tags}",
+		Term:    fts.Term{Tokens: tokens, Phrase: true},
+	}}, nil)
+	if negated {
+		return taskSearchPredicate{
+			sql:  "(t.id NOT IN (SELECT task_id FROM tasks_fts WHERE tasks_fts MATCH ?))",
+			args: []any{matchExpr},
+		}
+	}
+	return taskSearchPredicate{
+		sql:  "(t.id IN (SELECT task_id FROM tasks_fts WHERE tasks_fts MATCH ?))",
+		args: []any{matchExpr},
+	}
+}
+
+// parseTaskSearch parses words, "quoted phrases", -exclusions, T- refs,
+// bare numbers (only when scopedToTasks is true), and Tasks search operators.
+// An operator with an unrecognized value is searched as plain text.
+func parseTaskSearch(raw, today string, loc *time.Location, scopedToTasks bool) taskSearchQuery {
+	var q taskSearchQuery
+	todayDate, err := time.Parse("2006-01-02", today)
+	if err != nil {
+		if loc == nil {
+			loc = time.UTC
+		}
+		todayDate = time.Now().In(loc)
+		today = todayDate.Format("2006-01-02")
+	}
+
+	for _, lex := range fts.Lex(raw) {
+		if !lex.Quoted {
+			if key, value, quoted, ok := fts.SplitOperator(lex.Text); ok && q.applyOperator(key, value, quoted, lex.Negated, today, todayDate) {
+				continue
+			}
+			if num, ok := parseTaskRefToken(lex.Text); ok {
+				if lex.Negated {
+					q.where = append(q.where, taskSearchPredicate{
+						sql:  "(t.task_number <> ?)",
+						args: []any{num},
+					})
+					q.addText(taskRefAndTextColumns, FormatRef(num), true, true, false)
+					continue
+				}
+				isPin := q.pinnedNumber == 0
+				if isPin {
+					q.pinnedNumber = num
+				}
+				q.addText(taskRefAndTextColumns, FormatRef(num), false, false, !isPin)
+				continue
+			}
+			if scopedToTasks && !lex.Negated {
+				if num, ok := parseBareTaskNumber(lex.Text); ok {
+					isPin := q.pinnedNumber == 0
+					if isPin {
+						q.pinnedNumber = num
+					}
+					q.addText(taskTextColumns, lex.Text, false, false, !isPin)
+					continue
+				}
+			}
+		}
+		q.addText(taskTextColumns, lex.Text, lex.Quoted, lex.Negated, true)
+	}
+	return q
+}
+
+func (q *taskSearchQuery) addText(columns, text string, phrase, negated, isExtra bool) {
+	tokens := fts.Tokenize(text)
+	if len(tokens) == 0 {
+		return
+	}
+	term := fts.ColumnTerm{Columns: columns, Term: fts.Term{Tokens: tokens, Phrase: phrase}}
+	if negated {
+		q.excluded = append(q.excluded, term)
+		return
+	}
+	q.positive = append(q.positive, term)
+	if isExtra {
+		q.extraPositive = append(q.extraPositive, term)
+	}
+}
+
+func (q *taskSearchQuery) addWhere(p taskSearchPredicate, negated bool) {
+	if negated {
+		p.sql = "NOT " + p.sql
+	}
+	q.where = append(q.where, p)
+}
+
+func (q *taskSearchQuery) applyOperator(key, value string, _ bool, negated bool, today string, todayDate time.Time) bool {
+	trimmed := strings.TrimSpace(value)
+	lower := strings.ToLower(trimmed)
+	switch key {
+	case "column":
+		p := taskSearchPredicate{
+			sql:  "(c.id = ? OR c.name = ? COLLATE NOCASE OR (c.role <> '' AND c.role = ? COLLATE NOCASE))",
+			args: []any{trimmed, trimmed, lower},
+		}
+		if negated {
+			q.addWhere(p, true)
+		} else {
+			q.columns = append(q.columns, p)
+		}
+		return true
+
+	case "priority":
+		switch lower {
+		case "none", "low", "medium", "high":
+			p := taskSearchPredicate{
+				sql:  "(t.priority = ?)",
+				args: []any{lower},
+			}
+			if negated {
+				q.addWhere(p, true)
+			} else {
+				q.priorities = append(q.priorities, p)
+			}
+			return true
+		default:
+			return false
+		}
+
+	case "due":
+		switch lower {
+		case "today":
+			q.addWhere(taskSearchPredicate{
+				sql:  "(t.due_date = ?)",
+				args: []any{today},
+			}, negated)
+			return true
+		case "tomorrow":
+			tomorrow := todayDate.AddDate(0, 0, 1).Format("2006-01-02")
+			q.addWhere(taskSearchPredicate{
+				sql:  "(t.due_date = ?)",
+				args: []any{tomorrow},
+			}, negated)
+			return true
+		case "overdue":
+			q.addWhere(taskSearchPredicate{
+				sql:  "(t.due_date IS NOT NULL AND t.due_date < ? AND (t.completed_at IS NULL OR (t.return_date IS NOT NULL AND t.return_date <= ?)))",
+				args: []any{today, today},
+			}, negated)
+			return true
+		case "week":
+			weekEnd := todayDate.AddDate(0, 0, 6).Format("2006-01-02")
+			q.addWhere(taskSearchPredicate{
+				sql:  "(t.due_date IS NOT NULL AND t.due_date >= ? AND t.due_date <= ?)",
+				args: []any{today, weekEnd},
+			}, negated)
+			return true
+		case "none":
+			q.addWhere(taskSearchPredicate{
+				sql: "(t.due_date IS NULL)",
+			}, negated)
+			return true
+		default:
+			day, ok := parseTaskSearchDate(trimmed, today, todayDate)
+			if !ok {
+				return false
+			}
+			q.addWhere(taskSearchPredicate{
+				sql:  "(t.due_date = ?)",
+				args: []any{day},
+			}, negated)
+			return true
+		}
+
+	case "before", "after":
+		day, ok := parseTaskSearchDate(trimmed, today, todayDate)
+		if !ok {
+			return false
+		}
+		op := ">="
+		if key == "before" {
+			op = "<"
+		}
+		q.addWhere(taskSearchPredicate{
+			sql:  "(t.due_date IS NOT NULL AND t.due_date " + op + " ?)",
+			args: []any{day},
+		}, negated)
+		return true
+
+	case "is":
+		switch lower {
+		case "open":
+			q.addWhere(taskSearchPredicate{
+				sql:  "(t.completed_at IS NULL OR (t.return_date IS NOT NULL AND t.return_date <= ?))",
+				args: []any{today},
+			}, negated)
+			return true
+		case "done":
+			q.addWhere(taskSearchPredicate{
+				sql:  "(t.completed_at IS NOT NULL AND (t.return_date IS NULL OR t.return_date > ?))",
+				args: []any{today},
+			}, negated)
+			return true
+		case "recurring":
+			q.addWhere(taskSearchPredicate{
+				sql: "(t.recurrence_freq IS NOT NULL AND t.recurrence_freq <> '')",
+			}, negated)
+			return true
+		default:
+			return false
+		}
+
+	case "in":
+		switch lower {
+		case "archive":
+			p := taskSearchPredicate{sql: "(t.archived_at IS NOT NULL AND t.deleted_at IS NULL)"}
+			if negated {
+				q.addWhere(p, true)
+			} else {
+				q.inScopes = append(q.inScopes, p)
+			}
+			return true
+		case "trash":
+			p := taskSearchPredicate{sql: "(t.deleted_at IS NOT NULL)"}
+			if negated {
+				q.addWhere(p, true)
+			} else {
+				q.inScopes = append(q.inScopes, p)
+			}
+			return true
+		case "anywhere", "all":
+			if negated {
+				return false
+			}
+			q.anywhere = true
+			return true
+		default:
+			return false
+		}
+
+	case "tag":
+		norm := notemeta.NormalizeTag(trimmed)
+		if norm == "" {
+			return false
+		}
+		if negated {
+			if !slices.Contains(q.excludeTags, norm) {
+				q.excludeTags = append(q.excludeTags, norm)
+			}
+		} else {
+			if !slices.Contains(q.includeTags, norm) {
+				q.includeTags = append(q.includeTags, norm)
+			}
+		}
+		return true
+
+	default:
+		return false
+	}
+}
+
+func parseTaskRefToken(raw string) (int64, bool) {
+	if len(raw) < 3 {
+		return 0, false
+	}
+	if (raw[0] != 'T' && raw[0] != 't') || raw[1] != '-' {
+		return 0, false
+	}
+	return parseBareTaskNumber(raw[2:])
+}
+
+func parseBareTaskNumber(digits string) (int64, bool) {
+	if len(digits) == 0 {
+		return 0, false
+	}
+	for i := 0; i < len(digits); i++ {
+		if digits[i] < '0' || digits[i] > '9' {
+			return 0, false
+		}
+	}
+	n, err := strconv.ParseInt(digits, 10, 64)
+	if err != nil || n <= 0 {
+		return 0, false
+	}
+	return n, true
+}
+
+func parseTaskSearchDate(value, today string, todayDate time.Time) (string, bool) {
+	trimmed := strings.TrimSpace(value)
+	switch strings.ToLower(trimmed) {
+	case "today":
+		return today, true
+	case "tomorrow":
+		return todayDate.AddDate(0, 0, 1).Format("2006-01-02"), true
+	}
+	for _, layout := range []string{"2006-01-02", "2006/01/02"} {
+		parsed, err := time.Parse(layout, trimmed)
+		if err == nil {
+			return parsed.Format("2006-01-02"), true
+		}
+	}
+	return "", false
+}

@@ -113,6 +113,19 @@ type countsInput struct {
 	Timezone string `query:"timezone" maxLength:"64" required:"false" doc:"Optional browser IANA timezone fallback when calendar_timezone is unset."`
 }
 
+type searchTasksInput struct {
+	Query    string `query:"q" maxLength:"1024" doc:"Search Tasks and Subtasks by T- reference, bare number, title, tags, plain-text description, and Waiting On text. Supports prefixes, quoted phrases, exclusions, and operators column:, priority:, due: (today, tomorrow, overdue, week, none, or YYYY-MM-DD), before:, after:, is:open|done|recurring, in:archive, and in:trash."`
+	ColumnID string `query:"column_id" maxLength:"64" required:"false" doc:"Optional Board Column ID (col_...) scoping search to that Column."`
+	Timezone string `query:"timezone" maxLength:"128" required:"false" doc:"Optional browser IANA timezone fallback when calendar_timezone is unset."`
+	Cursor   string `query:"cursor" maxLength:"512" required:"false" doc:"Opaque cursor from the previous page."`
+	Limit    int    `query:"limit" minimum:"1" maximum:"100" default:"25" doc:"Maximum results per page (default 25, max 100)."`
+}
+
+type searchTasksOutput struct {
+	CacheControl string `header:"Cache-Control"`
+	Body         TaskSearchResults
+}
+
 type listTasksInput struct {
 	View     string `query:"view" required:"false" enum:"board,today,upcoming,archive,trash" doc:"Optional view filter (board, today, upcoming, archive, trash)."`
 	ColumnID string `query:"column_id" maxLength:"64" required:"false" doc:"Filter to tasks in a specific Column (col_...)."`
@@ -369,6 +382,35 @@ func RegisterRoutes(deps RouteDeps) {
 		return &countsOutput{
 			CacheControl: privateNoStore,
 			Body:         counts,
+		}, nil
+	})
+
+	searchOp := tasksOperation(
+		"searchTasks",
+		http.MethodGet,
+		tasksBasePath+"/search",
+		"Search Tasks and Subtasks in the authenticated Workspace",
+	)
+	searchOp.Description = "Searches active Tasks and Subtasks (including Upcoming) via tasks_fts, pinning exact T- references and bare task numbers first and ranking remaining hits by field-weighted BM25 (title highest, then tags). Archive and Trash are excluded unless in:archive or in:trash is supplied."
+	huma.Register(deps.AuthedAPI, searchOp, func(ctx context.Context, in *searchTasksInput) (*searchTasksOutput, error) {
+		svc, principal, err := requireTasksService(ctx, deps)
+		if err != nil {
+			return nil, err
+		}
+		results, err := svc.Search(ctx, principal.WorkspaceID, SearchParams{
+			Query:         in.Query,
+			ColumnID:      in.ColumnID,
+			Timezone:      in.Timezone,
+			Cursor:        in.Cursor,
+			Limit:         in.Limit,
+			ScopedToTasks: true,
+		})
+		if err != nil {
+			return nil, mapTasksError(ctx, deps.Logger, err)
+		}
+		return &searchTasksOutput{
+			CacheControl: privateNoStore,
+			Body:         results,
 		}, nil
 	})
 

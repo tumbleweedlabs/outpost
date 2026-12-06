@@ -1197,6 +1197,21 @@ type TaskCounter struct {
 	NextNumber  int64  `json:"next_number"`
 }
 
+type TasksFt struct {
+	WsToken     string `json:"ws_token"`
+	TaskID      string `json:"task_id"`
+	TaskRef     string `json:"task_ref"`
+	Title       string `json:"title"`
+	Tags        string `json:"tags"`
+	Description string `json:"description"`
+	WaitingOn   string `json:"waiting_on"`
+}
+
+type TasksFtsEntry struct {
+	FtsRowid int64  `json:"fts_rowid"`
+	TaskID   string `json:"task_id"`
+}
+
 type User struct {
 	ID                         string         `json:"id"`
 	Email                      string         `json:"email"`
