@@ -27,7 +27,7 @@ CREATE TABLE tasks (
     workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
     task_number INTEGER NOT NULL CHECK (task_number >= 1),
     parent_id TEXT REFERENCES tasks(id) ON DELETE CASCADE,
-    column_id TEXT NOT NULL REFERENCES task_columns(id) ON DELETE CASCADE,
+    column_id TEXT NOT NULL REFERENCES task_columns(id) ON DELETE RESTRICT,
     previous_column_id TEXT REFERENCES task_columns(id) ON DELETE SET NULL,
     position TEXT NOT NULL,
     title TEXT NOT NULL,
@@ -121,6 +121,26 @@ CROSS JOIN (
 WHERE NOT EXISTS (
     SELECT 1 FROM task_columns tc WHERE tc.workspace_id = w.id
 );
+
+INSERT INTO workspace_changes (workspace_id, pillar, resource_type, resource_id, parent_id, op, etag, changed_at)
+SELECT
+    tc.workspace_id,
+    'tasks',
+    'column',
+    tc.id,
+    NULL,
+    'upsert',
+    '"' || tc.id || '-' || tc.version || '"',
+    tc.created_at
+FROM task_columns tc
+WHERE NOT EXISTS (
+    SELECT 1 FROM workspace_changes wc
+    WHERE wc.workspace_id = tc.workspace_id
+      AND wc.pillar = 'tasks'
+      AND wc.resource_type = 'column'
+      AND wc.resource_id = tc.id
+)
+ORDER BY tc.workspace_id, tc.position, tc.id;
 
 -- +goose Down
 DROP INDEX IF EXISTS idx_tasks_workspace_follow_contact;

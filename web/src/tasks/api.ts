@@ -83,10 +83,43 @@ export function formatDueDate(isoDate: string, today: string): string {
   return new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric', timeZone: 'UTC' }).format(date);
 }
 
-/** Milliseconds until 00:00:01 local time on the next calendar day (min 1s). */
-export function msUntilNextLocalMidnight(now: Date = new Date()): number {
-  const next = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1, 0, 0, 1, 0);
-  return Math.max(1000, next.getTime() - now.getTime());
+/** Milliseconds until 00:00:01 on the next calendar day in the given IANA timezone (min 1s). */
+export function msUntilNextMidnight(timeZone: string, now: Date = new Date()): number {
+  const today = todayDateString(timeZone, now);
+  const timeParts = (d: Date) => {
+    const parts = new Intl.DateTimeFormat('en-US', {
+      timeZone,
+      hourCycle: 'h23',
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+    }).formatToParts(d);
+    const get = (type: string) => Number(parts.find((p) => p.type === type)?.value ?? 0);
+    return { h: get('hour') % 24, m: get('minute'), s: get('second') };
+  };
+  try {
+    const cur = timeParts(now);
+    let target = now.getTime() + ((24 - cur.h) * 3600 - cur.m * 60 - cur.s + 1) * 1000;
+    for (let i = 0; i < 2; i++) {
+      const candidate = new Date(target);
+      const candDate = todayDateString(timeZone, candidate);
+      const candTime = timeParts(candidate);
+      if (candDate === today) {
+        target += ((24 - candTime.h) * 3600 - candTime.m * 60 - candTime.s + 1) * 1000;
+      } else {
+        const secsIntoDay = candTime.h * 3600 + candTime.m * 60 + candTime.s;
+        if (secsIntoDay > 5) {
+          target -= (secsIntoDay - 1) * 1000;
+        } else {
+          break;
+        }
+      }
+    }
+    return Math.max(1000, target - now.getTime());
+  } catch {
+    const next = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1, 0, 0, 1, 0);
+    return Math.max(1000, next.getTime() - now.getTime());
+  }
 }
 
 // All query keys share the 'tasks' root so SSE item.changed (pillar: "tasks")
@@ -166,6 +199,12 @@ export function useTasksList(userID: string, view: TasksView) {
   return useQuery(taskListQuery(userID, view, timezone));
 }
 
+function idempotencyKey(): string {
+  return typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+    ? crypto.randomUUID()
+    : `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+}
+
 export function useCreateTask(userID: string) {
   const queryClient = useQueryClient();
   return useMutation({
@@ -178,6 +217,7 @@ export function useCreateTask(userID: string) {
     }) =>
       requireData(
         await apiClient.POST('/api/v1/tasks', {
+          params: { header: { 'Idempotency-Key': idempotencyKey() } },
           body: input,
         }),
       ),
@@ -191,20 +231,25 @@ export function useToggleTaskDone(userID: string) {
   const queryClient = useQueryClient();
   return useMutation({
     mutationFn: async ({ task, done }: { task: Task; done: boolean }) => {
+      const headers = { 'If-Match': task.etag, 'Idempotency-Key': idempotencyKey() };
       if (done) {
         return requireData(
           await apiClient.POST('/api/v1/tasks/{id}/complete', {
-            params: { path: { id: task.id }, header: { 'If-Match': task.etag } },
+            params: { path: { id: task.id }, header: headers },
           }),
         );
       }
       return requireData(
         await apiClient.POST('/api/v1/tasks/{id}/uncomplete', {
-          params: { path: { id: task.id }, header: { 'If-Match': task.etag } },
+          params: { path: { id: task.id }, header: headers },
         }),
       );
     },
-    onSuccess: () => {
+    onSuccess: (updated) => {
+      queryClient.setQueriesData<Task[]>(
+        { queryKey: ['tasks', userID, 'list'] },
+        (prev) => prev?.map((item) => (item.id === updated.id ? updated : item)),
+      );
       void queryClient.invalidateQueries({ queryKey: ['tasks', userID] });
     },
   });

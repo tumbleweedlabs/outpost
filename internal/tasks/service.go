@@ -478,7 +478,7 @@ func (s *Service) CreateTaskTx(ctx context.Context, q *sqlcgen.Queries, workspac
 		return TaskResource{}, fmt.Errorf("%w: position must be top or bottom", ErrValidation)
 	}
 
-	pos, err := computePositionTx(ctx, q, workspaceID, targetCol.ID, parentID.String, "", params.BeforeID, params.AfterID, placement)
+	pos, err := s.computePositionTx(ctx, q, workspaceID, targetCol.ID, parentID.String, "", params.BeforeID, params.AfterID, placement)
 	if err != nil {
 		return TaskResource{}, err
 	}
@@ -653,7 +653,7 @@ func (s *Service) UpdateTask(ctx context.Context, principal *authctx.Principal, 
 			if err != nil {
 				return err
 			}
-			position, err = computePositionTx(ctx, q, principal.WorkspaceID, destCol.ID, "", row.ID, "", "", "top")
+			position, err = s.computePositionTx(ctx, q, principal.WorkspaceID, destCol.ID, "", row.ID, "", "", "top")
 			if err != nil {
 				return err
 			}
@@ -693,7 +693,15 @@ func (s *Service) UpdateTask(ctx context.Context, principal *authctx.Principal, 
 		if err != nil {
 			return err
 		}
-		return s.recordTaskChangeTx(ctx, q, principal.WorkspaceID, updated.ID, updated.ParentID.String, out.ETag, wsync.OpUpsert)
+		if err := s.recordTaskChangeTx(ctx, q, principal.WorkspaceID, updated.ID, updated.ParentID.String, out.ETag, wsync.OpUpsert); err != nil {
+			return err
+		}
+		if !row.ParentID.Valid && columnID != row.ColumnID {
+			if err := s.syncSubtaskColumnsTx(ctx, q, principal.WorkspaceID, row.ID, columnID, nowStr); err != nil {
+				return err
+			}
+		}
+		return nil
 	})
 	return out, err
 }
@@ -799,6 +807,11 @@ func (s *Service) CompleteTaskTx(ctx context.Context, q *sqlcgen.Queries, worksp
 	if err := s.recordTaskChangeTx(ctx, q, workspaceID, updated.ID, updated.ParentID.String, out.ETag, wsync.OpUpsert); err != nil {
 		return TaskResource{}, err
 	}
+	if !row.ParentID.Valid && columnID != row.ColumnID {
+		if err := s.syncSubtaskColumnsTx(ctx, q, workspaceID, row.ID, columnID, nowStr); err != nil {
+			return TaskResource{}, err
+		}
+	}
 	return out, nil
 }
 
@@ -857,7 +870,7 @@ func (s *Service) UncompleteTaskTx(ctx context.Context, q *sqlcgen.Queries, work
 		if restoredColID != row.ColumnID {
 			columnID = restoredColID
 			if !IsValidOrderKey(position) {
-				position, err = computePositionTx(ctx, q, workspaceID, columnID, "", row.ID, "", "", "top")
+				position, err = s.computePositionTx(ctx, q, workspaceID, columnID, "", row.ID, "", "", "top")
 				if err != nil {
 					return TaskResource{}, err
 				}
@@ -891,6 +904,11 @@ func (s *Service) UncompleteTaskTx(ctx context.Context, q *sqlcgen.Queries, work
 	}
 	if err := s.recordTaskChangeTx(ctx, q, workspaceID, updated.ID, updated.ParentID.String, out.ETag, wsync.OpUpsert); err != nil {
 		return TaskResource{}, err
+	}
+	if !row.ParentID.Valid && columnID != row.ColumnID {
+		if err := s.syncSubtaskColumnsTx(ctx, q, workspaceID, row.ID, columnID, nowStr); err != nil {
+			return TaskResource{}, err
+		}
 	}
 	return out, nil
 }
@@ -948,7 +966,7 @@ func (s *Service) MoveTaskTx(ctx context.Context, q *sqlcgen.Queries, workspaceI
 	if destCol.ID != row.ColumnID {
 		placement = "top"
 	}
-	newPos, err := computePositionTx(ctx, q, workspaceID, destCol.ID, row.ParentID.String, row.ID, beforeID, afterID, placement)
+	newPos, err := s.computePositionTx(ctx, q, workspaceID, destCol.ID, row.ParentID.String, row.ID, beforeID, afterID, placement)
 	if err != nil {
 		return TaskResource{}, err
 	}
@@ -995,7 +1013,31 @@ func (s *Service) MoveTaskTx(ctx context.Context, q *sqlcgen.Queries, workspaceI
 	if err := s.recordTaskChangeTx(ctx, q, workspaceID, updated.ID, updated.ParentID.String, out.ETag, wsync.OpUpsert); err != nil {
 		return TaskResource{}, err
 	}
+	if !row.ParentID.Valid && destCol.ID != row.ColumnID {
+		if err := s.syncSubtaskColumnsTx(ctx, q, workspaceID, row.ID, destCol.ID, nowStr); err != nil {
+			return TaskResource{}, err
+		}
+	}
 	return out, nil
+}
+
+func (s *Service) syncSubtaskColumnsTx(ctx context.Context, q *sqlcgen.Queries, workspaceID, parentID, newColumnID, nowStr string) error {
+	moved, err := q.UpdateSubtasksColumnByParent(ctx, sqlcgen.UpdateSubtasksColumnByParentParams{
+		ColumnID:    newColumnID,
+		UpdatedAt:   nowStr,
+		WorkspaceID: workspaceID,
+		ParentID:    sql.NullString{String: parentID, Valid: true},
+		ColumnID_2:  newColumnID,
+	})
+	if err != nil {
+		return fmt.Errorf("tasks: sync subtask columns: %w", err)
+	}
+	for _, sub := range moved {
+		if err := s.recordTaskChangeTx(ctx, q, workspaceID, sub.ID, sub.ParentID.String, TaskETag(sub.ID, sub.Version), wsync.OpUpsert); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (s *Service) recordTaskChangeTx(ctx context.Context, q *sqlcgen.Queries, workspaceID, taskID, parentID, etag string, op wsync.Op) error {
@@ -1035,7 +1077,7 @@ func resolveTaskTx(ctx context.Context, q *sqlcgen.Queries, workspaceID, idOrRef
 	return row, err
 }
 
-func computePositionTx(
+func (s *Service) computePositionTx(
 	ctx context.Context,
 	q *sqlcgen.Queries,
 	workspaceID, columnID, parentID, excludeTaskID, beforeRef, afterRef, placement string,
@@ -1129,19 +1171,29 @@ func computePositionTx(
 		return key, nil
 	}
 
-	// Rebalance the sibling list cleanly inside the current transaction.
+	// Rebalance the sibling list cleanly inside the current transaction, bumping
+	// versions and recording workspace_changes so delta-sync and SSE clients see the new order.
+	nowStr := db.FormatTime(s.clock.Now().UTC())
 	rebalanced := InitialKeys(len(siblings) + 1)
-	for i, s := range siblings {
+	for i, sib := range siblings {
 		slot := i
 		if i >= insertIdx {
 			slot = i + 1
 		}
-		if err := q.UpdateTaskPositionOnly(ctx, sqlcgen.UpdateTaskPositionOnlyParams{
+		if sib.Position == rebalanced[slot] {
+			continue
+		}
+		upd, err := q.RebalanceTaskPosition(ctx, sqlcgen.RebalanceTaskPositionParams{
 			Position:    rebalanced[slot],
+			UpdatedAt:   nowStr,
 			WorkspaceID: workspaceID,
-			ID:          s.ID,
-		}); err != nil {
+			ID:          sib.ID,
+		})
+		if err != nil {
 			return "", fmt.Errorf("tasks: rebalance position: %w", err)
+		}
+		if err := s.recordTaskChangeTx(ctx, q, workspaceID, upd.ID, upd.ParentID.String, TaskETag(upd.ID, upd.Version), wsync.OpUpsert); err != nil {
+			return "", err
 		}
 	}
 	return rebalanced[insertIdx], nil

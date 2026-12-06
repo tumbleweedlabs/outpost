@@ -30,15 +30,16 @@ FROM task_columns
 WHERE workspace_id = ? AND role = ?;
 
 -- name: CountBoardTasksByColumn :many
-SELECT column_id, COUNT(*) AS task_count
-FROM tasks
-WHERE workspace_id = ?
-  AND parent_id IS NULL
-  AND archived_at IS NULL
-  AND deleted_at IS NULL
-  AND (start_date IS NULL OR start_date <= sqlc.arg(today))
-  AND (return_date IS NULL OR return_date <= sqlc.arg(today))
-GROUP BY column_id;
+SELECT t.column_id, COUNT(*) AS task_count
+FROM tasks t
+JOIN task_columns c ON c.id = t.column_id AND c.workspace_id = t.workspace_id
+WHERE t.workspace_id = ?
+  AND t.parent_id IS NULL
+  AND t.archived_at IS NULL
+  AND t.deleted_at IS NULL
+  AND (t.start_date IS NULL OR t.start_date <= sqlc.arg(today))
+  AND (c.role = 'done' OR t.return_date IS NULL OR t.return_date <= sqlc.arg(today))
+GROUP BY t.column_id;
 
 -- name: InsertTask :one
 INSERT INTO tasks (
@@ -90,10 +91,23 @@ SET column_id = ?,
 WHERE workspace_id = ? AND id = ?
 RETURNING *;
 
--- name: UpdateTaskPositionOnly :exec
+-- name: RebalanceTaskPosition :one
 UPDATE tasks
-SET position = ?
-WHERE workspace_id = ? AND id = ?;
+SET position = ?,
+    version = version + 1,
+    updated_at = ?
+WHERE workspace_id = ? AND id = ?
+RETURNING id, parent_id, version;
+
+-- name: UpdateSubtasksColumnByParent :many
+UPDATE tasks
+SET column_id = ?,
+    version = version + 1,
+    updated_at = ?
+WHERE workspace_id = ?
+  AND parent_id = ?
+  AND column_id <> ?
+RETURNING id, parent_id, version;
 
 -- name: SoftDeleteTaskTree :many
 UPDATE tasks
