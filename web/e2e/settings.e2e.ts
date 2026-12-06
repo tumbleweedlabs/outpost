@@ -184,6 +184,79 @@ test.describe('Settings at desktop size', () => {
     await expect(modeGroup.getByRole('radio', { name: 'System', exact: true })).toBeChecked();
     await expect.poll(readColors).toEqual(systemDark);
   });
+
+  test('Mail default email handler registers mailto:, shows status and undo guidance, and handles blocked and unsupported browsers', async ({ page, context, origin }) => {
+    await post(context, origin, '/auth/setup', admin);
+    await page.addInitScript(() => {
+      const mode = window.sessionStorage.getItem('e2e-mailto-handler-mode') ?? 'ok';
+      const calls: { action: string; scheme: string; url: string }[] = [];
+      (window as unknown as { __mailtoHandlerCalls: typeof calls }).__mailtoHandlerCalls = calls;
+      if (mode === 'unsupported') {
+        Object.defineProperty(navigator, 'registerProtocolHandler', { value: undefined, configurable: true });
+        return;
+      }
+      Object.defineProperty(navigator, 'registerProtocolHandler', {
+        configurable: true,
+        value: (scheme: string, url: string) => {
+          calls.push({ action: 'register', scheme, url: String(url) });
+          if (mode === 'blocked') {
+            throw new DOMException('Blocked by browser', 'SecurityError');
+          }
+        },
+      });
+      Object.defineProperty(navigator, 'unregisterProtocolHandler', {
+        configurable: true,
+        value: (scheme: string, url: string) => {
+          calls.push({ action: 'unregister', scheme, url: String(url) });
+        },
+      });
+    });
+
+    await page.goto('/settings/mail');
+    const section = page.getByTestId('mail-handler-setting');
+    const registerBtn = page.getByTestId('mail-handler-register');
+    const status = page.getByTestId('mail-handler-status');
+    const undo = page.getByTestId('mail-handler-undo');
+
+    await expect(section.getByRole('heading', { name: 'Default email handler', exact: true })).toBeVisible();
+    await expect(registerBtn).toBeEnabled();
+    await expect(status).toContainText('do not tell websites whether Outpost is already');
+    await expect(undo).toContainText('Protocol handlers');
+    await expect(undo).toContainText('chrome://settings/handlers');
+
+    // Register invokes navigator.registerProtocolHandler with the compose mailto template.
+    await registerBtn.click();
+    const expectedTemplate = `${origin}/mail/compose?mailto=%s`;
+    await expect.poll(() =>
+      page.evaluate(() => (window as unknown as { __mailtoHandlerCalls: { action: string; scheme: string; url: string }[] }).__mailtoHandlerCalls),
+    ).toEqual([{ action: 'register', scheme: 'mailto', url: expectedTemplate }]);
+    await expect(status).toContainText('Browser confirmation requested');
+
+    // Reloading remembers the local request honestly and offers Remove handler.
+    await page.reload();
+    await expect(status).toContainText('You requested this in this browser');
+    const unregisterBtn = page.getByTestId('mail-handler-unregister');
+    await expect(unregisterBtn).toBeVisible();
+    await unregisterBtn.click();
+    await expect.poll(() =>
+      page.evaluate(() => (window as unknown as { __mailtoHandlerCalls: { action: string; scheme: string; url: string }[] }).__mailtoHandlerCalls),
+    ).toEqual([{ action: 'unregister', scheme: 'mailto', url: expectedTemplate }]);
+    await expect(status).toContainText('Removed Outpost');
+    await expect(unregisterBtn).toHaveCount(0);
+
+    // Blocked registration shows an alert pointing to browser handler settings.
+    await page.evaluate(() => window.sessionStorage.setItem('e2e-mailto-handler-mode', 'blocked'));
+    await page.reload();
+    await registerBtn.click();
+    await expect(status).toHaveAttribute('role', 'alert');
+    await expect(status).toContainText('Protocol handlers');
+
+    // Unsupported browser disables the button and points to browser settings.
+    await page.evaluate(() => window.sessionStorage.setItem('e2e-mailto-handler-mode', 'unsupported'));
+    await page.reload();
+    await expect(registerBtn).toBeDisabled();
+    await expect(status).toContainText('browser’s or system’s settings');
+  });
 });
 
 test.describe('Settings at phone size', () => {
