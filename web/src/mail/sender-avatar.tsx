@@ -1,5 +1,5 @@
 import { useQueries } from '@tanstack/react-query';
-import { useMemo, useState, type CSSProperties } from 'react';
+import { useEffect, useMemo, useState, type CSSProperties } from 'react';
 import { apiClient } from '../api/client';
 import { requireData } from '../api/result';
 import type { components } from '../api/schema';
@@ -110,6 +110,28 @@ export function resolveSenderPhoto(
   return undefined;
 }
 
+const EMPTY_PHOTO_MAP: ReadonlyMap<string, SenderPhoto> = new Map();
+
+/**
+ * Keeps previously resolved sender photos visible while a refreshed batch
+ * (for example after new mail arrives or another page loads) is still in
+ * flight, then swaps cleanly to the fresh map once all chunks settle.
+ */
+export function mergePendingSenderPhotos(
+  previous: ReadonlyMap<string, SenderPhoto>,
+  fresh: ReadonlyMap<string, SenderPhoto>,
+  allSettled: boolean,
+): ReadonlyMap<string, SenderPhoto> {
+  if (allSettled) return fresh;
+  if (previous.size === 0) return fresh;
+  if (fresh.size === 0) return previous;
+  const merged = new Map(previous);
+  for (const [key, photo] of fresh) {
+    merged.set(key, photo);
+  }
+  return merged;
+}
+
 /**
  * Batched lookup of sender photos for the currently rendered rows.
  * Only queries the server when `enabled` is true (Comfortable density).
@@ -120,12 +142,11 @@ export function useMailSenderPhotos(
   enabled: boolean,
 ): ReadonlyMap<string, SenderPhoto> {
   const chunks = useMemo(() => (enabled ? chunkSenderAddresses(addresses) : []), [enabled, addresses]);
-  const queries = useQueries({
+  const combined = useQueries({
     queries: chunks.map((chunk) => ({
       queryKey: ['mail', userID, 'sender-photos', chunk.join(',')] as const,
       enabled,
       staleTime: 30_000,
-      placeholderData: (prev: SenderPhoto[] | undefined) => prev,
       queryFn: async ({ signal }: { signal: AbortSignal }) => {
         const res = requireData(
           await apiClient.POST(mailSenderPhotosPath, {
@@ -136,15 +157,35 @@ export function useMailSenderPhotos(
         return res.items ?? [];
       },
     })),
+    combine: (results) => {
+      const items: SenderPhoto[] = [];
+      let allSettled = true;
+      for (const result of results) {
+        if (result.isPending) allSettled = false;
+        if (result.data) items.push(...result.data);
+      }
+      return { items, allSettled };
+    },
   });
 
-  return useMemo(() => {
-    const merged: SenderPhoto[] = [];
-    for (const q of queries) {
-      if (q.data) merged.push(...q.data);
+  const freshMap = useMemo(() => indexSenderPhotos(combined.items), [combined.items]);
+  const [lastSettled, setLastSettled] = useState<{ userID: string; map: ReadonlyMap<string, SenderPhoto> }>({
+    userID,
+    map: EMPTY_PHOTO_MAP,
+  });
+
+  useEffect(() => {
+    if (!enabled) return;
+    if (combined.allSettled) {
+      setLastSettled({ userID, map: freshMap });
     }
-    return indexSenderPhotos(merged);
-  }, [queries]);
+  }, [enabled, userID, combined.allSettled, freshMap]);
+
+  const previousMap = lastSettled.userID === userID ? lastSettled.map : EMPTY_PHOTO_MAP;
+  return useMemo(
+    () => (enabled ? mergePendingSenderPhotos(previousMap, freshMap, combined.allSettled) : EMPTY_PHOTO_MAP),
+    [enabled, previousMap, freshMap, combined.allSettled],
+  );
 }
 
 export function MailSenderAvatar({

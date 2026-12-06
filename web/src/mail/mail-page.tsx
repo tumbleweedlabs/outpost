@@ -1048,10 +1048,14 @@ export function MailPage({
   }, [composeAccountID]);
 
   const showMultipleAccounts = accounts.length > 1;
-  const isMixedAccountView =
+  const allInboxesAccountCount = useMemo(
+    () => accounts.filter((account) => account.include_in_all_inboxes).length,
+    [accounts],
+  );
+  const showAccountTag =
     selection.kind === 'unified' &&
-    (selection.id === 'all_inboxes' || selection.id === 'flagged' || selection.id === 'all_mail');
-  const showAccountTag = showMultipleAccounts && isMixedAccountView;
+    ((selection.id === 'all_inboxes' && allInboxesAccountCount > 1) ||
+      ((selection.id === 'flagged' || selection.id === 'all_mail') && showMultipleAccounts));
   const activeAccount = activeMessage ? accountsByID.get(activeMessage.account_id) : undefined;
   const isReading = selectedSummary !== null;
 
@@ -1590,12 +1594,15 @@ export function MailPage({
                                   }}
                                 >
                                   {showAccountTag && msgAccount && (
-                                    <span
-                                      className="mail-account-tag"
-                                      style={{ '--mail-account-color': msgAccount.color } as CSSProperties}
-                                      title={msgAccount.name}
-                                      aria-hidden="true"
-                                    />
+                                    <>
+                                      <span
+                                        className="mail-account-tag"
+                                        style={{ '--mail-account-color': msgAccount.color } as CSSProperties}
+                                        title={msgAccount.name}
+                                        aria-hidden="true"
+                                      />
+                                      <span className="sr-only">{msgAccount.name}, </span>
+                                    </>
                                   )}
                                   {density === 'comfortable' ? (
                                     <>

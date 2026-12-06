@@ -400,12 +400,15 @@ export function MailSearchResults({
                   onClick={() => onSelect(hit.id)}
                 >
                   {showAccountTag && msgAccount && (
-                    <span
-                      className="mail-account-tag"
-                      style={{ '--mail-account-color': msgAccount.color } as CSSProperties}
-                      title={msgAccount.name}
-                      aria-hidden="true"
-                    />
+                    <>
+                      <span
+                        className="mail-account-tag"
+                        style={{ '--mail-account-color': msgAccount.color } as CSSProperties}
+                        title={msgAccount.name}
+                        aria-hidden="true"
+                      />
+                      <span className="sr-only">{msgAccount.name}, </span>
+                    </>
                   )}
                   {density === 'comfortable' ? (
                     <>
