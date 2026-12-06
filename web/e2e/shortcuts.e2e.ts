@@ -596,6 +596,63 @@ test.describe('contextual ? shortcuts card', () => {
     });
   });
 
+  test.describe('in Contacts', () => {
+    test('passes fixed list keys through the ? card and blocks Delete while open', async ({ page, context, origin }) => {
+      await page.setViewportSize({ width: 1440, height: 900 });
+      await post(context, origin, '/auth/setup', admin);
+      const listed = await context.request.get(origin + '/api/v1/address-books');
+      await expect(listed).toBeOK();
+      const [book] = (await listed.json() as { items: { id: string }[] }).items;
+      await post(context, origin, '/address-books/' + book!.id + '/contacts', { first_name: 'Ada', last_name: 'Lovelace' });
+      await post(context, origin, '/address-books/' + book!.id + '/contacts', { first_name: 'Grace', last_name: 'Hopper' });
+
+      await page.goto('/contacts');
+      const list = page.locator('.contacts-list-scroll');
+      const firstRow = list.getByRole('button', { name: 'Ada Lovelace', exact: true });
+      const secondRow = list.getByRole('button', { name: 'Grace Hopper', exact: true });
+      await expect(firstRow).toBeVisible();
+      await expect(secondRow).toBeVisible();
+
+      // Delete while ? is open is blocked.
+      await firstRow.focus();
+      await page.keyboard.press('?');
+      const card = page.getByTestId('shortcut-guide');
+      await expect(card).toBeVisible();
+      await expect(card.getByRole('heading', { level: 3 })).toHaveText(['Contacts', 'Global', 'Navigation']);
+      await page.keyboard.press('Delete');
+      await expect(card).toBeVisible();
+      await expect(firstRow).toBeVisible();
+      await expect(secondRow).toBeVisible();
+      await expect(page.getByTestId('toast')).toHaveCount(0);
+
+      // Ctrl/Cmd+A through ? selects all contacts (not page text), closes ?, and restores focus.
+      await page.keyboard.press('ControlOrMeta+a');
+      await expect(card).toHaveCount(0);
+      await expect(firstRow).toBeFocused();
+      await expect(page.getByTestId('contacts-bulk-bar').getByRole('status')).toHaveText('2 selected');
+      const pageSelectedText = await page.evaluate(() => window.getSelection()?.toString() ?? '');
+      expect(pageSelectedText).toBe('');
+
+      // ArrowDown through ? moves focus and selection to the second contact and closes ?.
+      await page.keyboard.press('?');
+      await expect(card).toBeVisible();
+      await page.keyboard.press('ArrowDown');
+      await expect(card).toHaveCount(0);
+      await expect(secondRow).toBeFocused();
+      await expect(page.getByRole('heading', { name: 'Grace Hopper', exact: true })).toBeVisible();
+
+      // x through ? toggles the focused contact and closes ?.
+      await page.keyboard.press('?');
+      await expect(card).toBeVisible();
+      await page.keyboard.press('x');
+      await expect(card).toHaveCount(0);
+      await expect(secondRow).toBeFocused();
+      await expect(list.locator('li[data-contact-id]', {
+        has: page.locator('.contact-list-name', { hasText: /^Grace Hopper$/ }),
+      })).not.toHaveAttribute('data-selected', 'true');
+    });
+  });
+
   test('on phones (< 768px), Keyboard shortcuts opens cleanly from the User menu', async ({ page, context, origin }) => {
     await page.setViewportSize({ width: 390, height: 844 });
     await post(context, origin, '/auth/setup', admin);
