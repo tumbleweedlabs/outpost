@@ -11,6 +11,7 @@ import { Menu, MenuCheckboxIndicator, MenuCheckboxItem, MenuItem, MenuLinkItem, 
 import { showToast } from '../components/ui/toast';
 import { newIdempotencyKey } from '../notes/api';
 import type { AddressBook } from './contact-bulk-dialog';
+import { bookDropKey, type ContactDropController } from './contact-drag';
 import { ContactGroupSidebar } from './contact-groups';
 import { useHeldCount } from './held-deletes';
 
@@ -23,7 +24,7 @@ export function contactCount(n: number) {
 // AddressBookSidebar lists the Address Books with their counts. The open
 // book shows its Groups under it. Each book's ⋯ menu holds the actions that
 // used to sit open in the sidebar: rename, DAV visibility, export, delete.
-export function AddressBookSidebar({ userID, books, activeBook, groupID, busy, suppressContextTouch = false, moreBooks, select, addMembers, created, deleted }: {
+export function AddressBookSidebar({ userID, books, activeBook, groupID, busy, suppressContextTouch = false, drop, moreBooks, select, addMembers, created, deleted }: {
   userID: string;
   books: AddressBook[];
   activeBook: string;
@@ -31,6 +32,7 @@ export function AddressBookSidebar({ userID, books, activeBook, groupID, busy, s
   busy: boolean;
   /** Suppresses right-click menus on touch/phone surfaces where ⋯ is always visible. */
   suppressContextTouch?: boolean;
+  drop?: ContactDropController;
   moreBooks?: { load: () => void; pending: boolean };
   /** Opens a book, or one of its Groups. */
   select: (groupID: string, bookID: string) => void;
@@ -137,7 +139,12 @@ export function AddressBookSidebar({ userID, books, activeBook, groupID, busy, s
               const count = Math.max(0, book.contact_count - heldCount('book:' + book.id));
               return (
                 <li key={book.id}>
-                  <div className="contacts-nav-row" data-book-id={book.id}>
+                  <div
+                    className="contacts-nav-row"
+                    data-book-id={book.id}
+                    data-drop={drop?.getDropState(bookDropKey(book.id))}
+                    {...(drop?.bookProps(book) ?? {})}
+                  >
                     <button type="button" className="contacts-nav-item"
                       aria-current={open && !groupID ? 'true' : undefined} aria-expanded={open} disabled={busy}
                       aria-describedby={`${listID}-${book.id}`} onClick={() => select('', book.id)}>
@@ -154,8 +161,8 @@ export function AddressBookSidebar({ userID, books, activeBook, groupID, busy, s
                       {renderBookMenuItems(book)}
                     </Menu>
                   </div>
-                  {open && <ContactGroupSidebar scope={{ userID, bookID: book.id }} groupID={groupID} disabled={busy} readOnly={!book.writable}
-                    synced={!!book.sync_connection_id} suppressContextTouch={suppressContextTouch}
+                  {open && <ContactGroupSidebar scope={{ userID, bookID: book.id }} book={book} groupID={groupID} disabled={busy} readOnly={!book.writable}
+                    synced={!!book.sync_connection_id} suppressContextTouch={suppressContextTouch} drop={drop}
                     select={(id) => select(id, book.id)} addMembers={addMembers} />}
                 </li>
               );
