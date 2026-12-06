@@ -530,10 +530,9 @@ test('right-click context menu handles single vs batch actions, folder guards, a
   await expect(item('Alder report')).not.toHaveAttribute('data-selected', 'true');
   await expect(readingPane.locator('.mail-message-subject')).toHaveText('Alder report');
 
-  for (const label of ['Reply', 'Reply all', 'Forward', 'Flag', 'Mark read', 'Snooze', 'Move', 'Spam', 'Delete']) {
+  for (const label of ['Reply', 'Reply all', 'Forward', 'Pin', 'Flag', 'Mark read', 'Snooze', 'Move', 'Spam', 'Delete']) {
     await expect(menu().getByRole('menuitem', { name: label, exact: true })).toBeVisible();
   }
-  await expect(menu().getByRole('menuitem', { name: 'Pin', exact: true })).toHaveCount(0);
 
   // Flag acts on Beech notes only, and the reading pane stays on Alder report.
   await menu().getByRole('menuitem', { name: 'Flag', exact: true }).click();
@@ -751,7 +750,6 @@ test('pins and unpins via toolbar, bulk bar and right-click menu, sorts pinned f
 
   const work = { username: 'work@example.test', password: 'work-pin-pw' };
   await fakeMail.addAccount(work.username, work.password);
-  await fakeMail.createMailbox('Archive', { specialUse: '\\Archive' });
 
   // Chronological order (newest first):
   //   Personal: Alder (1h), Beech (3h), Cedar (5h)
@@ -770,7 +768,7 @@ test('pins and unpins via toolbar, bulk bar and right-click menu, sorts pinned f
   }
   for (const [subject, hrs] of [['Birch memo', 2], ['Cypress plan', 4]] as const) {
     await fakeMail.deliverMessage({
-      account: work.username,
+      username: work.username,
       from: 'Samira Chen <samira@studio.example>',
       to: [work.username],
       subject,
@@ -959,16 +957,23 @@ test('still fires new-mail desktop notifications when pinned mail fills the firs
       date: hoursAgo(30 + i),
     });
   }
-  await connectLocalBridgeMailAccount(context, origin, fakeMail, { name: 'Personal' });
+  const acct = await connectLocalBridgeMailAccount(context, origin, fakeMail, { name: 'Personal' });
+  await post(context, origin, `/mail/accounts/${acct.id}/sync`, {});
 
-  // Pin all 21 messages so pinned mail completely fills the default first page (limit=20).
-  const listRes = await context.request.get(`${origin}/api/v1/mail/messages?view=all_inboxes&limit=50`);
-  await expect(listRes).toBeOK();
-  const listBody = (await listRes.json()) as { items: { id: string }[] };
-  expect(listBody.items).toHaveLength(21);
-  await post(context, origin, '/api/v1/mail/messages/actions', {
+  // Wait for initial sync, then pin all 21 messages so pinned mail completely fills the default first page (limit=20).
+  let syncedIDs: string[] = [];
+  await expect
+    .poll(async () => {
+      const listRes = await context.request.get(`${origin}/api/v1/mail/messages?view=all_inboxes&limit=50`);
+      if (!listRes.ok()) return 0;
+      const listBody = (await listRes.json()) as { items: { id: string }[] };
+      syncedIDs = listBody.items.map((m) => m.id);
+      return syncedIDs.length;
+    })
+    .toBe(21);
+  await post(context, origin, '/mail/messages/actions', {
     action: 'pin',
-    message_ids: listBody.items.map((m) => m.id),
+    message_ids: syncedIDs,
   });
 
   // Load Mail so MailLiveHost initializes its baseline and SSE/IDLE is active, then leave for Drive.
