@@ -218,7 +218,7 @@ type bulkTasksInput struct {
 	IdempotencyKey string `header:"Idempotency-Key" required:"false" doc:"Optional UUID retry key retained for 24 hours."`
 	Body           struct {
 		TaskIDs  []string `json:"task_ids" minItems:"1" maxItems:"100" doc:"Task IDs (tsk_...) or T- references to update (1 to 100)."`
-		Action   string   `json:"action" enum:"move,priority,due_date" doc:"Bulk action to apply (move, priority, due_date)."`
+		Action   string   `json:"action" enum:"move,priority,due_date,archive,delete" doc:"Bulk action to apply (move, priority, due_date, archive, delete)."`
 		ColumnID *string  `json:"column_id,omitempty" maxLength:"64" doc:"Target Column ID (col_...) when action is move."`
 		Priority *string  `json:"priority,omitempty" enum:"none,low,medium,high" doc:"Target priority when action is priority."`
 		DueDate  *string  `json:"due_date,omitempty" maxLength:"10" doc:"Target due date (YYYY-MM-DD, or empty string to clear) when action is due_date."`
@@ -229,6 +229,25 @@ type bulkTasksInput struct {
 type bulkTasksOutput struct {
 	CacheControl string `header:"Cache-Control"`
 	Body         BulkTasksResult
+}
+
+type archiveColumnDoneInput struct {
+	ID             string `path:"id" doc:"Done Column identifier (col_...)."`
+	IdempotencyKey string `header:"Idempotency-Key" required:"false" doc:"Optional UUID retry key retained for 24 hours."`
+}
+
+type archiveColumnDoneOutput struct {
+	CacheControl string `header:"Cache-Control"`
+	Body         ArchiveDoneResult
+}
+
+type emptyTrashInput struct {
+	IdempotencyKey string `header:"Idempotency-Key" required:"false" doc:"Optional UUID retry key retained for 24 hours."`
+}
+
+type emptyTrashOutput struct {
+	CacheControl string `header:"Cache-Control"`
+	Body         EmptyTrashResult
 }
 
 func tasksOperation(opID, method, path, summary string) huma.Operation {
@@ -394,6 +413,32 @@ func RegisterRoutes(deps RouteDeps) {
 		return nil, nil
 	})
 
+	archiveDoneOp := tasksOperation(
+		"archiveColumnDone",
+		http.MethodPost,
+		tasksBasePath+"/columns/{id}/archive-done",
+		"Archive all non-recurring completed Tasks in the Done Column",
+	)
+	archiveDoneOp.Middlewares = huma.Middlewares{txMW}
+	huma.Register(deps.AuthedAPI, archiveDoneOp, func(ctx context.Context, in *archiveColumnDoneInput) (*archiveColumnDoneOutput, error) {
+		svc, principal, err := requireTasksService(ctx, deps)
+		if err != nil {
+			return nil, err
+		}
+		q, err := httpx.CreationTx(ctx, deps.Logger)
+		if err != nil {
+			return nil, err
+		}
+		res, err := svc.ArchiveDoneColumnTx(ctx, q, principal.WorkspaceID, in.ID)
+		if err != nil {
+			return nil, mapTasksError(ctx, deps.Logger, err)
+		}
+		return &archiveColumnDoneOutput{
+			CacheControl: privateNoStore,
+			Body:         res,
+		}, nil
+	})
+
 	huma.Register(deps.AuthedAPI, tasksOperation(
 		"getTaskCounts",
 		http.MethodGet,
@@ -517,7 +562,7 @@ func RegisterRoutes(deps RouteDeps) {
 		"bulkTasks",
 		http.MethodPost,
 		tasksBasePath+"/bulk",
-		"Apply a bulk action (move, priority, due_date) to selected Tasks",
+		"Apply a bulk action (move, priority, due_date, archive, delete) to selected Tasks",
 	)
 	bulkOp.Middlewares = huma.Middlewares{txMW}
 	huma.Register(deps.AuthedAPI, bulkOp, func(ctx context.Context, in *bulkTasksInput) (*bulkTasksOutput, error) {
@@ -541,6 +586,32 @@ func RegisterRoutes(deps RouteDeps) {
 			return nil, mapTasksError(ctx, deps.Logger, err)
 		}
 		return &bulkTasksOutput{
+			CacheControl: privateNoStore,
+			Body:         res,
+		}, nil
+	})
+
+	emptyTrashOp := tasksOperation(
+		"emptyTaskTrash",
+		http.MethodPost,
+		tasksBasePath+"/trash/empty",
+		"Permanently delete all trashed Tasks and Subtasks in the authenticated Workspace",
+	)
+	emptyTrashOp.Middlewares = huma.Middlewares{txMW}
+	huma.Register(deps.AuthedAPI, emptyTrashOp, func(ctx context.Context, in *emptyTrashInput) (*emptyTrashOutput, error) {
+		svc, principal, err := requireTasksService(ctx, deps)
+		if err != nil {
+			return nil, err
+		}
+		q, err := httpx.CreationTx(ctx, deps.Logger)
+		if err != nil {
+			return nil, err
+		}
+		res, err := svc.EmptyTrashTx(ctx, q, principal.WorkspaceID)
+		if err != nil {
+			return nil, mapTasksError(ctx, deps.Logger, err)
+		}
+		return &emptyTrashOutput{
 			CacheControl: privateNoStore,
 			Body:         res,
 		}, nil
@@ -765,6 +836,105 @@ func RegisterRoutes(deps RouteDeps) {
 			CacheControl: privateNoStore,
 			Body:         task,
 		}, nil
+	})
+
+	archiveOp := tasksOperation(
+		"archiveTask",
+		http.MethodPost,
+		tasksBasePath+"/{id}/archive",
+		"Permanently archive a Task (and its active Subtasks)",
+	)
+	archiveOp.Middlewares = huma.Middlewares{txMW}
+	huma.Register(deps.AuthedAPI, archiveOp, func(ctx context.Context, in *taskActionInput) (*taskOutput, error) {
+		svc, principal, err := requireTasksService(ctx, deps)
+		if err != nil {
+			return nil, err
+		}
+		q, err := httpx.CreationTx(ctx, deps.Logger)
+		if err != nil {
+			return nil, err
+		}
+		task, err := svc.ArchiveTaskTx(ctx, q, principal.WorkspaceID, in.ID, in.IfMatch)
+		if err != nil {
+			return nil, mapTasksError(ctx, deps.Logger, err)
+		}
+		return &taskOutput{
+			ETag:         task.ETag,
+			CacheControl: privateNoStore,
+			Body:         task,
+		}, nil
+	})
+
+	unarchiveOp := tasksOperation(
+		"unarchiveTask",
+		http.MethodPost,
+		tasksBasePath+"/{id}/unarchive",
+		"Return an archived Task (and Subtasks archived with it) to the Board",
+	)
+	unarchiveOp.Middlewares = huma.Middlewares{txMW}
+	huma.Register(deps.AuthedAPI, unarchiveOp, func(ctx context.Context, in *taskActionInput) (*taskOutput, error) {
+		svc, principal, err := requireTasksService(ctx, deps)
+		if err != nil {
+			return nil, err
+		}
+		q, err := httpx.CreationTx(ctx, deps.Logger)
+		if err != nil {
+			return nil, err
+		}
+		task, err := svc.UnarchiveTaskTx(ctx, q, principal.WorkspaceID, in.ID, in.IfMatch)
+		if err != nil {
+			return nil, mapTasksError(ctx, deps.Logger, err)
+		}
+		return &taskOutput{
+			ETag:         task.ETag,
+			CacheControl: privateNoStore,
+			Body:         task,
+		}, nil
+	})
+
+	restoreOp := tasksOperation(
+		"restoreTask",
+		http.MethodPost,
+		tasksBasePath+"/{id}/restore",
+		"Restore a trashed Task (or orphaned Subtask to Inbox)",
+	)
+	restoreOp.Middlewares = huma.Middlewares{txMW}
+	huma.Register(deps.AuthedAPI, restoreOp, func(ctx context.Context, in *taskActionInput) (*taskOutput, error) {
+		svc, principal, err := requireTasksService(ctx, deps)
+		if err != nil {
+			return nil, err
+		}
+		q, err := httpx.CreationTx(ctx, deps.Logger)
+		if err != nil {
+			return nil, err
+		}
+		task, err := svc.RestoreTaskTx(ctx, q, principal.WorkspaceID, in.ID, in.IfMatch)
+		if err != nil {
+			return nil, mapTasksError(ctx, deps.Logger, err)
+		}
+		return &taskOutput{
+			ETag:         task.ETag,
+			CacheControl: privateNoStore,
+			Body:         task,
+		}, nil
+	})
+
+	permDeleteOp := tasksOperation(
+		"permanentDeleteTask",
+		http.MethodDelete,
+		tasksBasePath+"/{id}/permanent",
+		"Permanently delete a trashed Task (and Subtasks trashed with it)",
+	)
+	permDeleteOp.DefaultStatus = http.StatusNoContent
+	huma.Register(deps.AuthedAPI, permDeleteOp, func(ctx context.Context, in *deleteTaskInput) (*struct{}, error) {
+		svc, principal, err := requireTasksService(ctx, deps)
+		if err != nil {
+			return nil, err
+		}
+		if err := svc.PermanentDeleteTask(ctx, principal, in.ID, in.IfMatch); err != nil {
+			return nil, mapTasksError(ctx, deps.Logger, err)
+		}
+		return nil, nil
 	})
 }
 

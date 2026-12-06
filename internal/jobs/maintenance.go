@@ -2,13 +2,18 @@ package jobs
 
 import (
 	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
+	"strings"
 	"time"
 
 	"github.com/tumbleweedlabs/outpost/internal/clock"
 	"github.com/tumbleweedlabs/outpost/internal/config"
 	"github.com/tumbleweedlabs/outpost/internal/db"
+	"github.com/tumbleweedlabs/outpost/internal/db/sqlcgen"
 	wsync "github.com/tumbleweedlabs/outpost/internal/sync"
 )
 
@@ -24,10 +29,18 @@ const (
 	// failed jobs 30 days after they were cleared, skipping jobs still referenced
 	// by other records.
 	KindPruneJobs = "maintenance.prune_jobs"
+	// KindAutoArchiveTasks archives non-recurring tasks completed in Done longer
+	// than each User's tasks_auto_archive preference (1w, 2w default, 1m, never).
+	KindAutoArchiveTasks = "maintenance.auto_archive_tasks"
+	// KindPurgeTrashedTasks permanently deletes trashed tasks older than 30 days,
+	// cleaning tasks_fts via ON DELETE CASCADE triggers.
+	KindPurgeTrashedTasks = "maintenance.purge_trashed_tasks"
 
-	DailyPruningInterval = 24 * time.Hour
-	JobRetentionDays     = 30
-	JobRetentionWindow   = JobRetentionDays * 24 * time.Hour
+	DailyPruningInterval     = 24 * time.Hour
+	JobRetentionDays         = 30
+	JobRetentionWindow       = JobRetentionDays * 24 * time.Hour
+	TaskTrashRetentionDays   = 30
+	TaskTrashRetentionWindow = TaskTrashRetentionDays * 24 * time.Hour
 )
 
 // RegisterMaintenanceJobs registers and schedules the real daily pruning jobs
@@ -112,11 +125,39 @@ func RegisterMaintenanceJobs(
 		return err
 	}
 
+	if err := mgr.Register(KindAutoArchiveTasks, PoolMaintenance, func(ctx context.Context, _ RunContext) error {
+		archived, err := runAutoArchiveTasks(ctx, store, syncSvc, clk, logger)
+		if err != nil {
+			return fmt.Errorf("auto-archive tasks: %w", err)
+		}
+		if archived > 0 {
+			logger.InfoContext(ctx, "auto-archived completed tasks", "archived", archived)
+		}
+		return nil
+	}); err != nil {
+		return err
+	}
+
+	if err := mgr.Register(KindPurgeTrashedTasks, PoolMaintenance, func(ctx context.Context, _ RunContext) error {
+		purged, err := runPurgeTrashedTasks(ctx, store, syncSvc, clk)
+		if err != nil {
+			return fmt.Errorf("purge trashed tasks: %w", err)
+		}
+		if purged > 0 {
+			logger.InfoContext(ctx, "purged expired trashed tasks", "deleted", purged, "retention_days", TaskTrashRetentionDays)
+		}
+		return nil
+	}); err != nil {
+		return err
+	}
+
 	for _, kind := range []string{
 		KindPruneWorkspaceChanges,
 		KindPruneIdempotencyKeys,
 		KindPruneAuditLogs,
 		KindPruneJobs,
+		KindAutoArchiveTasks,
+		KindPurgeTrashedTasks,
 	} {
 		if err := mgr.SchedulePeriodic(PeriodicSpec{
 			Kind:        kind,
@@ -130,4 +171,177 @@ func RegisterMaintenanceJobs(
 	}
 
 	return nil
+}
+
+func taskAutoArchiveWindow(pref string) (time.Duration, bool) {
+	switch strings.ToLower(strings.TrimSpace(pref)) {
+	case "never":
+		return 0, false
+	case "1w":
+		return 7 * 24 * time.Hour, true
+	case "1m":
+		return 30 * 24 * time.Hour, true
+	default:
+		// Default preference is "2w" (ADR-0028).
+		return 14 * 24 * time.Hour, true
+	}
+}
+
+func taskMaintenanceETag(taskID string, version int64) string {
+	return fmt.Sprintf("%q", fmt.Sprintf("%s-%d", taskID, version))
+}
+
+func appendTaskMaintenanceChangeTx(
+	ctx context.Context,
+	q *sqlcgen.Queries,
+	clk clock.Clock,
+	syncSvc *wsync.Service,
+	workspaceID, taskID, parentID, etag string,
+	op wsync.Op,
+) error {
+	ch, err := wsync.AppendChangeTx(ctx, q, clk, wsync.AppendInput{
+		WorkspaceID:  workspaceID,
+		Pillar:       "tasks",
+		ResourceType: "task",
+		ResourceID:   taskID,
+		ParentID:     parentID,
+		Op:           op,
+		ETag:         etag,
+	})
+	if err != nil {
+		return err
+	}
+	if syncSvc != nil {
+		db.AfterCommit(ctx, func() { syncSvc.NotifyChange(ch) })
+	}
+	return nil
+}
+
+func runAutoArchiveTasks(
+	ctx context.Context,
+	store *db.Store,
+	syncSvc *wsync.Service,
+	clk clock.Clock,
+	logger *slog.Logger,
+) (int64, error) {
+	wsIDs, err := store.Queries().ListWorkspacesWithAutoArchiveCandidates(ctx)
+	if err != nil {
+		return 0, err
+	}
+	if len(wsIDs) == 0 {
+		return 0, nil
+	}
+
+	now := clk.Now().UTC()
+	nowStr := db.FormatTime(now)
+	var totalArchived int64
+
+	for _, wsID := range wsIDs {
+		prefVal := ""
+		prefRow, err := store.Queries().GetPreferences(ctx, wsID)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return totalArchived, err
+		}
+		if err == nil && strings.TrimSpace(prefRow.Document) != "" {
+			var doc struct {
+				TasksAutoArchive string `json:"tasks_auto_archive"`
+			}
+			if jErr := json.Unmarshal([]byte(prefRow.Document), &doc); jErr != nil {
+				logger.WarnContext(ctx, "invalid user_preferences JSON; using default tasks_auto_archive", "workspace_id", wsID)
+			} else {
+				prefVal = doc.TasksAutoArchive
+			}
+		}
+
+		window, enabled := taskAutoArchiveWindow(prefVal)
+		if !enabled {
+			continue
+		}
+		cutoffStr := db.FormatTime(now.Add(-window))
+
+		var wsArchived int64
+		if err := store.WriteTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
+			parents, err := q.AutoArchiveDoneTasksBefore(ctx, sqlcgen.AutoArchiveDoneTasksBeforeParams{
+				ArchivedAt:  sql.NullString{String: nowStr, Valid: true},
+				UpdatedAt:   nowStr,
+				WorkspaceID: wsID,
+				Cutoff:      sql.NullString{String: cutoffStr, Valid: true},
+			})
+			if err != nil {
+				return err
+			}
+			for _, p := range parents {
+				wsArchived++
+				if err := appendTaskMaintenanceChangeTx(ctx, q, clk, syncSvc, wsID, p.ID, p.ParentID.String, taskMaintenanceETag(p.ID, p.Version), wsync.OpUpsert); err != nil {
+					return err
+				}
+				subs, err := q.ArchiveSubtasksByParent(ctx, sqlcgen.ArchiveSubtasksByParentParams{
+					ArchivedAt:  sql.NullString{String: nowStr, Valid: true},
+					UpdatedAt:   nowStr,
+					WorkspaceID: wsID,
+					ParentID:    sql.NullString{String: p.ID, Valid: true},
+				})
+				if err != nil {
+					return err
+				}
+				for _, sub := range subs {
+					wsArchived++
+					if err := appendTaskMaintenanceChangeTx(ctx, q, clk, syncSvc, wsID, sub.ID, sub.ParentID.String, taskMaintenanceETag(sub.ID, sub.Version), wsync.OpUpsert); err != nil {
+						return err
+					}
+				}
+			}
+			return nil
+		}); err != nil {
+			return totalArchived, err
+		}
+		totalArchived += wsArchived
+	}
+
+	return totalArchived, nil
+}
+
+func runPurgeTrashedTasks(
+	ctx context.Context,
+	store *db.Store,
+	syncSvc *wsync.Service,
+	clk clock.Clock,
+) (int64, error) {
+	now := clk.Now().UTC()
+	nowStr := db.FormatTime(now)
+	cutoff := sql.NullString{String: db.FormatTime(now.Add(-TaskTrashRetentionWindow)), Valid: true}
+
+	var purged int64
+	err := store.WriteTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
+		expired, err := q.ListExpiredTrashedTasks(ctx, cutoff)
+		if err != nil {
+			return err
+		}
+		if len(expired) == 0 {
+			return nil
+		}
+		detached, err := q.DetachNonExpiredChildrenOfExpiredParents(ctx, sqlcgen.DetachNonExpiredChildrenOfExpiredParentsParams{
+			UpdatedAt: nowStr,
+			Cutoff:    cutoff,
+		})
+		if err != nil {
+			return err
+		}
+		for _, d := range detached {
+			if err := appendTaskMaintenanceChangeTx(ctx, q, clk, syncSvc, d.WorkspaceID, d.ID, "", taskMaintenanceETag(d.ID, d.Version), wsync.OpUpsert); err != nil {
+				return err
+			}
+		}
+		if _, err := q.DeleteExpiredTrashedTasks(ctx, cutoff); err != nil {
+			return err
+		}
+		for _, item := range expired {
+			if err := appendTaskMaintenanceChangeTx(ctx, q, clk, syncSvc, item.WorkspaceID, item.ID, item.ParentID.String, taskMaintenanceETag(item.ID, item.Version+1), wsync.OpDelete); err != nil {
+				return err
+			}
+		}
+		purged = int64(len(expired))
+		return nil
+	})
+	return purged, err
 }
