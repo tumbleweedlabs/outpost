@@ -1,4 +1,4 @@
-package app_test
+package drive_test
 
 import (
 	"archive/zip"
@@ -23,6 +23,8 @@ import (
 	"github.com/tumbleweedlabs/outpost/internal/auth"
 	"github.com/tumbleweedlabs/outpost/internal/drive"
 	"github.com/tumbleweedlabs/outpost/internal/testutil"
+	"github.com/tumbleweedlabs/outpost/internal/testutil/apiclient"
+	"github.com/tumbleweedlabs/outpost/internal/testutil/fakes3"
 )
 
 func itemMetadataPath(id string) string { return driveItemsPath + "/" + id + "/metadata" }
@@ -30,7 +32,7 @@ func itemContentPath(id string) string  { return driveItemsPath + "/" + id + "/c
 
 func TestDrivePDFAndMediaPreviews(t *testing.T) {
 	t.Parallel()
-	f := newIsolationFixture(t)
+	f := newDriveFixture(t)
 
 	for _, tc := range []struct {
 		name, handler, contentType string
@@ -45,8 +47,8 @@ func TestDrivePDFAndMediaPreviews(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			item := seedPreviewBytes(t, f, tc.name, tc.data)
-			res, raw := doJSONReq(t, f.ti, http.MethodGet, itemMetadataPath(item.ID), nil, f.aliceCookie, nil)
-			assertAccountStatus(t, res, raw, http.StatusOK, "")
+			res, raw := apiclient.DoJSON(t, f.TI, http.MethodGet, itemMetadataPath(item.ID), nil, f.AliceCookie, nil)
+			apiclient.AssertStatus(t, res, raw, http.StatusOK, "")
 			type previewResponse struct {
 				Handler string
 				ETag    string
@@ -58,7 +60,7 @@ func TestDrivePDFAndMediaPreviews(t *testing.T) {
 					} `json:"cover_art"`
 				}
 			}
-			meta := decodeIsolation[previewResponse](t, raw)
+			meta := apiclient.Decode[previewResponse](t, raw)
 			if meta.Handler != tc.handler || meta.ETag == "" || meta.ETag != res.Header.Get("ETag") {
 				t.Fatalf("unexpected preview metadata: %s", raw)
 			}
@@ -75,32 +77,32 @@ func TestDrivePDFAndMediaPreviews(t *testing.T) {
 			}
 
 			path := itemContentPath(item.ID)
-			res, raw = doJSONReq(t, f.ti, http.MethodHead, path, nil, f.aliceCookie, nil)
-			assertAccountStatus(t, res, raw, http.StatusOK, "")
+			res, raw = apiclient.DoJSON(t, f.TI, http.MethodHead, path, nil, f.AliceCookie, nil)
+			apiclient.AssertStatus(t, res, raw, http.StatusOK, "")
 			if res.Header.Get("Content-Type") != tc.contentType || res.Header.Get("ETag") != meta.ETag ||
 				res.Header.Get("Accept-Ranges") != "bytes" || res.Header.Get("X-Content-Type-Options") != "nosniff" ||
 				res.ContentLength != int64(len(tc.data)) || len(raw) != 0 {
 				t.Fatalf("invalid preview headers: %v", res.Header)
 			}
-			res, raw = doJSONReq(t, f.ti, http.MethodGet, path+"?version="+url.QueryEscape(meta.ETag), nil, f.aliceCookie,
+			res, raw = apiclient.DoJSON(t, f.TI, http.MethodGet, path+"?version="+url.QueryEscape(meta.ETag), nil, f.AliceCookie,
 				map[string]string{"Range": "bytes=4-7", "If-Range": meta.ETag})
-			assertAccountStatus(t, res, raw, http.StatusPartialContent, "")
+			apiclient.AssertStatus(t, res, raw, http.StatusPartialContent, "")
 			if !bytes.Equal(raw, tc.data[4:8]) || res.Header.Get("ETag") != meta.ETag ||
 				res.Header.Get("Content-Range") != fmt.Sprintf("bytes 4-7/%d", len(tc.data)) {
 				t.Fatalf("unexpected preview range: %q, %v", raw, res.Header)
 			}
-			res, raw = doJSONReq(t, f.ti, http.MethodGet, path, nil, f.aliceCookie,
+			res, raw = apiclient.DoJSON(t, f.TI, http.MethodGet, path, nil, f.AliceCookie,
 				map[string]string{"Range": "bytes=4-7", "If-Range": `"stale"`})
-			assertAccountStatus(t, res, raw, http.StatusOK, "")
+			apiclient.AssertStatus(t, res, raw, http.StatusOK, "")
 			if !bytes.Equal(raw, tc.data) {
 				t.Fatal("stale If-Range did not return full bytes")
 			}
-			res, raw = doJSONReq(t, f.ti, http.MethodGet, path+"?version=%22stale%22", nil, f.aliceCookie,
+			res, raw = apiclient.DoJSON(t, f.TI, http.MethodGet, path+"?version=%22stale%22", nil, f.AliceCookie,
 				map[string]string{"Range": "bytes=4-7"})
-			assertAccountStatus(t, res, raw, http.StatusPreconditionFailed, "version_conflict")
+			apiclient.AssertStatus(t, res, raw, http.StatusPreconditionFailed, "version_conflict")
 
-			res, raw = doJSONReq(t, f.ti, http.MethodGet, path, nil, f.aliceCookie, map[string]string{"Range": "bytes=999999-"})
-			assertAccountStatus(t, res, raw, http.StatusRequestedRangeNotSatisfiable, "range_not_satisfiable")
+			res, raw = apiclient.DoJSON(t, f.TI, http.MethodGet, path, nil, f.AliceCookie, map[string]string{"Range": "bytes=999999-"})
+			apiclient.AssertStatus(t, res, raw, http.StatusRequestedRangeNotSatisfiable, "range_not_satisfiable")
 			if res.Header.Get("ETag") != meta.ETag || res.Header.Get("Content-Range") != fmt.Sprintf("bytes */%d", len(tc.data)) {
 				t.Fatalf("invalid unsatisfiable range headers: %v", res.Header)
 			}
@@ -119,7 +121,7 @@ func previewFixture(t *testing.T, name string) []byte {
 
 func TestDriveAudioPreviewTagsAcrossContainers(t *testing.T) {
 	t.Parallel()
-	f := newIsolationFixture(t)
+	f := newDriveFixture(t)
 	chunk := func(name string, data []byte) []byte {
 		out := binary.LittleEndian.AppendUint32([]byte(name), uint32(len(data)))
 		out = append(out, data...)
@@ -156,9 +158,9 @@ func TestDriveAudioPreviewTagsAcrossContainers(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			item := seedPreviewBytes(t, f, tc.name, tc.data)
-			res, raw := doJSONReq(t, f.ti, http.MethodGet, itemMetadataPath(item.ID), nil, f.aliceCookie, nil)
-			assertAccountStatus(t, res, raw, http.StatusOK, "")
-			meta := decodeIsolation[drive.PreviewMetadata](t, raw)
+			res, raw := apiclient.DoJSON(t, f.TI, http.MethodGet, itemMetadataPath(item.ID), nil, f.AliceCookie, nil)
+			apiclient.AssertStatus(t, res, raw, http.StatusOK, "")
+			meta := apiclient.Decode[drive.PreviewMetadata](t, raw)
 			if meta.Handler != "audio" || meta.MediaType != tc.mimeType {
 				t.Fatalf("unexpected media classification: %s, %s", meta.Handler, meta.MediaType)
 			}
@@ -188,7 +190,7 @@ func TestDriveAudioPreviewTagsAcrossContainers(t *testing.T) {
 func TestDriveS3MediaPreviewRangesStayOnTheInspectedVersion(t *testing.T) {
 	t.Parallel()
 	const bucket = "media-preview"
-	s3 := newFakeS3Server(t, s3TestAccessKey, s3TestSecretKey, s3TestRegion, bucket)
+	s3 := fakes3.New(t, fakes3.TestAccessKey, fakes3.TestSecretKey, fakes3.TestRegion, bucket)
 	data := previewFixture(t, "seek.webm")
 	now := time.Now().UTC()
 	s3.Put(bucket, "ws/seek.webm", data, now)
@@ -202,21 +204,21 @@ func TestDriveS3MediaPreviewRangesStayOnTheInspectedVersion(t *testing.T) {
 	copy(padding[4:], "free")
 	paddedM4A := append(append(append([]byte(nil), m4a[:moovStart]...), padding...), m4a[moovStart:]...)
 	s3.Put(bucket, "ws/tags.m4a", paddedM4A, now)
-	f := newIsolationFixture(t, testutil.WithS3HTTPClient(s3.Client()))
-	attachWorkspaceS3(t, f.ti, f.adminCookie, f.alice.ID, s3, bucket, "ws")
-	items := listDrive(t, f.ti, f.aliceCookie, "").Items
+	f := newDriveFixture(t, testutil.WithS3HTTPClient(s3.Client()))
+	attachWorkspaceS3(t, f.TI, f.AdminCookie, f.Alice.ID, s3, bucket, "ws")
+	items := listDrive(t, f.TI, f.AliceCookie, "").Items
 	item := driveItemNamed(t, items, "seek.webm")
 
-	res, raw := doJSONReq(t, f.ti, http.MethodGet, itemMetadataPath(item.ID), nil, f.aliceCookie, nil)
-	assertAccountStatus(t, res, raw, http.StatusOK, "")
-	meta := decodeIsolation[drive.PreviewMetadata](t, raw)
+	res, raw := apiclient.DoJSON(t, f.TI, http.MethodGet, itemMetadataPath(item.ID), nil, f.AliceCookie, nil)
+	apiclient.AssertStatus(t, res, raw, http.StatusOK, "")
+	meta := apiclient.Decode[drive.PreviewMetadata](t, raw)
 	if meta.Handler != "video" || meta.MediaType != "video/webm" || meta.ETag == "" {
 		t.Fatalf("unexpected S3 preview metadata: %+v", meta)
 	}
 	s3.ResetStats()
 	path := itemContentPath(item.ID) + "?version=" + url.QueryEscape(meta.ETag)
-	res, raw = doJSONReq(t, f.ti, http.MethodGet, path, nil, f.aliceCookie, map[string]string{"Range": "bytes=18000-18031"})
-	assertAccountStatus(t, res, raw, http.StatusPartialContent, "")
+	res, raw = apiclient.DoJSON(t, f.TI, http.MethodGet, path, nil, f.AliceCookie, map[string]string{"Range": "bytes=18000-18031"})
+	apiclient.AssertStatus(t, res, raw, http.StatusPartialContent, "")
 	if !bytes.Equal(raw, data[18000:18032]) || res.Header.Get("ETag") != meta.ETag {
 		t.Fatalf("unexpected S3 bytes or validator: %x, %v", raw, res.Header)
 	}
@@ -226,17 +228,17 @@ func TestDriveS3MediaPreviewRangesStayOnTheInspectedVersion(t *testing.T) {
 	}
 
 	s3.Put(bucket, "ws/seek.webm", append(data, 0), now.Add(time.Second))
-	res, raw = doJSONReq(t, f.ti, http.MethodGet, path, nil, f.aliceCookie, map[string]string{"Range": "bytes=20000-20031"})
-	assertAccountStatus(t, res, raw, http.StatusPreconditionFailed, "version_conflict")
+	res, raw = apiclient.DoJSON(t, f.TI, http.MethodGet, path, nil, f.AliceCookie, map[string]string{"Range": "bytes=20000-20031"})
+	apiclient.AssertStatus(t, res, raw, http.StatusPreconditionFailed, "version_conflict")
 	if res.Header.Get("ETag") == "" || res.Header.Get("ETag") == meta.ETag {
 		t.Fatalf("version conflict must advertise the live S3 ETag: %v", res.Header)
 	}
 
 	m4aItem := driveItemNamed(t, items, "tags.m4a")
 	s3.ResetStats()
-	res, raw = doJSONReq(t, f.ti, http.MethodGet, itemMetadataPath(m4aItem.ID), nil, f.aliceCookie, nil)
-	assertAccountStatus(t, res, raw, http.StatusOK, "")
-	audioMeta := decodeIsolation[drive.PreviewMetadata](t, raw)
+	res, raw = apiclient.DoJSON(t, f.TI, http.MethodGet, itemMetadataPath(m4aItem.ID), nil, f.AliceCookie, nil)
+	apiclient.AssertStatus(t, res, raw, http.StatusOK, "")
+	audioMeta := apiclient.Decode[drive.PreviewMetadata](t, raw)
 	if audioMeta.Audio == nil || audioMeta.Audio.Title != "Fixture track" || audioMeta.Audio.CoverArt == nil {
 		t.Fatal("S3 tail metadata did not return the track title and cover")
 	}
@@ -337,18 +339,18 @@ func makeTestGzip(t *testing.T, body string) []byte {
 	return buf.Bytes()
 }
 
-func seedPreviewBytes(t *testing.T, f isolationFixture, relPath string, data []byte) drive.Item {
+func seedPreviewBytes(t *testing.T, f driveFixture, relPath string, data []byte) drive.Item {
 	t.Helper()
-	root := f.ti.WorkspaceStoragePath(t, f.alice.WorkspaceID)
-	driveFixtureFile(t, filepath.Join(root, relPath), data)
-	scanDriveDownloads(t, f.ti)
+	root := f.TI.WorkspaceStoragePath(t, f.Alice.WorkspaceID)
+	apiclient.WriteFixtureFile(t, filepath.Join(root, relPath), data)
+	scanDriveDownloads(t, f.TI)
 	name := filepath.Base(relPath)
-	return driveItemNamed(t, listDrive(t, f.ti, f.aliceCookie, "?show_hidden=true").Items, name)
+	return driveItemNamed(t, listDrive(t, f.TI, f.AliceCookie, "?show_hidden=true").Items, name)
 }
 
 func TestDrivePreviewContentInspectionAndSecurityHeaders(t *testing.T) {
 	t.Parallel()
-	f := newIsolationFixture(t)
+	f := newDriveFixture(t)
 
 	pngBytes := makeTestPNG(t, 13, 7)
 	jpgBytes := makeTestJPEG(t, 16, 9)
@@ -406,9 +408,9 @@ func TestDrivePreviewContentInspectionAndSecurityHeaders(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			item := seedPreviewBytes(t, f, tc.name, tc.data)
-			res, body := doJSONReq(t, f.ti, http.MethodGet, itemMetadataPath(item.ID), nil, f.aliceCookie, nil)
-			assertAccountStatus(t, res, body, http.StatusOK, "")
-			meta := decodeIsolation[drive.PreviewMetadata](t, body)
+			res, body := apiclient.DoJSON(t, f.TI, http.MethodGet, itemMetadataPath(item.ID), nil, f.AliceCookie, nil)
+			apiclient.AssertStatus(t, res, body, http.StatusOK, "")
+			meta := apiclient.Decode[drive.PreviewMetadata](t, body)
 			if meta.Handler != tc.wantHandler || meta.Category != tc.wantCategory || meta.MediaType != tc.wantMediaType ||
 				meta.Language != tc.wantLanguage || meta.Delimiter != tc.wantDelimiter || meta.FallbackReason != tc.wantFallback {
 				t.Fatalf("metadata mismatch: got %+v", meta)
@@ -423,8 +425,8 @@ func TestDrivePreviewContentInspectionAndSecurityHeaders(t *testing.T) {
 			}
 
 			// Direct GET /content (without Sec-Fetch-Dest: image)
-			res, raw := doJSONReq(t, f.ti, http.MethodGet, itemContentPath(item.ID), nil, f.aliceCookie, nil)
-			assertAccountStatus(t, res, raw, http.StatusOK, "")
+			res, raw := apiclient.DoJSON(t, f.TI, http.MethodGet, itemContentPath(item.ID), nil, f.AliceCookie, nil)
+			apiclient.AssertStatus(t, res, raw, http.StatusOK, "")
 			if !bytes.Equal(raw, tc.data) {
 				t.Fatalf("content bytes mismatch for %s", tc.name)
 			}
@@ -451,10 +453,10 @@ func TestDrivePreviewContentInspectionAndSecurityHeaders(t *testing.T) {
 				if !strings.Contains(res.Header.Get("Vary"), "Sec-Fetch-Dest") {
 					t.Fatalf("SVG response missing Vary: Sec-Fetch-Dest: %v", res.Header)
 				}
-				imgRes, imgRaw := doJSONReq(t, f.ti, http.MethodGet, itemContentPath(item.ID), nil, f.aliceCookie, map[string]string{
+				imgRes, imgRaw := apiclient.DoJSON(t, f.TI, http.MethodGet, itemContentPath(item.ID), nil, f.AliceCookie, map[string]string{
 					"Sec-Fetch-Dest": "image",
 				})
-				assertAccountStatus(t, imgRes, imgRaw, http.StatusOK, "")
+				apiclient.AssertStatus(t, imgRes, imgRaw, http.StatusOK, "")
 				imgDisp, _, err := mime.ParseMediaType(imgRes.Header.Get("Content-Disposition"))
 				if err != nil || imgDisp != "inline" || imgRes.Header.Get("Content-Type") != "image/svg+xml" ||
 					imgRes.Header.Get("Content-Security-Policy") != "default-src 'none'; sandbox" {
@@ -467,64 +469,64 @@ func TestDrivePreviewContentInspectionAndSecurityHeaders(t *testing.T) {
 
 func TestDrivePreviewTruncationRangesHiddenAndScope(t *testing.T) {
 	t.Parallel()
-	f := newIsolationFixture(t)
+	f := newDriveFixture(t)
 	createOrdinaryDriveFolders(t, f)
 
 	// File exceeding the 2 MiB text preview cap
 	large := bytes.Repeat([]byte("abcdefghij\n"), 200_000) // ~2.2 MB
 	largeItem := seedPreviewBytes(t, f, "large.log", large)
 
-	res, body := doJSONReq(t, f.ti, http.MethodGet, itemMetadataPath(largeItem.ID), nil, f.aliceCookie, nil)
-	assertAccountStatus(t, res, body, http.StatusOK, "")
-	meta := decodeIsolation[drive.PreviewMetadata](t, body)
+	res, body := apiclient.DoJSON(t, f.TI, http.MethodGet, itemMetadataPath(largeItem.ID), nil, f.AliceCookie, nil)
+	apiclient.AssertStatus(t, res, body, http.StatusOK, "")
+	meta := apiclient.Decode[drive.PreviewMetadata](t, body)
 	if !meta.Truncated || meta.MaxPreviewBytes == nil || *meta.MaxPreviewBytes != drive.MaxTextPreviewBytes || meta.SizeBytes != int64(len(large)) {
 		t.Fatalf("expected truncated metadata for large log: %+v", meta)
 	}
 
 	// Bounded Range fetch for first 2 MiB
-	res, partial := doJSONReq(t, f.ti, http.MethodGet, itemContentPath(largeItem.ID), nil, f.aliceCookie, map[string]string{
+	res, partial := apiclient.DoJSON(t, f.TI, http.MethodGet, itemContentPath(largeItem.ID), nil, f.AliceCookie, map[string]string{
 		"Range":    "bytes=0-2097151",
 		"If-Match": meta.ETag,
 	})
-	assertAccountStatus(t, res, partial, http.StatusPartialContent, "")
+	apiclient.AssertStatus(t, res, partial, http.StatusPartialContent, "")
 	if int64(len(partial)) != drive.MaxTextPreviewBytes || !bytes.Equal(partial, large[:drive.MaxTextPreviewBytes]) {
 		t.Fatalf("bounded range returned %d bytes, want %d", len(partial), drive.MaxTextPreviewBytes)
 	}
 
 	// Stale If-Match returns 412, matching If-None-Match returns 304, out-of-bounds range returns 416
-	res, body = doJSONReq(t, f.ti, http.MethodGet, itemContentPath(largeItem.ID), nil, f.aliceCookie, map[string]string{
+	res, body = apiclient.DoJSON(t, f.TI, http.MethodGet, itemContentPath(largeItem.ID), nil, f.AliceCookie, map[string]string{
 		"If-Match": `"stale"`,
 	})
-	assertAccountStatus(t, res, body, http.StatusPreconditionFailed, "version_conflict")
-	res, body = doJSONReq(t, f.ti, http.MethodGet, itemContentPath(largeItem.ID), nil, f.aliceCookie, map[string]string{
+	apiclient.AssertStatus(t, res, body, http.StatusPreconditionFailed, "version_conflict")
+	res, body = apiclient.DoJSON(t, f.TI, http.MethodGet, itemContentPath(largeItem.ID), nil, f.AliceCookie, map[string]string{
 		"If-None-Match": meta.ETag,
 	})
-	assertAccountStatus(t, res, body, http.StatusNotModified, "")
-	res, body = doJSONReq(t, f.ti, http.MethodGet, itemContentPath(largeItem.ID), nil, f.aliceCookie, map[string]string{
+	apiclient.AssertStatus(t, res, body, http.StatusNotModified, "")
+	res, body = apiclient.DoJSON(t, f.TI, http.MethodGet, itemContentPath(largeItem.ID), nil, f.AliceCookie, map[string]string{
 		"Range": "bytes=99999999-",
 	})
-	assertAccountStatus(t, res, body, http.StatusRequestedRangeNotSatisfiable, "range_not_satisfiable")
+	apiclient.AssertStatus(t, res, body, http.StatusRequestedRangeNotSatisfiable, "range_not_satisfiable")
 
 	// Folder returns 404 on metadata and content
-	filesFolder := driveItemNamed(t, listDrive(t, f.ti, f.aliceCookie, "").Items, "Files")
+	filesFolder := driveItemNamed(t, listDrive(t, f.TI, f.AliceCookie, "").Items, "Files")
 	for _, endpoint := range []string{itemMetadataPath(filesFolder.ID), itemContentPath(filesFolder.ID)} {
-		res, body = doJSONReq(t, f.ti, http.MethodGet, endpoint, nil, f.aliceCookie, nil)
-		assertAccountStatus(t, res, body, http.StatusNotFound, "not_found")
+		res, body = apiclient.DoJSON(t, f.TI, http.MethodGet, endpoint, nil, f.AliceCookie, nil)
+		apiclient.AssertStatus(t, res, body, http.StatusNotFound, "not_found")
 	}
 
 	// Hidden file stays 404 unless show_hidden=true is explicitly passed
 	hiddenItem := seedPreviewBytes(t, f, ".secret.env", []byte("KEY=value\n"))
 	for _, endpoint := range []string{itemMetadataPath(hiddenItem.ID), itemContentPath(hiddenItem.ID), itemDownloadPath(hiddenItem.ID)} {
-		res, body = doJSONReq(t, f.ti, http.MethodGet, endpoint, nil, f.aliceCookie, nil)
-		assertAccountStatus(t, res, body, http.StatusNotFound, "not_found")
-		res, body = doJSONReq(t, f.ti, http.MethodGet, endpoint+"?show_hidden=true", nil, f.aliceCookie, nil)
-		assertAccountStatus(t, res, body, http.StatusOK, "")
+		res, body = apiclient.DoJSON(t, f.TI, http.MethodGet, endpoint, nil, f.AliceCookie, nil)
+		apiclient.AssertStatus(t, res, body, http.StatusNotFound, "not_found")
+		res, body = apiclient.DoJSON(t, f.TI, http.MethodGet, endpoint+"?show_hidden=true", nil, f.AliceCookie, nil)
+		apiclient.AssertStatus(t, res, body, http.StatusOK, "")
 	}
 
 	// Symlink escape is rejected with 404
 	outside := filepath.Join(t.TempDir(), "escape.txt")
-	driveFixtureFile(t, outside, []byte("outside"))
-	targetPath := filepath.Join(f.ti.WorkspaceStoragePath(t, f.alice.WorkspaceID), "large.log")
+	apiclient.WriteFixtureFile(t, outside, []byte("outside"))
+	targetPath := filepath.Join(f.TI.WorkspaceStoragePath(t, f.Alice.WorkspaceID), "large.log")
 	if err := os.Remove(targetPath); err != nil {
 		t.Fatal(err)
 	}
@@ -532,8 +534,8 @@ func TestDrivePreviewTruncationRangesHiddenAndScope(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, endpoint := range []string{itemMetadataPath(largeItem.ID), itemContentPath(largeItem.ID)} {
-		res, body = doJSONReq(t, f.ti, http.MethodGet, endpoint, nil, f.aliceCookie, nil)
-		assertAccountStatus(t, res, body, http.StatusNotFound, "not_found")
+		res, body = apiclient.DoJSON(t, f.TI, http.MethodGet, endpoint, nil, f.AliceCookie, nil)
+		apiclient.AssertStatus(t, res, body, http.StatusNotFound, "not_found")
 	}
 
 	// OAuth Bearer scope enforcement
@@ -544,17 +546,17 @@ func TestDrivePreviewTruncationRangesHiddenAndScope(t *testing.T) {
 		status int
 		code   string
 	}{
-		{f.aliceCookie, auth.ScopeRead, http.StatusOK, ""},
-		{f.aliceCookie, auth.ScopeWrite, http.StatusForbidden, "insufficient_scope"},
-		{f.bobCookie, auth.ScopeRead, http.StatusNotFound, "not_found"},
+		{f.AliceCookie, auth.ScopeRead, http.StatusOK, ""},
+		{f.AliceCookie, auth.ScopeWrite, http.StatusForbidden, "insufficient_scope"},
+		{f.BobCookie, auth.ScopeRead, http.StatusNotFound, "not_found"},
 	} {
-		status, token := oauthPost(t, f.ti, "token", oauthCode(t, f.ti, tc.cookie, tc.scope))
+		status, token := apiclient.OAuthPost(t, f.TI, "token", apiclient.OAuthCode(t, f.TI, tc.cookie, tc.scope))
 		if status != http.StatusOK || token.Access == "" {
 			t.Fatalf("OAuth exchange returned %d", status)
 		}
 		for _, endpoint := range []string{itemMetadataPath(normal.ID), itemContentPath(normal.ID)} {
-			res, body = doJSONReq(t, f.ti, http.MethodGet, endpoint, nil, nil, bearer(token.Access))
-			assertAccountStatus(t, res, body, tc.status, tc.code)
+			res, body = apiclient.DoJSON(t, f.TI, http.MethodGet, endpoint, nil, nil, apiclient.BearerHeader(token.Access))
+			apiclient.AssertStatus(t, res, body, tc.status, tc.code)
 		}
 	}
 }

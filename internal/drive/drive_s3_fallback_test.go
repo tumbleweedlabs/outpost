@@ -1,4 +1,4 @@
-package app_test
+package drive_test
 
 import (
 	"bufio"
@@ -11,6 +11,8 @@ import (
 	"github.com/tumbleweedlabs/outpost/internal/drive"
 	"github.com/tumbleweedlabs/outpost/internal/sse"
 	"github.com/tumbleweedlabs/outpost/internal/testutil"
+	"github.com/tumbleweedlabs/outpost/internal/testutil/apiclient"
+	"github.com/tumbleweedlabs/outpost/internal/testutil/fakes3"
 )
 
 // A provider like Backblaze B2 answers If-Match and If-None-Match on writes
@@ -19,62 +21,62 @@ import (
 func TestDriveS3WithoutConditionalWrites(t *testing.T) {
 	t.Parallel()
 	const bucket = "b2-bucket"
-	s3 := newFakeS3Server(t, s3TestAccessKey, s3TestSecretKey, s3TestRegion, bucket)
+	s3 := fakes3.New(t, fakes3.TestAccessKey, fakes3.TestSecretKey, fakes3.TestRegion, bucket)
 	s3.RefuseConditionalWrites()
 	s3.Put(bucket, "ws/Notes/", nil, time.Time{})
 	s3.Put(bucket, "ws/Project/Keep.md", []byte("keep\n"), time.Time{})
 	s3.Put(bucket, "ws/Destination/", nil, time.Time{})
-	f := newIsolationFixture(t, testutil.WithS3HTTPClient(s3.Client()))
+	f := newDriveFixture(t, testutil.WithS3HTTPClient(s3.Client()))
 
-	view := attachWorkspaceS3(t, f.ti, f.adminCookie, f.alice.ID, s3, bucket, "ws")
+	view := attachWorkspaceS3(t, f.TI, f.AdminCookie, f.Alice.ID, s3, bucket, "ws")
 	if !view.VerifiedWrite || !view.VerifiedDelete || s3.ConditionalRefusals() == 0 {
 		t.Fatalf("write check did not grant Write and Delete through the fallback: %+v, %d refusals", view, s3.ConditionalRefusals())
 	}
-	root := listDrive(t, f.ti, f.aliceCookie, "")
-	events := openWorkspaceStream(t, t.Context(), f.ti, f.aliceCookie, nil, latestWorkspaceChange(t, f.ti, f.alice.WorkspaceID))
+	root := listDrive(t, f.TI, f.AliceCookie, "")
+	events := apiclient.OpenWorkspaceStream(t, t.Context(), f.TI, f.AliceCookie, nil, apiclient.LatestWorkspaceChange(t, f.TI, f.Alice.WorkspaceID))
 	await := func(res *http.Response, raw []byte) {
 		t.Helper()
-		assertAccountStatus(t, res, raw, http.StatusAccepted, "")
+		apiclient.AssertStatus(t, res, raw, http.StatusAccepted, "")
 		untilS3JobFinished(t, events, strings.TrimPrefix(res.Header.Get("Location"), "/api/v1/jobs/"))
 	}
-	headers := sameOriginHeaders(f.ti)
+	headers := apiclient.SameOriginHeaders(f.TI)
 	refusals := s3.ConditionalRefusals()
 
-	res, raw := doJSONReq(t, f.ti, http.MethodPost, driveItemsPath+"/folders", map[string]string{"name": "Empty"}, f.aliceCookie, headers)
-	assertAccountStatus(t, res, raw, http.StatusCreated, "")
+	res, raw := apiclient.DoJSON(t, f.TI, http.MethodPost, driveItemsPath+"/folders", map[string]string{"name": "Empty"}, f.AliceCookie, headers)
+	apiclient.AssertStatus(t, res, raw, http.StatusCreated, "")
 	if _, ok := s3.Object(bucket, "ws/Empty/"); !ok {
 		t.Fatal("folder placeholder was not stored")
 	}
 
 	upload := uploadURL("", "draft.md", "")
-	res, raw = uploadBytes(t, f.ti, upload, []byte("first"), f.aliceCookie, headers)
-	assertAccountStatus(t, res, raw, http.StatusCreated, "")
-	first := decodeIsolation[drive.UploadResult](t, raw)
-	res, raw = uploadBytes(t, f.ti, upload, []byte("again"), f.aliceCookie, headers)
-	assertAccountStatus(t, res, raw, http.StatusConflict, "")
+	res, raw = uploadBytes(t, f.TI, upload, []byte("first"), f.AliceCookie, headers)
+	apiclient.AssertStatus(t, res, raw, http.StatusCreated, "")
+	first := apiclient.Decode[drive.UploadResult](t, raw)
+	res, raw = uploadBytes(t, f.TI, upload, []byte("again"), f.AliceCookie, headers)
+	apiclient.AssertStatus(t, res, raw, http.StatusConflict, "")
 
 	// An outside edit lands first. The stale version token is still refused.
 	s3.Put(bucket, "ws/draft.md", []byte("external edit"), time.Time{})
-	res, raw = uploadBytes(t, f.ti, upload, []byte("stale"), f.aliceCookie, map[string]string{"Origin": f.ti.URL, "If-Match": first.ETag})
-	assertAccountStatus(t, res, raw, http.StatusPreconditionFailed, "version_conflict")
+	res, raw = uploadBytes(t, f.TI, upload, []byte("stale"), f.AliceCookie, map[string]string{"Origin": f.TI.URL, "If-Match": first.ETag})
+	apiclient.AssertStatus(t, res, raw, http.StatusPreconditionFailed, "version_conflict")
 	if data, _ := s3.Object(bucket, "ws/draft.md"); string(data) != "external edit" {
 		t.Fatalf("stale upload replaced %q", data)
 	}
-	get, _ := doJSONReq(t, f.ti, http.MethodGet, driveItemsPath+"/"+first.ID+"/content", nil, f.aliceCookie, nil)
-	res, raw = uploadBytes(t, f.ti, upload, []byte("edited"), f.aliceCookie, map[string]string{"Origin": f.ti.URL, "If-Match": get.Header.Get("ETag")})
-	assertAccountStatus(t, res, raw, http.StatusOK, "")
+	get, _ := apiclient.DoJSON(t, f.TI, http.MethodGet, driveItemsPath+"/"+first.ID+"/content", nil, f.AliceCookie, nil)
+	res, raw = uploadBytes(t, f.TI, upload, []byte("edited"), f.AliceCookie, map[string]string{"Origin": f.TI.URL, "If-Match": get.Header.Get("ETag")})
+	apiclient.AssertStatus(t, res, raw, http.StatusOK, "")
 	if data, _ := s3.Object(bucket, "ws/draft.md"); string(data) != "edited" {
 		t.Fatalf("fresh edit stored %q", data)
 	}
 
 	notes := driveItemNamed(t, root.Items, "Notes")
 	note := createNoteHTTP(t, f, map[string]any{"parent_id": notes.ID, "name": "Plan.md", "content": "one"}, nil)
-	noteHeaders := sameOriginHeaders(f.ti)
+	noteHeaders := apiclient.SameOriginHeaders(f.TI)
 	noteHeaders["If-Match"] = note.ETag
-	res, raw = doJSONReq(t, f.ti, http.MethodPut, notesBasePath+"/"+note.ID, map[string]string{"content": "two"}, f.aliceCookie, noteHeaders)
-	assertAccountStatus(t, res, raw, http.StatusOK, "")
-	res, raw = doJSONReq(t, f.ti, http.MethodPut, notesBasePath+"/"+note.ID, map[string]string{"content": "stale"}, f.aliceCookie, noteHeaders)
-	assertAccountStatus(t, res, raw, http.StatusPreconditionFailed, "version_conflict")
+	res, raw = apiclient.DoJSON(t, f.TI, http.MethodPut, notesBasePath+"/"+note.ID, map[string]string{"content": "two"}, f.AliceCookie, noteHeaders)
+	apiclient.AssertStatus(t, res, raw, http.StatusOK, "")
+	res, raw = apiclient.DoJSON(t, f.TI, http.MethodPut, notesBasePath+"/"+note.ID, map[string]string{"content": "stale"}, f.AliceCookie, noteHeaders)
+	apiclient.AssertStatus(t, res, raw, http.StatusPreconditionFailed, "version_conflict")
 	if data, _ := s3.Object(bucket, "ws/Notes/Plan.md"); string(data) != "two" {
 		t.Fatalf("stale Note save stored %q", data)
 	}
@@ -83,7 +85,7 @@ func TestDriveS3WithoutConditionalWrites(t *testing.T) {
 	statuses := make(chan int, 2)
 	for _, body := range []string{"left", "right"} {
 		go func() {
-			res, _ := uploadBytes(t, f.ti, uploadURL("", "race.md", ""), []byte(body), f.aliceCookie, headers)
+			res, _ := uploadBytes(t, f.TI, uploadURL("", "race.md", ""), []byte(body), f.AliceCookie, headers)
 			statuses <- res.StatusCode
 		}()
 	}
@@ -95,12 +97,12 @@ func TestDriveS3WithoutConditionalWrites(t *testing.T) {
 	}
 
 	project := driveItemNamed(t, root.Items, "Project")
-	keep := driveItemNamed(t, listDrive(t, f.ti, f.aliceCookie, "?parent_id="+project.ID).Items, "Keep.md")
-	res, raw = doJSONReq(t, f.ti, http.MethodPatch, driveItemsPath+"/"+keep.ID, map[string]string{"name": "Kept.md"}, f.aliceCookie, headers)
+	keep := driveItemNamed(t, listDrive(t, f.TI, f.AliceCookie, "?parent_id="+project.ID).Items, "Keep.md")
+	res, raw = apiclient.DoJSON(t, f.TI, http.MethodPatch, driveItemsPath+"/"+keep.ID, map[string]string{"name": "Kept.md"}, f.AliceCookie, headers)
 	if res.StatusCode == http.StatusAccepted {
 		await(res, raw)
 	} else {
-		assertAccountStatus(t, res, raw, http.StatusOK, "")
+		apiclient.AssertStatus(t, res, raw, http.StatusOK, "")
 	}
 	if data, _ := s3.Object(bucket, "ws/Project/Kept.md"); string(data) != "keep\n" {
 		t.Fatalf("rename stored %q", data)
@@ -110,36 +112,36 @@ func TestDriveS3WithoutConditionalWrites(t *testing.T) {
 	}
 
 	dest := driveItemNamed(t, root.Items, "Destination")
-	res, raw = doJSONReq(t, f.ti, http.MethodPost, driveItemsPath+"/transfer", map[string]any{
+	res, raw = apiclient.DoJSON(t, f.TI, http.MethodPost, driveItemsPath+"/transfer", map[string]any{
 		"operation": "move", "item_ids": []string{project.ID}, "destination_id": dest.ID,
-	}, f.aliceCookie, headers)
+	}, f.AliceCookie, headers)
 	await(res, raw)
 	if data, _ := s3.Object(bucket, "ws/Destination/Project/Kept.md"); string(data) != "keep\n" {
 		t.Fatalf("move stored %q", data)
 	}
-	res, raw = doJSONReq(t, f.ti, http.MethodPost, driveItemsPath+"/transfer", map[string]any{
+	res, raw = apiclient.DoJSON(t, f.TI, http.MethodPost, driveItemsPath+"/transfer", map[string]any{
 		"operation": "copy", "item_ids": []string{project.ID}, "destination_id": "",
-	}, f.aliceCookie, headers)
+	}, f.AliceCookie, headers)
 	await(res, raw)
-	copied := driveItemNamed(t, listDrive(t, f.ti, f.aliceCookie, "").Items, "Project")
+	copied := driveItemNamed(t, listDrive(t, f.TI, f.AliceCookie, "").Items, "Project")
 	if data, _ := s3.Object(bucket, "ws/Project/Kept.md"); string(data) != "keep\n" || copied.ID == project.ID {
 		t.Fatalf("copy stored %q as %s", data, copied.ID)
 	}
 
 	const trash = "/api/v1/drive/trash"
-	res, raw = doJSONReq(t, f.ti, http.MethodPost, trash, map[string]any{"item_ids": []string{copied.ID}}, f.aliceCookie, headers)
+	res, raw = apiclient.DoJSON(t, f.TI, http.MethodPost, trash, map[string]any{"item_ids": []string{copied.ID}}, f.AliceCookie, headers)
 	await(res, raw)
 	if _, ok := s3.Object(bucket, "ws/Project/Kept.md"); ok {
 		t.Fatal("Trash left bytes at the original key")
 	}
-	res, raw = doJSONReq(t, f.ti, http.MethodPost, trash+"/"+copied.ID+"/restore", nil, f.aliceCookie, headers)
+	res, raw = apiclient.DoJSON(t, f.TI, http.MethodPost, trash+"/"+copied.ID+"/restore", nil, f.AliceCookie, headers)
 	await(res, raw)
 	if data, _ := s3.Object(bucket, "ws/Project/Kept.md"); string(data) != "keep\n" {
 		t.Fatalf("restore stored %q", data)
 	}
-	res, raw = doJSONReq(t, f.ti, http.MethodPost, trash, map[string]any{"item_ids": []string{copied.ID}}, f.aliceCookie, headers)
+	res, raw = apiclient.DoJSON(t, f.TI, http.MethodPost, trash, map[string]any{"item_ids": []string{copied.ID}}, f.AliceCookie, headers)
 	await(res, raw)
-	res, raw = doJSONReq(t, f.ti, http.MethodDelete, trash+"/"+copied.ID, nil, f.aliceCookie, headers)
+	res, raw = apiclient.DoJSON(t, f.TI, http.MethodDelete, trash+"/"+copied.ID, nil, f.AliceCookie, headers)
 	await(res, raw)
 	if _, ok := s3.Object(bucket, "ws/.trash/"+copied.ID+"/Kept.md"); ok {
 		t.Fatal("permanent delete left bytes in Trash")
@@ -156,16 +158,16 @@ func TestDriveS3WithoutConditionalWrites(t *testing.T) {
 func TestDriveS3WriteCheckRetriesAfterOne503(t *testing.T) {
 	t.Parallel()
 	const bucket = "b2-bucket"
-	s3 := newFakeS3Server(t, s3TestAccessKey, s3TestSecretKey, s3TestRegion, bucket)
+	s3 := fakes3.New(t, fakes3.TestAccessKey, fakes3.TestSecretKey, fakes3.TestRegion, bucket)
 	s3.RefuseConditionalWrites()
 	s3.FailWriteOnce(http.MethodPut, "*", http.StatusServiceUnavailable)
-	f := newIsolationFixture(t, testutil.WithS3HTTPClient(s3.Client()))
+	f := newDriveFixture(t, testutil.WithS3HTTPClient(s3.Client()))
 
-	view := attachWorkspaceS3(t, f.ti, f.adminCookie, f.alice.ID, s3, bucket, "ws")
+	view := attachWorkspaceS3(t, f.TI, f.AdminCookie, f.Alice.ID, s3, bucket, "ws")
 	if !view.VerifiedWrite || !view.VerifiedDelete || s3.ConditionalRefusals() == 0 {
 		t.Fatalf("write check did not grant Write and Delete through the fallback: %+v, %d refusals", view, s3.ConditionalRefusals())
 	}
-	if logs := f.ti.Logs.String(); !strings.Contains(logs, "S3 request failed; trying again") || !strings.Contains(logs, `"status":503`) {
+	if logs := f.TI.Logs.String(); !strings.Contains(logs, "S3 request failed; trying again") || !strings.Contains(logs, `"status":503`) {
 		t.Fatalf("server log does not record the retried 503:\n%s", logs)
 	}
 }
@@ -174,13 +176,13 @@ func TestDriveS3WriteCheckNamesDeniedAndUnsupportedSteps(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {
 		name               string
-		prepare            func(*fakeS3Server)
+		prepare            func(*fakes3.Server)
 		want               string
 		logStep, logStatus string
 	}{
 		{
 			name: "denied after fallback",
-			prepare: func(s3 *fakeS3Server) {
+			prepare: func(s3 *fakes3.Server) {
 				s3.RefuseConditionalWrites()
 				s3.FailWrite(http.MethodPut, "*", http.StatusForbidden)
 			},
@@ -189,13 +191,13 @@ func TestDriveS3WriteCheckNamesDeniedAndUnsupportedSteps(t *testing.T) {
 		},
 		{
 			name:    "every write unsupported",
-			prepare: func(s3 *fakeS3Server) { s3.FailWrite(http.MethodPut, "*", http.StatusNotImplemented) },
+			prepare: func(s3 *fakes3.Server) { s3.FailWrite(http.MethodPut, "*", http.StatusNotImplemented) },
 			want:    "Write check failed: the provider does not support the request (HTTP 501) Outpost sent to create an object.",
 			logStep: `"step":"create"`, logStatus: `"status":501`,
 		},
 		{
 			name: "delete denied after fallback",
-			prepare: func(s3 *fakeS3Server) {
+			prepare: func(s3 *fakes3.Server) {
 				s3.RefuseConditionalWrites()
 				s3.FailWrite(http.MethodDelete, "*", http.StatusForbidden)
 			},
@@ -206,22 +208,22 @@ func TestDriveS3WriteCheckNamesDeniedAndUnsupportedSteps(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
 			const bucket = "check-bucket"
-			s3 := newFakeS3Server(t, s3TestAccessKey, s3TestSecretKey, s3TestRegion, bucket)
+			s3 := fakes3.New(t, fakes3.TestAccessKey, fakes3.TestSecretKey, fakes3.TestRegion, bucket)
 			test.prepare(s3)
-			f := newIsolationFixture(t, testutil.WithS3HTTPClient(s3.Client()))
-			res, raw := putWorkspaceStorageBody(t, f.ti, f.adminCookie, adminUserPath+"/"+f.alice.ID+"/storage", map[string]any{
+			f := newDriveFixture(t, testutil.WithS3HTTPClient(s3.Client()))
+			res, raw := putWorkspaceStorageBody(t, f.TI, f.AdminCookie, adminUserPath+"/"+f.Alice.ID+"/storage", map[string]any{
 				"backend": "s3",
 				"s3": map[string]any{
-					"endpoint": s3.URL(), "region": s3TestRegion, "bucket": bucket, "prefix": "ws",
+					"endpoint": s3.URL(), "region": fakes3.TestRegion, "bucket": bucket, "prefix": "ws",
 					"write": true, "delete": true, "path_style": true,
-					"access_key_id": s3TestAccessKey, "secret_access_key": s3TestSecretKey,
+					"access_key_id": fakes3.TestAccessKey, "secret_access_key": fakes3.TestSecretKey,
 				},
 			})
-			assertAccountStatus(t, res, raw, http.StatusBadGateway, "storage_connection_failed")
+			apiclient.AssertStatus(t, res, raw, http.StatusBadGateway, "storage_connection_failed")
 			if !strings.Contains(string(raw), test.want) {
 				t.Fatalf("Admin message = %s, want %q", raw, test.want)
 			}
-			logs := f.ti.Logs.String()
+			logs := f.TI.Logs.String()
 			if !strings.Contains(logs, "S3 write check failed") || !strings.Contains(logs, test.logStep) || !strings.Contains(logs, test.logStatus) {
 				t.Fatalf("server log does not name the failing step %s and %s:\n%s", test.logStep, test.logStatus, logs)
 			}
@@ -242,7 +244,7 @@ func untilS3JobFinished(t *testing.T, stream *bufio.Scanner, jobID string) {
 		if !ok || event != "job.updated" {
 			continue
 		}
-		update := decodeIsolation[sse.JobUpdatedEvent](t, []byte(data))
+		update := apiclient.Decode[sse.JobUpdatedEvent](t, []byte(data))
 		if update.JobID != jobID {
 			continue
 		}

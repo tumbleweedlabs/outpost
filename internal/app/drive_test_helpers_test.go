@@ -2,9 +2,13 @@ package app_test
 
 import (
 	"archive/zip"
+	"bufio"
 	"bytes"
 	"encoding/base64"
 	"fmt"
+	"image"
+	"image/color"
+	"image/png"
 	"io/fs"
 	"mime"
 	"net/http"
@@ -18,8 +22,10 @@ import (
 	"github.com/tumbleweedlabs/outpost/internal/drive"
 	"github.com/tumbleweedlabs/outpost/internal/httpapi"
 	"github.com/tumbleweedlabs/outpost/internal/id"
+	"github.com/tumbleweedlabs/outpost/internal/sse"
 	"github.com/tumbleweedlabs/outpost/internal/testutil"
 	"github.com/tumbleweedlabs/outpost/internal/testutil/apiclient"
+	"github.com/tumbleweedlabs/outpost/internal/testutil/fakes3"
 )
 
 const (
@@ -32,6 +38,12 @@ const (
 	driveSearchPath    = "/api/v1/drive/search"
 	tusUploadsPath     = "/api/v1/uploads"
 	adminUsagePath     = "/api/v1/admin/storage/usage"
+	notesBasePath      = "/api/v1/notes"
+	notesSearchPath    = notesBasePath + "/search"
+
+	s3TestAccessKey = fakes3.TestAccessKey
+	s3TestSecretKey = fakes3.TestSecretKey
+	s3TestRegion    = fakes3.TestRegion
 
 	// driveWaitLimit bounds waits for background Drive work such as scans.
 	// Each wait returns as soon as its state appears; the limit only stops a
@@ -392,4 +404,142 @@ func waitForDriveBodyHit(t *testing.T, f isolationFixture, term, itemID string) 
 func putWorkspaceStorage(t *testing.T, ti *testutil.TestInstance, cookie *http.Cookie, endpoint, path string) (*http.Response, []byte) {
 	t.Helper()
 	return apiclient.PutWorkspaceStorage(t, ti, cookie, endpoint, path)
+}
+
+func attachWorkspaceS3(t *testing.T, ti *testutil.TestInstance, adminCookie *http.Cookie, userID string, s3 *fakeS3Server, bucket, prefix string, readOnly ...bool) drive.WorkspaceStorage {
+	t.Helper()
+	return apiclient.AttachWorkspaceS3(t, ti, adminCookie, userID, s3, bucket, prefix, readOnly...)
+}
+
+func itemThumbnailPath(id string) string { return driveItemsPath + "/" + id + "/thumbnail" }
+
+func makeTestPNG(t *testing.T, w, h int) []byte {
+	t.Helper()
+	img := image.NewRGBA(image.Rect(0, 0, w, h))
+	img.Set(0, 0, color.RGBA{R: 20, G: 120, B: 220, A: 255})
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, img); err != nil {
+		t.Fatal(err)
+	}
+	return buf.Bytes()
+}
+
+func seedPreviewBytes(t *testing.T, f isolationFixture, relPath string, data []byte) drive.Item {
+	t.Helper()
+	root := f.ti.WorkspaceStoragePath(t, f.alice.WorkspaceID)
+	driveFixtureFile(t, filepath.Join(root, relPath), data)
+	scanDriveDownloads(t, f.ti)
+	name := filepath.Base(relPath)
+	return driveItemNamed(t, listDrive(t, f.ti, f.aliceCookie, "?show_hidden=true").Items, name)
+}
+
+type thumbnailS3Transport struct {
+	gate <-chan struct{}
+	next http.RoundTripper
+}
+
+func (t thumbnailS3Transport) RoundTrip(r *http.Request) (*http.Response, error) {
+	if r.Method == http.MethodGet && r.Header.Get("Range") == "" && strings.HasSuffix(r.URL.Path, "/Remote.png") {
+		select {
+		case <-t.gate:
+		case <-r.Context().Done():
+			return nil, r.Context().Err()
+		}
+	}
+	if t.next == nil {
+		return http.DefaultTransport.RoundTrip(r)
+	}
+	return t.next.RoundTrip(r)
+}
+
+func getThumbnail(t *testing.T, f isolationFixture, itemID string) (*http.Response, []byte) {
+	t.Helper()
+	res, data := doJSONReq(t, f.ti, http.MethodGet, itemThumbnailPath(itemID), nil, f.aliceCookie, nil)
+	assertAccountStatus(t, res, data, http.StatusOK, "")
+	return res, data
+}
+
+func nextThumbnailReady(t *testing.T, stream *bufio.Scanner) sse.PreviewReadyEvent {
+	t.Helper()
+	var event string
+	for stream.Scan() {
+		if name, ok := strings.CutPrefix(stream.Text(), "event: "); ok {
+			event = name
+		}
+		if data, ok := strings.CutPrefix(stream.Text(), "data: "); ok && event == sse.EventPreviewReady {
+			return decodeIsolation[sse.PreviewReadyEvent](t, []byte(data))
+		}
+	}
+	t.Fatalf("expected a preview.ready frame: %v", stream.Err())
+	return sse.PreviewReadyEvent{}
+}
+
+func defaultNoteFolder(t *testing.T, ti *testutil.TestInstance, cookie *http.Cookie) drive.NoteFolder {
+	t.Helper()
+	resp, body := driveGetAfterIndex(t, ti, cookie, notesBasePath+"/folders")
+	assertAccountStatus(t, resp, body, http.StatusOK, "")
+	list := decodeIsolation[drive.NoteFolderList](t, body)
+	if len(list.Items) == 0 {
+		t.Fatal("expected default Notes folder to be registered for provisioned Workspace")
+	}
+	return list.Items[0]
+}
+
+func createNoteHTTP(t *testing.T, f isolationFixture, payload map[string]any, extraHeaders map[string]string) drive.NoteDocument {
+	t.Helper()
+	headers := sameOriginHeaders(f.ti)
+	for k, v := range extraHeaders {
+		headers[k] = v
+	}
+	resp, body := doJSONReq(t, f.ti, http.MethodPost, notesBasePath, payload, f.aliceCookie, headers)
+	assertAccountStatus(t, resp, body, http.StatusCreated, "")
+	doc := decodeIsolation[drive.NoteDocument](t, body)
+	if doc.ID == "" || doc.ETag == "" || resp.Header.Get("ETag") != doc.ETag {
+		t.Fatalf("invalid created note response: %+v, ETag header=%q", doc, resp.Header.Get("ETag"))
+	}
+	return doc
+}
+
+func getNoteHTTP(t *testing.T, ti *testutil.TestInstance, cookie *http.Cookie, id string) drive.NoteDocument {
+	t.Helper()
+	resp, body := driveGetAfterIndex(t, ti, cookie, notesBasePath+"/"+id)
+	assertAccountStatus(t, resp, body, http.StatusOK, "")
+	doc := decodeIsolation[drive.NoteDocument](t, body)
+	if doc.ETag == "" || resp.Header.Get("ETag") != doc.ETag {
+		t.Fatalf("missing or mismatched ETag on getNote: %+v, header=%q", doc, resp.Header.Get("ETag"))
+	}
+	return doc
+}
+
+func patchNoteTemplatePreferences(t *testing.T, f isolationFixture, patch map[string]string) {
+	t.Helper()
+	const preferencesPath = "/api/v1/me/preferences"
+	resp, raw := doJSONReq(t, f.ti, http.MethodGet, preferencesPath, nil, f.aliceCookie, nil)
+	assertAccountStatus(t, resp, raw, http.StatusOK, "")
+	headers := sameOriginHeaders(f.ti)
+	headers["If-Match"] = resp.Header.Get("ETag")
+	resp, raw = doJSONReq(t, f.ti, http.MethodPatch, preferencesPath, patch, f.aliceCookie, headers)
+	assertAccountStatus(t, resp, raw, http.StatusOK, "")
+}
+
+type noteSearchResponse struct {
+	TotalCount int     `json:"total_count"`
+	NextCursor *string `json:"next_cursor"`
+	Items      []struct {
+		ID             string                 `json:"id"`
+		Title          string                 `json:"title"`
+		Path           string                 `json:"path"`
+		TitleHighlight drive.HighlightedText  `json:"title_highlight"`
+		Snippet        *drive.HighlightedText `json:"snippet"`
+	} `json:"items"`
+}
+
+func searchNotesHTTP(t *testing.T, ti *testutil.TestInstance, cookie *http.Cookie, headers map[string]string, query url.Values) noteSearchResponse {
+	t.Helper()
+	resp, body := doJSONReq(t, ti, http.MethodGet, notesSearchPath+"?"+query.Encode(), nil, cookie, headers)
+	assertAccountStatus(t, resp, body, http.StatusOK, "")
+	if got := resp.Header.Get("Cache-Control"); got != "private, no-store" {
+		t.Fatalf("search cache policy = %q", got)
+	}
+	return decodeIsolation[noteSearchResponse](t, body)
 }
