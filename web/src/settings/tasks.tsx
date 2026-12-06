@@ -147,6 +147,13 @@ export function TasksSettings({ userID }: { userID: string }) {
     change.mutate(patch);
   }
 
+  function commitReminderTime(value: string) {
+    setTimeInput(null);
+    if (CLOCK_TIME_PATTERN.test(value) && value !== savedDateReminderTime) {
+      save({ tasks_date_reminder_time: value });
+    }
+  }
+
   return (
     <>
       <section className="settings-group" data-testid="tasks-settings-archive" aria-labelledby="settings-tasks-archive">
@@ -224,16 +231,13 @@ export function TasksSettings({ userID }: { userID: string }) {
               data-testid="tasks-date-reminder-time-input"
               value={dateReminderTimeValue}
               disabled={!prefs}
-              onChange={(event) => {
-                const next = event.currentTarget.value;
-                if (CLOCK_TIME_PATTERN.test(next)) {
-                  setTimeInput(null);
-                  if (next !== savedDateReminderTime) save({ tasks_date_reminder_time: next });
-                } else {
-                  setTimeInput(next);
+              onChange={(event) => setTimeInput(event.currentTarget.value)}
+              onBlur={(event) => commitReminderTime(event.currentTarget.value)}
+              onKeyDown={(event) => {
+                if (event.key === 'Enter') {
+                  commitReminderTime(event.currentTarget.value);
                 }
               }}
-              onBlur={() => setTimeInput(null)}
             />
             <p className="muted settings-help">Used whenever a date-only task has a reminder.</p>
           </div>

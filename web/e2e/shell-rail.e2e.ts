@@ -259,8 +259,21 @@ test('Tasks rail badge honors Count, Dot, and Off modes, hides at zero, and skip
   await page.goto('/drive');
   await prefsLoaded;
   await expect(navTasks).toBeVisible();
+  // Navigate to a second non-Tasks pillar so React has committed the loaded preferences before checking request count.
+  await page.getByTestId('nav-notes').click();
+  await expect(page).toHaveURL(/\/notes/);
   await expect(rail.getByTestId('tasks-rail-count')).toHaveCount(0);
   await expect(rail.getByTestId('tasks-rail-dot')).toHaveCount(0);
   await expect(navTasks).toHaveAccessibleName('Tasks');
   expect(countsRequests).toBe(0);
+
+  // Turning badge mode back to Count resumes fetching /api/v1/tasks/counts and shows the badge again.
+  await setPreferences(context, origin, { tasks_badge_mode: 'count' });
+  const countsResumed = page.waitForResponse((response) =>
+    response.url().includes('/api/v1/tasks/counts') && response.ok(),
+  );
+  await page.reload();
+  await countsResumed;
+  await expect(rail.getByTestId('tasks-rail-count')).toHaveText('2');
+  expect(countsRequests).toBeGreaterThan(0);
 });
