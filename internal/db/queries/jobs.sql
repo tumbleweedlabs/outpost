@@ -416,3 +416,13 @@ RETURNING id, workspace_id, pool, kind, dedupe_key, payload_json,
     status, attempts, max_attempts, run_at,
     lease_owner, lease_expires_at, progress_json, last_error,
     created_at, updated_at, cancel_requested_at, cleared_at;
+
+-- name: PruneExpiredJobs :execrows
+DELETE FROM jobs
+WHERE (
+    (jobs.status = 'succeeded' AND jobs.updated_at < sqlc.arg(cutoff))
+    OR (jobs.status = 'failed' AND jobs.cleared_at IS NOT NULL AND jobs.cleared_at < sqlc.arg(cutoff))
+)
+  AND NOT EXISTS (SELECT 1 FROM sync_connections WHERE sync_connections.job_id = jobs.id)
+  AND NOT EXISTS (SELECT 1 FROM mail_account_sync_state WHERE mail_account_sync_state.job_id = jobs.id)
+  AND NOT EXISTS (SELECT 1 FROM backup_runs WHERE backup_runs.job_id = jobs.id);
