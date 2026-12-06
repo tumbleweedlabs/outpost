@@ -15,6 +15,7 @@ import (
 	"github.com/tumbleweedlabs/outpost/internal/crypto"
 	"github.com/tumbleweedlabs/outpost/internal/db"
 	"github.com/tumbleweedlabs/outpost/internal/db/sqlcgen"
+	"github.com/tumbleweedlabs/outpost/internal/httpx"
 	"github.com/tumbleweedlabs/outpost/internal/jobs"
 	"github.com/tumbleweedlabs/outpost/internal/outbound"
 	"github.com/tumbleweedlabs/outpost/internal/provideroauth"
@@ -40,7 +41,7 @@ type Options struct {
 	Config             func() *config.Config
 	Clock              clock.Clock
 	Logger             *slog.Logger
-	AuthorizeMutation  AuthorizeMutationFunc
+	AuthorizeMutation  httpx.AuthorizeMutationFunc
 	ProviderNetwork    outbound.Network
 	OnSyncStatus       func(workspaceID, connectionID, state, detail string)
 	OnSyncActivity     func(calendarItems, contactItems, errs int64)
@@ -60,7 +61,7 @@ type Service struct {
 	config             func() *config.Config
 	clock              clock.Clock
 	logger             *slog.Logger
-	authorize          AuthorizeMutationFunc
+	authorize          httpx.AuthorizeMutationFunc
 	providerNetwork    outbound.Network
 	onSyncStatus       func(workspaceID, connectionID, state, detail string)
 	onSyncActivity     func(calendarItems, contactItems, errs int64)

@@ -28,6 +28,7 @@ import (
 	"github.com/tumbleweedlabs/outpost/internal/settings"
 	"github.com/tumbleweedlabs/outpost/internal/shares"
 	"github.com/tumbleweedlabs/outpost/internal/testutil"
+	"github.com/tumbleweedlabs/outpost/internal/testutil/apiclient"
 )
 
 func createShareLinkForTest(t *testing.T, f isolationFixture, itemID, label string) shares.ShareLink {
@@ -1131,17 +1132,13 @@ func TestShareActivityBatchesSuccessfulRecipientRequests(t *testing.T) {
 
 	accessed := f.ti.Clock.Now().UTC().Format(time.RFC3339Nano)
 	f.ti.Clock.Advance(time.Minute)
-	deadline := time.Now().Add(3 * time.Second)
-	for {
-		row := counters("")
-		if row["view_count"] == float64(1) && row["download_count"] == float64(1) && row["last_accessed_at"] == accessed {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("expected one view and one download after flush, got %v", row)
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
+	var latestRow map[string]any
+	apiclient.EventuallyDesc(t, driveWaitLimit, func() string {
+		return fmt.Sprintf("one view and one download after flush, got %v", latestRow)
+	}, func() bool {
+		latestRow = counters("")
+		return latestRow["view_count"] == float64(1) && latestRow["download_count"] == float64(1) && latestRow["last_accessed_at"] == accessed
+	})
 	if row := counters("?item_id=" + file.ID); row["view_count"] != float64(1) || row["download_count"] != float64(1) || row["last_accessed_at"] != accessed {
 		t.Fatalf("item Share Links should report the same activity as Shared, got %v", row)
 	}

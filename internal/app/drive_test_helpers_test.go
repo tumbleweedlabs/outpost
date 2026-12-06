@@ -10,7 +10,6 @@ import (
 	"image/color"
 	"image/png"
 	"io/fs"
-	"mime"
 	"net/http"
 	"net/url"
 	"path/filepath"
@@ -20,7 +19,6 @@ import (
 	"time"
 
 	"github.com/tumbleweedlabs/outpost/internal/drive"
-	"github.com/tumbleweedlabs/outpost/internal/httpapi"
 	"github.com/tumbleweedlabs/outpost/internal/id"
 	"github.com/tumbleweedlabs/outpost/internal/sse"
 	"github.com/tumbleweedlabs/outpost/internal/testutil"
@@ -29,17 +27,16 @@ import (
 )
 
 const (
-	driveItemsPath     = "/api/v1/drive/items"
-	driveUploadPath    = driveItemsPath + "/upload"
-	driveDownloadsPath = "/api/v1/drive/downloads"
-	driveTrashPath     = "/api/v1/drive/trash"
-	driveWatchPath     = "/api/v1/drive/watch"
-	driveRescanPath    = "/api/v1/drive/rescan"
-	driveSearchPath    = "/api/v1/drive/search"
-	tusUploadsPath     = "/api/v1/uploads"
-	adminUsagePath     = "/api/v1/admin/storage/usage"
-	notesBasePath      = "/api/v1/notes"
-	notesSearchPath    = notesBasePath + "/search"
+	driveItemsPath  = "/api/v1/drive/items"
+	driveUploadPath = driveItemsPath + "/upload"
+	driveTrashPath  = "/api/v1/drive/trash"
+	driveWatchPath  = "/api/v1/drive/watch"
+	driveRescanPath = "/api/v1/drive/rescan"
+	driveSearchPath = "/api/v1/drive/search"
+	tusUploadsPath  = "/api/v1/uploads"
+	adminUsagePath  = "/api/v1/admin/storage/usage"
+	notesBasePath   = "/api/v1/notes"
+	notesSearchPath = notesBasePath + "/search"
 
 	s3TestAccessKey = fakes3.TestAccessKey
 	s3TestSecretKey = fakes3.TestSecretKey
@@ -105,11 +102,6 @@ func driveFixtureFile(t *testing.T, name string, data []byte) {
 	apiclient.WriteFixtureFile(t, name, data)
 }
 
-func assertDriveBytes(t *testing.T, name string, want []byte) {
-	t.Helper()
-	apiclient.AssertFileBytes(t, name, want)
-}
-
 func latestWorkspaceChange(t *testing.T, ti *testutil.TestInstance, workspaceID string) int64 {
 	t.Helper()
 	return apiclient.LatestWorkspaceChange(t, ti, workspaceID)
@@ -170,16 +162,6 @@ func successfulUpload(t *testing.T, f isolationFixture, parent, name string, con
 		t.Fatalf("invalid upload result: %+v, header ETag %q", result, res.Header.Get("ETag"))
 	}
 	return result
-}
-
-func successfulUploadInOtherWorkspace(t *testing.T, f isolationFixture, key string) drive.UploadResult {
-	t.Helper()
-	folder := driveItemNamed(t, listDrive(t, f.ti, f.bobCookie, "").Items, "Notes")
-	headers := sameOriginHeaders(f.ti)
-	headers["Idempotency-Key"] = key
-	resp, body := uploadBytes(t, f.ti, uploadURL(folder.ID, "Report.txt", "keep_both"), []byte("second"), f.bobCookie, headers)
-	assertAccountStatus(t, resp, body, http.StatusCreated, "")
-	return decodeIsolation[drive.UploadResult](t, body)
 }
 
 func driveUploadEventually(t *testing.T, desc string, test func() bool) {
@@ -261,30 +243,6 @@ func scanDriveDownloads(t *testing.T, ti *testutil.TestInstance) {
 }
 
 func itemDownloadPath(itemID string) string { return driveItemsPath + "/" + itemID + "/download" }
-
-func selectionDownloadPath(ids ...string) string {
-	return driveDownloadsPath + "?" + url.Values{"item_id": ids}.Encode()
-}
-
-func assertAttachment(t *testing.T, res *http.Response, name, contentType string) {
-	t.Helper()
-	kind, params, err := mime.ParseMediaType(res.Header.Get("Content-Disposition"))
-	if err != nil || kind != "attachment" || params["filename"] != name ||
-		res.Header.Get("Content-Type") != contentType || res.Header.Get("X-Content-Type-Options") != "nosniff" ||
-		res.Header.Get("Cache-Control") != "private, no-store" || res.Header.Get("Cross-Origin-Resource-Policy") != "same-origin" {
-		t.Fatalf("invalid attachment headers %v: %v", res.Header, err)
-	}
-}
-
-func downloadProblem(t *testing.T, res *http.Response, raw []byte) httpapi.Problem {
-	t.Helper()
-	problem := decodeIsolation[httpapi.Problem](t, raw)
-	if res.Header.Get("Content-Disposition") != "" || res.Header.Get("Content-Type") != httpapi.ProblemContentType ||
-		problem.RequestID == "" || problem.RequestID != res.Header.Get("X-Request-Id") {
-		t.Fatalf("unexpected download problem: %v %q", res.Header, raw)
-	}
-	return problem
-}
 
 func assertArchiveEntries(t *testing.T, data []byte, want map[string]string) {
 	t.Helper()
@@ -399,11 +357,6 @@ func waitForDriveBodyHit(t *testing.T, f isolationFixture, term, itemID string) 
 		matches := searchDrive(t, f.ti, f.aliceCookie, nil, url.Values{"q": {term}})
 		return matches.TotalCount == 1 && matches.Items[0].ID == itemID
 	})
-}
-
-func putWorkspaceStorage(t *testing.T, ti *testutil.TestInstance, cookie *http.Cookie, endpoint, path string) (*http.Response, []byte) {
-	t.Helper()
-	return apiclient.PutWorkspaceStorage(t, ti, cookie, endpoint, path)
 }
 
 func attachWorkspaceS3(t *testing.T, ti *testutil.TestInstance, adminCookie *http.Cookie, userID string, s3 *fakeS3Server, bucket, prefix string, readOnly ...bool) drive.WorkspaceStorage {

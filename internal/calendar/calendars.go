@@ -220,7 +220,47 @@ func (s *Service) UpdateDAVCalendarPropertiesTx(ctx context.Context, q *sqlcgen.
 	return s.RecordChangeTx(ctx, q, cal.WorkspaceID, "calendar", cal.ID, "", CollectionETag(cal.ID, cal.Version+1), wsync.OpUpsert)
 }
 
-// CountUpcomingOrganizedEventsTx counts upcoming local Calendar events in
+// CountUpcomingOrganizedEventsForMailAccount counts upcoming local Calendar
+// events in workspaceID organized from a From address that only accountID
+// provides. Returns ErrAccountNotFound when accountID does not exist in
+// workspaceID.
+func (s *Service) CountUpcomingOrganizedEventsForMailAccount(ctx context.Context, workspaceID, accountID string) (int, error) {
+	now := s.clock.Now().UTC()
+	var (
+		lost     map[string]bool
+		payloads []string
+	)
+	err := s.store.ReadTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
+		if _, err := q.GetMailAccount(ctx, sqlcgen.GetMailAccountParams{
+			WorkspaceID: workspaceID,
+			ID:          accountID,
+		}); err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return ErrAccountNotFound
+			}
+			return err
+		}
+		identities, err := q.ListMailIdentities(ctx, workspaceID)
+		if err != nil {
+			return err
+		}
+		lost = LostIdentityAddressKeys(identities, accountID)
+		if len(lost) == 0 {
+			return nil
+		}
+		payloads, err = q.ListUpcomingLocalCalendarEventPayloads(ctx, sqlcgen.ListUpcomingLocalCalendarEventPayloadsParams{
+			WorkspaceID: workspaceID,
+			EarliestEnd: now.AddDate(0, 0, -2).Format(time.DateOnly),
+		})
+		return err
+	})
+	if err != nil {
+		return 0, MapError(err)
+	}
+	return s.CountUpcomingOrganizedEvents(ctx, workspaceID, lost, payloads, now)
+}
+
+// CountUpcomingOrganizedEvents counts upcoming local Calendar events in
 // workspaceID whose organizer address is in lostAddressKeys and that have at
 // least one guest.
 func (s *Service) CountUpcomingOrganizedEvents(ctx context.Context, workspaceID string, lostAddressKeys map[string]bool, payloads []string, now time.Time) (int, error) {

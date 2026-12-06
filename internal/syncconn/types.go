@@ -11,7 +11,6 @@ import (
 	"net/url"
 	"time"
 
-	"github.com/tumbleweedlabs/outpost/internal/authctx"
 	"github.com/tumbleweedlabs/outpost/internal/db/sqlcgen"
 	"github.com/tumbleweedlabs/outpost/internal/provideroauth"
 	"github.com/tumbleweedlabs/outpost/internal/providersync"
@@ -89,10 +88,6 @@ const (
 // Contact or Contact Group it creates already reached the provider, and a sync
 // attached it there. Recording moves the change, which then goes out as an edit.
 var ErrPushMoved = errors.New("The Contact already reached Google.")
-
-// AuthorizeMutationFunc verifies that p is still authorized to mutate state
-// inside the active SQLite transaction (and optionally requires Admin / Step-up).
-type AuthorizeMutationFunc func(ctx context.Context, q *sqlcgen.Queries, p *authctx.Principal, admin, stepUp bool) error
 
 // ConnectionResource is the domain view of one Sync Connection (iCalendar feed
 // or provider account) returned by ListConnections.

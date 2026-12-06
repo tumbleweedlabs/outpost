@@ -21,6 +21,7 @@ import (
 	"github.com/tumbleweedlabs/outpost/internal/db"
 	"github.com/tumbleweedlabs/outpost/internal/db/sqlcgen"
 	"github.com/tumbleweedlabs/outpost/internal/drive"
+	"github.com/tumbleweedlabs/outpost/internal/httpx"
 	"github.com/tumbleweedlabs/outpost/internal/id"
 	"github.com/tumbleweedlabs/outpost/internal/jobs"
 	"github.com/tumbleweedlabs/outpost/internal/mailer"
@@ -32,10 +33,6 @@ var (
 	ErrNotFound        = errors.New("resource not found")
 	ErrIfMatchRequired = errors.New("If-Match header is required")
 )
-
-// AuthorizeMutationFunc rechecks authentication, Admin role, and Step-up
-// Re-authentication inside the same SQLite write transaction as a mutation.
-type AuthorizeMutationFunc func(ctx context.Context, q *sqlcgen.Queries, p *authctx.Principal, admin, stepUp bool) error
 
 // DriveStorage is the narrow Drive seam operational settings uses to validate
 // default storage paths/buckets and manage per-Workspace storage overrides.
@@ -61,7 +58,7 @@ type Options struct {
 	Config            func() *config.Config
 	ApplyConfig       func(*config.Config)
 	Logger            *slog.Logger
-	AuthorizeMutation AuthorizeMutationFunc
+	AuthorizeMutation httpx.AuthorizeMutationFunc
 	OnWorkspaceChange func(wsync.Change)
 	Mailer            Mailer
 }
@@ -76,7 +73,7 @@ type Service struct {
 	cfgFn             func() *config.Config
 	applyConfig       func(*config.Config)
 	logger            *slog.Logger
-	authorize         AuthorizeMutationFunc
+	authorize         httpx.AuthorizeMutationFunc
 	onWorkspaceChange func(wsync.Change)
 	mailer            Mailer
 	jobs              atomic.Pointer[jobs.Manager]
