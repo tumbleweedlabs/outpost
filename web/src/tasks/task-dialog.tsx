@@ -1,6 +1,6 @@
 import { Menu as BaseMenu } from '@base-ui/react/menu';
 import { Popover as BasePopover } from '@base-ui/react/popover';
-import { useQueryClient } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useNavigate } from '@tanstack/react-router';
 import { Calendar, ChevronDown, ChevronRight, ChevronUp, MoreHorizontal, Plus, X } from 'lucide-react';
 import {
@@ -21,8 +21,10 @@ import '../calendar/calendar.css';
 import { addDays, type TimeFormat, type WeekStart } from '../calendar/dates';
 import { MiniMonth } from '../calendar/mini-month';
 import { parseClockTime, startSuggestions } from '../calendar/quick-time';
+import { preferencesQuery } from '../api/queries';
 import { APIError } from '../api/result';
 import { showToast } from '../components/ui/toast';
+import { useReportOpenNotificationTarget } from '../notifications/web-push';
 import { ShellShortcuts } from '../shell/shortcut-actions';
 import { keyboardLayout } from '../shortcuts/keyboard-layout';
 import { createShortcutMatcher, keyboardStrokes } from '../shortcuts/registry';
@@ -45,6 +47,8 @@ import {
   type TaskColumn,
   type TaskDialogSlots,
   type TaskPatch,
+  type TaskReminder,
+  type TaskReminderInput,
   type TasksView,
 } from './api';
 import { DueChip, TaskCheck } from './card';
@@ -413,6 +417,13 @@ function TaskDialogBody({
   const queryClient = useQueryClient();
   const navigate = useNavigate();
   const { timezone, weekStart, timeFormat } = useTasksCalendarPrefs(userID);
+  const { data: prefs } = useQuery(preferencesQuery(userID));
+  const reminderDefaults: TaskReminderDefaults = {
+    timed: prefs?.tasks_default_timed_reminder ?? 'at_time',
+    date: prefs?.tasks_default_date_reminder ?? 'none',
+    dateTime: prefs?.tasks_date_reminder_time || '09:00',
+  };
+  useReportOpenNotificationTarget(task.id);
   const createTask = useCreateTask(userID);
   const moveTask = useMoveTask(userID);
   const deleteTask = useDeleteTask(userID);
@@ -420,6 +431,11 @@ function TaskDialogBody({
   const stopRepeating = useStopTaskRepeating(userID);
 
   const [title, setTitle] = useState(task.title);
+  const [scheduleDraft, setScheduleDraft] = useState<{
+    dueDate?: string;
+    dueTime?: string;
+    reminder?: TaskReminder | null;
+  } | null>(null);
   const [newSubTitle, setNewSubTitle] = useState('');
   const [creatingSub, setCreatingSub] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
@@ -548,9 +564,11 @@ function TaskDialogBody({
             // Stop autosave on version conflict instead of overwriting another device's edit.
             conflictRef.current = true;
             pendingPatchRef.current = {};
+            setScheduleDraft(null);
             setConflict(true);
             return;
           }
+          setScheduleDraft(null);
           showToast({
             message: 'Could not save task changes',
             detail: err instanceof Error ? err.message : undefined,
@@ -559,7 +577,10 @@ function TaskDialogBody({
         }
         if (conflictRef.current || deletedRef.current) return;
         const followUp = pendingPatchRef.current;
-        if (Object.keys(followUp).length === 0) break;
+        if (Object.keys(followUp).length === 0) {
+          setScheduleDraft(null);
+          break;
+        }
         pendingPatchRef.current = {};
         currentBatch = followUp;
       }
@@ -611,6 +632,7 @@ function TaskDialogBody({
       latestEtagRef.current = fresh.etag;
       savedTitleRef.current = fresh.title;
       setTitle(fresh.title);
+      setScheduleDraft(null);
       setConflict(false);
       updateCaches(fresh);
       setReloadSeq((n) => n + 1);
@@ -826,6 +848,12 @@ function TaskDialogBody({
     queueSerializedAction,
     settleTitleAndFlush,
   ]);
+
+  const effectiveDueDate = scheduleDraft?.dueDate !== undefined ? scheduleDraft.dueDate : (task.due_date ?? '');
+  const effectiveDueTime = scheduleDraft?.dueTime !== undefined ? scheduleDraft.dueTime : (task.due_time ?? '');
+  const effectiveReminder = scheduleDraft?.reminder !== undefined
+    ? (scheduleDraft.reminder ?? undefined)
+    : task.reminder;
 
   const column = columns.find((c) => c.id === task.column_id);
   const activeSubtasks = useMemo(
@@ -1219,7 +1247,7 @@ function TaskDialogBody({
             <>
               <TaskDatePickerField
                 label="Due date"
-                value={task.due_date ?? ''}
+                value={effectiveDueDate}
                 today={today}
                 weekStart={weekStart}
                 placeholder="No due date"
@@ -1230,8 +1258,21 @@ function TaskDialogBody({
                 portalContainer={dialogEl}
                 onChange={(nextDate) => {
                   if (!nextDate) {
+                    delete pendingPatchRef.current.reminder;
+                    setScheduleDraft({ dueDate: '', dueTime: '', reminder: null });
                     queuePatch({ due_date: '', due_time: '' }, true);
                   } else {
+                    if (!effectiveDueDate) {
+                      delete pendingPatchRef.current.reminder;
+                      const def = selectValueToReminderInput(reminderDefaults.date);
+                      setScheduleDraft({
+                        dueDate: nextDate,
+                        dueTime: '',
+                        reminder: def.kind === 'none' ? null : def,
+                      });
+                    } else {
+                      setScheduleDraft((prev) => ({ ...prev, dueDate: nextDate }));
+                    }
                     queuePatch({ due_date: nextDate }, true);
                   }
                 }}
@@ -1245,12 +1286,45 @@ function TaskDialogBody({
               />
               <TaskQuickTimeField
                 label="Due time"
-                value={task.due_time ?? ''}
+                value={effectiveDueTime}
                 timeFormat={timeFormat}
-                disabled={!task.due_date || conflict}
+                disabled={!effectiveDueDate || conflict}
                 testID="task-dialog-due-time"
                 clearTestID="task-dialog-due-time-clear"
-                onChange={(nextTime) => queuePatch({ due_time: nextTime }, true)}
+                onChange={(nextTime) => {
+                  const hadTime = Boolean(effectiveDueTime);
+                  const willHaveTime = Boolean(nextTime);
+                  if (hadTime !== willHaveTime) {
+                    delete pendingPatchRef.current.reminder;
+                    const def = selectValueToReminderInput(
+                      willHaveTime ? reminderDefaults.timed : reminderDefaults.date,
+                    );
+                    setScheduleDraft((prev) => ({
+                      ...prev,
+                      dueDate: effectiveDueDate,
+                      dueTime: nextTime,
+                      reminder: def.kind === 'none' ? null : def,
+                    }));
+                  } else {
+                    setScheduleDraft((prev) => ({ ...prev, dueTime: nextTime }));
+                  }
+                  queuePatch({ due_time: nextTime }, true);
+                }}
+              />
+              <TaskReminderField
+                hasDueDate={Boolean(effectiveDueDate)}
+                hasDueTime={Boolean(effectiveDueDate && effectiveDueTime)}
+                reminder={effectiveReminder}
+                defaults={reminderDefaults}
+                timeFormat={timeFormat}
+                disabled={conflict || Boolean(task.archived_at || task.deleted_at)}
+                onChange={(nextReminder) => {
+                  setScheduleDraft((prev) => ({
+                    ...prev,
+                    reminder: nextReminder.kind === 'none' ? null : nextReminder,
+                  }));
+                  queuePatch({ reminder: nextReminder }, true);
+                }}
               />
               {!task.parent_id && task.has_recurrence && task.recurrence ? (
                 <RecurringShowFromField
@@ -1436,23 +1510,51 @@ function NewTaskDialogBody({
   onCreated: (ref: string) => void;
   onClose: () => void;
 }) {
-  const { weekStart } = useTasksCalendarPrefs(userID);
+  const { weekStart, timeFormat } = useTasksCalendarPrefs(userID);
+  const { data: prefs } = useQuery(preferencesQuery(userID));
+  const reminderDefaults: TaskReminderDefaults = {
+    timed: prefs?.tasks_default_timed_reminder ?? 'at_time',
+    date: prefs?.tasks_default_date_reminder ?? 'none',
+    dateTime: prefs?.tasks_date_reminder_time || '09:00',
+  };
   const createTask = useCreateTask(userID);
   const [title, setTitle] = useState('');
   const [description, setDescription] = useState('');
   const [selectedColID, setSelectedColID] = useState(columnID);
   const [priority, setPriority] = useState<Task['priority']>('none');
   const [dueDate, setDueDate] = useState('');
+  const [dueTime, setDueTime] = useState('');
+  const [reminderOverride, setReminderOverride] = useState<TaskReminderInput | null>(null);
   const [tags, setTags] = useState<string[]>([]);
   const committedRef = useRef(false);
   const closedRef = useRef(false);
-  const stateRef = useRef({ title, description, selectedColID, priority, dueDate, tags });
-  stateRef.current = { title, description, selectedColID, priority, dueDate, tags };
+  const stateRef = useRef({ title, description, selectedColID, priority, dueDate, dueTime, reminderOverride, tags });
+  stateRef.current = { title, description, selectedColID, priority, dueDate, dueTime, reminderOverride, tags };
+
+  const effectiveDraftReminder = useMemo<TaskReminder | undefined>(() => {
+    if (!dueDate) return undefined;
+    if (reminderOverride) {
+      return reminderOverride.kind === 'none' ? undefined : reminderOverride;
+    }
+    const defInput = selectValueToReminderInput(
+      dueTime ? reminderDefaults.timed : reminderDefaults.date,
+    );
+    return defInput.kind === 'none' ? undefined : defInput;
+  }, [dueDate, dueTime, reminderDefaults.date, reminderDefaults.timed, reminderOverride]);
 
   const commitDraft = useCallback(
     async (navigateAfter: boolean) => {
       if (committedRef.current) return;
-      const { title: t, description: d, selectedColID: colID, priority: prio, dueDate: due, tags: draftTags } = stateRef.current;
+      const {
+        title: t,
+        description: d,
+        selectedColID: colID,
+        priority: prio,
+        dueDate: due,
+        dueTime: time,
+        reminderOverride: remOverride,
+        tags: draftTags,
+      } = stateRef.current;
       if (shouldDropNewTaskDraft(t, d)) return;
       const finalTitle = t.trim() || d.trim().split('\n')[0]?.slice(0, 120) || '';
       if (!finalTitle) return;
@@ -1464,6 +1566,8 @@ function NewTaskDialogBody({
           column_id: colID,
           priority: prio,
           due_date: due || undefined,
+          due_time: due && time ? time : undefined,
+          reminder: due && remOverride ? remOverride : undefined,
           tags: draftTags.length > 0 ? draftTags : undefined,
         });
         if (navigateAfter && !closedRef.current) onCreated(created.ref);
@@ -1571,7 +1675,36 @@ function NewTaskDialogBody({
             testID="task-dialog-due-date"
             clearTestID="task-dialog-due-date-clear"
             portalContainer={dialogEl}
-            onChange={setDueDate}
+            onChange={(nextDate) => {
+              if (!nextDate) {
+                setDueDate('');
+                setDueTime('');
+                setReminderOverride(null);
+              } else {
+                if (!dueDate) setReminderOverride(null);
+                setDueDate(nextDate);
+              }
+            }}
+          />
+          <TaskQuickTimeField
+            label="Due time"
+            value={dueTime}
+            timeFormat={timeFormat}
+            disabled={!dueDate}
+            testID="task-dialog-due-time"
+            clearTestID="task-dialog-due-time-clear"
+            onChange={(nextTime) => {
+              if (Boolean(dueTime) !== Boolean(nextTime)) setReminderOverride(null);
+              setDueTime(nextTime);
+            }}
+          />
+          <TaskReminderField
+            hasDueDate={Boolean(dueDate)}
+            hasDueTime={Boolean(dueDate && dueTime)}
+            reminder={effectiveDraftReminder}
+            defaults={reminderDefaults}
+            timeFormat={timeFormat}
+            onChange={setReminderOverride}
           />
           <Field label="Priority">
             <select aria-label="Priority" value={priority} onChange={(e) => setPriority(e.target.value as Task['priority'])}>
@@ -1889,5 +2022,184 @@ function Field({ label: text, children }: { label: string; children: ReactNode }
       <span className="task-field-label">{text}</span>
       {children}
     </label>
+  );
+}
+
+export type TimedReminderPreset = 'at_time' | '5m' | '15m' | '30m' | '60m' | '1d' | 'none';
+export type DateReminderPreset = 'none' | 'on_day' | 'day_before';
+export type ReminderSelectValue = TimedReminderPreset | DateReminderPreset | 'custom';
+
+export interface TaskReminderDefaults {
+  timed: TimedReminderPreset;
+  date: DateReminderPreset;
+  dateTime: string;
+}
+
+const TIMED_REMINDER_PRESETS: readonly { value: TimedReminderPreset; label: string }[] = [
+  { value: 'at_time', label: 'At the due time' },
+  { value: '5m', label: '5 minutes before' },
+  { value: '15m', label: '15 minutes before' },
+  { value: '30m', label: '30 minutes before' },
+  { value: '60m', label: '60 minutes before' },
+  { value: '1d', label: '1 day before' },
+  { value: 'none', label: 'No reminder' },
+];
+
+export function reminderToSelectValue(
+  reminder: TaskReminder | undefined,
+  hasDueTime: boolean,
+  defaultDateTime = '09:00',
+): ReminderSelectValue {
+  if (!reminder || reminder.kind === 'none') return 'none';
+  if (hasDueTime) {
+    switch (reminder.kind) {
+      case 'at_time':
+        return 'at_time';
+      case 'minutes_before':
+        switch (reminder.offset_minutes) {
+          case 5:
+            return '5m';
+          case 15:
+            return '15m';
+          case 30:
+            return '30m';
+          case 60:
+            return '60m';
+          default:
+            return 'custom';
+        }
+      case 'days_before':
+        return !reminder.offset_minutes || reminder.offset_minutes === 1440 ? '1d' : 'custom';
+      default:
+        return 'none';
+    }
+  }
+  switch (reminder.kind) {
+    case 'on_day':
+      return reminder.time && reminder.time !== defaultDateTime ? 'custom' : 'on_day';
+    case 'day_before':
+      return reminder.time && reminder.time !== defaultDateTime ? 'custom' : 'day_before';
+    default:
+      return 'none';
+  }
+}
+
+export function selectValueToReminderInput(
+  value: ReminderSelectValue,
+  customReminder?: TaskReminder,
+): TaskReminderInput {
+  switch (value) {
+    case 'at_time':
+      return { kind: 'at_time' };
+    case '5m':
+      return { kind: 'minutes_before', offset_minutes: 5 };
+    case '15m':
+      return { kind: 'minutes_before', offset_minutes: 15 };
+    case '30m':
+      return { kind: 'minutes_before', offset_minutes: 30 };
+    case '60m':
+      return { kind: 'minutes_before', offset_minutes: 60 };
+    case '1d':
+      return { kind: 'days_before', offset_minutes: 1440 };
+    case 'on_day':
+      return { kind: 'on_day' };
+    case 'day_before':
+      return { kind: 'day_before' };
+    case 'custom':
+      if (customReminder && customReminder.kind !== 'none') {
+        return {
+          kind: customReminder.kind,
+          ...(customReminder.offset_minutes !== undefined ? { offset_minutes: customReminder.offset_minutes } : {}),
+          ...(customReminder.time !== undefined ? { time: customReminder.time } : {}),
+        };
+      }
+      return { kind: 'none' };
+    case 'none':
+    default:
+      return { kind: 'none' };
+  }
+}
+
+function customReminderLabel(reminder: TaskReminder, timeFormat: TimeFormat): string {
+  if (reminder.kind === 'on_day' || reminder.kind === 'day_before') {
+    const formatted = formatTaskTime(reminder.time || '09:00', timeFormat);
+    return reminder.kind === 'on_day' ? `On the day at ${formatted}` : `The day before at ${formatted}`;
+  }
+  if (reminder.kind === 'days_before') {
+    const days = Math.max(1, Math.round((reminder.offset_minutes ?? 1440) / 1440));
+    return days === 1 ? '1 day before' : `${days} days before`;
+  }
+  const mins = reminder.offset_minutes ?? 0;
+  return mins === 1 ? '1 minute before' : `${mins} minutes before`;
+}
+
+function TaskReminderField({
+  hasDueDate,
+  hasDueTime,
+  reminder,
+  defaults,
+  timeFormat,
+  disabled = false,
+  onChange,
+}: {
+  hasDueDate: boolean;
+  hasDueTime: boolean;
+  reminder?: TaskReminder;
+  defaults: TaskReminderDefaults;
+  timeFormat: TimeFormat;
+  disabled?: boolean;
+  onChange: (nextReminder: TaskReminderInput) => void;
+}) {
+  const selectID = useId();
+  const defaultDateHHMM = defaults.dateTime || '09:00';
+  const value = hasDueDate ? reminderToSelectValue(reminder, hasDueTime, defaultDateHHMM) : 'none';
+  const defaultDateTimeLabel = formatTaskTime(defaultDateHHMM, timeFormat);
+
+  const dateOptions: readonly { value: DateReminderPreset; label: string }[] = [
+    { value: 'none', label: 'No reminder' },
+    { value: 'on_day', label: `On the day at ${defaultDateTimeLabel}` },
+    { value: 'day_before', label: `The day before at ${defaultDateTimeLabel}` },
+  ];
+
+  const defaultValue = hasDueTime ? defaults.timed : defaults.date;
+  const activeOptions = hasDueTime ? TIMED_REMINDER_PRESETS : dateOptions;
+  const defaultLabel = activeOptions.find((opt) => opt.value === defaultValue)?.label ?? 'No reminder';
+
+  return (
+    <div className="task-field">
+      <label className="task-field-label" htmlFor={selectID}>
+        Reminder
+      </label>
+      <select
+        id={selectID}
+        aria-label="Reminder"
+        data-testid="task-dialog-reminder"
+        data-reminder-mode={hasDueDate ? (hasDueTime ? 'timed' : 'date') : 'none'}
+        value={value}
+        disabled={!hasDueDate || disabled}
+        onChange={(event) => {
+          const nextValue = event.currentTarget.value as ReminderSelectValue;
+          onChange(selectValueToReminderInput(nextValue, reminder));
+        }}
+      >
+        {!hasDueDate ? (
+          <option value="none">No reminder</option>
+        ) : (
+          <>
+            {activeOptions.map((opt) => (
+              <option key={opt.value} value={opt.value}>
+                {opt.value === defaultValue ? `${opt.label} (Default)` : opt.label}
+              </option>
+            ))}
+            {value === 'custom' && reminder && (
+              <option value="custom">{customReminderLabel(reminder, timeFormat)}</option>
+            )}
+          </>
+        )}
+      </select>
+      <span className="task-dialog-schedule-note" data-testid="task-dialog-reminder-hint">
+        {!hasDueDate ? 'Set a due date first' : `Default: ${defaultLabel}`}
+      </span>
+    </div>
   );
 }
