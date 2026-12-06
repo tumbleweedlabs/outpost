@@ -6,7 +6,13 @@ export const themeNames = {
   evergreen: 'Evergreen',
   'tokyo-night': 'Tokyo Night',
   catppuccin: 'Catppuccin',
-  nordic: 'Nordic Frost',
+  nordic: 'Nord',
+  starship: 'Starship',
+  'retro-82': 'Retro 82',
+  lumon: 'Lumon',
+  'jade-horse': 'Jade Horse',
+  hackerman: 'Hackerman',
+  ethereal: 'Ethereal',
 } as const;
 
 export type ThemeId = keyof typeof themeNames;
