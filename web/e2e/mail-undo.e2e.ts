@@ -118,7 +118,7 @@ test('undoing a bulk archive in All Inboxes puts each message back in its own ac
   await unified.getByRole('button', { name: /^All Inboxes\b/ }).click();
   await expect(rows).toHaveCount(6);
 
-  await listPane.getByRole('checkbox', { name: 'Select all in view' }).check();
+  await page.keyboard.press('ControlOrMeta+a');
   const bulkBar = page.getByTestId('mail-bulk-bar');
   await expect(bulkBar).toContainText('6 selected');
   await bulkBar.getByRole('button', { name: 'Archive', exact: true }).click();
