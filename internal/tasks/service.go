@@ -33,21 +33,24 @@ type Options struct {
 	OnWorkspaceChange func(wsync.Change)
 	Timezone          func(ctx context.Context, workspaceID string) (string, error)
 	WeekStart         func(ctx context.Context, workspaceID string) (string, error)
+	ReminderDefaults  func(ctx context.Context, workspaceID string) (ReminderDefaults, error)
 }
 
 // Service owns core Tasks storage, ordering, completion sync, and change-log emission.
 type Service struct {
-	store             *db.Store
-	crypto            httpx.IdempotencyCipher
-	clock             clock.Clock
-	logger            *slog.Logger
-	authorizeMutation httpx.AuthorizeMutationFunc
-	onWorkspaceChange func(wsync.Change)
-	timezone          func(ctx context.Context, workspaceID string) (string, error)
-	weekStart         func(ctx context.Context, workspaceID string) (string, error)
-	ftsEnabled        bool
-	taskTagsEnabled   bool
-	noteTagsEnabled   bool
+	store                 *db.Store
+	crypto                httpx.IdempotencyCipher
+	clock                 clock.Clock
+	logger                *slog.Logger
+	authorizeMutation     httpx.AuthorizeMutationFunc
+	onWorkspaceChange     func(wsync.Change)
+	timezone              func(ctx context.Context, workspaceID string) (string, error)
+	weekStart             func(ctx context.Context, workspaceID string) (string, error)
+	reminderDefaults      func(ctx context.Context, workspaceID string) (ReminderDefaults, error)
+	ftsEnabled            bool
+	taskTagsEnabled       bool
+	noteTagsEnabled       bool
+	reminderPushesEnabled bool
 }
 
 // NewService constructs a Tasks domain Service.
@@ -65,17 +68,19 @@ func NewService(opts Options) (*Service, error) {
 	}
 	bgCtx := context.Background()
 	return &Service{
-		store:             opts.Store,
-		crypto:            opts.Crypto,
-		clock:             clk,
-		logger:            logger,
-		authorizeMutation: opts.AuthorizeMutation,
-		onWorkspaceChange: opts.OnWorkspaceChange,
-		timezone:          opts.Timezone,
-		weekStart:         opts.WeekStart,
-		ftsEnabled:        detectTasksSearch(bgCtx, opts.Store, logger),
-		taskTagsEnabled:   detectTableOrView(bgCtx, opts.Store, "table", "task_tag_paths"),
-		noteTagsEnabled:   detectTableOrView(bgCtx, opts.Store, "view", "indexed_note_metadata"),
+		store:                 opts.Store,
+		crypto:                opts.Crypto,
+		clock:                 clk,
+		logger:                logger,
+		authorizeMutation:     opts.AuthorizeMutation,
+		onWorkspaceChange:     opts.OnWorkspaceChange,
+		timezone:              opts.Timezone,
+		weekStart:             opts.WeekStart,
+		reminderDefaults:      opts.ReminderDefaults,
+		ftsEnabled:            detectTasksSearch(bgCtx, opts.Store, logger),
+		taskTagsEnabled:       detectTableOrView(bgCtx, opts.Store, "table", "task_tag_paths"),
+		noteTagsEnabled:       detectTableOrView(bgCtx, opts.Store, "view", "indexed_note_metadata"),
+		reminderPushesEnabled: detectTableOrView(bgCtx, opts.Store, "table", "task_reminder_pushes"),
 	}, nil
 }
 
@@ -910,30 +915,47 @@ func (s *Service) CreateTaskTx(ctx context.Context, q *sqlcgen.Queries, workspac
 		completedAt = sql.NullString{String: nowStr, Valid: true}
 	}
 
+	var (
+		reminderKind   string
+		reminderOffset sql.NullInt64
+		reminderTime   sql.NullString
+	)
+	if params.Reminder != nil {
+		reminderKind, reminderOffset, reminderTime, err = NormalizeReminder(*params.Reminder, dueDate.Valid, dueTime.Valid)
+		if err != nil {
+			return TaskResource{}, err
+		}
+	} else {
+		defaults := s.resolveReminderDefaults(ctx, workspaceID)
+		reminderKind, reminderOffset, reminderTime = DefaultReminderColumns(defaults, dueDate.Valid, dueTime.Valid)
+	}
+
 	row, err := q.InsertTask(ctx, sqlcgen.InsertTaskParams{
-		ID:                   taskID,
-		WorkspaceID:          workspaceID,
-		TaskNumber:           taskNumber,
-		ParentID:             parentID,
-		ColumnID:             targetCol.ID,
-		Position:             pos,
-		Title:                title,
-		Description:          params.Description,
-		Priority:             priority,
-		DueDate:              dueDate,
-		DueTime:              dueTime,
-		ScheduledDueDate:     dueDate,
-		ScheduledDueTime:     dueTime,
-		StartDate:            startDate,
-		RecurrenceFreq:       recFreq,
-		RecurrenceInterval:   recInterval,
-		RecurrenceWeekdays:   recWeekdays,
-		ShowDaysBeforeDue:    showDays,
-		RecurrenceAnchorDate: recAnchor,
-		ReminderKind:         "none",
-		CompletedAt:          completedAt,
-		CreatedAt:            nowStr,
-		UpdatedAt:            nowStr,
+		ID:                    taskID,
+		WorkspaceID:           workspaceID,
+		TaskNumber:            taskNumber,
+		ParentID:              parentID,
+		ColumnID:              targetCol.ID,
+		Position:              pos,
+		Title:                 title,
+		Description:           params.Description,
+		Priority:              priority,
+		DueDate:               dueDate,
+		DueTime:               dueTime,
+		ScheduledDueDate:      dueDate,
+		ScheduledDueTime:      dueTime,
+		StartDate:             startDate,
+		RecurrenceFreq:        recFreq,
+		RecurrenceInterval:    recInterval,
+		RecurrenceWeekdays:    recWeekdays,
+		ShowDaysBeforeDue:     showDays,
+		RecurrenceAnchorDate:  recAnchor,
+		ReminderKind:          reminderKind,
+		ReminderOffsetMinutes: reminderOffset,
+		ReminderTime:          reminderTime,
+		CompletedAt:           completedAt,
+		CreatedAt:             nowStr,
+		UpdatedAt:             nowStr,
 	})
 	if err != nil {
 		return TaskResource{}, fmt.Errorf("tasks: insert task: %w", err)
@@ -1238,6 +1260,24 @@ func (s *Service) UpdateTask(ctx context.Context, principal *authctx.Principal, 
 			}
 		}
 
+		reminderKind, reminderOffset, reminderTime, err := resolveReminderOnScheduleChange(
+			s.resolveReminderDefaults(ctx, principal.WorkspaceID),
+			row.DueDate, row.DueTime,
+			row.ReminderKind, row.ReminderOffsetMinutes, row.ReminderTime,
+			dueDate, dueTime,
+			params.Reminder,
+		)
+		if err != nil {
+			return err
+		}
+		reminderChanged := reminderKind != row.ReminderKind ||
+			reminderOffset != row.ReminderOffsetMinutes ||
+			reminderTime != row.ReminderTime
+		scheduleChanged := dueDate != row.DueDate ||
+			dueTime != row.DueTime ||
+			completedAt != row.CompletedAt ||
+			returnDate != row.ReturnDate
+
 		updated, err := q.UpdateTask(ctx, sqlcgen.UpdateTaskParams{
 			ColumnID:             columnID,
 			PreviousColumnID:     previousColumnID,
@@ -1263,6 +1303,23 @@ func (s *Service) UpdateTask(ctx context.Context, principal *authctx.Principal, 
 		})
 		if err != nil {
 			return fmt.Errorf("tasks: update task: %w", err)
+		}
+		if reminderChanged {
+			updated, err = q.UpdateTaskReminder(ctx, sqlcgen.UpdateTaskReminderParams{
+				ReminderKind:          reminderKind,
+				ReminderOffsetMinutes: reminderOffset,
+				ReminderTime:          reminderTime,
+				WorkspaceID:           principal.WorkspaceID,
+				ID:                    row.ID,
+			})
+			if err != nil {
+				return fmt.Errorf("tasks: update task reminder: %w", err)
+			}
+		}
+		if reminderChanged || scheduleChanged {
+			if err := s.clearTaskReminderPushesTx(ctx, q, principal.WorkspaceID, row.ID); err != nil {
+				return err
+			}
 		}
 		if params.Tags != nil {
 			if _, err := s.replaceTaskTagsTx(ctx, q, principal.WorkspaceID, updated.ID, normalizedTags, nowStr); err != nil {
@@ -1293,7 +1350,11 @@ func (s *Service) UpdateTask(ctx context.Context, principal *authctx.Principal, 
 			}
 		}
 		if !row.ParentID.Valid && movedIntoDone {
-			if _, err := s.cascadeCompleteSubtasksTx(ctx, q, principal.WorkspaceID, row.ID, columnID, nowStr); err != nil {
+			cascaded, err := s.cascadeCompleteSubtasksTx(ctx, q, principal.WorkspaceID, row.ID, columnID, nowStr)
+			if err != nil {
+				return err
+			}
+			if err := s.clearTaskReminderPushesTx(ctx, q, principal.WorkspaceID, cascaded...); err != nil {
 				return err
 			}
 		}
@@ -1335,6 +1396,9 @@ func (s *Service) DeleteTask(ctx context.Context, principal *authctx.Principal, 
 			return fmt.Errorf("tasks: soft delete: %w", err)
 		}
 		for _, item := range deleted {
+			if err := s.clearTaskReminderPushesTx(ctx, q, principal.WorkspaceID, item.ID); err != nil {
+				return err
+			}
 			if err := s.recordTaskChangeTx(ctx, q, principal.WorkspaceID, item.ID, item.ParentID.String, TaskETag(item.ID, item.Version), wsync.OpDelete); err != nil {
 				return err
 			}
@@ -1439,6 +1503,9 @@ func (s *Service) CompleteTaskTx(ctx context.Context, q *sqlcgen.Queries, worksp
 	if err != nil {
 		return CompleteTaskResource{}, fmt.Errorf("tasks: complete task: %w", err)
 	}
+	if err := s.clearTaskReminderPushesTx(ctx, q, workspaceID, row.ID); err != nil {
+		return CompleteTaskResource{}, err
+	}
 	out, err := taskResourceFromRow(updated)
 	if err != nil {
 		return CompleteTaskResource{}, err
@@ -1460,6 +1527,9 @@ func (s *Service) CompleteTaskTx(ctx context.Context, q *sqlcgen.Queries, worksp
 		}
 		cascaded, err = s.cascadeCompleteSubtasksTx(ctx, q, workspaceID, row.ID, columnID, nowStr)
 		if err != nil {
+			return CompleteTaskResource{}, err
+		}
+		if err := s.clearTaskReminderPushesTx(ctx, q, workspaceID, cascaded...); err != nil {
 			return CompleteTaskResource{}, err
 		}
 		if columnID != row.ColumnID {
@@ -1591,6 +1661,9 @@ func (s *Service) UncompleteTaskTx(ctx context.Context, q *sqlcgen.Queries, work
 	})
 	if err != nil {
 		return TaskResource{}, fmt.Errorf("tasks: uncomplete task: %w", err)
+	}
+	if err := s.clearTaskReminderPushesTx(ctx, q, workspaceID, row.ID); err != nil {
+		return TaskResource{}, err
 	}
 	out, err := taskResourceFromRow(updated)
 	if err != nil {
@@ -1771,6 +1844,11 @@ func (s *Service) MoveTaskTx(ctx context.Context, q *sqlcgen.Queries, workspaceI
 	if err != nil {
 		return CompleteTaskResource{}, fmt.Errorf("tasks: move task: %w", err)
 	}
+	if completedAt != row.CompletedAt || dueDate != row.DueDate || dueTime != row.DueTime || returnDate != row.ReturnDate {
+		if err := s.clearTaskReminderPushesTx(ctx, q, workspaceID, row.ID); err != nil {
+			return CompleteTaskResource{}, err
+		}
+	}
 	out, err := taskResourceFromRow(updated)
 	if err != nil {
 		return CompleteTaskResource{}, err
@@ -1790,6 +1868,9 @@ func (s *Service) MoveTaskTx(ctx context.Context, q *sqlcgen.Queries, workspaceI
 	if !row.ParentID.Valid && movedIntoDone {
 		cascaded, err = s.cascadeCompleteSubtasksTx(ctx, q, workspaceID, row.ID, destCol.ID, nowStr)
 		if err != nil {
+			return CompleteTaskResource{}, err
+		}
+		if err := s.clearTaskReminderPushesTx(ctx, q, workspaceID, cascaded...); err != nil {
 			return CompleteTaskResource{}, err
 		}
 	}
@@ -2177,6 +2258,7 @@ func taskResourceFromRow(row sqlcgen.Task) (TaskResource, error) {
 		ReturnDate:       nullStringPtr(row.ReturnDate),
 		HasRecurrence:    row.RecurrenceFreq.Valid && row.RecurrenceFreq.String != "",
 		Recurrence:       recurrenceFromRow(row),
+		Reminder:         reminderFromRow(row),
 		Version:          row.Version,
 		ETag:             TaskETag(row.ID, row.Version),
 		CreatedAt:        createdAt.UTC(),

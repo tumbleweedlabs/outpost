@@ -3951,7 +3951,7 @@ export interface paths {
         };
         /**
          * Fetch notification details for a zero-content push
-         * @description Called by the service worker with the browser's signed-in session after receiving a zero-content push ping. Returns sender/subject or event title for the authenticated Workspace, or 404 for unknown or cross-Workspace IDs.
+         * @description Called by the service worker with the browser's signed-in session after receiving a zero-content push ping. Returns sender/subject, event title, or task title for the authenticated Workspace, or 404 for unknown or cross-Workspace IDs.
          */
         get: operations["getPushNotificationDetail"];
         put?: never;
@@ -4721,6 +4721,23 @@ export interface paths {
         };
         /** List active Tasks linked to an item in the authenticated Workspace */
         get: operations["listLinkedTasks"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/tasks/reminders": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List due Task reminders in a rolling window */
+        get: operations["listTaskReminders"];
         put?: never;
         post?: never;
         delete?: never;
@@ -5936,6 +5953,8 @@ export interface components {
             recurrence?: components["schemas"]["TaskRecurrence"];
             /** @description Permanent human-readable reference (T-01..T-99, then T-100+). */
             ref: string;
+            /** @description Reminder trigger configuration when enabled on this task. */
+            reminder?: components["schemas"]["TaskReminder"];
             /** @description Date a finished recurring task returns to its previous Column (YYYY-MM-DD). */
             return_date?: string;
             /** @description Scheduled due date before Snooze (YYYY-MM-DD). */
@@ -6313,6 +6332,8 @@ export interface components {
             priority?: "none" | "low" | "medium" | "high";
             /** @description Optional schedule-based repeat rule; requires due_date. */
             recurrence?: components["schemas"]["TaskRecurrenceInput"];
+            /** @description Optional explicit reminder configuration; omit to apply Workspace default reminder settings. */
+            reminder?: components["schemas"]["TaskReminderInput"];
             /** @description Optional 'Show on Board from' date (YYYY-MM-DD). */
             start_date?: string;
             /** @description Optional tags to attach to the new Task (case-folded, leading # stripped). */
@@ -8380,6 +8401,14 @@ export interface components {
             /** @description Opaque cursor for fetching the next page, or null when no more items exist. */
             next_cursor: string | null;
         };
+        PageTaskReminderItem: {
+            /** @description True when additional items exist beyond this page. */
+            has_more: boolean;
+            /** @description Items in this page. */
+            items: components["schemas"]["TaskReminderItem"][] | null;
+            /** @description Opaque cursor for fetching the next page, or null when no more items exist. */
+            next_cursor: string | null;
+        };
         PageTaskResource: {
             /** @description True when additional items exist beyond this page. */
             has_more: boolean;
@@ -8808,11 +8837,11 @@ export interface components {
             id: string;
             /** @description Stable notification tag for deduplication. */
             tag: string;
-            /** @description Conversation/message ID or event ID opened on click. */
+            /** @description Conversation/message ID, event ID, or task ID opened on click. */
             target_id: string;
             title: string;
             /** @enum {string} */
-            type: "mail" | "calendar_reminder";
+            type: "mail" | "calendar_reminder" | "task_reminder";
             /** @description App-relative URL to open or focus when the notification is clicked. */
             url: string;
         };
@@ -10314,6 +10343,57 @@ export interface components {
             /** @description Optional weekly weekdays (MO, TU, WE, TH, FR, SA, SU). */
             weekdays?: string[] | null;
         };
+        TaskReminder: {
+            /**
+             * @description Reminder trigger mode.
+             * @enum {string}
+             */
+            kind: "none" | "at_time" | "minutes_before" | "days_before" | "on_day" | "day_before";
+            /**
+             * Format: int64
+             * @description Minutes before due time when kind is minutes_before (e.g. 5, 15, 30, 60) or days_before (1440 for 1 day).
+             */
+            offset_minutes?: number;
+            /** @description Optional floating local clock time (HH:MM) override for date-only reminders (on_day, day_before). When omitted, uses the Workspace tasks_date_reminder_time preference. */
+            time?: string;
+        };
+        TaskReminderInput: {
+            /**
+             * @description Reminder trigger mode (none, at_time, minutes_before, days_before for timed tasks; none, on_day, day_before for date-only tasks).
+             * @enum {string}
+             */
+            kind: "none" | "at_time" | "minutes_before" | "days_before" | "on_day" | "day_before";
+            /**
+             * Format: int64
+             * @description Minutes before due time for minutes_before (e.g. 5, 15, 30, 60) or days_before (default 1440).
+             */
+            offset_minutes?: number;
+            /** @description Optional floating local clock time (HH:MM) override for date-only reminders (on_day, day_before). */
+            time?: string;
+        };
+        TaskReminderItem: {
+            /**
+             * Format: date-time
+             * @description UTC instant when this reminder becomes due.
+             */
+            due_at: string;
+            /** @description Task due date (YYYY-MM-DD). */
+            due_date: string;
+            /** @description Optional task floating local clock time (HH:MM). */
+            due_time?: string;
+            /** @description Parent task ID when this reminder is for a Subtask. */
+            parent_id?: string;
+            /** @description Parent task title when this reminder is for a Subtask. */
+            parent_title?: string;
+            /** @description Permanent human-readable task reference (e.g. T-12). */
+            ref: string;
+            /** @description Task identifier (tsk_...). */
+            task_id: string;
+            /** @description Task title. */
+            title: string;
+            /** @description App-relative URL opening this task (e.g. /tasks/T-12). */
+            url: string;
+        };
         TaskResource: {
             /**
              * Format: date-time
@@ -10375,6 +10455,8 @@ export interface components {
             recurrence?: components["schemas"]["TaskRecurrence"];
             /** @description Permanent human-readable reference (T-01..T-99, then T-100+). */
             ref: string;
+            /** @description Reminder trigger configuration when enabled on this task. */
+            reminder?: components["schemas"]["TaskReminder"];
             /** @description Date a finished recurring task returns to its previous Column (YYYY-MM-DD). */
             return_date?: string;
             /** @description Scheduled due date before Snooze (YYYY-MM-DD). */
@@ -10710,6 +10792,8 @@ export interface components {
             priority?: "none" | "low" | "medium" | "high";
             /** @description Set or update schedule-based repeat rule, or pass frequency='none' to stop repeating. */
             recurrence?: components["schemas"]["TaskRecurrenceInput"];
+            /** @description Set or clear (kind='none') this task's reminder. */
+            reminder?: components["schemas"]["TaskReminderInput"];
             /** @description YYYY-MM-DD, or empty string to clear. */
             start_date?: string;
             /** @description Whole-list replacement of task tags; omit to leave unchanged, pass an empty array to clear. */
@@ -34619,13 +34703,13 @@ export interface operations {
         parameters: {
             query?: {
                 /** @description Optional event type hint from the push payload. */
-                type?: "mail" | "calendar_reminder";
+                type?: "mail" | "calendar_reminder" | "task_reminder";
                 /** @description Optional recurrence identifier for recurring Calendar reminders. */
                 occurrence?: string;
             };
             header?: never;
             path: {
-                /** @description Opaque Outpost resource ID from the push payload (msg_... or evt_...). */
+                /** @description Opaque Outpost resource ID from the push payload (msg_..., evt_..., or tsk_...). */
                 id: string;
             };
             cookie?: never;
@@ -40171,6 +40255,128 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["LinkedTasksResult"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Precondition Failed */
+            412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Precondition Required */
+            428: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    listTaskReminders: {
+        parameters: {
+            query: {
+                /** @description Exclusive beginning of the reminder window. */
+                from: string;
+                /** @description Inclusive end, up to one hour after from. */
+                through: string;
+                /** @description Optional browser IANA timezone fallback when calendar_timezone is unset. */
+                timezone?: string;
+                /** @description Opaque pagination cursor from the previous page. */
+                after?: string;
+                /** @description Maximum reminders per page (default 50, max 200). */
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PageTaskReminderItem"];
                 };
             };
             /** @description Bad Request */

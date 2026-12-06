@@ -33,14 +33,22 @@ async function handlePush(event) {
     }
   }
 
-  const type = payload && (payload.type === 'mail' || payload.type === 'calendar_reminder')
+  const type = payload && (payload.type === 'mail' || payload.type === 'calendar_reminder' || payload.type === 'task_reminder')
     ? payload.type
     : '';
   const id = payload && typeof payload.id === 'string' ? payload.id.trim() : '';
   const occurrence = payload && typeof payload.occurrence === 'string' ? payload.occurrence.trim() : '';
 
-  const genericTitle = type === 'calendar_reminder' ? 'Calendar reminder' : 'New mail';
-  const genericAppPath = type === 'calendar_reminder' ? '/calendar' : '/mail';
+  const genericTitle = type === 'calendar_reminder'
+    ? 'Calendar reminder'
+    : type === 'task_reminder'
+      ? 'Task reminder'
+      : 'New mail';
+  const genericAppPath = type === 'calendar_reminder'
+    ? '/calendar'
+    : type === 'task_reminder'
+      ? '/tasks'
+      : '/mail';
 
   if (!id || !RESOURCE_ID_PATTERN.test(id)) {
     await self.registration.showNotification(genericTitle, {
@@ -128,7 +136,7 @@ async function handlePush(event) {
 
 async function hasFocusedClientOnTarget(detail, occurrence) {
   const windows = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
-  if (detail.type === 'mail' || detail.type === 'calendar_reminder') {
+  if (detail.type === 'mail' || detail.type === 'calendar_reminder' || detail.type === 'task_reminder') {
     const focused = windows.filter((client) => isFocusedSameOriginClient(client));
     if (focused.length === 0) {
       return false;
@@ -229,7 +237,31 @@ function isFocusedOnTarget(client, detail, occurrence) {
     return true;
   }
 
+  if (detail.type === 'task_reminder') {
+    if (!clientURL.pathname.startsWith('/tasks/')) {
+      return false;
+    }
+    const seg = clientURL.pathname.slice('/tasks/'.length).replace(/\/+$/, '');
+    if (!seg) return false;
+    if (seg === detail.id || seg === detail.target_id) {
+      return true;
+    }
+    const detailPath = typeof detail.url === 'string' ? sanitizeAppURL(detail.url) : '';
+    if (detailPath.startsWith('/tasks/')) {
+      const detailSeg = detailPath.slice('/tasks/'.length).replace(/\/+$/, '');
+      if (detailSeg && normalizeTaskRefSegment(seg) === normalizeTaskRefSegment(detailSeg)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   return false;
+}
+
+function normalizeTaskRefSegment(seg) {
+  const match = /^t-0*([1-9]\d*)$/i.exec(seg);
+  return match ? 't-' + match[1] : seg.toLowerCase();
 }
 
 function sanitizeAppURL(raw) {
