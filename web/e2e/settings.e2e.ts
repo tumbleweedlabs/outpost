@@ -556,6 +556,7 @@ test.describe('Settings at desktop size', () => {
 
     patch = waitPrefPatch();
     await dateReminderTime.fill('08:30');
+    await dateReminderTime.blur();
     await patch;
 
     patch = waitPrefPatch();
