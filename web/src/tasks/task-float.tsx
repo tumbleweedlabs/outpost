@@ -41,6 +41,7 @@ import { configuredShortcuts, shortcutBinding } from '../shortcuts/registry';
 import {
   effectiveShowDate,
   formatDueDate,
+  invalidateTaskSurfaces,
   isTaskEffectivelyDone,
   patchTaskRequest,
   restoreTaskRequest,
@@ -544,11 +545,10 @@ function useTaskFloatActions(userID: string, today: string) {
             run: () => {
               void unarchiveTaskRequest(archived.id, { skipIfMatch: true })
                 .then(() => {
-                  void queryClient.invalidateQueries({ queryKey: ['tasks', userID] });
-                  void queryClient.invalidateQueries({ queryKey: ['tags', userID] });
-                  if (target.follow_event_deleted) {
-                    void queryClient.invalidateQueries({ queryKey: ['task-event-deleted-notices', userID] });
-                  }
+                  invalidateTaskSurfaces(queryClient, userID, {
+                    tags: true,
+                    eventDeletedNotices: Boolean(target.follow_event_deleted),
+                  });
                 })
                 .catch((err) => {
                   showToast({
@@ -605,11 +605,10 @@ function useTaskFloatActions(userID: string, today: string) {
             run: () => {
               void restoreTaskRequest(target.id, { skipIfMatch: true })
                 .then(() => {
-                  void queryClient.invalidateQueries({ queryKey: ['tasks', userID] });
-                  void queryClient.invalidateQueries({ queryKey: ['tags', userID] });
-                  if (target.follow_event_deleted) {
-                    void queryClient.invalidateQueries({ queryKey: ['task-event-deleted-notices', userID] });
-                  }
+                  invalidateTaskSurfaces(queryClient, userID, {
+                    tags: true,
+                    eventDeletedNotices: Boolean(target.follow_event_deleted),
+                  });
                 })
                 .catch((err) => {
                   showToast({
