@@ -298,3 +298,71 @@ test('Phone viewport (<768px) shows List view only and opens Task dialog full sc
   const list = (await tasksRes.json() as { items: { ref: string }[] }).items;
   expect(list.map((t) => t.ref)).toEqual(['T-01']);
 });
+
+test('Subtask deep link followed immediately by Esc stays open on parent, and 412 conflict warns instead of overwriting', async ({ page, context, origin }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await post(context, origin, '/auth/setup', admin);
+
+  const parent = (await post(context, origin, '/tasks', {
+    title: 'Parent project',
+    description: 'Initial notes',
+  })) as { id: string; ref: string; etag: string };
+  const sub = (await post(context, origin, '/tasks', {
+    title: 'Deep-linked subtask',
+    parent_id: parent.id,
+  })) as { id: string; ref: string };
+
+  // Deep link straight to the Subtask and press Esc with zero prior clicks or typing.
+  await page.goto(`/tasks/${sub.ref}`);
+  const dialog = page.getByTestId('task-dialog');
+  await expect(dialog).toBeVisible();
+  await expect(dialog.getByTestId('task-dialog-parent-crumb')).toHaveText(`${parent.ref} Parent project`);
+
+  await page.keyboard.press('Escape');
+  await expect(page).toHaveURL(new RegExp(`/tasks/${parent.ref}$`));
+  await expect(dialog).toBeVisible();
+  await expect(dialog.getByTestId('task-dialog-title')).toHaveValue('Parent project');
+
+  // Intercept/simulate a concurrent save from another device so the next PATCH returns 412.
+  const latestRes = await context.request.get(`${origin}/api/v1/tasks/${parent.ref}`);
+  const latest = (await latestRes.json()) as { etag: string };
+  const otherPatch = await context.request.patch(`${origin}/api/v1/tasks/${parent.ref}`, {
+    headers: { Origin: origin, 'If-Match': latest.etag },
+    data: { description: 'Edited on another device' },
+  });
+  await expect(otherPatch).toBeOK();
+
+  // Pause SSE/refetch isn't needed if we intercept the PATCH to guarantee a 412 race even if SSE raced ahead.
+  await page.route(`**/api/v1/tasks/${parent.id}`, async (route) => {
+    if (route.request().method() === 'PATCH') {
+      await route.fulfill({
+        status: 412,
+        contentType: 'application/problem+json',
+        body: JSON.stringify({ title: 'Precondition Failed', status: 412, detail: 'Task version mismatch' }),
+      });
+      return;
+    }
+    await route.continue();
+  });
+
+  const titleInput = dialog.getByTestId('task-dialog-title');
+  await titleInput.fill('Local conflicting edit');
+  await titleInput.blur();
+
+  // Conflict banner appears, and the other device's description was NOT overwritten.
+  await expect(dialog.getByTestId('task-dialog-conflict')).toBeVisible();
+  const afterConflict = await (await context.request.get(`${origin}/api/v1/tasks/${parent.ref}`)).json() as {
+    title: string;
+    description: string;
+  };
+  expect(afterConflict.description).toBe('Edited on another device');
+  expect(afterConflict.title).toBe('Parent project');
+
+  // Clicking "Reload latest" clears the conflict banner and loads the server's version.
+  await page.unroute(`**/api/v1/tasks/${parent.id}`);
+  await dialog.getByTestId('task-dialog-reload').click();
+  await expect(dialog.getByTestId('task-dialog-conflict')).toHaveCount(0);
+  await expect(dialog.getByTestId('task-dialog-title')).toHaveValue('Parent project');
+  await expect(dialog.getByRole('textbox', { name: 'Description' })).toContainText('Edited on another device');
+});
+

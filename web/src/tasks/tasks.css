@@ -680,6 +680,19 @@
     gap: 0.125rem;
   }
 
+  .task-dialog-conflict {
+    display: flex;
+    flex: none;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.75rem;
+    padding: 0.5rem 1rem;
+    font-size: 0.8125rem;
+    background: color-mix(in srgb, var(--status-warn) 14%, var(--bg-elevated));
+    border-block-end: 1px solid var(--border-hairline);
+    color: var(--text-primary);
+  }
+
   .task-dialog-columns {
     flex: 1;
     min-block-size: 0;

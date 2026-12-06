@@ -339,15 +339,17 @@ export function useToggleTaskDone(userID: string) {
       done,
       restoreSubtaskIDs,
       skipIfMatch,
+      etag,
     }: {
       task: Task;
       done: boolean;
       restoreSubtaskIDs?: string[];
       skipIfMatch?: boolean;
+      etag?: string;
     }): Promise<CompleteTaskResult> => {
       const headers: { 'If-Match'?: string; 'Idempotency-Key': string } = {
         'Idempotency-Key': idempotencyKey(),
-        ...(skipIfMatch ? {} : { 'If-Match': task.etag }),
+        ...(skipIfMatch ? {} : { 'If-Match': etag ?? task.etag }),
       };
       if (done) {
         return requireData(
@@ -510,10 +512,12 @@ export function useDeleteTaskColumn(userID: string) {
 export function useDeleteTask(userID: string) {
   const queryClient = useQueryClient();
   return useMutation({
-    mutationFn: async (task: Task) => {
+    mutationFn: async (input: Task | { task: Task; etag?: string }) => {
+      const target = 'task' in input ? input.task : input;
+      const ifMatch = 'task' in input ? (input.etag ?? target.etag) : target.etag;
       checkResponse(
         await apiClient.DELETE('/api/v1/tasks/{id}', {
-          params: { path: { id: task.id }, header: { 'If-Match': task.etag } },
+          params: { path: { id: target.id }, header: { 'If-Match': ifMatch } },
         }),
       );
     },

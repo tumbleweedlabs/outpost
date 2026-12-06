@@ -5,6 +5,7 @@ import {
   completeStandaloneWikilink,
   createStandaloneMarkdownState,
   filterTaskWikilinkSuggestions,
+  isRelativeNoteWikilinkTarget,
   parseTaskWikilinkRef,
   standaloneWikilinkScope,
   type StandaloneWikilinkScope,
@@ -127,5 +128,27 @@ describe('standalone Markdown editor wikilink autocomplete', () => {
     // Ensure scope facet is wired without requiring note.in_note_folder.
     const plain = EditorState.create({ doc: '[[Plan', extensions: [standaloneWikilinkScope.of(scope)] });
     expect(plain.facet(standaloneWikilinkScope)).toBe(scope);
+  });
+
+  it('skips relative and self-heading note queries (#, ./, ../) in standalone mode', async () => {
+    expect(isRelativeNoteWikilinkTarget('#Heading')).toBe(true);
+    expect(isRelativeNoteWikilinkTarget('./Sibling')).toBe(true);
+    expect(isRelativeNoteWikilinkTarget('../Parent')).toBe(true);
+    expect(isRelativeNoteWikilinkTarget('Projects/Leaf#Growth')).toBe(false);
+
+    let noteCalls = 0;
+    const scope = makeScope({
+      enableTaskLinks: false,
+      suggestNotes: async () => {
+        noteCalls++;
+        return [{ target: 'Plan', label: 'Plan', path: 'Notes/Plan.md' }];
+      },
+    });
+    for (const doc of ['[[#Head', '[[./sib', '[[../up']) {
+      const state = createStandaloneMarkdownState({ doc, scope });
+      const res = await completeStandaloneWikilink(new CompletionContext(state, state.doc.length, true));
+      expect(res).toBeNull();
+    }
+    expect(noteCalls).toBe(0);
   });
 });

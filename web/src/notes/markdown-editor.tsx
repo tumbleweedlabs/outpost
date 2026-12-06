@@ -89,6 +89,16 @@ export const standaloneWikilinkScope = Facet.define<StandaloneWikilinkScope, Sta
 });
 
 /**
+ * Returns true when a wikilink target/query depends on a relative Note path or
+ * self-heading (`#Heading`, `./foo`, `../bar`), which has no meaning outside a
+ * specific Note document.
+ */
+export function isRelativeNoteWikilinkTarget(target: string): boolean {
+  const withoutLabel = target.split('|', 1)[0]?.trim() ?? '';
+  return withoutLabel.startsWith('#') || withoutLabel.startsWith('./') || withoutLabel.startsWith('../');
+}
+
+/**
  * Parses a wikilink target into a canonical `T-` ref (e.g. `t-1` -> `T-01`,
  * `T-012|Label` -> `T-12`), or returns null if the target is not a task ref.
  */
@@ -182,9 +192,12 @@ export const completeStandaloneWikilink: CompletionSource = async (context) => {
   context.addEventListener('abort', () => controller.abort(), { onDocChange: true });
   const query = match.text.slice(2);
   const taskPrefixed = /^t-/i.test(query.trim());
+  const skipNotes = isRelativeNoteWikilinkTarget(query);
 
   const [noteItems, taskItems] = await Promise.all([
-    scope.suggestNotes(query, controller.signal).catch(() => [] as readonly WikilinkSuggestion[]),
+    skipNotes
+      ? Promise.resolve([] as readonly WikilinkSuggestion[])
+      : scope.suggestNotes(query, controller.signal).catch(() => [] as readonly WikilinkSuggestion[]),
     scope.enableTaskLinks
       ? scope.suggestTasks(query, controller.signal).catch(() => [] as readonly TaskWikilinkCandidate[])
       : Promise.resolve([] as readonly TaskWikilinkCandidate[]),
@@ -471,13 +484,26 @@ async function fetchTasksForWikilinks(queryClient: QueryClient, userID: string, 
     queryKey: ['tasks', userID, 'wikilink-candidates'] as const,
     staleTime: 10_000,
     queryFn: async () => {
-      const data = requireData(
-        await apiClient.GET('/api/v1/tasks', {
-          signal,
-          params: { query: { view: 'board', limit: 200 } },
-        }),
-      );
-      return data.items ?? [];
+      const items: TaskResource[] = [];
+      let after: string | undefined;
+      for (let pageCount = 0; pageCount < 5; pageCount++) {
+        const page = requireData(
+          await apiClient.GET('/api/v1/tasks', {
+            signal,
+            params: {
+              query: {
+                view: 'board',
+                limit: 200,
+                ...(after ? { after } : {}),
+              },
+            },
+          }),
+        );
+        items.push(...(page.items ?? []));
+        if (!page.has_more || !page.next_cursor) break;
+        after = page.next_cursor;
+      }
+      return items;
     },
   });
 }
@@ -600,6 +626,7 @@ function StandaloneMarkdownEditor({
     userID,
     enableTaskLinks,
     suggestNotes: async (query, signal) => {
+      if (isRelativeNoteWikilinkTarget(query)) return [];
       let anchorID = await fetchAnchorNoteID(queryClient, userID, signal);
       if (!anchorID) return [];
       try {
@@ -620,6 +647,7 @@ function StandaloneMarkdownEditor({
       return filterTaskWikilinkSuggestions(items, query);
     },
     resolveNote: async (target, signal) => {
+      if (isRelativeNoteWikilinkTarget(target)) return { status: 'missing', creatable: false };
       let anchorID = await fetchAnchorNoteID(queryClient, userID, signal);
       if (!anchorID) return { status: 'missing', creatable: false };
       try {
@@ -675,12 +703,21 @@ function StandaloneMarkdownEditor({
 
   useLayoutEffect(() => {
     const view = viewRef.current;
-    if (!view || currentKey.current === docKey) return;
-    currentKey.current = docKey;
-    const state = buildStandaloneState(initialContent);
-    view.setState(state);
-    view.scrollDOM.scrollTop = 0;
-    view.scrollDOM.scrollLeft = 0;
+    if (!view) return;
+    if (currentKey.current !== docKey) {
+      currentKey.current = docKey;
+      const state = buildStandaloneState(initialContent);
+      view.setState(state);
+      view.scrollDOM.scrollTop = 0;
+      view.scrollDOM.scrollLeft = 0;
+      return;
+    }
+    // Sync server/external description updates (e.g. returning after a prior
+    // save settles or SSE updates) when the editor is not actively focused.
+    if (!view.hasFocus && serializeEditorDoc(view.state) !== initialContent) {
+      const state = buildStandaloneState(initialContent);
+      view.setState(state);
+    }
   }, [buildStandaloneState, docKey, initialContent]);
 
   useEffect(() => {

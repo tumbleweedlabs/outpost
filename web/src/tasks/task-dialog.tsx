@@ -16,10 +16,6 @@ import {
 } from 'react';
 import { APIError } from '../api/result';
 import { showToast } from '../components/ui/toast';
-
-const MarkdownEditor = lazy(() =>
-  import('../notes/markdown-editor').then((module) => ({ default: module.MarkdownEditor })),
-);
 import {
   getTaskRequest,
   patchTaskRequest,
@@ -35,6 +31,10 @@ import {
   type TasksView,
 } from './api';
 import { DueChip, TaskCheck } from './card';
+
+const MarkdownEditor = lazy(() =>
+  import('../notes/markdown-editor').then((module) => ({ default: module.MarkdownEditor })),
+);
 
 const AUTOSAVE_DELAY_MS = 350;
 
@@ -63,6 +63,7 @@ export function dialogSiblings(
   view: TasksView,
   today: string,
   parentTask?: Task | null,
+  listDoneOpen = false,
 ): Task[] {
   if (task.parent_id) {
     const parent = parentTask ?? contextTasks.find((t) => t.id === task.parent_id);
@@ -74,7 +75,11 @@ export function dialogSiblings(
     const dueToday = contextTasks.filter((t) => t.completed_at || t.due_date === today);
     return [...overdue, ...dueToday];
   }
-  if (view === 'board' || view === 'list') {
+  if (view === 'list') {
+    const visibleCols = listDoneOpen ? columns : columns.filter((c) => c.role !== 'done');
+    return orderedBoardTasks(contextTasks, visibleCols);
+  }
+  if (view === 'board') {
     return orderedBoardTasks(contextTasks, columns);
   }
   return contextTasks.filter((t) => !t.parent_id);
@@ -116,6 +121,7 @@ export interface TaskDialogHostProps {
   taskRef: string | null;
   draftColumnID?: string | null;
   view: TasksView;
+  listDoneOpen?: boolean;
   today: string;
   columns: readonly TaskColumn[];
   contextTasks: readonly Task[];
@@ -131,6 +137,7 @@ export function TaskDialogHost({
   taskRef,
   draftColumnID = null,
   view,
+  listDoneOpen = false,
   today,
   columns,
   contextTasks,
@@ -144,8 +151,13 @@ export function TaskDialogHost({
   const [dialogEl, setDialogEl] = useState<HTMLDialogElement | null>(null);
   const flushRef = useRef<() => void>(() => {});
   const pressedOutsideRef = useRef(false);
+  const pendingSubtaskEscapeRef = useRef(false);
+  const stepFocusRef = useRef<'prev' | 'next' | null>(null);
 
   const isOpen = Boolean(taskRef) || Boolean(draftColumnID);
+  const isOpenRef = useRef(isOpen);
+  isOpenRef.current = isOpen;
+
   const { data: fetchedTask, isLoading, error } = useTask(userID, taskRef);
 
   // Use cached task from contextTasks for instant initial render when available.
@@ -181,9 +193,11 @@ export function TaskDialogHost({
     } else if (!isOpen && dialog.open) {
       dialog.close();
     }
-  }, [isOpen]);
+  }, [isOpen, taskRef, draftColumnID]);
 
   const handleClose = useCallback(() => {
+    pendingSubtaskEscapeRef.current = false;
+    stepFocusRef.current = null;
     flushRef.current();
     onClose(task);
   }, [onClose, task]);
@@ -191,10 +205,13 @@ export function TaskDialogHost({
   const handleEscape = useCallback(() => {
     flushRef.current();
     if (task?.parent_id) {
+      pendingSubtaskEscapeRef.current = true;
       const parentTarget = parentTask?.ref ?? task.parent_id;
       onNavigateTask(parentTarget);
       return;
     }
+    pendingSubtaskEscapeRef.current = false;
+    stepFocusRef.current = null;
     onClose(task);
   }, [onClose, onNavigateTask, parentTask?.ref, task]);
 
@@ -220,6 +237,24 @@ export function TaskDialogHost({
         event.preventDefault();
         handleEscape();
       }}
+      onClose={(event) => {
+        const dialog = event.currentTarget;
+        if (pendingSubtaskEscapeRef.current) {
+          pendingSubtaskEscapeRef.current = false;
+          // Chromium can bypass cancel.preventDefault() when Esc is pressed
+          // with no prior user activation (e.g. immediately after a deep link).
+          // Keep the dialog open while stepping back to the parent task.
+          if (isOpenRef.current && !dialog.open) {
+            dialog.showModal();
+          }
+          return;
+        }
+        if (isOpenRef.current) {
+          // If the browser closed the modal itself on a top-level task, sync
+          // router/selection state so the app never thinks the dialog is open.
+          handleClose();
+        }
+      }}
       onPointerDown={(event) => {
         pressedOutsideRef.current = event.target === event.currentTarget && isOutsideDialog(event, event.currentTarget);
       }}
@@ -238,12 +273,14 @@ export function TaskDialogHost({
           task={task}
           parentTask={parentTask}
           view={view}
+          listDoneOpen={listDoneOpen}
           today={today}
           columns={columns}
           contextTasks={contextTasks}
           pendingToggle={pendingToggle}
           dialogEl={dialogEl}
           flushRef={flushRef}
+          stepFocusRef={stepFocusRef}
           onNavigateTask={onNavigateTask}
           onClose={handleClose}
           onToggleDone={onToggleDone}
@@ -295,12 +332,14 @@ interface TaskDialogBodyProps {
   task: Task;
   parentTask: Task | null;
   view: TasksView;
+  listDoneOpen: boolean;
   today: string;
   columns: readonly TaskColumn[];
   contextTasks: readonly Task[];
   pendingToggle: boolean;
   dialogEl: HTMLDialogElement | null;
   flushRef: MutableRefObject<() => void>;
+  stepFocusRef: MutableRefObject<'prev' | 'next' | null>;
   onNavigateTask: (nextRef: string) => void;
   onClose: () => void;
   onToggleDone: (task: Task, nextDone: boolean) => void;
@@ -312,12 +351,14 @@ function TaskDialogBody({
   task,
   parentTask,
   view,
+  listDoneOpen,
   today,
   columns,
   contextTasks,
   pendingToggle,
   dialogEl,
   flushRef,
+  stepFocusRef,
   onNavigateTask,
   onClose,
   onToggleDone,
@@ -334,9 +375,15 @@ function TaskDialogBody({
   const [newSubTitle, setNewSubTitle] = useState('');
   const [creatingSub, setCreatingSub] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
-  const subInputRef = useRef<HTMLInputElement | null>(null);
+  const [conflict, setConflict] = useState(false);
+  const [reloading, setReloading] = useState(false);
+  const [reloadSeq, setReloadSeq] = useState(0);
 
-  // Keep refs synchronized for serialized ETag-safe autosave.
+  const subInputRef = useRef<HTMLInputElement | null>(null);
+  const prevBtnRef = useRef<HTMLButtonElement | null>(null);
+  const nextBtnRef = useRef<HTMLButtonElement | null>(null);
+
+  // Keep refs synchronized for serialized ETag-safe autosave and mutations.
   const latestTaskRef = useRef(task);
   const latestEtagRef = useRef(task.etag);
   const titleRef = useRef(title);
@@ -344,9 +391,11 @@ function TaskDialogBody({
   const pendingPatchRef = useRef<TaskPatch>({});
   const debounceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const inFlightRef = useRef<Promise<void>>(Promise.resolve());
+  const conflictRef = useRef(false);
+  const deletedRef = useRef(false);
 
   titleRef.current = title;
-  if (task.etag !== latestTaskRef.current.etag) {
+  if (task.etag !== latestTaskRef.current.etag && !conflictRef.current) {
     latestEtagRef.current = task.etag;
     if (task.title !== latestTaskRef.current.title && title === latestTaskRef.current.title) {
       setTitle(task.title);
@@ -356,12 +405,26 @@ function TaskDialogBody({
   latestTaskRef.current = task;
 
   const siblings = useMemo(
-    () => dialogSiblings(task, contextTasks, columns, view, today, parentTask),
-    [columns, contextTasks, parentTask, task, today, view],
+    () => dialogSiblings(task, contextTasks, columns, view, today, parentTask, listDoneOpen),
+    [columns, contextTasks, listDoneOpen, parentTask, task, today, view],
   );
   const currentIndex = siblings.findIndex((s) => s.id === task.id);
   const prev = currentIndex > 0 ? siblings[currentIndex - 1] : undefined;
   const next = currentIndex >= 0 && currentIndex < siblings.length - 1 ? siblings[currentIndex + 1] : undefined;
+
+  // Preserve keyboard focus on the header Previous/Next button across steps.
+  useLayoutEffect(() => {
+    const dir = stepFocusRef.current;
+    if (!dir) return;
+    stepFocusRef.current = null;
+    const primary = dir === 'prev' ? prevBtnRef.current : nextBtnRef.current;
+    const fallback = dir === 'prev' ? nextBtnRef.current : prevBtnRef.current;
+    if (primary && !primary.disabled) {
+      primary.focus();
+    } else if (fallback && !fallback.disabled) {
+      fallback.focus();
+    }
+  }, [stepFocusRef]);
 
   const updateCaches = useCallback(
     (updated: Task) => {
@@ -397,7 +460,11 @@ function TaskDialogBody({
             return item;
           }),
       );
-      void queryClient.invalidateQueries({ queryKey: ['tasks', userID] });
+      // Narrow invalidation avoids refetching wikilink-ref widgets on every edit pause.
+      void queryClient.invalidateQueries({ queryKey: ['tasks', userID, 'list'] });
+      void queryClient.invalidateQueries({ queryKey: ['tasks', userID, 'counts'] });
+      void queryClient.invalidateQueries({ queryKey: ['tasks', userID, 'columns'] });
+      void queryClient.invalidateQueries({ queryKey: ['tasks', userID, 'detail'] });
     },
     [queryClient, userID],
   );
@@ -407,12 +474,17 @@ function TaskDialogBody({
       clearTimeout(debounceTimerRef.current);
       debounceTimerRef.current = null;
     }
+    if (conflictRef.current || deletedRef.current) {
+      pendingPatchRef.current = {};
+      return;
+    }
     const batch = pendingPatchRef.current;
     if (Object.keys(batch).length === 0) return;
     pendingPatchRef.current = {};
 
     const taskID = latestTaskRef.current.id;
     inFlightRef.current = inFlightRef.current.then(async () => {
+      if (conflictRef.current || deletedRef.current) return;
       let currentBatch = batch;
       for (;;) {
         try {
@@ -422,28 +494,19 @@ function TaskDialogBody({
           updateCaches(updated);
         } catch (err) {
           if (err instanceof APIError && err.status === 412) {
-            try {
-              const fresh = await getTaskRequest(taskID);
-              latestEtagRef.current = fresh.etag;
-              const retried = await patchTaskRequest(taskID, fresh.etag, currentBatch);
-              latestEtagRef.current = retried.etag;
-              savedTitleRef.current = retried.title;
-              updateCaches(retried);
-            } catch (retryErr) {
-              showToast({
-                message: 'Could not save task changes',
-                detail: retryErr instanceof Error ? retryErr.message : undefined,
-                tone: 'error',
-              });
-            }
-          } else {
-            showToast({
-              message: 'Could not save task changes',
-              detail: err instanceof Error ? err.message : undefined,
-              tone: 'error',
-            });
+            // Stop autosave on version conflict instead of overwriting another device's edit.
+            conflictRef.current = true;
+            pendingPatchRef.current = {};
+            setConflict(true);
+            return;
           }
+          showToast({
+            message: 'Could not save task changes',
+            detail: err instanceof Error ? err.message : undefined,
+            tone: 'error',
+          });
         }
+        if (conflictRef.current || deletedRef.current) return;
         const followUp = pendingPatchRef.current;
         if (Object.keys(followUp).length === 0) break;
         pendingPatchRef.current = {};
@@ -454,6 +517,7 @@ function TaskDialogBody({
 
   const queuePatch = useCallback(
     (patch: TaskPatch, immediate = false) => {
+      if (conflictRef.current || deletedRef.current) return;
       pendingPatchRef.current = { ...pendingPatchRef.current, ...patch };
       if (immediate) {
         flushPending();
@@ -469,6 +533,14 @@ function TaskDialogBody({
   );
 
   const settleTitleAndFlush = useCallback(() => {
+    if (conflictRef.current || deletedRef.current) {
+      if (debounceTimerRef.current !== null) {
+        clearTimeout(debounceTimerRef.current);
+        debounceTimerRef.current = null;
+      }
+      pendingPatchRef.current = {};
+      return;
+    }
     const decision = resolveTitleForSave(titleRef.current, savedTitleRef.current);
     if (decision.action === 'restore') {
       setTitle(decision.title);
@@ -479,10 +551,57 @@ function TaskDialogBody({
     flushPending();
   }, [flushPending]);
 
+  const handleReloadLatest = useCallback(async () => {
+    setReloading(true);
+    try {
+      const fresh = await getTaskRequest(latestTaskRef.current.id);
+      conflictRef.current = false;
+      pendingPatchRef.current = {};
+      latestEtagRef.current = fresh.etag;
+      savedTitleRef.current = fresh.title;
+      setTitle(fresh.title);
+      setConflict(false);
+      updateCaches(fresh);
+      setReloadSeq((n) => n + 1);
+    } catch (err) {
+      showToast({
+        message: 'Could not reload task',
+        detail: err instanceof Error ? err.message : undefined,
+        tone: 'error',
+      });
+    } finally {
+      setReloading(false);
+    }
+  }, [updateCaches]);
+
+  // Serialize Check off / Move / Make task behind any in-flight PATCH so they share the latest ETag.
+  const queueSerializedAction = useCallback(
+    (action: () => Promise<void> | void) => {
+      settleTitleAndFlush();
+      inFlightRef.current = inFlightRef.current.then(async () => {
+        if (conflictRef.current || deletedRef.current) return;
+        await action();
+      });
+    },
+    [settleTitleAndFlush],
+  );
+
+  const handleToggleCurrentDone = useCallback(
+    (target: Task, nextDone: boolean) => {
+      if (target.id !== latestTaskRef.current.id) {
+        onToggleDone(target, nextDone);
+        return;
+      }
+      queueSerializedAction(() => {
+        onToggleDone({ ...latestTaskRef.current, etag: latestEtagRef.current }, nextDone);
+      });
+    },
+    [onToggleDone, queueSerializedAction],
+  );
+
   useEffect(() => {
     flushRef.current = settleTitleAndFlush;
     return () => {
-      // Flush any unsaved edits if the component unmounts unexpectedly.
       settleTitleAndFlush();
     };
   }, [flushRef, settleTitleAndFlush]);
@@ -502,12 +621,12 @@ function TaskDialogBody({
         onNavigateTask(prev.ref);
       } else if (event.key === 'x') {
         event.preventDefault();
-        onToggleDone(latestTaskRef.current, !Boolean(latestTaskRef.current.completed_at));
+        handleToggleCurrentDone(latestTaskRef.current, !Boolean(latestTaskRef.current.completed_at));
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [menuOpen, next, onNavigateTask, onToggleDone, prev, settleTitleAndFlush]);
+  }, [handleToggleCurrentDone, menuOpen, next, onNavigateTask, prev, settleTitleAndFlush]);
 
   const column = columns.find((c) => c.id === task.column_id);
   const activeSubtasks = useMemo(
@@ -518,58 +637,75 @@ function TaskDialogBody({
 
   const handleColumnChange = (nextColumnID: string) => {
     if (!nextColumnID || nextColumnID === task.column_id || task.parent_id) return;
-    settleTitleAndFlush();
-    moveTask.mutate(
-      { task, column_id: nextColumnID, etag: latestEtagRef.current },
-      {
-        onSuccess: (updated) => {
-          latestEtagRef.current = updated.etag;
-        },
-        onError: (err) => {
-          showToast({
-            message: 'Could not move task',
-            detail: err instanceof Error ? err.message : undefined,
-            tone: 'error',
-          });
-        },
-      },
-    );
+    queueSerializedAction(async () => {
+      try {
+        const updated = await moveTask.mutateAsync({
+          task: latestTaskRef.current,
+          column_id: nextColumnID,
+          etag: latestEtagRef.current,
+        });
+        latestEtagRef.current = updated.etag;
+      } catch (err) {
+        if (err instanceof APIError && err.status === 412) {
+          conflictRef.current = true;
+          setConflict(true);
+          return;
+        }
+        showToast({
+          message: 'Could not move task',
+          detail: err instanceof Error ? err.message : undefined,
+          tone: 'error',
+        });
+      }
+    });
   };
 
   const handleMakeTask = () => {
     if (!task.parent_id) return;
-    settleTitleAndFlush();
-    moveTask.mutate(
-      { task, parent_id: '', etag: latestEtagRef.current },
-      {
-        onSuccess: (updated) => {
-          latestEtagRef.current = updated.etag;
-          showToast({ message: `Promoted ${task.ref} to a task` });
-        },
-        onError: (err) => {
-          showToast({
-            message: 'Could not promote subtask',
-            detail: err instanceof Error ? err.message : undefined,
-            tone: 'error',
-          });
-        },
-      },
-    );
+    queueSerializedAction(async () => {
+      try {
+        const updated = await moveTask.mutateAsync({
+          task: latestTaskRef.current,
+          parent_id: '',
+          etag: latestEtagRef.current,
+        });
+        latestEtagRef.current = updated.etag;
+        showToast({ message: `Promoted ${task.ref} to a task` });
+      } catch (err) {
+        if (err instanceof APIError && err.status === 412) {
+          conflictRef.current = true;
+          setConflict(true);
+          return;
+        }
+        showToast({
+          message: 'Could not promote subtask',
+          detail: err instanceof Error ? err.message : undefined,
+          tone: 'error',
+        });
+      }
+    });
   };
 
   const handleDelete = () => {
-    deleteTask.mutate(task, {
-      onSuccess: () => {
+    if (debounceTimerRef.current !== null) {
+      clearTimeout(debounceTimerRef.current);
+      debounceTimerRef.current = null;
+    }
+    pendingPatchRef.current = {};
+    deletedRef.current = true;
+    inFlightRef.current = inFlightRef.current.then(async () => {
+      try {
+        await deleteTask.mutateAsync({ task: latestTaskRef.current, etag: latestEtagRef.current });
         showToast({ message: `Moved ${task.ref} to Trash` });
         onClose();
-      },
-      onError: (err) => {
+      } catch (err) {
+        deletedRef.current = false;
         showToast({
           message: 'Could not delete task',
           detail: err instanceof Error ? err.message : undefined,
           tone: 'error',
         });
-      },
+      }
     });
   };
 
@@ -632,6 +768,7 @@ function TaskDialogBody({
 
         <div className="task-dialog-nav">
           <button
+            ref={prevBtnRef}
             type="button"
             className="icon-button"
             aria-label="Previous task (k)"
@@ -639,6 +776,7 @@ function TaskDialogBody({
             disabled={!prev}
             onClick={() => {
               if (!prev) return;
+              stepFocusRef.current = 'prev';
               settleTitleAndFlush();
               onNavigateTask(prev.ref);
             }}
@@ -646,6 +784,7 @@ function TaskDialogBody({
             <ChevronUp size={16} aria-hidden="true" />
           </button>
           <button
+            ref={nextBtnRef}
             type="button"
             className="icon-button"
             aria-label="Next task (j)"
@@ -653,6 +792,7 @@ function TaskDialogBody({
             disabled={!next}
             onClick={() => {
               if (!next) return;
+              stepFocusRef.current = 'next';
               settleTitleAndFlush();
               onNavigateTask(next.ref);
             }}
@@ -672,7 +812,7 @@ function TaskDialogBody({
                 <BaseMenu.Popup className="menu-popup" aria-label={`Actions for ${task.ref}`}>
                   <BaseMenu.Item
                     className="menu-item"
-                    onClick={() => onToggleDone(task, !done)}
+                    onClick={() => handleToggleCurrentDone(task, !done)}
                   >
                     {done ? 'Mark not done' : 'Check off'}
                   </BaseMenu.Item>
@@ -747,16 +887,32 @@ function TaskDialogBody({
         </div>
       </header>
 
+      {conflict && (
+        <div className="task-dialog-conflict" role="alert" data-testid="task-dialog-conflict">
+          <span>This task changed elsewhere. Reload the latest version before editing.</span>
+          <button
+            type="button"
+            className="secondary-button"
+            data-testid="task-dialog-reload"
+            disabled={reloading}
+            onClick={() => void handleReloadLatest()}
+          >
+            {reloading ? 'Reloading…' : 'Reload latest'}
+          </button>
+        </div>
+      )}
+
       <div className="task-dialog-columns">
         <div className="task-dialog-main" data-testid="task-dialog-main">
           <div className="task-dialog-title-row">
-            <TaskCheck task={task} disabled={pendingToggle} onToggle={onToggleDone} />
+            <TaskCheck task={task} disabled={pendingToggle || conflict} onToggle={handleToggleCurrentDone} />
             <input
               type="text"
               className="task-dialog-title"
               data-testid="task-dialog-title"
               aria-label="Title"
               value={title}
+              disabled={conflict}
               onChange={(event) => {
                 const val = event.target.value;
                 setTitle(val);
@@ -781,7 +937,7 @@ function TaskDialogBody({
             <Suspense fallback={<div className="task-dialog-description-loading" aria-busy="true" />}>
               <MarkdownEditor
                 standalone
-                docKey={task.id}
+                docKey={`${task.id}:${reloadSeq}`}
                 userID={userID}
                 initialContent={task.description}
                 placeholder="Add a description (Markdown)…"
@@ -860,7 +1016,7 @@ function TaskDialogBody({
                 type="button"
                 className="secondary-button"
                 data-testid="task-dialog-make-task"
-                disabled={moveTask.isPending}
+                disabled={moveTask.isPending || conflict}
                 onClick={handleMakeTask}
               >
                 Make task
@@ -888,7 +1044,7 @@ function TaskDialogBody({
               aria-label="Column"
               data-testid="task-dialog-column"
               value={task.column_id}
-              disabled={Boolean(task.parent_id) || moveTask.isPending}
+              disabled={Boolean(task.parent_id) || moveTask.isPending || conflict}
               onChange={(event) => handleColumnChange(event.target.value)}
             >
               {columns.map((c) => (
@@ -909,6 +1065,7 @@ function TaskDialogBody({
                   aria-label="Due date"
                   data-testid="task-dialog-due-date"
                   value={task.due_date ?? ''}
+                  disabled={conflict}
                   onChange={(event) => {
                     const nextDate = event.target.value;
                     if (!nextDate) {
@@ -925,7 +1082,7 @@ function TaskDialogBody({
                   aria-label="Due time"
                   data-testid="task-dialog-due-time"
                   value={task.due_time ?? ''}
-                  disabled={!task.due_date}
+                  disabled={!task.due_date || conflict}
                   onChange={(event) => queuePatch({ due_time: event.target.value }, true)}
                 />
               </Field>
@@ -935,6 +1092,7 @@ function TaskDialogBody({
                   aria-label="Show on Board from"
                   data-testid="task-dialog-start-date"
                   value={task.start_date ?? ''}
+                  disabled={conflict}
                   onChange={(event) => queuePatch({ start_date: event.target.value }, true)}
                 />
               </Field>
@@ -946,6 +1104,7 @@ function TaskDialogBody({
               aria-label="Priority"
               data-testid="task-dialog-priority"
               value={task.priority}
+              disabled={conflict}
               onChange={(event) =>
                 queuePatch({ priority: event.target.value as Task['priority'] }, true)
               }
@@ -1009,6 +1168,7 @@ function NewTaskDialogBody({
   const [priority, setPriority] = useState<Task['priority']>('none');
   const [dueDate, setDueDate] = useState('');
   const committedRef = useRef(false);
+  const closedRef = useRef(false);
   const stateRef = useRef({ title, description, selectedColID, priority, dueDate });
   stateRef.current = { title, description, selectedColID, priority, dueDate };
 
@@ -1028,7 +1188,7 @@ function NewTaskDialogBody({
           priority: prio,
           due_date: due || undefined,
         });
-        if (navigateAfter) onCreated(created.ref);
+        if (navigateAfter && !closedRef.current) onCreated(created.ref);
       } catch (err) {
         committedRef.current = false;
         showToast({
@@ -1042,8 +1202,13 @@ function NewTaskDialogBody({
   );
 
   useEffect(() => {
+    closedRef.current = false;
     flushRef.current = () => {
+      closedRef.current = true;
       void commitDraft(false);
+    };
+    return () => {
+      closedRef.current = true;
     };
   }, [commitDraft, flushRef]);
 
@@ -1064,6 +1229,7 @@ function NewTaskDialogBody({
             aria-label="Close"
             data-testid="task-dialog-close"
             onClick={() => {
+              closedRef.current = true;
               void commitDraft(false);
               onClose();
             }}
