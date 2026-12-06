@@ -13,6 +13,7 @@ import { useCreateRegistry } from '../shell/create-actions';
 import { PillarBar } from '../shell/pillar-frame';
 import { recordRecentItem } from '../shell/recent-items';
 import { useUnloadBlocker } from '../shell/unload-guard';
+import { AddToTasksMenu } from '../tasks/add-to-tasks';
 import { toMarkdownFilename, type NoteDocument } from './api';
 import { useNotesDraft } from './note-draft-store';
 import { useNoteSession } from './use-note-session';
@@ -491,6 +492,12 @@ export function NoteEditorPane({
               : session.status === 'saving' ? 'Saving…' : session.notice || (session.status === 'saved' ? 'Saved' : '')}
           </span>
           <div role="toolbar" aria-label="Note editor controls" className="notes-toolbar">
+            <AddToTasksMenu
+              userID={userID}
+              target={{ kind: doc.in_note_folder ? 'note' : 'file', id: doc.id, title: doc.title }}
+              variant="icon"
+              testID="notes-add-to-tasks"
+            />
             <span ref={setInfoSlot} className="notes-info-slot" />
             <div role="group" aria-label="Editor mode" className="pillar-view-switcher notes-mode-group">
               <Tip side="bottom" label="Styled view" shortcut="mod+e">

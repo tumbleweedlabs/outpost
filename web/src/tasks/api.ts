@@ -2,18 +2,20 @@ import {
   queryOptions,
   useInfiniteQuery,
   useMutation,
+  useQueries,
   useQuery,
   useQueryClient,
   type InfiniteData,
 } from '@tanstack/react-query';
-import { useEffect, useState, type ReactNode } from 'react';
+import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import { apiClient } from '../api/client';
 import { preferencesQuery } from '../api/queries';
-import { checkResponse, requireData } from '../api/result';
+import { APIError, checkResponse, requireData } from '../api/result';
 import type { components } from '../api/schema';
 import { formatMinutes, type TimeFormat, type WeekStart } from '../calendar/dates';
 
 export type Task = components['schemas']['TaskResource'];
+export type CreateTaskInput = components['schemas']['CreateTaskInputBody'];
 export type TaskLink = components['schemas']['TaskLinkResource'];
 export type TaskLinkInput = components['schemas']['TaskLinkInput'];
 export type TaskLinkKind = TaskLink['kind'];
@@ -22,6 +24,8 @@ export type TaskWaitingOnInput = components['schemas']['TaskWaitingOnInput'];
 export type TaskWaitingOnKind = TaskWaitingOn['kind'];
 export type ResolveTaskLinkResult = components['schemas']['ResolveTaskLinkResult'];
 export type WorkspaceSearchResults = components['schemas']['WorkspaceSearchResults'];
+export type TaskSearchHit = components['schemas']['TaskSearchHit'];
+export type TaskSearchResults = components['schemas']['TaskSearchResults'];
 export type TaskRecurrence = components['schemas']['TaskRecurrence'];
 export type TaskRecurrenceInput = components['schemas']['TaskRecurrenceInput'];
 export type TaskReminder = components['schemas']['TaskReminder'];
@@ -283,6 +287,8 @@ export const taskDetailKey = (userID: string, idOrRef: string) =>
   ['tasks', userID, 'detail', idOrRef] as const;
 export const taskRemindersKey = (userID: string, timezone: string) =>
   ['tasks', userID, 'reminders', timezone] as const;
+export const taskLinkedKey = (userID: string, kind: TaskLinkKind, targetID: string) =>
+  ['tasks', userID, 'linked', kind, targetID] as const;
 
 export async function fetchTaskReminders(params: {
   from: string;
@@ -549,21 +555,7 @@ export async function patchTaskRequest(
 export function useCreateTask(userID: string) {
   const queryClient = useQueryClient();
   return useMutation({
-    mutationFn: async (input: {
-      title: string;
-      description?: string;
-      column_id?: string;
-      parent_id?: string;
-      due_date?: string;
-      due_time?: string;
-      start_date?: string;
-      recurrence?: TaskRecurrenceInput;
-      reminder?: TaskReminderInput;
-      priority?: 'none' | 'low' | 'medium' | 'high';
-      tags?: string[];
-      links?: TaskLinkInput[];
-      waiting_on?: TaskWaitingOnInput[];
-    }) =>
+    mutationFn: async (input: CreateTaskInput) =>
       requireData(
         await apiClient.POST('/api/v1/tasks', {
           params: { header: { 'Idempotency-Key': idempotencyKey() } },
@@ -1345,4 +1337,131 @@ export async function searchWorkspaceLinks(
       },
     }),
   );
+}
+
+export async function searchTasksRequest(
+  params: {
+    q: string;
+    timezone?: string;
+    limit?: number;
+    cursor?: string;
+  },
+  signal?: AbortSignal,
+): Promise<TaskSearchResults> {
+  const trimmed = params.q.trim();
+  if (!trimmed) {
+    return { items: [], has_more: false, next_cursor: null, total_count: 0 };
+  }
+  return requireData(
+    await apiClient.GET('/api/v1/tasks/search', {
+      signal,
+      params: {
+        query: {
+          q: trimmed,
+          ...(params.timezone ? { timezone: params.timezone } : {}),
+          ...(params.limit !== undefined ? { limit: params.limit } : {}),
+          ...(params.cursor ? { cursor: params.cursor } : {}),
+        },
+      },
+    }),
+  );
+}
+
+export async function fetchLinkedTasks(
+  kind: TaskLinkKind,
+  targetID: string,
+  signal?: AbortSignal,
+): Promise<Task[]> {
+  const trimmed = targetID.trim();
+  if (!trimmed) return [];
+  try {
+    const data = requireData(
+      await apiClient.GET('/api/v1/tasks/linked', {
+        signal,
+        params: {
+          query: {
+            kind,
+            target_id: trimmed,
+          },
+        },
+      }),
+    );
+    return data.items ?? [];
+  } catch (err) {
+    if (err instanceof APIError && err.status === 404) {
+      return [];
+    }
+    throw err;
+  }
+}
+
+export function linkedTasksQuery(userID: string, kind: TaskLinkKind, targetID: string) {
+  return queryOptions({
+    queryKey: taskLinkedKey(userID, kind, targetID),
+    queryFn: ({ signal }) => fetchLinkedTasks(kind, targetID, signal),
+    retry: false,
+  });
+}
+
+export function useLinkedTasks(
+  userID: string,
+  kind: TaskLinkKind,
+  targetID: string | null | undefined,
+  options?: { enabled?: boolean },
+) {
+  const trimmed = targetID?.trim() ?? '';
+  return useQuery({
+    ...linkedTasksQuery(userID, kind, trimmed),
+    enabled: (options?.enabled ?? true) && Boolean(userID) && Boolean(trimmed),
+  });
+}
+
+export function mergeLinkedTaskLists(lists: readonly (readonly Task[] | undefined)[]): Task[] {
+  const seen = new Set<string>();
+  const merged: Task[] = [];
+  for (const list of lists) {
+    if (!list) continue;
+    for (const task of list) {
+      if (seen.has(task.id)) continue;
+      seen.add(task.id);
+      merged.push(task);
+    }
+  }
+  return merged;
+}
+
+export function useMultiLinkedTasks(
+  userID: string,
+  kind: TaskLinkKind,
+  targetIDs: readonly string[],
+  options?: { enabled?: boolean },
+) {
+  const uniqueIDs = useMemo(() => {
+    const seen = new Set<string>();
+    const out: string[] = [];
+    for (const raw of targetIDs) {
+      const id = raw.trim();
+      if (!id || seen.has(id)) continue;
+      seen.add(id);
+      out.push(id);
+    }
+    return out;
+  }, [targetIDs]);
+
+  const enabled = (options?.enabled ?? true) && Boolean(userID) && uniqueIDs.length > 0;
+  const results = useQueries({
+    queries: uniqueIDs.map((id) => ({
+      ...linkedTasksQuery(userID, kind, id),
+      enabled,
+    })),
+  });
+
+  const data = useMemo(
+    () => mergeLinkedTaskLists(results.map((r) => r.data)),
+    [results],
+  );
+  const isLoading = results.some((r) => r.isLoading);
+  const isError = results.length > 0 && results.every((r) => r.isError);
+
+  return { data, isLoading, isError };
 }

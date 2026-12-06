@@ -39,6 +39,9 @@ import { ComposeLink, ComposeLinks } from '../mail/people/compose-link';
 import { calendarNotificationTarget, useReportOpenNotificationTarget } from '../notifications/web-push';
 import { defaultSender, invitationPlan, InvitationStep, NoSenderNotice, planIsEmpty, planRecipients, useInvitationSenders, type InvitationPlan } from './invitation-step';
 import { isShellNavigationEvent } from '../shell/chrome';
+import { AddToTasksMenu, type AddToTasksQuickAddExtra } from '../tasks/add-to-tasks';
+import { LinkedTasksList } from '../tasks/linked-tasks';
+import { openTaskDialog } from '../tasks/task-float';
 import {
   createCalendarDraftFields,
   createCalendarEventDraftSession,
@@ -160,7 +163,7 @@ function InvitationResponse({ event, pending, respond }: { event: EventDocument;
   </div>;
 }
 
-export function EventDialog({ selection, createTime, createDetails, timeChange, anchor, startAction, restoredDraft, seedTitle, userID, calendars, defaultCalendarID, preferencesSettled = true, date, timezone, timeZones,
+export function EventDialog({ selection, createTime, createDetails, timeChange, anchor, startAction, restoredDraft, seedTitle, addToTasksExtra, userID, calendars, defaultCalendarID, preferencesSettled = true, date, timezone, timeZones,
   format, pending, error, onClose, onDraftEditorOpenChange, onSaved, onDelete, save, retryKey }: {
   selection: CalendarEvent | 'new';
   /** The event card or row it opened from; its popover sits beside it. */
@@ -174,6 +177,8 @@ export function EventDialog({ selection, createTime, createDetails, timeChange, 
   restoredDraft?: CalendarEventDraftSession;
   /** Optional initial title seeded from `create:event <title>` (#485). */
   seedTitle?: string;
+  /** Optional extension slot for #602's event-following "Shows" lead-time chip & follow payload. */
+  addToTasksExtra?: AddToTasksQuickAddExtra;
   userID: string;
   calendars: CalendarResource[];
   /** Saved User preference (`calendar_default_id`) for new events and read-only copies. */
@@ -691,6 +696,21 @@ export function EventDialog({ selection, createTime, createDetails, timeChange, 
   ) : undefined;
   const readActions = (
     <div className="calendar-event-popover-actions">
+      {selection !== 'new' && eventID && (
+        <AddToTasksMenu
+          userID={userID}
+          target={{
+            kind: 'event',
+            id: eventID,
+            title: shown?.summary || selection.summary || 'Untitled event',
+          }}
+          variant="icon"
+          testID="calendar-event-add-to-tasks"
+          extraQuickAdd={addToTasksExtra}
+          onBeforeNewTask={onClose}
+          onBeforeExistingPicker={onClose}
+        />
+      )}
       {event && !readOnly && <IconButton icon={Pencil} label="Edit event" ref={editButton} disabled={!actionRules?.canEdit}
         onClick={() => openAction('edit')} />}
       {event && !readOnly && <IconButton icon={Trash2} label="Delete event" tone="danger" ref={deleteButton} disabled={!actionRules?.canDelete}
@@ -747,6 +767,19 @@ export function EventDialog({ selection, createTime, createDetails, timeChange, 
           params: { path: { id: event.id }, header: { 'If-Match': event.etag } }, body: { status },
         }));
       }, 'response')} />}
+    {selection !== 'new' && eventID && (
+      <LinkedTasksList
+        userID={userID}
+        kind="event"
+        targetID={eventID}
+        compact
+        testID="calendar-event-linked-tasks"
+        onOpenTask={(task) => {
+          onClose();
+          openTaskDialog(task.ref);
+        }}
+      />
+    )}
   </>;
 
   const replaceDraftDialog = confirmReplaceDraft && (

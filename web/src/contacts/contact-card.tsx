@@ -11,6 +11,8 @@ import { showToast } from '../components/ui/toast';
 import { formatRecipient } from '../mail/compose/recipient-suggestions';
 import { openCompose } from '../mail/compose/store';
 import { PillarBar } from '../shell/pillar-frame';
+import { AddToTasksMenu } from '../tasks/add-to-tasks';
+import { LinkedTasksList } from '../tasks/linked-tasks';
 import { ContactGroupChips } from './contact-groups';
 import { RecentMail } from './contact-mail';
 import { avatarLook, displayName } from './contact-list';
@@ -216,12 +218,18 @@ export function ContactCard({ userID, card, readOnly, busy, back, editShortcut, 
               {subtitle && <p>{subtitle}</p>}
             </div>
           </header>
-          {(emails.length > 0 || phones.length > 0) && (
-            <div className="contact-quick-actions">
-              {emails.length > 0 && <QuickAction icon={Mail} label="Email" choices={emails} act={(address) => compose(address, name)} />}
-              {phones.length > 0 && <QuickAction icon={Phone} label="Call" choices={phones} act={() => undefined} />}
-            </div>
-          )}
+          <div className="contact-quick-actions">
+            {emails.length > 0 && <QuickAction icon={Mail} label="Email" choices={emails} act={(address) => compose(address, name)} />}
+            {phones.length > 0 && <QuickAction icon={Phone} label="Call" choices={phones} act={() => undefined} />}
+            <AddToTasksMenu
+              userID={userID}
+              target={{ kind: 'contact', id: card.id, title: name }}
+              variant="contact-action"
+              side="bottom"
+              align="start"
+              testID="contact-add-to-tasks"
+            />
+          </div>
           <ContactGroupChips key={card.id} scope={{ userID, bookID: card.address_book_id }} contactID={card.id} readOnly={readOnly}
             assigning={dialog === 'groups'} doneAssigning={() => setDialog(undefined)} finalFocus={more} />
           {fields.length > 0 && <dl className="contact-fields">{fields.map((detail) => {
@@ -243,6 +251,24 @@ export function ContactCard({ userID, card, readOnly, busy, back, editShortcut, 
               {notes.map((note) => <p key={note.line}>{note.value}</p>)}
             </section>
           )}
+          <LinkedTasksList
+            key={'tasks:' + card.id}
+            userID={userID}
+            kind="contact"
+            targetID={card.id}
+            contactName={name}
+            hideWhenEmpty={false}
+            emptyText="No linked tasks."
+            testID="contact-linked-tasks"
+            headerAction={
+              <AddToTasksMenu
+                userID={userID}
+                target={{ kind: 'contact', id: card.id, title: name }}
+                variant="compact"
+                testID="contact-tasks-add-to-tasks"
+              />
+            }
+          />
           <RecentMail key={'mail:' + card.id} userID={userID} name={name}
             emails={details.flatMap(({ kind, value }) => kind === 'EMAIL' ? [value.replace(/^mailto:/i, '')] : [])} />
         </div>
