@@ -1,7 +1,6 @@
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { apiClient } from '../api/client';
 import { checkResponse, requireData } from '../api/result';
-import { newIdempotencyKey } from '../notes/api';
 import { mailFoldersKey, type MailFolder } from './api';
 
 export interface CreateFolderRequest {
@@ -11,9 +10,6 @@ export interface CreateFolderRequest {
   /** One key per dialog, so a retried Create makes the folder once. */
   retryKey: string;
 }
-
-/** A fresh retry key for one New folder dialog. */
-export const newFolderRetryKey = newIdempotencyKey;
 
 export function useCreateMailFolder(userID: string) {
   const queryClient = useQueryClient();

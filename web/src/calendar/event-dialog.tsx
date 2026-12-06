@@ -26,12 +26,12 @@ import { addAttendees, splitAddresses } from './attendees';
 import { RecurrenceEditor, type RecurrenceRule } from './recurrence-editor';
 import { ComposeLink, ComposeLinks } from '../mail/people/compose-link';
 import { defaultSender, invitationPlan, InvitationStep, NoSenderNotice, planIsEmpty, planRecipients, useInvitationSenders, type InvitationPlan } from './invitation-step';
+import { isShellNavigationEvent } from '../shell/chrome';
 import {
   createCalendarDraftFields,
   createCalendarEventDraftSession,
   hasCalendarDraftForUser,
   isSameCalendarDraftTarget,
-  isShellNavigationEvent,
   useCalendarEventDraft,
   type CalendarCreateDetails,
   type CalendarDraftMode,

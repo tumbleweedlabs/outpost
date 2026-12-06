@@ -4,10 +4,10 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { ActionError, useAction } from '../account/controls';
 import { DateTime, ListStatus } from '../account/pagination';
 import { apiClient } from '../api/client';
+import { newIdempotencyKey } from '../api/idempotency';
 import { requireData } from '../api/result';
 import type { components } from '../api/schema';
 import { formatSize } from '../drive/views';
-import { newIdempotencyKey } from '../notes/api';
 import { startAdminEventStream } from './events';
 import './backups.css';
 

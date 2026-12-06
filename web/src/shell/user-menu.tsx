@@ -10,6 +10,7 @@ import { KeyChips } from '../components/ui/key-chips';
 import { Menu, MenuItem, MenuLinkItem, MenuSeparator, MenuTrigger } from '../components/ui/menu';
 import { useDriveUploads } from '../drive/uploads';
 import { shortcutBinding } from '../shortcuts/registry';
+import { shellNavigationProps } from './chrome';
 import type { HeaderSlotProps } from './header-slots';
 import { ShellShortcutActions } from './shortcut-actions';
 import { UserAvatar } from './user-avatar';
@@ -31,7 +32,7 @@ export function UserMenu({ user, path, shortcuts, signingOut, signOut }: HeaderS
   const inAdmin = isUnder(path, '/admin');
 
   return (
-    <Menu side="bottom" align="end" sideOffset={6} trigger={
+    <Menu side="bottom" align="end" sideOffset={6} popupProps={shellNavigationProps} trigger={
       <MenuTrigger ref={trigger} className="user-menu-trigger" aria-label="User menu" title="User menu"
         data-testid="profile-menu" data-active={inSettings || inAdmin || undefined}>
         <UserAvatar name={name} photoETag={user.photo_etag} />

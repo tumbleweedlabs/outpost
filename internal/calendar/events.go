@@ -1,0 +1,608 @@
+package calendar
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"strings"
+
+	"github.com/tumbleweedlabs/outpost/internal/authctx"
+	"github.com/tumbleweedlabs/outpost/internal/db/sqlcgen"
+	"github.com/tumbleweedlabs/outpost/internal/httpx"
+	"github.com/tumbleweedlabs/outpost/internal/id"
+	"github.com/tumbleweedlabs/outpost/internal/pagination"
+	wsync "github.com/tumbleweedlabs/outpost/internal/sync"
+)
+
+// EventSummary is one projected Calendar event item returned by Agenda and
+// occurrence listings.
+type EventSummary struct {
+	ID                string
+	CalendarID        string
+	Summary           string
+	Start             string
+	StartZone         string
+	End               string
+	EndZone           string
+	EditableStart     bool
+	Recurring         bool
+	RecurrenceID      string
+	OccurrenceDetails *Details
+	ETag              string
+}
+
+// EventDetail is a full event read including canonical iCalendar, sync upload
+// state, and invitation participation status.
+type EventDetail struct {
+	Row           sqlcgen.CalendarEvent
+	SyncState     string
+	SyncDetail    string
+	Participation string
+}
+
+// EventScope identifies the recurrence scope of an event edit or delete.
+type EventScope struct {
+	Scope        string
+	RecurrenceID string
+}
+
+// CalendarEnd projects legacy events whose ends_at column is empty.
+func CalendarEnd(start, startZone, end, zone, raw string) (string, string) {
+	if end != "" {
+		return end, zone
+	}
+	payload, err := Inspect(raw)
+	if err != nil || payload.End == "" {
+		return start, startZone
+	}
+	return payload.End, payload.EndZone
+}
+
+// ListEvents returns a cursor-paginated page of Agenda events ordered by start.
+func (s *Service) ListEvents(ctx context.Context, workspaceID, after string, limit int) (pagination.Page[EventSummary], error) {
+	cursor, err := ReadCursor(after, id.PrefixEvent)
+	if err != nil {
+		return pagination.Page[EventSummary]{}, err
+	}
+	rows, err := s.store.Queries().ListCalendarEvents(ctx, sqlcgen.ListCalendarEventsParams{
+		WorkspaceID: workspaceID,
+		AfterStart:  cursor.Timestamp,
+		AfterID:     cursor.ID,
+		PageSize:    int64(limit + 1),
+	})
+	if err != nil {
+		return pagination.Page[EventSummary]{}, MapError(err)
+	}
+	items := make([]EventSummary, 0, len(rows))
+	for _, row := range rows {
+		end, zone := CalendarEnd(row.StartsAt, row.UnresolvedStartZone, row.EndsAt, row.UnresolvedEndZone, row.LegacyIcal)
+		items = append(items, EventSummary{
+			ID:            row.ID,
+			CalendarID:    row.CalendarID,
+			Summary:       row.Summary,
+			Start:         row.StartsAt,
+			StartZone:     row.UnresolvedStartZone,
+			End:           end,
+			EndZone:       zone,
+			EditableStart: row.EditableStart,
+			Recurring:     row.Recurring,
+			ETag:          CollectionETag(row.ID, row.Version),
+		})
+	}
+	page, err := pagination.BuildPage(items, limit, func(row EventSummary) pagination.Cursor {
+		return pagination.Cursor{Timestamp: row.Start, ID: row.ID}
+	})
+	return page, MapError(err)
+}
+
+// GetEvent reads an event along with its provider sync state and invitation
+// participation status in one read transaction.
+func (s *Service) GetEvent(ctx context.Context, workspaceID, eventID string) (EventDetail, error) {
+	var out EventDetail
+	err := s.store.ReadTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
+		row, err := q.GetCalendarEvent(ctx, sqlcgen.GetCalendarEventParams{WorkspaceID: workspaceID, ID: eventID})
+		if err != nil {
+			return err
+		}
+		out.Row = row
+		out.SyncState, out.SyncDetail, err = s.outbox.EventSyncStateTx(ctx, q, workspaceID, row.ID)
+		if err != nil {
+			return err
+		}
+		out.Participation, err = EventParticipationTx(ctx, q, row)
+		return err
+	})
+	return out, MapError(err)
+}
+
+// CreateEventTx builds and inserts a new Calendar event inside the caller's
+// write transaction (such as the transactional creation middleware).
+func (s *Service) CreateEventTx(ctx context.Context, q *sqlcgen.Queries, origin Origin, workspaceID, calendarID, rawICal string, fields Fields) (sqlcgen.CalendarEvent, error) {
+	if err := origin.Validate(); err != nil {
+		return sqlcgen.CalendarEvent{}, err
+	}
+	if !origin.AllowsReadOnlyCalendar() {
+		if err := RequireWritableCalendarTx(ctx, q, workspaceID, calendarID); err != nil {
+			return sqlcgen.CalendarEvent{}, MapError(err)
+		}
+	}
+	entityID, err := id.New(id.PrefixEvent)
+	if err != nil {
+		return sqlcgen.CalendarEvent{}, MapError(err)
+	}
+	payload, err := Create(rawICal, entityID, fields, s.clock.Now())
+	if err != nil {
+		return sqlcgen.CalendarEvent{}, FieldsError(err)
+	}
+	row, err := s.InsertEventTx(ctx, q, origin, workspaceID, calendarID, entityID, "", payload)
+	return row, MapError(err)
+}
+
+// EditEvent edits an event at the selected recurrence scope with ETag matching
+// and optional move to destinationCalendarID.
+func (s *Service) EditEvent(ctx context.Context, p *authctx.Principal, origin Origin, eventID, ifMatch string, scope EventScope, fields Fields, destinationCalendarID *string) (sqlcgen.CalendarEvent, error) {
+	if err := origin.Validate(); err != nil {
+		return sqlcgen.CalendarEvent{}, err
+	}
+	var result sqlcgen.CalendarEvent
+	err := s.writeTx(ctx, p, func(ctx context.Context, q *sqlcgen.Queries, workspace string) error {
+		row, err := q.GetCalendarEvent(ctx, sqlcgen.GetCalendarEventParams{WorkspaceID: workspace, ID: eventID})
+		if err != nil {
+			return err
+		}
+		if !origin.AllowsReadOnlyCalendar() {
+			if err := RequireWritableCalendarTx(ctx, q, workspace, row.CalendarID); err != nil {
+				return err
+			}
+		}
+		if err := CheckETag(ifMatch, CollectionETag(row.ID, row.Version)); err != nil {
+			return err
+		}
+		result, err = s.changeEventTx(ctx, q, origin, row, scope, &fields, destinationCalendarID)
+		return err
+	})
+	return result, err
+}
+
+// DeleteEvent deletes an event (or one/following occurrences of a recurring
+// series) with ETag matching.
+func (s *Service) DeleteEvent(ctx context.Context, p *authctx.Principal, origin Origin, eventID, ifMatch string, scope EventScope) error {
+	if err := origin.Validate(); err != nil {
+		return err
+	}
+	return s.writeTx(ctx, p, func(ctx context.Context, q *sqlcgen.Queries, workspace string) error {
+		row, err := q.GetCalendarEvent(ctx, sqlcgen.GetCalendarEventParams{WorkspaceID: workspace, ID: eventID})
+		if err != nil {
+			return err
+		}
+		if !origin.AllowsReadOnlyCalendar() {
+			if err := RequireWritableCalendarTx(ctx, q, workspace, row.CalendarID); err != nil {
+				return err
+			}
+		}
+		if err := CheckETag(ifMatch, CollectionETag(row.ID, row.Version)); err != nil {
+			return err
+		}
+		_, err = s.changeEventTx(ctx, q, origin, row, scope, nil, nil)
+		return err
+	})
+}
+
+// DuplicateEventTx duplicates an event or whole series into calendarID inside
+// the caller's write transaction.
+func (s *Service) DuplicateEventTx(ctx context.Context, q *sqlcgen.Queries, origin Origin, workspaceID, sourceEventID, ifMatch, calendarID string) (sqlcgen.CalendarEvent, error) {
+	if err := origin.Validate(); err != nil {
+		return sqlcgen.CalendarEvent{}, err
+	}
+	source, err := q.GetCalendarEvent(ctx, sqlcgen.GetCalendarEventParams{WorkspaceID: workspaceID, ID: sourceEventID})
+	if err != nil {
+		return sqlcgen.CalendarEvent{}, MapError(err)
+	}
+	if err := CheckETag(ifMatch, CollectionETag(source.ID, source.Version)); err != nil {
+		return sqlcgen.CalendarEvent{}, err
+	}
+	if !origin.AllowsReadOnlyCalendar() {
+		if err := RequireWritableCalendarTx(ctx, q, workspaceID, calendarID); err != nil {
+			return sqlcgen.CalendarEvent{}, MapError(err)
+		}
+	}
+	entityID, err := id.New(id.PrefixEvent)
+	if err != nil {
+		return sqlcgen.CalendarEvent{}, MapError(err)
+	}
+	payload, err := Duplicate(source.Ical, entityID)
+	if err != nil {
+		return sqlcgen.CalendarEvent{}, FieldsError(err)
+	}
+	row, err := s.InsertEventTx(ctx, q, origin, workspaceID, calendarID, entityID, "", payload)
+	return row, MapError(err)
+}
+
+// RespondToEvent answers an invitation on a synced Calendar or a local event
+// saved from an email invitation.
+func (s *Service) RespondToEvent(ctx context.Context, p *authctx.Principal, origin Origin, eventID, ifMatch, status string) (EventDetail, error) {
+	if err := origin.Validate(); err != nil {
+		return EventDetail{}, err
+	}
+	var out EventDetail
+	err := s.writeTx(ctx, p, func(ctx context.Context, q *sqlcgen.Queries, workspace string) error {
+		row, err := q.GetCalendarEvent(ctx, sqlcgen.GetCalendarEventParams{WorkspaceID: workspace, ID: eventID})
+		if err != nil {
+			return err
+		}
+		if !origin.AllowsReadOnlyCalendar() {
+			if err := RequireWritableCalendarTx(ctx, q, workspace, row.CalendarID); err != nil {
+				return err
+			}
+		}
+		if err := CheckETag(ifMatch, CollectionETag(row.ID, row.Version)); err != nil {
+			return err
+		}
+		address, err := AccountAddressTx(ctx, q, workspace, row.CalendarID)
+		if err != nil {
+			return err
+		}
+		var result sqlcgen.CalendarEvent
+		if address == "" {
+			var invited bool
+			result, address, invited, err = s.localInvitationAnswerTx(ctx, q, p.UserID, origin, row, status)
+			if err != nil {
+				return err
+			}
+			if !invited {
+				return httpx.NewProblem(409, "not_invited", "Only invitations on a synced Calendar or received by email can be answered.")
+			}
+		} else {
+			payload, err := Respond(row.Ical, address, status)
+			if errors.Is(err, ErrNotInvited) {
+				return httpx.NewProblem(409, "not_invited", "This Calendar's account is not invited to the event.")
+			}
+			if err != nil {
+				return FieldsError(err)
+			}
+			result, err = s.ReplaceEventTx(ctx, q, origin, row, row.CalendarID, payload)
+			if err != nil {
+				return err
+			}
+		}
+		out.Row = result
+		out.SyncState, out.SyncDetail, err = s.outbox.EventSyncStateTx(ctx, q, workspace, result.ID)
+		if err != nil {
+			return err
+		}
+		out.Participation = Participation(result.Ical, address)
+		return nil
+	})
+	return out, err
+}
+
+// InsertEventTx is the single transactional insert path for every Calendar
+// event write. Entity rows, FTS5 triggers, provider outbox records, organizer
+// emails, and workspace_changes rows all commit in the caller's transaction.
+func (s *Service) InsertEventTx(ctx context.Context, q *sqlcgen.Queries, origin Origin, workspaceID, calendarID, eventID, davName string, payload Payload) (sqlcgen.CalendarEvent, error) {
+	if err := origin.Validate(); err != nil {
+		return sqlcgen.CalendarEvent{}, err
+	}
+	return s.insertEventTxWithSession(ctx, q, origin, s.newOrganizerSession(workspaceID, origin), workspaceID, calendarID, eventID, davName, payload)
+}
+
+func (s *Service) insertEventTxWithSession(ctx context.Context, q *sqlcgen.Queries, origin Origin, org *organizerSession, workspaceID, calendarID, eventID, davName string, payload Payload) (sqlcgen.CalendarEvent, error) {
+	if !origin.AllowsReadOnlyCalendar() {
+		if err := RequireWritableCalendarTx(ctx, q, workspaceID, calendarID); err != nil {
+			return sqlcgen.CalendarEvent{}, err
+		}
+	}
+	messages, payload, err := org.writeTx(ctx, q, calendarID, "", "", "", payload)
+	if err != nil {
+		return sqlcgen.CalendarEvent{}, err
+	}
+	row, err := q.CreateCalendarEvent(ctx, sqlcgen.CreateCalendarEventParams{
+		ID:                  eventID,
+		WorkspaceID:         workspaceID,
+		CalendarID:          calendarID,
+		DavName:             sql.NullString{String: davName, Valid: davName != ""},
+		Uid:                 payload.UID,
+		Ical:                payload.Raw,
+		Summary:             payload.Summary,
+		StartsAt:            payload.Start,
+		UnresolvedStartZone: payload.StartZone,
+		EndsAt:              payload.End,
+		UnresolvedEndZone:   payload.EndZone,
+		EditableStart:       payload.EditableStart,
+		Recurring:           payload.Recurring,
+	})
+	if err != nil {
+		return row, err
+	}
+	if origin.PushesToProvider() {
+		if err := s.outbox.OnEventUpsertTx(ctx, q, row); err != nil {
+			return row, err
+		}
+	}
+	if err := messages.queueTx(ctx, q, row.ID, EventVersionKey(row), row.Summary); err != nil {
+		return row, err
+	}
+	return row, s.RecordEventUpsertTx(ctx, q, row)
+}
+
+// ReplaceEventTx is the single transactional update path for every Calendar
+// event write. Moving an event between Calendars removes it from the provider
+// it leaves and uploads it to the destination provider inside the same
+// transaction when origin pushes to providers.
+func (s *Service) ReplaceEventTx(ctx context.Context, q *sqlcgen.Queries, origin Origin, current sqlcgen.CalendarEvent, calendarID string, payload Payload) (sqlcgen.CalendarEvent, error) {
+	if err := origin.Validate(); err != nil {
+		return sqlcgen.CalendarEvent{}, err
+	}
+	return s.replaceEventTxWithSession(ctx, q, origin, s.newOrganizerSession(current.WorkspaceID, origin), current, calendarID, payload)
+}
+
+func (s *Service) replaceEventTxWithSession(ctx context.Context, q *sqlcgen.Queries, origin Origin, org *organizerSession, current sqlcgen.CalendarEvent, calendarID string, payload Payload) (sqlcgen.CalendarEvent, error) {
+	if !origin.AllowsReadOnlyCalendar() {
+		if err := RequireWritableCalendarTx(ctx, q, current.WorkspaceID, current.CalendarID); err != nil {
+			return sqlcgen.CalendarEvent{}, err
+		}
+	}
+	if calendarID != current.CalendarID {
+		if origin.AllowsReadOnlyCalendar() {
+			if _, err := id.Parse(id.PrefixCalendar, calendarID); err != nil {
+				return sqlcgen.CalendarEvent{}, httpx.NewProblem(422, "invalid_calendar_event", "Supply a valid Calendar ID.")
+			}
+			if _, err := q.GetCalendar(ctx, sqlcgen.GetCalendarParams{WorkspaceID: current.WorkspaceID, ID: calendarID}); err != nil {
+				return sqlcgen.CalendarEvent{}, err
+			}
+		} else if err := RequireWritableCalendarTx(ctx, q, current.WorkspaceID, calendarID); err != nil {
+			return sqlcgen.CalendarEvent{}, err
+		}
+		taken, err := q.HasDAVCalendarEventName(ctx, sqlcgen.HasDAVCalendarEventNameParams{
+			WorkspaceID: current.WorkspaceID,
+			CalendarID:  calendarID,
+			Name:        DAVEventName(current.ID, current.DavName),
+		})
+		if err != nil {
+			return sqlcgen.CalendarEvent{}, err
+		}
+		if taken {
+			return sqlcgen.CalendarEvent{}, httpx.NewProblem(409, "duplicate_event_name", "The destination Calendar already contains an event at this DAV URL.")
+		}
+		if origin.PushesToProvider() {
+			if err := s.outbox.OnEventDeleteTx(ctx, q, current); err != nil {
+				return sqlcgen.CalendarEvent{}, err
+			}
+		}
+	}
+	messages, payload, err := org.writeTx(ctx, q, calendarID, current.CalendarID, current.ID, current.Ical, payload)
+	if err != nil {
+		return sqlcgen.CalendarEvent{}, err
+	}
+	row, err := q.EditCalendarEvent(ctx, sqlcgen.EditCalendarEventParams{
+		WorkspaceID:         current.WorkspaceID,
+		ID:                  current.ID,
+		CalendarID:          calendarID,
+		Ical:                payload.Raw,
+		Summary:             payload.Summary,
+		StartsAt:            payload.Start,
+		UnresolvedStartZone: payload.StartZone,
+		EndsAt:              payload.End,
+		UnresolvedEndZone:   payload.EndZone,
+		EditableStart:       payload.EditableStart,
+		Recurring:           payload.Recurring,
+	})
+	if err != nil {
+		return row, err
+	}
+	if origin.PushesToProvider() {
+		if err := s.outbox.OnEventUpsertTx(ctx, q, row); err != nil {
+			return row, err
+		}
+	}
+	if err := messages.queueTx(ctx, q, row.ID, EventVersionKey(row), row.Summary); err != nil {
+		return row, err
+	}
+	return row, s.RecordEventUpsertTx(ctx, q, row)
+}
+
+// DeleteEventTx is the single transactional delete path for every Calendar
+// event deletion.
+func (s *Service) DeleteEventTx(ctx context.Context, q *sqlcgen.Queries, origin Origin, row sqlcgen.CalendarEvent) error {
+	if err := origin.Validate(); err != nil {
+		return err
+	}
+	return s.deleteEventTxWithSession(ctx, q, origin, s.newOrganizerSession(row.WorkspaceID, origin), row)
+}
+
+func (s *Service) deleteEventTxWithSession(ctx context.Context, q *sqlcgen.Queries, origin Origin, org *organizerSession, row sqlcgen.CalendarEvent) error {
+	if !origin.AllowsReadOnlyCalendar() {
+		if err := RequireWritableCalendarTx(ctx, q, row.WorkspaceID, row.CalendarID); err != nil {
+			return err
+		}
+	}
+	if err := org.deleteTx(ctx, q, row); err != nil {
+		return err
+	}
+	if origin.PushesToProvider() {
+		if err := s.outbox.OnEventDeleteTx(ctx, q, row); err != nil {
+			return err
+		}
+	}
+	if err := q.DeleteCalendarEvent(ctx, sqlcgen.DeleteCalendarEventParams{WorkspaceID: row.WorkspaceID, ID: row.ID}); err != nil {
+		return err
+	}
+	return s.RecordChangeTx(ctx, q, row.WorkspaceID, "event", row.ID, row.CalendarID, "", wsync.OpDelete)
+}
+
+func (s *Service) changeEventTx(ctx context.Context, q *sqlcgen.Queries, origin Origin, row sqlcgen.CalendarEvent, scope EventScope, fields *Fields, destination *string) (sqlcgen.CalendarEvent, error) {
+	if scope.Scope == "" && row.Recurring {
+		return row, FieldsError(ErrRecurring)
+	}
+	scoped := scope.Scope == "occurrence" || scope.Scope == "following"
+	if scoped != (scope.RecurrenceID != "") {
+		return row, httpx.NewProblem(422, "invalid_recurrence_scope", "Supply an occurrence identity for this or following occurrences only.")
+	}
+	calendarID := row.CalendarID
+	if destination != nil {
+		calendarID = *destination
+	}
+	org := s.newOrganizerSession(row.WorkspaceID, origin)
+	switch scope.Scope {
+	case "occurrence":
+		if calendarID != row.CalendarID {
+			return row, httpx.NewProblem(422, "invalid_recurrence_scope", "Choose following occurrences or the whole series to move it to another Calendar.")
+		}
+		payload, err := ChangeOccurrence(ctx, row.Ical, scope.RecurrenceID, fields)
+		if err != nil {
+			return row, OccurrenceError(err)
+		}
+		return s.replaceEventTxWithSession(ctx, q, origin, org, row, calendarID, payload)
+	case "following":
+		past, future, err := SplitSeries(ctx, row.Ical, scope.RecurrenceID, fields)
+		if err != nil {
+			return row, OccurrenceError(err)
+		}
+		if past == nil {
+			if future == nil {
+				return row, s.deleteEventTxWithSession(ctx, q, origin, org, row)
+			}
+			return s.replaceEventTxWithSession(ctx, q, origin, org, row, calendarID, *future)
+		}
+		if future == nil {
+			return s.replaceEventTxWithSession(ctx, q, origin, org, row, calendarID, *past)
+		}
+		if !origin.AllowsReadOnlyCalendar() {
+			if err := RequireWritableCalendarTx(ctx, q, row.WorkspaceID, calendarID); err != nil {
+				return row, err
+			}
+		}
+		newID, err := id.New(id.PrefixEvent)
+		if err != nil {
+			return row, err
+		}
+		next, err := Duplicate(future.Raw, newID)
+		if err != nil {
+			return row, FieldsError(err)
+		}
+		if _, err := s.replaceEventTxWithSession(ctx, q, origin, org, row, row.CalendarID, *past); err != nil {
+			return row, err
+		}
+		return s.insertEventTxWithSession(ctx, q, origin, org, row.WorkspaceID, calendarID, newID, "", next)
+	default:
+		if fields == nil {
+			return row, s.deleteEventTxWithSession(ctx, q, origin, org, row)
+		}
+		payload, err := Patch(row.Ical, *fields, scope.Scope == "series")
+		if err != nil {
+			return row, FieldsError(err)
+		}
+		return s.replaceEventTxWithSession(ctx, q, origin, org, row, calendarID, payload)
+	}
+}
+
+// AccountAddressTx returns the address of the provider account behind a synced
+// Calendar, or "" for a local Calendar.
+func AccountAddressTx(ctx context.Context, q *sqlcgen.Queries, workspaceID, calendarID string) (string, error) {
+	address, err := q.GetCalendarAccountAddress(ctx, sqlcgen.GetCalendarAccountAddressParams{
+		WorkspaceID: workspaceID,
+		CalendarID:  sql.NullString{String: calendarID, Valid: true},
+	})
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	return address, err
+}
+
+// EventParticipationTx returns the synced account's (or local email
+// invitation's) participation status for row, or "" when not invited.
+func EventParticipationTx(ctx context.Context, q *sqlcgen.Queries, row sqlcgen.CalendarEvent) (string, error) {
+	address, err := AccountAddressTx(ctx, q, row.WorkspaceID, row.CalendarID)
+	if err != nil {
+		return "", err
+	}
+	if address == "" {
+		// A local copy saved from an email invitation answers as the address it
+		// was invited as.
+		invited, err := q.GetCalendarEventInvitation(ctx, sqlcgen.GetCalendarEventInvitationParams{
+			WorkspaceID: row.WorkspaceID,
+			EventID:     row.ID,
+		})
+		if errors.Is(err, sql.ErrNoRows) {
+			return "", nil
+		}
+		if err != nil {
+			return "", err
+		}
+		address = invited.AttendeeAddress
+	}
+	return Participation(row.Ical, address), nil
+}
+
+// AnswerLocalInvitationTx records an attendee answer on a local event copy and
+// queues the iMIP REPLY to the organizer through InvitationMailer in the same
+// transaction.
+func (s *Service) AnswerLocalInvitationTx(ctx context.Context, q *sqlcgen.Queries, origin Origin, userID string, row sqlcgen.CalendarEvent, accountID, address, status, inReplyTo string, references []string) (sqlcgen.CalendarEvent, error) {
+	if err := origin.Validate(); err != nil {
+		return row, err
+	}
+	payload, err := Respond(row.Ical, address, status)
+	if errors.Is(err, ErrNotInvited) {
+		return row, httpx.NewProblem(409, "not_invited", "This address is not invited to the event.")
+	}
+	if err != nil {
+		return row, FieldsError(err)
+	}
+	result, err := s.ReplaceEventTx(ctx, q, origin, row, row.CalendarID, payload)
+	if err != nil {
+		return row, err
+	}
+	saved, err := SavedInvitation(result.Ical)
+	if err != nil {
+		return row, httpx.NewProblem(409, "not_invited", "This event has no organizer to answer.")
+	}
+	attendee, _ := saved.Attendee(address)
+	reply, err := BuildReply(saved, attendee, status, s.clock.Now())
+	if err != nil {
+		return row, FieldsError(err)
+	}
+	refs := references
+	if inReplyTo != "" && (len(refs) == 0 || refs[len(refs)-1] != inReplyTo) {
+		refs = append(append([]string{}, refs...), inReplyTo)
+	}
+	err = s.mailer.QueueInvitationReplyTx(ctx, q, InvitationReplyMessage{
+		WorkspaceID:    row.WorkspaceID,
+		UserID:         userID,
+		AccountID:      accountID,
+		To:             saved.Organizer,
+		Status:         status,
+		Summary:        result.Summary,
+		Calendar:       reply,
+		InReplyTo:      inReplyTo,
+		References:     refs,
+		IdempotencyKey: OutboxKeyPrefix + result.ID + ":" + CollectionETag(result.ID, result.Version),
+	})
+	if errors.Is(err, ErrMailUnavailable) {
+		return row, httpx.NewProblem(503, "service_unavailable", "Mail is unavailable.")
+	}
+	return result, err
+}
+
+func (s *Service) localInvitationAnswerTx(ctx context.Context, q *sqlcgen.Queries, userID string, origin Origin, row sqlcgen.CalendarEvent, status string) (sqlcgen.CalendarEvent, string, bool, error) {
+	invited, err := q.GetCalendarEventInvitation(ctx, sqlcgen.GetCalendarEventInvitationParams{
+		WorkspaceID: row.WorkspaceID,
+		EventID:     row.ID,
+	})
+	if errors.Is(err, sql.ErrNoRows) {
+		return row, "", false, nil
+	}
+	if err != nil {
+		return row, "", false, err
+	}
+	if Participation(row.Ical, invited.AttendeeAddress) == status {
+		return row, invited.AttendeeAddress, true, nil
+	}
+	if strings.TrimSpace(invited.AccountSmtpHost) == "" {
+		return row, "", true, httpx.NewProblem(422, "smtp_not_configured", "Set up sending for "+invited.AccountEmail+" in Mail settings to answer invitations.")
+	}
+	var refs []string
+	_ = json.Unmarshal([]byte(invited.ReferencesJson), &refs)
+	result, err := s.AnswerLocalInvitationTx(ctx, q, origin, userID, row, invited.MailAccountID, invited.AttendeeAddress, status, invited.MessageIDHeader, refs)
+	return result, invited.AttendeeAddress, true, err
+}

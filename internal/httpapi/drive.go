@@ -11,6 +11,7 @@ import (
 	"github.com/tumbleweedlabs/outpost/internal/authctx"
 	"github.com/tumbleweedlabs/outpost/internal/db/sqlcgen"
 	"github.com/tumbleweedlabs/outpost/internal/drive"
+	"github.com/tumbleweedlabs/outpost/internal/httpx"
 	"github.com/tumbleweedlabs/outpost/internal/logging"
 	"github.com/tumbleweedlabs/outpost/internal/pagination"
 )
@@ -135,7 +136,11 @@ func registerDriveMutations(api huma.API, deps Dependencies) {
 		if err != nil {
 			return nil, err
 		}
-		item, reused, err := svc.CreateFolderTx(ctx, creationQueries(ctx), principal.WorkspaceID, input.Body.ParentID, input.Body.Name, input.Body.ReuseExisting)
+		q, err := httpx.CreationTx(ctx, deps.Logger)
+		if err != nil {
+			return nil, err
+		}
+		item, reused, err := svc.CreateFolderTx(ctx, q, principal.WorkspaceID, input.Body.ParentID, input.Body.Name, input.Body.ReuseExisting)
 		if err != nil {
 			return nil, mapDriveError(ctx, deps, err)
 		}
@@ -149,21 +154,24 @@ func registerDriveMutations(api huma.API, deps Dependencies) {
 	rename := driveWriteOperation("renameDriveItem", http.MethodPatch, driveItemsPath+"/{id}", "Rename a Drive folder or file")
 	rename.Responses = driveMutationResponses[drive.RenameResult](api, http.StatusOK, "RenameResult")
 	huma.Register(api, rename, func(ctx context.Context, input *renameDriveItemInput) (*driveMutationOutput, error) {
-		req := drive.S3MutationRequest{Action: drive.S3Rename, ItemIDs: []string{input.ID}, Name: input.Body.Name}
-		return runDriveMutation(ctx, deps, req, http.StatusOK, func(svc *drive.Service, workspaceID string, updateLinks bool) (any, error) {
-			return svc.Rename(ctx, workspaceID, input.ID, input.Body.Name, updateLinks)
-		})
+		svc, principal, err := driveRequest(ctx, deps)
+		if err != nil {
+			return nil, err
+		}
+		outcome, err := svc.Rename(ctx, principal.WorkspaceID, input.ID, input.Body.Name)
+		return driveMutationResult(ctx, deps, outcome, err, http.StatusOK)
 	})
 
 	transfer := driveWriteOperation("transferDriveItems", http.MethodPost, driveItemsPath+"/transfer", "Move or copy Drive items in the authenticated Workspace")
 	transfer.Description = "Validates the selection and destination. S3 transfers return a durable job. If local storage interrupts publication, committed items are indexed before returning drive_partial_mutation."
 	transfer.Responses = driveMutationResponses[drive.TransferResult](api, http.StatusOK, "TransferResult")
 	huma.Register(api, transfer, func(ctx context.Context, input *transferDriveItemsInput) (*driveMutationOutput, error) {
-		action := drive.S3Action(input.Body.Operation)
-		req := drive.S3MutationRequest{Action: action, ItemIDs: input.Body.ItemIDs, DestinationID: input.Body.DestinationID}
-		return runDriveMutation(ctx, deps, req, http.StatusOK, func(svc *drive.Service, workspaceID string, updateLinks bool) (any, error) {
-			return svc.Transfer(ctx, workspaceID, input.Body.DestinationID, input.Body.ItemIDs, action == drive.S3Copy, updateLinks)
-		})
+		svc, principal, err := driveRequest(ctx, deps)
+		if err != nil {
+			return nil, err
+		}
+		outcome, err := svc.Transfer(ctx, principal.WorkspaceID, input.Body.DestinationID, input.Body.ItemIDs, input.Body.Operation == "copy")
+		return driveMutationResult(ctx, deps, outcome, err, http.StatusOK)
 	})
 
 	registerDriveJobs(api, deps)

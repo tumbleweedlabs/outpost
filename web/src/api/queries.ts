@@ -1,5 +1,6 @@
-import { queryOptions, type QueryClient } from '@tanstack/react-query';
+import { queryOptions, useQuery, type QueryClient } from '@tanstack/react-query';
 import { apiClient } from './client';
+import { requireData } from './result';
 
 export const profileQuery = queryOptions({
   queryKey: ['session', 'profile'],
@@ -31,6 +32,15 @@ export const preferencesQuery = (userID: string) => queryOptions({
     return data;
   },
 });
+
+export const capabilitiesQuery = (userID: string) => queryOptions({
+  queryKey: ['capabilities', userID],
+  queryFn: async ({ signal }) => requireData(await apiClient.GET('/api/v1/me/capabilities', { signal })),
+});
+
+export function useCapabilities(userID: string) {
+  return useQuery(capabilitiesQuery(userID));
+}
 
 export async function endSession(queryClient: QueryClient, signedOutUserID: string) {
   const authQuery = { queryKey: profileQuery.queryKey };

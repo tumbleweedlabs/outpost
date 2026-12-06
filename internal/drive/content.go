@@ -30,53 +30,33 @@ type LiveFileInfo struct {
 // regular file on the Storage Backend and returns its live metadata.
 func (s *Service) InspectLiveFile(ctx context.Context, workspaceID, itemID string) (LiveFileInfo, error) {
 	unlock := s.lockWorkspace(workspaceID)
-	if err := s.workspaceStatus(workspaceID); err != nil {
-		unlock()
-		return LiveFileInfo{}, err
-	}
-	target, isS3, err := s.resolveS3WorkspaceForRead(ctx, workspaceID)
+	row, backend, err := s.resolveBrowsableReadBackend(ctx, workspaceID, itemID, false)
 	if err != nil {
 		unlock()
 		return LiveFileInfo{}, err
 	}
-	if isS3 {
-		row, err := findBrowsableItem(ctx, s.store.Queries(), workspaceID, itemID, false)
-		unlock()
-		if err != nil {
-			return LiveFileInfo{}, err
-		}
-		if row.Kind != "file" {
-			return LiveFileInfo{}, ErrNotFound
-		}
-		_, meta, err := s.validateS3File(ctx, workspaceID, target, row)
-		if err != nil {
-			return LiveFileInfo{}, err
-		}
-		return LiveFileInfo{
-			Name: row.Name, Size: meta.Size, ModifiedAt: meta.LastModified, ETag: s3ContentETag(meta),
-		}, nil
-	}
-	defer unlock()
-	root, rows, err := s.resolveReadItems(ctx, workspaceID, []string{itemID})
-	if err != nil {
-		return LiveFileInfo{}, err
-	}
-	defer root.Close()
-	row := rows[0]
+	defer backend.Close()
 	if row.Kind != "file" {
+		unlock()
 		return LiveFileInfo{}, ErrNotFound
 	}
-	file, info, err := openIndexedFile(root, row)
+	if backend.Kind() == StorageBackendS3 {
+		unlock()
+	} else {
+		defer unlock()
+	}
+	entry, err := backend.Stat(ctx, row.RelPath, storageStatOptions{Kind: "file"})
+	if backend.Kind() == StorageBackendS3 {
+		s.reconcileS3ReadStat(ctx, workspaceID, row, entry, err)
+	}
 	if err != nil {
 		return LiveFileInfo{}, err
 	}
-	_ = file.Close()
-	version := selfWriteFingerprint(info)
 	return LiveFileInfo{
 		Name:       row.Name,
-		Size:       info.Size(),
-		ModifiedAt: info.ModTime().UTC(),
-		ETag:       contentETag(version),
+		Size:       entry.Size,
+		ModifiedAt: entry.ModifiedAt,
+		ETag:       entry.ContentETag,
 	}, nil
 }
 
@@ -108,51 +88,34 @@ func (s *Service) OpenBrowsableContent(ctx context.Context, workspaceID, itemID 
 
 func (s *Service) openBrowsableContent(ctx context.Context, workspaceID, itemID string, showHidden bool) (*Content, error) {
 	unlock := s.lockWorkspace(workspaceID)
-	if err := s.workspaceStatus(workspaceID); err != nil {
-		unlock()
-		return nil, err
-	}
-	target, isS3, err := s.resolveS3WorkspaceForRead(ctx, workspaceID)
+	row, backend, err := s.resolveBrowsableReadBackend(ctx, workspaceID, itemID, showHidden)
 	if err != nil {
 		unlock()
 		return nil, err
 	}
-	if isS3 {
-		row, err := findBrowsableItem(ctx, s.store.Queries(), workspaceID, itemID, showHidden)
-		unlock()
-		if err != nil {
-			return nil, err
-		}
-		return s.openS3Content(ctx, workspaceID, target, row)
-	}
-	defer unlock()
-	root, row, err := s.resolveBrowsableReadItem(ctx, workspaceID, itemID, showHidden)
-	if err != nil {
-		return nil, err
-	}
-	defer root.Close()
-	return openLocalContent(root, row)
-}
-
-func openLocalContent(root *os.Root, row sqlcgen.DriveItem) (*Content, error) {
+	defer backend.Close()
 	if row.Kind != "file" {
+		unlock()
 		return nil, ErrNotFound
 	}
-	file, info, err := openIndexedFile(root, row)
+	if backend.Kind() == StorageBackendS3 {
+		unlock()
+	} else {
+		defer unlock()
+	}
+	res, err := backend.OpenRead(ctx, row.RelPath, storageReadOptions{
+		ItemID:       row.ID,
+		Name:         row.Name,
+		LocalVersion: row.LocalVersion,
+		ContentHash:  row.ContentHash,
+	})
+	if backend.Kind() == StorageBackendS3 {
+		s.reconcileS3ReadContent(ctx, workspaceID, row, res.Content, err)
+	}
 	if err != nil {
 		return nil, err
 	}
-	version := selfWriteFingerprint(info)
-	var hash string
-	if row.LocalVersion == version {
-		hash = row.ContentHash
-	}
-	return &Content{
-		ID: row.ID, Name: row.Name, Path: row.RelPath, Size: info.Size(),
-		ModifiedAt: info.ModTime().UTC(), ETag: contentETag(version),
-		contentHash: hash,
-		Reader:      &contentReader{section: io.NewSectionReader(file, 0, info.Size()), file: file, version: version},
-	}, nil
+	return res.Content, nil
 }
 
 type contentReader struct {
@@ -205,9 +168,9 @@ func contentETag(version string) string {
 	return fmt.Sprintf(`"%x"`, sha256.Sum256([]byte(version)))
 }
 
-// resolveReadItems pairs the index rows with their current storage binding.
-// Callers hold the mutation lock and release it before reading any file bytes.
-func (s *Service) resolveReadItems(ctx context.Context, workspaceID string, ids []string) (*os.Root, []sqlcgen.DriveItem, error) {
+// resolveReadSelection pairs the index rows with their current Storage Backend.
+// Callers hold the mutation lock and release it before streaming file bytes.
+func (s *Service) resolveReadSelection(ctx context.Context, workspaceID string, ids []string) (storageBackend, []sqlcgen.DriveItem, error) {
 	if err := s.workspaceStatus(workspaceID); err != nil {
 		return nil, nil, err
 	}
@@ -220,27 +183,21 @@ func (s *Service) resolveReadItems(ctx context.Context, workspaceID string, ids 
 		}
 		rows = append(rows, row)
 	}
-	root, err := s.openWorkspaceStorage(ctx, q, workspaceID)
-	if errors.Is(err, fs.ErrNotExist) || errors.Is(err, ErrUnsafePath) {
-		err = ErrUnavailable
-	}
-	return root, rows, err
+	backend, err := s.openReadBackend(ctx, q, workspaceID)
+	return backend, rows, err
 }
 
-func (s *Service) resolveBrowsableReadItem(ctx context.Context, workspaceID, itemID string, showHidden bool) (*os.Root, sqlcgen.DriveItem, error) {
+func (s *Service) resolveBrowsableReadBackend(ctx context.Context, workspaceID, itemID string, showHidden bool) (sqlcgen.DriveItem, storageBackend, error) {
 	if err := s.workspaceStatus(workspaceID); err != nil {
-		return nil, sqlcgen.DriveItem{}, err
+		return sqlcgen.DriveItem{}, nil, err
 	}
 	q := s.store.Queries()
 	row, err := findBrowsableItem(ctx, q, workspaceID, itemID, showHidden)
 	if err != nil {
-		return nil, sqlcgen.DriveItem{}, err
+		return sqlcgen.DriveItem{}, nil, err
 	}
-	root, err := s.openWorkspaceStorage(ctx, q, workspaceID)
-	if errors.Is(err, fs.ErrNotExist) || errors.Is(err, ErrUnsafePath) {
-		err = ErrUnavailable
-	}
-	return root, row, err
+	backend, err := s.openReadBackend(ctx, q, workspaceID)
+	return row, backend, err
 }
 
 func openIndexedParent(root *os.Root, row sqlcgen.DriveItem) (*os.Root, error) {

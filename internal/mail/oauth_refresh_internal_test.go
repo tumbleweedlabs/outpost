@@ -22,6 +22,7 @@ import (
 	"github.com/tumbleweedlabs/outpost/internal/jobs"
 	"github.com/tumbleweedlabs/outpost/internal/mail/fakemail"
 	"github.com/tumbleweedlabs/outpost/internal/outbound"
+	"github.com/tumbleweedlabs/outpost/internal/provideroauth"
 )
 
 // rotatingTokenEndpoint is a fake Microsoft token endpoint: every refresh
@@ -260,6 +261,190 @@ func TestOAuthConcurrentSignInsRefreshOnce(t *testing.T) {
 	}
 	if after := idleKeyFor(t, store, accountID); after != idleBefore {
 		t.Fatal("the token refresh would restart the account's IDLE connection")
+	}
+}
+
+// TestOAuthTwoSimultaneousRefreshesSingleUpstreamRequest pins Mail's keyed
+// per-account refresh lock in provideroauth: two goroutines simultaneously
+// requesting an access token for the same expired Mail Account trigger exactly
+// one upstream refresh request against a rotating token endpoint.
+func TestOAuthTwoSimultaneousRefreshesSingleUpstreamRequest(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+
+	fake, err := fakemail.Start(fakemail.Options{
+		Hostnames:       []string{"imap.example.test"},
+		OAuthMechanisms: []string{fakemail.MechXOAuth2},
+	})
+	if err != nil {
+		t.Fatalf("fakemail.Start: %v", err)
+	}
+	t.Cleanup(func() { _ = fake.Close() })
+	box, err := fake.AddAccount("alice@example.test", "never-sent-password")
+	if err != nil {
+		t.Fatalf("AddAccount: %v", err)
+	}
+	box.SetAccessToken("access-1")
+	endpoint := &rotatingTokenEndpoint{box: box, refresh: "refresh-1"}
+	tokenServer := httptest.NewServer(endpoint)
+	t.Cleanup(tokenServer.Close)
+
+	const tokenIP = "93.184.216.35"
+	network := outbound.Network{
+		LookupIP: func(_ context.Context, _, host string) ([]netip.Addr, error) {
+			if strings.EqualFold(strings.TrimSuffix(host, "."), "oauth.example.test") {
+				return []netip.Addr{netip.MustParseAddr(tokenIP)}, nil
+			}
+			return nil, fmt.Errorf("unexpected lookup %q", host)
+		},
+		Dial: func(ctx context.Context, network, address string) (net.Conn, error) {
+			if host, _, err := net.SplitHostPort(address); err == nil && host == tokenIP {
+				return (&net.Dialer{}).DialContext(ctx, network, tokenServer.Listener.Addr().String())
+			}
+			return nil, fmt.Errorf("unexpected dial %q", address)
+		},
+	}
+
+	dir := t.TempDir()
+	store, err := db.Open(ctx, db.OpenOptions{DataDir: dir})
+	if err != nil {
+		t.Fatalf("db.Open: %v", err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	if err := store.Migrate(ctx); err != nil {
+		t.Fatalf("store.Migrate: %v", err)
+	}
+	ring, err := crypto.LoadKeyRing("", "", dir)
+	if err != nil {
+		t.Fatalf("LoadKeyRing: %v", err)
+	}
+	clk := clock.NewFake(time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC))
+	crypt, err := crypto.NewService(store, ring, clk)
+	if err != nil {
+		t.Fatalf("crypto.NewService: %v", err)
+	}
+	t.Cleanup(crypt.Close)
+
+	oauthSvc, err := provideroauth.NewService(provideroauth.Options{
+		Store:           store,
+		Crypto:          crypt,
+		Clock:           clk,
+		ProviderNetwork: network,
+	})
+	if err != nil {
+		t.Fatalf("provideroauth.NewService: %v", err)
+	}
+	svc, err := NewService(Options{
+		Store:           store,
+		Crypto:          crypt,
+		Clock:           clk,
+		ProviderOAuth:   oauthSvc,
+		ProviderNetwork: network,
+	})
+	if err != nil {
+		t.Fatalf("NewService: %v", err)
+	}
+	t.Cleanup(func() { _ = svc.Close() })
+
+	userID := id.MustNew(id.PrefixUser)
+	workspaceID := "wks_" + strings.TrimPrefix(userID, "usr_")
+	accountID := id.MustNew(id.PrefixMailAccount)
+	appID := id.MustNew(id.PrefixOAuthApp)
+	now := db.FormatTime(clk.Now())
+	err = store.WriteTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
+		if _, err := q.InsertUser(ctx, sqlcgen.InsertUserParams{
+			ID: userID, Email: "alice@example.test", Username: "alice", DisplayName: "Alice",
+			StorageSlug: "alice", Status: "active", CreatedAt: now, UpdatedAt: now,
+		}); err != nil {
+			return err
+		}
+		if _, err := q.InsertWorkspace(ctx, sqlcgen.InsertWorkspaceParams{ID: workspaceID, UserID: userID, CreatedAt: now}); err != nil {
+			return err
+		}
+		if err := crypt.EnsureUserDEKTx(ctx, q, userID); err != nil {
+			return err
+		}
+		_, err := q.CreateSyncOAuthApplication(ctx, sqlcgen.CreateSyncOAuthApplicationParams{
+			ID: appID, Provider: OAuthProviderMicrosoft365, Name: "Microsoft 365",
+			AuthorizationUrl: "https://oauth.example.test/authorize", TokenUrl: "http://oauth.example.test/token",
+			ClientID: "outpost-client", Scopes: strings.Join(oauthMailScopes["microsoft365"], " "),
+		})
+		return err
+	})
+	if err != nil {
+		t.Fatalf("seed user and OAuth application: %v", err)
+	}
+	cipher, err := svc.SealAccountCredentials(ctx, userID, accountID, AccountCredentials{OAuth: &OAuthToken{
+		AccessToken: "access-1", RefreshToken: "refresh-1", TokenType: "Bearer", Expiry: clk.Now().Add(time.Hour),
+	}})
+	if err != nil {
+		t.Fatalf("SealAccountCredentials: %v", err)
+	}
+	err = store.WriteTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
+		if _, err := q.CreateMailAccount(ctx, sqlcgen.CreateMailAccountParams{
+			ID: accountID, WorkspaceID: workspaceID, Name: "Work", Email: "alice@example.test", Color: "blue",
+			Provider: "microsoft365", Protocol: "imap", AuthKind: authKindOAuth,
+			ImapHost: "imap.example.test", ImapPort: 993, ImapSecurity: SecurityTLS, ImapUsername: "alice@example.test",
+			SmtpHost: "imap.example.test", SmtpPort: 465, SmtpSecurity: SecurityTLS, SmtpUsername: "alice@example.test",
+			CredentialCipher: cipher, State: "ready", CreatedAt: now, UpdatedAt: now,
+		}); err != nil {
+			return err
+		}
+		return q.SetMailAccountOAuthApplication(ctx, sqlcgen.SetMailAccountOAuthApplicationParams{
+			OauthApplicationID: sql.NullString{String: appID, Valid: true}, WorkspaceID: workspaceID, ID: accountID,
+		})
+	})
+	if err != nil {
+		t.Fatalf("seed OAuth Mail Account: %v", err)
+	}
+
+	credsA, err := svc.AccountCredentials(ctx, workspaceID, userID, accountID)
+	if err != nil {
+		t.Fatalf("AccountCredentials A: %v", err)
+	}
+	credsB, err := svc.AccountCredentials(ctx, workspaceID, userID, accountID)
+	if err != nil {
+		t.Fatalf("AccountCredentials B: %v", err)
+	}
+	clk.Advance(time.Hour)
+
+	var ready sync.WaitGroup
+	ready.Add(2)
+	start := make(chan struct{})
+	tokens := make([]string, 2)
+	errs := make([]error, 2)
+	var wg sync.WaitGroup
+	for i, c := range []*AccountCredentials{&credsA, &credsB} {
+		wg.Go(func() {
+			ready.Done()
+			<-start
+			tokens[i], errs[i] = svc.oauthAccessToken(ctx, c, "")
+		})
+	}
+	ready.Wait()
+	close(start)
+	wg.Wait()
+
+	for i := range 2 {
+		if errs[i] != nil {
+			t.Fatalf("goroutine %d oauthAccessToken failed: %v", i, errs[i])
+		}
+		if tokens[i] != "access-2" {
+			t.Fatalf("goroutine %d token = %q, want access-2", i, tokens[i])
+		}
+	}
+	endpoint.mu.Lock()
+	refreshes := endpoint.refreshes
+	endpoint.mu.Unlock()
+	if refreshes != 1 {
+		t.Fatalf("upstream token refresh requests = %d, want 1", refreshes)
+	}
+	saved, err := svc.AccountCredentials(ctx, workspaceID, userID, accountID)
+	if err != nil {
+		t.Fatalf("AccountCredentials after refresh: %v", err)
+	}
+	if saved.OAuth.AccessToken != "access-2" || saved.OAuth.RefreshToken != "refresh-2" {
+		t.Fatalf("saved credentials = %+v, want access-2 / refresh-2", saved.OAuth)
 	}
 }
 

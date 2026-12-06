@@ -7,7 +7,6 @@ import (
 	"errors"
 	"io"
 	"io/fs"
-	"os"
 	"strings"
 	"time"
 
@@ -41,9 +40,7 @@ type Archive struct {
 }
 
 type readStorage struct {
-	root     *os.Root
-	s3       *s3Client
-	s3Target s3WorkspaceTarget
+	backend storageBackend
 }
 
 type archiveEntry struct {
@@ -61,38 +58,12 @@ func (s *Service) PrepareArchive(ctx context.Context, workspaceID string, ids []
 	}
 	s.TouchWorkspace(workspaceID)
 	unlock := s.lockWorkspace(workspaceID)
-	var archive *Archive
-	var rows []sqlcgen.DriveItem
-	target, isS3, err := s.resolveS3WorkspaceForRead(ctx, workspaceID)
-	if err == nil && isS3 {
-		if statusErr := s.workspaceStatus(workspaceID); statusErr != nil {
-			err = statusErr
-		} else {
-			q := s.store.Queries()
-			rows = make([]sqlcgen.DriveItem, 0, len(ids))
-			for _, itemID := range ids {
-				row, ferr := findVisibleItem(ctx, q, workspaceID, itemID)
-				if ferr != nil {
-					err = ferr
-					break
-				}
-				rows = append(rows, row)
-			}
-			if err == nil {
-				archive = &Archive{readStorage: &readStorage{s3: s.newS3Client(target.cfg), s3Target: target}}
-			}
-		}
-	} else if err == nil {
-		var root *os.Root
-		root, rows, err = s.resolveReadItems(ctx, workspaceID, ids)
-		if err == nil {
-			archive = &Archive{readStorage: &readStorage{root: root}}
-		}
-	}
+	backend, rows, err := s.resolveReadSelection(ctx, workspaceID, ids)
 	unlock()
 	if err != nil {
 		return nil, err
 	}
+	archive := &Archive{readStorage: &readStorage{backend: backend}}
 	if err := s.planArchive(ctx, workspaceID, archive, rows, cfg, false, folderContents); err != nil {
 		archive.Close()
 		return nil, err
@@ -270,23 +241,20 @@ func (p *archivePlan) add(ctx context.Context, q *sqlcgen.Queries, row sqlcgen.D
 
 func (p *archivePlan) inspect(ctx context.Context, row sqlcgen.DriveItem) (archiveEntry, error) {
 	entry := archiveEntry{row: row}
-	if p.archive.s3 != nil {
-		if p.shared && row.Kind == "folder" {
-			modified, err := p.archive.inspectSharedFolder(ctx, row)
-			entry.modified = modified
-			return entry, err
-		}
-		meta, err := p.archive.inspectS3(ctx, row)
-		entry.version, entry.rawETag, entry.modified, entry.size = meta.version, meta.rawETag, meta.modified, meta.size
-		return entry, err
+	opts := storageStatOptions{
+		Kind:                 row.Kind,
+		VerifyFolderPresence: p.shared,
 	}
-	info, err := p.archive.inspect(row)
+	if p.shared {
+		opts.FallbackModifiedNs = row.ModifiedNs
+	}
+	info, err := p.archive.backend.Stat(ctx, row.RelPath, opts)
 	if err != nil {
 		return entry, err
 	}
-	entry.version, entry.modified = selfWriteFingerprint(info), info.ModTime()
+	entry.version, entry.rawETag, entry.modified = info.Version, info.RawETag, info.ModifiedAt
 	if row.Kind == "file" {
-		entry.size = info.Size()
+		entry.size = info.Size
 	}
 	return entry, nil
 }
@@ -320,25 +288,9 @@ func (p *archivePlan) addChildren(ctx context.Context, q *sqlcgen.Queries, paren
 	}
 }
 
-func (a *readStorage) inspect(row sqlcgen.DriveItem) (fs.FileInfo, error) {
-	if row.Kind == "file" {
-		file, info, err := openIndexedFile(a.root, row)
-		if err == nil {
-			file.Close()
-		}
-		return info, err
-	}
-	parent, err := openIndexedParent(a.root, row)
-	if err != nil {
-		return nil, err
-	}
-	defer parent.Close()
-	return liveItem(parent, row)
-}
-
 func (a *readStorage) Close() error {
-	if a.root != nil {
-		return a.root.Close()
+	if a.backend != nil {
+		return a.backend.Close()
 	}
 	return nil
 }
@@ -369,19 +321,15 @@ func (a *Archive) WriteAuthorized(ctx context.Context, dst io.Writer, authorize 
 		}
 		header := &zip.FileHeader{Name: entry.name, Modified: entry.modified.UTC(), Method: zip.Deflate}
 		if entry.row.Kind == "folder" {
-			if a.s3 == nil {
-				info, err := a.inspect(entry.row)
-				if err != nil || selfWriteFingerprint(info) != entry.version {
+			if entry.version != "" {
+				info, err := a.backend.Stat(ctx, entry.row.RelPath, storageStatOptions{Kind: "folder"})
+				if err != nil || info.Version != entry.version {
 					return errors.Join(ErrContentChanged, err)
 				}
 			}
 			header.Name += "/"
 			header.SetMode(fs.ModeDir | 0o755)
 			if _, err := writer.CreateHeader(header); err != nil {
-				return err
-			}
-		} else if a.s3 != nil {
-			if err := a.writeS3File(ctx, writer, header, entry); err != nil {
 				return err
 			}
 		} else if err := a.writeFile(ctx, writer, header, entry); err != nil {
@@ -392,25 +340,31 @@ func (a *Archive) WriteAuthorized(ctx context.Context, dst io.Writer, authorize 
 }
 
 func (a *Archive) writeFile(ctx context.Context, writer *zip.Writer, header *zip.FileHeader, entry archiveEntry) error {
-	file, info, err := openIndexedFile(a.root, entry.row)
+	res, err := a.backend.OpenRead(ctx, entry.row.RelPath, storageReadOptions{
+		ItemID:            entry.row.ID,
+		Name:              entry.row.Name,
+		ExpectedVersion:   entry.version,
+		ExpectedRawETag:   entry.rawETag,
+		ExpectedSize:      entry.size,
+		CheckExpectedSize: true,
+		Immediate:         true,
+	})
 	if err != nil {
 		return err
 	}
-	defer file.Close()
-	if selfWriteFingerprint(info) != entry.version {
-		return ErrContentChanged
-	}
+	defer res.Content.Reader.Close()
 	header.SetMode(0o644)
 	out, err := writer.CreateHeader(header)
 	if err != nil {
 		return err
 	}
-	if _, err := io.CopyN(out, cancelableCopy{ctx: ctx, input: file}, entry.size); err != nil {
+	if _, err := io.CopyN(out, cancelableCopy{ctx: ctx, input: res.Content.Reader}, entry.size); err != nil {
 		return err
 	}
-	after, err := file.Stat()
-	if err != nil || selfWriteFingerprint(after) != entry.version {
-		return errors.Join(ErrContentChanged, err)
+	if checked, ok := res.Content.Reader.(versionCheckedReader); ok {
+		if err := checked.checkVersion(); err != nil {
+			return err
+		}
 	}
 	return nil
 }

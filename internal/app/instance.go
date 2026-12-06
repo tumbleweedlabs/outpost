@@ -19,10 +19,14 @@ import (
 	"github.com/tumbleweedlabs/outpost/internal/auth"
 	"github.com/tumbleweedlabs/outpost/internal/authctx"
 	"github.com/tumbleweedlabs/outpost/internal/backup"
+	"github.com/tumbleweedlabs/outpost/internal/calendar"
 	"github.com/tumbleweedlabs/outpost/internal/clock"
 	"github.com/tumbleweedlabs/outpost/internal/config"
+	"github.com/tumbleweedlabs/outpost/internal/contacts"
 	"github.com/tumbleweedlabs/outpost/internal/crypto"
+	"github.com/tumbleweedlabs/outpost/internal/dav"
 	"github.com/tumbleweedlabs/outpost/internal/db"
+	"github.com/tumbleweedlabs/outpost/internal/db/sqlcgen"
 	"github.com/tumbleweedlabs/outpost/internal/drive"
 	"github.com/tumbleweedlabs/outpost/internal/httpapi"
 	"github.com/tumbleweedlabs/outpost/internal/jobs"
@@ -30,10 +34,13 @@ import (
 	"github.com/tumbleweedlabs/outpost/internal/mail"
 	"github.com/tumbleweedlabs/outpost/internal/mailer"
 	"github.com/tumbleweedlabs/outpost/internal/outbound"
+	"github.com/tumbleweedlabs/outpost/internal/provideroauth"
 	"github.com/tumbleweedlabs/outpost/internal/search"
+	"github.com/tumbleweedlabs/outpost/internal/settings"
 	"github.com/tumbleweedlabs/outpost/internal/shares"
 	"github.com/tumbleweedlabs/outpost/internal/sse"
 	wsync "github.com/tumbleweedlabs/outpost/internal/sync"
+	"github.com/tumbleweedlabs/outpost/internal/syncconn"
 	"github.com/tumbleweedlabs/outpost/internal/system"
 )
 
@@ -121,7 +128,13 @@ type Instance struct {
 	store                  *db.Store
 	cryptoSvc              *crypto.Service
 	authSvc                *auth.Service
+	settingsSvc            *settings.Service
+	providerOAuthSvc       *provideroauth.Service
 	driveSvc               *drive.Service
+	calendarSvc            *calendar.Service
+	contactsSvc            *contacts.Service
+	davHandler             *dav.Handler
+	syncConnSvc            *syncconn.Service
 	mailSvc                *mail.Service
 	sharesSvc              *shares.Service
 	syncSvc                *wsync.Service
@@ -204,7 +217,13 @@ func New(opts Options) (*Instance, error) {
 		IsInitialized:   inst.IsInitialized,
 		Authenticator:   inst.Authenticator,
 		Auth:            inst.Auth,
+		Settings:        inst.Settings,
+		ProviderOAuth:   inst.ProviderOAuth,
 		Drive:           inst.Drive,
+		Calendar:        inst.Calendar,
+		Contacts:        inst.Contacts,
+		DAV:             inst.DAV,
+		SyncConn:        inst.SyncConn,
 		Mail:            inst.Mail,
 		Shares:          inst.Shares,
 		Store:           inst.DB,
@@ -383,7 +402,7 @@ func (i *Instance) Start(ctx context.Context) error {
 	i.adminStream = adminStream
 	i.mu.Unlock()
 	i.logTail.SetOnEntry(adminStream.PublishLog)
-	syncSvc.SetOnChange(sseHub.PublishChange)
+	syncSvc.Subscribe(sseHub.PublishChange)
 	driveSvc.SetOnPreviewReady(sseHub.PublishPreviewReady)
 	driveSvc.SetHasActiveSession(func(workspaceID string) bool {
 		return sseHub.WorkspaceConnections(workspaceID) > 0
@@ -407,6 +426,35 @@ func (i *Instance) Start(ctx context.Context) error {
 		Logger:          logging.WithSubsystem(i.logger, "mailer"),
 		ProviderNetwork: i.opts.ProviderNetwork,
 	})
+	settingsSvc, err := settings.NewService(settings.Options{
+		Store:       store,
+		Crypto:      cryptoSvc,
+		Drive:       driveSvc,
+		Clock:       i.clock,
+		Config:      i.Config,
+		ApplyConfig: i.applyConfig,
+		Logger:      logging.WithSubsystem(i.logger, "settings"),
+		AuthorizeMutation: func(ctx context.Context, q *sqlcgen.Queries, p *authctx.Principal, admin, stepUp bool) error {
+			svc := i.Auth()
+			if svc == nil {
+				return authctx.ErrUnauthenticated
+			}
+			return svc.AuthorizeMutation(ctx, q, p, admin, stepUp)
+		},
+		OnWorkspaceChange: syncSvc.NotifyChange,
+		Mailer:            mailerSvc,
+	})
+	if err != nil {
+		_ = i.Close()
+		return fmt.Errorf("app: init settings service: %w", err)
+	}
+	driveSvc.SetNoteAutoUpdateLinks(func(ctx context.Context, workspaceID string) (bool, error) {
+		prefs, err := settingsSvc.Preferences(ctx, workspaceID)
+		if err != nil {
+			return false, err
+		}
+		return prefs.NotesAutoUpdateLinks, nil
+	})
 	authSvc, err := auth.NewService(auth.Options{
 		Store:          store,
 		Crypto:         cryptoSvc,
@@ -416,6 +464,7 @@ func (i *Instance) Start(ctx context.Context) error {
 		Config:         i.Config,
 		ReloadConfig:   i.ReloadConfig,
 		ApplyConfig:    i.applyConfig,
+		SettingsLock:   settingsSvc,
 		OIDCHTTPClient: i.oidcHTTPClient,
 		Logger:         logging.WithSubsystem(i.logger, "auth"),
 		Argon2Params: auth.Argon2Params{
@@ -439,12 +488,33 @@ func (i *Instance) Start(ctx context.Context) error {
 		},
 		OnAdminRevoked:    adminStream.DisconnectWorkspace,
 		OnWorkspaceChange: syncSvc.NotifyChange,
-		Mailer:            mailerSvc,
 	})
 	if err != nil {
 		_ = i.Close()
 		return fmt.Errorf("app: init auth service: %w", err)
 	}
+	providerOAuthSvc, err := provideroauth.NewService(provideroauth.Options{
+		Store:           store,
+		Crypto:          cryptoSvc,
+		Clock:           i.clock,
+		Config:          i.Config,
+		Logger:          logging.WithSubsystem(i.logger, "provideroauth"),
+		ProviderNetwork: i.opts.ProviderNetwork,
+		AuthorizeMutation: func(ctx context.Context, q *sqlcgen.Queries, p *authctx.Principal, admin, stepUp bool) error {
+			svc := i.Auth()
+			if svc == nil {
+				return authctx.ErrUnauthenticated
+			}
+			return svc.AuthorizeMutation(ctx, q, p, admin, stepUp)
+		},
+	})
+	if err != nil {
+		_ = i.Close()
+		return fmt.Errorf("app: init provider oauth service: %w", err)
+	}
+	i.mu.Lock()
+	i.providerOAuthSvc = providerOAuthSvc
+	i.mu.Unlock()
 
 	jobsMgr, err := jobs.NewManager(jobs.Options{
 		Store:         store,
@@ -482,31 +552,13 @@ func (i *Instance) Start(ctx context.Context) error {
 		_ = i.Close()
 		return fmt.Errorf("app: register backup jobs: %w", err)
 	}
-	if err := authSvc.RegisterStorageWarningJobs(jobsMgr); err != nil {
+	if err := settingsSvc.RegisterStorageWarningJobs(jobsMgr); err != nil {
 		_ = i.Close()
 		return fmt.Errorf("app: register storage warning jobs: %w", err)
 	}
-	syncSvc.SetOnChange(func(ch wsync.Change) {
-		sseHub.PublishChange(ch)
-		authSvc.OnWorkspaceChange(ch)
-	})
-	if err := httpapi.RegisterContactImportJob(jobsMgr, store, httpapi.Dependencies{
-		Clock: i.clock,
-		Sync:  func() *wsync.Service { return syncSvc },
-		// Updates in a synced Address Book queue provider uploads.
-		Jobs: i.Jobs,
-	}); err != nil {
-		_ = i.Close()
-		return fmt.Errorf("app: register Contact import job: %w", err)
-	}
-	// Jobs lets a sync run queue the next one for a change saved meanwhile.
-	if err := httpapi.RegisterCalendarSubscriptionJobs(jobsMgr, httpapi.Dependencies{
-		Store: i.DB, Clock: i.clock, Crypto: i.Crypto, SSE: i.SSE, ProviderNetwork: i.opts.ProviderNetwork, Config: i.Config,
-		Jobs: i.Jobs, SystemCounters: i.systemCounters,
-	}); err != nil {
-		_ = i.Close()
-		return fmt.Errorf("app: register Calendar subscription jobs: %w", err)
-	}
+	// Subscribed after sseHub.PublishChange so SSE fan-out always runs before
+	// storage quota warning checks.
+	syncSvc.Subscribe(settingsSvc.OnWorkspaceChange)
 	if err := driveSvc.RegisterS3Jobs(jobsMgr); err != nil {
 		_ = i.Close()
 		return fmt.Errorf("app: register S3 Drive jobs: %w", err)
@@ -576,6 +628,7 @@ func (i *Instance) Start(ctx context.Context) error {
 		SSE:                sseHub,
 		Drive:              driveSvc,
 		Shares:             sharesSvc,
+		ProviderOAuth:      providerOAuthSvc,
 		ProviderNetwork:    i.opts.ProviderNetwork,
 		RemoteImageTimeout: i.opts.MailRemoteImageTimeout,
 		OnSyncActivity: func(items, errs int64) {
@@ -594,6 +647,147 @@ func (i *Instance) Start(ctx context.Context) error {
 		_ = i.Close()
 		return fmt.Errorf("app: register mail jobs: %w", err)
 	}
+	syncConnOutbox := &syncConnOutboxAdapter{}
+	calendarSvc, err := calendar.NewService(calendar.Options{
+		Store:  store,
+		Crypto: cryptoSvc,
+		Jobs:   jobsMgr,
+		Clock:  i.clock,
+		Logger: logging.WithSubsystem(i.logger, "calendar"),
+		AuthorizeMutation: func(ctx context.Context, q *sqlcgen.Queries, p *authctx.Principal, admin, stepUp bool) error {
+			svc := i.Auth()
+			if svc == nil {
+				return authctx.ErrUnauthenticated
+			}
+			return svc.AuthorizeMutation(ctx, q, p, admin, stepUp)
+		},
+		ProviderOutbox:    syncConnOutbox,
+		InvitationMailer:  mailInvitationAdapter{mailFn: i.Mail},
+		FeedFetcher:       providerFeedFetcher{},
+		ProviderNetwork:   i.opts.ProviderNetwork,
+		OnWorkspaceChange: syncSvc.NotifyChange,
+		OnSyncStatus: func(workspaceID, connectionID, state, detail string) {
+			sseHub.PublishSyncStatus(workspaceID, sse.SyncStatusEvent{
+				Pillar:       "calendar",
+				ConnectionID: connectionID,
+				State:        state,
+				Detail:       detail,
+			})
+		},
+		OnSyncActivity: func(items, errs int64) {
+			if errs > 0 {
+				i.systemCounters.AddSyncErrors(errs)
+			}
+			if items > 0 {
+				i.systemCounters.AddSyncItems(system.SyncPillarCalendar, items)
+			}
+		},
+	})
+	if err != nil {
+		_ = i.Close()
+		return fmt.Errorf("app: init calendar service: %w", err)
+	}
+	i.mu.Lock()
+	i.calendarSvc = calendarSvc
+	i.mu.Unlock()
+	if err := calendarSvc.RegisterJobs(jobsMgr); err != nil {
+		_ = i.Close()
+		return fmt.Errorf("app: register Calendar jobs: %w", err)
+	}
+	contactsSvc, err := contacts.NewService(contacts.Options{
+		Store:  store,
+		Jobs:   contactsJobQueueAdapter{mgr: jobsMgr},
+		Clock:  i.clock,
+		Logger: logging.WithSubsystem(i.logger, "contacts"),
+		AuthorizeMutation: func(ctx context.Context, q *sqlcgen.Queries, p *authctx.Principal, admin, stepUp bool) error {
+			svc := i.Auth()
+			if svc == nil {
+				return authctx.ErrUnauthenticated
+			}
+			return svc.AuthorizeMutation(ctx, q, p, admin, stepUp)
+		},
+		ProviderOutbox:    syncConnOutbox,
+		OnWorkspaceChange: syncSvc.NotifyChange,
+	})
+	if err != nil {
+		_ = i.Close()
+		return fmt.Errorf("app: init contacts service: %w", err)
+	}
+	i.mu.Lock()
+	i.contactsSvc = contactsSvc
+	i.mu.Unlock()
+	if err := contactsSvc.RegisterJobs(); err != nil {
+		_ = i.Close()
+		return fmt.Errorf("app: register Contacts jobs: %w", err)
+	}
+	syncConnSvc, err := syncconn.NewService(syncconn.Options{
+		Store:         store,
+		Crypto:        cryptoSvc,
+		Jobs:          jobsMgr,
+		ProviderOAuth: providerOAuthSvc,
+		Calendar:      calendarSvc,
+		Contacts:      contactsSvc,
+		Config:        i.Config,
+		Clock:         i.clock,
+		Logger:        logging.WithSubsystem(i.logger, "syncconn"),
+		AuthorizeMutation: func(ctx context.Context, q *sqlcgen.Queries, p *authctx.Principal, admin, stepUp bool) error {
+			svc := i.Auth()
+			if svc == nil {
+				return authctx.ErrUnauthenticated
+			}
+			return svc.AuthorizeMutation(ctx, q, p, admin, stepUp)
+		},
+		ProviderNetwork: i.opts.ProviderNetwork,
+		OnSyncStatus: func(workspaceID, connectionID, state, detail string) {
+			for _, pillar := range []string{"calendar", "contacts"} {
+				sseHub.PublishSyncStatus(workspaceID, sse.SyncStatusEvent{
+					Pillar:       pillar,
+					ConnectionID: connectionID,
+					State:        state,
+					Detail:       detail,
+				})
+			}
+		},
+		OnSyncActivity: func(calendarItems, contactItems, errs int64) {
+			if calendarItems > 0 {
+				i.systemCounters.AddSyncItems(system.SyncPillarCalendar, calendarItems)
+			}
+			if contactItems > 0 {
+				i.systemCounters.AddSyncItems(system.SyncPillarContacts, contactItems)
+			}
+			if errs > 0 {
+				i.systemCounters.AddSyncErrors(errs)
+			}
+		},
+		WorkspaceConnected: sseHub.WorkspaceConnected,
+	})
+	if err != nil {
+		_ = i.Close()
+		return fmt.Errorf("app: init sync connections service: %w", err)
+	}
+	syncConnOutbox.bind(syncConnSvc)
+	i.mu.Lock()
+	i.syncConnSvc = syncConnSvc
+	i.mu.Unlock()
+	syncConnSvc.RegisterOAuthCompleter()
+	if err := syncConnSvc.RegisterJobs(jobsMgr); err != nil {
+		_ = i.Close()
+		return fmt.Errorf("app: register Sync Connections jobs: %w", err)
+	}
+	davHandler, err := dav.NewHandler(dav.Options{
+		Store:    store,
+		Auth:     davAuthAdapter{auth: authSvc},
+		Calendar: calendarSvc,
+		Contacts: contactsSvc,
+		Logger:   logging.WithSubsystem(i.logger, "dav"),
+	})
+	if err != nil {
+		_ = i.Close()
+		return fmt.Errorf("app: init DAV handler: %w", err)
+	}
+	i.mu.Lock()
+	i.davHandler = davHandler
+	i.mu.Unlock()
 	if i.opts.RegisterJobs != nil {
 		if err := i.opts.RegisterJobs(jobsMgr); err != nil {
 			_ = i.Close()
@@ -603,6 +797,7 @@ func (i *Instance) Start(ctx context.Context) error {
 
 	i.mu.Lock()
 	i.authSvc = authSvc
+	i.settingsSvc = settingsSvc
 	i.syncSvc = syncSvc
 	i.sseHub = sseHub
 	i.jobsMgr = jobsMgr
@@ -635,13 +830,6 @@ func (i *Instance) Start(ctx context.Context) error {
 		}
 	}
 
-	// Jobs lets an import into a provider Calendar queue its uploads.
-	if err := httpapi.RegisterCalendarImportJob(jobsMgr, httpapi.Dependencies{
-		Store: i.DB, Clock: i.clock, SSE: i.SSE, Jobs: i.Jobs,
-	}); err != nil {
-		_ = i.Close()
-		return fmt.Errorf("app: register Calendar import job: %w", err)
-	}
 	if err := i.registerRestoreReconcileJob(ctx, jobsMgr, driveSvc, cfg.DataDir); err != nil {
 		_ = i.Close()
 		return fmt.Errorf("app: register restore reconcile job: %w", err)
@@ -650,7 +838,7 @@ func (i *Instance) Start(ctx context.Context) error {
 		_ = i.Close()
 		return fmt.Errorf("app: start jobs manager: %w", err)
 	}
-	authSvc.CheckAllStorageWarnings(ctx)
+	settingsSvc.CheckAllStorageWarnings(ctx)
 	if err := mailSvc.Start(ctx); err != nil {
 		_ = i.Close()
 		return fmt.Errorf("app: start mail service: %w", err)
@@ -826,11 +1014,53 @@ func (i *Instance) Auth() *auth.Service {
 	return i.authSvc
 }
 
+// Settings returns the Instance operational settings and preferences Service (nil before Start).
+func (i *Instance) Settings() *settings.Service {
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	return i.settingsSvc
+}
+
+// ProviderOAuth returns the external Provider OAuth Service (nil before Start).
+func (i *Instance) ProviderOAuth() *provideroauth.Service {
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	return i.providerOAuthSvc
+}
+
 // Drive returns the local Drive Service (nil before Start).
 func (i *Instance) Drive() *drive.Service {
 	i.mu.Lock()
 	defer i.mu.Unlock()
 	return i.driveSvc
+}
+
+// Calendar returns the Calendar domain Service (nil before Start).
+func (i *Instance) Calendar() *calendar.Service {
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	return i.calendarSvc
+}
+
+// Contacts returns the Contacts domain Service (nil before Start).
+func (i *Instance) Contacts() *contacts.Service {
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	return i.contactsSvc
+}
+
+// DAV returns the embedded CalDAV/CardDAV HTTP Handler (nil before Start).
+func (i *Instance) DAV() *dav.Handler {
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	return i.davHandler
+}
+
+// SyncConn returns the Sync Connections domain Service (nil before Start).
+func (i *Instance) SyncConn() *syncconn.Service {
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	return i.syncConnSvc
 }
 
 // Mail returns the Email domain Service (nil before Start).
@@ -1082,7 +1312,13 @@ func (i *Instance) Close() error {
 	i.jobsMgr = nil
 	i.cryptoSvc = nil
 	i.authSvc = nil
+	i.settingsSvc = nil
+	i.providerOAuthSvc = nil
 	i.driveSvc = nil
+	i.calendarSvc = nil
+	i.contactsSvc = nil
+	i.davHandler = nil
+	i.syncConnSvc = nil
 	i.mailSvc = nil
 	i.sharesSvc = nil
 	i.syncSvc = nil

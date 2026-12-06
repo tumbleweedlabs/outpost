@@ -5,10 +5,12 @@ import { useEffect, useMemo, useState } from 'react';
 import { apiClient } from '../api/client';
 import { requireData } from '../api/result';
 import type { components, operations } from '../api/schema';
+import { HighlightedTextView } from '../components/ui/highlighted-text';
 import { isIndexing } from '../drive/listing';
-import { HighlightedTextView } from '../drive/search';
+import { registerSearchFocusFirstResult } from '../shell/search-adapter';
 import { formatOperatorChipLabel, parseQueryOperators, removeOperatorToken } from '../shell/search-operators';
 import { useShellState } from '../shell/state';
+import '../drive/drive.css';
 
 type SearchQuery = NonNullable<operations['searchNotes']['parameters']['query']>;
 type NoteSearchSort = NonNullable<SearchQuery['sort']>;
@@ -69,6 +71,7 @@ export function NoteSearchResultList({ userID, params, folder, noteID, onChange,
 }) {
   const { q, tag, folder: scopedFolder, sort = 'relevance' } = params;
   const [settledQ, setSettledQ] = useState(q);
+  useEffect(() => registerSearchFocusFirstResult('notes', () => focusSearchHit(null, 1)), []);
   useEffect(() => {
     if (!q || !settledQ) {
       setSettledQ(q);

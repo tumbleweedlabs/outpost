@@ -168,29 +168,6 @@ export function isSameCalendarDraftTarget(
   return a.id === b.id && (a.recurrence_id ?? '') === (b.recurrence_id ?? '');
 }
 
-const shellNavigationSelector =
-  '.workspace-header, .rail, .rail-pillars, [data-testid="header-search-dropdown"], [data-testid="header-new-menu"], [data-testid="notifications-popover"]';
-
-export function isShellNavigationTarget(target: EventTarget | null | undefined): boolean {
-  return target instanceof Element && target.closest(shellNavigationSelector) !== null;
-}
-
-export function isShellNavigationEvent(
-  reason: string | undefined,
-  event: Event | undefined,
-): boolean {
-  if (reason === 'outside-press') {
-    return isShellNavigationTarget(event?.target);
-  }
-  if (reason === 'focus-out') {
-    const next = typeof FocusEvent !== 'undefined' && event instanceof FocusEvent
-      ? event.relatedTarget
-      : undefined;
-    return isShellNavigationTarget(next ?? (typeof document !== 'undefined' ? document.activeElement : null));
-  }
-  return false;
-}
-
 export function hasCalendarDraftForUser(
   session: CalendarEventDraftSession | null,
   userID: string,

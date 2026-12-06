@@ -3,8 +3,11 @@ import {
   buildContactChanges,
   createContactDraftFields,
   createContactDraftSession,
+  ensureBlankGrowingRows,
   hasContactDraftForUser,
+  isBlankGrowingRow,
   isContactDraftDirty,
+  nextLabelForKind,
   useContactDraft,
 } from './contact-draft-store';
 import type { components } from '../api/schema';
@@ -139,5 +142,38 @@ describe('contact draft store', () => {
 
     useContactDraft.getState().clear();
     expect(useContactDraft.getState().session).toBeNull();
+  });
+
+  it('maintains trailing blank Email and Phone growing rows with unused default labels', () => {
+    let key = 1;
+    const allocKey = () => key++;
+    const picked = new Set<number>();
+
+    const initial = ensureBlankGrowingRows([], allocKey, picked);
+    expect(initial).toHaveLength(2);
+    expect(initial.every(isBlankGrowingRow)).toBe(true);
+    expect(initial.find((row) => row.kind === 'EMAIL')?.label).toBe('Home');
+    expect(initial.find((row) => row.kind === 'TEL')?.label).toBe('Mobile');
+
+    // Filling the Home email row appends a fresh blank Work email row.
+    const withOneEmail = ensureBlankGrowingRows(
+      initial.map((row) => row.kind === 'EMAIL' ? { ...row, value: 'ada@home.test' } : row),
+      allocKey,
+      picked,
+    );
+    const emails = withOneEmail.filter((row) => row.kind === 'EMAIL');
+    expect(emails).toHaveLength(2);
+    expect(emails[1]!.value).toBe('');
+    expect(emails[1]!.label).toBe('Work');
+    expect(nextLabelForKind('EMAIL', withOneEmail)).toBe('Work');
+
+    // User-picked label on the trailing blank row is preserved.
+    picked.add(emails[1]!.key);
+    const withCustomLabel = ensureBlankGrowingRows(
+      withOneEmail.map((row) => row.key === emails[1]!.key ? { ...row, label: 'Personal' } : row),
+      allocKey,
+      picked,
+    );
+    expect(withCustomLabel.find((row) => row.key === emails[1]!.key)?.label).toBe('Personal');
   });
 });

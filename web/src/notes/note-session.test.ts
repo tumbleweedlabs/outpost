@@ -1,0 +1,1133 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { APIError } from '../api/result';
+import type { NoteDocument, NoteRenameResult, NoteSaveResult } from './api';
+import type { NoteDraft } from './note-recovery';
+import {
+  createNoteSession,
+  type CreateNoteParams,
+  type NoteSession,
+  type NoteSessionConnectivity,
+  type NoteSessionConnectivityCallbacks,
+  type NoteSessionRecoveryStorage,
+  type NoteSessionTimers,
+  type NoteSessionTransport,
+} from './note-session';
+
+function createDeferred<T>() {
+  let resolve!: (value: T) => void;
+  let reject!: (reason?: unknown) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
+function makeDoc(overrides: Partial<NoteDocument> = {}): NoteDocument {
+  const content = overrides.content ?? '# Project Plan\n\nInitial text';
+  return {
+    id: 'note-1',
+    parent_id: 'folder-1',
+    name: 'Project Plan.md',
+    title: 'Project Plan',
+    path: '/Notes/Project Plan.md',
+    content,
+    etag: '"etag-1"',
+    modified_at: '2026-12-05T10:00:00Z',
+    size_bytes: new TextEncoder().encode(content).length,
+    in_note_folder: true,
+    ...overrides,
+  };
+}
+
+function makeSaveResult(doc: NoteDocument, overrides: Partial<NoteSaveResult> = {}): NoteSaveResult {
+  const { content: _content, ...rest } = doc;
+  return { ...rest, ...overrides };
+}
+
+function makeRenameResult(doc: NoteDocument, overrides: Partial<NoteRenameResult> = {}): NoteRenameResult {
+  const { content: _content, ...rest } = doc;
+  return { ...rest, ...overrides };
+}
+
+function conflictError(detail = 'This note changed in storage.'): APIError {
+  return new APIError(412, 'version_conflict', detail);
+}
+
+function createTestHarness(options: {
+  itemID?: string;
+  initialDraft?: NoteDraft;
+  now?: () => Date;
+  transport?: Partial<NoteSessionTransport>;
+  recovery?: Partial<NoteSessionRecoveryStorage>;
+} = {}) {
+  const itemID = options.itemID ?? 'note-1';
+  let storedDraft: NoteDraft | undefined = options.initialDraft;
+  const draftWrites: Array<NoteDraft | undefined> = [];
+
+  const getNote = vi.fn<NoteSessionTransport['getNote']>(async () => makeDoc());
+  const saveNote = vi.fn<NoteSessionTransport['saveNote']>(async (_id, _content, etag) =>
+    makeSaveResult(makeDoc({ etag: `${etag}-next` })),
+  );
+  const renameNote = vi.fn<NoteSessionTransport['renameNote']>(async (_id, name) =>
+    makeRenameResult(makeDoc({
+      name,
+      title: name.replace(/\.md$/i, ''),
+      path: `/Notes/${name}`,
+      etag: '"etag-renamed"',
+    })),
+  );
+  const createNote = vi.fn<NoteSessionTransport['createNote']>(async (params: CreateNoteParams) =>
+    makeDoc({
+      id: 'note-created',
+      parent_id: params.parentID ?? '',
+      name: params.name ?? 'Recovered.md',
+      title: (params.name ?? 'Recovered.md').replace(/\.md$/i, ''),
+      path: params.parentID ? `/Notes/${params.name ?? 'Recovered.md'}` : `/${params.name ?? 'Recovered.md'}`,
+      content: params.content ?? '',
+      etag: '"etag-created"',
+    }),
+  );
+
+  const transport: NoteSessionTransport = {
+    getNote: options.transport?.getNote ?? getNote,
+    saveNote: options.transport?.saveNote ?? saveNote,
+    renameNote: options.transport?.renameNote ?? renameNote,
+    createNote: options.transport?.createNote ?? createNote,
+  };
+
+  const readDraft = vi.fn<NoteSessionRecoveryStorage['readDraft']>(async () => storedDraft);
+  const writeDraft = vi.fn<NoteSessionRecoveryStorage['writeDraft']>(async (entry) => {
+    storedDraft = entry;
+    draftWrites.push(entry);
+  });
+  const recovery: NoteSessionRecoveryStorage = {
+    readDraft: options.recovery?.readDraft ?? readDraft,
+    writeDraft: options.recovery?.writeDraft ?? writeDraft,
+  };
+
+  const activeTimers = new Set<ReturnType<typeof setTimeout>>();
+  const timers: NoteSessionTimers = {
+    setTimeout(callback, delayMs) {
+      const handle = setTimeout(() => {
+        activeTimers.delete(handle);
+        callback();
+      }, delayMs);
+      activeTimers.add(handle);
+      return handle;
+    },
+    clearTimeout(handle) {
+      const timerHandle = handle as ReturnType<typeof setTimeout>;
+      activeTimers.delete(timerHandle);
+      clearTimeout(timerHandle);
+    },
+    now: options.now ?? (() => new Date(2026, 11, 5, 9, 7)),
+  };
+
+  const connectivitySubscribers = new Set<NoteSessionConnectivityCallbacks>();
+  let connectivitySubscribeCount = 0;
+  const connectivity: NoteSessionConnectivity = {
+    subscribe(callbacks) {
+      connectivitySubscribeCount += 1;
+      connectivitySubscribers.add(callbacks);
+      return () => {
+        connectivitySubscribers.delete(callbacks);
+      };
+    },
+  };
+
+  const refreshSubscribers = new Set<{ itemID: string; onRefresh: (reconnect: boolean) => void }>();
+  let refreshSubscribeCount = 0;
+  const subscribeRefresh = (targetItemID: string, onRefresh: (reconnect: boolean) => void) => {
+    refreshSubscribeCount += 1;
+    const entry = { itemID: targetItemID, onRefresh };
+    refreshSubscribers.add(entry);
+    return () => {
+      refreshSubscribers.delete(entry);
+    };
+  };
+
+  let idempotencyCounter = 0;
+  const newIdempotencyKey = vi.fn(() => `idem-${++idempotencyCounter}`);
+  const onListsChanged = vi.fn();
+
+  const session: NoteSession = createNoteSession({
+    itemID,
+    transport,
+    recovery,
+    timers,
+    connectivity,
+    subscribeRefresh,
+    onListsChanged,
+    newIdempotencyKey,
+  });
+  cleanups.push(() => session.dispose());
+
+  async function open(doc?: NoteDocument) {
+    if (doc) getNote.mockResolvedValueOnce(doc);
+    session.start();
+    await vi.advanceTimersByTimeAsync(50);
+  }
+
+  return {
+    session,
+    open,
+    getNote,
+    saveNote,
+    renameNote,
+    createNote,
+    readDraft,
+    writeDraft,
+    draftWrites,
+    getStoredDraft: () => storedDraft,
+    setStoredDraft: (entry: NoteDraft | undefined) => { storedDraft = entry; },
+    activeTimerCount: () => activeTimers.size,
+    connectivitySubscribers,
+    getConnectivitySubscribeCount: () => connectivitySubscribeCount,
+    refreshSubscribers,
+    getRefreshSubscribeCount: () => refreshSubscribeCount,
+    emitOnline: () => { for (const sub of [...connectivitySubscribers]) sub.onOnline(); },
+    emitOffline: () => { for (const sub of [...connectivitySubscribers]) sub.onOffline(); },
+    emitHidden: () => { for (const sub of [...connectivitySubscribers]) sub.onHidden(); },
+    emitRefresh: (reconnect: boolean, targetItemID = itemID) => {
+      for (const sub of [...refreshSubscribers]) {
+        if (sub.itemID === targetItemID) sub.onRefresh(reconnect);
+      }
+    },
+    newIdempotencyKey,
+    onListsChanged,
+  };
+}
+
+const cleanups: Array<() => void> = [];
+
+beforeEach(() => {
+  vi.useFakeTimers();
+});
+
+afterEach(() => {
+  while (cleanups.length > 0) {
+    cleanups.pop()?.();
+  }
+  vi.useRealTimers();
+});
+
+describe('NoteSession — loading and debounced autosave', () => {
+  it('loads on start, debounces recovery and autosave, and resets saved status', async () => {
+    const doc = makeDoc();
+    const harness = createTestHarness();
+    const listener = vi.fn();
+    harness.session.subscribe(listener);
+
+    const initialSnapshot = harness.session.getSnapshot();
+    expect(initialSnapshot.loading).toBe('opening');
+    expect(harness.session.getSnapshot()).toBe(initialSnapshot);
+
+    await harness.open(doc);
+
+    expect(harness.getNote).toHaveBeenCalledTimes(1);
+    expect(harness.session.getSnapshot().loading).toBe('ready');
+    expect(harness.session.getSnapshot().doc).toEqual(doc);
+    expect(harness.session.getSnapshot().source).toEqual({ content: doc.content, revision: 1 });
+    expect(harness.session.dirty()).toBe(false);
+    expect(harness.session.getSnapshot().isDirty).toBe(false);
+
+    // Rapid edits debounce both local recovery (150ms) and autosave (450ms).
+    harness.session.onChange('First draft');
+    await vi.advanceTimersByTimeAsync(100);
+    harness.session.onChange('Second draft');
+
+    expect(harness.writeDraft).not.toHaveBeenCalled();
+    expect(harness.saveNote).not.toHaveBeenCalled();
+    expect(harness.session.dirty()).toBe(true);
+    expect(harness.session.getSnapshot().isDirty).toBe(true);
+    expect(harness.session.getSnapshot().status).toBe('dirty');
+    expect(harness.session.getSnapshot().local).toBe('pending');
+
+    await vi.advanceTimersByTimeAsync(150);
+    expect(harness.writeDraft).toHaveBeenCalledTimes(1);
+    expect(harness.getStoredDraft()?.content).toBe('Second draft');
+    expect(harness.session.getSnapshot().local).toBe('stored');
+    expect(harness.saveNote).not.toHaveBeenCalled();
+
+    harness.saveNote.mockResolvedValueOnce(makeSaveResult(makeDoc({ etag: '"etag-2"' })));
+    await vi.advanceTimersByTimeAsync(300);
+
+    expect(harness.saveNote).toHaveBeenCalledTimes(1);
+    expect(harness.saveNote).toHaveBeenCalledWith('note-1', 'Second draft', '"etag-1"');
+    expect(harness.session.dirty()).toBe(false);
+    expect(harness.session.getSnapshot().doc?.etag).toBe('"etag-2"');
+    expect(harness.session.getSnapshot().doc?.content).toBe('Second draft');
+    expect(harness.session.getSnapshot().status).toBe('saved');
+    expect(harness.getStoredDraft()).toBeUndefined();
+    expect(harness.onListsChanged).toHaveBeenCalledTimes(1);
+
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(harness.session.getSnapshot().status).toBe('idle');
+    expect(listener).toHaveBeenCalled();
+  });
+
+  it('saves follow-up edits with the new ETag when edits arrive mid-save', async () => {
+    const harness = createTestHarness();
+    await harness.open(makeDoc());
+
+    const firstSave = createDeferred<NoteSaveResult>();
+    const secondSave = createDeferred<NoteSaveResult>();
+    harness.saveNote
+      .mockReturnValueOnce(firstSave.promise)
+      .mockReturnValueOnce(secondSave.promise);
+
+    harness.session.onChange('Edit 1');
+    await vi.advanceTimersByTimeAsync(450);
+    expect(harness.saveNote).toHaveBeenCalledWith('note-1', 'Edit 1', '"etag-1"');
+    expect(harness.session.getSnapshot().status).toBe('saving');
+
+    // Type again before Save #1 completes: flushSave loops immediately with the new ETag.
+    harness.session.onChange('Edit 1 + Edit 2');
+    firstSave.resolve(makeSaveResult(makeDoc({ etag: '"etag-2"' })));
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(harness.session.dirty()).toBe(true);
+    expect(harness.saveNote).toHaveBeenCalledTimes(2);
+    expect(harness.saveNote).toHaveBeenNthCalledWith(2, 'note-1', 'Edit 1 + Edit 2', '"etag-2"');
+    expect(harness.session.getSnapshot().status).toBe('saving');
+
+    secondSave.resolve(makeSaveResult(makeDoc({ etag: '"etag-3"' })));
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(harness.session.dirty()).toBe(false);
+    expect(harness.session.getSnapshot().doc?.etag).toBe('"etag-3"');
+    expect(harness.session.getSnapshot().status).toBe('saved');
+  });
+
+  it('debounces a follow-up save with the new ETag when edits arrive mid-overwrite', async () => {
+    const harness = createTestHarness();
+    await harness.open(makeDoc());
+
+    const serverLatest = makeDoc({ content: 'Remote version', etag: '"etag-remote"' });
+    harness.saveNote.mockRejectedValueOnce(conflictError());
+    harness.getNote.mockResolvedValueOnce(serverLatest);
+    harness.session.onChange('Override v1');
+    await vi.advanceTimersByTimeAsync(500);
+
+    const overwriteSave = createDeferred<NoteSaveResult>();
+    harness.saveNote
+      .mockReturnValueOnce(overwriteSave.promise)
+      .mockResolvedValueOnce(makeSaveResult(makeDoc({ etag: '"etag-final"' })));
+
+    const overwritePromise = harness.session.overwrite(serverLatest.etag);
+    harness.session.onChange('Override v2');
+    overwriteSave.resolve(makeSaveResult(makeDoc({ etag: '"etag-after-overwrite"' })));
+    await overwritePromise;
+
+    expect(harness.session.dirty()).toBe(true);
+    expect(harness.session.getSnapshot().status).toBe('dirty');
+
+    await vi.advanceTimersByTimeAsync(450);
+    expect(harness.saveNote).toHaveBeenNthCalledWith(3, 'note-1', 'Override v2', '"etag-after-overwrite"');
+    expect(harness.session.dirty()).toBe(false);
+    expect(harness.session.getSnapshot().doc?.etag).toBe('"etag-final"');
+  });
+
+  it('cancels autosave if user reverts back to base content and flushes pending recovery on hide', async () => {
+    const doc = makeDoc();
+    const harness = createTestHarness();
+    await harness.open(doc);
+
+    harness.session.onChange('Temporary change');
+    // Hide before 150ms recovery timer fires: flushes recovery immediately.
+    harness.emitHidden();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(harness.getStoredDraft()?.content).toBe('Temporary change');
+
+    // Revert back to original base content before autosave fires.
+    harness.session.onChange(doc.content);
+    await vi.advanceTimersByTimeAsync(500);
+
+    expect(harness.saveNote).not.toHaveBeenCalled();
+    expect(harness.session.dirty()).toBe(false);
+    expect(harness.getStoredDraft()).toBeUndefined();
+  });
+
+  it('handles drive_indexing and transient open errors, retrying until ready', async () => {
+    const harness = createTestHarness();
+    harness.getNote
+      .mockRejectedValueOnce(new APIError(503, 'drive_indexing', 'Indexing files…'))
+      .mockResolvedValueOnce(makeDoc());
+
+    harness.session.start();
+    await vi.advanceTimersByTimeAsync(50);
+
+    expect(harness.session.getSnapshot().loading).toBe('indexing');
+    expect(harness.session.getSnapshot().offline).toBe(true);
+
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(harness.session.getSnapshot().loading).toBe('ready');
+    expect(harness.session.getSnapshot().offline).toBe(false);
+    expect(harness.session.getSnapshot().doc?.id).toBe('note-1');
+  });
+
+  it('reports local draft write failures and ignores stale storage revisions', async () => {
+    const firstWrite = createDeferred<void>();
+    const harness = createTestHarness();
+    await harness.open(makeDoc());
+
+    harness.writeDraft.mockReturnValueOnce(firstWrite.promise);
+    harness.session.onChange('First');
+    await vi.advanceTimersByTimeAsync(150);
+
+    // Second edit bumps storageRevision before firstWrite rejects.
+    harness.writeDraft.mockResolvedValueOnce(undefined);
+    harness.session.onChange('Second');
+    firstWrite.reject(new Error('Quota exceeded'));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(harness.session.getSnapshot().local).toBe('pending');
+
+    await vi.advanceTimersByTimeAsync(150);
+    expect(harness.session.getSnapshot().local).toBe('stored');
+
+    // A non-stale write failure sets local to 'failed'.
+    harness.writeDraft.mockRejectedValueOnce(new Error('Blocked'));
+    harness.session.onChange('Third');
+    await vi.advanceTimersByTimeAsync(150);
+    expect(harness.session.getSnapshot().local).toBe('failed');
+  });
+});
+
+describe('NoteSession — operation mutex, abortable reads, serialized flushSave, and rename', () => {
+  it('aborts an in-flight refresh read when a write operation starts and re-queues refresh after', async () => {
+    const harness = createTestHarness();
+    await harness.open(makeDoc());
+
+    let capturedSignal: AbortSignal | undefined;
+    const inflightRead = createDeferred<NoteDocument>();
+    harness.getNote.mockImplementationOnce((_id, signal) => {
+      capturedSignal = signal;
+      return inflightRead.promise;
+    });
+
+    harness.emitRefresh(false);
+    await vi.advanceTimersByTimeAsync(50);
+    expect(capturedSignal).toBeDefined();
+    expect(capturedSignal?.aborted).toBe(false);
+
+    // Start save while read is in flight: read must abort synchronously.
+    harness.saveNote.mockResolvedValueOnce(makeSaveResult(makeDoc({ etag: '"etag-2"' })));
+    harness.getNote.mockResolvedValueOnce(makeDoc({ content: 'Updated text', etag: '"etag-2"' }));
+
+    harness.session.onChange('Updated text');
+    await harness.session.flushSave();
+
+    expect(capturedSignal?.aborted).toBe(true);
+    expect(harness.saveNote).toHaveBeenCalledTimes(1);
+
+    // Late resolution of aborted read must be ignored; queued refresh runs after 50ms.
+    inflightRead.resolve(makeDoc({ content: 'Stale read', etag: '"etag-old"' }));
+    await vi.advanceTimersByTimeAsync(50);
+
+    expect(harness.getNote).toHaveBeenCalledTimes(3);
+    expect(harness.session.draft()).toBe('Updated text');
+  });
+
+  it('serializes concurrent flushSave calls for navigation blocking without duplicate retries on failure', async () => {
+    const harness = createTestHarness();
+    await harness.open(makeDoc());
+
+    const firstSave = createDeferred<NoteSaveResult>();
+    const secondSave = createDeferred<NoteSaveResult>();
+    harness.saveNote
+      .mockReturnValueOnce(firstSave.promise)
+      .mockReturnValueOnce(secondSave.promise);
+
+    harness.session.onChange('Draft A');
+    const flush1 = harness.session.flushSave();
+    // Second caller (e.g. router nav blocker) calls flushSave while Save #1 is active.
+    const flush2 = harness.session.flushSave();
+
+    let flush2Settled = false;
+    void flush2.then(() => { flush2Settled = true; });
+
+    // Edit again while Save #1 is in flight.
+    harness.session.onChange('Draft B');
+    firstSave.resolve(makeSaveResult(makeDoc({ etag: '"etag-2"' })));
+    await vi.advanceTimersByTimeAsync(0);
+
+    // Neither flush should resolve until Draft B finishes saving too.
+    expect(flush2Settled).toBe(false);
+    expect(harness.saveNote).toHaveBeenCalledTimes(2);
+    expect(harness.saveNote).toHaveBeenNthCalledWith(2, 'note-1', 'Draft B', '"etag-2"');
+
+    secondSave.resolve(makeSaveResult(makeDoc({ etag: '"etag-3"' })));
+    await Promise.all([flush1, flush2]);
+
+    expect(flush2Settled).toBe(true);
+    expect(harness.session.dirty()).toBe(false);
+    expect(harness.session.pending()).toBe(false);
+
+    // On a 500 failure, concurrent flushSave callers both settle with dirty=true and NO duplicate retry.
+    const failedSave = createDeferred<NoteSaveResult>();
+    harness.saveNote.mockReturnValueOnce(failedSave.promise);
+    harness.session.onChange('Draft C');
+
+    const failFlush1 = harness.session.flushSave();
+    const failFlush2 = harness.session.flushSave();
+    failedSave.reject(new APIError(500, 'internal', 'Server error'));
+    await Promise.all([failFlush1, failFlush2]);
+
+    expect(harness.saveNote).toHaveBeenCalledTimes(3);
+    expect(harness.session.dirty()).toBe(true);
+    expect(harness.session.getSnapshot().error).toBe('Server error');
+
+    // A subsequent explicit retry succeeds.
+    harness.saveNote.mockResolvedValueOnce(makeSaveResult(makeDoc({ etag: '"etag-4"' })));
+    await harness.session.flushSave();
+    expect(harness.saveNote).toHaveBeenCalledTimes(4);
+    expect(harness.session.dirty()).toBe(false);
+    expect(harness.session.getSnapshot().error).toBe('');
+  });
+
+  it('waits for an in-flight save before renaming, updates link notices, and handles rewritten content', async () => {
+    const harness = createTestHarness();
+    await harness.open(makeDoc());
+
+    const saveDeferred = createDeferred<NoteSaveResult>();
+    harness.saveNote.mockReturnValueOnce(saveDeferred.promise);
+    harness.renameNote.mockResolvedValueOnce(makeRenameResult(
+      makeDoc({ name: 'Roadmap.md', title: 'Roadmap', path: '/Notes/Roadmap.md', etag: '"etag-3"' }),
+      {
+        content: '# Roadmap\n\nSelf-link updated',
+        link_updates: { updated: 2, skipped: 1 },
+      },
+    ));
+
+    harness.session.onChange('Before rename');
+    const savePromise = harness.session.flushSave();
+    const renamePromise = harness.session.rename('Roadmap.md');
+
+    expect(harness.renameNote).not.toHaveBeenCalled();
+
+    saveDeferred.resolve(makeSaveResult(makeDoc({ etag: '"etag-2"' })));
+    const renamed = await renamePromise;
+    await savePromise;
+
+    expect(renamed).toBe(true);
+    expect(harness.renameNote).toHaveBeenCalledWith('note-1', 'Roadmap.md', '"etag-2"');
+    expect(harness.session.getSnapshot().doc?.name).toBe('Roadmap.md');
+    expect(harness.session.draft()).toBe('# Roadmap\n\nSelf-link updated');
+    expect(harness.session.getSnapshot().source.revision).toBe(2);
+    expect(harness.session.getSnapshot().notice).toBe('Updated 2 links. Skipped 1 link.');
+
+    await vi.advanceTimersByTimeAsync(4000);
+    expect(harness.session.getSnapshot().notice).toBe('');
+  });
+
+  it('rethrows validation errors from rename without entering conflict or offline state', async () => {
+    const harness = createTestHarness();
+    await harness.open(makeDoc());
+
+    harness.renameNote.mockRejectedValueOnce(new APIError(409, 'already_exists', 'A note with that name exists.'));
+
+    await expect(harness.session.rename('Existing.md')).rejects.toThrow('A note with that name exists.');
+    expect(harness.session.getSnapshot().problem).toBeNull();
+    expect(harness.session.getSnapshot().offline).toBe(false);
+  });
+
+  it('routes rename 412, 404, and disconnect failures into conflict, missing, and offline states', async () => {
+    const harness = createTestHarness();
+    await harness.open(makeDoc());
+
+    // 412 conflict on rename -> enters conflict and refreshes latest.
+    const latestDoc = makeDoc({ content: 'Remote change', etag: '"etag-remote"' });
+    harness.session.onChange('Local draft before rename');
+    harness.renameNote.mockRejectedValueOnce(conflictError());
+    harness.getNote.mockResolvedValueOnce(latestDoc);
+
+    await expect(harness.session.rename('Renamed.md')).resolves.toBe(false);
+    expect(harness.session.getSnapshot().problem).toEqual({ kind: 'conflict' });
+    await vi.advanceTimersByTimeAsync(50);
+    expect(harness.session.getSnapshot().problem).toEqual({ kind: 'conflict', latest: latestDoc });
+
+    // Clear conflict via reloadLatest, then test 404 missing on rename.
+    harness.getNote.mockResolvedValueOnce(latestDoc);
+    await harness.session.reloadLatest();
+    harness.renameNote.mockRejectedValueOnce(new APIError(404, 'not_found', 'Not found'));
+    harness.getNote.mockRejectedValueOnce(new APIError(404, 'not_found', 'Not found'));
+
+    await expect(harness.session.rename('Missing.md')).resolves.toBe(false);
+    await vi.advanceTimersByTimeAsync(50);
+    expect(harness.session.getSnapshot().problem).toEqual({ kind: 'missing' });
+
+    // Note reappears, then rename hits network disconnect -> enters offline and retries.
+    harness.getNote.mockResolvedValueOnce(latestDoc);
+    harness.emitRefresh(true);
+    await vi.advanceTimersByTimeAsync(50);
+    expect(harness.session.getSnapshot().problem).toBeNull();
+
+    harness.renameNote.mockRejectedValueOnce(new TypeError('Failed to fetch'));
+    await expect(harness.session.rename('Offline.md')).resolves.toBe(false);
+    expect(harness.session.getSnapshot().offline).toBe(true);
+  });
+});
+
+describe('NoteSession — 412 conflict paths and recovery actions', () => {
+  it('handles 412 conflict and resolves via reloadLatest', async () => {
+    const harness = createTestHarness();
+    await harness.open(makeDoc());
+
+    const serverLatest = makeDoc({ content: 'Remote version', etag: '"etag-remote"' });
+    harness.saveNote.mockRejectedValueOnce(conflictError());
+    harness.getNote.mockResolvedValueOnce(serverLatest);
+
+    harness.session.onChange('Local edits');
+    await vi.advanceTimersByTimeAsync(450);
+
+    expect(harness.session.getSnapshot().problem).toEqual({ kind: 'conflict' });
+    expect(harness.getStoredDraft()?.conflicted).toBe(true);
+
+    // Follow-up refresh fetches latest for diff comparison.
+    await vi.advanceTimersByTimeAsync(50);
+    expect(harness.session.getSnapshot().problem).toEqual({ kind: 'conflict', latest: serverLatest });
+    expect(harness.session.getSnapshot().comparisonDraft).toBe('Local edits');
+
+    // Editing while conflicted updates comparisonDraft and does NOT autosave.
+    harness.session.onChange('Local edits + more');
+    expect(harness.session.getSnapshot().comparisonDraft).toBe('Local edits + more');
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(harness.saveNote).toHaveBeenCalledTimes(1);
+
+    // Reload latest discards local edits and clears recovery storage.
+    harness.getNote.mockResolvedValueOnce(serverLatest);
+    const ok = await harness.session.reloadLatest();
+    expect(ok).toBe(true);
+    expect(harness.session.getSnapshot().problem).toBeNull();
+    expect(harness.session.draft()).toBe('Remote version');
+    expect(harness.session.getSnapshot().source).toEqual({ content: 'Remote version', revision: 2 });
+    expect(harness.session.dirty()).toBe(false);
+    expect(harness.getStoredDraft()).toBeUndefined();
+  });
+
+  it('handles 412 conflict and resolves via overwrite with latest ETag', async () => {
+    const harness = createTestHarness();
+    await harness.open(makeDoc());
+
+    const serverLatest = makeDoc({ content: 'Remote version', etag: '"etag-remote"' });
+    harness.saveNote.mockRejectedValueOnce(conflictError());
+    harness.getNote.mockResolvedValueOnce(serverLatest);
+
+    harness.session.onChange('My authoritative draft');
+    await vi.advanceTimersByTimeAsync(500);
+    expect(harness.session.getSnapshot().problem).toEqual({ kind: 'conflict', latest: serverLatest });
+
+    harness.saveNote.mockResolvedValueOnce(makeSaveResult(makeDoc({ etag: '"etag-overwritten"' })));
+    await harness.session.overwrite(serverLatest.etag);
+
+    expect(harness.saveNote).toHaveBeenLastCalledWith('note-1', 'My authoritative draft', '"etag-remote"');
+    expect(harness.session.getSnapshot().problem).toBeNull();
+    expect(harness.session.dirty()).toBe(false);
+    expect(harness.session.getSnapshot().doc?.etag).toBe('"etag-overwritten"');
+    expect(harness.session.getSnapshot().status).toBe('saved');
+    expect(harness.getStoredDraft()).toBeUndefined();
+  });
+
+  it('creates a conflict copy with sanitized timestamped name, reuses idempotency key on retry, and falls back to root on missing parent', async () => {
+    const doc = makeDoc({
+      parent_id: 'folder-deleted',
+      title: 'Q4: Plan/Review?',
+      name: 'Q4 Plan.md',
+    });
+    const harness = createTestHarness({ now: () => new Date(2026, 11, 5, 9, 7) });
+    await harness.open(doc);
+
+    const serverLatest = makeDoc({ ...doc, content: 'Remote version', etag: '"etag-remote"' });
+    harness.saveNote.mockRejectedValueOnce(conflictError());
+    harness.getNote.mockResolvedValueOnce(serverLatest);
+
+    harness.session.onChange('Conflicting local draft');
+    await vi.advanceTimersByTimeAsync(500);
+
+    // First attempt fails with a transient 500: draft stays open with attempt persisted.
+    harness.createNote.mockRejectedValueOnce(new APIError(500, 'internal', 'Temporary error'));
+    const failed = await harness.session.createRecovery('copy');
+    expect(failed).toBeUndefined();
+    expect(harness.session.getSnapshot().error).toBe('Temporary error');
+    expect(harness.createNote).toHaveBeenCalledWith({
+      parentID: 'folder-deleted',
+      name: 'Q4_ Plan_Review_ (conflict 2026-12-05 09-07).md',
+      driveDestination: true,
+      autoNumber: true,
+      idempotencyKey: 'idem-1',
+      content: 'Conflicting local draft',
+    });
+
+    // Retry reuses idem-1; parent folder now returns 404 -> falls back to root with fresh idem-2.
+    const createdDoc = makeDoc({
+      id: 'note-copy',
+      parent_id: '',
+      name: 'Q4_ Plan_Review_ (conflict 2026-12-05 09-07).md',
+      path: '/Q4_ Plan_Review_ (conflict 2026-12-05 09-07).md',
+      content: 'Conflicting local draft',
+    });
+    harness.createNote
+      .mockRejectedValueOnce(new APIError(404, 'not_found', 'Folder gone'))
+      .mockResolvedValueOnce(createdDoc);
+
+    const created = await harness.session.createRecovery('copy');
+    expect(created).toEqual(createdDoc);
+    expect(harness.createNote).toHaveBeenNthCalledWith(2, expect.objectContaining({
+      parentID: 'folder-deleted',
+      idempotencyKey: 'idem-1',
+    }));
+    expect(harness.createNote).toHaveBeenNthCalledWith(3, expect.objectContaining({
+      parentID: undefined,
+      idempotencyKey: 'idem-2',
+      autoNumber: true,
+    }));
+    expect(harness.session.dirty()).toBe(false);
+    expect(harness.session.getSnapshot().problem).toBeNull();
+    expect(harness.getStoredDraft()).toBeUndefined();
+  });
+
+  it('does not fall back to root for recreate when original parent is missing, and keeps newer edits open if user types during copy', async () => {
+    const doc = makeDoc({ parent_id: 'folder-gone', name: 'Original.md', title: 'Original' });
+    const harness = createTestHarness();
+    await harness.open(doc);
+
+    // Note disappears from storage while dirty.
+    harness.session.onChange('Unsaved work');
+    harness.saveNote.mockRejectedValueOnce(new APIError(404, 'not_found', 'Not found'));
+    harness.getNote.mockRejectedValueOnce(new APIError(404, 'not_found', 'Not found'));
+    await vi.advanceTimersByTimeAsync(500);
+    expect(harness.session.getSnapshot().problem).toEqual({ kind: 'missing' });
+
+    // Recreate must NOT fall back to root when parent is missing.
+    harness.createNote.mockRejectedValueOnce(new APIError(404, 'not_found', 'Parent folder missing'));
+    const recreated = await harness.session.createRecovery('recreate');
+    expect(recreated).toBeUndefined();
+    expect(harness.createNote).toHaveBeenCalledTimes(1);
+    expect(harness.session.getSnapshot().error).toBe('Parent folder missing');
+
+    // Copy succeeds while user types additional edits mid-flight -> keeps newer edits open.
+    const copyDeferred = createDeferred<NoteDocument>();
+    harness.createNote.mockReturnValueOnce(copyDeferred.promise);
+    const copyPromise = harness.session.createRecovery('copy');
+    await vi.advanceTimersByTimeAsync(0);
+    harness.session.onChange('Unsaved work + extra paragraph');
+    copyDeferred.resolve(makeDoc({ id: 'note-copy', path: '/Notes/Original (recovered).md', content: 'Unsaved work' }));
+
+    const result = await copyPromise;
+    expect(result).toBeUndefined();
+    expect(harness.session.draft()).toBe('Unsaved work + extra paragraph');
+    expect(harness.session.getSnapshot().notice).toBe('Saved /Notes/Original (recovered).md. Newer edits are still open.');
+  });
+});
+
+describe('NoteSession — dropped-response commit detection', () => {
+  it('acknowledges a committed save whose response dropped without announcing external update or false conflict', async () => {
+    const harness = createTestHarness();
+    await harness.open(makeDoc());
+
+    // Network drops after server committed 'Committed content'.
+    harness.saveNote.mockRejectedValueOnce(new TypeError('Failed to fetch'));
+    harness.session.onChange('Committed content');
+    await vi.advanceTimersByTimeAsync(450);
+
+    expect(harness.session.getSnapshot().offline).toBe(true);
+    expect(harness.getStoredDraft()?.attemptedSave).toBe('Committed content');
+
+    // Storage returns the committed version on retry.
+    const committedDoc = makeDoc({ content: 'Committed content', etag: '"etag-committed"' });
+    harness.getNote.mockResolvedValueOnce(committedDoc);
+    await vi.advanceTimersByTimeAsync(2000);
+
+    expect(harness.session.getSnapshot().offline).toBe(false);
+    expect(harness.session.getSnapshot().problem).toBeNull();
+    expect(harness.session.dirty()).toBe(false);
+    expect(harness.session.getSnapshot().doc?.etag).toBe('"etag-committed"');
+    expect(harness.session.getSnapshot().notice).toBe('');
+    expect(harness.getStoredDraft()).toBeUndefined();
+  });
+
+  it('keeps newer offline edits on top of a dropped-response commit and saves them on reconnect', async () => {
+    const harness = createTestHarness();
+    await harness.open(makeDoc());
+
+    harness.saveNote.mockRejectedValueOnce(new APIError(502, 'bad_gateway', 'Bad gateway'));
+    harness.session.onChange('Committed part 1');
+    await vi.advanceTimersByTimeAsync(450);
+    expect(harness.session.getSnapshot().offline).toBe(true);
+
+    // User keeps typing while offline.
+    harness.session.onChange('Committed part 1 + part 2');
+
+    const committedDoc = makeDoc({ content: 'Committed part 1', etag: '"etag-2"' });
+    harness.getNote.mockResolvedValueOnce(committedDoc);
+    harness.saveNote.mockResolvedValueOnce(makeSaveResult(makeDoc({ etag: '"etag-3"' })));
+
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(harness.session.getSnapshot().problem).toBeNull();
+    expect(harness.session.getSnapshot().offline).toBe(false);
+
+    // Resumed autosave writes part 2 against the newly acknowledged ETag.
+    await vi.advanceTimersByTimeAsync(450);
+    expect(harness.saveNote).toHaveBeenNthCalledWith(2, 'note-1', 'Committed part 1 + part 2', '"etag-2"');
+    expect(harness.session.dirty()).toBe(false);
+  });
+
+  it('stays dirty when user reverts back to old base after a dropped save response', async () => {
+    const doc = makeDoc();
+    const harness = createTestHarness();
+    await harness.open(doc);
+
+    harness.saveNote.mockRejectedValueOnce(new TypeError('Network lost'));
+    harness.session.onChange('Possibly committed');
+    await vi.advanceTimersByTimeAsync(450);
+
+    // Reverting back to old base.content must remain dirty because server may have committed 'Possibly committed'.
+    harness.session.onChange(doc.content);
+    expect(harness.session.dirty()).toBe(true);
+
+    // On reconnect, server did commit 'Possibly committed' -> user's reverted text saves on top of it.
+    harness.getNote.mockResolvedValueOnce(makeDoc({ content: 'Possibly committed', etag: '"etag-2"' }));
+    harness.saveNote.mockResolvedValueOnce(makeSaveResult(makeDoc({ etag: '"etag-3"' })));
+    await vi.advanceTimersByTimeAsync(2000);
+    await vi.advanceTimersByTimeAsync(450);
+
+    expect(harness.saveNote).toHaveBeenNthCalledWith(2, 'note-1', doc.content, '"etag-2"');
+    expect(harness.session.dirty()).toBe(false);
+  });
+});
+
+describe('NoteSession — external SSE move, edit, and delete signals', () => {
+  it('follows external moves and renames for both clean and dirty notes without dropping local edits', async () => {
+    const harness = createTestHarness();
+    const initial = makeDoc();
+    await harness.open(initial);
+
+    // Move while clean.
+    const movedClean = makeDoc({
+      parent_id: 'folder-2',
+      path: '/Notes/Archive/Project Plan.md',
+      etag: '"etag-moved-1"',
+    });
+    harness.getNote.mockResolvedValueOnce(movedClean);
+    harness.emitRefresh(false);
+    await vi.advanceTimersByTimeAsync(50);
+
+    expect(harness.session.getSnapshot().doc?.path).toBe('/Notes/Archive/Project Plan.md');
+    expect(harness.session.getSnapshot().notice).toBe('Moved to /Notes/Archive/Project Plan.md');
+
+    // External server rename (name, title, and path all change) while dirty -> preserves draft and saves against new ETag.
+    harness.session.onChange('Local edit during rename');
+    const renamedExternally = makeDoc({
+      parent_id: 'folder-3',
+      name: 'Q4 Roadmap.md',
+      title: 'Q4 Roadmap',
+      path: '/Notes/Projects/Q4 Roadmap.md',
+      etag: '"etag-renamed-2"',
+    });
+    harness.getNote.mockResolvedValueOnce(renamedExternally);
+    harness.saveNote.mockResolvedValueOnce(makeSaveResult(makeDoc({ ...renamedExternally, etag: '"etag-saved"' })));
+
+    harness.emitRefresh(false);
+    await vi.advanceTimersByTimeAsync(50);
+
+    expect(harness.session.getSnapshot().doc?.name).toBe('Q4 Roadmap.md');
+    expect(harness.session.getSnapshot().doc?.title).toBe('Q4 Roadmap');
+    expect(harness.session.getSnapshot().doc?.path).toBe('/Notes/Projects/Q4 Roadmap.md');
+    expect(harness.session.getSnapshot().problem).toBeNull();
+    expect(harness.session.getSnapshot().notice).toBe('Moved to /Notes/Projects/Q4 Roadmap.md');
+    expect(harness.session.draft()).toBe('Local edit during rename');
+
+    await vi.advanceTimersByTimeAsync(450);
+    expect(harness.saveNote).toHaveBeenCalledWith('note-1', 'Local edit during rename', '"etag-renamed-2"');
+  });
+
+  it('adopts external content edits when clean and surfaces conflict on validated reconnect when dirty', async () => {
+    const harness = createTestHarness();
+    await harness.open(makeDoc());
+
+    // External content edit while clean.
+    const updated = makeDoc({ content: 'Edited elsewhere', etag: '"etag-2"' });
+    harness.getNote.mockResolvedValueOnce(updated);
+    harness.emitRefresh(false);
+    await vi.advanceTimersByTimeAsync(50);
+
+    expect(harness.session.draft()).toBe('Edited elsewhere');
+    expect(harness.session.getSnapshot().source).toEqual({ content: 'Edited elsewhere', revision: 2 });
+    expect(harness.session.getSnapshot().notice).toBe('Updated from storage');
+
+    // Dirty note + reconnect refresh with different remote content -> immediate conflict.
+    harness.session.onChange('My local edits');
+    const remoteDiverged = makeDoc({ content: 'Remote diverged', etag: '"etag-3"' });
+    harness.getNote.mockResolvedValueOnce(remoteDiverged);
+    harness.emitRefresh(true);
+    await vi.advanceTimersByTimeAsync(50);
+
+    expect(harness.session.getSnapshot().problem).toEqual({ kind: 'conflict', latest: remoteDiverged });
+    expect(harness.session.getSnapshot().comparisonDraft).toBe('My local edits');
+  });
+
+  it('reconciles external delete for both clean and dirty notes', async () => {
+    const harness = createTestHarness();
+    await harness.open(makeDoc());
+
+    // Delete while clean.
+    harness.getNote.mockRejectedValueOnce(new APIError(404, 'not_found', 'Deleted'));
+    harness.emitRefresh(false);
+    await vi.advanceTimersByTimeAsync(50);
+
+    expect(harness.session.getSnapshot().problem).toEqual({ kind: 'missing' });
+    expect(harness.session.dirty()).toBe(false);
+    expect(harness.session.getSnapshot().source.revision).toBe(2);
+
+    // Note reappears, user edits, then note is deleted again while dirty.
+    harness.getNote.mockResolvedValueOnce(makeDoc({ etag: '"etag-restored"' }));
+    harness.emitRefresh(true);
+    await vi.advanceTimersByTimeAsync(50);
+    expect(harness.session.getSnapshot().problem).toBeNull();
+
+    harness.session.onChange('Important unsaved notes');
+    harness.getNote.mockRejectedValueOnce(new APIError(404, 'not_found', 'Deleted again'));
+    harness.emitRefresh(false);
+    await vi.advanceTimersByTimeAsync(50);
+
+    expect(harness.session.getSnapshot().problem).toEqual({ kind: 'missing' });
+    expect(harness.session.dirty()).toBe(true);
+    expect(harness.session.draft()).toBe('Important unsaved notes');
+  });
+});
+
+describe('NoteSession — offline recovery and connectivity transitions', () => {
+  it('restores an unsaved local draft while offline and autosaves it once connectivity returns', async () => {
+    const baseDoc = makeDoc();
+    const harness = createTestHarness({
+      initialDraft: {
+        base: baseDoc,
+        content: 'Recovered offline text',
+        conflicted: false,
+      },
+    });
+
+    harness.getNote.mockRejectedValueOnce(new TypeError('Offline'));
+    harness.session.start();
+    await vi.advanceTimersByTimeAsync(50);
+
+    expect(harness.session.getSnapshot().loading).toBe('ready');
+    expect(harness.session.getSnapshot().offline).toBe(true);
+    expect(harness.session.getSnapshot().local).toBe('stored');
+    expect(harness.session.draft()).toBe('Recovered offline text');
+    expect(harness.session.getSnapshot().source).toEqual({ content: 'Recovered offline text', revision: 1 });
+    expect(harness.session.dirty()).toBe(true);
+
+    // Browser online event triggers reconnect refresh; storage still has baseDoc -> saves recovered draft.
+    harness.getNote.mockResolvedValueOnce(baseDoc);
+    harness.saveNote.mockResolvedValueOnce(makeSaveResult(makeDoc({ etag: '"etag-2"' })));
+
+    harness.emitOnline();
+    await vi.advanceTimersByTimeAsync(50);
+    expect(harness.session.getSnapshot().offline).toBe(false);
+
+    await vi.advanceTimersByTimeAsync(450);
+    expect(harness.saveNote).toHaveBeenCalledWith('note-1', 'Recovered offline text', '"etag-1"');
+    expect(harness.session.dirty()).toBe(false);
+    expect(harness.getStoredDraft()).toBeUndefined();
+  });
+
+  it('detects conflict when restoring a local draft against a note that changed remotely', async () => {
+    const baseDoc = makeDoc();
+    const remoteDoc = makeDoc({ content: 'Changed on another device', etag: '"etag-2"' });
+    const harness = createTestHarness({
+      initialDraft: {
+        base: baseDoc,
+        content: 'Recovered local edits',
+        conflicted: false,
+      },
+    });
+
+    await harness.open(remoteDoc);
+
+    expect(harness.session.getSnapshot().problem).toEqual({ kind: 'conflict', latest: remoteDoc });
+    expect(harness.session.draft()).toBe('Recovered local edits');
+    expect(harness.session.getSnapshot().comparisonDraft).toBe('Recovered local edits');
+    expect(harness.getStoredDraft()?.conflicted).toBe(true);
+  });
+
+  it('pauses autosave on browser offline event and validates on online event', async () => {
+    const harness = createTestHarness();
+    await harness.open(makeDoc());
+
+    harness.session.onChange('Offline edit');
+    harness.emitOffline();
+
+    expect(harness.session.getSnapshot().offline).toBe(true);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(harness.saveNote).not.toHaveBeenCalled();
+
+    harness.getNote.mockResolvedValueOnce(makeDoc());
+    harness.saveNote.mockResolvedValueOnce(makeSaveResult(makeDoc({ etag: '"etag-2"' })));
+    harness.emitOnline();
+    await vi.advanceTimersByTimeAsync(50 + 450);
+
+    expect(harness.session.getSnapshot().offline).toBe(false);
+    expect(harness.saveNote).toHaveBeenCalledWith('note-1', 'Offline edit', '"etag-1"');
+  });
+});
+
+describe('NoteSession — StrictMode lifecycle and dispose cancellation races', () => {
+  it('makes start and dispose idempotent and survives StrictMode double-mount cleanly', async () => {
+    const harness = createTestHarness();
+
+    // Calling dispose before start is a no-op.
+    harness.session.dispose();
+    expect(harness.getConnectivitySubscribeCount()).toBe(0);
+
+    // Calling start twice subscribes once.
+    harness.session.start();
+    harness.session.start();
+    expect(harness.getConnectivitySubscribeCount()).toBe(1);
+    expect(harness.getRefreshSubscribeCount()).toBe(1);
+    expect(harness.connectivitySubscribers.size).toBe(1);
+    expect(harness.refreshSubscribers.size).toBe(1);
+
+    // StrictMode unmount: cleans up subscriptions and timers.
+    harness.session.dispose();
+    harness.session.dispose();
+    expect(harness.connectivitySubscribers.size).toBe(0);
+    expect(harness.refreshSubscribers.size).toBe(0);
+    expect(harness.activeTimerCount()).toBe(0);
+
+    // StrictMode remount on the same NoteSession instance works normally.
+    harness.getNote.mockResolvedValueOnce(makeDoc());
+    harness.session.start();
+    expect(harness.connectivitySubscribers.size).toBe(1);
+    expect(harness.refreshSubscribers.size).toBe(1);
+
+    await vi.advanceTimersByTimeAsync(50);
+    expect(harness.session.getSnapshot().loading).toBe('ready');
+    expect(harness.session.getSnapshot().doc?.id).toBe('note-1');
+  });
+
+  it('aborts in-flight reads on dispose and ignores late-resolving promises even after restart', async () => {
+    const harness = createTestHarness();
+
+    let firstSignal: AbortSignal | undefined;
+    const firstRead = createDeferred<NoteDocument>();
+    harness.getNote.mockImplementationOnce((_id, signal) => {
+      firstSignal = signal;
+      return firstRead.promise;
+    });
+
+    harness.session.start();
+    await vi.advanceTimersByTimeAsync(50);
+    expect(firstSignal?.aborted).toBe(false);
+
+    // Dispose aborts the first read synchronously.
+    harness.session.dispose();
+    expect(firstSignal?.aborted).toBe(true);
+    expect(harness.activeTimerCount()).toBe(0);
+
+    // Restart session (StrictMode remount), then resolve the stale first read late.
+    const secondRead = createDeferred<NoteDocument>();
+    harness.getNote.mockReturnValueOnce(secondRead.promise);
+    harness.session.start();
+    await vi.advanceTimersByTimeAsync(50);
+
+    firstRead.resolve(makeDoc({ content: 'Stale from disposed run', etag: '"etag-stale"' }));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(harness.session.getSnapshot().doc).toBeNull();
+    expect(harness.session.getSnapshot().loading).toBe('opening');
+
+    const freshDoc = makeDoc({ content: 'Fresh from active run', etag: '"etag-fresh"' });
+    secondRead.resolve(freshDoc);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(harness.session.getSnapshot().doc).toEqual(freshDoc);
+    expect(harness.session.draft()).toBe('Fresh from active run');
+  });
+
+  it('clears all timers, flushes pending recovery draft, and ignores late save resolutions after dispose', async () => {
+    const harness = createTestHarness();
+    await harness.open(makeDoc());
+
+    const inflightSave = createDeferred<NoteSaveResult>();
+    harness.saveNote.mockReturnValueOnce(inflightSave.promise);
+
+    harness.session.onChange('Saving edit');
+    await vi.advanceTimersByTimeAsync(450);
+    expect(harness.session.pending()).toBe(true);
+
+    // Queue another edit so recoveryTimer is active when dispose runs.
+    harness.session.onChange('Last keystroke before unmount');
+
+    const listener = vi.fn();
+    harness.session.subscribe(listener);
+    const snapshotBeforeDispose = harness.session.getSnapshot();
+
+    harness.session.dispose();
+
+    // Pending recovery draft is flushed to storage, all timers are cleared.
+    expect(harness.getStoredDraft()?.content).toBe('Last keystroke before unmount');
+    expect(harness.activeTimerCount()).toBe(0);
+    expect(harness.session.pending()).toBe(false);
+
+    // Late resolution of in-flight save must not mutate snapshot, notify listeners, or schedule timers.
+    inflightSave.resolve(makeSaveResult(makeDoc({ etag: '"etag-late"' })));
+    await vi.advanceTimersByTimeAsync(5000);
+
+    expect(harness.session.getSnapshot()).toBe(snapshotBeforeDispose);
+    expect(listener).not.toHaveBeenCalled();
+    expect(harness.onListsChanged).not.toHaveBeenCalled();
+    expect(harness.activeTimerCount()).toBe(0);
+  });
+
+  it('resets working and saving state cleanly if restarted after disposal mid-save', async () => {
+    const harness = createTestHarness();
+    await harness.open(makeDoc());
+
+    const inflightSave = createDeferred<NoteSaveResult>();
+    harness.saveNote.mockReturnValueOnce(inflightSave.promise);
+
+    harness.session.onChange('Mid-save edit');
+    await vi.advanceTimersByTimeAsync(450);
+    expect(harness.session.getSnapshot().working).toBe(true);
+    expect(harness.session.getSnapshot().status).toBe('saving');
+
+    harness.session.dispose();
+    harness.getNote.mockResolvedValueOnce(makeDoc());
+    harness.session.start();
+
+    expect(harness.session.getSnapshot().working).toBe(false);
+    expect(harness.session.getSnapshot().status).toBe('idle');
+
+    // Late rejection from the disposed run must not affect the restarted run.
+    inflightSave.reject(new APIError(500, 'internal', 'Late failure'));
+    await vi.advanceTimersByTimeAsync(50);
+
+    expect(harness.session.getSnapshot().error).toBe('');
+    expect(harness.session.getSnapshot().working).toBe(false);
+  });
+
+  it('clears transient saved status and notices when restarted after dispose cleared their timers', async () => {
+    const harness = createTestHarness();
+    await harness.open(makeDoc());
+
+    // Trigger both a saved status (2000ms timer) and an external move notice (4000ms timer).
+    const movedDoc = makeDoc({ path: '/Notes/Moved/Project Plan.md', etag: '"etag-2"' });
+    harness.saveNote.mockResolvedValueOnce(makeSaveResult(makeDoc({ etag: '"etag-save"' })));
+    harness.session.onChange('Saved content');
+    await vi.advanceTimersByTimeAsync(450);
+    expect(harness.session.getSnapshot().status).toBe('saved');
+
+    harness.getNote.mockResolvedValueOnce({ ...movedDoc, content: 'Saved content' });
+    harness.emitRefresh(false);
+    await vi.advanceTimersByTimeAsync(50);
+    expect(harness.session.getSnapshot().notice).toBe('Moved to /Notes/Moved/Project Plan.md');
+
+    // Dispose clears both timers; restarting resets sticky transient status and notice.
+    harness.session.dispose();
+    harness.getNote.mockResolvedValueOnce({ ...movedDoc, content: 'Saved content' });
+    harness.session.start();
+
+    expect(harness.session.getSnapshot().status).toBe('idle');
+    expect(harness.session.getSnapshot().notice).toBe('');
+  });
+});

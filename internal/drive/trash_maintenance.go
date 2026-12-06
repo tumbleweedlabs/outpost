@@ -12,7 +12,22 @@ import (
 	wsync "github.com/tumbleweedlabs/outpost/internal/sync"
 )
 
-func (s *Service) DeleteTrash(ctx context.Context, workspaceID, itemID string) error {
+// DeleteTrash permanently removes one item from Workspace Trash. Local
+// Workspaces complete immediately; S3 Workspaces queue a durable job.
+func (s *Service) DeleteTrash(ctx context.Context, workspaceID, itemID string) (MutationOutcome[struct{}], error) {
+	jobID, err := s.queueS3Mutation(ctx, workspaceID, s3MutationRequest{
+		Action: S3Purge, ItemIDs: []string{itemID},
+	})
+	if err != nil {
+		return MutationOutcome[struct{}]{}, err
+	}
+	if jobID != "" {
+		return MutationOutcome[struct{}]{JobID: jobID}, nil
+	}
+	return MutationOutcome[struct{}]{}, s.deleteTrashLocal(ctx, workspaceID, itemID)
+}
+
+func (s *Service) deleteTrashLocal(ctx context.Context, workspaceID, itemID string) error {
 	_, err := s.mutate(ctx, workspaceID, func(m *storageMutation) error {
 		if m.s3 != nil {
 			return ErrReadOnly
@@ -26,7 +41,22 @@ func (s *Service) DeleteTrash(ctx context.Context, workspaceID, itemID string) e
 	return err
 }
 
-func (s *Service) EmptyTrash(ctx context.Context, workspaceID string) error {
+// EmptyTrash permanently removes every recoverable item in Workspace Trash.
+// Local Workspaces complete immediately; S3 Workspaces queue a durable job.
+func (s *Service) EmptyTrash(ctx context.Context, workspaceID string) (MutationOutcome[struct{}], error) {
+	jobID, err := s.queueS3Mutation(ctx, workspaceID, s3MutationRequest{
+		Action: S3Empty,
+	})
+	if err != nil {
+		return MutationOutcome[struct{}]{}, err
+	}
+	if jobID != "" {
+		return MutationOutcome[struct{}]{JobID: jobID}, nil
+	}
+	return MutationOutcome[struct{}]{}, s.emptyTrashLocal(ctx, workspaceID)
+}
+
+func (s *Service) emptyTrashLocal(ctx context.Context, workspaceID string) error {
 	_, err := s.mutate(ctx, workspaceID, func(m *storageMutation) error {
 		if m.s3 != nil {
 			return ErrReadOnly

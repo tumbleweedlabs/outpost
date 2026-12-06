@@ -1,9 +1,10 @@
-import { useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useInfiniteQuery, useQueryClient } from '@tanstack/react-query';
 import { Check, Copy, Link2, Pencil, Trash2 } from 'lucide-react';
 import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { PasswordField, value } from '../account/controls';
 import { useStepUp } from '../account/step-up';
 import { apiClient } from '../api/client';
+import { useCapabilities } from '../api/queries';
 import { APIError, checkResponse, requireData } from '../api/result';
 import type { components } from '../api/schema';
 import { Dialog } from '../components/ui/dialog';
@@ -80,10 +81,7 @@ function shareLinkName(link: ShareLink) {
 }
 
 export function useSharePolicy(userID: string) {
-  const { data } = useQuery({
-    queryKey: ['capabilities', userID],
-    queryFn: async ({ signal }) => requireData(await apiClient.GET('/api/v1/me/capabilities', { signal })),
-  });
+  const { data } = useCapabilities(userID);
   return { enabled: data?.features.share_links ?? true, maxHours: data?.limits.share_max_lifetime_hours ?? 0 };
 }
 

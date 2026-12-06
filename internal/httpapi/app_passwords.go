@@ -7,6 +7,8 @@ import (
 	"github.com/danielgtaylor/huma/v2"
 
 	"github.com/tumbleweedlabs/outpost/internal/auth"
+	"github.com/tumbleweedlabs/outpost/internal/dav"
+	"github.com/tumbleweedlabs/outpost/internal/httpx"
 	"github.com/tumbleweedlabs/outpost/internal/pagination"
 )
 
@@ -88,7 +90,11 @@ func registerAppPasswords(authedAPI huma.API, deps Dependencies) {
 		if err != nil {
 			return nil, err
 		}
-		out, err := svc.CreateAppPasswordTx(ctx, creationQueries(ctx), p, input.Body.Label, input.Body.Access, ClientInfoFromContext(ctx).IP)
+		q, err := httpx.CreationTx(ctx, deps.Logger)
+		if err != nil {
+			return nil, err
+		}
+		out, err := svc.CreateAppPasswordTx(ctx, q, p, input.Body.Label, input.Body.Access, ClientInfoFromContext(ctx).IP)
 		if err != nil {
 			return nil, mapAuthError(ctx, deps.Logger, err)
 		}
@@ -149,10 +155,10 @@ func registerDAVSetup(api huma.API, deps Dependencies) {
 			return nil, mapAuthError(ctx, deps.Logger, err)
 		}
 		out := &davSetupOutput{CacheControl: "private, no-store"}
-		out.Body.ServerURL = deps.Config().PublicURL + davPrincipalPath(handle)
+		out.Body.ServerURL = deps.Config().PublicURL + dav.PrincipalPath(handle)
 		out.Body.Username = handle
-		out.Body.CalendarHomeURL = deps.Config().PublicURL + davHomePath(handle)
-		out.Body.ContactsHomeURL = deps.Config().PublicURL + davAddressBookHomePath(handle)
+		out.Body.CalendarHomeURL = deps.Config().PublicURL + dav.CalendarHomePath(handle)
+		out.Body.ContactsHomeURL = deps.Config().PublicURL + dav.ContactsHomePath(handle)
 		return out, nil
 	})
 }
