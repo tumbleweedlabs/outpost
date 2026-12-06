@@ -1,4 +1,4 @@
-package httpapi
+package dav
 
 import (
 	"context"
@@ -6,6 +6,7 @@ import (
 	"encoding/xml"
 	"errors"
 	"io"
+	"log/slog"
 	"mime"
 	"net/http"
 	"net/url"
@@ -13,16 +14,22 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"github.com/tumbleweedlabs/outpost/internal/auth"
 	"github.com/tumbleweedlabs/outpost/internal/authctx"
-	"github.com/tumbleweedlabs/outpost/internal/dav"
+	"github.com/tumbleweedlabs/outpost/internal/calendar"
+	"github.com/tumbleweedlabs/outpost/internal/contacts"
 	"github.com/tumbleweedlabs/outpost/internal/db"
 	"github.com/tumbleweedlabs/outpost/internal/db/sqlcgen"
+	"github.com/tumbleweedlabs/outpost/internal/httpx"
 	"github.com/tumbleweedlabs/outpost/internal/logging"
 )
 
 const (
-	davRoot             = "/dav/"
+	// RootPath is the root URL prefix for embedded CalDAV and CardDAV endpoints.
+	RootPath = "/dav/"
+	// ScopeDAV is the OAuth 2.0 scope required to access embedded CalDAV/CardDAV
+	// with a Bearer token.
+	ScopeDAV = "dav"
+
 	calDAVNamespace     = "urn:ietf:params:xml:ns:caldav"
 	maxDAVEventBytes    = 1 << 20
 	maxDAVPropertyBytes = 64 << 10
@@ -31,45 +38,168 @@ const (
 const basicDAVChallenge = `Basic realm="Outpost DAV", charset="UTF-8"`
 const bearerDAVChallenge = `Bearer realm="Outpost DAV"`
 
+// davCompliance advertises WebDAV, CalDAV, CardDAV and RFC 6578 support.
+const davCompliance = "1, calendar-access, addressbook, sync-collection"
+
+// Credential describes a verified DAV App Password credential.
+type Credential struct {
+	AppPasswordID string
+	UserID        string
+	WorkspaceID   string
+	CanWrite      bool
+}
+
+// Authenticator is the narrow authentication and write-authorization seam
+// required by the embedded CalDAV/CardDAV server. It avoids coupling
+// internal/dav to internal/auth.
+type Authenticator interface {
+	VerifyPassword(ctx context.Context, identifier, password string) (Credential, error)
+	AuthenticateBearer(ctx context.Context, r *http.Request) (*authctx.Principal, error)
+	DAVHandle(ctx context.Context, userID, workspaceID string) (string, error)
+	AuthorizePasswordWriteTx(ctx context.Context, q *sqlcgen.Queries, cred Credential) (bool, error)
+	AuthorizeBearerWriteTx(ctx context.Context, q *sqlcgen.Queries, p *authctx.Principal) error
+}
+
+// Options configures the embedded CalDAV and CardDAV Handler. All collaborators
+// except Logger (which defaults to slog.Default) are required.
+type Options struct {
+	Store    *db.Store
+	Auth     Authenticator
+	Calendar *calendar.Service
+	Contacts *contacts.Service
+	Logger   *slog.Logger
+}
+
+// Handler serves the embedded CalDAV and CardDAV HTTP protocol surface on top
+// of Calendar, Contacts, and a narrow Authenticator.
+type Handler struct {
+	store    *db.Store
+	auth     Authenticator
+	calendar *calendar.Service
+	contacts *contacts.Service
+	logger   *slog.Logger
+}
+
+// NewHandler constructs an embedded CalDAV/CardDAV Handler with explicit typed
+// dependencies.
+func NewHandler(opts Options) (*Handler, error) {
+	if opts.Store == nil {
+		return nil, errors.New("dav: db store is required")
+	}
+	if opts.Auth == nil {
+		return nil, errors.New("dav: authenticator is required")
+	}
+	if opts.Calendar == nil {
+		return nil, errors.New("dav: calendar service is required")
+	}
+	if opts.Contacts == nil {
+		return nil, errors.New("dav: contacts service is required")
+	}
+	logger := opts.Logger
+	if logger == nil {
+		logger = slog.Default()
+	}
+	return &Handler{
+		store:    opts.Store,
+		auth:     opts.Auth,
+		calendar: opts.Calendar,
+		contacts: opts.Contacts,
+		logger:   logger,
+	}, nil
+}
+
+func isWellKnownDAVPath(path string) bool {
+	return path == "/.well-known/caldav" || path == "/.well-known/carddav"
+}
+
+func redirectWellKnownDAV(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	http.Redirect(w, r, RootPath, http.StatusTemporaryRedirect)
+}
+
+// Middleware routes /.well-known/caldav, /.well-known/carddav, /dav, and /dav/*
+// before chi method dispatch so WebDAV methods stay on the DAV surface.
+func Middleware(handlerFn func() *Handler) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch {
+			case isWellKnownDAVPath(r.URL.Path):
+				redirectWellKnownDAV(w, r)
+			case r.URL.Path == "/dav" || strings.HasPrefix(r.URL.Path, RootPath):
+				var h *Handler
+				if handlerFn != nil {
+					h = handlerFn()
+				}
+				if h == nil {
+					if r.Method == http.MethodOptions {
+						w.Header().Set("DAV", davCompliance)
+					}
+					w.Header().Set("Cache-Control", "private, no-store")
+					w.Header().Set("X-Content-Type-Options", "nosniff")
+					http.Error(w, http.StatusText(http.StatusServiceUnavailable), http.StatusServiceUnavailable)
+					return
+				}
+				h.ServeHTTP(w, r)
+			default:
+				next.ServeHTTP(w, r)
+			}
+		})
+	}
+}
+
+// ServeHTTP serves /.well-known/{caldav,carddav}, /dav, and /dav/* requests.
+func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if isWellKnownDAVPath(r.URL.Path) {
+		redirectWellKnownDAV(w, r)
+		return
+	}
+	if r.Method == http.MethodOptions {
+		w.Header().Set("DAV", davCompliance)
+	}
+	w.Header().Set("Cache-Control", "private, no-store")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	h.serveDAV(w, r)
+}
+
 type davFailure struct {
 	status    int
-	condition dav.Element
+	condition Element
 }
 
 func (e davFailure) Error() string { return http.StatusText(e.status) }
 
-func calDAVError(status int, condition string, children ...dav.Element) davFailure {
+func calDAVError(status int, condition string, children ...Element) davFailure {
 	return davFailure{status: status, condition: calDAVProperty(condition, children...)}
 }
 
-func calDAVProperty(name string, children ...dav.Element) dav.Element {
-	return dav.Element{XMLName: xml.Name{Space: calDAVNamespace, Local: name}, Children: children}
+func calDAVProperty(name string, children ...Element) Element {
+	return Element{XMLName: xml.Name{Space: calDAVNamespace, Local: name}, Children: children}
 }
 
 type davIdentity struct {
 	userID      string
 	workspaceID string
 	canWrite    bool
-	basic       auth.DAVCredential
+	basic       Credential
 	bearer      *authctx.Principal
 }
 
-func authenticateDAV(r *http.Request, accounts *auth.Service) (davIdentity, error) {
+func (h *Handler) authenticateDAV(r *http.Request) (davIdentity, error) {
 	if len(r.Header.Values("Authorization")) != 1 {
 		return davIdentity{}, authctx.ErrUnauthenticated
 	}
 	if username, password, ok := r.BasicAuth(); ok {
-		cred, err := accounts.VerifyDAVPassword(r.Context(), username, password)
+		cred, err := h.auth.VerifyPassword(r.Context(), username, password)
 		return davIdentity{userID: cred.UserID, workspaceID: cred.WorkspaceID, canWrite: cred.CanWrite, basic: cred}, err
 	}
-	p, err := accounts.Authenticate(r.Context(), r)
+	p, err := h.auth.AuthenticateBearer(r.Context(), r)
 	if err != nil {
 		return davIdentity{}, err
 	}
-	if p.AuthKind != authctx.AuthKindOAuthBearer {
+	if p == nil || p.AuthKind != authctx.AuthKindOAuthBearer {
 		return davIdentity{}, authctx.ErrUnauthenticated
 	}
-	if !p.HasScope(auth.ScopeDAV) {
+	if !p.HasScope(ScopeDAV) {
 		return davIdentity{}, davFailure{status: http.StatusForbidden}
 	}
 	return davIdentity{userID: p.UserID, workspaceID: p.WorkspaceID, canWrite: true, bearer: p}, nil
@@ -99,22 +229,32 @@ const (
 
 func (k davResourceKind) cardDAV() bool { return k >= davAddressBookHomeResource }
 
-func davPrincipalPath(handle string) string { return davRoot + url.PathEscape(handle) + "/" }
-func davHomePath(handle string) string      { return davPrincipalPath(handle) + "calendars/" }
+// PrincipalPath returns the stable DAV principal URL path for handle.
+func PrincipalPath(handle string) string { return RootPath + url.PathEscape(handle) + "/" }
+
+// CalendarHomePath returns the stable CalDAV calendar-home-set URL path for handle.
+func CalendarHomePath(handle string) string { return PrincipalPath(handle) + "calendars/" }
+
+// ContactsHomePath returns the stable CardDAV addressbook-home-set URL path for handle.
+func ContactsHomePath(handle string) string { return PrincipalPath(handle) + "contacts/" }
+
+// MemberSegment escapes a DAV collection member filename for use in a URL path.
+func MemberSegment(name string) string { return url.PathEscape(name) }
+
 func davCalendarPath(handle, slug string) string {
-	return davHomePath(handle) + url.PathEscape(slug) + "/"
+	return CalendarHomePath(handle) + url.PathEscape(slug) + "/"
 }
-func davAddressBookHomePath(handle string) string { return davPrincipalPath(handle) + "contacts/" }
+
 func davAddressBookPath(handle, slug string) string {
-	return davAddressBookHomePath(handle) + url.PathEscape(slug) + "/"
+	return ContactsHomePath(handle) + url.PathEscape(slug) + "/"
 }
 
 func parseDAVPath(escaped, handle string) (davResource, error) {
 	missing := davFailure{status: http.StatusNotFound}
-	if escaped == "/dav" || escaped == davRoot {
-		return davResource{href: davRoot, kind: davRootResource}, nil
+	if escaped == "/dav" || escaped == RootPath {
+		return davResource{href: RootPath, kind: davRootResource}, nil
 	}
-	rest, ok := strings.CutPrefix(escaped, davRoot)
+	rest, ok := strings.CutPrefix(escaped, RootPath)
 	if !ok {
 		return davResource{}, missing
 	}
@@ -136,7 +276,7 @@ func parseDAVPath(escaped, handle string) (davResource, error) {
 	if len(segments) > 1 && segments[1] == "contacts" {
 		switch len(segments) {
 		case 2:
-			return davResource{href: davAddressBookHomePath(handle), kind: davAddressBookHomeResource}, nil
+			return davResource{href: ContactsHomePath(handle), kind: davAddressBookHomeResource}, nil
 		case 3:
 			return davResource{href: davAddressBookPath(handle, segments[2]), kind: davAddressBookResource, slug: segments[2]}, nil
 		default:
@@ -149,9 +289,9 @@ func parseDAVPath(escaped, handle string) (davResource, error) {
 	}
 	switch len(segments) {
 	case 1:
-		return davResource{href: davPrincipalPath(handle), kind: davPrincipalResource}, nil
+		return davResource{href: PrincipalPath(handle), kind: davPrincipalResource}, nil
 	case 2:
-		return davResource{href: davHomePath(handle), kind: davHomeResource}, nil
+		return davResource{href: CalendarHomePath(handle), kind: davHomeResource}, nil
 	case 3:
 		return davResource{href: davCalendarPath(handle, segments[2]), kind: davCalendarResource, slug: segments[2]}, nil
 	default:
@@ -163,74 +303,39 @@ func parseDAVPath(escaped, handle string) (davResource, error) {
 	}
 }
 
-// davCompliance advertises WebDAV, CalDAV, CardDAV and RFC 6578 support.
-const davCompliance = "1, calendar-access, addressbook, sync-collection"
-
-// Route DAV before chi method dispatch so custom methods stay on the DAV surface.
-func davMiddleware(deps Dependencies) func(http.Handler) http.Handler {
-	return func(next http.Handler) http.Handler {
-		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			switch {
-			case r.URL.Path == "/.well-known/caldav" || r.URL.Path == "/.well-known/carddav":
-				w.Header().Set("Cache-Control", "no-store")
-				http.Redirect(w, r, davRoot, http.StatusTemporaryRedirect)
-			case r.URL.Path == "/dav" || strings.HasPrefix(r.URL.Path, davRoot):
-				if r.Method == http.MethodOptions {
-					w.Header().Set("DAV", davCompliance)
-				}
-				w.Header().Set("Cache-Control", "private, no-store")
-				w.Header().Set("X-Content-Type-Options", "nosniff")
-				serveDAV(w, r, deps)
-			default:
-				next.ServeHTTP(w, r)
-			}
-		})
-	}
-}
-
-func serveDAV(w http.ResponseWriter, r *http.Request, deps Dependencies) {
-	accounts, err := availableAuth(deps)
-	if err != nil || deps.Store == nil {
-		http.Error(w, http.StatusText(http.StatusServiceUnavailable), http.StatusServiceUnavailable)
-		return
-	}
-	store := deps.Store()
-	if store == nil {
-		http.Error(w, http.StatusText(http.StatusServiceUnavailable), http.StatusServiceUnavailable)
-		return
-	}
-	caller, err := authenticateDAV(r, accounts)
+func (h *Handler) serveDAV(w http.ResponseWriter, r *http.Request) {
+	caller, err := h.authenticateDAV(r)
 	if err != nil {
 		var failure davFailure
 		if errors.As(err, &failure) && failure.status == http.StatusForbidden {
 			w.Header().Set("WWW-Authenticate", bearerDAVChallenge+`, error="insufficient_scope", scope="dav"`)
 		}
-		writeDAVError(w, r, deps, err)
+		h.writeDAVError(w, r, err)
 		return
 	}
-	handle, err := accounts.DAVHandle(r.Context(), caller.userID, caller.workspaceID)
+	handle, err := h.auth.DAVHandle(r.Context(), caller.userID, caller.workspaceID)
 	if err != nil {
-		writeDAVError(w, r, deps, err)
+		h.writeDAVError(w, r, err)
 		return
 	}
 	target, err := parseDAVPath(r.URL.EscapedPath(), handle)
 	if err != nil {
-		writeDAVError(w, r, deps, err)
+		h.writeDAVError(w, r, err)
 		return
 	}
-	request := calDAVRequest{deps: deps, accounts: accounts, store: store, caller: caller, handle: handle, target: target}
+	request := calDAVRequest{handler: h, caller: caller, handle: handle, target: target}
 	serve := request.serve
 	if target.kind.cardDAV() {
 		serve = cardDAVRequest{request}.serve
 	}
 	if err := serve(w, r); err != nil {
-		writeDAVError(w, r, deps, err)
+		h.writeDAVError(w, r, err)
 	}
 }
 
-func writeDAVError(w http.ResponseWriter, r *http.Request, deps Dependencies, err error) {
+func (h *Handler) writeDAVError(w http.ResponseWriter, r *http.Request, err error) {
 	var failure davFailure
-	var problem *Problem
+	var problem *httpx.Problem
 	switch {
 	case errors.As(err, &problem) && problem.Status >= 400 && problem.Status < 500:
 		// Shared Workspace writers report client errors as API problems.
@@ -238,7 +343,7 @@ func writeDAVError(w http.ResponseWriter, r *http.Request, deps Dependencies, er
 		failure.status = problem.Status
 	case errors.As(err, &failure):
 		if failure.condition.XMLName.Local != "" {
-			_ = dav.WriteXML(w, failure.status, dav.Property("error", failure.condition))
+			_ = WriteXML(w, failure.status, Property("error", failure.condition))
 			return
 		}
 	case errors.Is(err, authctx.ErrUnauthenticated):
@@ -253,20 +358,18 @@ func writeDAVError(w http.ResponseWriter, r *http.Request, deps Dependencies, er
 		failure.status = http.StatusNotFound
 	default:
 		failure.status = http.StatusInternalServerError
-		if deps.Logger != nil {
-			logging.FromContext(r.Context(), deps.Logger).ErrorContext(r.Context(), "DAV request failed", "error", err)
+		if h.logger != nil {
+			logging.FromContext(r.Context(), h.logger).ErrorContext(r.Context(), "DAV request failed", "error", err)
 		}
 	}
 	http.Error(w, http.StatusText(failure.status), failure.status)
 }
 
 type calDAVRequest struct {
-	deps     Dependencies
-	accounts *auth.Service
-	store    *db.Store
-	caller   davIdentity
-	handle   string
-	target   davResource
+	handler *Handler
+	caller  davIdentity
+	handle  string
+	target  davResource
 }
 
 func (d calDAVRequest) serve(w http.ResponseWriter, r *http.Request) error {
@@ -286,7 +389,7 @@ func (d calDAVRequest) serve(w http.ResponseWriter, r *http.Request) error {
 	switch r.Method {
 	case http.MethodOptions:
 		if d.target.kind >= davCalendarResource {
-			cal, err := d.calendar(r.Context(), d.store.Queries())
+			cal, err := d.calendar(r.Context(), d.handler.store.Queries())
 			if err != nil {
 				return err
 			}

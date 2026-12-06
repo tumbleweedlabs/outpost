@@ -241,7 +241,7 @@ func applyRemoteCard(ctx context.Context, deps Dependencies, q *sqlcgen.Queries,
 	}
 	var projected contacts.GroupCard
 	if entry.Group {
-		if projected, err = davGroupCard(entry.Card); err != nil {
+		if projected, err = contacts.InspectDAVGroup(entry.Card); err != nil {
 			return false, q.UpsertDAVCard(ctx, record)
 		}
 	}

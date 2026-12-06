@@ -24,6 +24,7 @@ import (
 	"github.com/tumbleweedlabs/outpost/internal/config"
 	"github.com/tumbleweedlabs/outpost/internal/contacts"
 	"github.com/tumbleweedlabs/outpost/internal/crypto"
+	"github.com/tumbleweedlabs/outpost/internal/dav"
 	"github.com/tumbleweedlabs/outpost/internal/db"
 	"github.com/tumbleweedlabs/outpost/internal/db/sqlcgen"
 	"github.com/tumbleweedlabs/outpost/internal/drive"
@@ -131,6 +132,7 @@ type Instance struct {
 	driveSvc               *drive.Service
 	calendarSvc            *calendar.Service
 	contactsSvc            *contacts.Service
+	davHandler             *dav.Handler
 	mailSvc                *mail.Service
 	sharesSvc              *shares.Service
 	syncSvc                *wsync.Service
@@ -218,6 +220,7 @@ func New(opts Options) (*Instance, error) {
 		Drive:           inst.Drive,
 		Calendar:        inst.Calendar,
 		Contacts:        inst.Contacts,
+		DAV:             inst.DAV,
 		Mail:            inst.Mail,
 		Shares:          inst.Shares,
 		Store:           inst.DB,
@@ -740,6 +743,20 @@ func (i *Instance) Start(ctx context.Context) error {
 		_ = i.Close()
 		return fmt.Errorf("app: register Contacts jobs: %w", err)
 	}
+	davHandler, err := dav.NewHandler(dav.Options{
+		Store:    store,
+		Auth:     davAuthAdapter{auth: authSvc},
+		Calendar: calendarSvc,
+		Contacts: contactsSvc,
+		Logger:   logging.WithSubsystem(i.logger, "dav"),
+	})
+	if err != nil {
+		_ = i.Close()
+		return fmt.Errorf("app: init DAV handler: %w", err)
+	}
+	i.mu.Lock()
+	i.davHandler = davHandler
+	i.mu.Unlock()
 	if i.opts.RegisterJobs != nil {
 		if err := i.opts.RegisterJobs(jobsMgr); err != nil {
 			_ = i.Close()
@@ -1001,6 +1018,13 @@ func (i *Instance) Contacts() *contacts.Service {
 	return i.contactsSvc
 }
 
+// DAV returns the embedded CalDAV/CardDAV HTTP Handler (nil before Start).
+func (i *Instance) DAV() *dav.Handler {
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	return i.davHandler
+}
+
 // Mail returns the Email domain Service (nil before Start).
 func (i *Instance) Mail() *mail.Service {
 	i.mu.Lock()
@@ -1255,6 +1279,7 @@ func (i *Instance) Close() error {
 	i.driveSvc = nil
 	i.calendarSvc = nil
 	i.contactsSvc = nil
+	i.davHandler = nil
 	i.mailSvc = nil
 	i.sharesSvc = nil
 	i.syncSvc = nil

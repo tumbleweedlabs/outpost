@@ -22,6 +22,19 @@ func InspectDAV(raw string) (ImportEntry, error) {
 	return entries[0], nil
 }
 
+// InspectDAVGroup projects a CardDAV group card and validates its name the same
+// way the browser does.
+func InspectDAVGroup(card string) (GroupCard, error) {
+	projected, err := ParseGroupCard(card)
+	if err == nil {
+		projected.Name, err = ValidateGroupName(projected.Name)
+	}
+	if err != nil {
+		return projected, ErrDAVAddressData
+	}
+	return projected, nil
+}
+
 // Property is one unfolded vCard content line.
 type Property struct {
 	Name   string
