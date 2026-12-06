@@ -771,6 +771,7 @@ type MailMessage struct {
 	MoveModseqJson    string `json:"move_modseq_json"`
 	AuthDmarcPass     int64  `json:"auth_dmarc_pass"`
 	AuthBimiSelector  string `json:"auth_bimi_selector"`
+	PinnedAt          string `json:"pinned_at"`
 }
 
 type MailMessageRef struct {

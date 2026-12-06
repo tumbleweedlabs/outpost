@@ -68,7 +68,21 @@ export function mailTabTitle(title: string, unread: number): string {
 // this becomes a single "N new messages" notification.
 const maxSeparateNotifications = 3;
 // How far back to look for new mail each time folder counts update.
-const newestWindow = 20;
+export const NEWEST_MAIL_WINDOW = 20;
+
+/**
+ * Reads the newest messages in All Inboxes strictly by arrival order
+ * (`sort: 'newest'`), so pinned mail filling the first page never masks new
+ * arrivals from desktop notifications.
+ */
+export async function fetchNewestAllInboxes(limit = NEWEST_MAIL_WINDOW): Promise<MailMessageSummary[]> {
+  const page = requireData(
+    await apiClient.GET('/api/v1/mail/messages', {
+      params: { query: { view: 'all_inboxes', limit, sort: 'newest' } },
+    }),
+  );
+  return page.items ?? [];
+}
 
 /**
  * Shows a desktop notification for each new unread message in All Inboxes
@@ -119,24 +133,19 @@ function useNewMailNotifications({
       if (!active.current.enabled || active.current.userID !== runUserID) return;
       let items: MailMessageSummary[];
       try {
-        const page = requireData(
-          await apiClient.GET('/api/v1/mail/messages', {
-            params: { query: { view: 'all_inboxes', limit: newestWindow } },
-          }),
-        );
-        items = page.items ?? [];
+        items = await fetchNewestAllInboxes(NEWEST_MAIL_WINDOW);
       } catch {
         return;
       }
       if (!active.current.enabled || active.current.userID !== runUserID) return;
       const seen = known.current?.userID === runUserID && known.current.scope === runScope ? known.current : null;
       const newest = items.reduce((max, m) => (m.received_at > max ? m.received_at : max), seen?.floor ?? '');
-      const truncated = items.length >= newestWindow;
+      const truncated = items.length >= NEWEST_MAIL_WINDOW;
       if (!seen) {
         known.current = { userID: runUserID, scope: runScope, ids: new Set(items.map((m) => m.id)), floor: newest, truncated };
         return;
       }
-      // When the inbox holds more than newestWindow messages, only mail that
+      // When the inbox holds more than NEWEST_MAIL_WINDOW messages, only mail that
       // arrived after what this tab already saw counts as new, so an old unread
       // message that slides into the window after a delete never shows as new.
       const fresh = items.filter((m) =>
@@ -154,7 +163,7 @@ function useNewMailNotifications({
       const target = (m: MailMessageSummary) => (active.current.grouping && m.thread_id ? m.thread_id : m.id);
       if (fresh.length > maxSeparateNotifications) {
         // A full window of new mail may hide more behind it, so say so.
-        const count = fresh.length >= newestWindow ? `${newestWindow}+` : String(fresh.length);
+        const count = fresh.length >= NEWEST_MAIL_WINDOW ? `${NEWEST_MAIL_WINDOW}+` : String(fresh.length);
         // When every message is in one conversation, the click opens it.
         const targets = new Set(fresh.map(target));
         const only = targets.size === 1 ? [...targets][0] : undefined;

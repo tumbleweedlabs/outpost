@@ -10,7 +10,7 @@ import (
 )
 
 const listMailAllMailConversationHeadsBefore = `-- name: ListMailAllMailConversationHeadsBefore :many
-SELECT m.id, m.workspace_id, m.mail_account_id, m.folder_id, m.uidvalidity, m.uid, m.thread_id, m.message_id_header, m.in_reply_to, m.references_json, m.subject, m.from_name, m.from_address, m.from_json, m.to_json, m.cc_json, m.bcc_json, m.reply_to_json, m.sent_at, m.received_at, m.size_bytes, m.flags_json, m.is_read, m.is_flagged, m.is_answered, m.is_draft, m.has_attachments, m.body_structure_json, m.attachments_json, m.snippet, m.text_body, m.has_html, m.raw_blob_sha256, m.body_fetched, m.version, m.created_at, m.updated_at, m.modseq, m.resurfaced_at, m.sort_at, m.pre_move_modseq, m.move_modseq_json, m.auth_dmarc_pass, m.auth_bimi_selector
+SELECT m.id, m.workspace_id, m.mail_account_id, m.folder_id, m.uidvalidity, m.uid, m.thread_id, m.message_id_header, m.in_reply_to, m.references_json, m.subject, m.from_name, m.from_address, m.from_json, m.to_json, m.cc_json, m.bcc_json, m.reply_to_json, m.sent_at, m.received_at, m.size_bytes, m.flags_json, m.is_read, m.is_flagged, m.is_answered, m.is_draft, m.has_attachments, m.body_structure_json, m.attachments_json, m.snippet, m.text_body, m.has_html, m.raw_blob_sha256, m.body_fetched, m.version, m.created_at, m.updated_at, m.modseq, m.resurfaced_at, m.sort_at, m.pre_move_modseq, m.move_modseq_json, m.auth_dmarc_pass, m.auth_bimi_selector, m.pinned_at
 FROM mail_messages m
 JOIN mail_folders f ON f.id = m.folder_id AND f.workspace_id = m.workspace_id
 WHERE m.workspace_id = ?1
@@ -101,6 +101,7 @@ func (q *Queries) ListMailAllMailConversationHeadsBefore(ctx context.Context, ar
 			&i.MoveModseqJson,
 			&i.AuthDmarcPass,
 			&i.AuthBimiSelector,
+			&i.PinnedAt,
 		); err != nil {
 			return nil, err
 		}
@@ -116,7 +117,7 @@ func (q *Queries) ListMailAllMailConversationHeadsBefore(ctx context.Context, ar
 }
 
 const listMailAllMailMessagesBefore = `-- name: ListMailAllMailMessagesBefore :many
-SELECT m.id, m.workspace_id, m.mail_account_id, m.folder_id, m.uidvalidity, m.uid, m.thread_id, m.message_id_header, m.in_reply_to, m.references_json, m.subject, m.from_name, m.from_address, m.from_json, m.to_json, m.cc_json, m.bcc_json, m.reply_to_json, m.sent_at, m.received_at, m.size_bytes, m.flags_json, m.is_read, m.is_flagged, m.is_answered, m.is_draft, m.has_attachments, m.body_structure_json, m.attachments_json, m.snippet, m.text_body, m.has_html, m.raw_blob_sha256, m.body_fetched, m.version, m.created_at, m.updated_at, m.modseq, m.resurfaced_at, m.sort_at, m.pre_move_modseq, m.move_modseq_json, m.auth_dmarc_pass, m.auth_bimi_selector
+SELECT m.id, m.workspace_id, m.mail_account_id, m.folder_id, m.uidvalidity, m.uid, m.thread_id, m.message_id_header, m.in_reply_to, m.references_json, m.subject, m.from_name, m.from_address, m.from_json, m.to_json, m.cc_json, m.bcc_json, m.reply_to_json, m.sent_at, m.received_at, m.size_bytes, m.flags_json, m.is_read, m.is_flagged, m.is_answered, m.is_draft, m.has_attachments, m.body_structure_json, m.attachments_json, m.snippet, m.text_body, m.has_html, m.raw_blob_sha256, m.body_fetched, m.version, m.created_at, m.updated_at, m.modseq, m.resurfaced_at, m.sort_at, m.pre_move_modseq, m.move_modseq_json, m.auth_dmarc_pass, m.auth_bimi_selector, m.pinned_at
 FROM mail_messages m
 JOIN mail_folders f ON f.id = m.folder_id AND f.workspace_id = m.workspace_id
 WHERE m.workspace_id = ?1
@@ -196,6 +197,7 @@ func (q *Queries) ListMailAllMailMessagesBefore(ctx context.Context, arg ListMai
 			&i.MoveModseqJson,
 			&i.AuthDmarcPass,
 			&i.AuthBimiSelector,
+			&i.PinnedAt,
 		); err != nil {
 			return nil, err
 		}
@@ -211,7 +213,7 @@ func (q *Queries) ListMailAllMailMessagesBefore(ctx context.Context, arg ListMai
 }
 
 const listMailFlaggedConversationHeadsBefore = `-- name: ListMailFlaggedConversationHeadsBefore :many
-SELECT m.id, m.workspace_id, m.mail_account_id, m.folder_id, m.uidvalidity, m.uid, m.thread_id, m.message_id_header, m.in_reply_to, m.references_json, m.subject, m.from_name, m.from_address, m.from_json, m.to_json, m.cc_json, m.bcc_json, m.reply_to_json, m.sent_at, m.received_at, m.size_bytes, m.flags_json, m.is_read, m.is_flagged, m.is_answered, m.is_draft, m.has_attachments, m.body_structure_json, m.attachments_json, m.snippet, m.text_body, m.has_html, m.raw_blob_sha256, m.body_fetched, m.version, m.created_at, m.updated_at, m.modseq, m.resurfaced_at, m.sort_at, m.pre_move_modseq, m.move_modseq_json, m.auth_dmarc_pass, m.auth_bimi_selector
+SELECT m.id, m.workspace_id, m.mail_account_id, m.folder_id, m.uidvalidity, m.uid, m.thread_id, m.message_id_header, m.in_reply_to, m.references_json, m.subject, m.from_name, m.from_address, m.from_json, m.to_json, m.cc_json, m.bcc_json, m.reply_to_json, m.sent_at, m.received_at, m.size_bytes, m.flags_json, m.is_read, m.is_flagged, m.is_answered, m.is_draft, m.has_attachments, m.body_structure_json, m.attachments_json, m.snippet, m.text_body, m.has_html, m.raw_blob_sha256, m.body_fetched, m.version, m.created_at, m.updated_at, m.modseq, m.resurfaced_at, m.sort_at, m.pre_move_modseq, m.move_modseq_json, m.auth_dmarc_pass, m.auth_bimi_selector, m.pinned_at
 FROM mail_messages m
 JOIN mail_folders f ON f.id = m.folder_id AND f.workspace_id = m.workspace_id
 WHERE m.workspace_id = ?1
@@ -304,6 +306,7 @@ func (q *Queries) ListMailFlaggedConversationHeadsBefore(ctx context.Context, ar
 			&i.MoveModseqJson,
 			&i.AuthDmarcPass,
 			&i.AuthBimiSelector,
+			&i.PinnedAt,
 		); err != nil {
 			return nil, err
 		}
@@ -319,7 +322,7 @@ func (q *Queries) ListMailFlaggedConversationHeadsBefore(ctx context.Context, ar
 }
 
 const listMailFlaggedMessagesBefore = `-- name: ListMailFlaggedMessagesBefore :many
-SELECT m.id, m.workspace_id, m.mail_account_id, m.folder_id, m.uidvalidity, m.uid, m.thread_id, m.message_id_header, m.in_reply_to, m.references_json, m.subject, m.from_name, m.from_address, m.from_json, m.to_json, m.cc_json, m.bcc_json, m.reply_to_json, m.sent_at, m.received_at, m.size_bytes, m.flags_json, m.is_read, m.is_flagged, m.is_answered, m.is_draft, m.has_attachments, m.body_structure_json, m.attachments_json, m.snippet, m.text_body, m.has_html, m.raw_blob_sha256, m.body_fetched, m.version, m.created_at, m.updated_at, m.modseq, m.resurfaced_at, m.sort_at, m.pre_move_modseq, m.move_modseq_json, m.auth_dmarc_pass, m.auth_bimi_selector
+SELECT m.id, m.workspace_id, m.mail_account_id, m.folder_id, m.uidvalidity, m.uid, m.thread_id, m.message_id_header, m.in_reply_to, m.references_json, m.subject, m.from_name, m.from_address, m.from_json, m.to_json, m.cc_json, m.bcc_json, m.reply_to_json, m.sent_at, m.received_at, m.size_bytes, m.flags_json, m.is_read, m.is_flagged, m.is_answered, m.is_draft, m.has_attachments, m.body_structure_json, m.attachments_json, m.snippet, m.text_body, m.has_html, m.raw_blob_sha256, m.body_fetched, m.version, m.created_at, m.updated_at, m.modseq, m.resurfaced_at, m.sort_at, m.pre_move_modseq, m.move_modseq_json, m.auth_dmarc_pass, m.auth_bimi_selector, m.pinned_at
 FROM mail_messages m
 JOIN mail_folders f ON f.id = m.folder_id AND f.workspace_id = m.workspace_id
 WHERE m.workspace_id = ?1
@@ -400,6 +403,7 @@ func (q *Queries) ListMailFlaggedMessagesBefore(ctx context.Context, arg ListMai
 			&i.MoveModseqJson,
 			&i.AuthDmarcPass,
 			&i.AuthBimiSelector,
+			&i.PinnedAt,
 		); err != nil {
 			return nil, err
 		}
@@ -415,7 +419,7 @@ func (q *Queries) ListMailFlaggedMessagesBefore(ctx context.Context, arg ListMai
 }
 
 const listMailFolderConversationHeadsBefore = `-- name: ListMailFolderConversationHeadsBefore :many
-SELECT m.id, m.workspace_id, m.mail_account_id, m.folder_id, m.uidvalidity, m.uid, m.thread_id, m.message_id_header, m.in_reply_to, m.references_json, m.subject, m.from_name, m.from_address, m.from_json, m.to_json, m.cc_json, m.bcc_json, m.reply_to_json, m.sent_at, m.received_at, m.size_bytes, m.flags_json, m.is_read, m.is_flagged, m.is_answered, m.is_draft, m.has_attachments, m.body_structure_json, m.attachments_json, m.snippet, m.text_body, m.has_html, m.raw_blob_sha256, m.body_fetched, m.version, m.created_at, m.updated_at, m.modseq, m.resurfaced_at, m.sort_at, m.pre_move_modseq, m.move_modseq_json, m.auth_dmarc_pass, m.auth_bimi_selector
+SELECT m.id, m.workspace_id, m.mail_account_id, m.folder_id, m.uidvalidity, m.uid, m.thread_id, m.message_id_header, m.in_reply_to, m.references_json, m.subject, m.from_name, m.from_address, m.from_json, m.to_json, m.cc_json, m.bcc_json, m.reply_to_json, m.sent_at, m.received_at, m.size_bytes, m.flags_json, m.is_read, m.is_flagged, m.is_answered, m.is_draft, m.has_attachments, m.body_structure_json, m.attachments_json, m.snippet, m.text_body, m.has_html, m.raw_blob_sha256, m.body_fetched, m.version, m.created_at, m.updated_at, m.modseq, m.resurfaced_at, m.sort_at, m.pre_move_modseq, m.move_modseq_json, m.auth_dmarc_pass, m.auth_bimi_selector, m.pinned_at
 FROM mail_messages m
 WHERE m.workspace_id = ?1
   AND m.folder_id = ?2
@@ -504,6 +508,7 @@ func (q *Queries) ListMailFolderConversationHeadsBefore(ctx context.Context, arg
 			&i.MoveModseqJson,
 			&i.AuthDmarcPass,
 			&i.AuthBimiSelector,
+			&i.PinnedAt,
 		); err != nil {
 			return nil, err
 		}
@@ -519,7 +524,7 @@ func (q *Queries) ListMailFolderConversationHeadsBefore(ctx context.Context, arg
 }
 
 const listMailFolderMessagesBefore = `-- name: ListMailFolderMessagesBefore :many
-SELECT m.id, m.workspace_id, m.mail_account_id, m.folder_id, m.uidvalidity, m.uid, m.thread_id, m.message_id_header, m.in_reply_to, m.references_json, m.subject, m.from_name, m.from_address, m.from_json, m.to_json, m.cc_json, m.bcc_json, m.reply_to_json, m.sent_at, m.received_at, m.size_bytes, m.flags_json, m.is_read, m.is_flagged, m.is_answered, m.is_draft, m.has_attachments, m.body_structure_json, m.attachments_json, m.snippet, m.text_body, m.has_html, m.raw_blob_sha256, m.body_fetched, m.version, m.created_at, m.updated_at, m.modseq, m.resurfaced_at, m.sort_at, m.pre_move_modseq, m.move_modseq_json, m.auth_dmarc_pass, m.auth_bimi_selector
+SELECT m.id, m.workspace_id, m.mail_account_id, m.folder_id, m.uidvalidity, m.uid, m.thread_id, m.message_id_header, m.in_reply_to, m.references_json, m.subject, m.from_name, m.from_address, m.from_json, m.to_json, m.cc_json, m.bcc_json, m.reply_to_json, m.sent_at, m.received_at, m.size_bytes, m.flags_json, m.is_read, m.is_flagged, m.is_answered, m.is_draft, m.has_attachments, m.body_structure_json, m.attachments_json, m.snippet, m.text_body, m.has_html, m.raw_blob_sha256, m.body_fetched, m.version, m.created_at, m.updated_at, m.modseq, m.resurfaced_at, m.sort_at, m.pre_move_modseq, m.move_modseq_json, m.auth_dmarc_pass, m.auth_bimi_selector, m.pinned_at
 FROM mail_messages m
 WHERE m.workspace_id = ?1
   AND m.folder_id = ?2
@@ -597,6 +602,368 @@ func (q *Queries) ListMailFolderMessagesBefore(ctx context.Context, arg ListMail
 			&i.MoveModseqJson,
 			&i.AuthDmarcPass,
 			&i.AuthBimiSelector,
+			&i.PinnedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listMailFolderMessagesPinnedBefore = `-- name: ListMailFolderMessagesPinnedBefore :many
+SELECT m.id, m.workspace_id, m.mail_account_id, m.folder_id, m.uidvalidity, m.uid, m.thread_id, m.message_id_header, m.in_reply_to, m.references_json, m.subject, m.from_name, m.from_address, m.from_json, m.to_json, m.cc_json, m.bcc_json, m.reply_to_json, m.sent_at, m.received_at, m.size_bytes, m.flags_json, m.is_read, m.is_flagged, m.is_answered, m.is_draft, m.has_attachments, m.body_structure_json, m.attachments_json, m.snippet, m.text_body, m.has_html, m.raw_blob_sha256, m.body_fetched, m.version, m.created_at, m.updated_at, m.modseq, m.resurfaced_at, m.sort_at, m.pre_move_modseq, m.move_modseq_json, m.auth_dmarc_pass, m.auth_bimi_selector, m.pinned_at
+FROM mail_messages m
+WHERE m.workspace_id = ?1
+  AND m.folder_id = ?2
+  AND (m.pinned_at, m.sort_at, m.id) < (?3, ?4, ?5)
+ORDER BY m.pinned_at DESC, m.sort_at DESC, m.id DESC
+LIMIT ?6
+`
+
+type ListMailFolderMessagesPinnedBeforeParams struct {
+	WorkspaceID    string `json:"workspace_id"`
+	FolderID       string `json:"folder_id"`
+	BeforePinnedAt string `json:"before_pinned_at"`
+	BeforeSortAt   string `json:"before_sort_at"`
+	BeforeID       string `json:"before_id"`
+	PageSize       int64  `json:"page_size"`
+}
+
+// One folder's messages, pinned first (newest pin first), then newest by
+// (sort_at, id), older than the bound, on idx_mail_messages_folder_pin_sort.
+func (q *Queries) ListMailFolderMessagesPinnedBefore(ctx context.Context, arg ListMailFolderMessagesPinnedBeforeParams) ([]MailMessage, error) {
+	rows, err := q.db.QueryContext(ctx, listMailFolderMessagesPinnedBefore,
+		arg.WorkspaceID,
+		arg.FolderID,
+		arg.BeforePinnedAt,
+		arg.BeforeSortAt,
+		arg.BeforeID,
+		arg.PageSize,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []MailMessage{}
+	for rows.Next() {
+		var i MailMessage
+		if err := rows.Scan(
+			&i.ID,
+			&i.WorkspaceID,
+			&i.MailAccountID,
+			&i.FolderID,
+			&i.Uidvalidity,
+			&i.Uid,
+			&i.ThreadID,
+			&i.MessageIDHeader,
+			&i.InReplyTo,
+			&i.ReferencesJson,
+			&i.Subject,
+			&i.FromName,
+			&i.FromAddress,
+			&i.FromJson,
+			&i.ToJson,
+			&i.CcJson,
+			&i.BccJson,
+			&i.ReplyToJson,
+			&i.SentAt,
+			&i.ReceivedAt,
+			&i.SizeBytes,
+			&i.FlagsJson,
+			&i.IsRead,
+			&i.IsFlagged,
+			&i.IsAnswered,
+			&i.IsDraft,
+			&i.HasAttachments,
+			&i.BodyStructureJson,
+			&i.AttachmentsJson,
+			&i.Snippet,
+			&i.TextBody,
+			&i.HasHtml,
+			&i.RawBlobSha256,
+			&i.BodyFetched,
+			&i.Version,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+			&i.Modseq,
+			&i.ResurfacedAt,
+			&i.SortAt,
+			&i.PreMoveModseq,
+			&i.MoveModseqJson,
+			&i.AuthDmarcPass,
+			&i.AuthBimiSelector,
+			&i.PinnedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listMailFolderPinnedConversationHeadsBefore = `-- name: ListMailFolderPinnedConversationHeadsBefore :many
+WITH pinned_threads AS (
+    SELECT p.thread_id, MAX(p.pinned_at) AS conv_pinned_at
+    FROM mail_messages p
+    JOIN mail_folders pf ON pf.id = p.folder_id AND pf.workspace_id = p.workspace_id
+    WHERE p.workspace_id = ?1
+      AND p.pinned_at <> ''
+      AND p.thread_id <> ''
+      AND pf.role NOT IN ('trash', 'spam')
+    GROUP BY p.thread_id
+),
+candidates AS (
+    SELECT m.id AS head_id, pinned_threads.conv_pinned_at
+    FROM pinned_threads
+    JOIN mail_messages AS m
+      ON m.workspace_id = ?1
+     AND m.folder_id = ?6
+     AND m.thread_id = pinned_threads.thread_id
+    WHERE NOT EXISTS (
+        SELECT 1
+        FROM mail_messages n
+        WHERE n.workspace_id = m.workspace_id
+          AND n.folder_id = m.folder_id
+          AND n.thread_id = m.thread_id
+          AND (n.sort_at, n.id) > (m.sort_at, m.id)
+    )
+    UNION ALL
+    SELECT m.id AS head_id, m.pinned_at AS conv_pinned_at
+    FROM mail_messages AS m
+    WHERE m.workspace_id = ?1
+      AND m.folder_id = ?6
+      AND m.thread_id = ''
+      AND m.pinned_at <> ''
+)
+SELECT m.id, m.workspace_id, m.mail_account_id, m.folder_id, m.uidvalidity, m.uid, m.thread_id, m.message_id_header, m.in_reply_to, m.references_json, m.subject, m.from_name, m.from_address, m.from_json, m.to_json, m.cc_json, m.bcc_json, m.reply_to_json, m.sent_at, m.received_at, m.size_bytes, m.flags_json, m.is_read, m.is_flagged, m.is_answered, m.is_draft, m.has_attachments, m.body_structure_json, m.attachments_json, m.snippet, m.text_body, m.has_html, m.raw_blob_sha256, m.body_fetched, m.version, m.created_at, m.updated_at, m.modseq, m.resurfaced_at, m.sort_at, m.pre_move_modseq, m.move_modseq_json, m.auth_dmarc_pass, m.auth_bimi_selector, m.pinned_at, CAST(candidates.conv_pinned_at AS TEXT) AS conv_pinned_at
+FROM candidates
+JOIN mail_messages AS m
+  ON m.workspace_id = ?1
+ AND m.id = candidates.head_id
+WHERE (
+    CAST(candidates.conv_pinned_at AS TEXT) < CAST(?2 AS TEXT)
+    OR (
+        CAST(candidates.conv_pinned_at AS TEXT) = CAST(?2 AS TEXT)
+        AND (m.sort_at, m.id) < (?3, ?4)
+    )
+)
+ORDER BY candidates.conv_pinned_at DESC, m.sort_at DESC, m.id DESC
+LIMIT ?5
+`
+
+type ListMailFolderPinnedConversationHeadsBeforeParams struct {
+	WorkspaceID    string `json:"workspace_id"`
+	BeforePinnedAt string `json:"before_pinned_at"`
+	BeforeSortAt   string `json:"before_sort_at"`
+	BeforeID       string `json:"before_id"`
+	PageSize       int64  `json:"page_size"`
+	FolderID       string `json:"folder_id"`
+}
+
+type ListMailFolderPinnedConversationHeadsBeforeRow struct {
+	MailMessage  MailMessage `json:"mail_message"`
+	ConvPinnedAt string      `json:"conv_pinned_at"`
+}
+
+// Pinned conversations with a message in folder_id, ordered newest pin first
+// by (conv_pinned_at DESC, head.sort_at DESC, head.id DESC). A conversation
+// counts as pinned when any non-Trash/Spam message in it is pinned.
+func (q *Queries) ListMailFolderPinnedConversationHeadsBefore(ctx context.Context, arg ListMailFolderPinnedConversationHeadsBeforeParams) ([]ListMailFolderPinnedConversationHeadsBeforeRow, error) {
+	rows, err := q.db.QueryContext(ctx, listMailFolderPinnedConversationHeadsBefore,
+		arg.WorkspaceID,
+		arg.BeforePinnedAt,
+		arg.BeforeSortAt,
+		arg.BeforeID,
+		arg.PageSize,
+		arg.FolderID,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListMailFolderPinnedConversationHeadsBeforeRow{}
+	for rows.Next() {
+		var i ListMailFolderPinnedConversationHeadsBeforeRow
+		if err := rows.Scan(
+			&i.MailMessage.ID,
+			&i.MailMessage.WorkspaceID,
+			&i.MailMessage.MailAccountID,
+			&i.MailMessage.FolderID,
+			&i.MailMessage.Uidvalidity,
+			&i.MailMessage.Uid,
+			&i.MailMessage.ThreadID,
+			&i.MailMessage.MessageIDHeader,
+			&i.MailMessage.InReplyTo,
+			&i.MailMessage.ReferencesJson,
+			&i.MailMessage.Subject,
+			&i.MailMessage.FromName,
+			&i.MailMessage.FromAddress,
+			&i.MailMessage.FromJson,
+			&i.MailMessage.ToJson,
+			&i.MailMessage.CcJson,
+			&i.MailMessage.BccJson,
+			&i.MailMessage.ReplyToJson,
+			&i.MailMessage.SentAt,
+			&i.MailMessage.ReceivedAt,
+			&i.MailMessage.SizeBytes,
+			&i.MailMessage.FlagsJson,
+			&i.MailMessage.IsRead,
+			&i.MailMessage.IsFlagged,
+			&i.MailMessage.IsAnswered,
+			&i.MailMessage.IsDraft,
+			&i.MailMessage.HasAttachments,
+			&i.MailMessage.BodyStructureJson,
+			&i.MailMessage.AttachmentsJson,
+			&i.MailMessage.Snippet,
+			&i.MailMessage.TextBody,
+			&i.MailMessage.HasHtml,
+			&i.MailMessage.RawBlobSha256,
+			&i.MailMessage.BodyFetched,
+			&i.MailMessage.Version,
+			&i.MailMessage.CreatedAt,
+			&i.MailMessage.UpdatedAt,
+			&i.MailMessage.Modseq,
+			&i.MailMessage.ResurfacedAt,
+			&i.MailMessage.SortAt,
+			&i.MailMessage.PreMoveModseq,
+			&i.MailMessage.MoveModseqJson,
+			&i.MailMessage.AuthDmarcPass,
+			&i.MailMessage.AuthBimiSelector,
+			&i.MailMessage.PinnedAt,
+			&i.ConvPinnedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listMailFolderUnpinnedConversationHeadsBefore = `-- name: ListMailFolderUnpinnedConversationHeadsBefore :many
+SELECT m.id, m.workspace_id, m.mail_account_id, m.folder_id, m.uidvalidity, m.uid, m.thread_id, m.message_id_header, m.in_reply_to, m.references_json, m.subject, m.from_name, m.from_address, m.from_json, m.to_json, m.cc_json, m.bcc_json, m.reply_to_json, m.sent_at, m.received_at, m.size_bytes, m.flags_json, m.is_read, m.is_flagged, m.is_answered, m.is_draft, m.has_attachments, m.body_structure_json, m.attachments_json, m.snippet, m.text_body, m.has_html, m.raw_blob_sha256, m.body_fetched, m.version, m.created_at, m.updated_at, m.modseq, m.resurfaced_at, m.sort_at, m.pre_move_modseq, m.move_modseq_json, m.auth_dmarc_pass, m.auth_bimi_selector, m.pinned_at
+FROM mail_messages m
+WHERE m.workspace_id = ?1
+  AND m.folder_id = ?2
+  AND (m.sort_at, m.id) < (?3, ?4)
+  AND (
+      (m.thread_id = '' AND m.pinned_at = '')
+      OR (
+          m.thread_id <> ''
+          AND NOT EXISTS (
+              SELECT 1
+              FROM mail_messages p
+              JOIN mail_folders pf ON pf.id = p.folder_id AND pf.workspace_id = p.workspace_id
+              WHERE p.workspace_id = m.workspace_id
+                AND p.thread_id = m.thread_id
+                AND p.pinned_at <> ''
+                AND pf.role NOT IN ('trash', 'spam')
+          )
+      )
+  )
+  AND NOT EXISTS (
+      SELECT 1
+      FROM mail_messages n
+      WHERE n.workspace_id = m.workspace_id
+        AND m.thread_id <> ''
+        AND n.thread_id = m.thread_id
+        AND n.folder_id = m.folder_id
+        AND (n.sort_at, n.id) > (m.sort_at, m.id)
+  )
+ORDER BY m.sort_at DESC, m.id DESC
+LIMIT ?5
+`
+
+type ListMailFolderUnpinnedConversationHeadsBeforeParams struct {
+	WorkspaceID  string `json:"workspace_id"`
+	FolderID     string `json:"folder_id"`
+	BeforeSortAt string `json:"before_sort_at"`
+	BeforeID     string `json:"before_id"`
+	PageSize     int64  `json:"page_size"`
+}
+
+// Unpinned conversations in one folder, at the conversation's newest message
+// there, older than the bound. Excludes any conversation that has a pinned
+// message outside Trash and Spam.
+func (q *Queries) ListMailFolderUnpinnedConversationHeadsBefore(ctx context.Context, arg ListMailFolderUnpinnedConversationHeadsBeforeParams) ([]MailMessage, error) {
+	rows, err := q.db.QueryContext(ctx, listMailFolderUnpinnedConversationHeadsBefore,
+		arg.WorkspaceID,
+		arg.FolderID,
+		arg.BeforeSortAt,
+		arg.BeforeID,
+		arg.PageSize,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []MailMessage{}
+	for rows.Next() {
+		var i MailMessage
+		if err := rows.Scan(
+			&i.ID,
+			&i.WorkspaceID,
+			&i.MailAccountID,
+			&i.FolderID,
+			&i.Uidvalidity,
+			&i.Uid,
+			&i.ThreadID,
+			&i.MessageIDHeader,
+			&i.InReplyTo,
+			&i.ReferencesJson,
+			&i.Subject,
+			&i.FromName,
+			&i.FromAddress,
+			&i.FromJson,
+			&i.ToJson,
+			&i.CcJson,
+			&i.BccJson,
+			&i.ReplyToJson,
+			&i.SentAt,
+			&i.ReceivedAt,
+			&i.SizeBytes,
+			&i.FlagsJson,
+			&i.IsRead,
+			&i.IsFlagged,
+			&i.IsAnswered,
+			&i.IsDraft,
+			&i.HasAttachments,
+			&i.BodyStructureJson,
+			&i.AttachmentsJson,
+			&i.Snippet,
+			&i.TextBody,
+			&i.HasHtml,
+			&i.RawBlobSha256,
+			&i.BodyFetched,
+			&i.Version,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+			&i.Modseq,
+			&i.ResurfacedAt,
+			&i.SortAt,
+			&i.PreMoveModseq,
+			&i.MoveModseqJson,
+			&i.AuthDmarcPass,
+			&i.AuthBimiSelector,
+			&i.PinnedAt,
 		); err != nil {
 			return nil, err
 		}

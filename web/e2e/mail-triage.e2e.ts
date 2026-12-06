@@ -739,3 +739,258 @@ test('marking spam marks the mail read locally and on the server, and Undo resto
   await accountNav.getByRole('button', { name: /^(Junk|Spam)\b/ }).click();
   await expect(row('Prize canoe offer')).toHaveAttribute('data-unread', 'false');
 });
+
+test('pins and unpins via toolbar, bulk bar and right-click menu, sorts pinned first in Inbox and All Inboxes, and unpins on move', async ({
+  page,
+  context,
+  origin,
+  fakeMail,
+}) => {
+  await post(context, origin, '/auth/setup', admin);
+  await setPreferences(context, origin, { mail_mark_read_delay: 'manual', mail_conversation_grouping: false });
+
+  const work = { username: 'work@example.test', password: 'work-pin-pw' };
+  await fakeMail.addAccount(work.username, work.password);
+  await fakeMail.createMailbox('Archive', { specialUse: '\\Archive' });
+
+  // Chronological order (newest first):
+  //   Personal: Alder (1h), Beech (3h), Cedar (5h)
+  //   Work:     Birch (2h), Cypress (4h)
+  const personalUIDs: Record<string, number> = {};
+  for (const [subject, hrs] of [['Alder report', 1], ['Beech notes', 3], ['Cedar invoice', 5]] as const) {
+    const { uid } = await fakeMail.deliverMessage({
+      from: 'Rowan Park <rowan@grove.example>',
+      to: [fakeMail.username],
+      subject,
+      body: `Body for ${subject}.`,
+      headers: { 'Message-ID': `<pin-p-${hrs}@grove.example>` },
+      date: hoursAgo(hrs),
+    });
+    personalUIDs[subject] = uid;
+  }
+  for (const [subject, hrs] of [['Birch memo', 2], ['Cypress plan', 4]] as const) {
+    await fakeMail.deliverMessage({
+      account: work.username,
+      from: 'Samira Chen <samira@studio.example>',
+      to: [work.username],
+      subject,
+      body: `Body for ${subject}.`,
+      headers: { 'Message-ID': `<pin-w-${hrs}@studio.example>` },
+      date: hoursAgo(hrs),
+    });
+  }
+  // Two Archive messages on Personal to verify non-Inbox shows pin without moving to top.
+  for (const [subject, hrs] of [['Archive newer', 1], ['Archive older', 6]] as const) {
+    await fakeMail.deliverMessage({
+      mailbox: 'Archive',
+      from: 'Rowan Park <rowan@grove.example>',
+      to: [fakeMail.username],
+      subject,
+      body: `Body for ${subject}.`,
+      headers: { 'Message-ID': `<pin-arch-${hrs}@grove.example>` },
+      date: hoursAgo(hrs),
+    });
+  }
+
+  await connectLocalBridgeMailAccount(context, origin, fakeMail, { name: 'Personal' });
+  await connectLocalBridgeMailAccount(context, origin, fakeMail, {
+    name: 'Work',
+    email: work.username,
+    username: work.username,
+    password: work.password,
+  });
+
+  await page.goto('/mail');
+  const listPane = page.getByTestId('mail-list-pane');
+  const readingPane = page.getByTestId('mail-reading-pane');
+  const rows = listPane.locator('.mail-message-row');
+  const row = (subject: string) => listPane.locator('.mail-message-row', { hasText: subject });
+  const rowSubjects = () => listPane.locator('.mail-row-subject').allTextContents();
+  const bulkBar = page.getByTestId('mail-bulk-bar');
+  const actions = readingPane.getByRole('toolbar', { name: 'Message actions' });
+  const accountNav = page.getByTestId('mail-sidebar').getByRole('navigation', { name: 'Mail Accounts' });
+
+  await expect(rows).toHaveCount(5);
+  expect(await rowSubjects()).toEqual([
+    'Alder report',
+    'Birch memo',
+    'Beech notes',
+    'Cypress plan',
+    'Cedar invoice',
+  ]);
+
+  // 1. Pin oldest message (Cedar invoice) via the message toolbar.
+  await row('Cedar invoice').click();
+  const pinBtn = actions.getByRole('button', { name: 'Pin', exact: true });
+  await expect(pinBtn).toHaveAttribute('aria-pressed', 'false');
+  await pinBtn.click();
+  await expect(pinBtn).toHaveAttribute('aria-pressed', 'true');
+  await expect(row('Cedar invoice')).toHaveAttribute('data-pinned', 'true');
+  await expect(row('Cedar invoice').locator('.mail-pin-icon')).toBeVisible();
+
+  // Pin icon uses theme accent colour (--accent-text), and Pin never sets IMAP flags.
+  const pinColorMatches = await row('Cedar invoice').locator('.mail-pin-icon').evaluate((el) => {
+    const probe = document.createElement('span');
+    probe.style.color = 'var(--accent-text)';
+    el.parentElement?.appendChild(probe);
+    const want = getComputedStyle(probe).color;
+    probe.remove();
+    return getComputedStyle(el).color === want;
+  });
+  expect(pinColorMatches).toBe(true);
+  expect((await fakeMail.messageFlags(personalUIDs['Cedar invoice']!)).flags).not.toContain('\\Flagged');
+
+  // Cedar invoice moved to the top of All Inboxes.
+  await expect.poll(rowSubjects).toEqual([
+    'Cedar invoice',
+    'Alder report',
+    'Birch memo',
+    'Beech notes',
+    'Cypress plan',
+  ]);
+
+  // 2. Pin Cypress plan (Work account) via the right-click context menu -> newest pin sorts FIRST.
+  await row('Cypress plan').click({ button: 'right' });
+  const menu = page.getByRole('menu');
+  await expect(menu.getByRole('menuitem', { name: 'Pin', exact: true })).toBeVisible();
+  await menu.getByRole('menuitem', { name: 'Pin', exact: true }).click();
+  await expect.poll(rowSubjects).toEqual([
+    'Cypress plan',
+    'Cedar invoice',
+    'Alder report',
+    'Birch memo',
+    'Beech notes',
+  ]);
+
+  // Right-click a pinned row shows Unpin.
+  await row('Cypress plan').click({ button: 'right' });
+  await expect(menu.getByRole('menuitem', { name: 'Unpin', exact: true })).toBeVisible();
+  await menu.getByRole('menuitem', { name: 'Unpin', exact: true }).click();
+  await expect.poll(rowSubjects).toEqual([
+    'Cedar invoice',
+    'Alder report',
+    'Birch memo',
+    'Beech notes',
+    'Cypress plan',
+  ]);
+
+  // 3. Bulk bar Pin and Unpin on a multi-selection.
+  await row('Beech notes').click();
+  await row('Birch memo').click({ modifiers: ['ControlOrMeta'] });
+  await expect(bulkBar).toContainText('2 selected');
+  const bulkPin = bulkBar.getByRole('button', { name: 'Pin', exact: true });
+  await expect(bulkPin).toHaveAttribute('aria-pressed', 'false');
+  await bulkPin.click();
+  await expect(row('Beech notes')).toHaveAttribute('data-pinned', 'true');
+  await expect(row('Birch memo')).toHaveAttribute('data-pinned', 'true');
+  await expect(bulkPin).toHaveAttribute('aria-pressed', 'true');
+  // Unpin both from the bulk bar.
+  await bulkPin.click();
+  await expect(row('Beech notes')).not.toHaveAttribute('data-pinned', 'true');
+  await expect(row('Birch memo')).not.toHaveAttribute('data-pinned', 'true');
+  await bulkBar.getByRole('button', { name: 'Clear selection' }).click();
+
+  // 4. Account Inbox sorts its pinned message first.
+  const personalGroup = accountNav.locator('.mail-account-group').filter({ hasText: 'Personal' });
+  await personalGroup.getByRole('button', { name: /^Inbox\b/ }).click();
+  await expect.poll(rowSubjects).toEqual(['Cedar invoice', 'Alder report', 'Beech notes']);
+
+  // 5. Archiving a pinned message unpins it.
+  await row('Cedar invoice').click();
+  await actions.getByRole('button', { name: 'Archive', exact: true }).click();
+  await expect(row('Cedar invoice')).toHaveCount(0);
+
+  // 6. Archive shows Cedar invoice unpinned, and pinning Archive older shows its icon WITHOUT moving it to the top.
+  await personalGroup.getByRole('button', { name: /^Archive\b/ }).click();
+  await expect(rows).toHaveCount(3);
+  await expect(row('Cedar invoice')).not.toHaveAttribute('data-pinned', 'true');
+  expect(await rowSubjects()).toEqual(['Archive newer', 'Cedar invoice', 'Archive older']);
+
+  await row('Archive older').click();
+  await actions.getByRole('button', { name: 'Pin', exact: true }).click();
+  await expect(row('Archive older')).toHaveAttribute('data-pinned', 'true');
+  await expect(row('Archive older').locator('.mail-pin-icon')).toBeVisible();
+  expect(await rowSubjects()).toEqual(['Archive newer', 'Cedar invoice', 'Archive older']);
+});
+
+test('still fires new-mail desktop notifications when pinned mail fills the first page of All Inboxes', async ({
+  page,
+  context,
+  origin,
+  fakeMail,
+}) => {
+  await post(context, origin, '/auth/setup', admin);
+  await setPreferences(context, origin, {
+    mail_mark_read_delay: 'manual',
+    mail_desktop_notifications: true,
+    mail_conversation_grouping: false,
+  });
+
+  await page.addInitScript(() => {
+    const win = window as unknown as {
+      mailPinNotificationTest: { title: string; body: string }[];
+    };
+    win.mailPinNotificationTest = [];
+    class FakeNotification extends EventTarget {
+      static permission = 'granted';
+      static requestPermission() {
+        return Promise.resolve('granted' as NotificationPermission);
+      }
+      constructor(title: string, options?: NotificationOptions) {
+        super();
+        win.mailPinNotificationTest.push({ title, body: options?.body ?? '' });
+      }
+      close() {}
+    }
+    Object.defineProperty(window, 'Notification', {
+      value: FakeNotification,
+      configurable: true,
+    });
+  });
+
+  // Deliver 21 older messages (more than live-mail's 20-message window).
+  for (let i = 1; i <= 21; i++) {
+    await fakeMail.deliverMessage({
+      from: 'Rowan Park <rowan@grove.example>',
+      to: [fakeMail.username],
+      subject: `Pinned backlog ${i}`,
+      body: `Backlog item ${i}`,
+      headers: { 'Message-ID': `<pin-backlog-${i}@grove.example>` },
+      date: hoursAgo(30 + i),
+    });
+  }
+  await connectLocalBridgeMailAccount(context, origin, fakeMail, { name: 'Personal' });
+
+  // Pin all 21 messages so pinned mail completely fills the default first page (limit=20).
+  const listRes = await context.request.get(`${origin}/api/v1/mail/messages?view=all_inboxes&limit=50`);
+  await expect(listRes).toBeOK();
+  const listBody = (await listRes.json()) as { items: { id: string }[] };
+  expect(listBody.items).toHaveLength(21);
+  await post(context, origin, '/api/v1/mail/messages/actions', {
+    action: 'pin',
+    message_ids: listBody.items.map((m) => m.id),
+  });
+
+  // Load Mail so MailLiveHost initializes its baseline and SSE/IDLE is active, then leave for Drive.
+  await page.goto('/mail');
+  await expect(page.getByTestId('mail-rail-count')).toHaveText('21');
+  await page.getByTestId('nav-drive').click();
+  await expect(page).toHaveURL(/\/drive/);
+
+  // Deliver a brand-new unread message while 21 pinned messages occupy the top of All Inboxes.
+  await fakeMail.deliverMessage({
+    from: 'Samira Chen <samira@studio.example>',
+    to: [fakeMail.username],
+    subject: 'Fresh arrival past pins',
+    body: 'Must still fire a desktop notification.',
+    headers: { 'Message-ID': '<fresh-past-pins@studio.example>' },
+    date: hoursAgo(0),
+  });
+
+  await expect(page.getByTestId('mail-rail-count')).toHaveText('22');
+  await expect
+    .poll(() =>
+      page.evaluate(() => (window as unknown as { mailPinNotificationTest: { title: string; body: string }[] }).mailPinNotificationTest),
+    )
+    .toEqual([{ title: 'Samira Chen', body: 'Fresh arrival past pins' }]);
+});

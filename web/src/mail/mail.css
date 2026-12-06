@@ -361,6 +361,11 @@
     color: var(--text-muted);
   }
 
+  .mail-pin-icon {
+    color: var(--accent-text);
+    fill: currentColor;
+  }
+
   .mail-flag-icon {
     color: var(--status-warn);
   }

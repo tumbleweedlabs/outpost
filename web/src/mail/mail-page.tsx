@@ -7,6 +7,7 @@ import {
   ChevronRight,
   Mail,
   Paperclip,
+  Pin,
   RefreshCw,
   Star,
 } from 'lucide-react';
@@ -107,6 +108,7 @@ interface ListRow {
   receivedAt: string;
   isRead: boolean;
   isFlagged: boolean;
+  isPinned: boolean;
   hasAttachments: boolean;
   count: number;
   /** When a snoozed row comes back. */
@@ -132,6 +134,7 @@ function conversationRow(c: MailConversationSummary): ListRow {
     receivedAt: c.latest_at,
     isRead: c.is_read,
     isFlagged: c.is_flagged,
+    isPinned: c.is_pinned,
     hasAttachments: c.has_attachments,
     count: c.message_count,
     snoozedUntil: c.snoozed_until || undefined,
@@ -196,6 +199,7 @@ function messageRow(m: MailMessageSummary): ListRow {
     receivedAt: m.received_at,
     isRead: m.is_read,
     isFlagged: m.is_flagged,
+    isPinned: m.is_pinned,
     hasAttachments: m.has_attachments,
     count: 1,
     snoozedUntil: m.snoozed_until || undefined,
@@ -1126,6 +1130,7 @@ export function MailPage({
     return {
       canSend,
       canReply: rows.length === 1 && !row.id.startsWith('drf_') && role !== 'drafts',
+      allPinned: rows.every((entry) => entry.isPinned),
       allFlagged: rows.every((entry) => entry.isFlagged),
       anyUnread: rows.some((entry) => !entry.isRead),
       allowed,
@@ -1134,6 +1139,7 @@ export function MailPage({
       onReply: () => startContextReply(row, 'reply'),
       onReplyAll: () => startContextReply(row, 'reply_all'),
       onForward: () => startContextReply(row, 'forward'),
+      onPin: () => runAction(rows.every((entry) => entry.isPinned) ? 'unpin' : 'pin', rows, allowed),
       onFlag: () => runAction(rows.every((entry) => entry.isFlagged) ? 'unflag' : 'flag', rows, allowed),
       onToggleRead: () => {
         if (isOpenSingle && readingConversation && conversationToggleReadRef.current) {
@@ -1312,6 +1318,7 @@ export function MailPage({
                 touchMode={rowSelection.touchMode}
                 leading={<PillarBarLead hideOnPhone />}
                 available={bulkActions}
+                pinned={selectedRows.every((row) => row.isPinned)}
                 flagged={selectedRows.every((row) => row.isFlagged)}
                 unread={selectedRows.some((row) => !row.isRead)}
                 pending={mailAction.isPending}
@@ -1500,6 +1507,7 @@ export function MailPage({
                                   data-message-id={row.messageID}
                                   data-conversation-id={grouping ? row.id : undefined}
                                   data-unread={row.isRead ? 'false' : 'true'}
+                                  data-pinned={row.isPinned ? 'true' : undefined}
                                   aria-current={isCurrent ? 'true' : undefined}
                                   onClick={() => {
                                     // Mouse and touch clicks are handled in capture by rowSelection.getItemProps;
@@ -1527,6 +1535,7 @@ export function MailPage({
                                       )}
                                     </span>
                                     <span className="mail-row-meta">
+                                      {row.isPinned && <Pin size={13} strokeWidth={1.75} className="mail-pin-icon" aria-label="Pinned" />}
                                       {row.isFlagged && <Star size={13} strokeWidth={1.75} className="mail-flag-icon" aria-label="Flagged" />}
                                       {row.hasAttachments && <Paperclip size={13} strokeWidth={1.75} aria-label="Has attachment" />}
                                       {row.snoozedUntil && <SnoozedUntil at={row.snoozedUntil} zone={zone} />}
@@ -1578,6 +1587,7 @@ export function MailPage({
                           phone={phoneBar(reader.messages)}
                           label="Conversation actions"
                           available={selectedRow ? readerActions : new Set()}
+                          pinned={reader.pinned ?? selectedRow?.isPinned ?? false}
                           flagged={selectedRow?.isFlagged ?? false}
                           unread={reader.unread}
                           pending={mailAction.isPending}
@@ -1611,6 +1621,7 @@ export function MailPage({
                           phone={phoneBar(activeMessage ? [activeMessage] : [])}
                           label="Message actions"
                           available={selectedRow || activeMessage ? readerActions : new Set()}
+                          pinned={activeMessage?.is_pinned ?? selectedRow?.isPinned ?? false}
                           flagged={activeMessage?.is_flagged ?? selectedRow?.isFlagged ?? false}
                           unread={activeMessage ? !activeMessage.is_read : false}
                           pending={mailAction.isPending || updateRead.isPending}
