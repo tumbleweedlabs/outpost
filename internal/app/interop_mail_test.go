@@ -308,6 +308,120 @@ func TestInteropMailSyncIdleAndTriage(t *testing.T) {
 	}
 }
 
+// TestInteropMailSpamMarksRead verifies against real Dovecot that marking an
+// unread message as spam moves it to Junk with \Seen set, keeps Junk's unread
+// count at 0, and that Undo puts it back in INBOX without \Seen.
+func TestInteropMailSpamMarksRead(t *testing.T) {
+	t.Parallel()
+
+	stack := mailinterop.StartStack(t, map[string]string{interopAliceEmail: interopAlicePass}, false)
+	d := stack.Dovecot
+
+	d.AppendMessage(t, interopAliceEmail, "INBOX",
+		mailinterop.SeedMessage("Promo <promo@spam.example>", interopAliceEmail, "Free sailboat", "Claim your prize today.", localCopyRecent, ""),
+		localCopyRecent)
+
+	f := newIsolationFixture(t, testutil.WithProviderNetwork(stack.ProviderNetwork(true)))
+	stream := openMailSSE(t, f, f.aliceCookie)
+	acct := createInteropIMAPAccount(t, f, false)
+	triggerMailSyncAndWaitSSE(t, f, stream, f.aliceCookie, acct.ID, "succeeded")
+
+	folders := listMailFoldersHTTP(t, f, f.aliceCookie, acct.ID)
+	inbox := subjectsInFolder(t, f, f.aliceCookie, folders["INBOX"].ID)
+	spamMsg, ok := inbox["Free sailboat"]
+	if !ok || spamMsg.IsRead {
+		t.Fatalf("initial INBOX Free sailboat = %+v (ok=%v), want unread", spamMsg, ok)
+	}
+
+	// Mark spam: moves to Junk and marks read locally and on Dovecot.
+	resp, raw := doJSONReq(t, f.ti, http.MethodPost, mailActionsPath, map[string]any{
+		"action":      "spam",
+		"message_ids": []string{spamMsg.ID},
+		"folder_id":   folders["INBOX"].ID,
+	}, f.aliceCookie, sameOriginHeaders(f.ti))
+	assertAccountStatus(t, resp, raw, http.StatusOK, "")
+	var spamRes mail.MailMessageActionResult
+	if err := json.Unmarshal(raw, &spamRes); err != nil {
+		t.Fatal(err)
+	}
+	if len(spamRes.Moved) != 1 || !spamRes.Moved[0].WasUnread || spamRes.Moved[0].FromFolderID != folders["INBOX"].ID {
+		t.Fatalf("spam moved = %+v, want WasUnread=true from INBOX", spamRes.Moved)
+	}
+	stream.waitJob(t, "", mail.KindMoveMessages, "succeeded")
+
+	storedJunk, ok := dovecotMessageBySubject(t, d, interopAliceEmail, "Junk", "Free sailboat")
+	if !ok {
+		t.Fatal("Free sailboat missing in Dovecot Junk after spam action")
+	}
+	if !slices.Contains(storedJunk.Flags, imap.FlagSeen) {
+		t.Fatalf("Dovecot Junk flags = %v, want \\Seen", storedJunk.Flags)
+	}
+	if got := dovecotSubjects(t, d, interopAliceEmail, "INBOX"); len(got) != 0 {
+		t.Fatalf("Dovecot INBOX after spam = %v, want empty", got)
+	}
+
+	triggerMailSyncAndWaitSSE(t, f, stream, f.aliceCookie, acct.ID, "succeeded")
+	folders = listMailFoldersHTTP(t, f, f.aliceCookie, acct.ID)
+	if folders["Junk"].TotalCount != 1 || folders["Junk"].UnreadCount != 0 {
+		t.Fatalf("Junk counts after sync = %d/%d, want 1/0", folders["Junk"].TotalCount, folders["Junk"].UnreadCount)
+	}
+	junkMsgs := subjectsInFolder(t, f, f.aliceCookie, folders["Junk"].ID)
+	if !junkMsgs["Free sailboat"].IsRead || junkMsgs["Free sailboat"].ID != spamMsg.ID {
+		t.Fatalf("Junk message after sync = %+v, want read under %s", junkMsgs["Free sailboat"], spamMsg.ID)
+	}
+
+	// Undo: move back to INBOX and restore unread state on Dovecot.
+	actOnMailHTTP(t, f, f.aliceCookie, map[string]any{
+		"action":                "move",
+		"message_ids":           []string{spamMsg.ID},
+		"destination_folder_id": folders["INBOX"].ID,
+	})
+	actOnMailHTTP(t, f, f.aliceCookie, map[string]any{
+		"action":      "mark_unread",
+		"message_ids": []string{spamMsg.ID},
+	})
+	moveDone, flagDone := false, false
+	for !moveDone || !flagDone {
+		select {
+		case <-t.Context().Done():
+			t.Fatalf("context ended waiting for undo move=%v store_flags=%v: %v", moveDone, flagDone, t.Context().Err())
+		case err := <-stream.errCh:
+			t.Fatalf("SSE stream error: %v", err)
+		case frame, ok := <-stream.events:
+			if !ok {
+				t.Fatalf("SSE stream closed waiting for undo move=%v store_flags=%v", moveDone, flagDone)
+			}
+			if frame.Event != sse.EventJobUpdated {
+				continue
+			}
+			var ev sse.JobUpdatedEvent
+			if err := json.Unmarshal([]byte(frame.Data), &ev); err != nil {
+				continue
+			}
+			switch {
+			case ev.Kind == mail.KindMoveMessages && ev.Status == "succeeded":
+				moveDone = true
+			case ev.Kind == mail.KindStoreFlags && ev.Status == "succeeded":
+				flagDone = true
+			case ev.Status == "failed" || ev.Status == "cancelled":
+				t.Fatalf("undo job %s (%s) ended with %q: %v", ev.JobID, ev.Kind, ev.Status, ev.LastError)
+			}
+		}
+	}
+
+	storedInbox, ok := dovecotMessageBySubject(t, d, interopAliceEmail, "INBOX", "Free sailboat")
+	if !ok {
+		t.Fatal("Free sailboat missing in Dovecot INBOX after undo")
+	}
+	if slices.Contains(storedInbox.Flags, imap.FlagSeen) {
+		t.Fatalf("Dovecot INBOX flags after undo = %v, want no \\Seen", storedInbox.Flags)
+	}
+	folders = listMailFoldersHTTP(t, f, f.aliceCookie, acct.ID)
+	if folders["INBOX"].TotalCount != 1 || folders["INBOX"].UnreadCount != 1 {
+		t.Fatalf("INBOX counts after undo = %d/%d, want 1/1", folders["INBOX"].TotalCount, folders["INBOX"].UnreadCount)
+	}
+}
+
 // TestInteropMailFoldersManage exercises creating, renaming (with messages and
 // nested children), refusing non-empty deletes, and deleting empty folders
 // against real Dovecot.
