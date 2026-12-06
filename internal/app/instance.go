@@ -579,6 +579,16 @@ func (i *Instance) Start(ctx context.Context) error {
 		Clock:           i.clock,
 		Logger:          logging.WithSubsystem(i.logger, "webpush"),
 		ProviderNetwork: i.opts.ProviderNetwork,
+		CalendarPreferences: func(prefCtx context.Context, wsID string) (webpush.CalendarReminderPreferences, error) {
+			prefs, perr := authSvc.Preferences(prefCtx, wsID)
+			if perr != nil {
+				return webpush.CalendarReminderPreferences{}, perr
+			}
+			return webpush.CalendarReminderPreferences{
+				DesktopNotifications: prefs.CalendarDesktopNotifications,
+				Timezone:             prefs.CalendarTimezone,
+			}, nil
+		},
 	})
 	if err != nil {
 		_ = i.Close()
