@@ -48,6 +48,9 @@ func TestMailPreferencesHTTP(t *testing.T) {
 		if prefs.MailInviteCalendarID != "" {
 			t.Errorf("MailInviteCalendarID = %q, want empty", prefs.MailInviteCalendarID)
 		}
+		if prefs.MailStartupAccountID != "" {
+			t.Errorf("MailStartupAccountID = %q, want empty", prefs.MailStartupAccountID)
+		}
 	}
 
 	// Fresh User gets all Mail defaults.
@@ -62,8 +65,17 @@ func TestMailPreferencesHTTP(t *testing.T) {
 	prefs = getPrefs(f.aliceCookie)
 	assertDefaults(t, prefs)
 
-	// Create a Calendar for Alice so we can save mail_invite_calendar_id.
+	// Create a Calendar and a Mail Account for Alice so we can save mail_invite_calendar_id and mail_startup_account_id.
 	cal := createCalendarHTTP(t, f)
+	acct := createMailAccountHTTP(t, f, f.aliceCookie, map[string]any{
+		"name":          "Alice Personal",
+		"email":         "alice@example.test",
+		"imap_host":     "imap.example.test",
+		"imap_port":     993,
+		"imap_security": "tls",
+		"imap_username": "alice@example.test",
+		"imap_password": "alice-secret-password",
+	})
 
 	// Update every Mail preference, including falsy/zero overrides (false, 0) that must not revert to defaults.
 	headers["If-Match"] = prefs.ETag
@@ -77,6 +89,7 @@ func TestMailPreferencesHTTP(t *testing.T) {
 		"mail_tab_title_count":       true,
 		"mail_desktop_notifications": true,
 		"mail_invite_calendar_id":    cal.ID,
+		"mail_startup_account_id":    acct.ID,
 	}, f.aliceCookie, headers)
 	assertAccountStatus(t, resp, body, 200, "")
 
@@ -89,11 +102,12 @@ func TestMailPreferencesHTTP(t *testing.T) {
 		updated.MailBadgeMode != "dot" ||
 		!updated.MailTabTitleCount ||
 		!updated.MailDesktopNotifications ||
-		updated.MailInviteCalendarID != cal.ID {
+		updated.MailInviteCalendarID != cal.ID ||
+		updated.MailStartupAccountID != acct.ID {
 		t.Fatalf("Mail preferences did not persist: %+v", updated)
 	}
 
-	// Exercise remaining valid enum values and clearing mail_invite_calendar_id.
+	// Exercise remaining valid enum values and clearing mail_invite_calendar_id and mail_startup_account_id.
 	headers["If-Match"] = updated.ETag
 	resp, body = doJSONReq(t, f.ti, http.MethodPatch, path, map[string]any{
 		"mail_layout":             "list",
@@ -102,6 +116,7 @@ func TestMailPreferencesHTTP(t *testing.T) {
 		"mail_undo_send_seconds":  30,
 		"mail_badge_mode":         "off",
 		"mail_invite_calendar_id": "",
+		"mail_startup_account_id": "",
 	}, f.aliceCookie, headers)
 	assertAccountStatus(t, resp, body, 200, "")
 
@@ -111,7 +126,8 @@ func TestMailPreferencesHTTP(t *testing.T) {
 		updated.MailMarkReadDelay != "manual" ||
 		updated.MailUndoSendSeconds != 30 ||
 		updated.MailBadgeMode != "off" ||
-		updated.MailInviteCalendarID != "" {
+		updated.MailInviteCalendarID != "" ||
+		updated.MailStartupAccountID != "" {
 		t.Fatalf("second Mail preferences patch did not persist: %+v", updated)
 	}
 
@@ -153,7 +169,16 @@ func TestMailPreferencesHTTP(t *testing.T) {
 		t.Fatalf("read-only calendar status = %d, want 422; body=%s", resp.StatusCode, body)
 	}
 
-	// Isolation: Bob and Admin still have defaults, and Bob cannot reference Alice's Calendar.
+	// Unknown startup Mail Account ID is rejected with 404.
+	resp, body = doJSONReq(t, f.ti, http.MethodPatch, path, map[string]any{
+		"mail_startup_account_id": "mac_nonexistent",
+	}, f.aliceCookie, sameOriginHeaders(f.ti))
+	assertAccountStatus(t, resp, body, http.StatusNotFound, "not_found")
+	if got := getPrefs(f.aliceCookie).MailStartupAccountID; got != "" {
+		t.Fatalf("Alice saved unknown startup account ID: %q", got)
+	}
+
+	// Isolation: Bob and Admin still have defaults, and Bob cannot reference Alice's Calendar or Mail Account.
 	assertDefaults(t, getPrefs(f.bobCookie))
 	assertDefaults(t, getPrefs(f.adminCookie))
 
@@ -163,5 +188,13 @@ func TestMailPreferencesHTTP(t *testing.T) {
 	assertAccountStatus(t, resp, body, http.StatusNotFound, "not_found")
 	if got := getPrefs(f.bobCookie).MailInviteCalendarID; got != "" {
 		t.Fatalf("Bob saved Alice's Calendar ID: %q", got)
+	}
+
+	resp, body = doJSONReq(t, f.ti, http.MethodPatch, path, map[string]any{
+		"mail_startup_account_id": acct.ID,
+	}, f.bobCookie, sameOriginHeaders(f.ti))
+	assertAccountStatus(t, resp, body, http.StatusNotFound, "not_found")
+	if got := getPrefs(f.bobCookie).MailStartupAccountID; got != "" {
+		t.Fatalf("Bob saved Alice's Mail Account ID: %q", got)
 	}
 }

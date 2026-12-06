@@ -1,8 +1,9 @@
-import { useQuery } from '@tanstack/react-query';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link, useLocation, useNavigate } from '@tanstack/react-router';
 import { AlertTriangle, ChevronRight, Inbox, KeyRound, Plus } from 'lucide-react';
 import { type CSSProperties, useEffect, useRef, useState } from 'react';
 import { apiClient } from '../api/client';
+import { preferencesQuery } from '../api/queries';
 import { requireData } from '../api/result';
 import type { components } from '../api/schema';
 import { EmptyState } from '../components/ui/empty-state';
@@ -15,6 +16,7 @@ import { AddMailAccountDialog } from './mail-add-account';
 import { MailOAuthReturn, oauthCompany } from './mail-oauth';
 import { reconnectHash } from './mail-reconnect';
 import { MailRemoteImageSenders } from './mail-remote-images';
+import { savePreferences } from './save-preferences';
 import './settings.css';
 
 export type MailAccount = components['schemas']['MailAccountResource'];
@@ -380,6 +382,72 @@ function MailtoHandlerSetting() {
   );
 }
 
+function startupAccountOptionLabel(account: MailAccount): string {
+  const name = account.name.trim();
+  if (!name || name === account.email) return account.email;
+  return `${name} (${account.email})`;
+}
+
+/** Startup inbox selector for User Settings → Mail. Also sets the default From account for new messages. */
+function StartupInboxSetting({
+  userID,
+  accounts,
+  accountsPending,
+}: {
+  userID: string;
+  accounts: readonly MailAccount[];
+  accountsPending: boolean;
+}) {
+  const queryClient = useQueryClient();
+  const options = preferencesQuery(userID);
+  const { data: prefs } = useQuery(options);
+  const change = useMutation({
+    mutationFn: async (accountID: string) => {
+      const current = queryClient.getQueryData(options.queryKey) ?? prefs;
+      if (!current) return;
+      await savePreferences(
+        queryClient,
+        userID,
+        await apiClient.PATCH('/api/v1/me/preferences', {
+          params: { header: { 'If-Match': current.etag } },
+          body: { mail_startup_account_id: accountID },
+        }),
+        'Preferences changed in another session. Try again.',
+      );
+    },
+  });
+
+  const saved = prefs?.mail_startup_account_id ?? '';
+  const validSaved = saved !== '' && accounts.some((account) => account.id === saved) ? saved : '';
+  const current = (change.isPending ? change.variables : undefined) ?? validSaved;
+
+  return (
+    <>
+      <label className="preference">
+        <span>Startup inbox</span>
+        <select
+          value={current}
+          data-testid="mail-startup-inbox-select"
+          disabled={!prefs || accountsPending || change.isPending}
+          onChange={(event) => change.mutate(event.currentTarget.value)}
+        >
+          <option value="">All Inboxes</option>
+          {accounts.map((account) => (
+            <option key={account.id} value={account.id}>
+              {startupAccountOptionLabel(account)}
+            </option>
+          ))}
+        </select>
+      </label>
+      {change.error && (
+        <p role="alert" className="inline-error">
+          {change.error.message}
+        </p>
+      )}
+    </>
+  );
+}
+
 export function MailSettings({ userID }: { userID: string }) {
   const accountsQuery = useMailAccounts(userID);
   const providersQuery = useMailProviders();
@@ -455,6 +523,9 @@ export function MailSettings({ userID }: { userID: string }) {
 
       <section className="settings-group" aria-labelledby="mail-reading-title" data-testid="mail-reading-sending">
         <h2 id="mail-reading-title">Reading &amp; sending</h2>
+        <div id="startup-inbox">
+          <StartupInboxSetting userID={userID} accounts={accounts} accountsPending={accountsQuery.isPending} />
+        </div>
         <div id="row-density"><MailDensitySetting userID={userID} /></div>
         <div id="undo-send"><UndoSendSetting userID={userID} /></div>
         <div id="remote-images"><MailRemoteImageSenders userID={userID} /></div>

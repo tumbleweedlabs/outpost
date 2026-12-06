@@ -73,6 +73,7 @@ export const settingsControls: SettingsControl[] = [
   { id: 'sessions', label: 'Signed-in devices', section: 'security', hash: 'sessions', keywords: ['sessions', 'sign out', 'devices'] },
   { id: 'app-passwords', label: 'App passwords', section: 'security', hash: 'app-passwords', keywords: ['app password', 'dav password'] },
   { id: 'add-mail-account', label: 'Add a mail account', section: 'mail', hash: 'add-mail-account', keywords: ['imap', 'smtp', 'gmail', 'outlook', 'pop3'] },
+  { id: 'startup-inbox', label: 'Startup inbox', section: 'mail', hash: 'startup-inbox', keywords: ['startup inbox', 'default inbox', 'default from', 'from address', 'all inboxes'] },
   { id: 'undo-send', label: 'Undo send', section: 'mail', hash: 'undo-send', keywords: ['undo send', 'send delay', 'unsend'] },
   { id: 'remote-images', label: 'Senders whose images always load', section: 'mail', hash: 'remote-images', keywords: ['images', 'remote content', 'pictures'] },
   { id: 'calendar-week-start', label: 'Week starts on', section: 'calendar', hash: 'calendar-week-start', keywords: ['week start', 'monday', 'sunday', 'calendar'] },

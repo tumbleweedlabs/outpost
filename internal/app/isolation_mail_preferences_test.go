@@ -39,3 +39,36 @@ func TestMailPreferencesCalendarIsolation(t *testing.T) {
 		})
 	}
 }
+
+func TestMailPreferencesStartupAccountIsolation(t *testing.T) {
+	t.Parallel()
+	f := newIsolationFixture(t)
+	aliceAcct := createMailAccountHTTP(t, f, f.aliceCookie, map[string]any{
+		"name":          "Alice Startup",
+		"email":         "alice@example.test",
+		"imap_host":     "imap.example.test",
+		"imap_port":     993,
+		"imap_security": "tls",
+		"imap_username": "alice@example.test",
+		"imap_password": "alice-secret-password",
+	})
+
+	for name, cookie := range map[string]*http.Cookie{
+		"other user": f.bobCookie,
+		"admin":      f.adminCookie,
+	} {
+		t.Run(name, func(t *testing.T) {
+			resp, body := doJSONReq(t, f.ti, http.MethodPatch, "/api/v1/me/preferences", map[string]any{
+				"mail_startup_account_id": aliceAcct.ID,
+			}, cookie, sameOriginHeaders(f.ti))
+			assertAccountStatus(t, resp, body, http.StatusNotFound, "not_found")
+
+			checkResp, checkBody := doJSONReq(t, f.ti, http.MethodGet, "/api/v1/me/preferences", nil, cookie, nil)
+			assertAccountStatus(t, checkResp, checkBody, http.StatusOK, "")
+			prefs := decodeIsolation[auth.Preferences](t, checkBody)
+			if prefs.MailStartupAccountID != "" {
+				t.Fatalf("%s persisted Alice's Mail Account ID: %q", name, prefs.MailStartupAccountID)
+			}
+		})
+	}
+}
