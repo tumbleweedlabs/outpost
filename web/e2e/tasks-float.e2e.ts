@@ -52,7 +52,7 @@ test('floating Task List starts shown & minimized, syncs with Settings and ], su
 
   const toggle = page.getByTestId('task-list-toggle');
   await expect(toggle).toBeVisible();
-  await expect(toggle).toHaveAttribute('aria-pressed', 'true');
+  await expect(toggle).toHaveAttribute('aria-pressed', 'false');
   await expect(page.getByTestId('task-list-toggle-count')).toHaveText('2');
 
   const float = page.getByTestId('task-float');
@@ -68,6 +68,7 @@ test('floating Task List starts shown & minimized, syncs with Settings and ], su
   // Clicking the minimized bar opens docked and focuses quick-add.
   await bar.click();
   await expect(float).toHaveAttribute('data-view', 'docked');
+  await expect(toggle).toHaveAttribute('aria-pressed', 'true');
   const quickAdd = page.getByTestId('task-float-quick-add');
   await expect(quickAdd).toBeVisible();
   await expect(quickAdd).toBeFocused();
@@ -217,13 +218,19 @@ test('floating Task List lines up beside Mail composer, folds on narrow windows,
   const composeBox = (await compose.boundingBox())!;
   expect(composeBox.x + composeBox.width).toBeLessThanOrEqual(floatBox.x - 4);
 
-  // Story 55: Mutual exclusion on expanded state between Mail composer and Task List.
+  // Story 55: Mutual exclusion on expanded state between Mail composer and Task List,
+  // with zero overlap between the expanded Task List and the minimized composer bar.
   await compose.getByRole('button', { name: 'Expand', exact: true }).click();
   await expect(compose).toHaveAttribute('data-view', 'expanded');
 
   await page.getByTestId('task-float-expand').click();
   await expect(float).toHaveAttribute('data-view', 'expanded');
-  await expect(compose).toHaveAttribute('data-view', 'docked');
+  await expect(float).toHaveAttribute('role', 'dialog');
+  await expect(float).toHaveAttribute('aria-modal', 'true');
+  await expect(compose).toHaveAttribute('data-view', 'minimized');
+  const expandedFloatBox = (await float.boundingBox())!;
+  const minComposeBox = (await compose.boundingBox())!;
+  expect(expandedFloatBox.y + expandedFloatBox.height).toBeLessThanOrEqual(minComposeBox.y);
   // Expanded Task List shows each row's Column.
   await expect(page.getByTestId(`task-float-col-${task.ref}`)).toHaveText('To Do');
 
@@ -278,7 +285,21 @@ test('floating Task List lines up beside Mail composer, folds on narrow windows,
   await expect(float).toHaveAttribute('data-view', 'docked');
   await expect(page.getByTestId('task-float-body')).toBeVisible();
 
+  // Clicking a manually minimized Task List bar on a narrow window while composer is docked
+  // minimizes the composer and opens the Task List instead of folding right back.
+  await page.getByTestId('task-float-minimize').click();
+  await expect(float).toHaveAttribute('data-view', 'minimized');
+  await page.getByTestId('header-new-primary').click();
+  await expect(compose).toHaveAttribute('data-view', 'docked');
+  await page.getByTestId('task-float-bar').click();
+  await expect(float).toHaveAttribute('data-view', 'docked');
+  await expect(compose).toHaveAttribute('data-view', 'minimized');
+  await expect(page.getByTestId('task-float-quick-add')).toBeFocused();
+  await compose.getByRole('button', { name: 'Close', exact: true }).click();
+  await expect(compose).toHaveCount(0);
+
   // Story 55: Pop out opens /tasks/float in its own window and hides the in-tab float until closed.
+  // Story 8 while popped out: `create:task` forwards the title & focuses quick-add inside the pop-out window.
   await page.setViewportSize({ width: 1440, height: 900 });
   const popupPromise = page.waitForEvent('popup');
   await page.getByTestId('task-float-popout').click();
@@ -288,6 +309,14 @@ test('floating Task List lines up beside Mail composer, folds on narrow windows,
   await expect(popup.getByTestId('task-float')).toHaveAttribute('data-view', 'window');
   await expect(popup.getByTestId('workspace-header')).toHaveCount(0);
   await expect(popup.getByTestId(`task-float-row-${task.ref}`)).toContainText('Review release checklist');
+  await expect(float).toHaveCount(0);
+
+  const searchInput = page.getByTestId('header-search-input');
+  await page.keyboard.press('ControlOrMeta+k');
+  await searchInput.fill('create:task Popout capture');
+  await expect(page.getByTestId('header-search-create-tasks.newTask')).toBeVisible();
+  await searchInput.press('Enter');
+  await expect(popup.getByTestId('task-float-quick-add')).toHaveValue('Popout capture');
   await expect(float).toHaveCount(0);
 
   await popup.close();

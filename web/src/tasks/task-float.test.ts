@@ -161,10 +161,10 @@ describe('floating Task List state & helpers', () => {
     expect(useCompose.getState().view).toBe('expanded');
     expect(useTaskFloatStore.getState().view).toBe('docked');
 
-    // Expanding Task List steps an expanded Mail composer back to docked.
+    // Expanding Task List minimizes an open Mail composer (docked or expanded) so it never covers the expanded sheet.
     useTaskFloatStore.getState().expand('usr_1', storage);
     expect(useTaskFloatStore.getState().view).toBe('expanded');
-    expect(useCompose.getState().view).toBe('docked');
+    expect(useCompose.getState().view).toBe('minimized');
   });
 
   it('registers ] as the customizable Shell shortcut for Toggle Task List', () => {

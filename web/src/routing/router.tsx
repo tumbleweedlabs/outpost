@@ -30,6 +30,7 @@ import {
 import { ContactsPage } from '../contacts/contacts-page';
 import { contactsSearchAdapter } from '../contacts/search-adapter';
 import { TasksPage, validateTasksSearch } from '../tasks/tasks-page';
+import { TaskFloatWindow } from '../tasks/task-float';
 import { pillars } from '../shell/pillars';
 import { AdminAudit } from '../admin/audit';
 import { AdminBackups } from '../admin/backups';
@@ -573,7 +574,6 @@ const setup = createRoute({
 });
 
 const ComposeWindow = lazy(() => import('../mail/compose/compose-window').then((module) => ({ default: module.ComposeWindow })));
-const TaskFloatWindow = lazy(() => import('../tasks/task-float').then((module) => ({ default: module.TaskFloatWindow })));
 
 // A draft popped out of the docked composer: just the form, in its own window.
 const composeWindow = createRoute({
@@ -592,11 +592,7 @@ const tasksFloatWindow = createRoute({
   getParentRoute: () => root,
   path: '/tasks/float',
   beforeLoad: requireUser,
-  component: () => (
-    <Suspense fallback={<Standalone title="Opening Task List…" />}>
-      <TaskFloatWindow userID={tasksFloatWindow.useRouteContext().user.id} />
-    </Suspense>
-  ),
+  component: () => <TaskFloatWindow userID={tasksFloatWindow.useRouteContext().user.id} />,
 });
 
 const registration = createRoute({
