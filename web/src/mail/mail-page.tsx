@@ -440,9 +440,16 @@ export function MailPage({
     : selection.kind === 'unified' && selection.id === 'all_inboxes' ? allInboxesUnread : 0;
 
   // Trash and Spam show the messages there; other places leave them out of conversations.
-  const selectedFolderRole =
-    selection.kind === 'folder' ? folders.find((f) => f.id === selection.id)?.role : undefined;
+  const selectedFolder =
+    selection.kind === 'folder' ? folders.find((f) => f.id === selection.id) : undefined;
+  const selectedFolderRole = selectedFolder?.role;
   const includeTrash = selectedFolderRole === 'trash' || selectedFolderRole === 'spam';
+  const canEmptySelectedFolder =
+    !search.active &&
+    !!selectedFolder &&
+    selectedFolder.selectable &&
+    (selectedFolder.role === 'trash' || selectedFolder.role === 'spam') &&
+    selectedFolder.total_count > 0;
   // Drafts, unified or one account's, list Outpost's drafts beside the
   // provider's and open in the composer.
   const draftsOpen = !search.active && (selectedFolderRole === 'drafts' || (selection.kind === 'unified' && selection.id === 'drafts'));
@@ -1251,6 +1258,7 @@ export function MailPage({
                               onNewFolder: (parent) => setFolderDialog({ kind: 'create', accountID: account.id, parent }),
                               onRename: (folder) => setFolderDialog({ kind: 'rename', folder }),
                               onDelete: (folder) => setFolderDialog({ kind: 'delete', folder }),
+                              onEmpty: (folder) => setFolderDialog({ kind: 'empty', folder }),
                               dragAccountID: dragAccountIDs.length === 1 ? dragAccountIDs[0]! : null,
                               dragFromFolderID: !search.active && selection.kind === 'folder' ? selection.id : undefined,
                               onDropRows: (folder) => {
@@ -1333,7 +1341,7 @@ export function MailPage({
               layout={readingLayout.layout}
               reading={isReading}
               list={
-                <section ref={listPaneRef} className="mail-list-pane" aria-label="Message list" data-testid="mail-list-pane">
+                <section ref={listPaneRef} tabIndex={-1} className="mail-list-pane" aria-label="Message list" data-testid="mail-list-pane">
                   <PillarBar
                     className="mail-list-header"
                     replaced={selecting}
@@ -1366,6 +1374,23 @@ export function MailPage({
                     />
                   </PillarBar>
                   <MailActiveFilters value={filter} onChange={setFilter} />
+
+                  {canEmptySelectedFolder && selectedFolder && (
+                    <div className="mail-empty-folder-bar" data-testid="mail-empty-folder-bar">
+                      <span className="mail-empty-folder-summary">
+                        {selectedFolder.total_count === 1
+                          ? `1 message in ${selectedFolder.role === 'spam' ? 'Spam' : 'Trash'}`
+                          : `${selectedFolder.total_count} messages in ${selectedFolder.role === 'spam' ? 'Spam' : 'Trash'}`}
+                      </span>
+                      <button
+                        type="button"
+                        className="secondary-button mail-empty-folder-button"
+                        onClick={() => setFolderDialog({ kind: 'empty', folder: selectedFolder })}
+                      >
+                        {selectedFolder.role === 'spam' ? 'Empty Spam' : 'Empty Trash'}
+                      </button>
+                    </div>
+                  )}
 
                   {(mailAction.error ?? mailSnooze.error ?? mailUnsnooze.error) && (
                     <div className="mail-sync-banner" role="alert" data-testid="mail-action-error">
@@ -1729,7 +1754,37 @@ export function MailPage({
           onClose={() => setSourceOpen(false)}
         />
       )}
-      {folderDialog && <FolderDialog userID={userID} state={folderDialog} onClose={() => setFolderDialog(null)} />}
+      {folderDialog && (
+        <FolderDialog
+          userID={userID}
+          state={folderDialog}
+          folders={folders}
+          onEmptied={(emptied) => {
+            if (selection.kind === 'folder' && selection.id === emptied.id) {
+              rowSelection.clear();
+              setSelectedMessageID(null);
+              setSourceOpen(false);
+              // When the in-view Empty button unmounts, return focus to the
+              // active folder item (or the list pane on compact screens) so
+              // focus does not drop to <body>.
+              requestAnimationFrame(() => {
+                const active = document.activeElement;
+                if (!active || active === document.body) {
+                  const folderBtn = document.querySelector<HTMLElement>(
+                    `.mail-folder-row[data-folder-id="${CSS.escape(emptied.id)}"] button.mail-nav-item`,
+                  );
+                  if (folderBtn && folderBtn.offsetParent !== null) {
+                    folderBtn.focus();
+                  } else {
+                    listPaneRef.current?.focus();
+                  }
+                }
+              });
+            }
+          }}
+          onClose={() => setFolderDialog(null)}
+        />
+      )}
       {moveRows && (
         <MoveFolderPicker
           userID={userID}

@@ -21,8 +21,14 @@
     @apply flex flex-col gap-3;
   }
 
+  .mail-folder-dialog:modal {
+    overscroll-behavior: contain;
+  }
+
   .mail-folder-dialog::backdrop {
     background: rgb(0 0 0 / 0.5);
+    overflow: hidden;
+    overscroll-behavior: contain;
   }
 
   .mail-folder-dialog h1 {

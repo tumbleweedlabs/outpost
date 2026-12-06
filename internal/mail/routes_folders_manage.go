@@ -29,6 +29,10 @@ type deleteMailFolderInput struct {
 	ID string `path:"id" doc:"Mail folder identifier (mfl_...)."`
 }
 
+type emptyMailFolderInput struct {
+	ID string `path:"id" doc:"Mail folder identifier (mfl_...). Must hold the trash or spam role."`
+}
+
 type mailFolderCreateOutput struct {
 	Location     string `header:"Location"`
 	CacheControl string `header:"Cache-Control"`
@@ -38,6 +42,11 @@ type mailFolderCreateOutput struct {
 type mailFolderOutput struct {
 	CacheControl string `header:"Cache-Control"`
 	Body         MailFolderResource
+}
+
+type emptyMailFolderOutput struct {
+	CacheControl string `header:"Cache-Control"`
+	Body         EmptyMailFolderResult
 }
 
 // registerFolderManageRoutes mounts creating, renaming and deleting folders
@@ -111,6 +120,26 @@ func registerFolderManageRoutes(deps RouteDeps) {
 		}
 		return nil, nil
 	})
+
+	empty := mailOperation("emptyMailFolder", http.MethodPost, mailFoldersPath+"/{id}/empty",
+		"Permanently delete every message in a Trash or Spam folder")
+	empty.Description = "Snapshots the messages currently in a Trash or Spam folder, removes them locally, " +
+		"and permanently deletes that snapshot on the mail server in the background so mail arriving later stays. " +
+		"Empty Spam deletes permanently and never moves mail to Trash. " +
+		"For POP3 accounts, follows delete_on_empty_trash for both Trash and Spam and keeps downloaded message IDs " +
+		"so deleted mail never downloads again. Folders without the trash or spam role answer 422 folder_cannot_empty; " +
+		"folders with messages still moving in answer 409 mail_message_moving."
+	huma.Register(deps.AuthedAPI, empty, func(ctx context.Context, in *emptyMailFolderInput) (*emptyMailFolderOutput, error) {
+		svc, principal, err := requireMailService(ctx, deps)
+		if err != nil {
+			return nil, err
+		}
+		res, err := svc.EmptyFolder(ctx, principal.WorkspaceID, principal.UserID, in.ID)
+		if err != nil {
+			return nil, mapFolderManageError(ctx, deps, err)
+		}
+		return &emptyMailFolderOutput{CacheControl: privateNoStore, Body: res}, nil
+	})
 }
 
 func mapFolderManageError(ctx context.Context, deps RouteDeps, err error) error {
@@ -125,6 +154,10 @@ func mapFolderManageError(ctx context.Context, deps RouteDeps, err error) error 
 		return newProblem(ctx, http.StatusConflict, "folder_exists", err.Error())
 	case errors.Is(err, ErrFolderHasChildren):
 		return newProblem(ctx, http.StatusConflict, "folder_has_children", err.Error())
+	case errors.Is(err, ErrFolderCannotEmpty):
+		return newProblem(ctx, http.StatusUnprocessableEntity, "folder_cannot_empty", err.Error())
+	case errors.Is(err, ErrFolderMessagesMoving), errors.Is(err, ErrMessageMoving):
+		return newProblem(ctx, http.StatusConflict, "mail_message_moving", err.Error())
 	case errors.As(err, &notEmpty):
 		return newProblem(ctx, http.StatusConflict, "folder_not_empty", err.Error())
 	case errors.Is(err, ErrMailAccountNeedsReconnect):

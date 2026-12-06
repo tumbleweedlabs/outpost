@@ -230,8 +230,9 @@ func nonNilAddrs(a []MailAddress) []MailAddress {
 }
 
 // forgetLocalMessagesTx runs when messages of a local account are deleted
-// for good. Their POP3 records stay, so they never download again, and ask
-// for deletion on the server when the account says to on emptying Trash.
+// for good (including Empty Trash and Empty Spam). Their POP3 records stay,
+// so they never download again, and ask for deletion on the server when the
+// account says to on emptying Trash or Spam.
 // Blobs no other message uses are unpinned, so the cache can let them go.
 func (s *Service) forgetLocalMessagesTx(ctx context.Context, q *sqlcgen.Queries, workspaceID string, acct sqlcgen.MailAccount, msgs []sqlcgen.MailMessage) error {
 	for _, m := range msgs {

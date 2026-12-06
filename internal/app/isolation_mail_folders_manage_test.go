@@ -47,6 +47,26 @@ func init() {
 			},
 			allowed: http.StatusConflict,
 		},
+		{http.MethodPost, mailFoldersManagePath + "/{id}/empty"}: {
+			target: func(t *testing.T, f isolationFixture) isolationTarget {
+				t.Helper()
+				accountID, folderID, msgID := seedAliceMailMessageForIsolation(t, f)
+				if _, err := f.ti.DB.Writer().ExecContext(t.Context(),
+					`UPDATE mail_folders SET role = 'trash' WHERE id = ?`, folderID); err != nil {
+					t.Fatal(err)
+				}
+				return isolationTarget{
+					id: folderID,
+					assertUnchanged: func(t *testing.T) {
+						t.Helper()
+						assertAliceFolderUnchanged(f, accountID, folderID)(t)
+						resp, body := doJSONReq(t, f.ti, http.MethodGet, mailMessagesPath+"/"+msgID, nil, f.aliceCookie, nil)
+						assertAccountStatus(t, resp, body, http.StatusOK, "")
+					},
+				}
+			},
+			allowed: http.StatusOK,
+		},
 	})
 }
 

@@ -52,10 +52,21 @@ var (
 	ErrFolderExists = errors.New("A folder with that name already exists.")
 	// ErrFolderHasChildren rejects deleting a folder that has folders under it.
 	ErrFolderHasChildren = errors.New("This folder has folders inside it. Delete or move those first.")
+	// ErrFolderCannotEmpty rejects emptying a folder other than Trash or Spam.
+	ErrFolderCannotEmpty = errors.New("Only Trash and Spam folders can be emptied.")
+	// ErrFolderMessagesMoving rejects emptying a folder while messages are still moving into it.
+	ErrFolderMessagesMoving = errors.New("Messages are still moving into this folder. Try again in a moment.")
 	// ErrMailAccountNeedsReconnect means the account must be reconnected in
 	// Mail settings before Outpost changes anything on its server.
 	ErrMailAccountNeedsReconnect = errors.New("Reconnect this Mail Account in Mail settings before changing its folders.")
 )
+
+// EmptyMailFolderResult reports what emptying a Trash or Spam folder removed
+// locally (and queued for permanent server deletion on IMAP accounts).
+type EmptyMailFolderResult struct {
+	Folder       MailFolderResource `json:"folder" doc:"The folder with its updated counts."`
+	DeletedCount int64              `json:"deleted_count" doc:"How many messages were removed from the folder."`
+}
 
 // FolderNotEmptyError rejects deleting a folder that still holds mail.
 type FolderNotEmptyError struct {
@@ -597,6 +608,161 @@ func (s *Service) DeleteFolder(ctx context.Context, workspaceID, userID, folderI
 		}
 		return folderServerError(delErr)
 	})
+}
+
+// EmptyFolder snapshots every message currently in a Trash or Spam folder,
+// deletes those rows locally, updates folder counts, and queues permanent
+// deletion of that exact snapshot on the server (IMAP) or forgets their POP3
+// records while honoring delete_on_empty_trash (POP3). Mail arriving after the
+// snapshot is never touched.
+func (s *Service) EmptyFolder(ctx context.Context, workspaceID, userID, folderID string) (EmptyMailFolderResult, error) {
+	if !id.IsValid(id.PrefixMailFolder, folderID) {
+		return EmptyMailFolderResult{}, ErrFolderNotFound
+	}
+	var (
+		out           EmptyMailFolderResult
+		accountID     string
+		last          wsync.Change
+		countsChanged bool
+	)
+	err := s.store.WriteTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
+		last = wsync.Change{}
+		countsChanged = false
+		if err := ensureActiveWorkspaceTx(ctx, q, userID, workspaceID); err != nil {
+			return err
+		}
+		folder, err := q.GetMailFolder(ctx, sqlcgen.GetMailFolderParams{WorkspaceID: workspaceID, ID: folderID})
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrFolderNotFound
+		}
+		if err != nil {
+			return err
+		}
+		if !folder.Selectable || !hiddenRole(folder.Role) {
+			return ErrFolderCannotEmpty
+		}
+		acct, err := q.GetMailAccount(ctx, sqlcgen.GetMailAccountParams{WorkspaceID: workspaceID, ID: folder.MailAccountID})
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrAccountNotFound
+		}
+		if err != nil {
+			return err
+		}
+		if !isLocalAccount(acct.Protocol) && (acct.CredentialCipher == "" || acct.State == accountStatePaused) {
+			return ErrMailAccountNeedsReconnect
+		}
+		accountID = acct.ID
+
+		msgs, err := q.ListMailMessagesInFolderForEmpty(ctx, sqlcgen.ListMailMessagesInFolderForEmptyParams{
+			WorkspaceID: workspaceID,
+			FolderID:    folder.ID,
+		})
+		if err != nil {
+			return err
+		}
+		for _, m := range msgs {
+			if m.Uidvalidity == 0 {
+				return ErrFolderMessagesMoving
+			}
+		}
+
+		local := isLocalAccount(acct.Protocol)
+		groups := map[int64]*deleteJobPayload{}
+		var order []int64
+		for _, m := range msgs {
+			if err := q.DeleteMailMessageByID(ctx, sqlcgen.DeleteMailMessageByIDParams{
+				WorkspaceID: workspaceID,
+				ID:          m.ID,
+			}); err != nil {
+				return err
+			}
+			ch, err := wsync.AppendChangeTx(ctx, q, s.clock, wsync.AppendInput{
+				WorkspaceID:  workspaceID,
+				Pillar:       "mail",
+				ResourceType: "mail_message",
+				ResourceID:   m.ID,
+				ParentID:     folder.ID,
+				Op:           wsync.OpDelete,
+			})
+			if err != nil {
+				return err
+			}
+			last = ch
+			if !local {
+				g, ok := groups[m.Uidvalidity]
+				if !ok {
+					g = &deleteJobPayload{
+						AccountID:   acct.ID,
+						FolderID:    folder.ID,
+						UIDValidity: m.Uidvalidity,
+					}
+					groups[m.Uidvalidity] = g
+					order = append(order, m.Uidvalidity)
+				}
+				g.Items = append(g.Items, deleteJobItem{MessageID: m.ID, UID: m.Uid})
+			}
+		}
+		if len(msgs) > 0 {
+			if local {
+				if err := s.forgetLocalMessagesTx(ctx, q, workspaceID, acct, msgs); err != nil {
+					return err
+				}
+			} else {
+				for _, uv := range order {
+					g := groups[uv]
+					for start := 0; start < len(g.Items); start += deleteUIDBatchSize {
+						chunk := &deleteJobPayload{
+							AccountID:   g.AccountID,
+							FolderID:    g.FolderID,
+							UIDValidity: g.UIDValidity,
+							Items:       g.Items[start:min(start+deleteUIDBatchSize, len(g.Items))],
+						}
+						if err := s.enqueueMoveTx(ctx, q, workspaceID, KindDeleteMessages, chunk); err != nil {
+							return err
+						}
+					}
+				}
+			}
+		}
+
+		nowStr := db.FormatTime(s.clock.Now().UTC())
+		if err := q.RefreshMailFolderCounts(ctx, sqlcgen.RefreshMailFolderCountsParams{
+			UpdatedAt:   nowStr,
+			WorkspaceID: workspaceID,
+			ID:          folder.ID,
+		}); err != nil {
+			return err
+		}
+		folderRes, err := s.folderResourceTx(ctx, q, workspaceID, acct.ID, folder.ID)
+		if err != nil {
+			return err
+		}
+		countsChanged = folderRes.TotalCount != folder.TotalCount || folderRes.UnreadCount != folder.UnreadCount
+		if len(msgs) > 0 || countsChanged {
+			ch, err := appendFolderChangeTx(ctx, s, q, workspaceID, acct.ID, folder.ID, wsync.OpUpsert)
+			if err != nil {
+				return err
+			}
+			last = ch
+		}
+		out = EmptyMailFolderResult{
+			Folder:       folderRes,
+			DeletedCount: int64(len(msgs)),
+		}
+		return nil
+	})
+	if err != nil {
+		return EmptyMailFolderResult{}, err
+	}
+	if out.DeletedCount > 0 || countsChanged {
+		s.publishTouchedCounts(ctx, workspaceID, map[string]map[string]bool{
+			accountID: {folderID: true},
+		})
+	}
+	if last.Seq != 0 && s.syncSvc != nil {
+		s.syncSvc.NotifyChange(last)
+	}
+	return out, nil
 }
 
 // restoreFolderRow puts back a folder row whose server delete failed. Its
