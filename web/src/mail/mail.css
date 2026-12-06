@@ -101,24 +101,76 @@
     list-style: none;
   }
 
+  .mail-folder-tree-root,
+  .mail-folder-tree-context {
+    min-inline-size: 0;
+  }
+
   .mail-folder-branch {
-    margin-inline-start: 0.75rem;
+    margin-inline-start: 0.8125rem;
     padding-inline-start: 0.5rem;
     border-inline-start: 1px solid var(--border-hairline);
   }
 
   .mail-folder-row {
-    @apply flex min-w-0 items-center gap-0.5;
+    @apply flex min-w-0 items-center rounded-md;
+    color: var(--text-secondary);
+  }
+
+  .mail-folder-row:not([data-active="true"]):is(:hover, [data-menu-target]) {
+    background: var(--bg-hover);
+    color: var(--text-primary);
+  }
+
+  .mail-folder-row[data-active="true"] {
+    background: var(--selection-bg);
+    color: var(--accent-text);
+    font-weight: 600;
+  }
+
+  .mail-folder-row[data-active="true"] .mail-folder-disclosure {
+    color: currentColor;
   }
 
   .mail-folder-disclosure {
-    @apply grid size-7 shrink-0 place-items-center rounded-md;
+    @apply grid shrink-0 place-items-center rounded;
+    inline-size: 1.625rem;
+    block-size: 1.75rem;
     color: var(--text-muted);
   }
 
   .mail-folder-disclosure:hover {
-    background: var(--bg-hover);
     color: var(--text-primary);
+  }
+
+  .mail-folder-spacer {
+    @apply shrink-0;
+    inline-size: 1.625rem;
+    block-size: 1.75rem;
+  }
+
+  .mail-folder-row .mail-nav-item {
+    @apply flex-1 pe-1.5;
+    padding-inline-start: 0.125rem;
+    color: inherit;
+    background: none;
+    user-select: none;
+  }
+
+  .mail-folder-row .mail-nav-item:hover,
+  .mail-folder-row .mail-nav-item[aria-current="page"] {
+    background: none;
+    color: inherit;
+  }
+
+  .mail-folder-row:has(> .mail-nav-item-static):not([data-menu-target]):hover {
+    background: none;
+    color: var(--text-muted);
+  }
+
+  .mail-folder-disclosure:focus-visible,
+  .mail-folder-row .mail-nav-item:focus-visible {
+    outline-offset: -2px;
   }
 
   .mail-nav-item-static,
@@ -130,6 +182,18 @@
 
   .mail-folder-branch[hidden] {
     display: none;
+  }
+
+  @media (pointer: coarse) {
+    .mail-folder-row .mail-nav-item {
+      min-block-size: var(--control-size);
+    }
+
+    .mail-folder-disclosure,
+    .mail-folder-spacer {
+      min-block-size: var(--control-size);
+      min-inline-size: 2.25rem;
+    }
   }
 
   .mail-nav-item {

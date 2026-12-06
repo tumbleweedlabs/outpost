@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState, type MouseEvent } from 'react';
 import {
   Archive,
   ChevronDown,
@@ -13,9 +13,16 @@ import {
   ShieldAlert,
   Trash2,
 } from 'lucide-react';
-import { Tip } from '../components/ui/icon-button';
+import {
+  ContextMenu,
+  ContextMenuActionList,
+  defineContextMenuActions,
+} from '../components/ui/context-menu';
+import { IconButton, Tip } from '../components/ui/icon-button';
+import { Menu, MenuTrigger } from '../components/ui/menu';
 import type { MailFolder } from './api';
 import { MAIL_ROWS_DRAG_TYPE, folderIsProtected } from './folder-manage';
+import { useStackedViewport } from './reading-split';
 
 const ROLE_ORDER = ['inbox', 'snoozed', 'drafts', 'sent', 'archive', 'spam', 'trash'] as const;
 
@@ -106,6 +113,111 @@ export interface FolderTreeManage {
   onMoveChecked: (folder: MailFolder) => void;
 }
 
+/** Target context shared by a folder's `⋯` menu and right-click context menu. */
+export interface MailFolderMenuTarget {
+  folder: MailFolder;
+  protected: boolean;
+  checkedCount: number;
+  takesChecked: boolean;
+  onMoveChecked: () => void;
+  onNewFolderInside: () => void;
+  onRename: () => void;
+  onDelete: () => void;
+}
+
+/**
+ * Shared declarative action table for Mail sidebar folder `⋯` and right-click
+ * menus. Adding folder actions here updates both menus in one place.
+ */
+export const mailFolderMenuActions = defineContextMenuActions<MailFolderMenuTarget>([
+  {
+    id: 'move-checked',
+    label: ({ target }) => `Move ${target.checkedCount} selected here`,
+    scope: 'any',
+    visible: ({ target }) => target.takesChecked,
+    onSelect: ({ target }) => target.onMoveChecked(),
+  },
+  {
+    id: 'new-folder-inside',
+    label: 'New folder inside',
+    scope: 'any',
+    onSelect: ({ target }) => target.onNewFolderInside(),
+  },
+  {
+    id: 'rename',
+    label: 'Rename',
+    scope: 'any',
+    visible: ({ target }) => !target.protected,
+    onSelect: ({ target }) => target.onRename(),
+  },
+  {
+    id: 'delete',
+    label: 'Delete',
+    scope: 'any',
+    tone: 'danger',
+    separatorBefore: true,
+    visible: ({ target }) => !target.protected,
+    onSelect: ({ target }) => target.onDelete(),
+  },
+]);
+
+function hasOpenDialog(): boolean {
+  return Boolean(document.querySelector('dialog[open], [role="dialog"], [role="alertdialog"]'));
+}
+
+function MailFolderMoreMenu({
+  label,
+  buildTarget,
+}: {
+  label: string;
+  buildTarget: (skipFinalFocus: () => void) => MailFolderMenuTarget;
+}) {
+  const skipFocusRef = useRef(false);
+  const menuLabel = `Folder actions for ${label}`;
+  return (
+    <Menu
+      side="bottom"
+      align="end"
+      sideOffset={4}
+      label={menuLabel}
+      onOpenChange={(open) => {
+        if (open) skipFocusRef.current = false;
+      }}
+      finalFocus={() => {
+        if (skipFocusRef.current) {
+          skipFocusRef.current = false;
+          return false;
+        }
+        return hasOpenDialog() ? false : true;
+      }}
+      trigger={
+        <MenuTrigger
+          render={
+            <IconButton
+              icon={Ellipsis}
+              size={14}
+              strokeWidth={1.75}
+              label="Folder actions"
+              aria-label={menuLabel}
+              className="mail-folder-more"
+            />
+          }
+        />
+      }
+    >
+      <ContextMenuActionList
+        entries={mailFolderMenuActions}
+        context={{
+          target: buildTarget(() => {
+            skipFocusRef.current = true;
+          }),
+          count: 1,
+        }}
+      />
+    </Menu>
+  );
+}
+
 export function MailFolderTree({
   folders,
   selectedID,
@@ -117,23 +229,77 @@ export function MailFolderTree({
   onSelect: (id: string) => void;
   manage?: FolderTreeManage;
 }) {
+  const compact = useStackedViewport();
   const tree = useMemo(() => buildFolderTree(folders), [folders]);
+  const foldersByID = useMemo(() => new Map(folders.map((f) => [f.id, f])), [folders]);
   const [toggled, setToggled] = useState<Record<string, boolean>>({});
   const [dropID, setDropID] = useState<string | null>(null);
+  const contextSkipFocusRef = useRef(false);
   // Drag events cross the folder button's own children, and Chromium gives
   // them no relatedTarget, so a count of enters minus leaves says when the
   // pointer has really left the folder.
   const dropDepth = useRef({ id: '', depth: 0 });
   const openForSelection = useMemo(() => ancestorIDs(folders, selectedID), [folders, selectedID]);
+  const ancestorKey = useMemo(() => [...openForSelection].sort().join('/'), [openForSelection]);
+
+  // Navigating into a nested folder reveals it even if an ancestor was
+  // collapsed by hand, and keeps those ancestors expanded when navigating back
+  // up so double-clicking an ancestor cleanly collapses it.
+  useEffect(() => {
+    if (!selectedID || !ancestorKey) return;
+    setToggled((prev) => {
+      let changed = false;
+      const next = { ...prev };
+      for (const id of openForSelection) {
+        if (next[id] !== true) {
+          next[id] = true;
+          changed = true;
+        }
+      }
+      return changed ? next : prev;
+    });
+  }, [selectedID, ancestorKey, openForSelection]);
 
   const isExpanded = (id: string) => toggled[id] ?? openForSelection.has(id);
+  const toggleFolder = (id: string, nextExpanded: boolean) =>
+    setToggled((prev) => ({ ...prev, [id]: nextExpanded }));
+
+  function buildFolderMenuTarget(folder: MailFolder, skipFinalFocus: () => void): MailFolderMenuTarget {
+    const takesChecked =
+      !!manage &&
+      manage.checkedCount > 0 &&
+      manage.checkedAccountID === folder.account_id &&
+      folder.selectable &&
+      folder.id !== manage.dragFromFolderID;
+    return {
+      folder,
+      protected: folderIsProtected(folder, folders),
+      checkedCount: manage?.checkedCount ?? 0,
+      takesChecked,
+      onMoveChecked: () => manage?.onMoveChecked(folder),
+      onNewFolderInside: () => {
+        skipFinalFocus();
+        manage?.onNewFolder(folder);
+      },
+      onRename: () => {
+        skipFinalFocus();
+        manage?.onRename(folder);
+      },
+      onDelete: () => {
+        skipFinalFocus();
+        manage?.onDelete(folder);
+      },
+    };
+  }
 
   function renderNodes(nodes: FolderNode[]) {
     return nodes.map(({ folder, children }) => {
       const Icon = folderIcon(folder.role);
       const label = folderLabel(folder);
       const branchID = `mail-folder-branch-${folder.id}`;
+      const hasChildren = children.length > 0;
       const expanded = isExpanded(folder.id);
+      const isSelected = selectedID === folder.id;
       const count = folder.unread_count > 0 ? <span className="mail-nav-count">{folder.unread_count}</span> : null;
       // Only a folder of the dragged messages' own account takes them, and
       // Snoozed takes mail only through Snooze.
@@ -143,29 +309,50 @@ export function MailFolderTree({
         folder.selectable &&
         folder.role !== 'snoozed' &&
         folder.id !== manage.dragFromFolderID;
-      const takesChecked =
-        !!manage &&
-        manage.checkedCount > 0 &&
-        manage.checkedAccountID === folder.account_id &&
-        folder.selectable &&
-        folder.id !== manage.dragFromFolderID;
-      const menuID = `mail-folder-menu-${folder.id}`;
-      const isProtected = folderIsProtected(folder, folders);
-      const runMenu = (fn: () => void) => () => {
-        document.getElementById(menuID)?.hidePopover();
-        fn();
-      };
+      const handleDoubleClick = hasChildren
+        ? (event: MouseEvent) => {
+            if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+            event.preventDefault();
+            toggleFolder(folder.id, !expanded);
+          }
+        : undefined;
       return (
         <li key={folder.id} className="mail-folder-node">
-          <div className="mail-folder-row" data-drop={takesDrop && dropID === folder.id ? 'true' : undefined}>
+          <div
+            className="mail-folder-row"
+            data-folder-id={folder.id}
+            data-active={isSelected ? 'true' : undefined}
+            data-drop={takesDrop && dropID === folder.id ? 'true' : undefined}
+          >
+            {hasChildren ? (
+              <Tip label={`${expanded ? 'Collapse' : 'Expand'} ${label}`}>
+                <button
+                  type="button"
+                  className="mail-folder-disclosure"
+                  aria-expanded={expanded}
+                  aria-controls={branchID}
+                  aria-label={`${expanded ? 'Collapse' : 'Expand'} ${label}`}
+                  onClick={() => toggleFolder(folder.id, !expanded)}
+                >
+                  {expanded ? (
+                    <ChevronDown size={14} strokeWidth={1.75} aria-hidden="true" />
+                  ) : (
+                    <ChevronRight size={14} strokeWidth={1.75} aria-hidden="true" />
+                  )}
+                </button>
+              </Tip>
+            ) : (
+              <span className="mail-folder-spacer" aria-hidden="true" />
+            )}
             {folder.selectable ? (
               <button
                 type="button"
                 className="mail-nav-item"
-                aria-current={selectedID === folder.id ? 'page' : undefined}
+                aria-current={isSelected ? 'page' : undefined}
                 title={folder.role ? folder.imap_name : undefined}
                 data-folder-id={folder.id}
                 onClick={() => onSelect(folder.id)}
+                onDoubleClick={handleDoubleClick}
                 onDragEnter={(e) => {
                   if (!takesDrop || !e.dataTransfer.types.includes(MAIL_ROWS_DRAG_TYPE)) return;
                   e.preventDefault();
@@ -198,61 +385,19 @@ export function MailFolderTree({
                 {count}
               </button>
             ) : (
-              <span className="mail-nav-item mail-nav-item-static">
+              <span className="mail-nav-item mail-nav-item-static" onDoubleClick={handleDoubleClick}>
                 <Icon size={16} strokeWidth={1.5} aria-hidden="true" />
                 <span className="mail-nav-label">{label}</span>
               </span>
             )}
-            {children.length > 0 && (
-              <Tip label={`${expanded ? 'Collapse' : 'Expand'} ${label}`}>
-                <button
-                  type="button"
-                  className="mail-folder-disclosure"
-                  aria-expanded={expanded}
-                  aria-controls={branchID}
-                  aria-label={`${expanded ? 'Collapse' : 'Expand'} ${label}`}
-                  onClick={() => setToggled((prev) => ({ ...prev, [folder.id]: !expanded }))}
-                >
-                  {expanded ? <ChevronDown size={14} strokeWidth={1.75} aria-hidden="true" /> : <ChevronRight size={14} strokeWidth={1.75} aria-hidden="true" />}
-                </button>
-              </Tip>
-            )}
             {manage && (
-              <>
-                <Tip label="Folder actions">
-                  <button
-                    type="button"
-                    className="mail-folder-more"
-                    popoverTarget={menuID}
-                    aria-label={`Folder actions for ${label}`}
-                  >
-                    <Ellipsis size={14} strokeWidth={1.75} aria-hidden="true" />
-                  </button>
-                </Tip>
-                <div id={menuID} popover="auto" className="mail-folder-menu" aria-label={`Folder actions for ${label}`} role="group">
-                  {takesChecked && (
-                    <button type="button" onClick={runMenu(() => manage.onMoveChecked(folder))}>
-                      Move {manage.checkedCount} selected here
-                    </button>
-                  )}
-                  <button type="button" onClick={runMenu(() => manage.onNewFolder(folder))}>
-                    New folder inside
-                  </button>
-                  {!isProtected && (
-                    <>
-                      <button type="button" onClick={runMenu(() => manage.onRename(folder))}>
-                        Rename
-                      </button>
-                      <button type="button" data-danger="true" onClick={runMenu(() => manage.onDelete(folder))}>
-                        Delete
-                      </button>
-                    </>
-                  )}
-                </div>
-              </>
+              <MailFolderMoreMenu
+                label={label}
+                buildTarget={(skipFinalFocus) => buildFolderMenuTarget(folder, skipFinalFocus)}
+              />
             )}
           </div>
-          {children.length > 0 && (
+          {hasChildren && (
             <ul id={branchID} className="mail-folder-branch" hidden={!expanded}>
               {renderNodes(children)}
             </ul>
@@ -262,7 +407,7 @@ export function MailFolderTree({
     });
   }
 
-  return (
+  const items = (
     <>
       {renderNodes(tree)}
       {manage && (
@@ -274,5 +419,54 @@ export function MailFolderTree({
         </li>
       )}
     </>
+  );
+
+  if (!manage) return items;
+
+  return (
+    <li className="mail-folder-tree-root" role="none">
+      <ContextMenu<MailFolder>
+        triggerClassName="mail-folder-tree-context"
+        markTarget
+        suppressTouch={compact}
+        ignoreTouchEvents
+        focusSelector="button.mail-nav-item"
+        label={(state) => (state ? `Folder actions for ${folderLabel(state.target)}` : 'Folder actions')}
+        onOpenChange={(open) => {
+          if (open) contextSkipFocusRef.current = false;
+        }}
+        finalFocus={(state) => {
+          if (contextSkipFocusRef.current) {
+            contextSkipFocusRef.current = false;
+            return false;
+          }
+          if (hasOpenDialog()) return false;
+          const btn = state?.element.querySelector<HTMLElement>('button.mail-nav-item, .mail-folder-disclosure');
+          return btn?.isConnected ? btn : true;
+        }}
+        resolveTarget={(event) => {
+          const target = event.target;
+          const el = target instanceof Element ? target : target instanceof Node ? target.parentElement : null;
+          const row = el?.closest<HTMLElement>('.mail-folder-row[data-folder-id]') ?? null;
+          const id = row?.dataset.folderId;
+          if (!row || !id) return null;
+          const folder = foldersByID.get(id);
+          return folder ? { id, element: row, target: folder } : null;
+        }}
+        renderMenu={(state) => (
+          <ContextMenuActionList
+            entries={mailFolderMenuActions}
+            context={{
+              target: buildFolderMenuTarget(state.target, () => {
+                contextSkipFocusRef.current = true;
+              }),
+              count: state.count,
+            }}
+          />
+        )}
+      >
+        <ul className="mail-nav-list">{items}</ul>
+      </ContextMenu>
+    </li>
   );
 }
