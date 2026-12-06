@@ -1510,6 +1510,11 @@
           "etag": {
             "type": "string"
           },
+          "following_task_count": {
+            "description": "Number of active Tasks following this event.",
+            "format": "int64",
+            "type": "integer"
+          },
           "icalendar": {
             "type": "string"
           },
@@ -2231,6 +2236,14 @@
           "etag": {
             "description": "Opaque strong ETag for If-Match.",
             "type": "string"
+          },
+          "follow": {
+            "$ref": "#/components/schemas/TaskFollow",
+            "description": "One-way Calendar event or Contact birthday schedule that this task follows."
+          },
+          "follow_event_deleted": {
+            "description": "True when the followed Calendar event or birthday was deleted externally and awaits the User's Keep or Delete choice.",
+            "type": "boolean"
           },
           "has_recurrence": {
             "description": "True when the task repeats on a schedule.",
@@ -3452,6 +3465,10 @@
             "description": "Optional floating local time (HH:MM); requires due_date.",
             "maxLength": 5,
             "type": "string"
+          },
+          "follow": {
+            "$ref": "#/components/schemas/TaskFollowInput",
+            "description": "Optional one-way Calendar event or Contact birthday schedule to follow; mutually exclusive with manual recurrence."
           },
           "links": {
             "description": "Optional structured cross-Pillar links to attach to the new Task.",
@@ -14745,6 +14762,85 @@
         ],
         "type": "object"
       },
+      "TaskFollow": {
+        "additionalProperties": false,
+        "properties": {
+          "contact_id": {
+            "description": "Followed Contact ID (cnt_...) when kind is birthday.",
+            "type": "string"
+          },
+          "event_id": {
+            "description": "Followed Calendar event ID (evt_...) when kind is event.",
+            "type": "string"
+          },
+          "event_uid": {
+            "description": "Followed Calendar event UID when kind is event.",
+            "type": "string"
+          },
+          "kind": {
+            "description": "Schedule source this Task follows one-way (event or birthday).",
+            "enum": [
+              "event",
+              "birthday"
+            ],
+            "type": "string"
+          },
+          "repeating": {
+            "description": "True when the followed event or birthday repeats on a schedule.",
+            "type": "boolean"
+          },
+          "show_days_before": {
+            "description": "Optional lead time in days before the event or birthday to show the Task on the Board (e.g. 1, 3, 7, 14).",
+            "format": "int64",
+            "maximum": 365,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "target_title": {
+            "description": "Current display title of the followed Calendar event (or Contact birthday).",
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind"
+        ],
+        "type": "object"
+      },
+      "TaskFollowInput": {
+        "additionalProperties": false,
+        "properties": {
+          "contact_id": {
+            "description": "Contact ID (cnt_...) to follow when kind is birthday.",
+            "maxLength": 64,
+            "type": "string"
+          },
+          "event_id": {
+            "description": "Calendar event ID (evt_...) to follow when kind is event.",
+            "maxLength": 64,
+            "type": "string"
+          },
+          "kind": {
+            "description": "Follow mode: event, birthday, or none to stop following.",
+            "enum": [
+              "none",
+              "event",
+              "birthday"
+            ],
+            "type": "string"
+          },
+          "show_days_before": {
+            "description": "Optional lead time in days before the event or birthday to show the Task on the Board (0..365).",
+            "format": "int64",
+            "maximum": 365,
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "kind"
+        ],
+        "type": "object"
+      },
       "TaskLinkInput": {
         "additionalProperties": false,
         "properties": {
@@ -15106,6 +15202,14 @@
           "etag": {
             "description": "Opaque strong ETag for If-Match.",
             "type": "string"
+          },
+          "follow": {
+            "$ref": "#/components/schemas/TaskFollow",
+            "description": "One-way Calendar event or Contact birthday schedule that this task follows."
+          },
+          "follow_event_deleted": {
+            "description": "True when the followed Calendar event or birthday was deleted externally and awaits the User's Keep or Delete choice.",
+            "type": "boolean"
           },
           "has_recurrence": {
             "description": "True when the task repeats on a schedule.",
@@ -16009,6 +16113,10 @@
             "description": "HH:MM, or empty string to clear.",
             "maxLength": 5,
             "type": "string"
+          },
+          "follow": {
+            "$ref": "#/components/schemas/TaskFollowInput",
+            "description": "Attach or update one-way event/birthday following, or pass kind='none' to stop following."
           },
           "links": {
             "description": "Whole-list replacement of structured cross-Pillar links; omit to leave unchanged, pass an empty array to clear.",
@@ -23842,6 +23950,20 @@
                 "array",
                 "null"
               ]
+            }
+          },
+          {
+            "description": "How to handle Tasks following this event when deleting the whole event or series: keep (default, detaches Tasks and keeps their last due date) or delete (moves following Tasks to Trash). Ignored for single-occurrence or following-occurrences deletes.",
+            "explode": false,
+            "in": "query",
+            "name": "following_tasks_action",
+            "schema": {
+              "description": "How to handle Tasks following this event when deleting the whole event or series: keep (default, detaches Tasks and keeps their last due date) or delete (moves following Tasks to Trash). Ignored for single-occurrence or following-occurrences deletes.",
+              "enum": [
+                "keep",
+                "delete"
+              ],
+              "type": "string"
             }
           }
         ],
@@ -58245,6 +58367,17 @@
         "operationId": "createTask",
         "parameters": [
           {
+            "description": "Optional browser IANA timezone fallback when calendar_timezone is unset.",
+            "explode": false,
+            "in": "query",
+            "name": "timezone",
+            "schema": {
+              "description": "Optional browser IANA timezone fallback when calendar_timezone is unset.",
+              "maxLength": 64,
+              "type": "string"
+            }
+          },
+          {
             "description": "Optional UUID retry key retained for 24 hours.",
             "in": "header",
             "name": "Idempotency-Key",
@@ -61223,6 +61356,188 @@
           }
         ],
         "summary": "Check off a Task (cascading to open Subtasks) and move it to Done",
+        "tags": [
+          "Tasks"
+        ]
+      }
+    },
+    "/api/v1/tasks/{id}/keep-after-event-deleted": {
+      "post": {
+        "operationId": "keepTaskAfterEventDeleted",
+        "parameters": [
+          {
+            "description": "Task ID (tsk_...) or T- reference.",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "description": "Task ID (tsk_...) or T- reference.",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Optional browser IANA timezone fallback when calendar_timezone is unset.",
+            "explode": false,
+            "in": "query",
+            "name": "timezone",
+            "schema": {
+              "description": "Optional browser IANA timezone fallback when calendar_timezone is unset.",
+              "maxLength": 64,
+              "type": "string"
+            }
+          },
+          {
+            "description": "Optional current ETag of the task.",
+            "in": "header",
+            "name": "If-Match",
+            "schema": {
+              "description": "Optional current ETag of the task.",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Optional UUID retry key retained for 24 hours.",
+            "in": "header",
+            "name": "Idempotency-Key",
+            "schema": {
+              "description": "Optional UUID retry key retained for 24 hours.",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TaskResource"
+                }
+              }
+            },
+            "description": "OK",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "ETag": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "412": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Precondition Failed"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "428": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Precondition Required"
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "oauthBearer": []
+          }
+        ],
+        "summary": "Dismiss the external event-deleted notice and keep the detached Task with its last due date",
         "tags": [
           "Tasks"
         ]

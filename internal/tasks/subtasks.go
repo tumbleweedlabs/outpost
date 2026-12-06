@@ -204,6 +204,9 @@ func (s *Service) moveTaskParentTx(
 	if recurrenceFromRow(row) != nil {
 		return TaskResource{}, fmt.Errorf("%w: recurring tasks cannot be nested as subtasks", ErrValidation)
 	}
+	if strings.TrimSpace(row.FollowKind) != "" {
+		return TaskResource{}, fmt.Errorf("%w: event-following tasks cannot be nested as subtasks", ErrValidation)
+	}
 
 	newPos, err := s.computePositionTx(ctx, q, workspaceID, targetParent.ColumnID, targetParent.ID, row.ID, beforeID, afterID, "bottom")
 	if err != nil {

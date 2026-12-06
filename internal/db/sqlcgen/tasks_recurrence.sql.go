@@ -108,7 +108,7 @@ func (q *Queries) InsertTaskCompletionHistory(ctx context.Context, arg InsertTas
 }
 
 const listReturnedRecurringTasks = `-- name: ListReturnedRecurringTasks :many
-SELECT id, workspace_id, task_number, parent_id, column_id, previous_column_id, position, title, description, priority, due_date, due_time, scheduled_due_date, scheduled_due_time, start_date, recurrence_freq, recurrence_interval, recurrence_weekdays, show_days_before_due, return_date, reminder_kind, reminder_offset_minutes, reminder_time, follow_kind, follow_event_id, follow_event_uid, follow_contact_id, follow_show_days_before, follow_event_deleted, completed_at, archived_at, deleted_at, version, created_at, updated_at, recurrence_anchor_date
+SELECT id, workspace_id, task_number, parent_id, column_id, previous_column_id, position, title, description, priority, due_date, due_time, scheduled_due_date, scheduled_due_time, start_date, recurrence_freq, recurrence_interval, recurrence_weekdays, show_days_before_due, return_date, reminder_kind, reminder_offset_minutes, reminder_time, follow_kind, follow_event_id, follow_event_uid, follow_contact_id, follow_show_days_before, follow_event_deleted, completed_at, archived_at, deleted_at, version, created_at, updated_at, recurrence_anchor_date, follow_timezone
 FROM tasks
 WHERE workspace_id = ?1
   AND parent_id IS NULL
@@ -171,6 +171,7 @@ func (q *Queries) ListReturnedRecurringTasks(ctx context.Context, arg ListReturn
 			&i.CreatedAt,
 			&i.UpdatedAt,
 			&i.RecurrenceAnchorDate,
+			&i.FollowTimezone,
 		); err != nil {
 			return nil, err
 		}

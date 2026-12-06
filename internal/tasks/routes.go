@@ -168,6 +168,7 @@ type listTasksInput struct {
 }
 
 type createTaskInput struct {
+	Timezone       string `query:"timezone" maxLength:"64" required:"false" doc:"Optional browser IANA timezone fallback when calendar_timezone is unset."`
 	IdempotencyKey string `header:"Idempotency-Key" required:"false" doc:"Optional UUID retry key retained for 24 hours."`
 	Body           struct {
 		Title       string               `json:"title" minLength:"1" maxLength:"500" doc:"Plain-text task title."`
@@ -180,6 +181,7 @@ type createTaskInput struct {
 		StartDate   *string              `json:"start_date,omitempty" maxLength:"10" doc:"Optional 'Show on Board from' date (YYYY-MM-DD)."`
 		Recurrence  *TaskRecurrenceInput `json:"recurrence,omitempty" doc:"Optional schedule-based repeat rule; requires due_date."`
 		Reminder    *TaskReminderInput   `json:"reminder,omitempty" doc:"Optional explicit reminder configuration; omit to apply Workspace default reminder settings."`
+		Follow      *TaskFollowInput     `json:"follow,omitempty" doc:"Optional one-way Calendar event or Contact birthday schedule to follow; mutually exclusive with manual recurrence."`
 		Tags        []string             `json:"tags,omitempty" maxItems:"50" doc:"Optional tags to attach to the new Task (case-folded, leading # stripped)."`
 		Links       []TaskLinkInput      `json:"links,omitempty" maxItems:"100" doc:"Optional structured cross-Pillar links to attach to the new Task."`
 		Position    string               `json:"position,omitempty" enum:"top,bottom" doc:"Insert placement in the target Column (default top, or bottom for Subtasks)."`
@@ -207,6 +209,7 @@ type updateTaskInput struct {
 		StartDate   *string              `json:"start_date,omitempty" maxLength:"10" doc:"YYYY-MM-DD, or empty string to clear."`
 		Recurrence  *TaskRecurrenceInput `json:"recurrence,omitempty" doc:"Set or update schedule-based repeat rule, or pass frequency='none' to stop repeating."`
 		Reminder    *TaskReminderInput   `json:"reminder,omitempty" doc:"Set or clear (kind='none') this task's reminder."`
+		Follow      *TaskFollowInput     `json:"follow,omitempty" doc:"Attach or update one-way event/birthday following, or pass kind='none' to stop following."`
 		Tags        []string             `json:"tags,omitempty" maxItems:"50" doc:"Whole-list replacement of task tags; omit to leave unchanged, pass an empty array to clear."`
 		Links       []TaskLinkInput      `json:"links,omitempty" maxItems:"100" doc:"Whole-list replacement of structured cross-Pillar links; omit to leave unchanged, pass an empty array to clear."`
 	}
@@ -704,11 +707,13 @@ func RegisterRoutes(deps RouteDeps) {
 			StartDate:   in.Body.StartDate,
 			Recurrence:  in.Body.Recurrence,
 			Reminder:    in.Body.Reminder,
+			Follow:      in.Body.Follow,
 			Tags:        in.Body.Tags,
 			Links:       in.Body.Links,
 			Placement:   in.Body.Position,
 			BeforeID:    in.Body.BeforeID,
 			AfterID:     in.Body.AfterID,
+			Timezone:    in.Timezone,
 		})
 		if err != nil {
 			return nil, mapTasksError(ctx, deps.Logger, err)
@@ -824,6 +829,7 @@ func RegisterRoutes(deps RouteDeps) {
 			StartDate:   in.Body.StartDate,
 			Recurrence:  in.Body.Recurrence,
 			Reminder:    in.Body.Reminder,
+			Follow:      in.Body.Follow,
 			Tags:        tagsInputParam(in.Body.Tags),
 			Links:       linksInputParam(in.Body.Links),
 			Timezone:    in.Timezone,
@@ -1029,6 +1035,33 @@ func RegisterRoutes(deps RouteDeps) {
 			return nil, err
 		}
 		task, err := svc.ShowNowTaskTx(ctx, q, principal.WorkspaceID, in.ID, in.IfMatch)
+		if err != nil {
+			return nil, mapTasksError(ctx, deps.Logger, err)
+		}
+		return &taskOutput{
+			ETag:         task.ETag,
+			CacheControl: privateNoStore,
+			Body:         task,
+		}, nil
+	})
+
+	keepAfterDeletedOp := tasksOperation(
+		"keepTaskAfterEventDeleted",
+		http.MethodPost,
+		tasksBasePath+"/{id}/keep-after-event-deleted",
+		"Dismiss the external event-deleted notice and keep the detached Task with its last due date",
+	)
+	keepAfterDeletedOp.Middlewares = huma.Middlewares{txMW}
+	huma.Register(deps.AuthedAPI, keepAfterDeletedOp, func(ctx context.Context, in *taskActionInput) (*taskOutput, error) {
+		svc, principal, err := requireTasksService(ctx, deps)
+		if err != nil {
+			return nil, err
+		}
+		q, err := httpx.CreationTx(ctx, deps.Logger)
+		if err != nil {
+			return nil, err
+		}
+		task, err := svc.KeepTaskAfterEventDeletedTx(ctx, q, principal.WorkspaceID, in.ID, in.IfMatch)
 		if err != nil {
 			return nil, mapTasksError(ctx, deps.Logger, err)
 		}

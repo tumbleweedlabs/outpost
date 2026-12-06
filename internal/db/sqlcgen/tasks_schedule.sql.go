@@ -36,7 +36,7 @@ func (q *Queries) CountTasksUpcoming(ctx context.Context, arg CountTasksUpcoming
 }
 
 const listWorkspaceTasksByDueRange = `-- name: ListWorkspaceTasksByDueRange :many
-SELECT id, workspace_id, task_number, parent_id, column_id, previous_column_id, position, title, description, priority, due_date, due_time, scheduled_due_date, scheduled_due_time, start_date, recurrence_freq, recurrence_interval, recurrence_weekdays, show_days_before_due, return_date, reminder_kind, reminder_offset_minutes, reminder_time, follow_kind, follow_event_id, follow_event_uid, follow_contact_id, follow_show_days_before, follow_event_deleted, completed_at, archived_at, deleted_at, version, created_at, updated_at, recurrence_anchor_date
+SELECT id, workspace_id, task_number, parent_id, column_id, previous_column_id, position, title, description, priority, due_date, due_time, scheduled_due_date, scheduled_due_time, start_date, recurrence_freq, recurrence_interval, recurrence_weekdays, show_days_before_due, return_date, reminder_kind, reminder_offset_minutes, reminder_time, follow_kind, follow_event_id, follow_event_uid, follow_contact_id, follow_show_days_before, follow_event_deleted, completed_at, archived_at, deleted_at, version, created_at, updated_at, recurrence_anchor_date, follow_timezone
 FROM tasks
 WHERE workspace_id = ?1
   AND archived_at IS NULL
@@ -99,6 +99,7 @@ func (q *Queries) ListWorkspaceTasksByDueRange(ctx context.Context, arg ListWork
 			&i.CreatedAt,
 			&i.UpdatedAt,
 			&i.RecurrenceAnchorDate,
+			&i.FollowTimezone,
 		); err != nil {
 			return nil, err
 		}
@@ -124,7 +125,7 @@ SET column_id = ?,
     version = version + 1,
     updated_at = ?
 WHERE workspace_id = ? AND id = ?
-RETURNING id, workspace_id, task_number, parent_id, column_id, previous_column_id, position, title, description, priority, due_date, due_time, scheduled_due_date, scheduled_due_time, start_date, recurrence_freq, recurrence_interval, recurrence_weekdays, show_days_before_due, return_date, reminder_kind, reminder_offset_minutes, reminder_time, follow_kind, follow_event_id, follow_event_uid, follow_contact_id, follow_show_days_before, follow_event_deleted, completed_at, archived_at, deleted_at, version, created_at, updated_at, recurrence_anchor_date
+RETURNING id, workspace_id, task_number, parent_id, column_id, previous_column_id, position, title, description, priority, due_date, due_time, scheduled_due_date, scheduled_due_time, start_date, recurrence_freq, recurrence_interval, recurrence_weekdays, show_days_before_due, return_date, reminder_kind, reminder_offset_minutes, reminder_time, follow_kind, follow_event_id, follow_event_uid, follow_contact_id, follow_show_days_before, follow_event_deleted, completed_at, archived_at, deleted_at, version, created_at, updated_at, recurrence_anchor_date, follow_timezone
 `
 
 type ShowTaskNowParams struct {
@@ -185,6 +186,7 @@ func (q *Queries) ShowTaskNow(ctx context.Context, arg ShowTaskNowParams) (Task,
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.RecurrenceAnchorDate,
+		&i.FollowTimezone,
 	)
 	return i, err
 }
@@ -198,7 +200,7 @@ SET due_date = ?,
     version = version + 1,
     updated_at = ?
 WHERE workspace_id = ? AND id = ?
-RETURNING id, workspace_id, task_number, parent_id, column_id, previous_column_id, position, title, description, priority, due_date, due_time, scheduled_due_date, scheduled_due_time, start_date, recurrence_freq, recurrence_interval, recurrence_weekdays, show_days_before_due, return_date, reminder_kind, reminder_offset_minutes, reminder_time, follow_kind, follow_event_id, follow_event_uid, follow_contact_id, follow_show_days_before, follow_event_deleted, completed_at, archived_at, deleted_at, version, created_at, updated_at, recurrence_anchor_date
+RETURNING id, workspace_id, task_number, parent_id, column_id, previous_column_id, position, title, description, priority, due_date, due_time, scheduled_due_date, scheduled_due_time, start_date, recurrence_freq, recurrence_interval, recurrence_weekdays, show_days_before_due, return_date, reminder_kind, reminder_offset_minutes, reminder_time, follow_kind, follow_event_id, follow_event_uid, follow_contact_id, follow_show_days_before, follow_event_deleted, completed_at, archived_at, deleted_at, version, created_at, updated_at, recurrence_anchor_date, follow_timezone
 `
 
 type SnoozeTaskParams struct {
@@ -259,6 +261,7 @@ func (q *Queries) SnoozeTask(ctx context.Context, arg SnoozeTaskParams) (Task, e
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.RecurrenceAnchorDate,
+		&i.FollowTimezone,
 	)
 	return i, err
 }
